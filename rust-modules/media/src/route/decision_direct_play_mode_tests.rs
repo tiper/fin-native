@@ -256,3 +256,96 @@ fn a_forced_pick_of_an_app_decodable_track_is_accepted() {
     crate::player::reset_route_requests_for_test(&mut ps);
     crate::player::reset_audio_track(&mut ps);
 }
+
+#[test]
+#[cfg(feature = "devtriggers")]
+fn force_decision_refusal_logs_direct_play_and_general_reasons() {
+    const REFUSED_MDE: &[u8] = br#"{"MediaContainer":{"generalDecisionCode":2000,"generalDecisionText":"Neither direct play nor conversion is available.","directPlayDecisionCode":3001,"directPlayDecisionText":"App cannot direct play this item. Direct play audio codec truehd is not supported."}}"#;
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    assert!(plx_net::net::global_init());
+    let (port, rx, server) = plan_pms(2, REFUSED_MDE);
+    let sid = plx_plex::plex::register_for_test("forced-refusal-log", "127.0.0.1", port, "token", "forced-client");
+    let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-4k");
+    env.direct_play_mode = DirectPlayMode::Forced;
+    env.cached_item = Some(fourk_item(sid, vec![eac3_track()]));
+    let (plan, logged) = plx_base::eventlog::with_private_log(|| {
+        let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-4k", "/library/parts/36013/1/file.mkv", "hevc", "eac3", &env);
+        let logged = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+        (plan, logged)
+    });
+    let _requests = rx.recv_timeout(Duration::from_secs(15)).unwrap();
+    server.join().unwrap();
+    plx_plex::plex::reset_servers_for_test();
+    assert_eq!(plan.verdict, Some(PlayVerdict::Forced(ForcedFailure::Unauthorized)));
+    assert!(logged.contains("decision: REFUSED general=Some(2000) dp=Some(3001)"), "{logged}");
+    assert!(logged.contains("Direct play audio codec truehd is not supported."), "{logged}");
+}
+
+#[test]
+#[cfg(feature = "devtriggers")]
+fn force_decision_http_error_logs_status_and_no_original() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().unwrap().port() as i32;
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut seen = 0usize;
+        while seen < 2 && std::time::Instant::now() < deadline {
+            match plx_base::testnet::accept(&listener) {
+                Ok((mut socket, _)) => {
+                    let first = drain_http(&mut socket);
+                    if first.contains("/decision?") {
+                        write_status(&mut socket, 400);
+                    } else {
+                        write_json(&mut socket, EMPTY_MC);
+                    }
+                    seen += 1;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+                Err(error) => panic!("accept: {error}"),
+            }
+        }
+        assert_eq!(seen, 2, "expected 2 requests, saw {seen}");
+    });
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    assert!(plx_net::net::global_init());
+    let sid = plx_plex::plex::register_for_test("forced-400-log", "127.0.0.1", port, "token", "forced-client");
+    let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-4k");
+    env.direct_play_mode = DirectPlayMode::Forced;
+    env.cached_item = Some(fourk_item(sid, vec![eac3_track()]));
+    let (plan, logged) = plx_base::eventlog::with_private_log(|| {
+        let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-4k", "/library/parts/36013/1/file.mkv", "hevc", "eac3", &env);
+        let logged = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+        (plan, logged)
+    });
+    server.join().unwrap();
+    plx_plex::plex::reset_servers_for_test();
+    assert_eq!(plan.verdict, Some(PlayVerdict::Forced(ForcedFailure::Unauthorized)));
+    assert!(logged.contains("pms: GET /video/:/transcode/universal/decision answered HTTP 400"), "{logged}");
+    assert!(logged.contains("decision: forced no/unparseable response -> no Original"), "{logged}");
+}
+
+#[test]
+fn mde_verdict_logs_direct_play_refusal_on_transcode_part() {
+    let mc = serde_json::from_slice::<plx_plex::plex::Envelope>(
+        br#"{"MediaContainer":{"generalDecisionCode":1001,"directPlayDecisionCode":3001,"directPlayDecisionText":"Not enough bandwidth for direct play of this item.","Metadata":[{"Media":[{"Part":[{"decision":"transcode","Stream":[{"streamType":1,"decision":"copy"}]}]}]}]}}"#,
+    )
+    .expect("parse")
+    .media_container;
+    let (verdict, logged) = plx_base::eventlog::with_private_log(|| {
+        let verdict = mde_verdict(&mc);
+        let logged = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+        (verdict, logged)
+    });
+    let Some(v) = verdict else { panic!("expected Some(MdeVerdict)") };
+    assert!(!v.original && !v.video_forbids_copy);
+    assert!(logged.contains("decision: part=transcode video=copy general=Some(1001) mde=None -> REMUX"), "{logged}");
+    assert!(
+        logged.contains("decision: direct play refused dp=Some(3001) \"Not enough bandwidth for direct play of this item.\""),
+        "{logged}"
+    );
+}

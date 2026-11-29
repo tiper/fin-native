@@ -10484,19 +10484,37 @@ pub(super) fn server_decision(
     audio_stream_id: i64,
     subtitle_stream_id: i64,
 ) -> Option<MdeVerdict> {
-    let mc = match c.mde_decision(rk, media_index, session, audio_stream_id, subtitle_stream_id, caps) {
-        Some(mc) => mc,
-        None => {
-            // failed fetch OR unparseable (XML/truncated) body — no Original Part
-            crate::player::log("decision: no/unparseable response -> no Original");
-            return None;
-        }
+    mde_response(
+        c.mde_decision(rk, media_index, session, audio_stream_id, subtitle_stream_id, caps),
+        false,
+    )
+}
+
+fn mde_response(mc: Option<plx_plex::plex::MediaContainer>, forced: bool) -> Option<MdeVerdict> {
+    let Some(mc) = mc else {
+        // failed fetch OR unparseable (XML/truncated) body — no Original Part
+        crate::player::log(if forced {
+            "decision: forced no/unparseable response -> no Original"
+        } else {
+            "decision: no/unparseable response -> no Original"
+        });
+        return None;
     };
     mde_verdict(&mc)
 }
 
 fn mde_verdict(mc: &plx_plex::plex::MediaContainer) -> Option<MdeVerdict> {
-    if refusal(mc).is_some() { return None; }
+    if let Some(reason) = refusal(mc) {
+        crate::player::log(&format!(
+            "decision: REFUSED general={:?} dp={:?} mde={:?} transcode={:?} — dp=\"{}\" reason=\"{reason}\"",
+            mc.general_decision_code,
+            mc.direct_play_decision_code,
+            mc.mde_decision_code,
+            mc.transcode_decision_code,
+            mc.direct_play_decision_text.trim(),
+        ));
+        return None;
+    }
     // Part.decision is the Original-vs-not verdict (Media/container carry none). Video copy
     // is the VIDEO stream's own decision — Part=transcode + video=copy is a remux.
     let part = match mc
@@ -10508,8 +10526,10 @@ fn mde_verdict(mc: &plx_plex::plex::MediaContainer) -> Option<MdeVerdict> {
         Some(p) => p,
         None => {
             crate::player::log(&format!(
-                "decision: no media (general={:?} \"{}\" / \"{}\") -> no Original",
+                "decision: no media (general={:?} dp={:?} \"{}\" / \"{}\" / \"{}\") -> no Original",
                 mc.general_decision_code,
+                mc.direct_play_decision_code,
+                mc.direct_play_decision_text.trim(),
                 mc.general_decision_text.trim(),
                 mc.transcode_decision_text.trim(),
             ));
@@ -10537,6 +10557,16 @@ fn mde_verdict(mc: &plx_plex::plex::MediaContainer) -> Option<MdeVerdict> {
             "REMUX"
         }
     ));
+    if !original
+        && (mc.direct_play_decision_code.is_some()
+            || !mc.direct_play_decision_text.trim().is_empty())
+    {
+        crate::player::log(&format!(
+            "decision: direct play refused dp={:?} \"{}\"",
+            mc.direct_play_decision_code,
+            mc.direct_play_decision_text.trim(),
+        ));
+    }
     Some(MdeVerdict {
         original,
         video_forbids_copy,
@@ -10547,7 +10577,7 @@ pub(super) fn forced_server_decision(
     c: &plx_plex::plex::Client, caps: &plx_os::devcaps::Caps, rk: &str, media_index: usize, session: &str,
     audio: i64, sub: i64,
 ) -> Option<MdeVerdict> {
-    mde_verdict(&c.mde_decision_forced(rk, media_index, session, audio, sub, caps)?)
+    mde_response(c.mde_decision_forced(rk, media_index, session, audio, sub, caps), true)
 }
 
 /// Select the audio + subtitle streams server-side for the current part before a

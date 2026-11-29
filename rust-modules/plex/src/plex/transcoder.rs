@@ -14,7 +14,7 @@
 //! must not Original (PMS 1.43 503s a Part without a registered decision) and may still remux
 //! or re-encode via a separate `transcode_decision`. The ABR deadline-bearing twin retains
 //! HTTP, deadline and transport causes for route policy.
-use super::client::{Client, JsonDeadlineOutcome, QueryBuilder, StreamUrl};
+use super::client::{Client, JsonDeadlineOutcome, JsonStatusOutcome, QueryBuilder, StreamUrl};
 use super::models::MediaContainer;
 use super::params::{Ceiling, TranscodeDelivery, TranscodeSource, TranscodeSpec};
 use super::probe::Location;
@@ -630,7 +630,18 @@ impl Client {
                 "X-Plex-Client-Profile-Extra",
                 &if forced { forced_direct_profile_for(caps) } else { profile_for(caps) },
             );
-        self.get_json(&q.build())
+        match self.get_json_status(&q.build()) {
+            JsonStatusOutcome::Response { parsed: Some(mc), .. } => Some(mc),
+            JsonStatusOutcome::Response { status, parsed: None } => {
+                if !(200..300).contains(&status) {
+                    plx_base::eventlog::log(&format!(
+                        "pms: GET /video/:/transcode/universal/decision answered HTTP {status}"
+                    ));
+                }
+                None
+            }
+            JsonStatusOutcome::Transport => None,
+        }
     }
 
     /// Register `spec` with the universal transcoder (the /decision GET — required before

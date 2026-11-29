@@ -144,3 +144,23 @@ fn a_refusal_keeps_the_two_decision_numbers_and_an_absent_one_stays_absent() {
     );
 }
 
+#[test]
+fn direct_play_decision_code_and_text_deserialize_from_int_string_or_absent() {
+    fn mc(json: &[u8]) -> plx_plex::plex::MediaContainer {
+        serde_json::from_slice::<plx_plex::plex::Envelope>(json)
+            .expect("parse")
+            .media_container
+    }
+    let int_body = mc(br#"{"MediaContainer":{"directPlayDecisionCode":3001,"directPlayDecisionText":"Not enough bandwidth for direct play of this item."}}"#);
+    assert_eq!(int_body.direct_play_decision_code, Some(3001));
+    assert_eq!(int_body.direct_play_decision_text, "Not enough bandwidth for direct play of this item.");
+
+    let str_body = mc(br#"{"MediaContainer":{"directPlayDecisionCode":"3000","directPlayDecisionText":"App cannot direct play this item."}}"#);
+    assert_eq!(str_body.direct_play_decision_code, Some(3000));
+    assert_eq!(str_body.direct_play_decision_text, "App cannot direct play this item.");
+
+    let absent = mc(br#"{"MediaContainer":{"generalDecisionCode":1000}}"#);
+    assert_eq!(absent.direct_play_decision_code, None);
+    assert_eq!(absent.direct_play_decision_text, "");
+}
+
