@@ -5,7 +5,7 @@
 > and its branches (`release/v0.6`, `feature-trailers`) and tags (`v0.6.x`) are PlxNative's. FinNative
 > shares the player it describes, so it applies here too. FinNative's own reports are at
 > [tiper/fin-native](https://github.com/tiper/fin-native/issues). For what a FinNative user can't do
-> yet, see the README's [What doesn't work yet](../README.md#what-doesnt-work-yet).
+> yet, see the README's [What doesn't work yet](../.github/README.md#what-doesnt-work-yet).
 
 This file exists because one already-fixed bug got re-investigated from scratch on 2026-09-14: a
 real device session, a Ghidra decompilation of three LG libraries, and a written conclusion that a

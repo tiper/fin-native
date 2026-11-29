@@ -7,7 +7,7 @@ This page is about what to do when something doesn't work.
 
 FinNative needs **webOS 4.0 or newer**. Older firmware can't start it, so the tile just does
 nothing when you select it. See [Will it work on my
-television?](../README.md#will-it-work-on-my-television) for the full picture, including sets
+television?](../.github/README.md#will-it-work-on-my-television) for the full picture, including sets
 that start but hit a specific known problem.
 
 ## Developer Mode removed the app
@@ -59,7 +59,7 @@ whole file instead, which FinNative refuses, so seeking or resuming can fail the
 This is a specific problem on Realtek **k5lp/k3lp** sets: LG's Developer Mode sandbox on some of
 these sets withholds a device (`/dev/rtkmem`) that native video decoding needs. FinNative detects
 this and reports it instead of crashing. See the [Known
-issues](../README.md#known-issues) table for which sets are affected.
+issues](../.github/README.md#known-issues) table for which sets are affected.
 
 On a **rooted TV with Homebrew Channel**, the failure screen offers **Repair**, which asks
 Homebrew Channel's elevated service to patch the sandbox. Read the [full repair procedure and its

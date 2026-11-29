@@ -6,7 +6,7 @@ FinNative is an unofficial, open-source Jellyfin app for LG webOS TVs, built on 
 
 You will need:
 
-- an LG TV running **webOS 4.0 or newer**; check the [compatibility notes](../README.md#will-it-work-on-my-television), since only one model has played video with FinNative so far;
+- an LG TV running **webOS 4.0 or newer**; check the [compatibility notes](../.github/README.md#will-it-work-on-my-television), since only one model has played video with FinNative so far;
 - a **Jellyfin server** and a user on it, with the server reachable from the TV;
 - a Mac, Windows PC, or Linux computer for the setup described here;
 - the TV and computer on the **same local network**.
