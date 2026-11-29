@@ -4,12 +4,27 @@
 //! carries no credential (the token travels in a header), and the image tag in it changes when the
 //! artwork does, so the whole request is the identity. A TMDB poster (a Filmography title the
 //! library does not hold) is an address whose path names its picture, so it is its own identity.
+//!
+//! Upstream's `poster.rs` names this module at two seams only: [`classify`] in place of
+//! `imgcache::classify`, and [`survives_grant`] beside the slot lookup's grant check.
 
 use plx_os::imgcache::{classify_baked, DiskKey};
 
 const KIND: &str = "alt-image";
 
-pub(super) fn disk_key(namespace: &str, built_key: &str) -> Option<DiskKey> {
+/// The disk-cache identity of `built_key`: upstream's own (`imgcache::classify`, a Plex transcode)
+/// first, else an alternative backend's image request.
+pub(super) fn classify(namespace: &str, built_key: &str) -> Option<DiskKey> {
+    plx_os::imgcache::classify(namespace, built_key).or_else(|| disk_key(namespace, built_key))
+}
+
+/// A Jellyfin user's picture (`/Users/<id>/Images/Primary`) belongs to no grant: the roster shows
+/// every profile's tile, and a switch's revocation must not blank them while the new one loads.
+pub(super) fn survives_grant(key: &str) -> bool {
+    plx_plex::plex::backend::active().is_some_and(|b| b.art_outlives_grant(key))
+}
+
+fn disk_key(namespace: &str, built_key: &str) -> Option<DiskKey> {
     if !plx_plex::plex::alt_installed() {
         return None;
     }
@@ -41,6 +56,14 @@ mod tests {
         assert_ne!(a, key_of(NS, "/Items/i1/Images/Primary?quality=90&tag=t2&fillWidth=300"), "new tag");
         assert_ne!(a, key_of(NS, "/Items/i1/Images/Primary?quality=90&tag=t1&fillWidth=600"), "new size");
         assert_ne!(a, key_of("machine:other", "/Items/i1/Images/Primary?quality=90&tag=t1&fillWidth=300"));
+    }
+
+    /// A Plex transcode keeps upstream's own identity, whatever backend is installed.
+    #[test]
+    fn a_plex_transcode_keeps_upstreams_identity() {
+        let plex = "/photo/:/transcode?width=300&height=450&url=%2Flibrary%2Fmetadata%2F1%2Fthumb%2F2";
+        assert!(plx_os::imgcache::classify(NS, plex).is_some(), "premise: upstream keys it");
+        assert_eq!(classify(NS, plex), plx_os::imgcache::classify(NS, plex));
     }
 
     #[test]
