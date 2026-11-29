@@ -1,3 +1,5 @@
+name: Compatibility report
+description: Report which LG TVs, webOS versions and FinNative features work.
 title: "Works on "
 body:
   - type: markdown
@@ -73,5 +75,5 @@ body:
     attributes:
       label: Before you submit
       options:
-        - label: I have not pasted a Jellyfin password, access token or server address into this discussion.
+        - label: I have not pasted a Jellyfin password, access token or server address into this issue.
           required: true

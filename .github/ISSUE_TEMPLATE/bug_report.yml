@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        This form is for something that is **broken**. If FinNative works on your TV, please [tell us in Discussions](https://github.com/tiper/fin-native/discussions/new?category=compatibility) instead; those reports tell other owners which sets it runs on.
+        This form is for something that is **broken**. If FinNative works on your TV, please [submit a compatibility report](https://github.com/tiper/fin-native/issues/new?template=compatibility.yml) instead; those reports tell other owners which sets it runs on.
   - type: input
     id: tv-model
     attributes:
