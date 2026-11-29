@@ -47,6 +47,8 @@ use plx_ui::Rect;
 /// What the highlighted row does on OK.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
+    /// FinNative: sign another user in beside the saved ones ([`plx_plex::plex::can_add_users`]).
+    AddUser,
     ChangeProfile,
     SignIn,
     SignOut,
@@ -64,8 +66,6 @@ pub enum Action {
     /// (`docs/lab-diagnostics.md` §7). Never offered in any other build —
     /// [`plx_os::labcfg::menu_row_enabled`] is `false` at compile time.
     SendDiagnostics,
-    /// FinNative: sign another user in beside the saved ones ([`plx_plex::plex::can_add_users`]).
-    AddUser,
 }
 
 /// A row's identity IS its action. Its focus key is hand-assigned, never the enum's discriminant,
@@ -73,22 +73,22 @@ pub enum Action {
 impl FormId for Action {
     fn key(&self) -> RowKey {
         RowKey(match self {
+            Action::AddUser => 6,
             Action::ChangeProfile => 1,
             Action::SignIn => 2,
             Action::SignOut => 3,
             Action::Settings => 4,
             Action::SendDiagnostics => 5,
-            Action::AddUser => 6,
         })
     }
     fn a11y(&self) -> Option<&'static str> {
         Some(match self {
+            Action::AddUser => "add_user",
             Action::ChangeProfile => "change_profile",
             Action::SignIn => "sign_in",
             Action::SignOut => "sign_out",
             Action::Settings => "settings",
             Action::SendDiagnostics => "send_diagnostics",
-            Action::AddUser => "add_user",
         })
     }
 }
@@ -174,12 +174,12 @@ fn chip_text(name: Option<&str>, signed_in: bool) -> String {
 
 fn label(a: Action) -> &'static str {
     match a {
+        Action::AddUser => plx_os::i18n::msg::settings_account_add_user(),
         Action::ChangeProfile => plx_os::i18n::msg::settings_account_change_profile(),
         Action::SignIn => plx_os::i18n::msg::settings_account_sign_in(),
         Action::SignOut => plx_os::i18n::msg::settings_account_sign_out(),
         Action::Settings => plx_os::i18n::msg::settings_account_settings(),
         Action::SendDiagnostics => plx_os::i18n::msg::settings_account_diagnostics(),
-        Action::AddUser => plx_os::i18n::msg::settings_account_add_user(),
     }
 }
 
@@ -209,12 +209,13 @@ fn account_form(inputs: &AccountInputs) -> (String, Form<Action, Action, Infalli
         (Action::ChangeProfile, signed_in && inputs.can_switch),
         (Action::SignIn, !signed_in),
         (Action::Settings, true),
-        (Action::AddUser, inputs.add_user),
         (Action::SendDiagnostics, inputs.lab),
     ];
     for (action, offered) in rows {
         sec = sec.item_if(offered, action, RowKind::Button, action, action_row(action));
     }
+    // FinNative's *Add user* follows them, and leads to the sign-in (`tests/finnative_tests.rs`).
+    sec = sec.item_if(inputs.add_user, Action::AddUser, RowKind::Button, Action::AddUser, Row::new(label(Action::AddUser)).chevron(true));
     if signed_in {
         sec = sec.separator().item(Action::SignOut, RowKind::Button, Action::SignOut, action_row(Action::SignOut));
     }
@@ -228,7 +229,7 @@ fn account_form(inputs: &AccountInputs) -> (String, Form<Action, Action, Infalli
 /// anyone out.
 fn action_row(a: Action) -> Row {
     Row::new(label(a))
-        .chevron(matches!(a, Action::ChangeProfile | Action::SignIn | Action::Settings | Action::AddUser))
+        .chevron(matches!(a, Action::ChangeProfile | Action::SignIn | Action::Settings))
         .destructive(matches!(a, Action::SignOut))
 }
 
@@ -321,13 +322,13 @@ impl AccountMenuScreen {
                 // reaches `crate::lab`. None of them is expressible as a `Fx::Nav`, which is why they are
                 // requests rather than effects a screen performs itself (§2.1, §14).
                 let req = match act {
+                    // FinNative: a sign-in keeps the saved session; the owner lays the new user beside it.
+                    Action::AddUser => LoopReq::AccountSignIn,
                     Action::ChangeProfile => LoopReq::AccountChangeProfile,
                     Action::SignIn => LoopReq::AccountSignIn,
                     Action::SignOut => LoopReq::AccountSignOut,
                     Action::Settings => LoopReq::OpenSettings(crate::registry::SettingsPage::Root),
                     Action::SendDiagnostics => LoopReq::AccountSendDiagnostics,
-                    // A sign-in keeps the saved session: the owner lays the new user beside it.
-                    Action::AddUser => LoopReq::AccountSignIn,
                 };
                 fx.push(Fx::App(AppFx::Loop(req)));
                 fx.push(Fx::Nav(NavOp::Dismiss(self.entry)));
@@ -1083,7 +1084,6 @@ impl AuthLike for MenuHost {
             (AccountInputs::of(&s.account(None), false), "signed in"),
             (AccountInputs::of(&s.account(None), true), "roster refused"),
             (AccountInputs { lab: true, ..AccountInputs::of(&s.account(None), false) }, "lab build"),
-            (AccountInputs { add_user: true, ..AccountInputs::of(&s.account(None), false) }, "add user"),
         ] {
             let mut t = FormTable::<Action, Action, Infallible>::new(crate::registry::BAND);
             t.set(account_form(&inputs).1, None);
@@ -1093,18 +1093,6 @@ impl AuthLike for MenuHost {
             assert!(t.id_at(n - 3).is_some(), "{why}: and the rows it closes sit above that");
         }
         assert!(!rows_of(&Session::default().account(None), false).contains(&Action::SignOut));
-    }
-
-    /// FinNative's *Add user* goes after Settings, among the rows that lead somewhere, and is
-    /// offered only signed in; on Plex (no alternative backend installed) it never is.
-    #[test]
-    fn add_user_is_a_row_that_leads_somewhere_and_only_signed_in() {
-        let s = local(Session { account_token: "acct".into(), ..Default::default() });
-        assert!(!rows_of(&s.account(None), false).contains(&Action::AddUser), "no backend, no row");
-        let inputs = AccountInputs { add_user: true, ..AccountInputs::of(&s.account(None), false) };
-        assert_eq!(ids(account_form(&inputs).1), [Action::ChangeProfile, Action::Settings, Action::AddUser, Action::SignOut]);
-        let row = action_row(Action::AddUser);
-        assert!(row.ticon.is_some() && !row.destructive, "it leads to the sign-in, and ends nothing");
     }
 
     /// Reordering the form moves no focus key and no behaviour: two forms that differ only in the
@@ -1174,6 +1162,9 @@ impl AuthLike for MenuHost {
         }
         plx_ui::table::assert_no_fit_failures(&out);
     }
+
+    /// FinNative's *Add user* row.
+    mod finnative_tests;
 }
 
 #[cfg(test)]

@@ -924,12 +924,6 @@ fn settled_failed(srv: ServerId, key_s: &str) -> bool {
     slot_failed || (baked_prefix(key_s) && miss::known(srv, key_s, miss::Currency::live(srv)))
 }
 
-/// A Jellyfin user's picture (`/Users/<id>/Images/Primary`) belongs to no grant: the roster shows
-/// every profile's tile, and a switch's revocation must not blank them while the new one loads.
-fn survives_grant(key: &str) -> bool {
-    plx_plex::plex::backend::active().is_some_and(|b| b.art_outlives_grant(key))
-}
-
 /// The slot a miss claims, as a PURE function of what the store looks like: the first EMPTY, else
 /// the least-recently-used SETTLED (`P_READY`/`P_EVICTED`/`P_FAILED`/`P_RETRY`) slot no draw has
 /// touched for [`WANT_STALE_FRAMES`] frames, else the oldest stale request, else `None` —
@@ -1136,10 +1130,7 @@ fn lookup_art(srv: ServerId, key_s: &str, touch: Touch, derive: Option<Derive>) 
     // key's `X-Plex-Token`) but not the art — the owner's "every poster blinks when the server is
     // reached" (imgtrace `cause=key_changed`, 2026-09-30).
     for i in 0..PT_CAP {
-        if g.slots[i].cache_gen == cache_gen
-            && g.slots[i].derive == derive
-            && same_art(&g.slots[i], srv, key_s.as_bytes())
-            && (g.slots[i].grant_epoch == grant_epoch || survives_grant(key_s)) {
+        if g.slots[i].cache_gen == cache_gen && (g.slots[i].grant_epoch == grant_epoch || alt_key::survives_grant(key_s)) && g.slots[i].derive == derive && same_art(&g.slots[i], srv, key_s.as_bytes()) {
             // Same identity, refreshed credential: carry the fresh request so any later fetch of
             // this slot (a re-arm after eviction, a retry) dials with the grant now in force.
             let key_changed = key_bytes(&g.slots[i]) != key_s.as_bytes();
@@ -1883,8 +1874,7 @@ fn load_art<T>(
     let disk = if crate::dev::scenarios::imagecache_bypass_armed() {
         None
     } else {
-        let ns = disk_namespace(client);
-        plx_os::imgcache::classify(&ns, key_s).or_else(|| alt_key::disk_key(&ns, key_s))
+        alt_key::classify(&disk_namespace(client), key_s)
     };
     if let Some(k) = &disk {
         if let Some(cached) = plx_os::imgcache::read_at(cache_gen, k) {

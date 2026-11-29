@@ -989,6 +989,9 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
     // The empty-rk guard the head of this function used to carry is the SURFACE's now
     // (`ItemMenuScreen::activate`): a row with no target never becomes a request at all.
     match act {
+        // FinNative's favourite mark: flipped at once, written on a worker, flipped back if the
+        // server refuses (`plx_plex::plex::set_favorite_mark`).
+        Action::Fin(fin) => { let (rk, on) = fin.favorite_write(); plx_plex::plex::set_favorite_mark(rk, on) }
         Action::GoToItem(rk) => {
             let _ = from_home; // see the note below `apply_item_action`
             super::bridge::open_detail(pages, bridge, sid, &rk, None, None);
@@ -1052,10 +1055,6 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
             });
             super::bridge::execute_endpoint_outcomes(pages, outcome.endpoints);
         }
-        // The favourite mark: flipped at once, written on a worker, flipped back if the server
-        // refuses (`plx_plex::plex::set_favorite_mark`). Only offered where the server keeps them.
-        Action::Favorite(rk) => plx_plex::plex::set_favorite_mark(&rk, true),
-        Action::Unfavorite(rk) => plx_plex::plex::set_favorite_mark(&rk, false),
         Action::RemoveFromDeck(rk) => {
             // A HIDE, not a reset: the server keeps the item's `viewOffset`, so the card leaves
             // the shelf while the resume point survives and playing it again picks up where it

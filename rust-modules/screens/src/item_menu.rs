@@ -69,6 +69,8 @@
 pub mod hold;
 /// The Watchlist rows of the card / episode / season menus and the Catalog menu's membership row.
 pub mod watchlist;
+/// FinNative's own rows (the favourite mark): everything but the seams below.
+pub mod finnative;
 
 use std::borrow::Cow;
 use std::os::raw::c_int;
@@ -100,6 +102,8 @@ use plx_ui::Rect;
 /// here is an index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// A FinNative row's action ([`finnative::FinAction`]).
+    Fin(finnative::FinAction),
     /// open this leaf's own detail page (an episode's page, a movie's page)
     GoToItem(String),
     /// open the SHOW page with that season selected (`season <= 0` = no season to select)
@@ -157,11 +161,6 @@ pub enum Action {
     /// position: it is resolved against the item when it is played
     /// (`plx_plex::plex::Metadata::media_version`).
     SelectVersion { rk: String, media: plx_plex::plex::MediaId },
-    /// make this item one of the user's favourites — only where the server keeps them
-    /// (`plx_plex::plex::favorite_mark`)
-    Favorite(String),
-    /// take it off them — the twin of [`Action::Favorite`]
-    Unfavorite(String),
 }
 
 impl Action {
@@ -191,6 +190,7 @@ impl Action {
     /// The ratingKey this action acts on.
     pub fn rk(&self) -> &str {
         match self {
+            Action::Fin(fin) => fin.rk(),
             Action::GoToItem(rk)
             | Action::GoToShow(rk, _)
             | Action::MarkWatched(rk)
@@ -202,7 +202,6 @@ impl Action {
             | Action::WatchlistRemove(rk)
             | Action::ChooseVersion(rk) => rk,
             Action::SelectVersion { rk, .. } => rk,
-            Action::Favorite(rk) | Action::Unfavorite(rk) => rk,
             Action::PlayTrailer { rk, .. } => rk,
             // No ratingKey: the subject is a catalog id, or (a hero control) the page that opened the menu.
             Action::WatchlistAdd { .. } | Action::Hero(_) | Action::Pick(_) => "",
@@ -212,6 +211,7 @@ impl Action {
     fn write(&self, c: &mut Canon) {
         // The tags are the recorded shape's (`SHAPE`); 0 was the retired `None` sentinel.
         let tag = match self {
+            Action::Fin(fin) => fin.tag(),
             Action::GoToItem(_) => 1,
             Action::GoToShow(..) => 2,
             Action::MarkWatched(_) => 3,
@@ -228,9 +228,6 @@ impl Action {
             Action::SelectVersion { .. } => 13,
             Action::Hero(_) => 14,
             Action::Pick(_) => 15,
-            // FinNative's own tags follow upstream's last one.
-            Action::Favorite(_) => 16,
-            Action::Unfavorite(_) => 17,
         };
         c.u32(tag).str(self.rk());
         if let Action::WatchlistAdd { hex } = self {
@@ -280,6 +277,8 @@ pub fn has_actions(m: &PmsMovie) -> bool {
 /// its action, so a row cannot exist without one and a press cannot perform its neighbour's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ItemRow {
+    /// A FinNative row ([`finnative::FinRow`]).
+    Fin(finnative::FinRow),
     GoToItem,
     GoToShow,
     MarkWatched,
@@ -300,8 +299,6 @@ pub enum ItemRow {
     Hero(HeroCtl),
     /// One version on the Play Version page, by its position in the list captured at open.
     Version(u16),
-    Favorite,
-    Unfavorite,
     /// A row of the Audio & Subtitles pages, by its identity there ([`PickRow`]).
     Pick(PickRow),
 }
@@ -319,6 +316,7 @@ impl ItemRow {
     /// number. A `ItemRow::Version` is named by its position instead (`itemmenu.version.<n>`).
     fn a11y_name(self) -> &'static str {
         match self {
+            ItemRow::Fin(fin) => fin.a11y_name(),
             ItemRow::GoToItem => "go_to_item",
             ItemRow::GoToShow => "go_to_show",
             ItemRow::MarkWatched => "mark_watched",
@@ -334,8 +332,6 @@ impl ItemRow {
             // Named by its control in `a11y` (`itemmenu.hero.<ctl>`), which reads the control itself.
             ItemRow::Hero(_) => "hero",
             ItemRow::Version(_) => "version",
-            ItemRow::Favorite => "favorite",
-            ItemRow::Unfavorite => "unfavorite",
             ItemRow::Pick(_) => "pick",
         }
     }
@@ -344,6 +340,7 @@ impl ItemRow {
 impl FormId for ItemRow {
     fn key(&self) -> RowKey {
         RowKey(match self {
+            ItemRow::Fin(fin) => fin.key().0,
             ItemRow::GoToItem => 1,
             ItemRow::GoToShow => 2,
             ItemRow::MarkWatched => 3,
@@ -358,8 +355,6 @@ impl FormId for ItemRow {
             ItemRow::PlayVersion => 12,
             ItemRow::Hero(ctl) => HERO_KEY_BASE + ctl.elem(),
             ItemRow::Version(n) => VERSION_KEY_BASE + u32::from(*n),
-            ItemRow::Favorite => 14,
-            ItemRow::Unfavorite => 15,
             ItemRow::Pick(row) => PICK_KEY_BASE + row.key().0,
         })
     }
@@ -504,25 +499,7 @@ fn build_card(
         &m.title,
     );
 
-    // ---- the favourite mark, on a movie, show or episode, where the server keeps favourites ----
-    // One row, stating the outcome of its press (the mark it would set), like the watch rows.
-    if let Some(marked) = plx_plex::plex::favorite_mark(&m.rk).filter(|_| matches!(m.kind, 0 | 1 | 3)) {
-        sec = if marked {
-            sec.item(
-                ItemRow::Unfavorite,
-                RowKind::Button,
-                Action::Unfavorite(m.rk.clone()),
-                Row::new(plx_os::i18n::msg::browse_jf_favorite_remove()).licon(Icon::HeartFill),
-            )
-        } else {
-            sec.item(
-                ItemRow::Favorite,
-                RowKind::Button,
-                Action::Favorite(m.rk.clone()),
-                Row::new(plx_os::i18n::msg::browse_jf_favorite_add()).licon(Icon::Heart),
-            )
-        };
-    }
+    sec = finnative::favorite_row(sec, m, plx_plex::plex::favorite_mark(&m.rk));
 
     // ---- and, only on a Continue Watching card, the row that takes it off the deck ----
     // Gated on the SHELF, not on the item: the action is meaningless anywhere else (nothing to
