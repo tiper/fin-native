@@ -16,7 +16,7 @@ the right value is derivable, writes it:
       brand swapped, whose upstream text changed in the merge: re-derived from the new text
   for a human (listed, never written)
     - FinNative-only keys (English overlay) missing in another language, and hand-worded entries
-      (English overlay differs from upstream by more than the swaps) a new language needs
+      (English overlay differs from upstream by more than the swaps) another language needs
     - an overlay entry whose upstream text changed in the merge and that is not a plain brand swap
     - an overlay key nothing declares (not upstream's, not a FinNative-only English key)
 
@@ -101,6 +101,9 @@ def run(repo, cfg, base, write, limit, server_swap=False):
     drops = {t: [] for t in tags}  # tag -> [(file, key)] to delete
     notes = {'derived': [], 'review': [], 'human': []}
 
+    def fork_only(t, f, k, oe):
+        notes['human'].append(f'{t} {f} {k}: FinNative-only key has no {t} text (English: {str(text_of(oe))[:60]!r})')
+
     def add(t, f, k, entry, kind, why):
         adds[t].setdefault(f, {})[k] = entry
         notes[kind].append(f'{t} {f} {k}: {why}')
@@ -117,7 +120,7 @@ def run(repo, cfg, base, write, limit, server_swap=False):
             # a language upstream added: no overlay directory at all
             for k, (f, oe) in en_over.items():
                 if k not in up[t]:
-                    notes['human'].append(f'{t} {f} {k}: FinNative-only key has no {t} text (English: {str(text_of(oe))[:60]!r})')
+                    fork_only(t, f, k, oe)
                     continue
                 uf, ue = up[t][k]
                 ut, en_ut, ot = text_of(ue), text_of(up['en'][k][1]), text_of(oe)
@@ -133,9 +136,14 @@ def run(repo, cfg, base, write, limit, server_swap=False):
                 else:
                     notes['human'].append(f'{t} {uf} {k}: hand-worded in English ({ot[:70]!r})')
         for k, (f, ue) in up[t].items():
-            # a new language takes the English overlay's keys from the loop above, never a plain swap
-            if k in ovf[t] or (not ov[t] and k in en_over) or not any(names(text_of(ue), w) for w in cfg['brand']):
+            if k in ovf[t] or not any(names(text_of(ue), w) for w in cfg['brand']):
                 continue
+            if k in en_over:
+                if not ov[t]:
+                    continue  # a new language took the English overlay's keys in the loop above
+                if k in up['en'] and swap(text_of(up['en'][k][1]), brand) != text_of(en_over[k][1]):
+                    notes['human'].append(f'{t} {f} {k}: hand-worded in English, needs its own {t} wording')
+                    continue
             add(t, f, k, derived(t, k, swap(text_of(ue), brand)), 'derived', 'brand swap')
         for k, (f, oe) in ovf[t].items():
             ot = text_of(oe)
@@ -160,7 +168,7 @@ def run(repo, cfg, base, write, limit, server_swap=False):
         if ov[t]:
             for k, (f, oe) in en_over.items():
                 if k not in up['en'] and k not in ovf[t] and k not in up[t]:
-                    notes['human'].append(f'{t} {f} {k}: FinNative-only key has no {t} text (English: {str(text_of(oe))[:60]!r})')
+                    fork_only(t, f, k, oe)
 
     pending = sum(len(v) for a in adds.values() for v in a.values()) + sum(len(v) for v in drops.values())
     if write:

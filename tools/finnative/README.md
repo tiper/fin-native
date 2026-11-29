@@ -89,7 +89,8 @@ python3 tools/finnative/rename-fork-paths.py --crate plx_platform=plx_os --modul
 
 `--crate` rewrites the identifier (whole words), `--module` the directory in `path =` lines and
 workflow filters, `--layer` the layer name in backticks on a line that names another layer. It names
-the leftovers (tracked files outside the list that still carry the old name) and exits 3: add them to
+the leftovers (tracked files outside the list that still carry the old name, apart from
+`ignore_leftovers`: `Cargo.lock` and `docs/`, which you `git grep` by hand) and exits 3: add them to
 `fork-owned.json` or pass `--all`. It never touches `Cargo.lock`; cargo regenerates it. Prose that says
 the old name without backticks stays manual.
 

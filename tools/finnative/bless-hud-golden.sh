@@ -15,4 +15,4 @@ cd "$(dirname "$0")/../.."
 export PATH="$HOME/.cargo/bin:$PATH"
 PLX_BLESS_FAILURE_GOLDEN=1 make test-crate C=plx_appkit T=failure_readout_is_pinned
 make test-crate C=plx_appkit T=failure_readout_is_pinned
-git diff --stat -- 'rust-modules/appkit/src/player_hud/*.golden' || true
+git diff --stat -- 'rust-modules/appkit/src/player_hud/*.golden'

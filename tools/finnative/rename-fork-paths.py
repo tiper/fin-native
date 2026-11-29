@@ -14,7 +14,9 @@ names the old crate. This rewrites them: the files listed in fork-owned.json (`o
 
 Always run it with --dry-run --diff first: it prints each file and the lines it would change. Then it names
 the LEFTOVERS: tracked files outside the list that still carry the old name (a new FinNative file, a
-doc), which it never rewrites on its own; add them to fork-owned.json, or --all to rewrite them too.
+README), which it never rewrites on its own; add them to fork-owned.json, or --all to rewrite them too.
+Paths under fork-owned.json's ignore_leftovers (Cargo.lock, docs/) are neither listed nor rewritten:
+`git grep` docs/ for the old name by hand.
 Cargo.lock is never touched: cargo regenerates it (the merge's existing lock step).
 
 usage: rename-fork-paths.py --crate OLD=NEW [--module OLD=NEW] [--layer OLD=NEW] [--repo DIR]
@@ -45,7 +47,7 @@ def tracked(root):
     if out.returncode:
         print(f'git ls-files: {out.stderr.strip()}', file=sys.stderr)
         sys.exit(2)
-    return [p for p in out.stdout.split('\0') if p]
+    return [p for p in out.stdout.split('\0') if p and not (root / p).is_symlink()]  # a link is read through its target
 
 
 def select(files, patterns):

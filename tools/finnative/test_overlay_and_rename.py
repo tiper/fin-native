@@ -86,6 +86,15 @@ class LocaleOverlay(unittest.TestCase):
         self.assertFalse((Path(d) / 'locales-finnative/hr/a.json').exists())
         self.assertEqual(quiet(lo.run, lo.Repo(d), CFG, None, True, 0), 3)  # still for a human on the next run
 
+    def test_existing_language_never_brand_swaps_a_hand_worded_entry(self):
+        d = self.tree()
+        put(d, 'locales/en/a.json', {'a.about': en('PlxNative by its author')})
+        put(d, 'locales/de/a.json', {'a.about': 'PlxNative von seinem Autor'})
+        put(d, 'locales-finnative/en/a.json', {'a.about': en('FinNative, built on PlxNative by its author')})
+        put(d, 'locales-finnative/de/a.json', {'a.other': 'x'})
+        self.assertEqual(quiet(lo.run, lo.Repo(d), CFG, None, True, 0), 3)
+        self.assertNotIn('a.about', json.loads((Path(d) / 'locales-finnative/de/a.json').read_text()))
+
     def test_fork_only_key_missing_in_a_language_is_for_a_human(self):
         d = self.tree()
         put(d, 'locales/en/a.json', {})
