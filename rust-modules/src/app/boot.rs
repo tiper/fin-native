@@ -167,10 +167,7 @@ mod panic_log_tests {
 ///   telemetry/consent legacy-file sweep a durable sign-out runs. It is installed on every platform:
 ///   the sweep retires files only where the storage helper owns them; unset, `plex` reads it as retired.
 pub(crate) fn install_plex_seams() {
-    // FinNative: every hooked `Client` call is answered by the Jellyfin backend. Not in unit
-    // tests, which drive the Plex paths against their own fakes.
-    #[cfg(not(test))]
-    plx_jellyfin::jellyfin::backend::install();
+    super::finnative::install_backend();
     plx_plex::plex::session::install_auto_quality_ready(plx_media::route::auto_quality_ready);
     plx_plex::plex::session::install_account_clear_cleanup(plx_telemetry::telemetry::cleanup_after_account_clear);
 }
@@ -1098,8 +1095,7 @@ pub(crate) unsafe fn construct(
     if !controlled {
         (platform.media.early_init)(&mt); // every backend set: the platform's boot facts (webOS: the plane owner's)
         plx_media_codecs::ffi::boot(); // Codec resource boot; controlled Home cannot invoke ABI probes.
-        #[cfg(feature = "play-feed")]
-        plx_play_feed::publish_audio_converter(); // FinNative: "Convert audio: on the TV" needs the loaded FFmpeg's components
+        super::finnative::after_codec_boot();
     }
                        // dev: /tmp/plxnative-logintest validates the plex.tv account path end-to-end on the device — a
                        // real typed create_pin() through the libcurl transport + DTO deserialize. Logs only the

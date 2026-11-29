@@ -25,8 +25,7 @@ use plx_ui::{theme, Rect};
 pub const MAX_CTLS: usize = 10;
 
 /// How many of the row's controls are discs that unfurl to a verb on focus: Restart, Trailer, the
-/// watch toggle, Play Version, Go to Show and Audio & Subtitles (the bookmark disc and the favourite
-/// face never unfurl).
+/// watch toggle, Play Version, Go to Show and Audio & Subtitles (the bookmark disc never unfurls).
 pub const DISCS: usize = 6;
 
 /// The Play/Resume pill's minimum width: a pathologically short label still gets a pill.

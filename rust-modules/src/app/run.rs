@@ -890,13 +890,6 @@ pub(crate) fn rig_clear_opaque_region(shell: &dyn Shell) {
     shell.clear_opaque_region();
 }
 
-/// Whether a `devtools` build paints the frame-rate counter in the top-right corner. Off in
-/// FinNative: its debug build is the one its owner watches, and the number is a distraction there.
-/// The counter is still compiled and fed (`make check` builds it, the heartbeat's `fps=` is
-/// unchanged); set this to `true` to see it again.
-#[cfg(feature = "devtools")]
-const PAINT_FPS_COUNTER: bool = false;
-
 /// One idle iteration's font-warming slice: a key pressed during it waits at most this long more
 /// than the idle poll already makes it wait.
 const FONT_WARM_SLICE_US: u64 = 2_000;
@@ -1093,8 +1086,7 @@ pub(crate) unsafe fn ingest(app: &mut App, fr: &mut Frame) {
         if let Some(r) = app.remote.as_mut() {
             r.drain(|tok| toks.push(tok.to_string()));
         }
-        // Keys pressed from another device (a phone app's remote) go the FIFO's way.
-        toks.extend(plx_plex::plex::take_remote_keys());
+        super::finnative::remote_keys(&mut toks);
         for tok in toks {
             if !supplied { let _ = ingress_token(app, fr, &tok); }
         }
@@ -1207,17 +1199,10 @@ pub(crate) fn pin_headless_hud(app: &mut App, now: u32, tab: Option<i32>) {
         plx_screens::registry::AppMsg::PlayerPinHud { now, duration_ms: HUD_HEADLESS_MS, tab });
 }
 
-/// Typed text, delivered to the top page. A [`TextEntry::Secret`](plx_ui::screen::TextEntry::Secret)
-/// field's text is never written to the input recording: the recording is refused instead, the
-/// way an effect carrying account credentials is, so no capture ever holds a password.
 fn ingest_text(app: &mut App, text: &str, panel: bool, source: plx_machine::machine::Source) {
     if text.is_empty() { return; }
     let at = plx_machine::machine::Tick { ms: clock::now(), dt_us: 0 };
-    if super::bridge::text_entry(&app.pages) == plx_ui::screen::TextEntry::Secret {
-        app.rec.refuse("secret text input");
-    } else {
-        app.rec.input(super::recorder::enc_text(text, panel, at, source));
-    }
+    super::finnative::record_text(&mut app.rec, &app.pages, text, panel, at, source);
     app.inputs.extend(text_inputs(text, panel, at, source));
     app.last_input = at.ms;
     app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
@@ -2575,15 +2560,7 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
             app.runtime.bridge(&mut app.bridge).browse_run(plx_data::stores::browse::BrowseCmd::HubsInvalidateAll);
             log("home: hubs refresh queued after playback");
         }
-        // A favourite the server just took or dropped: Home's Favorites shelf is the server's
-        // listing, so it is re-read rather than edited (`plx_plex::plex::take_favorite_landed`).
-        if plx_plex::plex::take_favorite_landed() {
-            super::bridge::execute_endpoint_outcomes(
-                &mut app.pages,
-                app.runtime.bridge(&mut app.bridge).hubs_run(plx_data::stores::hubs::HubsCmd::RefetchHubs).endpoints,
-            );
-            log("home: hubs refresh queued after a favourite changed");
-        }
+        super::finnative::refetch_after_favourite(app);
         // The return hold ends when the refetch it waits for has SETTLED for the played item's
         // source: issued (the owed flag is spent) and that source's read taken, whether it brought
         // a catalog or failed (a failure keeps the content and moves no generation, so the
@@ -2879,15 +2856,7 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
                 super::bridge::nav_root(pages, AppArg::Login);
             }
             plx_screens::registry::LoopReq::AccountSignOut => {
-                // Signing out ends the seated user's session alone; the others stay saved and
-                // *Change profile* opens on them. The last user is a full sign-out.
-                let others = plx_plex::plex::session::peek().others_saved();
-                super::bridge::execute_session_command(pages, plx_session::auth::SessionCmd::SignOutUser);
-                if others {
-                    super::bridge::switch_profile(pages);
-                } else {
-                    super::bridge::nav_root(pages, AppArg::Login);
-                }
+                super::finnative::sign_out(pages);
             }
             // The host route does NOT move: Settings is a surface presented over the same page,
             // and its Privacy, Legal and Favourite-libraries children are pages of that surface's
@@ -3523,12 +3492,8 @@ pub(crate) unsafe fn draw(app: &mut App, fr: &mut Frame) -> (i32, i32, i32, i32)
                         // are unaffected by whether the digits are painted.
                         // A supersampled simulator render (`surface::render_scale`) exists to be
                         // captured, so it leaves the diagnostic digits out of the picture.
-                        //
-                        // FinNative's debug build is also the one its owner watches on the TV,
-                        // so the counter is compiled and kept current but not painted unless
-                        // [`PAINT_FPS_COUNTER`] says so.
                         #[cfg(feature = "devtools")]
-                        if PAINT_FPS_COUNTER && plx_base::surface::render_scale() == 1 {
+                        if super::finnative::PAINT_FPS_COUNTER && plx_base::surface::render_scale() == 1 {
                             let fps_col = if *buffer_flip_count < 30 {
                                 plx_ui::theme::DIAG_FLIP_A
                             } else {
