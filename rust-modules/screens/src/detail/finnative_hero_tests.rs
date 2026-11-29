@@ -18,7 +18,8 @@ fn the_favourite_toggle_writes_names_its_item_and_has_its_own_words() {
     }
 }
 
-/// `no_driver_tests`' sweep over the rows PlxNative has, repeated over the rows with a favourite toggle,
+/// A copy of `no_driver_tests`' `only_the_controls_that_play_lose_their_stop_and_the_row_is_never_empty`
+/// sweep (keep the two in step at a merge), repeated over the rows with a favourite toggle,
 /// every rule of it: the row's stops, their order and span, the column lookup, the default stop (which
 /// never writes, so is never the toggle) and full-trailer mode.
 #[test]

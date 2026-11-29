@@ -97,7 +97,7 @@ fn favorite_add_label() -> &'static CStr { plx_os::i18n::msg::browse_jf_favorite
 fn favorite_remove_label() -> &'static CStr { plx_os::i18n::msg::browse_jf_favorite_remove_c() }
 /// The favourite toggle's two accessibility words, kept out of [`HeroCtl::a11y_name`]'s own table so the
 /// upstream tests that read that table back (`tests/test_a11y_tool.py`) see upstream's controls only;
-/// `finnative_hero_tests.rs` pins these two.
+/// `finnative_hero_tests.rs` pins these two. It goes when the toggle leaves `HeroSet`.
 const fn favorite_a11y_name(ctl: HeroCtl) -> &'static str {
     if matches!(ctl, HeroCtl::Favorite) { "favorite" } else { "unfavorite" }
 }
