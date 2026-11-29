@@ -81,6 +81,31 @@ class Reapply(unittest.TestCase):
         self.assertEqual(len(mcf.budgets(self.repo, over)), 1)
         self.assertEqual(json.loads(self.read('ci/build-budgets.json'))['budgets']['binary_bytes'], {'limit': 300})
 
+    def test_budget_missing_upstream_needs_a_human(self):
+        self.write('ci/build-budgets.json', json.dumps({'budgets': {'other': {'limit': 1}}}))
+        with self.assertRaises(mcf.Human):
+            mcf.budgets(self.repo, {'binary_bytes': {'limit': 2}})
+
+    def test_conflicted_generated_source_blocks(self):
+        def git(*a):
+            subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *a],
+                           check=True, capture_output=True)
+        src = self.repo / 'rust-modules/build_support/install_identities.rs'
+        src.parent.mkdir(parents=True)
+        self.write('ci/readonly_generated.py', "SOURCES = ['os/src/lib.rs', 'build_support/install_identities.rs']\n")
+        src.write_text('base\n')
+        git('init', '-q', '-b', 'main')
+        git('add', '-A')
+        git('commit', '-qm', 'base')
+        git('checkout', '-qb', 'up')
+        src.write_text('upstream\n')
+        git('commit', '-qam', 'up')
+        git('checkout', '-q', 'main')
+        src.write_text('fork\n')
+        git('commit', '-qam', 'fork')
+        subprocess.run(['git', '-C', str(self.repo), 'merge', '--no-commit', 'up'], capture_output=True)
+        self.assertEqual(mcf.unmerged_inputs(self.repo), ['rust-modules/build_support/install_identities.rs'])
+
     def test_outside_a_merge_exits_2(self):
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
         r = subprocess.run([sys.executable, str(HERE / 'merge-ci-files.py'), '--repo', str(self.repo)],

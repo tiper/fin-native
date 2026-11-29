@@ -40,14 +40,20 @@ def git(repo, *a, check=True):
     return r.stdout
 
 
+def generated_sources(repo):
+    """The rust-modules paths readonly_generated.py's SOURCES names, read from the incoming side's file."""
+    m = re.search(r'(?ms)^SOURCES = \[(.*?)\]', git(repo, 'show', 'MERGE_HEAD:ci/readonly_generated.py', check=False))
+    return {'rust-modules/' + s for s in re.findall(r"'([^']+)'", m.group(1))} if m else set()
+
+
 def unmerged_inputs(repo):
     """Unmerged paths that the certificates read; they must be resolved first."""
-    bad = set()
+    bad, sources = set(), generated_sources(repo)
     for line in git(repo, 'ls-files', '-u').splitlines():
         p = line.split('\t', 1)[1]
         if not p.startswith('rust-modules/'):
             continue
-        if (p.endswith(('Cargo.toml', 'Cargo.lock', 'lib.rs'))
+        if (p in sources or p.endswith(('Cargo.toml', 'Cargo.lock', 'lib.rs'))
                 or p.startswith(('rust-modules/.cargo/', 'rust-modules/os/', 'rust-modules/machine/'))):
             bad.add(p)
     return sorted(bad)
@@ -119,7 +125,9 @@ def budgets(repo, over):
     d = json.loads(path.read_text(encoding='utf-8'))
     notes = []
     for name, o in over.items():
-        b = d['budgets'][name]
+        b = d['budgets'].get(name)
+        if b is None:
+            raise Human(f'build-budgets.json: no budget {name} for the fork override; update fork-ci.json')
         if b['limit'] >= o['limit']:
             notes.append(f'budget {name}: upstream limit {b["limit"]:,} >= fork {o["limit"]:,}; upstream\'s kept, drop the override')
             continue
