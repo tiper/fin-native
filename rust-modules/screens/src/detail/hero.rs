@@ -124,7 +124,9 @@ pub fn face(ctl: HeroCtl) -> Option<(plx_ui::icons::Icon, &'static CStr)> {
 /// `ui/detail.rs::HeroCtl`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HeroCtl {
-    /// FinNative's own controls (`finnative_hero.rs`), present only where its server offers them.
+    /// FinNative's own controls (`finnative_hero.rs`), present only where its server offers them. They
+    /// write to the account, carry two words and answer [`HeroCtl::of_elem`] from the top of the range;
+    /// the docs below describe upstream's controls only.
     Fin(super::finnative_hero::FinCtl),
     /// the Play/Resume pill — always present, always first
     Play,
