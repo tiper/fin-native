@@ -1,0 +1,64 @@
+{
+  "_doc": "FinNative's part of the generated/pinned CI files. merge-ci-files.py takes upstream's version of each file, then reapplies exactly this. Edit here, never in the files.",
+  "keep_ours": [
+    "assets/logo-master.png",
+    "assets/splash-master.png",
+    "pkg/splash.png",
+    "pkg/icon.png",
+    "pkg/icon160.png",
+    "pkg/icon320.png",
+    "pkg/icon400.png",
+    "pkg/largeIcon.png",
+    "pkg/dev/icon.png",
+    "pkg/dev/largeIcon.png",
+    "pkg/nightly/icon.png",
+    "pkg/nightly/largeIcon.png"
+  ],
+  "budget_overrides": {
+    "binary_bytes": {
+      "limit": 21500000,
+      "measured": 21080896,
+      "measured_on": "2026-11-28",
+      "headroom": "2% (limit raised from 21,000,000 to 21,500,000 by the owner at the 2026-11-28 upstream merge: upstream Live TV Browse, the playback failure read-out and the menus on plx_ui::menu, on top of the Jellyfin backend crate; earlier raised from 20,000,000 to 21,000,000 at the 2026-11-26 merge)"
+    }
+  },
+  "module_layers": {
+    "new_sections": [
+      {
+        "before": "telemetry",
+        "text": "[jellyfin]\n# FinNative: the workspace crate `plx_jellyfin` (rust-modules/jellyfin/). The typed Jellyfin API and\n# its translation into the common item model, which is the Plex layer's (`plx_plex::plex::Metadata`\n# and friends), hence `plex` in `uses`. It answers the Plex layer's `Client` calls through the\n# `alt-backend` hook.\nuses = base machine os net plex\nmembers = jellyfin\n\n"
+      }
+    ],
+    "add_use": {
+      "after": "plex",
+      "token": "jellyfin",
+      "sections": [
+        "session",
+        "screens",
+        "app"
+      ]
+    }
+  },
+  "staticlib_test": {
+    "file": "ci/test_no_host_staticlib.py",
+    "inserts": [
+      {
+        "name": "LAYER_CRATES",
+        "after": "plx_plex",
+        "token": "plx_jellyfin"
+      },
+      {
+        "name": "WORKSPACE_FILES",
+        "after": "plex",
+        "token": "jellyfin"
+      }
+    ]
+  },
+  "reviewed_sources": [
+    {
+      "list": "I18N_SOURCES",
+      "file": "os/src/i18n/mod.rs",
+      "comment": "FinNative: only CONTRIBUTE_URL names the fork."
+    }
+  ]
+}
