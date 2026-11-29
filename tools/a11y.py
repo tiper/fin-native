@@ -174,8 +174,7 @@ def valid_subject(text):
 SUBJECT_BEARING = ("*.card.*", "detail.episodes.*", "detail.season.*", "filmography.row.*", "livetv.guide.*", "catalog.primary",
                    "home.hero.play", "home.hero.info", "home.hero.watchlist",
                    "detail.hero.play", "detail.hero.restart", "detail.hero.trailer", "detail.hero.mark_watched",
-                   "detail.hero.mark_unwatched", "detail.hero.watchlist", "detail.hero.favorite", "detail.hero.unfavorite",
-                   "itemmenu.*", "versions.row.*",
+                   "detail.hero.mark_unwatched", "detail.hero.watchlist", "itemmenu.*", "versions.row.*",
                    "player.control.previous", "player.control.next", "player.control.next_episode",
                    "player.control.from_beginning", "player.control.skip", "player.control.[0-9]*",
                    "player.section.*", "player.failure.try_again", "player.failure.play_automatically",
@@ -183,9 +182,15 @@ SUBJECT_BEARING = ("*.card.*", "detail.episodes.*", "detail.season.*", "filmogra
                    "menu.audio.*", "menu.sub.*", "menu.off", "menu.forced", "menu.hit.*")
 
 
+# FinNative's own ids that follow the same rule: the favourite toggle's two faces write to the server. Kept apart
+# so `SUBJECT_BEARING` stays PlxNative's list (tests/test_finnative_a11y.py pins these, and the shell copy's
+# second case line in tools/tv-session.sh).
+SUBJECT_BEARING_FINNATIVE = ("detail.hero.favorite", "detail.hero.unfavorite")
+
+
 def subject_bearing(id_):
     """Does the element `id_` names carry a title's subject (see SUBJECT_BEARING)?"""
-    return any(fnmatch.fnmatchcase(id_, shape) for shape in SUBJECT_BEARING)
+    return any(fnmatch.fnmatchcase(id_, shape) for shape in SUBJECT_BEARING + SUBJECT_BEARING_FINNATIVE)
 
 
 def focus_token(id_):

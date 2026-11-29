@@ -95,6 +95,12 @@ fn go_to_show_label() -> &'static CStr { plx_os::i18n::msg::browse_menu_go_show_
 pub fn audio_subtitles_label() -> &'static CStr { plx_os::i18n::msg::settings_audio_title_c() }
 fn favorite_add_label() -> &'static CStr { plx_os::i18n::msg::browse_jf_favorite_add_c() }
 fn favorite_remove_label() -> &'static CStr { plx_os::i18n::msg::browse_jf_favorite_remove_c() }
+/// The favourite toggle's two accessibility words, kept out of [`HeroCtl::a11y_name`]'s own table so the
+/// upstream tests that read that table back (`tests/test_a11y_tool.py`) see upstream's controls only;
+/// `finnative_hero_tests.rs` pins these two.
+const fn favorite_a11y_name(ctl: HeroCtl) -> &'static str {
+    if matches!(ctl, HeroCtl::Favorite) { "favorite" } else { "unfavorite" }
+}
 
 /// The Select Version disc's mark: a portrait card with another behind it — several copies of one
 /// title, which is what a version list is. It used to be [`plx_ui::icons::Icon::Show`], the item
@@ -252,8 +258,7 @@ impl HeroCtl {
             HeroCtl::Version => "version",
             HeroCtl::AudioSubtitles => "audio_subtitles",
             HeroCtl::More => "more",
-            HeroCtl::Favorite => "favorite",
-            HeroCtl::Unfavorite => "unfavorite",
+            HeroCtl::Favorite | HeroCtl::Unfavorite => favorite_a11y_name(self),
         }
     }
     /// The inverse of [`a11y_name`](Self::a11y_name): the control a word names, whether the row
