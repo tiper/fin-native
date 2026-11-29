@@ -286,7 +286,7 @@ plx_appkit = { path = "appkit" }
 # The screens layer (ci/module-layers.ini `[screens]`): every screen the dispatcher mounts (Home, the
 # library, detail, search, the player screen, Settings and its family, the account and item menus) and
 # the registry that names them. It links nothing on the television; its build script is for the host
-# test binary. FinNative: every build of this repository is the Jellyfin app (see README.md).
+# test binary. FinNative: every build of this repository is the Jellyfin app (see .github/README.md).
 plx_screens = { path = "screens", features = ["finnative"] }
 plx_jellyfin = { path = "jellyfin" }
 # The shell_sdl layer (ci/module-layers.ini `[shell_sdl]`): the stock-SDL shell the application opens its
