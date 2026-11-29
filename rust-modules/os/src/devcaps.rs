@@ -429,23 +429,6 @@ pub fn track_converted(
     conversion && tv_convertible(codec) && !pcm_carries && (!decoded_natively || attempt_converts)
 }
 
-/// The `audioCodec` list of a direct-play profile: `decoded` (what the TV's own decoder takes, and
-/// what the app feeds it as PCM), followed, while `converting`, by the codecs of
-/// [`TV_CONVERTED_AUDIO_CODECS`] not already in it (FLAC is in both on a set whose table was read).
-pub fn direct_play_audio(decoded: &str, converting: bool) -> String {
-    if converting {
-        let mut list = decoded.split(',').filter(|c| !c.is_empty()).collect::<Vec<_>>();
-        for codec in TV_CONVERTED_AUDIO_CODECS.split(',') {
-            if !list.contains(&codec) {
-                list.push(codec);
-            }
-        }
-        list.join(",")
-    } else {
-        decoded.to_string()
-    }
-}
-
 const CAPS_TABLE: &str = "/etc/umediaserver/device_codec_capability_config.json";
 
 /// What a firmware row takes away from a set's table.
@@ -3165,9 +3148,6 @@ mod tests {
         for codec in DP_AUDIO_CODECS.split(',').filter(|&c| c != "opus" && c != "dts") {
             assert!(!TV_CONVERTED_AUDIO_CODECS.split(',').any(|c| c == codec), "{codec} is the TV's own");
         }
-        assert_eq!(direct_play_audio("aac,ac3,eac3", false), "aac,ac3,eac3");
-        assert_eq!(direct_play_audio("aac,ac3,eac3", true), "aac,ac3,eac3,truehd,flac,alac,opus,vorbis,pcm,dts");
-        assert_eq!(direct_play_audio("aac,ac3,eac3,dts", true), "aac,ac3,eac3,dts,truehd,flac,alac,opus,vorbis,pcm");
     }
 
     /// A DTS track the set does not take (its table has no DTS row, or a recovery narrowed the

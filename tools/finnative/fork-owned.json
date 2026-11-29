@@ -4,6 +4,7 @@
     "rust-modules/jellyfin",
     ".github/workflows/jellyfin.yml",
     "rust-modules/play-feed/src/ff_audio.rs",
+    "rust-modules/play-feed/src/ff_audio_tests.rs",
     "rust-modules/**/finnative.rs",
     "rust-modules/**/finnative_tests.rs",
     "rust-modules/**/finnative/**"

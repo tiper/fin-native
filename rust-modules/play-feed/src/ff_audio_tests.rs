@@ -11,8 +11,39 @@
 //! frame per frame. Like the other FFmpeg tests it is `#[ignore]`d in the plain suite and skips,
 //! loudly, without the command line tools; `make check-ffmpeg` runs it.
 
-use super::audio::{ac3_pts_ns, app_decodes_with, fed_natively, Ac3Target, AudioConverter, SampleQueue};
+use super::{ac3_pts_ns, app_decodes_with, converted_declaration_mismatch, fed_natively, Ac3Target, AudioConverter, SampleQueue};
 use super::*;
+
+/// "Convert audio: On the TV": a Load that declared the AC3 the app encodes
+/// (`DG_LOAD_A_CONVERTED_AC3`) is honoured over DTS, TrueHD or any other track the converter
+/// decodes, but not over E-AC3 or AAC, which it passes through. Refusing it as a stale declaration sent a converted DTS film into a
+/// reload loop that ended on the error screen.
+#[test]
+fn a_converted_ac3_declaration_matches_what_the_converter_takes() {
+    let converted = plx_playback_contract::feed::DG_LOAD_A_CONVERTED_AC3;
+    // DTS (4) and the codecs outside the Load's code space (0: TrueHD, FLAC, Opus, ...) are the
+    // converter's; an AC3 track (1) is already what the Load declared.
+    for actual in [0, 1, 4] {
+        assert!(!super::super::audio_declaration_mismatch(converted, actual), "source code {actual}");
+    }
+    // Stale metadata (TrueHD or DTS) over a file that really carries E-AC3 or AAC: the converter
+    // passes those through untouched, so feeding them under an AC3 declaration stalls the audio.
+    // They stay mismatches, and the one-shot retry reloads with the codec the file carries.
+    for actual in [2, 3] {
+        assert!(super::super::audio_declaration_mismatch(converted, actual), "source code {actual}");
+    }
+}
+
+/// Only the converted declaration has an answer of its own; every other one is `ff`'s rule.
+#[test]
+fn only_the_converted_declaration_is_answered_here() {
+    let converted = plx_playback_contract::feed::DG_LOAD_A_CONVERTED_AC3;
+    assert_eq!(converted_declaration_mismatch(converted, 4), Some(false));
+    assert_eq!(converted_declaration_mismatch(converted, 2), Some(true));
+    for declared in [0, 1, 2, 3, 4, 5] {
+        assert_eq!(converted_declaration_mismatch(declared, 4), None, "declared {declared}");
+    }
+}
 
 #[test]
 fn surround_becomes_5_1_at_640_and_the_rest_stereo_at_256() {

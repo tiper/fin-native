@@ -56,6 +56,56 @@ pub(super) fn app_decodes_with(converting: bool, name: &str) -> bool {
     !converting && plx_os::devcaps::app_decoded_by_ffmpeg_name(name).is_some()
 }
 
+/// Does this Load declare AC3 for the demuxer to convert? A codec the pipeline cannot take at the
+/// track's channel count (stereo Opus goes to the TV's own decoder, `ff_native_audio.rs`), and that
+/// the app's PCM path does not carry either (FLAC in mono or stereo at a rate `pcmInfo` can name goes
+/// as PCM, `devcaps::audio_track_fits`), is declared AC3 and converted here, from this one answer
+/// (`devcaps::track_converted`), which it also hands to the demuxer ([`set_convert_audio`]). Never at
+/// a speed: there the speed decoder feeds every codec as PCM. `native_executor::prepare_native_open`
+/// asks it; a converted track is AC3 whatever its facts, and opens no PCM decoder.
+pub(crate) fn converts_load(session_rate: i32, open: &crate::open::PhysicalOpen) -> bool {
+    let pcm_shape = match crate::app_pcm_for_rate(session_rate, open.feed_payload.pcm.clone()) {
+        Some(Ok(f)) => Some((i64::from(f.channels), i64::from(f.sample_rate))),
+        _ => None,
+    };
+    let converted = session_rate == crate::shared::RATE_NORMAL
+        && plx_os::devcaps::track_converted(
+            &plx_os::devcaps::caps(),
+            plx_os::devcaps::tv_audio_conversion(),
+            &open.audio_codec,
+            open.audio_channels,
+            pcm_shape,
+            open.audio_converts_on_tv,
+        );
+    set_convert_audio(converted);
+    converted
+}
+
+/// The answer `ff::audio_declaration_mismatch` takes when the Load declared the AC3 the app encodes
+/// (`DG_LOAD_A_CONVERTED_AC3`), `None` for any other declaration. That AC3 stands over a track the
+/// converter takes: DTS, an AC3 already, or a codec outside the Load's code space. E-AC3 and AAC
+/// (codes 2 and 3) pass through the converter untouched, so under that declaration they are still a
+/// mismatch.
+pub(super) fn converted_declaration_mismatch(declared: u8, actual: u8) -> Option<bool> {
+    (declared == plx_playback_contract::feed::DG_LOAD_A_CONVERTED_AC3).then(|| matches!(actual, 2 | 3))
+}
+
+/// The AUs the app makes of one demuxed packet of the selected audio, for `ff::demux` to push: the
+/// speed decoder's PCM at a speed, else a converted track's AC3 (each AC3 frame the packet completes
+/// is its own AU), else `None` (the packet is fed as it is).
+pub(super) unsafe fn decoded_aus(
+    speed: &mut Option<SpeedDecoder>,
+    converter: &mut Option<AudioConverter>,
+    pkt: *const AVPacket,
+    pts: i64,
+) -> Option<Vec<(i64, Vec<u8>)>> {
+    match (speed.as_mut(), converter.as_mut()) {
+        (Some(dec), _) => Some(dec.decode(pkt, pts)),
+        (None, Some(conv)) => Some(conv.decode(pkt)),
+        (None, None) => None,
+    }
+}
+
 /// The `AVSampleFormat` of the AC3 encoder's input, planar float (asserted in ci/ffabi-assert.c).
 const AV_SAMPLE_FMT_FLTP: c_int = 8;
 /// `AV_CHANNEL_ORDER_UNSPEC`: a layout that only says how many channels (asserted).
@@ -193,6 +243,15 @@ pub(crate) fn fed_natively(codec_name: &str) -> bool {
 /// (`devcaps::TV_CONVERTED_AUDIO_CODECS`), and the PCM layouts Matroska and MP4 carry most.
 const NEEDED_DECODERS: [&std::ffi::CStr; 8] =
     [c"truehd", c"flac", c"alac", c"opus", c"vorbis", c"pcm_s16le", c"pcm_s24le", c"dca"];
+
+/// Tell `devcaps` whether the bundled FFmpeg can convert audio on the TV (`ff_audio.rs`): after
+/// `plx_media_codecs::ffi::boot`, which loads the libraries, once at start-up. The app calls it
+/// right after that boot; a build whose FFmpeg lost a component offers the server its old profile.
+pub fn publish_audio_converter() {
+    if abi_ok() {
+        plx_os::devcaps::set_tv_audio_converter(converter_available());
+    }
+}
 
 /// Can the FFmpeg this app loaded convert at all: the `ac3` encoder and every needed decoder are in
 /// it. `ff::boot` asks once and hands the answer to `devcaps`, so a build whose component list lost
@@ -580,3 +639,7 @@ impl Drop for AudioConverter {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ff_audio_tests.rs"]
+mod tests;
