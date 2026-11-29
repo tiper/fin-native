@@ -88,8 +88,64 @@ const MAX_REOPENS: u32 = 3;
 /// How long the reader waits between looks at the anchor, and between a failure and its reopen.
 const POLL: Duration = Duration::from_millis(50);
 const BACKOFF: Duration = Duration::from_millis(500);
-/// How far before the playhead a reopen starts reading, so a cue already on screen comes back.
+/// The most a reopen reads behind the playhead, so a cue already on screen comes back. It is also
+/// what a reopen reads until the reader has seen how long this track's cues stay on screen.
 const REOPEN_LEAD_NS: i64 = 15_000_000_000;
+/// The least a reopen reads behind the playhead, and what it adds to the longest cue seen.
+const REOPEN_LEAD_MIN_NS: i64 = 5_000_000_000;
+const REOPEN_LEAD_MARGIN_NS: i64 = 2_000_000_000;
+/// The longest an image cue of one track of one Part has stayed on screen (start to clear), `0`
+/// until one has been seen. A seek starts a new engine run on the same Part and track, so it is kept
+/// across runs and starts again only when the reader is started for another Part or track
+/// ([`CueSpan::start`]). Read by the reopen after a seek, which is worth reading only as far back
+/// as a cue on screen at the playhead can have started.
+struct CueSpan {
+    /// The Part's URL without its session parameters (a seek mints a new play session) and the track.
+    key: Option<(String, i32)>,
+    longest_ns: i64,
+}
+
+static CUE_SPAN: Mutex<CueSpan> = Mutex::new(CueSpan { key: None, longest_ns: 0 });
+
+fn cue_span() -> std::sync::MutexGuard<'static, CueSpan> {
+    CUE_SPAN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl CueSpan {
+    /// The reader starts on `url`'s Part and track `ordinal`: what was seen of another is gone.
+    fn start(&mut self, url: &str, ordinal: i32) {
+        let key = (part_of(url), ordinal);
+        if self.key.as_ref() != Some(&key) {
+            *self = CueSpan { key: Some(key), longest_ns: 0 };
+        }
+    }
+}
+
+/// `url` without the query parameters that name a play session, which a seek mints anew; the rest
+/// (the Part, and on Jellyfin the media version) stays.
+fn part_of(url: &str) -> String {
+    let Some((path, query)) = url.split_once('?') else { return url.to_owned() };
+    let kept: Vec<&str> = query.split('&')
+        .filter(|p| !p.split('=').next().unwrap_or("").to_ascii_lowercase().contains("session"))
+        .collect();
+    format!("{path}?{}", kept.join("&"))
+}
+
+/// Record how long an image cue stayed on screen, as the reader read its start and its end.
+fn note_cue_duration(ns: i64) {
+    let mut span = cue_span();
+    span.longest_ns = span.longest_ns.max(ns);
+}
+
+/// How far behind the playhead a reopen starts reading, given the longest cue seen (`0`: none yet,
+/// so the full lead). Each second read behind the playhead is a second of the Part's bytes the
+/// viewer waits for before the first cue after a seek (about 22 MB at 12 Mbps for the full lead).
+/// The trade: a cue longer than any seen so far on the track, on screen at the playhead and begun
+/// further back than this, is not drawn until the next cue; it is then the longest seen.
+fn reopen_lead_ns(longest_cue_ns: i64) -> i64 {
+    if longest_cue_ns <= 0 { return REOPEN_LEAD_NS; }
+    longest_cue_ns.saturating_add(REOPEN_LEAD_MARGIN_NS).clamp(REOPEN_LEAD_MIN_NS, REOPEN_LEAD_NS)
+}
 
 struct Running {
     stop: Arc<SideStop>,
@@ -188,6 +244,7 @@ pub fn start(spec: Spec, job: &'static dyn SideReaderJobPort) -> bool {
 }
 
 fn start_locked(spec: Spec, job: &'static dyn SideReaderJobPort) -> bool {
+    cue_span().start(&spec.url, spec.ordinal);
     void_failures();
     let stop_handle = SideStop::new();
     let prev_selection = job.desired_sub_idx();
@@ -443,7 +500,7 @@ fn run(spec: Spec, stop: Arc<SideStop>, job: &dyn SideReaderJobPort) {
             if first {
                 cfg.offset_ns - SCAN_NS
             } else {
-                playpos().saturating_add(d).saturating_sub(REOPEN_LEAD_NS)
+                playpos().saturating_add(d).saturating_sub(reopen_lead_ns(cue_span().longest_ns))
             }
         };
         let clock = || {
@@ -458,7 +515,7 @@ fn run(spec: Spec, stop: Arc<SideStop>, job: &dyn SideReaderJobPort) {
                 seek_target_ns: (seeking && target >= 0).then_some(target),
             }
         };
-        let end = job.read_once(&cfg, &stop, &anchor, &mut delta, &resume, &playpos, &clock, &retention, &publish_exact);
+        let end = job.read_once(&cfg, &stop, &anchor, &mut delta, &resume, &playpos, &clock, &retention, &publish_exact, &note_cue_duration);
         save(delta);
         match end {
             RunEnd::Stopped | RunEnd::Measured => return,
@@ -503,6 +560,28 @@ mod tests {
     use plx_playback_contract::subtitle::CaptionRetention;
     use std::sync::atomic::AtomicI32;
 
+    #[test]
+    fn a_reopen_reads_back_only_as_far_as_the_longest_cue_seen() {
+        let _g = plx_base::testlock::serial();
+        let s = 1_000_000_000;
+        assert_eq!(reopen_lead_ns(0), REOPEN_LEAD_NS, "nothing seen: the full lead");
+        assert_eq!(reopen_lead_ns(2 * s), 5 * s, "a short cue still reads the minimum");
+        assert_eq!(reopen_lead_ns(6 * s), 8 * s);
+        assert_eq!(reopen_lead_ns(40 * s), REOPEN_LEAD_NS, "never more than the full lead");
+        let part = "http://127.0.0.1:1/Videos/1/stream.mkv?static=true&mediaSourceId=a";
+        cue_span().start(&format!("{part}&playSessionId=a"), 2);
+        note_cue_duration(6 * s);
+        note_cue_duration(3 * s);
+        assert_eq!(cue_span().longest_ns, 6 * s, "the longest stands");
+        cue_span().start(&format!("{part}&playSessionId=b"), 2);
+        assert_eq!(cue_span().longest_ns, 6 * s, "a seek on the same Part and track keeps it");
+        cue_span().start(&format!("{part}&playSessionId=b"), 3);
+        assert_eq!(cue_span().longest_ns, 0, "another track starts again");
+        note_cue_duration(4 * s);
+        cue_span().start("http://127.0.0.1:1/Videos/1/stream.mkv?static=true&mediaSourceId=b", 3);
+        assert_eq!(cue_span().longest_ns, 0, "another version of the item starts again");
+    }
+
     /// The common caption runner, stood in for: `read_once` parks until the stop is set (a reader
     /// blocked on a server that never answers), and the selection is one atomic.
     struct StubJob { selected: AtomicI32 }
@@ -513,7 +592,7 @@ mod tests {
             &self, _cfg: &ReadCfg, stop: &Arc<SideStop>, _anchor: &Anchor, _delta: &mut Option<i64>,
             _resume_part_ns: &dyn Fn(i64) -> i64, _playpos: &dyn Fn() -> i64,
             _clock: &dyn Fn() -> (i64, i64), _retention: &dyn Fn() -> CaptionRetention,
-            _on_exact_delta: &dyn Fn(i64),
+            _on_exact_delta: &dyn Fn(i64), _on_cue_span: &dyn Fn(i64),
         ) -> RunEnd {
             while !stop.is_set() {
                 std::thread::park_timeout(Duration::from_millis(20));
@@ -630,15 +709,55 @@ mod tests {
             &self, cfg: &ReadCfg, stop: &Arc<SideStop>, anchor: &Anchor, delta: &mut Option<i64>,
             resume_part_ns: &dyn Fn(i64) -> i64, playpos: &dyn Fn() -> i64,
             clock: &dyn Fn() -> (i64, i64), retention: &dyn Fn() -> CaptionRetention,
-            on_exact_delta: &dyn Fn(i64),
+            on_exact_delta: &dyn Fn(i64), on_cue_span: &dyn Fn(i64),
         ) -> RunEnd {
             *delta = Some(-2_169_000_000);
             on_exact_delta(delta.unwrap());
-            JOB.read_once(cfg, stop, anchor, delta, resume_part_ns, playpos, clock, retention, on_exact_delta)
+            JOB.read_once(cfg, stop, anchor, delta, resume_part_ns, playpos, clock, retention, on_exact_delta, on_cue_span)
         }
         fn desired_sub_idx(&self) -> i32 { JOB.desired_sub_idx() }
         fn request_subtitle(&self, ordinal: i32) { JOB.request_subtitle(ordinal); }
         fn clear_bitmaps(&self) {}
+    }
+
+    /// A span the job reports reaches the reopen: after a 6 s cue, the reopen after a failed read
+    /// starts 8 s (the span plus the margin) behind the playhead, not the full lead.
+    struct SpanJob { calls: AtomicU32, resumed_at: AtomicI64 }
+    static SPAN_JOB: SpanJob = SpanJob { calls: AtomicU32::new(0), resumed_at: AtomicI64::new(-1) };
+    impl SideReaderJobPort for SpanJob {
+        fn read_once(
+            &self, _cfg: &ReadCfg, _stop: &Arc<SideStop>, _anchor: &Anchor, _delta: &mut Option<i64>,
+            resume_part_ns: &dyn Fn(i64) -> i64, _playpos: &dyn Fn() -> i64,
+            _clock: &dyn Fn() -> (i64, i64), _retention: &dyn Fn() -> CaptionRetention,
+            _on_exact_delta: &dyn Fn(i64), on_cue_span: &dyn Fn(i64),
+        ) -> RunEnd {
+            if self.calls.fetch_add(1, Ordering::AcqRel) == 0 {
+                on_cue_span(6_000_000_000);
+                return RunEnd::Failed;
+            }
+            self.resumed_at.store(resume_part_ns(0), Ordering::Release);
+            RunEnd::Measured
+        }
+        fn desired_sub_idx(&self) -> i32 { -1 }
+        fn request_subtitle(&self, _ordinal: i32) {}
+        fn clear_bitmaps(&self) {}
+    }
+
+    #[test]
+    fn a_reopen_after_a_seen_cue_reads_back_only_that_far() {
+        let _g = plx_base::testlock::serial();
+        plx_base::eventlog::with_private_log(|| {
+            let s = 1_000_000_000;
+            let spec = Spec { delta: Some(0), ..spec(1) };
+            cue_span().start(&spec.url, spec.ordinal);
+            *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
+            FEED_SHARED.playpos_ns.store(100 * s, Ordering::Relaxed);
+            run(spec, SideStop::new(), &SPAN_JOB);
+            assert_eq!(SPAN_JOB.resumed_at.load(Ordering::Acquire), 92 * s, "100 s - (6 s + 2 s)");
+            *FEED_SHARED.side_anchor.lock().unwrap() = None;
+            FEED_SHARED.playpos_ns.store(0, Ordering::Relaxed);
+            cue_span().start("", -1);
+        });
     }
 
     /// The production path for a carried delta is `apply` (a track switch mid-play), not `start`:
