@@ -27,10 +27,7 @@ fn strip_keys(directory: DirectoryView<'_>, live_tv: bool) -> Vec<u32> {
         SecKind::Show => widgets::TAB_KEY_SHOWS,
     }));
     if live_tv { keys.push(widgets::TAB_KEY_LIVETV); }
-    // FinNative: the Watchlist is a plex.tv list, so a server behind another backend has none.
-    if !plx_plex::plex::alt_installed() {
-        keys.push(widgets::TAB_KEY_WATCHLIST);
-    }
+    if super::finnative::watchlist_tab() { keys.push(widgets::TAB_KEY_WATCHLIST); }
     keys.push(widgets::TAB_KEY_SEARCH);
     keys
 }
@@ -161,20 +158,14 @@ impl ChromeSnapshot {
             let current = captured.map_or_else(plx_plex::plex::session::current, |(profile, _)| profile.user.clone());
             let mut account = if let Some((_, saved)) = captured { saved.account(current.as_ref()) }
                 else { plx_plex::plex::session::peek().account(current.as_ref()) };
-            self.thumb = current.as_ref().map(|user| user.thumb.clone()).unwrap_or_default();
-            // An alternative backend (FinNative) names who is signed in, and its answer is the live
-            // one: the published profile keeps the name and avatar as of the switch, so a change
-            // the server announced later (`signed_in_generation` moved) shows only from here.
-            if let Some((name, avatar)) = plx_plex::plex::signed_in_user() {
-                account.name = Some(name);
-                self.thumb = avatar;
-            }
+            self.thumb = current.map(|user| user.thumb).unwrap_or_default();
+            super::finnative::live_account(&mut account, &mut self.thumb);
             self.label = plx_screens::account_menu::chip_label(&account);
             self.initial_text = account.name.as_deref().and_then(|name| name.chars().next())
                 .map(|c| c.to_uppercase().to_string()).unwrap_or_default();
             self.profile_generation = Some(generation);
-            profile_changed = true;
             self.signed_in_generation = Some(signed_in_generation);
+            profile_changed = true;
         }
         if profile_changed || strip_changed {
             self.elide_chip_name(measure);

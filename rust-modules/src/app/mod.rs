@@ -78,6 +78,7 @@ pub(crate) mod content;
 pub(crate) mod deeplink;
 pub(crate) mod reread;
 pub(crate) mod run;
+mod finnative; // FinNative's loop and bridge differences, one call at each site
 use self::boot::*;
 use self::events::*;
 use self::lifecycle::*;

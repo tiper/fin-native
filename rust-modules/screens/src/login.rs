@@ -90,8 +90,6 @@ const ALERT_CANCEL: u32 = 3;
 const ALERT_SEND: u32 = 4;
 const CONTROL_GROUP: GroupId = GroupId(0);
 const ALERT_GROUP: GroupId = GroupId(1);
-#[cfg(feature = "finnative")]
-use finnative::{form, FORM_GROUP, MANUAL};
 
 /// The Details card's title — the pill's own word, so the card names what opened it.
 /// The report alert's disclosure — short, because it is read from the sofa. **Every clause is a
@@ -1401,19 +1399,6 @@ impl LoginScreen {
         row
     }
 
-    #[cfg(not(feature = "finnative"))]
-    fn form_digest(&self) -> Option<(u32, u64, u64, u64, bool)> {
-        None
-    }
-
-    /// FinNative: whether the manual sign-in form is up.
-    fn form_open(&self) -> bool {
-        #[cfg(feature = "finnative")]
-        return self.form.is_some();
-        #[cfg(not(feature = "finnative"))]
-        false
-    }
-
     /// **The report's one status line** — shared by the failed read-out and the QR screen, so the
     /// two say the same thing: `None` until somebody has acted or a standing Yes sent one. A report
     /// still on its way is `busy` on both screens, which each draw the shared inline spinner
@@ -2127,6 +2112,15 @@ impl LoginScreen {
 /// FinNative: the manual sign-in form's life cycle (`login/finnative.rs`).
 #[cfg(feature = "finnative")]
 mod finnative;
+#[cfg(feature = "finnative")]
+use finnative::{form, FORM_GROUP, MANUAL};
+/// Without FinNative there is no form, so the state digest has none to write.
+#[cfg(not(feature = "finnative"))]
+impl LoginScreen {
+    fn form_digest(&self) -> Option<(u32, u64, u64, u64, bool)> {
+        None
+    }
+}
 
 /// **Two groups, never at once.** While the alert is OPEN its answers are the only group — the player's repair alert's shape — and the read-out's controls return the moment it
 /// is answered (its fade is drawn, not focusable: `groups` gates on `is_open`, not `visible`, so
@@ -2516,8 +2510,8 @@ impl<H: AuthLike> Screen<H> for LoginScreen {
         let env = Env::inert();
         let focus = f.focus.current.map(|k| k.elem);
 
-        if self.form_open() {
-            #[cfg(feature = "finnative")]
+        #[cfg(feature = "finnative")]
+        if self.form.is_some() {
             self.draw_form(f, p, focus);
             return;
         }

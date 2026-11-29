@@ -36,6 +36,7 @@ mod finnative;
 pub use finnative::{CONTACT_EMAIL, PLXNATIVE_BASE};
 #[cfg(feature = "finnative")]
 use finnative::PRIVACY;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Privacy,
