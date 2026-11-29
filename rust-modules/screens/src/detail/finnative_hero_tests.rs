@@ -9,7 +9,7 @@ use super::*;
 #[test]
 fn the_favourite_toggle_writes_names_its_item_and_has_its_own_words() {
     let d = Detail { rk: "item".into(), ..Default::default() };
-    for (ctl, word) in [(hero::HeroCtl::Favorite, "favorite"), (hero::HeroCtl::Unfavorite, "unfavorite")] {
+    for (ctl, word) in [(FAV, "favorite"), (UNFAV, "unfavorite")] {
         assert!(ctl.writes_account(), "{ctl:?} changes the server's favourite");
         assert!(!ctl.starts_playback(), "{ctl:?} plays nothing");
         assert_eq!(hero_control_subject(ctl, &d, None), Some("item"), "{ctl:?} acts on the page's item");
@@ -65,5 +65,108 @@ fn a_row_with_the_favourite_toggle_keeps_the_no_driver_rules() {
                 }
             }
         }
+    }
+}
+
+// The two faces, named once so the pins below read the same whichever way hero.rs spells them.
+const FAV: hero::HeroCtl = hero::HeroCtl::Fin(finnative_hero::FinCtl::Favorite);
+const UNFAV: hero::HeroCtl = hero::HeroCtl::Fin(finnative_hero::FinCtl::Unfavorite);
+
+fn is_fav(c: hero::HeroCtl) -> bool {
+    c == FAV || c == UNFAV
+}
+
+/// Every `HeroSet` the page can show, with each favourite state.
+fn every_set() -> impl Iterator<Item = hero::HeroSet> {
+    [PosterMark::None, PosterMark::InProgress, PosterMark::Watched].into_iter().flat_map(|mark| {
+        (0..128u32).flat_map(move |bits| {
+            [None, Some(false), Some(true)].map(|favorite| hero::HeroSet {
+                favorite,
+                watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
+                trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
+            })
+        })
+    })
+}
+
+/// The toggle is one more action, right after the watch toggle, wearing the face its press would undo:
+/// the outlined heart while the item is not a favourite, the filled one once it is. Absent where the
+/// server keeps no favourites, and every other action keeps upstream's order around it.
+#[test]
+fn the_toggle_is_the_action_after_the_watch_toggle_in_the_face_of_its_state() {
+    for set in every_set() {
+        let (with, n) = hero::actions(set);
+        let (without, m) = hero::actions(hero::HeroSet { favorite: None, ..set });
+        let Some(on) = set.favorite else {
+            assert!(!with[..n].iter().any(|c| is_fav(*c)), "{set:?}");
+            continue;
+        };
+        assert_eq!(n, m + 1, "{set:?}");
+        let watch = without[..m].iter().position(|c| c.is_watch()).unwrap();
+        let mut expected = without[..m].to_vec();
+        expected.insert(watch + 1, if on { UNFAV } else { FAV });
+        assert_eq!(&with[..n], &expected[..], "{set:?}");
+    }
+}
+
+/// Wherever the row shows the toggle it is a closed round button, never an unfurling disc; where the
+/// row has no room it moves under … and the menu row has its own icon and words.
+#[test]
+fn the_toggle_is_a_round_button_or_an_overflow_row() {
+    let cw = hero::HeroWidths { pill: 200.0, alt: 300.0, disc: [hero::CD; hero::DISCS] };
+    for set in every_set().filter(|s| s.favorite.is_some()) {
+        let face_ctl = if set.favorite == Some(true) { UNFAV } else { FAV };
+        let (moved, k) = hero::overflow_ctls(set);
+        match hero::index_of(set, face_ctl) {
+            Some(i) => {
+                assert_eq!(hero::hero_btn_rect_at(set, i, 0.0, cw).w, hero::CD, "{set:?}");
+                assert!(!moved[..k].contains(&face_ctl), "{set:?}");
+            }
+            None => assert!(moved[..k].contains(&face_ctl), "{set:?}: in the row or under …"),
+        }
+        assert_eq!(hero::disc_verb(face_ctl, false), None);
+        assert_eq!(hero::disc_slot(face_ctl), None);
+        assert!(hero::face(face_ctl).is_some());
+    }
+}
+
+/// Each face is an identity of its own in the hero's elem range, distinct from every upstream control
+/// and from the failed page's *Try again*, and a focus key on it locates the hero control (a face that
+/// located as *Try again* could never hold focus on a loaded page).
+#[test]
+fn each_face_is_its_own_hero_identity() {
+    let upstream = [
+        hero::ELEM_PLAY, hero::ELEM_RESTART, hero::ELEM_ALT, hero::ELEM_MARK_WATCHED, hero::ELEM_MARK_UNWATCHED,
+        hero::ELEM_TRAILER, hero::ELEM_WATCHLIST, hero::ELEM_VERSION, hero::ELEM_GO_TO_SHOW, hero::ELEM_MORE,
+        hero::ELEM_AUDIO_SUBTITLES, failed::RETRY_ELEM,
+    ];
+    assert_ne!(FAV.elem(), UNFAV.elem());
+    for ctl in [FAV, UNFAV] {
+        let e = ctl.elem();
+        assert!(e < hero::HERO_ELEM_RANGE_END);
+        assert!(!upstream.contains(&e), "{ctl:?} shares elem {e} with an upstream control");
+        assert_eq!(hero::HeroCtl::of_elem(e), Some(ctl));
+        assert!(matches!(DetailScreen::locate_local(e, false), Some(Located::Hero(c)) if c == ctl), "{ctl:?}");
+    }
+}
+
+/// A press flips the face, and the focus stays on the toggle: each face carries to the other when the
+/// set shows the other, a face still shown keeps the focus, and nothing carries where the server keeps
+/// no favourites. `focus_after` is `DetailScreen::reconcile`'s order: the fork's line, then upstream's.
+#[test]
+fn a_flipped_favourite_carries_the_focus_to_its_other_face() {
+    let focus_after = |set, ctl| finnative_hero::carried(set, ctl).or(hero::index_of(set, ctl).map(|_| ctl));
+    let base = hero::HeroSet { restart: true, ..Default::default() };
+    let not_fav = hero::HeroSet { favorite: Some(false), ..base };
+    let fav = hero::HeroSet { favorite: Some(true), ..base };
+    assert_eq!(focus_after(fav, FAV), Some(UNFAV));
+    assert_eq!(focus_after(not_fav, UNFAV), Some(FAV));
+    assert_eq!(focus_after(fav, UNFAV), Some(UNFAV));
+    assert_eq!(focus_after(base, FAV), None, "no favourites on this server");
+    let crowded = hero::HeroSet { watchlist: true, favorite: Some(true), ..base };
+    assert_eq!(hero::index_of(crowded, UNFAV), None, "the toggle is under …");
+    assert_eq!(finnative_hero::carried(crowded, FAV), None, "a face under … is not carried to");
+    for ctl in [hero::HeroCtl::Play, hero::HeroCtl::MarkWatched, hero::HeroCtl::MarkUnwatched, hero::HeroCtl::Restart] {
+        assert_eq!(finnative_hero::carried(fav, ctl), None, "{ctl:?} is upstream's to carry");
     }
 }

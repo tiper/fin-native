@@ -54,9 +54,6 @@ pub const ELEM_GO_TO_SHOW: u32 = 8;
 pub const ELEM_MORE: u32 = 9;
 /// The Audio & Subtitles disc: opens the picker for the tracks the page's Play starts with (#1532).
 pub const ELEM_AUDIO_SUBTITLES: u32 = 10;
-/// The favourite toggle's two faces (FinNative: present only where the server keeps favourites).
-pub const ELEM_FAVORITE: u32 = 11;
-pub const ELEM_UNFAVORITE: u32 = 12;
 
 /// The hero's one focus group. Local to this screen — nothing outside `screens::detail` ever names
 /// it — so, like `screens::profiles`'s `ROSTER_GROUP`/`FOOTER_GROUP`, any small integer would do;
@@ -93,14 +90,6 @@ fn trailer_label() -> &'static CStr { plx_os::i18n::msg::browse_detail_trailer_c
 fn select_version_label() -> &'static CStr { plx_os::i18n::msg::browse_detail_select_version_c() }
 fn go_to_show_label() -> &'static CStr { plx_os::i18n::msg::browse_menu_go_show_c() }
 pub fn audio_subtitles_label() -> &'static CStr { plx_os::i18n::msg::settings_audio_title_c() }
-fn favorite_add_label() -> &'static CStr { plx_os::i18n::msg::browse_jf_favorite_add_c() }
-fn favorite_remove_label() -> &'static CStr { plx_os::i18n::msg::browse_jf_favorite_remove_c() }
-/// The favourite toggle's two accessibility words, kept out of [`HeroCtl::a11y_name`]'s own table so the
-/// upstream tests that read that table back (`tests/test_a11y_tool.py`) see upstream's controls only;
-/// `finnative_hero_tests.rs` pins these two. It goes when the toggle leaves `HeroSet`.
-const fn favorite_a11y_name(ctl: HeroCtl) -> &'static str {
-    if matches!(ctl, HeroCtl::Favorite) { "favorite" } else { "unfavorite" }
-}
 
 /// The Select Version disc's mark: a portrait card with another behind it — several copies of one
 /// title, which is what a version list is. It used to be [`plx_ui::icons::Icon::Show`], the item
@@ -121,13 +110,12 @@ const GO_TO_SHOW_ICON: plx_ui::icons::Icon = plx_ui::icons::Icon::Show;
 pub fn face(ctl: HeroCtl) -> Option<(plx_ui::icons::Icon, &'static CStr)> {
     use plx_ui::icons::Icon;
     match ctl {
+        HeroCtl::Fin(c) => Some(c.face()),
         HeroCtl::Restart => Some((Icon::Restart, play_from_start_label())),
         HeroCtl::Trailer => Some((Icon::Trailer, trailer_label())),
         HeroCtl::Version => Some((VERSION_ICON, select_version_label())),
         HeroCtl::GoToShow => Some((GO_TO_SHOW_ICON, go_to_show_label())),
         HeroCtl::AudioSubtitles => Some((Icon::Audio, audio_subtitles_label())),
-        HeroCtl::Favorite => Some((Icon::Heart, favorite_add_label())),
-        HeroCtl::Unfavorite => Some((Icon::HeartFill, favorite_remove_label())),
         HeroCtl::Play | HeroCtl::Alt | HeroCtl::More | HeroCtl::Watchlist | HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => None,
     }
 }
@@ -136,6 +124,8 @@ pub fn face(ctl: HeroCtl) -> Option<(plx_ui::icons::Icon, &'static CStr)> {
 /// `ui/detail.rs::HeroCtl`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HeroCtl {
+    /// FinNative's own controls (`finnative_hero.rs`), present only where its server offers them.
+    Fin(super::finnative_hero::FinCtl),
     /// the Play/Resume pill — always present, always first
     Play,
     /// the ↺ disc, present only while there is a resume point for it to ignore
@@ -164,17 +154,13 @@ pub enum HeroCtl {
     AudioSubtitles,
     /// The remaining item actions, through the shared item menu.
     More,
-    /// the outlined-heart face of the favourite TOGGLE — worn while the item is not a favourite,
-    /// and only where the server keeps favourites (`HeroSet::favorite`)
-    Favorite,
-    /// the filled-heart face of that toggle — worn once the item IS a favourite
-    Unfavorite,
 }
 
 impl HeroCtl {
     /// This control's fixed `u32` identity (never its position — see the module doc).
     pub const fn elem(self) -> u32 {
         match self {
+            HeroCtl::Fin(c) => c.elem(),
             HeroCtl::Play => ELEM_PLAY,
             HeroCtl::Restart => ELEM_RESTART,
             HeroCtl::Trailer => ELEM_TRAILER,
@@ -186,14 +172,13 @@ impl HeroCtl {
             HeroCtl::Version => ELEM_VERSION,
             HeroCtl::AudioSubtitles => ELEM_AUDIO_SUBTITLES,
             HeroCtl::More => ELEM_MORE,
-            HeroCtl::Favorite => ELEM_FAVORITE,
-            HeroCtl::Unfavorite => ELEM_UNFAVORITE,
         }
     }
-    /// The inverse of [`elem`](Self::elem) — `None` for any `u32` outside the twelve identities
+    /// The inverse of [`elem`](Self::elem) — `None` for any `u32` outside the ten identities
     /// above, which is every elem a NON-hero group can mint (the completed sections use
     /// their own disjoint range, per the module doc).
     pub fn of_elem(e: u32) -> Option<Self> {
+        if let Some(c) = super::finnative_hero::of_elem(e) { return Some(c); }
         match e {
             ELEM_PLAY => Some(HeroCtl::Play),
             ELEM_RESTART => Some(HeroCtl::Restart),
@@ -206,18 +191,12 @@ impl HeroCtl {
             ELEM_VERSION => Some(HeroCtl::Version),
             ELEM_AUDIO_SUBTITLES => Some(HeroCtl::AudioSubtitles),
             ELEM_MORE => Some(HeroCtl::More),
-            ELEM_FAVORITE => Some(HeroCtl::Favorite),
-            ELEM_UNFAVORITE => Some(HeroCtl::Unfavorite),
             _ => None,
         }
     }
     /// Is `self` the watched toggle, wearing either face?
     pub fn is_watch(self) -> bool {
         matches!(self, HeroCtl::MarkWatched | HeroCtl::MarkUnwatched)
-    }
-    /// Is `self` the favourite toggle, wearing either face?
-    pub fn is_favorite(self) -> bool {
-        matches!(self, HeroCtl::Favorite | HeroCtl::Unfavorite)
     }
     /// Does pressing this control start a playback? Play and Restart play the item, Trailer plays
     /// its extra. A platform that composed no playback driver ([`Stops::no_playback`]) can start
@@ -228,8 +207,7 @@ impl HeroCtl {
     }
     /// Does pressing this control WRITE to the household's account? The bookmark disc adds or
     /// removes the title on the plex.tv Watchlist, and the watched toggle in either face marks it
-    /// watched or unwatched on the server, and the favourite toggle in either face writes the
-    /// server's favourite. The rest play, navigate or open a menu or panel. The page
+    /// watched or unwatched on the server. The rest play, navigate or open a menu or panel. The page
     /// never seats ITSELF on one of these once its item is there ([`default_stop`]): a reflex OK on a
     /// page that has just appeared must not change the record. Travel still reaches them, and focus
     /// the viewer put on one stays. Before the item lands, the one seat on a write control (the
@@ -237,16 +215,15 @@ impl HeroCtl {
     /// own seat, which every frame moves to `DetailScreen::default_elem` until the viewer acts at it
     /// (`DetailScreen::provisional` lists the acts).
     pub const fn writes_account(self) -> bool {
-        matches!(
-            self,
-            HeroCtl::Watchlist | HeroCtl::MarkWatched | HeroCtl::MarkUnwatched | HeroCtl::Favorite | HeroCtl::Unfavorite
-        )
+        if let HeroCtl::Fin(c) = self { return c.writes_account(); }
+        matches!(self, HeroCtl::Watchlist | HeroCtl::MarkWatched | HeroCtl::MarkUnwatched)
     }
     /// **The control's accessibility word** (`detail.hero.<word>`): one static word per variant, never
     /// derived from the label, which changes with the item (Play wears "Resume" mid-title: both are
     /// `play`) and the language. The watched toggle's two faces are two words, for what pressing each does.
     pub const fn a11y_name(self) -> &'static str {
         match self {
+            HeroCtl::Fin(c) => c.a11y_name(),
             HeroCtl::Play => "play",
             HeroCtl::Restart => "restart",
             HeroCtl::Trailer => "trailer",
@@ -258,13 +235,13 @@ impl HeroCtl {
             HeroCtl::Version => "version",
             HeroCtl::AudioSubtitles => "audio_subtitles",
             HeroCtl::More => "more",
-            HeroCtl::Favorite | HeroCtl::Unfavorite => favorite_a11y_name(self),
         }
     }
     /// The inverse of [`a11y_name`](Self::a11y_name): the control a word names, whether the row
     /// shows it or not (the caller checks that).
     pub fn of_a11y_name(word: &str) -> Option<Self> {
-        const ALL: [HeroCtl; 13] = [
+        if let Some(c) = super::finnative_hero::of_a11y_name(word) { return Some(c); }
+        const ALL: [HeroCtl; 11] = [
             HeroCtl::Play,
             HeroCtl::Restart,
             HeroCtl::Trailer,
@@ -276,8 +253,6 @@ impl HeroCtl {
             HeroCtl::Version,
             HeroCtl::AudioSubtitles,
             HeroCtl::More,
-            HeroCtl::Favorite,
-            HeroCtl::Unfavorite,
         ];
         ALL.into_iter().find(|ctl| ctl.a11y_name() == word)
     }
@@ -289,6 +264,8 @@ impl HeroCtl {
 /// bit: it follows from how many actions the page has ([`actions`], [`split_actions`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct HeroSet {
+    /// FinNative: the favourite toggle's face, `None` where the server keeps no favourites (Plex).
+    pub favorite: Option<bool>,
     /// the item carries a `plex://movie|show` guid the Watchlist takes — the bookmark disc exists only then
     pub watchlist: bool,
     /// this is an EPISODE's own page and it names its show — the Go to Show disc exists only then
@@ -301,9 +278,6 @@ pub struct HeroSet {
     pub trailer: bool,
     pub alt: bool,
     pub mark: PosterMark,
-    /// The favourite toggle's face — `None` where the server keeps no favourites (Plex), so the
-    /// page has no such action at all.
-    pub favorite: Option<bool>,
 }
 
 /// How many round buttons follow Play/Resume. A page with more actions than this shows
@@ -329,9 +303,7 @@ pub fn actions(set: HeroSet) -> ([HeroCtl; MAX_ACTIONS], usize) {
     };
     push(HeroCtl::Watchlist, set.watchlist);
     push(if set.mark == PosterMark::Watched { HeroCtl::MarkUnwatched } else { HeroCtl::MarkWatched }, true);
-    // FinNative: the favourite toggle follows the watch toggle. A Jellyfin page has no bookmark, so
-    // it keeps a round button of its own wherever the row has room for two.
-    push(if set.favorite == Some(true) { HeroCtl::Unfavorite } else { HeroCtl::Favorite }, set.favorite.is_some());
+    if let Some(c) = super::finnative_hero::action(set) { push(c, true); }
     push(HeroCtl::GoToShow, set.go_show);
     push(HeroCtl::Restart, set.restart);
     push(HeroCtl::Version, set.version);
@@ -530,25 +502,6 @@ pub fn watch_index(set: HeroSet) -> Option<usize> {
     v[..n].iter().position(|&c| c.is_watch())
 }
 
-/// The control in `set` doing `ctl`'s job: `ctl` itself, or the other face of a two-faced toggle
-/// whose press flipped it. `None` when `set` shows no such control. This is what
-/// [`DetailScreen::reconcile`](super::DetailScreen) carries the focus by.
-pub fn carried(set: HeroSet, ctl: HeroCtl) -> Option<HeroCtl> {
-    if index_of(set, ctl).is_some() {
-        return Some(ctl);
-    }
-    if ctl.is_watch() {
-        let (v, _) = hero_ctls(set);
-        return watch_index(set).map(|i| v[i]);
-    }
-    let other = match ctl {
-        HeroCtl::Favorite => HeroCtl::Unfavorite,
-        HeroCtl::Unfavorite => HeroCtl::Favorite,
-        _ => return None,
-    };
-    index_of(set, other).map(|_| other)
-}
-
 /// The resume position (ns) the hero's Play control would ACTUALLY apply. Ported verbatim from
 /// `ui/detail.rs::hero_resume_ns`.
 pub fn hero_resume_ns(d: &Detail) -> i64 {
@@ -625,13 +578,14 @@ pub fn disc_verb(ctl: HeroCtl, name_episode: bool) -> Option<(usize, &'static CS
 /// two pills and for the circles that never unfurl (the bookmark, …).
 pub const fn disc_slot(ctl: HeroCtl) -> Option<usize> {
     match ctl {
+        HeroCtl::Fin(_) => None,
         HeroCtl::Restart => Some(0),
         HeroCtl::Trailer => Some(1),
         HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => Some(2),
         HeroCtl::Version => Some(3),
         HeroCtl::GoToShow => Some(4),
         HeroCtl::AudioSubtitles => Some(5),
-        HeroCtl::Play | HeroCtl::Alt | HeroCtl::Watchlist | HeroCtl::More | HeroCtl::Favorite | HeroCtl::Unfavorite => None,
+        HeroCtl::Play | HeroCtl::Alt | HeroCtl::Watchlist | HeroCtl::More => None,
     }
 }
 
@@ -693,10 +647,11 @@ fn control_widths(set: HeroSet, cw: HeroWidths) -> ([f32; MAX_CTLS], usize) {
     let mut widths = [0.0f32; MAX_CTLS];
     for (slot, c) in widths.iter_mut().zip(&v[..n]) {
         *slot = match c {
+            HeroCtl::Fin(_) => CD,
             HeroCtl::Play => cw.pill,
             HeroCtl::Alt => cw.alt,
             // no verb to unfurl: a circle at every instant
-            HeroCtl::Watchlist | HeroCtl::More | HeroCtl::Favorite | HeroCtl::Unfavorite => CD,
+            HeroCtl::Watchlist | HeroCtl::More => CD,
             disc => cw.disc[disc_slot(*disc).expect("every other control is a disc")],
         };
     }
@@ -1268,45 +1223,6 @@ mod tests {
     /// **The row offers exactly ONE watched toggle, never both faces at once** — the property
     /// `ui/detail.rs`'s own module doc calls out by name ("this row briefly drew the two faces
     /// side by side for a part-watched item, and that was wrong").
-    /// The favourite toggle: absent where the server keeps no favourites (Plex), else the action right
-    /// after the watch toggle, wearing the face of the mark its press would set, as a closed disc that
-    /// never unfurls. With more actions than round slots it moves under … with its own face.
-    #[test]
-    fn the_favourite_toggle_is_offered_only_where_favourites_exist() {
-        let base = set(false, false, PosterMark::None);
-        let (v, n) = hero_ctls(base);
-        assert!(!v[..n].iter().any(|c| c.is_favorite()));
-        for (fav, face_ctl) in [(false, HeroCtl::Favorite), (true, HeroCtl::Unfavorite)] {
-            let s = HeroSet { favorite: Some(fav), watchlist: false, ..base };
-            let (all, count) = actions(s);
-            assert_eq!(&all[..2], &[HeroCtl::MarkWatched, face_ctl]);
-            assert!(count >= 2);
-            assert_eq!(HeroCtl::of_elem(face_ctl.elem()), Some(face_ctl));
-            assert_eq!(HeroCtl::of_a11y_name(face_ctl.a11y_name()), Some(face_ctl));
-            assert_eq!(disc_verb(face_ctl, false), None, "an icon-only disc");
-            assert!(face(face_ctl).is_some(), "it can be an overflow row");
-            let i = index_of(s, face_ctl).expect("a round button while the row has room");
-            let cw = HeroWidths { pill: 200.0, alt: 300.0, disc: [CD; DISCS] };
-            assert_eq!(hero_btn_rect_at(s, i, 0.0, cw).w, CD);
-        }
-    }
-
-    /// A press flips a toggle's face, and the focus stays on the toggle: both faces of the watch
-    /// and the favourite toggles carry over to the other, and a control the set dropped does not.
-    #[test]
-    fn a_flipped_toggle_carries_the_focus_to_its_other_face() {
-        let unwatched = set(false, false, PosterMark::None);
-        let watched = set(false, false, PosterMark::Watched);
-        assert_eq!(carried(watched, HeroCtl::MarkWatched), Some(HeroCtl::MarkUnwatched));
-        assert_eq!(carried(unwatched, HeroCtl::MarkUnwatched), Some(HeroCtl::MarkWatched));
-        let not_fav = HeroSet { favorite: Some(false), ..unwatched };
-        let fav = HeroSet { favorite: Some(true), ..unwatched };
-        assert_eq!(carried(fav, HeroCtl::Favorite), Some(HeroCtl::Unfavorite));
-        assert_eq!(carried(not_fav, HeroCtl::Unfavorite), Some(HeroCtl::Favorite));
-        assert_eq!(carried(unwatched, HeroCtl::Favorite), None, "no favourites on this server");
-        assert_eq!(carried(fav, HeroCtl::Play), Some(HeroCtl::Play));
-    }
-
     #[test]
     fn the_row_offers_exactly_one_watched_toggle() {
         for mark in [
@@ -1516,7 +1432,7 @@ mod tests {
                         let widths: Vec<f32> = controls[..n].iter().map(|ctl| match ctl {
                             HeroCtl::Play => cw.pill,
                             HeroCtl::Alt => cw.alt,
-                            HeroCtl::Watchlist | HeroCtl::More | HeroCtl::Favorite | HeroCtl::Unfavorite => CD,
+                            HeroCtl::Watchlist | HeroCtl::More => CD,
                             disc => cw.disc[disc_slot(*disc).unwrap()],
                         }).collect();
                         for i in 0..=n + 1 {
