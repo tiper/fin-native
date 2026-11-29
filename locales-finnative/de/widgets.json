@@ -9,5 +9,7 @@
   "widgets.tracks.enh_reason_refused": "Dein Server konnte dies für dieses Video nicht einschalten.",
   "widgets.menu.quality_converted_note": "Dein Server konvertiert dieses Video.",
   "widgets.tracks.enh_reason_converting": "Nicht verfügbar, während dein Server dieses Video konvertiert.",
-  "widgets.tracks.enh_reason_not_copyable": "Dein Server kann dies diesem Video gerade nicht hinzufügen."
+  "widgets.tracks.enh_reason_not_copyable": "Dein Server kann dies diesem Video gerade nicht hinzufügen.",
+  "widgets.failure.no_backend": "Wiedergabe fehlgeschlagen – dieser Fernseher kann diese Datei in FinNative nicht abspielen",
+  "widgets.reason.no_backend": "FinNative kann diese Datei auf diesem Fernseher noch nicht abspielen"
 }

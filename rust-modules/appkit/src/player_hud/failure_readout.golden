@@ -426,20 +426,20 @@ row [play_automatically,back] <- r1l0t0i1 r1l0t0i0 r1l0t1i1 r1l0t1i0 r1l1t0i1 r1
 view Alert | "Direct Play is disabled. This original-only stream requires Direct Play to be set to Auto." | None | footer carries the code=true <- idle,running,repaired,failed
 
 ## arm:no_backend / auto
-no_qualified_backend | "Playback failed — this TV can’t play this file in PlxNative" | "no backend this build composes can play this item on this TV; the server was not asked" | "PlxNative can’t play this file on this TV yet" | "" | NoQualifiedBackend | pass=false | Failure { stage: Planning, cause: Unsupported }
+no_qualified_backend | "Playback failed — this TV can’t play this file in FinNative" | "no backend this build composes can play this item on this TV; the server was not asked" | "FinNative can’t play this file on this TV yet" | "" | NoQualifiedBackend | pass=false | Failure { stage: Planning, cause: Unsupported }
 row [back] <- every offer
-view Alert | "PlxNative can’t play this file on this TV yet" | None | footer carries the code=true <- idle,running,repaired,failed
+view Alert | "FinNative can’t play this file on this TV yet" | None | footer carries the code=true <- idle,running,repaired,failed
 
 ## arm:no_backend / forced
-no_qualified_backend | "Playback failed — this TV can’t play this file in PlxNative" | "no backend this build composes can play this item on this TV; the server was not asked" | "PlxNative can’t play this file on this TV yet" | "" | NoQualifiedBackend | pass=false | Failure { stage: Planning, cause: Unsupported }
+no_qualified_backend | "Playback failed — this TV can’t play this file in FinNative" | "no backend this build composes can play this item on this TV; the server was not asked" | "FinNative can’t play this file on this TV yet" | "" | NoQualifiedBackend | pass=false | Failure { stage: Planning, cause: Unsupported }
 row [back] <- r0l0t0i1 r0l0t0i0 r0l0t1i1 r0l0t1i0 r0l1t0i1 r0l1t0i0 r0l1t1i1 r0l1t1i0
 row [play_automatically,back] <- r1l0t0i1 r1l0t0i0 r1l0t1i1 r1l0t1i0 r1l1t0i1 r1l1t0i0 r1l1t1i1 r1l1t1i0
-view Alert | "PlxNative can’t play this file on this TV yet" | None | footer carries the code=true <- idle,running,repaired,failed
+view Alert | "FinNative can’t play this file on this TV yet" | None | footer carries the code=true <- idle,running,repaired,failed
 
 ## arm:no_backend / disabled
-no_qualified_backend | "Playback failed — this TV can’t play this file in PlxNative" | "no backend this build composes can play this item on this TV; the server was not asked" | "PlxNative can’t play this file on this TV yet" | "" | NoQualifiedBackend | pass=false | Failure { stage: Planning, cause: Unsupported }
+no_qualified_backend | "Playback failed — this TV can’t play this file in FinNative" | "no backend this build composes can play this item on this TV; the server was not asked" | "FinNative can’t play this file on this TV yet" | "" | NoQualifiedBackend | pass=false | Failure { stage: Planning, cause: Unsupported }
 row [back] <- every offer
-view Alert | "PlxNative can’t play this file on this TV yet" | None | footer carries the code=true <- idle,running,repaired,failed
+view Alert | "FinNative can’t play this file on this TV yet" | None | footer carries the code=true <- idle,running,repaired,failed
 
 ## arm:none / auto
 unspecified | "Playback failed" | "the player stopped without a reported cause" | "The player stopped before it could identify the problem" | "" | Unspecified | pass=false | Failure { stage: Unknown, cause: Unknown }
@@ -690,9 +690,9 @@ row [play_automatically,back] <- r1l0t0i1 r1l0t0i0 r1l0t1i1 r1l0t1i0 r1l1t0i1 r1
 view Alert | "Direct Play is disabled. This original-only stream requires Direct Play to be set to Auto." | None | footer carries the code=true <- idle,running,repaired,failed
 
 ## verdict:no-backend / auto
-no_qualified_backend | "Playback failed — this TV can’t play this file in PlxNative" | "no backend this build composes can play this item on this TV; the server was not asked" | "PlxNative can’t play this file on this TV yet" | "" | NoQualifiedBackend | pass=false | Failure { stage: Planning, cause: Unsupported }
+no_qualified_backend | "Playback failed — this TV can’t play this file in FinNative" | "no backend this build composes can play this item on this TV; the server was not asked" | "FinNative can’t play this file on this TV yet" | "" | NoQualifiedBackend | pass=false | Failure { stage: Planning, cause: Unsupported }
 row [back] <- every offer
-view Alert | "PlxNative can’t play this file on this TV yet" | None | footer carries the code=true <- idle,running,repaired,failed
+view Alert | "FinNative can’t play this file on this TV yet" | None | footer carries the code=true <- idle,running,repaired,failed
 
 ## verdict:no-backend / forced
 playback_policy | "Playback failed — Force Direct Play could not play this stream" | "Force Direct Play could not use the original stream; automatic fallback is disabled" | "Force Direct Play could not play this stream" | "" | PlaybackPolicy | pass=false | Failure { stage: Planning, cause: Unsupported }
@@ -701,9 +701,9 @@ row [play_automatically,back] <- r1l0t0i1 r1l0t0i0 r1l0t1i1 r1l0t1i0 r1l1t0i1 r1
 view Alert | "Force Direct Play could not play this stream" | None | footer carries the code=true <- idle,running,repaired,failed
 
 ## verdict:no-backend / disabled
-no_qualified_backend | "Playback failed — this TV can’t play this file in PlxNative" | "no backend this build composes can play this item on this TV; the server was not asked" | "PlxNative can’t play this file on this TV yet" | "" | NoQualifiedBackend | pass=false | Failure { stage: Planning, cause: Unsupported }
+no_qualified_backend | "Playback failed — this TV can’t play this file in FinNative" | "no backend this build composes can play this item on this TV; the server was not asked" | "FinNative can’t play this file on this TV yet" | "" | NoQualifiedBackend | pass=false | Failure { stage: Planning, cause: Unsupported }
 row [back] <- every offer
-view Alert | "PlxNative can’t play this file on this TV yet" | None | footer carries the code=true <- idle,running,repaired,failed
+view Alert | "FinNative can’t play this file on this TV yet" | None | footer carries the code=true <- idle,running,repaired,failed
 
 ## verdict:preview / auto
 preview_not_direct | "Playback failed — the media stream could not be opened" | "the media stream could not be opened or read" | "The media stream could not be opened" | "" | PreviewNotDirect | pass=false | Failure { stage: Planning, cause: Unsupported }

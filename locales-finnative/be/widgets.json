@@ -9,5 +9,7 @@
   "widgets.tracks.enh_reason_refused": "Ваш сервер не змог уключыць гэта для гэтага відэа.",
   "widgets.menu.quality_converted_note": "Ваш сервер канвертуе гэта відэа.",
   "widgets.tracks.enh_reason_converting": "Недаступна, пакуль ваш сервер канвертуе гэта відэа.",
-  "widgets.tracks.enh_reason_not_copyable": "Ваш сервер не можа зараз дадаць гэта да гэтага відэа."
+  "widgets.tracks.enh_reason_not_copyable": "Ваш сервер не можа зараз дадаць гэта да гэтага відэа.",
+  "widgets.failure.no_backend": "Не ўдалося прайграць: тэлевізар не можа прайграць гэты файл у FinNative",
+  "widgets.reason.no_backend": "FinNative пакуль не можа прайграць гэты файл на гэтым тэлевізары"
 }

@@ -54,5 +54,6 @@
   "settings.hud.newer_detail": "Este HUD está hecho para una versión más reciente de FinNative. Actualiza la app para usarlo o elige otro HUD.",
   "settings.hud.app_range_detail": "El creador indica que este HUD no funciona con esta versión de FinNative. Busca una versión hecha para ella o elige otro HUD.",
   "settings.libraries.more": "Las bibliotecas que dejas fuera siguen en tu servidor Jellyfin y en tus otros dispositivos.",
-  "settings.audio.page_copy": "Las preferencias de idioma del audio y los subtítulos se sincronizan con tu usuario de Jellyfin. Los ajustes de reproducción pertenecen a cada perfil."
+  "settings.audio.page_copy": "Las preferencias de idioma del audio y los subtítulos se sincronizan con tu usuario de Jellyfin. Los ajustes de reproducción pertenecen a cada perfil.",
+  "settings.hud.newer_format": "Hecho para un FinNative más reciente"
 }

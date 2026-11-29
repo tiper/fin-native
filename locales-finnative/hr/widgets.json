@@ -9,5 +9,7 @@
   "widgets.tracks.enh_reason_refused": "Vaš poslužitelj nije mogao uključiti ovu mogućnost za ovaj videozapis.",
   "widgets.menu.quality_converted_note": "Vaš poslužitelj konvertira ovaj videozapis.",
   "widgets.tracks.enh_reason_converting": "Nije dostupno dok vaš poslužitelj konvertira ovaj videozapis.",
-  "widgets.tracks.enh_reason_not_copyable": "Vaš poslužitelj trenutačno ne može ovo dodati ovom videozapisu."
+  "widgets.tracks.enh_reason_not_copyable": "Vaš poslužitelj trenutačno ne može ovo dodati ovom videozapisu.",
+  "widgets.failure.no_backend": "Reprodukcija nije uspjela — ovaj TV ne može reproducirati ovu datoteku u aplikaciji FinNative",
+  "widgets.reason.no_backend": "FinNative još ne može reproducirati ovu datoteku na ovom TV-u"
 }

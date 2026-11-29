@@ -1,0 +1,26 @@
+{
+  "_doc": "Paths rename-fork-paths.py rewrites. `owned` is FinNative's own code; `edited_upstream` is upstream files that carry FinNative edits (keep it to the files a run's LEFTOVERS block names). Directories are searched whole, `**` globs allowed. Never list Cargo.lock: cargo rewrites it.",
+  "owned": [
+    "rust-modules/jellyfin",
+    ".github/workflows/jellyfin.yml",
+    "rust-modules/play-feed/src/ff_audio.rs",
+    "rust-modules/**/finnative.rs",
+    "rust-modules/**/finnative_tests.rs",
+    "rust-modules/**/finnative/**"
+  ],
+  "edited_upstream": [
+    "rust-modules/media/src/route/decision.rs",
+    "rust-modules/media/src/route/prefs.rs",
+    "rust-modules/media/src/route/plan_track_selection_tests.rs",
+    "rust-modules/media/src/player/pump.rs",
+    "rust-modules/play-feed/src/ff.rs",
+    "rust-modules/play-feed/src/native_executor.rs",
+    "rust-modules/plex/src/plex/transcoder.rs",
+    "rust-modules/screens/src/item_menu.rs",
+    "rust-modules/screens/src/login.rs",
+    "rust-modules/screens/src/login/form.rs",
+    "rust-modules/screens/src/preferences.rs",
+    "rust-modules/src/app/adapters/poster/alt_key.rs"
+  ],
+  "ignore_leftovers": ["rust-modules/Cargo.lock", "docs/"]
+}
