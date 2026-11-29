@@ -46,6 +46,9 @@ use memory::settle_version;
 pub use memory::{park_write_back_for_test, write_back_parked};
 pub(super) use memory::ParkedWriteBack;
 use memory::{follow_audio_with_forced_only, parked_write_back, recalled_track_memory, remembered_subtitle_offset, settle_landing_selection};
+#[path = "decision/finnative.rs"]
+mod finnative;
+pub use finnative::*;
 
 // ---- ONE playback session, as ONE value -----------------------------------------------------
 
@@ -6212,62 +6215,6 @@ pub fn dispatch_refusal_conversion(ps: &mut PlaybackSession, offset_secs: i64, v
     } else {
         let _ = reject_route_start_preparation(ticket);
         RecoveryDispatch::Refused
-    }
-}
-
-/// [`audio_direct_plays_with`], or the app converts the track to AC3 ("Convert audio: on the TV",
-/// `devcaps::converted_with`, at any channel count and rate): the same rule as
-/// `plx_plex::plex::is_dp_audio_track_with`. `conversion` is the viewer's choice, passed in so the
-/// rule is decidable from values alone.
-pub(super) fn audio_direct_plays_or_converted(
-    caps: &plx_os::devcaps::Caps, conversion: bool, mode: DirectPlayMode, codec: &str, channels: i64,
-    sample_rate: i64,
-) -> bool {
-    audio_direct_plays_with(caps, mode, codec, channels, sample_rate)
-        || plx_os::devcaps::converted_with(caps, conversion, codec, channels, sample_rate)
-}
-
-/// Does the app convert this stream's audio on the TV ("Convert audio: on the TV") under the
-/// attempt's capabilities? The attempt is what the recovery ladder narrowed, so after a refusal of
-/// a native codec this answers true for a codec the app converts, where the process-wide caps still
-/// list the codec as the set's own. The Load declaration reads it (`engine::start_bufferfeed`).
-pub fn audio_converts_on_tv(ps: &PlaybackSession) -> bool {
-    let (channels, rate) = ps.cur_audio.as_ref().map_or((0, 0), |a| (a.channels, a.sample_rate));
-    plx_os::devcaps::converted_with(
-        &ps.attempt_caps(), plx_os::devcaps::tv_audio_conversion(), &stream_acodec(ps), channels, rate,
-    )
-}
-
-/// The refused audio facet's conversion when the APP does it: the stream is a direct play and
-/// [`audio_converts_on_tv`] holds for the facet the machine just narrowed out, so the replacement
-/// is the same route reloaded (no server round trip) and the demuxer converts the audio. `None`
-/// when the server must convert (a server transcode, the setting off, a codec the app does not
-/// convert), and the ladder asks for [`dispatch_refusal_conversion`] instead.
-pub fn dispatch_refusal_on_tv(ps: &mut PlaybackSession, offset_secs: i64) -> Option<RecoveryDispatch> {
-    if is_transcoding(ps) || !audio_converts_on_tv(ps) {
-        return None;
-    }
-    let expected = worker_ticket();
-    if !rebuild_precheck(ps, &expected) {
-        return Some(RecoveryDispatch::Refused);
-    }
-    let Some(ticket) = begin_recovery_flight_start() else {
-        return Some(RecoveryDispatch::Refused);
-    };
-    let offset_ns = offset_secs * 1_000_000_000;
-    begin_recovery_flight(ticket.serial, offset_ns);
-    if spawn_flight(
-        FlightOwner::Recovery(ticket),
-        offset_ns,
-        offset_ns,
-        None,
-        ClaimWork::KeepRoute,
-        RetranscodeFallback::RejectWith(REFUSAL_CONVERSION_REJECTED),
-    ) {
-        Some(RecoveryDispatch::Flying { serial: ticket.serial })
-    } else {
-        let _ = reject_route_start_preparation(ticket);
-        Some(RecoveryDispatch::Refused)
     }
 }
 

@@ -25,6 +25,8 @@ use super::probe::Location;
 // `devcaps::Caps::audio`; normal routing uses [`is_dp_audio_track_with`] for membership, channel
 // bounds and sample rate, shared with the device profile.
 pub use plx_os::devcaps::DP_AUDIO_CODECS;
+#[path = "transcoder/finnative.rs"]
+mod finnative;
 
 /// Codec, channel and rate check for an actual selected track the app's own demuxer will be fed
 /// direct, against the capability value `caps` of the attempt asking (a DTS track is judged by the
@@ -36,28 +38,19 @@ pub use plx_os::devcaps::DP_AUDIO_CODECS;
 ///
 /// The value is an argument, never a read of the process-wide `devcaps::caps()`: the profile the
 /// server is sent ([`TranscodeSpec::caps`]) and the plan that chose the track come from the same one.
-///
-/// A codec the app converts itself ("Convert audio: on the TV", `devcaps::converted_on_tv`)
-/// direct-plays at any channel count: the conversion folds 7.1 to 5.1.
 pub fn is_dp_audio_track_with(caps: &plx_os::devcaps::Caps, codec: &str, channels: i64, sample_rate: i64) -> bool {
-    (caps.audio_supports(codec, channels) && plx_os::devcaps::audio_track_fits(codec, channels, sample_rate))
-        || plx_os::devcaps::converted_with(caps, plx_os::devcaps::tv_audio_conversion(), codec, channels, sample_rate)
+    caps.audio_supports(codec, channels) && plx_os::devcaps::audio_track_fits(codec, channels, sample_rate)
+        || finnative::converted(caps, codec, channels, sample_rate)
 }
 
 /// [`is_dp_audio_track_with`] as an ENCODER SESSION's profile ([`profile_for_delivery`]) states it:
 /// that profile keeps a DTS row's bound on the track's own layout (`Caps::audio_layout_supports`),
 /// so the server converts a 7.1 DTS-HD MA on a `DTS/6` set even though the direct-play ask would
 /// admit it (#1537). A guess at what a session copies (`remux_output_acodec`, `classify_outcome`)
-/// reads this, never the direct-play predicate. A codec the app converts itself is copied at any
-/// width while "Convert audio: on the TV" is in force, as that profile lists it.
+/// reads this, never the direct-play predicate.
 pub fn is_session_audio_track_with(caps: &plx_os::devcaps::Caps, codec: &str, channels: i64, sample_rate: i64) -> bool {
-    session_audio_track_with(caps, plx_os::devcaps::tv_audio_conversion(), codec, channels, sample_rate)
-}
-
-/// [`is_session_audio_track_with`] over an explicit conversion choice (`tv_audio`).
-fn session_audio_track_with(caps: &plx_os::devcaps::Caps, tv_audio: bool, codec: &str, channels: i64, sample_rate: i64) -> bool {
-    (caps.audio_layout_supports(codec, channels) && plx_os::devcaps::audio_track_fits(codec, channels, sample_rate))
-        || plx_os::devcaps::converted_with(caps, tv_audio, codec, channels, sample_rate)
+    caps.audio_layout_supports(codec, channels) && plx_os::devcaps::audio_track_fits(codec, channels, sample_rate)
+        || finnative::converted(caps, codec, channels, sample_rate)
 }
 
 /// Subtitle codecs Original client-renders (`ff.rs` / the track menu). This is the
@@ -241,20 +234,15 @@ pub fn direct_play_video_codecs(caps: &plx_os::devcaps::Caps) -> Vec<&'static st
 /// The Load payload cannot drift whatever PMS chooses: `route.rs` reads the OUTPUT codecs off
 /// the /decision response (`decision_codecs`) and describes those, not the profile's wish.
 fn profile_for_delivery(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery) -> String {
-    profile_for_delivery_with(caps, delivery, plx_os::devcaps::tv_audio_conversion())
+    finnative::widened(profile_with(caps, delivery, false))
 }
 
-/// [`profile_for_delivery`] over an explicit "Convert audio: on the TV" choice (`tv_audio`).
-fn profile_for_delivery_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, tv_audio: bool) -> String {
-    profile_with(caps, delivery, tv_audio, false)
-}
-
-/// [`profile_for_delivery_with`], with `dts_fed_as_core` saying whether a DTS track the server leaves alone
+/// [`profile_for_delivery`], with `dts_fed_as_core` saying whether a DTS track the server leaves alone
 /// reaches the app's own demuxer, which feeds its core: then a DTS row that holds the core admits every
 /// DTS-family width ([`plx_os::devcaps::profile_audio_channels`], #1537). Only the direct-play ask
 /// says so ([`profile_for`]): an encoder session's output may go to the TV's own player (the URI
 /// backend's server legs), which reads a copied DTS-HD stream whole, so it keeps the row as it is.
-fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, tv_audio: bool, dts_fed_as_core: bool) -> String {
+fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, dts_fed_as_core: bool) -> String {
     let dp_video = direct_play_video_codecs(caps).join(",");
     // The table-gated copy codecs, in list order. Each one is advertised only when the table
     // carries ITS row, and each brings the row's own bound (see `row_limits`).
@@ -314,12 +302,7 @@ fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, tv_au
             caps.vp9_bit_depth
         ));
     }
-    // The TV's own audio decoders, then, while "Convert audio: on the TV" is in force (`tv_audio`),
-    // the codecs the app converts itself. Only the direct-play profile grows: the transcode target
-    // below is what a server ENCODES to, and the converted codecs carry no channel limitation
-    // because the conversion folds 7.1 to 5.1.
-    let dp_audio = plx_os::devcaps::direct_play_audio(&caps.audio, tv_audio)
-        .split(',').map(profile_codec_name).collect::<Vec<_>>().join(",");
+    let dp_audio = caps.audio.split(',').map(profile_codec_name).collect::<Vec<_>>().join(",");
     // ac3 first — the preferred ENCODE target — then the rest of the caps subset as copy lanes.
     // opus is only ever a copy lane: last, so it can never be the encode head. The fixed HLS
     // rendition is AAC whatever the caps list, so its rate bound below must not depend on them.
@@ -389,18 +372,13 @@ fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, tv_au
 /// The profile of the direct-play ask ([`Client::mde_decision`]): only the Feed backend direct-plays
 /// what it admits, so a DTS track is fed as its core ([`profile_with`]).
 fn profile_for(caps: &plx_os::devcaps::Caps) -> String {
-    profile_with(caps, TranscodeDelivery::ProgressiveMkv, false, true)
+    profile_with(caps, TranscodeDelivery::ProgressiveMkv, true)
 }
 
 /// The forced-direct-play profile: the engine's own formats, no device limits, no transcode
 /// target. `vp9` and `av1` join the video list only when the device table lists their rows (issue
 /// #593); a forced start never widens the codec set past what the table says the panel decodes.
 fn forced_direct_profile_for(caps: &plx_os::devcaps::Caps) -> String {
-    forced_direct_profile_with(caps, plx_os::devcaps::tv_audio_conversion())
-}
-
-/// [`forced_direct_profile_for`] over an explicit "Convert audio: on the TV" choice (`tv_audio`).
-fn forced_direct_profile_with(caps: &plx_os::devcaps::Caps, tv_audio: bool) -> String {
     let mut video = "h264,hevc".to_string();
     if caps.vp9 {
         video.push_str(",vp9");
@@ -413,7 +391,7 @@ fn forced_direct_profile_with(caps: &plx_os::devcaps::Caps, tv_audio: bool) -> S
     // pipeline cannot decode. The lossy app-decoded ids the policy admits follow (those not already
     // listed: DTS is, where the table has the row): the app decodes them, so a set with no decoder for
     // one still gets a direct-play answer for it instead of a transcode (`Caps::app_may_decode_lossy`).
-    let fed = DP_AUDIO_CODECS
+    let audio = DP_AUDIO_CODECS
         .split(',')
         .chain(plx_os::devcaps::PCM_AUDIO_CODECS.split(','))
         .chain(plx_os::devcaps::APP_DECODED.iter().filter(|c| c.lossy).map(|c| c.id))
@@ -424,13 +402,11 @@ fn forced_direct_profile_with(caps: &plx_os::devcaps::Caps, tv_audio: bool) -> S
             }
             seen
         })
-        .join(",");
-    let audio = plx_os::devcaps::direct_play_audio(&fed, tv_audio)
-        .split(',')
+        .into_iter()
         .map(profile_codec_name)
         .collect::<Vec<_>>()
         .join(",");
-    format!("add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec={video}&audioCodec={audio}&subtitleCodec={DP_SUBTITLE_CODECS})")
+    finnative::widened(format!("add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec={video}&audioCodec={audio}&subtitleCodec={DP_SUBTITLE_CODECS})"))
 }
 
 /// The spelling PMS reads for an audio codec in a profile: the direct-play list, the transcode
@@ -1477,22 +1453,6 @@ mod tests {
     /// feeds its core), so the direct-play ask's `dca` bound is the widest DTS-HD layout, not the row's
     /// 6. An encoder session, and a row narrower than the core (a learned stereo ceiling), state the
     /// row as it is.
-    /// What an encoder session copies is judged by the session predicate: a 7.1 DTS-HD MA on a
-    /// `DTS/6` set is converted by the server (the TV's own player may read the copy whole), and a
-    /// codec the app converts itself ("Convert audio: on the TV") is copied at any width, as the
-    /// session profile lists it.
-    #[test]
-    fn the_session_predicate_bounds_dts_by_its_layout_and_admits_what_the_app_converts() {
-        let mut caps = Caps::assumed();
-        caps.audio.push_str(",dts");
-        caps.audio_channels.insert("dts".into(), 6);
-        assert!(super::is_dp_audio_track_with(&caps, "dts", 8, 48_000), "the direct-play ask feeds the core");
-        assert!(!super::is_session_audio_track_with(&caps, "dts", 8, 48_000), "a session keeps the row's 6");
-        assert!(super::is_session_audio_track_with(&caps, "dts", 6, 48_000));
-        assert!(!super::session_audio_track_with(&caps, false, "truehd", 8, 48_000));
-        assert!(super::session_audio_track_with(&caps, true, "truehd", 8, 48_000));
-    }
-
     #[test]
     fn a_dts_row_that_holds_the_core_lets_the_server_direct_play_7_1_dts_hd() {
         let bound = |n: u32| format!("scope=videoAudioCodec&scopeName=dca&type=upperBound&name=audio.channels&value={n}&replace=true");
@@ -1976,22 +1936,6 @@ mod tests {
             "{p}"
         );
         assert!(!target_of(&p).contains("av1"), "{p}");
-    }
-
-    /// "Convert audio: on the TV": the direct-play profile offers the codecs the app converts after
-    /// the TV's own, with no channel limitation of their own, and the transcode target (what a
-    /// server encodes to) is unchanged.
-    #[test]
-    fn converting_on_the_tv_offers_the_converted_codecs_for_direct_play_only() {
-        let caps = Caps::assumed();
-        let off = super::profile_for_delivery_with(&caps, TranscodeDelivery::ProgressiveMkv, false);
-        let on = super::profile_for_delivery_with(&caps, TranscodeDelivery::ProgressiveMkv, true);
-        assert_eq!(list_of(&off, "audioCodec="), ["aac", "ac3", "eac3"]);
-        assert_eq!(list_of(&on, "audioCodec="), ["aac", "ac3", "eac3", "truehd", "flac", "alac", "opus", "vorbis", "pcm", "dca"]);
-        assert_eq!(target_of(&on), target_of(&off));
-        assert!(!on.contains("scopeName=truehd"), "{on}");
-        assert_eq!(list_of(&super::forced_direct_profile_with(&caps, true), "audioCodec="),
-            ["aac", "ac3", "eac3", "truehd", "flac", "alac", "opus", "vorbis", "pcm", "dca"]);
     }
 
     /// The forced profile is the engine's own formats with no device limits: its literal is
