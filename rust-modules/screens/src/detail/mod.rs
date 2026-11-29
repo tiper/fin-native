@@ -24,6 +24,8 @@ pub(crate) mod tests;
 pub(crate) mod cards_harness; // Tier 2 card conformance (cards_conformance_tests.rs)
 
 #[cfg(test)]
+mod finnative_hero_tests;
+#[cfg(test)]
 mod geometry_tests;
 #[cfg(test)]
 mod identity_tests;

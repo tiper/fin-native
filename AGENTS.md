@@ -39,6 +39,13 @@ guidance and still applies, with the differences below; where they disagree, thi
   providers (a file the server stores with the item). A session does any of these only on items the
   maintainer named in that session, never by walking Home and pressing OK on whatever is
   focused, and it reports what it changed so the maintainer can put it back.
+- **Fork tests live in fork files.** Where an upstream test or list names PlxNative's controls,
+  FinNative's additions sit beside it, not in it: the favourite toggle's subject-bearing ids are
+  `SUBJECT_BEARING_FINNATIVE` in `tools/a11y.py` (and the second case line of
+  `a11y_subject_bearing` in `tools/tv-session.sh`), so read "`SUBJECT_BEARING`, the one list" in
+  the guides below as both lists. Its hero tests are `detail/finnative_hero_tests.rs`, its
+  preference rows `session/prefs_tests/finnative_tests.rs`, its a11y checks
+  `tests/test_finnative_a11y.py`. A new fork assertion goes there too.
 - **Upstream is merged in.** `main` is FinNative's only long-lived branch. PlxNative's `main` is
   merged into it (a merge commit, the one exception to "squash merges only" below; FinNative's own
   changes still land as squash merges). Generic fixes, ones PlxNative would want, go upstream as one

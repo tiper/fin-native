@@ -78,18 +78,12 @@ fn only_the_controls_that_play_lose_their_stop_and_the_row_is_never_empty() {
         hero::HeroCtl::GoToShow, hero::HeroCtl::Version, hero::HeroCtl::More] {
         assert!(!ctl.writes_account(), "{ctl:?} plays, navigates or opens a menu; it writes nothing");
     }
-    for ctl in [
-        hero::HeroCtl::Watchlist,
-        hero::HeroCtl::MarkWatched,
-        hero::HeroCtl::MarkUnwatched,
-        hero::HeroCtl::Favorite,
-        hero::HeroCtl::Unfavorite,
-    ] {
+    for ctl in [hero::HeroCtl::Watchlist, hero::HeroCtl::MarkWatched, hero::HeroCtl::MarkUnwatched] {
         assert!(ctl.writes_account(), "{ctl:?} changes the household's record");
     }
     for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
-        for (bits, favorite) in (0..128u32).flat_map(|b| [None, Some(false), Some(true)].map(|f| (b, f))) {
-            let set = hero::HeroSet { favorite,
+        for bits in 0..128u32 {
+            let set = hero::HeroSet { favorite: None,
                 watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
                 trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
             };
