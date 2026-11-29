@@ -708,6 +708,12 @@ fn prepare_resources(app: &mut App) {
     // A Tracks/More page's text, recorded in `update` or, on the mount frame, in the overlay's
     // `prepare` (`PanelMotion::prewarm_text`), uploaded only through the admitted port.
     plx_ui::panel_motion::PanelMotion::drain_queued_text(plx_base::diag::heartbeat::now_us);
+    if app.home_one_poster
+        && matches!(app.pages.top_arg(), Some(AppArg::Home))
+        && plx_machine::motion::report::page_layout_moving()
+    {
+        app.pages.budget.limit_poster_jobs_for_motion();
+    }
     let mut ph = plx_machine::machine::PresentHandle::of(&mut app.pages.present);
     super::adapters::poster::prepare(
         &mut app.pages.budget,
@@ -4210,6 +4216,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
         plx_play_feed::ff_test_support::reset_session_for_test(&mut plx_media::player::reset_common_for_test);
         let (runtime, bridge) = super::super::bridge::BridgeRetained::for_test_on(|| 0, platform.shell);
         let mut app = App {
+            home_one_poster: false,
             platform,
             last_input: Default::default(),
             loop_t: Default::default(),
