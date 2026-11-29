@@ -12483,7 +12483,12 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
     // read-out; `apply_plan` leaves the selection UNKNOWN for it), but it has no Engine and therefore no ACTIVE_ENCODER/scrobble owner. The cold
     // source probe or the decision itself may already have registered the logical resource.
     let refused_resources = (!ok).then(|| abandoned_plan_resources(&plan)).flatten();
-    if !ps.backends.feed && !ok
+    if refused_resources.as_ref().is_some_and(|resources| resources.live.is_some()) {
+        // Cleanup owns the failed tune and its encoder. Installing either would let player
+        // teardown stop the same resource again. The request still identifies the channel.
+        plan.live = None;
+        plan.tsession.clear();
+    } else if !ps.backends.feed && !ok
         && matches!(plan.verdict, Some(PlayVerdict::NoQualifiedBackend)) {
         // The resource identities above have moved to the abandonment worker. A refusing
         // session must not also install the encoder as an active stop owner.
