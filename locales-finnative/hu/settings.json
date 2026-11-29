@@ -53,5 +53,6 @@
   "settings.hud.newer_detail": "Ez a HUD a FinNative újabb verziójához készült. Frissítse az alkalmazást a használatához, vagy válasszon másik HUD-ot.",
   "settings.hud.app_range_detail": "A készítő szerint ez a HUD nem fut a FinNative ezen verzióján. Keressen hozzá való változatot, vagy válasszon másik HUD-ot.",
   "settings.libraries.more": "A kihagyott könyvtárak megmaradnak a Jellyfin-szerveren és a többi eszközön.",
-  "settings.audio.page_copy": "A hang- és feliratnyelvi beállítások szinkronizálódnak a Jellyfin-felhasználójával. A lejátszási beállítások profilonként érvényesek."
+  "settings.audio.page_copy": "A hang- és feliratnyelvi beállítások szinkronizálódnak a Jellyfin-felhasználójával. A lejátszási beállítások profilonként érvényesek.",
+  "settings.hud.newer_format": "A FinNative újabb verziójához készült"
 }

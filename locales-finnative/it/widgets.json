@@ -9,5 +9,7 @@
   "widgets.tracks.enh_reason_refused": "Il server non ha potuto attivare questa opzione per il video.",
   "widgets.menu.quality_converted_note": "Il server sta convertendo il video.",
   "widgets.tracks.enh_reason_converting": "Non disponibile mentre il tuo server converte questo video.",
-  "widgets.tracks.enh_reason_not_copyable": "Il tuo server non può aggiungerlo a questo video in questo momento."
+  "widgets.tracks.enh_reason_not_copyable": "Il tuo server non può aggiungerlo a questo video in questo momento.",
+  "widgets.failure.no_backend": "Riproduzione non riuscita: questa TV non può riprodurre questo file in FinNative",
+  "widgets.reason.no_backend": "FinNative non può ancora riprodurre questo file su questa TV"
 }

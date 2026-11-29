@@ -9,5 +9,7 @@
   "widgets.tracks.enh_reason_refused": "Сервер не смог включить эту функцию для видео.",
   "widgets.menu.quality_converted_note": "Сервер преобразует это видео.",
   "widgets.tracks.enh_reason_converting": "Недоступно, пока сервер преобразует это видео.",
-  "widgets.tracks.enh_reason_not_copyable": "Сейчас сервер не может применить эту функцию к видео."
+  "widgets.tracks.enh_reason_not_copyable": "Сейчас сервер не может применить эту функцию к видео.",
+  "widgets.failure.no_backend": "Ошибка воспроизведения — этот телевизор не может воспроизвести файл в FinNative",
+  "widgets.reason.no_backend": "FinNative пока не может воспроизвести этот файл на этом телевизоре"
 }

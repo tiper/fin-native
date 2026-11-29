@@ -9,5 +9,7 @@
   "widgets.tracks.enh_reason_refused": "Serwer nie mógł tego włączyć dla tego filmu.",
   "widgets.menu.quality_converted_note": "Twój serwer konwertuje ten materiał.",
   "widgets.tracks.enh_reason_converting": "Niedostępne, gdy Twój serwer konwertuje ten materiał.",
-  "widgets.tracks.enh_reason_not_copyable": "Twój serwer nie może teraz zastosować tej funkcji do tego materiału."
+  "widgets.tracks.enh_reason_not_copyable": "Twój serwer nie może teraz zastosować tej funkcji do tego materiału.",
+  "widgets.failure.no_backend": "Błąd odtwarzania — ten TV nie może odtworzyć tego pliku w aplikacji FinNative",
+  "widgets.reason.no_backend": "FinNative nie może jeszcze odtworzyć tego pliku na tym TV"
 }

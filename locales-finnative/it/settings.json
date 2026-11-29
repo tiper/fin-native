@@ -54,5 +54,6 @@
   "settings.playback.direct_play.copy": "Auto riproduce il file originale se la TV può gestirlo; altrimenti il server lo converte. Disattivato converte sempre. Forzato ignora tutti i controlli: solo per risolvere problemi.",
   "settings.audio.saving": "Salvataggio nell'account…",
   "settings.audio.loading": "Caricamento preferenze dell'account…",
-  "settings.audio.sign_in_again": "Accedi nuovamente a questo utente Jellyfin per modificarne le preferenze."
+  "settings.audio.sign_in_again": "Accedi nuovamente a questo utente Jellyfin per modificarne le preferenze.",
+  "settings.hud.newer_format": "Creato per un FinNative più recente"
 }

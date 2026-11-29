@@ -9,5 +9,7 @@
   "widgets.tracks.enh_reason_refused": "Je server kon dit niet inschakelen voor deze video.",
   "widgets.menu.quality_converted_note": "Je server converteert deze video.",
   "widgets.tracks.enh_reason_converting": "Niet beschikbaar terwijl je server deze video converteert.",
-  "widgets.tracks.enh_reason_not_copyable": "Je server kan dit nu niet aan deze video toevoegen."
+  "widgets.tracks.enh_reason_not_copyable": "Je server kan dit nu niet aan deze video toevoegen.",
+  "widgets.failure.no_backend": "Afspelen mislukt — deze tv kan dit bestand niet afspelen in FinNative",
+  "widgets.reason.no_backend": "FinNative kan dit bestand nog niet afspelen op deze tv"
 }

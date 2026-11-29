@@ -50,3 +50,57 @@ upstream's own limit catches up. A new fork crate is a new entry in `module_laye
 ```
 python3 tools/finnative/test_merge_ci_files.py
 ```
+
+## locale-overlay.py: the locale overlay after a merge
+
+`locales-finnative/` lays FinNative's wording over upstream's `locales/`. After a merge it drifts in
+mechanical ways; this lists them and writes what can be derived (upstream's text with the brand
+swapped, data in `locale-overlay.json`).
+
+```
+python3 tools/finnative/locale-overlay.py --base HEAD            # in the merge: report only
+python3 tools/finnative/locale-overlay.py --base HEAD --write    # write the derivable entries
+(cd rust-modules && cargo check -p plx_os)                       # the build script proves every key is in every language
+```
+
+`--base` is the merge's first parent (`HEAD` before the commit): it also catches upstream strings that
+changed under an overlay entry. Exit 0 nothing to do, 1 derivable work pending, 3 a human is needed.
+
+| Finding | What it does |
+|---|---|
+| upstream string names PlxNative, no overlay entry | writes the brand-swapped entry in every language (English keeps `{value, description}`) |
+| overlay entry equals upstream's text | deletes it (the entry is dead) |
+| `--base`: upstream text changed under a brand-swap entry | re-derives it; any other overlay entry is listed |
+| language with no overlay directory | writes the brand swaps (marked review); `--server-swap` also writes strings the English overlay words as a plain Plex-to-Jellyfin swap |
+| FinNative-only key missing in a language, hand-worded entries a new language needs | listed for a translator, never written |
+
+Derived entries in a new language are a head start, not a translation: on Croatian about a third of
+them needed rewording. A German, Italian or pt-PT entry is written properly by hand.
+
+## rename-fork-paths.py: an upstream crate or module rename
+
+Git moves upstream's files when upstream renames a crate, but not the FinNative files upstream never
+had. This rewrites them in one step, over the paths in `fork-owned.json`.
+
+```
+python3 tools/finnative/rename-fork-paths.py --crate plx_platform=plx_os --module platform=os --layer platform=os --dry-run --diff
+python3 tools/finnative/rename-fork-paths.py --crate plx_platform=plx_os --module platform=os --layer platform=os
+```
+
+`--crate` rewrites the identifier (whole words), `--module` the directory in `path =` lines and
+workflow filters, `--layer` the layer name in backticks on a line that names another layer. It names
+the leftovers (tracked files outside the list that still carry the old name, apart from
+`ignore_leftovers`: `Cargo.lock` and `docs/`, which you `git grep` by hand) and exits 3: add them to
+`fork-owned.json` or pass `--all`. It never touches `Cargo.lock`; cargo regenerates it. Prose that says
+the old name without backticks stays manual.
+
+## bless-hud-golden.sh: the player HUD golden
+
+`tools/finnative/bless-hud-golden.sh` rewrites `failure_readout.golden` from a FinNative build (the
+overlay supplies the wording) and runs the pin again. Run it after the overlay is complete.
+
+### Tests
+
+```
+python3 tools/finnative/test_overlay_and_rename.py
+```

@@ -53,5 +53,6 @@
   "settings.hud.newer_detail": "Dieses HUD wurde für ein neueres FinNative gemacht. Aktualisiere die App, um es zu verwenden, oder wähle ein anderes HUD.",
   "settings.hud.app_range_detail": "Laut Ersteller läuft dieses HUD nicht mit dieser Version von FinNative. Suche nach einer passenden Fassung oder wähle ein anderes HUD.",
   "settings.libraries.more": "Mediatheken, die du weglässt, bleiben auf deinem Jellyfin-Server und auf deinen anderen Geräten.",
-  "settings.audio.page_copy": "Sprachpräferenzen für Audio und Untertitel werden mit deinem Jellyfin-Benutzer synchronisiert. Wiedergabeeinstellungen gehören zu jedem Profil."
+  "settings.audio.page_copy": "Sprachpräferenzen für Audio und Untertitel werden mit deinem Jellyfin-Benutzer synchronisiert. Wiedergabeeinstellungen gehören zu jedem Profil.",
+  "settings.hud.newer_format": "Für ein neueres FinNative gemacht"
 }

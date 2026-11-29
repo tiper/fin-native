@@ -47,5 +47,13 @@
   "widgets.tracks.enh_reason_not_copyable": {
     "value": "Your server can't add this to this video right now.",
     "description": "One-line reason under the DISABLED (dim) Boost dialog / Normalize loudness rows when Original quality is in force (or cannot be reached by picking it) but the video cannot be offered the enhancement as it plays: a relay link, a video the server must convert, a track pick the Original route could not follow. Deliberately generic: the viewer cannot act on the differences."
+  },
+  "widgets.failure.no_backend": {
+    "value": "Playback failed — this TV can’t play this file in FinNative",
+    "description": "Player error caption when FinNative has no way to play this file on this TV: the app itself cannot, and the server was never asked. Not a server or network fault."
+  },
+  "widgets.reason.no_backend": {
+    "value": "FinNative can’t play this file on this TV yet",
+    "description": "Explanation beneath the playback-failed heading when FinNative has no way to play this file on this TV. Device paths and project identifiers stay unchanged."
   }
 }

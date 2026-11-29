@@ -9,5 +9,7 @@
   "widgets.tracks.enh_reason_refused": "A szerver ennél a videónál nem tudta bekapcsolni.",
   "widgets.menu.quality_converted_note": "A szerver konvertálja ezt a videót.",
   "widgets.tracks.enh_reason_converting": "Nem érhető el, amíg a szerver konvertálja ezt a videót.",
-  "widgets.tracks.enh_reason_not_copyable": "A szerver most nem tudja ezt hozzáadni ehhez a videóhoz."
+  "widgets.tracks.enh_reason_not_copyable": "A szerver most nem tudja ezt hozzáadni ehhez a videóhoz.",
+  "widgets.failure.no_backend": "Sikertelen lejátszás – ez a TV nem tudja lejátszani ezt a fájlt a FinNative-ban",
+  "widgets.reason.no_backend": "A FinNative ezen a TV-n még nem tudja lejátszani ezt a fájlt"
 }

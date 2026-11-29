@@ -54,5 +54,6 @@
   "settings.hud.newer_detail": "Ovaj je HUD izrađen za noviju verziju FinNativea. Ažurirajte aplikaciju da biste ga koristili ili odaberite drugi HUD.",
   "settings.hud.app_range_detail": "Autor navodi da ovaj HUD ne radi s ovom verzijom FinNativea. Potražite verziju namijenjenu ovoj verziji ili odaberite drugi HUD.",
   "settings.libraries.more": "Biblioteke koje izostavite ostaju na vašem Jellyfin poslužitelju i drugim uređajima.",
-  "settings.audio.page_copy": "Jezične postavke zvuka i titlova se sinkroniziraju s vašim Jellyfin korisnikom. Postavke reprodukcije pripadaju svakom profilu."
+  "settings.audio.page_copy": "Jezične postavke zvuka i titlova se sinkroniziraju s vašim Jellyfin korisnikom. Postavke reprodukcije pripadaju svakom profilu.",
+  "settings.hud.newer_format": "Izrađeno za noviju verziju FinNativea"
 }

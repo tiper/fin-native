@@ -9,5 +9,7 @@
   "widgets.tracks.enh_reason_refused": "Votre serveur n’a pas pu l’activer pour cette vidéo.",
   "widgets.menu.quality_converted_note": "Votre serveur convertit cette vidéo.",
   "widgets.tracks.enh_reason_converting": "Indisponible tant que votre serveur convertit cette vidéo.",
-  "widgets.tracks.enh_reason_not_copyable": "Votre serveur ne peut pas l’ajouter à cette vidéo pour le moment."
+  "widgets.tracks.enh_reason_not_copyable": "Votre serveur ne peut pas l’ajouter à cette vidéo pour le moment.",
+  "widgets.failure.no_backend": "Échec de la lecture : cette TV ne peut pas lire ce fichier dans FinNative",
+  "widgets.reason.no_backend": "FinNative ne peut pas encore lire ce fichier sur cette TV"
 }
