@@ -16,7 +16,7 @@ git commit
 ```
 
 Exit 0 done (results are staged), 2 not in a merge or an input is still conflicted (named), 3 a
-human is needed (named). Stdlib only; it downloads the locked serde_json crate once and checks it
+human is needed (named). Python stdlib and curl; it downloads the locked serde_json crate once and checks it
 against `Cargo.lock`.
 
 `--refresh` needs no merge: it regenerates the two certificates and their pins over the current

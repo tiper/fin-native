@@ -5,37 +5,28 @@ Run it inside the merge (after `git merge --no-commit upstream/main`, with every
 that feeds the certificates already resolved: Cargo.toml files, Cargo.lock, .cargo/config.toml,
 lib.rs and the os/machine sources). It never hand-merges a file: for each one it takes upstream's
 version (MERGE_HEAD) and puts back only FinNative's part, which lives in fork-ci.json.
-
-  ci/proofs/*.json, ci/readonly_*.py     upstream's, certificates regenerated, pins rewritten
-  ci/build-budgets.json                  upstream's, fork limits from budget_overrides
-  ci/module-layers.ini                   upstream's + the [jellyfin] layer + `jellyfin` in `uses`
-  ci/test_no_host_staticlib.py           upstream's + the two crate names
-  keep_ours (splash, icons)              ours, always
+README.md (next to this file) says what happens to each file.
 
 --refresh needs no merge: it only regenerates the two certificates and their pins over the
 current tree, for when a fork-side change to a pinned source left them stale.
 
 usage: merge-ci-files.py [--repo DIR] [--data fork-ci.json] [--crate-cache DIR] [--no-add] [--refresh]
 Exit: 0 done, 2 not in a merge or an input still conflicted, 3 needs a human (named on stderr).
-Stdlib only. Needs network once per serde_json version (static.crates.io, checksum-verified).
+Needs network once per serde_json version (static.crates.io via ci/deps.py, checksum-verified).
 """
 import argparse
-import hashlib
 import importlib
 import json
 import re
 import subprocess
 import sys
-import urllib.request
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # the pins are rewritten in place: a same-size, same-second .pyc would go stale
 
-TAKE_UPSTREAM = ['ci/proofs/platform-generated-enums.json', 'ci/proofs/serde-json-immutable.json',
-                 'ci/readonly_generated.py', 'ci/readonly_dependencies.py', 'ci/build-budgets.json',
-                 'ci/module-layers.ini', 'ci/test_no_host_staticlib.py']
 CERTIFICATES = ['ci/proofs/platform-generated-enums.json', 'ci/proofs/serde-json-immutable.json',
                 'ci/readonly_generated.py', 'ci/readonly_dependencies.py']
+TAKE_UPSTREAM = CERTIFICATES + ['ci/build-budgets.json', 'ci/module-layers.ini', 'ci/test_no_host_staticlib.py']
 
 
 class Human(Exception):
@@ -54,7 +45,7 @@ def unmerged_inputs(repo):
     bad = set()
     for line in git(repo, 'ls-files', '-u').splitlines():
         p = line.split('\t', 1)[1]
-        if p in TAKE_UPSTREAM or not p.startswith('rust-modules/'):
+        if not p.startswith('rust-modules/'):
             continue
         if (p.endswith(('Cargo.toml', 'Cargo.lock', 'lib.rs'))
                 or p.startswith(('rust-modules/.cargo/', 'rust-modules/os/', 'rust-modules/machine/'))):
@@ -63,7 +54,7 @@ def unmerged_inputs(repo):
 
 
 def ci_modules(repo):
-    """The repo's own certificate producers, freshly imported from this tree."""
+    """The repo's own certificate producers and asset fetcher, freshly imported from this tree."""
     ci = str(repo / 'ci')
     if ci not in sys.path:
         sys.path.insert(0, ci)
@@ -71,7 +62,8 @@ def ci_modules(repo):
         pyc.unlink()
     for m in ('readonly_dependencies', 'readonly_generated'):
         sys.modules.pop(m, None)
-    return importlib.import_module('readonly_dependencies'), importlib.import_module('readonly_generated')
+    return (importlib.import_module('readonly_dependencies'), importlib.import_module('readonly_generated'),
+            importlib.import_module('deps'))
 
 
 def module_layers(repo, cfg):
@@ -154,23 +146,19 @@ def reviewed_sources(repo, items, sha):
     path.write_text(text, encoding='utf-8')
 
 
-def crate(cache, package):
-    cache.mkdir(parents=True, exist_ok=True)
-    f = cache / f'{package["name"]}-{package["version"]}.crate'
-    if not f.is_file() or hashlib.sha256(f.read_bytes()).hexdigest() != package['checksum']:
-        url = f'https://static.crates.io/crates/{package["name"]}/{package["name"]}-{package["version"]}.crate'
-        f.write_bytes(urllib.request.urlopen(url, timeout=60).read())
-    if hashlib.sha256(f.read_bytes()).hexdigest() != package['checksum']:
-        raise Human(f'{package["name"]} archive does not match Cargo.lock checksum')
-    return f
-
-
 def regenerate(repo, cache):
-    dep, gen = ci_modules(repo)
+    dep, gen, deps = ci_modules(repo)
     root = (repo / 'rust-modules').resolve()
+    package, _ = dep._locked(root)
+    name = f'{package["name"]}-{package["version"]}.crate'
     try:
-        package, _ = dep._locked(root)
-        proofs = ((dep, dep.produce_certificate(root, crate(cache, package)), 'ci/proofs/serde-json-immutable.json'),
+        archive = deps.fetch_asset({'name': name, 'sha256': package['checksum'],
+                                    'url': f'https://static.crates.io/crates/{package["name"]}/{name}'},
+                                   cache / name, label='merge-ci-files')
+    except ValueError as e:
+        raise Human(f'{name}: {e}')
+    try:
+        proofs = ((dep, dep.produce_certificate(root, archive), 'ci/proofs/serde-json-immutable.json'),
                   (gen, gen.produce_certificate(root), 'ci/proofs/platform-generated-enums.json'))
     except ValueError as e:
         raise Human(f'certificate producer refused: {e} (upstream changed a pinned source: review it, then extend the reviewed lists)')
@@ -207,14 +195,14 @@ def main():
                 print('resolve these first, the certificates read them:\n  ' + '\n  '.join(bad), file=sys.stderr)
                 return 2
             git(repo, 'checkout', 'MERGE_HEAD', '--', *TAKE_UPSTREAM)
-            for p in cfg['keep_ours']:
-                if git(repo, 'ls-tree', 'HEAD', '--', p).strip():
-                    git(repo, 'checkout', 'HEAD', '--', p)
+            ours = git(repo, 'ls-tree', '--name-only', 'HEAD', '--', *cfg['keep_ours']).split()
+            if ours:
+                git(repo, 'checkout', 'HEAD', '--', *ours)
             module_layers(repo, cfg['module_layers'])
             staticlib_test(repo, cfg['staticlib_test'])
             notes = budgets(repo, cfg['budget_overrides'])
             paths = TAKE_UPSTREAM + cfg['keep_ours']
-        reviewed_sources(repo, cfg['reviewed_sources'], ci_modules(repo)[0]._local_sha)
+        reviewed_sources(repo, cfg['reviewed_sources'], ci_modules(repo)[0]._local_sha)  # before the producers read it
         regenerate(repo, Path(a.crate_cache))
         if not a.no_add:
             git(repo, 'add', '--', *[p for p in paths if (repo / p).exists()])
