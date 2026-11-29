@@ -23,6 +23,7 @@ pub(crate) mod tests;
 #[cfg(test)]
 pub(crate) mod cards_harness; // Tier 2 card conformance (cards_conformance_tests.rs)
 
+mod finnative_hero;
 #[cfg(test)]
 mod finnative_hero_tests;
 #[cfg(test)]
@@ -884,9 +885,9 @@ impl DetailScreen {
         let rows: Vec<_> = moved[..n]
             .iter()
             .filter(|ctl| match ctl {
+                hero::HeroCtl::Fin(_) => true,
                 hero::HeroCtl::GoToShow => hero::go_to_show_target(d).is_some(),
-                hero::HeroCtl::Restart | hero::HeroCtl::Version | hero::HeroCtl::AudioSubtitles
-                | hero::HeroCtl::Favorite | hero::HeroCtl::Unfavorite => true,
+                hero::HeroCtl::Restart | hero::HeroCtl::Version | hero::HeroCtl::AudioSubtitles => true,
                 // Never moved into the menu (`hero::overflow_ctls`): they keep their own disc or pill.
                 hero::HeroCtl::Play | hero::HeroCtl::Trailer | hero::HeroCtl::Alt | hero::HeroCtl::Watchlist
                 | hero::HeroCtl::MarkWatched | hero::HeroCtl::MarkUnwatched | hero::HeroCtl::More => false,
@@ -2031,8 +2032,17 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Focusable<H> f
         // predicate `visible_ctls` and `valid` gate on, so this cannot silently drift from either.
         if let Some(Located::Hero(ctl)) = self.locate(want.elem, meta) {
             if hero::focusable(ctl, stops) {
-                if let Some(carried) = hero::carried(self.hero_set(meta), ctl) {
-                    return FocusKey { entry: want.entry, elem: carried.elem() };
+                let set = self.hero_set(meta);
+                if let Some(c) = finnative_hero::carried(set, ctl) { return FocusKey { entry: want.entry, elem: c.elem() }; }
+                if hero::index_of(set, ctl).is_some() {
+                    return want;
+                }
+                if ctl.is_watch() {
+                    let (controls, _) = hero::hero_ctls(set);
+                    return FocusKey {
+                        entry: want.entry,
+                        elem: controls[hero::watch_index(set).unwrap()].elem(),
+                    };
                 }
             }
         }
@@ -3481,10 +3491,9 @@ impl DetailScreen {
                 }
                 ctl => {
                     let icon = match ctl {
+                        hero::HeroCtl::Fin(c) => c.face().0,
                         hero::HeroCtl::Restart | hero::HeroCtl::Trailer | hero::HeroCtl::GoToShow | hero::HeroCtl::Version
-                        | hero::HeroCtl::AudioSubtitles | hero::HeroCtl::Favorite | hero::HeroCtl::Unfavorite => {
-                            hero::face(ctl).map(|f| f.0).unwrap_or_else(|| unreachable!())
-                        }
+                        | hero::HeroCtl::AudioSubtitles => hero::face(ctl).map(|f| f.0).unwrap_or_else(|| unreachable!()),
                         hero::HeroCtl::More => plx_ui::icons::Icon::More,
                         hero::HeroCtl::MarkWatched => plx_ui::icons::Icon::Check,
                         hero::HeroCtl::MarkUnwatched => plx_ui::icons::Icon::Minus,
@@ -4765,6 +4774,7 @@ impl DetailScreen {
         // `!hero_set().trailer` and then drive `ELEM_TRAILER` directly to prove `activate_hero`'s
         // handling stays correct even though the disc itself is never shown.)
         hero::HeroSet {
+            favorite: finnative_hero::favorite(self.detail(meta)),
             version: self.detail(meta).is_some_and(|d| hero_versions(d).len() >= 2),
             tracks: self.detail(meta).is_some_and(|d| meta.has_preplay_tracks(d.sid, d.play_rk(), taken_version(d))),
             go_show: self.detail(meta).is_some_and(|d| hero::go_to_show_target(d).is_some()),
@@ -4773,11 +4783,6 @@ impl DetailScreen {
             alt: self.alt_available(meta),
             mark,
             watchlist: self.detail(meta).is_some_and(|d| plx_plex::plex::catalog_hex_of_guid(&d.guid).is_some()),
-            // The favourite toggle: a movie, show or episode, where the server keeps favourites.
-            favorite: self
-                .detail(meta)
-                .filter(|d| matches!(d.kind.as_str(), "movie" | "show" | "episode"))
-                .and_then(|d| plx_plex::plex::favorite_mark(&d.rk)),
         }
     }
 
@@ -4947,6 +4952,7 @@ impl DetailScreen {
         // by-id press, a stale click) does nothing.
         if ctl.starts_playback() && !H::screen_inputs(cx).can_play() { return; }
         match ctl {
+            hero::HeroCtl::Fin(c) => finnative_hero::press(c, self.detail(meta)),
             hero::HeroCtl::Play => {
                 self.play_hero(false, None, fx, meta);
             }
@@ -5035,11 +5041,6 @@ impl DetailScreen {
                 }
             }
             hero::HeroCtl::More => self.content(fx, ContentReq::ItemMenu),
-            hero::HeroCtl::Favorite | hero::HeroCtl::Unfavorite => {
-                if let Some(d) = self.detail(meta) {
-                    plx_plex::plex::set_favorite_mark(&d.rk, ctl == hero::HeroCtl::Favorite);
-                }
-            }
             hero::HeroCtl::MarkWatched | hero::HeroCtl::MarkUnwatched => {
                 if let Some(d) = self.detail(meta) {
                     fx.push(Fx::App(AppFx::Store(
@@ -5216,8 +5217,7 @@ impl DetailScreen {
 /// never to press OK on a title whose ratingKey you have not read). It is what the activation itself
 /// reads, not the route's key: Play and Restart play [`Detail::play_episode`] on a show page, the loaded
 /// card (`selected`) or the page's item on any other; the watched toggle writes the on-deck episode of a
-/// show that has been started, else the page's item; the bookmark, the trailer and the favourite act on the
-/// page's item.
+/// show that has been started, else the page's item; the bookmark and the trailer act on the page's item.
 /// `None` for the controls that only navigate or open a menu or a panel (Go to Show, Also available, Play
 /// Version, More): the control itself acts on no title. The panel or menu one of them opens has rows of its
 /// own, each guarded by its own subject: a library item's menu (`itemmenu.*`) carries its title's key, and the
@@ -5230,9 +5230,10 @@ pub(crate) fn hero_control_subject<'a>(
 ) -> Option<&'a str> {
     use hero::HeroCtl;
     match ctl {
+        HeroCtl::Fin(_) => Some(d.rk.as_str()),
         HeroCtl::Play | HeroCtl::Restart => Some(if d.is_show { d.play_rk() } else { selected.map_or(d.play_rk(), |m| m.rk.as_str()) }),
         HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => Some(d.resume_episode().map_or(d.rk.as_str(), |ep| ep.rk.as_str())),
-        HeroCtl::Watchlist | HeroCtl::Trailer | HeroCtl::Favorite | HeroCtl::Unfavorite => Some(d.rk.as_str()),
+        HeroCtl::Watchlist | HeroCtl::Trailer => Some(d.rk.as_str()),
         HeroCtl::GoToShow | HeroCtl::Alt | HeroCtl::Version | HeroCtl::AudioSubtitles | HeroCtl::More => None,
     }
 }

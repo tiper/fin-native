@@ -38,10 +38,10 @@ class FavoriteSubjectBearing(unittest.TestCase):
         self.assertEqual(tuple(found.group(1).split("|")), a11y.SUBJECT_BEARING_FINNATIVE)
 
     def test_the_hero_words_of_the_two_faces_are_the_finnative_list(self):
-        hero = (ROOT / "rust-modules" / "screens" / "src" / "detail" / "hero.rs").read_text()
-        body = re.search(r"fn favorite_a11y_name\(ctl: HeroCtl\) -> &'static str \{(.*?)^\}", hero, re.S | re.M)
-        self.assertIsNotNone(body, "hero.rs no longer has favorite_a11y_name")
-        words = re.findall(r'"([a-z_]+)"', body.group(1))
+        fin = (ROOT / "rust-modules" / "screens" / "src" / "detail" / "finnative_hero.rs").read_text()
+        body = re.search(r"pub const fn a11y_name\(self\) -> &'static str \{\s*match self \{(.*?)\}", fin, re.S)
+        self.assertIsNotNone(body, "finnative_hero.rs no longer has FinCtl::a11y_name")
+        words = re.findall(r'FinCtl::\w+ => "([a-z_]+)"', body.group(1))
         self.assertEqual(tuple(f"detail.hero.{w}" for w in words), a11y.SUBJECT_BEARING_FINNATIVE)
 
 if __name__ == "__main__":
