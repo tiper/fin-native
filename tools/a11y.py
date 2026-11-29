@@ -184,7 +184,8 @@ SUBJECT_BEARING = ("*.card.*", "detail.episodes.*", "detail.season.*", "filmogra
 
 # FinNative's own ids that follow the same rule: the favourite toggle's two faces write to the server. Kept apart
 # so `SUBJECT_BEARING` stays PlxNative's list (tests/test_finnative_a11y.py pins these, and the shell copy's
-# second case line in tools/tv-session.sh).
+# second case line in tools/tv-session.sh). Where a comment here or in tv-session.sh, or its refusal message,
+# calls SUBJECT_BEARING the one list, read both: `subject_bearing` matches either.
 SUBJECT_BEARING_FINNATIVE = ("detail.hero.favorite", "detail.hero.unfavorite")
 
 
