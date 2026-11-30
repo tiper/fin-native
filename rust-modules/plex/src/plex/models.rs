@@ -109,6 +109,14 @@ pub struct MediaContainer {
     pub transcode_decision_text: String,
     #[serde(rename = "generalDecisionText", default, deserialize_with = "de_str")]
     pub general_decision_text: String,
+    #[serde(
+        rename = "directPlayDecisionCode",
+        default,
+        deserialize_with = "de_opt_i64"
+    )]
+    pub direct_play_decision_code: Option<i64>,
+    #[serde(rename = "directPlayDecisionText", default, deserialize_with = "de_str")]
+    pub direct_play_decision_text: String,
     /// `?includeMeta=1` on a section listing — the server-driven Sort/Filter menus.
     #[serde(rename = "Meta", default)]
     pub meta: Option<Meta>,

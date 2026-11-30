@@ -171,8 +171,8 @@ Text, formatting, languages
 - F26. `ui/src/CLAUDE.md`, Localization: "App-owned text (`i18n::msg`, `plex::languages` names,
   `Quality::label`) never elides in any shipped language ... server- and user-owned text ... may", and
   "Adaptive text size or kerning is not used to make text fit"; the player HUD, `up_next` and chapters are
-  listed under "Known unchecked surfaces". `i18n::SHIPPED` is generated from `locales/languages.json`, eleven
-  tags: en es be fr it pt de hu ru pl nl (`python3 -I -c` over the file).
+  listed under "Known unchecked surfaces". `i18n::SHIPPED` is generated from `locales/languages.json`, fourteen
+  tags: en es be ca fr it pt de hu ru pl nl hr sq (`python3 -I -c` over the file).
 - F27. Formatting: `fmt::clock` prints `m:ss` (`h:mm:ss` past an hour) with no leading zero
   (`ui/src/fmt.rs:159-167`), so a chapter at 0 prints "0:00"; `fmt::duration` uses `core.duration_minutes`
   = "{minutes}m" in English (`locales/en/core.json:19-25`), so 56 minutes prints "56m"; the HUD's
@@ -368,7 +368,7 @@ Other subsystems the plan touches
   add a hint if the room test then needs one. Section "Menus and other HUD popovers".
 - D10. **App-owned text never elides; server text may.** A text cell bound to an app label or an
   app-formatted value hugs its measured width (it takes no `w` and no `max_lines`), lint measures it in
-  all eleven shipped languages, and overlap is the z-census's job (F26). Server text (`title.main`, chapter
+  all shipped languages, and overlap is the z-census's job (F26). Server text (`title.main`, chapter
   names, the synopsis) may set `w` and `max_lines`. The kicker mixes the two ("S2, E3 · " is the app's,
   the episode title the server's): only the server tail elides, and lint checks that the app prefix fits,
   as `Section::accessory_app_prefix` does for tables. The facts run drops whole chips tail first (classic's
@@ -676,7 +676,7 @@ Bindings: `title.kicker`, `title.main`, `title.is_episode`, `transport.paused`, 
 `chrome.alpha`, `chapters.present`, `slot.kind`, `focus.id`, `stats.on`, `seek.interval`; the chapter list
 `chapters` with `item.thumb`, `item.start` (`fmt::clock`), `item.title` (the server's chapter name, which may elide; when it is empty, the app's
 `widgets_chapters_number(index)`, `chapters_panel.rs:176-179`, which is APP text: drawn whole, never elided, and lint
-measures it with a 3-digit N at the cell's width in all eleven languages, an error if it does not fit), `item.is_current`
+measures it with a 3-digit N at the cell's width in all shipped languages, an error if it does not fit), `item.is_current`
 (from `HudModel`), `item.focused`; `info.still`, `info.title`, `info.summary`, `info.facts`; app labels
 `label.chapters`, `label.info` (the existing tab strings); Up Next draws its own inside (below), so it has no bindings.
 
@@ -857,7 +857,7 @@ A package that fails on the TV does not load in that language: playback uses `bu
 event-log line per package, language and cause names the package, the language and the code: the first fit error,
 `HUD-E1401` from the price pass, `faces` when the price model cannot be read, a load refusal (`parse`, `states`), `utf8`,
 or `read` for a pack that could not be read. Settings > Player HUD marks the package's row with the reason for every one
-but `read` (a new key `settings.hud.unfit_language`, "Doesn't fit in {language}", in all eleven catalogs with a
+but `read` (a new key `settings.hud.unfit_language`, "Doesn't fit in {language}", in all shipped catalogs with a
 `fit_report`; a package over a ceiling does not fit that language's budget, so the one reason covers it). A pack that could
 not be read and a price model that could not be read are no verdict on the package: the next store event (a re-pick, a
 Refresh, an install) tries them again, with no second line. The selection is kept, so a change back to a language it fits
@@ -866,7 +866,7 @@ restores it, at the next launch.
 The gap: an app release can lengthen a translation or add a language, so a package that passed can fail later.
 - (a) Re-lint on every app release: YES. A job in `plxnative-huds`, triggered by a `repository_dispatch` from this
   repo's release workflow and also weekly as a backstop (a missed dispatch must not leave the index stale), re-lints
-  the latest version of every entry with the new release's simulator in all eleven languages. Per entry it records the
+  the latest version of every entry with the new release's simulator in all shipped languages. Per entry it records the
   result in the index as `unfit: [{"from": "<app release>", "langs": [...]}]`; when every language fails, or a
   non-text invariant does, it writes `app.max` = the last release that passed, the field Versioning already defines.
   It opens an issue on the registry repo mentioning the author, with the lint JSON per language. The gallery hides an
@@ -874,7 +874,7 @@ The gap: an app release can lengthen a translation or add a language, so a packa
   passes as its update; an installed copy keeps compiling locally and falls back per (b). Why a job: the failure is
   caused by the app's release, not by the author's push, and per-PR CI never runs again on an unchanged entry. In this
   repo, every PR's CI lints `site/hud/examples/` (PR6) and `builtin:classic` (`builtin_classic_passes_every_invariant`,
-  PR5) in all eleven languages, so a string change that breaks a shipped package fails before any release.
+  PR5) in all shipped languages, so a string change that breaks a shipped package fails before any release.
 - (b) The fallback is per language. A failure is a property of (package, app release, language); failing the package
   everywhere would punish ten languages for one translation, and keeping the selection lets a later fix (a new app
   release, a package update, a language switch) restore it with no step from the viewer.
@@ -1414,8 +1414,7 @@ the app's side in the traces below), not rounded and with no headroom. Each clas
 by one section's numbers. The constants are `MAX_<CLASS>_<TERM>` in `appkit/src/hud_format/lint_cost.rs`, each naming
 the state and language it came from, and
 `lint_cost::the_ceilings_are_the_maximum_over_every_state_of_classic_and_the_reference_in_every_language` recomputes
-all twelve from `classic.plxhud` and `reference.plxhud` over all eleven languages, every state and slot (330
-rows) and asserts each is attained by the pair it names, so a layout change that moves one fails until someone
+all twelve from `classic.plxhud` and `reference.plxhud` over all shipped languages, every state and slot and asserts each is attained by the pair it names, so a layout change that moves one fails until someone
 re-measures.
 
 **A strip is priced by what its Shelf paints at rest.** `emit_strip` prices the chapters strip's cards with

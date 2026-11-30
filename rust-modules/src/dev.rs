@@ -81,7 +81,7 @@ pub(crate) mod framedump;
 // `test` as well as the feature: `any_trigger_present` is the only caller and it is cfg'd out of a
 // release build, but the test below asserts this list's contents and runs with default features.
 #[cfg(any(feature = "devtriggers", test))]
-const DIAG: [&str; 53] = [
+const DIAG: [&str; 54] = [
     "plxnative-diag.log",
     "plxnative-hud-text-metrics",
     "plxnative-hud-text-metrics.json",
@@ -132,6 +132,7 @@ const DIAG: [&str; 53] = [
     // non-DIAG trigger would boot the two legs to DIFFERENT SCREENS, so what the numbers measured
     // would be the screen and not the admission rule.
     "plxnative-nobudget",
+    "plxnative-home-one-poster",
     // LG's own GStreamer logging ([`arm_gst_logging`]) and the file it writes. Both are DIAG for
     // the same reason `plxnative-profile` is: the whole point is to observe a playback that would
     // otherwise be unobservable, and a non-DIAG trigger would silently move the boot screen out
