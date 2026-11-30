@@ -515,7 +515,7 @@
         ],
         "edition": "2021",
         "lib": "owp/src/lib.rs",
-        "lib_sha256": "8247e3c97cb30a89245c07d0d9c0311161f3f36a1c8b968d1ddf61d2baa340be"
+        "lib_sha256": "8163fcb5e204e1d7580c2b60ef87a84378ca8d2aae9fa4e03d47ccae71c2b024"
       },
       "platform-tizen/Cargo.toml": {
         "dependency": [

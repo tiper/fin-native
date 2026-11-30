@@ -1,0 +1,15 @@
+{
+  "widgets.repair.question": "Të riparohet sandbox-i i FinNative?",
+  "widgets.repair.body": "Përdor qasjen root të Homebrew Channel për të përditësuar sandbox-in e FinNative me profilin vendas të LG. Kjo kërkon televizor me root. Mbyll dhe rihap FinNative më pas.",
+  "widgets.repair.reopen": "Mbyll dhe rihap FinNative para se të luash video.",
+  "widgets.repair.start_failed": "Riparimi nuk nisi dot. Mbyll dhe rihap FinNative për të provuar sërish.",
+  "widgets.failure.no_backend": "Luajtja dështoi — ky televizor nuk mund ta luajë këtë skedar në FinNative",
+  "widgets.reason.no_backend": "FinNative ende nuk mund ta luajë këtë skedar në këtë televizor",
+  "widgets.menu.quality_converted_note": "Serveri yt po e konverton këtë video.",
+  "widgets.reason.jail_help": "Riparimi kërkon televizor me root dhe qasje në Homebrew Channel. Shih github.com/tiper/fin-native/blob/main/docs/native-video-sandbox.md për ndihmë.",
+  "widgets.tracks.enh_note_burn": "Titrat mbeten aktive. Serveri yt do ta ripunojë videon për t’i mbajtur, ndaj pamja mund të duket pak më e butë.",
+  "widgets.tracks.enh_reason_converting": "Nuk ofrohet ndërsa serveri yt e konverton këtë video.",
+  "widgets.tracks.enh_reason_not_analyzed": "Ende jo gati për këtë video. Serveri yt duhet të skanojë më parë zërin e saj.",
+  "widgets.tracks.enh_reason_not_copyable": "Serveri yt nuk mund ta shtojë këtë në këtë video tani.",
+  "widgets.tracks.enh_reason_refused": "Serveri yt nuk e aktivizoi dot këtë për këtë video."
+}

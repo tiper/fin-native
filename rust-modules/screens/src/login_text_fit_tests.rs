@@ -129,12 +129,13 @@ fn the_failed_reason_names_the_account_or_keeps_the_caption() {
 fn the_signed_in_reason_names_the_account_on_one_line_for_every_name_length() {
     use plx_machine::machine::Measure;
     let column = StatusOverlay::REASON_W * HEADROOM;
+    let wide_name = "А".repeat(80);
     for language in plx_os::i18n::SHIPPED {
         let _guard = language_on_this_thread_for_test(language);
         let second = msg::browse_auth_no_servers();
         for name in ["alexandra", "alexandra.konstantinopolskaya",
             "alexandra.konstantinopolskaya.with.a.very.long.name.indeed",
-            "ААААААААААААААААААААААААААААААААААААААААААААААААААААААААААААААААААААААААААААААА"] {
+            wide_name.as_str()] {
             let reason = super::signed_in_reason(name, &ShippedMeasure).expect("a name gives a reason");
             let (first, rest) = reason.split_once('\n').unwrap_or_else(|| panic!("{language:?} {name}: no break"));
             assert_eq!(rest, second, "{language:?} {name}: line 2 is the plain sentence");
@@ -155,8 +156,8 @@ fn the_signed_in_reason_names_the_account_on_one_line_for_every_name_length() {
                 assert!(first.contains(name), "{language:?} {name}: {first:?}");
             }
         }
-        // the long name really was cut, in the language that says the most around it
-        let cut = super::signed_in_reason("alexandra.konstantinopolskaya.with.a.very.long.name.indeed", &ShippedMeasure).unwrap();
+        // The wide name overflows even with the shortest translated prefix.
+        let cut = super::signed_in_reason(&wide_name, &ShippedMeasure).unwrap();
         assert!(cut.lines().next().unwrap().contains('\u{2026}'), "{language:?}: {cut:?}");
         // Cut from the middle, both ends of the name kept, the period left alone.
         if language == Preference::En {

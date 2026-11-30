@@ -1060,6 +1060,29 @@ mod tests {
         assert!(c.resolve(3).is_some() && c.resolve(1).is_none());
     }
 
+    #[test]
+    fn the_motion_quota_keeps_pending_posters_and_settling_drains_them() {
+        let mut c = TexCache::new(4);
+        let mut up = StubUp { next: 0, freed: vec![], warmed: vec![] };
+        let mut b = Budget::new();
+        let mut present = Present::new();
+        let mut ph = PresentHandle(&mut present);
+        for key in 1..=4 {
+            c.accept(ready(key));
+        }
+
+        b.begin_frame(0);
+        b.limit_poster_jobs_for_motion();
+        assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 0), 1);
+        assert!(c.has_pending());
+        assert_eq!(up.warmed, vec![1]);
+
+        b.begin_frame(16_667);
+        assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 16_667), 3);
+        assert!(!c.has_pending());
+        assert_eq!(up.warmed, vec![1, 2, 3, 4]);
+    }
+
     /// A mark taken before a frame's draws measures exactly the bytes that frame used: not the
     /// residents it left alone, and not a texture it only uploaded without drawing again.
     #[test]
