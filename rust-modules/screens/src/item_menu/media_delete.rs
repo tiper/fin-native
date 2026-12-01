@@ -2,12 +2,17 @@
 use super::*;
 use crate::registry::{MediaDeleteRequest, ScreenInputsLike};
 use plx_plex::plex::DeleteResult;
-use plx_ui::decision_alert::{Answers, Choice, DecisionAlert};
+use plx_ui::decision_alert::{AlertAnswers, Answers, Choice, DecisionAlert};
 use plx_ui::screen::{Activate, AxisMask, EdgeRule, ElemKind, GroupKind, Hover, Seat, Stop};
 use plx_os::i18n::msg;
 
 const CANCEL: u32 = 240;
 const DELETE: u32 = 241;
+
+/// **The confirmation's answers as an accessibility id names them** (`alert.cancel` / `alert.delete`),
+/// the shared projection every host of a `DecisionAlert` answers its a11y hooks from, so the
+/// destructive answer has one name wherever it is asked and no host writes a second table of ids.
+const DELETE_ANSWERS: AlertAnswers = AlertAnswers::new(GroupId(1), CANCEL, DELETE, "cancel", "delete");
 
 pub(super) struct DeleteUi {
     pub request: Option<MediaDeleteRequest>,
@@ -21,7 +26,7 @@ pub(super) struct DeleteUi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::tests::{HostFixture, with_cx};
+    use super::super::tests::{HostFixture, tick, with_cx};
     use plx_machine::machine::{InputEvent, InstanceId, MachineId, PressId, Source, Tick};
 
     fn question() -> DeleteUi {
@@ -125,6 +130,91 @@ mod tests {
         with_cx(|cx| menu.deletion.capture(&menu.arg, <HostFixture as crate::registry::MetadataLike>::metadata(cx), cx.views));
         assert!(menu.deletion.request.is_none());
     }
+
+    /// **The confirmation names its answers.** While the sheet is up its two answers are the page's
+    /// only elements and they are `alert.cancel` / `alert.delete` — the shared `AlertAnswers`
+    /// projection every other `DecisionAlert` host answers from — so the destructive path is
+    /// pressable by name, not only by its raw element number. The waiting and error cards offer ONE
+    /// answer, so they advertise no Delete slot, and the menu's own rows answer again once it closes.
+    #[test]
+    fn the_confirmation_names_its_answers_and_the_rows_return_when_it_closes() {
+        use plx_ui::fixture::FixtureMeasure;
+        use plx_machine::machine::{FocusRead, InputOwner, PressRead};
+        let _guard = plx_base::testlock::serial();
+        let path = |id: &str| plx_ui::a11y::A11yPath::parse_relative(id).expect("a relative id");
+        let mut menu = ItemMenuScreen::new(EntryId(7), hero_arg(Vec::new()));
+        let mut inputs = crate::registry::ScreenInputs::default();
+        inputs.deletable = std::sync::Arc::new(vec![(plx_plex::plex::ServerId::UNSET,
+            plx_plex::plex::ClientKey { instance: 1, token: 2, grant: 3 })]);
+        with_cx(|cx| {
+            menu.deletion.capture(&menu.arg, <HostFixture as crate::registry::MetadataLike>::metadata(cx), &inputs);
+            menu.build_rows(<HostFixture as crate::registry::MetadataLike>::metadata(cx), DeckPress::Details);
+        });
+        // One event as the dispatcher delivers it, with the ring on `elem` and the server's
+        // permission in the frame's inputs (what `with_cx`'s default inputs do not carry).
+        let on = |menu: &mut ItemMenuScreen, elem: u32, ev: &ScreenEvent<HostFixture>| {
+            let measure = FixtureMeasure;
+            let cx = Cx { views: &inputs, tick: Tick::default(), measure: &measure,
+                press: PressRead::default(), modal: Default::default(), page_image: Default::default(),
+                hold_hint: Default::default(), owner: InputOwner::Entry(EntryId(7)),
+                focus: FocusRead { current: Some(FocusKey { entry: EntryId(7), elem }), ..Default::default() } };
+            let mut out = Vec::new();
+            let mut present = plx_machine::present::Present::new();
+            let mut fx = Effects::new(&mut out, MachineId::Instance(InstanceId(8)), &mut present);
+            <ItemMenuScreen as Machine<HostFixture>>::step(menu, ev, &cx, &mut fx);
+        };
+        let listed = |menu: &ItemMenuScreen, g: GroupId| with_cx(|cx| {
+            let mut elems = Vec::new();
+            Focusable::<HostFixture>::a11y_elems(menu, g, cx, &mut elems);
+            elems
+        });
+        menu.deletion.open();
+        with_cx(|cx| {
+            plx_ui::a11y::conform::<HostFixture, _>(&menu, cx);
+            for (id, elem) in [("alert.cancel", CANCEL), ("alert.delete", DELETE)] {
+                assert_eq!(Focusable::<HostFixture>::a11y_find(&menu, &path(id), cx), Some(elem), "{id}");
+                let a = Focusable::<HostFixture>::a11y(&menu, &elem, cx).expect("an answer projects");
+                assert_eq!(a.path, path(id));
+                assert_eq!(a.role, plx_ui::a11y::Role::Button);
+            }
+            assert_eq!(Focusable::<HostFixture>::a11y_find(&menu, &path("delete"), cx), None,
+                "the menu's own Delete row is under the modal");
+        });
+        assert!(listed(&menu, GroupId(0)).is_empty(), "the page beneath a modal owns no element");
+        assert_eq!(listed(&menu, GroupId(1)), [CANCEL, DELETE]);
+
+        // OK on Delete: the waiting card, then the server's refusal. Each offers ONE answer, so
+        // neither advertises a Delete slot.
+        on(&mut menu, DELETE, &ScreenEvent::PressCommit(PressId(0)));
+        assert_eq!(menu.deletion.phase, 2);
+        let one_answer = |menu: &ItemMenuScreen| {
+            with_cx(|cx| {
+                plx_ui::a11y::conform::<HostFixture, _>(menu, cx);
+                assert_eq!(Focusable::<HostFixture>::a11y_find(menu, &path("alert.delete"), cx), None);
+                assert_eq!(Focusable::<HostFixture>::a11y_find(menu, &path("alert.cancel"), cx), Some(CANCEL));
+            });
+            assert_eq!(listed(menu, GroupId(1)), [CANCEL], "a one-answer card has no Delete slot");
+        };
+        one_answer(&menu);
+        on(&mut menu, CANCEL, &ScreenEvent::App(crate::registry::AppMsg::MediaDelete(Some(DeleteResult::Forbidden))));
+        assert_eq!(menu.deletion.phase, 3);
+        one_answer(&menu);
+
+        // BACK closes it; once the sheet is gone the menu's rows answer again.
+        on(&mut menu, CANCEL, &key(Key::Back));
+        let mut ms = 0;
+        tick(&mut menu, &mut ms, 120);
+        assert!(!menu.deletion.visible());
+        with_cx(|cx| {
+            plx_ui::a11y::conform::<HostFixture, _>(&menu, cx);
+            assert_eq!(Focusable::<HostFixture>::a11y_find(&menu, &path("delete"), cx),
+                Some(ItemRow::Delete.focus_key()), "the menu's Delete row is back");
+            for id in ["alert.cancel", "alert.delete"] {
+                assert_eq!(Focusable::<HostFixture>::a11y_find(&menu, &path(id), cx), None, "{id}");
+            }
+        });
+        assert!(listed(&menu, GroupId(1)).is_empty());
+    }
 }
 impl DeleteUi {
     pub fn new() -> Self { Self { request: None, title: String::new(), alert: DecisionAlert::new(), phase: 0, result: None } }
@@ -175,6 +265,9 @@ impl DeleteUi {
         self.alert.open_card(msg::browse_delete_failed_c(), vec![Cow::Borrowed(body)], Answers::One);
     }
     pub fn visible(&self) -> bool { self.alert.visible() }
+    /// The open card's answers, counted by the card that is up: the waiting and terminal-error
+    /// cards offer ONE answer, so they name no Delete slot ([`AlertAnswers::counted`]).
+    pub fn alert_answers(&self) -> AlertAnswers { DELETE_ANSWERS.counted(self.alert.answers()) }
     pub fn cancel_key(&self, entry: EntryId) -> FocusKey<u32> { FocusKey { entry, elem: CANCEL } }
     pub fn reconcile(&self, entry: EntryId, want: FocusKey<u32>) -> FocusKey<u32> {
         if self.group_of(want.elem).is_some() { want } else { self.cancel_key(entry) }

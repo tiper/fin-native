@@ -1244,7 +1244,12 @@ impl<H: AppLike> Focusable<H> for ItemMenuScreen {
     /// ([`ItemMenuArg::rk`], captured at open): a row (Play, Mark watched, Remove from Deck, a Watchlist
     /// write) acts on THAT title, so a press names it. A Catalog menu (a Watchlist tile no server holds)
     /// has no ratingKey, so its rows carry no subject.
+    ///
+    /// While the delete confirmation is up its answers are the page's only elements (as `groups`
+    /// declares them), and they are named by the shared `AlertAnswers` projection: `alert.cancel` /
+    /// `alert.delete`, or the cancel slot alone on its one-answer cards.
     fn a11y(&self, key: &u32, _: &Cx<'_, H>) -> Option<A11y<'_>> {
+        if self.deletion.visible() { return self.deletion.alert_answers().a11y(*key); }
         let form = self.menu.form();
         let index = form.index_of_key(RowKey(*key))?;
         let path = match *form.id_at(index)? {
@@ -1269,9 +1274,17 @@ impl<H: AppLike> Focusable<H> for ItemMenuScreen {
         Some(if self.arg.rk.is_empty() { a } else { a.with_subject(self.arg.rk.as_str()) })
     }
     fn a11y_elems(&self, g: GroupId, _: &Cx<'_, H>, out: &mut Vec<u32>) {
+        if self.deletion.visible() {
+            self.deletion.alert_answers().elems(g, out);
+            return;
+        }
         if g == GroupId(0) {
             out.extend(self.menu.focusable());
         }
+    }
+    fn a11y_find(&self, path: &A11yPath, cx: &Cx<'_, H>) -> Option<u32> {
+        if self.deletion.visible() { return self.deletion.alert_answers().find(path); }
+        plx_ui::a11y::default_walk(self, path, cx)
     }
 }
 
@@ -3038,7 +3051,7 @@ pub(crate) mod tests {
         .unwrap_or_default()
     }
 
-    fn tick(menu: &mut ItemMenuScreen, ms: &mut u32, n: usize) {
+    pub(super) fn tick(menu: &mut ItemMenuScreen, ms: &mut u32, n: usize) {
         for _ in 0..n {
             *ms += 16;
             step_ev(menu, &ScreenEvent::Tick(Tick { ms: *ms, dt_us: 16_667 }));
