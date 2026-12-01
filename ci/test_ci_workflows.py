@@ -148,11 +148,16 @@ class PullfrogIssueTriage(unittest.TestCase):
         self.assertRegex(action, r"uses: pullfrog/pullfrog@[0-9a-f]{40}\b")
         self.assertIn("PULLFROG_FORCE_LOCAL_CLI: '1'", action)
 
-    def test_console_entry_point_retains_dispatch_without_provider_secrets_or_push_access(self):
+    def test_console_entry_point_retains_dispatch_without_provider_secrets_and_pushes_only_branches(self):
         workflow = code("pullfrog.yml")
         self.assertRegex(workflow, r"(?m)^on:\n  workflow_dispatch:")
         self.assertIn("prompt: ${{ inputs.prompt }}", workflow)
-        self.assertIn("push: disabled", workflow)
+        # A run may push the feature branch it fixed, and nothing else: Pullfrog's `restricted`
+        # blocks the default branch, branch deletion and tag pushes. The issue-triage pilot's own
+        # action stays fully read-only; its `push: disabled` is asserted beside this test.
+        self.assertIn("push: restricted", workflow)
+        self.assertNotIn("push: disabled", workflow)
+        self.assertNotIn("push: enabled", workflow)
         self.assertIn("persist-credentials: false", workflow)
         self.assertIn("PULLFROG_FORCE_LOCAL_CLI: '1'", workflow)
         self.assertNotIn("secrets.", workflow)
