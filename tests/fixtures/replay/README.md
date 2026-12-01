@@ -786,3 +786,10 @@ as the registered surface `AppArg::LiveTvFilter`, which moved `SCREEN_SHAPES_PIN
 `plxnative-rec rerecord`, `anchor: true` preserved; shape `9368468189897822625`). `make check-replay` replays them SAME
 in Targets and Resolve (885 and 1136 frames, every difference counter zero); the four historical fixtures keep their
 expected refusal. `docs/ui-replay-v13-anchor.md` has the record.
+
+Media deletion (#1407) added the item menu's confirmation `deletion` state (`Action::Delete`, canon tag 16) and the hero
+overflow's `delete` subject, which moved `SCREEN_SHAPES_PIN` again (`0x0c73_d7b2_0b49_1548` ->
+`0x22dd_4185_44a1_1e06`), so the two current anchors were recorded afresh (`tests/focusfp.sh --rec --only 12,13`,
+`plxnative-rec rerecord`, `anchor: true` preserved; shape `1138700787614915019`). `make check-replay` replays them SAME
+in Targets and Resolve (962 and 1292 frames, every difference counter zero); the four historical fixtures keep their
+expected refusal. `docs/ui-replay-v13-anchor.md` has the record.

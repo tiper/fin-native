@@ -292,5 +292,17 @@
   "browse.detail.mark_episode_watched": "Shëno episodin si të parë",
   "browse.detail.mark_episode_unwatched": "Shëno episodin si të papare",
   "browse.detail.minutes_left": "Mbeten {minutes} min",
-  "browse.server_security.notice": "Nevojitet përditësim sigurie: përditëso serverin Plex {name}."
+  "browse.server_security.notice": "Nevojitet përditësim sigurie: përditëso serverin Plex {name}.",
+  "browse.delete.action": "Fshi…",
+  "browse.delete.question": "Ta fshish këtë element?",
+  "browse.delete.leaf": "Kjo fshin elementin dhe të gjitha versionet e skedarëve të tij nga serveri yt Plex. Kjo nuk mund të zhbëhet.",
+  "browse.delete.season": "Kjo fshin çdo episod dhe version skedari në këtë sezon nga serveri yt Plex. Kjo nuk mund të zhbëhet.",
+  "browse.delete.show": "Kjo fshin çdo sezon, episod dhe version skedari në këtë serial nga serveri yt Plex. Kjo nuk mund të zhbëhet.",
+  "browse.delete.working": "Duke fshirë…",
+  "browse.delete.wait": "Duke pritur serverin. Mbyllja e kësaj dritareje nuk e anulon fshirjen.",
+  "browse.delete.failed": "Ky element nuk u fshi dot",
+  "browse.delete.forbidden": "Serveri nuk lejoi fshirjen. Kontrollo që je i kyçur si pronar dhe që fshirja e mediave është e aktivizuar.",
+  "browse.delete.missing": "Elementi nuk ekziston më në këtë server. Rifresko bibliotekën.",
+  "browse.delete.uncertain": "Serveri nuk e konfirmoi fshirjen. Rifresko bibliotekën para se të provosh sërish.",
+  "browse.delete.changed": "Profili ose lidhja me serverin ka ndryshuar. Hape menunë e elementit sërish para se ta fshish."
 }
