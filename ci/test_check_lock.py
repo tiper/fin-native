@@ -30,6 +30,13 @@ POLL = "0.05"
 
 # One-line child programs.
 SLEEP = "import time,sys; time.sleep(float(sys.argv[1]))"
+# argv: readyfile seconds -> touches `readyfile`, then sleeps. A holder whose start its parent can
+# wait for WITHOUT a lock message: `PLX_CHECK_LOCK=off` takes no lock, so it prints no `acquired`.
+READY_SLEEP = (
+    "import sys,time\n"
+    "open(sys.argv[1],'w').close()\n"
+    "time.sleep(float(sys.argv[2]))\n"
+)
 # argv: logfile tag seconds lockbase -> appends "<tag> start|end <t>" around the sleep, and
 # "<tag> admit <t>": the epoch at which its wrapper (the parent process) won the lock, read from the
 # identity the wrapper wrote. `start` is later than `admit` by the interpreter's start-up time, which
@@ -180,6 +187,32 @@ class LockTestCase(unittest.TestCase):
             time.sleep(0.01)
         raise AssertionError("pid %d never took the gate" % run.pid)
 
+    def off_holder(self, **kwargs):
+        """A run under `PLX_CHECK_LOCK=off` that is demonstrably still running, in the caller's
+        worktree if it names one. Not `hold`: the escape hatch takes no lock, so it never prints
+        `acquired` and there is no message to wait for. It sleeps far longer than the test's own
+        work, which is what lets a test prove NON-serialization by ORDER rather than by a clock."""
+        ready = self.root / ("ready-%d" % len(self.runs))
+        env = dict(kwargs.pop("env", None) or {})
+        env["PLX_CHECK_LOCK"] = "off"
+        run = self.start(["python3", "-c", READY_SLEEP, str(ready), "60"], env=env, **kwargs)
+        deadline = time.monotonic() + 30
+        while not ready.exists():
+            if run.proc.poll() is not None:
+                raise AssertionError("the holder exited before it started: " + run.err())
+            if time.monotonic() > deadline:
+                raise AssertionError("the holder never announced itself: " + run.err())
+            time.sleep(0.01)
+        return run
+
+    def assert_took_no_lock(self):
+        """Nothing named after the lock path exists: not slot 0 (the path itself), not a later
+        slot (`.N`), not the gate (`.gate`), not this checkout's own lock (`.wt-<hash>`). `main`
+        returns before `acquire` under the escape hatch, so there is nothing on disk to contend
+        for — which is the mechanism the two `off` tests are about."""
+        leftovers = sorted(q.name for q in self.root.glob(self.lock_path.name + "*"))
+        self.assertEqual(leftovers, [], "PLX_CHECK_LOCK=off must not even create the lock")
+
     def assert_blocked(self, run_kwargs, *named):
         """A run with a 0.5 s timeout exits 75 and its message names every pid in `named`."""
         waiter = self.start(["python3", "-c", "import sys; sys.exit(0)"], timeout=0.5, **run_kwargs)
@@ -302,16 +335,14 @@ class SingleLockBehaviourTests(LockTestCase):
     def test_plx_check_lock_off_bypasses_locking(self):
         # Two invocations with PLX_CHECK_LOCK=off must not serialize on the SAME lock
         # path even though one is still "holding" it, and not even with one slot.
-        holder = self.start(["python3", "-c", SLEEP, "1.5"], slots="1", env={"PLX_CHECK_LOCK": "off"})
-        time.sleep(0.3)
+        holder = self.off_holder(slots="1")
         waiter = self.start(["python3", "-c", "import sys; sys.exit(0)"], slots="1",
                             env={"PLX_CHECK_LOCK": "off"})
-        start = time.monotonic()
-        rc, err = waiter.finish(timeout=5)
+        rc, err = waiter.finish(timeout=30)
         self.assertEqual(rc, 0, err)
-        self.assertLess(time.monotonic() - start, 2, "waiter blocked under PLX_CHECK_LOCK=off: " + err)
-        holder.finish(timeout=5)
-        self.assertFalse(self.lock_path.exists(), "PLX_CHECK_LOCK=off must not even create the lock")
+        self.assertIsNone(holder.proc.poll(), "waiter blocked under PLX_CHECK_LOCK=off: " + err)
+        holder.kill()
+        self.assert_took_no_lock()
 
 
 class ExclusiveTests(LockTestCase):
@@ -551,14 +582,20 @@ class SameWorktreeTests(LockTestCase):
         self.assertIsNone(holder.proc.poll())
 
     def test_plx_check_lock_off_bypasses_the_worktree_lock_too(self):
+        # The proof is the ORDER — the second run returns while the holder is still asleep — and
+        # the absence of any lock file. It is deliberately NOT a wall-clock bound: the measured
+        # window contains two interpreter start-ups, so on a loaded macOS runner it read 1.90 s
+        # against a 1.2 s bound with nothing having waited, and reddened the daily build-bench gate
+        # (2026-11-28, -29, -30). A bound below the holder's sleep is also the only kind that can
+        # fail that way, and a bound above it cannot detect the waiting it is there to detect.
         tree = self.tree("one")
-        holder = self.start(["python3", "-c", SLEEP, "1.5"], slots="1", env={"PLX_CHECK_LOCK": "off"}, cwd=tree)
-        time.sleep(0.3)
-        start = time.monotonic()
-        rc, err = self.quick(slots="1", env={"PLX_CHECK_LOCK": "off"}, cwd=tree).finish(timeout=5)
+        holder = self.off_holder(slots="1", cwd=tree)
+        rc, err = self.quick(slots="1", env={"PLX_CHECK_LOCK": "off"}, cwd=tree).finish(timeout=30)
         self.assertEqual(rc, 0, err)
-        self.assertLess(time.monotonic() - start, 1.2, err)
-        holder.finish(timeout=5)
+        self.assertNotIn(self.WAITING, err)
+        self.assertIsNone(holder.proc.poll(), "the same-worktree run waited for the holder: " + err)
+        holder.kill()
+        self.assert_took_no_lock()
 
 
 class DefaultSlotTests(unittest.TestCase):
