@@ -1,0 +1,53 @@
+{
+  "plx-pre-bash": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../.claude/hooks/agy-hook-bridge.py pre-bash",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  },
+  "plx-post-edit": {
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../.claude/hooks/agy-hook-bridge.py post-edit",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  },
+  "plx-post-bash": {
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ../.claude/hooks/agy-hook-bridge.py post-bash",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  },
+  "plx-inject-notes": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ../.claude/hooks/agy-hook-bridge.py drain",
+        "timeout": 5
+      }
+    ]
+  }
+}

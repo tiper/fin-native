@@ -292,7 +292,7 @@ comment, and `density_max_sweep`'s two arms collided — `error[E0428]`, only un
 coexist in one tree — so the usual case is caught for you. That tree is **`$TMPDIR`**, not the
 crate's own `target/`: this checkout can live on a network mount, and cargo cannot take its
 incremental-session lock there (`os error 45`), which failed EVERY edit with a "RELEASE-CONFIG
-BREAK" that was really a filesystem answer. Set `CARGO_TARGET_DIR` to override. Confirm it is wired in `.claude/settings.json` before relying on it, run
+BREAK" that was really a filesystem answer. Set `CARGO_TARGET_DIR` to override. Confirm it is wired for your harness — `.claude/settings.json` for Claude Code, or `.agents/hooks.json` (`plx-post-edit` on `.rs` edits paired with `plx-inject-notes` at `PreInvocation`) for Antigravity — before relying on it, run
 `make check-nodef` by hand before shipping regardless (it builds in the checkout's own `target/`, not
 that `$TMPDIR` tree), and prefer `plx_base::devtrig::latched_flag!` over
 hand-rolling a `#[cfg]`/`#[cfg(not)]` pair.

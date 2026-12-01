@@ -463,3 +463,6 @@ python3 ci/test_tizen_so_check.py
 python3 ci/test_tizen_package.py
 
 python3 ci/test_tizen_log_stamp.py
+# Antigravity lifecycle hooks bridge (.agents/hooks.json -> .claude/hooks/agy-hook-bridge.py): schema, PreToolUse
+# guards, PostToolUse release-config-check / disk-low-notify / tv-lock-notify forwarding, and PreInvocation drain.
+python3 .claude/hooks/agy-hook-bridge-test.py
