@@ -79,6 +79,7 @@
 //! `only_the_shaped_faces_carry_hebrew_or_arabic` keeps every SDL2_ttf face free of both scripts,
 //! so the chain can never pick an unshaped face for them.
 use std::collections::hash_map::DefaultHasher;
+use crate::gl_boundary::gl_imports;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
@@ -219,17 +220,19 @@ extern "C" {
     fn TTF_SetFontStyle(font: *mut TtfFont, style: c_int);
     fn TTF_SetFontHinting(font: *mut TtfFont, hinting: c_int);
     fn SDL_FreeSurface(surf: *mut SdlSurface);
+}
+
+gl_imports! {
     // GLES2
-    fn glGetUniformLocation(program: c_uint, name: *const c_char) -> c_int;
-    fn glBindTexture(target: c_uint, texture: c_uint);
-    fn glDeleteTextures(n: c_int, textures: *const c_uint);
-    fn glUniform2f(loc: c_int, x: f32, y: f32);
-    fn glUniform4fv(loc: c_int, count: c_int, value: *const f32);
-    fn glUniform1i(loc: c_int, x: c_int);
-    fn glUniform4f(loc: c_int, x: f32, y: f32, z: f32, w: f32);
+    fn glGetUniformLocation(program: c_uint, name: *const c_char) -> c_int; 0;
+    fn glBindTexture(target: c_uint, texture: c_uint); ();
+    fn glDeleteTextures(n: c_int, textures: *const c_uint); ();
+    fn glUniform2f(loc: c_int, x: f32, y: f32); ();
+    fn glUniform4fv(loc: c_int, count: c_int, value: *const f32); ();
+    fn glUniform1i(loc: c_int, x: c_int); ();
+    fn glUniform4f(loc: c_int, x: f32, y: f32, z: f32, w: f32); ();
     /// The raw import: only [`glDrawArrays`] below calls it.
-    #[link_name = "glDrawArrays"]
-    fn glDrawArrays_raw(mode: c_uint, first: c_int, count: c_int);
+    fn glDrawArrays_raw link "glDrawArrays" (mode: c_uint, first: c_int, count: c_int); ();
 }
 
 /// A draw call, booked in the straighten pass's ledger first with the extent it writes

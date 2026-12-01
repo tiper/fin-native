@@ -5,6 +5,7 @@
 //! falling back to CPU timing.
 
 use std::cell::RefCell;
+use crate::gl_boundary::gl_imports;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
 use std::fs::{File, OpenOptions};
@@ -87,8 +88,11 @@ static ON: AtomicBool = AtomicBool::new(false);
 
 extern "C" {
     fn SDL_GL_GetProcAddress(proc: *const c_char) -> *mut c_void;
-    fn glGetString(name: c_uint) -> *const c_char;
-    fn glGetIntegerv(name: c_uint, value: *mut c_int);
+}
+
+gl_imports! {
+    fn glGetString(name: c_uint) -> *const c_char; std::ptr::null();
+    fn glGetIntegerv(name: c_uint, value: *mut c_int); ();
 }
 
 fn proc(name: &'static CStr) -> Result<*mut c_void, String> {

@@ -24,6 +24,7 @@
 
 pub mod dump; // dump mode's gfx half: prewarm drains to empty, GPU readiness forced (default off)
 pub mod egl; // boot-time EGL capability probe (extensions, swap behaviour, buffer age) — diagnostic only
+mod gl_boundary; // the GL imports, with an inert host-test half: no host test has a GL context (see its //!)
 pub mod gfx;
 #[cfg(feature = "devtriggers")]
 pub mod gpu_timer; // async EXT_disjoint_timer_query timing; no glFinish on the timing path
