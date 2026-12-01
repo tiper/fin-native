@@ -17,11 +17,11 @@
   {
     "id": "sentry-native",
     "bundled": true,
-    "version": "0.17.6",
+    "version": "0.17.7",
     "license": "MIT",
-    "archive": "sentry-native-0.17.6.tar.gz",
-    "url": "https://github.com/getsentry/sentry-native/archive/refs/tags/0.17.6.tar.gz",
-    "sha256": "0c7a4d257453bd781ef88362ef786a07104bcdd99e3bb9bde6683fb98d0d2caa",
+    "archive": "sentry-native-0.17.7.tar.gz",
+    "url": "https://github.com/getsentry/sentry-native/archive/refs/tags/0.17.7.tar.gz",
+    "sha256": "226057ae3293b1b02ab3872c323324a056a98df0cee395680ee87344d0ee52c2",
     "update": {
       "type": "github-release",
       "repo": "getsentry/sentry-native",
