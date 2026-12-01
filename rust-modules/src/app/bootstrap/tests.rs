@@ -267,6 +267,8 @@ fn controlled_discovery(io: &mut HomeIo, runner: &mut StoreRunner, stores: &mut 
     let profile_key = plx_plex::plex::session::current_profile_key();
     stores.browse_controlled_discover(&plx_data::browse::BrowseRosterInput { tenure: 0,
         keys: &keys, session: &session, visible_generation, settled, profile_key: &profile_key,
+        live_tv_channels: 0,
+        live_tv_source: None,
     });
     for job in stores.take_jobs_of(plx_data::stores::StoreId::Browse) {
         runner.start_admitted(job, Some(io));
@@ -833,6 +835,8 @@ fn controlled_discovery_replays_refusal_retry_and_success_with_exact_identity() 
         let profile_key = plx_plex::plex::session::current_profile_key();
         let input = plx_data::browse::BrowseRosterInput { tenure: 0,
             keys: &keys, session: &session, visible_generation, settled, profile_key: &profile_key,
+            live_tv_channels: 0,
+        live_tv_source: None,
         };
         stores.browse.borrow_mut().prepare_discovery_replay_for_test(
             sid, initial_epoch, &input,

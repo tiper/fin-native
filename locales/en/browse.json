@@ -2420,5 +2420,15 @@
   "browse.delete.changed": {
     "value": "Your profile or server connection changed. Open the item menu again before deleting.",
     "description": "Media deletion confirmation or result; deletion removes server files."
+  },
+  "browse.livetv.channel_count": {
+    "value": {
+      "one": "{count} channel",
+      "other": "{count} channels"
+    },
+    "args": {
+      "count": "i64"
+    },
+    "description": "Sub-line under the Live TV row in Favorite libraries: how many channels are available."
   }
 }

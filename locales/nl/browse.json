@@ -304,5 +304,9 @@
   "browse.delete.forbidden": "De server heeft verwijderen geweigerd. Meld je aan als eigenaar en controleer of het verwijderen van media is ingeschakeld.",
   "browse.delete.missing": "Het item bestaat niet meer op de server. Vernieuw de bibliotheek.",
   "browse.delete.uncertain": "De server heeft het verwijderen niet bevestigd. Vernieuw de bibliotheek voordat je het opnieuw probeert.",
-  "browse.delete.changed": "Je profiel of de verbinding is gewijzigd. Open het itemmenu opnieuw voordat je het item verwijdert."
+  "browse.delete.changed": "Je profiel of de verbinding is gewijzigd. Open het itemmenu opnieuw voordat je het item verwijdert.",
+  "browse.livetv.channel_count": {
+    "one": "{count} zender",
+    "other": "{count} zenders"
+  }
 }

@@ -316,5 +316,10 @@
   "browse.delete.forbidden": "El servidor ha rebutjat la supressió. Inicia la sessió com a propietari i comprova que la supressió de contingut està activada.",
   "browse.delete.missing": "L'element ja no existeix al servidor. Actualitza la biblioteca.",
   "browse.delete.uncertain": "El servidor no ha confirmat la supressió. Actualitza la biblioteca abans de tornar-ho a provar.",
-  "browse.delete.changed": "El perfil o la connexió han canviat. Torna a obrir el menú de l'element abans de suprimir-lo."
+  "browse.delete.changed": "El perfil o la connexió han canviat. Torna a obrir el menú de l'element abans de suprimir-lo.",
+  "browse.livetv.channel_count": {
+    "one": "{count} canal",
+    "many": "{count} canals",
+    "other": "{count} canals"
+  }
 }

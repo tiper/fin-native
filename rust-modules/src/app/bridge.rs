@@ -97,10 +97,18 @@ struct BrowseContext {
     tenure: u64,
     settled: bool,
     profile_key: String,
+    live_tv_channels: usize,
+    live_tv_source: Option<plx_plex::plex::ServerId>,
 }
 
 impl BrowseContext {
-    fn capture(stores: &plx_data::stores::Stores) -> Self {
+    fn capture(stores: &plx_data::stores::Stores, feed_enabled: bool) -> Self {
+        let (live_tv_channels, live_tv_source) = if feed_enabled {
+            let live = stores.livetv_view();
+            (live.channels.len(), live.single_server())
+        } else {
+            (0, None)
+        };
         let tenure = plx_plex::plex::session::tenure();
         stores.browse.borrow().observe_pin_write();
         Self {
@@ -109,6 +117,8 @@ impl BrowseContext {
             tenure,
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: plx_plex::plex::session::current_profile_key(),
+            live_tv_channels,
+            live_tv_source,
         }
     }
 
@@ -116,6 +126,8 @@ impl BrowseContext {
         plx_data::browse::BrowseRosterInput { tenure: self.tenure,
             keys, session: &self.session, visible_generation: self.visible_generation,
             settled: self.settled, profile_key: &self.profile_key,
+            live_tv_channels: self.live_tv_channels,
+            live_tv_source: self.live_tv_source,
         }
     }
 }
@@ -291,11 +303,15 @@ impl plx_screens::registry::ScreenInputsLike for AppHost {
 
 impl HomeLike for AppHost {
     fn clock_facts<'a>(cx: &Cx<'a, Self>) -> Option<&'a plx_plex::plex::ClockFacts> { Some(cx.views.clock) }
+    fn home_livetv<'a>(cx: &Cx<'a, Self>) -> Option<plx_data::livetv::LiveTvView<'a>> {
+        cx.views.inputs.backends.feed.then_some(cx.views.livetv)
+    }
+    fn home_wall(cx: &Cx<'_, Self>) -> Option<plx_ui::fmt::Wall> { cx.views.wall }
     fn hubs<'a>(cx: &Cx<'a, Self>) -> plx_data::pms::HubsView<'a> {
-        if !cx.views.inputs.backends.feed { return cx.views.hubs; }
+        if !cx.views.inputs.backends.feed || !cx.views.directory.live_tv_pinned() { return cx.views.hubs; }
         let live = cx.views.livetv;
         cx.views.hubs.with_shelf(plx_data::livetv::LIVE_TV_HUB,
-            plx_os::i18n::msg::browse_home_live_tv(), live.tiles, live.revision())
+            plx_os::i18n::msg::browse_livetv_recent(), live.recent_tiles, live.revision())
     }
 }
 
@@ -969,7 +985,7 @@ impl BridgeRetained {
         let mut directory = plx_data::stores::browse::DirectorySnapshot::default();
         let browse = stores.capture_browse(&mut directory, &plx_data::browse::BrowseRosterInput { tenure: plx_plex::plex::session::tenure(),
             keys: &Default::default(), session: &init.persisted,
-            visible_generation: 0, settled: false, profile_key: "",
+            visible_generation: 0, settled: false, profile_key: "", live_tv_channels: 0, live_tv_source: None,
         });
 
         let (mut runtime, mut retained) = Self::with_publications_and_stores(measure, now_us, shell, init, session_adapter, consent,
@@ -1711,7 +1727,7 @@ impl Bridge<'_> {
             d.nav.tabs.strip_fallback = Some(match route {
                 AppArg::Search => plx_ui::widgets::TAB_KEY_SEARCH,
                 AppArg::Watchlist => plx_ui::widgets::TAB_KEY_WATCHLIST,
-                AppArg::LiveTv => plx_ui::widgets::TAB_KEY_LIVETV,
+                AppArg::LiveTv if live_tv => plx_ui::widgets::TAB_KEY_LIVETV,
                 _ => plx_screens::home::STRIP_HOME_ELEM,
             });
             if let Some(io) = &self.retained.home_io {
@@ -2228,7 +2244,9 @@ impl Bridge<'_> {
     }
 
     pub(crate) fn livetv_available(&self) -> bool {
-        self.retained.screen_inputs.backends.feed && !self.livetv_view().channels.is_empty()
+        self.retained.screen_inputs.backends.feed
+            && !self.livetv_view().channels.is_empty()
+            && self.retained.directory.view().live_tv_pinned()
     }
 
     /// Capture the clients at the boundary and step the store with the frame's time and seat, then
@@ -2727,7 +2745,7 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
     /// and the registry is read AFTER, so a saved write is never paired with a session from before it.
     /// The two lines must not swap, and the `Arc` is never kept across Bridge calls.
     fn browse_session(&self) -> BrowseContext {
-        BrowseContext::capture(&self.stores)
+        BrowseContext::capture(&self.stores, self.retained.screen_inputs.backends.feed)
     }
 
     /// The profile the Session owner has seated, as the scope counter it allocated and published
@@ -3191,7 +3209,7 @@ impl Bridge<'_> {
                     if outcome.changed {
                         fx.invalidate(plx_machine::present::Provenance::Landing(to));
                         super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-                        let context = BrowseContext::capture(&self.stores);
+                        let context = BrowseContext::capture(&self.stores, self.retained.screen_inputs.backends.feed);
                         self.stores.browse.borrow_mut().capture_directory(&mut self.retained.directory, &context.input(&self.retained.client_keys));
                     }
                     return Self::carry(&mut self.retained.endpoint_carry, endpoints);
@@ -3207,7 +3225,7 @@ impl Bridge<'_> {
                 }
                 AppMsg::StoreWork(plx_data::stores::StoreWork::BrowseDiscovery) => {
                     super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-                    let context = BrowseContext::capture(&self.stores);
+                    let context = BrowseContext::capture(&self.stores, self.retained.screen_inputs.backends.feed);
                     self.stores.browse_controlled_discover(&context.input(&self.retained.client_keys));
                     Self::admit_home_jobs(&mut self.stores, &mut self.store_runner, io, StoreId::Browse);
                     return Handled::Yes;

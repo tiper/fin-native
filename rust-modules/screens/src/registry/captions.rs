@@ -174,6 +174,20 @@ pub fn live_label(title: String, line: Option<String>) -> TileLabel {
     }
 }
 
+/// The label block of a Live TV channel plate (Live TV Recent channels / Channels plates and
+/// Home's Recent channels row): `"On now: <programme>"` over `"Started … · … left"`, or the
+/// channel name alone when off air.
+pub fn recent_channel_label(channel: &plx_data::livetv::Channel, wall: Option<plx_ui::fmt::Wall>) -> TileLabel {
+    if channel.airings.on_air().is_none() {
+        live_label(channel.name.clone(), None)
+    } else {
+        live_label(
+            plx_os::i18n::msg::browse_livetv_recent_on_now(channel.airings.now_title()),
+            wall.and_then(|w| plx_ui::fmt::airing_line(plx_ui::fmt::Airing::Tile, channel.airings.begins_at(), channel.airings.ends_at(), w)),
+        )
+    }
+}
+
 fn build(policy: &CaptionPolicy, facts: &CaptionFacts, state: Option<String>, states_survive: bool) -> TileLabel {
     let [title, details] = caption_lines(policy, facts, plx_os::i18n::current());
     let details = if policy.details_for(facts.is_show).is_empty() { if states_survive { state } else { None } } else { state.or(details) };

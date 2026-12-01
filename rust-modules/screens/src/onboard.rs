@@ -69,6 +69,8 @@ pub struct OnboardScreen {
     /// one; cleared with `draft` whenever the table's identity changes
     /// ([`reseed_if_table_identity_changed`](Self::reseed_if_table_identity_changed)).
     touched: Vec<usize>,
+    live_tv_draft: Option<bool>,
+    live_tv_touched: bool,
     /// The empty-roster spinner clock, in ms — cached each tick from
     /// [`phase_clock`](Self::phase_clock)'s `advance`.
     phase_ms: f32,
@@ -123,6 +125,7 @@ struct OnboardState {
     parent: Option<String>,
     exit: Exit,
     draft: Vec<(usize, bool)>,
+    live_tv_draft: Option<bool>,
 }
 
 impl LogicalState for OnboardState {
@@ -138,25 +141,32 @@ impl LogicalState for OnboardState {
         for (s, on) in &self.draft {
             w.u32(*s as u32).bool(*on);
         }
+        if let Some(on) = self.live_tv_draft {
+            w.bool(on);
+        }
     }
     fn probe(&self, out: &mut String) {
         out.push_str(&format!(
             "onboard settings={} exit={:?} draft={:?}",
             self.settings, self.exit, self.draft
         ));
+        if let Some(on) = self.live_tv_draft {
+            out.push_str(&format!(" live_tv={on}"));
+        }
     }
 }
 
-/// **The one shape of first run with no decision in it: one source holding one library.** Every
-/// profile is asked on a single server (`plex::pins::asks`), and a server with a single library
-/// gives it a one-row table whose only row refuses to turn off. Knowable only once discovery has
-/// landed — which is why the gate cannot say it and the screen does.
+/// **The one shape of first run with no decision in it: one source holding one library (and no
+/// Live TV).** Every profile is asked on a single server (`plex::pins::asks`), and a server with a
+/// single library and no Live TV gives it a one-row table whose only row refuses to turn off.
+/// Knowable only once discovery has landed — which is why the gate cannot say it and the screen
+/// does.
 ///
 /// **One SOURCE, and not just one library.** A library count of 1 beside a second source that has
 /// not answered yet is the roster landing in two steps, and a friend's share arriving later must
 /// not have been answered for by a screen that left before it could be seen.
 fn nothing_to_choose(directory: DirectoryView<'_>) -> bool {
-    directory.sources().len() == 1 && directory.section_count() == 1
+    directory.sources().len() == 1 && directory.section_count() == 1 && !directory.has_live_tv()
 }
 
 fn snapshot_pins(directory: DirectoryView<'_>) -> Vec<(usize, bool)> {
@@ -199,6 +209,8 @@ impl OnboardScreen {
             table_epoch: directory.epoch().unwrap_or(0),
             draft: snapshot_pins(directory),
             touched: Vec::new(),
+            live_tv_draft: directory.has_live_tv().then(|| directory.live_tv_pinned()),
+            live_tv_touched: false,
             phase_ms: 0.0,
             phase_clock: plx_machine::motion::Phase::default(),
             pop: CtlPop::new(),
@@ -208,6 +220,7 @@ impl OnboardScreen {
                 parent: None,
                 exit: Exit::Editing,
                 draft: Vec::new(),
+                live_tv_draft: None,
             },
             armed_kind: None,
             exit: Exit::Editing,
@@ -257,7 +270,23 @@ impl OnboardScreen {
         let gen = directory.source_list_gen();
         let groups: Vec<_> = directory.sources().iter().map(|(_, group)| group.clone()).collect();
         let rows = self.draft_rows(directory);
-        let form = source_list::form(Level::OnHome, &groups, &rows, Tail::None);
+        if directory.has_live_tv() {
+            if !self.live_tv_touched || self.live_tv_draft.is_none() {
+                self.live_tv_draft = Some(directory.live_tv_pinned());
+            }
+        } else {
+            self.live_tv_draft = None;
+            self.live_tv_touched = false;
+        }
+        let live_tv_source = directory
+            .live_tv_source()
+            .and_then(|sid| directory.sources().iter().position(|(s, _)| *s == sid));
+        let live_tv = directory.has_live_tv().then(|| source_list::LiveTvToggle {
+            pinned: self.live_tv_draft.unwrap_or(directory.live_tv_pinned()),
+            channels: directory.live_tv_channels(),
+            source: live_tv_source,
+        });
+        let form = source_list::form_with_live_tv(Level::OnHome, &groups, &rows, live_tv, Tail::None);
         self.table_gen = gen;
         if keep {
             // a rebuild under the cursor (a press, a roster landing) holds the focused library by
@@ -268,6 +297,7 @@ impl OnboardScreen {
             self.form.set(form, None);
         }
         self.state.draft = self.draft.clone();
+        self.state.live_tv_draft = self.live_tv_draft;
     }
 
     /// Move to `exit`, mirrored into the logical state a replay hashes.
@@ -286,6 +316,8 @@ impl OnboardScreen {
         // Every press this session made was about section ids from the OLD table; a reset is what
         // makes them mean a different library, or none.
         self.touched.clear();
+        self.live_tv_draft = directory.has_live_tv().then(|| directory.live_tv_pinned());
+        self.live_tv_touched = false;
     }
 
     /// The retained directory's rows with this editor's draft laid over them.
@@ -339,22 +371,33 @@ impl OnboardScreen {
     }
 
     fn toggle_row(&mut self, target: SrcTarget, directory: DirectoryView<'_>) {
-        if let SrcTarget::Library(section) = target {
-            let Some(idx) = self.draft.iter().position(|(s, _)| *s == section) else {
-                return;
-            };
-            let on = self.draft[idx].1;
-            let last_pinned = on && self.draft.iter().filter(|(_, v)| *v).count() == 1;
-            if last_pinned {
-                return;
+        match target {
+            SrcTarget::Library(section) => {
+                let Some(idx) = self.draft.iter().position(|(s, _)| *s == section) else {
+                    return;
+                };
+                let on = self.draft[idx].1;
+                let last_pinned = on && self.draft.iter().filter(|(_, v)| *v).count() == 1;
+                if last_pinned {
+                    return;
+                }
+                self.draft[idx].1 = !on;
+                // The press IS the provenance ([`Self::touched`]): recorded here, where it happened,
+                // and never recovered afterwards from what the value ended up equal to.
+                if !self.touched.contains(&section) {
+                    self.touched.push(section);
+                }
+                self.rebuild(true, directory);
             }
-            self.draft[idx].1 = !on;
-            // The press IS the provenance ([`Self::touched`]): recorded here, where it happened,
-            // and never recovered afterwards from what the value ended up equal to.
-            if !self.touched.contains(&section) {
-                self.touched.push(section);
+            SrcTarget::LiveTv => {
+                if directory.has_live_tv() {
+                    let on = self.live_tv_draft.unwrap_or(directory.live_tv_pinned());
+                    self.live_tv_draft = Some(!on);
+                    self.live_tv_touched = true;
+                    self.rebuild(true, directory);
+                }
             }
-            self.rebuild(true, directory);
+            SrcTarget::Recheck => {}
         }
     }
 
@@ -392,7 +435,10 @@ impl OnboardScreen {
         // commit and says so — the question was put and the viewer left every default alone.
         fx.push(Fx::App(AppFx::Store(
             StoreId::Browse,
-            StoreCmd::Browse(BrowseCmd::ApplyPins(self.answered())),
+            StoreCmd::Browse(BrowseCmd::ApplyPins {
+                libs: self.answered(),
+                live_tv: self.live_tv_touched.then(|| self.live_tv_draft).flatten(),
+            }),
         )));
         plx_base::eventlog::log(&format!("onboard: Home selection sent — {on} of {total} libraries on"));
         self.set_exit(Exit::Committing { after });
@@ -598,14 +644,22 @@ impl<H: DirectoryLike> Machine<H> for OnboardScreen {
                 if band_index(*e).is_none() {
                     let target = self.form.index_of_key(RowKey(*e)).and_then(|i| self.form.id_at(i)).copied();
                     if let Some(target) = target {
-                        let before = self.answered();
+                        let before_libs = self.answered();
+                        let before_live = self.live_tv_draft;
                         self.toggle_row(target, H::directory(cx));
-                        if self.settings && before != self.answered() {
-                            if let SrcTarget::Library(section) = target {
-                                if let Some(&edit) = self.draft.iter().find(|(index, _)| *index == section) {
-                                    fx.push(Fx::App(AppFx::Store(StoreId::Browse,
-                                        StoreCmd::Browse(BrowseCmd::ApplyPins(vec![edit])))));
+                        if self.settings {
+                            match target {
+                                SrcTarget::Library(section) if before_libs != self.answered() => {
+                                    if let Some(&edit) = self.draft.iter().find(|(index, _)| *index == section) {
+                                        fx.push(Fx::App(AppFx::Store(StoreId::Browse,
+                                            StoreCmd::Browse(BrowseCmd::ApplyPins { libs: vec![edit], live_tv: None }))));
+                                    }
                                 }
+                                SrcTarget::LiveTv if before_live != self.live_tv_draft => {
+                                    fx.push(Fx::App(AppFx::Store(StoreId::Browse,
+                                        StoreCmd::Browse(BrowseCmd::ApplyPins { libs: Vec::new(), live_tv: self.live_tv_draft }))));
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -1056,7 +1110,7 @@ pub(crate) mod tests {
         let mut screen = OnboardScreen::settings(EntryId(0), browse.capture());
         let (_, effects) = step_ev(&mut screen, &ScreenEvent::Activate(0), Some(0), browse.capture());
         assert!(effects.iter().any(|effect| matches!(&effect.fx,
-            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins(edits))))
+            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { libs: edits, live_tv: None })))
                 if edits == &vec![(0, false)])), "the row press must save its value before Back");
     }
 
@@ -1216,7 +1270,7 @@ pub(crate) mod tests {
         assert!(
             effs.iter().any(|st| matches!(
                 &st.fx,
-                Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins(answers))))
+                Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { libs: answers, live_tv: None })))
                     if answers == &vec![(0, false)]
             )),
             "commit emits the ANSWERED row as an ApplyPins store command — section 1 was never \
@@ -1247,7 +1301,7 @@ pub(crate) mod tests {
         let mut s = OnboardScreen::settings(EntryId(0), browse.capture());
         let (_, edits) = step_ev(&mut s, &ScreenEvent::Activate(0), Some(0), browse.capture());
         assert!(edits.iter().any(|e| matches!(&e.fx,
-            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins(rows)))) if rows == &vec![(0, false)])));
+            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { libs: rows, live_tv: None }))) if rows == &vec![(0, false)])));
         let done = commit_now(&mut s, browse.capture());
         assert!(done.iter().any(|e| matches!(e.fx, Fx::Nav(NavOp::Pop))));
         assert!(!done.iter().any(|e| matches!(&e.fx, Fx::App(AppFx::Store(..)))));
@@ -1306,7 +1360,7 @@ pub(crate) mod tests {
 
         let effs = commit_now(&mut s, browse.capture());
         let answers = effs.iter().find_map(|st| match &st.fx {
-            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins(a)))) => {
+            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { libs: a, live_tv: None }))) => {
                 Some(a.clone())
             }
             _ => None,
@@ -1348,7 +1402,7 @@ pub(crate) mod tests {
         assert!(
             effs.iter().any(|st| matches!(
                 &st.fx,
-                Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins(answers))))
+                Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { libs: answers, live_tv: None })))
                     if answers.is_empty()
             )),
             "the queued command carries no answer at all — the pre-reset decision was discarded \
@@ -1504,7 +1558,7 @@ pub(crate) mod tests {
             browse.capture(),
         );
         assert!(effs.iter().any(|st| matches!(&st.fx,
-            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins(_)))))),
+            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { .. }))))),
             "the unchanged verb commits (Home follows once the store has taken the answer)");
     }
 
@@ -1513,8 +1567,8 @@ pub(crate) mod tests {
     /// `client_id` a record needs.
     fn run_commit(browse: &mut BrowseFixture, answers: Vec<(usize, bool)>, client_id: &str) {
         let session = plx_plex::plex::session::Session { client_id: client_id.into(), ..Default::default() };
-        browse.stores.browse_run(BrowseCmd::ApplyPins(answers), &plx_data::stores::browse::BrowseRosterInput {
-            tenure: 0, keys: &Default::default(), session: &session, visible_generation: 0, settled: true, profile_key: "",
+        browse.stores.browse_run(BrowseCmd::ApplyPins { libs: answers, live_tv: None }, &plx_data::stores::browse::BrowseRosterInput {
+            tenure: 0, keys: &Default::default(), session: &session, visible_generation: 0, settled: true, profile_key: "", live_tv_channels: 0, live_tv_source: None,
         });
     }
 
@@ -1546,7 +1600,7 @@ pub(crate) mod tests {
         let mut s = OnboardScreen::first_run(EntryId(0), browse.capture());
         let effs = press_start(&mut s, &mut browse);
         assert!(effs.iter().any(|st| matches!(&st.fx,
-            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins(_)))))), "the answer is sent");
+            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { .. }))))), "the answer is sent");
         assert!(!emits(&effs, LoopReq::OnboardDone), "…but Home waits for the store to take it");
         assert!(!emits(&step_ev(&mut s, &tick_ev(), None, browse.capture()).1, LoopReq::OnboardDone),
             "a frame before the store has run the commit does not leave either");
@@ -1593,7 +1647,7 @@ pub(crate) mod tests {
         browse.seed_pins(&[true]);
         let effs = step_ev(&mut s, &tick_ev(), None, browse.capture()).1;
         assert!(!emits(&effs, LoopReq::OnboardDone), "the auto-answer does not run after BACK");
-        assert!(!effs.iter().any(|st| matches!(&st.fx, Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins(_)))))),
+        assert!(!effs.iter().any(|st| matches!(&st.fx, Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { .. }))))),
             "…and records nothing");
     }
 
@@ -1749,7 +1803,7 @@ pub(crate) mod tests {
         assert!(
             effs.iter().any(|st| matches!(
                 &st.fx,
-                Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins(a)))) if a.is_empty()
+                Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { libs: a, live_tv: None }))) if a.is_empty()
             )),
             "one server, one library: nothing to choose, so the screen records that the question \
              was put, with no answer nobody gave"
@@ -1910,7 +1964,7 @@ pub(crate) mod tests {
 
         let effs = commit_now(&mut s, browse.capture());
         let carried = effs.iter().find_map(|st| match &st.fx {
-            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins(rows)))) => {
+            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { libs: rows, live_tv: None }))) => {
                 Some(rows.clone())
             }
             _ => None,
@@ -2099,13 +2153,77 @@ pub(crate) mod tests {
             let _guard = language_on_this_thread_for_test(language);
             let mut browse = BrowseFixture::new();
             browse.seed_two_sources();
-            let first = OnboardScreen::first_run(EntryId(0), browse.capture());
-            let inside = OnboardScreen::settings(EntryId(0), browse.capture());
+            let _ = browse.capture();
+            let snap = browse.directory.clone().with_live_tv(28, true);
+            let first = OnboardScreen::first_run(EntryId(0), snap.view());
+            let inside = OnboardScreen::settings(EntryId(0), snap.view());
             for (mounting, screen) in [("first run", &first), ("settings", &inside)] {
                 assert!(screen.form.table.n_rows() > 0, "the fixture must put rows in the table");
                 out.extend(screen.form.table.app_fit_failures(frame_w, &format!("{} {mounting}", language.tag())));
             }
         }
         plx_ui::table::assert_no_fit_failures(&out);
+    }
+
+    #[test]
+    fn live_tv_row_presents_choice_and_toggles_in_first_run_and_settings() {
+        let _g = plx_base::testlock::serial();
+        let _t = TempSession::new("onboard-live-tv");
+        let mut browse = BrowseFixture::new();
+        browse.seed_pins(&[true]);
+        let snap = {
+            let _ = browse.capture();
+            browse.directory.clone().with_live_tv(12, true)
+        };
+        assert!(!nothing_to_choose(snap.view()), "one library plus Live TV is a real choice");
+
+        let mut settings = OnboardScreen::settings(EntryId(0), snap.view());
+        let live_key = SrcTarget::LiveTv.key().0;
+        let (_, effs) = step_ev(&mut settings, &ScreenEvent::Activate(live_key), None, snap.view());
+        assert!(effs.iter().any(|e| matches!(&e.fx,
+            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { libs, live_tv: Some(false) })))
+            if libs.is_empty())), "Settings mode saves Live TV toggle immediately");
+
+        let mut first_run = OnboardScreen::first_run(EntryId(0), snap.view());
+        let (_, effs) = step_ev(&mut first_run, &ScreenEvent::Activate(live_key), None, snap.view());
+        assert!(!effs.iter().any(|e| matches!(&e.fx, Fx::App(AppFx::Store(..)))), "first run stages until commit");
+        let committed = commit_now(&mut first_run, snap.view());
+        assert!(committed.iter().any(|e| matches!(&e.fx,
+            Fx::App(AppFx::Store(StoreId::Browse, StoreCmd::Browse(BrowseCmd::ApplyPins { libs, live_tv: Some(false) })))
+            if libs.is_empty())), "first-run commit sends the answered Live TV pin");
+    }
+
+    #[test]
+    fn live_tv_sits_under_its_provider_server_and_remote_server_header_fits() {
+        use plx_data::stores::browse::{DirectorySnapshot, SecKind, SectionView, SourceState, SrcGroup, SrcRow};
+        use plx_plex::plex::probe::Location;
+        use plx_plex::plex::ServerId;
+        let s0 = ServerId::from_raw(1);
+        let s1 = ServerId::from_raw(2);
+        let snap = DirectorySnapshot::fixture_with_sources(
+            1,
+            0,
+            vec![
+                (s0, SrcGroup { name: "Home Server".into(), handle: String::new(), state: SourceState::Reachable, tier: None }),
+                (s1, SrcGroup { name: "SRV-WEST".into(), handle: "friend".into(), state: SourceState::Reachable, tier: Some(Location::Remote) }),
+            ],
+            vec![
+                SectionView { sid: Some(s0), key: 1, kind: SecKind::Movie, row: SrcRow { src: 0, section: 0, title: "Movies".into(), count_line: "66 films".into(), pinned: true, last_pinned: false, current: true } },
+                SectionView { sid: Some(s1), key: 2, kind: SecKind::Movie, row: SrcRow { src: 1, section: 1, title: "Shared Films".into(), count_line: "208 films".into(), pinned: false, last_pinned: false, current: false } },
+            ],
+        )
+        .with_live_tv_from(28, true, s0);
+
+        let screen = OnboardScreen::settings(EntryId(0), snap.view());
+        assert_eq!(screen.form.table.sections.len(), 2, "Live TV attaches to Home Server rather than forming a headerless tail");
+        assert_eq!(screen.form.table.sections[0].header, "Home Server");
+        assert_eq!(screen.form.table.sections[0].rows.len(), 2, "Home Server carries Movies + Live TV");
+        assert_eq!(screen.form.table.sections[0].rows[1].label, plx_os::i18n::msg::browse_home_live_tv());
+        assert_eq!(screen.form.table.sections[1].header, "SRV-WEST");
+        assert_eq!(screen.form.table.sections[1].rows.len(), 1, "remote server carries only its own library");
+
+        let frame_w = RouteLayout::screen().sectioned_table().w;
+        let issues = screen.form.table.fit_report(frame_w, &plx_base::fontcov::advances::ShippedMeasure, plx_ui::fit::HEADROOM);
+        assert!(issues.is_empty(), "expected zero fit issues (including tracked SRV-WEST header): {issues:?}");
     }
 }

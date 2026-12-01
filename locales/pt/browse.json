@@ -316,5 +316,10 @@
   "browse.delete.forbidden": "O servidor recusou a eliminação. Inicia sessão como proprietário e verifica se a eliminação de conteúdos está ativada.",
   "browse.delete.missing": "O item já não existe no servidor. Atualiza a biblioteca.",
   "browse.delete.uncertain": "O servidor não confirmou a eliminação. Atualiza a biblioteca antes de tentares novamente.",
-  "browse.delete.changed": "O teu perfil ou a ligação mudou. Reabre o menu do item antes de o eliminares."
+  "browse.delete.changed": "O teu perfil ou a ligação mudou. Reabre o menu do item antes de o eliminares.",
+  "browse.livetv.channel_count": {
+    "one": "{count} canal",
+    "many": "{count} de canais",
+    "other": "{count} canais"
+  }
 }

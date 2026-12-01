@@ -304,5 +304,9 @@
   "browse.delete.forbidden": "A szerver megtagadta a törlést. Jelentkezz be tulajdonosként, és ellenőrizd, hogy a médiatörlés engedélyezve van-e.",
   "browse.delete.missing": "Az elem már nem létezik a szerveren. Frissítsd a könyvtárat.",
   "browse.delete.uncertain": "A szerver nem erősítette meg a törlést. Újabb próbálkozás előtt frissítsd a könyvtárat.",
-  "browse.delete.changed": "A profilod vagy a kapcsolat megváltozott. Törlés előtt nyisd meg újra az elem menüjét."
+  "browse.delete.changed": "A profilod vagy a kapcsolat megváltozott. Törlés előtt nyisd meg újra az elem menüjét.",
+  "browse.livetv.channel_count": {
+    "one": "{count} csatorna",
+    "other": "{count} csatorna"
+  }
 }

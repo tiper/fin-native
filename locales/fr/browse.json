@@ -316,5 +316,10 @@
   "browse.delete.forbidden": "Le serveur a refusé la suppression. Connectez-vous en tant que propriétaire et vérifiez que la suppression des médias est activée.",
   "browse.delete.missing": "L'élément n'existe plus sur le serveur. Actualisez la bibliothèque.",
   "browse.delete.uncertain": "Le serveur n'a pas confirmé la suppression. Actualisez la bibliothèque avant de réessayer.",
-  "browse.delete.changed": "Votre profil ou la connexion a changé. Rouvrez le menu de l'élément avant de le supprimer."
+  "browse.delete.changed": "Votre profil ou la connexion a changé. Rouvrez le menu de l'élément avant de le supprimer.",
+  "browse.livetv.channel_count": {
+    "one": "{count} chaîne",
+    "many": "{count} chaînes",
+    "other": "{count} chaînes"
+  }
 }

@@ -316,5 +316,10 @@
   "browse.delete.forbidden": "Il server ha rifiutato l'eliminazione. Accedi come proprietario e verifica che l'eliminazione dei contenuti sia abilitata.",
   "browse.delete.missing": "L'elemento non esiste più sul server. Aggiorna la libreria.",
   "browse.delete.uncertain": "Il server non ha confermato l'eliminazione. Aggiorna la libreria prima di riprovare.",
-  "browse.delete.changed": "Il profilo o la connessione sono cambiati. Riapri il menu dell'elemento prima di eliminarlo."
+  "browse.delete.changed": "Il profilo o la connessione sono cambiati. Riapri il menu dell'elemento prima di eliminarlo.",
+  "browse.livetv.channel_count": {
+    "one": "{count} canale",
+    "many": "{count} canali",
+    "other": "{count} canali"
+  }
 }

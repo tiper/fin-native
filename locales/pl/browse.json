@@ -328,5 +328,11 @@
   "browse.delete.forbidden": "Serwer odmówił usunięcia. Zaloguj się jako właściciel i sprawdź, czy usuwanie multimediów jest włączone.",
   "browse.delete.missing": "Element już nie istnieje na serwerze. Odśwież bibliotekę.",
   "browse.delete.uncertain": "Serwer nie potwierdził usunięcia. Odśwież bibliotekę przed ponowną próbą.",
-  "browse.delete.changed": "Profil lub połączenie uległy zmianie. Otwórz ponownie menu elementu przed usunięciem."
+  "browse.delete.changed": "Profil lub połączenie uległy zmianie. Otwórz ponownie menu elementu przed usunięciem.",
+  "browse.livetv.channel_count": {
+    "one": "{count} kanał",
+    "few": "{count} kanały",
+    "many": "{count} kanałów",
+    "other": "{count} kanału"
+  }
 }

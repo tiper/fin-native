@@ -223,7 +223,7 @@ mod tests {
         session::save(&account());
         let mut store = BrowseStore::default();
         store.seed_pins_for_test(&[false]);
-        assert!(store.run_for_test(BrowseCmd::ApplyPins(vec![(0, true)])));
+        assert!(store.run_for_test(BrowseCmd::ApplyPins { libs: vec![(0, true)], live_tv: None }));
         let mut jobs = store.take_jobs();
         assert_eq!(jobs.len(), 1);
         let StoreJob::BrowsePreferences(job, port) = jobs.remove(0) else { panic!("preference job") };
@@ -261,7 +261,7 @@ mod tests {
         session::save(&account());
         let mut store = BrowseStore::default();
         store.seed_pins_for_test(&[false]);
-        assert!(store.run_for_test(BrowseCmd::ApplyPins(vec![(0, true)])));
+        assert!(store.run_for_test(BrowseCmd::ApplyPins { libs: vec![(0, true)], live_tv: None }));
         let mut jobs = store.take_jobs();
         assert_eq!(jobs.len(), 1);
         let queue = FullStorageQueue::new();

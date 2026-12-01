@@ -1710,6 +1710,8 @@ pub trait MetadataLike: AppLike + Sized {
 pub trait HomeLike: AppLike<Memory = PageMemory> + ScreenInputsLike + Sized {
     fn clock_facts<'a>(cx: &Cx<'a, Self>) -> Option<&'a plx_plex::plex::ClockFacts>;
     fn hubs<'a>(cx: &Cx<'a, Self>) -> plx_data::pms::HubsView<'a>;
+    fn home_livetv<'a>(_cx: &Cx<'a, Self>) -> Option<plx_data::livetv::LiveTvView<'a>> { None }
+    fn home_wall(_cx: &Cx<'_, Self>) -> Option<plx_ui::fmt::Wall> { None }
 }
 
 /// A host publishing the Live TV store's retained view for this frame.
@@ -1743,7 +1745,7 @@ pub trait PlayerLike: AppLike<Memory = PageMemory> + ScreenInputsLike + Sized {
     fn session<'a>(cx: &Cx<'a, Self>) -> &'a plx_media::route::PlaybackSession;
     /// Viewer pause intent sampled by the host at this frame's Tick boundary.
     fn transport_paused(cx: &Cx<'_, Self>) -> bool;
-    /// **The Live TV lineup, in number order**: what the live player zaps through (Up, Down, CH+, CH-). Empty where
+    /// **The Live TV lineup, in number order**: what the live player zaps through (CH+, CH-). Empty where
     /// a host has none, and a live channel then steps nowhere.
     ///
     /// CONTRACT FREEZE: a provided method so every existing host compiles; `AppHost` (`src/app/bridge.rs`) answers

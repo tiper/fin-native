@@ -1264,7 +1264,7 @@ impl TableView {
         }
         for section in &self.sections {
             if !section.header.is_empty() {
-                let header = measure.width_str(&section.header.to_uppercase(), theme::size::CAPTION, false);
+                let header = Self::caps_width(&section.header.to_uppercase(), self.header_tracking(), measure);
                 let band = if section.accessory.is_empty() {
                     header / h
                 } else {
@@ -1357,9 +1357,8 @@ impl TableView {
             if !section.header.is_empty() {
                 let header_text = section.header.to_uppercase();
                 // As the draw elides it: a board table tracks its caps, and the tracking is width too.
-                let header_nat = measure.width_str(&header_text, theme::size::CAPTION, false)
-                    + plx_gfx::text::tracking_extra(&header_text, self.header_tracking());
-                let (header_w, accessory_w) = Self::header_columns(section, frame_w, measure, headroom);
+                let header_nat = Self::caps_width(&header_text, self.header_tracking(), measure);
+                let (header_w, accessory_w) = self.header_columns(section, frame_w, measure, headroom);
                 if header_w + FIT_EPS < header_nat / headroom {
                     out.push(FitIssue { role: FitRole::Header, origin: section.header_origin, text: header_text, natural: header_nat, budget: header_w });
                 }
@@ -1544,12 +1543,18 @@ impl TableView {
     /// [`Section::accessory_app_prefix`]), the roles swap: the accessory is the primary, guaranteed
     /// at least that app text's width (hugged, like a row label), and the server header elides
     /// first. The accessory then elides only its server tail.
-    fn header_columns(section: &Section, frame_w: f32, measure: &dyn plx_machine::machine::Measure, headroom: f32) -> (f32, f32) {
+    /// Measured width of an upper-cased section header at `CAPTION`, including its letter-spacing.
+    fn caps_width(upper: &str, tracking: f32, measure: &dyn plx_machine::machine::Measure) -> f32 {
+        measure.width_str(upper, theme::size::CAPTION, false)
+            + plx_gfx::text::tracking_extra(upper, tracking)
+    }
+
+    fn header_columns(&self, section: &Section, frame_w: f32, measure: &dyn plx_machine::machine::Measure, headroom: f32) -> (f32, f32) {
         let span = (frame_w - 2.0 * CONTENT_X).max(0.0);
         if section.accessory.is_empty() {
             return (span, 0.0);
         }
-        let header_nat = measure.width_str(&section.header.to_uppercase(), theme::size::CAPTION, false) / headroom;
+        let header_nat = Self::caps_width(&section.header.to_uppercase(), self.header_tracking(), measure) / headroom;
         let accessory_nat = measure.width_str(&section.accessory, theme::size::MICRO, false).min(ACCESSORY_W) / headroom;
         let floor = Self::accessory_floor(section, measure) / headroom;
         if floor == 0.0 {
@@ -2111,7 +2116,7 @@ impl TableView {
                         (text_right - content_x).max(0.0),
                         baseline - cap_top,
                     );
-                    let (header_w, accessory_w) = Self::header_columns(sec, frame.w, measure, 1.0);
+                    let (header_w, accessory_w) = self.header_columns(sec, frame.w, measure, 1.0);
                     draw_caps_label(p, header_band, &sec.header, header_w, self.header_ink, tracking, measure);
                     // trailing accessory, one rung down and on the header's own baseline. Elided,
                     // because it is the run that gives way (see `Section::accessory`).
@@ -2853,19 +2858,21 @@ mod tests {
             ("short", "a handle also long enough to matter here"),
             ("S", ""),
         ];
-        for (header, accessory) in cases {
-            let sec = Section::new(header).accessory(accessory);
-            let (header_w, accessory_w) = TableView::header_columns(&sec, frame_w, &FixtureMeasure, 1.0);
-            let span = frame_w - 2.0 * CONTENT_X;
-            assert!(header_w >= 0.0 && accessory_w >= 0.0, "{header:?}/{accessory:?}: negative column");
-            if accessory.is_empty() {
-                assert_eq!(accessory_w, 0.0);
-                continue;
+        for table in [TableView::new(), TableView::page()] {
+            for (header, accessory) in cases {
+                let sec = Section::new(header).accessory(accessory);
+                let (header_w, accessory_w) = table.header_columns(&sec, frame_w, &FixtureMeasure, 1.0);
+                let span = frame_w - 2.0 * CONTENT_X;
+                assert!(header_w >= 0.0 && accessory_w >= 0.0, "{header:?}/{accessory:?}: negative column");
+                if accessory.is_empty() {
+                    assert_eq!(accessory_w, 0.0);
+                    continue;
+                }
+                assert!(
+                    header_w + ACCESSORY_GAP + accessory_w <= span + 0.01,
+                    "{header:?}/{accessory:?}: header_w={header_w} + gap + accessory_w={accessory_w} overruns the {span}px band — they would overlap",
+                );
             }
-            assert!(
-                header_w + ACCESSORY_GAP + accessory_w <= span + 0.01,
-                "{header:?}/{accessory:?}: header_w={header_w} + gap + accessory_w={accessory_w} overruns the {span}px band — they would overlap",
-            );
         }
     }
 
@@ -3733,5 +3740,47 @@ mod tests {
         assert!((readout_edge(true) - (text_right - ACCESSORY_ICON_W - theme::space::SM)).abs() < 0.5);
         let (l, r) = crate::icons::ink_x(crate::icons::Icon::Chevron);
         assert!((readout_edge(false) - (text_right - (r - l) * ACCESSORY_ICON_W - ACCESSORY_GAP)).abs() < 0.5);
+    }
+
+    #[test]
+    fn board_server_header_with_remote_accessory_does_not_elide_when_it_fits() {
+        let _serial = plx_base::testlock::serial();
+        let m = &plx_base::fontcov::advances::ShippedMeasure;
+        let frame_w = crate::route_screen::RouteLayout::screen().sectioned_table().w;
+        let mut t = TableView::page();
+        t.set_sections(
+            vec![Section::new("SRV-WEST")
+                .server_header()
+                .accessory("Remote \u{b7} friend")
+                .server_accessory()
+                .accessory_app_prefix("Remote \u{b7}")
+                .row(Row::new("Shared Films").server_label())],
+            0,
+            false,
+        );
+        assert!(
+            t.fit_report(frame_w, m, fit::HEADROOM).is_empty(),
+            "unexpected fit issues on frame_w={frame_w}: {:?}",
+            t.fit_report(frame_w, m, fit::HEADROOM),
+        );
+        let runs = crate::draw_census::capture_runs(|| {
+            t.draw(crate::Painter::recording(), Rect::new(0.0, 0.0, frame_w, 300.0), m);
+        });
+        assert!(
+            runs.iter().any(|r| r.text == "SRV-WEST"),
+            "expected untruncated SRV-WEST header, got {:?}",
+            runs.iter().map(|r| &r.text).collect::<Vec<_>>(),
+        );
+        assert!(
+            runs.iter().any(|r| r.text == "Remote \u{b7} friend"),
+            "expected untruncated accessory, got {:?}",
+            runs.iter().map(|r| &r.text).collect::<Vec<_>>(),
+        );
+        assert!(
+            t.fit_report(t.measured_width(m), m, fit::HEADROOM).is_empty(),
+            "unexpected fit issues at measured_width={}: {:?}",
+            t.measured_width(m),
+            t.fit_report(t.measured_width(m), m, fit::HEADROOM),
+        );
     }
 }

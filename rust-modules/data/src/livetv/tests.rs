@@ -674,3 +674,25 @@ fn a_failed_first_grid_read_under_a_reach_leaves_the_far_read_due() {
     pump(&mut stores, &keys, 101);
     assert_eq!(all_titles(&stores), ["Programme", "Next", "Far"]);
 }
+
+#[test]
+fn single_server_identifies_a_sole_provider_and_returns_none_for_empty_unset_or_multi_server() {
+    let ch = |sid: ServerId, id: &str| Channel {
+        sid,
+        dvr: "1".into(),
+        channel: id.into(),
+        vcn: id.into(),
+        name: format!("Ch {id}"),
+        thumb: String::new(),
+        airings: Airings::default(),
+    };
+    assert_eq!(LiveTvView::for_test(LiveTvStatus::Empty, &[], &[], 0).single_server(), None);
+    let unset = [ch(ServerId::UNSET, "1")];
+    assert_eq!(LiveTvView::for_test(LiveTvStatus::Ready, &unset, &[], 1).single_server(), None);
+    let s1 = ServerId::from_raw(1);
+    let s2 = ServerId::from_raw(2);
+    let one = [ch(s1, "1"), ch(s1, "2")];
+    assert_eq!(LiveTvView::for_test(LiveTvStatus::Ready, &one, &[], 1).single_server(), Some(s1));
+    let two = [ch(s1, "1"), ch(s2, "2")];
+    assert_eq!(LiveTvView::for_test(LiveTvStatus::Ready, &two, &[], 1).single_server(), None);
+}

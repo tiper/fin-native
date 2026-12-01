@@ -202,6 +202,8 @@ fn a_read_out_with_no_claim_wakes_the_pump_that_settles_it() {
         keys: &keys, session: &session,
         visible_generation: plx_plex::plex::session::visible_generation(),
         settled: plx_plex::plex::session::peek_settled().is_some(), profile_key: &profile_key,
+        live_tv_channels: 0,
+        live_tv_source: None,
     };
     state.sync_roster_owned(&input);
     assert!(!state.pump_needs_work(&adapter, &input), "premise: an empty store has nothing to do");

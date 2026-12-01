@@ -1167,8 +1167,12 @@ fn top_band_bottom() -> f32 {
 /// The shelf column of a page of `rows` shelves: poster shelves all the way down, or (`deck_first`)
 /// with the Continue Watching deck of stills on top, which has a pitch of its own. PRODUCTION's
 /// own geometry (`ShelfColumn`), never a copy of it.
-fn column(rows: usize, deck_first: bool) -> ShelfColumn<impl Fn(usize) -> bool> {
-    ShelfColumn { rows, last_live: false, policy: crate::registry::captions::policy(), is_deck: move |i| deck_first && i == 0 }
+fn column(rows: usize, deck_first: bool) -> ShelfColumn<impl Fn(usize) -> HomeRowKind> {
+    ShelfColumn {
+        rows,
+        policy: crate::registry::captions::policy(),
+        kind_of: move |i| if deck_first && i == 0 { HomeRowKind::Deck } else { HomeRowKind::Poster },
+    }
 }
 fn band_open_of(deck: bool) -> f32 { super::band_open_of(deck, crate::registry::captions::policy()) }
 fn band_h_of(deck: bool) -> f32 { super::band_h_of(deck, crate::registry::captions::policy()) }
@@ -1178,20 +1182,20 @@ fn rest_scroll(row: usize, rows: usize) -> f32 {
 fn shelf_top_settled(row: usize, focus_row: usize, open: f32) -> f32 {
     column(row + 1, false).top(row, Some(focus_row), open)
 }
-fn heading_top(col: &ShelfColumn<impl Fn(usize) -> bool>, row: usize, focus_row: usize, scroll: f32) -> f32 {
+fn heading_top(col: &ShelfColumn<impl Fn(usize) -> HomeRowKind>, row: usize, focus_row: usize, scroll: f32) -> f32 {
     let live = if row == focus_row {
         ui_cards::heading_lift_max(col.style(row))
     } else {
         0.0
     };
     let lift = ui_cards::heading_lift_of(col.style(row), live);
-    heading_y(GRID_TOP_Y + col.top(row, Some(focus_row), band_open_of((col.is_deck)(focus_row))) - scroll, lift)
+    heading_y(GRID_TOP_Y + col.top(row, Some(focus_row), band_open_of((col.kind_of)(focus_row) == HomeRowKind::Deck)) - scroll, lift)
 }
 /// The heading's place on the page without the focus pop's lift (a style's fixed rise stands in it): what the chrome's clearance rule
 /// judges it at (`draw_grid`).
-fn heading_place(col: &ShelfColumn<impl Fn(usize) -> bool>, row: usize, focus_row: usize, scroll: f32) -> f32 {
+fn heading_place(col: &ShelfColumn<impl Fn(usize) -> HomeRowKind>, row: usize, focus_row: usize, scroll: f32) -> f32 {
     let lift = ui_cards::heading_lift_of(col.style(row), 0.0);
-    heading_y(GRID_TOP_Y + col.top(row, Some(focus_row), band_open_of((col.is_deck)(focus_row))) - scroll, lift)
+    heading_y(GRID_TOP_Y + col.top(row, Some(focus_row), band_open_of((col.kind_of)(focus_row) == HomeRowKind::Deck)) - scroll, lift)
 }
 
 #[test]
@@ -2497,9 +2501,11 @@ fn ok_on_a_live_tv_channel_tunes_it_and_holding_it_opens_no_item_menu() {
     let snapshot = plx_data::pms::hubs_snapshot(&state);
     let mut live = plx_data::stores::livetv::LiveTvStore::default();
     live.install_for_test(vec![channel]);
-    let lineup = live.view();
-    let view = snapshot.view().with_shelf(plx_data::livetv::LIVE_TV_HUB, plx_os::i18n::msg::browse_home_live_tv(), lineup.tiles, lineup.revision());
+    let lineup = live.view().for_test_with_recent_tiles(live.view().channels, live.view().tiles);
+    let view = snapshot.view().with_shelf(plx_data::livetv::LIVE_TV_HUB, plx_os::i18n::msg::browse_livetv_recent(), lineup.recent_tiles, lineup.revision());
     let mut s = screen(view);
+    let st = s.row_style(0);
+    assert_eq!((st.w, st.h, st.gap), (plx_ui::cards::RowStyle::CHANNEL.w, plx_ui::cards::RowStyle::CHANNEL.h, plx_ui::cards::RowStyle::CHANNEL.gap));
     assert_eq!(s.grid.shelves[0].band_h(), plx_ui::caption_policy::band_h(&crate::registry::captions::live_tv_policy()));
     s.snap.jump(1.0);
     s.snap_target = 1.0;
@@ -2577,8 +2583,8 @@ fn captured_caption_independent_hosts_keep_labels_bands_and_document_geometry_co
             let policy = crate::registry::caption_policy_of(setting);
             let expected = plx_ui::caption_policy::band_h(&policy);
             assert_eq!(page.grid.shelves[row].band_h(), expected, "independent owner band");
-            let source = HomeCards { home: page, view: snapshot.view(), row, hover: Hover::Focus, paging: false };
-            let label = <HomeCards<'_> as CardSource<TestHost>>::label(&source, 0);
+            let source = HomeCards { home: page, view: snapshot.view(), live: None, wall: None, row, hover: Hover::Focus, paging: false };
+            let label = <HomeCards<'_, '_, '_> as CardSource<TestHost>>::label(&source, 0);
             assert_eq!(label.title.is_some(), setting.title, "label and band use the same capture");
             let open = page.band_open_at(Some(row));
             assert_eq!(open, ui_cards::band_open_for(expected));
@@ -2611,8 +2617,8 @@ fn captured_caption_controlled_home_ignores_ambient_label_and_band_changes() {
         page.layout_grid();
         let row = page.rows.iter().position(|r| r.identity != HomeHubIdentity::ContinueWatching).unwrap();
         assert_eq!(page.grid.shelves[row].band_h(), 0.0, "controlled owner, not ambient policy");
-        let source = HomeCards { home: &page, view: snapshot.view(), row, hover: Hover::Focus, paging: false };
-        let label = <HomeCards<'_> as CardSource<TestHost>>::label(&source, 0);
+        let source = HomeCards { home: &page, view: snapshot.view(), live: None, wall: None, row, hover: Hover::Focus, paging: false };
+        let label = <HomeCards<'_, '_, '_> as CardSource<TestHost>>::label(&source, 0);
         assert!(label.title.is_none() && label.caption.is_none());
     }
     crate::registry::captions::TEST_UNDER_POSTERS.with(|cell| cell.set(None));
@@ -7326,7 +7332,7 @@ fn live_tv_shelf_is_absent_when_there_are_no_channels() {
     let snapshot = plx_data::pms::hubs_snapshot(&state);
     let live = plx_data::stores::livetv::LiveTvStore::default();
     let lineup = live.view();
-    let view = snapshot.view().with_shelf(plx_data::livetv::LIVE_TV_HUB, plx_os::i18n::msg::browse_home_live_tv(), lineup.tiles, lineup.revision());
+    let view = snapshot.view().with_shelf(plx_data::livetv::LIVE_TV_HUB, plx_os::i18n::msg::browse_livetv_recent(), lineup.recent_tiles, lineup.revision());
     assert_eq!(view.hub_count(), 0);
     assert!(screen(view).rows.is_empty());
 }
@@ -7868,4 +7874,92 @@ fn a_press_is_armed_on_the_hero_when_it_is_live_and_its_owner_is_one_of_this_pag
     assert!(!s.hero_press_armed(&PressRead::default()));
     assert!(!s.hero_press_armed(&press_on(&s, s.rows[0].elems[0])), "a shelf card");
     assert!(!s.hero_press_armed(&PressRead { owner: None, ..press_on(&s, HERO_PLAY_ELEM) }), "no owner");
+}
+
+struct LiveTestHost;
+
+impl Host for LiveTestHost {
+    type Arg = TestArg;
+    type Fx = AppFx;
+    type Msg = super::super::registry::AppMsg;
+    type Elem = u32;
+    type Views<'a> = (
+        HubsView<'a>,
+        Option<plx_data::livetv::LiveTvView<'a>>,
+        Option<plx_ui::fmt::Wall>,
+        &'a crate::registry::ScreenInputs,
+    );
+    type Init = super::super::family::NoInit;
+    type Memory = PageMemory;
+}
+
+impl crate::registry::ScreenInputsLike for LiveTestHost {
+    fn screen_inputs<'a>(cx: &Cx<'a, Self>) -> &'a crate::registry::ScreenInputs { cx.views.3 }
+}
+
+impl HomeLike for LiveTestHost {
+    fn clock_facts<'a>(_cx: &Cx<'a, Self>) -> Option<&'a plx_plex::plex::ClockFacts> { None }
+    fn hubs<'a>(cx: &Cx<'a, Self>) -> HubsView<'a> { cx.views.0 }
+    fn home_livetv<'a>(cx: &Cx<'a, Self>) -> Option<plx_data::livetv::LiveTvView<'a>> { cx.views.1 }
+    fn home_wall(cx: &Cx<'_, Self>) -> Option<plx_ui::fmt::Wall> { cx.views.2 }
+}
+
+#[test]
+fn recent_channels_row_draws_channel_plates_live_caption_and_places_at_bottom_by_default() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
+    plx_data::pms::seed_for_test(&mut state, &adapter, 2, plx_data::pms::HubState::Ready);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let channel = plx_data::livetv::Channel {
+        sid: plx_plex::plex::ServerId::from_raw(1),
+        dvr: "7".into(),
+        channel: "C101".into(),
+        vcn: "101".into(),
+        name: "Family Channel".into(),
+        thumb: "/thumb/ch101".into(),
+        airings: plx_data::livetv::Airings::on_then(
+            plx_data::livetv::LiveAiring::new("Morning Show", 1_000, 4_600),
+            Vec::new(),
+        ),
+    };
+    let mut live = plx_data::stores::livetv::LiveTvStore::default();
+    live.install_for_test(vec![channel]);
+    let base = live.view();
+    let lineup = base.for_test_with_recent_tiles(base.channels, base.tiles);
+    let view = snapshot.view().with_shelf(
+        plx_data::livetv::LIVE_TV_HUB,
+        plx_os::i18n::msg::browse_livetv_recent(),
+        lineup.recent_tiles,
+        lineup.revision(),
+    );
+    let wall = plx_ui::fmt::Wall::from_secs(2_200, 0); // 20m started, 40m left
+    let inputs: &'static crate::registry::ScreenInputs = Box::leak(Box::new(crate::registry::capture_fixture()));
+    let live_cx: Cx<'_, LiveTestHost> = Cx {
+        views: (view, Some(lineup), Some(wall), inputs),
+        tick: Tick { ms: 16, dt_us: 16_000 },
+        measure: &FixtureMeasure,
+        press: PressRead::default(),
+        modal: Default::default(), page_image: Default::default(), hold_hint: Default::default(),
+        focus: FocusRead::default(),
+        owner: InputOwner::Entry(EntryId(7)),
+    };
+    let mut s = HomeScreen::new(EntryId(7), InstanceId(9));
+    s.sync_catalog(&live_cx);
+    s.layout_grid();
+
+    let last = s.rows.len() - 1;
+    assert!(last >= 1 && is_live_hub(&s.rows[last].identity), "Recent channels sits at the bottom by default");
+    let st = s.row_style(last);
+    assert_eq!((st.w, st.h, st.gap), (plx_ui::cards::RowStyle::CHANNEL.w, plx_ui::cards::RowStyle::CHANNEL.h, plx_ui::cards::RowStyle::CHANNEL.gap));
+    assert_eq!((st.w, st.h), (250.0, 140.0));
+
+    let cards = s.cards_with(&live_cx, view, last);
+    assert!(matches!(CardSource::<LiveTestHost>::art(&cards, 0),
+        Art::Channel { sid: 1, logo: "/thumb/ch101", number: "101", name: "Family Channel" }));
+    assert_eq!(CardSource::<LiveTestHost>::progress(&cards, 0), None);
+    let label = CardSource::<LiveTestHost>::label(&cards, 0);
+    assert_eq!(label.title.as_deref(), Some(c"On now: Morning Show"));
+    let expected_line = plx_ui::fmt::airing_line(plx_ui::fmt::Airing::Tile, 1_000, 4_600, wall).unwrap();
+    assert_eq!(label.caption.as_ref().map(|s| s.to_str().unwrap()), Some(expected_line.as_str()));
 }

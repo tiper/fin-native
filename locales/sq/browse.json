@@ -304,5 +304,9 @@
   "browse.delete.forbidden": "Serveri nuk lejoi fshirjen. Kontrollo që je i kyçur si pronar dhe që fshirja e mediave është e aktivizuar.",
   "browse.delete.missing": "Elementi nuk ekziston më në këtë server. Rifresko bibliotekën.",
   "browse.delete.uncertain": "Serveri nuk e konfirmoi fshirjen. Rifresko bibliotekën para se të provosh sërish.",
-  "browse.delete.changed": "Profili ose lidhja me serverin ka ndryshuar. Hape menunë e elementit sërish para se ta fshish."
+  "browse.delete.changed": "Profili ose lidhja me serverin ka ndryshuar. Hape menunë e elementit sërish para se ta fshish.",
+  "browse.livetv.channel_count": {
+    "one": "{count} kanal",
+    "other": "{count} kanale"
+  }
 }

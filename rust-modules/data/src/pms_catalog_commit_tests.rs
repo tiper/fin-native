@@ -66,7 +66,7 @@ fn every_catalog_commit_advances_the_published_generation() {
     let mut o = Owner::default();
     reset(&mut o.state, &o.adapter);
     let before = o.state.catalog_gen;
-    commit(&mut o.state, (vec![row(0, "new")], Vec::new(), Vec::new()));
+    commit(&mut o.state, (vec![row(0, "new")], Vec::new(), Vec::new()), None);
     assert_ne!(o.state.catalog_gen, before, "an optimistic or roster commit must invalidate cached views too");
     reset(&mut o.state, &o.adapter);
 }
@@ -218,7 +218,7 @@ fn a_catalog_row_is_found_by_its_server_and_key_never_by_the_key_alone() {
         start: 0,
         len: 3,
     }];
-    commit(&mut o.state, (cat, hubs, Vec::new()));
+    commit(&mut o.state, (cat, hubs, Vec::new()), None);
 
     assert_eq!(index_of_rk(&o.state, a, "1"), 0);
     assert_eq!(index_of_rk(&o.state, b, "1"), 2, "the SHARE's item 1, not ours");
