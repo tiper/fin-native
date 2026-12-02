@@ -82,6 +82,8 @@ pub enum AppFx {
     Player(PlayerReq),
     /// The item context menu's committed row (phase 10) — see [`ItemMenuReq`].
     ItemMenu(ItemMenuReq),
+    /// Confirmed deletion; the resource runner answers this exact surface.
+    MediaDelete(MediaDeleteRequest),
     /// The player-HUD page's commands on the package store, executed by the Bridge (PR10).
     Huds(HudCmd),
 }
@@ -130,6 +132,7 @@ pub enum ExternalAppFx {
     Catalog(crate::catalog::CatalogOut),
     Player(PlayerReq),
     ItemMenu(ItemMenuReq),
+    MediaDelete(MediaDeleteRequest),
 }
 
 impl plx_machine::machine::AppEffect for AppFx {
@@ -156,6 +159,7 @@ impl plx_machine::machine::AppEffect for AppFx {
             Self::Catalog(v) => External(ExternalAppFx::Catalog(v)),
             Self::Player(v) => External(ExternalAppFx::Player(v)),
             Self::ItemMenu(v) => External(ExternalAppFx::ItemMenu(v)),
+            Self::MediaDelete(v) => External(ExternalAppFx::MediaDelete(v)),
         }
     }
 }
@@ -182,8 +186,18 @@ pub type AppCommand = plx_machine::machine::AppCommand<ExternalAppFx, ReturnStat
 /// The package-store view delivered through the HUD command channels.
 pub use crate::hud_settings::HudList;
 
-/// What the Player HUD settings page asks of the package store (`plx_data::hudpacks::HudStore`). The
-/// answers come back as the page's own data, the list the Bridge sends down the channel `Open` carries.
+/// A confirmed item on one server, bound to the owner profile and server credential at open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaDeleteRequest {
+    pub sid: plx_plex::plex::ServerId,
+    pub rk: String,
+    pub kind: i32,
+    pub show_rk: String,
+    pub profile: u32,
+    pub key: plx_plex::plex::ClientKey,
+}
+
+/// What the Player HUD settings page asks of the package store. Answers return on Open's channel.
 #[derive(Clone)]
 pub enum HudCmd {
     /// The page opened: read every candidate directory again, and publish the list (now and whenever it
@@ -658,7 +672,20 @@ pub enum ItemMenuKind {
     /// OWN rating key (`Detail::rk`): the pages the menu hosts (Select Version, Audio & Subtitles) are
     /// read off that page, as the standalone panels' `(sid, rk)` is, while `rk` on the argument is the
     /// item Play acts on, which on a show page is its on-deck episode and so names no loaded page.
-    HeroOverflow { rows: Vec<HeroCtl>, opener: plx_machine::machine::InstanceId, page: String },
+    /// `delete` is the page's own item when the page offers deletion (`detail::hero::HeroSet::delete`):
+    /// the menu's last row is then Delete, which confirms inside the menu (`item_menu::media_delete`).
+    HeroOverflow { rows: Vec<HeroCtl>, opener: plx_machine::machine::InstanceId, page: String, delete: Option<HeroDelete> },
+}
+
+/// The Detail page's own item as the hero's … menu's Delete row addresses it, captured by the page
+/// when the menu opened (`detail::hero_delete_subject`): a show page's show, never the episode its
+/// hero plays next. `kind` is 0 movie, 1 show, 2 season, 3 episode ([`MediaDeleteRequest::kind`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeroDelete {
+    pub rk: String,
+    pub kind: i32,
+    pub title: String,
+    pub show_rk: String,
 }
 
 pub use crate::detail::{hero_face, HeroCtl};
@@ -675,7 +702,7 @@ impl PartialEq for ItemMenuKind {
             (Self::Card { row: a, from_deck: da }, Self::Card { row: b, from_deck: db }) =>
                 da == db && a.sid == b.sid && a.rk == b.rk && a.kind == b.kind,
             (Self::Episode { mark: a, .. }, Self::Episode { mark: b, .. }) => a == b,
-            (Self::HeroOverflow { rows: a, .. }, Self::HeroOverflow { rows: b, .. }) => a == b,
+            (Self::HeroOverflow { rows: a, delete: da, .. }, Self::HeroOverflow { rows: b, delete: db, .. }) => a == b && da == db,
             (Self::Season { mark: a, show_rk: sa, index: ia }, Self::Season { mark: b, show_rk: sb, index: ib }) =>
                 a == b && sa == sb && ia == ib,
             (Self::Catalog { state: a }, Self::Catalog { state: b }) => a == b,
@@ -704,7 +731,10 @@ impl plx_machine::machine::LogicalState for ItemMenuArg {
             ItemMenuKind::Episode { mark, .. } => { c.u32(1).u32(*mark as u32); }
             ItemMenuKind::Season { mark, show_rk, index } => { c.u32(2).u32(*mark as u32).str(show_rk).u64(*index as u64); }
             ItemMenuKind::Catalog { state } => { c.u32(3).u32(*state as u32); }
-            ItemMenuKind::HeroOverflow { rows, .. } => { c.u32(6).seq(rows.len()); }
+            ItemMenuKind::HeroOverflow { rows, delete, .. } => {
+                c.u32(6).seq(rows.len());
+                c.option(delete.as_ref(), |c, d| { c.u32(d.kind as u32).str(&d.rk).str(&d.title).str(&d.show_rk); });
+            }
         }
         c.u32(self.host.0);
         c.option(self.focus, |c, key| { c.u32(key.entry.0).u32(key.elem); });
@@ -1680,6 +1710,8 @@ pub trait MetadataLike: AppLike + Sized {
 pub trait HomeLike: AppLike<Memory = PageMemory> + ScreenInputsLike + Sized {
     fn clock_facts<'a>(cx: &Cx<'a, Self>) -> Option<&'a plx_plex::plex::ClockFacts>;
     fn hubs<'a>(cx: &Cx<'a, Self>) -> plx_data::pms::HubsView<'a>;
+    fn home_livetv<'a>(_cx: &Cx<'a, Self>) -> Option<plx_data::livetv::LiveTvView<'a>> { None }
+    fn home_wall(_cx: &Cx<'_, Self>) -> Option<plx_ui::fmt::Wall> { None }
 }
 
 /// A host publishing the Live TV store's retained view for this frame.
@@ -1713,7 +1745,7 @@ pub trait PlayerLike: AppLike<Memory = PageMemory> + ScreenInputsLike + Sized {
     fn session<'a>(cx: &Cx<'a, Self>) -> &'a plx_media::route::PlaybackSession;
     /// Viewer pause intent sampled by the host at this frame's Tick boundary.
     fn transport_paused(cx: &Cx<'_, Self>) -> bool;
-    /// **The Live TV lineup, in number order**: what the live player zaps through (Up, Down, CH+, CH-). Empty where
+    /// **The Live TV lineup, in number order**: what the live player zaps through (CH+, CH-). Empty where
     /// a host has none, and a live channel then steps nowhere.
     ///
     /// CONTRACT FREEZE: a provided method so every existing host compiles; `AppHost` (`src/app/bridge.rs`) answers
@@ -1823,6 +1855,8 @@ pub(crate) fn run_person_fixture(store: &mut plx_data::stores::person::PersonSto
 
 /// The application's messages (spec §3.1).
 pub enum AppMsg {
+    /// None acknowledges admission; Some is the one terminal result.
+    MediaDelete(Option<plx_plex::plex::DeleteResult>),
     /// Pure observation of the actual visible Watch opportunity after a successful final swap.
     /// Frame/entry/instance addressing and one-shot admission belong to Dispatcher.
     PlayerPresented { watch: Option<plx_appkit::skip_policy::OfferId>, paired: bool },
@@ -2509,7 +2543,7 @@ pub const ARG_SHAPE: &str = "AppArg{Login,Profiles,Onboard,Home,Library,LibraryC
      ChannelEntry{host:u32,digits:str,playing:Option<{sid:u32,dvr:str,channel:str}>},\
      LiveTvFilter{host:u32,chosen:u32,anchor:[u32;4],opener:{entry:u32,elem:u32}},\
      TracksPanel{page:i32},AboutPanel,PersonBio,CollectionAbout,AccountMenu,\
-     ItemMenu{sid:u32,rk:str,kind:{Card{from_deck:bool,type:u32},Episode{mark:u32},Season{mark:u32},Catalog{state:u32},WatchlistAdd{hex:str},HeroOverflow{rows:len}},\
+     ItemMenu{sid:u32,rk:str,kind:{Card{from_deck:bool,type:u32},Episode{mark:u32},Season{mark:u32},Catalog{state:u32},WatchlistAdd{hex:str},HeroOverflow{rows:len,delete:Option<{kind:u32,rk:str,title:str,show_rk:str}>}},\
      host:u32,focus:Option<{entry:u32,elem:u32}>,anchor:[u32;4],loaded_episode:bool,from_home:bool,catalog:Option<{guid:str}>},\
      WatchlistMenu{host:u32,options:{type:u32,sort:u32,descending:bool,show:u32},anchor:[u32;4]}}";
 
@@ -3381,8 +3415,11 @@ pub const SCREEN_SHAPES: &[&str] = &[
 // Live TV Browse (PR7) widens the Live TV screen's canon (the scope's filter, the empty-filter mode) and joins its filter menu
 // as `AppArg::LiveTvFilter` (canon tag 17) with `livetv::filter_menu::SHAPE`, which carries the checked filter (a host of the shared `plx_ui::menu::Menu`, which
 // stays up with the check moved). Previous pin: 0xd1ed_8cb4_ad5b_5093.
+// Media deletion (#1407): the item menu's canon gains the confirmation's `deletion` state (`Action::Delete`,
+// canon tag 16), and the hero overflow's argument carries the page's item for its Delete row
+// (`HeroOverflow{rows:len,delete:Option<…>}`). Previous pin: 0x0c73_d7b2_0b49_1548.
 // Re-record incompatible replay anchors.
-const SCREEN_SHAPES_PIN: u64 = 0x0c73_d7b2_0b49_1548;
+const SCREEN_SHAPES_PIN: u64 = 0x22dd_4185_44a1_1e06;
 
 #[cfg(test)]
 mod arg_tests {

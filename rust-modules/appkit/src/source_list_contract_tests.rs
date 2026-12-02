@@ -117,3 +117,40 @@ fn the_separator_before_recheck_is_inert_and_recheck_is_the_last_focusable_row()
     assert_eq!(built.step_key(SrcTarget::Library(2).key(), 1), Some(SrcTarget::Recheck.key()),
         "a step from the last library lands on Recheck, not on the separator");
 }
+
+#[test]
+fn live_tv_toggle_appears_only_on_home_with_distinct_key() {
+    let (groups, rows) = two_sources();
+    let attached = LiveTvToggle { pinned: false, channels: 12, source: Some(0) };
+
+    let mut on_home = FormTable::<SrcTarget, SrcTarget, Infallible>::new(plx_ui::table_screen::BAND_BASE);
+    on_home.set(form_with_live_tv(Level::OnHome, &groups, &rows, Some(attached), Tail::Recheck), None);
+    let live_idx = on_home.index_of(&SrcTarget::LiveTv).expect("Live TV row on Home");
+    let remote_idx = on_home.index_of(&SrcTarget::Library(2)).expect("remote library row");
+    let recheck_idx = on_home.index_of(&SrcTarget::Recheck).expect("Recheck after Live TV");
+    assert_eq!(on_home.table.sections.len(), 2, "single-server Live TV sits inside its provider's section");
+    assert!(live_idx < remote_idx, "Live TV under server 0 sits before server 1's libraries");
+    assert!(live_idx < recheck_idx, "Live TV sits before Recheck");
+    assert_ne!(SrcTarget::LiveTv.key(), SrcTarget::Recheck.key());
+    assert_ne!(SrcTarget::LiveTv.key(), SrcTarget::Library(0).key());
+
+    // Multi-server or unmatched Live TV gets its own headed section, never headerless beneath a share.
+    let standalone = LiveTvToggle { pinned: true, channels: 28, source: None };
+    let mut multi = FormTable::<SrcTarget, SrcTarget, Infallible>::new(plx_ui::table_screen::BAND_BASE);
+    multi.set(form_with_live_tv(Level::OnHome, &groups, &rows, Some(standalone), Tail::None), None);
+    assert_eq!(multi.table.sections.len(), 3);
+    assert_eq!(multi.table.sections[2].header, plx_os::i18n::msg::browse_home_live_tv());
+
+    // A DVR-only server (no movie/show rows) still renders its own server section on Home, not on Browse.
+    let dvr_only = LiveTvToggle { pinned: true, channels: 15, source: Some(1) };
+    let mut dvr_home = FormTable::<SrcTarget, SrcTarget, Infallible>::new(plx_ui::table_screen::BAND_BASE);
+    dvr_home.set(form_with_live_tv(Level::OnHome, &groups, &rows[..2], Some(dvr_only), Tail::None), None);
+    assert_eq!(dvr_home.table.sections.len(), 2);
+    assert_eq!(dvr_home.table.sections[1].header, "nas-home");
+    assert!(dvr_home.index_of(&SrcTarget::LiveTv).is_some());
+
+    let mut browse = FormTable::<SrcTarget, SrcTarget, Infallible>::new(plx_ui::table_screen::BAND_BASE);
+    browse.set(form_with_live_tv(Level::Browse, &groups, &rows[..2], Some(dvr_only), Tail::None), None);
+    assert!(browse.index_of(&SrcTarget::LiveTv).is_none(), "Browse level carries no Live TV toggle");
+    assert_eq!(browse.table.sections.len(), 1, "Browse omits a DVR-only server with no libraries");
+}

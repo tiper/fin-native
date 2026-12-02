@@ -13,5 +13,7 @@
   "library_order.state_reset_done": "A kedvenc könyvtáraid visszaálltak abba a sorrendbe, ahogy a szerverek listázzák őket.",
   "library_order.state_unsaved": "A sorrendet nem sikerült elmenteni; a PlxNative újraindításáig érvényes.",
   "library_order.preview_caption": "{kind} · Könyvtár fejléce",
-  "library_order.preview_more": "A nem elférő könyvtárak a … mögött vannak."
+  "library_order.preview_more": "A nem elférő könyvtárak a … mögött vannak.",
+  "library_order.state_idle_livetv": "Az OK gombbal mozgathatod felfelé vagy lefelé ezt: {title}. A Kezdőlap ebben a sorrendben mutatja a legutóbbi csatornáidat.",
+  "library_order.state_dropped_livetv": "{title} most {home} áll a Kezdőlapon."
 }

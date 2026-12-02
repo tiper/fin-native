@@ -128,7 +128,7 @@ fn browse_tab_generation_is_owned_and_chrome_never_replays_a_stale_shape() {
     let before_gen = before.generation;
 
     rig.stores.browse.borrow_mut().run_for_test(
-        plx_data::stores::browse::BrowseCmd::ApplyPins(vec![(1, false)]));
+        plx_data::stores::browse::BrowseCmd::ApplyPins { libs: vec![(1, false)], live_tv: None });
     rig.capture_views(&mut pages);
     rig.capture_chrome(&mut pages);
     let changed = rig.retained.chrome.labels();
@@ -204,6 +204,8 @@ fn production_bridges_do_not_share_browse_state_or_landings() {
         visible_generation: plx_plex::plex::session::visible_generation(),
         settled: plx_plex::plex::session::peek_settled().is_some(),
         profile_key: &plx_plex::plex::session::current_profile_key(),
+        live_tv_channels: 0,
+        live_tv_source: None,
     };
     let _ = first.stores.browse.borrow_mut().pump_with_gate(&first.stores.landgate, &input);
     first.start_store_jobs_of(StoreId::Browse);

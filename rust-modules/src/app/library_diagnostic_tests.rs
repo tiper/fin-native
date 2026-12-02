@@ -208,10 +208,10 @@ fn library_sweep_visits_the_whole_document_and_reverses_at_its_ends() {
     let mut rig = owner.bridge();
     rig.stores.browse.borrow_mut().seed_registered_table_for_test([sid, shared]);
     rig.refresh_browse_directory();
-    rig.browse_run(plx_data::stores::browse::BrowseCmd::ApplyPins(vec![
-        (0, true),
-        (2, true),
-    ]));
+    rig.browse_run(plx_data::stores::browse::BrowseCmd::ApplyPins {
+        libs: vec![(0, true), (2, true)],
+        live_tv: None,
+    });
     rig.browse_run(plx_data::stores::browse::BrowseCmd::SetCur(0));
     {
         let mut browse = rig.stores.browse.borrow_mut();

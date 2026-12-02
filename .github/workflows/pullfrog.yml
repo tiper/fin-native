@@ -31,5 +31,9 @@ jobs:
           PULLFROG_FORCE_LOCAL_CLI: '1'
         with:
           prompt: ${{ inputs.prompt }}
-          push: disabled
+          # `restricted`: a run that fixes a review finding pushes its own feature branch, and
+          # nothing else — the default branch, branch deletion and tag pushes stay unreachable.
+          # The issue-triage pilot is separate and stays fully read-only in
+          # `.github/actions/classify-issue/action.yml`, whose push permission is disabled on its own.
+          push: restricted
           timeout: 17m

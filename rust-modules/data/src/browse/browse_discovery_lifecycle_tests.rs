@@ -36,6 +36,8 @@ fn a_settled_query_change_with_unknown_total_is_still_page_work() {
         keys: &browse.keys, session: &session,
         visible_generation: plx_plex::plex::session::visible_generation(),
         settled: plx_plex::plex::session::peek_settled().is_some(), profile_key: &profile_key,
+        live_tv_channels: 0,
+        live_tv_source: None,
     };
     let mut state = browse.state;
     let adapter = BrowseAdapter::default();

@@ -7,10 +7,10 @@ This file is what LG's App Self Checklist rows **26** (general / IR remote), **3
 **39** (LIVE), **40** (unsupported keys) and **45** (playback control keys) cite;
 `docs/lg-self-checklist.md` is the status of those rows, this is the evidence under them.
 
-Status taken 2026-08-26. **Everything below is offline work — read out of the harvested `libSDL2`
-or quoted from a dated earlier session — WITH ONE EXCEPTION: §9's colour-button row was measured on
-the dev set on 2026-08-26**, by pressing all four buttons with the log open. That exception matters
-in both directions: it is the only device-fresh table here, and it is also the row that proves the
+Status taken 2026-08-26 (amended 2026-11-30). **Everything below is offline work — read out of the harvested `libSDL2`
+or quoted from a dated earlier session — WITH TWO DEVICE-MEASURED EXCEPTIONS: §9's colour-button row (2026-08-26)
+and the Magic Remote CH▲/CH▼ rocker (2026-11-30, wcodes 480/481)**, both measured on the dev set with the log open.
+Those exceptions matter in both directions: they are the only device-fresh captures here, and they prove the
 offline method can be *wrong* rather than merely incomplete (the translation table's one answer for
 a colour key, `KEY_GREEN`→504, is a code the real remote never sends). What *was*
 done offline is read out of the television's own harvested `libSDL2`, which is stated where used.
@@ -115,10 +115,12 @@ before `SDL_Init` (§5).
 
 | Code | Field | Where | What it does |
 | --- | --- | --- | --- |
-| `75 \| 1<<30` | `sym` | `page_dir`, Library route only | page the grid up |
-| `78 \| 1<<30` | `sym` | `page_dir`, Library route only | page the grid down |
-| `300` | `wcode` | `page_dir`, Library route only | CH▲ pages up (evdev 402 `KEY_CHANNELUP`) |
-| `301` | `wcode` | `page_dir`, Library route only | CH▼ pages down (evdev 403 `KEY_CHANNELDOWN`) |
+| `75 \| 1<<30` | `sym` | `page_dir` | pages Library/Guide grids, zaps up on live TV |
+| `78 \| 1<<30` | `sym` | `page_dir` | pages Library/Guide grids, zaps down on live TV |
+| `300` | `wcode` | `page_dir` | CH▲ (evdev 402 `KEY_CHANNELUP`): pages Library/Guide grids, zaps up on live TV |
+| `301` | `wcode` | `page_dir` | CH▼ (evdev 403 `KEY_CHANNELDOWN`): pages Library/Guide grids, zaps down on live TV |
+| `480` (`0x1e0`) | `wcode` | `page_dir` | Magic Remote CH▲ (evdev 293, device-measured 2026-11-30): pages Library/Guide grids, zaps up on live TV |
+| `481` (`0x1e1`) | `wcode` | `page_dir` | Magic Remote CH▼ (evdev 294, device-measured 2026-11-30): pages Library/Guide grids, zaps down on live TV |
 | `8` | `sym` | `screens::search::SearchScreen::step`, while editing | backspace |
 | `156 \| 1<<30` | `sym` | `screens::search::SearchScreen::step`, while editing | the panel's **Clear all**. **Not producible from the evdev table** — it reaches us through the fork's own text/IME path, which is why it is measured but has no evdev provenance. |
 | `48..=57` | `sym` | `screens::profiles`, PIN keypad | type that digit into the PIN. `consts::pin_digit` (moved from `screens::profiles::digit_of`) also reads the range out of `wcode`, where it is **not** a digit — §9. |
@@ -179,10 +181,7 @@ and evdev 6 `KEY_5`.
 
 **So pressing `4` or `5` on a number pad paged the Library grid.** Reproduced end to end on the
 simulator before the fix — the digit `5` moved the grid focus a full page, and left every later key
-in the script acting on a different item. The real rocker, 300/301, was already bound beside them,
-so the two constants are **deleted**, not repointed: a constant that silently changes value is how a
-doc or a log predating the change comes to read as the opposite of what it says. `page_dir` now
-answers `SDLK_PAGEUP`/`SDLK_PAGEDOWN` and 300/301 and nothing else.
+in the script acting on a different item. The table at the top of `docs/remote-keys.md` bound `300`/`301` (`KEY_CHANNELUP`/`KEY_CHANNELDOWN`) alongside `SDLK_PAGEUP`/`SDLK_PAGEDOWN`, and `480`/`481` (`0x1e0`/`0x1e1`, evdev 293/294, device-measured on the Magic Remote 2026-11-30) now sit beside them in `page_dir` (`WCODE_CH_UP_REMOTE`/`WCODE_CH_DOWN_REMOTE`) rather than replacing `300`/`301`.
 
 Graded three ways: `page_dir(digit) == None` and `is_bound(digit) == true` in `ui::consts`' host
 tests, and the `k:53,34` row of `tests/keytable.json`, which is inert on all three recorded screens.
@@ -426,6 +425,12 @@ reproduce rather than a rule to obey by quitting.
   above confirmed that: four presses, four `key type=0x300` lines, nothing moved. `crate::lab`
   binds ONE of them in a lab build — `docs/lab-diagnostics.md` §7 — and it is configuration, not a
   constant, because this measurement is one remote on one firmware.
+
+* **The CH▲ / CH▼ rocker — MEASURED ON THE DEV SET, 2026-11-30.** Pressing the Magic Remote's
+  channel rocker produces `wcode` **480 (`0x1e0`) CH+** and **481 (`0x1e1`) CH-**, with `sym` **0**
+  (evdev 293/294 in the same LG-private block beside `482` BACK and `486–489` colour buttons), not
+  `300`/`301` (`KEY_CHANNELUP`/`KEY_CHANNELDOWN`). Bound beside `300`/`301` in `page_dir` via
+  `WCODE_CH_UP_REMOTE` / `WCODE_CH_DOWN_REMOTE`.
 
 * **`SDLK_SELECT` is misnamed: `77 | 1<<30` is `SDLK_END`.** `SDL_SCANCODE_SELECT` is 119; 77 sits
   in the `INSERT`/`HOME`/`PAGEUP`/`DELETE`/`END`/`PAGEDOWN` run at 73–78, and the television's table

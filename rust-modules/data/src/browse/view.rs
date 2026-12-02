@@ -451,7 +451,7 @@ pub struct SectionView {
     pub row: super::SrcRow,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct DirectoryData {
     sources: Vec<(ServerId, super::SrcGroup)>,
     /// Browse's whole verdict per source ([`super::BrowseSource::verdict`]): what Home's roster orders
@@ -471,8 +471,30 @@ struct DirectoryData {
     /// Reset row is offered when one is saved, whether or not it moves anything now.
     order_state: super::OrderState,
     /// What Home's merge ranks its shelves by: the server order, or the favourites `(server,
-    /// section key)` in presentation and server order while a record is in effect.
-    home_order: crate::pms::HomeOrder<Vec<(ServerId, i64)>>,
+    /// section key)` (and Live TV) in presentation and server order while a record is in effect.
+    home_order: crate::pms::HomeOrder<Vec<crate::pms::HomeOrderEntry>>,
+    live_tv_channels: usize,
+    live_tv_source: Option<ServerId>,
+    live_tv_pinned: bool,
+}
+
+impl Default for DirectoryData {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            verdicts: Vec::new(),
+            sections: Vec::new(),
+            favorites: Vec::new(),
+            order: Vec::new(),
+            order_slots: Vec::new(),
+            order_rows: Vec::new(),
+            order_state: super::OrderState::default(),
+            home_order: crate::pms::HomeOrder::default(),
+            live_tv_channels: 0,
+            live_tv_source: None,
+            live_tv_pinned: true,
+        }
+    }
 }
 
 /// Retained by the Bridge-owned `BrowseStore` and captured from its `BrowseState`, never a new
@@ -642,6 +664,9 @@ impl DirectorySnapshot {
                 order_rows: state.library_order_rows(),
                 order_state: state.order_state(),
                 home_order: state.home_order(),
+                live_tv_channels: state.live_tv_channels,
+                live_tv_source: state.live_tv_source,
+                live_tv_pinned: state.live_tv_pinned,
             });
             self.stamp = Some(stamp);
         }
@@ -684,6 +709,9 @@ impl DirectorySnapshot {
                 order_rows: Vec::new(),
                 order_state: super::OrderState::Server,
                 home_order: Default::default(),
+                live_tv_channels: 0,
+                live_tv_source: None,
+                live_tv_pinned: true,
             }),
             sample: Vec::new(),
             kind_posters: [None, None],
@@ -796,6 +824,9 @@ impl DirectorySnapshot {
                 order_rows: Vec::new(),
                 order_state: super::OrderState::Server,
                 home_order: Default::default(),
+                live_tv_channels: 0,
+                live_tv_source: None,
+                live_tv_pinned: true,
             }),
             sample: Vec::new(),
             kind_posters: [None, None],
@@ -816,6 +847,28 @@ impl DirectorySnapshot {
     pub(crate) fn with_source_verdicts(mut self, verdicts: Vec<(ServerId, super::SourceVerdict)>) -> Self {
         let mut data = (*self.data).clone();
         data.verdicts = verdicts;
+        self.data = Arc::new(data);
+        self
+    }
+
+    /// This directory with Live TV channel count and favourite flag.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_live_tv(mut self, channels: usize, pinned: bool) -> Self {
+        let mut data = (*self.data).clone();
+        data.live_tv_channels = channels;
+        data.live_tv_source = None;
+        data.live_tv_pinned = pinned;
+        self.data = Arc::new(data);
+        self
+    }
+
+    /// This directory with Live TV channels provided by a single server `source`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_live_tv_from(mut self, channels: usize, pinned: bool, source: ServerId) -> Self {
+        let mut data = (*self.data).clone();
+        data.live_tv_channels = channels;
+        data.live_tv_source = Some(source);
+        data.live_tv_pinned = pinned;
         self.data = Arc::new(data);
         self
     }
@@ -892,6 +945,19 @@ impl<'a> DirectoryView<'a> {
     #[allow(dead_code)]
     pub fn pinned_count(self) -> usize {
         self.sections().iter().filter(|section| section.row.pinned).count()
+            + usize::from(self.0.data.live_tv_channels > 0 && self.0.data.live_tv_pinned)
+    }
+    pub fn has_live_tv(self) -> bool {
+        self.0.data.live_tv_channels > 0
+    }
+    pub fn live_tv_channels(self) -> usize {
+        self.0.data.live_tv_channels
+    }
+    pub fn live_tv_source(self) -> Option<ServerId> {
+        self.0.data.live_tv_source
+    }
+    pub fn live_tv_pinned(self) -> bool {
+        self.0.data.live_tv_pinned
     }
     #[allow(dead_code)]
     pub fn favorite_sections(self) -> &'a [(ServerId, i64, bool)] {
@@ -903,9 +969,10 @@ impl<'a> DirectoryView<'a> {
     pub fn library_order(self) -> &'a [super::LibraryOrderRow] {
         &self.0.data.order_rows
     }
-    /// **The libraries in the server's own order**, the input the store laid the order out from
-    /// ([`super::presented_sections`]): a page that lays out another order (the one a held library
-    /// would leave with) calls the same function over this, and gets what the store will publish.
+    /// **The libraries (and Live TV, when available) in their default order**, the input the store
+    /// laid the order out from ([`super::presented_targets`]): a page that lays out another order
+    /// (the one a held item would leave with) calls [`super::presented_targets_named`] over this,
+    /// and gets what the store will publish.
     pub fn library_order_slots(self) -> &'a [super::OrderSlot] {
         &self.0.data.order_slots
     }
@@ -932,7 +999,7 @@ impl<'a> DirectoryView<'a> {
         &self.0.data.verdicts
     }
     /// What Home ranks its shelves by (see `DirectoryData::home_order`).
-    pub(crate) fn home_order(self) -> crate::pms::HomeOrder<&'a [(ServerId, i64)]> {
+    pub(crate) fn home_order(self) -> crate::pms::HomeOrder<&'a [crate::pms::HomeOrderEntry]> {
         self.0.data.home_order.as_slices()
     }
     #[allow(dead_code)]

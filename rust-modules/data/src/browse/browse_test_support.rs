@@ -137,6 +137,8 @@ impl TestBrowse {
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &profile_key,
+            live_tv_channels: 0,
+            live_tv_source: None,
         };
         let roster = self.state.sync_roster_owned(&input);
         if roster.retire_adapter {
@@ -201,6 +203,8 @@ impl TestBrowse {
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &profile_key,
+            live_tv_channels: 0,
+            live_tv_source: None,
         };
         if self.state.sync_roster_owned(&input).retire_adapter {
             self.adapter = Arc::new(BrowseAdapter::default());
@@ -294,7 +298,7 @@ impl TestBrowse {
     pub(super) fn apply_pins_with(&mut self, answers: &[(usize, bool)], session: &plx_plex::plex::session::Session) {
         self.state.profile_key = plx_plex::plex::session::current_profile_key();
         self.state.preference_writes.prepare(session, plx_plex::plex::session::tenure());
-        self.state.apply_pins_from(answers, session);
+        self.state.apply_pins_from(answers, None, session);
         self.run_preference_jobs();
     }
 

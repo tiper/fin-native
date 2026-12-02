@@ -314,6 +314,8 @@ pub struct BrowseRosterInput<'a> {
     pub tenure: u64,
     pub settled: bool,
     pub profile_key: &'a str,
+    pub live_tv_channels: usize,
+    pub live_tv_source: Option<ServerId>,
 }
 
 impl BrowseRosterInput<'_> {
@@ -1101,6 +1103,9 @@ pub struct BrowseState {
     /// published on the directory ([`super::view::DirectoryView::pin_commit`]) so the screen that
     /// sent it can wait for its answer instead of assuming one.
     pin_commit: PinCommit,
+    live_tv_channels: usize,
+    live_tv_source: Option<ServerId>,
+    live_tv_pinned: bool,
 }
 
 /// **What the last `ApplyPins` came to**: `seq` counts the commits this store has run (a screen
@@ -1114,25 +1119,66 @@ pub struct PinCommit {
     pub recorded: bool,
 }
 
-/// One library of the table, in the server's own order: the input `plex::library_order` lays an order
+/// Which item in the profile's order a slot or row names: a library section or Live TV.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderTarget {
+    Section(usize),
+    LiveTv,
+}
+
+/// Which kind of item a [`LibraryOrderRow`] describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderKind {
+    Library(SecKind),
+    LiveTv,
+}
+
+impl OrderKind {
+    pub fn library(self) -> Option<SecKind> {
+        match self {
+            Self::Library(kind) => Some(kind),
+            Self::LiveTv => None,
+        }
+    }
+}
+
+/// One item of the table, in the server's own order: the input `plex::library_order` lays an order
 /// out over. `machine_id` is empty while the registry has not learned the server's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderSlot {
-    /// the section table index (an identity only inside one table epoch)
-    pub section: usize,
+    /// the target (section table index or Live TV)
+    pub target: OrderTarget,
     pub machine_id: String,
     pub key: i64,
 }
 
-/// **The table indices in the order to PRESENT** the libraries of `slots` (the default order) under
-/// `record`: plex's own [`effective`](plx_plex::plex::library_order::effective), so a library the
-/// record cannot name falls right after its default predecessor. The store lays its table out with
-/// this, and Settings' Library order page lays out the order a held library would leave with this
-/// same call, so what the page shows during a move is what the store publishes after the drop.
-pub fn presented_sections(slots: &[OrderSlot], record: Option<&plx_plex::plex::session::LibraryOrder>) -> Vec<usize> {
+/// **The targets in the order to PRESENT** `slots` (the default order) under `record`: plex's own
+/// [`effective`](plx_plex::plex::library_order::effective), so an item the record cannot name falls
+/// right after its default predecessor. The store lays its table out with this, and Settings'
+/// Library order page lays out the order a held item would leave with [`presented_targets_named`],
+/// so what the page shows during a move is what the store publishes after the drop.
+pub fn presented_targets(slots: &[OrderSlot], record: Option<&plx_plex::plex::session::LibraryOrder>) -> Vec<OrderTarget> {
     let libs: Vec<plx_plex::plex::library_order::Lib<'_>> = slots.iter()
         .map(|slot| plx_plex::plex::library_order::Lib { machine_id: &slot.machine_id, key: slot.key }).collect();
-    plx_plex::plex::library_order::effective(&libs, record).into_iter().map(|at| slots[at].section).collect()
+    plx_plex::plex::library_order::effective(&libs, record).into_iter().map(|at| slots[at].target).collect()
+}
+
+/// [`presented_targets`] for an order named as `(machine id, section key)` pairs, first shown first.
+pub fn presented_targets_named(slots: &[OrderSlot], named: &[(String, i64)]) -> Vec<OrderTarget> {
+    use plx_plex::plex::session::{LibraryOrder, OrderedLib};
+    let record = LibraryOrder {
+        libs: named.iter().map(|(machine_id, key)| OrderedLib { machine_id: machine_id.clone(), key: *key, ..Default::default() }).collect(),
+        ..Default::default()
+    };
+    presented_targets(slots, Some(&record))
+}
+
+/// Library-only filter over [`presented_targets`], returning just the section table indices.
+pub fn presented_sections(slots: &[OrderSlot], record: Option<&plx_plex::plex::session::LibraryOrder>) -> Vec<usize> {
+    presented_targets(slots, record).into_iter().filter_map(|target| match target {
+        OrderTarget::Section(index) => Some(index),
+        OrderTarget::LiveTv => None,
+    }).collect()
 }
 /// [`presented_sections`] for an order named as `(machine id, section key)` pairs, first shown first:
 /// where the table's libraries land were exactly these recorded (what a drop's command will make the
@@ -1249,6 +1295,9 @@ impl Default for BrowseState {
             order_stored: false,
             pending_pins: None,
             pin_commit: PinCommit::default(),
+            live_tv_channels: 0,
+            live_tv_source: None,
+            live_tv_pinned: true,
             preference_writes: Default::default(),
             session_generation: 0,
             current_sid: ServerId::UNSET,
@@ -2238,30 +2287,52 @@ impl BrowseState {
     /// presentation of a Library order is laid out from, the store's own and Settings' page (which
     /// reads it from the publication, [`DirectoryView::library_order_slots`]).
     fn order_slots(&self) -> Vec<OrderSlot> {
-        self.default_section_order().into_iter().filter_map(|index| {
+        let mut slots: Vec<OrderSlot> = self.default_section_order().into_iter().filter_map(|index| {
             let section = self.sections.get(index)?;
             let machine_id = self.sources.get(section.src).map_or("", |source| source.machine_id.as_str());
-            Some(OrderSlot { section: index, machine_id: machine_id.to_string(), key: section.key })
+            Some(OrderSlot { target: OrderTarget::Section(index), machine_id: machine_id.to_string(), key: section.key })
+        }).collect();
+        if self.live_tv_channels > 0 {
+            slots.push(OrderSlot {
+                target: OrderTarget::LiveTv,
+                machine_id: plx_plex::plex::livetv::LIVE_TV_PIN_MACHINE.to_string(),
+                key: plx_plex::plex::livetv::LIVE_TV_PIN_KEY,
+            });
+        }
+        slots
+    }
+    fn target_order(&self) -> Vec<OrderTarget> {
+        presented_targets(&self.order_slots(), self.order_record.as_ref())
+    }
+    /// Every library table index in the order to PRESENT: the default order under this profile's record.
+    fn section_order(&self) -> Vec<usize> {
+        self.target_order().into_iter().filter_map(|target| match target {
+            OrderTarget::Section(index) => Some(index),
+            OrderTarget::LiveTv => None,
         }).collect()
     }
-    /// Every table index in the order to PRESENT: the default order under this profile's record.
-    fn section_order(&self) -> Vec<usize> {
-        presented_sections(&self.order_slots(), self.order_record.as_ref())
+    fn is_target_pinned(&self, target: OrderTarget) -> bool {
+        match target {
+            OrderTarget::Section(index) => self.sections.get(index).is_some_and(|section| section.pinned),
+            OrderTarget::LiveTv => self.live_tv_channels > 0 && self.live_tv_pinned,
+        }
     }
-    /// The favourites (table indices) in presentation order.
+    /// The favourite libraries (table indices) in presentation order.
     fn favorite_order(&self) -> Vec<usize> {
         self.section_order().into_iter().filter(|&index| self.sections[index].pinned).collect()
     }
-    /// The favourites (table indices) in the server's own order.
-    fn favorite_default_order(&self) -> Vec<usize> {
-        self.default_section_order().into_iter().filter(|&index| self.sections[index].pinned).collect()
+    fn favorite_target_order(&self) -> Vec<OrderTarget> {
+        self.target_order().into_iter().filter(|&target| self.is_target_pinned(target)).collect()
+    }
+    fn favorite_default_target_order(&self) -> Vec<OrderTarget> {
+        self.order_slots().into_iter().map(|slot| slot.target).filter(|&target| self.is_target_pinned(target)).collect()
     }
     /// The favourites in presentation order and in the server's own order, when they DIFFER: what the
-    /// record moves among the libraries every surface presents. `None` is the server order. The one
+    /// record moves among the libraries (and Live TV) every surface presents. `None` is the server order. The one
     /// comparison [`Self::order_state`] and [`Self::home_order`] both read.
-    fn favorites_moved(&self) -> Option<(Vec<usize>, Vec<usize>)> {
-        let effective = self.favorite_order();
-        let default = self.favorite_default_order();
+    fn favorites_moved(&self) -> Option<(Vec<OrderTarget>, Vec<OrderTarget>)> {
+        let effective = self.favorite_target_order();
+        let default = self.favorite_default_target_order();
         (effective != default).then_some((effective, default))
     }
     /// **What the profile's Library order is now**: the ONE state the header, Home and Settings read.
@@ -2274,23 +2345,20 @@ impl BrowseState {
     }
     /// How Home ranks its shelves: the server order unless the record moves a favourite, then the
     /// favourites in presentation and in server order for Home to compare per source.
-    fn home_order(&self) -> crate::pms::HomeOrder<Vec<(ServerId, i64)>> {
+    fn home_order(&self) -> crate::pms::HomeOrder<Vec<crate::pms::HomeOrderEntry>> {
         let Some((effective, default)) = self.favorites_moved() else { return crate::pms::HomeOrder::Natural };
-        let named = |order: Vec<usize>| order.into_iter().filter_map(|index| {
-            let section = self.sections.get(index)?;
-            Some((self.sources.get(section.src)?.sid, section.key))
+        let named = |order: Vec<OrderTarget>| order.into_iter().filter_map(|target| match target {
+            OrderTarget::Section(index) => {
+                let section = self.sections.get(index)?;
+                Some(crate::pms::HomeOrderEntry::Library(self.sources.get(section.src)?.sid, section.key))
+            }
+            OrderTarget::LiveTv => Some(crate::pms::HomeOrderEntry::LiveTv),
         }).collect();
         crate::pms::HomeOrder::Moved { effective: named(effective), default: named(default) }
     }
     /// Where this profile's last Library order write stands (what Settings tells saved from failed by):
     /// the overlay's own entry for it, through the overlay's own filter.
     fn order_write(&self) -> WriteState { self.preference_writes.order_write(&self.profile_key) }
-    /// What the profile reads as a library's identity in the record: `(machine id, key)`.
-    fn order_identity(&self, index: usize) -> Option<(String, i64)> {
-        let section = self.sections.get(index)?;
-        let machine = &self.sources.get(section.src)?.machine_id;
-        Some((machine.clone(), section.key))
-    }
     /// The Library order commands' one door: queue the write the way every other preference write is
     /// queued (the overlay holds it, and its receipt, until it is saved), mirror it into the local
     /// record at once, and republish.
@@ -2316,8 +2384,9 @@ impl BrowseState {
                 "browse: a Library order naming no library — refused (Reset deletes the record)");
             return false;
         }
-        let present: Vec<(String, i64)> = self.default_section_order().into_iter()
-            .filter_map(|index| self.order_identity(index)).collect();
+        let present: Vec<(String, i64)> = self.order_slots().into_iter()
+            .map(|slot| (slot.machine_id, slot.key))
+            .collect();
         self.commit_library_order(preferences_job::Edit::Order { libs, present }, session)
     }
     fn reset_library_order_from(&mut self, session: &plx_plex::plex::session::Session) -> bool {
@@ -2325,13 +2394,23 @@ impl BrowseState {
     }
     /// The favourites in presentation order, as Settings' Library order lists them.
     fn library_order_rows(&self) -> Vec<LibraryOrderRow> {
-        self.favorite_order().into_iter().filter_map(|index| {
-            let section = self.sections.get(index)?;
-            let source = self.sources.get(section.src)?;
-            Some(LibraryOrderRow {
-                section: index, machine_id: source.machine_id.clone(), key: section.key,
-                title: section.title.clone(), kind: section.kind, handle: source.handle.clone(),
-            })
+        self.favorite_target_order().into_iter().filter_map(|target| match target {
+            OrderTarget::Section(index) => {
+                let section = self.sections.get(index)?;
+                let source = self.sources.get(section.src)?;
+                Some(LibraryOrderRow {
+                    target: OrderTarget::Section(index), machine_id: source.machine_id.clone(), key: section.key,
+                    title: section.title.clone(), kind: OrderKind::Library(section.kind), handle: source.handle.clone(),
+                })
+            }
+            OrderTarget::LiveTv => Some(LibraryOrderRow {
+                target: OrderTarget::LiveTv,
+                machine_id: plx_plex::plex::livetv::LIVE_TV_PIN_MACHINE.to_owned(),
+                key: plx_plex::plex::livetv::LIVE_TV_PIN_KEY,
+                title: plx_os::i18n::msg::browse_home_live_tv().to_owned(),
+                kind: OrderKind::LiveTv,
+                handle: String::new(),
+            }),
         }).collect()
     }
     fn favorite_sections(&self) -> Vec<(ServerId, i64, bool)> {
@@ -2618,6 +2697,11 @@ impl BrowseState {
                 section.pinned = on;
             }
         }
+        let live_tv_pinned = self.recorded.as_ref()
+            .and_then(|r| r.answer(plx_plex::plex::livetv::LIVE_TV_PIN_MACHINE, plx_plex::plex::livetv::LIVE_TV_PIN_KEY))
+            .unwrap_or(true);
+        moved |= self.live_tv_pinned != live_tv_pinned;
+        self.live_tv_pinned = live_tv_pinned;
         if moved {
             self.repoint_cur(!was_pinned);
         }
@@ -2702,7 +2786,7 @@ impl BrowseState {
         let snapshot = plx_plex::plex::session::peek();
         self.preference_writes.prepare(&plx_plex::plex::session::peek(), plx_plex::plex::session::tenure());
         self.profile_key = plx_plex::plex::session::current_profile_key();
-        let result = self.record_pins_from(asked, touched, &snapshot);
+        let result = self.record_pins_from(asked, touched, false, &snapshot);
         test_support::run_preference_jobs(self.take_preference_jobs());
         result
     }
@@ -2719,23 +2803,33 @@ impl BrowseState {
     /// `snapshot` is the session the Bridge read (`Bridge::browse_session`): its `client_id` gates the
     /// write and its record is the fallback for the previous answer. The test shim `record_pins` hands
     /// the registry as of now.
-    fn record_pins_from(&mut self, asked: bool, touched: &[bool], snapshot: &plx_plex::plex::session::Session)
+    fn record_pins_from(&mut self, asked: bool, touched: &[bool], live_tv_touched: bool, snapshot: &plx_plex::plex::session::Session)
         -> Option<plx_plex::plex::session::HomePins> {
-        let libraries = self.lib_refs();
-        let on: Vec<bool> = self.sections.iter().map(|section| section.pinned).collect();
+        let mut libraries = self.lib_refs();
+        let mut on: Vec<bool> = self.sections.iter().map(|section| section.pinned).collect();
+        let mut touched_all = touched.to_vec();
+        if self.live_tv_channels > 0 || live_tv_touched {
+            libraries.push(plx_plex::plex::pins::LibRef {
+                machine_id: plx_plex::plex::livetv::LIVE_TV_PIN_MACHINE,
+                key: plx_plex::plex::livetv::LIVE_TV_PIN_KEY,
+                household: true,
+                household_type: false,
+            });
+            on.push(self.live_tv_pinned);
+            touched_all.push(live_tv_touched);
+        }
         let user = self.profile_key.clone();
         if snapshot.client_id.is_empty() { return None; }
         let previous = self.recorded.as_ref().or_else(|| snapshot.pins_for(&user));
-        let answers = plx_plex::plex::pins::answers(&libraries, &on, touched, previous);
+        let answers = plx_plex::plex::pins::answers(&libraries, &on, &touched_all, previous);
         let fresh = plx_plex::plex::pins::record(&user, asked, &libraries, &answers);
         let record = plx_plex::plex::pins::carry_forward(fresh, previous, &libraries);
         let owned: Vec<_> = libraries.iter().map(|lib|
             (lib.machine_id.to_owned(), lib.key, lib.household, lib.household_type)).collect();
-        let touched = touched.to_vec();
         let pending_user = user.clone();
         self.preference_writes.prepare_account(snapshot);
         let receipt = self.preference_writes.emit(&user, preferences_job::Edit::Pins {
-            libraries: owned, on, touched, asked,
+            libraries: owned, on, touched: touched_all, asked,
         })?;
         self.pending_pins = Some((pending_user, receipt));
         self.recorded = Some(record.clone());
@@ -2747,7 +2841,7 @@ impl BrowseState {
         let session = plx_plex::plex::session::peek();
         self.preference_writes.prepare(&plx_plex::plex::session::peek(), plx_plex::plex::session::tenure());
         self.profile_key = plx_plex::plex::session::current_profile_key();
-        self.apply_pins_from(answers, &session);
+        self.apply_pins_from(answers, None, &session);
         test_support::run_preference_jobs(self.take_preference_jobs());
     }
     /// The editor's one commit: apply the rows it ANSWERED, and record exactly those.
@@ -2778,7 +2872,7 @@ impl BrowseState {
     /// it: [`record_pins_from`](Self::record_pins_from) answers `None` when the session it was handed
     /// has no `client_id` (or the queue refused the cycle), and the record still standing then is the
     /// one this commit meant to replace.
-    fn apply_pins_from(&mut self, answers: &[(usize, bool)], session: &plx_plex::plex::session::Session) {
+    fn apply_pins_from(&mut self, answers: &[(usize, bool)], live_tv: Option<bool>, session: &plx_plex::plex::session::Session) {
         let mut touched = vec![false; self.sections.len()];
         let mut changed = false;
         // A library the reader opened without its being a favourite (the Library's Sort & Filter
@@ -2797,7 +2891,14 @@ impl BrowseState {
                 *slot = true;
             }
         }
-        let produced = self.record_pins_from(true, &touched, session);
+        let live_tv_touched = live_tv.is_some();
+        if let Some(on) = live_tv {
+            if self.live_tv_pinned != on {
+                self.live_tv_pinned = on;
+                changed = true;
+            }
+        }
+        let produced = self.record_pins_from(true, &touched, live_tv_touched, session);
         if changed {
             self.repoint_cur(!current_had_pin);
             self.bump_sections_gen();
@@ -2933,7 +3034,9 @@ impl BrowseState {
         self.sources = Vec::new();
         self.sections = Vec::new();
         self.states = Vec::new();
-        self.recorded = None;
+        if self.pending_pins.is_none() {
+            self.recorded = None;
+        }
         self.order_record = None;
         self.order_stored = false;
         self.remembered = Vec::new();
@@ -2942,6 +3045,9 @@ impl BrowseState {
         self.cur = 0;
         self.left = Vec::new();
         self.retry_cd = 0;
+        self.live_tv_channels = 0;
+        self.live_tv_source = None;
+        self.live_tv_pinned = true;
         // The read out belonged to the tables just dropped (its answer is epoch-gated and its
         // claim was cleared with the adapter's mailbox), so its record goes with them.
         self.hubs_flight = None;
@@ -2968,13 +3074,22 @@ impl BrowseState {
             self.profile_key.push_str(input.profile_key);
         }
         self.session_settled = input.settled;
+        let live_tv_changed = self.live_tv_channels != input.live_tv_channels
+            || self.live_tv_source != input.live_tv_source;
         let retire_adapter = self.sources.iter().any(|source| !keys.slots().any(|sid| sid == source.sid));
-        let mut changed = retire_adapter || current_changed;
+        let mut changed = retire_adapter || current_changed || live_tv_changed;
         // Did any source change SIDE of the household line in this pass? That, and not a changed
         // `ServerFacts`, is what the pin defaults and the tab destination are derived from.
         let mut reclassified = false;
         if retire_adapter {
             self.reset_with(|| {});
+        }
+        if live_tv_changed || retire_adapter {
+            self.live_tv_channels = input.live_tv_channels;
+            self.live_tv_source = input.live_tv_source;
+            if live_tv_changed && !retire_adapter {
+                self.bump_sections_gen();
+            }
         }
         let known = self.sources.len();
         for sid in keys.slots() {
@@ -3069,7 +3184,7 @@ impl BrowseState {
         if self.sources.len() != known {
             plx_base::eventlog::log(&format!("browse: roster now {} source(s)", self.sources.len()));
         }
-        if reclassified || session_changed {
+        if reclassified || session_changed || live_tv_changed || retire_adapter {
             // **A source changed sides, so the WHOLE pin table is re-resolved** — `pins::resolve`
             // is a whole-table function on purpose (its own doc: the never-empty floor is a
             // question about the table, not about a row), and one source's reclassification moves
@@ -3164,8 +3279,8 @@ impl BrowseState {
                 self.recheck_shares();
                 true
             }
-            BrowseCmd::ApplyPins(edits) => {
-                self.apply_pins_from(&edits, session);
+            BrowseCmd::ApplyPins { libs, live_tv } => {
+                self.apply_pins_from(&libs, live_tv, session);
                 true
             }
             BrowseCmd::SetLibraryOrder(libs) => self.set_library_order_from(libs, session),
@@ -3867,6 +3982,8 @@ fn ensure_sections_with(
         keys: &keys, session: &session,
         visible_generation: plx_plex::plex::session::visible_generation(),
         settled: plx_plex::plex::session::peek_settled().is_some(), profile_key: &profile_key,
+        live_tv_channels: 0,
+        live_tv_source: None,
     };
     state.sync_roster_owned(&input);
     let cur_sid = keys.current();
@@ -4153,17 +4270,17 @@ impl SrcGroup {
     }
 }
 
-/// One favourite library in Settings' Library order, in the order it is shown.
+/// One favourite library (or Live TV) in Settings' Library order, in the order it is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryOrderRow {
-    /// the section table index it opens (an identity only inside one table epoch)
-    pub section: usize,
+    /// the section table index it opens, or Live TV
+    pub target: OrderTarget,
     /// what an order command names it by, with [`Self::key`]; empty while the registry has not
     /// learned the server's machine id, which is a row an order cannot record
     pub machine_id: String,
     pub key: i64,
     pub title: String,
-    pub kind: SecKind,
+    pub kind: OrderKind,
     /// the owner's handle ("anna" for a friend's share); empty on your own server
     pub handle: String,
 }
@@ -4243,6 +4360,8 @@ pub fn queue_discovery_for_owner_test(
         keys: &keys, session: &session, visible_generation: plx_plex::plex::session::visible_generation(),
         settled: plx_plex::plex::session::peek_settled().is_some(),
         profile_key: &plx_plex::plex::session::current_profile_key(),
+        live_tv_channels: 0,
+        live_tv_source: None,
     });
     let si = state.sources.iter().position(|source| source.sid == client.id()).unwrap();
     let what = SrcWhat::Sections(ok.then(Vec::new));

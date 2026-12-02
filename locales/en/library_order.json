@@ -80,5 +80,20 @@
   "library_order.preview_more": {
     "value": "Libraries that don't fit go behind ….",
     "description": "Caption under the header preview, shown only when the real Library header would not hold every library of the kind: the ones that do not fit are in the menu opened by the three-dots button. Keep the … character."
+  },
+  "library_order.state_idle_livetv": {
+    "value": "Press OK to move {title} up or down. Home shows your Recent channels in this order.",
+    "description": "Sentence on the Library order page while the Live TV row has focus. {title} is Live TV.",
+    "args": {
+      "title": "str"
+    }
+  },
+  "library_order.state_dropped_livetv": {
+    "value": "{title} is now {home} on Home.",
+    "description": "Sentence on the Library order page right after Live TV was put down. {home} is an ordinal from ordinal.*; {title} is Live TV.",
+    "args": {
+      "title": "str",
+      "home": "str"
+    }
   }
 }

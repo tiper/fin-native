@@ -320,13 +320,14 @@ describe() {
 # lane can prove it) and in the lock on the TV. A hook reads only this file, which is why it costs
 # nothing on every Bash call; the television stays the authority, and `require` reconciles them.
 #
-# SESSIONS is the one field only this script writes: the Claude Code session ids (from
-# $CLAUDE_CODE_SESSION_ID, the id the hook payload carries too, a subagent's being its parent's) that
+# SESSIONS is the one field only this script writes: the Claude Code or Antigravity session ids
+# (from $CLAUDE_CODE_SESSION_ID, or $ANTIGRAVITY_CONVERSATION_ID, the id the hook payload carries
+# too, a subagent's being its parent's) that
 # took this TOKEN's lease. tv-lock-guard.py reads it when a command names a lane by a script path or
 # a cd rather than by the cwd, so session A cannot run /B/tools/... on the strength of B's lease.
 # `acquire` and `break` (and so `with`) reset it to the current session, `renew` appends it, and a
 # new TOKEN starts it afresh. Unset id, no line; a lease with no line is the owner's terminal's.
-cur_session() { printf '%s' "${CLAUDE_CODE_SESSION_ID:-}" | tr -cd 'A-Za-z0-9_-'; }
+cur_session() { printf '%s' "${CLAUDE_CODE_SESSION_ID:-${ANTIGRAVITY_CONVERSATION_ID:-}}" | tr -cd 'A-Za-z0-9_-'; }
 lease_write() {
   mkdir -p "$STATE_DIR" 2>/dev/null; chmod 700 "$STATE_DIR" 2>/dev/null
   umask 077
@@ -864,6 +865,16 @@ cmd_with() {
 }
 
 cmd_selftest() {
+  # Non-interactive bash cannot `trap` a SIGHUP that was already SIG_IGN on entry (e.g. under
+  # `nohup` or Antigravity's `run_command`), which makes `run_bounded`'s HUP case hang on `wait`.
+  # When SIGHUP is ignored, re-exec selftest once with SIGHUP restored to SIG_DFL.
+  if [ -z "${_PLX_SELFTEST_HUP_RESET:-}" ] && command -v python3 >/dev/null 2>&1; then
+    if python3 -c 'import signal, sys; sys.exit(0 if signal.getsignal(signal.SIGHUP) == signal.SIG_IGN else 1)' 2>/dev/null; then
+      _PLX_SELFTEST_HUP_RESET=1 exec python3 -c \
+        'import os, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' \
+        "${BASH:-bash}" "${BASH_SOURCE[0]}" selftest
+    fi
+  fi
   # The whole protocol, against a temp directory under a local `sh` — same REMOTE_BODY text the
   # television runs. It cannot prove anything about ssh or busybox, and it proves everything about
   # the decisions: who wins a contended acquire, that a live lease is not stealable, that an
@@ -915,12 +926,14 @@ cmd_selftest() {
   # reach the operator's real lease; PLX_TV_LOCK_LOCAL keeps ssh_tv, ensure_awake and
   # preflight_note off the network, and TV is a placeholder so no tv-config lookup happens either.
   local self="${BASH_SOURCE[0]}" out rc
-  hu() {  # hu <lane> <tv-lock.sh args…>  ->  $out (stdout+stderr), $rc. HU_SID is the session id
-          # the child sees as CLAUDE_CODE_SESSION_ID; unset, it sees none (a run inside a Claude session
-          # exports one, and the cases must not depend on it).
+  hu() {  # hu <lane> <tv-lock.sh args…>  ->  $out (stdout+stderr), $rc. HU_SID / HU_AGY_SID set the
+          # session ids the child sees; unset, it sees none (a run inside a Claude or Antigravity
+          # session exports one, and the cases must not depend on it).
     local lane="$1"; shift
     out="$(env -u PLX_TV_LOCK_TOKEN -u PLX_TV_LOCK_INHERITED -u PLX_TV_LOCK_BYPASS \
-      -u CLAUDE_CODE_SESSION_ID ${HU_SID:+CLAUDE_CODE_SESSION_ID=$HU_SID} \
+      -u CLAUDE_CODE_SESSION_ID -u ANTIGRAVITY_CONVERSATION_ID \
+      ${HU_SID:+CLAUDE_CODE_SESSION_ID=$HU_SID} \
+      ${HU_AGY_SID:+ANTIGRAVITY_CONVERSATION_ID=$HU_AGY_SID} \
       TV=selftest.invalid PLX_TV_LOCK_LOCAL="$d" PLX_TV_LOCK_PATH="$d/headsup.lock" \
       PLX_TV_LOCK_STATE="$d/headsup-state" PLX_TV_LOCK_LANE="$d/lane-$lane" "$self" "$@" 2>&1)"
     rc=$?
@@ -1007,6 +1020,10 @@ cmd_selftest() {
   sess "an acquire with no id clears it" A ""
   HU_SID="s1;'x\$y" hu A acquire --ttl 7
   sess "an id with quotes and shell metacharacters is cut to its safe characters" A "s1xy"
+  HU_AGY_SID=agy-conv-1 hu A acquire --ttl 7
+  sess "ANTIGRAVITY_CONVERSATION_ID populates SESSIONS when CLAUDE_CODE_SESSION_ID is unset" A "agy-conv-1"
+  HU_SID=claude-1 HU_AGY_SID=agy-conv-2 hu A acquire --ttl 7
+  sess "CLAUDE_CODE_SESSION_ID takes precedence over ANTIGRAVITY_CONVERSATION_ID" A "claude-1"
 
   local got marker sig
   # IS ANYBODY WATCHING: the verdict preflight_note prints, and the note around it, on fixture replies

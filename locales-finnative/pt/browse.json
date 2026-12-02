@@ -42,5 +42,8 @@
   "browse.jf.because_you_watched": "Porque viu {title}",
   "browse.jf.because_you_like": "Porque gosta de {title}",
   "browse.jf.directed_by": "Realizado por {name}",
-  "browse.jf.starring": "Com {name}"
+  "browse.jf.starring": "Com {name}",
+  "browse.delete.leaf": "Elimina o item e todas as versões dos ficheiros do servidor Jellyfin. Esta ação não pode ser anulada.",
+  "browse.delete.season": "Elimina todos os episódios e versões dos ficheiros desta temporada do servidor Jellyfin. Esta ação não pode ser anulada.",
+  "browse.delete.show": "Elimina todas as temporadas, episódios e versões dos ficheiros desta série do servidor Jellyfin. Esta ação não pode ser anulada."
 }

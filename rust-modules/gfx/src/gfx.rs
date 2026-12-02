@@ -5,6 +5,7 @@
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_uint, c_void};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use crate::gl_boundary::gl_imports;
 
 use plx_base::surface::{LOGICAL_H as SCR_H, LOGICAL_W as SCR_W};
 use crate::overdraw::{
@@ -352,71 +353,65 @@ const GL_TEXTURE2: c_uint = 0x84C2;
 /// `fs_glass.frag`'s composite-time dim field — see `draw_blur_backdrop`.
 const GL_TEXTURE3: c_uint = 0x84C3;
 
-extern "C" {
-    fn glGetString(name: c_uint) -> *const c_char;
-    fn glCreateShader(ty: c_uint) -> c_uint;
-    fn glShaderSource(
-        shader: c_uint,
+gl_imports! {
+    fn glGetString(name: c_uint) -> *const c_char; std::ptr::null();
+    fn glCreateShader(ty: c_uint) -> c_uint; 0;
+    fn glShaderSource(shader: c_uint,
         count: c_int,
         string: *const *const c_char,
-        length: *const c_int,
-    );
-    fn glCompileShader(shader: c_uint);
-    fn glGetShaderiv(shader: c_uint, pname: c_uint, params: *mut c_int);
-    fn glGetShaderInfoLog(shader: c_uint, bufsize: c_int, length: *mut c_int, infolog: *mut c_char);
-    fn glCreateProgram() -> c_uint;
-    fn glAttachShader(program: c_uint, shader: c_uint);
-    fn glBindAttribLocation(program: c_uint, index: c_uint, name: *const c_char);
-    fn glLinkProgram(program: c_uint);
-    fn glGetProgramiv(program: c_uint, pname: c_uint, params: *mut c_int);
-    fn glUseProgram(program: c_uint);
-    fn glGetUniformLocation(program: c_uint, name: *const c_char) -> c_int;
-    fn glUniform4f(loc: c_int, x: f32, y: f32, z: f32, w: f32);
-    fn glUniform2f(loc: c_int, x: f32, y: f32);
-    fn glUniform3f(loc: c_int, x: f32, y: f32, z: f32);
-    fn glUniform1f(loc: c_int, x: f32);
-    fn glUniform4fv(loc: c_int, count: c_int, value: *const f32);
-    fn glUniform1i(loc: c_int, x: c_int);
-    fn glGenBuffers(n: c_int, buffers: *mut c_uint);
-    fn glBindBuffer(target: c_uint, buffer: c_uint);
-    fn glBufferData(target: c_uint, size: isize, data: *const c_void, usage: c_uint);
-    fn glEnableVertexAttribArray(index: c_uint);
-    fn glVertexAttribPointer(
-        index: c_uint,
+        length: *const c_int,); ();
+    fn glCompileShader(shader: c_uint); ();
+    fn glGetShaderiv(shader: c_uint, pname: c_uint, params: *mut c_int); ();
+    fn glGetShaderInfoLog(shader: c_uint, bufsize: c_int, length: *mut c_int, infolog: *mut c_char); ();
+    fn glCreateProgram() -> c_uint; 0;
+    fn glAttachShader(program: c_uint, shader: c_uint); ();
+    fn glBindAttribLocation(program: c_uint, index: c_uint, name: *const c_char); ();
+    fn glLinkProgram(program: c_uint); ();
+    fn glGetProgramiv(program: c_uint, pname: c_uint, params: *mut c_int); ();
+    fn glUseProgram(program: c_uint); ();
+    fn glGetUniformLocation(program: c_uint, name: *const c_char) -> c_int; 0;
+    fn glUniform4f(loc: c_int, x: f32, y: f32, z: f32, w: f32); ();
+    fn glUniform2f(loc: c_int, x: f32, y: f32); ();
+    fn glUniform3f(loc: c_int, x: f32, y: f32, z: f32); ();
+    fn glUniform1f(loc: c_int, x: f32); ();
+    fn glUniform4fv(loc: c_int, count: c_int, value: *const f32); ();
+    fn glUniform1i(loc: c_int, x: c_int); ();
+    fn glGenBuffers(n: c_int, buffers: *mut c_uint); ();
+    fn glBindBuffer(target: c_uint, buffer: c_uint); ();
+    fn glBufferData(target: c_uint, size: isize, data: *const c_void, usage: c_uint); ();
+    fn glEnableVertexAttribArray(index: c_uint); ();
+    fn glVertexAttribPointer(index: c_uint,
         size: c_int,
         ty: c_uint,
         normalized: u8,
         stride: c_int,
-        pointer: *const c_void,
-    );
+        pointer: *const c_void,); ();
     /// The raw import. Nothing but [`glDrawArrays`] below (and the straighten pass's own quads over the
     /// boxes the frame drew into, which are not content) calls it: see that wrapper.
-    #[link_name = "glDrawArrays"]
-    fn glDrawArrays_raw(mode: c_uint, first: c_int, count: c_int);
-    fn glBindTexture(target: c_uint, texture: c_uint);
-    fn glActiveTexture(texture: c_uint);
-    fn glEnable(cap: c_uint);
-    fn glDisable(cap: c_uint);
-    fn glScissor(x: c_int, y: c_int, w: c_int, h: c_int);
-    fn glBlendFuncSeparate(src_rgb: c_uint, dst_rgb: c_uint, src_a: c_uint, dst_a: c_uint);
-    fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+    fn glDrawArrays_raw link "glDrawArrays" (mode: c_uint, first: c_int, count: c_int); ();
+    fn glBindTexture(target: c_uint, texture: c_uint); ();
+    fn glActiveTexture(texture: c_uint); ();
+    fn glEnable(cap: c_uint); ();
+    fn glDisable(cap: c_uint); ();
+    fn glScissor(x: c_int, y: c_int, w: c_int, h: c_int); ();
+    fn glBlendFuncSeparate(src_rgb: c_uint, dst_rgb: c_uint, src_a: c_uint, dst_a: c_uint); ();
+    fn glClearColor(r: f32, g: f32, b: f32, a: f32); ();
     /// The raw import: only [`glClear`] below calls it.
-    #[link_name = "glClear"]
-    fn glClear_raw(mask: c_uint);
+    fn glClear_raw link "glClear" (mask: c_uint); ();
     #[cfg(feature = "devtriggers")]
-    fn glFinish();
+    fn glFinish(); ();
     #[cfg(feature = "devtriggers")]
-    fn glFlush();
-    fn glGenTextures(n: c_int, textures: *mut c_uint);
-    // `#[allow(dead_code)]` — the same shape as `plx_shell_sdl`'s SDL text-input externs (`sys.rs`): the sole
-    // caller (`delete_tex`, below) compiles its real call out under `cfg(test)`, so this
-    // declaration loses its only use in the TEST build alone and warns there. It stays live on
-    // device and in the simulator, where `delete_tex` still calls it for real.
+    fn glFlush(); ();
+    fn glGenTextures(n: c_int, textures: *mut c_uint); ();
+    // `#[allow(dead_code)]` — the same shape as `plx_shell_sdl`'s SDL text-input externs (`sys.rs`).
+    // `delete_tex`, below, is the sole caller in this file and still compiles its real call out under
+    // `cfg(any(test, feature = "test-support"))`, so this name can lose its only use in a rendering
+    // build of some feature set. It stays live on device and in the simulator, where `delete_tex`
+    // calls it for real; the host-test half declares an inert one that `delete_tex` never reaches.
     #[allow(dead_code)]
-    fn glDeleteTextures(n: c_int, textures: *const c_uint);
-    fn glPixelStorei(pname: c_uint, param: c_int);
-    fn glTexImage2D(
-        target: c_uint,
+    fn glDeleteTextures(n: c_int, textures: *const c_uint); ();
+    fn glPixelStorei(pname: c_uint, param: c_int); ();
+    fn glTexImage2D(target: c_uint,
         level: c_int,
         ifmt: c_int,
         w: c_int,
@@ -424,44 +419,36 @@ extern "C" {
         border: c_int,
         format: c_uint,
         ty: c_uint,
-        pixels: *const c_void,
-    );
-    fn glTexParameteri(target: c_uint, pname: c_uint, param: c_int);
+        pixels: *const c_void,); ();
+    fn glTexParameteri(target: c_uint, pname: c_uint, param: c_int); ();
     // UI self-capture (the "cap_*" section at the bottom of this file)
-    fn glGenFramebuffers(n: c_int, ids: *mut c_uint);
-    fn glDeleteFramebuffers(n: c_int, ids: *const c_uint);
+    fn glGenFramebuffers(n: c_int, ids: *mut c_uint); ();
+    fn glDeleteFramebuffers(n: c_int, ids: *const c_uint); ();
     /// The raw import: only [`glBindFramebuffer`] below calls it.
-    #[link_name = "glBindFramebuffer"]
-    fn glBindFramebuffer_raw(target: c_uint, framebuffer: c_uint);
-    fn glFramebufferTexture2D(
-        target: c_uint,
+    fn glBindFramebuffer_raw link "glBindFramebuffer" (target: c_uint, framebuffer: c_uint); ();
+    fn glFramebufferTexture2D(target: c_uint,
         attachment: c_uint,
         textarget: c_uint,
         texture: c_uint,
-        level: c_int,
-    );
-    fn glCheckFramebufferStatus(target: c_uint) -> c_uint;
-    fn glReadPixels(
-        x: c_int,
+        level: c_int,); ();
+    fn glCheckFramebufferStatus(target: c_uint) -> c_uint; 0;
+    fn glReadPixels(x: c_int,
         y: c_int,
         w: c_int,
         h: c_int,
         format: c_uint,
         ty: c_uint,
-        pixels: *mut c_void,
-    );
-    fn glCopyTexSubImage2D(
-        target: c_uint,
+        pixels: *mut c_void,); ();
+    fn glCopyTexSubImage2D(target: c_uint,
         level: c_int,
         xoff: c_int,
         yoff: c_int,
         x: c_int,
         y: c_int,
         w: c_int,
-        h: c_int,
-    );
-    fn glGetError() -> c_uint;
-    fn glViewport(x: c_int, y: c_int, w: c_int, h: c_int);
+        h: c_int,); ();
+    fn glGetError() -> c_uint; 0;
+    fn glViewport(x: c_int, y: c_int, w: c_int, h: c_int); ();
 }
 
 /// **Every draw call this module issues, with the extent it writes.** `glDrawArrays` is shadowed by this
@@ -3338,8 +3325,12 @@ static mut WARM_TARGET: Option<Option<(c_uint, c_uint)>> = None;
 /// lldb — `EXC_BAD_ACCESS` inside `libGL.dylib`, not anywhere in this crate). The device and the
 /// simulator both keep the real delete (`cfg(not(test))` is false for both — the ARM cross build
 /// doesn't run `cargo test`, and `make sim` boots through a live SDL/GL context before anything
-/// calls this), so nothing about actual texture lifetime on either target changes. Removing this
-/// guard resurrects the crash the moment a host test calls `delete_tex` with a nonzero id again.
+/// calls this), so nothing about actual texture lifetime on either target changes.
+///
+/// `crate::gl_boundary` has since made this boundary structural: EVERY GL import is inert in a
+/// host test build, so removing the guard immediately below would no longer resurrect the crash on
+/// its own. It stays because it is also what keeps the ledger's delete from reaching a driver, and
+/// because the reasoning above is the finding the whole boundary rests on.
 pub fn delete_tex(tex: c_uint) {
     if tex != 0 {
         tex_ledger::deleted(tex);

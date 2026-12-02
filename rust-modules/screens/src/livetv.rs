@@ -64,7 +64,7 @@ use plx_ui::theme;
 use plx_ui::a11y::A11y;
 use plx_ui::time_grid::{self, Axis, Cell, Span, TimeGrid, Words};
 use plx_ui::widgets::channel_tile;
-use plx_ui::fmt::{self, Airing, AiringPhase, Wall};
+use plx_ui::fmt::{self, AiringPhase, Wall};
 use plx_ui::tile::Resume;
 use plx_ui::widgets::{AmbientWash, Art, PageGround, StatusKind, StatusOverlay};
 use plx_ui::{Env, Rect};
@@ -853,13 +853,10 @@ impl<H: LiveTvLike> CardSource<H> for Cards<'_> {
     }
     fn label(&self, i: usize) -> TileLabel {
         let Some((_, channel)) = self.channel(i) else { return TileLabel::default() };
-        use plx_os::i18n::msg;
         match self.row {
             // "On now: <programme>" over when it started and how long is left; a channel with no
             // programme (every Channels plate) is its name alone.
-            Row::Plates if channel.airings.on_air().is_none() => captions::live_label(channel.name.clone(), None),
-            Row::Plates => captions::live_label(msg::browse_livetv_recent_on_now(channel.airings.now_title()),
-                self.wall.and_then(|w| fmt::airing_line(Airing::Tile, channel.airings.begins_at(), channel.airings.ends_at(), w))),
+            Row::Plates => captions::recent_channel_label(channel, self.wall),
             // The programme over its channel, number first ("Ch 2009 · Station · 42m left").
             Row::Now => airing_caption(channel.airings.now_title().to_owned(), channel,
                 self.wall.and_then(|w| fmt::left(channel.airings.begins_at(), channel.airings.ends_at(), w))),

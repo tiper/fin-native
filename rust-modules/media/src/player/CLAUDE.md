@@ -472,6 +472,11 @@ something.
   the demuxer is done and while a video or audio queue is at its byte cap (the hold's own release is
   already true: it would Pause and Play in one tick); a non-1x rate disarms only the clock-debt arm (the position then
   advances at the rate, not at the wall), because a stopped clock is a stopped clock at any rate.
+  After any of these the debt arm judges nothing until the position has moved 2 s past where the
+  clock restarted (`clock_debt::DEBT_SETTLE_NS`): a first Play, a seek's, a hold's or a Resume's
+  Play runs behind the wall for a few callbacks while the pipeline spins up, and an in-place seek
+  deep in a film was held 124 ms past its keyframe for exactly that
+  (`a_clock_spinning_up_after_an_in_place_seek_is_not_held`).
   It releases on the first of the end of the stream
   (`reason=eof`; `pushEOS` follows once the video lane drains) or a video OR audio queue at its byte
   cap (`reason=full`: the capped queue is the reserve the stream played with when healthy, and the
@@ -526,8 +531,7 @@ something.
   DTS keeps the existing exception: it is dropped if the only listed decoder is `avdec_dca=0`),
   minus `devcaps::EXCLUSIONS` (rows per firmware codename, each carrying its
   evidence: the C1's `kisscurl-koli` limits Opus to stereo, and records that Vorbis is refused; a row
-  may also declare the Dolby Vision splitter IDR-first (`jhericurl-jervisbay`, webOS 5.5.0-19, and
-  the C1's `kisscurl-koli`, webOS 6.5.3-47, whose row is read from the image and not observed), which
+  may also declare the Dolby Vision splitter IDR-first (`jhericurl-jervisbay`, webOS 5.5.0-19), which
   takes no audio away and is not skipped by `nativeaudiowide`),
   minus the refusals this install learned. Auto's own stereo ceiling for Opus
   (`OPUS_AUTO_MAX_CHANNELS`) stays as it is; the rows add a ceiling Force Direct Play also holds

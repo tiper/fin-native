@@ -270,7 +270,7 @@ fn library_form(
                 addresses.insert(*index, (identity, target));
             }
             Some(SrcTarget::Recheck) => stamp.tag(5),
-            None => stamp.tag(6),
+            Some(SrcTarget::LiveTv) | None => stamp.tag(6),
         }
     }
     // a library the directory has no address for has no identity here: drawn, never focusable
@@ -278,13 +278,14 @@ fn library_form(
         |id| match id {
             SrcTarget::Library(index) => addresses.get(index).map(|(identity, _)| identity.clone()),
             SrcTarget::Recheck => Some("recheck".to_string()),
+            SrcTarget::LiveTv => None,
         },
         |old, _, kind, _| Rebind {
             key: RowKey(0),
             kind: widen(kind),
             action: match old {
                 SrcTarget::Library(index) => Action::Select(addresses[index].1.clone()),
-                SrcTarget::Recheck => Action::Recheck,
+                SrcTarget::Recheck | SrcTarget::LiveTv => Action::Recheck,
             },
         },
     );

@@ -99,7 +99,7 @@ pub(super) fn seed(state: &mut PmsState, mut srcs: Vec<Src>) {
     let scope = BrowseScope::standalone();
     remember_roster(state, &scope);
     state.seen_facts = facts_key(&scope);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// A landing from the worker this source has out right now (current generation and seq) — what

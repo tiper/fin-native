@@ -13,5 +13,7 @@
   "library_order.state_reset_done": "Je favoriete bibliotheken staan weer in de volgorde waarin je servers ze vermelden.",
   "library_order.state_unsaved": "Deze volgorde kon niet worden opgeslagen; ze geldt totdat PlxNative opnieuw start.",
   "library_order.preview_caption": "{kind} · Koptekst Bibliotheek",
-  "library_order.preview_more": "Bibliotheken die niet passen zitten achter …."
+  "library_order.preview_more": "Bibliotheken die niet passen zitten achter ….",
+  "library_order.state_idle_livetv": "Druk op OK om {title} omhoog of omlaag te verplaatsen. Home toont je recente zenders in deze volgorde.",
+  "library_order.state_dropped_livetv": "{title} staat nu {home} op Home."
 }

@@ -214,7 +214,7 @@ fn the_gate_judges_the_published_profile() {
 fn a_pin_command_sent_through_the_sessionless_entry_is_refused() {
     let _serial = plx_base::testlock::serial();
     let mut store = crate::stores::browse::BrowseStore::default();
-    store.run(crate::stores::browse::BrowseCmd::ApplyPins(vec![(0, true)]), &ClientKeys::default());
+    store.run(crate::stores::browse::BrowseCmd::ApplyPins { libs: vec![(0, true)], live_tv: None }, &ClientKeys::default());
 }
 
 /// The harness pump observes the write BEFORE its roster sync, as `Bridge::browse_session` does

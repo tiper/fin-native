@@ -6,7 +6,7 @@ description: >
   land or squash a PR, "wait for CI and merge", "is it green yet", "watch the checks", "merge when
   green", "re-base / restack the stacked PR after the one below it squashed", or when a command is
   refused with "BLOCKED: a pull request merged by hand". A raw `gh pr merge` is refused by the
-  outbound-guard hook in Claude sessions, and a merge chained after a watcher once merged a red PR
+  outbound-guard hook in Claude and Antigravity sessions, and a merge chained after a watcher once merged a red PR
   (#387); `tools/pr-land.py` is the way through. It decides nothing about WHETHER a PR may merge:
   that is still the owner's authorization.
 ---

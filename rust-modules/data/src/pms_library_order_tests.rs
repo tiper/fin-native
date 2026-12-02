@@ -30,13 +30,18 @@ fn ids(hubs: &[HubRow]) -> Vec<String> { hubs.iter().map(|hub| hub.hub_id.clone(
 const SERVER_ORDER: [&str; 5] = ["home.playlists", "movie.recentlyadded.1", "tv.recentlyadded.2", "mock.shelf.0", "movie.recentlyadded.7"];
 
 /// The server's own order of `effective`'s libraries in these fixtures: by server, then library key.
-fn defaults(effective: &[(ServerId, i64)]) -> Vec<(ServerId, i64)> {
+fn lib(slot: u16, key: i64) -> HomeOrderEntry { HomeOrderEntry::Library(sid(slot), key) }
+
+fn defaults(effective: &[HomeOrderEntry]) -> Vec<HomeOrderEntry> {
     let mut default = effective.to_vec();
-    default.sort_by_key(|(sid, key)| (sid.raw(), *key));
+    default.sort_by_key(|entry| match *entry {
+        HomeOrderEntry::Library(sid, key) => (0u8, sid.raw(), key),
+        HomeOrderEntry::LiveTv => (1u8, 0, 0),
+    });
     default
 }
 
-fn scope<'a>(effective: &'a [(ServerId, i64)], default: &'a [(ServerId, i64)]) -> BrowseScope<'a> {
+fn scope<'a>(effective: &'a [HomeOrderEntry], default: &'a [HomeOrderEntry]) -> BrowseScope<'a> {
     BrowseScope { order: HomeOrder::Moved { effective, default }, ..BrowseScope::standalone() }
 }
 
@@ -55,7 +60,7 @@ fn without_a_record_home_is_the_server_order() {
 #[test]
 fn a_record_ranks_shelves_across_sources() {
     let srcs = sources();
-    let order = [(sid(1), 7), (sid(0), 2), (sid(0), 1)];
+    let order = [lib(1, 7), lib(0, 2), lib(0, 1)];
     let (cat, hubs, _) = merge_with_scope(&srcs, &scope(&order, &defaults(&order)));
     assert_eq!(ids(&hubs), ["movie.recentlyadded.7", "home.playlists", "tv.recentlyadded.2", "mock.shelf.0", "movie.recentlyadded.1"],
         "the owner's Playlists lead the owner's own shelves, not the page");
@@ -68,7 +73,7 @@ fn a_record_ranks_shelves_across_sources() {
 fn a_library_less_shelf_follows_the_shelf_before_it_in_its_source() {
     let mut srcs = sources();
     srcs[0].last.as_mut().unwrap().shelves.swap(0, 1); // recentlyadded.1, then the playlists
-    let order = [(sid(0), 2), (sid(1), 7), (sid(0), 1)];
+    let order = [lib(0, 2), lib(1, 7), lib(0, 1)];
     let (_, hubs, _) = merge_with_scope(&srcs, &scope(&order, &defaults(&order)));
     assert_eq!(ids(&hubs), ["tv.recentlyadded.2", "mock.shelf.0", "movie.recentlyadded.7", "movie.recentlyadded.1", "home.playlists"],
         "Playlists rides behind library 1, the shelf before it");
@@ -82,7 +87,7 @@ fn the_hero_pool_does_not_move_with_the_order() {
         let (cat, _, pool) = merge_with_scope(&srcs, scope);
         pool.iter().map(|slot| cat[slot.idx].rk.clone()).collect::<Vec<_>>()
     };
-    let order = [(sid(1), 7), (sid(0), 2), (sid(0), 1)];
+    let order = [lib(1, 7), lib(0, 2), lib(0, 1)];
     assert!(!pool(&BrowseScope::standalone()).is_empty());
     assert_eq!(pool(&scope(&order, &defaults(&order))), pool(&BrowseScope::standalone()));
 }
@@ -93,7 +98,7 @@ fn the_hero_pool_does_not_move_with_the_order() {
 fn a_released_row_keeps_its_place() {
     let mut srcs = sources();
     for shelf in &mut srcs[0].last.as_mut().unwrap().shelves { shelf.library = ShelfLibrary::projected(&shelf.hub_id, &shelf.key, &shelf.items); }
-    let order = [(sid(1), 7), (sid(0), 2), (sid(0), 1)];
+    let order = [lib(1, 7), lib(0, 2), lib(0, 1)];
     let before = ids(&merge_with_scope(&srcs, &scope(&order, &defaults(&order))).1);
     let mixed = &mut srcs[0].last.as_mut().unwrap().shelves[3];
     mixed.shown = mixed.items.len();
@@ -106,7 +111,7 @@ fn a_released_row_keeps_its_place() {
 #[test]
 fn the_ring_maps_rows_in_the_shown_order() {
     let srcs = sources();
-    let order = [(sid(1), 7), (sid(0), 2), (sid(0), 1)];
+    let order = [lib(1, 7), lib(0, 2), lib(0, 1)];
     let published = published_order(&srcs, &scope(&order, &defaults(&order)));
     let (_, hubs, _) = merge_with_scope(&srcs, &scope(&order, &defaults(&order)));
     let deck = hubs.len() - published.len();
@@ -120,8 +125,8 @@ fn the_ring_maps_rows_in_the_shown_order() {
 #[test]
 fn a_moved_order_alone_moves_the_scope() {
     let pins = [(sid(0), 1, true), (sid(1), 7, true)];
-    let (moved, server) = ([(sid(1), 7), (sid(0), 1)], [(sid(0), 1), (sid(1), 7)]);
-    let key = |order: HomeOrder<&[(ServerId, i64)]>| BrowseScope { pins: &pins, order, sections_gen: 4, ..BrowseScope::standalone() }.cache_key();
+    let (moved, server) = ([lib(1, 7), lib(0, 1)], [lib(0, 1), lib(1, 7)]);
+    let key = |order: HomeOrder<&[HomeOrderEntry]>| BrowseScope { pins: &pins, order, sections_gen: 4, ..BrowseScope::standalone() }.cache_key();
     let moved_order = HomeOrder::Moved { effective: &moved[..], default: &server[..] };
     assert_ne!(key(HomeOrder::Natural), key(moved_order));
     assert_ne!(key(moved_order), key(HomeOrder::Moved { effective: &server[..], default: &server[..] }));
@@ -151,7 +156,7 @@ fn two_sources() -> [Src; 2] {
 fn a_reorder_on_one_source_leaves_the_other_sources_shelves_natural() {
     let srcs = two_sources();
     // the user swapped the friend's two libraries; everything else is the server order
-    let order = [(sid(0), 1), (sid(0), 2), (sid(1), 8), (sid(1), 7)];
+    let order = [lib(0, 1), lib(0, 2), lib(1, 8), lib(1, 7)];
     let (_, hubs, _) = merge_with_scope(&srcs, &scope(&order, &defaults(&order)));
     assert_eq!(ids(&hubs), ["tv.recentlyadded.2", "movie.recentlyadded.1", "home.ondeck", "movie.recentlyadded.8", "movie.recentlyadded.7"],
         "the owner's /hubs order is untouched and On Deck leads its own source, not the whole page");
@@ -163,7 +168,7 @@ fn a_reorder_on_one_source_leaves_the_other_sources_shelves_natural() {
 fn a_source_whose_library_order_is_unchanged_keeps_its_natural_shelves_when_another_moves_between_them() {
     let srcs = two_sources();
     // the friend's library 7 now sits between the owner's two: the owner's own order is unchanged
-    let order = [(sid(0), 1), (sid(1), 7), (sid(0), 2), (sid(1), 8)];
+    let order = [lib(0, 1), lib(1, 7), lib(0, 2), lib(1, 8)];
     let (_, hubs, _) = merge_with_scope(&srcs, &scope(&order, &defaults(&order)));
     let shown = ids(&hubs);
     let own: Vec<_> = shown.iter().filter(|id| id.starts_with("tv.") || id.starts_with("movie.recentlyadded.1")).cloned().collect();
@@ -177,7 +182,7 @@ fn a_source_whose_library_order_is_unchanged_keeps_its_natural_shelves_when_anot
 #[test]
 fn a_source_with_no_ranked_library_holds_its_natural_position() {
     let srcs = two_sources();
-    let order = [(sid(0), 1), (sid(0), 2)]; // anna's libraries have not landed
+    let order = [lib(0, 1), lib(0, 2)]; // anna's libraries have not landed
     let (_, hubs, _) = merge_with_scope(&srcs, &scope(&order, &defaults(&order)));
     assert_eq!(ids(&hubs)[2..], ["home.ondeck", "movie.recentlyadded.7", "movie.recentlyadded.8"]);
 }
@@ -192,14 +197,14 @@ fn an_unranked_source_sits_behind_the_whole_of_a_reordered_source() {
     // /hubs listed at the front, and the key the source ends on is not its largest
     srcs[0].last.as_mut().unwrap().shelves.swap(0, 1);
     // the owner's libraries swapped (2 before 1); anna's directory has not landed
-    let order = [(sid(0), 2), (sid(0), 1)];
-    let default = [(sid(0), 1), (sid(0), 2)];
+    let order = [lib(0, 2), lib(0, 1)];
+    let default = [lib(0, 1), lib(0, 2)];
     let (_, hubs, _) = merge_with_scope(&srcs, &scope(&order, &default));
     assert_eq!(ids(&hubs), ["tv.recentlyadded.2", "movie.recentlyadded.1", "home.ondeck", "movie.recentlyadded.7", "movie.recentlyadded.8"],
         "anna's shelves stay behind both of the owner's, whichever order the owner put them in");
     // and when her directory lands and ranks her last, nothing of hers jumps
-    let landed = [(sid(0), 2), (sid(0), 1), (sid(1), 7), (sid(1), 8)];
-    let landed_default = [(sid(0), 1), (sid(0), 2), (sid(1), 7), (sid(1), 8)];
+    let landed = [lib(0, 2), lib(0, 1), lib(1, 7), lib(1, 8)];
+    let landed_default = [lib(0, 1), lib(0, 2), lib(1, 7), lib(1, 8)];
     let (_, after, _) = merge_with_scope(&srcs, &scope(&landed, &landed_default));
     assert_eq!(ids(&after), ids(&hubs), "ranking her last moves nothing she already showed");
 }
@@ -280,10 +285,10 @@ fn a_reorder_of_two_same_type_libraries_swaps_their_shared_identifier_rows() {
     let build = project(&twin_tv_libraries_home(), &plx_plex::plex::MediaContainer::default(), sid(0));
     let srcs = [src(0, "", HubState::Ready, Some(build))];
     let sections = |hubs: &[HubRow], cat: &[Arc<PmsMovie>]| hubs.iter().map(|hub| cat[hub.start].sec).collect::<Vec<_>>();
-    let natural = [(sid(0), 1), (sid(0), 2)];
+    let natural = [lib(0, 1), lib(0, 2)];
     let (cat, hubs, _) = merge_with_scope(&srcs, &scope(&natural, &defaults(&natural)));
     assert_eq!(sections(&hubs, &cat), [1, 2]);
-    let swapped = [(sid(0), 2), (sid(0), 1)];
+    let swapped = [lib(0, 2), lib(0, 1)];
     let (cat, hubs, _) = merge_with_scope(&srcs, &scope(&swapped, &defaults(&swapped)));
     assert_eq!(ids(&hubs), ["home.television.recent", "home.television.recent"]);
     assert_eq!(sections(&hubs, &cat), [2, 1], "TV HDR now leads TV");
@@ -376,7 +381,7 @@ fn a_replayed_row_ranks_the_same_before_and_after_it_gives_its_cards_up() {
     for source in &mut srcs {
         for shelf in &mut source.last.as_mut().unwrap().shelves { *shelf = replay(shelf); }
     }
-    let order = [(sid(0), 2), (sid(0), 1), (sid(1), 8), (sid(1), 7)];
+    let order = [lib(0, 2), lib(0, 1), lib(1, 8), lib(1, 7)];
     let before = ids(&merge_with_scope(&srcs, &scope(&order, &defaults(&order))).1);
     for source in &mut srcs {
         for shelf in &mut source.last.as_mut().unwrap().shelves {
@@ -396,7 +401,7 @@ fn a_card_derived_row_ranks_the_same_replayed_as_live() {
     let mut live = [src(0, "", HubState::Ready, Some(built(0, &[], vec![
         recent(1, "movie.recentlyadded.1"), shelf_in(0, 2, "Mixed", "mock.shelf.0", &["m0"]), recent(2, "tv.recentlyadded.2"),
     ])))];
-    let order = [(sid(0), 2), (sid(0), 1)];
+    let order = [lib(0, 2), lib(0, 1)];
     let show = |srcs: &[Src; 1]| ids(&merge_with_scope(srcs, &scope(&order, &defaults(&order))).1);
     let before = show(&live);
     assert_eq!(before, ["mock.shelf.0", "tv.recentlyadded.2", "movie.recentlyadded.1"], "the mixed row travels with library 2");
@@ -453,7 +458,7 @@ fn a_held_row_paged_past_its_first_page_ranks_the_same_replayed_as_live() {
     for shelf in &mut replayed.shelves { *shelf = round_trip(shelf); }
     admit(None, &mut replayed);
     assert_eq!(replayed.shelves[1].library, ShelfLibrary::Mixed, "the recording holds what the live run decided");
-    let order = [(sid(0), 2), (sid(0), 1)];
+    let order = [lib(0, 2), lib(0, 1)];
     let show = |build: SourceBuild| {
         let srcs = [src(0, "", HubState::Ready, Some(build))];
         ids(&merge_with_scope(&srcs, &scope(&order, &defaults(&order))).1)
@@ -484,12 +489,12 @@ fn twin_recent_rows_paged_past_their_first_page_still_swap_live_and_replayed() {
     for shelf in &mut replayed.shelves { *shelf = round_trip(shelf); }
     admit(None, &mut replayed);
     assert_eq!(replayed.shelves.iter().map(|shelf| shelf.library).collect::<Vec<_>>(), [ShelfLibrary::One(1), ShelfLibrary::One(2)]);
-    let show = |build: &SourceBuild, order: &[(ServerId, i64)]| {
+    let show = |build: &SourceBuild, order: &[HomeOrderEntry]| {
         let srcs = [src(0, "", HubState::Ready, Some(build.clone()))];
         keys(&merge_with_scope(&srcs, &scope(order, &defaults(order))).1)
     };
-    let natural = [(sid(0), 1), (sid(0), 2)];
-    let swapped = [(sid(0), 2), (sid(0), 1)];
+    let natural = [lib(0, 1), lib(0, 2)];
+    let swapped = [lib(0, 2), lib(0, 1)];
     for build in [&live, &replayed] {
         assert_eq!(show(build, &natural), ["/hubs/home/recentlyAdded?type=2&sectionID=1", "/hubs/home/recentlyAdded?type=2&sectionID=2"]);
         assert_eq!(show(build, &swapped), ["/hubs/home/recentlyAdded?type=2&sectionID=2", "/hubs/home/recentlyAdded?type=2&sectionID=1"]);
@@ -522,7 +527,7 @@ fn with_window(mut shelf: Shelf, from: usize, cards: &[&str]) -> Shelf {
 
 /// Home's rows for a source holding `build`, under TV then Movies.
 fn tv_then_movies(build: &SourceBuild) -> Vec<String> {
-    let order = [(sid(0), 2), (sid(0), 1)];
+    let order = [lib(0, 2), lib(0, 1)];
     let srcs = [src(0, "", HubState::Ready, Some(build.clone()))];
     ids(&merge_with_scope(&srcs, &scope(&order, &defaults(&order))).1)
 }
@@ -664,4 +669,104 @@ fn admitting_a_build_twice_gives_the_same_library_whether_the_ring_released_the_
     }
     assert_eq!(outcomes[0].0, ShelfLibrary::Mixed);
     assert_eq!(outcomes[0], outcomes[1], "a ring release between the two admits changes nothing");
+}
+
+#[test]
+fn live_tv_shelf_places_at_bottom_by_default_and_follows_library_order() {
+    let cw_and_libs = |slot: u16| built(slot, &[(10, "cw1")], vec![
+        shelf_in(slot, 1, "Movies", "movie.recentlyadded.1", &["m1"]),
+        shelf_in(slot, 2, "TV", "tv.recentlyadded.2", &["t1"]),
+    ]);
+    let srcs = [src(0, "", HubState::Ready, Some(cw_and_libs(0)))];
+    let tiles = vec![row(0, "ch1")];
+    let with_live = |order: HomeOrder<&[HomeOrderEntry]>| {
+        let mut s = BrowseScope::standalone();
+        s.order = order;
+        let build = merge_with_scope(&srcs, &s);
+        let at = live_tv_slot(&srcs, &s, &build.1);
+        let cat = HomeCatalog { items: build.0, hubs: build.1, heroes: build.2, live_tv_at: at };
+        let snap = HubsSnapshot { data: Arc::new(cat), generation: 1, state: HubState::Ready };
+        let view = snap.view().with_shelf(crate::livetv::LIVE_TV_HUB, "Recent channels", &tiles, 1);
+        (0..view.hub_count()).map(|i| view.hub(i).unwrap().title.to_owned()).collect::<Vec<_>>()
+    };
+    let default = [lib(0, 1), lib(0, 2), HomeOrderEntry::LiveTv];
+    assert_eq!(with_live(HomeOrder::Natural), ["Continue Watching", "Movies", "TV", "Recent channels"]);
+    let live_first = [HomeOrderEntry::LiveTv, lib(0, 1), lib(0, 2)];
+    assert_eq!(
+        with_live(HomeOrder::Moved { effective: &live_first, default: &default }),
+        ["Continue Watching", "Recent channels", "Movies", "TV"],
+    );
+    let live_between = [lib(0, 1), HomeOrderEntry::LiveTv, lib(0, 2)];
+    assert_eq!(
+        with_live(HomeOrder::Moved { effective: &live_between, default: &default }),
+        ["Continue Watching", "Movies", "Recent channels", "TV"],
+    );
+}
+
+/// Placing Live TV between two libraries of the same server must group that server's shelves by
+/// their library rank even when the two libraries kept their relative order — otherwise a `/hubs`
+/// response that lists TV before Movies or interleaves multiple shelves per library puts TV shelves
+/// above Recent channels.
+#[test]
+fn live_tv_between_a_servers_libraries_groups_interleaved_and_tv_first_hubs() {
+    let tiles = vec![row(0, "ch1")];
+    let with_live = |srcs: &[Src], order: HomeOrder<&[HomeOrderEntry]>| {
+        let mut s = BrowseScope::standalone();
+        s.order = order;
+        let build = merge_with_scope(srcs, &s);
+        let at = live_tv_slot(srcs, &s, &build.1);
+        let cat = HomeCatalog { items: build.0, hubs: build.1, heroes: build.2, live_tv_at: at };
+        let snap = HubsSnapshot { data: Arc::new(cat), generation: 1, state: HubState::Ready };
+        let view = snap.view().with_shelf(crate::livetv::LIVE_TV_HUB, "Recent channels", &tiles, 1);
+        (0..view.hub_count()).map(|i| view.hub(i).unwrap().title.to_owned()).collect::<Vec<_>>()
+    };
+
+    // Case 1: /hubs lists TV Shows before Movies on server 0, while the user placed Live TV
+    // directly under Movies (`[Movies, Live TV, TV Shows]`).
+    let tv_first = [src(0, "", HubState::Ready, Some(built(0, &[(10, "cw1")], vec![
+        shelf_in(0, 2, "Recently Added TV", "tv.recentlyadded.2", &["t1"]),
+        shelf_in(0, 1, "Recently Added Movies", "movie.recentlyadded.1", &["m1"]),
+    ])))];
+    let default = [lib(0, 1), lib(0, 2), HomeOrderEntry::LiveTv];
+    let live_under_movies = [lib(0, 1), HomeOrderEntry::LiveTv, lib(0, 2)];
+    assert_eq!(
+        with_live(&tv_first, HomeOrder::Moved { effective: &live_under_movies, default: &default }),
+        ["Continue Watching", "Recently Added Movies", "Recent channels", "Recently Added TV"],
+    );
+    // Moving Live TV to the very top does NOT split server 0, so server 0 keeps its /hubs order.
+    let live_top = [HomeOrderEntry::LiveTv, lib(0, 1), lib(0, 2)];
+    assert_eq!(
+        with_live(&tv_first, HomeOrder::Moved { effective: &live_top, default: &default }),
+        ["Continue Watching", "Recent channels", "Recently Added TV", "Recently Added Movies"],
+    );
+
+    // Case 2: /hubs interleaves multiple Movies and TV Shows shelves on server 0, plus an
+    // untouched second server whose natural /hubs order must stay intact.
+    let interleaved = [
+        src(0, "", HubState::Ready, Some(built(0, &[(10, "cw1")], vec![
+            shelf_in(0, 1, "Recently Added Movies", "movie.recentlyadded.1", &["m1"]),
+            shelf_in(0, 2, "Recently Added TV", "tv.recentlyadded.2", &["t1"]),
+            shelf_in(0, 1, "Recently Released Movies", "movie.recentlyreleased.1", &["m2"]),
+            shelf_in(0, 2, "Recently Aired TV", "tv.recentlyaired.2", &["t2"]),
+        ]))),
+        src(1, "friend", HubState::Ready, Some(built(1, &[], vec![
+            shelf_in(1, 8, "Friend TV", "tv.recentlyadded.8", &["ft1"]),
+            shelf_in(1, 7, "Friend Movies", "movie.recentlyadded.7", &["fm1"]),
+        ]))),
+    ];
+    let default2 = [lib(0, 1), lib(0, 2), lib(1, 7), lib(1, 8), HomeOrderEntry::LiveTv];
+    let live_under_movies2 = [lib(0, 1), HomeOrderEntry::LiveTv, lib(0, 2), lib(1, 7), lib(1, 8)];
+    assert_eq!(
+        with_live(&interleaved, HomeOrder::Moved { effective: &live_under_movies2, default: &default2 }),
+        [
+            "Continue Watching",
+            "Recently Added Movies",
+            "Recently Released Movies",
+            "Recent channels",
+            "Recently Added TV",
+            "Recently Aired TV",
+            "Friend TV",
+            "Friend Movies",
+        ],
+    );
 }

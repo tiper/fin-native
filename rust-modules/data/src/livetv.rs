@@ -74,13 +74,21 @@ pub struct LiveTvView<'a> {
     /// The seated profile's Recent channels, newest first, at most [`MAX_RECENT`]: lineup channels,
     /// so a remembered channel the lineup does not list is not here. Empty is a row to hide.
     pub recent: &'a [Channel],
+    /// [`Self::recent`] projected as shelf tiles for Home, kept synchronized with `recent`.
+    pub recent_tiles: &'a [Arc<PmsMovie>],
     revision: u32,
 }
 impl<'a> LiveTvView<'a> {
     pub fn revision(self) -> u32 { self.revision }
+    /// The sole server providing every channel in the lineup, or `None` when the lineup is empty
+    /// or spans more than one server.
+    pub fn single_server(self) -> Option<ServerId> {
+        let first = self.channels.first()?.sid;
+        (first != ServerId::UNSET && self.channels.iter().all(|ch| ch.sid == first)).then_some(first)
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(status: LiveTvStatus, channels: &'a [Channel], tiles: &'a [Arc<PmsMovie>], revision: u32) -> Self {
-        Self { status, channels, tiles, recent: &[], revision }
+        Self { status, channels, tiles, recent: &[], recent_tiles: &[], revision }
     }
     /// [`for_test`](Self::for_test) with a Recent row.
     #[cfg(any(test, feature = "test-support"))]
@@ -88,7 +96,14 @@ impl<'a> LiveTvView<'a> {
         self.recent = recent;
         self
     }
-    pub const LOADING: Self = Self { status: LiveTvStatus::Loading, channels: &[], tiles: &[], recent: &[], revision: 0 };
+    /// [`for_test_with_recent`](Self::for_test_with_recent) with matching Recent shelf tiles.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test_with_recent_tiles(mut self, recent: &'a [Channel], recent_tiles: &'a [Arc<PmsMovie>]) -> Self {
+        self.recent = recent;
+        self.recent_tiles = recent_tiles;
+        self
+    }
+    pub const LOADING: Self = Self { status: LiveTvStatus::Loading, channels: &[], tiles: &[], recent: &[], recent_tiles: &[], revision: 0 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,6 +294,7 @@ pub struct LiveTvState {
     /// The Recent mode the last seat input put the store in, and the row it resolves to (see [`recent`]).
     recent: Recent,
     recent_row: Vec<Channel>,
+    recent_tiles: Vec<Arc<PmsMovie>>,
     /// How far ahead the page shows ([`LiveTvCmd::Reach`]: the Guide's window and a step, or Browse's Later today, the end
     /// of the local day); `0` when it shows no more than the live window.
     reach: i64,
@@ -288,13 +304,13 @@ impl Default for LiveTvState {
     fn default() -> Self {
         Self { sources: Vec::new(), channels: Vec::new(), tiles: Vec::new(), status: LiveTvStatus::Loading,
             revision: 0, fanout: Default::default(), recent: Default::default(), recent_row: Vec::new(),
-            reach: 0, jobs: Vec::new() }
+            recent_tiles: Vec::new(), reach: 0, jobs: Vec::new() }
     }
 }
 impl LiveTvState {
     pub fn view(&self) -> LiveTvView<'_> {
         LiveTvView { status: self.status, channels: &self.channels, tiles: &self.tiles, recent: &self.recent_row,
-            revision: self.revision }
+            recent_tiles: &self.recent_tiles, revision: self.revision }
     }
     pub fn run(&mut self, cmd: LiveTvCmd, gate: &plx_machine::landgate::Gate, input: &LiveTvInput<'_>) -> bool {
         let reset = matches!(cmd, LiveTvCmd::Reset);
@@ -406,6 +422,7 @@ impl LiveTvState {
         let row = self.recent.row(seat, keys, &self.channels);
         if row.iter().copied().eq(self.recent_row.iter()) { return false; }
         self.recent_row = row.into_iter().cloned().collect();
+        self.recent_tiles = self.recent_row.iter().map(|c| Arc::new(channel_tile(c))).collect();
         self.revision = self.revision.wrapping_add(1);
         true
     }
@@ -421,6 +438,7 @@ impl LiveTvState {
         if channels == self.channels && status == self.status && recent.iter().copied().eq(self.recent_row.iter()) { return false; }
         let recent: Vec<Channel> = recent.into_iter().cloned().collect();
         self.tiles = channels.iter().map(|c| Arc::new(channel_tile(c))).collect();
+        self.recent_tiles = recent.iter().map(|c| Arc::new(channel_tile(c))).collect();
         self.recent_row = recent;
         self.channels = channels;
         self.status = status;
@@ -433,6 +451,7 @@ impl LiveTvState {
         self.tiles = channels.iter().map(|c| Arc::new(channel_tile(c))).collect();
         // A seated row is resolved by the next step, which holds the list and the roster it joins through.
         self.recent_row = self.recent.row(&RecentSeat::Unseated, &ClientKeys::default(), &channels).into_iter().cloned().collect();
+        self.recent_tiles = self.recent_row.iter().map(|c| Arc::new(channel_tile(c))).collect();
         self.channels = channels;
         self.revision = self.revision.wrapping_add(1);
     }

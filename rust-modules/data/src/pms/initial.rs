@@ -160,7 +160,7 @@ impl Initial {
             w.boolean(last.is_some());
             if let Some(last) = last { source_build(last, w); }
         }
-        let HomeCatalog { items, hubs, heroes } = catalog;
+        let HomeCatalog { items, hubs, heroes, live_tv_at: _ } = catalog;
         movies(items, w);
         w.u64(hubs.len() as u64);
         for h in hubs {

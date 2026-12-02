@@ -294,8 +294,9 @@ entries, index = evdev code, value = the scancode delivered in `wcode`):
 So the colour keys are **not a uniform family on this firmware**, and three of the four standard
 evdev codes are dead ends. That does not mean the buttons are undeliverable: LG's own private evdev
 range (402–615, which this table maps densely onto scancodes 300–506) is where every other remote
-button on this set already comes from — BACK is evdev 303, PLAY is 207, the channel rocker is
-402/403. Whatever the physical BLUE button emits is somewhere in that space, and **no table can say
+button on this set already comes from — BACK is evdev 303, PLAY is 207, and the Magic Remote's
+channel rocker on this set measured on 2026-11-30 as evdev 293/294 (`wcode` 480/481, beside the
+289–292 colour block; evdev 402/403 -> 300/301 stays bound alongside it). Whatever the physical BLUE button emits is somewhere in that space, and **no table can say
 which**: the table says what a code would translate to, never which code a button sends.
 
 **And the hardware settled it, the same day.** Pressing all four on the dev set with the log open

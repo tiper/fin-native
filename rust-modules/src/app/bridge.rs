@@ -97,10 +97,18 @@ struct BrowseContext {
     tenure: u64,
     settled: bool,
     profile_key: String,
+    live_tv_channels: usize,
+    live_tv_source: Option<plx_plex::plex::ServerId>,
 }
 
 impl BrowseContext {
-    fn capture(stores: &plx_data::stores::Stores) -> Self {
+    fn capture(stores: &plx_data::stores::Stores, feed_enabled: bool) -> Self {
+        let (live_tv_channels, live_tv_source) = if feed_enabled {
+            let live = stores.livetv_view();
+            (live.channels.len(), live.single_server())
+        } else {
+            (0, None)
+        };
         let tenure = plx_plex::plex::session::tenure();
         stores.browse.borrow().observe_pin_write();
         Self {
@@ -109,6 +117,8 @@ impl BrowseContext {
             tenure,
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: plx_plex::plex::session::current_profile_key(),
+            live_tv_channels,
+            live_tv_source,
         }
     }
 
@@ -116,6 +126,8 @@ impl BrowseContext {
         plx_data::browse::BrowseRosterInput { tenure: self.tenure,
             keys, session: &self.session, visible_generation: self.visible_generation,
             settled: self.settled, profile_key: &self.profile_key,
+            live_tv_channels: self.live_tv_channels,
+            live_tv_source: self.live_tv_source,
         }
     }
 }
@@ -291,11 +303,15 @@ impl plx_screens::registry::ScreenInputsLike for AppHost {
 
 impl HomeLike for AppHost {
     fn clock_facts<'a>(cx: &Cx<'a, Self>) -> Option<&'a plx_plex::plex::ClockFacts> { Some(cx.views.clock) }
+    fn home_livetv<'a>(cx: &Cx<'a, Self>) -> Option<plx_data::livetv::LiveTvView<'a>> {
+        cx.views.inputs.backends.feed.then_some(cx.views.livetv)
+    }
+    fn home_wall(cx: &Cx<'_, Self>) -> Option<plx_ui::fmt::Wall> { cx.views.wall }
     fn hubs<'a>(cx: &Cx<'a, Self>) -> plx_data::pms::HubsView<'a> {
-        if !cx.views.inputs.backends.feed { return cx.views.hubs; }
+        if !cx.views.inputs.backends.feed || !cx.views.directory.live_tv_pinned() { return cx.views.hubs; }
         let live = cx.views.livetv;
         cx.views.hubs.with_shelf(plx_data::livetv::LIVE_TV_HUB,
-            plx_os::i18n::msg::browse_home_live_tv(), live.tiles, live.revision())
+            plx_os::i18n::msg::browse_livetv_recent(), live.recent_tiles, live.revision())
     }
 }
 
@@ -650,8 +666,9 @@ pub(crate) struct BridgeRetained {
     huds_profile_seated: bool,
     /// What the last install or removal said, for the page, until it is opened again.
     huds_notice: Option<plx_data::hudpacks::Notice>,
+    media_delete: super::adapters::media_delete::MediaDeleteRunner,
+    deleted_media: Vec<plx_screens::registry::MediaDeleteRequest>,
     trace_save: Option<(MachineId, u64, plx_base::storage_worker::TypedTicket<plx_os::playback_trace::Status>)>,
-
     /// Host IO chosen at boot: production trigger reader, or an explicit neutral/scripted reader.
     metadata_alt_host: fn(plx_data::metadata::AltStandInReq, Option<&str>) -> plx_data::metadata::AltStandInAnswer,
     /// How many store jobs a pump had to start because their sender left them on a store's outbox
@@ -968,7 +985,7 @@ impl BridgeRetained {
         let mut directory = plx_data::stores::browse::DirectorySnapshot::default();
         let browse = stores.capture_browse(&mut directory, &plx_data::browse::BrowseRosterInput { tenure: plx_plex::plex::session::tenure(),
             keys: &Default::default(), session: &init.persisted,
-            visible_generation: 0, settled: false, profile_key: "",
+            visible_generation: 0, settled: false, profile_key: "", live_tv_channels: 0, live_tv_source: None,
         });
 
         let (mut runtime, mut retained) = Self::with_publications_and_stores(measure, now_us, shell, init, session_adapter, consent,
@@ -1067,7 +1084,8 @@ impl BridgeRetained {
             huds_profile_seated: false,
             huds_notice: None,
             trace_save: None,
-
+            media_delete: Default::default(),
+            deleted_media: Vec::new(),
             metadata_alt_host: crate::dev::scenarios::metadata_alt_stand_in,
             late_store_jobs: 0,
             client_keys: Default::default(),
@@ -1709,7 +1727,7 @@ impl Bridge<'_> {
             d.nav.tabs.strip_fallback = Some(match route {
                 AppArg::Search => plx_ui::widgets::TAB_KEY_SEARCH,
                 AppArg::Watchlist => plx_ui::widgets::TAB_KEY_WATCHLIST,
-                AppArg::LiveTv => plx_ui::widgets::TAB_KEY_LIVETV,
+                AppArg::LiveTv if live_tv => plx_ui::widgets::TAB_KEY_LIVETV,
                 _ => plx_screens::home::STRIP_HOME_ELEM,
             });
             if let Some(io) = &self.retained.home_io {
@@ -1811,6 +1829,14 @@ impl Bridge<'_> {
             next.servers = std::sync::Arc::new(self.retained.client_keys.iter().filter_map(|(sid, _)| self.retained.client_keys.facts(sid)
                 .map(|facts| (facts.machine_id.clone(), sid))).collect());
         }
+        let deletable = if next.settled && next.session.active_profile_is_admin()
+            && !next.session.account_token.is_empty() {
+            self.retained.client_keys.iter().filter_map(|(sid, key)| {
+                let owned = self.retained.client_keys.facts(sid).is_some_and(|f| f.described.is_some_and(|facts| facts.owned));
+                (owned && plx_plex::plex::serverinfo::facts_of(sid).allow_media_deletion).then_some((sid, key))
+            }).collect::<Vec<_>>()
+        } else { Vec::new() };
+        if *next.deletable != deletable { next.deletable = std::sync::Arc::new(deletable); }
         next.resolution_offered = plx_os::tv::device::ui_resolution_offered();
         if self.retained.screen_grant_key != Some(key) {
             let session = &grant_session;
@@ -2218,7 +2244,9 @@ impl Bridge<'_> {
     }
 
     pub(crate) fn livetv_available(&self) -> bool {
-        self.retained.screen_inputs.backends.feed && !self.livetv_view().channels.is_empty()
+        self.retained.screen_inputs.backends.feed
+            && !self.livetv_view().channels.is_empty()
+            && self.retained.directory.view().live_tv_pinned()
     }
 
     /// Capture the clients at the boundary and step the store with the frame's time and seat, then
@@ -2607,7 +2635,17 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
             self.stores.notify_settle_admission(&mut pass, &mut turn);
             self.stores.notify_finish_turn(&mut pass, turn, &input);
         }
-        let out = self.stores.notify_end(pass);
+        let mut out = self.stores.notify_end(pass);
+        // A successful local delete owes exactly the same per-server refresh as a server event.
+        // This also works when that server's event stream is unavailable.
+        for target in self.retained.deleted_media.drain(..) {
+            use plx_plex::plex::notify::{LibraryEntry, LibraryKind, LibraryState};
+            out.library.push(plx_data::stores::notify::NotifyLibrary { sid: target.sid, entries: vec![LibraryEntry {
+                item_id: if target.kind >= 2 && !target.show_rk.is_empty() { target.show_rk } else { target.rk },
+                kind: if target.kind == 0 { LibraryKind::Movie } else { LibraryKind::Show },
+                state: LibraryState::Deleted, section: None,
+            }] });
+        }
         self.stores.watchlist.observe_snapshot(self.store_runner.watchlist_snapshot(&self.retained.client_keys, &mut self.retained.watchlist_capture));
         let mut spent = self.stores.notify_map(&out, pages, shown, self.retained.directory.view(), &self.retained.client_keys);
         self.start_store_jobs_in(plx_data::stores::Stores::NOTIFY_FILLS);
@@ -2707,7 +2745,7 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
     /// and the registry is read AFTER, so a saved write is never paired with a session from before it.
     /// The two lines must not swap, and the `Arc` is never kept across Bridge calls.
     fn browse_session(&self) -> BrowseContext {
-        BrowseContext::capture(&self.stores)
+        BrowseContext::capture(&self.stores, self.retained.screen_inputs.backends.feed)
     }
 
     /// The profile the Session owner has seated, as the scope counter it allocated and published
@@ -3171,7 +3209,7 @@ impl Bridge<'_> {
                     if outcome.changed {
                         fx.invalidate(plx_machine::present::Provenance::Landing(to));
                         super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-                        let context = BrowseContext::capture(&self.stores);
+                        let context = BrowseContext::capture(&self.stores, self.retained.screen_inputs.backends.feed);
                         self.stores.browse.borrow_mut().capture_directory(&mut self.retained.directory, &context.input(&self.retained.client_keys));
                     }
                     return Self::carry(&mut self.retained.endpoint_carry, endpoints);
@@ -3187,7 +3225,7 @@ impl Bridge<'_> {
                 }
                 AppMsg::StoreWork(plx_data::stores::StoreWork::BrowseDiscovery) => {
                     super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-                    let context = BrowseContext::capture(&self.stores);
+                    let context = BrowseContext::capture(&self.stores, self.retained.screen_inputs.backends.feed);
                     self.stores.browse_controlled_discover(&context.input(&self.retained.client_keys));
                     Self::admit_home_jobs(&mut self.stores, &mut self.store_runner, io, StoreId::Browse);
                     return Handled::Yes;
@@ -3309,6 +3347,11 @@ impl Bridge<'_> {
         let observation = command_observer::Observation::begin(self, &command);
         let mut emitted = Vec::new();
         let outcome = match command.effect {
+                    Ok(ExternalAppFx::MediaDelete(request)) => {
+                        let mut out = Effects::new(&mut emitted, command.from, &mut d.present);
+                        self.execute_media_delete(command.from, request, &mut out);
+                        AppCommandOutcome::Completed
+                    }
                     Ok(ExternalAppFx::SessionEffect(effect)) => {
                         let mut out = Effects::new(&mut emitted, command.from, &mut d.present);
                         self.session_effect(effect, &mut out);
@@ -3550,7 +3593,6 @@ impl Rig<AppHost> for Bridge<'_> {
     fn app_fx(&mut self, from: MachineId, fx: InlineAppFx, _parts: &CxParts<u32>, out: &mut Effects<'_, AppHost>) {
         self.app_effect(from, fx, out);
     }
-
     fn app_command_done(&mut self, id: plx_machine::machine::AppCommandId, from: MachineId,
         outcome: plx_machine::machine::AppCommandOutcome) {
         if outcome != plx_machine::machine::AppCommandOutcome::Completed {
@@ -3635,6 +3677,50 @@ impl Bridge<'_> {
                     SubmitError::StartFailed => Failure::StartFailed,
                 })
             }
+        }
+    }
+
+    pub(crate) fn media_delete_poll(&mut self) -> Option<(MachineId, plx_screens::registry::MediaDeleteRequest, plx_plex::plex::DeleteResult)> {
+        let result = self.retained.media_delete.poll()?;
+        if result.2 == plx_plex::plex::DeleteResult::Deleted {
+            self.refresh_deleted_media_lists(result.1.sid);
+            self.retained.deleted_media.push(result.1.clone());
+        }
+        Some(result)
+    }
+
+    fn execute_media_delete(&mut self, from: MachineId, request: plx_screens::registry::MediaDeleteRequest,
+        out: &mut Effects<'_, AppHost>) {
+        let result = self.retained.media_delete.start(from, request);
+        out.push(Fx::Deliver(from, Delivery::Screen(ScreenEvent::App(AppMsg::MediaDelete(result)))));
+    }
+
+    /// A confirmed delete changes list membership. View-state read-back cannot remove missing
+    /// rows, so supersede retained list reads and reuse their ordinary server-backed open paths.
+    fn refresh_deleted_media_lists(&mut self, sid: plx_plex::plex::ServerId) {
+        use plx_data::stores::{search::SearchCmd, person::PersonCmd, collection::CollectionCmd};
+        let query = self.capture_search_publication().view().query().to_owned();
+        if !query.trim().is_empty() {
+            self.search_run(SearchCmd::Reset);
+            self.search_run(SearchCmd::SetQuery(query));
+        }
+        // Person and Search merge multiple servers. Reopening keeps their original subject and
+        // query while retiring every in-flight result that could still contain the deleted item.
+        if self.retained.pending_person_open.is_none() {
+            let person = self.stores.person_view().current().map(|p| PersonCmd::Open {
+                sid: p.sid, key: p.key.clone(), guid: p.guid.clone(), name: p.name.clone(), thumb: p.thumb.clone(),
+            });
+            if let Some(command) = person {
+                let owner = self.retained.person_owner;
+                self.person_run(PersonCmd::Reset);
+                self.person_run_from(owner, command);
+            }
+        }
+        let collection = self.stores.collection_view().current().filter(|c| c.id.sid == sid)
+            .map(|c| plx_data::collection::CollectionTarget { id: c.id.clone(), want: plx_data::collection::PAGE_SIZE });
+        if let Some(target) = collection {
+            self.collection_run(CollectionCmd::Reset);
+            self.collection_run(CollectionCmd::Open { target });
         }
     }
 
@@ -6199,6 +6285,59 @@ mod card_rest_route_tests;
 #[cfg(test)]
 #[path = "deep_shelves_route_tests.rs"]
 mod deep_shelves_route_tests;
+
+#[cfg(test)]
+mod media_delete_refresh_tests {
+    use plx_data::stores::{collection::CollectionCmd, person::PersonCmd, search::SearchCmd};
+
+    #[test]
+    fn confirmed_delete_retires_retained_list_membership_without_changing_the_subjects() {
+        let _serial = plx_base::testlock::serial();
+        let session = plx_plex::plex::session::TempSession::new("media-delete-refresh");
+        session.watching("synthetic-delete-refresh");
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("delete-refresh", "127.0.0.1", 9, "synthetic", "fixture");
+        let mut ownership = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = ownership.bridge();
+        let item = plx_data::pms::PmsMovie { sid, rk: "42".into(), title: "Disposable item".into(), ..Default::default() };
+        bridge.search_run(SearchCmd::SetQuery("disposable".into()));
+        bridge.stores.search.publish_shelves_for_test(vec![plx_data::search::Shelf {
+            epoch: 0, window: Default::default(), kind: plx_data::search::Kind::Movie,
+            items: vec![plx_data::search::Item::Media(item.clone())],
+        }]);
+        let query_epoch = bridge.stores.search.query_gen();
+        bridge.person_run(PersonCmd::Open { sid, key: "7".into(), guid: String::new(), name: "Actor".into(), thumb: String::new() });
+        bridge.stores.person.install_for_test(vec![item.clone()], Vec::new());
+        let id = plx_plex::plex::collections::CollectionRef::by_tag(sid, 1, 7, "Disposable collection");
+        bridge.collection_run(CollectionCmd::Open { target: plx_data::collection::CollectionTarget {
+            id: id.clone(), want: plx_data::collection::PAGE_SIZE,
+        }});
+        bridge.stores.collection.install_for_test(vec![item], plx_data::collection::CollectionStatus::Ready);
+        let generation = bridge.stores.collection.generation_for_test();
+
+        bridge.refresh_deleted_media_lists(sid);
+
+        assert_eq!(bridge.stores.search.query(), "disposable");
+        assert!(bridge.stores.search.query_gen() > query_epoch, "retire in-flight search results");
+        assert!(bridge.stores.search.held_keys().is_empty(), "a missing tile must not remain actionable");
+        assert_eq!(bridge.stores.search.state(), plx_data::search::State::Searching);
+        let person = bridge.stores.person_view();
+        assert_eq!(person.current().unwrap().key, "7");
+        assert!(person.current().unwrap().shelves.iter().all(|shelf| shelf.items.is_empty()));
+        let collection = bridge.stores.collection_view();
+        let current = collection.current().unwrap();
+        assert_eq!(current.id, id);
+        assert!(current.generation() > generation, "retire in-flight collection pages");
+        assert_eq!(current.loaded_rows().count(), 0);
+        assert_eq!(current.status, plx_data::collection::CollectionStatus::Loading);
+
+        let other = plx_plex::plex::register_for_test("other-delete-refresh", "127.0.0.1", 9, "synthetic", "fixture");
+        let generation = current.generation();
+        bridge.refresh_deleted_media_lists(other);
+        assert_eq!(bridge.stores.collection_view().current().unwrap().generation(), generation,
+            "another server's collection must remain intact");
+    }
+}
 
 #[cfg(test)]
 mod preference_effect_tests {

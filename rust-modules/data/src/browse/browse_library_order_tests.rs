@@ -118,9 +118,16 @@ fn the_published_server_table_lays_a_named_order_out_as_the_store_presents_it() 
     snapshot.capture_from(&mut state, &plx_plex::plex::ClientKeys::default());
     let view = snapshot.view();
     let slots = view.library_order_slots();
-    assert_eq!(slots.iter().map(|slot| slot.section).collect::<Vec<_>>(), state.default_section_order(), "the table in its server order");
+    let slot_sections: Vec<usize> = slots.iter().filter_map(|slot| match slot.target {
+        OrderTarget::Section(index) => Some(index),
+        OrderTarget::LiveTv => None,
+    }).collect();
+    assert_eq!(slot_sections, state.default_section_order(), "the table in its server order");
     assert_eq!(presented_sections_named(slots, &named), state.section_order());
-    let rows: Vec<usize> = view.library_order().iter().map(|row| row.section).collect();
+    let rows: Vec<usize> = view.library_order().iter().filter_map(|row| match row.target {
+        OrderTarget::Section(index) => Some(index),
+        OrderTarget::LiveTv => None,
+    }).collect();
     let favourites: Vec<usize> = presented_sections_named(slots, &named).into_iter().filter(|section| state.sections[*section].pinned).collect();
     assert_eq!(rows, favourites);
 }
@@ -443,4 +450,87 @@ fn a_share_with_no_handle_that_is_not_the_households_sorts_behind_the_household(
     for section in &mut state.sections { section.pinned = true; }
     assert_eq!(titles(&state, &state.default_section_order()), vec!["Movies", "Films"]);
     assert_eq!(state.section_of_kind(SecKind::Movie), Some(1), "the household's library, with nothing remembered");
+}
+
+#[test]
+fn live_tv_appears_last_in_order_and_can_be_toggled_and_reordered() {
+    let _g = plx_base::testlock::serial();
+    plx_plex::plex::reset_servers_for_test();
+    let home = plx_plex::plex::register_for_test("home", "127.0.0.1", 1, "t", "cid");
+    let nas = plx_plex::plex::register_for_test("nas", "127.0.0.1", 2, "t", "cid");
+    plx_plex::plex::describe_server(home, "home", "", plx_plex::plex::GrantEvidence::ours());
+    plx_plex::plex::describe_server(nas, "nas", "anna", plx_plex::plex::GrantEvidence::outside());
+    let mut keys = ClientKeys::default();
+    keys.refill_roster(
+        plx_plex::plex::current_server(), plx_plex::plex::server_roster_gen(),
+        plx_plex::plex::server_facts_gen(), plx_plex::plex::server_ids(),
+        plx_plex::plex::client_for, plx_plex::plex::server_facts, plx_plex::plex::server_probe_result,
+    );
+    let mut state = table(&[0]);
+    state.sources[0].sid = home;
+    state.sources[1].sid = nas;
+    state.sources[0].client_key = keys.key(home);
+    state.sources[1].client_key = keys.key(nas);
+    let session = signed_in();
+    state.sync_roster_owned(&BrowseRosterInput {
+        tenure: 0, keys: &keys, session: &session, visible_generation: 0,
+        settled: true, profile_key: "", live_tv_channels: 12, live_tv_source: Some(home),
+    });
+    assert!(state.live_tv_pinned);
+    assert_eq!(state.live_tv_source, Some(home));
+    assert_eq!(shown(&state), vec!["Movies", "Anime", "TV", plx_os::i18n::msg::browse_home_live_tv()]);
+    assert!(matches!(state.home_order(), crate::pms::HomeOrder::Natural));
+
+    // Move Live TV to the top: puts OrderState and HomeOrder into effect.
+    assert!(state.set_library_order_from(ids(&[
+        (plx_plex::plex::livetv::LIVE_TV_PIN_MACHINE, plx_plex::plex::livetv::LIVE_TV_PIN_KEY),
+        ("home", 4), ("home", 1), ("home", 5),
+    ]), &session));
+    assert_eq!(shown(&state), vec![plx_os::i18n::msg::browse_home_live_tv(), "Movies", "Anime", "TV"]);
+    assert_eq!(state.order_state(), OrderState::Recorded { in_effect: true });
+    assert!(matches!(state.home_order(), crate::pms::HomeOrder::Moved { .. }));
+
+    // Unfavourite Live TV: disappears from Library order and makes the move-only-LiveTV record not in effect.
+    state.apply_pins_from(&[], Some(false), &session);
+    assert!(!state.live_tv_pinned);
+    assert_eq!(shown(&state), vec!["Movies", "Anime", "TV"]);
+    assert_eq!(state.order_state(), OrderState::Recorded { in_effect: false });
+    assert!(matches!(state.home_order(), crate::pms::HomeOrder::Natural));
+
+    // When Live TV channels go absent and another library pin changes, the stored Live TV off-answer survives.
+    state.sync_roster_owned(&BrowseRosterInput {
+        tenure: 0, keys: &keys, session: &session, visible_generation: 0,
+        settled: true, profile_key: "", live_tv_channels: 0, live_tv_source: None,
+    });
+    state.apply_pins_from(&[(0, true)], None, &session);
+    state.sync_roster_owned(&BrowseRosterInput {
+        tenure: 0, keys: &keys, session: &session, visible_generation: 0,
+        settled: true, profile_key: "", live_tv_channels: 12, live_tv_source: Some(home),
+    });
+    assert!(!state.live_tv_pinned, "carry_forward kept the Live TV pin while channels were absent");
+    // A snapshot carries live_tv_source and changing it bumps source_list_gen.
+    let mut snap = super::view::DirectorySnapshot::default();
+    snap.capture_from(&mut state, &keys);
+    assert_eq!(snap.view().live_tv_source(), Some(home));
+    let gen_before = state.source_list_gen();
+    state.sync_roster_owned(&BrowseRosterInput {
+        tenure: 0, keys: &keys, session: &session, visible_generation: 0,
+        settled: true, profile_key: "", live_tv_channels: 12, live_tv_source: None,
+    });
+    assert_ne!(state.source_list_gen(), gen_before, "changing live_tv_source bumps source_list_gen");
+    snap.capture_from(&mut state, &keys);
+    assert_eq!(snap.view().live_tv_source(), None);
+
+    // Retiring another server while home keeps the same Live TV count preserves live_tv_channels,
+    // live_tv_source, and the saved Live TV off-pin in the same pass.
+    let mut only_home = plx_plex::plex::ClientKeys::default();
+    only_home.refill_roster(home, 1, 0, [home], plx_plex::plex::client_for, plx_plex::plex::server_facts, plx_plex::plex::server_probe_result);
+    state.sync_roster_owned(&BrowseRosterInput {
+        tenure: 0, keys: &only_home, session: &session, visible_generation: 0,
+        settled: true, profile_key: "", live_tv_channels: 12, live_tv_source: Some(home),
+    });
+    assert_eq!(state.live_tv_channels, 12);
+    assert_eq!(state.live_tv_source, Some(home));
+    assert!(!state.live_tv_pinned, "retire_adapter must not clobber an unfavourited Live TV pin");
+    plx_plex::plex::reset_servers_for_test();
 }

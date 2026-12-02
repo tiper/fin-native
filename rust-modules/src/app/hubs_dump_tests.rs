@@ -183,6 +183,8 @@ fn the_controlled_home_discovery_take_waits_for_a_request_it_owes_under_dump_mod
         visible_generation: plx_plex::plex::session::visible_generation(),
         settled: plx_plex::plex::session::peek_settled().is_some(),
         profile_key: &plx_plex::plex::session::current_profile_key(),
+        live_tv_channels: 0,
+        live_tv_source: None,
     };
     rig.stores.browse.borrow_mut().controlled_discover(&input);
     assert!(rig.stores.browse.borrow().has_jobs() && rig.stores.browse.borrow().discovery_owed(),

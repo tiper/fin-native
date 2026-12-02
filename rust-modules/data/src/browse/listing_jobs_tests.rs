@@ -758,6 +758,8 @@ fn a_failed_letters_read_keeps_the_rail_owed_and_is_retried_after_the_backoff() 
             keys: &browse.keys, session: &session,
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(), profile_key: &profile_key,
+            live_tv_channels: 0,
+            live_tv_source: None,
         };
         assert!(browse.state.pump_needs_work(&browse.adapter, &input), "the countdown must not stall on an idle loop");
 

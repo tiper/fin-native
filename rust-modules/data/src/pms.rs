@@ -354,6 +354,8 @@ struct HomeCatalog {
     items: Vec<Arc<PmsMovie>>,
     hubs: Vec<HubRow>,
     heroes: Vec<HeroSlot>,
+    #[serde(skip)]
+    live_tv_at: Option<usize>,
 }
 static EMPTY_HOME: LazyLock<Arc<HomeCatalog>> = LazyLock::new(|| Arc::new(HomeCatalog::default()));
 
@@ -889,7 +891,7 @@ impl<'a> HubsView<'a> {
         self.generation = self.generation.wrapping_add(revision);
         self.extra = None;
         if !items.is_empty() {
-            let at = self.data.hubs.iter().position(|h| h.hub_id == "home.continue").map_or(0, |i| i + 1);
+            let at = self.data.live_tv_at.unwrap_or(self.data.hubs.len()).min(self.data.hubs.len());
             self.extra = Some(ExtraShelf { at, id, title, items, revision });
         }
         self
@@ -1056,8 +1058,9 @@ fn edit_item_with_scope(
         return false; // the item is on no shelf (a Library-grid or Related item): nothing to redraw
     }
     let build = merge_with_scope(&state.srcs, scope);
+    let live_tv_at = live_tv_slot(&state.srcs, scope, &build.1);
     adopt_browse_scope(state, scope);
-    commit(state, build);
+    commit(state, build, live_tv_at);
     true
 }
 
@@ -1549,9 +1552,10 @@ fn ask_deck(state: &mut PmsState, adapter: &PmsAdapter, before: bool, mut pages:
             match moved {
                 Some(_) => {
                     let mut build = merge_with_scope(&srcs, scope);
+                    let live_tv_at = live_tv_slot(&srcs, scope, &build.1);
                     state.srcs = srcs;
                     preserve_heroes(state, &mut build);
-                    commit(state, build);
+                    commit(state, build, live_tv_at);
                     return endpoints;
                 }
                 None => { pages += 1; continue; }
@@ -1713,6 +1717,13 @@ fn carry_descriptors(old: &SourceBuild, new: &mut SourceBuild) {
     }
 }
 
+/// One entry in [`HomeOrder`]: a library section on a server, or Live TV.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HomeOrderEntry {
+    Library(ServerId, i64),
+    LiveTv,
+}
+
 /// **How the profile's Library order reaches Home**: one state, decided once where the directory is
 /// captured (`browse::view`), so Home never re-derives "is there an order" from an empty list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1720,14 +1731,14 @@ pub(crate) enum HomeOrder<L> {
     /// The server order (no record, or one that moves no library present now).
     #[default]
     Natural,
-    /// A record in effect: the favourites `(server, library)` in the order to show, and in the server's
+    /// A record in effect: the favourites `(server, library)` (and Live TV) in the order to show, and in the server's
     /// own default order — [`published_order`] compares them per source to leave a source whose
-    /// libraries were not reordered exactly as its `/hubs` listed it.
+    /// libraries were not reordered or split by Live TV exactly as its `/hubs` listed it.
     Moved { effective: L, default: L },
 }
 
-impl HomeOrder<Vec<(ServerId, i64)>> {
-    pub(crate) fn as_slices(&self) -> HomeOrder<&[(ServerId, i64)]> {
+impl<T> HomeOrder<Vec<T>> {
+    pub(crate) fn as_slices(&self) -> HomeOrder<&[T]> {
         match self {
             Self::Natural => HomeOrder::Natural,
             Self::Moved { effective, default } => HomeOrder::Moved { effective, default },
@@ -1761,9 +1772,10 @@ fn natural_order(srcs: &[Src], pins: &[(ServerId, i64, bool)]) -> Vec<(usize, us
 ///   row) or name one the order does not rank. A block moves whole;
 /// * a source's leading rows, before any block, stay with the source: they sit where its first
 ///   block does;
-/// * a source whose own libraries were not reordered keeps its natural row order; it takes the
-///   places its libraries hold in the order, in its own natural sequence. A source whose libraries
-///   were reordered has each block ranked by its library's place;
+/// * a source whose own libraries were not reordered and not split by Live TV keeps its natural row
+///   order; it takes the places its libraries hold in the order, in its own natural sequence. A
+///   source whose libraries were reordered or split by Live TV has each block ranked by its
+///   library's place;
 /// * a source none of whose libraries is ranked (its directory has not landed yet) holds its natural
 ///   place, right behind EVERYTHING the source before it shows (not behind its last shelf: a
 ///   reordered source's last shelf need not be its farthest), until its libraries rank it.
@@ -1777,14 +1789,31 @@ fn published_order(srcs: &[Src], scope: &BrowseScope) -> Vec<(usize, usize)> {
 
 /// Where each shelf sorts (`keys[source][shelf]`, smaller first; ties keep the natural order): the
 /// place its block holds in `effective`, plus one, so that 0 is "before every library".
-fn rank_keys(srcs: &[Src], effective: &[(ServerId, i64)], default: &[(ServerId, i64)]) -> Vec<Vec<usize>> {
+fn rank_keys(srcs: &[Src], effective: &[HomeOrderEntry], default: &[HomeOrderEntry]) -> Vec<Vec<usize>> {
+    let live_at = effective.iter().position(|entry| *entry == HomeOrderEntry::LiveTv);
     let mut behind = 0;
     srcs.iter().map(|source| {
         let Some(build) = source.last.as_ref() else { return Vec::new() };
-        let own = |list: &[(ServerId, i64)]| list.iter().filter(|(sid, _)| *sid == source.sid).map(|(_, key)| *key).collect::<Vec<_>>();
-        let reordered = own(effective) != own(default);
+        let own = |list: &[HomeOrderEntry]| list.iter().filter_map(|entry| match *entry {
+            HomeOrderEntry::Library(sid, key) if sid == source.sid => Some(key),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let live_splits = live_at.is_some_and(|at| {
+            let mut before = false;
+            let mut after = false;
+            for (pos, entry) in effective.iter().enumerate() {
+                if matches!(*entry, HomeOrderEntry::Library(sid, _) if sid == source.sid) {
+                    if pos < at { before = true; }
+                    if pos > at { after = true; }
+                }
+            }
+            before && after
+        });
+        let reordered = own(effective) != own(default) || live_splits;
         let places: Vec<Option<usize>> = build.shelves.iter().map(|shelf| {
-            shelf.library.resolve(&shelf.hub_id, &shelf.key).and_then(|library| effective.iter().position(|ranked| *ranked == (source.sid, library)))
+            shelf.library.resolve(&shelf.hub_id, &shelf.key).and_then(|library| {
+                effective.iter().position(|ranked| *ranked == HomeOrderEntry::Library(source.sid, library))
+            })
         }).collect();
         let mut slots: Vec<usize> = places.iter().flatten().copied().collect();
         slots.sort_unstable();
@@ -1802,6 +1831,19 @@ fn rank_keys(srcs: &[Src], effective: &[(ServerId, i64)], default: &[(ServerId, 
         behind = keys.iter().copied().max().map_or(before, |most| most.max(before));
         keys
     }).collect()
+}
+
+/// Where the Live TV extra shelf sits in `hubs` when a custom order is in effect (`None` = bottom).
+fn live_tv_slot(srcs: &[Src], scope: &BrowseScope, hubs: &[HubRow]) -> Option<usize> {
+    let HomeOrder::Moved { effective, default } = scope.order else { return None };
+    let live_place = effective.iter().position(|entry| *entry == HomeOrderEntry::LiveTv)?;
+    let live_key = live_place + 1;
+    let mut order = natural_order(srcs, scope.pins);
+    let keys = rank_keys(srcs, effective, default);
+    order.sort_by_key(|&(i, j)| keys[i][j]);
+    let deck = hubs.len().saturating_sub(order.len());
+    let before = order.iter().take_while(|&&(i, j)| keys[i][j] < live_key).count();
+    Some((deck + before).min(hubs.len()))
 }
 
 /// Whether `shelf` can give its cards up, and what it keeps to ask for them again. A row the pager
@@ -2096,10 +2138,11 @@ fn publish_staged(state: &mut PmsState, scope: &BrowseScope, home_top_visible: b
     }
     state.publish_memo = None;
     let build = (!matches!(change, Shift::None)).then(|| merge_held(&mut srcs, scope, state.hold).0);
+    let live_tv_at = build.as_ref().and_then(|b| live_tv_slot(&srcs, scope, &b.1));
     state.srcs = srcs;
     if let Some(mut build) = build {
         if home_top_visible { preserve_heroes(state, &mut build); }
-        commit(state, build);
+        commit(state, build, live_tv_at);
     }
 }
 
@@ -2120,10 +2163,11 @@ fn apply_hold(state: &mut PmsState, scope: &BrowseScope, lo: usize, hi: usize) -
     for source in &mut state.srcs { source.stalled.clear(); }
     let mut srcs = std::mem::take(&mut state.srcs);
     let (mut build, changed) = merge_held(&mut srcs, scope, state.hold);
+    let live_tv_at = live_tv_slot(&srcs, scope, &build.1);
     state.srcs = srcs;
     if changed {
         preserve_heroes(state, &mut build);
-        commit(state, build);
+        commit(state, build, live_tv_at);
     }
     true
 }
@@ -2458,8 +2502,8 @@ pub fn allot(budget: usize, want: &[usize]) -> Vec<usize> {
 ///    in the server's own `/hubs` order. **Unless the profile's Library order is in effect**
 ///    ([`BrowseScope::order`], [`HomeOrder::Moved`]): Home is then that natural order with the
 ///    libraries the order moved relocated ([`published_order`] has the rules: a library-less shelf
-///    stays behind the shelf before it in its own source, a source whose libraries were not reordered
-///    keeps its `/hubs` order, a source with no ranked library holds its natural place), so a
+///    stays behind the shelf before it in its own source, a source whose libraries were not
+///    reordered or split by Live TV keeps its `/hubs` order, a source with no ranked library holds its natural place), so a
 ///    share's shelf can sit between the owner's own. The hero pool is built in the server order either
 ///    way.
 ///
@@ -3206,7 +3250,8 @@ struct BrowseScope<'a> {
     verdicts: &'a [(ServerId, crate::browse::SourceVerdict)],
     /// The profile's Library order as Home reads it ([`HomeOrder`]); [`HomeOrder::Natural`] for the
     /// server order (and always for a fixture), which leaves Home exactly as it was.
-    order: HomeOrder<&'a [(ServerId, i64)]>,
+    order: HomeOrder<&'a [HomeOrderEntry]>,
+    live_tv_pinned: bool,
     /// Borrowed from the host's one buffer ([`BrowseScope::retained`]), so an idle per-frame step
     /// allocates nothing for it; a standalone fixture owns the keys it read.
     clients: std::borrow::Cow<'a, ClientKeys>,
@@ -3217,7 +3262,7 @@ impl<'a> BrowseScope<'a> {
     /// code only: a production step is handed them ([`BrowseScope::retained`]).
     #[cfg(any(test, feature = "test-support"))]
     fn standalone() -> Self {
-        Self { sections_gen: 0, pins: &[], verdicts: &[], order: HomeOrder::Natural, clients: std::borrow::Cow::Owned(registry_keys_for_test()) }
+        Self { sections_gen: 0, pins: &[], verdicts: &[], order: HomeOrder::Natural, live_tv_pinned: true, clients: std::borrow::Cow::Owned(registry_keys_for_test()) }
     }
 
     fn retained(directory: crate::stores::browse::DirectoryView<'a>, clients: &'a ClientKeys) -> Self {
@@ -3226,6 +3271,7 @@ impl<'a> BrowseScope<'a> {
             pins: directory.favorite_sections(),
             verdicts: directory.source_verdicts(),
             order: directory.home_order(),
+            live_tv_pinned: directory.live_tv_pinned(),
             clients: std::borrow::Cow::Borrowed(clients),
         }
     }
@@ -3248,8 +3294,13 @@ impl<'a> BrowseScope<'a> {
             fold(&sid.raw().to_le_bytes());
             fold(&[verdict.household as u8, verdict.has_handle as u8]);
         }
+        if !self.live_tv_pinned {
+            fold(&[0x4c]);
+        }
         // An empty pin table carries no new Home membership, even when discovery advances.
-        if self.pins.is_empty() { return if self.verdicts.is_empty() { 0 } else { hash }; }
+        if self.pins.is_empty() {
+            return if self.verdicts.is_empty() && self.live_tv_pinned && matches!(self.order, HomeOrder::Natural) { 0 } else { hash };
+        }
         fold(&self.sections_gen.to_le_bytes());
         fold(&(self.pins.len() as u64).to_le_bytes());
         for (sid, section, pinned) in self.pins {
@@ -3257,6 +3308,7 @@ impl<'a> BrowseScope<'a> {
             fold(&section.to_le_bytes());
             fold(&[*pinned as u8]);
         }
+        fold(&[self.live_tv_pinned as u8]);
         // A moved Library order is a moved Home even when no pin or generation moved with it.
         match self.order {
             HomeOrder::Natural => fold(&[0]),
@@ -3264,9 +3316,15 @@ impl<'a> BrowseScope<'a> {
                 fold(&[1]);
                 for list in [effective, default] {
                     fold(&(list.len() as u64).to_le_bytes());
-                    for (sid, section) in list {
-                        fold(&sid.raw().to_le_bytes());
-                        fold(&section.to_le_bytes());
+                    for entry in list {
+                        match *entry {
+                            HomeOrderEntry::Library(sid, section) => {
+                                fold(&[0]);
+                                fold(&sid.raw().to_le_bytes());
+                                fold(&section.to_le_bytes());
+                            }
+                            HomeOrderEntry::LiveTv => fold(&[1]),
+                        }
                     }
                 }
             }
@@ -3476,7 +3534,8 @@ fn sync_roster_with_scope(state: &mut PmsState, scope: &BrowseScope) {
     state.srcs = out;
     if dropped || restamped || scope_moved {
         let (build, _) = merge_held(&mut state.srcs, scope, state.hold);
-        commit(state, build);
+        let live_tv_at = live_tv_slot(&state.srcs, scope, &build.1);
+        commit(state, build, live_tv_at);
     }
 }
 
@@ -3498,10 +3557,10 @@ fn sync_roster_with_scope(state: &mut PmsState, scope: &BrowseScope) {
 ///
 /// MAIN THREAD, and callers release the [`SRCS`] guard first: the re-selection re-enters this
 /// module ([`index_of_rk`]) to walk the catalog just replaced.
-fn commit(state: &mut PmsState, build: HubBuild) -> c_int {
+fn commit(state: &mut PmsState, build: HubBuild, live_tv_at: Option<usize>) -> c_int {
     let (new_cat, new_hubs, new_pool) = build;
     let n = new_cat.len();
-    state.published = Some(Arc::new(HomeCatalog { items: new_cat, hubs: new_hubs, heroes: new_pool }));
+    state.published = Some(Arc::new(HomeCatalog { items: new_cat, hubs: new_hubs, heroes: new_pool, live_tv_at }));
     state.catalog_gen = state.catalog_gen.wrapping_add(1);
 
     n as c_int
@@ -4124,13 +4183,16 @@ fn step_landings_with_scope(state: &mut PmsState, adapter: &PmsAdapter, dt: Opti
     // predict which changes matter.
     let scope_moved = browse_scope_moved(state, scope);
     if dirty || scope_moved { settle_deck(&mut srcs, refreshed); }
-    let build = (dirty || scope_moved).then(|| {
+    let (build, live_tv_at) = if dirty || scope_moved {
         let t0 = crate::instruments::start();
         let (mut build, _) = merge_held(&mut srcs, scope, state.hold);
         if paged && !refreshed && !scope_moved { preserve_heroes(state, &mut build); }
+        let live_tv_at = live_tv_slot(&srcs, scope, &build.1);
         let took = crate::instruments::elapsed(t0);
-        (build, took)
-    });
+        (Some((build, took)), live_tv_at)
+    } else {
+        (None, None)
+    };
     state.srcs = srcs;
     if any_landed {
         // A landing that COMMITS repaints from inside `commit`; this is the one that does not —
@@ -4140,7 +4202,7 @@ fn step_landings_with_scope(state: &mut PmsState, adapter: &PmsAdapter, dt: Opti
     }
     if let Some((build, took)) = build {
         let bytes = catalog_bytes(&build.0);
-        let n = commit(state, build);
+        let n = commit(state, build, live_tv_at);
         // The harness (`tests/mock_fps.py`) reads the first two numbers; new fields go AFTER them.
         plx_base::eventlog::log(&format!(
             "hubs: landed — {n} items, {} shelves (merge {} us, catalog ~{} KB)",
@@ -4253,11 +4315,12 @@ pub fn seed_two_library_home_for_test(
     });
     let sources = vec![source];
     let build = merge_with_scope(&sources, &scope);
+    let live_tv_at = live_tv_slot(&sources, &scope, &build.1);
     state.srcs = sources;
     remember_roster(state, &scope);
     state.seen_facts = facts_key(&scope);
     adopt_browse_scope(state, &scope);
-    commit(state, build);
+    commit(state, build, live_tv_at);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -4280,6 +4343,7 @@ fn seed_with_scope_for_test(state: &mut PmsState, adapter: &Arc<PmsAdapter>, sid
     }
     let srcs = vec![s];
     let build = merge_with_scope(&srcs, scope);
+    let live_tv_at = live_tv_slot(&srcs, scope, &build.1);
     state.srcs = srcs;
     // Leave `sync_roster` believing this exact scope is up to date. For a standalone fixture that
     // preserves the synthetic source against an empty registry; for an owner-bound fixture it
@@ -4287,7 +4351,7 @@ fn seed_with_scope_for_test(state: &mut PmsState, adapter: &Arc<PmsAdapter>, sid
     // of the fingerprint matter, or the facts epoch alone reads as a change and rebuilds anyway.
     remember_roster(state, scope);
     state.seen_facts = facts_key(&scope);
-    commit(state, build);
+    commit(state, build, live_tv_at);
 }
 
 /// Drop everything and re-arm the fetch — the identity-change twin of `BrowseCmd::Reset`, called
@@ -4325,7 +4389,7 @@ fn reset_with_scope(state: &mut PmsState, adapter: &Arc<PmsAdapter>, scope: &Bro
     // strings out from under a `hub_title` borrow held across that pump, which is how the test suite
     // read freed memory whenever another module's `browse::reset` ran in between.
     adopt_browse_scope(state, scope);
-    commit(state, (Vec::new(), Vec::new(), Vec::new()));
+    commit(state, (Vec::new(), Vec::new(), Vec::new()), None);
 }
 // ---------------------------------------------------------------------------------------
 #[cfg(any(test, feature = "test-support"))]
@@ -4350,7 +4414,7 @@ pub fn reverse_test_shelves(state: &mut PmsState) {
         }
     }
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// Test hook: every shelf's last card moves to its head, so each other card sits one place later
@@ -4364,7 +4428,7 @@ pub fn rotate_test_shelves_right(state: &mut PmsState) {
         }
     }
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -4378,7 +4442,7 @@ pub fn seed_grid_for_test(state: &mut PmsState, adapter: &Arc<PmsAdapter>, rows:
         shelf
     }).collect();
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// [`seed_grid_for_test`] as the ring publishes it: `rows` pageable rows of `items` cards, the rows
@@ -4407,7 +4471,7 @@ pub fn seed_ring_for_test(state: &mut PmsState, adapter: &Arc<PmsAdapter>, rows:
     let mut srcs = std::mem::take(&mut state.srcs);
     let (build, _) = merge_held(&mut srcs, &scope, hold);
     state.srcs = srcs;
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// Test hook: the store's half of `HubsCmd::Hold` (the band moves, the rows that left it give their
@@ -4450,7 +4514,7 @@ pub fn land_ring_rows_for_test(state: &mut PmsState, items: usize, salt: &dyn Fn
         let (mut build, _) = merge_held(&mut srcs, &scope, state.hold);
         state.srcs = srcs;
         preserve_heroes(state, &mut build);
-        commit(state, build);
+        commit(state, build, None);
     } else {
         state.srcs = srcs;
     }
@@ -4486,7 +4550,7 @@ pub fn land_kept_rows_for_test(state: &mut PmsState) -> bool {
         let (mut build, _) = merge_held(&mut srcs, &scope, state.hold);
         state.srcs = srcs;
         preserve_heroes(state, &mut build);
-        commit(state, build);
+        commit(state, build, None);
     } else {
         state.srcs = srcs;
     }
@@ -4513,7 +4577,41 @@ pub fn seed_named_hubs_for_test(
         shelf
     }).collect();
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
+}
+
+/// Directory-scoped [`seed_named_hubs_for_test`] whose rows belong to `sid` and each carries its
+/// own `(hubIdentifier, key, title, section_id)`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seed_named_hubs_for_directory_test(
+    state: &mut PmsState,
+    adapter: &Arc<PmsAdapter>,
+    sid: ServerId,
+    items: usize,
+    rows: &[(&str, &str, &str, i64)],
+    directory: crate::stores::browse::DirectoryView<'_>,
+) {
+    plx_base::testlock::assert_held("the pms hub catalog (seed_named_hubs_for_directory_test)");
+    seed_for_directory_test(state, adapter, sid, items, HubState::Ready, directory);
+    let source = state.srcs[0].last.as_mut().unwrap();
+    source.shelves = rows.iter().map(|(hub_id, key, title, sec)| {
+        let mut shelf = build_test(items).shelves.remove(0);
+        shelf.hub_id = (*hub_id).into();
+        shelf.key = (*key).into();
+        shelf.title = (*title).into();
+        for item in &mut shelf.items {
+            let m = Arc::make_mut(item);
+            m.sid = sid;
+            m.sec = *sec;
+        }
+        shelf.library = ShelfLibrary::projected(&shelf.hub_id, &shelf.key, &shelf.items);
+        shelf
+    }).collect();
+    let keys = registry_keys_for_test();
+    let scope = BrowseScope::retained(directory, &keys);
+    let build = merge_with_scope(&state.srcs, &scope);
+    let live_tv_at = live_tv_slot(&state.srcs, &scope, &build.1);
+    commit(state, build, live_tv_at);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -4527,7 +4625,7 @@ pub fn seed_recent_window_for_test(state: &mut PmsState, adapter: &Arc<PmsAdapte
     shelf.more = more;
     for (i, item) in shelf.items.iter_mut().enumerate() { Arc::make_mut(item).rk = (offset + i + 1).to_string(); }
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// Give every card of the first shelf its own `UltraBlurColors` envelope (`blur_of(index)`), so a
@@ -4541,7 +4639,7 @@ pub fn blur_first_shelf_for_test(state: &mut PmsState, blur_of: impl Fn(usize) -
         m.has_blur = true;
     }
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// Rewrite the first shelf's cards with `edit` and publish the result the way a REFRESHED landing
@@ -4554,7 +4652,7 @@ pub fn edit_first_shelf_for_test(state: &mut PmsState, edit: impl FnOnce(&mut Ve
     edit(&mut shelf.items);
     shelf.positions = (0..shelf.items.len()).collect();
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// A Home whose only row is a Continue Watching deck of `items` cards with `more` behind them.
@@ -4579,7 +4677,7 @@ pub fn seed_continue_window_for_test(state: &mut PmsState, adapter: &Arc<PmsAdap
     let scope = BrowseScope::standalone();
     remember_roster(state, &scope);
     state.seen_facts = facts_key(&scope);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// Test hook: ONE server's Continue Watching answer lands on the store the way a whole-source answer
@@ -4616,7 +4714,7 @@ pub fn land_deck_lane_for_test(state: &mut PmsState, adapter: &Arc<PmsAdapter>, 
     state.srcs = srcs;
     remember_roster(state, &scope);
     state.seen_facts = facts_key(&scope);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -4626,7 +4724,7 @@ pub fn reverse_test_hubs(state: &mut PmsState) {
         if let Some(build) = source.last.as_mut() { build.shelves.reverse(); }
     }
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -4646,7 +4744,7 @@ pub fn remove_test_item(state: &mut PmsState, rk: &str) {
         }
     }
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// Test hook: turn the shelf item `rk` into a collection, which the item menu has nothing to offer
@@ -4664,7 +4762,7 @@ pub fn retag_test_item_as_collection(state: &mut PmsState, rk: &str) {
         }
     }
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// Test hook: rewrite every shelf item `rk` in place (it may change its own rating key, kind, show
@@ -4682,7 +4780,7 @@ pub fn edit_test_item(state: &mut PmsState, rk: &str, edit: &dyn Fn(&mut PmsMovi
         }
     }
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// Test hook: the Home a real library has: `items` Continue Watching EPISODES, each of its own show
@@ -4712,7 +4810,7 @@ pub fn seed_deck_home_for_test(state: &mut PmsState, adapter: &Arc<PmsAdapter>, 
     settle_deck(&mut srcs, true);
     let build = merge_with_scope(&srcs, &BrowseScope::standalone());
     state.srcs = srcs;
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// Test hook: Home as ONE server's `/hubs` answer makes it, projected the way the refresh projects it
@@ -4732,7 +4830,7 @@ pub fn seed_hubs_response_for_test(state: &mut PmsState, adapter: &Arc<PmsAdapte
     let srcs = vec![source];
     let build = merge_with_scope(&srcs, &BrowseScope::standalone());
     state.srcs = srcs;
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// Test hook: what a quiet read of the first source brought, without the read: its answer is its
@@ -4768,7 +4866,7 @@ pub fn promote_test_item(state: &mut PmsState, rk: &str) {
         }
     }
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 /// Test hook: the server offset every shelf's window now starts at (a window that slid under the
@@ -4785,7 +4883,7 @@ pub fn slide_test_window(state: &mut PmsState, offset: usize) {
         }
     }
     let build = merge(&state.srcs);
-    commit(state, build);
+    commit(state, build, None);
 }
 
 #[cfg(test)]

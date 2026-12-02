@@ -42,5 +42,8 @@
   "browse.jf.because_you_watched": "Porque viste {title}",
   "browse.jf.because_you_like": "Porque te gusta {title}",
   "browse.jf.directed_by": "Dirigida por {name}",
-  "browse.jf.starring": "Con {name}"
+  "browse.jf.starring": "Con {name}",
+  "browse.delete.leaf": "Elimina del servidor Jellyfin el elemento y todas sus versiones. Esta acción no se puede deshacer.",
+  "browse.delete.season": "Elimina del servidor Jellyfin todos los episodios y versiones de esta temporada. Esta acción no se puede deshacer.",
+  "browse.delete.show": "Elimina del servidor Jellyfin todas las temporadas, episodios y versiones de esta serie. Esta acción no se puede deshacer."
 }

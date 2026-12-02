@@ -42,5 +42,8 @@
   "browse.jf.because_you_watched": "Perquè has vist {title}",
   "browse.jf.because_you_like": "Perquè t'agrada {title}",
   "browse.jf.directed_by": "Dirigida per {name}",
-  "browse.jf.starring": "Amb {name}"
+  "browse.jf.starring": "Amb {name}",
+  "browse.delete.leaf": "Suprimeix l'element i totes les versions dels fitxers del servidor Jellyfin. Aquesta acció no es pot desfer.",
+  "browse.delete.season": "Suprimeix tots els episodis i les versions dels fitxers d'aquesta temporada del servidor Jellyfin. Aquesta acció no es pot desfer.",
+  "browse.delete.show": "Suprimeix totes les temporades, els episodis i les versions dels fitxers d'aquesta sèrie del servidor Jellyfin. Aquesta acció no es pot desfer."
 }

@@ -42,5 +42,8 @@
   "browse.jf.because_you_watched": "Jer ste gledali {title}",
   "browse.jf.because_you_like": "Jer vam se sviđa {title}",
   "browse.jf.directed_by": "Redatelj: {name}",
-  "browse.jf.starring": "Glume: {name}"
+  "browse.jf.starring": "Glume: {name}",
+  "browse.delete.leaf": "Time se s Jellyfin poslužitelja brišu ova stavka i sve verzije njezinih datoteka. Brisanje se ne može poništiti.",
+  "browse.delete.season": "Time se s Jellyfin poslužitelja brišu sve epizode ove sezone i sve verzije njihovih datoteka. Brisanje se ne može poništiti.",
+  "browse.delete.show": "Time se s Jellyfin poslužitelja brišu sve sezone i epizode ove serije te sve verzije njihovih datoteka. Brisanje se ne može poništiti."
 }
