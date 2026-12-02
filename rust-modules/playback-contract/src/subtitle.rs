@@ -174,6 +174,7 @@ pub trait SideReaderJobPort: Sync {
         clock: &dyn Fn() -> (i64, i64),
         retention: &dyn Fn() -> CaptionRetention,
         on_exact_delta: &dyn Fn(i64),
+        on_cue_span: &dyn Fn(i64),
     ) -> RunEnd;
     /// The viewer's subtitle selection (`-1` = off).
     fn desired_sub_idx(&self) -> i32;

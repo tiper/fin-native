@@ -288,17 +288,21 @@ const OPEN_SET_SLACK_NS: i64 = 2_000_000_000;
 pub(super) struct Delivery {
     /// The held set, already shifted onto the remux clock.
     held: Option<SubCue<'static>>,
+    /// When the image set last read went up, until a later set or a CLEAR says how long it stayed.
+    open_since: Option<i64>,
 }
 
 impl Delivery {
     pub(super) fn new() -> Self {
-        Delivery { held: None }
+        Delivery { held: None, open_since: None }
     }
 
-    /// Deliver one cue stamped in Part time. `clock_ns` is [`judged_clock`].
-    pub(super) fn deliver(&mut self, cue: SubCue<'_>, delta_ns: i64, clock_ns: i64, generation: u64, retention: CaptionRetention) {
+    /// Deliver one cue stamped in Part time. `clock_ns` is [`judged_clock`]. Returns how long the image
+    /// set this cue closed had stayed on screen, when it closes one.
+    pub(super) fn deliver(&mut self, cue: SubCue<'_>, delta_ns: i64, clock_ns: i64, generation: u64, retention: CaptionRetention) -> Option<i64> {
         match cue.shifted(-delta_ns) {
             SubCue::BitmapSet { track, pts, cw, ch, rects, total_rects } => {
+                let span = self.open_since.replace(pts).map(|start| pts.saturating_sub(start));
                 self.settle(pts, clock_ns, generation, retention);
                 let set = SubCue::BitmapSet { track, pts, cw, ch, rects, total_rects };
                 if pts > clock_ns {
@@ -306,12 +310,18 @@ impl Delivery {
                 } else {
                     self.held = Some(set);
                 }
+                span
             }
             SubCue::BitmapClear { track, pts } => {
+                let span = self.open_since.take().map(|start| pts.saturating_sub(start));
                 self.settle(pts, clock_ns, generation, retention);
                 SubCue::BitmapClear { track, pts }.push(generation, retention);
+                span
             }
-            other => other.push(generation, retention),
+            other => {
+                other.push(generation, retention);
+                None
+            }
         }
     }
 
@@ -374,7 +384,8 @@ fn measured_delta(matched: Option<i64>, k_le: Option<i64>, anchor_pts_ns: i64, c
 /// simply ends idles until the stop.
 ///
 /// `playpos` is the remux playhead, `clock` its `(pts_shift, disp_base)`, and
-/// `on_exact_delta` publishes only a byte-exact keyframe match to the caller. A
+/// `on_exact_delta` publishes only a byte-exact keyframe match to the caller, and `on_cue_span` how
+/// long an image set stayed on screen (what a later reopen's look-back has to cover). A
 /// [`ReadCfg::clock_only`] pass returns [`RunEnd::Measured`] after the keyframe scan (or at once if
 /// handed a delta) instead of decoding anything. Never panics on bad input: every FFmpeg value is
 /// checked before use.
@@ -388,6 +399,7 @@ pub(crate) fn read_once(
     clock: &dyn Fn() -> (i64, i64),
     retention: &dyn Fn() -> CaptionRetention,
     on_exact_delta: &dyn Fn(i64),
+    on_cue_span: &dyn Fn(i64),
 ) -> RunEnd {
     let (mut job, tracks, generation) = match open_side(cfg, stop) {
         Ok(v) => v,
@@ -439,7 +451,9 @@ pub(crate) fn read_once(
             Err(()) => return if stop.is_set() { RunEnd::Stopped } else { RunEnd::Failed },
         };
         if let Some(raw) = packet.cue {
-            delivery.deliver(tracks.decode(raw), delta_ns, judged(), generation, retention());
+            if let Some(span) = delivery.deliver(tracks.decode(raw), delta_ns, judged(), generation, retention()) {
+                on_cue_span(span);
+            }
         }
         if let Some(t) = packet.time_ns {
             delivery.advance(t.saturating_sub(delta_ns), judged(), generation, retention());
@@ -475,6 +489,21 @@ mod tests {
 
     fn retention(playhead_ns: i64) -> CaptionRetention {
         CaptionRetention { playhead_ns: Some(playhead_ns), seek_target_ns: None }
+    }
+
+    /// A set's time on screen is reported when the CLEAR or the next set closes it, and never for
+    /// a CLEAR with nothing open (a scan that begins mid-set).
+    #[test]
+    fn a_closed_image_set_reports_how_long_it_stayed_on_screen() {
+        let _g = plx_base::testlock::serial();
+        SHARED.sub_bitmaps.lock().unwrap().clear();
+        let mut d = Delivery::new();
+        let r = retention(0);
+        assert_eq!(d.deliver(clear(0, 90 * S), DELTA, 0, 1, r), None, "nothing was open");
+        assert_eq!(d.deliver(set(0, 100 * S), DELTA, 0, 1, r), None);
+        assert_eq!(d.deliver(clear(0, 106 * S), DELTA, 0, 1, r), Some(6 * S));
+        assert_eq!(d.deliver(set(0, 110 * S), DELTA, 0, 1, r), None);
+        assert_eq!(d.deliver(set(0, 112 * S), DELTA, 0, 1, r), Some(2 * S), "the next set closes it");
     }
 
     /// The key (display-clock start) of the set the renderer would draw at `playhead`.
@@ -804,6 +833,7 @@ mod tests {
                     &|| (0, 1_000_000_000),
                     &|| retention(0),
                     &|ns| exact_delta.store(ns, Ordering::Release),
+                    &|_| {},
                 );
                 (end, delta)
             })
@@ -849,6 +879,7 @@ mod tests {
             &|| (0, 1_000_000_000),
             &|| retention(0),
             &|ns| exact_delta.store(ns, Ordering::Release),
+            &|_| {},
         );
         assert_eq!(clock_end, RunEnd::Measured, "a clock-only pass ends after its scan");
         assert_eq!(clock_delta, Some(1_000_000_000), "the same mapping the track reader measured");
