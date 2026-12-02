@@ -160,6 +160,61 @@ mod tests {
         assert_eq!(alpha(&menu), whole, "and the card stays under the result too");
     }
 
+    /// **Cancel closes the hero's … with the alert, not after it.** The alert stands in the glass's
+    /// place, so the `…` is whole under it as a card is; Cancel dismisses the surface, and the glass
+    /// drains on the frames the alert fades on, its dim with it. Red while the alert took every
+    /// event: the glass never heard the close or a tick, so its dim stood at full until the surface
+    /// was retired, and the Detail page brightened by a third and its `…` came back on that one frame.
+    #[test]
+    fn cancel_drains_the_hero_menu_with_the_alert() {
+        let _guard = plx_base::testlock::serial();
+        let mut menu = ItemMenuScreen::new(EntryId(7), hero_arg(Vec::new()));
+        let step = |menu: &mut ItemMenuScreen, ev: &ScreenEvent<HostFixture>| with_cx(|cx| {
+            let mut out = Vec::new();
+            let mut present = plx_machine::present::Present::new();
+            let mut fx = Effects::new(&mut out, MachineId::Instance(InstanceId(8)), &mut present);
+            <ItemMenuScreen as Machine<HostFixture>>::step(menu, ev, cx, &mut fx);
+        });
+        let dim = |menu: &ItemMenuScreen| {
+            let scrim = Screen::<HostFixture>::scrim(menu);
+            scrim.alpha * scrim.ramp.unwrap_or(1.0)
+        };
+        let alpha = |menu: &ItemMenuScreen| Screen::<HostFixture>::opener_alpha(menu);
+        let handed = |menu: &ItemMenuScreen| Screen::<HostFixture>::handed_back(menu);
+        step(&mut menu, &ScreenEvent::Mount);
+        let mut ms = 0;
+        tick(&mut menu, &mut ms, 90);
+        assert_eq!(alpha(&menu), 0.0, "the glass stands over its button");
+        let standing = dim(&menu);
+        assert!(standing > 0.0);
+        menu.deletion.request = Some(MediaDeleteRequest { sid: plx_plex::plex::ServerId::UNSET,
+            rk: "42".into(), kind: 0, show_rk: String::new(), profile: 7,
+            key: plx_plex::plex::ClientKey { instance: 1, token: 2, grant: 3 } });
+        menu.deletion.title = "Disposable movie".into();
+        menu.deletion.open();
+        tick(&mut menu, &mut ms, 60);
+        assert!(menu.deletion.alert.settled());
+        assert_eq!(alpha(&menu), 1.0, "the button is whole under the alert, as a card is");
+        assert!((dim(&menu) - standing).abs() < 1e-6, "the menu's dim stands under the alert");
+        // Cancel: the alert fades and the surface is dismissed (the dispatcher delivers `Closing`).
+        step(&mut menu, &ScreenEvent::PressCommit(PressId(0)));
+        assert!(menu.deletion.visible() && !menu.deletion.alert.is_open());
+        step(&mut menu, &ScreenEvent::Closing);
+        let mut gone = None;
+        for frame in 0..120 {
+            tick(&mut menu, &mut ms, 1);
+            assert!(!handed(&menu) || !menu.deletion.visible(), "frame {frame}: the surface is retired under the alert");
+            if gone.is_none() && !menu.deletion.visible() {
+                gone = Some(dim(&menu));
+            }
+            if handed(&menu) { break; }
+        }
+        let left = gone.expect("the alert faded");
+        assert!(left < 0.01 * standing, "the menu's dim drained with the alert ({left} of {standing})");
+        assert!(handed(&menu), "the glass handed its button back");
+        assert_eq!(alpha(&menu), 1.0);
+    }
+
     #[test]
     fn the_confirmation_names_its_answers_and_the_rows_return_when_it_closes() {
         use plx_ui::fixture::FixtureMeasure;
