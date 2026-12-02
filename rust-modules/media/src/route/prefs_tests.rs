@@ -122,19 +122,19 @@ fn restore(record: &session::Session, seat: &Seat, ov: Overrides) {
 
 #[derive(Debug, PartialEq)]
 struct Cells(Quality, DirectPlayMode, SubtitleSize, SubtitlePosition, NextEpisodeMode, SkipInterval, DeckPress,
-    SubtitleTone, AudioEnhancements, HdrOverlayBrightness, bool);
+    SubtitleTone, AudioEnhancements, HdrOverlayBrightness, bool, DetailAutoplay);
 
 fn cells() -> Cells {
     Cells(quality(), direct_play_mode(), subtitle_size(), subtitle_position(), next_episode_mode(), skip_interval(),
         deck_press(), crate::player::subtitle_tone(), crate::player::audio_enhancements(),
-        hdr_overlay_brightness(), crate::player::preview::TRAILER_AUTOPLAY.get())
+        hdr_overlay_brightness(), crate::player::preview::TRAILER_AUTOPLAY.get(), detail_autoplay())
 }
 
 /// The eleven legacy values of [`stored_prefs`], as the cells hold them once they are restored.
 fn legacy_cells() -> Cells {
     Cells(Quality::P1080High, DirectPlayMode::Forced, SubtitleSize::Large, SubtitlePosition::High,
         NextEpisodeMode::AfterCredits, SkipInterval::Seconds30, DeckPress::Play, SubtitleTone::Silver,
-        AudioEnhancements { boost_dialog: true, normalize_loudness: true }, HdrOverlayBrightness::Half, false)
+        AudioEnhancements { boost_dialog: true, normalize_loudness: true }, HdrOverlayBrightness::Half, false, DetailAutoplay::Off)
 }
 
 /// Put the eleven cells back to what they held, and the mirrors to never-seeded, on drop. Declared
@@ -148,7 +148,7 @@ impl Put {
 impl Drop for Put {
     fn drop(&mut self) {
         unseed_profile_prefs_for_test();
-        let Some(Cells(q, dpm, size, position, next, skip, deck, tone, enh, hdr, trailer)) = self.0.take() else { return };
+        let Some(Cells(q, dpm, size, position, next, skip, deck, tone, enh, hdr, trailer, detail_ap)) = self.0.take() else { return };
         restore_quality(q);
         restore_direct_play_mode(dpm);
         restore_subtitle_size(size);
@@ -159,6 +159,7 @@ impl Drop for Put {
         crate::player::restore_subtitle_tone(tone);
         crate::player::restore_audio_enhancements(enh);
         restore_hdr_overlay_brightness(hdr);
+        restore_detail_autoplay(detail_ap);
         crate::player::preview::restore_trailer_autoplay(trailer);
     }
 }
@@ -174,6 +175,7 @@ fn scramble() {
     crate::player::restore_subtitle_tone(SubtitleTone::Grey);
     crate::player::restore_audio_enhancements(AudioEnhancements { boost_dialog: false, normalize_loudness: true });
     restore_hdr_overlay_brightness(HdrOverlayBrightness::Full);
+    restore_detail_autoplay(DetailAutoplay::ThemeMusic);
     crate::player::preview::restore_trailer_autoplay(true);
 }
 
@@ -204,7 +206,7 @@ fn restore_profile_rows_unseated_reads_the_legacy_keys_and_never_an_own_value() 
         cells(),
         Cells(Quality::Original, DirectPlayMode::Auto, SubtitleSize::Medium, SubtitlePosition::Low,
             NextEpisodeMode::Countdown, SkipInterval::Seconds10, DeckPress::Details, SubtitleTone::White,
-            AudioEnhancements::NONE, HdrOverlayBrightness::ThreeQuarters, false),
+            AudioEnhancements::NONE, HdrOverlayBrightness::ThreeQuarters, false, DetailAutoplay::Off),
         "a record that chose nothing restores every default (an absent quality is Original; the derived \
          `Preferences::default()` has trailers off: a PARSED record reads them on, see below)"
     );
@@ -229,10 +231,10 @@ fn restore_profile_rows_seated_reads_the_own_value_and_falls_back_per_setting() 
 
     scramble();
     restore(&rec, &seat("u1"), Overrides::default());
-    let Cells(q, dpm, _, position, next, _, deck, tone, enh, hdr, _) = legacy_cells();
+    let Cells(q, dpm, _, position, next, _, deck, tone, enh, hdr, _, _) = legacy_cells();
     assert_eq!(
         cells(),
-        Cells(q, dpm, SubtitleSize::ExtraLarge, position, next, SkipInterval::Seconds60, deck, tone, enh, hdr, true),
+        Cells(q, dpm, SubtitleSize::ExtraLarge, position, next, SkipInterval::Seconds60, deck, tone, enh, hdr, true, DetailAutoplay::Trailers),
         "u1: its three picks (trailers ON over the TV's off) over the TV's seven"
     );
 
@@ -394,6 +396,7 @@ fn every_live_setting_is_picked_into_the_seated_profiles_record() {
     assert!(confirm::<DeckPressPref>(DeckPress::Details));
     assert!(confirm::<SubtitleTonePref>(SubtitleTone::Yellow));
     assert!(confirm::<AudioEnhancementsPref>(AudioEnhancements::NONE));
+    assert!(confirm::<DetailAutoplayPref>(DetailAutoplay::ThemeMusic), "over the TV's off: an own value, theme music");
     assert!(confirm::<TrailerAutoplayPref>(true), "over the TV's off: an own value, on");
 
     let after = session::load();
@@ -406,7 +409,7 @@ fn every_live_setting_is_picked_into_the_seated_profiles_record() {
         cells(),
         Cells(Quality::P480, DirectPlayMode::Disabled, SubtitleSize::ExtraLarge, SubtitlePosition::Middle,
             NextEpisodeMode::Off, SkipInterval::Seconds60, DeckPress::Details, SubtitleTone::Yellow,
-            AudioEnhancements::NONE, HdrOverlayBrightness::ThreeQuarters, true)
+            AudioEnhancements::NONE, HdrOverlayBrightness::ThreeQuarters, true, DetailAutoplay::ThemeMusic)
     );
 }
 
@@ -828,4 +831,47 @@ fn restore_end_time_preference_is_profile_scoped_and_defaults_on() {
     let fresh = record(Preferences::default(), vec![]);
     restore(&fresh, &seat("u1"), Overrides::default());
     assert!(hud_end_time(), "a fresh profile defaults to ON");
+}
+
+#[test]
+fn restore_detail_autoplay_follows_seat_and_syncs_preview_enabled() {
+    use crate::player::preview::enabled;
+    let _g = plx_base::testlock::serial();
+    let session = session::TempSession::new("restore-detail-autoplay");
+    let _restore = Put::back(cells());
+    let fresh = record(Preferences::default(), vec![]);
+    restore(&fresh, &seat("u1"), Overrides::default());
+    assert_eq!(detail_autoplay(), DetailAutoplay::Off);
+    assert!(!enabled());
+
+    let parsed_default: Preferences = serde_json::from_str("{}").unwrap();
+    let mut legacy = record(
+        parsed_default,
+        vec![
+            picked("music", &stamp(), serde_json::json!({ "detail_autoplay": "theme_music" })),
+            picked("off_legacy", &stamp(), serde_json::json!({ "trailer_autoplay": false })),
+        ],
+    );
+    legacy.client_id = "cid-test".into();
+    session.seated("u1", TOKEN);
+    session::save(&legacy);
+    seed_profile_prefs_for_test(&session::peek());
+
+    restore(&legacy, &seat("music"), Overrides::default());
+    assert_eq!(detail_autoplay(), DetailAutoplay::ThemeMusic);
+    assert!(!enabled(), "theme music disables trailer autoplay live");
+
+    restore(&legacy, &seat("off_legacy"), Overrides::default());
+    assert_eq!(detail_autoplay(), DetailAutoplay::Off);
+    assert!(!enabled());
+
+    session.seated("u1", TOKEN);
+    restore_profile_rows(&session::peek(), &seat("u1"), Overrides::default());
+    assert_eq!(detail_autoplay(), DetailAutoplay::Trailers);
+    assert!(enabled());
+    assert!(confirm::<DetailAutoplayPref>(DetailAutoplay::ThemeMusic));
+    assert_eq!(detail_autoplay(), DetailAutoplay::ThemeMusic);
+    assert!(!enabled());
+    let records = session::load().prefs.profile_prefs;
+    assert_eq!(own_of::<DetailAutoplayPref>(&records, "u1"), Some(DetailAutoplay::ThemeMusic));
 }

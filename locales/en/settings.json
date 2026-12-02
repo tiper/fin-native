@@ -59,6 +59,26 @@
     "value": "After a moment on a title, play its trailer with sound.",
     "description": "Settings, account, onboarding or privacy UI: settings.trailers.detail"
   },
+  "settings.detail_autoplay.title": {
+    "value": "Detail page autoplay",
+    "description": "Settings row in System: what plays automatically when opening a detail page"
+  },
+  "settings.detail_autoplay.detail": {
+    "value": "Play trailers or theme music automatically on a title page.",
+    "description": "Sentence explaining settings.detail_autoplay.title"
+  },
+  "settings.detail_autoplay.trailers": {
+    "value": "Trailers",
+    "description": "Option of settings.detail_autoplay.title: autoplay trailers with sound"
+  },
+  "settings.detail_autoplay.theme_music": {
+    "value": "Theme music",
+    "description": "Option of settings.detail_autoplay.title: play theme music"
+  },
+  "settings.detail_autoplay.off": {
+    "value": "Off",
+    "description": "Option of settings.detail_autoplay.title: disable automatic playback on detail pages"
+  },
   "settings.resolution.title": {
     "value": "Interface resolution",
     "description": "Settings row: the size the interface is drawn at; lower is smoother but the text is softer"

@@ -143,6 +143,10 @@ pub trait Shell: Sync {
     fn hide_keyboard(&self) {
         plx_shell_sdl::text::stop_input()
     }
+    /// Whether this platform opens SDL audio devices for UI background audio (theme music).
+    fn uses_sdl_audio(&self) -> bool {
+        true
+    }
 }
 
 /// The window the application presents to and reads events from, owned by `App` for the rest of the
@@ -502,6 +506,9 @@ impl Shell for HostShell {
     fn frame(&self) -> &'static FrameSeam {
         &FrameSeam::NONE
     }
+    fn uses_sdl_audio(&self) -> bool {
+        false
+    }
 }
 
 /// The frame probe of a process with no platform: always unarmed. Test builds only.
@@ -567,6 +574,9 @@ impl Shell for SwapShell {
     fn frame(&self) -> &'static FrameSeam {
         &FrameSeam::NONE
     }
+    fn uses_sdl_audio(&self) -> bool {
+        false
+    }
 }
 
 /// A shell whose system keyboard is its own, not SDL's (the Tizen shape), counting the raises and dismissals
@@ -618,6 +628,9 @@ impl Shell for KeyboardShell {
     }
     fn hide_keyboard(&self) {
         self.hides.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn uses_sdl_audio(&self) -> bool {
+        false
     }
 }
 

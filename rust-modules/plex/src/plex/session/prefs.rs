@@ -37,7 +37,7 @@
 //! [`RecentChannelEntry`]) are the other tenants of the door and are declared the same way
 //! ([`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RecentChannelsPref`]).
 use super::{
-    MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
     SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
 };
@@ -216,6 +216,11 @@ pub struct Preferences {
     /// has no mute, so this is also the only sound control.
     #[serde(default = "super::default_true", deserialize_with = "super::de_soft_bool_on")]
     pub trailer_autoplay: bool,
+    /// **Detail page autoplay** ([`DetailAutoplay`]) — mutually exclusive choice between
+    /// `Trailers`, `ThemeMusic`, and `Off`. `None` falls back to `trailer_autoplay` so installs
+    /// predating this key preserve `Off` vs `Trailers`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_soft_opt")]
+    pub detail_autoplay: Option<DetailAutoplay>,
     /// **Show the estimated local finish time beside the remaining clock.** The top-level value
     /// is the frozen install fallback; profiles keep their own value in `profile_prefs`. `None`
     /// means this build has never supplied a fallback, so the feature defaults ON.
@@ -619,10 +624,36 @@ impl Row for HudSelectionPref {
     const FALLBACK: Fallback = Fallback::LegacyInstallKey;
 }
 
-// The hero trailer autoplay switch (P1c) is the tenth per-profile scalar: the Settings root page's System
-// section saves it through the `choose` door (Confirm), and `player::preview::enabled` reads its cell every frame.
+// Legacy hero trailer autoplay switch kept for stored fallback & migration; the UI writes [`DetailAutoplayPref`].
 setting!(TrailerAutoplayPref: bool = trailer_autoplay, "trailer_autoplay", Profile fallback LegacyInstallKey,
-    account false, live true, settings Some(SettingsWrite::Confirm), parse BoolOn);
+    account false, live true, settings None, parse BoolOn);
+
+/// Unified Detail page autoplay (`Trailers`, `ThemeMusic`, `Off`). Absent falls back to the
+/// legacy `trailer_autoplay` boolean (`true` -> `Trailers`, `false` -> `Off`).
+pub struct DetailAutoplayPref;
+impl Row for DetailAutoplayPref {
+    const KEY: &'static str = "detail_autoplay";
+    const SCOPE: Scope = Scope::Profile;
+    const ACCOUNT_BOUND: bool = false;
+    const LIVE: bool = true;
+    const SETTINGS: Option<SettingsWrite> = Some(SettingsWrite::Confirm);
+    const PARSE: Parse = Parse::OptionalSoft;
+    const FALLBACK: Fallback = Fallback::LegacyInstallKey;
+}
+impl Setting for DetailAutoplayPref {
+    type Stored = Option<DetailAutoplay>;
+    type Value = DetailAutoplay;
+    fn stored(p: &Preferences) -> &Option<DetailAutoplay> { &p.detail_autoplay }
+    fn stored_mut(p: &mut Preferences) -> &mut Option<DetailAutoplay> { &mut p.detail_autoplay }
+    fn get(p: &Preferences) -> DetailAutoplay {
+        p.detail_autoplay.unwrap_or(if p.trailer_autoplay {
+            DetailAutoplay::Trailers
+        } else {
+            DetailAutoplay::Off
+        })
+    }
+    fn to_stored(v: DetailAutoplay) -> Option<DetailAutoplay> { Some(v) }
+}
 
 /// Estimated playback end time in the player HUD. `None` on disk means the default, ON.
 pub struct HudEndTimePref;
@@ -750,6 +781,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<AutoSignInPref>(),
     Descriptor::of::<TrailerAutoplayPref>(),
     Descriptor::of::<HudEndTimePref>(),
+    Descriptor::of::<DetailAutoplayPref>(),
     Descriptor::of::<LastHeroBlurPref>(),
     Descriptor::of::<UiResolutionPref>(),
     Descriptor::of::<HoldHintTaughtPref>(),

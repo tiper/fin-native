@@ -1339,6 +1339,7 @@ pub(crate) fn settings_boot_page(target: &str) -> Option<plx_screens::family::Se
         "picker-hdr-overlay" => SettingsPage::Picker(PickerKind::HdrOverlay),
         // root → the Interface resolution picker
         "picker-resolution" => SettingsPage::Picker(PickerKind::UiResolution),
+        "picker-detail-autoplay" => SettingsPage::Picker(PickerKind::DetailAutoplay),
         "picker-instant-dpad-seeking" => SettingsPage::Picker(PickerKind::InstantDpadSeeking),
         "picker-dolby-vision" => SettingsPage::Picker(PickerKind::DolbyVision),
         "picker-uri-engine" => SettingsPage::Picker(PickerKind::UriEngine),

@@ -375,6 +375,8 @@ EXTRA_MEDIA_PART_ID_BASE = 991001
 # `Library(extras=N)` clips: ten ids per movie from 800001, clear of the movie ids (to 2000), the
 # episode ids (rk*10+n from 2001) and the fixture blocks above.
 EXTRA_CLIP_RK_BASE = 800001
+# Valid MPEG-1 Layer III 128 kbps 44.1 kHz stereo frames (~4.18 s) for `--theme-fixture`.
+THEME_MP3_BYTES = (b"\xff\xfb\x90\x00" + b"\x00" * 413) * 160
 # Episode ids of a library built with more than nine episodes a season (`--episodes`): srk*10+e
 # would run into the next season's ids. 3_000_000 clears every block above; a season takes 1000.
 LONG_SEASON_RK_BASE = 3_000_000
@@ -721,13 +723,14 @@ class Library:
     # default library's `__dict__` is unchanged; `add_cw_art_fixture` sets instance attributes.
     cw_art = {}
     cw_extra = frozenset()
+    theme_fixture = False
 
     def __init__(self, seed=1, movies=48, shows=6, seasons=2, episodes=6, rail_fixture=False,
                  media=None, extra_media=None, loudness_analysis=True, extras=0,
                  resume_fixture=False, media_next_episode=False, next_episode_remux=False,
                  media_forced_subtitle=False, caption_edge_cases=False, multi_version=False,
                  band_fixture=False, extra_media_audio=None, extra_media_subtitle=None,
-                 extra_media_video_only=False):
+                 extra_media_video_only=False, theme_fixture=False):
         if extra_media_video_only and not extra_media:
             raise ValueError("--extra-media-video-only needs --extra-media")
         if extra_media_subtitle is not None and not extra_media:
@@ -740,6 +743,8 @@ class Library:
             raise ValueError("--media-forced-subtitle needs --media")
         if next_episode_remux and not media_next_episode:
             raise ValueError("--media-next-episode-remux needs --media-next-episode")
+        if theme_fixture:
+            self.theme_fixture = True
         # Movie keys start at 1001; shows start at 2001. Refuse a fixture that would silently
         # overwrite a film with a show instead of exercising the requested listing size.
         if not 0 <= movies <= 1000:
@@ -841,6 +846,8 @@ class Library:
                                and it["type"] in ("movie", "show")), key=lambda it: it["ratingKey"])
                 for index, it in enumerate(rows):
                     it["titleSort"] = "ACFMZ"[index % 5] + " " + it["titleSort"]
+        if theme_fixture:
+            apply_theme_fixture(self)
 
     def _add_band_fixture(self, generated):
         """`--band-fixture`: spread what the value-sort rail's bands are cut from, over the GENERATED
@@ -1722,9 +1729,21 @@ class Library:
 
     def extras(self, rk):
         """Clips for a movie, as `/library/metadata/{id}/extras` lists them. Generated only when the
-        library was built with `extras=N` (see `__init__`); titles come from the closed alphabet."""
+        library was built with `extras=N` (see `__init__`) or `theme_fixture`; titles come from
+        the closed alphabet."""
         it = self.items.get(rk)
-        if not it or it["type"] != "movie" or not self.extras_per_movie:
+        if not it:
+            return []
+        if self.theme_fixture and it["type"] in ("movie", "show") and not self.extras_per_movie:
+            key = EXTRA_CLIP_RK_BASE + (rk % 10_000) * 10
+            part_id = VERIFY_PARTS[V1_RATING_KEY] if VERIFY_PARTS[V1_RATING_KEY] in getattr(self, "media_files", {}) else key
+            return [{"ratingKey": str(key), "key": f"/library/metadata/{key}", "type": "clip",
+                     "subtype": "trailer",
+                     "title": "s" + hashlib.md5(f"clip{key}".encode()).hexdigest()[:8],
+                     "duration": 90000, "thumb": f"/library/metadata/{key}/thumb/1",
+                     "Media": [{"id": key, "Part": [{"id": part_id, "key": f"/library/parts/{part_id}/file.mkv",
+                                                     "container": "mkv"}]}]}]
+        if it["type"] != "movie" or not self.extras_per_movie:
             return []
         rows = []
         for i in range(self.extras_per_movie):
@@ -4143,6 +4162,8 @@ class MockPms:
                                "&sort=originallyAvailableAt,year:nullsLast",
                         "Metadata": members})
                 return j(self.container(Hub=hubs))
+            if sub == "theme" and getattr(lib, "theme_fixture", False):
+                return (200, "audio/mpeg", THEME_MP3_BYTES)
             if rk in lib.cw_art:  # `--cw-art-fixture`: a missing image (no clearLogo) is a 404
                 img = lib.cw_art_image(p, q.get("width"), q.get("height"))
                 return (200, *img) if img else (404, "text/plain", b"no image")
@@ -4793,6 +4814,23 @@ def home_roster(n, second=False):
     return users
 
 
+def apply_theme_fixture(lib):
+    """Attach `theme` on movies/shows, `grandparentTheme` on episodes/on_deck, and enable `/theme`."""
+    lib.theme_fixture = True
+    for it in lib.items.values():
+        if it["type"] in ("movie", "show"):
+            it["theme"] = f"/library/metadata/{it['ratingKey']}/theme/1"
+    for it in lib.items.values():
+        if it["type"] == "episode":
+            show = lib.items.get(int(it["grandparentRatingKey"]))
+            if show and "theme" in show:
+                it["grandparentTheme"] = show["theme"]
+    for show_rk, ep in getattr(lib, "on_deck", {}).items():
+        show = lib.items.get(show_rk)
+        if show and "theme" in show:
+            ep["grandparentTheme"] = show["theme"]
+
+
 def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture=False,
           media=None, extra_media=None, catalog=None, catalog_cache=None, hero=None,
           plaintext_only_lan=False, advertise_ip=None, advertise_port=None, insecure_fail_mode="handshake",
@@ -4806,7 +4844,7 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
           caption_edge_cases=False, multi_version=False, band_fixture=False, extra_media_audio=None,
           extra_media_subtitle=None, cw_art_fixture=None, cw_art_twin=(), extra_media_video_only=False,
           livetv_fixture=False,
-          livetv_busy=False, livetv_segment=None):
+          livetv_busy=False, livetv_segment=None, theme_fixture=False):
     """Start a mock PMS in a daemon thread; returns (server, pms). Loopback only by default: the
     app on the simulator is on this machine, and a LAN-facing listener would be one more thing
     the outbound guard has to reason about. `catalog` serves the demo library instead of a seed.
@@ -4854,6 +4892,8 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
     if catalog is not None:
         lib = CatalogLibrary(catalog, cache=catalog_cache, hero=hero,
                              loudness_analysis=loudness_analysis)
+        if theme_fixture:
+            apply_theme_fixture(lib)
     else:
         lib = Library(seed=seed, movies=movies, shows=shows, seasons=seasons, episodes=episodes,
                       rail_fixture=rail_fixture, media=media, extra_media=extra_media,
@@ -4864,7 +4904,8 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
                       caption_edge_cases=caption_edge_cases, multi_version=multi_version,
                       band_fixture=band_fixture, extra_media_audio=extra_media_audio,
                       extra_media_subtitle=extra_media_subtitle,
-                      extra_media_video_only=extra_media_video_only)
+                      extra_media_video_only=extra_media_video_only,
+                      theme_fixture=theme_fixture)
     lib.smart_collections = smart_collections
     pms = MockPms(lib)
     if cw_art_fixture:
@@ -5297,6 +5338,7 @@ def selftest():
     _selftest_library_feed()
     _selftest_paging()
     _selftest_link()
+    _selftest_theme_fixture()
     print("mock_pms selftest: ok")
 
 
@@ -5700,6 +5742,30 @@ def _selftest_plaintext_only_lan():
         _teardown(srv2)
 
 
+def _selftest_theme_fixture():
+    srv, _ = serve(0, seed=7, theme_fixture=True)
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        def jget(path):
+            with urllib.request.urlopen(base + path, timeout=5) as r:
+                return json.loads(r.read())["MediaContainer"]
+        movie = jget("/library/metadata/1001")["Metadata"][0]
+        show = jget("/library/metadata/2001")["Metadata"][0]
+        ep = jget("/library/metadata/200111")["Metadata"][0]
+        assert movie["theme"] == "/library/metadata/1001/theme/1", movie
+        assert show["theme"] == "/library/metadata/2001/theme/1", show
+        assert ep["grandparentTheme"] == show["theme"], ep
+        with urllib.request.urlopen(base + show["theme"], timeout=5) as r:
+            assert r.status == 200 and r.headers.get("Content-Type") == "audio/mpeg"
+            assert r.read() == THEME_MP3_BYTES
+        extras = jget("/library/metadata/1001/extras")["Metadata"]
+        assert len(extras) == 1 and extras[0]["subtype"] == "trailer"
+        assert extras[0]["Media"][0]["Part"][0]["key"].startswith("/library/parts/")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def main():
     # The PLX-NATIVE-10 reproduction (module doc) is the help's epilog, so `--help` carries it.
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
@@ -5883,6 +5949,9 @@ def main():
     ap.add_argument("--cw-art-twin", type=int, action="append", default=[], metavar="PORT",
                     help="with --cw-art-fixture: also list the `--cw-art-fixture twin` mock on loopback "
                          "PORT in /api/v2/resources (repeatable)")
+    ap.add_argument("--theme-fixture", action="store_true",
+                    help="attach theme / grandparentTheme paths to items and serve valid MPEG-1 Layer III "
+                         "theme music plus a playable trailer clip in extras. Default off.")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
@@ -5964,7 +6033,8 @@ def main():
                          caption_edge_cases=a.caption_edge_cases, multi_version=a.multi_version,
                          band_fixture=a.band_fixture, cw_art_fixture=a.cw_art_fixture,
                          cw_art_twin=a.cw_art_twin, livetv_fixture=a.livetv_fixture,
-                         livetv_busy=a.livetv_busy, livetv_segment=a.livetv_segment)
+                         livetv_busy=a.livetv_busy, livetv_segment=a.livetv_segment,
+                         theme_fixture=a.theme_fixture)
     except ValueError as e:
         ap.error(str(e))
     what = f"catalog={a.catalog}" if a.catalog else f"seed={a.seed}"

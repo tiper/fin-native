@@ -3,7 +3,7 @@
 //! seats. The live half (cells, the door, the restore) is `media::route::prefs_tests`; the seat
 //! trigger is the app's `restore_characterisation_tests`.
 use super::super::{
-    DolbyVisionMode, InstantDpadSeeking, UriEngine, current_seat, AudioEnhancementsPref, CurrentProfile, DeckPress, DeckPressPref, UnderPosters, DetailPart, DetailParts, DirectPlayMode, DirectPlayModePref,
+    DetailAutoplay, DetailAutoplayPref, DolbyVisionMode, InstantDpadSeeking, UriEngine, current_seat, AudioEnhancementsPref, CurrentProfile, DeckPress, DeckPressPref, UnderPosters, DetailPart, DetailParts, DirectPlayMode, DirectPlayModePref,
     HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, PlaybackQuality, QualityPref, Seat, Session, SkipInterval, SkipIntervalPref,
     SubtitlePosition, SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TempSession,
     TrailerAutoplayPref, HudEndTimePref, UserRef,
@@ -65,6 +65,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         under_posters: Some(UnderPosters { title: true, details: DetailParts::of(&[DetailPart::VideoQuality]), show_details: DetailParts::SHOW_DEFAULT, sort_value: false }),
         audio_enhancements: Some(AudioEnhancements { boost_dialog: true, normalize_loudness: true }),
         trailer_autoplay: Some(false),
+        detail_autoplay: Some(DetailAutoplay::ThemeMusic),
         hud_end_time: Some(false),
         hud_selection: Some("com.example.hud".into()),
     };
@@ -74,7 +75,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         .filter(|d| d.fallback == Fallback::LegacyInstallKey)
         .map(|d| d.key.to_string())
         .collect();
-    assert_eq!(rows.len(), 19, "every per-profile setting has a legacy fallback");
+    assert_eq!(rows.len(), 20, "every per-profile setting has a legacy fallback");
     assert_eq!(fields, rows, "ProfilePrefs and the rows with a legacy fallback drifted");
     assert!(effective::<HudEndTimePref>(&Preferences::default(), None), "a profile with no pick defaults the end-time label on");
     assert!(!effective::<HudEndTimePref>(&Preferences::default(), Some(&full)), "a profile's explicit OFF overrides the default");
@@ -634,4 +635,30 @@ fn two_profiles_each_keep_their_own_hud_pick() {
     assert!(put_own_hud(&mut records, "b", STAMP, "y"));
     assert_eq!(own_prefs(&records, "a", STAMP).and_then(|p| p.hud_selection.as_deref()), Some("x"));
     assert_eq!(own_prefs(&records, "b", STAMP).and_then(|p| p.hud_selection.as_deref()), Some("y"));
+}
+
+#[test]
+fn detail_autoplay_migrates_legacy_trailer_autoplay_per_profile_and_install() {
+    let kid = Seat::Seated { user: "kid".into(), stamp: STAMP.into() };
+    let sibling = Seat::Seated { user: "sibling".into(), stamp: STAMP.into() };
+
+    let fresh: Session = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(stored_effective::<DetailAutoplayPref>(&fresh, &kid), DetailAutoplay::Trailers);
+    assert_eq!(stored_effective::<DetailAutoplayPref>(&fresh, &Seat::Unseated), DetailAutoplay::Trailers);
+
+    let legacy_off: Session = serde_json::from_value(json!({"trailer_autoplay": false})).unwrap();
+    assert_eq!(stored_effective::<DetailAutoplayPref>(&legacy_off, &kid), DetailAutoplay::Off);
+    assert_eq!(stored_effective::<DetailAutoplayPref>(&legacy_off, &Seat::Unseated), DetailAutoplay::Off);
+
+    let mut mixed = serde_json::from_value::<Session>(json!({})).unwrap();
+    mixed.prefs.profile_prefs = prefs_with(json!([
+        record("kid", STAMP, json!({ "trailer_autoplay": false })),
+        record("music", STAMP, json!({ "detail_autoplay": "theme_music", "trailer_autoplay": false })),
+    ])).profile_prefs;
+    let music = Seat::Seated { user: "music".into(), stamp: STAMP.into() };
+    assert_eq!(stored_effective::<DetailAutoplayPref>(&mixed, &kid), DetailAutoplay::Off);
+    assert_eq!(stored_effective::<DetailAutoplayPref>(&mixed, &music), DetailAutoplay::ThemeMusic);
+    assert_eq!(stored_effective::<DetailAutoplayPref>(&mixed, &sibling), DetailAutoplay::Trailers);
+    assert!(put_own::<DetailAutoplayPref>(&mut mixed.prefs.profile_prefs, "kid", STAMP, DetailAutoplay::ThemeMusic));
+    assert_eq!(own_prefs(&mixed.prefs.profile_prefs, "kid", STAMP).and_then(|p| p.trailer_autoplay), Some(false));
 }

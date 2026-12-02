@@ -19,7 +19,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::sync::mpsc::{self, Receiver};
 use plx_appkit::skip_policy::MarkerPrefsView;
-use plx_plex::plex::session::{MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, UiResolution, UriEngine, QualityPref, DirectPlayModePref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, UriEnginePref, DolbyVisionModePref};
+use plx_plex::plex::session::{MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, UiResolution, UriEngine, DetailAutoplay, QualityPref, DirectPlayModePref, SubtitleSizePref, SubtitlePositionPref, SubtitleTonePref, HdrOverlayBrightnessPref, NextEpisodeModePref, DeckPressPref, SkipIntervalPref, InstantDpadSeekingPref, UriEnginePref, DolbyVisionModePref, DetailAutoplayPref};
 use plx_plex::plex::account::{AudioPreferences, PreferenceError, PreferenceRequest, PreferenceSnapshot, PreferenceUpdate};
 use plx_media::route::{Choice, DeckPress, DirectPlayMode, NextEpisodeMode, Quality, SkipInterval, SubtitlePosition, SubtitleSize, SubtitleTone, HdrOverlayBrightness};
 use plx_ui::form::{Form, FormId, FormSection, FormTable, RowKey, RowKind};
@@ -57,6 +57,7 @@ impl PickerKind {
         Self::IntroSkip => plx_os::i18n::msg::settings_playback_intro_skip(),
         Self::CreditsSkip => plx_os::i18n::msg::settings_playback_credits_skip(),
         Self::UiResolution => plx_os::i18n::msg::settings_resolution_title(),
+        Self::DetailAutoplay => plx_os::i18n::msg::settings_detail_autoplay_title(),
         Self::AudioLanguage => plx_os::i18n::msg::settings_audio_language(), Self::SubtitleMode => plx_os::i18n::msg::settings_audio_subtitles(),
         Self::SubtitleLanguage => plx_os::i18n::msg::settings_audio_subtitle_language(), Self::ForcedSubtitles => plx_os::i18n::msg::settings_audio_forced_subtitles(),
     }}
@@ -78,6 +79,7 @@ impl PickerKind {
         Self::IntroSkip => plx_os::i18n::msg::settings_playback_intro_skip_copy(),
         Self::CreditsSkip => plx_os::i18n::msg::settings_playback_credits_skip_copy(),
         Self::UiResolution => plx_os::i18n::msg::settings_resolution_detail(),
+        Self::DetailAutoplay => plx_os::i18n::msg::settings_detail_autoplay_detail(),
         Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::ForcedSubtitles => plx_os::i18n::msg::settings_audio_account_note(),
     }}
     /// The field-list page this field belongs to; `None` for a field the Settings root lists itself.
@@ -85,7 +87,7 @@ impl PickerKind {
         match self {
             Self::Quality | Self::DirectPlay | Self::HdrOverlay | Self::NextEpisode | Self::DeckPress | Self::SkipInterval | Self::InstantDpadSeeking | Self::UriEngine | Self::DolbyVision | Self::IntroSkip | Self::CreditsSkip => Some(Kind::Playback),
             Self::AudioLanguage | Self::SubtitleMode | Self::SubtitleLanguage | Self::ForcedSubtitles | Self::SubtitleSize | Self::SubtitlePosition | Self::SubtitleColor => Some(Kind::AudioSubtitles),
-            Self::UiResolution => None,
+            Self::UiResolution | Self::DetailAutoplay => None,
         }
     }
     /// Whether this field is a Plex ACCOUNT preference (saved to the account, loaded with it); every
@@ -109,7 +111,7 @@ impl Kind {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), UriEngine(UriEngine), DolbyVision(DolbyVisionMode), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleTone(SubtitleTone), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), Language(String), Mode(i64), Forced(i64) }
+enum Value { IntroSkip(MarkerSkipMode, u64), CreditsSkip(MarkerSkipMode, u64), InstantDpadSeeking(InstantDpadSeeking), UriEngine(UriEngine), DolbyVision(DolbyVisionMode), DetailAutoplay(DetailAutoplay), Quality(Quality), DirectPlay(DirectPlayMode), SubtitleSize(SubtitleSize), SubtitlePosition(SubtitlePosition), SubtitleTone(SubtitleTone), HdrOverlay(HdrOverlayBrightness), NextEpisode(NextEpisodeMode), DeckPress(DeckPress), SkipInterval(SkipInterval), UiResolution(UiResolution), Language(String), Mode(i64), Forced(i64) }
 
 /// The hashed half of a transaction: what the page shows while a load or save is in flight.
 struct Io { busy: bool, status: String }
@@ -285,6 +287,7 @@ impl Txn {
             Value::InstantDpadSeeking(seeking) => PreferenceCmd::Choose(Choice::InstantDpadSeeking(seeking), reply),
             Value::UriEngine(engine) => PreferenceCmd::Choose(Choice::UriEngine(engine), reply),
             Value::DolbyVision(mode) => PreferenceCmd::Choose(Choice::DolbyVision(mode), reply),
+            Value::DetailAutoplay(mode) => PreferenceCmd::Choose(Choice::DetailAutoplay(mode), reply),
             Value::SkipInterval(interval) => PreferenceCmd::Choose(Choice::SkipInterval(interval), reply),
             // Install-wide, not a seated profile's live setting, so it has no `Choice`.
             Value::UiResolution(mode) => PreferenceCmd::UiResolution { mode, reply },
@@ -369,6 +372,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::HdrOverlay) => 8,
             // Listed on the Settings root, never on a field list; the number only keeps the match total.
             Self::Field(PickerKind::UiResolution) => 9,
+            Self::Field(PickerKind::DetailAutoplay) => 19,
             Self::Field(PickerKind::InstantDpadSeeking) => 10,
             Self::Field(PickerKind::DolbyVision) => 11,
             Self::Field(PickerKind::UriEngine) => 17,
@@ -394,6 +398,7 @@ impl FormId for RowId {
             Self::Field(PickerKind::SubtitleLanguage) => "subtitle_language",
             Self::Field(PickerKind::ForcedSubtitles) => "forced_subtitles",
             Self::Field(PickerKind::UiResolution) => "ui_resolution",
+            Self::Field(PickerKind::DetailAutoplay) => "detail_autoplay",
             Self::Field(PickerKind::InstantDpadSeeking) => "instant_dpad_seeking",
             Self::Field(PickerKind::UriEngine) => "uri_engine",
             Self::Field(PickerKind::DolbyVision) => "dolby_vision",
@@ -616,6 +621,7 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::InstantDpadSeeking => Value::InstantDpadSeeking(local.preference::<InstantDpadSeekingPref>()),
         PickerKind::UriEngine => Value::UriEngine(local.preference::<UriEnginePref>()),
         PickerKind::DolbyVision => Value::DolbyVision(local.preference::<DolbyVisionModePref>()),
+        PickerKind::DetailAutoplay => Value::DetailAutoplay(local.preference::<DetailAutoplayPref>()),
         PickerKind::UiResolution => unreachable!("resolution requires the retained inputs"),
         // A deprecated code (`pb`) resolves to its replacement so the picker checks that entry.
         PickerKind::AudioLanguage => Value::Language(prefs.and_then(|p| p.stated_language.as_deref()).map(plx_plex::plex::languages::canonical).unwrap_or_default().to_string()),
@@ -650,6 +656,8 @@ fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayM
             .map(|m| (uri_engine_label(m).into(), Value::UriEngine(m))).collect(),
         PickerKind::DolbyVision => DolbyVisionMode::LADDER.into_iter()
             .map(|m| (dolby_vision_label(m).into(), Value::DolbyVision(m))).collect(),
+        PickerKind::DetailAutoplay => [DetailAutoplay::Trailers, DetailAutoplay::ThemeMusic, DetailAutoplay::Off]
+            .into_iter().map(|m| (detail_autoplay_label(m).into(), Value::DetailAutoplay(m))).collect(),
         PickerKind::SkipInterval => SkipInterval::LADDER.into_iter()
             .map(|i| (skip_interval_label(i), Value::SkipInterval(i))).collect(),
         PickerKind::UiResolution => UiResolution::LADDER.into_iter()
@@ -785,6 +793,13 @@ fn dolby_vision_label(mode: DolbyVisionMode) -> &'static str {
     match mode {
         DolbyVisionMode::Auto => plx_os::i18n::msg::settings_playback_auto(),
         DolbyVisionMode::Off => plx_os::i18n::msg::settings_playback_dolby_vision_off(),
+    }
+}
+pub(crate) fn detail_autoplay_label(mode: DetailAutoplay) -> &'static str {
+    match mode {
+        DetailAutoplay::Trailers => plx_os::i18n::msg::settings_detail_autoplay_trailers(),
+        DetailAutoplay::ThemeMusic => plx_os::i18n::msg::settings_detail_autoplay_theme_music(),
+        DetailAutoplay::Off => plx_os::i18n::msg::settings_detail_autoplay_off(),
     }
 }
 /// What the Interface resolution reads, on the Settings root and in its picker. The sizes are

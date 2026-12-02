@@ -503,6 +503,12 @@ pub struct Metadata {
     pub parent_thumb: String,
     #[serde(default)]
     pub art: String,
+    #[serde(default, deserialize_with = "de_str")]
+    pub theme: String,
+    #[serde(rename = "parentTheme", default, deserialize_with = "de_str")]
+    pub parent_theme: String,
+    #[serde(rename = "grandparentTheme", default, deserialize_with = "de_str")]
+    pub grandparent_theme: String,
     #[serde(rename = "Image", default)]
     pub images: Option<Vec<MetadataImage>>,
     #[serde(rename = "grandparentThumb", default)]
@@ -615,7 +621,30 @@ pub struct ListingFacts {
     pub season_count: Option<u32>,
 }
 
+/// Validate a server-relative theme music path (`/library/metadata/<digits>/theme/<alnum>`).
+/// Rejects path traversal, queries, fragments, control characters, and arbitrary URLs.
+pub fn is_valid_theme_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/library/metadata/") else { return false; };
+    let Some((id, ts)) = rest.split_once("/theme/") else { return false; };
+    !id.is_empty()
+        && id.len() <= 20
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && !ts.is_empty()
+        && ts.len() <= 24
+        && ts.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
 impl Metadata {
+    /// Theme music path matching Plex Web (`grandparentTheme || parentTheme || theme`),
+    /// validated as `/library/metadata/<id>/theme/<ts>`, or empty when absent/invalid.
+    pub fn effective_theme(&self) -> &str {
+        [&self.grandparent_theme, &self.parent_theme, &self.theme]
+            .into_iter()
+            .find(|p| is_valid_theme_path(p))
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
     /// The versioned clearLogo URL for this title, or its show for a season or episode.
     /// An image list without a usable logo answers `Some("")`. A response without an image list
     /// answers `None` so callers can still try the legacy clearLogo endpoint.
@@ -1972,5 +2001,41 @@ mod tests {
                 "input {raw}"
             );
         }
+    }
+
+    #[test]
+    fn metadata_effective_theme_follows_grandparent_parent_self_and_validates_paths() {
+        let ep: super::Metadata = serde_json::from_str(
+            r#"{
+                "type":"episode",
+                "theme":"/library/metadata/99/theme/1",
+                "parentTheme":"/library/metadata/50/theme/2",
+                "grandparentTheme":"/library/metadata/10/theme/1700000000"
+            }"#,
+        ).unwrap();
+        assert_eq!(ep.effective_theme(), "/library/metadata/10/theme/1700000000");
+
+        let season: super::Metadata = serde_json::from_str(
+            r#"{
+                "type":"season",
+                "theme":"/library/metadata/99/theme/1",
+                "parentTheme":"/library/metadata/10/theme/1700000000"
+            }"#,
+        ).unwrap();
+        assert_eq!(season.effective_theme(), "/library/metadata/10/theme/1700000000");
+
+        let movie: super::Metadata = serde_json::from_str(
+            r#"{"type":"movie","theme":"/library/metadata/77/theme/1700000123"}"#,
+        ).unwrap();
+        assert_eq!(movie.effective_theme(), "/library/metadata/77/theme/1700000123");
+
+        let bad: super::Metadata = serde_json::from_str(
+            r#"{
+                "grandparentTheme":"/library/metadata/10/theme/../../identity",
+                "parentTheme":"/library/metadata/10/theme/123?X-Plex-Token=leak",
+                "theme":"/library/metadata/abc/theme/123"
+            }"#,
+        ).unwrap();
+        assert_eq!(bad.effective_theme(), "");
     }
 }

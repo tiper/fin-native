@@ -39,7 +39,9 @@
 //!
 //! Sound stays on. A preview has no mute control: the per-pipeline `setVolume` the sink exposes is
 //! used for one thing only, the silent paused-seek preroll (`player::mute_for_preroll_on`), and is not
-//! a preview or UI feature. The Settings toggle is the only sound control.
+//! a preview or UI feature. The Settings > System > `Detail page autoplay` picker (`Trailers` /
+//! `Theme music` / `Off`) controls whether trailers or decoded MP3 theme music (via
+//! `shell_sdl::audio::ThemeAudioSink`) autoplay on a Detail page.
 //!
 //! **Cycle budget is source arithmetic, not a measured leak.** Spike 0a never produced a delta.
 //! `sf_load` keeps a 64 KiB slot (`src/starfish.c`) and the conservative RSS headroom cited by

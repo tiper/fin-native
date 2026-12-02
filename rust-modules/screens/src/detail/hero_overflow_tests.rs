@@ -110,6 +110,7 @@ fn more_is_never_a_single_item_and_always_ends_the_round_buttons() {
         for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
             let s = HeroSet {
                 delete: false,
+                play_trailer: false,
                 watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
                 trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
             };
@@ -192,6 +193,7 @@ fn delete_brings_the_more_button_and_keeps_at_most_two_round_actions() {
     for bits in 0..128u32 {
         let s = HeroSet {
             delete: true,
+            play_trailer: false,
             watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
             trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark: PosterMark::None,
         };
@@ -200,4 +202,20 @@ fn delete_brings_the_more_button_and_keeps_at_most_two_round_actions() {
         let round = r.iter().filter(|c| !matches!(c, Play | Trailer | Alt | More)).count();
         assert!(round < ROUND_SLOTS, "{s:?}: the … takes the last slot");
     }
+}
+
+#[test]
+fn play_trailer_brings_the_more_button_and_keeps_at_most_two_round_actions() {
+    let with_play_trailer = |s: HeroSet| HeroSet { play_trailer: true, ..s };
+
+    let unwatched = with_play_trailer(set(true, PosterMark::None, false, false, false));
+    assert_eq!(row(unwatched), [Play, Watchlist, MarkWatched, More]);
+    assert!(under_more(unwatched).is_empty(), "the … holds Play Trailer appended by detail::hero_overflow");
+
+    let bare = with_play_trailer(set(false, PosterMark::None, false, false, false));
+    assert_eq!(row(bare), [Play, MarkWatched, More]);
+
+    let three = with_play_trailer(set(true, PosterMark::InProgress, false, true, false));
+    assert_eq!(row(three), [Play, Watchlist, MarkWatched, More]);
+    assert_eq!(under_more(three), [Restart], "the third action moves under … ahead of Play Trailer");
 }

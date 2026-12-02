@@ -39,7 +39,7 @@ pub(super) fn base_root_inputs() -> RootInputs {
     RootInputs {
         trace: plx_os::playback_trace::Status::Off,
         signed_in: true, multi_user: false, library_count: 0,
-        auto_sign_in: false, trailer_autoplay: true, resolution: UiResolution::Auto, resolution_offered: true,
+        auto_sign_in: false, detail_autoplay: plx_plex::plex::session::DetailAutoplay::Trailers, resolution: UiResolution::Auto, resolution_offered: true,
         language: plx_os::i18n::Preference::System,
         under_posters: plx_plex::plex::session::UnderPosters::DEFAULT, plaintext: Vec::new(),
         library_order: plx_os::i18n::msg::library_order_value_server().to_string(),
@@ -94,9 +94,13 @@ fn every_settings_row_fits_its_column_in_every_language() {
             overflowing_root(&format!("{tag} auto_sign_in={auto_sign_in}"),
                 &RootInputs { auto_sign_in, ..base_root_inputs() }, &mut out);
         }
-        for trailer_autoplay in [true, false] {
-            overflowing_root(&format!("{tag} trailer_autoplay={trailer_autoplay}"),
-                &RootInputs { trailer_autoplay, ..base_root_inputs() }, &mut out);
+        for detail_autoplay in [
+            plx_plex::plex::session::DetailAutoplay::Trailers,
+            plx_plex::plex::session::DetailAutoplay::ThemeMusic,
+            plx_plex::plex::session::DetailAutoplay::Off,
+        ] {
+            overflowing_root(&format!("{tag} detail_autoplay={detail_autoplay:?}"),
+                &RootInputs { detail_autoplay, ..base_root_inputs() }, &mut out);
         }
         overflowing_root(&format!("{tag} resolution row hidden"),
             &RootInputs { resolution_offered: false, ..base_root_inputs() }, &mut out);

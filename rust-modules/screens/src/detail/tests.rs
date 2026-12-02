@@ -1422,6 +1422,7 @@ fn hero_focus_follows_its_control_when_the_set_grows_under_it() {
 fn hero_focus_stays_in_place_when_also_available_lands() {
     let before = hero::HeroSet {
         delete: false,
+        play_trailer: false,
         watchlist: true,
         go_show: false,
         version: false,
@@ -1593,6 +1594,7 @@ fn a_pointer_lands_on_the_capsule_the_unfurl_drew() {
     let y = 812.0;
     let set = hero::HeroSet {
         delete: false,
+        play_trailer: false,
         watchlist: true,
         go_show: false,
         version: false,
@@ -1669,12 +1671,19 @@ fn hero_action_row_hit_matches_the_drawn_controls_at_every_set_size() {
                     let mut screen = bare(&_guard, sid, "hero-hit");
                     let set = screen.hero_set(test_store().view());
                     assert_eq!(
-                        (set.restart, set.alt, set.trailer),
-                        (restart, alt, false),
-                        "the preview path replaced the Trailer disc"
+                        (set.restart, set.alt, set.trailer, set.play_trailer),
+                        (restart, alt, false, trailer),
+                        "the preview path replaced the Trailer disc; playable trailers live in …"
                     );
                     let (controls, n) = hero::hero_ctls(set);
-                    assert_eq!(n, 3 + usize::from(restart) + usize::from(alt));
+                    assert_eq!(
+                        n,
+                        if trailer {
+                            4 + usize::from(alt)
+                        } else {
+                            3 + usize::from(restart) + usize::from(alt)
+                        }
+                    );
                     sizes.insert(n);
                     for unfurl in [
                         [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -3049,8 +3058,50 @@ fn extras_landing_does_not_grow_a_trailer_disc_or_move_play_identity() {
     }));
     let after = screen.hero_set(test_store().view());
     assert!(!after.trailer, "the preview path replaced the Trailer disc");
+    assert!(after.play_trailer, "playable trailers open under …");
     assert_eq!(hero::index_of(after, hero::HeroCtl::Play), Some(0));
     assert_eq!(hero::HeroCtl::Play.elem(), play_elem);
+    clear();
+}
+
+#[test]
+fn hero_overflow_offers_play_trailer_and_launches_trailer_context() {
+    let sid = ServerId::UNSET;
+    let item = Detail {
+        sid,
+        rk: "movie".into(),
+        kind: "movie".into(),
+        extras: vec![trailer_extra()],
+        ..Default::default()
+    };
+    let _guard = install(item);
+    let mut screen = bare(&_guard, sid, "movie");
+    let more_focus = Some(FocusKey { entry: screen.entry, elem: hero::ELEM_MORE });
+    let (rk, kind) = screen
+        .hero_overflow(more_focus, test_store().view(), plx_machine::machine::InstanceId(1))
+        .expect("playable trailer opens …");
+    assert_eq!(rk, "movie");
+    let crate::registry::ItemMenuKind::HeroOverflow { rows, .. } = kind else {
+        panic!("expected HeroOverflow");
+    };
+    assert!(rows.contains(&hero::HeroCtl::Trailer), "Play Trailer row present: {rows:?}");
+
+    let anchor = [600.0f32, 760.0, 64.0, 64.0].map(f32::to_bits);
+    let (_, effects) = step(
+        &mut screen,
+        &ScreenEvent::App(crate::registry::AppMsg::HeroCtl {
+            ctl: hero::HeroCtl::Trailer,
+            anchor,
+        }),
+        Some(hero::ELEM_MORE),
+    );
+    match play_item(&effects) {
+        Some((PlayIntent::Item { part, context, .. }, 0)) => {
+            assert_eq!(part, "/library/parts/trailer");
+            assert_eq!(context, plx_data::metadata::TRAILER_CONTEXT);
+        }
+        other => panic!("expected TRAILER_CONTEXT PlayIntent, got {other:?}"),
+    }
     clear();
 }
 

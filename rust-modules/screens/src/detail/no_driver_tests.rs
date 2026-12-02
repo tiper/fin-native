@@ -37,14 +37,21 @@ fn key(elem: u32) -> FocusKey<u32> {
     FocusKey { entry: EntryId(7), elem }
 }
 
-/// A movie with a resume point, a Watchlist guid and a trailer: its row is
-/// `[Play, Watchlist, Restart, Mark watched]`, so Restart sits BETWEEN two controls that can act and
-/// a skip over it is observable.
+/// A movie with a resume point, a Watchlist guid and a non-trailer extra: its row is
+/// `[Play, Watchlist, MarkWatched, Restart]`, so Restart sits BETWEEN two controls that can act and
+/// a skip over it is observable, and the Extras shelf renders the card below.
 fn resumable(sid: ServerId) -> Detail {
     Detail {
         sid, rk: "movie".into(), kind: "movie".into(), part: "/library/parts/1/file.mkv".into(),
         guid: "plex://movie/5d776b1d96b655001f2a9c3e".into(), resume_ms: 30_000, dur_ms: 120_000,
-        extras: vec![trailer_extra()], ..Default::default()
+        extras: vec![plx_data::metadata::Extra {
+            rk: "bts".into(),
+            part: "/library/parts/bts".into(),
+            title: "Making Of".into(),
+            subtype: "behindTheScenes".into(),
+            extra_type: 2,
+            ..Default::default()
+        }], ..Default::default()
     }
 }
 
@@ -82,9 +89,10 @@ fn only_the_controls_that_play_lose_their_stop_and_the_row_is_never_empty() {
         assert!(ctl.writes_account(), "{ctl:?} changes the household's record");
     }
     for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
-        for bits in 0..128u32 {
+        for bits in 0..256u32 {
             let set = hero::HeroSet {
                 delete: false,
+                play_trailer: bits & 128 != 0,
                 watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
                 trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
             };
@@ -114,7 +122,7 @@ fn only_the_controls_that_play_lose_their_stop_and_the_row_is_never_empty() {
                 if !stops.no_playback {
                     assert_eq!(default, Some(hero::HeroCtl::Play), "{set:?} {stops:?}: with a driver Play stays the default");
                 }
-                if stops.no_playback && !(set.go_show || set.restart || set.version || set.tracks || set.alt) {
+                if stops.no_playback && !(set.go_show || set.restart || set.version || set.tracks || set.alt || set.delete || set.play_trailer) {
                     assert_eq!(default, None, "{set:?}: a row of writes only has no default stop of its own");
                 }
             }
@@ -570,7 +578,9 @@ fn the_pointer_registers_no_stop_on_a_control_that_cannot_act() {
 fn every_control_that_plays_is_inert_with_no_driver_and_unchanged_with_one() {
     let sid = ServerId::UNSET;
     for no_driver in [false, true] {
-        let guard = install(resumable(sid));
+        let mut item = resumable(sid);
+        item.extras = vec![trailer_extra()];
+        let guard = install(item);
         let _driver = NoDriver::set(no_driver);
         let mut screen = bare(&guard, sid, "movie");
         for (name, event, focus) in [

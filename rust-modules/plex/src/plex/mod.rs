@@ -49,6 +49,8 @@ pub mod notify;
 pub mod hub_title;
 /// Whole-file text subtitles are bounded before transport allocation and parsing.
 pub const SIDECAR_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// Theme music MP3 fetches are bounded before transport allocation and decoding.
+pub const THEME_MAX_BYTES: usize = 16 * 1024 * 1024;
 mod timeline;
 mod queue_window;
 mod transcoder;

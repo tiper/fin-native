@@ -261,6 +261,9 @@ pub struct HeroSet {
     /// the owner profile): Delete is a row of the … menu only, never a round button, so the … exists
     /// then whatever the action count ([`split_set`]), and its last row is Delete
     pub delete: bool,
+    /// the item carries a playable trailer extra: Play Trailer is a row of the … menu only, never
+    /// a round button, so the … exists whenever it is present ([`split_set`])
+    pub play_trailer: bool,
     /// the item carries a `plex://movie|show` guid the Watchlist takes — the bookmark disc exists only then
     pub watchlist: bool,
     /// this is an EPISODE's own page and it names its show — the Go to Show disc exists only then
@@ -319,11 +322,12 @@ pub fn split_actions<T>(all: &[T]) -> (&[T], &[T]) {
     (round, moved)
 }
 
-/// [`split_actions`] for one set. With Delete offered ([`HeroSet::delete`]) the … exists whatever the
-/// count, so it takes the last round slot at once: up to `ROUND_SLOTS - 1` actions stay round and the
-/// rest move under it, ahead of Delete. Without it, the plain overflow rule.
+/// [`split_actions`] for one set. With Delete or Play Trailer offered ([`HeroSet::delete`],
+/// [`HeroSet::play_trailer`]) the … exists whatever the count, so it takes the last round slot at
+/// once: up to `ROUND_SLOTS - 1` actions stay round and the rest move under it. Without them, the
+/// plain overflow rule.
 pub fn split_set(set: HeroSet, all: &[HeroCtl]) -> (&[HeroCtl], &[HeroCtl]) {
-    if set.delete {
+    if set.delete || set.play_trailer {
         all.split_at(all.len().min(ROUND_SLOTS - 1))
     } else {
         split_actions(all)
@@ -359,7 +363,7 @@ pub fn hero_ctls(set: HeroSet) -> ([HeroCtl; MAX_CTLS], usize) {
         v[n] = HeroCtl::Trailer;
         n += 1;
     }
-    if !moved.is_empty() || set.delete {
+    if !moved.is_empty() || set.delete || set.play_trailer {
         v[n] = HeroCtl::More;
         n += 1;
     }
@@ -1215,6 +1219,7 @@ mod tests {
     fn set_full(restart: bool, alt: bool, mark: PosterMark, trailer: bool) -> HeroSet {
         HeroSet {
             delete: false,
+            play_trailer: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -1701,6 +1706,7 @@ mod tests {
     fn restart_and_the_watch_tail_are_independent() {
         let set = HeroSet {
             delete: false,
+            play_trailer: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -1721,6 +1727,7 @@ mod tests {
     fn the_actions_row_grows_an_also_available_control_only_for_a_second_source() {
         let without = HeroSet {
             delete: false,
+            play_trailer: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -1748,6 +1755,7 @@ mod tests {
             for trailer in [false, true] {
                 let set = HeroSet {
                     delete: false,
+                    play_trailer: false,
                     watchlist: true,
                     go_show: false,
                     version: false,
@@ -1885,6 +1893,7 @@ mod tests {
     fn hero_indices_mean_different_actions_in_the_two_control_sets() {
         let compact = HeroSet {
             delete: false,
+            play_trailer: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -1896,6 +1905,7 @@ mod tests {
         };
         let wide = HeroSet {
             delete: false,
+            play_trailer: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -1917,6 +1927,7 @@ mod tests {
     fn the_actions_row_accumulates_around_a_variable_width_control() {
         let set = HeroSet {
             delete: false,
+            play_trailer: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -2004,6 +2015,7 @@ mod tests {
         // Go to Show belongs to an episode page; the on-deck More disc is absent there.
         let wide = HeroSet {
             delete: false,
+            play_trailer: false,
             watchlist: true,
             go_show: true,
             version: true,
@@ -2038,6 +2050,7 @@ mod tests {
         let measure = plx_ui::fixture::FixtureMeasure;
         let wide = HeroSet {
             delete: false,
+            play_trailer: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -2066,6 +2079,7 @@ mod tests {
 
         let roomy = HeroSet {
             delete: false,
+            play_trailer: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -2097,6 +2111,7 @@ mod tests {
     fn a_verb_that_does_not_fit_is_dropped_whole() {
         let set = HeroSet {
             delete: false,
+            play_trailer: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -2141,6 +2156,7 @@ mod tests {
     fn the_widest_action_row_clears_the_people_column() {
         let set = HeroSet {
             delete: false,
+            play_trailer: false,
             watchlist: true,
             go_show: false,
             version: false,
@@ -2448,7 +2464,7 @@ mod tests {
             for version in [false, true] {
               for tracks in [false, true] {
                 for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
-                    let set = HeroSet { delete: false, watchlist: false, version, tracks, restart, trailer: false, alt: false, mark, go_show: true };
+                    let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks, restart, trailer: false, alt: false, mark, go_show: true };
                     for language in SHIPPED {
                         let _guard = language_on_this_thread_for_test(language);
                         let mut unfurl = [0.0; DISCS];
@@ -2477,7 +2493,7 @@ mod tests {
                 if restart && version {
                     continue;
                 }
-                let set = HeroSet { delete: false, watchlist: false, version, tracks: true, restart, trailer: false, alt: false, mark: PosterMark::None, go_show: false };
+                let set = HeroSet { delete: false, play_trailer: false, watchlist: false, version, tracks: true, restart, trailer: false, alt: false, mark: PosterMark::None, go_show: false };
                 for language in SHIPPED {
                     let _guard = language_on_this_thread_for_test(language);
                     let mut unfurl = [0.0; DISCS];

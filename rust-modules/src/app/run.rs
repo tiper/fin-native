@@ -253,7 +253,7 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
         // The container runs its frame: the pending navigation's commit (at `PageDip`'s floor),
         // then the owned screens' inputs, ticks, timers and effects. `app/bridge.rs` is the seam.
         let App { runtime, bridge: retained, rec, player, adapters, menu_play_await,
-            repause_at, refresh_hubs, ptr, boot_initial, pages, inputs, running, .. } = &mut *app;
+            repause_at, refresh_hubs, ptr, boot_initial, theme_music, pages, inputs, running, .. } = &mut *app;
         let mut bridge = runtime.bridge(retained);
         let supplied = match rec.replay_results(|id| bridge.recorded_client(id)) {
             Ok(results) => results,
@@ -272,7 +272,7 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
             adapters, menu_play_await,
             playback: &mut super::playback::LivePlaybackResources,
             repause_at, refresh_hubs, ptr,
-            rec, boot_initial };
+            rec, boot_initial, theme_music };
         let (_word, tree_report) = if let Some(results) = supplied {
             let mut stores = std::collections::BTreeSet::new();
             for (address, _) in &results {
@@ -609,7 +609,8 @@ fn publish_resources(app: &mut App, fr: &mut Frame) {
                 adapters: &mut app.adapters, menu_play_await: &mut app.menu_play_await,
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
-                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial },
+                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
+                theme_music: &mut app.theme_music },
             fr.now, &mut report);
         fr.underlay_moving |= report.underlay_moving;
     }
@@ -1377,6 +1378,7 @@ unsafe fn host_background(app: &mut App, fr: &mut Frame, edge: Lifecycle, playin
     // off its page (`content::halt_preview_off_its_page`). A Load that has not returned is
     // left Abandoning, and a preview session is never parked for the foreground reload —
     // that reload would bring the trailer back as ordinary playback.
+    app.theme_music.stop_immediate();
     super::content::halt_preview_now(&mut app.player.session, &mut app.adapters.player);
     if plx_media::route::is_live(&app.player.session) {
         log("livetv: background ends the channel");
@@ -2156,7 +2158,8 @@ fn park_on_decoder_release(app: &mut App) {
     if plx_media::route::preview_request(&app.player.session) {
         // A trailer is never parked (an app switch ends it too): restoring it would bring the
         // trailer back as ordinary playback.
-        super::content::halt_preview_now(&mut app.player.session, &mut app.adapters.player);
+        app.theme_music.stop_immediate();
+    super::content::halt_preview_now(&mut app.player.session, &mut app.adapters.player);
         return;
     }
     if !app.adapters.player.is_live() || app.player.lifecycle.awaiting_load() {
@@ -2838,6 +2841,7 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
             // forces a recapture, so the alert's exit shows whatever is actually on screen now —
             // the incoming sign-in page — rather than a ghost of the screen the sweep just erased.
             plx_screens::registry::LoopReq::DeleteAllLocalData => {
+                resources.theme_music.stop_immediate();
                 if request_local_erasure(resources.rec, bridge, pages) {
                     *resources.boot_initial = None;
                 } else { return AppCommandOutcome::Refused; }
@@ -2857,6 +2861,7 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
             // whole of mounting the owned screen it lands on — see
             // `enter_profiles_from_onboard`'s doc.
             plx_screens::registry::LoopReq::AccountChangeProfile => {
+                resources.theme_music.stop_immediate();
                 super::bridge::execute_session_command(pages,
                     plx_session::auth::SessionCmd::StartSwitch(plx_session::auth::Picker::ChangeProfile));
                 // **`switch_profile`, not a bare `Root(Profiles)`.** Every page of the outgoing
@@ -2865,10 +2870,12 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
                 super::bridge::switch_profile(pages);
             }
             plx_screens::registry::LoopReq::AccountSignIn => {
+                resources.theme_music.stop_immediate();
                 super::bridge::execute_session_command(pages, plx_session::auth::SessionCmd::StartLogin);
                 super::bridge::nav_root(pages, AppArg::Login);
             }
             plx_screens::registry::LoopReq::AccountSignOut => {
+                resources.theme_music.stop_immediate();
                 super::bridge::execute_session_command(pages, plx_session::auth::SessionCmd::SignOut);
                 super::bridge::nav_root(pages, AppArg::Login);
             }
@@ -3230,6 +3237,13 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         // mounts. It raises the Metadata store's notice, since a landing that grows
         // the actions row must be drawn without waiting for a keypress.
         app.runtime.bridge(&mut app.bridge).metadata_pump_alt_sources();
+        app.theme_music.tick(
+            &app.pages,
+            app.runtime.metadata_view(),
+            &app.player.session,
+            &app.adapters.player,
+            app.window_activity.allow_present(true),
+        );
 }
 
 /// What a landed play does once its resume is settled: the Load, and the off-route backstop. Reached
@@ -4272,6 +4286,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             frame: platform.shell.frame(),
             t0: Default::default(),
             instr: plx_base::diag::heartbeat::Instruments::new(false, 22.0),
+            theme_music: crate::app::theme_music::ThemeMusicController::stub(),
             scenarios: crate::dev::scenarios::Scenarios {
             #[cfg(feature = "devtriggers")]
             poster_gate: Default::default(),
@@ -7527,7 +7542,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 adapters: &mut app.adapters, menu_play_await: &mut app.menu_play_await,
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
-                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial },
+                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
+                theme_music: &mut app.theme_music },
             32, &mut report);
         assert_eq!(app.pages.frame_index(), turn, "continuation is not another frame");
         assert!(report.steps_post <= plx_ui::dispatch::MAX_STEPS_POST);
@@ -7600,7 +7616,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
                         adapters: &mut app.adapters, menu_play_await: &mut app.menu_play_await,
                         playback: &mut super::playback::LivePlaybackResources,
                         repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
-                        ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial },
+                        ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
+                        theme_music: &mut app.theme_music },
                     now, &mut report, &mut passive);
                 assert_eq!((passive.ticks, passive.focus, passive.states, passive.presents, passive.done), (1,1,1,1,1),
                     "the passive caller survives owned recording and the POST continuation");
@@ -7755,7 +7772,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 adapters: &mut app.adapters, menu_play_await: &mut app.menu_play_await,
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
-                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial },
+                ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
+                theme_music: &mut app.theme_music },
             32, &mut report);
         assert_eq!(report.steps_post, plx_ui::dispatch::MAX_STEPS_POST);
         assert_eq!(super::super::bridge::player(&app.pages).unwrap().hud.until,

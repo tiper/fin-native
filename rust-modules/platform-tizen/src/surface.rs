@@ -154,6 +154,9 @@ impl Shell for TizenShell {
             log("surface: the keyboard hide was not queued (the host is stopping or refused it)");
         }
     }
+    fn uses_sdl_audio(&self) -> bool {
+        false
+    }
 }
 
 /// The open window: the EGL context the loop presents through, and the native window it was made for.
