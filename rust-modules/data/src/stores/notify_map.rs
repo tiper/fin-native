@@ -32,7 +32,8 @@
 //! made ONCE, when either no entry for that server has arrived for [`LIBRARY_QUIET_FRAMES`] (10 s), or
 //! [`LIBRARY_LONGEST_WAIT_FRAMES`] (60 s) have passed since the oldest entry not yet spent, so a
 //! feed that never goes quiet still refreshes about once a minute. After that the next entry starts a
-//! new wait. The wait is one `Settling` value per server; it is where the three server-list owes wait,
+//! new wait. A delete this client made and the server confirmed ([`NotifyOut::confirmed`]) is one change,
+//! not a feed: it ends its server's wait at once. The wait is one `Settling` value per server; it is where the three server-list owes wait,
 //! and nothing else waits there, so a `stopped` session's refetch and invalidate (above) are never
 //! held by it. A feed gap's sweep and the `playing`/`stopped` path are not waited on, and the
 //! spacings downstream (the quiet refetch's and the section shelves', `pms::QUIET_SPACING_S`) still
@@ -232,13 +233,16 @@ struct Settling {
     last: u64,
     /// How many entries have arrived since `first` (counted for the log).
     entries: usize,
+    /// A change this client made and the server confirmed is among them: nothing is left to wait for.
+    confirmed: bool,
 }
 
 impl Settling {
     /// Is the wait over at `frame`: the feed has been free of this server's entries for
     /// [`LIBRARY_QUIET_FRAMES`], or the oldest has waited [`LIBRARY_LONGEST_WAIT_FRAMES`]?
     fn over(&self, frame: u64) -> bool {
-        frame.saturating_sub(self.last) >= LIBRARY_QUIET_FRAMES
+        self.confirmed
+            || frame.saturating_sub(self.last) >= LIBRARY_QUIET_FRAMES
             || frame.saturating_sub(self.first) >= LIBRARY_LONGEST_WAIT_FRAMES
     }
 }
@@ -324,7 +328,15 @@ impl NotifyMap {
                 wait.last = frame;
                 wait.entries = wait.entries.saturating_add(entries);
             }
-            None => self.settling.push((sid, Settling { first: frame, last: frame, entries })),
+            None => self.settling.push((sid, Settling { first: frame, last: frame, entries, confirmed: false })),
+        }
+    }
+
+    /// A change the client made itself and the server confirmed arrived for `sid`: its wait is over now,
+    /// not held for [`LIBRARY_QUIET_FRAMES`].
+    fn library_confirmed(&mut self, sid: ServerId) {
+        if let Some((_, wait)) = self.settling.iter_mut().find(|(s, _)| *s == sid) {
+            wait.confirmed = true;
         }
     }
 
@@ -474,6 +486,9 @@ impl Stores {
             self.owe_library(library);
             // The server's lists moved, but they are read once its feed has gone quiet.
             self.notify_map.library_arrived(library.sid, library.entries.len());
+        }
+        for &sid in &out.confirmed {
+            self.notify_map.library_confirmed(sid);
         }
         if !out.plays.is_empty() {
             let mut changed = Transitions::default();
