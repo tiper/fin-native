@@ -136,6 +136,30 @@ mod tests {
     /// projection every other `DecisionAlert` host answers from — so the destructive path is
     /// pressable by name, not only by its raw element number. The waiting and error cards offer ONE
     /// answer, so they advertise no Delete slot, and the menu's own rows answer again once it closes.
+    /// **The alert stands in front of the lifted card, and the card stays.** A tile's menu keeps its
+    /// card whole and lifted above the dim; the delete alert is drawn after that lift
+    /// (`Screen::draw_over_opener`) for both its steps, so the card neither covers its text nor
+    /// leaves, and the menu's own rows go back to the menu's pass once the alert is gone.
+    #[test]
+    fn the_delete_alert_is_drawn_over_the_lifted_card() {
+        let _guard = plx_base::testlock::serial();
+        let mut menu = ItemMenuScreen::new(EntryId(7), hero_arg(Vec::new()));
+        let over = |menu: &ItemMenuScreen| Screen::<HostFixture>::draws_over_opener(menu);
+        let alpha = |menu: &ItemMenuScreen| Screen::<HostFixture>::opener_alpha(menu);
+        let whole = alpha(&menu);
+        assert!(!over(&menu), "the rows are drawn in the menu's own pass");
+        menu.deletion.request = Some(MediaDeleteRequest { sid: plx_plex::plex::ServerId::UNSET,
+            rk: "42".into(), kind: 0, show_rk: String::new(), profile: 7,
+            key: plx_plex::plex::ClientKey { instance: 1, token: 2, grant: 3 } });
+        menu.deletion.title = "Disposable movie".into();
+        menu.deletion.open();
+        assert!(over(&menu), "the confirmation is drawn above the lifted card");
+        assert_eq!(alpha(&menu), whole, "the card stays as the menu left it under the confirmation");
+        menu.deletion.fail(DeleteResult::Forbidden);
+        assert!(over(&menu), "so is the result");
+        assert_eq!(alpha(&menu), whole, "and the card stays under the result too");
+    }
+
     #[test]
     fn the_confirmation_names_its_answers_and_the_rows_return_when_it_closes() {
         use plx_ui::fixture::FixtureMeasure;
@@ -340,8 +364,12 @@ impl DeleteUi {
         }
         true
     }
-    pub fn draw<H: AppLike>(&mut self, entry: EntryId, f: &mut DrawFrame<'_, '_, H>) {
+    /// The alert's dim, drawn in the menu's own pass: under the opener lift, so the card stays lifted.
+    pub fn draw_scrim<H: AppLike>(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         self.alert.draw_scrim(f);
+    }
+    /// The alert's sheet and its answers, drawn above the opener lift (`Screen::draw_over_opener`).
+    pub fn draw<H: AppLike>(&mut self, entry: EntryId, f: &mut DrawFrame<'_, '_, H>) {
         let cancel = if self.phase == 1 { msg::settings_cancel_c() } else { msg::settings_login_close_c() };
         self.alert.draw(cancel, msg::settings_delete_c(), f.measure, f.route_navigation(), f.press);
         if self.alert.is_open() && self.alert.settled() {

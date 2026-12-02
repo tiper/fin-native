@@ -1310,6 +1310,13 @@ impl<H: AppLike + crate::registry::MetadataLike + crate::registry::ScreenInputsL
     fn handed_back(&self) -> bool {
         self.menu.handed_back()
     }
+    fn draws_over_opener(&self) -> bool {
+        // a tile's card stays lifted while the delete alert asks; the alert stands in front of it
+        self.deletion.visible()
+    }
+    fn draw_over_opener(&mut self, f: &mut DrawFrame<'_, '_, H>) {
+        self.deletion.draw(self.entry, f);
+    }
     fn scrim(&self) -> Scrim {
         self.menu.scrim()
     }
@@ -1321,7 +1328,8 @@ impl<H: AppLike + crate::registry::MetadataLike + crate::registry::ScreenInputsL
     }
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         if self.deletion.visible() {
-            self.deletion.draw(self.entry, f);
+            // the alert's dim, under the lifted card; its sheet is drawn above the card (`draw_over_opener`)
+            self.deletion.draw_scrim(f);
             return;
         }
         let entry = self.entry;

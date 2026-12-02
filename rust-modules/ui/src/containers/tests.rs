@@ -1260,6 +1260,52 @@ fn the_page_openers_lift_is_drawn_after_the_surfaces_on_both_plans() {
     }
 }
 
+/// **A sheet a surface raises in front of its own opener is drawn ABOVE the lift** (the item menu's
+/// delete alert over a grid card). The lift paints the card above the dim and every panel, so an alert
+/// drawn in the surface's own pass lay under the card and the card covered its text. A surface that
+/// answers `Screen::draws_over_opener` is drawn again after the lift pass, on both plans, with the
+/// card still lifted (whole) under it; one that does not answer is never asked.
+#[test]
+fn a_surfaces_sheet_over_its_opener_is_drawn_after_the_lift() {
+    use crate::fixture::{FixtureModal, FixtureScreen};
+    let _guard = plx_base::testlock::serial();
+    let (mut d, mut rig, _) = booted();
+    let home = d.nav.top_page().unwrap().id;
+    let opener = FocusKey { entry: home, elem: 0 };
+    let mut ms = 16;
+    let mut step = |d: &mut Dispatcher<FixtureHost>, rig: &mut FixtureRig, keys: Vec<_>| {
+        ms += 16;
+        let r = d.frame(rig, tick(ms), keys, vec![], &mut NoTap);
+        d.draw(rig, true);
+        d.prune(&r.unmounted);
+    };
+    let lift_at = |d: &Dispatcher<FixtureHost>| d.nav.entry(home).unwrap().inst.as_ref().unwrap().screen.as_any().unwrap()
+        .downcast_ref::<FixtureScreen>().unwrap().redrawn_at.get();
+    let modal = |d: &Dispatcher<FixtureHost>| d.nav.modals.top().unwrap().entry.inst.as_ref().unwrap().screen.as_any().unwrap()
+        .downcast_ref::<FixtureModal>().map(|m| (m.draw_at, m.over_at)).unwrap();
+    d.set_focus(Some(opener));
+    d.nav.next_style = Style::Compact;
+    d.request(MachineId::Nav, NavOp::Present(FixtureArg::Modal));
+    step(&mut d, &mut rig, vec![]);
+    let id = d.nav.modals.top().expect("presented").entry.id;
+    modal_mut(&mut d, id).opener = Some((home, Some(opener)));
+    for _ in 0..200 {
+        step(&mut d, &mut rig, vec![]);
+        if d.nav.modals.top().is_some_and(|s| s.phase == Phase::Open) { break; }
+    }
+    assert_eq!(d.nav.modals.top().unwrap().phase, Phase::Open, "the menu is up");
+    assert_eq!(modal(&d).1, 0, "a surface that draws nothing over its opener is never asked to");
+
+    modal_mut(&mut d, id).over_opener = true;
+    for pages in [true, false] {
+        d.draw(&mut rig, pages);
+        let ((panel, over), lift) = (modal(&d), lift_at(&d));
+        assert_eq!(d.lifted_opener(), Some((home, Some(opener))), "pages={pages}: the card stays lifted under the sheet");
+        assert!(panel < lift, "pages={pages}: the surface's own pass is under the lift (panel {panel}, lift {lift})");
+        assert!(over > lift, "pages={pages}: the sheet is drawn AFTER the lift, over the card (sheet {over}, lift {lift})");
+    }
+}
+
 /// **An opener that LEFT the page keeps its lift while the menu fades** (Remove from Watchlist): the
 /// focus reconciles to the next card, but the opener element is not a card focus moved off — it is
 /// the removed card, still drawn as its landing's ghost. Standing the lift down there dropped the

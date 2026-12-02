@@ -2831,6 +2831,32 @@ where
                 }
             });
         }
+        // **Above the lift** (`Z::OVER_OPENER`): what a surface raises in front of its own opener
+        // (`Screen::draw_over_opener`, a menu's decision alert), so the lifted card stays whole under
+        // it instead of covering its text. The surface's own context, as in the surface pass above.
+        if Z::OVER_OPENER < ceiling {
+            let field = modals.underlay.field();
+            for (index, s) in modals.surfaces.iter_mut().enumerate() {
+                if s.faded() || s.motion.held() { continue; }
+                let Some(inst) = s.entry.inst.as_mut().filter(|i| i.screen.draws_over_opener()) else { continue };
+                let _layer = backdrop::layer(Z::OVER_OPENER, false);
+                let _surface_scope = rig.surface_scope();
+                let _own = crate::popover::own_motion();
+                let Split { views, measure, .. } = rig.split();
+                let mut surface_cx = parts.cx::<H>(views, measure);
+                surface_cx.owner = InputOwner::Entry(s.entry.id);
+                surface_cx.focus = input.engine.read(surface_cx.owner);
+                let mut f = DrawFrame::with_navigation(&surface_cx, Painter::root(), navigation);
+                f.page_alpha = s.motion.appear;
+                f.entry_floor = s.motion.floor();
+                f.underlay = Some(field);
+                backdrop::draw_span("surf", || {
+                    crate::popover_glass::drawing_surface(index, || inst.screen.draw_over_opener(&mut f));
+                });
+                f.apply_frame_requests(present);
+                stops.extend(f.into_stops());
+            }
+        }
         if drain_surface_text && !capture_surface && !source_pass && warm_budget_us > 0 {
             plx_base::diag::spans::span("warmdrain", || plx_gfx::text::drain_prewarm(warm_budget_us, || rig.now_us()));
         }
