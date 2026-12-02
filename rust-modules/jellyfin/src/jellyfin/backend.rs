@@ -997,7 +997,9 @@ impl Backend for Shared {
         self.0.client().is_some_and(|c| c.mark_unplayed(rating_key))
     }
     fn media_deletion_allowed(&self) -> Option<bool> {
-        self.0.client()?.may_delete_media()
+        // Always an answer: `GET /` is a Plex server's description, which Jellyfin answers with a
+        // redirect to its web page. A user the server does not describe may not delete.
+        Some(self.0.client().and_then(|c| c.may_delete_media()).unwrap_or(false))
     }
     fn delete_item(&self, rating_key: &str, admitted: &mut dyn FnMut() -> bool) -> Option<DeleteResult> {
         let Some(c) = self.0.client() else { return Some(DeleteResult::Unavailable) };
@@ -1205,6 +1207,13 @@ mod tests {
     fn every_viewer_may_skip_intros_and_credits() {
         let access = Shared(Arc::new(JfBackend::default())).marker_access();
         assert_eq!(access, Ok(MarkerAccess { intro: true, credits: true }));
+    }
+
+    /// The server's description (`GET /`) is Plex's: a Jellyfin server answers whether its user
+    /// may delete media instead, and with no signed-in user, no.
+    #[test]
+    fn the_deletion_permission_is_answered_without_asking_the_plex_root() {
+        assert_eq!(Shared(Arc::new(JfBackend::default())).media_deletion_allowed(), Some(false));
     }
 
     /// The A-Z rail's band counts are Plex count probes (`rating>>=9.49`, `addedAt>=...`), which
