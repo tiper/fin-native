@@ -2640,6 +2640,8 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
         // This also works when that server's event stream is unavailable.
         for target in self.retained.deleted_media.drain(..) {
             use plx_plex::plex::notify::{LibraryEntry, LibraryKind, LibraryState};
+            // The server confirmed this delete, so its lists are re-read now, not after the feed's quiet.
+            out.confirmed.push(target.sid);
             out.library.push(plx_data::stores::notify::NotifyLibrary { sid: target.sid, entries: vec![LibraryEntry {
                 item_id: if target.kind >= 2 && !target.show_rk.is_empty() { target.show_rk } else { target.rk },
                 kind: if target.kind == 0 { LibraryKind::Movie } else { LibraryKind::Show },
