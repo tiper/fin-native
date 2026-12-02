@@ -57,6 +57,7 @@
 //! GPU has finished it — and it resolves its entry points the same way, for the same `DT_NEEDED`
 //! reason.
 use plx_base::dynlib::Handle;
+use crate::gl_boundary::gl_imports;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_uint, c_void};
 
@@ -84,8 +85,8 @@ const EGL_NONE: c_int = 0x3038;
 const EGL_SWAP_BEHAVIOR_PRESERVED_BIT: c_int = 0x0400;
 const GL_EXTENSIONS: c_uint = 0x1F03;
 
-extern "C" {
-    fn glGetString(name: c_uint) -> *const c_char;
+gl_imports! {
+    fn glGetString(name: c_uint) -> *const c_char; std::ptr::null();
 }
 
 type FnGetCurrentDisplay = unsafe extern "C" fn() -> *mut c_void;

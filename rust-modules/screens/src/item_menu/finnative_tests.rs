@@ -67,7 +67,7 @@ fn the_favourite_actions_write_their_own_mark_on_their_item() {
 /// ratingKey alone, as for every ratingKey-keyed action.
 #[test]
 fn the_favourite_actions_keep_their_recorded_tags() {
-    for (a, tag) in [(FinAction::Favorite("42".into()), 16), (FinAction::Unfavorite("42".into()), 17)] {
+    for (a, tag) in [(FinAction::Favorite("42".into()), 17), (FinAction::Unfavorite("42".into()), 18)] {
         let mut got = Canon::new();
         Action::Fin(a).write(&mut got);
         let mut want = Canon::new();

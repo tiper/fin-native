@@ -8,9 +8,10 @@
 //!
 //! | key | meaning |
 //! |---|---|
-//! | Up, CH+ | step to the next higher number ([`zap::Live::press`]) |
-//! | Down, CH- | step to the next lower number |
-//! | Left, Right, OK | raise the banner, nothing else |
+//! | CH+ | step to the next higher number ([`zap::Live::press`]) |
+//! | CH- | step to the next lower number |
+//! | Up, Down, Left, Right | raise the banner, nothing else |
+//! | OK | toggle play/pause and raise the banner |
 //! | BACK, STOP | leave: a single press at every phase (the debounce, buffering, playing) |
 //! | 0-9 | open number entry (`channel_entry_panel`, `PlayerReq::OpenChannelEntry`); a pending zap is dropped |
 //! | everything else | where it was: play/pause, EXIT |
@@ -63,11 +64,7 @@ impl PlayerScreen {
         use consts::Key;
         let fresh = edge == Edge::Down && !at_edge;
         // CH+ pages up the screen (-1) but means the next higher channel (+1).
-        let step = consts::page_dir(sym, wcode).map(|dir| -dir).or(match key {
-            Key::Up => Some(1),
-            Key::Down => Some(-1),
-            _ => None,
-        });
+        let step = consts::page_dir(sym, wcode).map(|dir| -dir);
         if let Some(dir) = step {
             if fresh {
                 self.live.press(dir, &Self::observed(ps, lineup, now));
@@ -87,9 +84,17 @@ impl PlayerScreen {
             return Some(Handled::Yes);
         }
         match key {
-            Key::Left { .. } | Key::Right { .. } | Key::Ok => {
+            Key::Up | Key::Down | Key::Left { .. } | Key::Right { .. } => {
                 if fresh {
                     self.live.reveal(now);
+                    fx.invalidate(plx_machine::present::Provenance::Input);
+                }
+                Some(Handled::Yes)
+            }
+            Key::Ok => {
+                if fresh {
+                    self.live.reveal(now);
+                    Self::ask(fx, PlayerReq::Transport(None));
                     fx.invalidate(plx_machine::present::Provenance::Input);
                 }
                 Some(Handled::Yes)

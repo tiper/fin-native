@@ -7,7 +7,7 @@ server, the Jellyfin watch state, upstream merges, strings); read it before the 
 
 Project-specific Claude subagents are available under `.claude/agents/`. Shared skills are exposed
 through `.claude/skills`, which is a relative symlink to the canonical `.agents/skills/` tree.
-Claude-only hooks and the Rust analyzer plugin are configured in `.claude/settings.json`.
+Claude Code's hook wiring and the Rust analyzer plugin are configured in `.claude/settings.json`.
 
 ## Worktree gotchas (Claude sessions)
 

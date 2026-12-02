@@ -368,7 +368,7 @@ mod tests {
         assert!(state.run_owned(&adapter, BrowseCmd::Addressed { target, work: LibraryWork::Commit {
             select: true, choice: true, query: Some(QueryEdit::Unwatched(true)),
         } }, &keys, &captured, &mut other_jobs));
-        assert!(state.run_owned(&adapter, BrowseCmd::ApplyPins(vec![(0, true)]), &keys, &captured, &mut other_jobs));
+        assert!(state.run_owned(&adapter, BrowseCmd::ApplyPins { libs: vec![(0, true)], live_tv: None }, &keys, &captured, &mut other_jobs));
         let jobs = state.take_preference_jobs();
         assert_eq!(jobs.len(), 3, "library, query and pin persistence all leave as jobs");
         assert!(other_jobs.is_empty());

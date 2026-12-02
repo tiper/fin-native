@@ -189,5 +189,17 @@
       "name": "str"
     },
     "description": "Title of a library page row of films with an actor from a film the viewer watched or likes; {name} is the actor's name."
+  },
+  "browse.delete.leaf": {
+    "value": "This deletes the item and all its file versions from your Jellyfin server. This cannot be undone.",
+    "description": "Media deletion confirmation or result; deletion removes server files."
+  },
+  "browse.delete.season": {
+    "value": "This deletes every episode and file version in this season from your Jellyfin server. This cannot be undone.",
+    "description": "Media deletion confirmation or result; deletion removes server files."
+  },
+  "browse.delete.show": {
+    "value": "This deletes every season, episode and file version in this show from your Jellyfin server. This cannot be undone.",
+    "description": "Media deletion confirmation or result; deletion removes server files."
   }
 }

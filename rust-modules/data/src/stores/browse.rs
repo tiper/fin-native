@@ -15,7 +15,7 @@ use super::StoreId;
 
 #[allow(unused_imports)] // Shared owner vocabulary; some members are feature/test specific.
 pub use crate::browse::{
-    Cursor, CursorAt, GenreEntry, LibraryOrderRow, LibraryType, OrderState, PinCommit, WriteState, SecFetch, SecKind, SortEntry, SourceState, SrcGroup, SrcRow,
+    Cursor, CursorAt, GenreEntry, LibraryOrderRow, LibraryType, OrderKind, OrderState, OrderTarget, PinCommit, WriteState, SecFetch, SecKind, SortEntry, SourceState, SrcGroup, SrcRow,
 };
 #[allow(unused_imports)] // Shared owner vocabulary; some members are feature/test specific.
 pub use crate::browse::section_hubs::{HubsId, HubsSnapshot, HubsView, Publication};
@@ -87,7 +87,7 @@ pub enum BrowseCmd {
     /// is a value nobody chose: it keeps re-deriving from its default rather than being frozen as
     /// though it were a decision (`plex::pins::answers`). An EMPTY list is still a commit — the
     /// question was put and every default was left alone.
-    ApplyPins(Vec<(usize, bool)>),
+    ApplyPins { libs: Vec<(usize, bool)>, live_tv: Option<bool> },
     /// Settings' Library order: the profile's WHOLE order of its favourite libraries as the page
     /// showed them, `(machine id, section key)` first shown first. An order that says nothing the
     /// server order does not deletes the profile's record instead of recording it
@@ -183,7 +183,7 @@ impl BrowseStore {
     /// discovery command is refused here, because the session it must read was never handed:
     /// those reach [`BrowseStore::run_with_session`].
     pub fn run(&mut self, cmd: BrowseCmd, keys: &ClientKeys) -> bool {
-        if matches!(cmd, BrowseCmd::ApplyPins(_) | BrowseCmd::SetLibraryOrder(_) | BrowseCmd::ResetLibraryOrder | BrowseCmd::Discovery(_) | BrowseCmd::RecheckShares | BrowseCmd::Addressed { .. }) {
+        if matches!(cmd, BrowseCmd::ApplyPins { .. } | BrowseCmd::SetLibraryOrder(_) | BrowseCmd::ResetLibraryOrder | BrowseCmd::Discovery(_) | BrowseCmd::RecheckShares | BrowseCmd::Addressed { .. }) {
             debug_assert!(false, "a pin or discovery command reached a step handed no session");
             plx_base::eventlog::log(
                 "browse: a pin or discovery command reached a step handed no session — dropped");
@@ -192,6 +192,8 @@ impl BrowseStore {
         let session = plx_plex::plex::session::Session::default();
         self.run_with_input(cmd, &BrowseRosterInput { tenure: 0,
             keys, session: &session, visible_generation: 0, settled: false, profile_key: "",
+            live_tv_channels: 0,
+            live_tv_source: None,
         })
     }
 
@@ -254,6 +256,8 @@ impl BrowseStore {
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
+            live_tv_channels: 0,
+            live_tv_source: None,
         })
     }
 
@@ -299,6 +303,8 @@ impl BrowseStore {
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
+            live_tv_channels: 0,
+            live_tv_source: None,
         })
     }
 
@@ -336,6 +342,8 @@ impl BrowseStore {
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
+            live_tv_channels: 0,
+            live_tv_source: None,
         })
     }
 
@@ -958,6 +966,8 @@ mod contract_tests {
             keys: &keys, session: &session,
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(), profile_key: &profile_key,
+            live_tv_channels: 0,
+            live_tv_source: None,
         };
         let mut directory = DirectorySnapshot::default();
         // Establish the captured session context before measuring an unchanged idle pass.
@@ -1211,6 +1221,8 @@ mod contract_tests {
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
+            live_tv_channels: 0,
+            live_tv_source: None,
         };
         stores.browse_controlled_discover(&input);
         let mut asked = 0;
@@ -1364,7 +1376,7 @@ mod contract_tests {
         let keys = ClientKeys::default();
         let session = plx_plex::plex::session::Session::default();
         let input = BrowseRosterInput { tenure: 0, keys: &keys, session: &session,
-            visible_generation: 0, settled: false, profile_key: "" };
+            visible_generation: 0, settled: false, profile_key: "", live_tv_channels: 0, live_tv_source: None };
         let ask = |store: &mut BrowseStore, target, work| store.run_with_input_outcome(
             BrowseCmd::Addressed { target, work }, &input);
         let quiet = CommandOutcome { accepted: true, changed: false };

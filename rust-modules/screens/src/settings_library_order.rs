@@ -1,5 +1,5 @@
-//! **Settings > Libraries > Library order**: the order of the favorite libraries on Home and in the
-//! Library header, moved one library at a time.
+//! **Settings > Libraries > Library order**: the order of the favorite libraries (plus Live TV when
+//! favorited, to place Home's Recent channels shelf) on Home and in the Library header, moved one entry at a time.
 //!
 //! The page lists the favourites in the profile's order (the Browse publication's
 //! `DirectoryView::library_order`) and a Reset row. OK on a library PICKS IT UP ([`Mode::Moving`]):
@@ -16,13 +16,13 @@
 //! rows' move marks are a function of the mode ([`move_of`]); nothing else keeps a flag.
 //!
 //! **A library is its server's machine id and its section key** ([`LibraryRef`]): the identity the
-//! saved order names it by, which survives a rebuild of the section table (whose indices
-//! ([`LibraryOrderRow::section`]) do not). The mode, the focus, the sentence and the rows' keys all
+//! saved order names it by, which survives a rebuild of the section table (whose indices inside
+//! [`LibraryOrderRow::target`] do not). The mode, the focus, the sentence and the rows' keys all
 //! follow a library by it. A library whose server's machine id is not learned yet has no identity an
 //! order can record ([`LibId::Unnamed`]): it is listed, not pickable, and says why, and a drop's
 //! command leaves it out. **The page lays every order out with the store's own rule**
 //! ([`PageState::laid_out`]): the named order a move leaves is handed to `plx_data::browse`'s
-//! `presented_sections_named`, the call the store makes over the same table in its server order (the
+//! `presented_targets_named`, the call matching the store's `presented_targets` over the same table in its server order (the
 //! publication's [`Published::slots`]), so a row no order names lands right after its default
 //! predecessor. A drop that SENDS an order shows what the store publishes for it (the store keeps
 //! no entry of a library on a present server that the order does not name: the record names, among
@@ -51,7 +51,7 @@
 //! where the real header does; its ⋯ and the note about it appear only when names are folded.
 
 use super::*;
-use plx_data::browse::{presented_sections_named, LibraryOrderRow, OrderSlot, OrderState, SecKind, WriteState};
+use plx_data::browse::{presented_targets_named, LibraryOrderRow, OrderKind, OrderSlot, OrderState, OrderTarget, SecKind, WriteState};
 use plx_data::stores::browse::{BrowseCmd, DirectoryView};
 use plx_data::stores::{StoreCmd, StoreId};
 use plx_machine::machine::{Edge, InputEvent, InputKind};
@@ -119,8 +119,8 @@ pub(super) fn root_value(directory: DirectoryView<'_>) -> String {
 // ---------------------------------------------------------------------------------------------
 
 /// **A library the saved order can name**: its server's machine id and its section key, the pair a
-/// command carries. Unlike [`LibraryOrderRow::section`] (an index into one table epoch) it is the
-/// same library after the table is rebuilt.
+/// command carries. Unlike the section index inside [`LibraryOrderRow::target`] (an index into one
+/// table epoch) it is the same library after the table is rebuilt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LibraryRef {
     machine_id: String,
@@ -163,7 +163,11 @@ enum LibId {
 
 impl LibId {
     fn of(row: &LibraryOrderRow) -> Self {
-        LibraryRef::of(row).map_or(LibId::Unnamed(row.section), LibId::Lib)
+        let fallback = match row.target {
+            OrderTarget::Section(section) => LibId::Unnamed(section),
+            OrderTarget::LiveTv => LibId::Unnamed(usize::MAX),
+        };
+        LibraryRef::of(row).map_or(fallback, LibId::Lib)
     }
 }
 
@@ -321,16 +325,16 @@ impl PageState {
         self.shown.iter().find(|row| LibraryRef::of(row).as_ref() == Some(lib))
     }
 
-    /// **The shown rows for a named order**, laid out by the store's rule: the libraries of the
-    /// table in the order `presented_sections_named` puts them were `named` recorded, over the table
+    /// **The shown rows for a named order**, laid out by the store's rule: the targets of the
+    /// table in the order `presented_targets_named` puts them were `named` recorded, over the table
     /// the shown rows were read with ([`Published::slots`]). A row no order can name lands where the
     /// store will place it, so the page shows what the store publishes after the drop. `None` when
     /// the rows and the table disagree (the publication moved under the page): the caller leaves the
     /// rows as they are.
     fn laid_out(&self, named: &[LibraryRef]) -> Option<Vec<LibraryOrderRow>> {
         let named: Vec<(String, i64)> = named.iter().map(|lib| (lib.machine_id.clone(), lib.key)).collect();
-        let laid: Vec<LibraryOrderRow> = presented_sections_named(&self.seen.slots, &named).into_iter()
-            .filter_map(|section| self.shown.iter().find(|row| row.section == section).cloned()).collect();
+        let laid: Vec<LibraryOrderRow> = presented_targets_named(&self.seen.slots, &named).into_iter()
+            .filter_map(|target| self.shown.iter().find(|row| row.target == target).cloned()).collect();
         (laid.len() == self.shown.len()).then_some(laid)
     }
 
@@ -347,7 +351,7 @@ impl PageState {
             Mode::Dropped(lib) => self.row_of(lib),
             _ => self.focused(),
         };
-        held.or_else(|| self.shown.last())
+        held.or_else(|| self.shown.iter().rev().find(|row| row.kind.library().is_some()))
     }
 
     /// **The sentence beside the table**: a pure function of the mode, the focused row and (for the
@@ -361,16 +365,22 @@ impl PageState {
             }
             Mode::ResetDone => msg::library_order_state_reset_done().to_string(),
             Mode::Dropped(lib) => match (self.row_of(lib), self.position(lib)) {
-                (Some(row), Some(at)) => {
-                    let place = self.shown[..at].iter().filter(|other| other.kind == row.kind).count();
-                    // the generated function takes its arguments in name order
-                    msg::library_order_state_dropped(&ordinal(place + 1), &ordinal(at + 1), kind_word(row.kind), &row.title)
-                }
+                (Some(row), Some(at)) => match row.kind {
+                    OrderKind::Library(kind) => {
+                        let place = self.shown[..at].iter().filter(|other| other.kind == row.kind).count();
+                        // the generated function takes its arguments in name order
+                        msg::library_order_state_dropped(&ordinal(place + 1), &ordinal(at + 1), kind_word(kind), &row.title)
+                    }
+                    OrderKind::LiveTv => msg::library_order_state_dropped_livetv(&ordinal(at + 1), &row.title),
+                },
                 _ => String::new(),
             },
             Mode::Idle => match self.focused() {
                 Some(row) if LibraryRef::of(row).is_none() => msg::library_order_state_unnamed(&row.title),
-                Some(row) => msg::library_order_state_idle(kind_word(row.kind), &row.title),
+                Some(row) => match row.kind {
+                    OrderKind::Library(kind) => msg::library_order_state_idle(kind_word(kind), &row.title),
+                    OrderKind::LiveTv => msg::library_order_state_idle_livetv(&row.title),
+                },
                 None => msg::library_order_state_reset().to_string(),
             },
         };
@@ -428,7 +438,7 @@ impl LogicalState for PageState {
     }
     fn probe(&self, out: &mut String) {
         let name = |lib: &LibraryRef| format!("{}/{}", lib.machine_id, lib.key);
-        let order: Vec<String> = self.shown.iter().map(|row| LibraryRef::of(row).map_or_else(|| format!("?{}", row.section), |lib| name(&lib))).collect();
+        let order: Vec<String> = self.shown.iter().map(|row| LibraryRef::of(row).map_or_else(|| format!("?{:?}", row.target), |lib| name(&lib))).collect();
         out.push_str(&format!(
             "library_order sel={:?} mode={} order={order:?} basis={} recorded={} write_failed={}",
             self.sel,
@@ -477,15 +487,15 @@ impl Preview {
         &mut self, rows: &[LibraryOrderRow], of: Option<&LibraryOrderRow>, directory: DirectoryView<'_>,
         measure: &dyn plx_machine::machine::Measure,
     ) {
-        let Some(of) = of else {
+        let Some(kind) = of.and_then(|of| of.kind.library()) else {
             self.built = None;
             self.row = None;
             return;
         };
-        let pills: Vec<(LibId, String)> = rows.iter().filter(|row| row.kind == of.kind)
+        let pills: Vec<(LibId, String)> = rows.iter().filter(|row| row.kind == OrderKind::Library(kind))
             .map(|row| (LibId::of(row), plx_ui::page_header::joined_name(&row.title, &row.handle))).collect();
-        let current = LibId::of(of);
-        let visit = crate::registry::visit_slot(directory, of.kind, pills.len());
+        let current = LibId::of(of.expect("checked above"));
+        let visit = crate::registry::visit_slot(directory, kind, pills.len());
         if self.built.as_ref().is_some_and(|(held, at, held_visit)| *held == pills && *at == current && *held_visit == visit) {
             return;
         }
@@ -494,9 +504,9 @@ impl Preview {
             let row = rows.iter().find(|row| LibId::of(row) == *id);
             row.map_or_else(String::new, |row| plx_ui::page_header::fit_name(&row.title, &row.handle, room, measure))
         };
-        self.row = Some(crate::registry::names_preview(&ids, &current, of.kind, directory, measure, label_at));
+        self.row = Some(crate::registry::names_preview(&ids, &current, kind, directory, measure, label_at));
         self.built = Some((pills, current, visit));
-        self.kind = of.kind;
+        self.kind = kind;
     }
 
     /// One frame of the plate's motion.
@@ -897,7 +907,14 @@ impl Screen<InnerHost> for LibraryOrderPage {
 #[cfg(test)]
 pub(super) fn nav_items_for_test() -> Vec<(u32, SettingsPage)> {
     let rows = [("Movies", SecKind::Movie), ("TV Shows", SecKind::Show)].into_iter().enumerate()
-        .map(|(section, (title, kind))| LibraryOrderRow { section, machine_id: "m".into(), key: section as i64, title: title.into(), kind, handle: String::new() })
+        .map(|(section, (title, kind))| LibraryOrderRow {
+            target: OrderTarget::Section(section),
+            machine_id: "m".into(),
+            key: section as i64,
+            title: title.into(),
+            kind: OrderKind::Library(kind),
+            handle: String::new(),
+        })
         .collect::<Vec<_>>();
     let mut keys = Keys::default();
     keys.note(&rows);
@@ -915,7 +932,12 @@ impl LibraryOrderPage {
     /// The focus key of the library row that opens table index `section` (the tests address rows by it).
     #[cfg(test)]
     fn elem_of(&self, section: usize) -> u32 {
-        let row = self.state.shown.iter().find(|row| row.section == section).expect("a shown library");
+        self.elem_of_target(OrderTarget::Section(section))
+    }
+
+    #[cfg(test)]
+    fn elem_of_target(&self, target: OrderTarget) -> u32 {
+        let row = self.state.shown.iter().find(|row| row.target == target).expect("a shown row");
         self.state.keys.key_of(&LibId::of(row)).0
     }
 }

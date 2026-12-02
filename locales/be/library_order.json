@@ -13,5 +13,7 @@
   "library_order.state_reset_done": "Абраныя бібліятэкі зноў ідуць у парадку, у якім іх пералічваюць вашы серверы.",
   "library_order.state_unsaved": "Не ўдалося захаваць парадак; ён дзейнічае да перазапуску PlxNative.",
   "library_order.preview_caption": "{kind} · Загаловак «Бібліятэка»",
-  "library_order.preview_more": "Бібліятэкі, якія не змяшчаюцца, схаваны за …."
+  "library_order.preview_more": "Бібліятэкі, якія не змяшчаюцца, схаваны за ….",
+  "library_order.state_idle_livetv": "Націсніце OK, каб перамясціць «{title}» уверх або ўніз. На экране «Галоўная» нядаўнія каналы ідуць у гэтым парадку.",
+  "library_order.state_dropped_livetv": "«{title}» цяпер {home} на экране «Галоўная»."
 }

@@ -890,7 +890,7 @@ fn an_unpinned_library_publishes_nothing() {
     ];
     let scope = BrowseScope {
         verdicts: &[], order: crate::pms::HomeOrder::Natural, sections_gen: 0,
-        pins: &[(sid(0), 1, true), (sid(1), 1, false)],
+        pins: &[(sid(0), 1, true), (sid(1), 1, false)], live_tv_pinned: true,
         clients: Default::default(),
     };
     let (items, hubs, _) = merge_with_scope(&srcs, &scope);
@@ -967,18 +967,18 @@ fn paging_a_recent_row_does_not_remove_other_home_rows() {
 }
 
 #[test]
-fn livetv_borrowed_shelf_composes_after_continue_watching_and_does_not_change_heroes() {
+fn livetv_borrowed_shelf_composes_at_bottom_by_default_and_does_not_change_heroes() {
     let owned = built(0, &[(10, "cw1")], vec![shelf(0, "Recent", "home.movies.recent", &["r1"])]);
     let (items, hubs, heroes) = merge(&[src(0, "", HubState::Ready, Some(owned))]);
-    let snapshot = HubsSnapshot { data: Arc::new(HomeCatalog { items, hubs, heroes }), generation: 7, state: HubState::Ready };
+    let snapshot = HubsSnapshot { data: Arc::new(HomeCatalog { items, hubs, heroes, live_tv_at: None }), generation: 7, state: HubState::Ready };
     let tiles = vec![row(0, "external")];
     let base = snapshot.view();
     let view = base.with_shelf("extra", "Independent", &tiles, 3);
     assert_eq!(view.hub_count(), base.hub_count() + 1);
     assert_eq!(view.hub(0).unwrap().identity, Some(HubIdentity::ContinueWatching));
-    assert_eq!(view.hub(1).unwrap().title, "Independent");
-    assert!(view.hub(1).unwrap().items == tiles.as_slice());
-    assert_eq!(view.hub(2).unwrap().title, "Recent");
+    assert_eq!(view.hub(1).unwrap().title, "Recent");
+    assert_eq!(view.hub(2).unwrap().title, "Independent");
+    assert!(view.hub(2).unwrap().items == tiles.as_slice());
     assert_eq!(view.hero_count(), base.hero_count());
     assert!(view.find(sid(0), "external").is_some());
     assert!(base.find(sid(0), "external").is_none());
@@ -1200,7 +1200,7 @@ fn an_unpinned_roster_first_copy_does_not_hide_the_pinned_one() {
         ready(h[0].0, "", vec![card(h[0].0, "own", "Estudios sociales", Some(4), 2, true, 100)]),
         ready(h[1].0, "friend", vec![card(h[1].0, "theirs", "Social Studies", Some(4), 1, true, 900)]),
     ]);
-    let scope = BrowseScope { verdicts: &[], order: crate::pms::HomeOrder::Natural, sections_gen: 1, pins: &[(h[0].0, 2, false), (h[1].0, 1, true)], clients: Default::default() };
+    let scope = BrowseScope { verdicts: &[], order: crate::pms::HomeOrder::Natural, sections_gen: 1, pins: &[(h[0].0, 2, false), (h[1].0, 1, true)], live_tv_pinned: true, clients: Default::default() };
     let (cat, hubs, _) = merge_with_scope(&o.state.srcs, &scope);
     let deck: Vec<_> = cat[hubs[0].start..hubs[0].start + hubs[0].len].iter().map(|m| m.rk.clone()).collect();
     assert_eq!(deck, ["theirs"], "the show does not vanish");

@@ -16,6 +16,16 @@ use super::client::{Client, JsonStatusOutcome, QueryBuilder};
 use super::models::{Dvr, EpgChannel, MediaProvider, Metadata};
 use super::params::TimelineState;
 
+/// Durable `machine_id` and `key` identifying Live TV in `HomePins` and `LibraryOrder`.
+/// PMS `machineIdentifier` is a hex hash/UUID and section keys are >= 1, so `("livetv", 0)`
+/// never collides with a PMS library.
+pub const LIVE_TV_PIN_MACHINE: &str = "livetv";
+pub const LIVE_TV_PIN_KEY: i64 = 0;
+
+pub fn is_live_tv_pin(machine_id: &str, key: i64) -> bool {
+    machine_id == LIVE_TV_PIN_MACHINE && key == LIVE_TV_PIN_KEY
+}
+
 /// One channel as a Live TV row shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveChannel {

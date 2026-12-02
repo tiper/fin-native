@@ -362,7 +362,7 @@ plan no longer holds is seated on the first band with films (`RailPart::reconcil
 A live channel has **no transport**. `PlayerScreen::hud_drawn` and `hud_up` are `false` on a live session, so the
 scrubber, the control row, Info, Chapters and the track menus are not drawn and cannot be reached; what is drawn is the
 art ground and the banner (`player/live.rs`), and what a key does is `PlayerScreen::live_key`, ahead of the VOD ladder:
-Up, Down, CH+ and CH- step the zap; Left, Right and OK only raise the banner; BACK and STOP leave in ONE press at every phase
+CH+ and CH- (`consts::page_dir`: PageUp/PageDown and wcodes 300/301 and 480/481) step the zap — D-pad Up and Down no longer zap and, like Left and Right, only raise the banner; OK toggles play/pause (`PlayerReq::Transport(None)`) and raises the banner; BACK and STOP leave in ONE press at every phase
 (the debounce, buffering, playing: the VOD transport's hide-first BACK never sees a live channel), and drop a zap still pending so no tune follows the exit; the digits 0-9 open number
 entry (section below); Play/Pause and EXIT fall through to the ladder as before. A failure read-out still owns the frame
 first, as on any playback. VOD input is untouched: every VOD player test passes unmodified.
@@ -372,7 +372,7 @@ The decisions are three named phases in `player/zap.rs`, pure, stepped from keys
 `Pending` while presses are collected, `Tuning` after the ask until the session shows the target's first frame) with a
 600 ms debounce (`DEBOUNCE_MS`) and ONE `PlayerReq::Tune` per run of presses, named by the channel's identity. Its events
 are `Step`, `Jump`, `Tick`, `Session`, `Refused` and `Cancel`, all in the table at the top of `zap.rs`: a window that closes on
-the channel already playing (Up then Down, or a full lap) ends in `Idle` and asks for nothing; a tune the app took no
+the channel already playing (CH+ then CH-, or a full lap) ends in `Idle` and asks for nothing; a tune the app took no
 request for ends the zap on **`AppMsg::LiveTuneRefused`** (sent by `app::playback::tune_live_channel`'s refusal arm), never
 on an inference from timing; BACK / STOP are `Cancel`. **`Art`** is driven by one `ArtEvent` a frame (`Zapping`, `NoFrame`,
 `Frame`): `Waiting` before anything is known, `Covering` from the first press and while the stream has shown no frame yet,
@@ -381,7 +381,7 @@ on an inference from timing; BACK / STOP are `Cancel`. **`Art`** is driven by on
 image (`art_fit::Derive`, requested with the art, `tex::resolve_art_on`), never the live glass, so it is as soft over a
 bound video plane as anywhere; art with a clear ground stands on the app's flat ground: never black). **`Banner`** (`Entering`,
 `Shown { until }`) is raised on every stream the app starts (`AppMsg::PlayerStart`, through `Live::started`), on every press, and on
-Left, Right and OK; `Entering` is the page's first state, before it has a clock (the `PlayerStart` of the first mount is
+D-pad arrows and OK; `Entering` is the page's first state, before it has a clock (the `PlayerStart` of the first mount is
 sent before the page exists), and its first frame stamps the deadline. It is held while a zap is in flight or no picture
 is there, fading .35 s after four seconds: `appkit::player_hud::live::SHOW_MS` / `FADE_MS`, declared values of the banner, not
 `LINGER_MS`. The lineup the zap steps through is `PlayerLike::lineup` (a provided method; the app answers it with the store's

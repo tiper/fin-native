@@ -42,5 +42,8 @@
   "browse.jf.because_you_watched": "Таму што вы глядзелі «{title}»",
   "browse.jf.because_you_like": "Таму што вам падабаецца «{title}»",
   "browse.jf.directed_by": "Рэжысёр: {name}",
-  "browse.jf.starring": "У ролях: {name}"
+  "browse.jf.starring": "У ролях: {name}",
+  "browse.delete.leaf": "Выдаляе элемент і ўсе версіі яго файлаў з сервера Jellyfin. Гэта дзеянне нельга адмяніць.",
+  "browse.delete.season": "Выдаляе ўсе эпізоды і версіі файлаў гэтага сезона з сервера Jellyfin. Гэта дзеянне нельга адмяніць.",
+  "browse.delete.show": "Выдаляе ўсе сезоны, эпізоды і версіі файлаў гэтага серыяла з сервера Jellyfin. Гэта дзеянне нельга адмяніць."
 }

@@ -264,7 +264,7 @@ impl World {
         // "Film Club" beside "Movies": the header then names two libraries (one library draws no
         // names, no plate and no scroll capsule).
         if two_libraries {
-            bridge.browse_run(plx_data::stores::browse::BrowseCmd::ApplyPins(vec![(FILM_CLUB, true)]));
+            bridge.browse_run(plx_data::stores::browse::BrowseCmd::ApplyPins { libs: vec![(FILM_CLUB, true)], live_tv: None });
         }
         bridge.refresh_browse_directory();
         bridge.seed_collections_for_test(plx_plex::plex::collections::CollectionsCount::Count(RIG_COLLECTIONS));

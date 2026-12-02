@@ -7,8 +7,9 @@ use plx_data::livetv::Channel;
 use plx_machine::machine::{Cx, Edge, Effects, Fx, Handled, InputEvent, InputKind, InputOwner, MachineId, Source, Tick};
 use plx_media::player::PlaybackState;
 use plx_ui::consts::{
-    SDLK_DOWN, SDLK_LEFT, SDLK_PAGEDOWN, SDLK_PAGEUP, SDLK_RETURN, SDLK_RIGHT, SDLK_UP, WCODE_BACK, WCODE_CH_DOWN_KEY,
-    WCODE_CH_UP_KEY, WCODE_FASTFORWARD, WCODE_REWIND, WCODE_STOP,
+    SDLK_DOWN, SDLK_LEFT, SDLK_PAGEDOWN, SDLK_PAGEUP, SDLK_RETURN, SDLK_RIGHT, SDLK_UP, WCODE_BACK,
+    WCODE_CH_DOWN_KEY, WCODE_CH_DOWN_REMOTE, WCODE_CH_UP_KEY, WCODE_CH_UP_REMOTE, WCODE_FASTFORWARD,
+    WCODE_REWIND, WCODE_STOP,
 };
 use plx_ui::fixture::FixtureMeasure;
 use zap::{Art, Banner, Zap};
@@ -107,8 +108,12 @@ fn the_banner_follows_each_press_before_any_tune() {
     let (ps, mut page) = live(101, PlaybackState::Playing);
     frames(&ps, &mut page, 0, 64);
     assert_eq!(shown(&ps, &page).as_deref(), Some("101"));
-    for (ms, sym, want) in [(1_000, SDLK_UP, "102"), (1_100, SDLK_UP, "103"), (1_200, SDLK_DOWN, "102")] {
-        let (handled, reqs) = down(&ps, &mut page, sym, 0, ms);
+    for (ms, wcode, want) in [
+        (1_000, WCODE_CH_UP_REMOTE, "102"),
+        (1_100, WCODE_CH_UP_REMOTE, "103"),
+        (1_200, WCODE_CH_DOWN_REMOTE, "102"),
+    ] {
+        let (handled, reqs) = down(&ps, &mut page, 0, wcode, ms);
         assert_eq!((handled, reqs), (Handled::Yes, Vec::new()), "a press asks the app for nothing at once");
         assert_eq!(shown(&ps, &page).as_deref(), Some(want), "the banner follows the press");
         assert_eq!(page.live.banner_alpha(ms), 1.0);
@@ -116,13 +121,13 @@ fn the_banner_follows_each_press_before_any_tune() {
     assert!(matches!(page.live.zap, Zap::Pending { .. }), "still inside the window");
 }
 
-/// Up and CH+ are the next higher number, Down and CH- the next lower, whichever key spelled them.
+/// CH+ steps to the next higher number, CH- to the next lower, across every rocker spelling.
 #[test]
-fn up_and_ch_plus_step_higher_down_and_ch_minus_lower() {
+fn ch_plus_steps_higher_and_ch_minus_steps_lower() {
     let _g = plx_base::testlock::serial();
     for (sym, wcode, want) in [
-        (SDLK_UP, 0, "102"), (SDLK_PAGEUP, 0, "102"), (0, WCODE_CH_UP_KEY, "102"),
-        (SDLK_DOWN, 0, "104"), (SDLK_PAGEDOWN, 0, "104"), (0, WCODE_CH_DOWN_KEY, "104"),
+        (SDLK_PAGEUP, 0, "102"), (0, WCODE_CH_UP_KEY, "102"), (0, WCODE_CH_UP_REMOTE, "102"),
+        (SDLK_PAGEDOWN, 0, "104"), (0, WCODE_CH_DOWN_KEY, "104"), (0, WCODE_CH_DOWN_REMOTE, "104"),
     ] {
         let (ps, mut page) = live(101, PlaybackState::Playing);
         let (handled, reqs) = down(&ps, &mut page, sym, wcode, 1_000);
@@ -144,7 +149,7 @@ fn three_presses_inside_600_ms_give_one_tune_for_the_third_target() {
     frames(&ps, &mut page, 0, 64);
     let mut asked = Vec::new();
     for ms in [1_000, 1_200, 1_400] {
-        asked.extend(down(&ps, &mut page, SDLK_UP, 0, ms).1);
+        asked.extend(down(&ps, &mut page, 0, WCODE_CH_UP_REMOTE, ms).1);
         asked.extend(frames(&ps, &mut page, ms, ms + 560));
     }
     assert_eq!(asked, Vec::<PlayerReq>::new(), "nothing is asked while presses keep arriving inside the window");
@@ -158,12 +163,12 @@ fn a_press_after_the_tune_starts_a_new_window() {
     let _g = plx_base::testlock::serial();
     let (ps, mut page) = live(101, PlaybackState::Playing);
     frames(&ps, &mut page, 0, 64);
-    down(&ps, &mut page, SDLK_UP, 0, 1_000);
+    down(&ps, &mut page, 0, WCODE_CH_UP_REMOTE, 1_000);
     let (asked_at, reqs) = until_asked(&ps, &mut page, 1_000);
     assert_eq!((reqs, asked_at >= 1_600), (vec![tune_of(102)], true));
     assert!(matches!(page.live.zap, Zap::Tuning { .. }));
     // the session has not landed on 102 yet: the next press steps from the TARGET, and a new window opens
-    down(&ps, &mut page, SDLK_UP, 0, asked_at + 8);
+    down(&ps, &mut page, 0, WCODE_CH_UP_REMOTE, asked_at + 8);
     assert_eq!(shown(&ps, &page).as_deref(), Some("103"));
     assert!(matches!(page.live.zap, Zap::Pending { .. }));
     let (asked_again, reqs) = until_asked(&ps, &mut page, asked_at + 16);
@@ -184,7 +189,7 @@ fn the_art_is_drawn_in_buffering_and_through_the_debounce_but_not_while_playing(
     assert_eq!(page.live.art, Art::Settled, "a channel already showing a frame never draws the art");
     assert_eq!(page.live.art_alpha(16), 0.0);
     // A press while Playing covers at once, before the Tune is asked, and holds through the window
-    down(&ps, &mut page, SDLK_UP, 0, 1_000);
+    down(&ps, &mut page, 0, WCODE_CH_UP_REMOTE, 1_000);
     assert_eq!((page.live.art, page.live.art_alpha(1_000)), (Art::Covering, 1.0));
     assert_eq!(frames(&ps, &mut page, 1_000, 1_560), Vec::<PlayerReq>::new());
     assert_eq!(page.live.art_alpha(1_560), 1.0, "still covering during the debounce");
@@ -236,7 +241,7 @@ fn a_single_back_leaves_at_every_phase() {
         frames(&ps, &mut page, 0, 64);
         assert_eq!(down(&ps, &mut page, 0, wcode, 100), (Handled::Yes, vec![PlayerReq::Exit]), "playing, wcode {wcode}");
         // the debounce
-        down(&ps, &mut page, SDLK_UP, 0, 1_000);
+        down(&ps, &mut page, 0, WCODE_CH_UP_REMOTE, 1_000);
         assert_eq!(down(&ps, &mut page, 0, wcode, 1_100), (Handled::Yes, vec![PlayerReq::Exit]), "debounce, wcode {wcode}");
         // …and the debounce the BACK interrupted closes on nothing: no tune follows the exit
         assert_eq!(frames(&ps, &mut page, 1_116, 2_500), Vec::<PlayerReq>::new(), "no tune after a BACK, wcode {wcode}");
@@ -244,7 +249,7 @@ fn a_single_back_leaves_at_every_phase() {
         // the tune asked, not landed
         let (ps, mut page) = live(101, PlaybackState::Playing);
         frames(&ps, &mut page, 0, 64);
-        down(&ps, &mut page, SDLK_UP, 0, 1_000);
+        down(&ps, &mut page, 0, WCODE_CH_UP_REMOTE, 1_000);
         let (asked_at, _) = until_asked(&ps, &mut page, 1_016);
         assert!(matches!(page.live.zap, Zap::Tuning { .. }));
         assert_eq!(down(&ps, &mut page, 0, wcode, asked_at + 8), (Handled::Yes, vec![PlayerReq::Exit]), "tuning, wcode {wcode}");
@@ -253,11 +258,14 @@ fn a_single_back_leaves_at_every_phase() {
     }
 }
 
-/// Left, Right and OK only raise the banner: no HUD, no section, no request, no zap.
+/// D-pad Up, Down, Left, Right and FF/RW only raise the banner: no HUD, no section, no request, no zap.
 #[test]
-fn left_right_and_ok_show_the_banner_and_open_nothing() {
+fn dpad_arrows_show_the_banner_and_do_not_zap_or_open_hud() {
     let _g = plx_base::testlock::serial();
-    for (sym, wcode) in [(SDLK_LEFT, 0), (SDLK_RIGHT, 0), (SDLK_RETURN, 0), (0, WCODE_FASTFORWARD), (0, WCODE_REWIND)] {
+    for (sym, wcode) in [
+        (SDLK_UP, 0), (SDLK_DOWN, 0), (SDLK_LEFT, 0), (SDLK_RIGHT, 0),
+        (0, WCODE_FASTFORWARD), (0, WCODE_REWIND),
+    ] {
         let (ps, mut page) = live(101, PlaybackState::Playing);
         frames(&ps, &mut page, 0, 64);
         // long after the banner's time is up and it has faded
@@ -273,6 +281,24 @@ fn left_right_and_ok_show_the_banner_and_open_nothing() {
         assert_eq!(page.live.banner_alpha(late + 16 + 4_000), 1.0);
         assert!(page.live.banner_alpha(late + 16 + 4_175) < 1.0);
         assert_eq!(page.live.banner_alpha(late + 16 + 4_350), 0.0);
+    }
+}
+
+/// OK/central click toggles play/pause on a live channel and raises the banner without opening the transport HUD or zapping.
+#[test]
+fn ok_toggles_play_pause_and_shows_the_banner_on_a_live_channel() {
+    let _g = plx_base::testlock::serial();
+    let (ps, mut page) = live(101, PlaybackState::Playing);
+    frames(&ps, &mut page, 0, 64);
+    let late = 20_000;
+    frames(&ps, &mut page, late - 32, late);
+    assert_eq!(page.live.banner_alpha(late), 0.0);
+    assert_eq!(down(&ps, &mut page, SDLK_RETURN, 0, late + 16), (Handled::Yes, vec![PlayerReq::Transport(None)]));
+    assert_eq!(page.live.banner_alpha(late + 16), 1.0);
+    assert!(!page.hud.sections.any() && page.live.zap.is_idle());
+    assert!(!page.hud_drawn(&ps, late + 16));
+    for edge in [Edge::Repeat, Edge::Up] {
+        assert_eq!(key(&ps, &mut page, SDLK_RETURN, 0, edge, late + 32), (Handled::Yes, Vec::new()), "{edge:?}");
     }
 }
 
@@ -292,15 +318,15 @@ fn the_banner_rises_on_every_tune() {
     assert_eq!(page.live.banner, Banner::Shown { until: 9_016 + plx_appkit::player_hud::live::SHOW_MS });
 }
 
-/// **Up then Down inside the window is no zap at all**: the target is back on the channel playing, so the window
+/// **CH+ then CH- inside the window is no zap at all**: the target is back on the channel playing, so the window
 /// closes on nothing, and the session is not stopped and restarted.
 #[test]
-fn up_then_down_inside_the_window_asks_for_no_tune() {
+fn ch_plus_then_ch_minus_inside_the_window_asks_for_no_tune() {
     let _g = plx_base::testlock::serial();
     let (ps, mut page) = live(101, PlaybackState::Playing);
     frames(&ps, &mut page, 0, 64);
-    down(&ps, &mut page, SDLK_UP, 0, 1_000);
-    down(&ps, &mut page, SDLK_DOWN, 0, 1_100);
+    down(&ps, &mut page, 0, WCODE_CH_UP_REMOTE, 1_000);
+    down(&ps, &mut page, 0, WCODE_CH_DOWN_REMOTE, 1_100);
     assert_eq!(shown(&ps, &page).as_deref(), Some("101"), "the banner is back on the channel that plays");
     assert_eq!(frames(&ps, &mut page, 1_116, 2_500), Vec::<PlayerReq>::new(), "no tune for the channel already playing");
     assert!(page.live.zap.is_idle());
@@ -312,7 +338,7 @@ fn a_refused_tune_ends_the_zap_on_the_apps_word() {
     let _g = plx_base::testlock::serial();
     let (ps, mut page) = live(101, PlaybackState::Playing);
     frames(&ps, &mut page, 0, 64);
-    down(&ps, &mut page, SDLK_UP, 0, 1_000);
+    down(&ps, &mut page, 0, WCODE_CH_UP_REMOTE, 1_000);
     let (asked_at, reqs) = until_asked(&ps, &mut page, 1_016);
     assert_eq!(reqs, vec![tune_of(102)]);
     // the session still plays 101 with a frame, frame after frame: still tuning
@@ -369,7 +395,7 @@ fn opening_number_entry_cancels_a_pending_zap() {
     let _g = plx_base::testlock::serial();
     let (ps, mut page) = live(101, PlaybackState::Playing);
     frames(&ps, &mut page, 0, 64);
-    down(&ps, &mut page, SDLK_UP, 0, 1_000);
+    down(&ps, &mut page, 0, WCODE_CH_UP_REMOTE, 1_000);
     assert!(matches!(page.live.zap, Zap::Pending { .. }));
     let (handled, reqs) = down(&ps, &mut page, 53, 0, 1_100);
     assert_eq!((handled, reqs), (Handled::Yes, vec![open_entry(101, 5)]), "the panel names the channel ON SCREEN, not the zap's target");
@@ -424,6 +450,6 @@ fn an_empty_lineup_steps_nowhere() {
     let _g = plx_base::testlock::serial();
     let (ps, mut page) = live(101, PlaybackState::Playing);
     set_lineup(Vec::new());
-    assert_eq!(down(&ps, &mut page, SDLK_UP, 0, 1_000), (Handled::Yes, Vec::new()));
+    assert_eq!(down(&ps, &mut page, 0, WCODE_CH_UP_REMOTE, 1_000), (Handled::Yes, Vec::new()));
     assert!(page.live.zap.is_idle());
 }

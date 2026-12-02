@@ -235,3 +235,23 @@ fn a_frame_with_no_time_asks_nothing_and_still_resolves_the_row() {
     stores.livetv_pump(&lit);
     assert!(stores.has_jobs(), "the next frame with a time asks");
 }
+
+#[test]
+fn recent_tiles_match_recent_in_order_and_update_on_publish() {
+    let keys = roster(1, &[(0, "machine-a")]);
+    let mut stores = Stores::default();
+    let first = [entry("machine-a", "1"), entry("machine-a", "3")];
+    stores.livetv_pump(&seated(&keys, &first));
+    stores.livetv.install_for_test(lineup(0, &["1", "2", "3"]));
+    assert!(stores.livetv_view().recent_tiles.is_empty());
+    stores.livetv_pump(&seated(&keys, &first));
+    let view = stores.livetv_view();
+    let tile_rks: Vec<_> = view.recent_tiles.iter().map(|t| t.rk.as_str()).collect();
+    assert_eq!(tile_rks, ["livetv:7:C3", "livetv:7:C1"]);
+    assert_eq!(view.recent_tiles.len(), view.recent.len());
+
+    let updated = [entry("machine-a", "1"), entry("machine-a", "3"), entry("machine-a", "2")];
+    stores.livetv_pump(&seated(&keys, &updated));
+    let tile_rks: Vec<_> = stores.livetv_view().recent_tiles.iter().map(|t| t.rk.as_str()).collect();
+    assert_eq!(tile_rks, ["livetv:7:C2", "livetv:7:C3", "livetv:7:C1"]);
+}

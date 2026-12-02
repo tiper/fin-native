@@ -40,5 +40,8 @@
   "browse.jf.because_you_watched": "Mert megnézte: {title}",
   "browse.jf.because_you_like": "Mert kedveli: {title}",
   "browse.jf.directed_by": "Rendezte: {name}",
-  "browse.jf.starring": "Főszereplő: {name}"
+  "browse.jf.starring": "Főszereplő: {name}",
+  "browse.delete.leaf": "Törli az elemet és az összes fájlváltozatát a Jellyfin szerverről. Ez a művelet nem vonható vissza.",
+  "browse.delete.season": "Törli az évad összes epizódját és fájlváltozatát a Jellyfin szerverről. Ez a művelet nem vonható vissza.",
+  "browse.delete.show": "Törli a sorozat összes évadját, epizódját és fájlváltozatát a Jellyfin szerverről. Ez a művelet nem vonható vissza."
 }

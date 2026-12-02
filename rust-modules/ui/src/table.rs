@@ -184,10 +184,14 @@ pub struct Row {
     /// draws exactly as before.
     pub moving: RowMove,
     /// The row's action is **destructive** — it ends or removes something (Sign out, Remove from
-    /// Deck). Semantics only, never drawn: it exists so a menu never OPENS with its focus on one
+    /// Deck). It controls opening focus, independently of the visual [`Row::danger`] style.
+    /// It exists so a menu never OPENS with its focus on one
     /// ([`TableView::opening_row`]). A stray OK on a freshly opened menu must be harmless; the row
     /// stays one press away, it is simply never where focus starts.
     pub destructive: bool,
+    /// Permanent destructive action: danger ink at rest and a danger focus pill.
+    /// Reversible Remove rows keep their ordinary style and opening-focus protection.
+    pub danger: bool,
     /// How many CAPTION lines a [`Row::note`] wraps to in the table's text column (`1` until
     /// [`TableView::fit_notes`] has measured it). A cache of a pure function of (text, width,
     /// measure), so it lives in a `Cell` and draw may refresh it through `&self`.
@@ -219,6 +223,7 @@ impl Row {
             inert: false,
             moving: RowMove::Off,
             destructive: false,
+            danger: false,
             note_lines: std::cell::Cell::new(1),
             lead: None,
         }
@@ -359,6 +364,12 @@ impl Row {
     /// Mark the row's action destructive — see [`Row::destructive`].
     pub fn destructive(mut self, v: bool) -> Self {
         self.destructive = v;
+        self
+    }
+    /// Use the destructive visual style and protect the menu's opening focus.
+    pub fn danger(mut self) -> Self {
+        self.danger = true;
+        self.destructive = true;
         self
     }
     /// `tall` is the TABLE's two-line measure — see [`TableView::tall_rows`]. A row cannot answer
@@ -1253,7 +1264,7 @@ impl TableView {
         }
         for section in &self.sections {
             if !section.header.is_empty() {
-                let header = measure.width_str(&section.header.to_uppercase(), theme::size::CAPTION, false);
+                let header = Self::caps_width(&section.header.to_uppercase(), self.header_tracking(), measure);
                 let band = if section.accessory.is_empty() {
                     header / h
                 } else {
@@ -1346,9 +1357,8 @@ impl TableView {
             if !section.header.is_empty() {
                 let header_text = section.header.to_uppercase();
                 // As the draw elides it: a board table tracks its caps, and the tracking is width too.
-                let header_nat = measure.width_str(&header_text, theme::size::CAPTION, false)
-                    + plx_gfx::text::tracking_extra(&header_text, self.header_tracking());
-                let (header_w, accessory_w) = Self::header_columns(section, frame_w, measure, headroom);
+                let header_nat = Self::caps_width(&header_text, self.header_tracking(), measure);
+                let (header_w, accessory_w) = self.header_columns(section, frame_w, measure, headroom);
                 if header_w + FIT_EPS < header_nat / headroom {
                     out.push(FitIssue { role: FitRole::Header, origin: section.header_origin, text: header_text, natural: header_nat, budget: header_w });
                 }
@@ -1533,12 +1543,18 @@ impl TableView {
     /// [`Section::accessory_app_prefix`]), the roles swap: the accessory is the primary, guaranteed
     /// at least that app text's width (hugged, like a row label), and the server header elides
     /// first. The accessory then elides only its server tail.
-    fn header_columns(section: &Section, frame_w: f32, measure: &dyn plx_machine::machine::Measure, headroom: f32) -> (f32, f32) {
+    /// Measured width of an upper-cased section header at `CAPTION`, including its letter-spacing.
+    fn caps_width(upper: &str, tracking: f32, measure: &dyn plx_machine::machine::Measure) -> f32 {
+        measure.width_str(upper, theme::size::CAPTION, false)
+            + plx_gfx::text::tracking_extra(upper, tracking)
+    }
+
+    fn header_columns(&self, section: &Section, frame_w: f32, measure: &dyn plx_machine::machine::Measure, headroom: f32) -> (f32, f32) {
         let span = (frame_w - 2.0 * CONTENT_X).max(0.0);
         if section.accessory.is_empty() {
             return (span, 0.0);
         }
-        let header_nat = measure.width_str(&section.header.to_uppercase(), theme::size::CAPTION, false) / headroom;
+        let header_nat = Self::caps_width(&section.header.to_uppercase(), self.header_tracking(), measure) / headroom;
         let accessory_nat = measure.width_str(&section.accessory, theme::size::MICRO, false).min(ACCESSORY_W) / headroom;
         let floor = Self::accessory_floor(section, measure) / headroom;
         if floor == 0.0 {
@@ -1609,19 +1625,39 @@ impl TableView {
     /// between two disabled rows the pill is ghost throughout (their two coverages add to one).
     /// 0 for a table with no disabled row, which then pays no walk.
     fn ghost_cover(&self) -> f32 {
-        if !self.shared_pill() || !self.sections.iter().any(|s| s.rows.iter().any(|r| r.disabled)) {
+        self.row_cover(|row| row.disabled)
+    }
+
+    /// The share of the shared pill's travel that sits on rows `matches` picks, by the coverage rule
+    /// the ink follows ([`Self::pill_cover`]); 0 when no row matches or no shared pill is drawn.
+    fn row_cover(&self, matches: impl Fn(&Row) -> bool) -> f32 {
+        if !self.shared_pill() || !self.sections.iter().any(|s| s.rows.iter().any(&matches)) {
             return 0.0;
         }
         let mut sum = 0.0f32;
         self.walk(|cy, gi, _| {
             if gi >= 0 {
                 let row = self.rows_at(gi);
-                if row.disabled {
+                if matches(row) {
                     sum += self.pill_cover(cy, row.height_in(self.tall_row_h()));
                 }
             }
         });
         sum.clamp(0.0, 1.0)
+    }
+
+    fn focus_fill(&self) -> [f32; 4] {
+        let danger = self.row_cover(|row| row.danger && !row.disabled);
+        let fill = Self::covered_color(crate::ACCENT, theme::DANGER, danger);
+        Self::covered_color(fill, theme::OVERLAY_FOCUS_PILL, self.ghost_cover())
+    }
+
+    fn covered_color(rest: [f32; 4], focused: [f32; 4], cover: f32) -> [f32; 4] {
+        match cover {
+            c if c <= 0.0 => rest,
+            c if c >= 1.0 => focused,
+            c => theme::cross(rest, focused, c),
+        }
     }
 
     /// How opaque ink whose top is at `ink_top` is drawn under the viewport's top edge `vis_top`:
@@ -1995,13 +2031,8 @@ impl TableView {
             // fades with its row's ink under the top edge (focus keeps a row of context above it,
             // so this only shows while the scroll is still catching up)
             let fade = Self::top_edge_alpha(py0 - PILL_INSET + ROW_INK_PAD, vis_top);
-            // solid under a usable row, the GHOST under an disabled one ([`Row::disabled`]), crossed
-            // by the same coverage rule the ink uses so a pill travelling between the two changes
-            // fill as it arrives; exactly `ACCENT` when no row opts in
-            let fill = match self.ghost_cover() {
-                g if g <= 0.0 => crate::ACCENT,
-                g => theme::cross(crate::ACCENT, theme::OVERLAY_FOCUS_PILL, g),
-            };
+            // The fill follows the same moving coverage as the row's ink. Disabled styling wins.
+            let fill = self.focus_fill();
             self.group_painter(p.alpha(fade), self.section_of_row(self.sel)).rrect(
                 pill,
                 self.pill_rad(),
@@ -2085,7 +2116,7 @@ impl TableView {
                         (text_right - content_x).max(0.0),
                         baseline - cap_top,
                     );
-                    let (header_w, accessory_w) = Self::header_columns(sec, frame.w, measure, 1.0);
+                    let (header_w, accessory_w) = self.header_columns(sec, frame.w, measure, 1.0);
                     draw_caps_label(p, header_band, &sec.header, header_w, self.header_ink, tracking, measure);
                     // trailing accessory, one rung down and on the header's own baseline. Elided,
                     // because it is the run that gives way (see `Section::accessory`).
@@ -2176,14 +2207,12 @@ impl TableView {
             // under its own pill a lifted row is fully on it, whatever the shared pill is doing
             let cover = if lifted { f32::from(u8::from(self.list_focused)) } else { self.pill_cover(cy, h) };
             // `cross` at the ends is exact, so a row at rest on either side is the colour it always was
-            let on_pill = |rest: [f32; 4], over: [f32; 4]| match cover {
-                c if c <= 0.0 => rest,
-                c if c >= 1.0 => over,
-                c => theme::cross(rest, over, c),
-            };
+            let on_pill = |rest, over| Self::covered_color(rest, over, cover);
             // a disabled row keeps its soft ink under the pill (the ghost): secondary, not near-black
             let base = if row.disabled {
                 on_pill(theme::DISABLED.label, theme::TEXT_SECONDARY)
+            } else if row.danger {
+                on_pill(theme::CONTROL_DANGER_IDLE_INK, theme::TEXT_PRIMARY)
             } else if row.moving == RowMove::Waiting {
                 // another row is being moved: this one reads in secondary ink until it is dropped
                 on_pill(theme::TEXT_SECONDARY, ink)
@@ -2829,19 +2858,21 @@ mod tests {
             ("short", "a handle also long enough to matter here"),
             ("S", ""),
         ];
-        for (header, accessory) in cases {
-            let sec = Section::new(header).accessory(accessory);
-            let (header_w, accessory_w) = TableView::header_columns(&sec, frame_w, &FixtureMeasure, 1.0);
-            let span = frame_w - 2.0 * CONTENT_X;
-            assert!(header_w >= 0.0 && accessory_w >= 0.0, "{header:?}/{accessory:?}: negative column");
-            if accessory.is_empty() {
-                assert_eq!(accessory_w, 0.0);
-                continue;
+        for table in [TableView::new(), TableView::page()] {
+            for (header, accessory) in cases {
+                let sec = Section::new(header).accessory(accessory);
+                let (header_w, accessory_w) = table.header_columns(&sec, frame_w, &FixtureMeasure, 1.0);
+                let span = frame_w - 2.0 * CONTENT_X;
+                assert!(header_w >= 0.0 && accessory_w >= 0.0, "{header:?}/{accessory:?}: negative column");
+                if accessory.is_empty() {
+                    assert_eq!(accessory_w, 0.0);
+                    continue;
+                }
+                assert!(
+                    header_w + ACCESSORY_GAP + accessory_w <= span + 0.01,
+                    "{header:?}/{accessory:?}: header_w={header_w} + gap + accessory_w={accessory_w} overruns the {span}px band — they would overlap",
+                );
             }
-            assert!(
-                header_w + ACCESSORY_GAP + accessory_w <= span + 0.01,
-                "{header:?}/{accessory:?}: header_w={header_w} + gap + accessory_w={accessory_w} overruns the {span}px band — they would overlap",
-            );
         }
     }
 
@@ -3319,6 +3350,70 @@ mod tests {
         runs.iter().find(|r| r.text == text).unwrap_or_else(|| panic!("{text:?} not drawn: {runs:?}")).ink
     }
 
+    fn danger_rows(sel: i32, disabled: bool) -> TableView {
+        let mut table = TableView::new();
+        table.set_sections(vec![Section::new("")
+            .row(Row::new("Remove from Continue Watching").licon(crate::icons::Icon::Close).destructive(true))
+            .row(Row::new("Remove from Watchlist").licon(crate::icons::Icon::Close).destructive(true))
+            .row(Row::new("Delete").licon(crate::icons::Icon::Trash).danger().disabled(disabled))], sel, false);
+        table
+    }
+
+    #[test]
+    fn a_danger_row_has_danger_ink_and_focus_without_restyling_reversible_rows() {
+        let _serial = plx_base::testlock::serial();
+        let resting = danger_rows(0, false);
+        let (_, runs) = ghost_frame(&resting);
+        assert_eq!(ink_of(&runs, "Delete"), theme::CONTROL_DANGER_IDLE_INK);
+        assert_eq!(ink_of(&runs, "Remove from Continue Watching"), crate::ACCENT_INK);
+        assert_eq!(ink_of(&runs, "Remove from Watchlist"), theme::TEXT_PRIMARY);
+        assert_eq!(resting.focus_fill(), crate::ACCENT);
+
+        let focused = danger_rows(2, false);
+        let (_, runs) = ghost_frame(&focused);
+        assert_eq!(ink_of(&runs, "Delete"), theme::TEXT_PRIMARY);
+        assert_eq!(focused.focus_fill(), theme::DANGER);
+        for name in ["Remove from Continue Watching", "Remove from Watchlist"] {
+            assert_eq!(ink_of(&runs, name), theme::TEXT_PRIMARY);
+        }
+        let mut idle = focused;
+        idle.list_focused = false;
+        let (pill, runs) = ghost_frame(&idle);
+        assert!(pill.is_none(), "no idle row fill");
+        assert_eq!(ink_of(&runs, "Delete"), theme::CONTROL_DANGER_IDLE_INK);
+        assert!(idle.sections[0].rows[2].destructive, "danger also protects opening focus");
+    }
+
+    #[test]
+    fn a_disabled_danger_row_uses_the_ordinary_disabled_style() {
+        let _serial = plx_base::testlock::serial();
+        let table = danger_rows(2, true);
+        let (_, runs) = ghost_frame(&table);
+        assert_eq!(ink_of(&runs, "Delete"), theme::TEXT_SECONDARY);
+        assert_eq!(table.focus_fill(), theme::OVERLAY_FOCUS_PILL);
+        let mut idle = table;
+        idle.list_focused = false;
+        let (_, runs) = ghost_frame(&idle);
+        assert_eq!(ink_of(&runs, "Delete"), theme::DISABLED.label);
+    }
+
+    #[test]
+    fn danger_fill_arrives_with_the_focus_pill_rather_than_the_selection() {
+        let _serial = plx_base::testlock::serial();
+        let mut table = danger_rows(1, false);
+        table.move_sel(1);
+        table.update(1.0 / 60.0, 600.0);
+        assert_eq!(table.focus_fill(), crate::ACCENT, "the pill has not reached Delete yet");
+        let mut crossing = false;
+        for _ in 0..240 {
+            table.update(1.0 / 60.0, 600.0);
+            let fill = table.focus_fill();
+            crossing |= fill != crate::ACCENT && fill != theme::DANGER;
+        }
+        assert!(crossing);
+        assert_eq!(table.focus_fill(), theme::DANGER);
+    }
+
     /// Rows `Live` and `Gone` (disabled, its reason as the value) with focus on row `sel`.
     fn ghost_rows(sel: i32, disabled: bool) -> TableView {
         let mut t = TableView::new();
@@ -3645,5 +3740,47 @@ mod tests {
         assert!((readout_edge(true) - (text_right - ACCESSORY_ICON_W - theme::space::SM)).abs() < 0.5);
         let (l, r) = crate::icons::ink_x(crate::icons::Icon::Chevron);
         assert!((readout_edge(false) - (text_right - (r - l) * ACCESSORY_ICON_W - ACCESSORY_GAP)).abs() < 0.5);
+    }
+
+    #[test]
+    fn board_server_header_with_remote_accessory_does_not_elide_when_it_fits() {
+        let _serial = plx_base::testlock::serial();
+        let m = &plx_base::fontcov::advances::ShippedMeasure;
+        let frame_w = crate::route_screen::RouteLayout::screen().sectioned_table().w;
+        let mut t = TableView::page();
+        t.set_sections(
+            vec![Section::new("SRV-WEST")
+                .server_header()
+                .accessory("Remote \u{b7} friend")
+                .server_accessory()
+                .accessory_app_prefix("Remote \u{b7}")
+                .row(Row::new("Shared Films").server_label())],
+            0,
+            false,
+        );
+        assert!(
+            t.fit_report(frame_w, m, fit::HEADROOM).is_empty(),
+            "unexpected fit issues on frame_w={frame_w}: {:?}",
+            t.fit_report(frame_w, m, fit::HEADROOM),
+        );
+        let runs = crate::draw_census::capture_runs(|| {
+            t.draw(crate::Painter::recording(), Rect::new(0.0, 0.0, frame_w, 300.0), m);
+        });
+        assert!(
+            runs.iter().any(|r| r.text == "SRV-WEST"),
+            "expected untruncated SRV-WEST header, got {:?}",
+            runs.iter().map(|r| &r.text).collect::<Vec<_>>(),
+        );
+        assert!(
+            runs.iter().any(|r| r.text == "Remote \u{b7} friend"),
+            "expected untruncated accessory, got {:?}",
+            runs.iter().map(|r| &r.text).collect::<Vec<_>>(),
+        );
+        assert!(
+            t.fit_report(t.measured_width(m), m, fit::HEADROOM).is_empty(),
+            "unexpected fit issues at measured_width={}: {:?}",
+            t.measured_width(m),
+            t.fit_report(t.measured_width(m), m, fit::HEADROOM),
+        );
     }
 }

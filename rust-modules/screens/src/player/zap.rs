@@ -1,8 +1,8 @@
 //! **The live player's zap, as two small machines** (Live TV PR4; handoff SPEC-4). Pure: no clock read,
 //! no session read, no effect performed; the screen feeds events and acts on the one effect that comes back.
 //!
-//! [`Zap`] is the channel being stepped to. ▲ / CH+ steps to the next higher number and ▼ / CH- to the
-//! next lower, from the channel the banner shows: a press moves the target at once and the banner follows
+//! [`Zap`] is the channel being stepped to. CH+ steps to the next higher number and CH- to the
+//! next lower (D-pad Up and Down only raise the banner), from the channel the banner shows: a press moves the target at once and the banner follows
 //! it, while the stream starts [`DEBOUNCE_MS`] after the LAST press, so a run of presses opens one Plex
 //! session, not one each. The old stream keeps playing (audio) through the window and is stopped by the
 //! tune itself, which is the app's: a one-tuner server frees its tuner before the new tune.
@@ -10,7 +10,7 @@
 //! ```text
 //!   Idle --Step--> Pending{target, last} --Step--> Pending{target', now}   (the window restarts)
 //!   Pending --Tick, DEBOUNCE_MS after the last press, target is not what plays--> Tuning{target}  + Effect::Tune(target)
-//!   Pending --Tick, DEBOUNCE_MS after the last press, target IS what plays--> Idle   (Up then Down: nothing to retune)
+//!   Pending --Tick, DEBOUNCE_MS after the last press, target IS what plays--> Idle   (CH+ then CH-: nothing to retune)
 //!   Idle | Pending | Tuning --Jump{target}--> Pending{target, a window already run out}   (number entry chose it: the next tick tunes)
 //!   Tuning --Step--> Pending{next of target, now}     (a press after the tune fired: a new window)
 //!   Tuning --Session: the session plays target and its first frame is up--> Idle
@@ -49,7 +49,7 @@ pub enum Zap {
 /// What happened to the machine.
 #[derive(Clone, Copy, Debug)]
 pub enum ZapEvent<'a> {
-    /// ▲ / CH+ (`dir` +1) or ▼ / CH- (-1) at `now`, over `lineup` (in number order), the session playing `playing`
+    /// CH+ (`dir` +1) or CH- (-1) at `now`, over `lineup` (in number order), the session playing `playing`
     Step { dir: i32, lineup: &'a [Channel], playing: Option<&'a Channel>, now: u32 },
     /// number entry chose `target` at `now` (Live TV PR5): a target stood on directly, not stepped to. It tunes at the
     /// next tick: the viewer already waited for it (the entry's own 2.5 s, or a number that fits one channel), so it
@@ -222,7 +222,7 @@ pub struct Live {
 }
 
 impl Live {
-    /// ▲ / CH+ (`dir` +1) or ▼ / CH- (-1): move the target, raise the banner on it and cover with its art.
+    /// CH+ (`dir` +1) or CH- (-1): move the target, raise the banner on it and cover with its art.
     pub fn press(&mut self, dir: i32, o: &Observed<'_>) {
         self.zap.step(ZapEvent::Step { dir, lineup: o.lineup, playing: o.playing, now: o.now });
         if !self.zap.is_idle() {

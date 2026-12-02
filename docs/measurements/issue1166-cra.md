@@ -45,9 +45,21 @@ The NAL-type dispatch of the other archived splitters was read from the images, 
 | 5.6.2-21 (`jhericurl-jimna`, W20O) | `e03029b2` | initial scan | 16 to 21 | accepted |
 | 6.5.3-47 (`kisscurl-koli`, W21O, the LG C1) | `239b3e04` | `tbb` at 0x5b16, table base 0x5b1a | 19 and 20 only (branch at 0x5b6a, latch at +0xe0 stored at 0x5baa); 16, 17, 18 and 21 go to the counter-only branch | skipped |
 
-So the dev set (4.10.2) accepts a CRA first and cannot reproduce #1166, and the C1 row
-(`devcaps::EXCLUSIONS`, `kisscurl-koli`) rests on this reading alone: it is a disassembly of the
-6.5.3-47 image's splitter, and the hang was not observed on a C1.
+So the dev set (4.10.2) accepts a CRA first and cannot reproduce #1166. The 6.5.3-47 table reads
+like 5.5.0-19's, but the C1 does not behave like it: with the `kisscurl-koli` row removed, a Feed
+direct play of a Dolby Vision film whose later random access points are CRAs (Profile 7
+`bl_compat=6` declared single-layer Profile 8) resumed and seeked onto CRA(21) landings three times
+(2026-12-01). Each landing presented its picture at once with the declaration kept, and the panel
+stayed in Dolby Vision. A second run captured it (`com.webos.service.capture`, panel on): seeks to
+1520 s, 3052 s and 5380 s each logged `irap=CRA(21)`, the panel reported `dynamicRange=dolbyHdr`, and
+nothing was withdrawn or reloaded. The same landing frames played as HDR10 (`dvcaps0`) reported
+`dynamicRange=hdr` and differed from the Dolby Vision captures at 26.1, 29.8 and 23.1 dB PSNR, against
+53.3 dB for one Dolby Vision frame captured twice, so the captures show Dolby Vision, not the base
+layer. The same build with the row (the commit before its removal) withdrew the declaration at the
+resume's CRA landing (`devcaps dv-first-picture=idr`) and reloaded on the base layer. At the same
+three landings the panel then reported `dynamicRange=hdr`, and the captured mean luma sat within 0.7
+of the HDR10 captures (39.95 / 63.49 / 87.86 against 40.17 / 63.93 / 88.52), where Dolby Vision read
+43.56 / 67.93 / 76.59. So 6.5.3-47 has no row in `devcaps::EXCLUSIONS`.
 
 The newer plugin's supported properties cover dual-stream, secure-path and memory
 configuration. No public first-IDR bypass was established. Secure-video paths require

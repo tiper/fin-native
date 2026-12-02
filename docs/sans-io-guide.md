@@ -285,7 +285,7 @@ the commands that need one, with a debug assertion and a log line, and returns w
 `data/src/stores/watchlist.rs`):
 
 ```rust
-if matches!(cmd, BrowseCmd::ApplyPins(_) | BrowseCmd::Discovery(_)) {
+if matches!(cmd, BrowseCmd::ApplyPins { .. } | BrowseCmd::Discovery(_)) {
     debug_assert!(false, "a pin or discovery command reached a step handed no session");
     plx_base::eventlog::log(
         "browse: a pin or discovery command reached a step handed no session — dropped");

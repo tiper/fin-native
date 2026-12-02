@@ -28,7 +28,7 @@ fn a_row_with_the_favourite_toggle_keeps_the_no_driver_rules() {
         for favorite in [Some(false), Some(true)] {
             for bits in 0..128u32 {
                 let set = hero::HeroSet {
-                    favorite,
+                    favorite, delete: false,
                     watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
                     trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
                 };
@@ -81,7 +81,7 @@ fn every_set() -> impl Iterator<Item = hero::HeroSet> {
     [PosterMark::None, PosterMark::InProgress, PosterMark::Watched].into_iter().flat_map(|mark| {
         (0..128u32).flat_map(move |bits| {
             [None, Some(false), Some(true)].map(|favorite| hero::HeroSet {
-                favorite,
+                favorite, delete: false,
                 watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
                 trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
             })

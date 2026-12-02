@@ -57,7 +57,7 @@ impl Publication {
         stores.browse.borrow_mut().seed_registered_table_for_test(sids);
         let mut directory = plx_data::stores::browse::DirectorySnapshot::default();
         stores.capture_seeded_browse_for_test(&mut directory, sids[0]); // Seeding already resolved profile pins.
-        stores.browse_run_for_test(BrowseCmd::ApplyPins(vec![(0, true), (2, true)]));
+        stores.browse_run_for_test(BrowseCmd::ApplyPins { libs: vec![(0, true), (2, true)], live_tv: None });
         stores.browse_run_for_test(BrowseCmd::SetCur(current));
         stores.browse.borrow_mut().seed_items_for_test(120);
         // The incoming section's shelves have settled (none): a section reveal waits on them.

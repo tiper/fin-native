@@ -371,8 +371,9 @@ tunable lineup and the current grid. When a shown airing ends, only the grid is 
 one read per source in flight and a per-DVR retry hold-off on grid failure. A partial discovery
 retry never blocks an expired known guide. The last good lineup and airings
 survive a failed refresh. Home borrows an extra shelf from the store's cached channel tiles; the
-Home hubs fetch contains no Live TV read. The strip's availability is the same store's nonempty
-lineup. This lane is `Direct`, not taped: there is no Live TV controlled-record schema.
+Home hubs fetch contains no Live TV read. The strip's availability requires both a nonempty Live TV
+lineup (under the Feed backend) and the Browse directory's `live_tv_pinned()` — unpinning Live TV
+in Favorite libraries hides the pill even while tunable channels exist. This lane is `Direct`, not taped: there is no Live TV controlled-record schema.
 
 The Metadata store's detail request (`request_detail`) was the first to stop starting its own
 worker. Its three ledger lines are gone and the shape is the one the other `data/` stores copy.

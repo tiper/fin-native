@@ -42,8 +42,8 @@ impl FinAction {
     /// upstream's last one.
     pub(super) fn tag(&self) -> u32 {
         match self {
-            FinAction::Favorite(_) => 16,
-            FinAction::Unfavorite(_) => 17,
+            FinAction::Favorite(_) => 17,
+            FinAction::Unfavorite(_) => 18,
         }
     }
 }

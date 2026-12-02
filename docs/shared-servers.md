@@ -376,8 +376,9 @@ machine name (`nas-home`) only in the Sources list and the failure read-out.
 - **F — a first-run route** (new): after the profile picker, before Home, asked of EVERY profile
   once — the account holder and a Plex Home managed one, one server or several (owner decision,
   2026-10-07; the canvas drew it for more than one source only, and RC.1 found a managed profile,
-  whose roster is the household's server alone, never met it). A first run with one source and one
-  library has nothing to choose and skips itself. Two columns, own libraries `On` and a friend's
+  whose roster is the household's server alone, never met it). A first run with one source, one
+  library and no Live TV has nothing to choose and skips itself (one library plus Live TV is a real
+  choice and shows the screen). Two columns, own libraries `On` and a friend's
   `Off`, focus on *Start watching*, BACK skips. **LANDED — see §12, which also records the one place the OWNER's ruling
   overrides this canvas: the selection is per Plex Home PROFILE, not per install.**
 

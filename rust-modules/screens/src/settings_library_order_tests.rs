@@ -4,7 +4,7 @@
 //! value, and the fit of every string in every shipped language.
 use super::*;
 use super::super::test_support::*;
-use plx_data::browse::{OrderSlot, OrderState, SecKind, WriteState};
+use plx_data::browse::{OrderKind, OrderSlot, OrderState, OrderTarget, SecKind, WriteState};
 use plx_data::stores::browse::DirectorySnapshot;
 use plx_machine::present::Present;
 use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
@@ -12,7 +12,25 @@ use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
 const RECORDED: OrderState = OrderState::Recorded { in_effect: true };
 
 fn row(section: usize, title: &str, kind: SecKind, handle: &str) -> LibraryOrderRow {
-    LibraryOrderRow { section, machine_id: format!("m{}", if handle.is_empty() { 0 } else { 1 }), key: section as i64 + 1, title: title.into(), kind, handle: handle.into() }
+    LibraryOrderRow {
+        target: OrderTarget::Section(section),
+        machine_id: format!("m{}", if handle.is_empty() { 0 } else { 1 }),
+        key: section as i64 + 1,
+        title: title.into(),
+        kind: OrderKind::Library(kind),
+        handle: handle.into(),
+    }
+}
+
+fn live_tv_row() -> LibraryOrderRow {
+    LibraryOrderRow {
+        target: OrderTarget::LiveTv,
+        machine_id: plx_plex::plex::livetv::LIVE_TV_PIN_MACHINE.into(),
+        key: plx_plex::plex::livetv::LIVE_TV_PIN_KEY,
+        title: plx_os::i18n::msg::browse_home_live_tv().to_owned(),
+        kind: OrderKind::LiveTv,
+        handle: String::new(),
+    }
 }
 
 /// Six favourites across the two kinds, the server's order: Movies, TV Shows, 4K Movies, Kids, Anime (a
@@ -25,10 +43,13 @@ fn six() -> Vec<LibraryOrderRow> {
 }
 
 fn snap(rows: Vec<LibraryOrderRow>, state: OrderState, write: WriteState) -> DirectorySnapshot {
-    // a fixture's table is its favourites, in section order (the server's order when it is the default)
+    // a fixture's table is its favourites, in section order with Live TV last (the server's order when it is the default)
     let mut slots: Vec<OrderSlot> = rows.iter()
-        .map(|row| OrderSlot { section: row.section, machine_id: row.machine_id.clone(), key: row.key }).collect();
-    slots.sort_by_key(|slot| slot.section);
+        .map(|row| OrderSlot { target: row.target, machine_id: row.machine_id.clone(), key: row.key }).collect();
+    slots.sort_by_key(|slot| match slot.target {
+        OrderTarget::Section(section) => (0usize, section),
+        OrderTarget::LiveTv => (1usize, 0),
+    });
     DirectorySnapshot::default().with_library_order(rows, slots, state, write)
 }
 
@@ -90,11 +111,14 @@ fn focus_lib(page: &mut LibraryOrderPage, snap: &DirectorySnapshot, section: usi
 
 /// The identity of the library that opens table index `section`, as the page shows it now.
 fn lib(page: &LibraryOrderPage, section: usize) -> LibraryRef {
-    LibraryRef::of(page.state.shown.iter().find(|row| row.section == section).expect("shown")).expect("a named library")
+    LibraryRef::of(page.state.shown.iter().find(|row| row.target == OrderTarget::Section(section)).expect("shown")).expect("a named library")
 }
 
 fn order(page: &LibraryOrderPage) -> Vec<usize> {
-    page.state.shown.iter().map(|r| r.section).collect()
+    page.state.shown.iter().filter_map(|r| match r.target {
+        OrderTarget::Section(section) => Some(section),
+        OrderTarget::LiveTv => None,
+    }).collect()
 }
 
 /// **What the real store publishes** for the order `sent` over the table `default` (the server's
@@ -192,7 +216,10 @@ fn a_move_steps_over_a_library_no_order_can_name_and_the_page_shows_what_the_sto
     assert!(matches!(page.state.basis, Shown::AwaitingEcho { .. }));
     // the store's echo of that order, built by plex's own rule (not by the page's): the same rows
     let echo = snap(published(&table, &libs), RECORDED, WriteState::InFlight);
-    let echoed: Vec<usize> = echo.view().library_order().iter().map(|r| r.section).collect();
+    let echoed: Vec<usize> = echo.view().library_order().iter().filter_map(|r| match r.target {
+        OrderTarget::Section(section) => Some(section),
+        OrderTarget::LiveTv => None,
+    }).collect();
     assert_eq!(echoed, order(&page), "the page already shows the store's publication");
     // let the move's glide finish, then the echo lands: it moves no row
     for _ in 0..400 {
@@ -240,7 +267,10 @@ fn a_round_trip_and_a_drop_that_sends_nothing_leave_the_rows_the_store_published
     let titles = |page: &LibraryOrderPage| page.state.shown.iter().map(|row| row.title.clone()).collect::<Vec<_>>();
     let mut page = page_of(&s);
     assert_eq!(titles(&page), ["B", "U", "A"], "the store's publication");
-    let b = s.view().library_order().iter().find(|row| row.title == "B").map(|row| row.section).expect("B");
+    let b = s.view().library_order().iter().find(|row| row.title == "B").and_then(|row| match row.target {
+        OrderTarget::Section(section) => Some(section),
+        OrderTarget::LiveTv => None,
+    }).expect("B");
     pick_up(&mut page, &s, b);
     press(&mut page, &s, Key::Down);
     assert_eq!(titles(&page), ["A", "U", "B"], "laid out as if exactly [A, B] were recorded: X's place is the store's, not the page's");
@@ -262,7 +292,10 @@ fn a_drop_that_sends_an_order_shows_the_rows_the_real_store_publishes_for_it() {
     ];
     let s = library_order_publication(&libs, &[("nas", 4), ("home", 2), ("home", 1)], &[]);
     let mut page = page_of(&s);
-    let b = s.view().library_order().iter().find(|row| row.title == "B").map(|row| row.section).expect("B");
+    let b = s.view().library_order().iter().find(|row| row.title == "B").and_then(|row| match row.target {
+        OrderTarget::Section(section) => Some(section),
+        OrderTarget::LiveTv => None,
+    }).expect("B");
     pick_up(&mut page, &s, b);
     press(&mut page, &s, Key::Down);
     let Some(Sent::Set(sent_order)) = sent(&ok_lib(&mut page, &s, b)).pop() else { panic!("the named order changed: it is sent") };
@@ -626,7 +659,12 @@ fn a_drop_never_sends_an_empty_command_and_says_a_place_only_when_it_sent_one() 
 
 /// The same publication after the section table was rebuilt: every `section` index moved.
 fn renumbered(rows: &[LibraryOrderRow], by: usize) -> Vec<LibraryOrderRow> {
-    rows.iter().cloned().map(|mut row| { row.section += by; row }).collect()
+    rows.iter().cloned().map(|mut row| {
+        if let OrderTarget::Section(section) = row.target {
+            row.target = OrderTarget::Section(section + by);
+        }
+        row
+    }).collect()
 }
 
 #[test]
@@ -801,7 +839,7 @@ fn a_dropped_library_that_leaves_the_publication_ends_its_sentence_without_a_str
     step_page(&mut page, &snap(echoed.clone(), RECORDED, WriteState::InFlight), tick_ev());
     assert!(matches!(page.state.mode, Mode::Dropped(_)), "the echo landed: the place is announced");
     // the library is gone from the next publication (its server left), and the write failed
-    echoed.retain(|row| row.section != 2);
+    echoed.retain(|row| row.target != OrderTarget::Section(2));
     step_page(&mut page, &snap(echoed, RECORDED, WriteState::Failed), tick_ev());
     assert_eq!(page.state.mode, Mode::Idle);
     let said = page.state.description();
@@ -882,6 +920,7 @@ fn every_library_order_string_fits_in_every_language() {
     let long = || {
         let mut rows = six();
         rows[0].title = "Documentaries and concerts".into();
+        rows.push(live_tv_row());
         rows
     };
     for language in SHIPPED {
@@ -895,13 +934,47 @@ fn every_library_order_string_fits_in_every_language() {
         let value = root_value(snap(long(), RECORDED, WriteState::Saved).view());
         assert!(!value.is_empty(), "{tag}");
         let unnamed = plx_os::i18n::msg::library_order_state_unnamed("Documentaries and concerts");
+        let live_title = plx_os::i18n::msg::browse_home_live_tv();
+        let live_idle = plx_os::i18n::msg::library_order_state_idle_livetv(live_title);
+        let live_dropped = plx_os::i18n::msg::library_order_state_dropped_livetv(&plx_os::i18n::ordinal(1), live_title);
         for text in [
             plx_os::i18n::msg::library_order_state_confirm(), plx_os::i18n::msg::library_order_state_reset_done(),
             plx_os::i18n::msg::library_order_preview_more(), plx_os::i18n::msg::library_order_state_unsaved(),
-            unnamed.as_str(),
+            unnamed.as_str(), live_idle.as_str(), live_dropped.as_str(),
         ] {
             assert!(!text.contains('\u{22ef}'), "{tag}: the ⋯ glyph is not in the shipped faces: {text}");
         }
     }
     assert!(out.is_empty(), "{out:#?}");
+}
+
+#[test]
+fn live_tv_row_uses_home_copy_clears_header_preview_and_can_reorder() {
+    use plx_os::i18n::{msg, ordinal};
+    let mut rows = six();
+    rows.push(live_tv_row());
+    let s = snap(rows, OrderState::Server, WriteState::Idle);
+    let mut page = page_of(&s);
+    let live_elem = page.elem_of_target(OrderTarget::LiveTv);
+    focus_on(&mut page, &s, live_elem);
+    assert_eq!(page.state.description(), msg::library_order_state_idle_livetv(msg::browse_home_live_tv()));
+    assert!(page.preview.slot().is_none(), "Live TV has no Library header preview");
+
+    ok_on(&mut page, &s, live_elem);
+    for _ in 0..6 {
+        press(&mut page, &s, Key::Up);
+    }
+    assert_eq!(page.state.shown[0].target, OrderTarget::LiveTv);
+    let sent_cmd = sent(&ok_on(&mut page, &s, live_elem));
+    assert_eq!(
+        sent_cmd.first(),
+        Some(&Sent::Set(vec![
+            (plx_plex::plex::livetv::LIVE_TV_PIN_MACHINE.into(), plx_plex::plex::livetv::LIVE_TV_PIN_KEY),
+            ("m0".into(), 1), ("m0".into(), 2), ("m0".into(), 3), ("m0".into(), 4), ("m1".into(), 5), ("m0".into(), 6),
+        ])),
+    );
+    assert_eq!(
+        page.state.description(),
+        msg::library_order_state_dropped_livetv(&ordinal(1), msg::browse_home_live_tv()),
+    );
 }

@@ -232,14 +232,20 @@ pub const WCODE_STOP_CD: c_uint = 260;
 pub const WCODE_PLAYPAUSE: c_uint = 261;
 /// evdev 174 `KEY_EXIT` -> 505. LG's checklist item 38 wants the app terminated on this press.
 pub const WCODE_EXIT: c_uint = 505;
-/// **The channel rocker, and since 2026-08-23 the ONLY spelling of it** — evdev 402/403
-/// `KEY_CHANNELUP`/`KEY_CHANNELDOWN` -> **300/301** in the television's own table. The digits
-/// 33/34 used to sit beside these in [`page_dir`], described as the rocker and hedged as "almost
-/// certainly NOT"; the note where they were deleted, a few dozen lines up, is why. The `_KEY`
-/// suffix is evdev's (`KEY_CHANNELUP`) and is kept precisely so these names stay distinct from the
-/// retired pair.
+/// Evdev 402/403 `KEY_CHANNELUP`/`KEY_CHANNELDOWN` -> **300/301** in the television's own table
+/// (no longer the only channel-rocker spelling since 2026-11-30, when the Magic Remote's real
+/// rocker measured as [`WCODE_CH_UP_REMOTE`]/[`WCODE_CH_DOWN_REMOTE`] (480/481) and joined it in
+/// [`page_dir`]). The digits 33/34 used to sit beside these in [`page_dir`], described as the
+/// rocker and hedged as "almost certainly NOT"; the note where they were deleted, a few dozen lines
+/// up, is why. The `_KEY` suffix is evdev's (`KEY_CHANNELUP`) and is kept precisely so these names
+/// stay distinct from the retired pair.
 pub const WCODE_CH_UP_KEY: c_uint = 300;
 pub const WCODE_CH_DOWN_KEY: c_uint = 301;
+/// Magic Remote's real CH▲/CH▼ rocker on this webOS 4.5 set (evdev 293/294, device-measured
+/// 2026-11-30: `wcode 480` = `0x1e0` UP, `wcode 481` = `0x1e1` DOWN, `sym = 0`). Kept beside
+/// `WCODE_CH_*_KEY` (300/301) rather than replacing it so both evdev paths stay bound.
+pub const WCODE_CH_UP_REMOTE: c_uint = 480;
+pub const WCODE_CH_DOWN_REMOTE: c_uint = 481;
 
 /// OK/confirm press — RETURN, keypad ENTER, or the remote's SELECT. The ONE OK predicate
 /// (app.rs + the login/profiles screens all route through it).
@@ -431,10 +437,10 @@ mod canonical_input_tests {
 /// [`is_bound`] is the predicate that answers that question.
 #[inline]
 pub fn page_dir(sym: c_uint, wcode: c_uint) -> Option<c_int> {
-    if sym == SDLK_PAGEUP || wcode == WCODE_CH_UP_KEY {
+    if sym == SDLK_PAGEUP || wcode == WCODE_CH_UP_KEY || wcode == WCODE_CH_UP_REMOTE {
         return Some(-1);
     }
-    if sym == SDLK_PAGEDOWN || wcode == WCODE_CH_DOWN_KEY {
+    if sym == SDLK_PAGEDOWN || wcode == WCODE_CH_DOWN_KEY || wcode == WCODE_CH_DOWN_REMOTE {
         return Some(1);
     }
     None
@@ -883,6 +889,8 @@ mod tests {
             (SDLK_PAGEDOWN, 0),
             (0, WCODE_CH_UP_KEY),
             (0, WCODE_CH_DOWN_KEY),
+            (0, WCODE_CH_UP_REMOTE),
+            (0, WCODE_CH_DOWN_REMOTE),
             (SDLK_BACKSPACE, 42),
             (SDLK_CLEAR, 156),
         ] {
@@ -984,7 +992,7 @@ mod action_tests {
             WCODE_PAUSE, WCODE_STOP, WCODE_PAUSE_ALT, WCODE_PLAY_ALT_A, WCODE_PLAY_ALT_B,
             WCODE_POINTER_HIDDEN, WCODE_BACK, WCODE_PLAY, WCODE_REWIND, WCODE_FASTFORWARD,
             WCODE_STOP_KEY, WCODE_STOP_CD, WCODE_PLAYPAUSE, WCODE_EXIT, WCODE_CH_UP_KEY,
-            WCODE_CH_DOWN_KEY,
+            WCODE_CH_DOWN_KEY, WCODE_CH_UP_REMOTE, WCODE_CH_DOWN_REMOTE,
         ];
         (0..256).chain(named).flat_map(|sym| (0..600).map(move |wcode| (sym, wcode)))
     }
@@ -1012,7 +1020,7 @@ mod action_tests {
     /// The pair table, key by key, with the spellings a real remote or the simulator sends.
     #[test]
     fn every_spelling_maps_to_its_action() {
-        let table: [(c_uint, c_uint, Action); 40] = [
+        let table: [(c_uint, c_uint, Action); 42] = [
             (SDLK_UP, 0, Action::Up),
             (SDLK_DOWN, 0, Action::Down),
             (SDLK_LEFT, 0, Action::Left),
@@ -1046,8 +1054,10 @@ mod action_tests {
             (505, 0, Action::Exit),
             (SDLK_PAGEUP, 0, Action::PageUp),
             (0, 300, Action::PageUp),
+            (0, 480, Action::PageUp),
             (SDLK_PAGEDOWN, 0, Action::PageDown),
             (0, 301, Action::PageDown),
+            (0, 481, Action::PageDown),
             (8, 42, Action::Backspace),
             (SDLK_CLEAR, 156, Action::ClearAll),
             (0, 0x1e4, Action::PointerHidden),

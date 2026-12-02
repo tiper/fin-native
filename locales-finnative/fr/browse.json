@@ -42,5 +42,8 @@
   "browse.jf.because_you_watched": "Parce que vous avez regardé {title}",
   "browse.jf.because_you_like": "Parce que vous aimez {title}",
   "browse.jf.directed_by": "Réalisé par {name}",
-  "browse.jf.starring": "Avec {name}"
+  "browse.jf.starring": "Avec {name}",
+  "browse.delete.leaf": "Supprime l'élément et toutes ses versions du serveur Jellyfin. Cette action est irréversible.",
+  "browse.delete.season": "Supprime tous les épisodes et toutes les versions de cette saison du serveur Jellyfin. Cette action est irréversible.",
+  "browse.delete.show": "Supprime toutes les saisons, tous les épisodes et toutes les versions de cette série du serveur Jellyfin. Cette action est irréversible."
 }
