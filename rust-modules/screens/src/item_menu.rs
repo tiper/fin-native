@@ -985,7 +985,7 @@ fn cached_trailer(
 impl ItemMenuScreen {
     pub fn new(entry: EntryId, arg: ItemMenuArg) -> Self {
         let hero = matches!(arg.kind, ItemMenuKind::HeroOverflow { .. }).then(|| Hero::new(arg.sid, &arg.rk));
-        // a hero control's menu grows out of it; a tile's stands beside the card, which stays whole above the dim.
+        // a hero control's menu grows out of it; a tile's stands beside the card, which stays whole above the dim (but for the delete alert, below).
         // A short list of one-line actions: BODY labels, not menu-size HEADLINE.
         let host = if hero.is_some() {
             plx_ui::detail_layout::hero_host(arg.anchor)

@@ -131,11 +131,6 @@ mod tests {
         assert!(menu.deletion.request.is_none());
     }
 
-    /// **The confirmation names its answers.** While the sheet is up its two answers are the page's
-    /// only elements and they are `alert.cancel` / `alert.delete` — the shared `AlertAnswers`
-    /// projection every other `DecisionAlert` host answers from — so the destructive path is
-    /// pressable by name, not only by its raw element number. The waiting and error cards offer ONE
-    /// answer, so they advertise no Delete slot, and the menu's own rows answer again once it closes.
     /// A tile's menu leaves its card whole above the dim; the delete alert draws inside the menu, so the
     /// card steps back while the alert shows (both its steps) and returns with the rows.
     #[test]
@@ -155,6 +150,11 @@ mod tests {
         assert_eq!(alpha(&menu), 0.0, "nor is the result");
     }
 
+    /// **The confirmation names its answers.** While the sheet is up its two answers are the page's
+    /// only elements and they are `alert.cancel` / `alert.delete` — the shared `AlertAnswers`
+    /// projection every other `DecisionAlert` host answers from — so the destructive path is
+    /// pressable by name, not only by its raw element number. The waiting and error cards offer ONE
+    /// answer, so they advertise no Delete slot, and the menu's own rows answer again once it closes.
     #[test]
     fn the_confirmation_names_its_answers_and_the_rows_return_when_it_closes() {
         use plx_ui::fixture::FixtureMeasure;
