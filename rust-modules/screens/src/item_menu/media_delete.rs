@@ -26,7 +26,7 @@ pub(super) struct DeleteUi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::tests::{HostFixture, tick, with_cx};
+    use super::super::tests::{HostFixture, card_arg, item, test_store, tick, with_cx};
     use plx_machine::machine::{InputEvent, InstanceId, MachineId, PressId, Source, Tick};
 
     fn question() -> DeleteUi {
@@ -136,6 +136,25 @@ mod tests {
     /// projection every other `DecisionAlert` host answers from — so the destructive path is
     /// pressable by name, not only by its raw element number. The waiting and error cards offer ONE
     /// answer, so they advertise no Delete slot, and the menu's own rows answer again once it closes.
+    /// A tile's menu leaves its card whole above the dim; the delete alert draws inside the menu, so the
+    /// card steps back while the alert shows (both its steps) and returns with the rows.
+    #[test]
+    fn the_card_lift_steps_back_while_the_delete_alert_shows() {
+        let _guard = plx_base::testlock::serial();
+        let mut menu = ItemMenuScreen::new(EntryId(7), card_arg(&item(3, PosterMark::None), true));
+        menu.build_rows(test_store().view(), DeckPress::Play);
+        let alpha = |menu: &ItemMenuScreen| Screen::<HostFixture>::opener_alpha(menu);
+        assert_eq!(alpha(&menu), 1.0, "the card is whole above the dim while the rows show");
+        menu.deletion.request = Some(MediaDeleteRequest { sid: plx_plex::plex::ServerId::UNSET,
+            rk: "42".into(), kind: 0, show_rk: String::new(), profile: 7,
+            key: plx_plex::plex::ClientKey { instance: 1, token: 2, grant: 3 } });
+        menu.deletion.title = "Disposable movie".into();
+        menu.deletion.open();
+        assert_eq!(alpha(&menu), 0.0, "the confirmation is not covered by the card");
+        menu.deletion.fail(DeleteResult::Forbidden);
+        assert_eq!(alpha(&menu), 0.0, "nor is the result");
+    }
+
     #[test]
     fn the_confirmation_names_its_answers_and_the_rows_return_when_it_closes() {
         use plx_ui::fixture::FixtureMeasure;

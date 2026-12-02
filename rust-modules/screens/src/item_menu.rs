@@ -1305,6 +1305,8 @@ impl<H: AppLike + crate::registry::MetadataLike + crate::registry::ScreenInputsL
         Some(ItemMenuScreen::opener(self))
     }
     fn opener_alpha(&self) -> f32 {
+        // The delete alert draws inside this menu, so a card the lift keeps above the dim would paint over it.
+        if self.deletion.visible() { return 0.0; }
         self.menu.opener_alpha()
     }
     fn handed_back(&self) -> bool {
@@ -1395,7 +1397,7 @@ pub(crate) mod tests {
     /// A LEAF in the middle is `viewCount == 0` with a live `viewOffset`; a CONTAINER in the middle
     /// is "some leaves viewed, not all", i.e. NEITHER flag — the state a bool could not hold and the
     /// reason this fixture takes a [`PosterMark`].
-    fn item(kind: c_int, mark: PosterMark) -> PmsMovie {
+    pub(super) fn item(kind: c_int, mark: PosterMark) -> PmsMovie {
         let leaf = kind == 0 || kind == 3;
         let mut m = PmsMovie::default();
         m.rk = "42".to_string();
@@ -2368,7 +2370,7 @@ pub(crate) mod tests {
             std::cell::UnsafeCell::new(plx_data::stores::metadata::MetadataStore::default());
     }
 
-    fn test_store() -> &'static mut plx_data::stores::metadata::MetadataStore {
+    pub(super) fn test_store() -> &'static mut plx_data::stores::metadata::MetadataStore {
         TEST_METADATA.with(|cell| unsafe { &mut *cell.get() })
     }
 
@@ -2406,7 +2408,7 @@ pub(crate) mod tests {
         })
     }
 
-    fn card_arg(m: &PmsMovie, from_deck: bool) -> ItemMenuArg {
+    pub(super) fn card_arg(m: &PmsMovie, from_deck: bool) -> ItemMenuArg {
         ItemMenuArg {
             sid: m.sid,
             rk: m.rk.clone(),
