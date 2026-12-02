@@ -1754,12 +1754,12 @@ after a gap re-asks the server's titles whole. The tile flips when the answer la
 *Live-update gaps*). The same create or delete also moves that server's lists: one quiet Home refetch
 and one section-shelf invalidate (coalesced like a `stopped`'s), and one `BrowseCmd::ListingsChanged` for its
 library listings. **None of these four (the re-match, the refetch, the invalidate and the re-list) is made
-when the entry arrives.** A scan delivers about one finished entry a second for minutes, and over a remote
+when a feed entry arrives.** A scan delivers about one finished entry a second for minutes, and over a remote
 link one row read takes seconds, so re-reading on each entry kept every read the viewer scrolled to stuck in
 a queue (#1458). A server's entries wait for ITS feed to go quiet: the four are made once, when no library
 entry for that server has arrived for 10 s (`LIBRARY_QUIET_FRAMES`) or when 60 s
 (`LIBRARY_LONGEST_WAIT_FRAMES`) have passed since the oldest entry not yet spent, so a feed that never goes
-quiet still refreshes about once a minute; the next entry starts a new wait. The wait is counted in pumped frames and holds only library entries: a `stopped` session's
+quiet still refreshes about once a minute; the next entry starts a new wait. A delete the viewer made and the server confirmed (`NotifyOut::confirmed`) is not waited on: it ends its server's wait in the pump that carries it. The wait is counted in pumped frames and holds only library entries: a `stopped` session's
 refetch and invalidate, a feed gap's sweep and the read-backs above are not waited on, and the spacings
 downstream (5 s per quiet refetch, per section shelf and per re-match) still apply.
 PMS sends the same `finished` frame for a refreshed item as for a new one, so the open grid
