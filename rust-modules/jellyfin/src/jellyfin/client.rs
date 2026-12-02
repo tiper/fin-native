@@ -28,7 +28,7 @@ use super::translate::{self, Ctx};
 use plx_os::i18n::msg;
 use plx_plex::plex::account::PreferenceError;
 use plx_plex::plex::discover::CreditGroup;
-use plx_plex::plex::{Hub, LibrarySection, MediaContainer, Metadata, OnDeckHub, Trickplay};
+use plx_plex::plex::{DeleteResult, Hub, LibrarySection, MediaContainer, Metadata, OnDeckHub, Trickplay};
 use serde::de::DeserializeOwned;
 use std::collections::HashSet;
 use serde::Deserialize;

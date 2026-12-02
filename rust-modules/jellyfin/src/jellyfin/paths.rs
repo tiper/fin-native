@@ -421,6 +421,11 @@ pub fn favorite_legacy(user_id: &str, item_id: &str) -> String {
     format!("/Users/{}/FavoriteItems/{}", enc(user_id), enc(item_id))
 }
 
+/// `DELETE` removes the item, its children and their files from the server.
+pub fn item_delete(item_id: &str) -> String {
+    format!("/Items/{}", enc(item_id))
+}
+
 /// `POST` marks watched, `DELETE` marks unwatched.
 pub fn played(user_id: &str, item_id: &str) -> String {
     format!("/UserPlayedItems/{}?userId={}", enc(item_id), enc(user_id))

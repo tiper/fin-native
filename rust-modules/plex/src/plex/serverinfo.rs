@@ -178,11 +178,6 @@ pub(super) fn refresh(id: ServerId) {
     if !id.is_set() {
         return;
     }
-    // FinNative: `GET /` is a Plex Media Server's description; another backend's server has none
-    // to give (Jellyfin answers it with a redirect to its web page), so it is not asked.
-    if super::alt_installed() {
-        return;
-    }
     let Some(c) = super::client_for(id) else {
         return;
     }; // nothing registered there to ask
@@ -321,6 +316,8 @@ impl Client {
     /// owner's `myPlexSubscription`). The fields consumed live on the shared `MediaContainer`
     /// (see `models.rs`) so the ordinary envelope parse serves this too.
     pub(super) fn server_root(&self) -> Option<super::models::MediaContainer> {
+        crate::alt_some!(b => b.media_deletion_allowed().map(|allow| allow.map(|allow|
+            super::models::MediaContainer { allow_media_deletion: Some(allow.into()), ..Default::default() })));
         self.get_json("/")
     }
 }

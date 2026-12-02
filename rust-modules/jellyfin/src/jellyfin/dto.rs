@@ -305,6 +305,18 @@ pub struct UserPolicy {
     pub enable_video_playback_transcoding: Option<bool>,
     /// "Allow audio playback that requires transcoding": the same rule for the sound.
     pub enable_audio_playback_transcoding: Option<bool>,
+    /// "Allow media deletion from all libraries".
+    pub enable_content_deletion: Option<bool>,
+    /// The libraries the user may delete from when not from all of them.
+    pub enable_content_deletion_from_folders: Option<Vec<String>>,
+}
+
+impl UserPolicy {
+    /// Whether the user may delete media from any library. Which items, the server decides.
+    pub fn may_delete_media(&self) -> bool {
+        self.enable_content_deletion == Some(true)
+            || self.enable_content_deletion_from_folders.as_ref().is_some_and(|folders| !folders.is_empty())
+    }
 }
 
 /// The audio and subtitle keys of a user's `Configuration` (`GET /Users/{userId}`).

@@ -288,6 +288,37 @@ impl JfClient {
         }
     }
 
+    /// May the signed-in user delete media? The user's policy as the server has it now; `None`
+    /// when it does not answer.
+    pub fn may_delete_media(&self) -> Option<bool> {
+        let user = self.user_value(Duration::ZERO).ok()?;
+        Some(UserDto::deserialize(&*user).ok()?.policy.unwrap_or_default().may_delete_media())
+    }
+
+    /// Delete one item, its children and their files (`Client::delete_metadata`): an id that names
+    /// one item only, the user's permission read again, then `admitted` (the confirmation still
+    /// stands), then one `DELETE`. Nothing is retried.
+    pub fn delete_media(&self, item_id: &str, admitted: &mut dyn FnMut() -> bool) -> DeleteResult {
+        if item_id.is_empty() || !item_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return DeleteResult::Forbidden;
+        }
+        match self.may_delete_media() {
+            None => return DeleteResult::Unavailable,
+            Some(false) => return DeleteResult::Forbidden,
+            Some(true) => {}
+        }
+        if !admitted() {
+            return DeleteResult::IdentityChanged;
+        }
+        self.forget_recent();
+        match self.send(Verb::Delete, &paths::item_delete(item_id), None).map(|a| a.status) {
+            Some(200..=299) => DeleteResult::Deleted,
+            Some(401 | 403) => DeleteResult::Forbidden,
+            Some(404) => DeleteResult::Missing,
+            _ => DeleteResult::Unavailable,
+        }
+    }
+
     /// Mark watched (`Client::scrobble`).
     pub fn mark_played(&self, item_id: &str) -> bool {
         self.forget_recent();
