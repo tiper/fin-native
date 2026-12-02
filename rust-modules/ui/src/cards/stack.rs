@@ -806,7 +806,7 @@ impl<K: Copy + Eq> Stack<K> {
                         crate::hold_hint::HintInput::default()
                     };
                     if let Some(h) = &mut self.hint {
-                        if let Some(event) = h.step(input, t.ms, t.dt(), &mut |ev| fx.note(ev), cx.hold_hint) {
+                        if let Some(event) = h.step(input, t.ms, t.dt(), &mut |ev| fx.note(ev), cx.hold_hint, cx.modal) {
                             fx.push(plx_machine::machine::Fx::HoldHint(event));
                         }
                     }

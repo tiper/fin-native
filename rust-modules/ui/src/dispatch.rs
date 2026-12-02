@@ -1836,7 +1836,15 @@ where
             Some((key?, self.nav.entry(entry)?.inst.as_ref()?.id))
         });
         self.input.validate_lift(lift_target);
-        for pe in self.input.tick(tick.ms, tick.dt()) {
+        // A press on a SURFACE's control (the delete alert's Cancel) springs inside that surface: its
+        // motion is the surface's, never the page's. Read as page motion, the spring-back ran on under the
+        // closing surface and `popover::host_refresh` re-drew the frozen host live on every frame of the
+        // close, flipping it between the live page and a fresh capture (the flicker at Cancel).
+        let surface_press = self.input.dip_owner.is_some_and(|k| self.nav.is_surface(k.entry));
+        let press_scope = surface_press.then(plx_machine::motion::report::MotionScope::open);
+        let press_events = self.input.tick(tick.ms, tick.dt());
+        drop(press_scope);
+        for pe in press_events {
             let (delivery, owner) = match pe {
                 PressEvent::Hold(id, owner, key) => (Delivery::Press { id, key, held: true }, owner),
                 PressEvent::Commit(id, owner, key) => (Delivery::Press { id, key, held: false }, owner),

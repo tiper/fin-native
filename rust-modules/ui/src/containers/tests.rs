@@ -1928,6 +1928,53 @@ fn a_surface_spring_and_a_page_spring_are_told_apart_by_the_idle_gate() {
     );
 }
 
+/// **A press on a surface's control is the surface's motion, never the page's.** The press spring
+/// is stepped by the dispatcher for whoever owns the dip; when that is a surface (the delete alert's
+/// Cancel), its spring-back runs on under the closing surface, and read as page motion it made
+/// `popover::host_refresh` draw the frozen host live on every frame of the close. Red before the
+/// dispatcher scoped the press to its owner: the surface's press read as the page moving. A press on
+/// the page is still the page's.
+#[test]
+fn a_press_on_a_surface_is_not_page_motion() {
+    use plx_machine::machine::{PressArm, PressFrom};
+    let _serial = plx_base::testlock::serial();
+    let (mut d, mut rig, ai) = booted();
+    let mut ms = 16;
+    let surface = open_modal(&mut d, &mut rig, Style::Compact, ms);
+    let sid = d.nav.modals.top().expect("the panel is up").entry.inst.as_ref().expect("mounted").id;
+    for _ in 0..60 {
+        plx_machine::motion::report::frame_begin(1.0 / 60.0);
+        ms += 16;
+        d.frame(&mut rig, tick(ms), vec![], vec![], &mut NoTap);
+    }
+    plx_machine::motion::report::frame_begin(1.0 / 60.0);
+    ms += 16;
+    d.frame(&mut rig, tick(ms), vec![], vec![], &mut NoTap);
+    assert!(!plx_machine::motion::report::present_moving(), "premise: everything settled");
+
+    let on_surface = FocusKey { entry: surface, elem: 1 };
+    d.input.arm(PressArm { key: on_surface, from: PressFrom::Key, holdable: false }, MachineId::Instance(sid), ms);
+    plx_machine::motion::report::frame_begin(1.0 / 60.0);
+    ms += 16;
+    d.frame(&mut rig, tick(ms), vec![], vec![], &mut NoTap);
+    assert!(plx_machine::motion::report::present_moving(), "the press dips");
+    assert!(!plx_machine::motion::report::page_moving(), "…on the surface, not the page under it");
+    d.input.cancel_press();
+    for _ in 0..30 {
+        plx_machine::motion::report::frame_begin(1.0 / 60.0);
+        ms += 16;
+        d.frame(&mut rig, tick(ms), vec![], vec![], &mut NoTap);
+        assert!(!plx_machine::motion::report::page_moving(), "the spring-back is the surface's too");
+    }
+
+    let on_page = FocusKey { entry: d.nav.top_page().expect("the page").id, elem: 100 };
+    d.input.arm(PressArm { key: on_page, from: PressFrom::Key, holdable: false }, MachineId::Instance(ai), ms);
+    plx_machine::motion::report::frame_begin(1.0 / 60.0);
+    ms += 16;
+    d.frame(&mut rig, tick(ms), vec![], vec![], &mut NoTap);
+    assert!(plx_machine::motion::report::page_moving(), "a press on the page is the page's motion");
+}
+
 /// A tap that grades the logical-state hash (the recorder's, the fixture's) asks for it by calling
 /// the thunk it is offered.
 struct Hashing;
