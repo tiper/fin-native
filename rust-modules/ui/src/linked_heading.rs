@@ -404,18 +404,18 @@ fn draw_middle(
     bold: bool,
     ink: [f32; 4],
 ) -> f32 {
-    let Ok(text) = std::ffi::CString::new(text) else {
-        return 0.0;
-    };
-    p.text(
-        text.as_ptr(),
-        x,
-        plx_gfx::text::text_vcenter_y(size, i32::from(bold), cy),
-        size,
-        ink,
-        0,
-        i32::from(bold),
-    )
+    crate::with_cstr(text, |cs| {
+        p.text(
+            cs,
+            x,
+            plx_gfx::text::text_vcenter_y(size, i32::from(bold), cy),
+            size,
+            ink,
+            0,
+            i32::from(bold),
+        )
+    })
+    .unwrap_or(0.0)
 }
 
 fn draw_cap(
@@ -427,18 +427,18 @@ fn draw_cap(
     bold: bool,
     ink: [f32; 4],
 ) -> f32 {
-    let Ok(text) = std::ffi::CString::new(text) else {
-        return 0.0;
-    };
-    p.text(
-        text.as_ptr(),
-        x,
-        plx_gfx::text::baseline_y(size, i32::from(bold), theme::size::HEADLINE, 1, cap_y),
-        size,
-        ink,
-        0,
-        i32::from(bold),
-    )
+    crate::with_cstr(text, |cs| {
+        p.text(
+            cs,
+            x,
+            plx_gfx::text::baseline_y(size, i32::from(bold), theme::size::HEADLINE, 1, cap_y),
+            size,
+            ink,
+            0,
+            i32::from(bold),
+        )
+    })
+    .unwrap_or(0.0)
 }
 
 pub fn group_spec(id: GroupId, rect: Rect) -> GroupSpec {

@@ -187,7 +187,18 @@ pub fn fit_of(tag: &str, status: &str, cue_w: f32, bar: bool, measure: &dyn Meas
     } else if status.is_empty() {
         measure.width_str(tag, sz, false)
     } else {
-        measure.width_str(&format!("{tag} {status}"), sz, false) - status_w
+        let len = tag.len() + 1 + status.len();
+        let both_w = if len < 256 {
+            let mut buf = [0u8; 256];
+            buf[..tag.len()].copy_from_slice(tag.as_bytes());
+            buf[tag.len()] = b' ';
+            buf[tag.len() + 1..len].copy_from_slice(status.as_bytes());
+            let combined = std::str::from_utf8(&buf[..len]).expect("valid UTF-8 inputs");
+            measure.width_str(combined, sz, false)
+        } else {
+            measure.width_str(&format!("{tag} {status}"), sz, false)
+        };
+        both_w - status_w
     };
     FooterFit { tag_w, status_w, cue_w, bar }
 }
@@ -263,14 +274,14 @@ pub fn draw_footer(p: Painter, card: Rect, label: &str, f: &Footer<'_>, measure:
     };
 
     if !f.tag.is_empty() && geo.tag_alpha > 0.0 {
-        if let Ok(tag) = std::ffi::CString::new(f.tag) {
+        crate::with_cstr(f.tag, |tag| {
             // the part of the tag that has slid out is cut at the text group's own edge, so it
             // never runs under the cue. The scope INTERSECTS with a scissor the page already holds
             // (Home's `ClipScope` under its top bar); the bare `p.clip` pair would replace it. A
             // recording painter opens nothing, so the slide is graded by position and alpha.
             let _cut = (geo.tag_alpha < 1.0).then(|| crate::screen::ClipScope::open_in(p, Rect::new(x_l, card.y, card.w, card.h)));
-            p.alpha(geo.tag_alpha).text(tag.as_ptr(), x_l + geo.tag_dx, sy, sz, theme::TEXT_SECONDARY, 0, 0);
-        }
+            p.alpha(geo.tag_alpha).text(tag, x_l + geo.tag_dx, sy, sz, theme::TEXT_SECONDARY, 0, 0);
+        });
     }
     if !f.status.is_empty() {
         let x = x_l + fit.tag_w * geo.tag_alpha;
@@ -771,5 +782,21 @@ mod tests {
             let g = footer_geometry(FOOTER_INNER_W, f, i as f32 / 4.0);
             assert_eq!(g.text_dx, FOOTER_CUE_SLOT * 0.0);
         }
+    }
+
+    #[test]
+    fn fit_of_matches_for_short_and_long_strings() {
+        let m = crate::fixture::FixtureMeasure;
+        let short = fit_of("S2 E4 \u{b7}", "38m left", FOOTER_CUE_SLOT, true, &m);
+        assert!((short.status_w - m.width_str("38m left", theme::size::CAPTION, false)).abs() < EPS);
+        assert!((short.tag_w - (m.width_str("S2 E4 \u{b7} 38m left", theme::size::CAPTION, false) - short.status_w)).abs() < EPS);
+
+        let long_tag = "A".repeat(140);
+        let long_status = "B".repeat(140);
+        assert!(long_tag.len() + 1 + long_status.len() >= 256);
+        let long = fit_of(&long_tag, &long_status, FOOTER_CUE_SLOT, true, &m);
+        let expected_combined = format!("{long_tag} {long_status}");
+        assert!((long.status_w - m.width_str(&long_status, theme::size::CAPTION, false)).abs() < EPS);
+        assert!((long.tag_w - (m.width_str(&expected_combined, theme::size::CAPTION, false) - long.status_w)).abs() < EPS);
     }
 }

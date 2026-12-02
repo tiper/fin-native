@@ -30,7 +30,7 @@ const NAME_GAP: f32 = theme::space::MD + theme::space::XS;
 const ROLE_LINES_RESERVED: f32 = 2.0;
 // The name, the role's reserved room and the largest focus drop are reserved by the shelf's layout
 // owner.
-const UNDER_H: f32 = NAME_GAP + theme::size::LABEL as f32 + theme::space::XS
+pub(super) const UNDER_H: f32 = NAME_GAP + theme::size::LABEL as f32 + theme::space::XS
     + ui_cards::CREDIT_ROLE_LEADING * ROLE_LINES_RESERVED
     + RowStyle::CAST.h * (RowStyle::CAST.focus_scale - 1.0) * 0.5;
 /// How far a focused headshot grows past the row box. The fixed cast shelf reserves this

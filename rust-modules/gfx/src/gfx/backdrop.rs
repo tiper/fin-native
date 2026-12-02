@@ -320,14 +320,46 @@ fn signature(
     layers: &[Layer],
     ceiling: Z,
 ) -> Vec<Rc<Paint>> {
+    let expand = |r: Rect| {
+        let b = crate::gfx::blur_region_for(rises, r.x, r.y, r.w, r.h);
+        Rect::new(b[0], b[1], b[2], b[3])
+    };
+    let mut stack = [Rect::new(0.0, 0.0, 0.0, 0.0); 8];
+    let mut heap = Vec::new();
+    let expanded: &[Rect] = if members.len() <= stack.len() {
+        for (dst, &r) in stack.iter_mut().zip(members) {
+            *dst = expand(r);
+        }
+        &stack[..members.len()]
+    } else {
+        heap.extend(members.iter().copied().map(expand));
+        &heap
+    };
+    let has_blocker = layers.iter().any(|l| l.blocks && l.z < ceiling);
+    if !has_blocker {
+        return prefix
+            .iter()
+            .filter(|p| {
+                let pr = p.rect();
+                expanded.iter().any(|&mr| intersects(pr, mr))
+            })
+            .cloned()
+            .collect();
+    }
     prefix
         .iter()
         .filter(|p| {
-            members.iter().any(|&r| {
-                let r = crate::gfx::blur_region_for(rises, r.x, r.y, r.w, r.h);
-                let Some(cut) = intersection(p.rect(), Rect::new(r[0], r[1], r[2], r[3])) else {
+            let pr = p.rect();
+            expanded.iter().any(|&mr| {
+                let Some(cut) = intersection(pr, mr) else {
                     return false;
                 };
+                if !layers
+                    .iter()
+                    .any(|l| l.blocks && l.z > p.z && l.z < ceiling && intersects(cut, l.rect))
+                {
+                    return true;
+                }
                 let mut visible = vec![cut];
                 for l in layers
                     .iter()
@@ -441,6 +473,9 @@ pub fn clip(rect: Option<Rect>) {
 /// real primitives is therefore exactly the dead work `Z::surface(0)` already excludes above the
 /// surfaces band, just bounded by a per-frame layer instead of a fixed ceiling.
 fn occluded(rect: Rect, layers: &[Layer], z: Z) -> bool {
+    if !layers.iter().any(|l| l.blocks && l.z > z && intersects(rect, l.rect)) {
+        return false;
+    }
     let mut exposed = vec![rect];
     for layer in layers.iter().filter(|l| l.blocks && l.z > z) {
         exposed = exposed
@@ -912,7 +947,9 @@ impl Sources {
             .collect();
         let mut prefixes: BTreeMap<Z, Vec<Rc<Paint>>> = BTreeMap::new();
         let mut rises: BTreeMap<Z, bool> = BTreeMap::new();
-        for (&z, e) in &mut self.entries {
+        let mut entries = self.entries.iter_mut().peekable();
+        while let Some((&z, e)) = entries.next() {
+            let has_higher = entries.peek().is_some();
             let prefix: Vec<_> = self
                 .paints
                 .iter()
@@ -972,7 +1009,7 @@ impl Sources {
             // An upper glass reads THIS one's composite through `prefixes`, and that composite
             // carries the dim at this frame's alpha and the wash it is showing, so it is handed
             // their real arguments.
-            let dependents = prefix.clone();
+            let dependents = has_higher.then(|| prefix.clone());
             let swap = |p: &Rc<Paint>| {
                 if deferred.is_some_and(|d| Rc::ptr_eq(p, d)) {
                     Rc::new(Paint { values: vec![DIM_COMMAND], ..(**p).clone() })
@@ -1048,8 +1085,10 @@ impl Sources {
             e.source_alpha = layers.iter().rev()
                 .find(|layer| layer.z < z && layer.composite_alpha.is_some())
                 .and_then(|layer| layer.composite_alpha);
-            prefixes.insert(z, dependents);
-            rises.insert(z, e.rises);
+            if let Some(dependents) = dependents {
+                prefixes.insert(z, dependents);
+                rises.insert(z, e.rises);
+            }
         }
     }
     pub fn jobs(&self) -> Vec<(Z, Rect)> {
@@ -1227,6 +1266,16 @@ thread_local! { static WALKS_ENTERED: std::cell::Cell<u64> = const { std::cell::
 /// drew the same card". `0` while no walk is active.
 pub fn walk_serial() -> u64 {
     WALK.with(|w| w.borrow().as_ref().map_or(0, |w| w.id))
+}
+/// Frame serial of the active walk's [`Sources::begin`] frame, or `0` while no walk is active.
+/// Unlike [`walk_serial`], every walk within one frame (discovery, replays, visible) sees the
+/// same frame serial.
+pub fn frame_serial() -> u64 {
+    WALK.with(|w| {
+        w.borrow()
+            .as_ref()
+            .map_or(0, |w| w.sources.try_borrow().map_or(0, |s| s.frame))
+    })
 }
 /// RAII also covers a screen's caught panic: no source ceiling leaks into a visible pass.
 pub struct Scope(Option<Walk>);
@@ -2081,6 +2130,77 @@ mod tests {
             );
         }
         assert!(!decide(request(), &[], &[]).refresh);
+    }
+
+    #[test]
+    fn frame_serial_is_constant_across_a_frames_walks_and_increments_per_begin() {
+        let _guard = plx_base::testlock::serial();
+        assert_eq!(frame_serial(), 0, "no walk, no frame serial");
+        let sources = Rc::new(RefCell::new(Sources::default()));
+
+        sources.borrow_mut().begin(vec![]);
+        let mut seen = Vec::new();
+        discover_with(sources.clone(), || {
+            seen.push(frame_serial());
+            let _surface = layer(Z::surface(0), false);
+            let _glass = surface(rect(0.0)).expect("active discovery");
+        });
+        assert_eq!(seen.len(), 2, "two discovery walks on surface glass");
+        assert_ne!(seen[0], 0);
+        assert_eq!(seen[0], seen[1], "constant across discovery passes");
+        {
+            let _visible = enter(sources.clone(), Z::ALL);
+            assert_eq!(frame_serial(), seen[0], "constant into the visible walk");
+        }
+        assert_eq!(frame_serial(), 0, "back to 0 outside walks");
+
+        sources.borrow_mut().begin(vec![]);
+        let _next = enter(sources, Z::ALL);
+        assert_eq!(frame_serial(), seen[0] + 1, "increments on the next begin");
+    }
+
+    #[test]
+    fn signature_and_occluded_fast_paths_match_blocker_semantics() {
+        let _guard = plx_base::testlock::serial();
+        let make_paint = |z: Z, x: f32, y: f32| {
+            Rc::new(Paint {
+                z,
+                bounds: [x, y, 20.0, 20.0].map(f32::to_bits),
+                values: vec![1],
+                glass: None,
+                source: Vec::new(),
+                dim: None,
+                ground: None,
+                resting: false,
+            })
+        };
+        let p0 = make_paint(Z(0), 10.0, 10.0);
+        let p1 = make_paint(Z(1), 500.0, 500.0);
+        let prefix = vec![p0.clone(), p1.clone()];
+        let members: Vec<Rect> = (0..10)
+            .map(|i| Rect::new(10.0 + i as f32 * 0.1, 10.0, 15.0, 15.0))
+            .collect();
+        // No blockers: fast path matches intersecting paints (including >8 members heap path).
+        let sig_none = signature(&prefix, &members, false, &[], Z(5));
+        assert_eq!(sig_none.len(), 1);
+        assert!(Rc::ptr_eq(&sig_none[0], &p0));
+
+        // Partial blocker at z=2 covers p0 (at z=0) below ceiling Z(5).
+        let blocker = Layer {
+            z: Z(2),
+            rect: Rect::new(0.0, 0.0, 40.0, 40.0),
+            blocks: true,
+            revision: 1,
+            composite_alpha: None,
+        };
+        assert!(signature(&prefix, &members, false, &[blocker], Z(5)).is_empty());
+        // Blocker above ceiling does not occlude signature.
+        let above = Layer { z: Z(6), ..blocker };
+        assert_eq!(signature(&prefix, &members, false, &[above], Z(5)).len(), 1);
+
+        // occluded fast path: no blocker above z -> false; full cover above z -> true.
+        assert!(!occluded(Rect::new(10.0, 10.0, 20.0, 20.0), &[above], Z(6)));
+        assert!(occluded(Rect::new(10.0, 10.0, 20.0, 20.0), &[blocker], Z(1)));
     }
 }
 

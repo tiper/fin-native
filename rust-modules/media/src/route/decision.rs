@@ -635,7 +635,7 @@ pub struct PlaybackSession {
     ///
     /// Shared, not owned: [`publication`](Self::publication) copies the session every frame, and
     /// the Up Next still is a card whose placement history is keyed by the address of this row's
-    /// `thumb` (`plx_ui::widgets::Art::motion_identity`). A deep copy gave the card a new identity
+    /// `thumb` (`plx_ui::widgets::Art::motion_identity_for`). A deep copy gave the card a new identity
     /// every frame, so a still that was not cached yet was declined for ever and the player
     /// screen never came to rest.
     up_next: Option<std::sync::Arc<UpNext>>,

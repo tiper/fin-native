@@ -439,9 +439,9 @@ impl TCacheEntry {
     };
 }
 
-/// the cache key hash: string bytes + size + bold. The per-frame lookup is a linear scan of all
-/// 160 slots (~80-100 text ops/frame on the detail page); comparing one u64 first makes the
-/// non-matching 159 probes a single integer compare instead of a size/bold/byte-key memcmp each.
+/// The cache key hash: string bytes + size + bold. Per-frame lookups probe `TCACHE_IDX`
+/// (`TCacheIndex` hash table lookup), falling back to a linear scan only when the index has no
+/// empty sentinel.
 fn key_hash(s: &[u8], sz: c_int, bold: c_int) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -458,7 +458,169 @@ fn key_hash(s: &[u8], sz: c_int, bold: c_int) -> u64 {
 // The simulator's supersampled rendering keeps a second, `n`x texture per visible string beside
 // the logical one layout measures, so it gets the room for both.
 const TCACHE: usize = if cfg!(feature = "sim") { 480 } else { 160 };
+const TCACHE_IDX_BUCKETS: usize = if cfg!(feature = "sim") { 1024 } else { 256 };
+const TCACHE_IDX_MASK: usize = TCACHE_IDX_BUCKETS - 1;
+const TCACHE_IDX_EMPTY: u16 = u16::MAX;
+const TCACHE_CAP_MEMO_SLOTS: usize = 24;
+
+#[derive(Clone, Copy)]
+struct TCacheIndex {
+    buckets: [u16; TCACHE_IDX_BUCKETS],
+}
+
+impl TCacheIndex {
+    const EMPTY: Self = Self {
+        buckets: [TCACHE_IDX_EMPTY; TCACHE_IDX_BUCKETS],
+    };
+
+    fn clear(&mut self) {
+        self.buckets.fill(TCACHE_IDX_EMPTY);
+    }
+
+    #[inline]
+    fn entry_matches(e: &TCacheEntry, s_bytes: &[u8], sz: c_int, bold: c_int, hash: u64) -> bool {
+        // klen + prefix, not full equality: the stored key is truncated to 95 bytes (see
+        // TCacheEntry::klen) — starts_with degrades to equality for every short string.
+        e.hash == hash
+            && e.tex != 0
+            && e.sz == sz
+            && e.bold == bold
+            && e.klen as usize == s_bytes.len()
+            && s_bytes.starts_with(entry_key(e))
+    }
+
+    fn lookup(
+        &self,
+        cache: &[TCacheEntry; TCACHE],
+        s_bytes: &[u8],
+        sz: c_int,
+        bold: c_int,
+        hash: u64,
+    ) -> Option<usize> {
+        let mut b = (hash as usize) & TCACHE_IDX_MASK;
+        for _ in 0..TCACHE_IDX_BUCKETS {
+            let raw = self.buckets[b];
+            if raw == TCACHE_IDX_EMPTY {
+                return None;
+            }
+            let slot = raw as usize;
+            if slot < TCACHE && Self::entry_matches(&cache[slot], s_bytes, sz, bold, hash) {
+                return Some(slot);
+            }
+            b = (b + 1) & TCACHE_IDX_MASK;
+        }
+        // Guarded fallback if the index was somehow saturated without an empty sentinel.
+        cache
+            .iter()
+            .position(|e| Self::entry_matches(e, s_bytes, sz, bold, hash))
+    }
+
+    fn insert(&mut self, cache: &[TCacheEntry; TCACHE], slot: usize, hash: u64) {
+        let mut b = (hash as usize) & TCACHE_IDX_MASK;
+        for _ in 0..TCACHE_IDX_BUCKETS {
+            let raw = self.buckets[b];
+            if raw == TCACHE_IDX_EMPTY || raw as usize == slot {
+                self.buckets[b] = slot as u16;
+                return;
+            }
+            b = (b + 1) & TCACHE_IDX_MASK;
+        }
+        self.rebuild(cache);
+    }
+
+    fn remove(&mut self, cache: &[TCacheEntry; TCACHE], slot: usize, old_hash: u64) {
+        let mut b = (old_hash as usize) & TCACHE_IDX_MASK;
+        let mut found = None;
+        for _ in 0..TCACHE_IDX_BUCKETS {
+            let raw = self.buckets[b];
+            if raw == TCACHE_IDX_EMPTY {
+                break;
+            }
+            if raw as usize == slot {
+                found = Some(b);
+                break;
+            }
+            b = (b + 1) & TCACHE_IDX_MASK;
+        }
+        let Some(mut empty) = found else { return };
+        let mut cur = (empty + 1) & TCACHE_IDX_MASK;
+        for _ in 0..TCACHE_IDX_BUCKETS {
+            let raw = self.buckets[cur];
+            if raw == TCACHE_IDX_EMPTY {
+                self.buckets[empty] = TCACHE_IDX_EMPTY;
+                return;
+            }
+            let home = (cache[raw as usize].hash as usize) & TCACHE_IDX_MASK;
+            let dist_empty = empty.wrapping_sub(home) & TCACHE_IDX_MASK;
+            let dist_cur = cur.wrapping_sub(home) & TCACHE_IDX_MASK;
+            if dist_empty < dist_cur {
+                self.buckets[empty] = raw;
+                empty = cur;
+            }
+            cur = (cur + 1) & TCACHE_IDX_MASK;
+        }
+        self.buckets[empty] = TCACHE_IDX_EMPTY;
+    }
+
+    fn rebuild(&mut self, cache: &[TCacheEntry; TCACHE]) {
+        self.clear();
+        for (slot, e) in cache.iter().enumerate() {
+            if e.tex != 0 {
+                self.insert(cache, slot, e.hash);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CapMemo {
+    entries: [(c_int, c_int, f32, f32); TCACHE_CAP_MEMO_SLOTS],
+    len: usize,
+    next: usize,
+}
+
+impl CapMemo {
+    const EMPTY: Self = Self {
+        entries: [(0, 0, 0.0, 0.0); TCACHE_CAP_MEMO_SLOTS],
+        len: 0,
+        next: 0,
+    };
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.next = 0;
+    }
+
+    fn get(&self, sz: c_int, bold: c_int) -> Option<(f32, f32)> {
+        for &(s, b, it, ib) in &self.entries[..self.len] {
+            if s == sz && b == bold {
+                return Some((it, ib));
+            }
+        }
+        None
+    }
+
+    fn insert(&mut self, sz: c_int, bold: c_int, band: (f32, f32)) {
+        for e in &mut self.entries[..self.len] {
+            if e.0 == sz && e.1 == bold {
+                e.2 = band.0;
+                e.3 = band.1;
+                return;
+            }
+        }
+        if self.len < TCACHE_CAP_MEMO_SLOTS {
+            self.entries[self.len] = (sz, bold, band.0, band.1);
+            self.len += 1;
+        } else {
+            self.entries[self.next] = (sz, bold, band.0, band.1);
+            self.next = (self.next + 1) % TCACHE_CAP_MEMO_SLOTS;
+        }
+    }
+}
+
 static mut TCACHE_A: [TCacheEntry; TCACHE] = [TCacheEntry::ZERO; TCACHE];
+static mut TCACHE_IDX: TCacheIndex = TCacheIndex::EMPTY;
+static mut TCACHE_CAP_MEMO: CapMemo = CapMemo::EMPTY;
 static mut TCLOCK: c_uint = 0;
 
 /// **The glyph cache's OCCUPANCY instruments** (spec §8.1), main-render-thread only like the cache
@@ -539,14 +701,9 @@ fn cache_has(s: &[u8], sz: c_int, bold: c_int) -> bool {
     }
     let hash = key_hash(s, sz, bold);
     unsafe {
-        (&*addr_of!(TCACHE_A)).iter().any(|e| {
-            e.hash == hash
-                && e.tex != 0
-                && e.sz == sz
-                && e.bold == bold
-                && e.klen as usize == s.len()
-                && s.starts_with(entry_key(e))
-        })
+        let cache = &*addr_of!(TCACHE_A);
+        let idx = &*addr_of!(TCACHE_IDX);
+        idx.lookup(cache, s, sz, bold, hash).is_some()
     }
 }
 
@@ -1654,6 +1811,7 @@ pub fn init_text() -> Result<(), GfxFault> {
     FITTED_LINES.with(|cache| cache.borrow_mut().entries.clear());
     MEASURED_BOUNDS.with(|cache| cache.borrow_mut().entries.clear());
     unsafe {
+        (&mut *addr_of_mut!(TCACHE_CAP_MEMO)).clear();
         if !ttf_init() {
             log("TTF_Init failed");
             return Ok(());
@@ -1827,21 +1985,13 @@ unsafe fn text_tex(
     let hash = key_hash(s_bytes, sz, bold);
     {
         let cache = &mut *addr_of_mut!(TCACHE_A);
-        for e in cache.iter_mut() {
-            // klen + prefix, not full equality: the stored key is truncated to 95 bytes (see
-            // TCacheEntry::klen) — starts_with degrades to equality for every short string.
-            if e.hash == hash
-                && e.tex != 0
-                && e.sz == sz
-                && e.bold == bold
-                && e.klen as usize == s_bytes.len()
-                && s_bytes.starts_with(entry_key(e))
-            {
-                TCLOCK = TCLOCK.wrapping_add(1);
-                e.use_ = TCLOCK;
-                touch(e);
-                return (e.tex, e.w, e.h, e.ink_t, e.ink_b, e.rise);
-            }
+        let idx = &*addr_of!(TCACHE_IDX);
+        if let Some(slot) = idx.lookup(cache, s_bytes, sz, bold, hash) {
+            let e = &mut cache[slot];
+            TCLOCK = TCLOCK.wrapping_add(1);
+            e.use_ = TCLOCK;
+            touch(e);
+            return (e.tex, e.w, e.h, e.ink_t, e.ink_b, e.rise);
         }
     }
     // A miss rasterises, scans ink and allocates a fresh GL texture — the first-use cost a cold
@@ -2008,8 +2158,10 @@ unsafe fn cache_store(
     rise: c_int,
 ) -> (c_uint, c_int, c_int, c_int, c_int, c_int) {
     let cache = &mut *addr_of_mut!(TCACHE_A);
+    let idx = &mut *addr_of_mut!(TCACHE_IDX);
     let slot = take_slot(cache);
     if cache[slot].tex != 0 {
+        idx.remove(cache, slot, cache[slot].hash);
         crate::gfx::tex_ledger::deleted(cache[slot].tex);
         glDeleteTextures(1, &cache[slot].tex);
     }
@@ -2037,6 +2189,9 @@ unsafe fn cache_store(
     cache[slot].rise = rise;
     TCLOCK = TCLOCK.wrapping_add(1);
     cache[slot].use_ = TCLOCK;
+    if tex != 0 {
+        idx.insert(cache, slot, hash);
+    }
     // The slot's `last_frame` is deliberately NOT reset first: a slot recycled mid-frame was
     // already counted by whoever touched it, and counting it twice would let `live_this_frame`
     // exceed the number of slots there are.
@@ -2724,12 +2879,19 @@ pub fn text_cap_band(sz: c_int, bold: c_int) -> (f32, f32) {
         if TEXT_OK == 0 {
             return (sz as f32 * 0.15, sz as f32 * 0.9);
         }
-        if no_renderer() {
-            let (_h, ink_t, ink_b) = glyph_band(c"H", sz, bold);
-            return (ink_t as f32, ink_b as f32);
+        let memo = &mut *addr_of_mut!(TCACHE_CAP_MEMO);
+        if let Some(band) = memo.get(sz, bold) {
+            return band;
         }
-        let (_t, _w, _h, it, ib, _rise) = text_tex(b"H", c"H".as_ptr(), sz, bold);
-        (it as f32, ib as f32)
+        let band = if no_renderer() {
+            let (_h, ink_t, ink_b) = glyph_band(c"H", sz, bold);
+            (ink_t as f32, ink_b as f32)
+        } else {
+            let (_t, _w, _h, it, ib, _rise) = text_tex(b"H", c"H".as_ptr(), sz, bold);
+            (it as f32, ib as f32)
+        };
+        memo.insert(sz, bold, band);
+        band
     }
 }
 
@@ -2770,9 +2932,10 @@ pub fn text_vcenter_y(sz: c_int, bold: c_int, cy: f32) -> f32 {
 /// an ULP for the privilege.
 pub fn baseline_y(sz: c_int, bold: c_int, on_sz: c_int, on_bold: c_int, on_y: f32) -> f32 {
     // The same-token case is the COMMON one — a flow resolves its own reference run through here
-    // too — and it is not free: `text_cap_band` rasterizes through the glyph cache, whose lookup is
-    // a linear scan of 160 entries. Twice per heading, per shelf, per frame, inside the grid draw
-    // loop, to compute a difference that is zero by construction. Take it as an identity instead.
+    // too — and avoiding it skips `text_cap_band` altogether (even with `TCACHE_CAP_MEMO`'s
+    // `CapMemo` memoizing `(sz, bold)` before calling `text_tex` / `glyph_band`). Twice per
+    // heading, per shelf, per frame, inside the grid draw loop, to compute a difference that is
+    // zero by construction. Take it as an identity instead.
     if sz == on_sz && bold == on_bold {
         return on_y;
     }
@@ -3908,6 +4071,101 @@ mod cache_policy_tests {
         assert!(background_prewarm_pending(), "the old owner's drop left the new queue alone");
         clear_background_prewarm_owned(new);
         assert!(!background_prewarm_pending(), "the current owner clears it");
+    }
+
+    fn seed_slot(cache: &mut [TCacheEntry; TCACHE], slot: usize, s: &[u8], sz: c_int, bold: c_int, hash: u64) {
+        set_entry_key(&mut cache[slot], s);
+        cache[slot].hash = hash;
+        cache[slot].klen = s.len() as u32;
+        cache[slot].sz = sz;
+        cache[slot].bold = bold;
+        cache[slot].tex = (slot as c_uint) + 1;
+    }
+
+    #[test]
+    fn tcache_index_insert_hit_collision_eviction_and_clear() {
+        let mut cache = [TCacheEntry::ZERO; TCACHE];
+        let mut idx = TCacheIndex::EMPTY;
+
+        // Place three entries whose home buckets wrap around the end of the table:
+        // bucket (TCACHE_IDX_BUCKETS - 1) and bucket 0.
+        let h_wrap_a = (TCACHE_IDX_BUCKETS - 1) as u64;
+        let h_wrap_b = ((TCACHE_IDX_BUCKETS - 1) as u64) | (1u64 << 32); // same home bucket
+        let h_next = 0u64 | (2u64 << 32); // home bucket 0 (displaced by h_wrap_b)
+        let h_same_full = h_wrap_a; // exact hash collision, different key
+
+        seed_slot(&mut cache, 0, b"alpha", 24, 0, h_wrap_a);
+        idx.insert(&cache, 0, h_wrap_a);
+        seed_slot(&mut cache, 1, b"beta", 24, 0, h_wrap_b);
+        idx.insert(&cache, 1, h_wrap_b);
+        seed_slot(&mut cache, 2, b"gamma", 28, 1, h_next);
+        idx.insert(&cache, 2, h_next);
+        seed_slot(&mut cache, 3, b"delta", 24, 0, h_same_full);
+        idx.insert(&cache, 3, h_same_full);
+
+        assert_eq!(idx.lookup(&cache, b"alpha", 24, 0, h_wrap_a), Some(0));
+        assert_eq!(idx.lookup(&cache, b"beta", 24, 0, h_wrap_b), Some(1));
+        assert_eq!(idx.lookup(&cache, b"gamma", 28, 1, h_next), Some(2));
+        assert_eq!(idx.lookup(&cache, b"delta", 24, 0, h_same_full), Some(3));
+        assert_eq!(idx.lookup(&cache, b"alpha", 28, 0, h_wrap_a), None);
+        assert_eq!(idx.lookup(&cache, b"missing", 24, 0, h_wrap_a), None);
+
+        // Evict the head of the wrap-around probe chain (`alpha` at slot 0):
+        // backshift-delete must keep `beta`, `gamma`, and `delta` reachable.
+        idx.remove(&cache, 0, h_wrap_a);
+        cache[0] = TCacheEntry::ZERO;
+        assert_eq!(idx.lookup(&cache, b"alpha", 24, 0, h_wrap_a), None);
+        assert_eq!(idx.lookup(&cache, b"beta", 24, 0, h_wrap_b), Some(1));
+        assert_eq!(idx.lookup(&cache, b"gamma", 28, 1, h_next), Some(2));
+        assert_eq!(idx.lookup(&cache, b"delta", 24, 0, h_same_full), Some(3));
+
+        // Evict middle entry (`beta` at slot 1) as well.
+        idx.remove(&cache, 1, h_wrap_b);
+        cache[1] = TCacheEntry::ZERO;
+        assert_eq!(idx.lookup(&cache, b"beta", 24, 0, h_wrap_b), None);
+        assert_eq!(idx.lookup(&cache, b"gamma", 28, 1, h_next), Some(2));
+        assert_eq!(idx.lookup(&cache, b"delta", 24, 0, h_same_full), Some(3));
+
+        // Clear drops everything.
+        idx.clear();
+        assert_eq!(idx.lookup(&cache, b"gamma", 28, 1, h_next), None);
+        assert_eq!(idx.lookup(&cache, b"delta", 24, 0, h_same_full), None);
+
+        // Guarded fallback: even if all buckets contain unrelated occupied slots, lookup finds
+        // an entry in `cache` cleanly.
+        idx.buckets.fill(2);
+        assert_eq!(idx.lookup(&cache, b"delta", 24, 0, h_same_full), Some(3));
+    }
+
+    #[test]
+    fn cap_memo_caches_by_size_and_weight_and_clears() {
+        let mut memo = CapMemo::EMPTY;
+        assert_eq!(memo.get(28, 0), None);
+        memo.insert(28, 0, (4.0, 24.0));
+        memo.insert(28, 1, (3.0, 25.0));
+        assert_eq!(memo.get(28, 0), Some((4.0, 24.0)));
+        assert_eq!(memo.get(28, 1), Some((3.0, 25.0)));
+        assert_eq!(memo.get(32, 0), None);
+
+        // Exceeding TCACHE_CAP_MEMO_SLOTS replaces oldest entries without panic.
+        for i in 0..(TCACHE_CAP_MEMO_SLOTS + 4) {
+            let sz = 10 + i as c_int;
+            memo.insert(sz, 0, (1.0, sz as f32));
+        }
+        assert_eq!(memo.get(10 + (TCACHE_CAP_MEMO_SLOTS + 3) as c_int, 0), Some((1.0, (10 + TCACHE_CAP_MEMO_SLOTS + 3) as f32)));
+
+        memo.clear();
+        assert_eq!(memo.get(28, 0), None);
+        assert_eq!(memo.get(10 + (TCACHE_CAP_MEMO_SLOTS + 3) as c_int, 0), None);
+
+        // Uninitialized TEXT_OK == 0 returns the fallback without polluting TCACHE_CAP_MEMO.
+        let _g = plx_base::testlock::serial();
+        unsafe {
+            if *addr_of!(TEXT_OK) == 0 {
+                assert_eq!(text_cap_band(20, 0), (3.0, 18.0));
+                assert_eq!((&*addr_of!(TCACHE_CAP_MEMO)).get(20, 0), None);
+            }
+        }
     }
 }
 

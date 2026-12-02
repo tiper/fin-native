@@ -872,7 +872,8 @@ impl Painter {
             return true;
         }
         use frame::backdrop::Value;
-        let mut data=vec![tag];
+        let mut data = Vec::with_capacity(24);
+        data.push(tag);
         [self.a,self.out_rgb()].record(&mut data);
         let mut m = self.place(r);
         if matches!(tag, 100..=102) && self.zoom.is_none() {
@@ -3216,5 +3217,45 @@ mod spring_tests {
         frame_begin(1.0 / 60.0);
         assert!(s.land_if_still(1.0, 1.0 / 60.0));
         assert!(!plx_machine::motion::report::read().jumped, "already there: nothing to report");
+    }
+
+    #[test]
+    fn with_cstr_handles_stack_heap_and_interior_nul() {
+        let mut seen = String::new();
+        let res = super::with_cstr("Hello", |ptr| {
+            seen = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_str().unwrap().to_owned();
+            42
+        });
+        assert_eq!(res, Some(42));
+        assert_eq!(seen, "Hello");
+
+        let exact_255 = "a".repeat(255);
+        assert_eq!(
+            super::with_cstr(&exact_255, |ptr| unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes().len()),
+            Some(255)
+        );
+        let heap_256 = "b".repeat(256);
+        assert_eq!(
+            super::with_cstr(&heap_256, |ptr| unsafe { std::ffi::CStr::from_ptr(ptr) }.to_bytes().len()),
+            Some(256)
+        );
+        assert_eq!(super::with_cstr("a\0b", |_| 1), None);
+    }
+}
+
+/// Calls `f` with a NUL-terminated `*const c_char` view of `s`, using a stack buffer when `s`
+/// fits in 255 bytes and falling back to `CString` for longer strings. Returns `None` if `s`
+/// contains an interior NUL byte.
+pub(crate) fn with_cstr<R>(s: &str, f: impl FnOnce(*const std::ffi::c_char) -> R) -> Option<R> {
+    let bytes = s.as_bytes();
+    if bytes.contains(&0) {
+        return None;
+    }
+    if bytes.len() < 256 {
+        let mut buf = [0u8; 256];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        Some(f(buf.as_ptr().cast()))
+    } else {
+        std::ffi::CString::new(s).ok().map(|c| f(c.as_ptr()))
     }
 }

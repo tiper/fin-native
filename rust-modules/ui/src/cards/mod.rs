@@ -613,9 +613,24 @@ pub(crate) fn press_scale<H: Host>(pop: f32, i: usize, pressed: Option<usize>, c
 pub(crate) fn pop_progress<H: Host, S: CardSource<H>>(
     s: f32, i: usize, entry: EntryId, src: &S, cx: &Cx<'_, H>, focus_scale: f32,
 ) -> f32 {
+    pop_progress_with_pressed(s, i, pressed_index(cx, entry, src), cx, focus_scale)
+}
+
+pub(crate) fn pop_progress_with_pressed<H: Host>(
+    s: f32, i: usize, pressed: Option<usize>, cx: &Cx<'_, H>, focus_scale: f32,
+) -> f32 {
     let dip = cx.press.dip();
-    let popped = if dip > 0.0 && pressed_index(cx, entry, src) == Some(i) { s / dip } else { s };
+    let popped = if dip > 0.0 && pressed == Some(i) { s / dip } else { s };
     crate::widgets::pop_factor(popped, focus_scale)
+}
+
+/// Whether a shelf heading at `y` (painter space) should be measured and drawn in this pass.
+/// Always `true` when recording or discovering backdrop consumers; otherwise culls against
+/// `CULL_RECT` with generous vertical slack for badges and focus pills.
+pub fn heading_visible(p: Painter, y: f32) -> bool {
+    p.is_recording()
+        || crate::frame::backdrop::discovering()
+        || !plx_gfx::gfx::culled(0.0, y + p.dy() - 24.0, crate::consts::SCR_W, 96.0)
 }
 
 /// `r` (screen space) in painter `p`'s space: the painter's own translate undone, so a rect drawn

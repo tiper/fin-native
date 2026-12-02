@@ -612,7 +612,7 @@ impl DetailScreen {
             related: Shelf::new(entry, *cards::Which::Related.style()),
             collection: Shelf::new(entry, *cards::Which::Collection.style()),
             extras: Shelf::new(entry, *cards::Which::Extras.style()),
-            cast: Shelf::new(entry, *cards::Which::Cast.style()),
+            cast: Shelf::new(entry, *cards::Which::Cast.style()).label_cull(cast::UNDER_H),
             tabs: TabStrip::new(),
             season_pop: CtlPop::new(),
             ctl_pop: CtlPop::new(),
