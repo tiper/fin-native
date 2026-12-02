@@ -18,6 +18,7 @@ use super::playback_info;
 use super::transcode;
 use super::translate::{self, hubs};
 use plx_plex::plex::account::{AudioPreferences, MarkerAccess, PreferenceError};
+use plx_plex::plex::DeleteResult;
 use plx_os::i18n::msg;
 use plx_plex::plex::backend::Backend;
 use plx_plex::plex::grant::{self, MintRefusal, PlaintextAsk};
@@ -995,6 +996,13 @@ impl Backend for Shared {
     fn unscrobble(&self, rating_key: &str) -> bool {
         self.0.client().is_some_and(|c| c.mark_unplayed(rating_key))
     }
+    fn media_deletion_allowed(&self) -> Option<bool> {
+        self.0.client()?.may_delete_media()
+    }
+    fn delete_item(&self, rating_key: &str, admitted: &mut dyn FnMut() -> bool) -> Option<DeleteResult> {
+        let Some(c) = self.0.client() else { return Some(DeleteResult::Unavailable) };
+        Some(c.delete_media(rating_key, admitted))
+    }
 
     // ---- artwork, subtitles, playback ----
     fn image_transcode_path(&self, src_path: &str, w: i64, h: i64, _png: bool) -> String {
@@ -1186,6 +1194,7 @@ impl Backend for Shared {
         Ok(MarkerAccess { intro: true, credits: true })
     }
 }
+
 
 #[cfg(test)]
 mod tests {

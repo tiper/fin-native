@@ -10,12 +10,18 @@ fn admitted_client(req: &MediaDeleteRequest) -> Result<&'static Client, DeleteRe
     if profile.generation != req.profile {
         return Err(DeleteResult::IdentityChanged);
     }
-    if !session.active_profile_is_admin() || session.account_token.is_empty()
+    if !profile_may_delete(&session) || session.account_token.is_empty()
         || !plex::server_facts(req.sid).is_some_and(|facts| facts.owned) {
         return Err(DeleteResult::Forbidden);
     }
     plex::client_for(req.sid).filter(|client| ClientKey::of(client) == req.key)
         .ok_or(DeleteResult::IdentityChanged)
+}
+
+/// Whether the seated profile may be offered deletion: the household's admin on Plex. A server
+/// behind an alternative backend keeps its own per-user permission, read before each delete.
+pub(crate) fn profile_may_delete(session: &plex::session::Session) -> bool {
+    session.active_profile_is_admin() || plex::backend::active().is_some()
 }
 
 #[derive(Default)]

@@ -251,6 +251,19 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    // ---- media deletion ([`crate::plex::DeleteResult`]) ----
+    /// May the signed-in user delete media from this server, as the server says now? `None` is
+    /// asked of the server's own root, as for Plex.
+    fn media_deletion_allowed(&self) -> Option<bool> {
+        None
+    }
+    /// Delete one item and everything beneath it (a show's seasons, a season's episodes), asking
+    /// the server again whether the user may, then `admitted` right before the write. `None`: the
+    /// Plex path.
+    fn delete_item(&self, rating_key: &str, admitted: &mut dyn FnMut() -> bool) -> Option<crate::plex::DeleteResult> {
+        None
+    }
+
     // ---- remote control ----
     /// Keys another device pressed on this one since the last call, oldest first, in the remote
     /// FIFO's token alphabet (`app::events::dispatch_remote_token`). FRAME THREAD.

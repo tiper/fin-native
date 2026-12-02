@@ -1829,7 +1829,7 @@ impl Bridge<'_> {
             next.servers = std::sync::Arc::new(self.retained.client_keys.iter().filter_map(|(sid, _)| self.retained.client_keys.facts(sid)
                 .map(|facts| (facts.machine_id.clone(), sid))).collect());
         }
-        let deletable = if next.settled && next.session.active_profile_is_admin()
+        let deletable = if next.settled && crate::app::adapters::media_delete::profile_may_delete(&next.session)
             && !next.session.account_token.is_empty() {
             self.retained.client_keys.iter().filter_map(|(sid, key)| {
                 let owned = self.retained.client_keys.facts(sid).is_some_and(|f| f.described.is_some_and(|facts| facts.owned));

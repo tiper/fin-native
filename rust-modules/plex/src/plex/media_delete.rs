@@ -107,6 +107,9 @@ impl Client {
     /// Delete one item and every media version beneath it. A show/season includes its episodes.
     /// Re-read permission before writing, then recheck the confirmation's scope and credential.
     pub fn delete_metadata(&self, rk: &str, key: ClientKey, still_admitted: impl FnOnce() -> bool) -> DeleteResult {
+        let mut once = Some(still_admitted);
+        let mut still_admitted = || once.take().is_some_and(|admitted| admitted());
+        crate::alt_some!(b => b.delete_item(rk, &mut || ClientKey::of(self) == key && still_admitted()));
         if rk.is_empty() || !rk.bytes().all(|b| b.is_ascii_digit()) {
             return DeleteResult::Forbidden;
         }

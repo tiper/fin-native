@@ -1279,3 +1279,69 @@ fn a_library_s_next_up_and_favorites_ask_for_that_library() {
         assert!(asked.contains("parentId=libt"), "{asked}");
     }
 }
+
+/// A signed-in client whose user's policy is `policy`, and the item answering `status` to a delete.
+fn deleting(policy: &'static str, status: u16) -> (JfClient, std::sync::Arc<Fake>) {
+    let user: &'static str = Box::leak(format!(r#"{{"Id":"5F0A-11","Name":"alice","Policy":{policy}}}"#).into_boxed_str());
+    let (mut c, fake) = client(vec![
+        ("/Users/AuthenticateByName", 200, AUTH),
+        ("/Users/5f0a11", 200, user),
+        ("/Items/abc123", status, ""),
+    ]);
+    c.sign_in("alice", "pw").expect("signed in");
+    fake.log.lock().unwrap().clear();
+    (c, fake)
+}
+
+fn deletes_sent(fake: &Fake) -> Vec<String> {
+    fake.log.lock().unwrap().iter().filter(|(_, verb, ..)| *verb == Verb::Delete).map(|(path, ..)| path.clone()).collect()
+}
+
+/// The user's permission is read from the server before the write, then the confirmation, and the
+/// server's answer is kept as it is: one `DELETE /Items/{id}`, never retried.
+#[test]
+fn a_delete_reads_the_permission_then_sends_one_delete_and_keeps_the_answer() {
+    for (status, expected) in [(204, DeleteResult::Deleted), (200, DeleteResult::Deleted), (401, DeleteResult::Forbidden),
+        (403, DeleteResult::Forbidden), (404, DeleteResult::Missing), (500, DeleteResult::Unavailable)] {
+        let (c, fake) = deleting(r#"{"EnableContentDeletion":true}"#, status);
+        assert_eq!(c.delete_media("abc123", &mut || true), expected, "status {status}");
+        let paths: Vec<String> = fake.log.lock().unwrap().iter().map(|(p, ..)| p.clone()).collect();
+        assert_eq!(paths, ["/Users/5f0a11", "/Items/abc123"], "status {status}");
+        assert_eq!(deletes_sent(&fake), ["/Items/abc123"]);
+    }
+}
+
+/// Deletion from some libraries is enough to try: the server refuses an item outside them.
+#[test]
+fn deletion_from_some_libraries_is_a_permission_to_ask() {
+    let (c, fake) = deleting(r#"{"EnableContentDeletion":false,"EnableContentDeletionFromFolders":["lib1"]}"#, 403);
+    assert_eq!(c.may_delete_media(), Some(true));
+    assert_eq!(c.delete_media("abc123", &mut || true), DeleteResult::Forbidden);
+    assert_eq!(deletes_sent(&fake).len(), 1);
+}
+
+/// No permission, a confirmation withdrawn, or an id that could name more than one item: no write.
+#[test]
+fn no_permission_a_withdrawn_confirmation_or_a_bad_id_sends_no_delete() {
+    for policy in [r#"{}"#, r#"{"EnableContentDeletion":false,"EnableContentDeletionFromFolders":[]}"#] {
+        let (c, fake) = deleting(policy, 204);
+        assert_eq!(c.may_delete_media(), Some(false));
+        assert_eq!(c.delete_media("abc123", &mut || true), DeleteResult::Forbidden);
+        assert!(deletes_sent(&fake).is_empty());
+    }
+    let (c, fake) = deleting(r#"{"EnableContentDeletion":true}"#, 204);
+    assert_eq!(c.delete_media("abc123", &mut || false), DeleteResult::IdentityChanged);
+    for id in ["", "abc/123", "abc123?recursive=1", "../abc", "a,b"] {
+        assert_eq!(c.delete_media(id, &mut || true), DeleteResult::Forbidden, "{id:?}");
+    }
+    assert!(deletes_sent(&fake).is_empty());
+}
+
+/// A server that does not answer the permission read is unavailable, and nothing is written.
+#[test]
+fn an_unanswered_permission_read_writes_nothing() {
+    let (mut c, fake) = client(vec![("/Users/AuthenticateByName", 200, AUTH)]);
+    c.sign_in("alice", "pw").expect("signed in");
+    assert_eq!(c.delete_media("abc123", &mut || true), DeleteResult::Unavailable);
+    assert!(deletes_sent(&fake).is_empty());
+}
