@@ -996,10 +996,11 @@ impl Backend for Shared {
     fn unscrobble(&self, rating_key: &str) -> bool {
         self.0.client().is_some_and(|c| c.mark_unplayed(rating_key))
     }
-    fn media_deletion_allowed(&self) -> Option<bool> {
-        // Always an answer: `GET /` is a Plex server's description, which Jellyfin answers with a
-        // redirect to its web page. A user the server does not describe may not delete.
-        Some(self.0.client().and_then(|c| c.may_delete_media()).unwrap_or(false))
+    fn media_deletion_allowed(&self) -> Option<Option<bool>> {
+        // Always this backend's answer: `GET /` is a Plex server's description, which Jellyfin
+        // answers with a redirect to its web page. No signed-in user may not delete; a server that
+        // does not answer leaves what was known.
+        Some(self.0.client().map_or(Some(false), |c| c.may_delete_media()))
     }
     fn delete_item(&self, rating_key: &str, admitted: &mut dyn FnMut() -> bool) -> Option<DeleteResult> {
         let Some(c) = self.0.client() else { return Some(DeleteResult::Unavailable) };
@@ -1213,7 +1214,7 @@ mod tests {
     /// may delete media instead, and with no signed-in user, no.
     #[test]
     fn the_deletion_permission_is_answered_without_asking_the_plex_root() {
-        assert_eq!(Shared(Arc::new(JfBackend::default())).media_deletion_allowed(), Some(false));
+        assert_eq!(Shared(Arc::new(JfBackend::default())).media_deletion_allowed(), Some(Some(false)));
     }
 
     /// The A-Z rail's band counts are Plex count probes (`rating>>=9.49`, `addedAt>=...`), which

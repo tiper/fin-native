@@ -252,9 +252,10 @@ pub trait Backend: Send + Sync {
     }
 
     // ---- media deletion ([`crate::plex::DeleteResult`]) ----
-    /// May the signed-in user delete media from this server, as the server says now? `None` is
-    /// asked of the server's own root, as for Plex.
-    fn media_deletion_allowed(&self) -> Option<bool> {
+    /// May the signed-in user delete media from this server, as the server says now? `Some(None)`
+    /// when it did not answer (what was known stays); `None` is asked of the server's own root, as
+    /// for Plex.
+    fn media_deletion_allowed(&self) -> Option<Option<bool>> {
         None
     }
     /// Delete one item and everything beneath it (a show's seasons, a season's episodes), asking

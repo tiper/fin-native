@@ -316,8 +316,8 @@ impl Client {
     /// owner's `myPlexSubscription`). The fields consumed live on the shared `MediaContainer`
     /// (see `models.rs`) so the ordinary envelope parse serves this too.
     pub(super) fn server_root(&self) -> Option<super::models::MediaContainer> {
-        crate::alt_some!(b => b.media_deletion_allowed().map(|allow|
-            Some(super::models::MediaContainer { allow_media_deletion: Some(allow.into()), ..Default::default() })));
+        crate::alt_some!(b => b.media_deletion_allowed().map(|allow| allow.map(|allow|
+            super::models::MediaContainer { allow_media_deletion: Some(allow.into()), ..Default::default() })));
         self.get_json("/")
     }
 }
