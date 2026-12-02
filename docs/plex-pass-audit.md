@@ -22,7 +22,7 @@ is the final verification for the fixes.
 |---|---|---|---|
 | **HEVC encoding** | the transcode target in `plex/transcoder.rs` | was: no usable target → PMS **drops the video track**, audio-only stream, "playback failed" for every transcoded item | **FIXED** `d3d1d122` — target is a fallback chain `hevc,h264` / `ac3,eac3,aac`; h264 encoding is free everywhere |
 | *(amplified by)* mkv-only direct play | `route.rs` sent every mp4 to the transcoder | no mp4 played at all | **FIXED** `2754a349` — mp4/m4v direct-play; free servers mostly never transcode now |
-| **Credits detection** | Up Next tile + auto-advance armed *only* off a credits marker | tile could never appear; every episode ended by dropping to the detail page — no binge chain | **FIXED** `e9a4b9dd` — the last 30 s stand in as the credits segment when the server never said where they are; a real marker still outranks it |
+| **Credits detection** | Up Next tile + auto-advance armed *only* off a credits marker | tile could never appear; every episode ended by dropping to the detail page — no binge chain | **FIXED** `e9a4b9dd` — the last 30 s stand in as the credits segment (one countdown, 10 s, since the Up Next countdown ends with the item) when the server never said where they are; a real marker still outranks it |
 | **Intro detection** | Skip Intro pill | no marker → no pill; nothing dangles | graceful, nothing to do |
 | **Hardware transcoding** | transcode throughput | software transcode: a weak free server re-encoding 4K will buffer | documented; nothing client-side to do — direct-play-first already minimizes exposure (after the mp4 fix, only genuinely undecodable sources transcode) |
 | **HDR tone mapping** | HDR source that must re-encode on a free server | h264 8-bit without tone mapping → washed-out colors | documented; **cannot be fixed client-side.** Narrow in practice: this panel decodes HEVC/HDR natively, so only undecodable HDR (e.g. AV1 on this SoC) hits it |
@@ -59,5 +59,5 @@ disagrees with its codec table is actually observed.
 
 Playing an H.264+AAC MP4 on a subscription-free server should now log
 `stream: … /library/parts/…` (direct play, no transcoder involved), and an episode should offer
-Up Next in its last 30 seconds with no markers on the server. Both are one line of
+Up Next in its last 10 seconds (one countdown) with no markers on the server. Both are one line of
 `/tmp/plxnative-events.log` or one photograph of the panel.
