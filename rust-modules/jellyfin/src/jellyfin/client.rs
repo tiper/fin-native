@@ -177,6 +177,8 @@ pub struct JfClient {
     identity: ClientIdentity,
     session: Option<Session>,
     sections: SectionIds,
+    /// The small numbers theme music paths carry in place of an item's GUID ([`theme`]).
+    themes: SectionIds,
     /// Play sessions this client has reported as started, so the first report of each is the
     /// `/Sessions/Playing` start and the rest are progress.
     started: Mutex<HashSet<String>>,
@@ -280,6 +282,7 @@ impl JfClient {
             identity,
             session: None,
             sections: SectionIds::new(),
+            themes: SectionIds::new(),
             started: Mutex::new(HashSet::new()),
             transcoding: Mutex::new(HashSet::new()),
             live: livetv::LiveTv::default(),
@@ -525,6 +528,7 @@ mod items;
 mod livetv;
 mod playback;
 mod signin;
+mod theme;
 
 #[cfg(test)]
 mod tests;

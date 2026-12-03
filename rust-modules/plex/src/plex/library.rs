@@ -432,6 +432,7 @@ impl Client {
         if !is_valid_theme_path(path) {
             return Err("theme path refused".into());
         }
+        crate::alt!(b => b.theme_bytes(path));
         let body = self.get_bounded_bytes(path, super::THEME_MAX_BYTES, 15)?;
         if body.is_empty() {
             return Err("empty theme body".into());

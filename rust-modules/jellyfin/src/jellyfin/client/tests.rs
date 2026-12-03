@@ -1345,3 +1345,30 @@ fn an_unanswered_permission_read_writes_nothing() {
     assert_eq!(c.delete_media("abc123", &mut || true), DeleteResult::Unavailable);
     assert!(deletes_sent(&fake).is_empty());
 }
+
+#[test]
+fn a_theme_path_names_the_show_and_fetches_its_first_song_as_mp3() {
+    let (c, fake) = signed_in(vec![
+        ("/Items/show1/ThemeSongs", 200, r#"{"Items":[{"Id":"song1","Name":"Theme","Type":"Audio"},{"Id":"song2","Type":"Audio"}],"TotalRecordCount":2}"#),
+        ("/Audio/song1/universal", 200, "ID3mp3"),
+        ("/Items/film1/ThemeSongs", 200, r#"{"Items":[],"TotalRecordCount":0}"#),
+    ]);
+    let mut show = Metadata { kind: "show".into(), rating_key: "show1".into(), ..Default::default() };
+    let mut episode = Metadata { kind: "episode".into(), rating_key: "ep1".into(), grandparent_rating_key: "show1".into(), ..Default::default() };
+    let mut season = Metadata { kind: "season".into(), rating_key: "se1".into(), parent_rating_key: "show1".into(), ..Default::default() };
+    let mut film = Metadata { kind: "movie".into(), rating_key: "film1".into(), ..Default::default() };
+    let mut person = Metadata { kind: "person".into(), rating_key: "p1".into(), ..Default::default() };
+    for m in [&mut show, &mut episode, &mut season, &mut film, &mut person] {
+        c.note_theme(m);
+    }
+    assert_eq!(show.effective_theme(), "/library/metadata/1/theme/1");
+    assert_eq!(episode.effective_theme(), show.effective_theme(), "an episode plays its show's theme");
+    assert_eq!(season.effective_theme(), show.effective_theme(), "a season plays its show's theme");
+    assert_eq!(film.effective_theme(), "/library/metadata/2/theme/1");
+    assert_eq!(person.effective_theme(), "", "only a title has a theme");
+
+    assert_eq!(c.theme_bytes(show.effective_theme()).as_deref(), Ok(&b"ID3mp3"[..]));
+    assert!(fake.log.lock().unwrap().iter().any(|(p, ..)| p.starts_with("/Audio/song1/universal?userId=u1&container=mp3&audioCodec=mp3")));
+    assert_eq!(c.theme_bytes(film.effective_theme()), Err("no theme song".to_string()));
+    assert_eq!(c.theme_bytes("/library/metadata/9/theme/1"), Err("theme path not issued here".to_string()));
+}
