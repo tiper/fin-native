@@ -82,6 +82,9 @@ pub struct Shelf {
     anchor: Option<(usize, u64)>,
     /// How far past the screen edge a card still paints and registers a stop (default 0).
     margin: f32,
+    /// Extra vertical cull reach (px) below unfocused cards whose callers paint persistent
+    /// below-tile labels outside [`RowStyle::under_tile`] (default 0.0).
+    unfocused_label_h: f32,
     /// The page is still dissolving in ([`dormant`](Shelf::dormant)): no card is lifted yet, unless
     /// the shelf is `returning` with the seat ([`asleep`](Shelf::asleep)).
     dormant: bool,
@@ -127,7 +130,7 @@ struct WalkKey {
 impl Shelf {
     pub const fn new(entry: EntryId, style: RowStyle) -> Self {
         Self { entry, style, row: CardRow::new(), seen: Seen::Nothing, landed: None, left: false, asked: None, asked_before: None, in_flight: None, retry: Retry::new(), epoch: 0, head: 0, anchor: None,
-            margin: 0.0, dormant: false, slept: false, returning: false, pool: RowPool::new(),
+            margin: 0.0, unfocused_label_h: 0.0, dormant: false, slept: false, returning: false, pool: RowPool::new(),
             warm: Warm { last: None, forward: true, walk: None }, landing: Landing::new() }
     }
 
@@ -196,6 +199,13 @@ impl Shelf {
     /// widened. Default 0.
     pub const fn cull_margin(mut self, px: f32) -> Self {
         self.margin = px;
+        self
+    }
+
+    /// Extra vertical cull reach (px) below unfocused cards whose callers paint persistent
+    /// below-tile labels outside `RowStyle::under_tile` (e.g. Detail's Cast & Crew credits).
+    pub fn label_cull(mut self, h: f32) -> Self {
+        self.unfocused_label_h = h.max(0.0);
         self
     }
 
@@ -859,7 +869,7 @@ impl Shelf {
         let visible = |i: usize| crate::on_axis(self.slot(i, n, at, sx).x, self.style.w, SCR_W, self.margin);
         for i in (0..n).filter(|&i| focus != Some(i) && visible(i)) {
             let s = super::press_scale(self.pop(src, i, focus), i, pressed, f.cx);
-            self.draw_card(f, pr, src, i, at, s, false);
+            self.draw_card(f, pr, src, i, at, s, false, pressed);
         }
         self.paint_pending(pr, src, at, sx);
     }
@@ -881,7 +891,9 @@ impl Shelf {
         let y = at.y - pr.dy();
         let cell = |index: f32| {
             let rect = Rect::new(self.style.margin_x + index * pitch, y, self.style.w, self.style.h);
-            if crate::on_axis(rect.x - sx, rect.w, SCR_W, self.margin) {
+            if crate::on_axis(rect.x - sx, rect.w, SCR_W, self.margin)
+                && crate::card_row::paint_visible_with_label_h(pr, rect, 1.0, self.style.under_tile)
+            {
                 card_row::draw_tile(pr, Art::Poster(None), rect, 1.0, &self.style, None);
             }
         };
@@ -916,13 +928,18 @@ impl Shelf {
             let s = g.lift.pos;
             let pr = pr.alpha(a);
             let rect = Rect::new(x, at.y - pr.dy(), self.style.w, self.style.h).scaled(s);
+            if !crate::card_row::paint_visible_with_label_h(pr, rect, s, self.style.under_tile) {
+                continue;
+            }
             card_row::draw_tile(pr, ghosts.art(j), rect, s, &self.style, ghosts.progress(j));
             let tile = Tile { rect, scale: s, radius: self.style.tile_radius(rect, s), focused: g.focused, pop: crate::widgets::pop_factor(s, self.style.focus_scale) };
             ghosts.overlay(pr, j, &tile, f.measure);
         }
     }
 
-    /// The focused card, painted whether or not it is on-axis.
+    /// The focused card, painted without the horizontal `on_axis` filter while still culled via
+    /// [`paint_visible_with_label_h`](crate::card_row::paint_visible_with_label_h) against the
+    /// viewport and `CULL_RECT`.
     pub fn paint_focused<H: Host, S: CardSource<H>>(&self, f: &DrawFrame<'_, '_, H>, p: Painter, src: &S, at: SectionFrame) {
         let focus = super::focused_index(&f.focus, self.entry, src);
         self.paint_focused_at(f, p, src, at, focus);
@@ -933,13 +950,14 @@ impl Shelf {
         let pr = p.translate(-self.row.scroll_x(), 0.0);
         if let Some(i) = focus.filter(|&i| i < src.len()) {
             let s = super::press_scale(self.pop(src, i, focus), i, pressed, f.cx);
-            self.draw_card(f, pr, src, i, at, s, true);
+            self.draw_card(f, pr, src, i, at, s, true, pressed);
         }
     }
 
     /// Register the stops of the on-axis cards: each is the rect [`draw`](Self::draw) paints. Unlike
-    /// [`paint`](Self::paint), which always paints the focused card (even past the cull), there is no
-    /// focused exception here: a focused card off the axis registers no stop.
+    /// [`paint_focused`](Self::paint_focused), which omits the horizontal `on_axis` filter (while
+    /// still culling against the viewport and `CULL_RECT`), `record_stops` remains strictly on-axis:
+    /// a focused card off the axis registers no stop.
     pub fn record_stops<H: Host, S: CardSource<H>>(&self, f: &mut DrawFrame<'_, '_, H>, p: Painter, src: &S, at: SectionFrame) {
         if !f.records_stops() {
             return;
@@ -975,7 +993,7 @@ impl Shelf {
         let Some(i) = focus.filter(|k| k.entry == self.entry).and_then(|k| src.index_of(&k.elem)) else { return };
         let pressed = super::pressed_index(f.cx, self.entry, src);
         let s = super::press_scale(self.pop(src, i, Some(i)), i, pressed, f.cx);
-        self.draw_card(f, p.translate(-self.row.scroll_x(), 0.0), src, i, at, s, true);
+        self.draw_card(f, p.translate(-self.row.scroll_x(), 0.0), src, i, at, s, true, pressed);
     }
 
     /// One card at scale `s` in the scrolled painter `pr`. The rect and the treatment derive from
@@ -990,6 +1008,7 @@ impl Shelf {
         at: SectionFrame,
         s: f32,
         focused: bool,
+        pressed: Option<usize>,
     ) {
         if !src.loaded(i) {
             return;
@@ -999,6 +1018,17 @@ impl Shelf {
         }
         let unscrolled = self.slot(i, src.len(), SectionFrame { y: at.y - pr.dy(), ..at }, 0.0);
         let rect = unscrolled.scaled(s);
+        let label_h = if focused {
+            crate::card_row::UNDER_LABEL_H
+                .max(self.band_h())
+                .max(self.style.under_tile)
+                .max(self.unfocused_label_h)
+        } else {
+            self.style.under_tile.max(self.unfocused_label_h)
+        };
+        if !crate::card_row::paint_visible_with_label_h(pr, rect, s, label_h) {
+            return;
+        }
         // an arriving card fades in
         let pr = match self.landing.alpha(src.len(), i) {
             a if a < 1.0 => pr.alpha(a),
@@ -1016,7 +1046,7 @@ impl Shelf {
         } else {
             card_row::draw_tile(pr, src.art(i), rect, s, &self.style, src.progress(i));
         }
-        let tile = Tile { rect, scale: s, radius: self.style.tile_radius(rect, s), focused, pop: super::pop_progress(s, i, self.entry, src, f.cx, self.style.focus_scale) };
+        let tile = Tile { rect, scale: s, radius: self.style.tile_radius(rect, s), focused, pop: super::pop_progress_with_pressed(s, i, pressed, f.cx, self.style.focus_scale) };
         src.compose(pr, i, &tile, f.measure, label.as_ref(), |paint, label| {
             if focused { card_row::draw_label(paint, rect, s, &self.style, label, f.measure); }
         });

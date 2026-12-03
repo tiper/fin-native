@@ -2692,32 +2692,35 @@ impl HomeScreen {
                 continue;
             }
             let row_y = self.grid.base_y(row);
-            // The heading rides the page under the chrome, which stays: it fades by where it is
-            // DRAWN (`scroll_chrome`'s clearance, at the place the lift leaves it) and is gone
-            // before it reaches the chip, so no ink of it ever stands over the chip's rows. The
-            // focused row's heading rests whole: its drawn place is clear of the ramp.
-            let alpha = env.sp * plx_ui::scroll_chrome::clearance_under_shown_chrome(heading_y(row_y, self.grid.lift(row)));
-            if let Some(linked) = self.heading_widget(view, row).filter(|_| env.sp > 0.02) {
-                let m = linked.measure(f.measure);
-                let focus_t = f32::from(heading == Some(row) && env.sp > 0.5);
-                linked.draw(
-                    p.alpha(alpha),
-                    MARGIN_X,
-                    heading_y(row_y, self.grid.lift(row)),
-                    focus_t,
-                    &m,
-                    f.measure,
-                );
-            } else if env.sp > 0.02 {
-                ui_cards::draw_heading(
-                    p.alpha(alpha),
-                    hub.title,
-                    hub.source,
-                    MARGIN_X,
-                    heading_y(row_y, self.grid.lift(row)),
-                    f32::INFINITY,
-                    f.measure,
-                );
+            let hy = heading_y(row_y, self.grid.lift(row));
+            if ui_cards::heading_visible(p, hy) {
+                // The heading rides the page under the chrome, which stays: it fades by where it is
+                // DRAWN (`scroll_chrome`'s clearance, at the place the lift leaves it) and is gone
+                // before it reaches the chip, so no ink of it ever stands over the chip's rows. The
+                // focused row's heading rests whole: its drawn place is clear of the ramp.
+                let alpha = env.sp * plx_ui::scroll_chrome::clearance_under_shown_chrome(hy);
+                if let Some(linked) = self.heading_widget(view, row).filter(|_| env.sp > 0.02) {
+                    let m = linked.measure(f.measure);
+                    let focus_t = f32::from(heading == Some(row) && env.sp > 0.5);
+                    linked.draw(
+                        p.alpha(alpha),
+                        MARGIN_X,
+                        hy,
+                        focus_t,
+                        &m,
+                        f.measure,
+                    );
+                } else if env.sp > 0.02 {
+                    ui_cards::draw_heading(
+                        p.alpha(alpha),
+                        hub.title,
+                        hub.source,
+                        MARGIN_X,
+                        hy,
+                        f32::INFINITY,
+                        f.measure,
+                    );
+                }
             }
             if let Some(shelf) = self.grid.shelves.get(row) {
                 if shelf.has_ghosts() {

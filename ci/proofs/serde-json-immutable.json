@@ -561,7 +561,7 @@
         ],
         "edition": "2021",
         "lib": "play-feed/src/lib.rs",
-        "lib_sha256": "b7b356d820003d308acbae5ca2723419eb9a3acb134cfbe131715e24c472a205"
+        "lib_sha256": "46f87b2f563eb5da7862dd6ebac40f89296c942ed95371cd2ec6ecda1a71010a"
       },
       "play-uri/Cargo.toml": {
         "dependency": [
@@ -669,7 +669,7 @@
         ],
         "edition": "2021",
         "lib": "ui/src/lib.rs",
-        "lib_sha256": "bfc07dcf3ec13ba354e73d4b12b9e030db5d81dc2208a3788043cb4bfe804f16"
+        "lib_sha256": "272f97c2490e8b6b196e42952f381fb60cc64256360c30a4790bea7197dca660"
       }
     },
     "text_hashing": "sha256-utf8-bytes-crlf-to-lf-local-root-version-v1"

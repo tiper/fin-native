@@ -26,9 +26,9 @@ fn the_favourite_toggle_writes_names_its_item_and_has_its_own_words() {
 fn a_row_with_the_favourite_toggle_keeps_the_no_driver_rules() {
     for mark in [PosterMark::None, PosterMark::InProgress, PosterMark::Watched] {
         for favorite in [Some(false), Some(true)] {
-            for bits in 0..128u32 {
+            for bits in 0..256u32 {
                 let set = hero::HeroSet {
-                    favorite, delete: false,
+                    favorite, delete: false, play_trailer: bits & 128 != 0,
                     watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
                     trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
                 };
@@ -53,7 +53,7 @@ fn a_row_with_the_favourite_toggle_keeps_the_no_driver_rules() {
                     if !stops.no_playback {
                         assert_eq!(default, Some(hero::HeroCtl::Play), "{set:?} {stops:?}: with a driver Play stays the default");
                     }
-                    if stops.no_playback && !(set.go_show || set.restart || set.version || set.tracks || set.alt) {
+                    if stops.no_playback && !(set.go_show || set.restart || set.version || set.tracks || set.alt || set.play_trailer) {
                         assert_eq!(default, None, "{set:?}: a row of writes only has no default stop of its own");
                     }
                 }
@@ -81,7 +81,7 @@ fn every_set() -> impl Iterator<Item = hero::HeroSet> {
     [PosterMark::None, PosterMark::InProgress, PosterMark::Watched].into_iter().flat_map(|mark| {
         (0..128u32).flat_map(move |bits| {
             [None, Some(false), Some(true)].map(|favorite| hero::HeroSet {
-                favorite, delete: false,
+                favorite, delete: false, play_trailer: false,
                 watchlist: bits & 1 != 0, go_show: bits & 2 != 0, version: bits & 4 != 0, restart: bits & 8 != 0,
                 trailer: bits & 16 != 0, alt: bits & 32 != 0, tracks: bits & 64 != 0, mark,
             })

@@ -154,22 +154,25 @@ pub(super) fn draw<H: SearchLike>(screen: &SearchScreen, f: &mut DrawFrame<'_, '
             continue;
         }
         let slot = layout::ordinal(row.kind) as usize;
-        let title = &screen.render.titles[slot];
-        let source = if screen.owner_row == Some(i) && screen.owner_alpha.pos > OWNER_FLOOR {
-            screen.render.owner.as_c_str()
-        } else {
-            c""
-        };
-        plx_ui::cards::draw_heading_c(
-            p,
-            title,
-            &screen.render.counts[slot],
-            source,
-            MARGIN_X,
-            top - shelf.heading_lift(),
-            screen.owner_alpha.pos,
-            f.cx.measure,
-        );
+        let hy = top - shelf.heading_lift();
+        if plx_ui::cards::heading_visible(p, hy) {
+            let title = &screen.render.titles[slot];
+            let source = if screen.owner_row == Some(i) && screen.owner_alpha.pos > OWNER_FLOOR {
+                screen.render.owner.as_c_str()
+            } else {
+                c""
+            };
+            plx_ui::cards::draw_heading_c(
+                p,
+                title,
+                &screen.render.counts[slot],
+                source,
+                MARGIN_X,
+                hy,
+                screen.owner_alpha.pos,
+                f.cx.measure,
+            );
+        }
         if let Some(src) = screen.row_cards(H::search(f.cx), i, crate::registry::captions::policy_for(H::screen_inputs(f.cx))) {
             shelf.draw(f, p, &src, frame);
         }

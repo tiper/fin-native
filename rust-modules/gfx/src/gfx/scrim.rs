@@ -28,18 +28,18 @@
 //! **Zero is exact.** An unused block is all zeros: its `peak` is 0, so its alpha is exactly `0.0`
 //! (`0 * (1 - t)` for a finite `t`), and the stack of nothing is exactly `0.0` (`1 - 1*1*...`). It
 //! is folded into the ink with `mix(inka, 1.0, s)`, which for `s == 0` is `inka * 1.0 + 0.0` — the
-//! ramp's own alpha to the bit. So a screen with no shade is drawn by the very same programs as
-//! before and gets the very same pixels. And an unused block is a factor of exactly `1.0`, so the
-//! shader runs only the first [`GroundShade::live`] blocks (a uniform count; the live blocks are a
-//! prefix): the stack stops there without changing a bit of it, a ground with no shade pays one
-//! compare a vertex, a hero with three blocks pays three.
+//! ramp's own alpha to the bit. A ground with no shade uses the un-scrimmed program (zero scrim
+//! compares), while `PLX_SCRIM_BLOCKS` unrolls all six `u_scn > k.0` guards with constant `u_sc`
+//! indices to avoid Mali register spills, leaving unused tail blocks as factors of `1.0`.
 //!
 //! **Zero is also local.** A block is exactly 0 from `feather` px beyond its rounded rect on, so the
 //! shade has a SUPPORT, and [`GroundShade::reaches`] asks whether a rect meets it. The layer that
-//! paints the shade alone ([`super::draw_scrim_layer`]) pays one vertex-shaded mesh a cell whatever
-//! the cell holds; it asks first, and a cell the shade cannot reach is not drawn (it could only
-//! have blended zeros), nor are the rows of a cell's mesh above or below the part the shade reaches
-//! ([`GroundShade::reached_rows`]).
+//! paints the shade alone ([`super::draw_scrim_layer`]) asks first (including against the live
+//! source-pass cull rect), so a cell the shade cannot reach is not drawn (it could only have
+//! blended zeros), nor are the rows of a cell's strip mesh above or below the part the shade
+//! reaches ([`GroundShade::reached_rows`]). For continuous [`EdgeShade`] fields,
+//! [`GroundShade::edge_invariance`] further coarsens cells to a 4-vertex quad when constant, a
+//! `1×12` column strip when x-invariant, or a `4×12` strip grid otherwise.
 
 /// Blocks the shader's uniform array holds. A limit of the program (two `vec4`s a block), sized for
 /// the busiest hero: Detail's logo, text column, facts line, action row and credits column.
@@ -47,6 +47,8 @@ pub const MAX_BLOCKS: usize = 6;
 /// `vec4`s the blocks take in `u_sc`: `(cx, cy, hx - r, hy - r)` then `(r, 1/feather, peak, 0)`, in
 /// device pixels.
 pub const VEC4S: usize = 2 * MAX_BLOCKS;
+/// `vec4`s an [`EdgeShade`] takes in `u_sc`: side, shelf, ink, top fade, and ellipse origin/mode.
+pub const EDGE_VEC4S: usize = 5;
 
 /// Pixels [`ShadeBlock::reaches`] errs on the reaching side of a block's support. The shader reads
 /// `feather` as the reciprocal it was handed (one rounding) and computes the distance in `f32` at
@@ -310,8 +312,19 @@ impl GroundShade {
         Self { edge: Some(edge), ..Self::NONE }
     }
 
-    /// The shader's mode/count uniform. The edge field has its own layout, `u_sc[0..=4]`, with `u_sc[4].z` the side mode
-    /// (0 the box, 1 the ellipse, whose corner is `u_sc[4].xy`).
+    /// True when this shade carries neither an edge field nor any live block (`NONE`, or scaled to 0).
+    pub fn is_none(&self) -> bool {
+        self.edge.is_none() && self.live() == 0
+    }
+
+    /// True when this shade is a continuous [`EdgeShade`] rather than a stack of blocks.
+    pub fn is_edge(&self) -> bool {
+        self.edge.is_some()
+    }
+
+    /// The shader's mode/count (`-1.0` for an edge field, else `live() as f32` for `u_scn` on the
+    /// blocks variants). The edge field has its own layout, `u_sc[0..=4]`, with `u_sc[4].z` the side
+    /// mode (0 the box, 1 the ellipse, whose corner is `u_sc[4].xy`).
     pub fn shader_count(&self) -> f32 {
         if self.edge.is_some() { -1.0 } else { self.live() as f32 }
     }
@@ -354,6 +367,86 @@ impl GroundShade {
         1.0 - self.blocks.iter().fold(1.0, |keep, b| keep * (1.0 - b.at(x, y)))
     }
 
+    /// Whether an [`EdgeShade`] field is independent of `x` (`x_invariant`) and/or `y`
+    /// (`y_invariant`) across `rect = [x, y, w, h]`. Returns `(false, false)` for non-edge or
+    /// empty (`None`) shades and non-finite inputs, and `(true, true)` for finite empty rects.
+    pub fn edge_invariance(&self, rect: [f32; 4]) -> (bool, bool) {
+        let Some(edge) = self.edge else {
+            return (false, false);
+        };
+        if !rect.iter().all(|v| v.is_finite()) || !edge.peak.is_finite() || !edge.join.is_finite() {
+            return (false, false);
+        }
+        let [x, y, w, h] = rect;
+        if w <= 0.0 || h <= 0.0 {
+            return (true, true);
+        }
+        let side_valid = match edge.side {
+            SideShade::Box { horizontal: [left, right], vertical: [start, full] } => {
+                left.is_finite() && right.is_finite() && start.is_finite() && full.is_finite()
+            }
+            SideShade::Ellipse { origin: [ox, oy], reach: [rx, ry], feather } => {
+                ox.is_finite()
+                    && oy.is_finite()
+                    && rx.is_finite()
+                    && ry.is_finite()
+                    && feather.is_finite()
+                    && rx > 0.0
+                    && ry > 0.0
+            }
+        };
+        if !side_valid {
+            return (false, false);
+        }
+        let side_zero = edge.peak <= 0.0
+            || match edge.side {
+                SideShade::Box { horizontal: [_, right], vertical: [start, _] } => {
+                    x >= right || y + h <= start
+                }
+                SideShade::Ellipse { origin: [ox, oy], reach: [rx, ry], .. } => {
+                    let dx = (x - ox).max(ox - (x + w)).max(0.0) / rx;
+                    let dy = (y - oy).max(oy - (y + h)).max(0.0) / ry;
+                    dx * dx + dy * dy >= 1.0
+                }
+            };
+        let side_flat = edge.peak > 0.0
+            && match edge.side {
+                SideShade::Box { horizontal: [left, _], vertical: [_, full] } => {
+                    x + w <= left && y >= full
+                }
+                SideShade::Ellipse { origin: [ox, oy], reach: [rx, ry], feather } => {
+                    let dx = (x - ox).abs().max((x + w - ox).abs()) / rx;
+                    let dy = (oy - y).abs().max((oy - (y + h)).abs()) / ry;
+                    let inner = 1.0 - feather / rx.min(ry);
+                    inner > 0.0 && (dx * dx + dy * dy).sqrt() <= inner
+                }
+            };
+        let x_invariant = side_zero
+            || side_flat
+            || matches!(edge.side, SideShade::Box { horizontal: [left, _], .. } if x + w <= left);
+        let top_const = edge.top.is_none_or(|([start, end], peak)| {
+            start.is_finite()
+                && end.is_finite()
+                && peak.is_finite()
+                && (peak <= 0.0 || y + h <= start || y >= end)
+        });
+        let shelf_const = {
+            let [(top, a), (mid_y, b), (foot, c)] = edge.shelf;
+            top.is_finite()
+                && mid_y.is_finite()
+                && foot.is_finite()
+                && a.is_finite()
+                && b.is_finite()
+                && c.is_finite()
+                && (y + h <= top || y >= foot || (a == b && b == c))
+        };
+        let side_y_const = side_zero
+            || side_flat
+            || matches!(edge.side, SideShade::Box { vertical: [_, full], .. } if y >= full);
+        let y_invariant = top_const && shelf_const && side_y_const;
+        (x_invariant, y_invariant)
+    }
+
     /// **Can the stacked alpha be above 0 anywhere in `rect = (x, y, w, h)`?** `false` is exact: the
     /// field is `0.0` at every point of the rect ([`ShadeBlock::reaches`], any block). This is the
     /// SUPPORT of the shade asked cell by cell: a draw that would only paint zeros (a mesh cell of the
@@ -371,10 +464,12 @@ impl GroundShade {
 
     /// **The rows of a mesh over `rect` the shade can reach**: `rect` cut into `rows` equal horizontal
     /// strips, from the first strip [`reaches`](Self::reaches) to the last (`None`: none does, and the
-    /// rect is not reached). A mesh stored row by row ([`super::field_mesh`]) can then be drawn from
-    /// its first reached row through its last, one call, and the rows left out are the ones whose every
-    /// vertex is alpha 0: the picture is the whole mesh's to the bit. Rows between the two are kept
-    /// even when unreached (a single call, not one per run).
+    /// rect is not reached). The runtime row-by-row `GL_TRIANGLE_STRIP` meshes
+    /// ([`super::strip_grid_mesh`] and [`super::strip_col_mesh`]; [`super::field_mesh`] is retained
+    /// under `test`/`test-support` as the `16×16` reference) can then be drawn from the first reached
+    /// row through the last in one call, and the rows left out are the ones whose every vertex is
+    /// alpha 0: the picture is the whole mesh's to the bit. Rows between the two are kept even when
+    /// unreached (a single call, not one per run).
     pub fn reached_rows(&self, rect: [f32; 4], rows: usize) -> Option<std::ops::Range<usize>> {
         let [x, y, w, h] = rect;
         // both edges from the rect and the row index, as the shader's `a_pos.y * u_rect.w` places them
@@ -431,12 +526,14 @@ impl GroundShade {
 
 #[cfg(any(test, feature = "test-support"))]
 impl GroundShade {
-    /// **The vertex shader's field over the REAL mesh**, for a test: each vertex of
+    /// **The vertex shader's field over the `16×16` reference mesh** ([`super::field_mesh`], used by
+    /// block-scrim cells; [`EdgeShade`] cells use adaptive `4×12`, `4×4`, `1×12`, or `Quad`
+    /// `GL_TRIANGLE_STRIP` meshes verified in `gfx.rs`), for a test: each vertex of
     /// [`super::field_mesh`] carries the closed form [`at`](Self::at) and the rasterizer
     /// interpolates linearly inside a triangle. Returns the worst `|mesh - closed form|` over
     /// `rect` drawn as `cols x rows` separate mesh draws, sampled at 15 points inside every
-    /// triangle. This is what bounds how far the painted field can stand from the field the
-    /// legibility contract is graded on.
+    /// triangle. This is what bounds how far the painted block-scrim field can stand from the field
+    /// the legibility contract is graded on.
     pub fn mesh_error(&self, rect: [f32; 4], cols: usize, rows: usize) -> f32 {
         let mesh = super::field_mesh();
         let [rx, ry, rw, rh] = rect;
@@ -463,10 +560,12 @@ impl GroundShade {
         worst
     }
 
-    /// **The field the rasterizer paints at the authored point `(x, y)`** when `rect` is drawn as
-    /// `cols x rows` mesh draws: the closed form at the three vertices of the mesh triangle the
-    /// point is in, interpolated linearly (the triangles are [`super::field_mesh`]'s: a square's
-    /// lower-left half, then its upper-right half). What a screen's content actually stands on.
+    /// **The field the rasterizer paints at the authored point `(x, y)`** on the `16×16` reference
+    /// mesh ([`super::field_mesh`], used by block-scrim cells; [`EdgeShade`] cells use adaptive
+    /// `4×12`, `4×4`, `1×12`, or `Quad` meshes) when `rect` is drawn as `cols x rows` mesh draws: the
+    /// closed form at the three vertices of the mesh triangle the point is in, interpolated linearly
+    /// (the triangles are [`super::field_mesh`]'s: a square's lower-left half, then its upper-right
+    /// half). What a block-scrim screen's content actually stands on.
     pub fn painted_at(&self, rect: [f32; 4], cols: usize, rows: usize, x: f32, y: f32) -> f32 {
         let [rx, ry, rw, rh] = rect;
         let (cw, ch) = (rw / cols as f32, rh / rows as f32);
@@ -901,5 +1000,185 @@ mod tests {
         let one = s.mesh_error(panel, 1, 1);
         let four = s.mesh_error(panel, 4, 4);
         assert!(one > 0.0 && four < one, "{one} -> {four}");
+    }
+
+    #[test]
+    fn ground_shade_predicates_and_unrolled_blocks_match_at() {
+        assert_eq!(EDGE_VEC4S, 5);
+        assert!(GroundShade::NONE.is_none());
+        assert!(!GroundShade::NONE.is_edge());
+        assert!(GroundShade::from_blocks(&[ShadeBlock::NONE]).is_none());
+        assert!(!GroundShade::from_blocks(&[ShadeBlock::NONE]).is_edge());
+        assert!(sample().scaled(0.0).is_none());
+        assert!(!sample().scaled(0.0).is_edge());
+        assert!(!sample().is_none());
+        assert!(!sample().is_edge());
+
+        let edge = GroundShade::from_edge(EdgeShade::new(
+            SideShade::ellipse([0.0, 1080.0], [960.0, 970.0], 300.0),
+            Some(([20.0, 260.0], 0.32)),
+            [(768.0, 0.0), (886.0, 0.25), (1012.0, 0.93)],
+            0.59,
+            0.10,
+        ));
+        assert!(edge.is_edge());
+        assert!(!edge.is_none());
+        assert!(edge.scaled(0.0).is_none());
+        assert!(!edge.scaled(0.0).is_edge());
+
+        let unrolled_alpha = |s: &GroundShade, px: [f32; 2]| {
+            let u = s.uniforms();
+            let n = s.shader_count();
+            let shade_block = |f: [f32; 4], sh: [f32; 4]| {
+                let (dx, dy) = (
+                    ((px[0] - f[0]).abs() - f[2]).max(0.0),
+                    ((px[1] - f[1]).abs() - f[3]).max(0.0),
+                );
+                let t = (((dx * dx + dy * dy).sqrt() - sh[0]) * sh[1]).clamp(0.0, 1.0);
+                sh[2] * (1.0 - t * t * (3.0 - 2.0 * t))
+            };
+            let mut keep = 1.0f32;
+            if n > 0.0 { keep *= 1.0 - shade_block(u[0], u[1]); }
+            if n > 1.0 { keep *= 1.0 - shade_block(u[2], u[3]); }
+            if n > 2.0 { keep *= 1.0 - shade_block(u[4], u[5]); }
+            if n > 3.0 { keep *= 1.0 - shade_block(u[6], u[7]); }
+            if n > 4.0 { keep *= 1.0 - shade_block(u[8], u[9]); }
+            if n > 5.0 { keep *= 1.0 - shade_block(u[10], u[11]); }
+            1.0 - keep
+        };
+
+        let six = GroundShade::from_blocks(&[
+            ShadeBlock::new([100.0, 120.0, 240.0, 80.0], 18.0, 90.0, 0.4),
+            ShadeBlock::new([350.0, 220.0, 300.0, 90.0], 20.0, 100.0, 0.3),
+            ShadeBlock::new([650.0, 320.0, 280.0, 70.0], 16.0, 80.0, 0.35),
+            ShadeBlock::new([950.0, 420.0, 260.0, 85.0], 24.0, 110.0, 0.25),
+            ShadeBlock::new([1250.0, 520.0, 220.0, 95.0], 22.0, 120.0, 0.45),
+            ShadeBlock::new([1550.0, 620.0, 210.0, 100.0], 28.0, 130.0, 0.5),
+        ]);
+        let mut cases = shades();
+        cases.push(six);
+        cases.push(GroundShade::NONE);
+        for (k, s) in cases.into_iter().enumerate() {
+            for strength in [1.0f32, 0.37, 0.0] {
+                let s = s.scaled(strength);
+                for iy in 0..=27 {
+                    for ix in 0..=48 {
+                        let (x, y) = (-60.0 + ix as f32 * 41.3, -40.0 + iy as f32 * 43.7);
+                        assert_eq!(
+                            unrolled_alpha(&s, [x, y]).to_bits(),
+                            s.at(x, y).to_bits(),
+                            "shade {k} x{strength} at ({x},{y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn edge_invariance_is_exact_where_it_claims_invariance() {
+        assert_eq!(GroundShade::NONE.edge_invariance([0.0, 0.0, 480.0, 270.0]), (false, false));
+        assert_eq!(sample().edge_invariance([0.0, 0.0, 480.0, 270.0]), (false, false));
+
+        let home = GroundShade::from_edge(EdgeShade::new(
+            SideShade::Box { horizontal: [850.0, 1650.0], vertical: [110.0, 405.0] },
+            None,
+            [(768.0, 0.0), (886.0, 0.25), (1012.0, 0.93)],
+            0.59,
+            0.10,
+        ));
+        let detail_rest = GroundShade::from_edge(EdgeShade::new(
+            SideShade::ellipse([0.0, 1080.0], [2200.0, 960.0], 380.0),
+            None,
+            [(400.0, 0.0), (650.0, 0.66), (1080.0, 0.86)],
+            0.65,
+            0.10,
+        ));
+        let detail_mid = GroundShade::from_edge(EdgeShade::new(
+            SideShade::ellipse([0.0, 1080.0], [2200.0, 1090.0], 380.0),
+            Some(([20.0, 245.0], 0.45 * 1.35 * 0.5)),
+            [(460.0, 0.0), (640.0, 0.66), (1080.0, 0.86)],
+            0.65 * 0.5,
+            0.10,
+        ));
+
+        assert_eq!(home.edge_invariance([0.0, 0.0, 0.0, 100.0]), (true, true));
+        assert_eq!(home.edge_invariance([0.0, 0.0, 100.0, -1.0]), (true, true));
+        assert_eq!(home.edge_invariance([f32::NAN, 0.0, 100.0, 100.0]), (false, false));
+        assert_eq!(detail_rest.edge_invariance([0.0, f32::NAN, 100.0, 100.0]), (false, false));
+
+        let mut test_rects = Vec::new();
+        for cj in 0..4 {
+            for ci in 0..4 {
+                test_rects.push([ci as f32 * 480.0, cj as f32 * 270.0, 480.0, 270.0]);
+            }
+        }
+        // Targeted sub-rects hitting constant/flat/zero/y-invariant regions on Home and Detail.
+        test_rects.extend_from_slice(&[
+            [0.0, 0.0, 480.0, 100.0],     // above Home side & shelf
+            [1700.0, 0.0, 220.0, 270.0],  // right of Home side, above shelf
+            [0.0, 420.0, 480.0, 200.0],   // inside Home side_flat, above shelf
+            [900.0, 420.0, 480.0, 200.0], // Home side_y_const, varies in x only
+            [0.0, 800.0, 200.0, 200.0],   // inside Detail ellipse plateau
+            [1500.0, 0.0, 420.0, 200.0],  // outside Detail rest ellipse, above shelf
+            [1750.0, 250.0, 170.0, 100.0], // outside Detail mid ellipse, between top fade and shelf
+            [0.0, 1020.0, 480.0, 60.0],   // below Home shelf foot, inside side_flat
+        ]);
+
+        for (label, s) in [("home", home), ("detail_rest", detail_rest), ("detail_mid", detail_mid)] {
+            let (mut saw_x, mut saw_y, mut saw_both, mut saw_none) = (false, false, false, false);
+            for &[rx, ry, rw, rh] in &test_rects {
+                let (x_inv, y_inv) = s.edge_invariance([rx, ry, rw, rh]);
+                saw_x |= x_inv;
+                saw_y |= y_inv;
+                saw_both |= x_inv && y_inv;
+                saw_none |= !x_inv && !y_inv;
+                let base = s.at(rx, ry);
+                if x_inv {
+                    for iy in 0..=12 {
+                        let y = ry + rh * iy as f32 / 12.0;
+                        let ref_v = s.at(rx, y);
+                        for ix in 1..=12 {
+                            let x = rx + rw * ix as f32 / 12.0;
+                            let v = s.at(x, y);
+                            assert!(
+                                (v - ref_v).abs() <= 1e-5,
+                                "{label} rect [{rx},{ry},{rw},{rh}] claimed x_inv: at ({x},{y})={v} vs ({rx},{y})={ref_v}"
+                            );
+                        }
+                    }
+                }
+                if y_inv {
+                    for ix in 0..=12 {
+                        let x = rx + rw * ix as f32 / 12.0;
+                        let ref_v = s.at(x, ry);
+                        for iy in 1..=12 {
+                            let y = ry + rh * iy as f32 / 12.0;
+                            let v = s.at(x, y);
+                            assert!(
+                                (v - ref_v).abs() <= 1e-5,
+                                "{label} rect [{rx},{ry},{rw},{rh}] claimed y_inv: at ({x},{y})={v} vs ({x},{ry})={ref_v}"
+                            );
+                        }
+                    }
+                }
+                if x_inv && y_inv {
+                    for iy in 0..=12 {
+                        for ix in 0..=12 {
+                            let (x, y) = (rx + rw * ix as f32 / 12.0, ry + rh * iy as f32 / 12.0);
+                            let v = s.at(x, y);
+                            assert!(
+                                (v - base).abs() <= 1e-5,
+                                "{label} rect [{rx},{ry},{rw},{rh}] claimed (true,true): at ({x},{y})={v} vs base={base}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(
+                saw_x && saw_y && saw_both && saw_none,
+                "{label}: non-vacuity failed: x={saw_x} y={saw_y} both={saw_both} none={saw_none}"
+            );
+        }
     }
 }

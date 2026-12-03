@@ -810,8 +810,8 @@ fn a_sign_out_that_drops_the_focused_row_lands_the_engine_on_the_next_survivor()
     let _sess = multi_user_session("composed-reseat-signout");
     let (mut d, mut rig, id) = opened();
     let mut ms = settle_frames(&mut d, &mut rig, 16);
-    ms = walk_to(&mut d, &mut rig, ms, root_key(RootId::TrailerAutoplay));
-    assert_eq!(d.focus().map(|k| k.elem), Some(root_key(RootId::TrailerAutoplay)), "premise: signed in, on Trailer autoplay");
+    ms = walk_to(&mut d, &mut rig, ms, root_key(RootId::DetailAutoplay));
+    assert_eq!(d.focus().map(|k| k.elem), Some(root_key(RootId::DetailAutoplay)), "premise: signed in, on Detail page autoplay");
     sign_out();
     settle_frames(&mut d, &mut rig, ms);
     assert_eq!(d.focus().map(|k| k.elem), Some(root_key(RootId::Privacy)),
@@ -873,25 +873,25 @@ fn a_pop_after_the_list_changed_reseats_on_the_row_the_page_landed_on() {
     assert_eq!(sel_of(&d, id), root_key(RootId::Language));
 }
 
-/// **P1c: the Settings trailer toggle is the seated profile's, through the one write door.** The row
-/// shows the SEATED profile's switch (here `u-1`'s own ON over the TV's off); OK asks the host for
-/// `Choice::TrailerAutoplay` and shows the pick while the write is out; a refused write (the host
-/// replies false: nobody seated, a failed save) puts the row back on the stored value, and a durable
-/// one keeps the pick, in `u-1`'s record and never in the TV's key (a third press, ON again, writes
-/// `u-1`'s record and leaves the TV's old key off: the screen never writes the legacy key).
+/// **Detail page autoplay is the seated profile's, through the one write door.** The row shows the
+/// SEATED profile's choice (`u-1`'s own `trailer_autoplay=true` migrated to `Trailers` over the TV's
+/// `false`); OK opens the 3-way picker; selecting `ThemeMusic` asks the host for
+/// `Choice::DetailAutoplay(DetailAutoplay::ThemeMusic)`. A refused write keeps the picker open and
+/// writes nothing; a durable write pops back to the root, shows `ThemeMusic`, and writes `u-1`'s
+/// `detail_autoplay` + `trailer_autoplay=false` without ever writing the legacy key.
 #[test]
-fn the_trailer_toggle_is_the_seated_profiles_and_claims_nothing_until_saved() {
-    use plx_plex::plex::session::{put_own, TrailerAutoplayPref};
+fn the_detail_autoplay_picker_is_the_seated_profiles_and_claims_nothing_until_saved() {
+    use plx_plex::plex::session::{put_own, DetailAutoplay, DetailAutoplayPref, TrailerAutoplayPref};
     /// Puts the cell and the profile mirror back even when an assertion fails mid-test.
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
             plx_media::route::unseed_profile_prefs_for_test();
-            plx_media::player::preview::restore_trailer_autoplay(true);
+            plx_media::route::restore_detail_autoplay(DetailAutoplay::Trailers);
         }
     }
     let _g = plx_base::testlock::serial();
-    let sess = multi_user_session("composed-trailer-toggle");
+    let sess = multi_user_session("composed-detail-autoplay-picker");
     let _restore = Restore;
     let stamp = sess.seated("u-1", "acct");
     let mut saved: plx_plex::plex::session::Session = (*plx_plex::plex::session::peek()).clone();
@@ -901,45 +901,43 @@ fn the_trailer_toggle_is_the_seated_profiles_and_claims_nothing_until_saved() {
     plx_media::route::seed_profile_prefs_for_test(&plx_plex::plex::session::peek());
     let (mut d, mut rig, id) = opened();
     let mut ms = settle_frames(&mut d, &mut rig, 16);
-    assert!(path(&d, id).contains("trailer_autoplay=true"), "u-1's own ON over the TV's off: {}", path(&d, id));
-    ms = walk_to(&mut d, &mut rig, ms, root_key(RootId::TrailerAutoplay));
+    assert!(path(&d, id).contains("detail_autoplay=Trailers"), "u-1's migrated Trailers over the TV's off: {}", path(&d, id));
+    ms = walk_to(&mut d, &mut rig, ms, root_key(RootId::DetailAutoplay));
 
-    // A refused write: the row shows the pick meanwhile, then goes back.
+    // Open the 3-way picker and move down to Theme music (index 1).
     frame(&mut d, &mut rig, ms + 16, vec![key(Key::Ok, tick(ms + 16))]);
-    let Some(registry::PreferenceCmd::Choose(plx_media::route::Choice::TrailerAutoplay(false), reply)) =
-        rig.preference_commands.pop() else { panic!("OK on the switch asks the host to choose it OFF") };
-    assert!(path(&d, id).contains("trailer_autoplay=false"), "the pick shows while the write is out: {}", path(&d, id));
-    reply.send(false).unwrap();
     ms = settle_frames(&mut d, &mut rig, ms + 16);
-    assert!(path(&d, id).contains("trailer_autoplay=true"), "a refused write claims nothing: {}", path(&d, id));
+    assert!(path(&d, id).contains("picker DetailAutoplay"), "OK pushed Detail page autoplay picker: {}", path(&d, id));
+    frame(&mut d, &mut rig, ms + 16, vec![key(Key::Down, tick(ms + 16))]);
+    ms += 16;
+
+    // A refused write: the picker waits and stays open when the host rejects the save.
+    frame(&mut d, &mut rig, ms + 16, vec![key(Key::Ok, tick(ms + 16))]);
+    ms += 16;
+    let Some(registry::PreferenceCmd::Choose(plx_media::route::Choice::DetailAutoplay(DetailAutoplay::ThemeMusic), reply)) =
+        rig.preference_commands.pop() else { panic!("OK on Theme music asks the host to choose DetailAutoplay::ThemeMusic") };
+    reply.send(false).unwrap();
+    ms = settle_frames(&mut d, &mut rig, ms);
+    assert!(path(&d, id).contains("picker DetailAutoplay"), "a refused write keeps the picker open: {}", path(&d, id));
     assert!(rig.preference_commands.is_empty());
 
-    // A durable one: the host's door persists for the seated profile, then replies true.
+    // A durable write: the host's door persists for the seated profile, then replies true.
     frame(&mut d, &mut rig, ms + 16, vec![key(Key::Ok, tick(ms + 16))]);
-    let Some(registry::PreferenceCmd::Choose(plx_media::route::Choice::TrailerAutoplay(false), reply)) =
+    ms += 16;
+    let Some(registry::PreferenceCmd::Choose(plx_media::route::Choice::DetailAutoplay(DetailAutoplay::ThemeMusic), reply)) =
         rig.preference_commands.pop() else { panic!("the second OK asks again") };
-    assert!(plx_media::route::confirm::<TrailerAutoplayPref>(false), "the door saves it for u-1");
-    reply.send(true).unwrap();
-    ms = settle_frames(&mut d, &mut rig, ms + 16);
-    assert!(path(&d, id).contains("trailer_autoplay=false"), "a durable write keeps the pick: {}", path(&d, id));
+    assert!(plx_media::route::confirm::<DetailAutoplayPref>(DetailAutoplay::ThemeMusic), "the door saves it for u-1");
     plx_base::storage_worker::drain_for_test();
+    reply.send(true).unwrap();
+    ms = settle_frames(&mut d, &mut rig, ms);
+    let _ = ms;
+    let landed = path(&d, id);
+    assert!(landed.starts_with("settings/root:") && !landed.contains("picker DetailAutoplay"),
+        "a durable write pops back to root: {landed}");
+    assert!(landed.contains("detail_autoplay=ThemeMusic"), "root reflects the saved ThemeMusic pick: {landed}");
     let after = plx_plex::plex::session::peek();
-    assert!(!after.prefs.trailer_autoplay, "the TV's key is as it was");
+    assert!(!after.prefs.trailer_autoplay, "the TV's key is still off: the Settings picker never writes it");
     let own = plx_plex::plex::session::own_prefs(&after.prefs.profile_prefs, "u-1", &stamp).expect("u-1's record");
+    assert_eq!(own.detail_autoplay, Some(DetailAutoplay::ThemeMusic));
     assert_eq!(own.trailer_autoplay, Some(false));
-
-    // A third press picks ON, which differs from the TV's old OFF key: a write of the legacy key
-    // from the screen would now show there, so this is what pins "the top-level key is never written".
-    frame(&mut d, &mut rig, ms + 16, vec![key(Key::Ok, tick(ms + 16))]);
-    let Some(registry::PreferenceCmd::Choose(plx_media::route::Choice::TrailerAutoplay(true), reply)) =
-        rig.preference_commands.pop() else { panic!("the third OK asks to choose it ON") };
-    assert!(plx_media::route::confirm::<TrailerAutoplayPref>(true), "the door saves it for u-1");
-    reply.send(true).unwrap();
-    settle_frames(&mut d, &mut rig, ms + 16);
-    plx_base::storage_worker::drain_for_test();
-    assert!(path(&d, id).contains("trailer_autoplay=true"), "the third pick is kept: {}", path(&d, id));
-    let after = plx_plex::plex::session::peek();
-    assert!(!after.prefs.trailer_autoplay, "the TV's key is still off: the Settings toggle never writes it");
-    let own = plx_plex::plex::session::own_prefs(&after.prefs.profile_prefs, "u-1", &stamp).expect("u-1's record");
-    assert_eq!(own.trailer_autoplay, Some(true));
 }

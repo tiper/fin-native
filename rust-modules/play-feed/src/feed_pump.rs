@@ -1042,10 +1042,33 @@ pub fn native_clock_stopped(silence_ms: Option<u32>, buffered_ms: Option<i64>) -
 
 pub fn should_begin_hls_rebuffer(
     requested: bool,
+    trial_reserve_ms: i64,
+    runtime_runway_ms: i64,
+    buffered_ms: Option<i64>,
+    native_clock_stopped: bool,
+) -> bool {
+    should_begin_hls_rebuffer_with_debt(
+        requested,
+        trial_reserve_ms,
+        runtime_runway_ms,
+        buffered_ms,
+        native_clock_stopped,
+        false,
+    )
+}
+
+/// Content-time reserve threshold above which `DebtParams::SEGMENTED_HLS` resets (`PRIME_NS` =
+/// 700 ms decoder remnant plus two 201 ms native callback periods = 1 102 ms).
+pub const HLS_DEBT_RESERVE_GATE_MS: i64 =
+    (crate::native_executor::PRIME_NS / 1_000_000) + 2 * (NATIVE_POSITION_PERIOD_MS as i64);
+
+pub fn should_begin_hls_rebuffer_with_debt(
+    requested: bool,
     _trial_reserve_ms: i64,
     _runtime_runway_ms: i64,
     buffered_ms: Option<i64>,
     native_clock_stopped: bool,
+    debt_fired: bool,
 ) -> bool {
     // `runtime_runway_ms` is a boundary requirement: it says how much reserve must be present
     // when a clock starts, not how much of the same acquisition remains at every later pump tick.
@@ -1058,12 +1081,14 @@ pub fn should_begin_hls_rebuffer(
     //
     // Only the in-flight response, which can see its current byte progress, may request an early
     // hold. Actual B=0 remains the coefficient-free terminal condition when no response byte has
-    // arrived. Keep the boundary arguments in this pure function so the regression exercises the
+    // arrived. When Starfish stalls or plays in slow motion while reserve is already depleted
+    // (`<= HLS_DEBT_RESERVE_GATE_MS`), `debt_fired` catches it before 5 s of freeze/drop cycles.
+    // Keep the boundary arguments in this pure function so the regression exercises the
     // exact values the pump samples and so the diagnostic line below can continue publishing them.
     // `native_clock_stopped` is the same coefficient-free `B = 0` observation, taken from the
     // pipeline's own cadence instead of from content-time arithmetic that cannot reach zero. See
     // its doc comment for why the arithmetic form is not merely imprecise here but unreachable.
-    requested || buffered_ms == Some(0) || native_clock_stopped
+    requested || buffered_ms == Some(0) || native_clock_stopped || debt_fired
 }
 
 /// The states of a PROGRESSIVE (direct play) stream in which its native clock is, or is about to be,
@@ -1157,6 +1182,8 @@ pub fn rebuffer_request_is_current(
 fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hooks: &NativeHooks) {
     let Some(rule) = rebuffer_rule(route, matches!(eng.source, Source::Stream)) else {
         restart_native_clock_watch();
+        eng.progressive_hold.reset();
+        eng.hls_debt.reset();
         return;
     };
     if eng.stage < Stage::Playing || eng.prime_play || FEED_TX.paused.load(Relaxed) {
@@ -1165,9 +1192,11 @@ fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hoo
         // instant internal hold, and the tick after this hold releases must start counting again.
         restart_native_clock_watch();
         eng.progressive_hold.reset();
+        eng.hls_debt.reset();
         return;
     }
     if rule == RebufferRule::Progressive {
+        eng.hls_debt.reset();
         maybe_begin_progressive_rebuffer(mt, eng, hooks);
         return;
     }
@@ -1182,6 +1211,40 @@ fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hoo
     let buffered_ms = hls_buffered_ms();
     let silence_ms = native_clock_silence_ms();
     let clock_stopped = native_clock_stopped(silence_ms, buffered_ms);
+    let vq = crate::aq::queue_ptr(&mut eng.aq_video);
+    let aq = crate::aq::queue_ptr(&mut eng.aq_audio);
+    let pos_ticks = FEED_SHARED.dg_pos_ticks.load(Acquire);
+    let position_ns = FEED_SHARED.pres_fed.load(Relaxed);
+    let callback_ms = FEED_SHARED.dg_vpres_at.load(Relaxed);
+    let eligible = FEED_SHARED.seen_frame.load(Relaxed)
+        && FEED_SHARED.applied_rate_permille.load(Relaxed) == plx_playback_contract::RATE_NORMAL
+        && position_ns != PRES_NONE
+        && trial_reserve_ms < 0
+        && (FEED_SHARED.hls_candidate_generation.load(Acquire) & 1) == 0
+        && buffered_ms.is_some()
+        && !crate::aq::aq_producer_done(vq)
+        && !crate::aq::aq_would_park(vq)
+        && !crate::aq::aq_would_park(aq);
+    let reserve_sufficient = buffered_ms.is_some_and(|ms| ms > HLS_DEBT_RESERVE_GATE_MS);
+    if !eligible {
+        eng.hls_debt.reset();
+        eng.hls_debt.seen_pos_ticks = pos_ticks;
+    } else if pos_ticks != eng.hls_debt.seen_pos_ticks {
+        eng.hls_debt.seen_pos_ticks = pos_ticks;
+        eng.hls_debt.debt = eng.hls_debt.debt.step_with_gate(
+            &plx_playback_contract::clock_debt::DebtParams::SEGMENTED_HLS,
+            callback_ms,
+            position_ns,
+            reserve_sufficient,
+            true,
+        );
+    }
+    let debt_fired = eng.hls_debt.debt.fired() && !reserve_sufficient;
+    let pre_pause_debt_us = if debt_fired {
+        eng.hls_debt.debt.debt_since_reset_us().max(0)
+    } else {
+        0
+    };
     // A silent clock that does NOT become a hold is the case this gate was blind to for 82 s on
     // the device; say why, once per silent second, so a device log can answer it.
     if silence_ms.is_some_and(|ms| ms >= NATIVE_CLOCK_STOPPED_MS) && !clock_stopped {
@@ -1203,16 +1266,17 @@ fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hoo
             ));
         }
     }
-    if !should_begin_hls_rebuffer(
+    if !should_begin_hls_rebuffer_with_debt(
         requested,
         trial_reserve_ms,
         runtime_runway_ms,
         buffered_ms,
         clock_stopped,
+        debt_fired,
     ) {
         return;
     }
-    let Some(pause_token) = FEED_SHARED.prepare_hls_rebuffer_pause() else {
+    let Some(pause_token) = FEED_SHARED.prepare_hls_rebuffer_pause_with_debt(pre_pause_debt_us) else {
         if requested {
             FEED_SHARED.hls_rebuffer_requested.store(true, Release);
         }
@@ -1238,16 +1302,21 @@ fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hoo
         }
     }
     arm_live_clock_prime(eng);
+    let (s_us, debt_us) = (eng.hls_debt.debt.s_us(), eng.hls_debt.debt.debt_since_reset_us());
+    eng.hls_debt.reset();
+    let live_drawdown_ms = FEED_SHARED.hls_live_drawdown_us.load(Acquire) / 1_000;
     // The pause-local proof was armed before sf_pause, so a completed segment in the native-call
     // window is already part of this hold instead of being silently discarded.
-    // `silent=` is the only field that separates the two ways this hold is reached: an exact
-    // arithmetic zero, or a presentation clock that stopped with a remnant it will never spend.
+    // `silent=` and `debt=` record how the hold triggered: exact zero, stopped clock, or slow-motion debt.
     log(&format!(
-        "hls: auto-rebuffer pause buf={}ms trial_reserve={}ms runway={}ms silent={}ms",
+        "hls: auto-rebuffer pause buf={}ms trial_reserve={}ms runway={}ms silent={}ms debt={}ms S={}ms live_w={}ms",
         buffered_ms.unwrap_or(-1),
         trial_reserve_ms,
         runtime_runway_ms,
         silence_ms.map_or(-1, i64::from),
+        debt_us / 1_000,
+        s_us / 1_000,
+        live_drawdown_ms,
     ));
 }
 

@@ -30,6 +30,7 @@ pub(crate) struct CommandResources<'a> {
     pub(crate) ptr: &'a mut super::input::Pointer,
     pub(crate) rec: &'a mut super::recorder::Recplay,
     pub(crate) boot_initial: &'a mut Option<super::bootstrap::Initial>,
+    pub(crate) theme_music: &'a mut super::theme_music::ThemeMusicController,
 }
 
 struct ScreenCommandApp<'a, 'owners> {
@@ -38,6 +39,7 @@ struct ScreenCommandApp<'a, 'owners> {
     player: &'a mut plx_media::player::machine::Player,
     adapters: &'a mut Adapters,
     menu_play_await: &'a mut Option<super::input::MenuPlayAwait>,
+    theme_music: &'a mut super::theme_music::ThemeMusicController,
 }
 
 impl ScreenCommandApp<'_, '_> {
@@ -96,7 +98,8 @@ pub(crate) fn execute_resource_command(
     use plx_machine::machine::AppCommandOutcome;
     use plx_screens::registry::ResourceAppFx;
     let mut app = ScreenCommandApp { pages, bridge, player: resources.player,
-        adapters: resources.adapters, menu_play_await: resources.menu_play_await };
+        adapters: resources.adapters, menu_play_await: resources.menu_play_await,
+        theme_music: resources.theme_music };
     match effect {
         ResourceAppFx::Library(request) => library_command(&mut app, source, request, ret, now),
         ResourceAppFx::Home(request) => home_command(&mut app, source, request, ret, now),
@@ -108,6 +111,14 @@ pub(crate) fn execute_resource_command(
                 surface.entry.id == entry && surface.phase == plx_ui::containers::modal::Phase::Closing);
             if app.pages.nav.input_owner() != Some(InputOwner::Entry(entry)) && !closing_menu {
                 return AppCommandOutcome::Refused;
+            }
+            if matches!(
+                request.act,
+                plx_screens::registry::ItemMenuAction::Play(_)
+                    | plx_screens::registry::ItemMenuAction::PlayFromStart(_)
+                    | plx_screens::registry::ItemMenuAction::PlayTrailer { .. }
+            ) {
+                app.theme_music.stop_immediate();
             }
             let mut playback = CommandPlayback { inner: resources.playback, refused: false };
             // Dismiss preceded this effect; the live closing surface is still its addressed sender.
@@ -699,6 +710,7 @@ fn content_command(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, reques
                 content_back(&mut app.pages, source, entry, ret);
             }
             ContentReq::Play { play, resume_ns } => {
+                app.theme_music.stop_immediate();
                 let mounted = bridge::player(&app.pages).is_some();
                 if !clear_engine_for_play(&mut app.player.session, &mut app.adapters.player, mounted) {
                     hold_feature(play, resume_ns, Some(ret));
@@ -721,6 +733,7 @@ fn content_command(app: &mut ScreenCommandApp<'_, '_>, source: MachineId, reques
                     Some(ret), &mut app.pages, &mut app.bridge);
             }
             ContentReq::PreviewStart { sid, rk, part, vcodec, acodec, title } => {
+                app.theme_music.stop_immediate();
                 #[cfg(not(feature = "play-feed"))]
                 {
                     let _ = (part, vcodec, acodec, title);

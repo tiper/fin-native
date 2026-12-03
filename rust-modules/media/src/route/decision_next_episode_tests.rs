@@ -61,7 +61,7 @@ fn a_failed_write_changes_and_reports_nothing() {
 }
 
 /// The Up Next still is a card, and a card's placement history is keyed by the ADDRESS of its
-/// thumb path (`plx_ui::widgets::Art::motion_identity`). The screen reads the per-frame
+/// thumb path (`plx_ui::widgets::Art::motion_identity_for`). The screen reads the per-frame
 /// [`PlaybackSession::publication`], so a publication that copies the path hands the card a new
 /// identity every frame: its placement stays unknown, a still that is not in the cache yet is
 /// declined for ever, and each decline asks for another frame — a player screen that never comes

@@ -27,11 +27,12 @@
 //! [`place`] is that decision, pure over the source size and the tile rect.
 //!
 //! **The blur is made once per image, never per frame.** [`backdrop_of`] reduces the decoded
-//! picture to a tiny blurred copy (a few texels on the short side) when the picture arrives, on the
-//! main thread in the poster adapter's `drain_decoded`, from at most [`TAPS_PER_AXIS`]^2 taps per
-//! output texel plus one 3 x 3 box pass over the tiny result. That is a few thousand taps over a
-//! ~375 KB buffer: **unmeasured**, estimated at a few hundred microseconds on the television's
-//! ARMv7 (the strided reads miss the cache more than the arithmetic costs), once per image.
+//! picture to a tiny blurred copy (a few texels on the short side) when the picture is decoded,
+//! via [`attach_derived`] on the poster decode worker thread before `drain_decoded`, from at most
+//! [`TAPS_PER_AXIS`]^2 taps per output texel plus one 3 x 3 box pass over the tiny result. That is
+//! a few thousand taps over a ~375 KB buffer: **unmeasured**, estimated at a few hundred
+//! microseconds on the television's ARMv7 (the strided reads miss the cache more than the arithmetic
+//! costs), once per image.
 //!
 //! **A request asks for the copy** ([`Derive::Copy`], carried by the request that names the art:
 //! [`crate::tex::Source::probe`]), so only art whose request declares a copy pays for one: a poster
@@ -340,7 +341,7 @@ pub fn attach_derived(mut picture: Decoded, derive: Derive) -> Decoded {
 ///
 /// Each output texel is the mean of an even grid of at most [`TAPS_PER_AXIS`]^2 source texels under
 /// it (not `card_art::resample`'s full-area box mean, which would read every texel of a ~375 KB
-/// picture on the main thread, and would need the buffer copied into its `Rgba`), and one 3 x 3 box
+/// picture and would need the buffer copied into its `Rgba`), and one 3 x 3 box
 /// pass (edges clamped) smooths the result. The picture is taken as OPAQUE: alpha is ignored, because
 /// a picture with transparency is never blurred ([`attach_derived`] gives it a flat ground instead).
 /// The copy is dimmed to `dim` percent ([`CopySpec::dim`]: so the tile draws it with no tint), opaque, and

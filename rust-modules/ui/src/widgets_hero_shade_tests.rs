@@ -3,8 +3,12 @@
 //! legibility contract graded at the positions Home's ladder puts its copy.
 //!
 //! Pure math, no GL: the field the GPU's vertex shader evaluates is `GroundShade::at`
-//! (`gfx/scrim.rs`), which is what these read, and the mesh it is drawn on is walked for real
-//! (`GroundShade::mesh_error`). Detail's half of the contract is in `widgets_hero_scrim_tests.rs`.
+//! (`gfx/scrim.rs`), which is what these read, and the `16 x 16` `field_mesh` reference used for
+//! block-scrim fields (`HeroShade`) is walked for real (`GroundShade::mesh_error`); `EdgeShade`
+//! fields on `480 x 270` cells use the adaptive `GL_TRIANGLE_STRIP` meshes (`4 x 12`, `4 x 4`,
+//! `1 x 12`, or `Quad`) verified in `gfx.rs`'s
+//! `edge_scrim_cells_cut_vertex_count_by_over_ninety_percent_and_hold_precision`. Detail's half of
+//! the contract is in `widgets_hero_scrim_tests.rs`.
 
 use super::*;
 use super::test_support::*;
@@ -147,10 +151,13 @@ fn content_past_the_uniform_limit_folds_into_the_last_block() {
     assert_eq!(s.field().blocks().count(), plx_gfx::gfx::scrim::MAX_BLOCKS);
 }
 
-/// **The painted field against the closed form.** The GPU evaluates the shade at the vertices of a
-/// 16 x 16 mesh and interpolates linearly between them; the ground cuts the panel into 480 x 270
-/// cells so a mesh cell is 30 x 17 px (the same cut the ground has always had: no new vertices). This
-/// walks the REAL mesh at that cut, for a Home-like hero at full strength and mid-fade.
+/// **The painted field against the closed form.** The GPU evaluates block-scrim fields (`HeroShade`)
+/// at the vertices of a `16 x 16` mesh and interpolates linearly between them; the ground cuts the
+/// panel into `480 x 270` cells so a mesh cell is `30 x 17` px (the same cut the ground has always
+/// had: no new vertices). This walks the `16 x 16` `field_mesh` reference at that cut for a
+/// Home-like block-scrim hero at full strength and mid-fade (`EdgeShade` cells use adaptive
+/// `GL_TRIANGLE_STRIP` meshes — `4 x 12`, `4 x 4`, `1 x 12`, or `Quad` — verified in `gfx.rs`'s
+/// `edge_scrim_cells_cut_vertex_count_by_over_ninety_percent_and_hold_precision`).
 ///
 /// Two properties, and the second is the one the legibility contract needs:
 ///

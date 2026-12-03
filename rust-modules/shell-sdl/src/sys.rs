@@ -79,4 +79,36 @@ extern "C" {
     /// keyboard's real lifecycle becomes readable without patching SDL.
     #[allow(dead_code)] // test build only — see the note above `SDL_StartTextInput`
     pub(crate) fn SDL_LogSetPriority(category: c_int, priority: c_int);
+    pub(crate) fn SDL_InitSubSystem(flags: u32) -> c_int;
+    pub(crate) fn SDL_QuitSubSystem(flags: u32);
+    pub(crate) fn SDL_AudioInit(driver_name: *const std::os::raw::c_char) -> c_int;
+    pub(crate) fn SDL_AudioQuit();
+    pub(crate) fn SDL_GetCurrentAudioDriver() -> *const std::os::raw::c_char;
+    pub(crate) fn SDL_OpenAudioDevice(
+        device: *const std::os::raw::c_char,
+        iscapture: c_int,
+        desired: *const SDL_AudioSpec,
+        obtained: *mut SDL_AudioSpec,
+        allowed_changes: c_int,
+    ) -> u32;
+    pub(crate) fn SDL_PauseAudioDevice(dev: u32, pause_on: c_int);
+    pub(crate) fn SDL_CloseAudioDevice(dev: u32);
+}
+
+pub(crate) const SDL_INIT_AUDIO: u32 = 0x0000_0010;
+pub(crate) const AUDIO_S16LSB: u16 = 0x8010;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct SDL_AudioSpec {
+    pub(crate) freq: c_int,
+    pub(crate) format: u16,
+    pub(crate) channels: u8,
+    pub(crate) silence: u8,
+    pub(crate) samples: u16,
+    pub(crate) padding: u16,
+    pub(crate) size: u32,
+    pub(crate) callback:
+        Option<unsafe extern "C" fn(*mut std::os::raw::c_void, *mut u8, c_int)>,
+    pub(crate) userdata: *mut std::os::raw::c_void,
 }

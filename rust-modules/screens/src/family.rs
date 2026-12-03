@@ -99,6 +99,7 @@ pub enum PickerKind {
     ForcedSubtitles,
     /// Settings > System > Interface resolution (install-wide; pushed from the Settings root).
     UiResolution,
+    DetailAutoplay,
     /// Optional immediate D-pad jumps.
     InstantDpadSeeking,
     /// The viewer's opt-in to the URI engine (Standard / Experimental).
@@ -176,7 +177,7 @@ impl PickerKind {
         match self {
             PickerKind::Quality | PickerKind::DirectPlay | PickerKind::AudioConversion | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor => SettingsPage::AudioSubtitles,
-            PickerKind::UiResolution => SettingsPage::Root,
+            PickerKind::UiResolution | PickerKind::DetailAutoplay => SettingsPage::Root,
         }
     }
 }
