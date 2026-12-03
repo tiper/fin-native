@@ -956,7 +956,9 @@ impl Backend for Shared {
         launch_item_key(raw)
     }
     fn metadata(&self, rating_key: &str) -> Option<Metadata> {
-        let mut m = self.0.client()?.metadata(rating_key)?;
+        let c = self.0.client()?;
+        let mut m = c.metadata(rating_key)?;
+        c.note_theme(&mut m);
         // Which versions the server will convert, so their plain-text subtitles come as files.
         let caps = plx_os::devcaps::caps();
         let (video_copy, audio_ok) = (plx_plex::plex::direct_play_video_codecs(&caps), dp_audio(&caps));
@@ -1035,6 +1037,9 @@ impl Backend for Shared {
     }
     fn sidecar_subtitle_detailed(&self, key: &str, _codec: &str) -> Result<Vec<u8>, String> {
         self.0.client().ok_or_else(|| "not signed in".to_string())?.get_bytes(key)
+    }
+    fn theme_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
+        self.0.client().ok_or_else(|| "not signed in".to_string())?.theme_bytes(path)
     }
     fn mde_decision(&self, rating_key: &str, media_index: usize, _session: &str, audio: i64, subtitle: i64, forced: bool)
         -> Option<MediaContainer> {

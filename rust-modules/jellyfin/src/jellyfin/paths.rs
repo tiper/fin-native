@@ -405,6 +405,19 @@ pub fn local_trailers(user_id: &str, item_id: &str) -> String {
     format!("/Items/{}/LocalTrailers?userId={}", enc(item_id), enc(user_id))
 }
 
+/// An item's theme songs, its show's when it has none of its own. Answers a query result.
+pub fn theme_songs(user_id: &str, item_id: &str) -> String {
+    format!("/Items/{}/ThemeSongs?userId={}&inheritFromParent=true", enc(item_id), enc(user_id))
+}
+
+/// A song as MP3: the file itself when it is one, else the server's conversion, sent whole.
+pub fn song_as_mp3(user_id: &str, song_id: &str) -> String {
+    format!(
+        "/Audio/{}/universal?userId={}&container=mp3&audioCodec=mp3&transcodingContainer=mp3&transcodingProtocol=http&maxStreamingBitrate=192000",
+        enc(song_id), enc(user_id)
+    )
+}
+
 /// Extras other than trailers. Answers a bare JSON array.
 pub fn special_features(user_id: &str, item_id: &str) -> String {
     format!("/Items/{}/SpecialFeatures?userId={}", enc(item_id), enc(user_id))

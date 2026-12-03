@@ -162,6 +162,11 @@ pub trait Backend: Send + Sync {
     fn sidecar_subtitle_detailed(&self, key: &str, codec: &str) -> Result<Vec<u8>, String> {
         Err("not supported by this server".into())
     }
+    /// The MP3 bytes of the theme music at a validated theme `path` (`Client::theme_bytes`),
+    /// bounded by [`crate::plex::THEME_MAX_BYTES`].
+    fn theme_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
+        Err("not supported by this server".into())
+    }
     /// The server's direct-play verdict for the version at `media_index` of an item
     /// (`Client::mde_decision`): a container whose `selected` version's first part carries
     /// `decision` (`directplay` when the file may be played as it is).

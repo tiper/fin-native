@@ -431,9 +431,16 @@ impl JfClient {
 
     /// Raw bytes from a server path (a subtitle file), with the token in the query.
     pub fn get_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
-        let a = self
-            .send_file(&self.with_token(path))
-            .ok_or_else(|| "no answer".to_string())?;
+        self.file_answer(self.send_file(&self.with_token(path)))
+    }
+
+    /// [`Self::get_bytes`] for a file of at most `max` bytes; a larger one is refused unread.
+    pub fn get_bytes_capped(&self, path: &str, max: usize) -> Result<Vec<u8>, String> {
+        self.file_answer(self.send_file_capped(&self.with_token(path), max))
+    }
+
+    fn file_answer(&self, a: Option<Answer>) -> Result<Vec<u8>, String> {
+        let a = a.ok_or_else(|| "no answer".to_string())?;
         if !a.ok() {
             return Err(format!("HTTP {} ({} bytes)", a.status, a.body.len()));
         }
