@@ -39,12 +39,6 @@ impl JfClient {
             .get::<QueryResult<BaseItemDto>>(&paths::theme_songs(self.user_id(), &owner))
             .ok_or_else(|| "theme songs unanswered".to_string())?;
         let song = songs.items.first().ok_or_else(|| "no theme song".to_string())?;
-        // The transport reads an answer whole, so the cap is checked after it: a conversion is
-        // 192 kbps, and an MP3 sent as it is is a theme song, minutes long.
-        let body = self.get_bytes(&paths::song_as_mp3(self.user_id(), &song.id))?;
-        if body.len() > plx_plex::plex::THEME_MAX_BYTES {
-            return Err(format!("theme too large ({} bytes)", body.len()));
-        }
-        Ok(body)
+        self.get_bytes_capped(&paths::song_as_mp3(self.user_id(), &song.id), plx_plex::plex::THEME_MAX_BYTES)
     }
 }

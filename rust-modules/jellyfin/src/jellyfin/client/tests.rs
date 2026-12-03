@@ -1371,4 +1371,6 @@ fn a_theme_path_names_the_show_and_fetches_its_first_song_as_mp3() {
     assert!(fake.log.lock().unwrap().iter().any(|(p, ..)| p.starts_with("/Audio/song1/universal?userId=u1&container=mp3&audioCodec=mp3")));
     assert_eq!(c.theme_bytes(film.effective_theme()), Err("no theme song".to_string()));
     assert_eq!(c.theme_bytes("/library/metadata/9/theme/1"), Err("theme path not issued here".to_string()));
+    assert_eq!(c.get_bytes_capped("/Audio/song1/universal", 6).as_deref(), Ok(&b"ID3mp3"[..]));
+    assert_eq!(c.get_bytes_capped("/Audio/song1/universal", 5), Err("no answer".to_string()), "a body over the cap is refused");
 }

@@ -76,6 +76,10 @@ pub trait Transport: Send + Sync {
     fn send_file(&self, url: &str, headers: &[String]) -> Option<Answer> {
         self.send(url, Verb::Get, headers, None)
     }
+    /// [`Self::send_file`] that gives up once the body passes `max` bytes, answering nothing.
+    fn send_file_capped(&self, url: &str, headers: &[String], max: usize) -> Option<Answer> {
+        self.send_file(url, headers).filter(|a| a.body.len() <= max)
+    }
 }
 
 /// How long a file request ([`Transport::send_file`]) waits for its answer: 90 s. Jellyfin extracts
@@ -88,19 +92,23 @@ pub struct CurlTransport;
 
 impl Transport for CurlTransport {
     fn send(&self, url: &str, verb: Verb, headers: &[String], body: Option<&[u8]>) -> Option<Answer> {
-        curl(url, verb, headers, body, plx_net::net::API)
+        curl(url, verb, headers, body, plx_net::net::API, None)
     }
     fn send_file(&self, url: &str, headers: &[String]) -> Option<Answer> {
-        curl(url, Verb::Get, headers, None, FILE_WAIT)
+        curl(url, Verb::Get, headers, None, FILE_WAIT, None)
+    }
+    fn send_file_capped(&self, url: &str, headers: &[String], max: usize) -> Option<Answer> {
+        curl(url, Verb::Get, headers, None, FILE_WAIT, Some(max))
     }
 }
 
-fn curl(url: &str, verb: Verb, headers: &[String], body: Option<&[u8]>, wait: plx_net::net::Timeouts) -> Option<Answer> {
+fn curl(url: &str, verb: Verb, headers: &[String], body: Option<&[u8]>, wait: plx_net::net::Timeouts, max: Option<usize>)
+    -> Option<Answer> {
     if carries_credential(url, headers, body.is_some()) && !credential_may_go(url) {
         // Refused like a request nothing answered.
         return None;
     }
-    let r = plx_net::net::request(url, headers, verb.as_str(), body, wait, false, None, None)?;
+    let r = plx_net::net::request(url, headers, verb.as_str(), body, wait, false, max, None)?;
     Some(Answer { status: r.status, body: r.body })
 }
 
@@ -371,6 +379,11 @@ impl JfClient {
     /// [`Self::send`] for a file the server may build first ([`Transport::send_file`]).
     fn send_file(&self, path: &str) -> Option<Answer> {
         self.transport.send_file(&format!("{}{path}", self.base), &self.headers())
+    }
+
+    /// [`Self::send_file`] that refuses a body over `max` bytes before it is held whole.
+    fn send_file_capped(&self, path: &str, max: usize) -> Option<Answer> {
+        self.transport.send_file_capped(&format!("{}{path}", self.base), &self.headers(), max)
     }
 
     fn headers(&self) -> Vec<String> {
