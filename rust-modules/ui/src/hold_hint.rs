@@ -325,12 +325,9 @@ impl HoldHint {
     /// on every frame the fill is moving — the fill is steered by a clock the springs cannot see, and an idle gate that never
     /// heard it would freeze the progress mid-hold.
     ///
-    /// **Nothing steps while a menu veils the page** (`modal`, the owner's `cx.modal`: a surface opening,
-    /// open, or closing above `CLOSING_GONE`), as nothing of a landing does (`cards::landing`): the
-    /// capsule a hold left on screen drains on the first frame after the menu has let go of its host.
-    /// Run under the menu's fade, its fade-out was page motion, and `popover::host_refresh` drew the
-    /// host page live on the frames it moved and re-captured it on the frames it did not, so the
-    /// fading menu stood on a host that changed hands between frames.
+    /// **Nothing steps while a menu veils the page** (`modal`, the owner's `cx.modal`), as nothing of a
+    /// landing does (`cards::landing`): a fading menu keeps standing on its frozen host, and the capsule
+    /// a hold left on screen drains once the menu has let go of the page.
     pub fn step(&mut self, input: HintInput, now_ms: u32, dt: f32, note: &mut dyn FnMut(PresentEvent), read: HoldHintRead, modal: plx_machine::machine::ModalRead) -> Option<HoldHintEvent> {
         if modal.page_veiled() {
             return None;

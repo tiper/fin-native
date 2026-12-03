@@ -1176,13 +1176,6 @@ impl<H: AppLike + crate::registry::MetadataLike + crate::registry::ScreenInputsL
     type Ev = ScreenEvent<H>;
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
         if self.deletion.step(self.entry, ev, cx, fx) {
-            // The menu's own life goes on under the alert: its tick and its close. Cancel dismisses the
-            // surface, and a glass that grew out of a control drains back into it as the alert fades, its
-            // dim with it; a menu that never heard the close stood at full dim until the surface was
-            // retired, and the page brightened by a third on that one frame.
-            if matches!(ev, ScreenEvent::Tick(_) | ScreenEvent::Closing) {
-                let _ = glue!(self, ev, cx, fx);
-            }
             return Handled::Yes;
         }
         if let ScreenEvent::Mount = ev {
@@ -2512,7 +2505,7 @@ pub(crate) mod tests {
     }
 
     /// Step the screen with one event through a throwaway `Effects`.
-    fn step_ev(s: &mut ItemMenuScreen, ev: &ScreenEvent<HostFixture>) -> Handled {
+    pub(super) fn step_ev(s: &mut ItemMenuScreen, ev: &ScreenEvent<HostFixture>) -> Handled {
         let mut out = Vec::new();
         let mut present = plx_machine::present::Present::new();
         let mut fx = Effects::new(
