@@ -17,7 +17,7 @@ describe a control themselves — they defer to this one:
 |---|---|---|
 | **#2** | main page behaviour | §4 (Home) |
 | **#10** | every UI button works | §3 and §4 — every focusable control on every screen, with what OK does to it |
-| **#42** | sound | **§7** — and the answer is that the item is N/A on its own precondition |
+| **#42** | sound | **§7** — no UI audio; SDL audio opens lazily only for Detail-page theme music when opted in (`Theme music`), with volume/mute owned by the TV |
 | **#45** | playback control, with the remark *"refer to UX scenario for movement details"* | **§6** — the transport model, in full |
 
 Item 45 is the reason this file is written carefully rather than as a formality. Its remark makes
@@ -748,38 +748,11 @@ which is the way out without BACK.
 
 ## 7. Sound — the answer to checklist #42
 
-**The application produces no audio of its own.** Not reduced, not muted by default, not switched
-off in a setting — none exists. This was checked five independent ways across the whole tree:
+**The application has no UI sound effects.** There are no navigation clicks, focus ticks, alert tones, `SDL_mixer` links, bundled audio assets, or webOS sound-service (`com.webos.service.audio`) calls anywhere in the package.
 
-- the app initialises SDL with **`SDL_INIT_VIDEO` alone** — it is the only flag and the only
-  `SDL_Init` call in the program (`rust-modules/src/app.rs`). SDL's audio subsystem is never
-  started, so there is no path by which the app could emit a sound;
-- **no SDL audio call exists anywhere** — no `SDL_OpenAudio`, `SDL_OpenAudioDevice`, `SDL_QueueAudio`,
-  `SDL_LoadWAV` or `SDL_MixAudio`. The vendored `SDL_audio.h` header is never included;
-- **`SDL_mixer` is not present at all** — no `Mix_*` symbol, no header, and it is not linked. The
-  link line is SDL2, SDL2_ttf, GLESv2, luna-service2, glib, wayland-client and LG's two media
-  libraries, and nothing else (`Makefile`, `LIBS_REAL`);
-- **there are no audio assets** — no `.wav`, `.mp3`, `.ogg`, `.aac` or `.m4a` anywhere in the
-  shipped tree. `assets/` holds a logo, a splash and the UI's SVG icon set, and nothing that decodes
-  as audio;
-- **no webOS sound service is called** — no `playSound`, no `com.webos.service.audio`, no key-tone
-  or feedback Luna request.
+When `Settings` → `System` → `Detail page autoplay` (`RootId::DetailAutoplay`) is set to `Theme music` (the choices are `Trailers`, `Theme music`, and `Off`, defaulting to `Trailers`), entering a Detail page with a Plex theme URL decodes that MP3 with `libavcodec-plx` (`mp3`) to 48 kHz stereo S16LE PCM and plays it lazily via `SDL_OpenAudioDevice` (`ThemeAudioSink` in `rust-modules/shell-sdl/src/audio.rs`, using `SDL_AudioInit("pulseaudio")` / `SDL_InitSubSystem(SDL_INIT_AUDIO)` and tearing down the device/subsystem on fade-out, stop, or completion). Choosing `Off` disables both autoplaying trailers and theme music.
 
-So there is no background music, no navigation click, no focus tick and no alert tone, and no build
-configuration in which one could appear.
-
-**The only audio the television produces while this app is running is the audio track of the video
-being played**, decoded by the TV's own media pipeline and mixed by the TV.
-
-Consequently:
-
-- there is **no in-app sound on/off control**, because there is nothing for it to switch;
-- volume, mute and every audio output setting are the **television's**, reached with the remote's
-  own volume keys, and the app neither intercepts nor overrides them;
-- **item #42 is N/A on its own precondition.** It asks about the app's sound; the app has none.
-
-Audio *of the video* is in scope and works: the app selects the audio track, declares its codec to
-the television's decoder, and offers the track menu in §6.7.
+Volume, mute, and audio output routing remain the **television's** alone (controlled by the remote's volume keys; there is no separate app volume/mute slider). Audio *of the video* is in scope and works: the app selects the audio track, declares its codec to the television's decoder, and offers the track menu in §6.7.
 
 ---
 
@@ -799,7 +772,7 @@ Where the four deferring items are answered, and the neighbouring items this doc
 | #26–33 remote, pointer, OK, wheel, navigation | §1 |
 | #37 BACK key | §2.2, §5.9 |
 | #38 EXIT key | §2.3 |
-| **#42 sound** | **§7 — N/A on its own precondition** |
+| **#42 sound** | **§7 — no UI sound; lazy SDL audio for optional Detail theme music (`DetailAutoplay`), TV owns volume** |
 | #44 full/original screen toggle | N/A — no such control; video is always full-panel |
 | **#45 playback control** | **§6** |
 | #46 replay after completion | partly §6.7 (Up Next / end of item). **Not fully answered here** — see `docs/lg-self-checklist.md`, where it is a runnable case as of 2026-08-23 (`pipe_replay_after_eos`) awaiting its device run, rather than the untested item this row used to point at |
@@ -847,7 +820,7 @@ The needed captures are all reachable on the bench with the boot triggers docume
 - Transport state-mark rule: `rust-modules/appkit/src/player_hud/state.rs::transport_mark`.
 - Key dispatch: `rust-modules/src/ui/consts.rs::classify` and `rust-modules/src/app.rs`'s ladder.
 - Screen map: the `Route` enum in `rust-modules/src/app.rs` and `ui::trail`.
-- Audio: `Makefile` `LIBS_REAL`, and `SDL_Init(SDL_INIT_VIDEO)` in `rust-modules/src/app.rs`.
+- Audio: `Makefile` `LIBS_REAL`, `SDL_Init(SDL_INIT_VIDEO)`, and lazy `ThemeAudioSink` (`SDL_INIT_AUDIO` / `SDL_OpenAudioDevice` in `rust-modules/shell-sdl/src/audio.rs`).
 - Figures: `make screenshots` (the simulator against `tests/mock_pms.py`'s demo library), at
   1920×1080, dev counter compiled out; the scene manifest is `tests/screenshots/scenes.json`.
 

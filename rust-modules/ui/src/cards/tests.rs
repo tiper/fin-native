@@ -6025,3 +6025,158 @@ fn focusing_a_tile_moves_no_other_tile_at_any_pop_progress() {
         assert!(popped.w > rest[2].w * 1.05, "the focused card did grow (style w={})", style.w);
     }
 }
+
+#[test]
+fn shelf_culls_cards_ghosts_and_pending_outside_cull_rect_except_when_recording_or_discovering() {
+    use crate::frame::backdrop::{self, Sources};
+    use std::{cell::RefCell, rc::Rc};
+    let _guard = plx_base::testlock::serial();
+    // Shelf with animated landings so we have resting cards, focused card, ghosts, and pending tiles.
+    let mut r = Rig::<Shelf> {
+        sect: Shelf::new(ENTRY, RowStyle::HOME).animate_landings(true),
+        src: Cards::new(vec![100, 101, 102, 103], true),
+        view: FixtureView::default(),
+        focus: None,
+        press: 1.0,
+        pressed: None,
+        ms: 0,
+        modal: Default::default(),
+        page_image: Default::default(),
+    };
+    r.land_focus(101, By::Restore);
+    r.run(2);
+    // Remove card 102 to produce a ghost.
+    r.src.elems.retain(|&e| e != 102);
+    r.run(1);
+    assert!(r.sect.has_ghosts(), "premise: a removed card produces a ghost");
+    let ghosts = Cards::new(vec![102], false);
+
+    // Cull rect completely below SHELF_AT (y=200..575 + label band): nothing should paint for root painter.
+    let off_cull = Some([0.0, 900.0, 1920.0, 180.0]);
+    plx_gfx::gfx::with_cull_rect(off_cull, || {
+        let cx = r.cx();
+        let f = DrawFrame::new(&cx, Painter::root());
+        r.src.drawn.borrow_mut().clear();
+        ghosts.drawn.borrow_mut().clear();
+        let (_, ph) = crate::placeholder::capture(|| {
+            r.sect.paint_ghosts(&f, f.painter, &ghosts, SHELF_AT);
+            r.sect.paint_resting(&f, f.painter, &r.src, SHELF_AT);
+            r.sect.paint_focused(&f, f.painter, &r.src, SHELF_AT);
+        });
+        assert!(r.src.drawn.borrow().is_empty(), "resting and focused cards must cull outside CULL_RECT: {:?}", r.src.drawn.borrow());
+        assert!(ghosts.drawn.borrow().is_empty(), "ghosts must cull outside CULL_RECT: {:?}", ghosts.drawn.borrow());
+        assert_eq!(ph.count, 0, "pending cells must cull outside CULL_RECT");
+
+        // Recording painter must NOT cull.
+        let rec_f = DrawFrame::new(&cx, Painter::recording());
+        r.src.drawn.borrow_mut().clear();
+        ghosts.drawn.borrow_mut().clear();
+        r.sect.paint_ghosts(&rec_f, rec_f.painter, &ghosts, SHELF_AT);
+        r.sect.paint_resting(&rec_f, rec_f.painter, &r.src, SHELF_AT);
+        r.sect.paint_focused(&rec_f, rec_f.painter, &r.src, SHELF_AT);
+        assert!(!r.src.drawn.borrow().is_empty(), "recording must not cull");
+        assert!(!ghosts.drawn.borrow().is_empty(), "recording must not cull ghosts");
+
+        // Backdrop discovery walk must NOT cull.
+        let sources = Rc::new(RefCell::new(Sources::default()));
+        sources.borrow_mut().begin(vec![]);
+        let _walk = backdrop::discover(sources);
+        r.src.drawn.borrow_mut().clear();
+        ghosts.drawn.borrow_mut().clear();
+        let (_, ph_disc) = crate::placeholder::capture(|| {
+            r.sect.paint_ghosts(&f, f.painter, &ghosts, SHELF_AT);
+            r.sect.paint_resting(&f, f.painter, &r.src, SHELF_AT);
+            r.sect.paint_focused(&f, f.painter, &r.src, SHELF_AT);
+        });
+        assert!(!r.src.drawn.borrow().is_empty(), "discovering must not cull");
+        assert!(!ghosts.drawn.borrow().is_empty(), "discovering must not cull ghosts");
+        assert!(ph_disc.count > 0, "discovering must still paint pending placeholders");
+    });
+
+    // Cull rect covering only card 101's focused label band keeps focused card 101 alive.
+    let focused_label_cull = Some([0.0, SHELF_AT.y + RowStyle::HOME.h + 20.0, 1920.0, 60.0]);
+    plx_gfx::gfx::with_cull_rect(focused_label_cull, || {
+        let cx = r.cx();
+        let f = DrawFrame::new(&cx, Painter::root());
+        r.src.drawn.borrow_mut().clear();
+        r.sect.paint_focused(&f, f.painter, &r.src, SHELF_AT);
+        assert_eq!(
+            r.src.drawn.borrow().iter().map(|(e, _)| *e).collect::<Vec<_>>(),
+            vec![101],
+            "focused card overlapping label-band CULL_RECT must still draw"
+        );
+    });
+}
+
+#[test]
+fn shelf_label_cull_keeps_unfocused_cast_card_visible_when_cull_rect_overlaps_credit_band() {
+    let _guard = plx_base::testlock::serial();
+    let cast_reach = 116.0;
+    let label_band_cull = Some([0.0, SHELF_AT.y + RowStyle::CAST.h + 70.0, 1920.0, 80.0]);
+
+    let make_rig = |reach: Option<f32>| {
+        let sect = Shelf::new(ENTRY, RowStyle::CAST);
+        let sect = match reach {
+            Some(h) => sect.label_cull(h),
+            None => sect,
+        };
+        let mut r = Rig::<Shelf> {
+            sect,
+            src: Cards::new(vec![100, 101], false),
+            view: FixtureView::default(),
+            focus: None,
+            press: 1.0,
+            pressed: None,
+            ms: 0,
+            modal: Default::default(),
+            page_image: Default::default(),
+        };
+        r.run(2);
+        r
+    };
+
+    let without_reach = make_rig(None);
+    let with_reach = make_rig(Some(cast_reach));
+    plx_gfx::gfx::with_cull_rect(label_band_cull, || {
+        let cx = without_reach.cx();
+        let f = DrawFrame::new(&cx, Painter::root());
+        without_reach.src.drawn.borrow_mut().clear();
+        without_reach.sect.paint_resting(&f, f.painter, &without_reach.src, SHELF_AT);
+        assert!(
+            without_reach.src.drawn.borrow().is_empty(),
+            "without label_cull, unfocused CAST cards must cull when CULL_RECT is past tile + shadow: {:?}",
+            without_reach.src.drawn.borrow()
+        );
+
+        let cx = with_reach.cx();
+        let f = DrawFrame::new(&cx, Painter::root());
+        with_reach.src.drawn.borrow_mut().clear();
+        with_reach.sect.paint_resting(&f, f.painter, &with_reach.src, SHELF_AT);
+        assert_eq!(
+            with_reach.src.drawn.borrow().iter().map(|(e, _)| *e).collect::<Vec<_>>(),
+            vec![100, 101],
+            "with label_cull, unfocused CAST cards overlapping credit-band CULL_RECT must still draw"
+        );
+    });
+}
+
+#[test]
+fn heading_visible_culls_outside_cull_rect_and_keeps_recording_and_discovering() {
+    use crate::frame::backdrop::{self, Sources};
+    use std::{cell::RefCell, rc::Rc};
+    let _guard = plx_base::testlock::serial();
+
+    assert!(super::heading_visible(Painter::root(), 200.0));
+    plx_gfx::gfx::with_cull_rect(Some([0.0, 500.0, 1920.0, 200.0]), || {
+        assert!(!super::heading_visible(Painter::root(), 200.0));
+        // Overlaps via -24..+72 vertical slack.
+        assert!(super::heading_visible(Painter::root(), 440.0));
+        assert!(super::heading_visible(Painter::root().translate(0.0, 300.0), 200.0));
+        assert!(super::heading_visible(Painter::recording(), 200.0));
+
+        let sources = Rc::new(RefCell::new(Sources::default()));
+        sources.borrow_mut().begin(vec![]);
+        let _walk = backdrop::discover(sources);
+        assert!(super::heading_visible(Painter::root(), 200.0));
+    });
+}

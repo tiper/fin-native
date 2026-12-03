@@ -1821,6 +1821,10 @@ pub struct Detail {
     pub dovi: Dovi,
     pub art: String,
     pub thumb: String,
+    /// Server-relative theme music path (`grandparentTheme || parentTheme || theme`), or empty
+    /// when neither this item nor its show advertises a theme.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub theme: String,
     /// The item's own `UltraBlurColors` corners (tl, tr, br, bl — the ring order
     /// [`plex::UltraBlurColors::corners`](plx_plex::plex::UltraBlurColors::corners) owns) and whether
     /// the server sent a usable envelope — what keys the detail page's ambient GROUND. It lives on
@@ -2563,6 +2567,7 @@ fn fetch_detail(client: &'static plx_plex::plex::Client, sid: plx_plex::plex::Se
         dovi: Dovi::default(),
         art: it.art.clone(),
         thumb: it.thumb.clone(),
+        theme: it.effective_theme().to_string(),
         blur: blur.unwrap_or_default(),
         has_blur: blur.is_some(),
         genres: it.genre.iter().map(|t| t.tag.clone()).collect(),

@@ -93,6 +93,7 @@ pub(crate) struct TestCommandResources {
         ptr: crate::app::input::Pointer,
         rec: crate::app::recorder::Recplay,
         boot_initial: Option<crate::app::bootstrap::Initial>,
+        theme_music: crate::app::theme_music::ThemeMusicController,
 }
 
 impl TestCommandResources {
@@ -103,7 +104,8 @@ impl TestCommandResources {
             player: plx_media::player::adapter::PlayerAdapter::new(mt),
         }, menu_play_await: None, playback: crate::app::playback::LivePlaybackResources,
                     repause_at: 0, refresh_hubs: false, ptr: crate::app::input::Pointer::IDLE,
-                    rec: crate::app::recorder::Recplay::Off, boot_initial: None }
+                    rec: crate::app::recorder::Recplay::Off, boot_initial: None,
+                    theme_music: crate::app::theme_music::ThemeMusicController::stub() }
     }
     /// The session the commands in this fixture act on.
     pub(crate) fn session(&self) -> &plx_media::route::PlaybackSession { &self.player.session }
@@ -112,7 +114,8 @@ impl TestCommandResources {
         crate::app::content::CommandResources { player: &mut self.player,
             adapters: &mut self.adapters, menu_play_await: &mut self.menu_play_await, playback: &mut self.playback,
                         repause_at: &mut self.repause_at, refresh_hubs: &mut self.refresh_hubs, ptr: &mut self.ptr,
-                        rec: &mut self.rec, boot_initial: &mut self.boot_initial }
+                        rec: &mut self.rec, boot_initial: &mut self.boot_initial,
+                        theme_music: &mut self.theme_music }
     }
 }
 

@@ -641,7 +641,7 @@ pub struct PlaybackSession {
     ///
     /// Shared, not owned: [`publication`](Self::publication) copies the session every frame, and
     /// the Up Next still is a card whose placement history is keyed by the address of this row's
-    /// `thumb` (`plx_ui::widgets::Art::motion_identity`). A deep copy gave the card a new identity
+    /// `thumb` (`plx_ui::widgets::Art::motion_identity_for`). A deep copy gave the card a new identity
     /// every frame, so a still that was not cached yet was declined for ever and the player
     /// screen never came to rest.
     up_next: Option<std::sync::Arc<UpNext>>,
@@ -8902,6 +8902,14 @@ pub fn is_segmented_hls(ps: &PlaybackSession) -> bool {
         plx_plex::plex::TranscodeDelivery::FixedHls { .. }
     )
 }
+
+/// Whether the active route feeds segmented HLS media (PMS `FixedHls` transcodes or Live TV
+/// sessions). Direct Live TV carries no PMS transcode contract (`is_segmented_hls` is false),
+/// yet it demuxes segmented HLS playlists, needs both A/V lanes primed before `SMP Play`, and uses
+/// the HLS hold route rather than the progressive hold.
+pub fn uses_hls_transport(ps: &PlaybackSession) -> bool {
+    is_segmented_hls(ps) || is_live(ps)
+}
 pub fn source_vcodec(ps: &PlaybackSession) -> String {
     ps.src_vcodec.clone()
 }
@@ -11342,13 +11350,13 @@ pub fn is_preview(ps: &PlaybackSession) -> bool {
 /// **Is this a progressive stream at Quality=Original?** The Feed holds such a stream's clock and
 /// shows Buffering when its link stops keeping up (`plx_playback_contract::feed::HoldRoute`).
 /// Progressive delivery with no quality ceiling: direct play and remux, where Original and forced
-/// direct play carry no ceiling. Three cases that are progressive are NOT it. Segmented HLS has its
-/// own hold. A fixed quality's progressive re-encode carries a ceiling. And a playback Quality=Auto's
-/// Original supervisor watches (`cur_auto_original_watched`) keeps Auto's own Original -> HLS exit
-/// (`auto_original_watch`) as the answer to a starved link, which a hold would stand in front of.
+/// direct play carry no ceiling. Three cases are NOT it: segmented HLS (including Live TV, which
+/// reads HLS playlists) has its own hold, a fixed quality's progressive re-encode carries a
+/// ceiling, and a playback Quality=Auto's Original supervisor watches (`cur_auto_original_watched`)
+/// keeps Auto's own Original -> HLS exit (`auto_original_watch`) as the answer to a starved link.
 /// A trailer preview is the caller's to exclude.
 pub fn is_progressive_original(ps: &PlaybackSession) -> bool {
-    !is_segmented_hls(ps) && cur_ceiling(ps).is_none() && !ps.cur_auto_original_watched
+    !uses_hls_transport(ps) && cur_ceiling(ps).is_none() && !ps.cur_auto_original_watched
 }
 
 pub fn clear_preview(ps: &mut PlaybackSession) {

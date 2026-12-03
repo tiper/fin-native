@@ -29,6 +29,7 @@
 //!
 //! `cfg(test)` does not cross a crate boundary, so the dependents' test builds get the stubs and the
 //! event-queue guard through the `test-support` feature ([`testing`]); a shipped build has neither.
+pub mod audio;
 pub mod event;
 pub mod init;
 pub mod inject;
@@ -45,9 +46,10 @@ pub use window::{OpenAsk, OpenFailed, Placement, Window};
 mod pins {
     /// Every source file of this crate, by name, for the tests that read source. A new file that is
     /// not listed here is not scanned, which is why the list is checked against the directory.
-    const SOURCES: [(&str, &str); 8] = [
+    const SOURCES: [(&str, &str); 9] = [
         ("lib.rs", include_str!("lib.rs")),
         ("sys.rs", include_str!("sys.rs")),
+        ("audio.rs", include_str!("audio.rs")),
         ("init.rs", include_str!("init.rs")),
         ("window.rs", include_str!("window.rs")),
         ("event.rs", include_str!("event.rs")),

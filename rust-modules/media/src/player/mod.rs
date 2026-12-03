@@ -44,6 +44,7 @@ pub mod foreground;
 pub mod lifecycle;
 pub mod machine;
 pub mod preview;
+pub mod theme_music;
 #[cfg(test)]
 mod abr_plant_tests; // pins the ABR plant's constants to the Feed pipeline's
 #[cfg(test)]

@@ -1597,6 +1597,13 @@ pub(crate) unsafe fn construct(
         a11y_pending: Default::default(),
         runtime,
         bridge: retained,
+        theme_music: if !controlled && platform.shell.uses_sdl_audio() {
+            super::theme_music::ThemeMusicController::new(plx_shell_sdl::audio::ThemeAudioSink::sdl(
+                platform.shell.sdl().flavor,
+            ))
+        } else {
+            super::theme_music::ThemeMusicController::stub()
+        },
         // Every dev-trigger arm's own state (spec: `dev/scenarios.rs`'s module doc).
         scenarios: crate::dev::scenarios::Scenarios {
             #[cfg(feature = "devtriggers")]

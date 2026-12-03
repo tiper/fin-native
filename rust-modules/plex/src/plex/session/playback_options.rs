@@ -187,6 +187,45 @@ mod tests {
     }
 }
 
+/// What autoplays when opening a title's Detail page — one per profile.
+///
+/// Mutually exclusive: [`Self::Trailers`] (default) auto-plays video trailers, [`Self::ThemeMusic`]
+/// auto-plays theme MP3s quietly, and [`Self::Off`] disables detail autoplay. Absence falls back to
+/// legacy `trailer_autoplay` (`true` -> `Trailers`, `false` -> `Off`).
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DetailAutoplay {
+    #[default]
+    Trailers,
+    ThemeMusic,
+    Off,
+}
+
+impl DetailAutoplay {
+    /// Every option, in the order the Settings picker lists them.
+    pub const LADDER: [Self; 3] = [Self::Trailers, Self::ThemeMusic, Self::Off];
+
+    pub fn from_index(i: u8) -> Self {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&m| m == self).unwrap_or(0) as u8
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub const fn allows_trailers(self) -> bool {
+        matches!(self, Self::Trailers)
+    }
+
+    pub const fn allows_theme_music(self) -> bool {
+        matches!(self, Self::ThemeMusic)
+    }
+}
+
 /// How a detected intro or credits segment is offered. Each kind has its own profile setting.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

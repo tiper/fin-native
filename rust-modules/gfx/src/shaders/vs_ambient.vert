@@ -1,6 +1,7 @@
 // Four-corner field vertex shader (pairs with fs_ambient.frag): the same unit -> pixel rect mapping
-// as vs_src.vert, drawn over `gfx::field_mesh` (FIELD_N² cells) rather than one quad, and the WHOLE
-// bilinear field `mix(mix(tl, tr, u), mix(bl, br, u), v)` evaluated here, per vertex.
+// as vs_src.vert, drawn over static GL_TRIANGLE_STRIP grids (16×16, 4×12, 4×4, 1×12) or the unit
+// quad via draw_scrim_mesh / draw_field_mesh rather than a single raw quad, and the WHOLE bilinear
+// field `mix(mix(tl, tr, u), mix(bl, br, u), v)` evaluated here, per vertex.
 //
 // History, all measured on the television with the HWCNT vinstr profiler: the field was first three mixes
 // per fragment (3.2M GPU cycles a frame for the hero's corner scrim alone, 2026-09-02); then the two
@@ -9,19 +10,18 @@
 // field (`gfx.rs`'s mesh test), so the fragment reads ONE varying and does no colour arithmetic:
 // ~0.4M fewer cycles a frame for Home's full-screen wash (2026-09-19).
 //
-// THE GROUND SHADE (`PLX_SCRIM`, `gfx/scrim.rs`): up to six soft rounded blocks of one ink, one per
-// piece of content a hero draws on the art, each evaluated HERE, per vertex, and stacked
+// THE GROUND SHADE (`PLX_SCRIM_EDGE` / `PLX_SCRIM_BLOCKS`, `gfx/scrim.rs`): either a continuous
+// edge field (`PLX_SCRIM_EDGE`, 5 vec4s) or up to six soft rounded blocks of one ink
+// (`PLX_SCRIM_BLOCKS`, 12 vec4s + live count `u_scn`), each evaluated HERE, per vertex, and stacked
 // `1 - prod(1 - a_i)` into the ink alpha the wash already carries. It is the ramp's own move for a
 // field no straight ramp describes, so the fragment still reads one varying and does no colour
 // arithmetic. A block is a rounded rectangle's signed distance `sd` (centre and the half extents of
 // the rectangle its corner arcs are centred on in the first vec4, the radius, 1/feather and peak in
 // the second) and the alpha `peak * (1 - smoothstep(0, feather, sd))`; an unused block has peak 0
-// and adds exactly nothing. With every uniform zero the stack is exactly 0.0 and
-// `mix(inka, 1.0, 0.0)` is the ramp's alpha to the bit, so a screen that has no shade draws what it
-// always drew. The live blocks are the FIRST `u_scn` of the six (`GroundShade::live`), and the stack
-// stops there: a ground with no shade pays one compare a vertex instead of six distances, a hero
-// with three blocks pays three. A block past the count is a factor of exactly 1.0, so stopping
-// changes no bit of the product.
+// and adds exactly nothing. The live blocks are the FIRST `u_scn` of the six (`GroundShade::live`),
+// unrolled with constant array indices so Mali never spills `u_sc` to the stack: a ground with no
+// blocks variant pays nothing, and a hero with three blocks runs three distances. A block past the
+// count is a factor of exactly 1.0, so stopping changes no bit of the product.
 attribute vec2 a_pos;
 uniform vec4 u_rect;
 uniform vec2 u_screen;
@@ -52,21 +52,13 @@ uniform vec3 u_ink;
 #endif
 uniform vec2 u_inka;
 #endif
-#ifdef PLX_SCRIM
-// Six blocks, two vec4 each: (cx, cy, hx - r, hy - r) and (r, 1/feather, peak, 0), in device pixels.
-uniform vec4 u_sc[12];
-// How many of them are live, from the first: 0 for no shade at all.
-uniform float u_scn;
-float shade_block(int i, vec2 px) {
-  vec2 d = max(abs(px - u_sc[i].xy) - u_sc[i].zw, 0.0);
-  float t = clamp((length(d) - u_sc[i + 1].x) * u_sc[i + 1].y, 0.0, 1.0);
-  return u_sc[i + 1].z * (1.0 - t * t * (3.0 - 2.0 * t));
-}
+#ifdef PLX_SCRIM_EDGE
 // An edge field packs its side shade, three shelf stops, a soft join and a top fade; `scrim::SideShade`
 // and `scrim::EdgeShade::at` are the same arithmetic. The side is a box (u_sc[0] = horizontal and
 // vertical easing) or, when u_sc[4].z is 1, an ellipse about the corner u_sc[4].xy (u_sc[0] =
 // 1/reach semi-axes and min(reach)/feather).
-float edge_alpha(vec2 px) {
+uniform vec4 u_sc[5];
+float scrim_alpha(vec2 px) {
   vec4 edge = u_sc[0];
   vec4 shelf = u_sc[1];
   vec4 ink = u_sc[2];
@@ -86,13 +78,25 @@ float edge_alpha(vec2 px) {
   float blend = max(0.0, ink.w - abs(upper - foot));
   return min(upper + foot, max(upper, foot) + blend * blend * 0.25 / ink.w);
 }
+#endif
+#ifdef PLX_SCRIM_BLOCKS
+// Six blocks, two vec4 each: (cx, cy, hx - r, hy - r) and (r, 1/feather, peak, 0), in device pixels.
+uniform vec4 u_sc[12];
+// How many of them are live, from the first: 0 for no shade at all.
+uniform float u_scn;
+float shade_block(vec4 f, vec4 sh, vec2 px) {
+  vec2 d = max(abs(px - f.xy) - f.zw, 0.0);
+  float t = clamp((length(d) - sh.x) * sh.y, 0.0, 1.0);
+  return sh.z * (1.0 - t * t * (3.0 - 2.0 * t));
+}
 float scrim_alpha(vec2 px) {
-  if (u_scn < 0.0) return edge_alpha(px);
   float keep = 1.0;
-  for (int i = 0; i < 6; i++) {
-    if (float(i) >= u_scn) break;
-    keep *= 1.0 - shade_block(2 * i, px);
-  }
+  if (u_scn > 0.0) keep *= 1.0 - shade_block(u_sc[0], u_sc[1], px);
+  if (u_scn > 1.0) keep *= 1.0 - shade_block(u_sc[2], u_sc[3], px);
+  if (u_scn > 2.0) keep *= 1.0 - shade_block(u_sc[4], u_sc[5], px);
+  if (u_scn > 3.0) keep *= 1.0 - shade_block(u_sc[6], u_sc[7], px);
+  if (u_scn > 4.0) keep *= 1.0 - shade_block(u_sc[8], u_sc[9], px);
+  if (u_scn > 5.0) keep *= 1.0 - shade_block(u_sc[10], u_sc[11], px);
   return 1.0 - keep;
 }
 #endif
@@ -105,7 +109,8 @@ uniform vec3 u_ink;
 // The ramp goes OVER the art, so the art-wash fragment applies it: hand it the alpha.
 varying float v_inka;
 // The wash with a photograph dissolved INTO it (`fs_art_wash.frag`, `gfx::draw_art_wash`): the
-// same field over the same mesh, also handing the fragment the photograph's texture coordinate.
+// same field over static GL_TRIANGLE_STRIP grids (16×16, 4×12, 4×4, 1×12) via draw_scrim_mesh,
+// also handing the fragment the photograph's texture coordinate.
 // It is linear in position, so — like the noise coordinate — it interpolates exactly and the
 // fragment does no arithmetic to find it.
 uniform highp vec4 u_art;    // the art quad: (x, y, 1/w, 1/h) in authored pixels
@@ -124,7 +129,7 @@ void main(){
 #endif
 #ifdef PLX_WASH_INK
   float inka = mix(u_inka.x, u_inka.y, a_pos.y);
-#ifdef PLX_SCRIM
+#if defined(PLX_SCRIM_EDGE) || defined(PLX_SCRIM_BLOCKS)
   inka = mix(inka, 1.0, scrim_alpha(px));
 #endif
 #ifdef PLX_ART_WASH

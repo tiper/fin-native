@@ -37,6 +37,7 @@
 //! could keep a visible card perpetually unknown. After warm-up frames allocate nothing.
 use crate::Rect;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 /// The speed (px/s) above which a card is classified `Moving`. A MEASUREMENT, not a gate: by
 /// default a `Moving` card still gets its poster work ([`declines_request`]). The dev trigger
@@ -48,7 +49,7 @@ const MAX_SAMPLE_MS: u32 = 250;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict { Unknown, Moving, Settled }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Identity {
     /// The borrowed row/path distinguishes two catalog placements of the same art.
     pub owner: usize,
@@ -93,6 +94,9 @@ pub struct History {
     drawn_frame: u64,
     previous: Vec<Sample>,
     current: Vec<Sample>,
+    prev_index: HashMap<(Identity, usize), usize>,
+    curr_index: HashMap<(Identity, usize), usize>,
+    walk_counts: HashMap<(u64, Identity), usize>,
 }
 impl History {
     pub fn begin(&mut self) { self.frame = self.frame.wrapping_add(1); }
@@ -135,20 +139,30 @@ impl History {
     fn observe_in(&mut self, walk: u64, id: Identity, rect: Rect, ms: u32, limit: f32) -> Observed {
         if self.drawn_frame != self.frame {
             std::mem::swap(&mut self.previous, &mut self.current);
+            std::mem::swap(&mut self.prev_index, &mut self.curr_index);
             self.current.clear();
+            self.curr_index.clear();
+            self.walk_counts.clear();
             self.drawn_frame = self.frame;
         }
         // A single borrowed object may itself be drawn twice (e.g. outgoing/incoming
         // surfaces). Occurrences have independent histories; neither overwrites the
         // other's centre. Their traversal order is the card primitive's placement scope.
-        let occurrence = self.current.iter().filter(|p| p.id == id && p.walk == walk).count();
-        if let Some(slot) = self.current.iter().position(|p| p.id == id && p.occurrence == occurrence) {
+        let occurrence = self.walk_counts.get(&(walk, id)).copied().unwrap_or(0);
+        if let Some(&slot) = self.curr_index.get(&(id, occurrence)) {
             let sample = &mut self.current[slot];
-            sample.walk = walk;
+            let old_walk = sample.walk;
+            if old_walk != walk {
+                sample.walk = walk;
+                if let Some(count) = self.walk_counts.get_mut(&(old_walk, id)) {
+                    *count = count.saturating_sub(1);
+                }
+                *self.walk_counts.entry((walk, id)).or_insert(0) += 1;
+            }
             return Observed { verdict: sample.verdict, slot, advanced_from: None };
         }
         let (x, y) = (rect.cx(), rect.cy());
-        let previous = self.previous.iter().find(|p| p.id == id && p.occurrence == occurrence);
+        let previous = self.prev_index.get(&(id, occurrence)).map(|&slot| &self.previous[slot]);
         let verdict = previous.map_or(Verdict::Unknown, |old| {
             let dt = ms.wrapping_sub(old.ms);
             if dt == 0 || dt > MAX_SAMPLE_MS || !x.is_finite() || !y.is_finite()
@@ -161,8 +175,11 @@ impl History {
             else { Verdict::Settled }
         });
         let art = previous.map_or(ArtPhase::Settled, |old| old.art);
+        let slot = self.current.len();
         self.current.push(Sample { id, occurrence, walk, x, y, ms, verdict, art, shown: 1.0 });
-        Observed { verdict, slot: self.current.len() - 1, advanced_from: Some(art) }
+        self.curr_index.insert((id, occurrence), slot);
+        *self.walk_counts.entry((walk, id)).or_insert(0) += 1;
+        Observed { verdict, slot, advanced_from: Some(art) }
     }
 }
 
@@ -317,6 +334,12 @@ fn declines_moving() -> bool {
 /// `false` and this is the verdict test alone.
 pub fn declines_request() -> bool {
     declines_in(plx_gfx::dump::armed(), verdict(), declines_moving())
+}
+
+/// Returns `true` when an active `card_motion` scope on this thread currently declines a poster
+/// miss (`Verdict::Unknown`, or `Verdict::Moving` when `plxnative-cardspeed` is enforced).
+pub fn declines_current() -> bool {
+    declines_request()
 }
 
 /// [`declines_request`] as a pure function of the dump switch, the verdict and whether a `Moving`

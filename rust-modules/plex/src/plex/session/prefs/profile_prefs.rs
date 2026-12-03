@@ -39,11 +39,11 @@
 //! * **No `extensions`**: a field a later build adds is not carried by this one.
 use super::{
     Fallback, Parse, ProfileKeyed, ProfileRecords, Preferences, Row, Scope, Setting, SettingsWrite,
-    IntroSkipPref, CreditsSkipPref, DolbyVisionModePref, AudioConversionPref, InstantDpadSeekingPref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
+    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, AudioConversionPref, InstantDpadSeekingPref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
     HudSelectionPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
 };
 use crate::plex::session::{
-    MarkerSkipMode, DolbyVisionMode, AudioConversion, InstantDpadSeeking, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitlePosition,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, AudioConversion, InstantDpadSeeking, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitlePosition,
     SubtitleSize, SubtitleTone, UnderPosters,
 };
 use crate::plex::AudioEnhancements;
@@ -91,6 +91,10 @@ pub struct ProfilePrefs {
     /// absent.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub trailer_autoplay: Option<bool>,
+    /// Unified Detail page autoplay (`Trailers`, `ThemeMusic`, `Off`); when absent, falls back to
+    /// `trailer_autoplay` on the profile before the install-wide key.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub detail_autoplay: Option<DetailAutoplay>,
     /// The profile's own estimated playback end-time HUD switch; absent reads the default ON.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub hud_end_time: Option<bool>,
@@ -191,6 +195,21 @@ profile_setting!(
     HudEndTimePref = hud_end_time,
 );
 
+const _: () = assert!(matches!(<DetailAutoplayPref as Row>::FALLBACK, Fallback::LegacyInstallKey));
+impl ProfileSetting for DetailAutoplayPref {
+    fn own(p: &ProfilePrefs) -> Option<DetailAutoplay> {
+        p.detail_autoplay.or_else(|| {
+            p.trailer_autoplay.map(|on| {
+                if on { DetailAutoplay::Trailers } else { DetailAutoplay::Off }
+            })
+        })
+    }
+    fn set_own(p: &mut ProfilePrefs, v: DetailAutoplay) {
+        p.detail_autoplay = Some(v);
+        p.trailer_autoplay = Some(v.allows_trailers());
+    }
+}
+
 const _: () = assert!(matches!(<HudSelectionPref as Row>::FALLBACK, Fallback::LegacyInstallKey));
 
 /// What a profile reads for [`HudSelectionPref`]: its own pick, else the legacy install-wide key; empty is the
@@ -266,7 +285,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         dolby_vision_mode, intro_skip, credits_skip, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, hud_end_time, hud_selection, audio_conversion,
+        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, audio_conversion,
     } = src;
     macro_rules! keep {
         ($($field:ident),* $(,)?) => {$(
@@ -277,7 +296,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         dolby_vision_mode, intro_skip, credits_skip, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, hud_end_time, hud_selection, audio_conversion,
+        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, audio_conversion,
     );
 }
 

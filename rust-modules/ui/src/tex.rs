@@ -45,7 +45,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::hash::Hash;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::frame::{Budget, Class};
@@ -135,6 +135,196 @@ thread_local! {
     static CACHE: RefCell<TexCache<PosterKey>> =
         RefCell::new(TexCache::with_budget(CACHE_CAP, TEX_RESIDENT_BYTES_MAX * render_area()));
     static SOURCE: Cell<Option<&'static dyn Source>> = const { Cell::new(None) };
+    static FRAME_MEMO: RefCell<FrameMemo> = RefCell::new(FrameMemo::default());
+}
+
+fn hash_derive(h: &mut impl Hasher, derive: Option<Derive>) {
+    match derive {
+        None => 0u8.hash(h),
+        Some(Derive::Ink) => 1u8.hash(h),
+        Some(Derive::Copy(c)) => {
+            2u8.hash(h);
+            (c.short_side, c.skip_shape, c.ground, c.dim).hash(h);
+        }
+    }
+}
+
+fn hash_art_key(srv: u16, path: &str, w: i32, h: i32, png: bool, derive: Option<Derive>) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (srv, w, h, png).hash(&mut hasher);
+    hash_derive(&mut hasher, derive);
+    path.as_bytes().hash(&mut hasher);
+    hasher.finish()
+}
+
+fn hash_failed_key(srv: u16, path: &str, w: i32, h: i32, png: bool) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (srv, w, h, png).hash(&mut hasher);
+    path.as_bytes().hash(&mut hasher);
+    hasher.finish()
+}
+
+struct ArtMemoEntry {
+    hash: u64,
+    srv: u16,
+    w: i32,
+    h: i32,
+    png: bool,
+    derive: Option<Derive>,
+    start: u32,
+    end: u32,
+    next: u32,
+    value: ArtTex,
+}
+
+struct FailedMemoEntry {
+    hash: u64,
+    srv: u16,
+    w: i32,
+    h: i32,
+    png: bool,
+    start: u32,
+    end: u32,
+    next: u32,
+    value: bool,
+}
+
+#[derive(Default)]
+struct FrameMemo {
+    frame: u64,
+    arena: String,
+    art_buckets: Vec<u32>,
+    art_entries: Vec<ArtMemoEntry>,
+    failed_buckets: Vec<u32>,
+    failed_entries: Vec<FailedMemoEntry>,
+}
+
+impl FrameMemo {
+    fn clear(&mut self) {
+        self.reset(0);
+    }
+
+    fn reset(&mut self, frame: u64) {
+        self.frame = frame;
+        self.arena.clear();
+        self.art_entries.clear();
+        self.art_buckets.fill(u32::MAX);
+        self.failed_entries.clear();
+        self.failed_buckets.fill(u32::MAX);
+    }
+
+    fn ensure_frame(&mut self, frame: u64) {
+        if self.frame != frame {
+            self.reset(frame);
+        }
+    }
+
+    fn push_path(&mut self, path: &str) -> (u32, u32) {
+        let start = self.arena.len() as u32;
+        self.arena.push_str(path);
+        let end = self.arena.len() as u32;
+        (start, end)
+    }
+
+    fn get_art(&mut self, frame: u64, srv: u16, path: &str, w: i32, h: i32, png: bool, derive: Option<Derive>) -> Option<ArtTex> {
+        self.ensure_frame(frame);
+        if self.art_buckets.is_empty() {
+            return None;
+        }
+        let hash = hash_art_key(srv, path, w, h, png, derive);
+        let mask = self.art_buckets.len() - 1;
+        let mut idx = self.art_buckets[(hash as usize) & mask];
+        while idx != u32::MAX {
+            let e = &self.art_entries[idx as usize];
+            if e.hash == hash
+                && e.srv == srv
+                && e.w == w
+                && e.h == h
+                && e.png == png
+                && e.derive == derive
+                && &self.arena[e.start as usize..e.end as usize] == path
+            {
+                return Some(e.value);
+            }
+            idx = e.next;
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put_art(&mut self, frame: u64, srv: u16, path: &str, w: i32, h: i32, png: bool, derive: Option<Derive>, value: ArtTex) {
+        self.ensure_frame(frame);
+        if self.art_entries.len() * 4 >= self.art_buckets.len() * 3 {
+            let new_cap = (self.art_buckets.len() * 2).max(256);
+            self.art_buckets.resize(new_cap, u32::MAX);
+            self.art_buckets.fill(u32::MAX);
+            let mask = new_cap - 1;
+            for (i, e) in self.art_entries.iter_mut().enumerate() {
+                let b = (e.hash as usize) & mask;
+                e.next = self.art_buckets[b];
+                self.art_buckets[b] = i as u32;
+            }
+        }
+        let hash = hash_art_key(srv, path, w, h, png, derive);
+        let (start, end) = self.push_path(path);
+        let mask = self.art_buckets.len() - 1;
+        let b = (hash as usize) & mask;
+        let idx = self.art_entries.len() as u32;
+        let next = self.art_buckets[b];
+        self.art_entries.push(ArtMemoEntry { hash, srv, w, h, png, derive, start, end, next, value });
+        self.art_buckets[b] = idx;
+    }
+
+    fn get_failed(&mut self, frame: u64, srv: u16, path: &str, w: i32, h: i32, png: bool) -> Option<bool> {
+        self.ensure_frame(frame);
+        if self.failed_buckets.is_empty() {
+            return None;
+        }
+        let hash = hash_failed_key(srv, path, w, h, png);
+        let mask = self.failed_buckets.len() - 1;
+        let mut idx = self.failed_buckets[(hash as usize) & mask];
+        while idx != u32::MAX {
+            let e = &self.failed_entries[idx as usize];
+            if e.hash == hash
+                && e.srv == srv
+                && e.w == w
+                && e.h == h
+                && e.png == png
+                && &self.arena[e.start as usize..e.end as usize] == path
+            {
+                return Some(e.value);
+            }
+            idx = e.next;
+        }
+        None
+    }
+
+    fn put_failed(&mut self, frame: u64, srv: u16, path: &str, w: i32, h: i32, png: bool, value: bool) {
+        self.ensure_frame(frame);
+        if self.failed_entries.len() * 4 >= self.failed_buckets.len() * 3 {
+            let new_cap = (self.failed_buckets.len() * 2).max(256);
+            self.failed_buckets.resize(new_cap, u32::MAX);
+            self.failed_buckets.fill(u32::MAX);
+            let mask = new_cap - 1;
+            for (i, e) in self.failed_entries.iter_mut().enumerate() {
+                let b = (e.hash as usize) & mask;
+                e.next = self.failed_buckets[b];
+                self.failed_buckets[b] = i as u32;
+            }
+        }
+        let hash = hash_failed_key(srv, path, w, h, png);
+        let (start, end) = self.push_path(path);
+        let mask = self.failed_buckets.len() - 1;
+        let b = (hash as usize) & mask;
+        let idx = self.failed_entries.len() as u32;
+        let next = self.failed_buckets[b];
+        self.failed_entries.push(FailedMemoEntry { hash, srv, w, h, png, start, end, next, value });
+        self.failed_buckets[b] = idx;
+    }
+}
+
+fn clear_frame_memo() {
+    FRAME_MEMO.with(|m| m.borrow_mut().clear());
 }
 
 static PENDING_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -231,6 +421,7 @@ fn class_for(decoded_bytes: usize) -> Class {
 /// Install the application's source, once, at boot.
 pub fn install(src: &'static dyn Source) {
     SOURCE.with(|s| s.set(Some(src)));
+    clear_frame_memo();
 }
 
 /// The eviction-reversal scene uses a smaller REAL residency ceiling so it can
@@ -238,6 +429,7 @@ pub fn install(src: &'static dyn Source) {
 #[cfg(feature = "devtriggers")]
 pub fn scene_residency_budget(bytes: usize) {
     CACHE.with(|c| c.borrow_mut().bytes_max = bytes * render_area());
+    clear_frame_memo();
 }
 
 /// The product cache's LRU clock, for [`bytes_used_since`].
@@ -257,6 +449,7 @@ pub fn bytes_used_since(mark: u64) -> usize {
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_for_test(bytes_max: usize) {
     mutate_cache(|c| *c = TexCache::with_budget(CACHE_CAP, bytes_max));
+    clear_frame_memo();
 }
 
 fn with_source<T>(f: impl FnOnce(&dyn Source) -> T, absent: T) -> T {
@@ -298,13 +491,23 @@ pub fn resolve_art_on(srv: u16, path: &str, w: i32, h: i32, png: bool, derive: O
     if path.is_empty() {
         return ArtTex::default();
     }
-    let Some(key) = with_source(|s| s.probe(srv, path, w, h, png, derive), None) else {
-        return ArtTex::default();
-    };
-    CACHE.with(|c| match c.borrow_mut().resolve_art(key) {
-        Some(r) => ArtTex { id: r.tex.id, w: r.tex.w as f32, h: r.tex.h as f32, backdrop: r.backdrop.map_or(0, |b| b.id), ink: r.ink },
+    let serial = crate::frame::backdrop::frame_serial();
+    if serial != 0 {
+        if let Some(cached) = FRAME_MEMO.with(|m| m.borrow_mut().get_art(serial, srv, path, w, h, png, derive)) {
+            return cached;
+        }
+    }
+    let res = match with_source(|s| s.probe(srv, path, w, h, png, derive), None) {
+        Some(key) => CACHE.with(|c| match c.borrow_mut().resolve_art(key) {
+            Some(r) => ArtTex { id: r.tex.id, w: r.tex.w as f32, h: r.tex.h as f32, backdrop: r.backdrop.map_or(0, |b| b.id), ink: r.ink },
+            None => ArtTex::default(),
+        }),
         None => ArtTex::default(),
-    })
+    };
+    if serial != 0 && (res.id != 0 || !crate::card_motion::declines_current()) {
+        FRAME_MEMO.with(|m| m.borrow_mut().put_art(serial, srv, path, w, h, png, derive, res));
+    }
+    res
 }
 
 fn resolve_key(key: PosterKey) -> (u32, f32, f32) {
@@ -366,7 +569,20 @@ pub fn logo_failed(srv: u16, logo: &str) -> bool {
 /// caller that asks for art the server may simply not have — a scrub-preview still — tell
 /// "absent" from "not here yet" without drawing a placeholder for either.
 pub fn failed_on(srv: u16, path: &str, w: i32, h: i32, png: bool) -> bool {
-    !path.is_empty() && with_source(|s| s.failed(srv, path, w, h, png), false)
+    if path.is_empty() {
+        return false;
+    }
+    let serial = crate::frame::backdrop::frame_serial();
+    if serial != 0 {
+        if let Some(cached) = FRAME_MEMO.with(|m| m.borrow_mut().get_failed(serial, srv, path, w, h, png)) {
+            return cached;
+        }
+    }
+    let failed = with_source(|s| s.failed(srv, path, w, h, png), false);
+    if serial != 0 {
+        FRAME_MEMO.with(|m| m.borrow_mut().put_failed(serial, srv, path, w, h, png, failed));
+    }
+    failed
 }
 
 pub fn logo_warm(srv: u16, logo: &str) -> Warm {
@@ -387,11 +603,13 @@ pub fn accept(r: PosterReady<PosterKey>) {
     for (key, refused) in unresident {
         with_source(|s| s.unresident(key, refused), ());
     }
+    clear_frame_memo();
 }
 
 /// The source recycled a slot: its texture, if resident, is freed now (GL thread).
 pub fn free(key: PosterKey, up: &mut dyn Uploader) {
     mutate_cache(|c| c.free(key, up));
+    clear_frame_memo();
 }
 
 /// The upload step, once per frame in the GL scope (§3.3 step 9). Returns how many landed.
@@ -403,7 +621,13 @@ pub fn prepare(b: &mut Budget, up: &mut dyn Uploader, present: &mut PresentHandl
     for (key, refused) in unresident {
         with_source(|s| s.unresident(key, refused), ());
     }
+    clear_frame_memo();
     n
+}
+
+/// Extend on-screen protection across a frame whose page is represented by a held/cached snapshot.
+pub fn preserve_drawn() {
+    CACHE.with(|c| c.borrow_mut().preserve_drawn());
 }
 
 /// Unuploaded pixels, published after queue mutations and readable by demand workers.
@@ -431,6 +655,7 @@ pub fn resident_bytes() -> usize {
 /// Free every resident texture (app exit, GL thread).
 pub fn shutdown(up: &mut dyn Uploader) {
     mutate_cache(|c| c.drain_all(up));
+    clear_frame_memo();
 }
 
 /// A decoded image: an OWNED render resource.
@@ -504,8 +729,9 @@ struct Entry {
     /// so the accumulator is conserved by construction: what a release subtracts is exactly what the
     /// upload added.
     bytes: usize,
-    /// The [`TexCache::frame`] serial as of this entry's most recent [`TexCache::resolve`], or
-    /// `0` (the sentinel) if it has never been drawn since it was uploaded. DISTINCT from
+    /// The [`TexCache::frame`] serial as of this entry's most recent [`TexCache::resolve`] — or
+    /// [`TexCache::preserve_drawn`] across a cached/held page frame — or `0` (the sentinel) if
+    /// it has never been drawn since it was uploaded. DISTINCT from
     /// `last_used`, which is a per-call LRU tick bumped on every resolve regardless of which
     /// frame it lands in: `evict_for` needs to know whether an entry was on screen a moment ago,
     /// not merely which of several same-frame resolves happened first. `0` is a safe "never
@@ -796,6 +1022,19 @@ impl<K: Copy + Eq + Hash> TexCache<K> {
             }
         }
         true
+    }
+
+    /// Extend on-screen protection through a frame where a held or cached page image stands in
+    /// for the live page draw.
+    pub fn preserve_drawn(&mut self) {
+        if self.frame == 0 {
+            return;
+        }
+        for e in self.resident.values_mut() {
+            if e.drawn_frame != 0 && e.drawn_frame + 1 >= self.frame {
+                e.drawn_frame = self.frame;
+            }
+        }
     }
 
     /// The renderer's question. A hit is a use (LRU) AND a draw (stamps [`Entry::drawn_frame`]
@@ -1506,5 +1745,225 @@ mod tests {
         assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 60_000), 1);
         assert_eq!(b.solo(), Some(Class::Residency));
         assert!(!c.has_pending());
+    }
+
+    #[test]
+    fn frame_memo_reuses_probe_and_failed_across_walks_and_invalidates_on_frame_and_cache_mutations() {
+        use std::sync::atomic::AtomicUsize;
+        use std::rc::Rc;
+        use std::cell::RefCell;
+        use crate::frame::backdrop::{self, Sources, Z};
+
+        struct CountingSource {
+            probes: AtomicUsize,
+            faileds: AtomicUsize,
+        }
+        impl Source for CountingSource {
+            fn probe(&self, _srv: u16, path: &str, _w: i32, _h: i32, _png: bool, _derive: Option<Derive>) -> Option<PosterKey> {
+                self.probes.fetch_add(1, Ordering::Relaxed);
+                if path == "/hit" { Some(PosterKey(7)) } else { None }
+            }
+            fn warm(&self, _srv: u16, _path: &str, _w: i32, _h: i32, _png: bool, _derive: Option<Derive>) -> Warm { Warm::Known }
+            fn logo(&self, _srv: u16, _logo: &str) -> Option<PosterKey> { None }
+            fn logo_warm(&self, _srv: u16, _logo: &str) -> Warm { Warm::Known }
+            fn failed(&self, _srv: u16, path: &str, _w: i32, _h: i32, _png: bool) -> bool {
+                self.faileds.fetch_add(1, Ordering::Relaxed);
+                path == "/bad"
+            }
+            fn unresident(&self, _key: PosterKey, _refused: bool) {}
+            fn idle(&self) -> bool { true }
+        }
+
+        let _guard = plx_base::testlock::serial();
+        static SRC: CountingSource = CountingSource {
+            probes: AtomicUsize::new(0),
+            faileds: AtomicUsize::new(0),
+        };
+        SRC.probes.store(0, Ordering::Relaxed);
+        SRC.faileds.store(0, Ordering::Relaxed);
+        reset_for_test(1 << 20);
+        let prev_src = SOURCE.with(|s| s.get());
+        install(&SRC);
+
+        // Seed resident texture for PosterKey(7).
+        let mut up = StubUp { next: 0, freed: vec![], warmed: vec![] };
+        let mut present = Present::new();
+        let mut budget = Budget::new();
+        budget.begin_frame(0);
+        accept(PosterReady {
+            key: PosterKey(7),
+            result: Ok(Decoded { w: 10, h: 15, rgba: vec![0; 10 * 15 * 4].into_boxed_slice(), backdrop: None, ink: None }),
+        });
+        assert_eq!(prepare(&mut budget, &mut up, &mut PresentHandle(&mut present), || 0), 1);
+
+        // frame_serial() == 0 must bypass the memo completely.
+        assert_eq!(crate::frame::backdrop::frame_serial(), 0);
+        assert_eq!(resolve_art_on(1, "/hit", 250, 375, false, None).id, 1);
+        assert_eq!(resolve_art_on(1, "/hit", 250, 375, false, None).id, 1);
+        assert_eq!(SRC.probes.load(Ordering::Relaxed), 2, "frame_serial == 0 bypasses memo");
+        assert!(failed_on(1, "/bad", 250, 375, false));
+        assert!(failed_on(1, "/bad", 250, 375, false));
+        assert_eq!(SRC.faileds.load(Ordering::Relaxed), 2, "frame_serial == 0 bypasses failed_on memo");
+
+        // Multi-walk frame: discover (Walk 1) -> enter (Walk 2) -> enter (Walk 3).
+        SRC.probes.store(0, Ordering::Relaxed);
+        SRC.faileds.store(0, Ordering::Relaxed);
+        let sources = Rc::new(RefCell::new(Sources::default()));
+        sources.borrow_mut().begin(vec![]);
+        {
+            let _w1 = backdrop::discover(sources.clone());
+            assert_eq!(resolve_art_on(1, "/hit", 250, 375, false, None).id, 1);
+            assert_eq!(resolve_art_on(1, "/miss", 250, 375, false, None).id, 0);
+            for _ in 0..4 {
+                assert!(failed_on(1, "/bad", 250, 375, false));
+            }
+        }
+        {
+            let _w2 = backdrop::enter(sources.clone(), Z::OPENER);
+            assert_eq!(resolve_art_on(1, "/hit", 250, 375, false, None).id, 1);
+            assert_eq!(resolve_art_on(1, "/miss", 250, 375, false, None).id, 0);
+            for _ in 0..4 {
+                assert!(failed_on(1, "/bad", 250, 375, false));
+            }
+        }
+        {
+            let _w3 = backdrop::enter(sources.clone(), Z::ALL);
+            assert_eq!(resolve_art_on(1, "/hit", 250, 375, false, None).id, 1);
+            assert_eq!(resolve_art_on(1, "/miss", 250, 375, false, None).id, 0);
+            for _ in 0..4 {
+                assert!(failed_on(1, "/bad", 250, 375, false));
+            }
+        }
+        assert_eq!(SRC.probes.load(Ordering::Relaxed), 2, "one probe per distinct key across 3 walks");
+        assert_eq!(SRC.faileds.load(Ordering::Relaxed), 1, "one failed check across 12 queries");
+
+        // Next Sources::begin probes fresh.
+        sources.borrow_mut().begin(vec![]);
+        {
+            let _w = backdrop::enter(sources.clone(), Z::ALL);
+            assert_eq!(resolve_art_on(1, "/hit", 250, 375, false, None).id, 1);
+            assert!(failed_on(1, "/bad", 250, 375, false));
+            assert_eq!(SRC.probes.load(Ordering::Relaxed), 3);
+            assert_eq!(SRC.faileds.load(Ordering::Relaxed), 2);
+
+            // Cache mutations invalidate mid-frame.
+            accept(PosterReady { key: PosterKey(99), result: Err(PosterError::Decode) });
+            assert_eq!(resolve_art_on(1, "/hit", 250, 375, false, None).id, 1);
+            assert_eq!(SRC.probes.load(Ordering::Relaxed), 4, "accept invalidates memo mid-frame");
+
+            free(PosterKey(99), &mut up);
+            assert_eq!(resolve_art_on(1, "/hit", 250, 375, false, None).id, 1);
+            assert_eq!(SRC.probes.load(Ordering::Relaxed), 5, "free invalidates memo mid-frame");
+
+            budget.begin_frame(16_000);
+            prepare(&mut budget, &mut up, &mut PresentHandle(&mut present), || 16_000);
+            assert_eq!(resolve_art_on(1, "/hit", 250, 375, false, None).id, 1);
+            assert_eq!(SRC.probes.load(Ordering::Relaxed), 6, "prepare invalidates memo mid-frame");
+        }
+
+        shutdown(&mut up);
+        SOURCE.with(|s| s.set(prev_src));
+    }
+
+    #[test]
+    fn frame_memo_does_not_cache_declined_miss() {
+        use std::sync::atomic::AtomicUsize;
+        use std::rc::Rc;
+        use std::cell::RefCell;
+        use crate::frame::backdrop::{self, Sources, Z};
+
+        struct DecliningSource(AtomicUsize);
+        impl Source for DecliningSource {
+            fn probe(&self, _srv: u16, _path: &str, _w: i32, _h: i32, _png: bool, _derive: Option<Derive>) -> Option<PosterKey> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                if crate::card_motion::declines_request() { None } else { Some(PosterKey(42)) }
+            }
+            fn warm(&self, _srv: u16, _path: &str, _w: i32, _h: i32, _png: bool, _derive: Option<Derive>) -> Warm { Warm::Known }
+            fn logo(&self, _srv: u16, _logo: &str) -> Option<PosterKey> { None }
+            fn logo_warm(&self, _srv: u16, _logo: &str) -> Warm { Warm::Known }
+            fn unresident(&self, _key: PosterKey, _refused: bool) {}
+            fn idle(&self) -> bool { true }
+        }
+
+        let _guard = plx_base::testlock::serial();
+        static SRC: DecliningSource = DecliningSource(AtomicUsize::new(0));
+        SRC.0.store(0, Ordering::Relaxed);
+        reset_for_test(1 << 20);
+        let prev_src = SOURCE.with(|s| s.get());
+        install(&SRC);
+
+        let mut up = StubUp { next: 0, freed: vec![], warmed: vec![] };
+        let mut present = Present::new();
+        let mut budget = Budget::new();
+        budget.begin_frame(0);
+        accept(PosterReady {
+            key: PosterKey(42),
+            result: Ok(Decoded { w: 10, h: 15, rgba: vec![0; 10 * 15 * 4].into_boxed_slice(), backdrop: None, ink: None }),
+        });
+        prepare(&mut budget, &mut up, &mut PresentHandle(&mut present), || 0);
+
+        let sources = Rc::new(RefCell::new(Sources::default()));
+        sources.borrow_mut().begin(vec![]);
+        let _w = backdrop::enter(sources, Z::ALL);
+
+        {
+            let _unknown = crate::card_motion::Scope::unknown_for_test();
+            assert_eq!(resolve_art_on(1, "/shared", 250, 375, false, None).id, 0);
+        }
+        // A non-declining placement in the same frame must not inherit the declined miss!
+        assert_eq!(resolve_art_on(1, "/shared", 250, 375, false, None).id, 1);
+        assert_eq!(SRC.0.load(Ordering::Relaxed), 2);
+        // Now the hit IS cached.
+        assert_eq!(resolve_art_on(1, "/shared", 250, 375, false, None).id, 1);
+        assert_eq!(SRC.0.load(Ordering::Relaxed), 2);
+
+        shutdown(&mut up);
+        SOURCE.with(|s| s.set(prev_src));
+    }
+
+    #[test]
+    fn preserve_drawn_keeps_on_screen_textures_protected_across_held_frames() {
+        let mut c: TexCache<u32> = TexCache::with_budget(1, 16);
+        let mut up = StubUp { next: 0, freed: vec![], warmed: vec![] };
+        let mut present = Present::new();
+        let mut b = Budget::new();
+
+        // Frame 1: upload and draw key 1.
+        c.accept(ready(1));
+        b.begin_frame(0);
+        let mut ph = PresentHandle(&mut present);
+        assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 0), 1);
+        assert!(c.resolve(1).is_some());
+
+        // 10 consecutive held frames: each calls prepare + preserve_drawn, and over-budget
+        // arrivals must be refused rather than evicting key 1.
+        for f in 1..=10 {
+            let arrival = 100 + f;
+            c.accept(ready(arrival));
+            let now = f as u64 * 16_667;
+            b.begin_frame(now);
+            let mut ph = PresentHandle(&mut present);
+            assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || now), 0, "held frame {f}: arrival must be refused");
+            assert!(
+                c.take_unresident().any(|(k, refused)| k == arrival && refused),
+                "held frame {f}: arrival must report refused"
+            );
+            c.preserve_drawn();
+            assert!(up.freed.is_empty(), "held frame {f}: key 1 must remain resident");
+        }
+
+        // One live frame runs prepare without resolving key 1 or calling preserve_drawn.
+        b.begin_frame(200_000);
+        let mut ph = PresentHandle(&mut present);
+        assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 200_000), 0);
+
+        // Next frame: key 1's protection has lapsed, so a new arrival evicts it.
+        c.accept(ready(2));
+        b.begin_frame(220_000);
+        let mut ph = PresentHandle(&mut present);
+        assert_eq!(c.prepare(&mut b, &mut up, &mut ph, || 220_000), 1);
+        assert_eq!(up.freed, vec![1]);
+        assert!(c.resolve(1).is_none());
+        assert!(c.resolve(2).is_some());
     }
 }

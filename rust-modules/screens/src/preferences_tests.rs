@@ -688,7 +688,7 @@ fn the_field_rows_name_themselves_with_distinct_ids() {
     let fields = [
         K::Quality, K::DirectPlay, K::SubtitleSize, K::SubtitlePosition, K::SubtitleColor, K::HdrOverlay,
         K::NextEpisode, K::SkipInterval, K::DeckPress, K::AudioLanguage, K::SubtitleMode, K::SubtitleLanguage,
-        K::ForcedSubtitles, K::UiResolution, K::InstantDpadSeeking, K::UriEngine, K::DolbyVision, K::IntroSkip,
+        K::ForcedSubtitles, K::UiResolution, K::InstantDpadSeeking, K::UriEngine, K::DolbyVision, K::DetailAutoplay, K::IntroSkip,
         K::CreditsSkip,
     ];
     let mut names: Vec<&str> = fields.iter().map(|k| RowId::Field(*k).a11y().expect("a field names itself")).collect();
