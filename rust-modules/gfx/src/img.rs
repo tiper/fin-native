@@ -69,8 +69,8 @@ fn decode_limits() -> image::Limits {
 }
 
 /// Decode compressed bytes into an OWNED RGBA buffer under the same limits, panic guard and
-/// failure lines as [`img_decode_rgba`] — for a worker that composes pixels itself (the collection
-/// fan baker) rather than handing a `malloc`'d buffer across the store.
+/// failure lines as [`img_decode_rgba`] — used by both poster decode workers and baked artwork
+/// builders (the collection fan baker), returning owned RGBA without `malloc`.
 pub fn img_decode_owned(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     if data.is_empty() {
         return None;
@@ -111,7 +111,8 @@ fn magic(data: &[u8]) -> String {
     data.iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 
-/// Copy owned RGBA into a `malloc`'d buffer the poster store can hold and [`img_free`] releases.
+/// Copy owned RGBA into a `malloc`'d buffer that callers using [`img_decode_rgba`] (such as
+/// login or refresh) release via [`img_free`].
 /// Null on an empty input or a refused allocation; `detail` names the picture on the failure line
 /// and is only called there.
 ///

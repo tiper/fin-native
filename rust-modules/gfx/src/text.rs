@@ -27,7 +27,9 @@
 //!
 //! Step 4 is what keeps everything downstream unchanged: the 160-slot LRU still keys on
 //! `(string bytes, size, bold)` — run splitting is a pure function of the string, so the key still
-//! determines the texture — and the `ink_t`/`ink_b` cap-band machinery still measures one texture.
+//! determines the texture — and `text_tex_miss` computes `ink_t`/`ink_b` on the single composited
+//! surface before upload, while `text_cap_band` and `text_height` measure `"H"` via `glyph_band` /
+//! `TCACHE_CAP_MEMO` without creating a texture.
 //!
 //! **The chain, in order:** Inter (`appfont.ttf`) → the **bundled** `appfont-cjk.ttf` → the
 //! bundled monochrome emoji face `appfont-emoji.ttf` (see [`run_text`] for how its runs reach a
@@ -574,14 +576,14 @@ impl TCacheIndex {
 
 #[derive(Clone, Copy)]
 struct CapMemo {
-    entries: [(c_int, c_int, f32, f32); TCACHE_CAP_MEMO_SLOTS],
+    entries: [(c_int, c_int, f32, f32, f32); TCACHE_CAP_MEMO_SLOTS],
     len: usize,
     next: usize,
 }
 
 impl CapMemo {
     const EMPTY: Self = Self {
-        entries: [(0, 0, 0.0, 0.0); TCACHE_CAP_MEMO_SLOTS],
+        entries: [(0, 0, 0.0, 0.0, 0.0); TCACHE_CAP_MEMO_SLOTS],
         len: 0,
         next: 0,
     };
@@ -591,28 +593,29 @@ impl CapMemo {
         self.next = 0;
     }
 
-    fn get(&self, sz: c_int, bold: c_int) -> Option<(f32, f32)> {
-        for &(s, b, it, ib) in &self.entries[..self.len] {
+    fn get(&self, sz: c_int, bold: c_int) -> Option<(f32, f32, f32)> {
+        for &(s, b, line_h, it, ib) in &self.entries[..self.len] {
             if s == sz && b == bold {
-                return Some((it, ib));
+                return Some((line_h, it, ib));
             }
         }
         None
     }
 
-    fn insert(&mut self, sz: c_int, bold: c_int, band: (f32, f32)) {
+    fn insert(&mut self, sz: c_int, bold: c_int, metrics: (f32, f32, f32)) {
         for e in &mut self.entries[..self.len] {
             if e.0 == sz && e.1 == bold {
-                e.2 = band.0;
-                e.3 = band.1;
+                e.2 = metrics.0;
+                e.3 = metrics.1;
+                e.4 = metrics.2;
                 return;
             }
         }
         if self.len < TCACHE_CAP_MEMO_SLOTS {
-            self.entries[self.len] = (sz, bold, band.0, band.1);
+            self.entries[self.len] = (sz, bold, metrics.0, metrics.1, metrics.2);
             self.len += 1;
         } else {
-            self.entries[self.next] = (sz, bold, band.0, band.1);
+            self.entries[self.next] = (sz, bold, metrics.0, metrics.1, metrics.2);
             self.next = (self.next + 1) % TCACHE_CAP_MEMO_SLOTS;
         }
     }
@@ -975,6 +978,9 @@ pub fn warm_fonts_idle(budget_us: u64, now: impl FnMut() -> u64) -> usize {
         let f = font_at(sz, bold);
         if f.is_null() {
             return;
+        }
+        if glyphs.first() == WARM_GLYPHS.first() {
+            let _ = font_metrics(sz, bold);
         }
         if let Ok(run) = CString::new(glyphs) {
             let (mut w, mut h) = (0, 0);
@@ -2012,14 +2018,6 @@ unsafe fn render_white(f: *mut TtfFont, s_c: *const c_char) -> *mut SdlSurface {
     TTF_RenderUTF8_Blended(f, s_c, white)
 }
 
-/// **Is there no renderer?** True when the fonts are open but no text shader was ever linked: the state
-/// [`init_fonts_headless`] leaves (`init_text` publishes `TEXT_OK` only after its programs link, so in
-/// the app the two are never apart). Derived from the shader, not kept in a flag of its own, so it
-/// cannot disagree with it.
-unsafe fn no_renderer() -> bool {
-    *addr_of!(TPROG) == 0
-}
-
 /// One glyph's line height and ink band `(h, ink_top, ink_bottom)` straight from the rendered surface,
 /// with no texture: the numbers [`text_tex`] would cache for it (`text_tex_miss`'s base path is this
 /// same render and `surface_ink_v`), for a process that has no GL context to upload to. `(0, 0, 0)` for
@@ -2854,6 +2852,21 @@ mod supplied_elide_tests {
     }
 }
 
+/// Shared memoized `(line_h, cap_top, cap_bot)` for `(sz, bold)` measured once from `"H"` via
+/// [`glyph_band`], with no GL texture upload or `TCACHE_A` entry.
+unsafe fn font_metrics(sz: c_int, bold: c_int) -> (f32, f32, f32) {
+    if let Some(metrics) = (&*addr_of!(TCACHE_CAP_MEMO)).get(sz, bold) {
+        return metrics;
+    }
+    let (h, ink_t, ink_b) = glyph_band(c"H", sz, bold);
+    if h <= 0 {
+        return (0.0, 0.0, 0.0);
+    }
+    let metrics = (h as f32, ink_t as f32, ink_b as f32);
+    (&mut *addr_of_mut!(TCACHE_CAP_MEMO)).insert(sz, bold, metrics);
+    metrics
+}
+
 /// rendered height in px of a line of text at `sz`/`bold` — the font's line height, independent of
 /// the string. Used to vertically center a glyph on a text line (e.g. the transport clock).
 pub fn text_height(sz: c_int, bold: c_int) -> f32 {
@@ -2861,11 +2874,7 @@ pub fn text_height(sz: c_int, bold: c_int) -> f32 {
         if TEXT_OK == 0 {
             return sz as f32;
         }
-        if no_renderer() {
-            return glyph_band(c"0", sz, bold).0 as f32;
-        }
-        let (_tex, _w, h, _it, _ib, _rise) = text_tex(b"0", c"0".as_ptr(), sz, bold);
-        h as f32
+        font_metrics(sz, bold).0
     }
 }
 
@@ -2879,19 +2888,8 @@ pub fn text_cap_band(sz: c_int, bold: c_int) -> (f32, f32) {
         if TEXT_OK == 0 {
             return (sz as f32 * 0.15, sz as f32 * 0.9);
         }
-        let memo = &mut *addr_of_mut!(TCACHE_CAP_MEMO);
-        if let Some(band) = memo.get(sz, bold) {
-            return band;
-        }
-        let band = if no_renderer() {
-            let (_h, ink_t, ink_b) = glyph_band(c"H", sz, bold);
-            (ink_t as f32, ink_b as f32)
-        } else {
-            let (_t, _w, _h, it, ib, _rise) = text_tex(b"H", c"H".as_ptr(), sz, bold);
-            (it as f32, ib as f32)
-        };
-        memo.insert(sz, bold, band);
-        band
+        let (_h, top, bot) = font_metrics(sz, bold);
+        (top, bot)
     }
 }
 
@@ -2933,7 +2931,7 @@ pub fn text_vcenter_y(sz: c_int, bold: c_int, cy: f32) -> f32 {
 pub fn baseline_y(sz: c_int, bold: c_int, on_sz: c_int, on_bold: c_int, on_y: f32) -> f32 {
     // The same-token case is the COMMON one — a flow resolves its own reference run through here
     // too — and avoiding it skips `text_cap_band` altogether (even with `TCACHE_CAP_MEMO`'s
-    // `CapMemo` memoizing `(sz, bold)` before calling `text_tex` / `glyph_band`). Twice per
+    // `CapMemo` memoizing `(sz, bold)` before calling `glyph_band`). Twice per
     // heading, per shelf, per frame, inside the grid draw loop, to compute a difference that is
     // zero by construction. Take it as an identity instead.
     if sz == on_sz && bold == on_bold {
@@ -4141,18 +4139,25 @@ mod cache_policy_tests {
     fn cap_memo_caches_by_size_and_weight_and_clears() {
         let mut memo = CapMemo::EMPTY;
         assert_eq!(memo.get(28, 0), None);
-        memo.insert(28, 0, (4.0, 24.0));
-        memo.insert(28, 1, (3.0, 25.0));
-        assert_eq!(memo.get(28, 0), Some((4.0, 24.0)));
-        assert_eq!(memo.get(28, 1), Some((3.0, 25.0)));
+        memo.insert(28, 0, (34.0, 4.0, 24.0));
+        memo.insert(28, 1, (35.0, 3.0, 25.0));
+        assert_eq!(memo.get(28, 0), Some((34.0, 4.0, 24.0)));
+        assert_eq!(memo.get(28, 1), Some((35.0, 3.0, 25.0)));
         assert_eq!(memo.get(32, 0), None);
 
         // Exceeding TCACHE_CAP_MEMO_SLOTS replaces oldest entries without panic.
         for i in 0..(TCACHE_CAP_MEMO_SLOTS + 4) {
             let sz = 10 + i as c_int;
-            memo.insert(sz, 0, (1.0, sz as f32));
+            memo.insert(sz, 0, ((sz + 4) as f32, 1.0, sz as f32));
         }
-        assert_eq!(memo.get(10 + (TCACHE_CAP_MEMO_SLOTS + 3) as c_int, 0), Some((1.0, (10 + TCACHE_CAP_MEMO_SLOTS + 3) as f32)));
+        assert_eq!(
+            memo.get(10 + (TCACHE_CAP_MEMO_SLOTS + 3) as c_int, 0),
+            Some((
+                (14 + TCACHE_CAP_MEMO_SLOTS + 3) as f32,
+                1.0,
+                (10 + TCACHE_CAP_MEMO_SLOTS + 3) as f32,
+            ))
+        );
 
         memo.clear();
         assert_eq!(memo.get(28, 0), None);
@@ -4161,10 +4166,71 @@ mod cache_policy_tests {
         // Uninitialized TEXT_OK == 0 returns the fallback without polluting TCACHE_CAP_MEMO.
         let _g = plx_base::testlock::serial();
         unsafe {
-            if *addr_of!(TEXT_OK) == 0 {
-                assert_eq!(text_cap_band(20, 0), (3.0, 18.0));
-                assert_eq!((&*addr_of!(TCACHE_CAP_MEMO)).get(20, 0), None);
-            }
+            let prev_ok = *addr_of!(TEXT_OK);
+            let prev_memo = *addr_of!(TCACHE_CAP_MEMO);
+            TEXT_OK = 0;
+            (&mut *addr_of_mut!(TCACHE_CAP_MEMO)).clear();
+            assert_eq!(text_height(20, 0), 20.0);
+            assert_eq!(text_cap_band(20, 0), (3.0, 18.0));
+            assert_eq!((&*addr_of!(TCACHE_CAP_MEMO)).get(20, 0), None);
+            TEXT_OK = prev_ok;
+            TCACHE_CAP_MEMO = prev_memo;
+        }
+    }
+
+    #[test]
+    fn text_height_and_cap_band_share_cap_memo_without_touching_tcache() {
+        let _g = plx_base::testlock::serial();
+        let pkg = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pkg"));
+        let path = CString::new(pkg.join("appfont.ttf").into_os_string().into_encoded_bytes()).unwrap();
+        unsafe {
+            assert!(ttf_init(), "SDL_ttf must initialize on host");
+            let prev_ok = *addr_of!(TEXT_OK);
+            let prev_tprog = *addr_of!(TPROG);
+            let prev_memo = *addr_of!(TCACHE_CAP_MEMO);
+            let prev_clock = *addr_of!(TCLOCK);
+            let before_tex = (&*addr_of!(TCACHE_A)).iter().filter(|e| e.tex != 0).count();
+            let prev_font = FONTS[22].load(Ordering::Relaxed);
+            let f = TTF_OpenFont(path.as_ptr(), 22);
+            assert!(!f.is_null(), "shipped appfont.ttf opens at size 22");
+            FONTS[22].store(f, Ordering::Relaxed);
+            TEXT_OK = 1;
+            TPROG = 1; // Simulate active GL renderer; metrics must still stay off text_tex / TCACHE_A.
+            (&mut *addr_of_mut!(TCACHE_CAP_MEMO)).clear();
+
+            let h = text_height(22, 0);
+            assert!(h > 0.0);
+            let memo_entry = (&*addr_of!(TCACHE_CAP_MEMO))
+                .get(22, 0)
+                .expect("text_height populates shared TCACHE_CAP_MEMO");
+            assert_eq!(memo_entry.0, h);
+
+            let band = text_cap_band(22, 0);
+            assert_eq!(band, (memo_entry.1, memo_entry.2));
+            assert_eq!(*addr_of!(TCLOCK), prev_clock, "metrics must not touch TCACHE_A / text_tex");
+            let after_tex = (&*addr_of!(TCACHE_A)).iter().filter(|e| e.tex != 0).count();
+            assert_eq!(after_tex, before_tex, "metrics must not populate TCACHE_A");
+
+            // Warm idle populates TCACHE_CAP_MEMO on a face's first chunk.
+            let warm_sz = WARM_SIZES[0];
+            let prev_warm_font = FONTS[warm_sz as usize].load(Ordering::Relaxed);
+            let wf = TTF_OpenFont(path.as_ptr(), warm_sz);
+            assert!(!wf.is_null());
+            FONTS[warm_sz as usize].store(wf, Ordering::Relaxed);
+            (&mut *addr_of_mut!(TCACHE_CAP_MEMO)).clear();
+            reset_font_warm_for_test();
+            assert_eq!(warm_fonts_idle(0, || 0), 1);
+            assert!(
+                (&*addr_of!(TCACHE_CAP_MEMO)).get(warm_sz, 0).is_some(),
+                "first warm chunk must populate TCACHE_CAP_MEMO"
+            );
+            reset_font_warm_for_test();
+
+            FONTS[warm_sz as usize].store(prev_warm_font, Ordering::Relaxed);
+            FONTS[22].store(prev_font, Ordering::Relaxed);
+            TEXT_OK = prev_ok;
+            TPROG = prev_tprog;
+            TCACHE_CAP_MEMO = prev_memo;
         }
     }
 }

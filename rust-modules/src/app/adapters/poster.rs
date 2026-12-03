@@ -25,8 +25,8 @@
 //! recycled by [`victim`] frees its cache entry on the way out.
 //!
 //! Rust port of the old src/posters.c; rewritten on std::sync (a `Mutex<Store>` + `Condvar` +
-//! two or three `task::spawn` workers, [`workers_for`]). The decoded-pixel pointer is stored as an address (usize) so the
-//! shared `Store` stays `Send`.
+//! two or three `task::spawn` workers, [`workers_for`]). Each slot holds an owned `Option<Decoded>`
+//! (with any derived copy already attached on the worker) so `Store` is `Send` with no raw-pointer cast.
 //!
 //! ## Plex artwork names its server; public immutable content names its verified digest
 //!
@@ -60,7 +60,7 @@ use plx_plex::plex::ServerId;
 use plx_machine::machine::PosterKey;
 use plx_ui::art_fit::Derive;
 use plx_ui::tex::{self, Decoded, PosterError, PosterReady, Tex, Uploader, Warm};
-use std::os::raw::{c_int, c_uchar, c_uint};
+use std::os::raw::{c_int, c_uint};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -153,7 +153,6 @@ enum Touch {
 // `Warm` — what a prefetch did — is the library's `ui::tex::Warm` now (re-exported through
 // the `use` above): the prefetch loops in `ui/` read it without naming this module.
 
-#[derive(Clone)]
 struct Pslot {
     /// The full built request path (or synthetic baked key) = store key, held WHOLE. A
     /// fixed-size array here once capped reachable art at 255 bytes (#1408): a longer key would
@@ -168,7 +167,7 @@ struct Pslot {
     srv: ServerId,
     pw: c_int,
     ph: c_int,
-    px: usize, // decoded RGBA ptr as address (0 = none) — keeps Pslot Send
+    decoded: Option<Decoded>, // owned decoded pixels + derived copy awaiting drain_decoded
     state: c_int,
     /// A draw has asked for this key. Workers serve visible work before speculative warms.
     visible: bool,
@@ -217,7 +216,8 @@ struct Pslot {
     /// otherwise cleared (recovery, recycle) — a new deadline is something to wake for again.
     evict_wake_sent: bool,
     /// What this slot's request asked derived from its picture ([`Derive`]: a blurred copy, or the flat
-    /// ground of a picture with transparency, or the ink box), made of the decoded picture in [`drain_decoded`]. Set at the
+    /// ground of a picture with transparency, or the ink box), made of the decoded picture on the
+    /// poster decode worker thread before [`drain_decoded`]. Set at the
     /// claim and part of the slot's identity (the hit loop in [`lookup_art`] matches on it), so a slot
     /// never answers a request with a picture that lacks the copy it declared, and art nobody asked
     /// a copy for never pays for one.
@@ -229,7 +229,7 @@ impl Pslot {
         srv: ServerId::UNSET,
         pw: 0,
         ph: 0,
-        px: 0,
+        decoded: None,
         state: P_EMPTY,
         visible: false,
         ahead: false,
@@ -1323,7 +1323,7 @@ fn lookup_art(srv: ServerId, key_s: &str, touch: Touch, derive: Option<Derive>) 
         Some(i) => i,
         None => { trace::outcome("store_full"); return (None, Warm::Full) } // all visible: skip
     };
-    let (was_ready, old_px) = (g.slots[idx].state == P_READY, g.slots[idx].px);
+    let (was_ready, old_decoded) = (g.slots[idx].state == P_READY, g.slots[idx].decoded.take());
     if trace::armed() {
         if g.slots[idx].state != P_EMPTY {
             trace::lost(idx, g.slots[idx].gen, "recycled");
@@ -1348,7 +1348,7 @@ fn lookup_art(srv: ServerId, key_s: &str, touch: Touch, derive: Option<Derive>) 
     };
     {
         let s = &mut g.slots[idx];
-        s.px = 0;
+        s.decoded = None;
         s.gen = s.gen.wrapping_add(1);
         s.cache_gen = cache_gen;
         s.token_gen = token_gen;
@@ -1381,9 +1381,7 @@ fn lookup_art(srv: ServerId, key_s: &str, touch: Touch, derive: Option<Derive>) 
     if was_ready {
         tex::free(PosterKey(idx as u32), &mut GfxUploader);
     }
-    if old_px != 0 {
-        img::img_free(old_px as *mut c_uchar);
-    }
+    drop(old_decoded);
     #[cfg(feature = "devtriggers")]
     plx_ui::card_motion_metrics::request();
     CV.notify_one();
@@ -1592,59 +1590,31 @@ pub(crate) fn begin_frame() -> Vec<ResourceOutcome> {
 }
 
 /// MAIN thread, once per frame (§3.3 step 3, the adapter's results): every slot a worker has
-/// DECODED hands its pixels to the render cache as one `PosterReady` and becomes READY. No GL
-/// here — the cache uploads in PREPARE ([`prepare`]). The pixels are copied once out of the
-/// decoder's C allocation into the owned `Decoded` (a 250x375 poster is ~375 KB, tens of
-/// microseconds) so the library owns what it uploads.
+/// DECODED hands its owned `Decoded` (with any derived copy already attached on the poster decode
+/// worker thread) to the render cache as one `PosterReady` and becomes READY. No GL here — the
+/// cache uploads in PREPARE ([`prepare`]).
 pub(crate) fn drain_decoded() {
     loop {
-        let (idx, px, w, h, current, derive) = {
+        let (idx, decoded, current) = {
             let mut g = store();
             let Some(i) = (0..PT_CAP).find(|&i| g.slots[i].state == P_DECODED) else {
                 break;
             };
             let s = &mut g.slots[i];
-            let (px, w, h) = (s.px, s.pw, s.ph);
-            s.px = 0;
+            let decoded = s.decoded.take();
             trace::handoff(i, s.gen);
             let current = s.cache_gen == plx_os::imgcache::generation();
             // Retain the decoded-byte charge until tex::accept publishes its pending bytes.
             // A brief double charge is safe; a gap would let the workers over-admit decodes.
             if !current { s.state = P_FAILED; }
-            (i, px, w, h, current, s.derive)
+            (i, decoded, current)
         };
         if !current {
-            if px != 0 { img::img_free(px as *mut c_uchar); }
+            drop(decoded);
             continue;
         }
         let key = PosterKey(idx as u32);
-        let result = if px != 0 && w > 0 && h > 0 && w <= u16::MAX as c_int && h <= u16::MAX as c_int {
-            let n = (w as usize) * (h as usize) * 4;
-            // SAFETY: the worker decoded exactly w*h RGBA bytes at `px` (img::img_decode_rgba's
-            // contract) and handed the pointer over under the lock; it is freed right below.
-            let rgba: Box<[u8]> = unsafe { std::slice::from_raw_parts(px as *const u8, n) }.into();
-            let picture = Decoded {
-                w: w as u16,
-                h: h as u16,
-                rgba,
-                backdrop: None,
-                ink: None,
-            };
-            // What the request asked derived ([`Pslot::derive`]): the blurred copy a tile draws behind its
-            // contained art (a few thousand taps, ~1-4 KB), the Live TV art ground's full-screen one
-            // (`art_ground::SPEC`, ~7 KB), or a channel logo's ink box (one pass over the alpha; never both). Made
-            // here, once, from the pixels just copied (`art_fit::attach_derived`), and carried with the
-            // picture into the cache.
-            Ok(match derive {
-                Some(spec) => plx_ui::art_fit::attach_derived(picture, spec),
-                None => picture,
-            })
-        } else {
-            Err(PosterError::Decode)
-        };
-        if px != 0 {
-            img::img_free(px as *mut c_uchar);
-        }
+        let result = decoded.ok_or(PosterError::Decode);
         tex::accept(PosterReady { key, result });
         let mut g = store();
         // Rejection may synchronously notify unresident during accept. Preserve that verdict.
@@ -1768,7 +1738,7 @@ fn first_failure(srv: ServerId, cause: ArtFail) -> bool {
 
 /// A fetch that produced no bytes logs ONCE per (cause, server), then goes quiet.
 ///
-/// **Why it is logged at all.** `img::img_decode_rgba` reports a decode that failed (`img:
+/// **Why it is logged at all.** `img::img_decode_owned` reports a decode that failed (`img:
 /// decode-none …`), but that runs only once bytes have ARRIVED; the ways of arriving with NONE are
 /// this module's to speak for. And what it does about them is otherwise invisible: a permanent
 /// answer parks at `P_FAILED`, while a transient one parks at `P_RETRY` until a visible draw's
@@ -2104,9 +2074,37 @@ fn load_content_png<T>(url: &str, sha: plx_data::hudpacks::Sha, cache_gen: u64,
     out
 }
 
+fn build_decoded(rgba: Box<[u8]>, w: c_int, h: c_int, derive: Option<Derive>) -> Option<Decoded> {
+    if w <= 0 || h <= 0 || w > u16::MAX as c_int || h > u16::MAX as c_int {
+        return None;
+    }
+    let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    if rgba.len() != expected {
+        return None;
+    }
+    let picture = Decoded {
+        w: w as u16,
+        h: h as u16,
+        rgba,
+        backdrop: None,
+        ink: None,
+    };
+    Some(match derive {
+        Some(spec) => plx_ui::art_fit::attach_derived(picture, spec),
+        None => picture,
+    })
+}
+
+fn decode_owned_rgba(bytes: &[u8]) -> Option<(c_int, c_int, Box<[u8]>)> {
+    let (w, h, raw) = img::img_decode_owned(bytes)?;
+    let w = w.try_into().ok()?;
+    let h = h.try_into().ok()?;
+    Some((w, h, raw.into_boxed_slice()))
+}
+
 fn poster_worker() {
     loop {
-        let (idx, key_s, srv, gen, cache_gen, token_gen, grant_epoch) = {
+        let (idx, key_s, srv, gen, cache_gen, token_gen, grant_epoch, derive) = {
             let mut g = store();
             let idx = loop {
                 if g.quit { return; }
@@ -2119,23 +2117,18 @@ fn poster_worker() {
             };
             let s = &mut g.slots[idx];
             s.state = P_LOADING;
-            (idx, String::from_utf8_lossy(key_bytes(s)).into_owned(), s.srv, s.gen, s.cache_gen, s.token_gen, s.grant_epoch)
+            (idx, String::from_utf8_lossy(key_bytes(s)).into_owned(), s.srv, s.gen, s.cache_gen, s.token_gen, s.grant_epoch, s.derive)
         };
         trace::worker_start(idx, gen);
-        let (mut w, mut h) = (0, 0);
-        let mut px = std::ptr::null_mut();
+        let mut raw: Option<(c_int, c_int, Box<[u8]>)> = None;
         let mut stale = None;
         let mut transient = false;
         let mut baked_final = false;
         // Revoked servers cannot use disk as a route around sign-out. Keep this client snapshot
         // for both identity and transport; a later registry repoint must not mix the two.
         if let Some(sha) = (srv == ServerId::UNSET).then(|| content_png(&key_s)).flatten() {
-            let loaded = load_content_png(&key_s, sha, cache_gen, |b| {
-                let (mut dw, mut dh) = (0, 0);
-                let p = img::img_decode_rgba(b.as_ptr(), b.len() as c_int, &mut dw, &mut dh);
-                (!p.is_null()).then_some((p, dw, dh))
-            });
-            if let Some((p, dw, dh)) = loaded.art { (px, w, h) = (p, dw, dh); }
+            let loaded = load_content_png(&key_s, sha, cache_gen, decode_owned_rgba);
+            raw = loaded.art;
             transient = loaded.transient;
         } else if let Some(client) = plx_plex::plex::client_for(srv)
             .filter(|c| cache_gen == plx_os::imgcache::generation() && c.token_gen() == token_gen)
@@ -2153,8 +2146,7 @@ fn poster_worker() {
                 };
                 match bake.got {
                     fan::Got::Ok(out) => {
-                        px = img::img_malloc_copy(&out.px, || format!("{}x{} deck card art", out.w, out.h));
-                        (w, h) = (out.w as c_int, out.h as c_int);
+                        raw = Some((out.w as c_int, out.h as c_int, out.px.into_boxed_slice()));
                         if bake.stale {
                             stale = disk.map(|k| (client, k));
                         }
@@ -2173,8 +2165,7 @@ fn poster_worker() {
             } else if let Some((rk, stamp)) = fan::parse_fan_key(&key_s) {
                 match bake_fan(client, srv, rk, stamp, cache_gen, token_gen) {
                     fan::Got::Ok(out) => {
-                        px = img::img_malloc_copy(&out.px, || format!("{}x{} collection {rk} fan", out.w, out.h));
-                        (w, h) = (out.w as c_int, out.h as c_int);
+                        raw = Some((out.w as c_int, out.h as c_int, out.px.into_boxed_slice()));
                     }
                     fan::Got::Final => plx_base::eventlog::log(&format!(
                         "posters: collection {rk} has no usable member art - its card draws the neutral tile"
@@ -2182,14 +2173,8 @@ fn poster_worker() {
                     fan::Got::Transient => transient = true,
                 }
             } else {
-                let loaded = load_art(client, srv, &key_s, cache_gen, |b| {
-                    let (mut dw, mut dh) = (0, 0);
-                    let p = img::img_decode_rgba(b.as_ptr(), b.len() as c_int, &mut dw, &mut dh);
-                    (!p.is_null()).then_some((p, dw, dh))
-                });
-                if let Some((p, dw, dh)) = loaded.art {
-                    (px, w, h) = (p, dw, dh);
-                }
+                let loaded = load_art(client, srv, &key_s, cache_gen, decode_owned_rgba);
+                raw = loaded.art;
                 trace::disk(idx, gen, if loaded.from_disk { "hit" } else { "net" });
                 stale = loaded.stale.map(|k| (client, k));
                 transient = loaded.transient;
@@ -2198,22 +2183,25 @@ fn poster_worker() {
             transient = cache_gen == plx_os::imgcache::generation();
             warn_fetch_failed(srv, ArtFail::NoServer);
         }
+        let mut decoded = raw.and_then(|(dw, dh, buf)| build_decoded(buf, dw, dh, derive));
         // End this scope BEFORE any further disk/network work. The former avatar refresh held
         // Store throughout its network timeout and froze every main-thread artwork lookup.
         let accepted = {
             let mut g = store();
             let s = &mut g.slots[idx];
             if s.gen == gen && s.state == P_LOADING {
-                if cache_gen == plx_os::imgcache::generation() && !px.is_null() {
-                    s.px = px as usize;
-                    s.pw = w;
-                    s.ph = h;
+                let current = cache_gen == plx_os::imgcache::generation();
+                if current && decoded.is_some() {
+                    let d = decoded.take().expect("checked is_some");
+                    s.pw = d.w as c_int;
+                    s.ph = d.h as c_int;
+                    s.decoded = Some(d);
                     s.state = P_DECODED;
                     trace::decoded(idx, gen);
                     true
                 } else {
                     if plx_gfx::dump::armed() { note_dump_failure(key_bytes(s), transient); }
-                    let outcome = if transient && cache_gen == plx_os::imgcache::generation() { park_retry(s) }
+                    let outcome = if transient && current { park_retry(s) }
                     else { s.state = P_FAILED; ResourceOutcome::LoadFailed };
                     trace::lost(idx, gen, "failed");
                     // Publish the actual result. The runner owns its repaint provenance; this
@@ -2223,7 +2211,7 @@ fn poster_worker() {
                 }
             } else { false }
         };
-        if !accepted && !px.is_null() { img::img_free(px); }
+        drop(decoded);
         queue_refresh(accepted, baked_final, stale, key_s, cache_gen, token_gen);
     }
 }
@@ -2324,15 +2312,11 @@ pub(crate) fn shutdown() {
     {
         let mut g = store();
         for i in 0..PT_CAP {
-            to_free.push(g.slots[i].px);
+            to_free.push(g.slots[i].decoded.take());
             g.slots[i] = Pslot::ZERO;
         }
     }
-    for px in to_free {
-        if px != 0 {
-            img::img_free(px as *mut c_uchar);
-        }
-    }
+    drop(to_free);
     tex::shutdown(&mut GfxUploader);
 }
 
@@ -2372,7 +2356,9 @@ mod tests {
         slots[0].ph = 1024;
         assert!(decode_admitted(&slots, 0));
         assert!(!decode_admitted(&slots, 4 * 1024 * 1024));
-        slots[1] = slots[0].clone();
+        slots[1].state = P_DECODED;
+        slots[1].pw = 1024;
+        slots[1].ph = 1024;
         assert!(!decode_admitted(&slots, 0));
         slots[0].state = P_READY;
         assert!(decode_admitted(&slots, 0));
@@ -2700,9 +2686,6 @@ mod tests {
             fn warm(&mut self, _: Tex) {}
             fn free(&mut self, _: Tex) {}
         }
-        unsafe extern "C" {
-            fn malloc(size: usize) -> *mut std::ffi::c_void;
-        }
         const SRC: &str = "/library/metadata/42/thumb";
         let (_fresh, srv, _) = one_server();
         plx_ui::card_motion::begin_frame(crate::app::clock::now());
@@ -2733,20 +2716,18 @@ mod tests {
             {
                 let mut g = store();
                 let slot = g.slots.iter().position(|s| s.state == P_WANT).expect("the ask claimed a slot");
-                let px = unsafe { malloc(n) as *mut c_uchar };
-                assert!(!px.is_null());
-                unsafe { std::ptr::write_bytes(px, 90, n) };
+                let mut rgba = vec![90u8; n];
                 if let Some(m) = canvas {
                     // a clear canvas with the mark's rectangle opaque
-                    unsafe { std::ptr::write_bytes(px, 0, n) };
+                    rgba.fill(0);
                     for y in m.y as usize..(m.y + m.h) as usize {
                         for x in m.x as usize..(m.x + m.w) as usize {
-                            unsafe { *px.add((y * w as usize + x) * 4 + 3) = 255 };
+                            rgba[(y * w as usize + x) * 4 + 3] = 255;
                         }
                     }
                 }
                 let s = &mut g.slots[slot];
-                s.px = px as usize;
+                s.decoded = build_decoded(rgba.into_boxed_slice(), w, h, s.derive);
                 s.pw = w;
                 s.ph = h;
                 s.state = P_DECODED;
@@ -2909,7 +2890,7 @@ mod tests {
             slot.grant_epoch = plx_plex::plex::client_for(sid).unwrap().grant_epoch();
             set_key(slot, &path);
             slot.state = P_DECODED;
-            slot.px = 0;
+            slot.decoded = None;
             slot.pw = 0;
             slot.ph = 0;
         }
@@ -2921,6 +2902,51 @@ mod tests {
             P_EVICTED,
             "a cache rejection must synchronously revoke the source's READY claim"
         );
+    }
+
+    #[test]
+    fn drain_decoded_drops_stale_cache_generation_without_delivering() {
+        struct StubUp;
+        impl Uploader for StubUp {
+            fn upload(&mut self, _: &Decoded) -> Tex {
+                panic!("stale decode must never reach upload");
+            }
+            fn warm(&mut self, _: Tex) {}
+            fn free(&mut self, _: Tex) {}
+        }
+        let (_fresh, sid, _) = one_server();
+        tex::install(&SOURCE);
+        tex::reset_for_test(1024);
+        let path = key_for(sid, "/library/metadata/42/thumb", 2, 2, 0);
+        {
+            let mut g = store();
+            g.slots = [Pslot::ZERO; PT_CAP];
+            let slot = &mut g.slots[0];
+            slot.srv = sid;
+            slot.cache_gen = plx_os::imgcache::generation().wrapping_sub(1);
+            slot.token_gen = plx_plex::plex::client_for(sid).unwrap().token_gen();
+            slot.grant_epoch = plx_plex::plex::client_for(sid).unwrap().grant_epoch();
+            set_key(slot, &path);
+            slot.state = P_DECODED;
+            slot.pw = 2;
+            slot.ph = 2;
+            slot.decoded = build_decoded(vec![7u8; 16].into_boxed_slice(), 2, 2, None);
+        }
+
+        drain_decoded();
+
+        {
+            let g = store();
+            assert_eq!(g.slots[0].state, P_FAILED);
+            assert!(g.slots[0].decoded.is_none());
+        }
+        assert!(!tex::has_pending());
+        let mut budget = plx_ui::frame::Budget::new();
+        budget.begin_frame(0);
+        let mut present = plx_machine::present::Present::new();
+        let mut ph = plx_machine::machine::PresentHandle::of(&mut present);
+        assert_eq!(tex::prepare(&mut budget, &mut StubUp, &mut ph, || 0), 0);
+        store().slots = [Pslot::ZERO; PT_CAP];
     }
 
     /// The whole product loop, using the installed [`PosterSource`], the thread-local product
@@ -3024,15 +3050,9 @@ mod tests {
             slot.state = P_LOADING;
             drop(g);
 
-            unsafe extern "C" {
-                fn malloc(size: usize) -> *mut std::ffi::c_void;
-            }
-            let px = unsafe { malloc(BYTES) as *mut c_uchar };
-            assert!(!px.is_null());
-            unsafe { std::ptr::write_bytes(px, 0, BYTES) };
             let mut g = store();
             let slot = &mut g.slots[0];
-            slot.px = px as usize;
+            slot.decoded = build_decoded(vec![0; BYTES].into_boxed_slice(), 2, 2, slot.derive);
             slot.pw = 2;
             slot.ph = 2;
             slot.state = P_DECODED;
@@ -4258,10 +4278,12 @@ mod tests {
 
         // eviction only flips the state — the key bytes and the server stay behind, so an EMPTY
         // slot must be rejected before either is even compared
-        let evicted = Pslot {
+        let mut evicted = Pslot {
+            srv: s.srv,
             state: P_EMPTY,
-            ..s.clone()
+            ..Pslot::ZERO
         };
+        set_key(&mut evicted, &s.key);
         assert!(!same_art(&evicted, a, KEY.as_bytes()));
 
         // The credential is not the picture: the same request under a refreshed grant is the same
