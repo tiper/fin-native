@@ -690,6 +690,10 @@ pub struct FixtureModal {
     /// takes `&self`, exactly as every other query on that trait does.
     pub scrim_at: std::cell::Cell<usize>,
     pub draw_at: usize,
+    /// When set this surface draws a sheet above its lifted opener ([`Screen::draws_over_opener`]), and
+    /// the [`draw_order`] tick at which [`Screen::draw_over_opener`] last ran.
+    pub over_opener: bool,
+    pub over_at: usize,
     /// What this surface claims to hold of the frame's render residency (`Screen::render_report`).
     /// [`RenderReport::NONE`] like every product surface today — a test SETS it, because a rule
     /// nothing can breach is a rule nothing tests (`the_render_set_is_checked_over_the_whole_frame`).
@@ -771,6 +775,8 @@ impl FixtureModal {
             opener_alpha: 1.0,
             scrim_at: std::cell::Cell::new(0),
             draw_at: 0,
+            over_opener: false,
+            over_at: 0,
             render: RenderReport::NONE,
             opener: None,
             tick_dts: Vec::new(),
@@ -996,6 +1002,12 @@ impl Screen<FixtureHost> for FixtureModal {
     }
     fn bar_opener(&self) -> Option<u32> {
         self.bar_opener
+    }
+    fn draws_over_opener(&self) -> bool {
+        self.over_opener
+    }
+    fn draw_over_opener(&mut self, _f: &mut DrawFrame<'_, '_, FixtureHost>) {
+        self.over_at = draw_order();
     }
     fn opener_alpha(&self) -> f32 {
         // a surface that owns a popover answers its morph's (a menu's opener is consumed by it); one

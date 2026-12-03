@@ -1163,7 +1163,9 @@ impl ItemMenuScreen {
 impl<H: AppLike + crate::registry::MetadataLike + crate::registry::ScreenInputsLike> Machine<H> for ItemMenuScreen {
     type Ev = ScreenEvent<H>;
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) -> Handled {
-        if self.deletion.step(self.entry, ev, cx, fx) { return Handled::Yes; }
+        if self.deletion.step(self.entry, ev, cx, fx) {
+            return Handled::Yes;
+        }
         if let ScreenEvent::Mount = ev {
             self.deletion.capture(&self.arg, H::metadata(cx), H::screen_inputs(cx));
             if let Some(hero) = &mut self.hero {
@@ -1293,10 +1295,19 @@ impl<H: AppLike + crate::registry::MetadataLike + crate::registry::ScreenInputsL
         Some(ItemMenuScreen::opener(self))
     }
     fn opener_alpha(&self) -> f32 {
-        self.menu.opener_alpha()
+        // The delete alert stands in the menu's place: its control is whole under the alert, as a card's is.
+        if self.deletion.visible() { 1.0 } else { self.menu.opener_alpha() }
     }
     fn handed_back(&self) -> bool {
-        self.menu.handed_back()
+        // The surface ends with the alert's fade, never under it.
+        self.menu.handed_back() && !self.deletion.visible()
+    }
+    fn draws_over_opener(&self) -> bool {
+        // a tile's card stays lifted while the delete alert asks; the alert stands in front of it
+        self.deletion.visible()
+    }
+    fn draw_over_opener(&mut self, f: &mut DrawFrame<'_, '_, H>) {
+        self.deletion.draw(self.entry, f);
     }
     fn scrim(&self) -> Scrim {
         self.menu.scrim()
@@ -1309,7 +1320,8 @@ impl<H: AppLike + crate::registry::MetadataLike + crate::registry::ScreenInputsL
     }
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         if self.deletion.visible() {
-            self.deletion.draw(self.entry, f);
+            // the alert's dim, under the lifted card; its sheet is drawn above the card (`draw_over_opener`)
+            self.deletion.draw_scrim(f);
             return;
         }
         let entry = self.entry;
@@ -2481,7 +2493,7 @@ pub(crate) mod tests {
     }
 
     /// Step the screen with one event through a throwaway `Effects`.
-    fn step_ev(s: &mut ItemMenuScreen, ev: &ScreenEvent<HostFixture>) -> Handled {
+    pub(super) fn step_ev(s: &mut ItemMenuScreen, ev: &ScreenEvent<HostFixture>) -> Handled {
         let mut out = Vec::new();
         let mut present = plx_machine::present::Present::new();
         let mut fx = Effects::new(
