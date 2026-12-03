@@ -276,6 +276,12 @@ impl NativePrepared {
 pub fn drain_aq(eng: &mut Engine) {
     drain_one(eng.aq_video.as_mut());
     drain_one(eng.aq_audio.as_mut());
+    if eng.hls_video_headroom_granted {
+        if let Some(q) = eng.aq_video.as_mut() {
+            aq::aq_release_headroom(&mut **q);
+        }
+        eng.hls_video_headroom_granted = false;
+    }
     eng.pending_video = None;
     eng.pending_audio = None;
 }
@@ -487,6 +493,8 @@ pub fn launch_native_open(
         flushed: false,
         presentation_rearm_pending: false,
         progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
+        hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
+        hls_video_headroom_granted: false,
         max_fed_video_pts: 0,
         max_fed_audio_pts: 0,
         audio_start_fp: None,
@@ -1315,8 +1323,9 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
     if !hls_candidate_snapshot_stable(candidate_generation, candidate_generation) {
         return;
     }
+    let audio_base = audio_prime_base_pts(eng.audio_start_fp, eng.seek_base_pts);
     let accepted_vbuf = eng.max_fed_video_pts - eng.seek_base_pts;
-    let accepted_abuf = eng.max_fed_audio_pts - eng.seek_base_pts;
+    let accepted_abuf = (eng.max_fed_audio_pts - audio_base).max(0);
     let observed_runway_ns = shared
         .hls_prime_runway_ms
         .load(Ordering::Relaxed)
@@ -1352,7 +1361,7 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
         eng.max_fed_audio_pts
     };
     let playable_vbuf = playable_video_high - eng.seek_base_pts;
-    let playable_abuf = playable_audio_high - eng.seek_base_pts;
+    let playable_abuf = (playable_audio_high - audio_base).max(0);
     // An A/V stream requires both lanes even while audio is temporarily empty. Only a segment the
     // demuxer proved audioless may use the video-only escape; `abuf <= 0` alone is starvation, not
     // evidence that no audio exists.
@@ -1363,6 +1372,7 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
         accepted_vbuf >= PRIME_VIDEO_MAX_NS
     };
     let recovery = shared.hls_recovery();
+    let live_drawdown_us = shared.hls_live_drawdown_us.load(Ordering::Acquire);
     // A downshift has no discretionary trial reserve, yet it can queue candidate AUs while an
     // internal hold is active. Validate one seqlock generation around the ENTIRE tail/decoder/
     // recovery snapshot: an odd or changed value means candidate publication overlapped it. A
@@ -1381,16 +1391,43 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
     } else {
         playable_vbuf >= observed_runway_ns
     };
+    let vq = aq::queue_ptr(&mut eng.aq_video);
+    let aq_audio = aq::queue_ptr(&mut eng.aq_audio);
+    let producer_done = aq::aq_producer_done(vq);
+    let playable_rebuffer = if audio_expected {
+        playable_vbuf.min(playable_abuf)
+    } else {
+        playable_vbuf
+    };
+    let effective_runway_us = recovery.effective_runway_us(live_drawdown_us);
+    let recovery_ready = recovery.ready_for_live(playable_rebuffer, live_drawdown_us);
+    if prime_kind == HlsPrimeKind::Rebuffer
+        && !producer_done
+        && !recovery_ready
+        && aq::aq_would_park(vq)
+        && !eng.hls_video_headroom_granted
+    {
+        // High-bitrate Live TV bursts (e.g. 20 Mbps 4K over a >3 s cycle) can fill the base
+        // 10 MiB video queue before accumulating W_pub + PRIME; lazily grant the established
+        // 24 MiB ceiling and release it back to drain as soon as Play commits.
+        aq::aq_set_headroom(vq, crate::ff::PRE_AUDIO_VIDEO_HEADROOM);
+        eng.hls_video_headroom_granted = true;
+        plx_base::eventlog::log(&format!(
+            "hls: rebuffer video headroom granted vq={}B cap={}B playable={}ms need={}ms",
+            aq::aq_bytes(vq),
+            aq::aq_cap(vq),
+            playable_rebuffer / 1_000_000,
+            effective_runway_us / 1_000,
+        ));
+    }
+    let queue_parked = aq::aq_would_park(vq) || aq::aq_would_park(aq_audio);
     let boundary_ready = match prime_kind {
-        HlsPrimeKind::Rebuffer => {
-            let playable = if audio_expected {
-                playable_vbuf.min(playable_abuf)
-            } else {
-                playable_vbuf
-            };
-            recovery.ready(playable)
-        }
-        HlsPrimeKind::Fresh => balanced_runway_ready,
+        // A bursty live runway (or a slow segment on a high-bitrate stream) can exceed even the
+        // headroom-raised queue capacity: once a queue is at its hard byte cap the demuxer is
+        // parked and no further media can arrive until Play. Releasing on `queue_parked` (with
+        // `decoder_ready` below) or `producer_done` avoids deadlock.
+        HlsPrimeKind::Rebuffer => recovery_ready || queue_parked || producer_done,
+        HlsPrimeKind::Fresh => balanced_runway_ready || queue_parked || producer_done,
         // A viewer Resume continues an existing timeline, not a replay of every acquisition
         // since the rung was selected. That historical worst-permutation reserve can exceed
         // native + AU queue capacity (#1216); no further media can arrive until Play. Keep the
@@ -1407,22 +1444,24 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
     // becomes ready for it: its certificate is a queue that cannot grow (the reserve the stream
     // played with when healthy), or the end of the stream. Everything else about the Play (the
     // token, the refusal and the stale paths) is the HLS hold's, unchanged.
-    let vq = aq::queue_ptr(&mut eng.aq_video);
     let progressive_release = match prime_kind {
         HlsPrimeKind::ProgressiveRebuffer { .. } => {
-            let parked = aq::aq_would_park(vq) || aq::aq_would_park(aq::queue_ptr(&mut eng.aq_audio));
-            progressive_hold_releases(parked, aq::aq_producer_done(vq))
+            progressive_hold_releases(queue_parked, producer_done)
         }
         _ => None,
     };
     let ready = match prime_kind {
         HlsPrimeKind::ProgressiveRebuffer { .. } => progressive_release.is_some(),
+        HlsPrimeKind::Rebuffer if producer_done => true,
         _ => decoder_ready && boundary_ready,
     };
     if ready && transport.feed_allowed() {
-        let Some((play_token, recovery)) =
-            shared.reserve_hls_prime_play(prime_kind, candidate_generation, recovery)
-        else {
+        let Some((play_token, recovery)) = shared.reserve_hls_prime_play_with_drawdown(
+            prime_kind,
+            candidate_generation,
+            recovery,
+            Some(live_drawdown_us),
+        ) else {
             return;
         };
         // A paused preroll plays one picture for a viewer who is paused: keep that window silent.
@@ -1446,6 +1485,10 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
                 if resume_acb {
                     (hooks.mirror_playstate)(mt, eng.stage, true);
                 }
+                if eng.hls_video_headroom_granted {
+                    aq::aq_release_headroom(vq);
+                    eng.hls_video_headroom_granted = false;
+                }
                 eng.prime_play = false;
                 shared.seeking.store(false, Ordering::Relaxed); // playback resumed at the new position → HUD spinner off
                 if let Some(seek) = landing {
@@ -1463,14 +1506,30 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
                         crate::shared::vclock_ms().wrapping_sub(since_ms),
                     ));
                 } else if prime_kind == HlsPrimeKind::Rebuffer {
-                    plx_base::eventlog::log(&format!(
-                        "primed: v={}ms a={}ms recovery_n={} debt={}ms runway={}ms -> Play",
-                        playable_vbuf / 1_000_000,
-                        playable_abuf / 1_000_000,
-                        recovery.completed,
-                        recovery.debt_us / 1_000,
-                        recovery.runway_us / 1_000,
-                    ));
+                    if !recovery_ready && queue_parked && !producer_done {
+                        let short_ms = (effective_runway_us - playable_rebuffer.max(0) / 1_000).max(0) / 1_000;
+                        plx_base::eventlog::log(&format!(
+                            "primed: v={}ms a={}ms recovery_n={} debt={}ms runway={}ms live_w={}ms reason=queue_ceiling vq={}B short={}ms -> Play",
+                            playable_vbuf / 1_000_000,
+                            playable_abuf / 1_000_000,
+                            recovery.completed,
+                            recovery.debt_us / 1_000,
+                            effective_runway_us / 1_000,
+                            live_drawdown_us / 1_000,
+                            aq::aq_bytes(vq),
+                            short_ms,
+                        ));
+                    } else {
+                        plx_base::eventlog::log(&format!(
+                            "primed: v={}ms a={}ms recovery_n={} debt={}ms runway={}ms live_w={}ms -> Play",
+                            playable_vbuf / 1_000_000,
+                            playable_abuf / 1_000_000,
+                            recovery.completed,
+                            recovery.debt_us / 1_000,
+                            effective_runway_us / 1_000,
+                            live_drawdown_us / 1_000,
+                        ));
+                    }
                 } else {
                     plx_base::eventlog::log(&format!(
                         "primed: v={}ms a={}ms runway={}ms -> Play",
@@ -1846,6 +1905,16 @@ pub fn audio_lead_in(fp: i64, opens: bool, start: Option<i64>) -> bool {
     opens || start.is_some_and(|s| fp >= s && fp - s < AUDIO_LEAD_IN_NS)
 }
 
+/// Content-time base from which real audio depth is measured during a prime hold.
+///
+/// When a fresh stream starts with leading video cuts before its first audio packet arrives
+/// (`audio_start_fp` > `seek_base_pts`), measuring `max_fed_audio_pts - seek_base_pts` counts
+/// silent video gap time as audio buffer. Anchoring on `start.max(seek_base_pts)` once audio
+/// opens requires `PRIME_AUDIO_NS` of actual audio frames before starting the clock.
+pub fn audio_prime_base_pts(audio_start_fp: Option<i64>, seek_base_pts: i64) -> i64 {
+    audio_start_fp.map_or(seek_base_pts, |start| start.max(seek_base_pts))
+}
+
 /// Whether an audio AU at fed pts `fp` is stale audio from before a seek's reopen, to be dropped.
 ///
 /// Stale audio is what the demuxer pushed after the seek flushed the queues and before it took the
@@ -1856,15 +1925,52 @@ pub fn audio_lead_in(fp: i64, opens: bool, start: Option<i64>) -> bool {
 /// is not stale. It is audio the demuxer read while the video sink answered BufferFull: the
 /// demuxer is ahead of the sink by a whole video queue (4-6.6 s of a 4K remux), the interleaved
 /// audio with it. Dropping that took 75 s of audio out of a 204 s remux, silently. The
-/// feed-ahead throttle paces such audio; while a prime hold or an unknown presentation
-/// (`PRES_NONE`) lifts the throttle, only the sink's BufferFull does. The stale check runs before
-/// the throttle in the lane, so the old unconditional bound dropped an AU more than 5 s past the
-/// accepted video before the throttle could hold it, whether the throttle was active or not.
+/// The feed-ahead throttle paces such audio: outside a prime hold it bounds audio to
+/// `MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS` past `pres` (unless `PRES_NONE`), and during an
+/// automatic rebuffer hold (`Rebuffer` or `ProgressiveRebuffer`) once audio has met its decoder
+/// prime (`audio_primed`) it bounds audio to `AUDIO_SLACK_NS` past
+/// `max_fed_video_pts.max(seek_base_pts)` while initial/seek primes (`Fresh`), `Resume`, and
+/// `lead_in` remain exempt. The stale check runs before the throttle in the lane, so the old
+/// unconditional bound dropped an AU more than 5 s past the accepted video before the throttle
+/// could hold it, whether the throttle was active or not.
 ///
 /// An AU in the timeline's lead-in ([`audio_lead_in`]) is never stale, and with no video accepted
 /// yet (`fed_video` 0) there is nothing to measure against.
 pub fn audio_stale_ahead(fp: i64, lead_in: bool, fed_video: i64, audio_opened: bool) -> bool {
     !audio_opened && !lead_in && fed_video > 0 && fp > fed_video + AUDIO_STALE_AHEAD_NS
+}
+
+/// Whether feeding the audio AU at `fp` should pause to avoid flooding the sink ahead of video.
+///
+/// Outside `prime_play`, audio rides up to `MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS` ahead of `pres`
+/// when `pres` is known. During an automatic rebuffer hold (`rebuffer_hold` = `Rebuffer` or
+/// `ProgressiveRebuffer`), `pres` stays frozen while video stops at `BufferFull`; once decoder
+/// prime on audio is satisfied (`audio_primed`, i.e. `accepted_abuf >= PRIME_AUDIO_NS`), bounding
+/// audio to `AUDIO_SLACK_NS` past `max_fed_video_pts.max(seek_base_pts)` prevents piling dozens of
+/// seconds of audio inside Starfish ahead of video without stalling a splice gap that exceeds
+/// `AUDIO_SLACK_NS` before audio has primed. Initial/seek primes (`Fresh`), `Resume`, and lead-in
+/// audio (`lead_in`) stay exempt.
+pub fn audio_feed_throttled(
+    fp: i64,
+    prime_play: bool,
+    rebuffer_hold: bool,
+    audio_primed: bool,
+    lead_in: bool,
+    pres: i64,
+    max_fed_video_pts: i64,
+    seek_base_pts: i64,
+) -> bool {
+    if lead_in {
+        return false;
+    }
+    if !prime_play {
+        pres != PRES_NONE && fp - pres > MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS
+    } else if rebuffer_hold {
+        let video_anchor = max_fed_video_pts.max(seek_base_pts);
+        audio_primed && fp - video_anchor > AUDIO_SLACK_NS
+    } else {
+        false
+    }
 }
 
 /// AUDIO lane feeder (two-lane ff path only). Independent of the video lane: its own queue, its
@@ -1894,6 +2000,11 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         crate::shared::vclock_ms(),
         shared.applied_rate_permille.load(Ordering::Relaxed),
     );
+    let rebuffer_hold = eng.prime_play
+        && matches!(
+            shared.hls_prime_kind(),
+            Some(HlsPrimeKind::Rebuffer | HlsPrimeKind::ProgressiveRebuffer { .. })
+        );
     let slice = FeedSlice::begin(hooks.feed_clock_us);
     let mut fed = 0;
     while fed < 120 {
@@ -1939,14 +2050,27 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         if fp < 0 {
             fp = 0;
         }
-        if !eng.prime_play
-            && !lead_in
-            && pres != PRES_NONE
-            && fp - pres > MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS
-        {
+        let audio_base = audio_prime_base_pts(eng.audio_start_fp, eng.seek_base_pts);
+        let audio_primed = eng.max_fed_audio_pts - audio_base >= PRIME_AUDIO_NS;
+        if audio_feed_throttled(
+            fp,
+            eng.prime_play,
+            rebuffer_hold,
+            audio_primed,
+            lead_in,
+            pres,
+            eng.max_fed_video_pts,
+            eng.seek_base_pts,
+        ) {
             break;
         }
-        let starved = lane_starved(eng.prime_play, eng.max_fed_audio_pts, eng.seek_base_pts, PRIME_AUDIO_NS, pres);
+        let starved = lane_starved(
+            eng.prime_play,
+            eng.max_fed_audio_pts,
+            audio_base,
+            PRIME_AUDIO_NS,
+            pres,
+        );
         if slice.spent(fed, starved, hooks.feed_clock_us) {
             break;
         }
@@ -2359,6 +2483,49 @@ mod audio_stale_ahead_tests {
         let far = VIDEO + 11_000_000_000;
         assert!(!audio_stale_ahead(far, true, VIDEO, false), "the late-starting track's own start");
         assert!(!audio_stale_ahead(far, false, 0, false), "nothing to measure against before video is accepted");
+    }
+
+    #[test]
+    fn audio_feed_throttled_bounds_prime_lead_without_blocking_lead_in() {
+        let seek_base = 6_600_000_000;
+        let fed_video = 42_000_000_000;
+
+        assert!(
+            !audio_feed_throttled(fed_video + AUDIO_SLACK_NS, true, true, true, false, seek_base, fed_video, seek_base),
+            "rebuffer hold allows audio up to AUDIO_SLACK_NS past accepted video once primed"
+        );
+        assert!(
+            audio_feed_throttled(fed_video + AUDIO_SLACK_NS + 1, true, true, true, false, seek_base, fed_video, seek_base),
+            "rebuffer hold stops feeding audio more than AUDIO_SLACK_NS past accepted video once audio has primed"
+        );
+        assert!(
+            !audio_feed_throttled(fed_video + AUDIO_SLACK_NS + 2_000_000_000, true, true, false, false, seek_base, fed_video, seek_base),
+            "rebuffer hold must not withhold audio before audio meets decoder prime across a splice gap"
+        );
+        assert!(
+            !audio_feed_throttled(fed_video + 5_500_000_000, true, false, true, false, seek_base, fed_video, seek_base),
+            "initial and seek primes remain exempt for backpressured progressive/MKV queues"
+        );
+        assert!(
+            !audio_feed_throttled(fed_video + 35_000_000_000, true, true, true, true, seek_base, fed_video, seek_base),
+            "lead-in stays exempt so late-starting audio tracks can open the pipeline"
+        );
+        assert!(
+            audio_feed_throttled(seek_base + AUDIO_SLACK_NS + 1, true, true, true, false, seek_base, 0, seek_base),
+            "seek_base_pts floors the anchor before video advances past it"
+        );
+
+        let pres = 10_000_000_000;
+        assert!(!audio_feed_throttled(pres + MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS, false, false, true, false, pres, fed_video, seek_base));
+        assert!(audio_feed_throttled(pres + MAX_FEED_AHEAD_NS + AUDIO_SLACK_NS + 1, false, false, true, false, pres, fed_video, seek_base));
+        assert!(!audio_feed_throttled(pres + 50_000_000_000, false, false, true, false, PRES_NONE, fed_video, seek_base));
+    }
+
+    #[test]
+    fn audio_prime_base_anchors_on_late_audio_start_or_seek_base() {
+        assert_eq!(audio_prime_base_pts(None, 0), 0);
+        assert_eq!(audio_prime_base_pts(Some(4_928_000_000), 0), 4_928_000_000);
+        assert_eq!(audio_prime_base_pts(Some(0), 6_600_000_000), 6_600_000_000);
     }
 }
 

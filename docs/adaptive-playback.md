@@ -482,7 +482,7 @@ identifies completion time. For an ordinary active response, the worker still ac
 coefficient-free physical boundary `B = 0`, observed either by the main thread's internal clock
 hold or by actual playhead consumption of the fetch-start reserve.
 
-The main thread reaches that hold by two observations of one physical fact, because the
+The main thread reaches that hold by three observations of one physical fact, because the
 content-time arithmetic cannot reach zero on this pipeline. The first is an exact `B = 0`: the
 demuxed tail has been presented. The second is the presentation clock going silent. The native
 position callback runs at a measured 5 Hz (`vtick=5 vgap=201ms`); when acquisition stops, the
@@ -490,14 +490,18 @@ last fed access units cannot be presented until the ones behind them arrive, so 
 stops with the playhead parked a few hundred milliseconds short of the demuxed tail and that
 remnant never moves again. Five silent periods, with a remaining reserve no larger than the
 silence that has already outlasted it, is therefore the same `B = 0` measured where it is
-observable. The inequality is one-sided: a stream still holding seconds of reserve keeps playing
-through a late callback. Deliberate stoppages — user Pause, the internal hold itself, a stage
-below `Playing`, a seek — restart the observation instead of accumulating into it, so neither a
-long Pause nor an existing hold can be read as a stall. The earlier `B < R_o` exception
-applies only to the floor candidate selected by that completed-bag proof; it is not a prefix-rate
-projection. At the ladder floor the only useful response continues; above it the still-incomplete
-larger object may be abandoned so recovery can fetch a smaller one. An already held recovery clock
-arms no second abort loop. In every case network, demux and feeding remain active.
+observable. The third is `ClockDebt` (`DebtParams::SEGMENTED_HLS`, `k = 50‰`, `h = 201 ms`),
+which steps whenever content reserve falls to or below `HLS_DEBT_RESERVE_GATE_MS` (`PRIME_NS + 2 × 201 ms = 1 102 ms`)
+outside an active ABR trial/candidate, catching slow-motion starvation early and carrying
+`pre_pause_debt_us` onto the live recovery runway. The inequality is one-sided: a stream still
+holding seconds of reserve keeps playing through a late callback. Deliberate stoppages — user
+Pause, the internal hold itself, a stage below `Playing`, a seek — restart the observation
+instead of accumulating into it, so neither a long Pause nor an existing hold can be read as a
+stall. The earlier `B < R_o` exception applies only to the floor candidate selected by that
+completed-bag proof; it is not a prefix-rate projection. At the ladder floor the only useful
+response continues; above it the still-incomplete larger object may be abandoned so recovery can
+fetch a smaller one. An already held recovery clock arms no second abort loop. In every case
+network, demux and feeding remain active.
 
 Runtime resume does not use the historical `R_s` at all. An automatic rebuffer hold starts a fresh
 ordered recovery epoch. For complete active-rung acquisitions after that pause,
@@ -514,15 +518,31 @@ new completed segment beside an old debt. Candidate media is not credited as rec
 after a rung commit the epoch restarts and the next ordinary acquisition describes the encoder
 that will sustain playback.
 
-Automatic rebuffer resume requires all of:
+Automatic rebuffer resume requires `!paused`, accepted `Play`, and one of:
 
-- Starfish accepted its ordinary decoder prime;
-- at least one complete segment landed in the current recovery epoch;
-- `P <= 0` — the epoch has repaid all acquisition time with at least as much media;
-- the whole already-playable pipeline (Starfish plus demuxed AU queues) covers `H` on every
-  expected A/V lane;
-- the user transport is not paused;
-- Starfish accepted `Play`.
+- normal recovery completion: Starfish accepted its ordinary decoder prime (`decoder_ready`), at
+  least one complete segment landed in the current recovery epoch (`completed > 0`), `P <= 0` — the
+  epoch has repaid all acquisition time with at least as much media — and the whole
+  already-playable pipeline (Starfish plus demuxed AU queues) covers `effective_runway_us` on
+  every expected A/V lane. On a live playlist, an independent 64-sample circular
+  [`ArrivalDrawdown`] (`W_pub`) tracks Lindley peak drawdown across on-edge publication intervals
+  (`new > 0` following an empty poll, with `EXT-X-TARGETDURATION` as permanent floor and
+  `+ 1 × LIVE_POLL` quantization margin; download-bound catch-ups, pauses, and full-queue parks
+  invalidate the anchor). [`ArrivalDrawdown`] partitions the 64-sample ring into Lindley excursions
+  (`L = 0` or `reset_before`) and detrends open sub-realtime (`< 1×`) excursions
+  (`total_demand > total_supply`) while preserving `max(floor, max_dt)` so consecutive upstream
+  outages never compound linearly across cycles. The live hold floor is
+  `W_pub + PRIME_NS + pre_pause_debt_us`, combined with download conservation via
+  `max(dl_runway_us, live_floor_us)` without entering download debt `P`. If a high-bitrate live burst
+  fills the 10 MiB video queue before reaching that runway, `try_prime` lazily grants
+  `PRE_AUDIO_VIDEO_HEADROOM` (+24 MiB -> 34 MiB ceiling), logs any hard-ceiling release, and calls
+  `aq_release_headroom` once `Play` commits;
+- hard AU queue byte-cap park (`queue_parked`, once lazy video headroom is exhausted): requires
+  `decoder_ready` and bypasses the epoch certificate (`completed > 0`, `P <= 0`, and
+  `effective_runway_us`), because a demuxer parked in `aq_push` cannot finish another segment until
+  `Play` drains the queue;
+- producer end-of-stream (`aq_producer_done`): bypasses both `decoder_ready` and the epoch
+  certificate so reaching EOS below decoder prime cannot deadlock a hold.
 
 The epoch is discarded after successful `Play`; old slow acquisitions cannot raise a later
 runtime floor. `R_s` remains only a retrospective fresh-Load/seek certificate and ABR diagnostic. A
@@ -738,9 +758,9 @@ abr: exploration target=... buf=... runway=... budget=...
 abr: committed Up|Down to ...
 abr: tx Up|Down ... outcome=... decided=... control=... media=... \
     candidate_acq=... candidate_bytes=... candidate_dur=...
-hls: auto-rebuffer pause buf=... trial_reserve=... runway=... silent=...
+hls: auto-rebuffer pause buf=... trial_reserve=... runway=... silent=... debt=... S=... live_w=...
 primed: v=... a=... runway=... -> Play
-primed: v=... a=... recovery_n=... debt=... runway=... -> Play
+primed: v=... a=... recovery_n=... debt=... runway=... live_w=... [reason=queue_ceiling vq=... short=...] -> Play
 abr: mode chose=... why=... scale=... win[...] lose[...]
 abr: Original probe ... complete=... left=... verdict=...
 ```

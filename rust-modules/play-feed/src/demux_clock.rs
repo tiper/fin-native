@@ -433,7 +433,10 @@ impl DemuxMedia for FeedDemuxMedia {
             DemuxEffect::AudioExpected(expected) => FEED_SHARED.hls_audio_expected.store(expected, Ordering::Release),
             DemuxEffect::PrimeRunwayMax(runway_ms) => { FEED_SHARED.hls_prime_runway_ms.fetch_max(runway_ms, Ordering::AcqRel); }
             DemuxEffect::PrimeRunway(runway_ms) => FEED_SHARED.hls_prime_runway_ms.store(runway_ms, Ordering::Release),
-            DemuxEffect::RecoverySegment { total_us, duration } => FEED_SHARED.observe_hls_recovery(total_us, duration),
+            DemuxEffect::LiveDrawdownUs(drawdown_us) => FEED_SHARED.hls_live_drawdown_us.store(drawdown_us, Ordering::Release),
+            DemuxEffect::RecoverySegment { total_us, duration } => {
+                FEED_SHARED.observe_hls_recovery(total_us, duration);
+            }
         });
         // Old container strings may own large allocations. Release them after
         // both the track slot and native retirement barrier have been unlocked.

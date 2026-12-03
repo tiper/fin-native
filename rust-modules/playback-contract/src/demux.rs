@@ -196,6 +196,7 @@ pub enum DemuxEffect {
     /// The adaptive controller's prime runway (ms), replacing the published one: a completed round or a
     /// committed trial. [`Self::PrimeRunwayMax`] only raises it.
     PrimeRunway(i64),
+    LiveDrawdownUs(u64),
     RecoverySegment { total_us: u64, duration: Duration },
 }
 

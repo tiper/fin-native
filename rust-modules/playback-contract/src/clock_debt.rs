@@ -1,6 +1,9 @@
-//! **Clock debt**: the pure value step that says a direct-play (progressive Original) stream's native
-//! clock is no longer keeping up with the wall, so the Feed should hold it and show Buffering instead
-//! of playing in slow motion and then catching up by dropping frames.
+//! **Clock debt**: the pure value step that says a stream's native clock is no longer keeping up
+//! with the wall, so the Feed should hold it and show Buffering instead of playing in slow motion
+//! and then catching up by dropping frames. Shared by progressive Original
+//! (`DebtParams::PROGRESSIVE`, [`ClockDebt::step`], gated by video queue bytes `<= 1 MiB`) and
+//! segmented HLS / Live TV (`DebtParams::SEGMENTED_HLS`, [`ClockDebt::step_with_gate`], gated by
+//! content-time reserve `<= HLS_DEBT_RESERVE_GATE_MS`).
 //!
 //! The controlled quantity is the debt: the sum over wall time of `wall advance - position advance`
 //! of the native position callback. A stream whose link delivers less than the file needs plays in
@@ -13,12 +16,15 @@
 //!
 //! It is a value step of the same kind as the abr estimators, not an Event/Effect machine: a sample
 //! goes in, the next state comes out, and it reads no clock, no queue and no global (the caller
-//! supplies the callback's wall ms, its position, the app video queue's bytes and whether the clock
-//! may be judged at all, all as data). A step that is ineligible, whose gap since the previous sample
-//! exceeds [`DEBT_STALE_GAP_MS`], or whose video queue holds more than the gate, resets `S` and the
-//! debt since the reset to zero: a clock that went silent is the dead-link arm's job (the silence
-//! observation, `play-feed`'s `native_clock_stopped`), and a queue that still holds media is not
-//! starved, so the debt is only ever counted while the queue is empty. After an ineligible sample,
+//! supplies the callback's wall ms, its position, the reserve-sufficiency gate — derived from app
+//! video queue bytes via `step` or content-time reserve via `step_with_gate` — and whether the
+//! clock may be judged at all, all as data). A step that is ineligible, whose gap since the
+//! previous sample exceeds [`DEBT_STALE_GAP_MS`], or whose caller-supplied reserve is sufficient
+//! (`video_queue_bytes > gate_bytes` or `reserve_sufficient`), resets `S` and the debt since the
+//! reset to zero: a clock that went silent is the dead-link arm's job (the silence observation,
+//! `play-feed`'s `native_clock_stopped`), and a stream still holding reserve above its gate is not
+//! starved, so debt is only ever accumulated once reserve drops to or below the gate. After an
+//! ineligible sample,
 //! or a reset to [`ClockDebt::Ineligible`], the clock is not judged again until its position has
 //! moved [`DEBT_SETTLE_NS`] past where it restarted: a clock starting runs behind the wall while the
 //! pipeline spins up, and that is not starvation.
@@ -56,6 +62,13 @@ impl DebtParams {
     /// 1 MiB gate gave no false hold on a healthy 1080p or 4K file and fired within a second of the
     /// queue running dry on a starved one, at about 3.6 frames dropped per resume.
     pub const PROGRESSIVE: DebtParams = DebtParams { k_permille: 50, h_us: 100_000, gate_bytes: 1 << 20 };
+
+    /// Segmented HLS / Live TV clock-debt parameters: same 5% drift allowance (`k = 50‰`), with
+    /// threshold `h = 201 ms` (one measured 5 Hz native position callback period) so a single
+    /// jittered callback (`s_1 = 190.95 ms < 201 ms`) never false-fires while two consecutive
+    /// stalled callbacks (`402 ms`, `s_2 = 381.9 ms >= 201 ms`) over a depleted reserve fire cleanly.
+    /// Gated by content-time reserve (`step_with_gate`) rather than byte count (`gate_bytes = 0`).
+    pub const SEGMENTED_HLS: DebtParams = DebtParams { k_permille: 50, h_us: 201_000, gate_bytes: 0 };
 }
 
 /// What the caller observed at one native position callback.
@@ -90,21 +103,35 @@ pub enum ClockDebt {
 impl ClockDebt {
     /// The next state after one sample.
     pub fn step(self, p: &DebtParams, s: DebtSample) -> ClockDebt {
-        if !s.eligible {
+        self.step_with_gate(p, s.wall_ms, s.pos_ns, s.video_queue_bytes > p.gate_bytes, s.eligible)
+    }
+
+    /// The next state after one sample, parameterized directly by `reserve_sufficient` so both
+    /// progressive streams (queue bytes > gate) and segmented HLS streams (content-time reserve
+    /// above gate) share the exact same Page CUSUM step.
+    pub fn step_with_gate(
+        self,
+        p: &DebtParams,
+        wall_ms: u32,
+        pos_ns: i64,
+        reserve_sufficient: bool,
+        eligible: bool,
+    ) -> ClockDebt {
+        if !eligible {
             return ClockDebt::Ineligible;
         }
-        let start = ClockDebt::Watching { wall_ms: s.wall_ms, pos_ns: s.pos_ns, s_us: 0, debt_since_reset_us: 0 };
+        let start = ClockDebt::Watching { wall_ms, pos_ns, s_us: 0, debt_since_reset_us: 0 };
         match self {
-            ClockDebt::Ineligible => ClockDebt::Settling { origin_ns: s.pos_ns },
+            ClockDebt::Ineligible => ClockDebt::Settling { origin_ns: pos_ns },
             // A position behind the restart restarts the settle from there.
-            ClockDebt::Settling { origin_ns } if s.pos_ns - origin_ns < DEBT_SETTLE_NS => {
-                ClockDebt::Settling { origin_ns: origin_ns.min(s.pos_ns) }
+            ClockDebt::Settling { origin_ns } if pos_ns - origin_ns < DEBT_SETTLE_NS => {
+                ClockDebt::Settling { origin_ns: origin_ns.min(pos_ns) }
             }
             ClockDebt::Settling { .. } => start,
-            _ if s.video_queue_bytes > p.gate_bytes => start,
+            _ if reserve_sufficient => start,
             ClockDebt::Fired { .. } => self,
-            ClockDebt::Watching { wall_ms, pos_ns, s_us, debt_since_reset_us } => {
-                let dt_ms = s.wall_ms.wrapping_sub(wall_ms) as i32;
+            ClockDebt::Watching { wall_ms: prev_wall_ms, pos_ns: prev_pos_ns, s_us, debt_since_reset_us } => {
+                let dt_ms = wall_ms.wrapping_sub(prev_wall_ms) as i32;
                 if dt_ms == 0 {
                     return self; // the same callback seen twice: nothing elapsed
                 }
@@ -112,13 +139,13 @@ impl ClockDebt {
                     return start;
                 }
                 let dt_ms = i64::from(dt_ms);
-                let debt_us = dt_ms * 1_000 - (s.pos_ns - pos_ns) / 1_000;
+                let debt_us = dt_ms * 1_000 - (pos_ns - prev_pos_ns) / 1_000;
                 let s_us = (s_us + debt_us - p.k_permille * dt_ms).max(0);
                 let debt_since_reset_us = debt_since_reset_us + debt_us;
                 if s_us >= p.h_us {
                     ClockDebt::Fired { s_us, debt_since_reset_us }
                 } else {
-                    ClockDebt::Watching { wall_ms: s.wall_ms, pos_ns: s.pos_ns, s_us, debt_since_reset_us }
+                    ClockDebt::Watching { wall_ms, pos_ns, s_us, debt_since_reset_us }
                 }
             }
         }
@@ -316,5 +343,33 @@ mod tests {
         let caught = slow.step(&P, at(wall_ms + 200, pos_ns + 2_000_000_000));
         assert_eq!(caught.s_us(), 0, "S floors at zero (was {s_us})");
         assert!(caught.debt_since_reset_us() < 0);
+    }
+
+    #[test]
+    fn segmented_hls_debt_tolerates_single_frozen_tick_and_fires_on_second() {
+        let p = DebtParams::SEGMENTED_HLS;
+        assert_eq!(p, DebtParams { k_permille: 50, h_us: 201_000, gate_bytes: 0 });
+        let mut d = SETTLED.step_with_gate(&p, 1_000, S10, false, true);
+        assert!(matches!(d, ClockDebt::Watching { s_us: 0, .. }));
+
+        // One frozen 201 ms callback at depleted reserve: debt = 201 ms, k*dt = 10.05 ms -> S = 190.95 ms < 201 ms.
+        d = d.step_with_gate(&p, 1_201, S10, false, true);
+        assert!(!d.fired(), "single frozen 201 ms tick must not false-fire (s={}us)", d.s_us());
+        assert_eq!(d.s_us(), 190_950);
+
+        // If the freeze clears on the next tick, reserve_sufficient resets debt cleanly.
+        let recovered = d.step_with_gate(&p, 1_402, S10 + 402_000_000, true, true);
+        assert_eq!((recovered.s_us(), recovered.debt_since_reset_us()), (0, 0));
+
+        // Second consecutive frozen 201 ms tick while reserve stays depleted fires cleanly.
+        let fired = d.step_with_gate(&p, 1_402, S10, false, true);
+        assert_eq!(
+            fired,
+            ClockDebt::Fired { s_us: 381_900, debt_since_reset_us: 402_000 }
+        );
+        // Reserve becoming sufficient resets even a Fired state with zero queue bytes.
+        let cleared = fired.step_with_gate(&p, 1_603, S10 + 400_000_000, true, true);
+        assert!(!cleared.fired());
+        assert_eq!((cleared.s_us(), cleared.debt_since_reset_us()), (0, 0));
     }
 }

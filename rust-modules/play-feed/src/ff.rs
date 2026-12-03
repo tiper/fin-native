@@ -4354,13 +4354,13 @@ fn resolve_audio_stamps(stamps: &mut [AudioStamp], start_ns: i64) -> Result<usiz
         }
     }
     if stamps.iter().any(|stamp| stamp.raw_ns.is_none()) {
-        return Err("AAC timestamp hole has no duration anchor");
+        return Err(HLS_AAC_NO_ANCHOR);
     }
     if stamps
         .windows(2)
         .any(|pair| pair[1].raw_ns.expect("resolved") < pair[0].raw_ns.expect("resolved"))
     {
-        return Err("AAC timestamps move backwards");
+        return Err(HLS_AAC_BACKWARDS);
     }
     Ok(missing)
 }
@@ -4398,6 +4398,7 @@ pub struct HlsSegmentOutput {
     pub video_height: i32,
     pub video_tail_ns: i64,
     pub audio_tail_ns: Option<i64>,
+    pub video_pts_dropped: usize,
 }
 
 /// A body with a declared length is complete only after every declared byte reached AVIO.  FFmpeg
@@ -4594,7 +4595,7 @@ pub unsafe fn hls_demux_segment(
         )
     });
     if vi < 0 {
-        return Err(HlsExit::Failed("HLS segment has no video stream"));
+        return Err(HlsExit::Failed(HLS_MISSING_VIDEO_STREAM));
     }
     let vst = *streams.add(vi as usize);
     let vcp = stream_codecpar(vst);
@@ -4636,6 +4637,7 @@ pub unsafe fn hls_demux_segment(
     }
     let mut aubuf = Vec::with_capacity(4 * 1024 * 1024);
     let mut video_packets = 0usize;
+    let mut video_pts_dropped = 0usize;
     let mut audio_packets = 0usize;
     let mut audio_stamps = Vec::new();
     let mut first_au_at = None;
@@ -4664,7 +4666,14 @@ pub unsafe fn hls_demux_segment(
         if si == vi {
             let Some(raw_pts) = pts_ns_opt(input.pkt, vst) else {
                 av_packet_unref(input.pkt);
-                return Err(HlsExit::Failed("HLS video packet has no timestamp"));
+                if live {
+                    video_pts_dropped += 1;
+                    // Bound loss within one cut with the splice policy's count backstop.
+                    if video_pts_dropped < usize::from(LIVE_START_SKIP_MAX_SEGMENTS) {
+                        continue;
+                    }
+                }
+                return Err(HlsExit::Failed(HLS_VIDEO_NO_TIMESTAMP));
             };
             let is_key = ts_h264_access_unit(
                 std::slice::from_raw_parts((*input.pkt).data, (*input.pkt).size.max(0) as usize),
@@ -4772,13 +4781,20 @@ pub unsafe fn hls_demux_segment(
         return Err(HlsExit::Failed("segment body ended before Content-Length"));
     }
 
+    if video_pts_dropped > 0 {
+        plx_base::eventlog::log(&format!(
+            "hls: video-no-pts segment={} dropped={}",
+            segment.sequence, video_pts_dropped,
+        ));
+    }
     if video_packets == 0 {
         if live_cut_start.as_ref().is_some_and(|start| !start.primed()) {
             return Err(HlsExit::Failed(HLS_MISSING_IDR));
         }
-        return Err(HlsExit::Failed(
-            "HLS segment produced no video access units",
-        ));
+        return Err(HlsExit::Failed(HLS_NO_VIDEO_AUS));
+    }
+    if video_pts_dropped > video_packets {
+        return Err(HlsExit::Failed(HLS_VIDEO_NO_TIMESTAMP));
     }
     let (synthesized_audio, mut audio_tail_ns) = stamp_segment_audio(&mut audio_stamps,
         first_video_raw_ns.filter(|_| live), clock, &mut aus).map_err(HlsExit::Failed)?;
@@ -4839,6 +4855,7 @@ pub unsafe fn hls_demux_segment(
         video_height,
         video_tail_ns,
         audio_tail_ns,
+        video_pts_dropped,
     })
 }
 
@@ -4847,7 +4864,8 @@ fn hls_feed_segment(
     aq: *mut AuQueue,
     aqa: *mut AuQueue,
     session: &mut dyn DemuxSession,
-) -> Result<(), HlsExit> {
+    first_audio_published: &mut bool,
+) -> Result<bool, HlsExit> {
     session.media().publish(DemuxEffect::AudioExpected(output.transfer.audio_expected));
     // Close the race with the main-thread pump: before the first AU can satisfy the decoder prime,
     // publish how long this acquisition actually cost.  The pump then requires at least that much
@@ -4864,8 +4882,16 @@ fn hls_feed_segment(
     // first video AU is accepted by the active queue; a rejected candidate and a failed first push
     // must remain invisible to the video-plane actuator.
     let mut raster_published = false;
+    let mut parked = false;
     for au in &output.aus {
         let queue = if au.es == 1 { aq } else { aqa };
+        if crate::aq::aq_would_park(queue) {
+            parked = true;
+        }
+        if au.es == 2 && !*first_audio_published {
+            session.media().publish(DemuxEffect::FirstAudioPts(au.pts_ns));
+            *first_audio_published = true;
+        }
         if crate::aq::aq_push(
             queue,
             au.data.as_ptr(),
@@ -4890,7 +4916,7 @@ fn hls_feed_segment(
             session.media().publish(DemuxEffect::AudioTailNs(au.pts_ns));
         }
     }
-    Ok(())
+    Ok(parked)
 }
 
 pub struct HlsCursor {
@@ -4928,8 +4954,29 @@ pub struct HlsCursor {
     /// ([`is_live_session_source`]). Every open, a reload included, starts
     /// [`LIVE_START_CUSHION_NS`] behind its edge; polled every [`LIVE_POLL`].
     pub live: bool,
-    /// Fresh opens may pass at most this many undecodable cuts before failing closed.
-    pub live_start_skips_left: u8,
+    /// Fresh opens may pass undecodable mid-GOP cuts within this bounded budget before failing closed.
+    pub live_start_skips: LiveStartSkipBudget,
+    /// Continuing live streams may skip isolated bad commercial/splice cuts within this bounded budget
+    /// (reset on every decoded segment).
+    pub live_splice_skips: LiveStartSkipBudget,
+    /// Up to half of [`LIVE_START_SKIP_DURATION`] / [`LIVE_START_SKIP_MAX_SEGMENTS`] of segments
+    /// immediately preceding `start_index` on an already-populated live playlist, sorted ascending so
+    /// `.pop()` walks backward to recover the enclosing IDR with zero live wait.
+    pub live_pre_cushion: Vec<crate::hls::Segment>,
+    /// Bounded 64-sample Lindley drawdown of live `.m3u8` publication intervals (independent of both
+    /// bitrate and segment download speed).
+    pub arrival_drawdown: plx_playback_contract::arrival_drawdown::ArrivalDrawdown,
+    /// Timestamp of the last on-edge live playlist growth (preceded by an empty poll). Invalidated
+    /// to `None` across download-bound catch-ups, pauses, and full-queue parks.
+    pub live_edge_growth_at: Option<std::time::Instant>,
+    /// Whether an empty playlist poll (`new == 0`) was observed since the last live playlist growth.
+    pub live_saw_empty_poll: bool,
+    /// When the current empty-poll stretch began for drawdown fallback after an invalidated anchor
+    /// (cleared across user pauses).
+    pub live_empty_since: Option<std::time::Instant>,
+    /// Cumulative native user-pause duration last seen from the observer; a change invalidates
+    /// `live_edge_growth_at` even if an entire Pause->Resume cycle ran while blocked.
+    pub live_seen_pause_elapsed: std::time::Duration,
     /// When the live playlist last stopped bringing segments: `None` while it grows. Until
     /// [`live_stall_limit`] has passed the same cursor keeps polling the same playlist (no reopen,
     /// no new session; the pump holds the clock on "Buffering" once the fed media runs out); past
@@ -4946,7 +4993,58 @@ const H264_IDR_WITHOUT_SPS: &str = "IDR has no in-band or cached SPS";
 const H264_IDR_WITHOUT_PPS: &str = "IDR has no in-band or cached PPS";
 const HLS_MISSING_RASTER: &str = "HLS segment has invalid video dimensions";
 const HLS_MISSING_IDR: &str = "HLS segment does not begin with an IDR";
-const LIVE_START_SKIP_SEGMENTS: u8 = 3;
+const HLS_MISSING_VIDEO_STREAM: &str = "HLS segment has no video stream";
+const HLS_VIDEO_NO_TIMESTAMP: &str = "HLS video packet has no timestamp";
+const HLS_NO_VIDEO_AUS: &str = "HLS segment produced no video access units";
+const HLS_AAC_NO_ANCHOR: &str = "AAC timestamp hole has no duration anchor";
+const HLS_AAC_BACKWARDS: &str = "AAC timestamps move backwards";
+/// Broadcast and IPTV H.264 live feeds commonly use 4–10 s GOPs. Bounding the live-start skip by
+/// skipped media duration (10 s) with a segment-count backstop (12, for sub-second cuts) lets
+/// long-GOP H.264/AAC channels direct-play instead of failing over to PMS transcoding after 3 cuts,
+/// while genuinely undecodable channels still fail closed.
+const LIVE_START_SKIP_DURATION: std::time::Duration = std::time::Duration::from_secs(10);
+const LIVE_START_SKIP_MAX_SEGMENTS: u8 = 12;
+
+/// Bounded live-start skip budget for undecodable mid-GOP cuts (no SPS/PPS or IDR).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveStartSkipBudget {
+    pub skipped_duration: std::time::Duration,
+    pub skipped_segments: u8,
+    pub active: bool,
+}
+
+impl LiveStartSkipBudget {
+    pub const fn for_live(live: bool) -> Self {
+        Self {
+            skipped_duration: std::time::Duration::ZERO,
+            skipped_segments: 0,
+            active: live,
+        }
+    }
+
+    pub fn try_skip(&mut self, duration: std::time::Duration) -> Option<bool> {
+        if !self.active
+            || self.skipped_segments >= LIVE_START_SKIP_MAX_SEGMENTS
+            || self.skipped_duration >= LIVE_START_SKIP_DURATION
+        {
+            return None;
+        }
+        let first = self.skipped_segments == 0;
+        self.skipped_segments = self.skipped_segments.saturating_add(1);
+        self.skipped_duration = self.skipped_duration.saturating_add(duration);
+        Some(first)
+    }
+
+    pub fn exhaust(&mut self) {
+        self.active = false;
+    }
+
+    /// Zero counts after a healthy segment while preserving whether live skipping is active.
+    pub fn reset(&mut self) {
+        self.skipped_segments = 0;
+        self.skipped_duration = std::time::Duration::ZERO;
+    }
+}
 /// The maintainer's webOS 4.5 run (PR #993): a Threadfin channel's playlist stopped growing at 4:19,
 /// with no end marker, and the reader re-read it every 500 ms for good while the picture froze and
 /// nothing told the viewer. The read fails instead. It is not a decode failure: the recording has
@@ -4991,6 +5089,55 @@ fn hls_failure_effects(why: &'static str, pushed_any: bool) -> impl Iterator<Ite
     let stalled = (why == HLS_LIVE_STALLED).then_some(DemuxEffect::LiveStalled);
     let flag = if pushed_any { DemuxEffect::IoFailed } else { DemuxEffect::FailFault(DemuxFault::HlsFailed) };
     stalled.into_iter().chain([flag])
+}
+
+/// Update `cursor.arrival_drawdown` from one live playlist refresh (`new_durations_us`).
+///
+/// Only growths preceded by an empty poll (`live_saw_empty_poll == true`) represent true
+/// upstream publication instants and set `live_edge_growth_at`. Download-bound catch-ups (`new > 0`
+/// with no preceding empty poll), viewer pauses, and full-queue parks invalidate `live_edge_growth_at`
+/// so a late client read never underestimates the next inter-publication period.
+fn observe_live_playlist_refresh(
+    cursor: &mut HlsCursor,
+    new_durations_us: &[u64],
+    now: std::time::Instant,
+    paused_or_elapsed_changed: bool,
+) -> bool {
+    cursor
+        .arrival_drawdown
+        .set_floor_us(cursor.target_duration_secs.saturating_mul(1_000_000));
+    if paused_or_elapsed_changed {
+        cursor.invalidate_live_publication_anchor();
+        cursor.live_empty_since = None;
+    }
+    if new_durations_us.is_empty() {
+        if !paused_or_elapsed_changed {
+            cursor.live_saw_empty_poll = true;
+            cursor.live_empty_since.get_or_insert(now);
+        }
+        return false;
+    }
+    if cursor.live_saw_empty_poll {
+        if let Some(prev) = cursor.live_edge_growth_at {
+            let dt_pub = u64::try_from(now.saturating_duration_since(prev).as_micros())
+                .unwrap_or(u64::MAX);
+            cursor
+                .arrival_drawdown
+                .observe_batch(dt_pub, new_durations_us, false);
+        } else if let Some(empty_since) = cursor.live_empty_since {
+            let empty_wait = u64::try_from(now.saturating_duration_since(empty_since).as_micros())
+                .unwrap_or(u64::MAX);
+            cursor
+                .arrival_drawdown
+                .observe_batch(empty_wait, new_durations_us, true);
+        }
+        cursor.live_edge_growth_at = Some(now);
+        cursor.live_saw_empty_poll = false;
+    } else {
+        cursor.live_edge_growth_at = None;
+    }
+    cursor.live_empty_since = None;
+    true
 }
 
 /// Whether a live playlist read that brought `new` segments has now been unchanged for longer than
@@ -5040,20 +5187,69 @@ impl LiveCutStart {
 }
 
 impl HlsCursor {
-    fn skip_live_start(&mut self, segment: &crate::hls::Segment, net: &HlsNet, error: HlsExit) -> bool {
-        let continuing = net.carry.as_ref().is_some_and(|carry|
-            carry.scope == carry_scope(segment) && carry.raster.0 > 0 && carry.raster.1 > 0);
-        if !self.live || self.live_start_skips_left == 0 || continuing
-            || !matches!(error, HlsExit::Failed(HLS_MISSING_RASTER | HLS_MISSING_IDR
+    pub(crate) fn invalidate_live_publication_anchor(&mut self) {
+        self.live_edge_growth_at = None;
+        self.live_saw_empty_poll = false;
+        self.live_empty_since = None;
+    }
+
+    pub(crate) fn live_drawdown_with_poll_margin_us(&self) -> u64 {
+        if !self.live {
+            return 0;
+        }
+        let poll_us =
+            u64::try_from(playlist_poll(true, self.target_duration_secs).as_micros())
+                .unwrap_or(u64::MAX);
+        self.arrival_drawdown.peak_with_poll_margin_us(poll_us)
+    }
+
+    fn skip_live_start(&mut self, segment: &crate::hls::Segment, net: &HlsNet, error: &HlsExit) -> bool {
+        if !self.live || is_continuing_carry(net, segment)
+            || !matches!(*error, HlsExit::Failed(HLS_MISSING_RASTER | HLS_MISSING_IDR
                 | H264_IDR_WITHOUT_SPS | H264_IDR_WITHOUT_PPS)) {
             return false;
         }
-        if self.live_start_skips_left == LIVE_START_SKIP_SEGMENTS {
+        let Some(first) = self.live_start_skips.try_skip(segment.duration) else {
+            return false;
+        };
+        if first {
             plx_base::eventlog::log("hls: live start skips undecodable cuts until an SPS/IDR segment (bounded)");
         }
-        self.live_start_skips_left -= 1;
         true
     }
+
+    fn skip_live_splice(&mut self, segment: &crate::hls::Segment, net: &HlsNet, error: &HlsExit) -> bool {
+        if !self.live || !is_continuing_carry(net, segment) {
+            return false;
+        }
+        let HlsExit::Failed(reason) = *error else {
+            return false;
+        };
+        if !matches!(
+            reason,
+            HLS_NO_VIDEO_AUS
+                | HLS_MISSING_VIDEO_STREAM
+                | HLS_VIDEO_NO_TIMESTAMP
+                | HLS_AAC_BACKWARDS
+                | HLS_AAC_NO_ANCHOR
+        ) {
+            return false;
+        }
+        if self.live_splice_skips.try_skip(segment.duration).is_none() {
+            return false;
+        }
+        plx_base::eventlog::log(&format!(
+            "hls: live splice skipped bad cut seg={} ({reason})",
+            segment.sequence
+        ));
+        true
+    }
+}
+
+fn is_continuing_carry(net: &HlsNet, segment: &crate::hls::Segment) -> bool {
+    net.carry.as_ref().is_some_and(|carry| {
+        carry.scope == carry_scope(segment) && carry.raster.0 > 0 && carry.raster.1 > 0
+    })
 }
 
 /// How far behind a live recording's edge playback starts. Measured on the TV 2026-10-21: started
@@ -5120,6 +5316,7 @@ struct HlsRoundPort<'a> {
     timeline: &'a mut crate::hls::SegmentTimeline,
     prefetched: &'a mut Option<ActiveMedia>,
     session: &'a mut dyn DemuxSession,
+    first_audio_published: &'a mut bool,
     aq: *mut AuQueue,
     aqa: *mut AuQueue,
     publication_gate: AqPublicationPort,
@@ -5324,7 +5521,7 @@ impl HlsRoundPort<'_> {
             return FeedObservation::Failed { trial, failure: FeedFailure::Protocol };
         }
         for (output, _, _) in &self.staged {
-            if let Err(error) = hls_feed_segment(output, self.aq, self.aqa, self.session) {
+            if let Err(error) = hls_feed_segment(output, self.aq, self.aqa, self.session, self.first_audio_published) {
                 return FeedObservation::Failed { trial, failure: hls_feed_failure(error) };
             }
         }
@@ -5442,7 +5639,14 @@ pub fn hls_cursor_open(
             target_duration_secs: 1,
             start_applied: false,
             live: true,
-            live_start_skips_left: LIVE_START_SKIP_SEGMENTS,
+            live_start_skips: LiveStartSkipBudget::for_live(true),
+            live_splice_skips: LiveStartSkipBudget::for_live(true),
+            live_pre_cushion: Vec::new(),
+            arrival_drawdown: plx_playback_contract::arrival_drawdown::ArrivalDrawdown::new(),
+            live_edge_growth_at: None,
+            live_saw_empty_poll: false,
+            live_empty_since: None,
+            live_seen_pause_elapsed: std::time::Duration::ZERO,
             live_unchanged_since: None,
             live_held_next: 0,
         });
@@ -5455,13 +5659,14 @@ pub fn hls_cursor_open(
         "hls: master one-variant bandwidth={} fetch_ms={master_ms}",
         master.variant.bandwidth
     ));
+    let live = is_live_session_source(path);
     Ok(HlsCursor {
         publishes_duration,
         declared_bps: master.variant.bandwidth,
         auth,
         media: master.variant.resource,
         // A live session's conversion has no end either: its tracker's memory is bounded too.
-        tracker: if is_live_session_source(path) {
+        tracker: if live {
             crate::hls::MediaTracker::live()
         } else {
             crate::hls::MediaTracker::default()
@@ -5470,8 +5675,15 @@ pub fn hls_cursor_open(
         ended: false,
         target_duration_secs: 1,
         start_applied: false,
-        live: is_live_session_source(path),
-        live_start_skips_left: if is_live_session_source(path) { LIVE_START_SKIP_SEGMENTS } else { 0 },
+        live,
+        live_start_skips: LiveStartSkipBudget::for_live(live),
+        live_splice_skips: LiveStartSkipBudget::for_live(live),
+        live_pre_cushion: Vec::new(),
+        arrival_drawdown: plx_playback_contract::arrival_drawdown::ArrivalDrawdown::new(),
+        live_edge_growth_at: None,
+        live_saw_empty_poll: false,
+        live_empty_since: None,
+        live_seen_pause_elapsed: std::time::Duration::ZERO,
         live_unchanged_since: None,
         live_held_next: 0,
     })
@@ -5558,6 +5770,30 @@ fn hls_cursor_next(
                             .media_sequence
                             .saturating_add(media.segments.len() as u64)
                     });
+                if cursor.live {
+                    // Retain up to half of the startup skip budget immediately before
+                    // `first_sequence` in ascending order so `.pop()` walks backward to recover
+                    // the enclosing IDR with zero live wait while leaving >= half the budget for
+                    // forward skips.
+                    let half_duration = LIVE_START_SKIP_DURATION / 2;
+                    let half_segments = usize::from(LIVE_START_SKIP_MAX_SEGMENTS) / 2;
+                    let mut kept_duration = std::time::Duration::ZERO;
+                    let mut pre_cushion = Vec::new();
+                    for segment in refresh
+                        .new_segments
+                        .iter()
+                        .filter(|segment| segment.sequence < first_sequence)
+                        .rev()
+                    {
+                        if pre_cushion.len() >= half_segments || kept_duration >= half_duration {
+                            break;
+                        }
+                        kept_duration = kept_duration.saturating_add(segment.duration);
+                        pre_cushion.push(segment.clone());
+                    }
+                    pre_cushion.reverse();
+                    cursor.live_pre_cushion = pre_cushion;
+                }
                 let before = refresh.new_segments.len();
                 refresh
                     .new_segments
@@ -5573,14 +5809,45 @@ fn hls_cursor_next(
                 refresh.end_list
             ));
             let new = refresh.new_segments.len();
+            let new_durations_us: Vec<u64> = if cursor.live && !refresh.end_list {
+                refresh
+                    .new_segments
+                    .iter()
+                    .map(|segment| {
+                        u64::try_from(segment.duration.as_micros()).unwrap_or(u64::MAX)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             cursor.pending.extend(refresh.new_segments);
             cursor.ended = refresh.end_list;
-            if cursor.live && !cursor.ended && live_playlist_stalled(&mut cursor.live_unchanged_since,
-                new, std::time::Instant::now(), live_stall_limit(cursor.target_duration_secs)) {
-                plx_base::eventlog::log(&format!(
-                    "hls: live playlist unchanged for {}s with no end marker; giving up the read",
-                    live_stall_limit(cursor.target_duration_secs).as_secs()));
-                return Err(HlsExit::Failed(HLS_LIVE_STALLED));
+            if cursor.live && !cursor.ended {
+                let now = std::time::Instant::now();
+                let paused_or_elapsed_changed = {
+                    let is_paused = net.observer.paused() == Some(true);
+                    let clock_elapsed = net
+                        .observer
+                        .pause_clock()
+                        .map(|clock| clock.elapsed)
+                        .unwrap_or(cursor.live_seen_pause_elapsed);
+                    let changed = clock_elapsed != cursor.live_seen_pause_elapsed;
+                    cursor.live_seen_pause_elapsed = clock_elapsed;
+                    is_paused || changed
+                };
+                let _ = observe_live_playlist_refresh(
+                    cursor,
+                    &new_durations_us,
+                    now,
+                    paused_or_elapsed_changed,
+                );
+                if live_playlist_stalled(&mut cursor.live_unchanged_since,
+                    new, now, live_stall_limit(cursor.target_duration_secs)) {
+                    plx_base::eventlog::log(&format!(
+                        "hls: live playlist unchanged for {}s with no end marker; giving up the read",
+                        live_stall_limit(cursor.target_duration_secs).as_secs()));
+                    return Err(HlsExit::Failed(HLS_LIVE_STALLED));
+                }
             }
         }
         if cursor.pending.is_empty() && !cursor.ended {
@@ -5850,6 +6117,7 @@ pub fn hls_stall_abort_outcome(
             video_height: 0,
             video_tail_ns: -1,
             audio_tail_ns: None,
+            video_pts_dropped: 0,
         },
         clock,
         true,
@@ -5977,7 +6245,7 @@ type ActiveMedia = (
 /// The physical read shared by adaptive and fixed HLS. It leaves an aborted
 /// object on the cursor and returns its censored transfer without feeding it.
 fn hls_read_active(
-    cursor: &mut HlsCursor, net: &mut HlsNet, timeline: crate::hls::SegmentTimeline,
+    cursor: &mut HlsCursor, net: &mut HlsNet, timeline: &mut crate::hls::SegmentTimeline,
     prefetched: &mut Option<ActiveMedia>, aq: *mut AuQueue, acodec: &str,
     at_floor: Option<bool>,
 ) -> Result<Option<ActiveMedia>, HlsExit> {
@@ -5988,7 +6256,7 @@ fn hls_read_active(
 }
 
 fn hls_read_active_with<F>(
-    cursor: &mut HlsCursor, net: &mut HlsNet, timeline: crate::hls::SegmentTimeline,
+    cursor: &mut HlsCursor, net: &mut HlsNet, timeline: &mut crate::hls::SegmentTimeline,
     prefetched: &mut Option<ActiveMedia>, aq: *mut AuQueue, at_floor: Option<bool>,
     mut demux: F,
 ) -> Result<Option<ActiveMedia>, HlsExit>
@@ -5996,7 +6264,20 @@ where F: FnMut(&crate::hls::Segment, &crate::hls::InheritedAuth,
     &mut crate::hls::SegmentClock, &mut HlsNet, SegmentAcquisition)
     -> Result<HlsSegmentOutput, HlsExit>,
 {
-    if let Some(round) = prefetched.take() { return Ok(Some(round)); }
+    if let Some(round) = prefetched.take() {
+        if !round.3 {
+            if round.1.video_pts_dropped == 0 {
+                cursor.live_splice_skips.reset();
+            } else if cursor.live
+                && is_continuing_carry(net, &round.0)
+                && cursor.live_splice_skips.try_skip(round.0.duration).is_none()
+            {
+                return Err(HlsExit::Failed(HLS_VIDEO_NO_TIMESTAMP));
+            }
+        }
+        return Ok(Some(round));
+    }
+    let mut deferred_after_backtrack: Vec<crate::hls::Segment> = Vec::new();
     loop {
         let Some(segment) = hls_cursor_next(cursor, aq, net, None)? else { return Ok(None); };
         let mut clock = timeline.begin(segment.duration)
@@ -6007,10 +6288,47 @@ where F: FnMut(&crate::hls::Segment, &crate::hls::InheritedAuth,
             .map(|guard| guard.reserve_ms_at_start).unwrap_or(-1);
         match demux(&segment, &cursor.auth, &mut clock, net, acquisition) {
             Ok(output) => {
-                cursor.live_start_skips_left = 0;
+                if !deferred_after_backtrack.is_empty() {
+                    plx_base::eventlog::log(&format!(
+                        "hls: live start anchored backward onto seg={} with {} deferred cut(s)",
+                        segment.sequence,
+                        deferred_after_backtrack.len(),
+                    ));
+                    for deferred in deferred_after_backtrack {
+                        cursor.pending.push_front(deferred);
+                    }
+                } else if cursor.live_start_skips.active && cursor.live_start_skips.skipped_segments > 0 {
+                    plx_base::eventlog::log(&format!(
+                        "hls: live start primed after skipping {} undecodable cut(s) ({}ms)",
+                        cursor.live_start_skips.skipped_segments,
+                        cursor.live_start_skips.skipped_duration.as_millis(),
+                    ));
+                }
+                cursor.live_pre_cushion.clear();
+                cursor.live_start_skips.exhaust();
+                if output.video_pts_dropped == 0 {
+                    cursor.live_splice_skips.reset();
+                } else if cursor.live
+                    && is_continuing_carry(net, &segment)
+                    && cursor.live_splice_skips.try_skip(segment.duration).is_none()
+                {
+                    return Err(HlsExit::Failed(HLS_VIDEO_NO_TIMESTAMP));
+                }
                 return Ok(Some((segment, output, clock, false)));
             }
-            Err(error) if cursor.skip_live_start(&segment, net, error) => continue,
+            Err(error) if cursor.skip_live_start(&segment, net, &error) => {
+                if let Some(prev) = cursor.live_pre_cushion.pop() {
+                    deferred_after_backtrack.push(segment);
+                    cursor.pending.push_front(prev);
+                } else {
+                    deferred_after_backtrack.clear();
+                }
+                continue;
+            }
+            Err(error) if cursor.skip_live_splice(&segment, net, &error) => {
+                timeline.commit(clock);
+                continue;
+            }
             Err(HlsExit::StallAbort(transfer)) => return Ok(Some(hls_stall_abort_outcome(
                 segment, clock, transfer, stall_reserve_ms, cursor,
             ))),
@@ -6031,7 +6349,7 @@ impl HlsRoundPort<'_> {
                     return Err(HlsExit::Failed("adaptive active round read repeated"));
                 }
                 let Some(media) = hls_read_active(
-                    self.cursor, self.net, *self.timeline, self.prefetched,
+                    self.cursor, self.net, self.timeline, self.prefetched,
                     self.aq, self.acodec, at_floor,
                 )? else { return Ok(ActiveObservation::Ended { round }); };
                 let acquisition = hls_acquisition(&media.1, media.0.duration, self.cursor.declared_bps);
@@ -6045,9 +6363,18 @@ impl HlsRoundPort<'_> {
                     return Err(HlsExit::Failed("adaptive active feed without read"));
                 };
                 if !output.aus.is_empty() {
-                    hls_feed_segment(output, self.aq, self.aqa, self.session)?;
+                    if self.cursor.live {
+                        self.session.media().publish(DemuxEffect::LiveDrawdownUs(
+                            self.cursor.live_drawdown_with_poll_margin_us(),
+                        ));
+                    }
+                    let parked = hls_feed_segment(output, self.aq, self.aqa, self.session, self.first_audio_published)?;
+                    if parked && self.cursor.live {
+                        self.cursor.invalidate_live_publication_anchor();
+                    }
                     self.session.media().publish(DemuxEffect::RecoverySegment {
-                        total_us: output.transfer.total_us, duration: segment.duration,
+                        total_us: output.transfer.total_us,
+                        duration: segment.duration,
                     });
                     self.timeline.commit(*clock);
                 }
@@ -6132,17 +6459,27 @@ fn hls_demux(
     // estimate by the exact cumulative interval.
     session.clock_mut().begin_pause_lane(PauseLane::Hls);
     let mut prefetched: Option<ActiveMedia> = None;
+    let mut first_audio_published = false;
 
     loop {
         let Some(adaptive_session) = adaptive.as_mut() else {
             let Some((segment, output, clock, fetch_abandoned)) = hls_read_active(
-                &mut cursor, &mut net, timeline, &mut prefetched, aq, acodec, None,
+                &mut cursor, &mut net, &mut timeline, &mut prefetched, aq, acodec, None,
             )? else { break; };
             let delivered = !output.aus.is_empty();
             if delivered {
-                hls_feed_segment(&output, aq, aqa, session)?;
+                if cursor.live {
+                    session.media().publish(DemuxEffect::LiveDrawdownUs(
+                        cursor.live_drawdown_with_poll_margin_us(),
+                    ));
+                }
+                let parked = hls_feed_segment(&output, aq, aqa, session, &mut first_audio_published)?;
+                if parked && cursor.live {
+                    cursor.invalidate_live_publication_anchor();
+                }
                 session.media().publish(DemuxEffect::RecoverySegment {
-                    total_us: output.transfer.total_us, duration: segment.duration,
+                    total_us: output.transfer.total_us,
+                    duration: segment.duration,
                 });
                 timeline.commit(clock);
             }
@@ -6165,6 +6502,7 @@ fn hls_demux(
             round: None, trial: None, origin,
             cursor: &mut cursor, timeline: &mut timeline,
             prefetched: &mut prefetched, session,
+            first_audio_published: &mut first_audio_published,
             aq, aqa, publication_gate: AqPublicationPort(aq),
             net: &mut net, acodec, current: None, reserve: None,
             source: None, candidate: None, segment: None,

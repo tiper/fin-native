@@ -1257,6 +1257,8 @@ mod prime_livelock_tests {
                 flushed: false,
             presentation_rearm_pending: false,
             progressive_hold: plx_play_feed::feed_state::ProgressiveHoldWatch::default(),
+            hls_debt: plx_play_feed::feed_state::ProgressiveHoldWatch::default(),
+            hls_video_headroom_granted: false,
             max_fed_video_pts: 0,
             max_fed_audio_pts: 0,
             audio_start_fp: None,
@@ -2108,6 +2110,347 @@ mod prime_livelock_tests {
     #[test]
     fn a_resume_prime_whose_runway_exceeds_the_queue_capacity_still_plays() {
         assert_viewer_resume_primes(14_754, 10_800_000_000);
+    }
+
+    #[test]
+    fn an_hls_rebuffer_hold_releases_when_the_queue_parks_before_runway_is_reached() {
+        let _serial = plx_base::testlock::serial();
+        struct Restore {
+            runway: i64,
+            live_drawdown: u64,
+            rebuffering: bool,
+            video_tail: i64,
+            audio_tail: i64,
+            audio_expected: bool,
+            pts_shift: i64,
+            seeking: bool,
+            paused: bool,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                FEED_SHARED.hls_prime_runway_ms.store(self.runway, Ordering::Relaxed);
+                FEED_SHARED.hls_live_drawdown_us.store(self.live_drawdown, Ordering::Relaxed);
+                FEED_SHARED.hls_rebuffering.store(self.rebuffering, Ordering::Relaxed);
+                FEED_SHARED.hls_video_tail_ns.store(self.video_tail, Ordering::Relaxed);
+                FEED_SHARED.hls_audio_tail_ns.store(self.audio_tail, Ordering::Relaxed);
+                FEED_SHARED.hls_audio_expected.store(self.audio_expected, Ordering::Relaxed);
+                FEED_SHARED.pts_shift.store(self.pts_shift, Ordering::Relaxed);
+                FEED_SHARED.seeking.store(self.seeking, Ordering::Relaxed);
+                FEED_TX.paused.store(self.paused, Ordering::Relaxed);
+                FEED_SHARED.finish_hls_recovery();
+                plx_play_feed::ffi_host::force_clocksink_for_test(false);
+            }
+        }
+        plx_play_feed::ffi_host::force_clocksink_for_test(true);
+        let _restore = Restore {
+            runway: FEED_SHARED.hls_prime_runway_ms.swap(12_000, Ordering::Relaxed),
+            live_drawdown: FEED_SHARED.hls_live_drawdown_us.swap(12_000_000, Ordering::Relaxed),
+            rebuffering: FEED_SHARED.hls_rebuffering.swap(true, Ordering::Relaxed),
+            video_tail: FEED_SHARED.hls_video_tail_ns.swap(4_000_000_000, Ordering::Relaxed),
+            audio_tail: FEED_SHARED.hls_audio_tail_ns.swap(4_000_000_000, Ordering::Relaxed),
+            audio_expected: FEED_SHARED.hls_audio_expected.swap(true, Ordering::Relaxed),
+            pts_shift: FEED_SHARED.pts_shift.swap(0, Ordering::Relaxed),
+            seeking: FEED_SHARED.seeking.swap(false, Ordering::Relaxed),
+            paused: FEED_TX.paused.swap(false, Ordering::Relaxed),
+        };
+
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut eng = engine_after_reload();
+        eng.max_fed_video_pts = PRIME_NS;
+        eng.max_fed_audio_pts = PRIME_AUDIO_NS;
+        FEED_SHARED.begin_hls_recovery();
+        FEED_SHARED.observe_hls_recovery(96_000, std::time::Duration::from_secs(2));
+
+        // With 4 s playable and queue not full, the 12.7 s live drawdown floor keeps the hold armed.
+        try_prime(&mt, &mut eng);
+        assert!(eng.prime_play, "must hold below 12.7 s runway while queue has headroom");
+
+        // Reaching the 10 MiB base video cap grants PRE_AUDIO_VIDEO_HEADROOM (10 MiB -> 34 MiB)
+        // instead of releasing prematurely at a low reserve.
+        let vq = plx_play_feed::aq::queue_ptr(&mut eng.aq_video);
+        let base_cap = plx_play_feed::feed_state::AQ_VIDEO_BYTES as usize;
+        let fill = vec![0u8; base_cap + 1];
+        assert_eq!(plx_play_feed::aq::aq_push(vq, fill.as_ptr(), fill.len() as std::os::raw::c_int, 4_000_000_000, 1, 1), 0);
+        assert!(plx_play_feed::aq::aq_would_park(vq), "base 10 MiB queue is full");
+
+        try_prime(&mt, &mut eng);
+        assert!(eng.prime_play, "lazy video headroom keeps hold armed so more segments can arrive");
+        assert!(eng.hls_video_headroom_granted);
+        assert_eq!(
+            plx_play_feed::aq::aq_cap(vq),
+            plx_play_feed::feed_state::AQ_VIDEO_BYTES + plx_play_feed::ff_test_support::PRE_AUDIO_VIDEO_HEADROOM
+        );
+        assert!(!plx_play_feed::aq::aq_would_park(vq));
+
+        // Once the 34 MiB ceiling itself fills, the demuxer is parked and Play releases without deadlock,
+        // releasing headroom smoothly back on drain.
+        let ceiling_fill = vec![0u8; plx_play_feed::ff_test_support::PRE_AUDIO_VIDEO_HEADROOM as usize];
+        assert_eq!(plx_play_feed::aq::aq_push(vq, ceiling_fill.as_ptr(), ceiling_fill.len() as std::os::raw::c_int, 5_000_000_000, 0, 1), 0);
+        assert!(plx_play_feed::aq::aq_would_park(vq), "queue must be at the 34 MiB hard ceiling");
+
+        try_prime(&mt, &mut eng);
+        assert!(!eng.prime_play, "hard 34 MiB ceiling must release an HLS rebuffer hold instead of deadlocking");
+        assert!(!eng.hls_video_headroom_granted);
+        assert!(!FEED_SHARED.hls_rebuffering.load(Ordering::Relaxed));
+        // Releasing headroom never lifts max_bytes above the ceiling and walks it down as pops drain.
+        assert_eq!(
+            plx_play_feed::aq::aq_cap(vq),
+            plx_play_feed::feed_state::AQ_VIDEO_BYTES + plx_play_feed::ff_test_support::PRE_AUDIO_VIDEO_HEADROOM
+        );
+        let n = plx_play_feed::aq::aq_pop(vq, std::ptr::null_mut());
+        assert!(!n.is_null());
+        unsafe { libc::free(n as *mut std::ffi::c_void) };
+        let n = plx_play_feed::aq::aq_pop(vq, std::ptr::null_mut());
+        assert!(!n.is_null());
+        unsafe { libc::free(n as *mut std::ffi::c_void) };
+        assert_eq!(plx_play_feed::aq::aq_cap(vq), plx_play_feed::feed_state::AQ_VIDEO_BYTES);
+    }
+
+    #[test]
+    fn an_hls_rebuffer_hold_releases_lazy_video_headroom_when_runway_closes() {
+        let _serial = plx_base::testlock::serial();
+        struct Restore {
+            runway: i64,
+            live_drawdown: u64,
+            rebuffering: bool,
+            video_tail: i64,
+            audio_tail: i64,
+            audio_expected: bool,
+            pts_shift: i64,
+            seeking: bool,
+            paused: bool,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                FEED_SHARED.hls_prime_runway_ms.store(self.runway, Ordering::Relaxed);
+                FEED_SHARED.hls_live_drawdown_us.store(self.live_drawdown, Ordering::Relaxed);
+                FEED_SHARED.hls_rebuffering.store(self.rebuffering, Ordering::Relaxed);
+                FEED_SHARED.hls_video_tail_ns.store(self.video_tail, Ordering::Relaxed);
+                FEED_SHARED.hls_audio_tail_ns.store(self.audio_tail, Ordering::Relaxed);
+                FEED_SHARED.hls_audio_expected.store(self.audio_expected, Ordering::Relaxed);
+                FEED_SHARED.pts_shift.store(self.pts_shift, Ordering::Relaxed);
+                FEED_SHARED.seeking.store(self.seeking, Ordering::Relaxed);
+                FEED_TX.paused.store(self.paused, Ordering::Relaxed);
+                FEED_SHARED.finish_hls_recovery();
+                plx_play_feed::ffi_host::force_clocksink_for_test(false);
+            }
+        }
+        plx_play_feed::ffi_host::force_clocksink_for_test(true);
+        let _restore = Restore {
+            runway: FEED_SHARED.hls_prime_runway_ms.swap(12_000, Ordering::Relaxed),
+            live_drawdown: FEED_SHARED.hls_live_drawdown_us.swap(12_000_000, Ordering::Relaxed),
+            rebuffering: FEED_SHARED.hls_rebuffering.swap(true, Ordering::Relaxed),
+            video_tail: FEED_SHARED.hls_video_tail_ns.swap(5_000_000_000, Ordering::Relaxed),
+            audio_tail: FEED_SHARED.hls_audio_tail_ns.swap(13_000_000_000, Ordering::Relaxed),
+            audio_expected: FEED_SHARED.hls_audio_expected.swap(true, Ordering::Relaxed),
+            pts_shift: FEED_SHARED.pts_shift.swap(0, Ordering::Relaxed),
+            seeking: FEED_SHARED.seeking.swap(false, Ordering::Relaxed),
+            paused: FEED_TX.paused.swap(false, Ordering::Relaxed),
+        };
+
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut eng = engine_after_reload();
+        eng.max_fed_video_pts = PRIME_NS;
+        eng.max_fed_audio_pts = PRIME_AUDIO_NS;
+        FEED_SHARED.begin_hls_recovery();
+        FEED_SHARED.observe_hls_recovery(96_000, std::time::Duration::from_secs(2));
+
+        let vq = plx_play_feed::aq::queue_ptr(&mut eng.aq_video);
+        let fill = vec![0u8; plx_play_feed::feed_state::AQ_VIDEO_BYTES as usize + 1];
+        assert_eq!(plx_play_feed::aq::aq_push(vq, fill.as_ptr(), fill.len() as std::os::raw::c_int, 5_000_000_000, 1, 1), 0);
+        try_prime(&mt, &mut eng);
+        assert!(eng.hls_video_headroom_granted);
+        assert!(eng.prime_play);
+
+        // Next high-bitrate segments arrive inside the 34 MiB grant and cross the 12.7 s runway.
+        FEED_SHARED.hls_video_tail_ns.store(13_000_000_000, Ordering::Relaxed);
+        try_prime(&mt, &mut eng);
+        assert!(!eng.prime_play);
+        assert!(!eng.hls_video_headroom_granted, "Play must release headroom back down on drain");
+        assert_eq!(plx_play_feed::aq::aq_cap(vq), plx_play_feed::aq::aq_bytes(vq));
+    }
+
+    #[test]
+    fn rebuffer_hold_caps_audio_feed_lead_when_video_sink_is_full() {
+        let _serial = plx_base::testlock::serial();
+        struct Restore {
+            runway: i64,
+            live_drawdown: u64,
+            rebuffering: bool,
+            video_tail: i64,
+            audio_tail: i64,
+            audio_expected: bool,
+            pts_shift: i64,
+            pres_fed: i64,
+            first_audio: i64,
+            seek_to: i64,
+            seeking: bool,
+            paused: bool,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                FEED_SHARED.hls_prime_runway_ms.store(self.runway, Ordering::Relaxed);
+                FEED_SHARED.hls_live_drawdown_us.store(self.live_drawdown, Ordering::Relaxed);
+                FEED_SHARED.hls_rebuffering.store(self.rebuffering, Ordering::Relaxed);
+                FEED_SHARED.hls_video_tail_ns.store(self.video_tail, Ordering::Relaxed);
+                FEED_SHARED.hls_audio_tail_ns.store(self.audio_tail, Ordering::Relaxed);
+                FEED_SHARED.hls_audio_expected.store(self.audio_expected, Ordering::Relaxed);
+                FEED_SHARED.pts_shift.store(self.pts_shift, Ordering::Relaxed);
+                FEED_SHARED.pres_fed.store(self.pres_fed, Ordering::Relaxed);
+                FEED_SHARED.first_audio_pts.store(self.first_audio, Ordering::Relaxed);
+                FEED_SHARED.seek_to_ns.store(self.seek_to, Ordering::Relaxed);
+                FEED_SHARED.seeking.store(self.seeking, Ordering::Relaxed);
+                FEED_TX.paused.store(self.paused, Ordering::Relaxed);
+                FEED_SHARED.finish_hls_recovery();
+                plx_play_feed::ffi_host::force_clocksink_for_test(false);
+            }
+        }
+        plx_play_feed::ffi_host::force_clocksink_for_test(true);
+        let _restore = Restore {
+            runway: FEED_SHARED.hls_prime_runway_ms.swap(100_000, Ordering::Relaxed),
+            live_drawdown: FEED_SHARED.hls_live_drawdown_us.swap(100_000_000, Ordering::Relaxed),
+            rebuffering: FEED_SHARED.hls_rebuffering.swap(true, Ordering::Relaxed),
+            video_tail: FEED_SHARED.hls_video_tail_ns.swap(50_000_000_000, Ordering::Relaxed),
+            audio_tail: FEED_SHARED.hls_audio_tail_ns.swap(50_000_000_000, Ordering::Relaxed),
+            audio_expected: FEED_SHARED.hls_audio_expected.swap(true, Ordering::Relaxed),
+            pts_shift: FEED_SHARED.pts_shift.swap(0, Ordering::Relaxed),
+            pres_fed: FEED_SHARED.pres_fed.swap(6_600_000_000, Ordering::Relaxed),
+            first_audio: FEED_SHARED.first_audio_pts.swap(i64::MIN, Ordering::Relaxed),
+            seek_to: FEED_SHARED.seek_to_ns.swap(-1, Ordering::Relaxed),
+            seeking: FEED_SHARED.seeking.swap(false, Ordering::Relaxed),
+            paused: FEED_TX.paused.swap(false, Ordering::Relaxed),
+        };
+
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut eng = engine_after_reload();
+        eng.seek_base_pts = 6_600_000_000;
+        eng.max_fed_video_pts = 42_000_000_000;
+        eng.max_fed_audio_pts = 42_000_000_000;
+        eng.audio_start_fp = Some(0);
+        eng.prime_play = true;
+        FEED_SHARED.begin_hls_recovery();
+        FEED_SHARED.observe_hls_recovery(96_000, std::time::Duration::from_secs(2));
+
+        let qa = plx_play_feed::aq::queue_ptr(&mut eng.aq_audio);
+        let au = [0u8; 64];
+        for i in 1..=400 {
+            let pts = 42_000_000_000 + i * 20_000_000;
+            assert_eq!(
+                plx_play_feed::aq::aq_push(qa, au.as_ptr(), au.len() as std::os::raw::c_int, pts, 1, 2),
+                0
+            );
+        }
+
+        for _ in 0..8 {
+            feed_both_lanes(&mt, &mut eng);
+        }
+
+        assert!(eng.prime_play, "hold stays armed below the 100.7 s runway");
+        assert!(
+            eng.max_fed_audio_pts <= 42_000_000_000 + AUDIO_SLACK_NS,
+            "audio must stay capped within AUDIO_SLACK_NS past accepted video during a prime hold, got {}ns",
+            eng.max_fed_audio_pts
+        );
+        assert!(
+            plx_play_feed::aq::aq_bytes(qa) > 0 && eng.pending_audio.is_some(),
+            "excess audio must wait in aq_audio rather than being dropped or flooding Starfish"
+        );
+    }
+
+    #[test]
+    fn rebuffer_hold_does_not_deadlock_when_audio_gap_exceeds_slack_past_full_video_sink() {
+        let _serial = plx_base::testlock::serial();
+        struct Restore {
+            runway: i64,
+            live_drawdown: u64,
+            rebuffering: bool,
+            video_tail: i64,
+            audio_tail: i64,
+            audio_expected: bool,
+            pts_shift: i64,
+            pres_fed: i64,
+            first_audio: i64,
+            seek_to: i64,
+            seeking: bool,
+            paused: bool,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                FEED_SHARED.hls_prime_runway_ms.store(self.runway, Ordering::Relaxed);
+                FEED_SHARED.hls_live_drawdown_us.store(self.live_drawdown, Ordering::Relaxed);
+                FEED_SHARED.hls_rebuffering.store(self.rebuffering, Ordering::Relaxed);
+                FEED_SHARED.hls_video_tail_ns.store(self.video_tail, Ordering::Relaxed);
+                FEED_SHARED.hls_audio_tail_ns.store(self.audio_tail, Ordering::Relaxed);
+                FEED_SHARED.hls_audio_expected.store(self.audio_expected, Ordering::Relaxed);
+                FEED_SHARED.pts_shift.store(self.pts_shift, Ordering::Relaxed);
+                FEED_SHARED.pres_fed.store(self.pres_fed, Ordering::Relaxed);
+                FEED_SHARED.first_audio_pts.store(self.first_audio, Ordering::Relaxed);
+                FEED_SHARED.seek_to_ns.store(self.seek_to, Ordering::Relaxed);
+                FEED_SHARED.seeking.store(self.seeking, Ordering::Relaxed);
+                FEED_TX.paused.store(self.paused, Ordering::Relaxed);
+                FEED_SHARED.finish_hls_recovery();
+                FEED_SHARED.reset_hls_clock_for_test();
+                plx_play_feed::ffi_host::force_clocksink_for_test(false);
+            }
+        }
+        plx_play_feed::ffi_host::force_clocksink_for_test(true);
+        FEED_SHARED.reset_hls_clock_for_test();
+        let _restore = Restore {
+            runway: FEED_SHARED.hls_prime_runway_ms.swap(2_700, Ordering::Relaxed),
+            live_drawdown: FEED_SHARED.hls_live_drawdown_us.swap(2_000_000, Ordering::Relaxed),
+            rebuffering: FEED_SHARED.hls_rebuffering.swap(true, Ordering::Relaxed),
+            video_tail: FEED_SHARED.hls_video_tail_ns.swap(50_000_000_000, Ordering::Relaxed),
+            audio_tail: FEED_SHARED.hls_audio_tail_ns.swap(50_000_000_000, Ordering::Relaxed),
+            audio_expected: FEED_SHARED.hls_audio_expected.swap(true, Ordering::Relaxed),
+            pts_shift: FEED_SHARED.pts_shift.swap(0, Ordering::Relaxed),
+            pres_fed: FEED_SHARED.pres_fed.swap(41_000_000_000, Ordering::Relaxed),
+            first_audio: FEED_SHARED.first_audio_pts.swap(i64::MIN, Ordering::Relaxed),
+            seek_to: FEED_SHARED.seek_to_ns.swap(-1, Ordering::Relaxed),
+            seeking: FEED_SHARED.seeking.swap(false, Ordering::Relaxed),
+            paused: FEED_TX.paused.swap(false, Ordering::Relaxed),
+        };
+
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut eng = engine_after_reload();
+        // Video sink is full/stopped at 42 s (`accepted_vbuf = 1.0 s >= PRIME_NS`), audio was
+        // starved at 41 s (`accepted_abuf = 0 < PRIME_AUDIO_NS`), and a live splice creates a 4 s
+        // audio gap starting at 46 s (`> AUDIO_SLACK_NS = 2 s` past accepted video).
+        eng.seek_base_pts = 41_000_000_000;
+        eng.max_fed_video_pts = 42_000_000_000;
+        eng.max_fed_audio_pts = 41_000_000_000;
+        eng.audio_start_fp = Some(0);
+        eng.prime_play = true;
+        FEED_SHARED.begin_hls_recovery();
+        FEED_SHARED.observe_hls_recovery(96_000, std::time::Duration::from_secs(6));
+
+        let qa = plx_play_feed::aq::queue_ptr(&mut eng.aq_audio);
+        let au = [0u8; 64];
+        for i in 0..100 {
+            let pts = 46_000_000_000 + i * 20_000_000;
+            assert_eq!(
+                plx_play_feed::aq::aq_push(qa, au.as_ptr(), au.len() as std::os::raw::c_int, pts, 1, 2),
+                0
+            );
+        }
+
+        feed_both_lanes(&mt, &mut eng);
+        assert!(
+            eng.max_fed_audio_pts >= eng.seek_base_pts + PRIME_AUDIO_NS,
+            "audio must feed past the splice gap to satisfy PRIME_AUDIO_NS, got {}ns",
+            eng.max_fed_audio_pts
+        );
+        assert!(
+            eng.max_fed_audio_pts <= 46_000_000_000,
+            "excess post-prime audio past AUDIO_SLACK_NS must stay held while video is capped, got {}ns",
+            eng.max_fed_audio_pts
+        );
+        assert!(
+            plx_play_feed::aq::aq_bytes(qa) > 0 && eng.pending_audio.is_some(),
+            "excess audio past AUDIO_SLACK_NS remains queued during hold"
+        );
+
+        try_prime(&mt, &mut eng);
+        assert!(!eng.prime_play, "rebuffer hold must release cleanly to Play without deadlocking");
     }
 
     fn assert_viewer_resume_primes(runway_ms: i64, playable_ns: i64) {
@@ -5010,6 +5353,63 @@ mod late_audio_start_tests {
         assert_eq!(eng.max_fed_audio_pts, 0, "stale audio must not reach the sink");
         assert_eq!(eng.audio_start_fp, None);
         assert!(eng.audio_stale_dropped > 0, "the drops are counted, for the log line that reports them");
+    }
+
+    #[test]
+    fn late_audio_hls_start_primes_real_audio_and_keeps_feeding_after_play() {
+        let _serial = plx_base::testlock::serial();
+        let _restore = arm();
+        const FIRST_AUDIO_NS: i64 = 4_928_000_000;
+        const CH2000_A_STEP_NS: i64 = 21_000_000;
+
+        let mut eng = super::prime_livelock_tests::engine_after_reload();
+        eng.seek_base_pts = 0;
+        eng.max_fed_video_pts = 5_132_000_000;
+        eng.prime_play = true;
+        FEED_SHARED.first_audio_pts.store(FIRST_AUDIO_NS, Ordering::Relaxed);
+
+        let qa = &mut **eng.aq_audio.as_mut().unwrap() as *mut plx_play_feed::aq::AuQueue;
+        let au = [0u8; 64];
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+
+        // First two late audio AUs (42 ms of audio) must NOT satisfy PRIME_AUDIO_NS (300 ms).
+        for i in 0..2 {
+            let pts = FIRST_AUDIO_NS + i * CH2000_A_STEP_NS;
+            assert_eq!(plx_play_feed::aq::aq_push(qa, au.as_ptr(), au.len() as c_int, pts, 1, 2), 0);
+        }
+        feed_both_lanes(&mt, &mut eng);
+        assert!(
+            eng.prime_play,
+            "Play must NOT fire after only 2 late audio AUs (42 ms); max_fed_audio_pts={}ns",
+            eng.max_fed_audio_pts
+        );
+
+        // Once >= PRIME_AUDIO_NS of real audio arrives past first_audio_pts, Play fires.
+        for i in 2..100 {
+            let pts = FIRST_AUDIO_NS + i * CH2000_A_STEP_NS;
+            assert_eq!(plx_play_feed::aq::aq_push(qa, au.as_ptr(), au.len() as c_int, pts, 1, 2), 0);
+        }
+        feed_both_lanes(&mt, &mut eng);
+        assert!(
+            !eng.prime_play,
+            "Play must fire once >= PRIME_AUDIO_NS of real audio past audio_start_fp is accepted"
+        );
+        assert!(
+            eng.max_fed_audio_pts >= FIRST_AUDIO_NS + PRIME_AUDIO_NS,
+            "at least PRIME_AUDIO_NS past audio_start_fp accepted at Play, got {}ns",
+            eng.max_fed_audio_pts
+        );
+
+        // With pres_fed = 0 while Starfish awaits audio lead-in, post-Play ticks must still feed
+        // the AUDIO_LEAD_IN_NS lead-in rather than stalling at 4.949 s.
+        for _ in 0..4 {
+            feed_both_lanes(&mt, &mut eng);
+        }
+        assert!(
+            eng.max_fed_audio_pts >= FIRST_AUDIO_NS + 1_500_000_000,
+            "lead-in must keep feeding after Play with pres_fed=0, got {}ns",
+            eng.max_fed_audio_pts
+        );
     }
 }
 
