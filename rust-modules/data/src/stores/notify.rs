@@ -237,6 +237,9 @@ pub struct NotifyOut {
     pub library: Vec<NotifyLibrary>,
     /// `(server, epoch)` for every server whose [`NotifyStore::resync_epoch`] moved this pump.
     pub resynced: Vec<(ServerId, u32)>,
+    /// Servers whose library entry in `library` is a change this client made and the server confirmed (a
+    /// delete the viewer asked for): it is one change, not a feed to wait out, so its refreshes are not held.
+    pub confirmed: Vec<ServerId>,
 }
 
 /// A server's finished movie and show creates and deletes (never empty).
