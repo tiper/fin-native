@@ -26,7 +26,7 @@ pub(super) struct DeleteUi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::tests::{HostFixture, tick, with_cx};
+    use super::super::tests::{HostFixture, step_ev, tick, with_cx};
     use plx_machine::machine::{InputEvent, InstanceId, MachineId, PressId, Source, Tick};
 
     fn question() -> DeleteUi {
@@ -131,11 +131,6 @@ mod tests {
         assert!(menu.deletion.request.is_none());
     }
 
-    /// **The confirmation names its answers.** While the sheet is up its two answers are the page's
-    /// only elements and they are `alert.cancel` / `alert.delete` — the shared `AlertAnswers`
-    /// projection every other `DecisionAlert` host answers from — so the destructive path is
-    /// pressable by name, not only by its raw element number. The waiting and error cards offer ONE
-    /// answer, so they advertise no Delete slot, and the menu's own rows answer again once it closes.
     /// **The alert stands in front of the lifted card, and the card stays.** A tile's menu keeps its
     /// card whole and lifted above the dim; the delete alert is drawn after that lift
     /// (`Screen::draw_over_opener`) for both its steps, so the card neither covers its text nor
@@ -148,11 +143,7 @@ mod tests {
         let alpha = |menu: &ItemMenuScreen| Screen::<HostFixture>::opener_alpha(menu);
         let whole = alpha(&menu);
         assert!(!over(&menu), "the rows are drawn in the menu's own pass");
-        menu.deletion.request = Some(MediaDeleteRequest { sid: plx_plex::plex::ServerId::UNSET,
-            rk: "42".into(), kind: 0, show_rk: String::new(), profile: 7,
-            key: plx_plex::plex::ClientKey { instance: 1, token: 2, grant: 3 } });
-        menu.deletion.title = "Disposable movie".into();
-        menu.deletion.open();
+        menu.deletion = question();
         assert!(over(&menu), "the confirmation is drawn above the lifted card");
         assert_eq!(alpha(&menu), whole, "the card stays as the menu left it under the confirmation");
         menu.deletion.fail(DeleteResult::Forbidden);
@@ -169,37 +160,27 @@ mod tests {
     fn cancel_drains_the_hero_menu_with_the_alert() {
         let _guard = plx_base::testlock::serial();
         let mut menu = ItemMenuScreen::new(EntryId(7), hero_arg(Vec::new()));
-        let step = |menu: &mut ItemMenuScreen, ev: &ScreenEvent<HostFixture>| with_cx(|cx| {
-            let mut out = Vec::new();
-            let mut present = plx_machine::present::Present::new();
-            let mut fx = Effects::new(&mut out, MachineId::Instance(InstanceId(8)), &mut present);
-            <ItemMenuScreen as Machine<HostFixture>>::step(menu, ev, cx, &mut fx);
-        });
         let dim = |menu: &ItemMenuScreen| {
             let scrim = Screen::<HostFixture>::scrim(menu);
             scrim.alpha * scrim.ramp.unwrap_or(1.0)
         };
         let alpha = |menu: &ItemMenuScreen| Screen::<HostFixture>::opener_alpha(menu);
         let handed = |menu: &ItemMenuScreen| Screen::<HostFixture>::handed_back(menu);
-        step(&mut menu, &ScreenEvent::Mount);
+        step_ev(&mut menu, &ScreenEvent::Mount);
         let mut ms = 0;
         tick(&mut menu, &mut ms, 90);
         assert_eq!(alpha(&menu), 0.0, "the glass stands over its button");
         let standing = dim(&menu);
         assert!(standing > 0.0);
-        menu.deletion.request = Some(MediaDeleteRequest { sid: plx_plex::plex::ServerId::UNSET,
-            rk: "42".into(), kind: 0, show_rk: String::new(), profile: 7,
-            key: plx_plex::plex::ClientKey { instance: 1, token: 2, grant: 3 } });
-        menu.deletion.title = "Disposable movie".into();
-        menu.deletion.open();
+        menu.deletion = question();
         tick(&mut menu, &mut ms, 60);
         assert!(menu.deletion.alert.settled());
         assert_eq!(alpha(&menu), 1.0, "the button is whole under the alert, as a card is");
         assert!((dim(&menu) - standing).abs() < 1e-6, "the menu's dim stands under the alert");
         // Cancel: the alert fades and the surface is dismissed (the dispatcher delivers `Closing`).
-        step(&mut menu, &ScreenEvent::PressCommit(PressId(0)));
+        step_ev(&mut menu, &ScreenEvent::PressCommit(PressId(0)));
         assert!(menu.deletion.visible() && !menu.deletion.alert.is_open());
-        step(&mut menu, &ScreenEvent::Closing);
+        step_ev(&mut menu, &ScreenEvent::Closing);
         let mut gone = None;
         for frame in 0..120 {
             tick(&mut menu, &mut ms, 1);
@@ -215,6 +196,11 @@ mod tests {
         assert_eq!(alpha(&menu), 1.0);
     }
 
+    /// **The confirmation names its answers.** While the sheet is up its two answers are the page's
+    /// only elements and they are `alert.cancel` / `alert.delete` — the shared `AlertAnswers`
+    /// projection every other `DecisionAlert` host answers from — so the destructive path is
+    /// pressable by name, not only by its raw element number. The waiting and error cards offer ONE
+    /// answer, so they advertise no Delete slot, and the menu's own rows answer again once it closes.
     #[test]
     fn the_confirmation_names_its_answers_and_the_rows_return_when_it_closes() {
         use plx_ui::fixture::FixtureMeasure;
@@ -384,7 +370,9 @@ impl DeleteUi {
         }
         if !self.visible() { return false; }
         match ev {
-            ScreenEvent::Tick(tick) => self.alert.update(tick.dt()),
+            // The menu's own life goes on under the alert: its tick and its close.
+            ScreenEvent::Tick(tick) => { self.alert.update(tick.dt()); return false; }
+            ScreenEvent::Closing => return false,
             ScreenEvent::FocusMoved { to, .. } => self.alert.set_choice(if to.elem == DELETE { Choice::Destructive } else { Choice::Cancel }),
             ScreenEvent::Input(input) if matches!(input.kind, InputKind::Key { key: Key::Back, edge: Edge::Down, .. }) => {
                 self.alert.dismiss(); fx.push(Fx::Nav(NavOp::Dismiss(entry)));

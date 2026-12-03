@@ -1836,14 +1836,12 @@ where
             Some((key?, self.nav.entry(entry)?.inst.as_ref()?.id))
         });
         self.input.validate_lift(lift_target);
-        // A press on a SURFACE's control (the delete alert's Cancel) springs inside that surface: its
-        // motion is the surface's, never the page's. Read as page motion, the spring-back ran on under the
-        // closing surface and `popover::host_refresh` re-drew the frozen host live on every frame of the
-        // close, flipping it between the live page and a fresh capture (the flicker at Cancel).
-        let surface_press = self.input.dip_owner.is_some_and(|k| self.nav.is_surface(k.entry));
-        let press_scope = surface_press.then(plx_machine::motion::report::MotionScope::open);
-        let press_events = self.input.tick(tick.ms, tick.dt());
-        drop(press_scope);
+        // A press on a surface's control springs in that surface: its motion is the surface's, not the page's.
+        let press_events = {
+            let _own = self.input.dip_owner.is_some_and(|k| self.nav.is_surface(k.entry))
+                .then(crate::popover::own_motion);
+            self.input.tick(tick.ms, tick.dt())
+        };
         for pe in press_events {
             let (delivery, owner) = match pe {
                 PressEvent::Hold(id, owner, key) => (Delivery::Press { id, key, held: true }, owner),
@@ -2753,20 +2751,14 @@ where
                 // (`SURFACE_TEXT_HOLD_MAX_MS`), so the ramp's first frame draws only cached text.
                 let held = s.motion.held();
                 let painter = if held { Painter::recording() } else { Painter::root() };
-                let mut f = DrawFrame::with_navigation(&surface_cx, painter, navigation);
-                f.page_alpha = s.motion.appear;
-                f.entry_floor = s.motion.floor();
-                f.underlay = Some(field);
+                let mut f = surface_frame(&surface_cx, painter, navigation, &s.motion, field);
                 if held {
                     // Recorded on the capture frame, drained only on the held frames after it.
                     drain_surface_text |= !s.motion.capture_frame();
                     capture_surface |= s.motion.capture_frame();
                     backdrop::draw_span("surf", || warm_walk(|| inst.screen.draw(&mut f)));
                     // …and what it already shows (its opener, which the page has left out) live.
-                    let mut face = DrawFrame::with_navigation(&surface_cx, Painter::root(), navigation);
-                    face.page_alpha = s.motion.appear;
-                    face.entry_floor = s.motion.floor();
-                    face.underlay = Some(field);
+                    let mut face = surface_frame(&surface_cx, Painter::root(), navigation, &s.motion, field);
                     backdrop::draw_span("surf", || inst.screen.draw_held(&mut face));
                     face.apply_frame_requests(present);
                 } else {
@@ -2843,10 +2835,10 @@ where
         // (`Screen::draw_over_opener`, a menu's decision alert), so the lifted card stays whole under
         // it instead of covering its text. The surface's own context, as in the surface pass above.
         if Z::OVER_OPENER < ceiling {
-            let field = modals.underlay.field();
             for (index, s) in modals.surfaces.iter_mut().enumerate() {
                 if s.faded() || s.motion.held() { continue; }
                 let Some(inst) = s.entry.inst.as_mut().filter(|i| i.screen.draws_over_opener()) else { continue };
+                let field = if opaque.is_some_and(|opaque| index > opaque) { modals.underlay.flat_field() } else { modals.underlay.field() };
                 let _layer = backdrop::layer(Z::OVER_OPENER, false);
                 let _surface_scope = rig.surface_scope();
                 let _own = crate::popover::own_motion();
@@ -2854,10 +2846,7 @@ where
                 let mut surface_cx = parts.cx::<H>(views, measure);
                 surface_cx.owner = InputOwner::Entry(s.entry.id);
                 surface_cx.focus = input.engine.read(surface_cx.owner);
-                let mut f = DrawFrame::with_navigation(&surface_cx, Painter::root(), navigation);
-                f.page_alpha = s.motion.appear;
-                f.entry_floor = s.motion.floor();
-                f.underlay = Some(field);
+                let mut f = surface_frame(&surface_cx, Painter::root(), navigation, &s.motion, field);
                 backdrop::draw_span("surf", || {
                     crate::popover_glass::drawing_surface(index, || inst.screen.draw_over_opener(&mut f));
                 });
@@ -4740,6 +4729,19 @@ mod edge_back_tests {
 /// queues its strings (`plx_gfx::text::queue_prewarm`) and paints nothing. A raw screen clear
 /// bypasses `Painter::recording`, so none may reach the framebuffer, and the walk is speculative to
 /// the recorder (`rec::speculative`): a replay must not refuse on what it only warms.
+/// A surface's draw context: its appear, its floor and the underlay field it stands on. The surface
+/// pass and the pass above the opener lift build the same one.
+fn surface_frame<'a, 'views, H: Host>(
+    cx: &'a Cx<'views, H>, painter: Painter, navigation: super::screen::NavPresentation,
+    motion: &super::containers::modal::PopoverMotion, field: &'a crate::underlay::UnderlayField,
+) -> DrawFrame<'a, 'views, H> {
+    let mut f = DrawFrame::with_navigation(cx, painter, navigation);
+    f.page_alpha = motion.appear;
+    f.entry_floor = motion.floor();
+    f.underlay = Some(field);
+    f
+}
+
 fn warm_walk<R>(f: impl FnOnce() -> R) -> R {
     plx_gfx::gfx::without_frame_clear(|| super::rec::speculative(|| super::record_walk(f)))
 }
