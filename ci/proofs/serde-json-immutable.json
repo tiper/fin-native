@@ -371,7 +371,7 @@
       ".cargo/config": null,
       ".cargo/config.toml": "82f061c716740e16cfee63a74d87159e0e0dc253e1092b87c54190c603515b14"
     },
-    "lock_sha256": "990b73bf432b8a55cc60ff87cb911a7d770ae44d7004519ceefadee40d49cde2",
+    "lock_sha256": "db83e384b50d2d320065d373ef4083c254acaf4eec1d753ea732a19be5283575",
     "manifests": {
       "Cargo.toml": "fe84e04dff3cc80c897abf10bf27288bac63d2eb54c1e8299229b5835fe7bb09",
       "appkit/Cargo.toml": "5cc1214cba7746fe0f2d4cfa5047b599e0d5124abe7bdaebe210381021b88c4a",
