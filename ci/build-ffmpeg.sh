@@ -164,7 +164,15 @@ fi
 # function of this list. Each line maps to real code:
 #   demuxers   matroska/mov/mpegts are the containers PMS direct-plays or transcodes to;
 #              h264/hevc are the raw Annex-B paths (/tmp/sample.h264 and the dev triggers).
-#   parsers    needed by avformat_find_stream_info to fill AVCodecParameters.
+#   parsers    needed by avformat_find_stream_info to fill AVCodecParameters, and by the
+#              demuxer's timestamp fill-in. Opus is the laced-audio case. Matroska marks every
+#              audio codec but AAC AVSTREAM_PARSE_HEADERS, and a Blu-ray remux stores eight 20 ms
+#              Opus frames in one block with a timestamp on the first frame only and no
+#              DefaultDuration. Without the opus parser those seven frames stay AV_NOPTS_VALUE
+#              (duration 0, so fill-in has no step to walk), pts_ns() reports 0, and the feed drops
+#              them as a stale back-jump. `ffprobe -fflags +nofillin` still shows the holes when
+#              the parser is built, because nofillin skips that walk; the duration the parser
+#              reports is what the walk uses. The app leaves fill-in on.
 #   bsf        AVCC -> Annex-B for mp4-family video, which the Starfish pipeline requires.
 #   decoders   SUBTITLES, and AUDIO decoded in the app. Video is decoded by the TV's hardware via
 #              Starfish; FFmpeg here never touches a video frame. The audio decoders run in two
@@ -227,7 +235,7 @@ set -- "$@" \
   --disable-autodetect \
   --enable-zlib \
   --enable-demuxer=matroska,mov,mpegts,h264,hevc \
-  --enable-parser=h264,hevc,aac,ac3,flac,dvdsub,dvbsub \
+  --enable-parser=h264,hevc,aac,ac3,flac,opus,dvdsub,dvbsub \
   --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,extract_extradata \
   --enable-decoder=pgssub,dvdsub,dvbsub,ass,srt,subrip,text,mov_text,webvtt \
   --enable-decoder=aac,ac3,eac3,dca,mp3,mp2,flac,opus,vorbis,truehd,mlp,alac,pcm_s16le,pcm_s24le,pcm_s16be,pcm_s24be,pcm_s32le,pcm_s32be \
