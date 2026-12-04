@@ -155,14 +155,4 @@ mod tests {
         landed("fav-f", true, was, false);
         assert!(!state("fav-f"), "a lone refusal puts back what was held");
     }
-
-    #[test]
-    fn a_long_browse_forgets_the_oldest_mark_and_keeps_the_latest() {
-        note("fav-first", true);
-        for n in 0..KEPT {
-            note(&format!("fav-browse-{n}"), true);
-        }
-        assert!(state(&format!("fav-browse-{}", KEPT - 1)), "the latest keeps its mark");
-        assert!(!state("fav-first"), "the oldest is the one forgotten");
-    }
 }

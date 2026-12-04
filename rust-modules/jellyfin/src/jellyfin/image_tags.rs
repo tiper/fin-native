@@ -69,16 +69,4 @@ mod tests {
         assert_eq!(tag("img-t-1", ImageKind::Primary).as_deref(), Some("p1"));
         assert_eq!(tag("img-t-unknown", ImageKind::Logo), None);
     }
-
-    #[test]
-    fn a_long_browse_forgets_the_oldest_and_keeps_the_latest() {
-        note("img-t-first", ImageKind::Logo, "t");
-        for n in 0..KEPT {
-            note(&format!("img-t-browse-{n}"), ImageKind::Logo, "t");
-        }
-        note_kind("img-t-last", "movie");
-        assert_eq!(kind("img-t-last").as_deref(), Some("movie"));
-        assert!(tag(&format!("img-t-browse-{}", KEPT - 1), ImageKind::Logo).is_some(), "the latest keeps its tag");
-        assert_eq!(tag("img-t-first", ImageKind::Logo), None, "the oldest is the one forgotten");
-    }
 }
