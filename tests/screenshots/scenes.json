@@ -138,7 +138,7 @@
     },
     {
       "name": "site-up-next",
-      "state": "The website's Up Next close-up, supersampled 3x: Caminandes S1 E2 (Gran Dillama) playing on the clock sink, with no video decoded (a black ground, as the hand cut had) from the demo library's black stand-in file of the episode's length, stopped by clockstop at 2:55.75 while still PLAYING (a pause would take the tile down), inside the last 30 s where the app offers the next episode because the continuous PlayQueue has S1 E3 (Llamigos) after it. stillclock holds the countdown at 4 s of 10. The crop puts the two buttons where the hand cut had them (matched on their labels to 0 px) and the playhead knob under the same pixel column (1 px). Resampled to 0.75x: the page shows it at most 698 CSS px wide, 1396 px at DPR 2.",
+      "state": "The website's Up Next close-up, supersampled 3x: Caminandes S1 E2 (Gran Dillama) playing on the clock sink, with no video decoded (a black ground, as the hand cut had) from the demo library's black stand-in file of the episode's length, stopped by clockstop at 2:55.75 while still PLAYING (a pause would take the tile down), inside the last 10 s (one Up Next countdown) where the app offers the next episode because the continuous PlayQueue has S1 E3 (Llamigos) after it. stillclock holds the countdown at 4 s of 10. The crop puts the two buttons where the hand cut had them (matched on their labels to 0 px) and the playhead knob under the same pixel column (1 px). Resampled to 0.75x: the page shows it at most 698 CSS px wide, 1396 px at DPR 2.",
       "triggers": {"play": "2011002", "clocksink": "", "autoseek": "173", "clockstop": "175750"},
       "render_scale": 3,
       "max_delta": 2,

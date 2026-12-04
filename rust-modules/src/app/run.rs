@@ -1563,7 +1563,7 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
             // `Edge::Repeat` as `press.note_alive`, so a swallowed beat is a hold that
             // looks like a lost key-up and springs back without activating.
             let ok = is_ok(sym);
-            if ok || app.modal_repeat.ready(tree_tick.ms) {
+            if ok || admit_held_repeat(&mut app.modal_repeat, &app.pages, tree_tick.ms) {
                 app.inputs.push(super::bridge::key_input(sym, wcode, state, tree_tick, plx_machine::machine::Source::Sdl));
             }
             return;
@@ -4118,6 +4118,17 @@ fn controlled_replay(app: &App) -> bool {
     app.boot_initial.is_some() && matches!(&app.rec, super::recorder::Recplay::Replaying(_))
 }
 
+fn admit_held_repeat(
+    gate: &mut RepeatGate,
+    pages: &plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    now: u32,
+) -> bool {
+    match super::bridge::held_step_ms(pages) {
+        Some(ms) => gate.paced(now, ms),
+        None => gate.ready(now),
+    }
+}
+
 /// The same bounded physical-key bookkeeping for controlled recording and supplied replay.
 /// The original source and event timestamp survive; replay does not synthesize a new SDL time.
 unsafe fn controlled_key_input(app: &mut App, event: plx_machine::machine::InputEvent<u32>) {
@@ -4155,7 +4166,7 @@ unsafe fn controlled_key_input(app: &mut App, event: plx_machine::machine::Input
     match edge {
         Edge::Up => on_key_up(sym, &mut app.down_sym),
         Edge::Repeat if sym == app.down_sym => {
-            if !app.modal_repeat.ready(event.at.ms) { return; }
+            if !admit_held_repeat(&mut app.modal_repeat, &app.pages, event.at.ms) { return; }
         }
         _ => {
             app.last_input = event.at.ms;
@@ -5132,6 +5143,110 @@ pub(in crate::app) mod lifecycle_regression_tests {
         }
         assert!(seen[0].iter().any(|(inputs, _)| !inputs.is_empty()), "premise: the page takes the keys");
         assert_eq!(seen[0], seen[1], "a host's key and an SDL key leave the same inputs and the same down slot");
+    }
+
+    /// **Held direction repeats pace a card page (~110 ms) while overlays keep `RepeatGate::STEP_MS`
+    /// (160 ms) and OK repeats stay ungated**, across SDL, hosted `HostEvent::Key`, and
+    /// `controlled_key_input`.
+    #[test]
+    fn held_direction_repeats_pace_card_pages_faster_than_surfaces_and_leave_ok_ungated() {
+        use plx_machine::machine::{Edge, InputEvent, InputKind, Key, Source, Tick};
+        use plx_ui::consts::{Action, raw_pair};
+        let _serial = plx_base::testlock::serial();
+        let repeated_ms = |app: &mut App| -> Vec<u32> {
+            app.inputs.drain(..).map(|e| e.at.ms).collect()
+        };
+
+        for hosted in [false, true] {
+            let mut app = app();
+            super::super::bridge::show_page(&mut app.pages, AppArg::Home);
+            frame(&mut app, 0);
+            let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+            assert_eq!(
+                super::super::bridge::held_step_ms(&app.pages),
+                Some(plx_screens::registry::CARD_REPEAT_MS),
+                "Home card page declares the fast held-repeat cadence (hosted {hosted})"
+            );
+
+            clock::set_replay(1_000);
+            deliver_key(&mut app, &mut fr, hosted, Action::Right, Edge::Down);
+            app.inputs.clear();
+            for ms in (1_500..=1_950).step_by(50) {
+                clock::set_replay(ms);
+                deliver_key(&mut app, &mut fr, hosted, Action::Right, Edge::Repeat);
+            }
+            assert_eq!(
+                repeated_ms(&mut app),
+                vec![1_500, 1_650, 1_750, 1_850, 1_950],
+                "50 ms repeats on Home pace to ~110 ms (hosted {hosted})"
+            );
+            clock::set_replay(2_000);
+            deliver_key(&mut app, &mut fr, hosted, Action::Right, Edge::Up);
+
+            clock::set_replay(2_100);
+            deliver_key(&mut app, &mut fr, hosted, Action::Ok, Edge::Down);
+            app.inputs.clear();
+            for ms in [2_150, 2_200, 2_250] {
+                clock::set_replay(ms);
+                deliver_key(&mut app, &mut fr, hosted, Action::Ok, Edge::Repeat);
+            }
+            assert_eq!(
+                repeated_ms(&mut app),
+                vec![2_150, 2_200, 2_250],
+                "OK repeats stay ungated so long-press liveness never stalls (hosted {hosted})"
+            );
+            assert_eq!(
+                app.modal_repeat.last,
+                Some(1_940),
+                "ok || short-circuit leaves the repeat gate untouched (hosted {hosted})"
+            );
+            clock::set_replay(2_300);
+            deliver_key(&mut app, &mut fr, hosted, Action::Ok, Edge::Up);
+
+            super::super::bridge::open_settings(&mut app.pages);
+            frame(&mut app, 2_316);
+            assert!(app.pages.surface_up(), "Settings mounts as an overlay surface");
+            assert_eq!(
+                super::super::bridge::held_step_ms(&app.pages),
+                None,
+                "an overlay surface over a card page falls back to the 160 ms default gate (hosted {hosted})"
+            );
+
+            clock::set_replay(3_000);
+            deliver_key(&mut app, &mut fr, hosted, Action::Down, Edge::Down);
+            app.inputs.clear();
+            for ms in (3_500..=3_950).step_by(50) {
+                clock::set_replay(ms);
+                deliver_key(&mut app, &mut fr, hosted, Action::Down, Edge::Repeat);
+            }
+            assert_eq!(
+                repeated_ms(&mut app),
+                vec![3_500, 3_700, 3_900],
+                "50 ms repeats on Settings surface pace to the 160 ms default gate (hosted {hosted})"
+            );
+            clock::set_replay(4_000);
+            deliver_key(&mut app, &mut fr, hosted, Action::Down, Edge::Up);
+        }
+
+        let mut app = app();
+        super::super::bridge::show_page(&mut app.pages, AppArg::Home);
+        frame(&mut app, 0);
+        let (sym, wcode) = raw_pair(Action::Right);
+        let key_ev = |ms: u32, edge: Edge| InputEvent {
+            at: Tick { ms, dt_us: 0 },
+            source: Source::Sdl,
+            kind: InputKind::Key { key: Key::Right, sym, wcode, edge, at_edge: false },
+        };
+        unsafe { controlled_key_input(&mut app, key_ev(1_000, Edge::Down)); }
+        app.inputs.clear();
+        for ms in (1_500..=1_950).step_by(50) {
+            unsafe { controlled_key_input(&mut app, key_ev(ms, Edge::Repeat)); }
+        }
+        assert_eq!(
+            repeated_ms(&mut app),
+            vec![1_500, 1_650, 1_750, 1_850, 1_950],
+            "controlled_key_input shares the same ~110 ms held-repeat pace on Home"
+        );
     }
 
     /// **A press with no action flows on as the pair it was.** An unsupported key (the colour

@@ -2179,6 +2179,27 @@ impl RepeatGate {
         }
         due
     }
+    /// Admit at an AVERAGE of one step per `step_ms` whatever the source's own cadence:
+    /// the schedule advances by `step_ms` from the last admission rather than restarting at
+    /// `now`, so a 50 ms or 100 ms hardware repeat paced at 110 ms yields ~110 ms instead of
+    /// the 150 / 200 ms `ready_every`'s `last = now` rounds it up to. A gap of at least two
+    /// steps re-bases on `now`, so a pause (or a source slower than `step_ms`) never banks a burst.
+    pub fn paced(&mut self, now: u32, step_ms: u32) -> bool {
+        let Some(last) = self.last else {
+            self.last = Some(now);
+            return true;
+        };
+        let since = now.wrapping_sub(last);
+        if since < step_ms {
+            return false;
+        }
+        self.last = Some(if since - step_ms < step_ms {
+            last.wrapping_add(step_ms)
+        } else {
+            now
+        });
+        true
+    }
     /// **A fresh press restarts the cadence from itself.** The press is acted on unconditionally
     /// by its own arm — a fresh press is never swallowed by the cadence of the press before it —
     /// and this records it as the step it is, so the FIRST hardware repeat of the new hold waits a
@@ -2203,9 +2224,16 @@ impl RepeatGate {
 /// cadence has to be applied by the surface that receives it. Same number, same feel, one owner.
 pub const PANEL_REPEAT_MS: u32 = 110;
 
+/// **The cadence a held direction walks a card page (shelves and grids) at**, in ms.
+///
+/// Matches Apple TV's measured ~100 ms/card cruise (~9 cards/s) while reusing
+/// [`PANEL_REPEAT_MS`] rather than inventing a second cadence; Settings, Consent and Legal
+/// stay on [`RepeatGate::STEP_MS`] (160 ms) because a row of text is not a glance.
+pub const CARD_REPEAT_MS: u32 = PANEL_REPEAT_MS;
+
 #[cfg(test)]
 mod repeat_gate_tests {
-    use super::{RepeatGate, PANEL_REPEAT_MS};
+    use super::{RepeatGate, CARD_REPEAT_MS, PANEL_REPEAT_MS};
 
     #[test]
     fn a_gate_admits_the_first_step_then_holds_the_cadence() {
@@ -2243,6 +2271,68 @@ mod repeat_gate_tests {
         gate.rearm(1_115);
         assert!(!gate.ready_every(1_165, PANEL_REPEAT_MS), "the repeat behind a fresh press waits");
         assert!(gate.ready_every(1_225, PANEL_REPEAT_MS));
+    }
+
+    #[test]
+    fn paced_averages_card_cadence_for_50ms_and_100ms_hardware_repeats() {
+        let mut gate_50 = RepeatGate::IDLE;
+        let admitted_50: Vec<u32> = (0..=1100)
+            .step_by(50)
+            .filter(|&now| gate_50.paced(now, CARD_REPEAT_MS))
+            .collect();
+        assert_eq!(admitted_50, vec![0, 150, 250, 350, 450, 550, 700, 800, 900, 1000, 1100]);
+
+        let mut gate_100 = RepeatGate::IDLE;
+        let admitted_100: Vec<u32> = (0..=1100)
+            .step_by(100)
+            .filter(|&now| gate_100.paced(now, CARD_REPEAT_MS))
+            .collect();
+        assert_eq!(admitted_100, vec![0, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100]);
+
+        // Jittered 45–60 ms repeats over 2.2 s still average right around 110 ms/step.
+        let mut gate_jitter = RepeatGate::IDLE;
+        let mut t = 0u32;
+        let mut count = 0u32;
+        for (i, gap) in [45u32, 60, 52, 48, 55].into_iter().cycle().enumerate() {
+            if t > 2_200 {
+                break;
+            }
+            if gate_jitter.paced(t, CARD_REPEAT_MS) {
+                count += 1;
+            }
+            t += gap + ((i as u32) % 3);
+        }
+        assert!((19..=22).contains(&count), "expected ~20 steps over 2.2 s, got {count}");
+    }
+
+    #[test]
+    fn paced_rebases_after_pause_and_handles_slow_source_and_tick_wrap() {
+        let mut gate = RepeatGate::IDLE;
+        assert!(gate.paced(0, CARD_REPEAT_MS));
+        assert!(gate.paced(300, CARD_REPEAT_MS), "gap >= 2*step advances and re-bases on now");
+        assert!(!gate.paced(350, CARD_REPEAT_MS), "must not bank a burst after pause");
+        assert!(gate.paced(410, CARD_REPEAT_MS));
+
+        let mut slow = RepeatGate::IDLE;
+        let mut admitted = 0u32;
+        for i in 0..30 {
+            if slow.paced(i * 115, CARD_REPEAT_MS) {
+                admitted += 1;
+            }
+        }
+        assert_eq!(admitted, 30, "slower-than-cadence source admits every beat once");
+
+        let mut zero = RepeatGate::IDLE;
+        assert!(zero.paced(10, 0));
+        assert!(zero.paced(10, 0));
+
+        let mut wrap = RepeatGate::IDLE;
+        let at = u32::MAX - 50;
+        assert!(wrap.paced(at, CARD_REPEAT_MS));
+        assert!(!wrap.paced(at.wrapping_add(100), CARD_REPEAT_MS));
+        assert!(wrap.paced(at.wrapping_add(110), CARD_REPEAT_MS));
+        assert!(!wrap.paced(at.wrapping_add(210), CARD_REPEAT_MS));
+        assert!(wrap.paced(at.wrapping_add(220), CARD_REPEAT_MS));
     }
 }
 

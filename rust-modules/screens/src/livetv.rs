@@ -1772,6 +1772,9 @@ impl<H: LiveTvLike> Screen<H> for LiveTvScreen {
         self.stack.view(&self.page).paint(f);
         self.draw_chrome(f);
     }
+    fn held_step_ms(&self) -> Option<u32> {
+        Some(crate::registry::CARD_REPEAT_MS)
+    }
     fn render(&self) -> RenderStrategy {
         RenderStrategy::Page
     }

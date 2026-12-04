@@ -77,6 +77,10 @@ mod pcm_decode_tests;
 mod late_audio_tests;
 
 #[cfg(test)]
+#[path = "ff_laced_opus_tests.rs"]
+mod laced_opus_tests;
+
+#[cfg(test)]
 #[path = "ff_eof_seek_tests.rs"]
 mod eof_seek_tests;
 #[cfg(test)]
