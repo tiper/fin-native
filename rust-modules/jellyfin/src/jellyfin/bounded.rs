@@ -1,9 +1,10 @@
-//! **A map that holds at most `cap` entries**, forgetting the oldest when a new key arrives at the
-//! cap. The process-wide caches here ([`super::image_tags`], [`super::favorites`]) fill from every
-//! listing the backend reads, so they need a bound, and a bound that drops the older half costs
-//! one re-read per entry where emptying the map would cost every one.
+//! **A map that always holds the newest `keep` entries and at most twice that**, forgetting the
+//! oldest as new keys arrive. The process-wide caches here
+//! ([`super::image_tags`], [`super::favorites`]) fill from every listing the backend reads, so they
+//! need a bound, and a bound that drops the older entries costs
+//! one re-read each where emptying the map would cost every one.
 //!
-//! Two generations: entries are noted into `recent`; when it holds half the cap, it becomes
+//! Two generations: entries are noted into `recent`; when it holds `keep`, it becomes
 //! `older` and the previous `older` is dropped. An entry noted again moves to `recent`, so what
 //! every listing re-reads is never the one to go.
 
@@ -12,20 +13,20 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 pub struct Bounded<K, V> {
-    half: usize,
+    keep: usize,
     recent: HashMap<K, V>,
     older: HashMap<K, V>,
 }
 
 impl<K: Hash + Eq, V> Bounded<K, V> {
-    pub fn new(cap: usize) -> Self {
-        Self { half: cap / 2, recent: HashMap::new(), older: HashMap::new() }
+    pub fn new(keep: usize) -> Self {
+        Self { keep, recent: HashMap::new(), older: HashMap::new() }
     }
 
     /// Set `key` to `value` and make it recent, returning the value it held.
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         let held = self.older.remove(&key);
-        if self.recent.len() >= self.half && !self.recent.contains_key(&key) {
+        if self.recent.len() >= self.keep && !self.recent.contains_key(&key) {
             self.older = std::mem::take(&mut self.recent);
         }
         self.recent.insert(key, value).or(held)
@@ -64,7 +65,7 @@ mod tests {
 
     #[test]
     fn the_older_half_goes_first_and_a_noted_again_key_stays() {
-        let mut m = Bounded::new(4);
+        let mut m = Bounded::new(2);
         for (k, v) in [("a", 1), ("b", 2), ("c", 3)] {
             assert_eq!(m.insert(k, v), None);
         }

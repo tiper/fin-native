@@ -11,8 +11,9 @@ use std::sync::{LazyLock, Mutex};
 use super::bounded::Bounded;
 use super::paths::ImageKind;
 
-/// Tags remembered at once. Every listing the backend reads notes its items, so this bounds a
-/// long browse; the oldest is forgotten first, and reads as "unknown" until the item is read again.
+/// Tags always kept (up to twice as many are held). Every listing the backend reads notes its
+/// items, so this bounds a long browse; the oldest is forgotten first, and reads as "unknown" until
+/// the item is read again.
 const KEPT: usize = 4096;
 
 static TAGS: LazyLock<Mutex<Bounded<(String, &'static str), String>>> = LazyLock::new(|| Mutex::new(Bounded::new(KEPT)));

@@ -12,9 +12,9 @@ use std::sync::{LazyLock, Mutex};
 
 use super::bounded::Bounded;
 
-/// Marks remembered at once. Every listing the backend reads notes its items, so this bounds a
-/// long browse; the oldest is forgotten first, and reads as "not a favourite" until the item is
-/// read again.
+/// Marks always kept (up to twice as many are held). Every listing the backend reads notes its
+/// items, so this bounds a long browse; the oldest is forgotten first, and reads as "not a favourite" until
+/// the item is read again.
 const KEPT: usize = 4096;
 
 static MARKS: LazyLock<Mutex<Bounded<String, bool>>> = LazyLock::new(|| Mutex::new(Bounded::new(KEPT)));
