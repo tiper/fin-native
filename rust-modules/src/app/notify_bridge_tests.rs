@@ -205,3 +205,20 @@ fn armed_record_and_replay_have_no_notify_home_or_tape_bytes_and_no_held_claim()
         clean(&bridge); bridge.stores.landgate.disarm(); tape::reset_for_test();
     }
 }
+
+#[test]
+fn a_confirmed_delete_is_re_listed_in_the_pump_that_drains_it() {
+    let _serial = plx_base::testlock::serial(); let _reset = Reset;
+    let (a, _) = servers();
+    let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+    let mut bridge = harness.bridge();
+    capture(&mut bridge, &[a], true);
+    bridge.retained.deleted_media.push(plx_screens::registry::MediaDeleteRequest {
+        sid: a, rk: "42".into(), kind: 0, show_rk: String::new(), profile: 0,
+        key: bridge.retained.client_keys.key(a).unwrap(),
+    });
+    let _ = bridge.notify_pump_captured(&[], Default::default());
+    assert!(bridge.retained.deleted_media.is_empty());
+    // A feed entry would still be settling here (10 s quiet); a confirmed delete is spent at once.
+    assert_eq!(bridge.stores.notify_owed_for_test(), Vec::new());
+}
