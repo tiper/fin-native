@@ -1363,6 +1363,7 @@ mod tests {
 
 #[cfg(test)]
 mod resume_tests {
+    use super::super::client::{Answer, Verb};
     use super::{saved_user, user_record, with_user, SignedIn, USER_KEY};
     use plx_plex::plex::session::{ServerRef, Session, SourceRef};
 
@@ -1455,8 +1456,7 @@ mod resume_tests {
     struct Server(std::sync::Mutex<Vec<String>>);
 
     impl super::super::client::Transport for std::sync::Arc<Server> {
-        fn send(&self, url: &str, _: super::super::client::Verb, _: &[String], _: Option<&[u8]>)
-            -> Option<super::super::client::Answer> {
+        fn send(&self, url: &str, _: Verb, _: &[String], _: Option<&[u8]>) -> Option<Answer> {
             let path = url.strip_prefix("http://jf:8096").unwrap_or(url).to_string();
             let body = if path.starts_with("/Users/") {
                 format!(r#"{{"Id":"{}","Name":"new name","PrimaryImageTag":"tag2"}}"#, user().user_id)
@@ -1464,7 +1464,7 @@ mod resume_tests {
                 String::new()
             };
             self.0.lock().unwrap().push(path);
-            Some(super::super::client::Answer { status: if body.is_empty() { 204 } else { 200 }, body: body.into_bytes() })
+            Some(Answer { status: if body.is_empty() { 204 } else { 200 }, body: body.into_bytes() })
         }
     }
 
