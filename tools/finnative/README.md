@@ -51,6 +51,32 @@ upstream's own limit catches up. A new fork crate is a new entry in `module_laye
 python3 tools/finnative/test_merge_ci_files.py
 ```
 
+## merge-fork-tokens.py: FinNative's words inside upstream's lines
+
+FinNative adds words to some upstream lines: `AudioConversion` in a one-line list or match arm,
+`favorite: None` at the start of a `HeroSet` literal, `+ 1` after a count. When upstream edits the same
+line, git stops. This merges each such conflict again word by word: where FinNative's side only added
+words to the common base, it takes upstream's line and puts the words back at the same place (before
+upstream's own new words where both added at one spot). Anything else stays a conflict for a human.
+
+```
+git merge --no-commit upstream/main
+python3 tools/finnative/merge-fork-tokens.py      # every unmerged .rs file; or name paths
+# resolve what it names, then the CI files step above
+```
+
+Exit 0 every conflict settled (files staged), 1 some left (named on stderr), 2 not in a merge, 3 a
+git command failed. PATHs are relative to the top of the repository.
+`--files OURS BASE THEIRS [-o OUT]` does the same for three files outside a merge.
+
+To keep a fork edit in its reach, add words rather than change upstream's: give the fork its own
+line where the language allows (a `use` line, a match arm), and write a count FinNative raises as
+upstream's number plus its own (`assert_eq!(rows.len(), 20 + 1, ...)`), with upstream's message.
+A new upstream struct literal still needs the fork's field by hand: that is a compile error, not a
+conflict.
+
+Tests: `python3 tools/finnative/test_merge_fork_tokens.py`.
+
 ## locale-overlay.py: the locale overlay after a merge
 
 `locales-finnative/` lays FinNative's wording over upstream's `locales/`. After a merge it drifts in

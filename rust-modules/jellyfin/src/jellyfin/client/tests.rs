@@ -1,9 +1,9 @@
 use super::*;
 
 /// Canned answers by path prefix, recording every request.
-struct Fake {
+pub(crate) struct Fake {
     routes: Vec<(&'static str, u16, &'static str)>,
-    log: Mutex<Vec<(String, Verb, Option<String>, Vec<String>)>>,
+    pub(crate) log: Mutex<Vec<(String, Verb, Option<String>, Vec<String>)>>,
 }
 
 impl Transport for std::sync::Arc<Fake> {
@@ -26,7 +26,7 @@ impl Transport for std::sync::Arc<Fake> {
     }
 }
 
-fn client(routes: Vec<(&'static str, u16, &'static str)>) -> (JfClient, std::sync::Arc<Fake>) {
+pub(crate) fn client(routes: Vec<(&'static str, u16, &'static str)>) -> (JfClient, std::sync::Arc<Fake>) {
     let fake = std::sync::Arc::new(Fake { routes, log: Mutex::new(Vec::new()) });
     let id = ClientIdentity {
         client: "FinNative".into(),

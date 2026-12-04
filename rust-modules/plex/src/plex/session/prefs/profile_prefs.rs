@@ -39,15 +39,18 @@
 //! * **No `extensions`**: a field a later build adds is not carried by this one.
 use super::{
     Fallback, Parse, ProfileKeyed, ProfileRecords, Preferences, Row, Scope, Setting, SettingsWrite,
-    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, AudioConversionPref, InstantDpadSeekingPref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
+    IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
     HudSelectionPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
 };
 use crate::plex::session::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, AudioConversion, InstantDpadSeeking, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitlePosition,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitlePosition,
     SubtitleSize, SubtitleTone, UnderPosters,
 };
 use crate::plex::AudioEnhancements;
 use serde::{Deserialize, Serialize};
+// FinNative: the Convert-audio setting, on lines of its own.
+use super::AudioConversionPref;
+use crate::plex::session::AudioConversion;
 
 /// One profile's own setting values; `None` is "this profile has no value of its own".
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
@@ -282,10 +285,11 @@ fn own_for<'a>(session: &'a Session, seat: &Seat) -> Option<&'a ProfilePrefs> {
 /// compile error here.
 pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
     let ProfilePrefs {
+        audio_conversion,
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         dolby_vision_mode, intro_skip, credits_skip, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, audio_conversion,
+        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection,
     } = src;
     macro_rules! keep {
         ($($field:ident),* $(,)?) => {$(
@@ -293,10 +297,11 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         )*};
     }
     keep!(
+        audio_conversion,
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine,
         dolby_vision_mode, intro_skip, credits_skip, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, audio_conversion,
+        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection,
     );
 }
 

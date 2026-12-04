@@ -1,0 +1,46 @@
+# FinNative notes on upstream machinery
+
+What FinNative's Jellyfin layer and its "Convert audio" setting add to machinery that upstream's
+guides describe. Those guides (`rust-modules/plex/src/plex/CLAUDE.md`,
+`rust-modules/media/src/player/CLAUDE.md`) stay upstream's word for word, so an upstream merge never
+conflicts in them; read this file beside them.
+
+## Plaintext grants (`plex/src/plex/grant.rs`)
+
+An alternative backend has no plex.tv verdict to offer. Its own sign-in and a tokenless identity
+answer from the same origin vouch instead: `PlaintextAsk::settle_vouched` mints the grant for
+FinNative's Jellyfin sign-in, its endpoint re-proof, and the Jellyfin backend's own proof before a
+request carries the saved server's token (`JfBackend::prove_saved_server`). Only a refusal withholds
+it; *undecided* allows, since the person typed or picked the address and signed in to it. The origin
+and generation rules are `mint`'s (`vouch_check`): plaintext, a numeric private-network host, this
+capture's generations. `servers::strand_on_backend` queues the re-proof a tokenless plaintext
+registration needs, and `grant::strand` holds it until the next `UpgradeRetry::due`.
+
+On an alternative backend the slots' tokens ride no request, so a grant coming or going moves no
+token generation (`Client::set_token_named`).
+
+## Per-profile player settings (`plex/src/plex/session/prefs.rs`)
+
+Upstream's guide still says "the ten player settings"; its tests count 20 rows with a legacy fallback.
+FinNative adds one more, `audio_conversion` (`AudioConversionPref`, Settings > Playback > Convert audio): a `DESCRIPTORS`
+row with a `LegacyInstallKey` fallback, a `ProfilePrefs` field, and a live cell in
+`media::route::prefs` whose publish also tells `plx_os::devcaps` (`devcaps/finnative.rs`). The
+upstream tests that count those rows write FinNative's as `+ 1` after upstream's number.
+
+## Convert audio on the TV (`play-feed/src/ff_audio.rs`)
+
+The bundled FFmpeg also ships `libswresample-plx.so.7`, `dlopen`'d by absolute path and pinned to
+major 7 beside avformat/avcodec/avutil (63/63/61).
+
+Under Settings > Playback > Convert audio "On the TV", the demuxer emits AC3 frames that `ff_audio.rs`
+encodes from a TrueHD/FLAC/ALAC/Opus/Vorbis/PCM track the pipeline cannot take, or from a DTS or Opus
+track the set's own table refuses (DTS decoded core-only; the demuxer refuses that AC3 declaration
+over an E-AC3 or AAC source). The Load declares AC3 from the same `devcaps::track_converted` answer
+that tells the demuxer to convert.
+
+An audio refusal on open normally rebuilds the route with the audio planned as the server's to
+convert. When the stream is a direct play and "On the TV" covers the refused codec under the
+narrowed attempt (`route::audio_converts_on_tv`), `route::dispatch_refusal_on_tv` flies a
+`ClaimWork::KeepRoute` instead (no server round trip): the landing reloads the same route and the
+Load declares AC3 for the demuxer's conversion (`ff_audio::converts_load` reads the attempt too,
+through `PhysicalOpen::audio_converts_on_tv`).

@@ -4042,8 +4042,7 @@ let (message, incident,): (&str, Option<IncidentContext>,) = (message, Some(Inci
         // refused token again, and Try again could never recover. Dropping it makes the retry a
         // new QR sign-in; the incident below is raised exactly as before, so its dedup holds.
         match incident {
-            Some(context) => 'raise_incident: {
-let (flow, context,): (IncidentFlow, IncidentContext,) = (IncidentFlow::SignIn, context,);
+            Some(context) => 'raise_incident: {let (flow, context,): (IncidentFlow, IncidentContext,) = (IncidentFlow::SignIn, context,);
 
         let key = IncidentKey { flow, kind: context.kind, link: context.link };
         if let Some(held) = self.common.incident.as_mut().filter(|held| held.key == key) {

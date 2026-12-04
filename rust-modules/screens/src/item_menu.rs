@@ -65,12 +65,12 @@
 //! `app::input::apply_item_action`, which does the routing, the server call and the hub refresh.
 //! It never mutates playback or PMS state itself.
 
+/// FinNative's own rows (the favourite mark): everything but the seams below.
+pub mod finnative;
 /// The Watchlist grid's hold-menu rows (`ItemMenuKind::Catalog`, plan §1.9).
 pub mod hold;
 /// The Watchlist rows of the card / episode / season menus and the Catalog menu's membership row.
 pub mod watchlist;
-/// FinNative's own rows (the favourite mark): everything but the seams below.
-pub mod finnative;
 mod media_delete;
 
 use std::borrow::Cow;
