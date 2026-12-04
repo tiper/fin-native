@@ -1664,7 +1664,7 @@ cmd_screen() {
   # match it with grep on the collapsed text rather than a shell glob over embedded newlines --
   # the glob form silently took the failure branch on a reply that was in fact successful.
   local reply flat
-  reply=$(tv "script -qc \"luna-send -n 1 -f luna://com.webos.service.tvpower/power/$method '{}'\" /dev/null" 2>/dev/null)
+  reply=$(tv "sleep 6 | script -qc \"luna-send -n 1 -f luna://com.webos.service.tvpower/power/$method '{}'\" /dev/null" 2>/dev/null)
   flat=$(printf '%s' "$reply" | tr -d '\r\n' | tr -s ' ')
   if printf '%s' "$flat" | grep -q '"returnValue": *true'; then
     ok "panel $want ($(printf '%s' "$flat" | sed -n 's/.*"state": *"\([^"]*\)".*/\1/p'))"
@@ -1697,7 +1697,7 @@ cmd_screen() {
 # changed and nothing is injected; `fg` only reads the foreground app (read-only: advisory lock, no lease,
 # and an asleep set is never woken: it reports that nothing was read, which is not "idle").
 fg_app() {
-  tvq "script -qc \"luna-send -n 1 -f luna://com.webos.applicationManager/getForegroundAppInfo '{}'\" /dev/null" \
+  tvq "sleep 6 | script -qc \"luna-send -n 1 -f luna://com.webos.applicationManager/getForegroundAppInfo '{}'\" /dev/null" \
     | tr -d '\r\n' | tr -s ' ' | sed -En 's/.*"appId": *"([^"]*)".*/\1/p'
 }
 launch_app() {  # $1 = app id. -i keeps the subscriber open for the launch to take (see relaunch).
@@ -1762,14 +1762,37 @@ cmd_sound() {
   else require_lock "tv-session sound $want"; fi
   ensure_awake || exit 1
 
+  # The audio service's name is firmware-dependent: newer sets answer
+  # `com.webos.service.audio`, Rockhopper 3.9.3 answers `com.webos.audio` and reports the
+  # older name as "Service does not exist". Decided here so `status` (which skips the
+  # setter block below) resolves the same door.
+  local AUDIO_SERVICE=com.webos.service.audio
+  if ! tv "sleep 6 | script -qc \"luna-send -n 1 -f luna://$AUDIO_SERVICE/getVolume '{}'\" /dev/null" 2>/dev/null |
+       tr -d '\r\n' | tr -s ' ' | grep -q '"returnValue": *true'; then
+    AUDIO_SERVICE=com.webos.audio
+  fi
+
   if [ "$want" != status ]; then
     # `luna-send` silently no-ops without a controlling TTY -- the house `script -qc` wrapper,
     # same as every other luna call against this television.
     local reply flat
-    reply=$(tv "script -qc \"luna-send -n 1 -f luna://com.webos.service.audio/setMuted '{\\\"muted\\\":$muted}'\" /dev/null" 2>/dev/null)
+    reply=$(tv "sleep 6 | script -qc \"luna-send -n 1 -f luna://$AUDIO_SERVICE/setMuted '{\\\"muted\\\":$muted}'\" /dev/null" 2>/dev/null)
     flat=$(printf '%s' "$reply" | tr -d '\r\n' | tr -s ' ')
     if ! printf '%s' "$flat" | grep -q '"returnValue": *true'; then
-      bad "sound $want refused: $flat"; return 1
+      # Rockhopper 3.9.3 answers the older name with an explicit missing-service verdict
+      # ("Service does not exist: com.webos.service.audio.") and carries the same verbs on
+      # `com.webos.audio`. Fall back ONLY for that verdict: a timeout, an empty reply or any
+      # other refusal stays a failure, or a wedged set would read as "muted".
+      case "$flat" in
+        *"Service does not exist: com.webos.service.audio."*)
+          AUDIO_SERVICE=com.webos.audio
+          reply=$(tv "sleep 6 | script -qc \"luna-send -n 1 -f luna://$AUDIO_SERVICE/setMuted '{\\\"muted\\\":$muted}'\" /dev/null" 2>/dev/null)
+          flat=$(printf '%s' "$reply" | tr -d '\r\n' | tr -s ' ')
+          ;;
+      esac
+      if ! printf '%s' "$flat" | grep -q '"returnValue": *true'; then
+        bad "sound $want refused: $flat"; return 1
+      fi
     fi
   fi
 
@@ -1777,7 +1800,7 @@ cmd_sound() {
   # match it with grep/sed on the collapsed text rather than a shell glob over embedded newlines --
   # see cmd_screen's own note on the same trap.
   local vreply vflat seen_muted vol
-  vreply=$(tv "script -qc \"luna-send -n 1 -f luna://com.webos.service.audio/getVolume '{}'\" /dev/null" 2>/dev/null)
+  vreply=$(tv "sleep 6 | script -qc \"luna-send -n 1 -f luna://$AUDIO_SERVICE/getVolume '{}'\" /dev/null" 2>/dev/null)
   vflat=$(printf '%s' "$vreply" | tr -d '\r\n' | tr -s ' ')
   if ! printf '%s' "$vflat" | grep -q '"returnValue": *true'; then
     bad "sound $want: getVolume refused: $vflat"; return 1
