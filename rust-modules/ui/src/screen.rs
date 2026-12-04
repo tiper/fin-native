@@ -188,6 +188,11 @@ pub trait Screen<H: Host>: Machine<H, Ev = ScreenEvent<H>> + Focusable<H> {
     fn glides(&self) -> bool {
         false
     }
+    /// How fast a HELD direction key may step this page, in ms; `None` = the loop's default
+    /// (`RepeatGate::STEP_MS`, sized for rows of text). Card pages answer the faster card cadence.
+    fn held_step_ms(&self) -> Option<u32> {
+        None
+    }
     /// The page's declared `Link`s (§7.3 step 3) — the strip→hero door among them.
     fn links(&self, _out: &mut Vec<Link>) {}
     /// **Does the page hold this arrow key instead of letting it move focus?** Asked only while

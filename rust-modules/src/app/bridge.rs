@@ -5754,6 +5754,16 @@ pub(crate) fn page_glides(d: &Dispatcher<AppHost>) -> bool {
     !d.surface_up() && d.owns_input() && d.top_screen().is_some_and(|screen| screen.glides())
 }
 
+/// **The held-direction repeat cadence of the active page**, in ms (`Screen::held_step_ms`).
+/// `None` while any surface is up (surfaces keep the loop's default gate or pace themselves)
+/// or when the page declares no faster cadence.
+pub(crate) fn held_step_ms(d: &Dispatcher<AppHost>) -> Option<u32> {
+    if d.surface_up() || !d.owns_input() {
+        return None;
+    }
+    d.top_screen()?.held_step_ms()
+}
+
 pub(crate) fn owns_input(d: &Dispatcher<AppHost>) -> bool {
     d.surface_up() || d.owns_input()
 }

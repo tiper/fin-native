@@ -3951,6 +3951,7 @@ impl<H: HomeLike> Screen<H> for HomeScreen {
         HomeScreen::redraw_focused::<H>(self, f, focus)
     }
     fn glides(&self) -> bool { true }
+    fn held_step_ms(&self) -> Option<u32> { Some(crate::registry::CARD_REPEAT_MS) }
     fn name(&self) -> &'static str {
         super::registry::word::HOME
     }
