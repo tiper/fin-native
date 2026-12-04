@@ -1481,14 +1481,22 @@ fn mark_skipped(state: &mut MetadataState, m: Marker) {
 ///
 /// Deliberately narrow: only when a successor EXISTS (a movie's tail must not grow a Skip
 /// Credits pill pointing nowhere), only when the item carries no credits marker AT ALL (a server
-/// that said "credits start at 41:03" must not be second-guessed at 30s-before-end), and only
-/// when the item is long enough that its tail is clearly an ending (> 3x the window, so a short
-/// clip does not spend a third of its runtime offering the next one).
-pub const TAIL_WINDOW_MS: i64 = 30_000;
+/// that said "credits start at 41:03" must not be second-guessed by a guess), and only when the
+/// item is long enough that its tail is clearly an ending ([`TAIL_MIN_DURATION_MS`]).
+///
+/// The window is one Up Next countdown (`appkit::up_next::COUNTDOWN_MS`): the tile comes up with
+/// the countdown running and both end with the item. The server did not say where the credits
+/// start, so a longer guess would cut the end of a show that has none (a short whose last 20 s
+/// are still story).
+pub const TAIL_WINDOW_MS: i64 = 10_000;
+
+/// The shortest item that gets a made-up tail: under a minute and a half an item is a clip, not
+/// an episode with an ending to hand off from.
+pub const TAIL_MIN_DURATION_MS: i64 = 90_000;
 
 /// The pure half of [`MetadataView::synthesized_tail_marker`] — the window geometry alone, host-testable.
 pub fn tail_marker(pos_ms: i64, dur_ms: i64) -> Option<Marker> {
-    if dur_ms < TAIL_WINDOW_MS * 3 {
+    if dur_ms < TAIL_MIN_DURATION_MS {
         return None;
     }
     let start_ms = dur_ms - TAIL_WINDOW_MS;
@@ -6635,8 +6643,8 @@ mod marker_tests {
 
     /// The Plex-Pass-free tail: a server without credits detection ships no markers, so the last
     /// [`TAIL_WINDOW_MS`] of an episode stands in as the credits segment (final, ending at the
-    /// duration) — the geometry Up Next arms from. Short items never grow one: a 60s clip
-    /// offering "next" for half its runtime is worse than no offer.
+    /// duration) — the geometry Up Next arms from. Items shorter than [`TAIL_MIN_DURATION_MS`] never
+    /// grow one.
     #[test]
     fn the_tail_window_stands_in_for_undetected_credits() {
         let dur = 22 * 60 * 1000; // a 22-minute episode
@@ -6653,12 +6661,16 @@ mod marker_tests {
             "the last frame still offers it"
         );
         assert!(
-            tail_marker(80_000, 89_999).is_none(),
+            tail_marker(TAIL_MIN_DURATION_MS - 2, TAIL_MIN_DURATION_MS - 1).is_none(),
             "short items never grow a tail"
         );
         assert!(
             tail_marker(0, 0).is_none(),
             "no duration published (a transcode mid-probe)"
+        );
+        assert!(
+            tail_marker(TAIL_MIN_DURATION_MS - 1, TAIL_MIN_DURATION_MS).is_some(),
+            "the shortest item that gets one"
         );
     }
 

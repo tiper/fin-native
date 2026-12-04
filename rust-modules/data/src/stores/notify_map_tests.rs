@@ -650,6 +650,22 @@ fn a_burst_of_changes_is_one_re_match_per_server_and_kind() {
     assert_eq!(guids, [Script::guid(1), Script::guid(2), Script::guid(3)], "each guid once");
 }
 
+/// A delete the viewer confirmed is one change, not a feed to wait out: its server's lists are re-read in
+/// the pump that carries it, where the same entry from the feed waits for the quiet.
+#[test]
+fn a_confirmed_delete_re_lists_at_once_where_a_feed_entry_waits() {
+    let _g = plx_base::testlock::serial();
+    let (mut stores, _script, sid) = watchlist_of_three();
+    let spent = map(&mut stores, &library(sid, vec![deleted("11")]), &[]);
+    assert_eq!(spent, Default::default(), "a feed entry owes nothing until its server goes quiet");
+    quiet_frames(&mut stores, LIBRARY_QUIET_FRAMES);
+    let (mut stores, _script, sid) = watchlist_of_three();
+    let confirmed = NotifyOut { confirmed: vec![sid], ..library(sid, vec![deleted("11")]) };
+    let spent = map(&mut stores, &confirmed, &[]);
+    assert_ne!(spent, Default::default(), "the confirmed delete is spent in its own pump");
+    assert_eq!(spent.relisted, [sid], "the server's library listings are told");
+}
+
 #[test]
 fn a_change_after_a_re_match_starts_a_new_wait() {
     let _g = plx_base::testlock::serial();

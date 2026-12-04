@@ -2636,10 +2636,12 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
             self.stores.notify_finish_turn(&mut pass, turn, &input);
         }
         let mut out = self.stores.notify_end(pass);
-        // A successful local delete owes exactly the same per-server refresh as a server event.
+        // A successful local delete owes the same per-server refresh as a server event, without the feed's quiet wait.
         // This also works when that server's event stream is unavailable.
         for target in self.retained.deleted_media.drain(..) {
             use plx_plex::plex::notify::{LibraryEntry, LibraryKind, LibraryState};
+            // The server confirmed this delete, so its lists are re-read now, not after the feed's quiet.
+            out.confirmed.push(target.sid);
             out.library.push(plx_data::stores::notify::NotifyLibrary { sid: target.sid, entries: vec![LibraryEntry {
                 item_id: if target.kind >= 2 && !target.show_rk.is_empty() { target.show_rk } else { target.rk },
                 kind: if target.kind == 0 { LibraryKind::Movie } else { LibraryKind::Show },
@@ -5750,6 +5752,16 @@ pub(crate) fn text_panel_edge(d: &Dispatcher<AppHost>, available: bool) -> bool 
 /// page scrolls itself by a wheel (`Screen::glides`): the pointer's edge glide is offered to it.
 pub(crate) fn page_glides(d: &Dispatcher<AppHost>) -> bool {
     !d.surface_up() && d.owns_input() && d.top_screen().is_some_and(|screen| screen.glides())
+}
+
+/// **The held-direction repeat cadence of the active page**, in ms (`Screen::held_step_ms`).
+/// `None` while any surface is up (surfaces keep the loop's default gate or pace themselves)
+/// or when the page declares no faster cadence.
+pub(crate) fn held_step_ms(d: &Dispatcher<AppHost>) -> Option<u32> {
+    if d.surface_up() || !d.owns_input() {
+        return None;
+    }
+    d.top_screen()?.held_step_ms()
 }
 
 pub(crate) fn owns_input(d: &Dispatcher<AppHost>) -> bool {

@@ -1657,6 +1657,7 @@ impl<H: ContentLike> Screen<H> for WatchlistScreen {
         self.stack.view(&self.page).opener_departing::<H>(key)
     }
     fn glides(&self) -> bool { true }
+    fn held_step_ms(&self) -> Option<u32> { Some(crate::registry::CARD_REPEAT_MS) }
     fn name(&self) -> &'static str {
         Self::WORD
     }

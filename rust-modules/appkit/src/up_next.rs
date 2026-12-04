@@ -47,6 +47,7 @@ use std::os::raw::c_int;
 
 /// How long the tile holds before starting the next episode by itself. Long enough to read the
 /// title and reach for the remote, short enough that "always the next episode" stays automatic.
+/// The made-up end-of-item tile (`plx_data::metadata::TAIL_WINDOW_MS`) is this long too.
 pub const COUNTDOWN_MS: u32 = 10_000;
 
 /// The row's two items, in the order they are DRAWN — so `hud_nav.btn` and the arrow keys agree
@@ -518,6 +519,13 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The made-up end-of-item tile (the server sent no credits marker) is up for exactly one
+    /// countdown, so its clock ends with the item and cuts none of it.
+    #[test]
+    fn the_made_up_tail_is_one_countdown_long() {
+        assert_eq!(plx_data::metadata::TAIL_WINDOW_MS, i64::from(COUNTDOWN_MS));
     }
 
     /// The ring parks on the RIGHT item, which is the one place in the app where a row's primary is
