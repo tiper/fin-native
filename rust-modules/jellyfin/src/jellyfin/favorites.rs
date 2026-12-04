@@ -7,62 +7,67 @@
 //! write the server refuses flips it back, and one it takes leaves Home owing a refetch
 //! ([`take_landed`]) so its Favorites shelf gains or loses the item.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
+
+use super::bounded::Bounded;
 
 /// Marks remembered at once. Every listing the backend reads notes its items, so this bounds a
-/// long browse; a mark forgotten here reads as "not a favourite" until the item is read again.
+/// long browse; the oldest is forgotten first, and reads as "not a favourite" until the item is
+/// read again.
 const KEPT: usize = 4096;
 
-static MARKS: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
+static MARKS: LazyLock<Mutex<Bounded<String, bool>>> = LazyLock::new(|| Mutex::new(Bounded::new(KEPT)));
 
 /// A write the server took since the frame thread last asked ([`take_landed`]).
 static LANDED: AtomicBool = AtomicBool::new(false);
 
-/// Record `rating_key`'s mark as the server stated it.
-pub fn note(rating_key: &str, favourite: bool) {
+/// Record `rating_key`'s mark as the server stated it, returning the mark it held before, if any.
+pub fn note(rating_key: &str, favourite: bool) -> Option<bool> {
     if rating_key.is_empty() {
-        return;
+        return None;
     }
-    let mut marks = MARKS.lock().unwrap_or_else(|p| p.into_inner());
-    let marks = marks.get_or_insert_with(HashMap::new);
-    if marks.len() >= KEPT && !marks.contains_key(rating_key) {
-        marks.clear();
-    }
-    marks.insert(rating_key.to_string(), favourite);
+    MARKS.lock().unwrap_or_else(|p| p.into_inner()).insert(rating_key.to_string(), favourite)
+}
+
+/// Forget every mark: they are one user's, and the next may be another.
+pub fn forget() {
+    MARKS.lock().unwrap_or_else(|p| p.into_inner()).clear();
 }
 
 /// Is `rating_key` a favourite, as last read or pressed?
 pub fn state(rating_key: &str) -> bool {
-    MARKS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .as_ref()
-        .and_then(|m| m.get(rating_key).copied())
-        .unwrap_or(false)
+    MARKS.lock().unwrap_or_else(|p| p.into_inner()).get(rating_key).copied().unwrap_or(false)
 }
 
 /// Make `rating_key` a favourite (or not) with `write`, the server's own call: the mark flips now,
-/// the server is told on a worker, and a refusal flips it back. Never blocks the caller.
+/// the server is told on a worker, and a refusal puts back the mark held before the press (unless
+/// a later press has since changed it). Never blocks the caller.
 pub fn set(rating_key: &str, favourite: bool, write: impl FnOnce(&str, bool) -> bool + Send + 'static) {
-    note(rating_key, favourite);
+    let was = note(rating_key, favourite).unwrap_or(false);
     let rk = rating_key.to_string();
     let spawned = plx_base::task::spawn_off_frame("favourite", move |_| {
         let ok = write(&rk, favourite);
-        landed(&rk, favourite, ok);
+        landed(&rk, favourite, was, ok);
     });
     if !spawned {
-        note(rating_key, !favourite);
+        revert(rating_key, favourite, was);
     }
 }
 
-/// The worker's answer for one write: taken, Home owes a refetch; refused, the mark flips back.
-fn landed(rating_key: &str, favourite: bool, ok: bool) {
+/// Put `was` back as `rating_key`'s mark if it still reads `wrote`, the mark of the write that
+/// failed: a press made since holds its own mark, which a failure of the earlier one must not undo.
+fn revert(rating_key: &str, wrote: bool, was: bool) {
+    MARKS.lock().unwrap_or_else(|p| p.into_inner()).replace_if(&rating_key.to_string(), &wrote, was);
+}
+
+/// The worker's answer for one write: taken, Home owes a refetch; refused, the mark goes back to
+/// what it was before the press.
+fn landed(rating_key: &str, favourite: bool, was: bool, ok: bool) {
     if ok {
         LANDED.store(true, Ordering::Release);
     } else {
-        note(rating_key, !favourite);
+        revert(rating_key, favourite, was);
     }
     plx_machine::present::wake_from_worker();
 }
@@ -117,11 +122,11 @@ mod tests {
     fn a_taken_write_owes_home_one_refetch_and_a_refused_one_flips_back() {
         let _turn = FLAG.lock().unwrap_or_else(|p| p.into_inner());
         note("fav-c", true);
-        landed("fav-c", true, false);
+        landed("fav-c", true, false, false);
         assert!(!state("fav-c"), "refused: the mark flips back");
         assert!(!take_landed(), "refused: Home's shelf did not change");
         note("fav-c", true);
-        landed("fav-c", true, true);
+        landed("fav-c", true, false, true);
         assert!(state("fav-c"));
         assert!(take_landed(), "taken: Home refetches");
         assert!(!take_landed(), "once");
@@ -137,5 +142,27 @@ mod tests {
         assert!(!heard("fav-e", false), "never a favourite, still not one");
         assert!(!take_landed());
         assert!(heard("fav-d", false) && !state("fav-d") && take_landed());
+    }
+
+    #[test]
+    fn a_failed_write_does_not_undo_a_later_press() {
+        note("fav-f", false);
+        let was = note("fav-f", true).unwrap_or(false);
+        note("fav-f", false);
+        landed("fav-f", true, was, false);
+        assert!(!state("fav-f"), "the first press failed after a second had set the mark");
+        let was = note("fav-f", true).unwrap_or(false);
+        landed("fav-f", true, was, false);
+        assert!(!state("fav-f"), "a lone refusal puts back what was held");
+    }
+
+    #[test]
+    fn a_long_browse_forgets_the_oldest_mark_and_keeps_the_latest() {
+        note("fav-first", true);
+        for n in 0..KEPT {
+            note(&format!("fav-browse-{n}"), true);
+        }
+        assert!(state(&format!("fav-browse-{}", KEPT - 1)), "the latest keeps its mark");
+        assert!(!state("fav-first"), "the oldest is the one forgotten");
     }
 }
