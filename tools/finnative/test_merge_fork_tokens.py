@@ -12,7 +12,9 @@ spec = importlib.util.spec_from_file_location('merge_fork_tokens', HERE / 'merge
 mft = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mft)
 
+
 resolve = mft.resolve_text
+
 
 class Settles(unittest.TestCase):
     def test_a_word_in_a_one_line_list_follows_upstreams_new_line(self):
@@ -68,13 +70,20 @@ class Leaves(unittest.TestCase):
     def test_a_count_the_fork_rewrote(self):
         self.assert_left('n(21)\n', 'n(20)\n', 'n(22)\n')
 
+    def test_a_suffix_that_matches_only_part_of_a_token_line(self):
+        # base's part is a newline token then `y`; ours's ends in the same text but as `x`, `y`.
+        merged = '<<<<<<< ours\nx\ny\n||||||| base\n\ny\n=======\nz\n>>>>>>> theirs\n'
+        self.assertIsNone(mft._settle(merged))
+
     def test_a_fork_word_inside_what_upstream_rewrote(self):
         self.assert_left('f(a, Fork, b)\n', 'f(a, b)\n', 'g(c)\n')
 
 
 class InAMerge(unittest.TestCase):
     def setUp(self):
-        self.dir = self.enterContext(tempfile.TemporaryDirectory())
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = d.name
 
     def git(self, *args, check=True):
         return subprocess.run(['git', '-C', self.dir, *args], check=check, capture_output=True, text=True).stdout

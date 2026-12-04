@@ -31,6 +31,7 @@ TOKEN = re.compile(r'\n|[^\S\n]+|\w+|[^\w\s]')
 HUNK = re.compile(r'^<<<<<<< [^\n]*\n(.*?)^\|\|\|\|\|\|\| [^\n]*\n(.*?)^=======\r?\n(.*?)^>>>>>>> [^\n]*\n',
                   re.M | re.S)
 CONFLICT = re.compile(r'^<<<<<<< ', re.M)
+LINE = re.compile(r'[^\n]*\n')
 
 
 def merge_file(ours, base, theirs):
@@ -57,11 +58,12 @@ def _settle(merged):
 
     def one(m):
         nonlocal unsettled
-        ours, base, theirs = m.groups()
-        if base and ours.startswith(base):
-            return theirs + ours[len(base):]
-        if ours.endswith(base):
-            return ours[:len(ours) - len(base)] + theirs
+        ours, base, theirs = (LINE.findall(side) for side in m.groups())  # whole token lines, never part of one
+        n = len(base)
+        if n and ours[:n] == base:
+            return ''.join(theirs + ours[n:])
+        if ours[len(ours) - n:] == base:
+            return ''.join(ours[:len(ours) - n] + theirs)
         unsettled = True
         return m[0]
 
@@ -84,7 +86,7 @@ def word_merge(ours, base, theirs):
     settled = _settle(merge_file(_as_lines(o), _as_lines(b), _as_lines(t)))
     if settled is None:
         return None
-    return ''.join(line[:-1] or '\n' for line in re.findall(r'[^\n]*\n', settled))
+    return ''.join(line[:-1] or '\n' for line in LINE.findall(settled))
 
 
 def resolve_text(ours, base, theirs):

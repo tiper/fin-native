@@ -42,4 +42,5 @@ An audio refusal on open normally rebuilds the route with the audio planned as t
 convert. When the stream is a direct play and "On the TV" covers the refused codec under the
 narrowed attempt (`route::audio_converts_on_tv`), `route::dispatch_refusal_on_tv` flies a
 `ClaimWork::KeepRoute` instead (no server round trip): the landing reloads the same route and the
-Load declares AC3 for the demuxer's conversion (`engine::start_bufferfeed` reads the attempt too).
+Load declares AC3 for the demuxer's conversion (`ff_audio::converts_load` reads the attempt too,
+through `PhysicalOpen::audio_converts_on_tv`).
