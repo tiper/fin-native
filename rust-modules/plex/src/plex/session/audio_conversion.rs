@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 /// and DTS; TrueHD, FLAC, ALAC, Opus, Vorbis and PCM are none of them. `Server`, the default and
 /// what every build before the setting did, leaves those out of the direct-play profile, so the
 /// server converts the file. `Tv` offers them for direct play and the app decodes the sound itself
-/// and re-encodes it to AC3 (`plx_media`'s `ff_audio.rs`), whenever the FFmpeg it ships can
-/// (`devcaps::converted_on_tv`).
+/// and re-encodes it to AC3 (`plx_play_feed`'s `ff_audio.rs`), whenever the FFmpeg it ships can
+/// (`devcaps::tv_audio_conversion`).
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioConversion {
     #[default]

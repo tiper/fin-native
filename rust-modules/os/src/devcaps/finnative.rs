@@ -4,12 +4,10 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use super::{audio_codec_id, audio_track_fits, is_pcm_codec, Caps};
-#[cfg(doc)]
-use super::DP_AUDIO_CODECS;
 
 /// **"Convert audio: on the TV"** (Settings > Playback): the audio codecs the app decodes itself
 /// and re-encodes to AC3 (`plx_play_feed`'s `ff_audio.rs`) when the viewer picked that, spelled as PMS's
-/// profile and `Stream.codec` spell them. Opus and DTS are in [`DP_AUDIO_CODECS`] too: the set takes
+/// profile and `Stream.codec` spell them. Opus and DTS are in [`DP_AUDIO_CODECS`](super::DP_AUDIO_CODECS) too: the set takes
 /// them itself and the app converts only a track the set does not take ([`converted_with`]). The
 /// others are exactly what the pipeline cannot take, so by default the server converts the file.
 pub const TV_CONVERTED_AUDIO_CODECS: &str = "truehd,flac,alac,opus,vorbis,pcm,dts";
@@ -45,12 +43,6 @@ pub fn tv_convertible(codec: &str) -> bool {
     TV_CONVERTED_AUDIO_CODECS.split(',').any(|c| c == codec) || codec.starts_with("pcm_")
 }
 
-/// This codec direct-plays because the app converts it: [`tv_audio_conversion`] and
-/// [`tv_convertible`].
-pub fn converted_on_tv(codec: &str) -> bool {
-    tv_audio_conversion() && tv_convertible(codec)
-}
-
 /// This track direct-plays because the app converts it, over an explicit capability value and
 /// conversion choice: `conversion`, [`tv_convertible`], and the set does not take THIS track
 /// itself (`caps` lists the codec at its channel count, and within the PCM path's limits where the
@@ -58,7 +50,7 @@ pub fn converted_on_tv(codec: &str) -> bool {
 pub fn converted_with(caps: &Caps, conversion: bool, codec: &str, channels: i64, sample_rate: i64) -> bool {
     conversion
         && tv_convertible(codec)
-        && !(caps.audio_supports(&codec.to_ascii_lowercase(), channels) && audio_track_fits(codec, channels, sample_rate))
+        && !(caps.audio_supports(codec, channels) && audio_track_fits(codec, channels, sample_rate))
 }
 
 /// Does the Load declare AC3 for this track because the demuxer converts it ("Convert audio: on the

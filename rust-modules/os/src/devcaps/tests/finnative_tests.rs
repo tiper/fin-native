@@ -65,7 +65,7 @@ fn the_codecs_converted_on_the_tv_are_the_ones_it_cannot_decode() {
         assert!(tv_convertible(codec), "{codec}");
     }
     for codec in DP_AUDIO_CODECS.split(',').filter(|&c| c != "opus" && c != "dts") {
-        assert!(!TV_CONVERTED_AUDIO_CODECS.split(',').any(|c| c == codec), "{codec} is the TV's own");
+        assert!(!tv_convertible(codec), "{codec} is the TV's own");
     }
 }
 

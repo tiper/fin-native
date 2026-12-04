@@ -21,8 +21,8 @@ token generation (`Client::set_token_named`).
 
 ## Per-profile player settings (`plex/src/plex/session/prefs.rs`)
 
-Upstream's guide counts ten per-profile player settings. FinNative adds an eleventh,
-`audio_conversion` (`AudioConversionPref`, Settings > Playback > Convert audio): a `DESCRIPTORS`
+Upstream's guide still says "the ten player settings"; its tests count 20 rows with a legacy fallback.
+FinNative adds one more, `audio_conversion` (`AudioConversionPref`, Settings > Playback > Convert audio): a `DESCRIPTORS`
 row with a `LegacyInstallKey` fallback, a `ProfilePrefs` field, and a live cell in
 `media::route::prefs` whose publish also tells `plx_os::devcaps` (`devcaps/finnative.rs`). The
 upstream tests that count those rows write FinNative's as `+ 1` after upstream's number.
@@ -35,7 +35,7 @@ major 7 beside avformat/avcodec/avutil (63/63/61).
 Under Settings > Playback > Convert audio "On the TV", the demuxer emits AC3 frames that `ff_audio.rs`
 encodes from a TrueHD/FLAC/ALAC/Opus/Vorbis/PCM track the pipeline cannot take, or from a DTS or Opus
 track the set's own table refuses (DTS decoded core-only; the demuxer refuses that AC3 declaration
-over an E-AC3 or AAC source). The Load declares AC3 from the same `devcaps::converted_on_tv` answer
+over an E-AC3 or AAC source). The Load declares AC3 from the same `devcaps::track_converted` answer
 that tells the demuxer to convert.
 
 An audio refusal on open normally rebuilds the route with the audio planned as the server's to
