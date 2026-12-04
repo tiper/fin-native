@@ -37,6 +37,10 @@ pub enum Icon {
     /// rasterize at icon and artwork sizes without unsupported filters.
     Agreement,
     Cc,
+    /// An outlined heart — "Add to Favourites", for a server that keeps favourites.
+    Heart,
+    /// A filled heart — the item IS a favourite; pressing takes it off.
+    HeartFill,
     Audio,
     Check,
     Chevron, // points RIGHT; the directional variants below are separate masks (the
@@ -250,10 +254,6 @@ pub enum Icon {
     /// ("= Date added v"); it says "ordered by", not "filter". The Design System's own `sort.svg`
     /// byte for byte (`M4 7L20 7M7 12L17 12M10 17L14 17`, stroke 2.2, round caps), so it has no third-party entry.
     Sort,
-    /// An outlined heart — "Add to Favourites", for a server that keeps favourites.
-    Heart,
-    /// A filled heart — the item IS a favourite; pressing takes it off.
-    HeartFill,
     /// Permanent deletion, distinct from the reversible Remove actions' X.
     Trash,
 }
@@ -328,6 +328,8 @@ fn src(id: Icon) -> &'static str {
     match id {
         Icon::Agreement => include_str!("../../../assets/icons/agreement.svg"),
         Icon::Cc => include_str!("../../../assets/icons/cc.svg"),
+        Icon::Heart => include_str!("../../../assets/icons/heart.svg"),
+        Icon::HeartFill => include_str!("../../../assets/icons/heart-fill.svg"),
         Icon::Audio => include_str!("../../../assets/icons/audio.svg"),
         Icon::Check => include_str!("../../../assets/icons/check.svg"),
         Icon::Chevron => include_str!("../../../assets/icons/chevron.svg"),
@@ -379,8 +381,6 @@ fn src(id: Icon) -> &'static str {
         Icon::ServerSlash => include_str!("../../../assets/icons/server-slash.svg"),
         Icon::CircleSlash => include_str!("../../../assets/icons/circle-slash.svg"),
         Icon::Sort => include_str!("../../../assets/icons/sort.svg"),
-        Icon::Heart => include_str!("../../../assets/icons/heart.svg"),
-        Icon::HeartFill => include_str!("../../../assets/icons/heart-fill.svg"),
     }
 }
 
@@ -732,6 +732,8 @@ mod ink_tests {
         for id in [
             Icon::ClockBadgeAlert,
             Icon::CloudBadgeAlert,
+            Icon::Heart,
+            Icon::HeartFill,
             Icon::GlobeBadgeMinus,
             Icon::GlobeBadgeQuestion,
             Icon::KeyBadgeAlert,
@@ -742,8 +744,6 @@ mod ink_tests {
             Icon::ServerBadgePlus,
             Icon::ServerBadgeXmark,
             Icon::WifiSlash,
-            Icon::Heart,
-            Icon::HeartFill,
         ] {
             let rgba = plx_gfx::svg::rasterize(src(id), px, px)
                 .unwrap_or_else(|| panic!("{id:?} failed to rasterize at {px}px"));

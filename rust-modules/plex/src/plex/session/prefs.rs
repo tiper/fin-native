@@ -1,6 +1,6 @@
 //! **The preference keys, declared once.**
 //!
-//! [`Preferences`] is the per-profile player scalars and the hero trailer autoplay switch (PER PROFILE
+//! [`Preferences`] is the ten player scalars and the hero trailer autoplay switch (PER PROFILE
 //! since the seat work: each is read from the seated profile's own record in `profile_prefs`,
 //! falling back to the frozen install-wide key beside it, see [`profile_prefs`]), and since A5
 //! every other preference key of the
@@ -37,7 +37,7 @@
 //! [`RecentChannelEntry`]) are the other tenants of the door and are declared the same way
 //! ([`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RecentChannelsPref`]).
 use super::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, AudioConversion, InstantDpadSeeking, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NativeAudioRefusal, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
     SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
 };
@@ -440,7 +440,7 @@ pub struct Preferences {
 }
 
 /// How long a setting's value lives, and who owns the write. `auto_sign_in`, `ui_resolution`,
-/// `hold_hint_taught` and `last_hero_blur` are `Install`; the two lists sign-out clears are `Account`; the eleven player
+/// `hold_hint_taught` and `last_hero_blur` are `Install`; the two lists sign-out clears are `Account`; the ten player
 /// scalars, the hero trailer autoplay switch, the chosen HUD's package id ([`HudSelectionPref`], a `String` row) (each
 /// with its install-wide key as the [`Fallback`]) and the library lists are `Profile`;
 /// `track_memory` is `PerShow` and `subtitle_offsets` is `PerItem`. Sign-out clears every row that
@@ -1619,6 +1619,9 @@ where
 fn is_default_subtitle_position(position: &SubtitlePosition) -> bool {
     *position == SubtitlePosition::default()
 }
+
+// FinNative: the Convert-audio setting, on a line of its own.
+use super::AudioConversion;
 
 /// Where audio is converted is a preference too: a spelling this build does not know degrades to the server.
 fn de_soft_audio_conversion<'de, D>(d: D) -> Result<AudioConversion, D::Error>

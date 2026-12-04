@@ -9,7 +9,8 @@ guidance and still applies, with the differences below; where they disagree, thi
 - **What is FinNative's.** The Jellyfin layer is the `plx_jellyfin` crate (`rust-modules/jellyfin`):
   the typed API, translated into PlxNative's item model, answering the alt-backend hook in
   `rust-modules/plex/src/plex/backend.rs`. Hook methods stay Plex-neutral: they name what the app
-  needs, never a Jellyfin endpoint. The app crate always builds the `finnative` feature (screens and
+  needs, never a Jellyfin endpoint. What FinNative adds to machinery upstream's guides describe is in
+  `rust-modules/jellyfin/src/jellyfin/CLAUDE.md`; those guides stay upstream's word for word. The app crate always builds the `finnative` feature (screens and
   session); `#[cfg(feature = "finnative")]` marks the few places where FinNative's screens differ.
   App ids: `io.github.tiper.finnative` (stable) and `io.github.tiper.finnative.debug`; both install
   beside PlxNative (`com.beb.plxnative`), and every FinNative install keeps its runtime files under
@@ -50,10 +51,12 @@ guidance and still applies, with the differences below; where they disagree, thi
   merged into it (a merge commit, the one exception to "squash merges only" below; FinNative's own
   changes still land as squash merges). Generic fixes, ones PlxNative would want, go upstream as one
   commit on a branch of the fork cut from upstream's `main`, and come back with the next merge.
+  Fork edits inside upstream lines are added words, never changed ones (an own `use` line or match
+  arm where the language allows, a count written as upstream's number `+ 1`), so
+  `tools/finnative/merge-fork-tokens.py` settles their conflicts at a merge (`tools/finnative/README.md`).
   At each merge keep FinNative's version in the four version files, move `PLXNATIVE_BASE` and the
   release note's base (the `cut-release` skill), give any new upstream string its FinNative
-  wording, and expect the tests that count settings or Playback pickers to need FinNative's own
-  rows added. PlxNative's `v*` tags must never reach a FinNative repository: set
+  wording, and give a new upstream `HeroSet` literal FinNative's `favorite` field. PlxNative's `v*` tags must never reach a FinNative repository: set
   `git config remote.upstream.tagOpt --no-tags`.
 - **CI is the gate.** Work on a `fix/<topic>` or `feat/<topic>` branch from an up-to-date `main`,
   run the changed crate's tests while iterating, push, `gh workflow run ci.yml --ref <branch>`, and

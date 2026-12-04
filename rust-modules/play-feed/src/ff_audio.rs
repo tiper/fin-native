@@ -5,7 +5,7 @@
 //! other codec PMS can carry in a direct-playable container (TrueHD, FLAC, ALAC, Opus, Vorbis,
 //! PCM) is a server transcode by default — the whole file re-muxed or re-encoded so its audio
 //! arrives as one of those four. With Settings > Playback > Convert audio on the TV the profile
-//! offers those codecs for direct play instead (`devcaps::converted_on_tv`). DTS (and Opus) are
+//! offers those codecs for direct play instead (`devcaps::tv_audio_conversion`, `devcaps::tv_convertible`). DTS (and Opus) are
 //! also converted when the set's own table does not take the track (`devcaps::converted_with`);
 //! DTS is decoded core-only. The Load declares AC3,
 //! and the demuxer hands each packet of the selected track to an [`AudioConverter`]: the bundled
@@ -37,8 +37,8 @@
 use super::*;
 
 /// Convert the selected audio track to AC3 unless the pipeline takes it as it is. Set by
-/// `engine::start_bufferfeed` from the same answer that made its Load declare AC3
-/// (`devcaps::converted_on_tv`), so the declaration and the bytes cannot disagree.
+/// [`converts_load`] from the same answer that makes the Load declare AC3
+/// (`devcaps::track_converted`), so the declaration and the bytes cannot disagree.
 static CONVERT_AUDIO: AtomicBool = AtomicBool::new(false);
 pub fn set_convert_audio(on: bool) {
     CONVERT_AUDIO.store(on, Ordering::Relaxed);

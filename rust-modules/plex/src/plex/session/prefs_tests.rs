@@ -135,7 +135,7 @@ fn every_marker_names_its_own_field() {
     // `the_version_choices_row_names_its_own_field`) and the per-profile record list
     // (`ProfilePrefsPref`, `profile_prefs_tests::nothing_picked_serializes_to_no_key`): a row needs
     // its line in one of the four places.
-    assert_eq!(DESCRIPTORS.len(), 23 + 6 + 4 + 1 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`, and FinNative's `AudioConversionPref`, checked by `finnative_tests`");
+    assert_eq!(DESCRIPTORS.len(), 23 + 6 + 4 + 1 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
 }
 
 /// The list rows do what `check_row` proves for the `Copy` ones: the marker names its own field
