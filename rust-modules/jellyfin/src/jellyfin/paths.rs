@@ -169,14 +169,16 @@ pub fn user_views(user_id: &str) -> String {
 
 /// Continue Watching: partly watched movies and episodes, most recent first; `parent_id` narrows
 /// it to one library. The item types are spelled out because newer servers roll progress up to
-/// series and season folders and list those as resumable too.
-pub fn resume(user_id: &str, parent_id: Option<&str>, start: i64, limit: i64) -> String {
+/// series and season folders and list those as resumable too. `total` asks the server to count
+/// the whole list, which a pager needs and a read of the list's head does not.
+pub fn resume(user_id: &str, parent_id: Option<&str>, start: i64, limit: i64, total: bool) -> String {
     let mut p = format!(
-        "/UserItems/Resume?userId={}&mediaTypes=Video&includeItemTypes=Movie,Episode,Video&startIndex={}&limit={}&fields={}&enableTotalRecordCount=true&imageTypeLimit=1&enableImageTypes=Primary,Backdrop,Thumb",
+        "/UserItems/Resume?userId={}&mediaTypes=Video&includeItemTypes=Movie,Episode,Video&startIndex={}&limit={}&fields={}&enableTotalRecordCount={}&imageTypeLimit=1&enableImageTypes=Primary,Backdrop,Thumb",
         enc(user_id),
         start.max(0),
         limit.max(1),
-        LIST_FIELDS
+        LIST_FIELDS,
+        total
     );
     if let Some(id) = parent_id {
         p.push_str(&format!("&parentId={}", enc(id)));
@@ -200,14 +202,15 @@ pub fn remote_subtitle(item_id: &str, subtitle_id: &str) -> String {
     format!("/Items/{}/RemoteSearch/Subtitles/{}", enc(item_id), enc(subtitle_id))
 }
 
-/// Next Up: the next unwatched episode of each show in progress.
-pub fn next_up(user_id: &str, parent_id: Option<&str>, start: i64, limit: i64) -> String {
+/// Next Up: the next unwatched episode of each show in progress; `total` as for [`resume`].
+pub fn next_up(user_id: &str, parent_id: Option<&str>, start: i64, limit: i64, total: bool) -> String {
     let mut p = format!(
-        "/Shows/NextUp?userId={}&startIndex={}&limit={}&fields={}&enableTotalRecordCount=true&disableFirstEpisode=false&enableResumable=false",
+        "/Shows/NextUp?userId={}&startIndex={}&limit={}&fields={}&enableTotalRecordCount={}&disableFirstEpisode=false&enableResumable=false",
         enc(user_id),
         start.max(0),
         limit.max(1),
-        LIST_FIELDS
+        LIST_FIELDS,
+        total
     );
     if let Some(id) = parent_id {
         p.push_str(&format!("&parentId={}", enc(id)));

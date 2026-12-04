@@ -1148,6 +1148,22 @@ fn only_a_stop_forgets_the_playing_item() {
     assert_eq!(log.iter().filter(|(p, ..)| p.starts_with("/Items/m1")).count(), 2, "read at the page and after the stop");
 }
 
+/// A playing item outlives the half minute a page's read is reused for: a seek's transcode or an
+/// audio switch minutes in does not read it again.
+#[test]
+fn the_item_is_held_while_it_plays() {
+    let (c, _) = signed_in(vec![
+        ("/Items/m1", 200, r#"{"Id":"m1","Name":"Film","Type":"Movie"}"#),
+        ("/MediaSegments/m1", 200, r#"{"Items":[]}"#),
+        ("/Sessions/Playing", 204, ""),
+    ]);
+    let until = || c.recent_item.lock().unwrap().as_ref().map(|(_, until, ..)| *until).unwrap();
+    c.metadata("m1").unwrap();
+    assert!(until() <= Instant::now() + RECENT_ITEM);
+    c.report(&PlaybackReport { item_id: "m1", play_session_id: "ps1", state: PlayState::Playing, position_ms: 0, audio_index: 0, subtitle_index: 0 });
+    assert!(until() > Instant::now() + RECENT_ITEM, "held past the page's reuse");
+}
+
 /// A page lists its children right after reading the item: the item it read says what it is.
 #[test]
 fn children_of_a_page_just_read_ask_once() {
@@ -1373,4 +1389,45 @@ fn a_theme_path_names_the_show_and_fetches_its_first_song_as_mp3() {
     assert_eq!(c.theme_bytes("/library/metadata/9/theme/1"), Err("theme path not issued here".to_string()));
     assert_eq!(c.get_bytes_capped("/Audio/song1/universal", 6).as_deref(), Ok(&b"ID3mp3"[..]));
     assert_eq!(c.get_bytes_capped("/Audio/song1/universal", 5), Err("no answer".to_string()), "a body over the cap is refused");
+}
+
+/// Home asks for the deck, then for the pages behind its preview: one read of Continue Watching
+/// and Next Up answers both, neither list is counted by the server, and a write about an item
+/// makes the next ask read again.
+#[test]
+fn the_deck_and_its_read_ahead_share_one_read() {
+    let (c, fake) = signed_in(vec![
+        ("/UserItems/Resume", 200, r#"{"Items":[{"Id":"m1","Name":"Film","Type":"Movie"}]}"#),
+        ("/Shows/NextUp", 200, r#"{"Items":[{"Id":"e1","Name":"Next","Type":"Episode","SeriesId":"s1"}]}"#),
+        ("/DisplayPreferences/", 200, "{}"),
+    ]);
+    let reads = |prefix: &str| fake.log.lock().unwrap().iter().filter(|(p, ..)| p.starts_with(prefix)).count();
+    let titles = |m: MediaContainer| m.metadata.into_iter().map(|m| m.title).collect::<Vec<_>>();
+    assert_eq!(titles(c.deck(0, 12).unwrap()), ["Film", "Next"]);
+    let ahead = c.deck(12, 24).unwrap();
+    assert_eq!((titles(ahead), reads("/UserItems/Resume"), reads("/Shows/NextUp")), (vec![], 1, 1));
+    assert!(fake.log.lock().unwrap().iter().all(|(p, ..)| !p.contains("enableTotalRecordCount=true")));
+    let deeper = c.deck(0, 60).unwrap();
+    assert_eq!((deeper.total_size, reads("/UserItems/Resume")), (2, 2), "a window past the read goes deeper");
+    c.forget_recent();
+    let _ = c.deck(0, 12);
+    assert_eq!(reads("/UserItems/Resume"), 3, "a write is followed by a fresh read");
+}
+
+/// A deck of more than one page, with no Next Up, reports a next page rather than ending at the
+/// first; a deck of exactly one page ends there.
+#[test]
+fn a_deck_longer_than_its_page_reports_a_further_page() {
+    let items = |n: usize| {
+        let rows: Vec<String> = (0..n).map(|i| format!(r#"{{"Id":"d{i}","Name":"D{i}","Type":"Movie"}}"#)).collect();
+        format!(r#"{{"Items":[{}]}}"#, rows.join(","))
+    };
+    let totals = |n: usize| {
+        let body: &'static str = Box::leak(items(n).into_boxed_str());
+        let (c, _) = signed_in(vec![("/UserItems/Resume", 200, body), ("/Shows/NextUp", 200, "{}"), ("/DisplayPreferences/", 200, "{}")]);
+        let page = c.deck(0, 10).unwrap();
+        (page.size, page.total_size)
+    };
+    assert_eq!(totals(11), (10, 11));
+    assert_eq!(totals(10), (10, 10));
 }

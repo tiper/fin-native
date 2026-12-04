@@ -193,9 +193,10 @@ pub struct JfClient {
     /// Play sessions the server is transcoding, which report as `Transcode` rather than `DirectPlay`.
     transcoding: Mutex<HashSet<String>>,
     live: livetv::LiveTv,
-    /// The item [`Self::metadata`] read last, and when: starting a playback asks for the same item
+    /// The item [`Self::metadata`] read last, and until when it is reused: starting a playback asks for the same item
     /// at each step (the decision, the queue, a transcode's plan), seconds after its page did.
-    /// Forgotten by every write this client makes about an item ([`Self::forget_recent`]).
+    /// Held until the playback ends once it has started ([`Self::hold_recent`]), and forgotten by every
+    /// write this client makes about an item ([`Self::forget_recent`]).
     recent_item: Mutex<Option<(String, Instant, BaseItemDto, Option<Vec<MediaSegmentDto>>)>>,
     /// The queue [`Self::play_queue`] built last: its id and its rows' item ids, in order, which
     /// [`Self::play_queue_window`] reads again.
@@ -211,11 +212,18 @@ pub struct JfClient {
     /// The signed-in user as the server described them after the sign-in ([`Self::rename_user`]);
     /// [`Self::session`] keeps the name and avatar it signed in with.
     renamed: Mutex<Option<Session>>,
+    /// The Home deck as last read, deep enough for the windows asked of it ([`Self::deck`]);
+    /// forgotten by every write about an item and by every live update.
+    recent_deck: Recent<Arc<DeckRead>, ()>,
     transport: Box<dyn Transport>,
 }
 
-/// How long the item [`JfClient::metadata`] read is reused for a playback's next step.
+/// How long the item [`JfClient::metadata`] read is reused before its playback starts; once it has,
+/// [`PLAYBACK_MAX`] holds it.
 const RECENT_ITEM: Duration = Duration::from_secs(30);
+/// How long a playing item is held at most: a playback that is never reported as stopped (the app
+/// ended, the socket dropped) does not keep it for good.
+const PLAYBACK_MAX: Duration = Duration::from_secs(12 * 3600);
 /// How long the user's Home settings are reused by a library page's shelves; Home reads them anew.
 const RECENT_CONFIG: Duration = Duration::from_secs(5 * 60);
 /// How long a read answers the next call that wants it fresh (Home's settings and libraries, the
@@ -281,6 +289,42 @@ pub(crate) fn both<A, B: Send>(a: impl FnOnce() -> A, b: impl FnOnce() -> B + Se
     })
 }
 
+/// Keep `[start, start + size)` of an answer the server could not page itself.
+pub(crate) fn window(mut c: MediaContainer, start: i64, size: i64) -> MediaContainer {
+    let start = start.max(0) as usize;
+    let total = c.metadata.len();
+    c.metadata = c.metadata.into_iter().skip(start).take(if size > 0 { size as usize } else { usize::MAX }).collect();
+    c.size = c.metadata.len() as i64;
+    c.total_size = total as i64;
+    c.offset = start as i64;
+    c
+}
+
+/// The deck: in-progress items, then the next episode of each show being watched that is not
+/// already on it (by item or by show).
+pub(crate) fn deck_of(mut resume: MediaContainer, next: Option<MediaContainer>) -> MediaContainer {
+    for m in next.map(|n| n.metadata).unwrap_or_default() {
+        let same_show = |d: &Metadata| !m.grandparent_rating_key.is_empty() && d.grandparent_rating_key == m.grandparent_rating_key;
+        if !resume.metadata.iter().any(|d| d.rating_key == m.rating_key || same_show(d)) {
+            resume.metadata.push(m);
+        }
+    }
+    resume
+}
+
+/// The two lists the Home deck is made of, as the server listed them, `depth` items deep.
+struct DeckRead {
+    depth: i64,
+    resume: QueryResult<BaseItemDto>,
+    next_up: QueryResult<BaseItemDto>,
+    /// The episodes Next Up leaves out ([`JfClient::dismissed_next_up`]) when the lists were read.
+    dismissed: Vec<String>,
+}
+
+/// How deep the deck is read at least: Home's preview and the read-ahead pages behind it
+/// (`HUB_FETCH_COUNT` + `MAX_SHELF_ITEMS` + 1), so that one read answers both.
+const DECK_READ: i64 = 37;
+
 /// How many items each home shelf asks for.
 pub const HOME_SHELF_SIZE: i64 = 24;
 
@@ -303,6 +347,7 @@ impl JfClient {
             recent_libraries: Recent::default(),
             recent_prefs: Recent::default(),
             renamed: Mutex::new(None),
+            recent_deck: Recent::default(),
             transport,
         }
     }
@@ -362,6 +407,12 @@ impl JfClient {
     /// A write changed what the server says about an item: the next read asks it again.
     fn forget_recent(&self) {
         *self.recent_item.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        self.forget_deck();
+    }
+
+    /// The server's lists moved: the next read of the deck asks again.
+    pub(crate) fn forget_deck(&self) {
+        self.recent_deck.forget();
     }
 
     fn token(&self) -> Option<&str> {

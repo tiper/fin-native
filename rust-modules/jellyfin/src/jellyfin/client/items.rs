@@ -39,11 +39,12 @@ impl JfClient {
         let (segs, deck) = beside.unwrap_or_default();
         let segs = segs.map(|page| page.items);
         *self.recent_item.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some((item_id.to_owned(), Instant::now(), dto.clone(), segs.clone()));
+            Some((item_id.to_owned(), Instant::now() + RECENT_ITEM, dto.clone(), segs.clone()));
         self.item_page(&dto, segs.as_deref(), deck)
     }
 
-    /// The item as [`Self::metadata`] read it in the last [`RECENT_ITEM`], else read now.
+    /// The item as [`Self::metadata`] read it while that read is held ([`RECENT_ITEM`], or until its
+    /// playback ends once it has started), else read now.
     pub fn metadata_recent(&self, item_id: &str) -> Option<Metadata> {
         match self.recent(item_id) {
             Some((dto, segs)) => self.item_page(&dto, segs.as_deref(), None),
@@ -51,7 +52,18 @@ impl JfClient {
         }
     }
 
-    /// The item and its segments as [`Self::metadata`] read them in the last [`RECENT_ITEM`].
+    /// Keeps the item [`Self::metadata`] read, once its playback has started, for the playback's
+    /// own steps (a seek's new transcode, an audio switch, a trickplay sheet): [`Self::report`]
+    /// forgets it when the playback ends.
+    fn hold_recent(&self, item_id: &str) {
+        if let Some((id, until, ..)) = self.recent_item.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            if id == item_id && Instant::now() < *until {
+                *until = Instant::now() + PLAYBACK_MAX;
+            }
+        }
+    }
+
+    /// The item and its segments as [`Self::metadata`] read them while that read is held.
     fn recent(&self, item_id: &str) -> Option<(BaseItemDto, Option<Vec<MediaSegmentDto>>)> {
         self.with_recent(item_id, |dto, segs| (dto.clone(), segs.map(<[_]>::to_vec)))
     }
@@ -60,7 +72,7 @@ impl JfClient {
     /// lock, so `f` sends nothing.
     fn with_recent<R>(&self, item_id: &str, f: impl FnOnce(&BaseItemDto, Option<&[MediaSegmentDto]>) -> R) -> Option<R> {
         self.recent_item.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
-            .filter(|(id, at, ..)| id == item_id && at.elapsed() < RECENT_ITEM)
+            .filter(|(id, until, ..)| id == item_id && Instant::now() < *until)
             .map(|(_, _, dto, segs)| f(dto, segs.as_deref()))
     }
 
@@ -115,7 +127,7 @@ impl JfClient {
     pub(super) fn on_deck(&self, series_id: &str) -> Option<Metadata> {
         // Both asked at once; the in-progress episode wins when there is one.
         let (resume, next) = both(
-            || self.get::<QueryResult<BaseItemDto>>(&paths::resume(self.user_id(), Some(series_id), 0, 1)),
+            || self.get::<QueryResult<BaseItemDto>>(&paths::resume(self.user_id(), Some(series_id), 0, 1, false)),
             || self.get::<QueryResult<BaseItemDto>>(&paths::series_next_up(self.user_id(), series_id)),
         );
         let next = next.flatten();
@@ -407,7 +419,7 @@ impl JfClient {
     /// Continue Watching inside one library (a library page's first shelf).
     pub fn continue_watching_in(&self, section_key: i64, start: i64, size: i64) -> Option<MediaContainer> {
         let guid = self.section_guid(section_key)?;
-        self.listing(&paths::resume(self.user_id(), Some(&guid), start, size), Some(&guid))
+        self.listing(&paths::resume(self.user_id(), Some(&guid), start, size, true), Some(&guid))
     }
 
     /// Several items by id, in one request (`Client::metadata_many`).
@@ -480,7 +492,10 @@ impl JfClient {
                     started.remove(r.play_session_id);
                     paths::playing_stopped()
                 }
-                _ if started.insert(r.play_session_id.to_string()) => paths::playing(),
+                _ if started.insert(r.play_session_id.to_string()) => {
+                    self.hold_recent(r.item_id);
+                    paths::playing()
+                }
                 _ => paths::playing_progress(),
             }
         };

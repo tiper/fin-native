@@ -26,9 +26,40 @@ impl JfClient {
     }
 
 
+    /// Home's deck: Continue Watching followed by the next episode of each show being watched that
+    /// it does not hold ([`deck_of`]), as one list cut to `start..start + size`, its total the
+    /// whole deck's. Home asks for the deck and then for the pages behind its preview, so one read
+    /// of both lists, deep enough for all of them ([`DECK_READ`]), answers them, shared for [`FRESH`].
+    pub fn deck(&self, start: i64, size: i64) -> Option<MediaContainer> {
+        let start = start.max(0);
+        // One past the page: the deck's total is what was read, and a total equal to the page's end
+        // says the deck stops there.
+        let reach = start + size + 1;
+        let mut held = self.recent_deck.get(FRESH, || self.read_deck(DECK_READ.max(reach)).ok_or(())).ok()?;
+        if held.depth < reach {
+            held = self.read_deck(reach)?;
+            self.recent_deck.put(held.clone());
+        }
+        let ctx = self.ctx(None);
+        let next = cut_next_up(translate::container(&held.next_up, &ctx), &held.dismissed, 0, 0);
+        Some(window(deck_of(translate::container(&held.resume, &ctx), Some(next)), start, size))
+    }
+
+    /// Both lists of the deck, `depth` items deep. The deck's total is its own length, so the server
+    /// counts neither list; the dismissed episodes are read beside Continue Watching, for a first Home.
+    fn read_deck(&self, depth: i64) -> Option<Arc<DeckRead>> {
+        let next_up = paths::next_up(self.user_id(), None, 0, depth + super::items::DISMISSED_MAX as i64, false);
+        let (resume, rest) = both(
+            || self.get(&paths::resume(self.user_id(), None, 0, depth, false)),
+            || both(|| self.get(&next_up), || self.dismissed_next_up()),
+        );
+        let (next_up, dismissed) = rest?;
+        Some(Arc::new(DeckRead { depth, resume: resume?, next_up: next_up.unwrap_or_default(), dismissed: dismissed.unwrap_or_default() }))
+    }
+
     /// Continue Watching (`Client::continue_watching_page`).
     pub fn continue_watching(&self, start: i64, size: i64) -> Option<MediaContainer> {
-        self.listing(&paths::resume(self.user_id(), None, start, size), None)
+        self.listing(&paths::resume(self.user_id(), None, start, size, true), None)
     }
 
     /// Next Up across every show, without the episodes the user dismissed
@@ -48,17 +79,9 @@ impl JfClient {
     fn next_up_under(&self, parent: Option<&str>, start: i64, size: i64) -> Option<MediaContainer> {
         let start = start.max(0);
         let reach = if size > 0 { start + size + super::items::DISMISSED_MAX as i64 } else { size };
-        let path = paths::next_up(self.user_id(), parent, 0, reach);
+        let path = paths::next_up(self.user_id(), parent, 0, reach, true);
         let (page, dismissed) = both(|| self.listing(&path, parent), || self.dismissed_next_up());
-        let mut page = page?;
-        let dismissed = dismissed.unwrap_or_default();
-        let listed = page.metadata.len();
-        page.metadata.retain(|m| !dismissed.contains(&m.rating_key));
-        page.total_size = (page.total_size - (listed - page.metadata.len()) as i64).max(page.metadata.len() as i64);
-        page.metadata = page.metadata.into_iter().skip(start as usize).take(if size > 0 { size as usize } else { usize::MAX }).collect();
-        page.size = page.metadata.len() as i64;
-        page.offset = start;
-        Some(page)
+        Some(cut_next_up(page?, &dismissed.unwrap_or_default(), start, size))
     }
 
     /// The movies, shows and episodes the user marked as favourites, by name.
@@ -358,4 +381,16 @@ impl JfClient {
         );
         self.listing(&path, None)
     }
+}
+
+/// Next Up's `page` without the `dismissed` episodes, cut to `size` items from `start` (all of
+/// them when `size` is 0), its offset and total corrected to match.
+fn cut_next_up(mut page: MediaContainer, dismissed: &[String], start: i64, size: i64) -> MediaContainer {
+    let listed = page.metadata.len();
+    page.metadata.retain(|m| !dismissed.contains(&m.rating_key));
+    page.total_size = (page.total_size - (listed - page.metadata.len()) as i64).max(page.metadata.len() as i64);
+    page.metadata = page.metadata.into_iter().skip(start as usize).take(if size > 0 { size as usize } else { usize::MAX }).collect();
+    page.size = page.metadata.len() as i64;
+    page.offset = start;
+    page
 }
