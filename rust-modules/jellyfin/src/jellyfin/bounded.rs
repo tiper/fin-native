@@ -55,12 +55,6 @@ impl<K: Hash + Eq + Clone, V> Bounded<K, V> {
         }
     }
 
-    /// Forget every entry (a different user's marks are not this user's).
-    pub fn clear(&mut self) {
-        self.map.clear();
-        self.order.clear();
-    }
-
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.map.len()

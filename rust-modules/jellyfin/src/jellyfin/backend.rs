@@ -145,7 +145,6 @@ impl JfBackend {
     /// Use `client` (signed in) for every call from now on, or `None` after sign-out.
     pub fn set_client(&self, client: Option<JfClient>) {
         *self.client.write().unwrap_or_else(|p| p.into_inner()) = client.map(Arc::new);
-        favorites::forget();
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -993,11 +992,12 @@ impl Backend for Shared {
         Some(hubs(vec![translate::hub("similar", msg::browse_jf_more_like_this(), "", items)]))
     }
     fn favorite_mark(&self, rating_key: &str) -> Option<bool> {
-        Some(favorites::state(rating_key))
+        Some(self.0.installed().is_some_and(|c| favorites::state(c.user_id(), rating_key)))
     }
     fn set_favorite_mark(&self, rating_key: &str, favourite: bool) {
+        let Some(c) = self.0.installed() else { return };
         let shared = self.0.clone();
-        favorites::set(rating_key, favourite, move |rk, fav| shared.client().is_some_and(|c| c.set_favorite(rk, fav)));
+        favorites::set(c.user_id(), rating_key, favourite, move |rk, fav| shared.client().is_some_and(|c| c.set_favorite(rk, fav)));
     }
     fn take_favorite_landed(&self) -> bool {
         favorites::take_landed()

@@ -112,7 +112,7 @@ impl Messages {
                             let id = normalize(d["ItemId"].as_str()?);
                             // A favourite made on another device: Home's Favorites shelf is re-read.
                             if let Some(favourite) = d["IsFavorite"].as_bool() {
-                                super::favorites::heard(&id, favourite);
+                                super::favorites::heard(&self.user_id, &id, favourite);
                             }
                             Some(id)
                         })

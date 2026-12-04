@@ -840,7 +840,7 @@ fn favourites_are_written_with_a_fallback_to_the_older_route() {
 fn an_items_favourite_mark_is_recorded_as_it_is_read() {
     let (c, _) = signed_in(vec![("/Items/fav9", 200, r#"{"Id":"fav9","Name":"Film","Type":"Movie","UserData":{"IsFavorite":true}}"#)]);
     c.metadata("fav9").unwrap();
-    assert!(crate::jellyfin::favorites::state("fav9"));
+    assert!(crate::jellyfin::favorites::state(c.user_id(), "fav9"));
 }
 
 #[test]
