@@ -118,7 +118,7 @@
     "few": "{heading} · {count} ZAPISA",
     "other": "{heading} · {count} ZAPISA"
   },
-  "widgets.reason.jail_help": "Popravak zahtijeva rootani TV i pristup aplikaciji Homebrew Channel. Pomoć: plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem",
+  "widgets.reason.jail_help": "Popravak zahtijeva rootani TV i pristup aplikaciji Homebrew Channel. Pomoć: plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem",
   "widgets.tracks.empty": "Nema zapisa",
   "widgets.tracks.bytes": {
     "one": "{count} bajt",

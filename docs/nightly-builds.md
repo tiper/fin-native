@@ -33,7 +33,7 @@ Do this once, on the TV:
 2. Choose **Add repository** and enter:
 
    ```
-   https://plxnative.com/nightly/repo.json
+   https://plyn.tv/nightly/repo.json
    ```
 
 3. Go back to the app list. **PlxNative Nightly** now appears beside the other entries.
@@ -60,7 +60,7 @@ outside the website and docs changed.
 
 If you do not use Homebrew Channel, or want a specific build:
 
-1. Open [plxnative.com/nightly/latest.json](https://plxnative.com/nightly/latest.json). It names
+1. Open [plyn.tv/nightly/latest.json](https://plyn.tv/nightly/latest.json). It names
    the newest nightly, its `.ipk` download and its SHA-256 checksum.
 2. Download the `.ipk` and [verify the checksum](install-and-verify.md#verifying-the-package).
 3. Install it with webOS Dev Manager, as in the [installation guide](install-and-verify.md).

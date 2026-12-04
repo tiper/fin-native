@@ -115,7 +115,7 @@
     "one": "{heading} · {count} PISTË",
     "other": "{heading} · {count} PISTA"
   },
-  "widgets.reason.jail_help": "Riparimi kërkon televizor me root dhe qasje në Homebrew Channel. Shih plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem për ndihmë.",
+  "widgets.reason.jail_help": "Riparimi kërkon televizor me root dhe qasje në Homebrew Channel. Shih plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem për ndihmë.",
   "widgets.tracks.empty": "Nuk ka pista",
   "widgets.tracks.bytes": {
     "one": "{count} bajt",

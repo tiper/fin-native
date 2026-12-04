@@ -3,8 +3,8 @@
 A fast, unofficial [Plex](https://www.plex.tv/) client for LG webOS televisions. Native, not a web
 page — the interface is drawn straight on the GPU at 60 fps, and video plays on the TV's own decoder.
 
-**Website: [plxnative.com](https://plxnative.com/)** · [Install guide](https://plxnative.com/install/) ·
-[Troubleshooting](https://plxnative.com/troubleshooting/)
+**Website: [plyn.tv](https://plyn.tv/)** · [Install guide](https://plyn.tv/install/) ·
+[Troubleshooting](https://plyn.tv/troubleshooting/)
 
 <a href="https://trendshift.io/repositories/244171?utm_source=repository-badge&utm_medium=badge&utm_campaign=badge-repository-244171" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/244171" alt="plxnative/plx-native | Trendshift" width="250" height="55"/></a>
 
@@ -146,14 +146,14 @@ regular app as **"PlxNative Nightly"** — its own tile, its own sign-in — so 
 the release you already trust.
 
 **With Homebrew Channel:** under Settings choose **Add repository**, enter
-`https://plxnative.com/nightly/repo.json`, then install PlxNative Nightly. Every later nightly
+`https://plyn.tv/nightly/repo.json`, then install PlxNative Nightly. Every later nightly
 appears there as an update. The [nightly builds guide](docs/nightly-builds.md) has the steps, how
 the versions work and what to do if something goes wrong.
 
 **Without it:** each build is a release of
 [plxnative/plx-native-nightly](https://github.com/plxnative/plx-native-nightly/releases), and the
 newest is always linked from
-[plxnative.com/nightly/latest.json](https://plxnative.com/nightly/latest.json). Install
+[plyn.tv/nightly/latest.json](https://plyn.tv/nightly/latest.json). Install
 it with Dev Manager; a package installed that way does not update itself.
 
 **It is not tested on a television.** It passes the same automated build and packaging checks a

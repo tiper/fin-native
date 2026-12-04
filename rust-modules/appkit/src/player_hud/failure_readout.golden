@@ -363,28 +363,28 @@ row [try_again,change_tracks,back] <- r1l1t1i1 r1l1t1i0
 view ClockBadgeAlert | "This TV did not finish starting the video stream in time" | None | footer carries the code=true <- idle,running,repaired,failed
 
 ## arm:jail / auto
-jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
+jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
 row [repair,back] <- r0l0t0i1 r0l0t1i1 r0l1t0i1 r0l1t1i1 r1l0t0i1 r1l0t1i1 r1l1t0i1 r1l1t1i1
 row [back] <- r0l0t0i0 r0l0t1i0 r0l1t0i0 r0l1t1i0 r1l0t0i0 r1l0t1i0 r1l1t0i0 r1l1t1i0
-view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
+view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
 view LockBadgeAlert | "Repairing this app’s sandbox…" | Some("Wait for the result before closing the app.") | footer carries the code=true <- running
 view LockBadgeAlert | "Sandbox repair completed" | Some("Close and reopen PlxNative before playing video.") | footer carries the code=true <- repaired
 view LockBadgeAlert | "Sandbox repair could not be confirmed" | Some("Repair outcome is unknown. Close and reopen the app to check again.") | footer carries the code=true <- failed
 
 ## arm:jail / forced
-jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
+jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
 row [repair,back] <- r0l0t0i1 r0l0t1i1 r0l1t0i1 r0l1t1i1 r1l0t0i1 r1l0t1i1 r1l1t0i1 r1l1t1i1
 row [back] <- r0l0t0i0 r0l0t1i0 r0l1t0i0 r0l1t1i0 r1l0t0i0 r1l0t1i0 r1l1t0i0 r1l1t1i0
-view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
+view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
 view LockBadgeAlert | "Repairing this app’s sandbox…" | Some("Wait for the result before closing the app.") | footer carries the code=true <- running
 view LockBadgeAlert | "Sandbox repair completed" | Some("Close and reopen PlxNative before playing video.") | footer carries the code=true <- repaired
 view LockBadgeAlert | "Sandbox repair could not be confirmed" | Some("Repair outcome is unknown. Close and reopen the app to check again.") | footer carries the code=true <- failed
 
 ## arm:jail / disabled
-jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
+jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
 row [repair,back] <- r0l0t0i1 r0l0t1i1 r0l1t0i1 r0l1t1i1 r1l0t0i1 r1l0t1i1 r1l1t0i1 r1l1t1i1
 row [back] <- r0l0t0i0 r0l0t1i0 r0l1t0i0 r0l1t1i0 r1l0t0i0 r1l0t1i0 r1l1t0i0 r1l1t1i0
-view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
+view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
 view LockBadgeAlert | "Repairing this app’s sandbox…" | Some("Wait for the result before closing the app.") | footer carries the code=true <- running
 view LockBadgeAlert | "Sandbox repair completed" | Some("Close and reopen PlxNative before playing video.") | footer carries the code=true <- repaired
 view LockBadgeAlert | "Sandbox repair could not be confirmed" | Some("Repair outcome is unknown. Close and reopen the app to check again.") | footer carries the code=true <- failed
@@ -762,28 +762,28 @@ row [play_automatically,change_tracks,back] <- r1l1t1i1 r1l1t1i0
 view ServerBadgeXmark | "The server cannot play or convert this file" | Some("Force Direct Play is on, and DTS audio can’t play without conversion.") | footer carries the code=true <- idle,running,repaired,failed
 
 ## jail / auto
-jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
+jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
 row [repair,back] <- r0l0t0i1 r0l0t1i1 r0l1t0i1 r0l1t1i1 r1l0t0i1 r1l0t1i1 r1l1t0i1 r1l1t1i1
 row [back] <- r0l0t0i0 r0l0t1i0 r0l1t0i0 r0l1t1i0 r1l0t0i0 r1l0t1i0 r1l1t0i0 r1l1t1i0
-view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
+view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
 view LockBadgeAlert | "Repairing this app’s sandbox…" | Some("Wait for the result before closing the app.") | footer carries the code=true <- running
 view LockBadgeAlert | "Sandbox repair completed" | Some("Close and reopen PlxNative before playing video.") | footer carries the code=true <- repaired
 view LockBadgeAlert | "Sandbox repair could not be confirmed" | Some("Repair outcome is unknown. Close and reopen the app to check again.") | footer carries the code=true <- failed
 
 ## jail / forced
-jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
+jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
 row [repair,back] <- r0l0t0i1 r0l0t1i1 r0l1t0i1 r0l1t1i1 r1l0t0i1 r1l0t1i1 r1l1t0i1 r1l1t1i1
 row [back] <- r0l0t0i0 r0l0t1i0 r0l1t0i0 r0l1t1i0 r1l0t0i0 r1l0t1i0 r1l1t0i0 r1l1t1i0
-view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
+view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
 view LockBadgeAlert | "Repairing this app’s sandbox…" | Some("Wait for the result before closing the app.") | footer carries the code=true <- running
 view LockBadgeAlert | "Sandbox repair completed" | Some("Close and reopen PlxNative before playing video.") | footer carries the code=true <- repaired
 view LockBadgeAlert | "Sandbox repair could not be confirmed" | Some("Repair outcome is unknown. Close and reopen the app to check again.") | footer carries the code=true <- failed
 
 ## jail / disabled
-jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
+jail_missing_rtkmem | "Playback failed — this TV\'s sandbox blocks native video" | "this install's sandbox blocks access to /dev/rtkmem; PlxNative can offer a confirmed repair through rooted Homebrew Channel access" | "This set's sandbox does not give the app /dev/rtkmem" | "Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help." | JailMissingRtkmem | pass=false | Failure { stage: Open, cause: Unsupported }
 row [repair,back] <- r0l0t0i1 r0l0t1i1 r0l1t0i1 r0l1t1i1 r1l0t0i1 r1l0t1i1 r1l1t0i1 r1l1t1i1
 row [back] <- r0l0t0i0 r0l0t1i0 r0l1t0i0 r0l1t1i0 r1l0t0i0 r1l0t1i0 r1l1t0i0 r1l1t1i0
-view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plxnative.com/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
+view LockBadgeAlert | "This set\'s sandbox does not give the app /dev/rtkmem" | Some("Repair requires a rooted TV and Homebrew Channel access. See plyn.tv/troubleshooting/#playback-reports-jail_missing_rtkmem for help.") | footer carries the code=true <- idle
 view LockBadgeAlert | "Repairing this app’s sandbox…" | Some("Wait for the result before closing the app.") | footer carries the code=true <- running
 view LockBadgeAlert | "Sandbox repair completed" | Some("Close and reopen PlxNative before playing video.") | footer carries the code=true <- repaired
 view LockBadgeAlert | "Sandbox repair could not be confirmed" | Some("Repair outcome is unknown. Close and reopen the app to check again.") | footer carries the code=true <- failed

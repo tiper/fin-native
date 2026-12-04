@@ -62,7 +62,7 @@ body:
     attributes:
       label: Logs
       description: |
-        How to get them: https://plxnative.com/troubleshooting/#collecting-logs
+        How to get them: https://plyn.tv/troubleshooting/#collecting-logs
         Fetch before you reopen the app: the event log is emptied on every launch.
         Logs contain ratingKeys (item numbers on your server), so think before posting publicly.
       placeholder: Attach the log files here.

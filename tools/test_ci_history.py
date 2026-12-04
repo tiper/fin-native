@@ -692,7 +692,7 @@ const out = {
         page = (SITE_CI / "index.html").read_text(encoding="ascii")
         self.assertNotRegex(page, r"<script[^>]+src=")
         for host in set(re.findall(r"https?://([^/\s\"'`)<>$]+)", page)):
-            self.assertIn(host, ("raw.githubusercontent.com", "github.com", "plxnative.com"))
+            self.assertIn(host, ("raw.githubusercontent.com", "github.com", "plyn.tv"))
 
 
 if __name__ == "__main__":

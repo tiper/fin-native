@@ -5,7 +5,7 @@ Applies to PlxNative 0.6.0. Last updated 9 November 2026.
 ## Who is responsible for PlxNative data
 
 Gleb Linnik is responsible only for data PlxNative stores locally and for optional reports you
-choose to share. Contact: `support@plxnative.com`.
+choose to share. Contact: `support@plyn.tv`.
 
 ## Plex services
 
@@ -380,7 +380,7 @@ report is sent only when you press Send report; quote the Report ID it showed to
 
 ## Contact and non-affiliation
 
-Privacy questions may be sent to `support@plxnative.com`. Security vulnerabilities may be reported
+Privacy questions may be sent to `support@plyn.tv`. Security vulnerabilities may be reported
 privately through GitHub Security Advisories for `plxnative/plx-native`.
 
 PlxNative is an independent, unofficial application. It is not produced by, endorsed by, or

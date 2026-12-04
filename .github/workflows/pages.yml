@@ -168,7 +168,7 @@ jobs:
 
       - name: Stage the nightly Homebrew Channel repository
         # `repo.json`, the newest nightly's manifest and its description page — what a user's
-        # Homebrew Channel fetches after adding `https://plxnative.com/nightly/repo.json`. An empty
+        # Homebrew Channel fetches after adding `https://plyn.tv/nightly/repo.json`. An empty
         # index when there is no nightly with a manifest yet, so the site still builds. A manifest
         # that disagrees with its own release (id, hash, dated version) FAILS this step on purpose:
         # serving it would break installs on televisions, where the hash is checked and nothing

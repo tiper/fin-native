@@ -1344,17 +1344,17 @@ def site_credits(assets, catalog, dst=SITE_CREDITS):
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="Credits and licences for the openly licensed artwork in the PlxNative screenshots and demo video." />
     <title>Artwork credits — PlxNative</title>
-    <link rel="canonical" href="https://plxnative.com/credits.html" />
+    <link rel="canonical" href="https://plyn.tv/credits.html" />
     <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
     <link rel="icon" type="image/png" sizes="48x48" href="icons/favicon-48.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
     <meta name="theme-color" content="#202022" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="PlxNative" />
-    <meta property="og:url" content="https://plxnative.com/credits.html" />
+    <meta property="og:url" content="https://plyn.tv/credits.html" />
     <meta property="og:title" content="Artwork credits — PlxNative" />
     <meta property="og:description" content="Credits and licences for the openly licensed artwork in the PlxNative screenshots and demo video." />
-    <meta property="og:image" content="https://plxnative.com/media/og-card.jpg" />
+    <meta property="og:image" content="https://plyn.tv/media/og-card.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
@@ -1363,7 +1363,7 @@ def site_credits(assets, catalog, dst=SITE_CREDITS):
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Artwork credits — PlxNative" />
     <meta name="twitter:description" content="Credits and licences for the openly licensed artwork in the PlxNative screenshots and demo video." />
-    <meta name="twitter:image" content="https://plxnative.com/media/og-card.jpg" />
+    <meta name="twitter:image" content="https://plyn.tv/media/og-card.jpg" />
     <meta name="twitter:image:alt" content="PlxNative home screen on an LG TV, next to the headline: Plex that feels fast on LG TVs." />
     <link rel="stylesheet" href="styles.css" />
   </head>

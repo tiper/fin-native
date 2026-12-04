@@ -200,9 +200,9 @@ the television picked up (webOS 4 family only). That is a handful of models. Bot
 people through the [nightly build](nightly-builds.md) first. If your TV
 decodes AV1 or VP9 and you want to try it:
 
-1. Install **PlxNative Nightly** by adding `https://plxnative.com/nightly/repo.json` to Homebrew
+1. Install **PlxNative Nightly** by adding `https://plyn.tv/nightly/repo.json` to Homebrew
    Channel, as the [nightly builds guide](nightly-builds.md) describes. The newest build is always
-   linked from [plxnative.com/nightly/latest.json](https://plxnative.com/nightly/latest.json).
+   linked from [plyn.tv/nightly/latest.json](https://plyn.tv/nightly/latest.json).
 2. Play the AV1 or VP9 item.
 3. If it still doesn't play, [collect the event log](#collecting-logs) before you reopen the app
    and attach it to a [GitHub issue](https://github.com/plxnative/plx-native/issues/new/choose).

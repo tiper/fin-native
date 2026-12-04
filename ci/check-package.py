@@ -350,7 +350,7 @@ def _selftest() -> int:
     variables that no Python test can otherwise see. `make check` runs it, beside `flavor.py`'s.
     """
     maintainer_cases = {
-        "Gleb Linnik <support@plxnative.com>": True,
+        "Gleb Linnik <support@plyn.tv>": True,
         "Gleb Linnik <GLinnik21@users.noreply.github.com>": True,
         # RFC 5322 permits `+`, but LG's Seller Lounge IPK validator rejects it.
         "Gleb Linnik <23104281+GLinnik21@users.noreply.github.com>": False,

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Render one of docs/{install-and-verify,troubleshooting,nightly-builds,samsung-nightly}.md into a standalone HTML page
-for plxnative.com, wrapped in the site's own header/footer and styled with site/styles.css.
+for plyn.tv, wrapped in the site's own header/footer and styled with site/styles.css.
 
 Used by `.github/workflows/pages.yml` ("Stage _site") and locally:
 
@@ -50,7 +50,7 @@ except ImportError:  # pragma: no cover - operator-facing message, not exercised
 
 REPO = "plxnative/plx-native"
 GITHUB_BLOB = f"https://github.com/{REPO}/blob/main"
-SITE_ORIGIN = "https://plxnative.com"
+SITE_ORIGIN = "https://plyn.tv"
 
 # Same card every other page reuses for link previews (site/media/og-card.jpg, staged to
 # _site/media/og-card.jpg by pages.yml); these two docs have no screenshot of their own.

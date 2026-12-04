@@ -21,8 +21,8 @@ Five subcommands, each independently testable as a pure function plus a thin CLI
 
   plan        — today's version/label/tag, the previous nightly tag, and whether to skip.
   notes       — render the release body (markdown, no hard wrapping, absolute links only).
-  latest-json — what `plxnative.com/nightly/latest.json` serves; `{"available": false}` if none.
-  repo-json   — the Homebrew Channel repository at `plxnative.com/nightly/repo.json`: the index,
+  latest-json — what `plyn.tv/nightly/latest.json` serves; `{"available": false}` if none.
+  repo-json   — the Homebrew Channel repository at `plyn.tv/nightly/repo.json`: the index,
                 the newest nightly's manifest and a description page; an empty index if none.
   prune       — delete nightly releases (and their tags) older than N days, keeping the newest.
   release-repo — print `RELEASE_REPO`, so the workflow publishes where this file reads.
@@ -63,7 +63,7 @@ RELEASE_REPO = "plxnative/plx-native-nightly"
 #: under Settings > Add repository instead — `docs/nightly-builds.md` is the guide. The files live
 #: on the project's own site because a release asset's URL carries the nightly's tag, which
 #: changes every day, while the URL a user typed on a television must not.
-SITE_ORIGIN = "https://plxnative.com"
+SITE_ORIGIN = "https://plyn.tv"
 REPO_JSON_URL = f"{SITE_ORIGIN}/nightly/repo.json"
 GUIDE_URL = f"{SITE_ORIGIN}/nightly/"
 SAMSUNG_GUIDE_URL = f"{GUIDE_URL}samsung/"
@@ -273,7 +273,7 @@ def render_notes(*, label: str, sha: str, prev_tag: "str | None", ipk: str, sha2
         "[dev-manager-desktop](https://github.com/webosbrew/dev-manager-desktop) — no rooted "
         "television is needed. A package installed this way does not update itself; the newest "
         "nightly is always linked from "
-        "[plxnative.com/nightly/latest.json](https://plxnative.com/nightly/latest.json).\n\n"
+        "[plyn.tv/nightly/latest.json](https://plyn.tv/nightly/latest.json).\n\n"
         f"```\n{sha256}  {ipk}\n```\n\n"
         "This package bundles FFmpeg under LGPL-2.1-or-later; the complete corresponding source is "
         "attached below. Nightly builds are deleted after 30 days.",
@@ -411,7 +411,7 @@ def _fail(msg: str) -> "SystemExit":
 def repo_manifest(manifest: dict, *, ipk_url: str, ipk_name: str, sha256: str, label: str) -> dict:
     """The manifest Homebrew Channel is pointed at: the one `build-package.yml` generated for the
     package, with `ipkUrl` made absolute. Its bare filename resolves against the manifest's own
-    URL, and that is now `plxnative.com`, while the package is a release asset on GitHub.
+    URL, and that is now `plyn.tv`, while the package is a release asset on GitHub.
 
     Everything Homebrew Channel enforces on the television is re-checked here against facts that
     do not come from the manifest, because a mismatch is invisible until it breaks a user's
@@ -508,7 +508,7 @@ def pick_servable_release(releases: "list[dict]") -> "tuple[dict, dict, dict] | 
 
 def build_repo_files(release: "dict | None", sha256_text: str, manifest_text: "str | None",
                      repo: str, commit: str = "") -> "dict[str, str]":
-    """Every file `plxnative.com/nightly/` serves for the Homebrew Channel repository, as
+    """Every file `plyn.tv/nightly/` serves for the Homebrew Channel repository, as
     `{filename: text}`. Pure — takes what `gh api` and the asset downloads already returned, so
     `--selftest` covers it without a network.
 
