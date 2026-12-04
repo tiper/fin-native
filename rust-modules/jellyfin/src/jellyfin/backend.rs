@@ -10,7 +10,7 @@
 
 use super::auth::ClientIdentity;
 use super::favorites;
-use super::client::{both, CurlTransport, JfClient, LibraryPage, PlayState, PlaybackReport, Session as SignedIn, HOME_SHELF_SIZE};
+use super::client::{window, CurlTransport, JfClient, LibraryPage, PlayState, PlaybackReport, Session as SignedIn, HOME_SHELF_SIZE};
 use super::live;
 use super::livetv;
 use super::paths::{self, SortBy};
@@ -58,30 +58,6 @@ pub struct JfBackend {
     /// ([`JfBackend::prove_saved_server`]) or the last [`Backend::friendly_name`], so the name
     /// costs no second description of the server.
     server_name: Mutex<Option<(String, String)>>,
-}
-
-/// The deck: in-progress items, then the next episode of each show being watched that is not
-/// already on it (by item or by show).
-fn deck_of(mut resume: MediaContainer, next: Option<MediaContainer>) -> MediaContainer {
-    for m in next.map(|n| n.metadata).unwrap_or_default() {
-        let same_show = |d: &Metadata| !m.grandparent_rating_key.is_empty() && d.grandparent_rating_key == m.grandparent_rating_key;
-        if !resume.metadata.iter().any(|d| d.rating_key == m.rating_key || same_show(d)) {
-            resume.metadata.push(m);
-        }
-    }
-    resume
-}
-
-/// How many of each list the deck's page `[start, start + size)` reads: the page and one more,
-/// because the deck's total is what was read, and a total equal to the page's end says the deck
-/// stops there.
-fn deck_reach(start: i64, size: i64) -> i64 {
-    start + size + 1
-}
-
-/// The deck's page `[start, start + size)` from the lists read for it ([`deck_reach`]).
-fn deck_page(resume: MediaContainer, next: Option<MediaContainer>, start: i64, size: i64) -> MediaContainer {
-    window(deck_of(resume, next), start, size)
 }
 
 /// A launch parameter's item id as this backend's rating key: a Jellyfin GUID, dashed or not, in
@@ -733,17 +709,6 @@ fn grid_types(kind: &str, plex_type: Option<&str>) -> &'static str {
     }
 }
 
-/// Keep `[start, start + size)` of an answer the server could not page itself.
-fn window(mut c: MediaContainer, start: i64, size: i64) -> MediaContainer {
-    let start = start.max(0) as usize;
-    let total = c.metadata.len();
-    c.metadata = c.metadata.into_iter().skip(start).take(if size > 0 { size as usize } else { usize::MAX }).collect();
-    c.size = c.metadata.len() as i64;
-    c.total_size = total as i64;
-    c.offset = start as i64;
-    c
-}
-
 impl Backend for Shared {
     /// What the server calls itself (Dashboard → General → Server name).
     fn friendly_name(&self) -> Option<String> {
@@ -847,18 +812,21 @@ impl Backend for Shared {
     fn continue_watching_page(&self, start: i64, size: i64) -> Option<MediaContainer> {
         // Plex's deck is in-progress items followed by the next episode of each show being
         // watched; Jellyfin keeps those as Resume and Next Up. Both are short lists, so the deck is
-        // their union, cut to the window here.
-        let c = self.0.client()?;
-        let reach = deck_reach(start, size);
-        let (resume, next) = both(|| c.continue_watching(0, reach), || c.next_up(0, reach));
-        Some(deck_page(resume?, next.flatten(), start, size))
+        // their union ([`JfClient::deck`]), cut to the window.
+        self.0.client()?.deck(start, size)
     }
     /// The live-update feed: the server's WebSocket ([`live`]).
     fn notifications(&self, off: &plx_base::task::OffFrame, cancel: &AtomicBool, on: &mut dyn FnMut(Notification))
         -> NotifyEnd {
         match self.0.client().and_then(|c| c.socket_target()) {
             // Listed as a remote-control target once the socket that carries the commands is open.
-            Some(target) => live::open(off, &target, cancel, on, &|| {
+            // What the server says changed is not what a read of the last seconds says.
+            Some(target) => live::open(off, &target, cancel, &mut |n| {
+                if let Some(c) = self.0.client() {
+                    c.forget_deck();
+                }
+                on(n)
+            }, &|| {
                 if let Some(c) = self.0.client() {
                     c.report_capabilities();
                 }
@@ -1216,21 +1184,7 @@ impl Backend for Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A deck of more than one page, with no Next Up, reports a next page rather than ending at the
-    /// first.
-    #[test]
-    fn a_deck_longer_than_its_page_reports_a_further_page() {
-        let items = |n: usize| MediaContainer {
-            metadata: (0..n).map(|i| Metadata { rating_key: format!("d{i}"), ..Metadata::default() }).collect(),
-            ..MediaContainer::default()
-        };
-        let reached = deck_reach(0, 10) as usize;
-        let page = deck_page(items(reached), None, 0, 10);
-        assert_eq!((page.size, page.total_size), (10, 11));
-        let last = deck_page(items(reached - 1), None, 0, 10);
-        assert_eq!((last.size, last.total_size), (10, 10), "a deck of exactly one page ends there");
-    }
+    use crate::jellyfin::client::deck_of;
 
     /// Skip markers are not behind a subscription here: Plex asks plex.tv, Jellyfin grants both.
     #[test]
