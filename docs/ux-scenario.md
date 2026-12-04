@@ -719,8 +719,8 @@ Up Next deliberately outranks Skip Credits: with somewhere to go, "next episode"
 offer.
 
 **Credits detection is a Plex Pass server feature, and where the server has none the app synthesizes
-a 30 s tail — but only when there is a next episode to offer, and only in the default Up Next
-countdown mode.** So the synthesized tail always
+a 10 s tail (one countdown, so it ends with the item) — but only when there is a next episode to
+offer, and only in the default Up Next countdown mode.** So the synthesized tail always
 raises Up Next and can never raise a Skip pill: a movie's tail must not grow a *Skip Credits* button
 pointing nowhere. The practical consequence for a bench test is that on a Pass-less server **Skip
 Credits is unreachable**, and only *Skip Intro* and *Up Next* can be exercised.
