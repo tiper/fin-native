@@ -48,6 +48,8 @@ pub struct Ctx<'a> {
     /// The library the items were listed from, when the caller knows it. Jellyfin items don't name
     /// their library directly, so a listing passes it down; a detail read may not know it.
     pub section_guid: Option<&'a str>,
+    /// Whose data the items carry (their favourite mark is that user's).
+    pub user_id: &'a str,
 }
 
 impl Ctx<'_> {
@@ -190,7 +192,7 @@ pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
     // The favourite mark travels beside the model (`super::favorites`): recorded here, where
     // every item read passes, and only when the answer carried the user's data at all.
     if let Some(u) = &i.user_data {
-        super::favorites::note(&id, u.is_favorite);
+        super::favorites::note(ctx.user_id, &id, u.is_favorite);
     }
     note_image_tags(i, &id);
     image_tags::note_kind(&id, kind);
@@ -871,7 +873,7 @@ mod tests {
 
     #[test]
     fn an_extra_is_a_trailer_by_its_type_or_its_extra_type() {
-        let ctx = Ctx { sections: &SectionIds::default(), section_guid: None };
+        let ctx = Ctx { sections: &SectionIds::default(), section_guid: None, user_id: "" };
         let subtype = |json: &str| {
             let dto: BaseItemDto = serde_json::from_str(json).unwrap();
             let m = metadata(&dto, &ctx).unwrap();
@@ -885,7 +887,7 @@ mod tests {
 
     #[test]
     fn a_video_of_a_library_s_own_is_a_film_and_an_extra_stays_a_clip() {
-        let ctx = Ctx { sections: &SectionIds::default(), section_guid: None };
+        let ctx = Ctx { sections: &SectionIds::default(), section_guid: None, user_id: "" };
         let kind = |json: &str| metadata(&serde_json::from_str(json).unwrap(), &ctx).unwrap().kind;
         assert_eq!(kind(r#"{"Id":"v1","Type":"Video"}"#), "movie", "a home video");
         assert_eq!(kind(r#"{"Id":"v2","Type":"MusicVideo"}"#), "movie", "a music video");
@@ -944,7 +946,7 @@ mod tests {
             r#"{"Type": "EmbeddedImage""#,
             r#"{"Type": "Subtitle", "Index": 6, "Codec": "subrip"}, {"Type": "Subtitle", "Index": 7, "Codec": "ass"}, {"Type": "EmbeddedImage""#,
         );
-        let read = || metadata(&parse(&json), &Ctx { sections: &SectionIds::default(), section_guid: None }).unwrap();
+        let read = || metadata(&parse(&json), &Ctx { sections: &SectionIds::default(), section_guid: None, user_id: "" }).unwrap();
         let key = |m: &Metadata, i: i64| m.media[0].part[0].stream.iter().find(|s| s.index == i).unwrap().key.clone();
         let base = "/Videos/f137a2dd21bbc1b99aa5c0f6bf02a805/f137a2dd21bbc1b99aa5c0f6bf02a805/Subtitles";
         let mut plays = read();
@@ -981,7 +983,7 @@ mod tests {
     fn a_movie_fills_the_model() {
         let ids = SectionIds::new();
         let lib = "9d7ad6afe9afa2dab1a2f6e00ad28fa6";
-        let ctx = Ctx { sections: &ids, section_guid: Some(lib) };
+        let ctx = Ctx { sections: &ids, section_guid: Some(lib), user_id: "" };
         let m = metadata(&parse(MOVIE), &ctx).unwrap();
 
         assert_eq!(m.kind, "movie");
@@ -1011,7 +1013,7 @@ mod tests {
     #[test]
     fn a_media_source_becomes_media_part_and_streams() {
         let ids = SectionIds::new();
-        let m = metadata(&parse(MOVIE), &Ctx { sections: &ids, section_guid: None }).unwrap();
+        let m = metadata(&parse(MOVIE), &Ctx { sections: &ids, section_guid: None, user_id: "" }).unwrap();
         assert_eq!(m.library_section_id, 0, "no listing context, no section");
         let media = &m.media[0];
         assert_eq!((media.video_codec.as_str(), media.audio_codec.as_str()), ("hevc", "eac3"));
@@ -1044,7 +1046,7 @@ mod tests {
     #[test]
     fn a_listing_row_names_its_resolution_from_its_frame_size() {
         let ids = SectionIds::new();
-        let ctx = Ctx { sections: &ids, section_guid: None };
+        let ctx = Ctx { sections: &ids, section_guid: None, user_id: "" };
         let row = parse(r#"{"Id":"ab12","Name":"Film","Type":"Movie","Width":1920,"Height":800}"#);
         let m = metadata(&row, &ctx).unwrap();
         assert_eq!(m.listing_facts().video_resolution.as_deref(), Some("1080"));
@@ -1061,7 +1063,7 @@ mod tests {
     #[test]
     fn a_listing_row_is_hdr_by_its_video_stream() {
         let ids = SectionIds::new();
-        let ctx = Ctx { sections: &ids, section_guid: None };
+        let ctx = Ctx { sections: &ids, section_guid: None, user_id: "" };
         let row = |video: &str| {
             let json = format!(
                 r#"{{"Id":"ab12","Name":"Film","Type":"Movie","Width":3840,"Height":2160,
@@ -1093,7 +1095,7 @@ mod tests {
                 "UserData":{"Played":true,"PlayCount":2}}"#,
         );
         let ids = SectionIds::new();
-        let m = metadata(&e, &Ctx { sections: &ids, section_guid: None }).unwrap();
+        let m = metadata(&e, &Ctx { sections: &ids, section_guid: None, user_id: "" }).unwrap();
         assert_eq!((m.kind.as_str(), m.key.as_str()), ("episode", "/jf/items/e1"));
         assert_eq!((m.parent_rating_key.as_str(), m.parent_title.as_str()), ("se1", "Season 1"));
         assert_eq!((m.grandparent_rating_key.as_str(), m.grandparent_title.as_str()), ("s1", "The Show"));
@@ -1106,7 +1108,7 @@ mod tests {
     /// (`plx_plex::plex::artwork::card_path`): a Jellyfin row's id and backdrop make that key.
     #[test]
     fn a_continue_watching_row_has_a_composite_key() {
-        let m = metadata(&parse(MOVIE), &Ctx { sections: &SectionIds::new(), section_guid: None }).unwrap();
+        let m = metadata(&parse(MOVIE), &Ctx { sections: &SectionIds::new(), section_guid: None, user_id: "" }).unwrap();
         assert!(plx_plex::plex::artwork::card_path(&m.rating_key, &m.art).is_some(), "{} {}", m.rating_key, m.art);
     }
 
@@ -1117,7 +1119,7 @@ mod tests {
                 "UserData":{"UnplayedItemCount":5,"Played":false}}"#,
         );
         let ids = SectionIds::new();
-        let m = metadata(&s, &Ctx { sections: &ids, section_guid: None }).unwrap();
+        let m = metadata(&s, &Ctx { sections: &ids, section_guid: None, user_id: "" }).unwrap();
         assert_eq!((m.kind.as_str(), m.key.as_str()), ("show", "/jf/items/s1/children"));
         assert_eq!((m.child_count, m.leaf_count, m.viewed_leaf_count), (2, 20, 15));
     }
@@ -1130,7 +1132,7 @@ mod tests {
         )
         .unwrap();
         let ids = SectionIds::new();
-        let c = container(&page, &Ctx { sections: &ids, section_guid: None });
+        let c = container(&page, &Ctx { sections: &ids, section_guid: None, user_id: "" });
         assert_eq!((c.size, c.total_size, c.offset), (1, 120, 24));
         let h = hub("home.movies.recent", "Recently Added in Movies", "/hubs/jf/latest/1", c);
         assert!(h.more);
@@ -1278,7 +1280,7 @@ mod tests {
         let item = |logo: &str| {
             parse(&format!(r#"{{"Name":"Show","Id":"5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a","Type":"Series","ImageTags":{{"Logo":"{logo}"}}}}"#))
         };
-        let ctx = Ctx { sections: &SectionIds::default(), section_guid: None };
+        let ctx = Ctx { sections: &SectionIds::default(), section_guid: None, user_id: "" };
         let rk = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
         let path = format!("/library/metadata/{rk}/clearLogo");
         metadata(&item("old"), &ctx).unwrap();
@@ -1305,7 +1307,7 @@ mod tests {
                                    "Primary":{"p1":"00336699"}}}"#,
         );
         let ids = SectionIds::new();
-        let m = metadata(&e, &Ctx { sections: &ids, section_guid: None }).unwrap();
+        let m = metadata(&e, &Ctx { sections: &ids, section_guid: None, user_id: "" }).unwrap();
         let want = [[0x8f, 0xa4, 0xae], [0x90, 0xa5, 0xb0], [0x8f, 0x90, 0x90], [0x8d, 0x90, 0x8f]];
         let got = corner_bytes(&m).expect("a backdrop blurhash gives the page its colours");
         for (g, w) in got.iter().zip(want) {
@@ -1322,7 +1324,7 @@ mod tests {
                 "ImageBlurHashes":{"Backdrop":{"pb":"LEHV6nWB2yk8pyo0adR*.7kCMdnj"}}}"#,
         );
         let ids = SectionIds::new();
-        let m = metadata(&e, &Ctx { sections: &ids, section_guid: None }).unwrap();
+        let m = metadata(&e, &Ctx { sections: &ids, section_guid: None, user_id: "" }).unwrap();
         assert_eq!(corner_bytes(&m).map(|c| c[0]), Some([0x8f, 0xa4, 0xae]));
 
         // No backdrop at all: the poster's hash. A 1x1 grid (size digit 0, no AC terms) is its DC
@@ -1341,7 +1343,7 @@ mod tests {
             r#"{{"Name":"Film","Id":"m2","Type":"Movie","ImageTags":{{"Primary":"p1"}},
                 "ImageBlurHashes":{{"Primary":{{"p1":"{flat}"}}}}}}"#
         ));
-        let m = metadata(&e, &Ctx { sections: &ids, section_guid: None }).unwrap();
+        let m = metadata(&e, &Ctx { sections: &ids, section_guid: None, user_id: "" }).unwrap();
         assert_eq!(corner_bytes(&m), Some([[0x33, 0x66, 0x99]; 4]));
     }
 
@@ -1356,7 +1358,7 @@ mod tests {
             r#","ImageBlurHashes":null"#,
         ] {
             let e = parse(&format!(r#"{{"Name":"Film","Id":"m1","Type":"Movie","BackdropImageTags":["b1"]{hashes}}}"#));
-            let m = metadata(&e, &Ctx { sections: &ids, section_guid: None }).unwrap();
+            let m = metadata(&e, &Ctx { sections: &ids, section_guid: None, user_id: "" }).unwrap();
             assert!(m.ultra_blur_colors.is_none(), "{hashes}");
         }
     }

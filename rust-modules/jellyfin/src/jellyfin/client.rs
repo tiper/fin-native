@@ -368,7 +368,7 @@ impl JfClient {
         self.session.as_ref().map(|s| s.token.as_str())
     }
 
-    fn user_id(&self) -> &str {
+    pub(super) fn user_id(&self) -> &str {
         self.session.as_ref().map_or("", |s| s.user_id.as_str())
     }
 
@@ -437,7 +437,7 @@ impl JfClient {
     }
 
     fn ctx<'a>(&'a self, section_guid: Option<&'a str>) -> Ctx<'a> {
-        Ctx { sections: &self.sections, section_guid }
+        Ctx { sections: &self.sections, section_guid, user_id: self.user_id() }
     }
 
     /// The items `path` lists, as a container (of the library `section_guid`, when one is known).

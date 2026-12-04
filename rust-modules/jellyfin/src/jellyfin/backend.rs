@@ -72,6 +72,18 @@ fn deck_of(mut resume: MediaContainer, next: Option<MediaContainer>) -> MediaCon
     resume
 }
 
+/// How many of each list the deck's page `[start, start + size)` reads: the page and one more,
+/// because the deck's total is what was read, and a total equal to the page's end says the deck
+/// stops there.
+fn deck_reach(start: i64, size: i64) -> i64 {
+    start + size + 1
+}
+
+/// The deck's page `[start, start + size)` from the lists read for it ([`deck_reach`]).
+fn deck_page(resume: MediaContainer, next: Option<MediaContainer>, start: i64, size: i64) -> MediaContainer {
+    window(deck_of(resume, next), start, size)
+}
+
 /// A launch parameter's item id as this backend's rating key: a Jellyfin GUID, dashed or not, in
 /// any case, read as its 32 lowercase hex digits ([`super::ids::normalize`]); anything else is no
 /// Jellyfin item. A Plex-style numeric key is refused rather than looked up.
@@ -837,9 +849,9 @@ impl Backend for Shared {
         // watched; Jellyfin keeps those as Resume and Next Up. Both are short lists, so the deck is
         // their union, cut to the window here.
         let c = self.0.client()?;
-        let (resume, next) = both(|| c.continue_watching(0, start + size), || c.next_up(0, start + size));
-        let deck = deck_of(resume?, next.flatten());
-        Some(window(deck, start, size))
+        let reach = deck_reach(start, size);
+        let (resume, next) = both(|| c.continue_watching(0, reach), || c.next_up(0, reach));
+        Some(deck_page(resume?, next.flatten(), start, size))
     }
     /// The live-update feed: the server's WebSocket ([`live`]).
     fn notifications(&self, off: &plx_base::task::OffFrame, cancel: &AtomicBool, on: &mut dyn FnMut(Notification))
@@ -976,11 +988,12 @@ impl Backend for Shared {
         Some(hubs(vec![translate::hub("similar", msg::browse_jf_more_like_this(), "", items)]))
     }
     fn favorite_mark(&self, rating_key: &str) -> Option<bool> {
-        Some(favorites::state(rating_key))
+        Some(self.0.installed().is_some_and(|c| favorites::state(c.user_id(), rating_key)))
     }
     fn set_favorite_mark(&self, rating_key: &str, favourite: bool) {
+        let Some(c) = self.0.installed() else { return };
         let shared = self.0.clone();
-        favorites::set(rating_key, favourite, move |rk, fav| shared.client().is_some_and(|c| c.set_favorite(rk, fav)));
+        favorites::set(c.user_id(), rating_key, favourite, move |rk, fav| shared.client().is_some_and(|c| c.set_favorite(rk, fav)));
     }
     fn take_favorite_landed(&self) -> bool {
         favorites::take_landed()
@@ -1203,6 +1216,21 @@ impl Backend for Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A deck of more than one page, with no Next Up, reports a next page rather than ending at the
+    /// first.
+    #[test]
+    fn a_deck_longer_than_its_page_reports_a_further_page() {
+        let items = |n: usize| MediaContainer {
+            metadata: (0..n).map(|i| Metadata { rating_key: format!("d{i}"), ..Metadata::default() }).collect(),
+            ..MediaContainer::default()
+        };
+        let reached = deck_reach(0, 10) as usize;
+        let page = deck_page(items(reached), None, 0, 10);
+        assert_eq!((page.size, page.total_size), (10, 11));
+        let last = deck_page(items(reached - 1), None, 0, 10);
+        assert_eq!((last.size, last.total_size), (10, 10), "a deck of exactly one page ends there");
+    }
 
     /// Skip markers are not behind a subscription here: Plex asks plex.tv, Jellyfin grants both.
     #[test]

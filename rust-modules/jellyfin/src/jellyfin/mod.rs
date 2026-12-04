@@ -30,6 +30,7 @@
 pub mod auth;
 pub mod backend;
 pub mod blurhash;
+mod bounded;
 pub mod client;
 pub mod discovery;
 pub mod dto;
