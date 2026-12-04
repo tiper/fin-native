@@ -34,8 +34,8 @@
 # NO RPATH, DELIBERATELY. The obvious way to make our libavformat find our libavcodec is
 # -Wl,-rpath,$ORIGIN, and it does not survive: FFmpeg's configure evals its flags, so `$$ORIGIN`
 # becomes the shell's PID and `\$$ORIGIN` becomes nothing. Both produce a library that silently
-# loads a DIFFERENT libavcodec. Instead ff.rs dlopens them in dependency order with
-# RTLD_GLOBAL — libavutil, libswresample, libavcodec, libavformat (then the optional libswscale) — so each is already in the global
+# loads a DIFFERENT libavcodec. Instead ff.rs dlopens the four in dependency order with
+# RTLD_GLOBAL — libavutil, then libavcodec, then libavformat — so each is already in the global
 # scope by SONAME when the next one names it. That is ordinary loader behaviour, it needs no build
 # flag to survive quoting, and unlike an rpath it can be asserted from inside the app.
 #
@@ -175,7 +175,7 @@ fi
 #              reports is what the walk uses. The app leaves fill-in on.
 #   bsf        AVCC -> Annex-B for mp4-family video, which the Starfish pipeline requires.
 #   decoders   SUBTITLES, and AUDIO decoded in the app. Video is decoded by the TV's hardware via
-#              Starfish; FFmpeg here never touches a video frame. The audio decoders run in three
+#              Starfish; FFmpeg here never touches a video frame. The audio decoders run in two
 #              cases. (1) FLAC, ALAC and LPCM at 1x: libpf has no input for them, so the app decodes
 #              them and feeds the TV PCM (`devcaps::APP_DECODED` names the decoders, and a test
 #              holds that list to this one); DTS (`dca`) joins them in a release build where Force Direct Play
@@ -184,15 +184,8 @@ fi
 #              TV has measured what each costs. (2) Every audio format, those included, while the viewer has picked a speed
 #              other than 1x: LG's pipeline cannot change rate itself (see
 #              docs/parity-gaps.md, Playback Speed), so the app decodes the sound, time-stretches
-#              it (rust-modules/media/src/speed_audio.rs) and feeds it as PCM. (3) "Convert audio:
-#              on the TV" (Settings > Playback; `ff_audio.rs`): TrueHD/MLP, FLAC, ALAC, Opus,
-#              Vorbis and the PCM flavours the three containers carry, which the TV's own decoder
-#              does not take, are decoded here and re-encoded with the `ac3` ENCODER below, through
-#              libswresample (sample format, rate, and 7.1 folded to 5.1; the Opus decoder needs it
-#              too). All are LGPL; the AC-3 patents have expired.
-#   parsers    mlp/flac/opus/vorbis fill those tracks' parameters in find_stream_info (mpegts
-#              parses every audio stream, matroska parses the headers of all but AAC).
-#   encoder    ac3 (float), the target of the conversion above; in RELEASE builds too.
+#              it (rust-modules/media/src/speed_audio.rs) and feeds it as PCM. All are LGPL; the
+#              AC-3 patents have expired.
 #   encoder/   mpeg1video + mpegts are the DEV capture stream only, dropped by RELEASE=1 along
 #   muxer      with swscale, which nothing else uses.
 #
@@ -236,19 +229,16 @@ set -- "$@" \
   --enable-shared --disable-static --enable-pic \
   --extra-cflags='-Dstatic_assert=_Static_assert' \
   --disable-programs --disable-doc --disable-avdevice --disable-avfilter \
-  --disable-network \
+  --disable-network --disable-swresample \
   --disable-debug --enable-small \
   --disable-everything \
   --disable-autodetect \
   --enable-zlib \
   --enable-demuxer=matroska,mov,mpegts,h264,hevc \
-  --enable-parser=h264,hevc,aac,ac3,flac,dvdsub,dvbsub \
-  --enable-parser=mlp,opus,vorbis \
+  --enable-parser=h264,hevc,aac,ac3,flac,opus,dvdsub,dvbsub \
   --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,extract_extradata \
   --enable-decoder=pgssub,dvdsub,dvbsub,ass,srt,subrip,text,mov_text,webvtt \
   --enable-decoder=aac,ac3,eac3,dca,mp3,mp2,flac,opus,vorbis,truehd,mlp,alac,pcm_s16le,pcm_s24le,pcm_s16be,pcm_s24be,pcm_s32le,pcm_s32be \
-  --enable-decoder=pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_s8,pcm_u8,pcm_bluray,pcm_dvd \
-  --enable-encoder=ac3 \
   --enable-protocol=file
 
 if [ "${RELEASE:-}" = "1" ]; then
@@ -256,6 +246,22 @@ if [ "${RELEASE:-}" = "1" ]; then
 else
   set -- "$@" --enable-encoder=mpeg1video --enable-muxer=mpegts
 fi
+
+# ---- FinNative: the audio converter's additions to the component list above -------------------------
+# One block, apart from upstream's lines so an upstream edit to them never meets it.
+# "Convert audio: on the TV" (Settings > Playback; `ff_audio.rs`) decodes TrueHD/MLP, FLAC, ALAC, Opus,
+# Vorbis and the PCM flavours the three containers carry, which the TV's own decoder does not take, and
+# re-encodes them with the `ac3` ENCODER, through libswresample (sample format, rate, 7.1 folded to 5.1;
+# the Opus decoder needs it too). So on top of upstream's list: libswresample is built, stripped and
+# shipped (`--disable-swresample` above is overridden: configure applies its options in order, and
+# ff.rs dlopens it between libavutil and libavcodec), plus the mlp/vorbis parsers that fill those tracks'
+# parameters in find_stream_info (opus is upstream's own), the float/8-bit/Blu-ray/DVD PCM decoders, and
+# the ac3 encoder in RELEASE builds too. All LGPL; the AC-3 patents have expired.
+set -- "$@" \
+  --enable-swresample \
+  --enable-parser=mlp,vorbis \
+  --enable-decoder=pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_s8,pcm_u8,pcm_bluray,pcm_dvd \
+  --enable-encoder=ac3
 
 # ---- the shared, flag-keyed build tree ---------------------------------------------------------
 # Everything above decided WHAT to build; the flags are now settled, so they can name WHERE. The
@@ -511,7 +517,7 @@ mkdir -p "$PREFIX"
 cp -R "$WORK/destdir/plx/." "$PREFIX/"
 # Strip each real ELF, then prove the exact strip transformation against its link receipt.
 if [ -z "$HOST" ]; then
-  for elf in "$SRC"/libavutil/libavutil-plx.so.* "$SRC"/libavcodec/libavcodec-plx.so.* "$SRC"/libavformat/libavformat-plx.so.* "$SRC"/libswresample/libswresample-plx.so.* "$SRC"/libswscale/libswscale-plx.so.*; do
+  for elf in "$SRC"/libavutil/libavutil-plx.so.* "$SRC"/libavcodec/libavcodec-plx.so.* "$SRC"/libavformat/libavformat-plx.so.* "$SRC"/libswscale/libswscale-plx.so.*; do
     case "$elf" in *.link.*) continue ;; esac
     [ -f "$elf" ] && [ ! -L "$elf" ] || continue
     target="$PREFIX/lib/$(basename "$elf")"
@@ -519,6 +525,16 @@ if [ -z "$HOST" ]; then
     # `.symtab` (the install above strips it, and so do the two lines below): `make symbols-libs`
     # turns it into the `.debug` that lets Sentry name a frame inside libavformat & co. Same
     # basename as the SONAME the Makefile stages, in a directory the library globs do not reach.
+    mkdir -p "$PREFIX/lib/unstripped"
+    cp "$elf" "$PREFIX/lib/unstripped/$(basename "$elf")"
+    "${CROSS}strip" --strip-unneeded "$target"
+    python3 "$ROOT/ci/stage-link-evidence.py" "$elf" "$target" --stripped
+  done
+  # FinNative: libswresample, the same step (the loop above names upstream's libraries).
+  for elf in "$SRC"/libswresample/libswresample-plx.so.*; do
+    case "$elf" in *.link.*) continue ;; esac
+    [ -f "$elf" ] && [ ! -L "$elf" ] || continue
+    target="$PREFIX/lib/$(basename "$elf")"
     mkdir -p "$PREFIX/lib/unstripped"
     cp "$elf" "$PREFIX/lib/unstripped/$(basename "$elf")"
     "${CROSS}strip" --strip-unneeded "$target"
