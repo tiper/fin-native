@@ -25,9 +25,6 @@
 //! in on the same television is asked again. A re-sign-in by the same owner keeps the answer.
 //! While the roster names no owner the stamp is still [`account_key`], and that answer is not
 //! honoured under a new token.
-//! An alternative backend (FinNative's Jellyfin) has no plex.tv verdict to offer: its own sign-in
-//! and a tokenless identity answer from the same origin vouch instead
-//! ([`PlaintextAsk::settle_vouched`]), under the same origin and generation rules.
 //! It names:
 //!
 //! * the server's `machineIdentifier` — a grant admits THAT server's credential ([`allowed_for`]),

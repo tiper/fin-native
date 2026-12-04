@@ -277,19 +277,14 @@ asks `CredentialPolicy::may_carry_credential` or `Origin::is_tls` for a credenti
 stamps the policy half at synthesis, and `auth::settle_plaintext` adds the grant half after the
 race. A grant is minted only by discovery, from a FRESH verdict `InsecureEvidence::
 plaintext_eligibility` calls eligible, when the person's recorded answer (`Session::
-plaintext_consent`, captured at the spawn site as `grant::PlaintextAsk`) allows it — or, on an
-alternative backend only, by `PlaintextAsk::settle_vouched` (FinNative's Jellyfin sign-in, its
-endpoint re-proof and the Jellyfin backend's own proof before a request carries the saved server's
-token, after a tokenless identity answer from the origin; only a refusal withholds it,
-and `servers::strand_on_backend` queues the re-proof a tokenless plaintext registration needs); it is bound to
+plaintext_consent`, captured at the spawn site as `grant::PlaintextAsk`) allows it; it is bound to
 {identity generation, network generation, machine, exact numeric origin}, never persisted, dies on
 sign-in/sign-out, on every DID foreground (which queues each stranded server's endpoint
 re-discovery, requested by `grant::UpgradeRetry::due`), on a refusal (which also moves the consent generation
 a `PlaintextAsk` captured) and on a roster commit that does not install its (machine, origin) —
 a roster commit moves no generation — and a stored `SourceRef` naming a
 plaintext origin registers tokenless until discovery re-mints. Ending a grant re-grades the
-registry (`servers::regrade_credentials` blanks every client a grant was carrying, and `mark_on_grant` sets the per-slot `on_grant` flag;
-on an alternative backend, whose slots' tokens ride no request, a grant coming or going moves no token generation, `Client::set_token_named`);
+registry (`servers::regrade_credentials` blanks every client a grant was carrying, and `mark_on_grant` sets the per-slot `on_grant` flag);
 `grant::UpgradeRetry` re-discovers a granted server on the hub-retry backoff and the HTTPS
 registration retires the grant (`auth::retire_grant_on_https`).
 
@@ -518,7 +513,7 @@ a dead source is **absent** from Home and states itself in its own library secti
   reader may now call `session::peek()`, because `peek()` is backed by a live in-memory read
   cache, not a per-call file transaction.
 - **Every preference key but `language` lives in ONE struct, `session/prefs.rs`'s `Preferences`**
-  (the per-profile player settings' and `trailer_autoplay`'s FROZEN top-level keys, `profile_prefs` (their per-profile home, below), `auto_sign_in`, `last_hero_blur`, `hold_hint_taught`, the account-bound
+  (the ten player settings' and `trailer_autoplay`'s FROZEN top-level keys, `profile_prefs` (their per-profile home, below), `auto_sign_in`, `last_hero_blur`, `hold_hint_taught`, the account-bound
   `plaintext_consent` and `server_key_pins`, the per-profile `last_library`, `library_sorts` and `library_order` (cleared
   at sign-out like every `ACCOUNT_BOUND = true` row in `prefs::DESCRIPTORS`, but their records carry no
   account stamp, so the one login that is not a sign-out, a stored session that could not be activated
@@ -533,7 +528,7 @@ a dead source is **absent** from Home and states itself in its own library secti
   Callers read `session.prefs.<field>` or the hand-written getter, and change a value with
   `session.with_pref::<Marker>(v)` (a `Copy` row; it writes the TOP-LEVEL key, so for the ten
   per-profile settings it is a fixture builder for the legacy fallback, never what a pick does).
-  **The player settings and hero trailer autoplay are per profile** (every `DESCRIPTORS` row whose fallback is `LegacyInstallKey`; T-fields holds the count) (`prefs/profile_prefs.rs`): a profile's own picks sit
+  **The ten player settings and hero trailer autoplay are per profile** (`prefs/profile_prefs.rs`): a profile's own picks sit
   in `profile_prefs` (`[{user, account, prefs}]`, `account` the owner stamp `session::account_stamp`,
   the token fingerprint while the roster names no owner, the owner
   `user: ""`), and what a profile reads is `stored_effective` = its own value, else the frozen
