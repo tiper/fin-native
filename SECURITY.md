@@ -52,13 +52,16 @@ looking at:
   The fallback: when a `*.plex.direct` server's certificate fails because the television's own
   trust store lacks its issuer (Let's Encrypt's 2025 roots on a 2020 firmware), the request is
   repeated once with the CA file set to `le-roots.pem`, the four public ISRG roots shipped in the
-  package. Chain, dates and name are all still verified, against a different root set. It is
-  offered only for a host name that is a `*.plex.direct` name (a URL whose userinfo merely names
-  one does not count), never for plex.tv or telemetry. A redirect is a request of its own: it is
+  package. Chain, dates and name are all still verified, against a different root set. Among Plex
+  requests it is offered only for a host name that is a `*.plex.direct` name (a URL whose userinfo
+  merely names one does not count), never for plex.tv or telemetry. A redirect is a request of its own: it is
   verified against the television's own store like any other, and the bundle is offered for it only
   if its target is itself a `*.plex.direct` name that fails the same way.
   When the bundle verifies the chain and only the dates fail (a wrong clock too), the remembered
-  key above is still tried. Stable builds refuse
+  key above is still tried.
+  An Open Watch Party relay's `wss://` takes the same fallback, for any host name: the television's
+  own store first, then one retry against `le-roots.pem` when that store lacks the issuer, with no
+  remembered-key retry (`net/connect_only.rs`). Stable builds refuse
   any PMS control or media URL that would carry a Plex token over plaintext HTTP, with one
   consented exception: a server that answers only unencrypted at a numeric private address on the
   television's own network, where the person answered "Connect without encryption?" for that

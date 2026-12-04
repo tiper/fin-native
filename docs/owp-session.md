@@ -122,6 +122,52 @@ waits for `Drawn`.
   effect on a dead ID, and no deadline left in either once `close` has run and every open effect has its
   answer.
 
+## The application's host
+
+The application drives one `Party` and its `Relays` from `app/watch_party.rs`, owned by `RuntimeOwners` and
+lent to the `Bridge` like the other owners. `app/adapters/watch_party.rs` holds the resources: one off-frame
+thread per connection running `plx_net::ws`, one per list fetch running `plx_net::net::strict_get` (SDK.md
+§3.4), and `/dev/urandom` for `Draw`.
+
+- The loop pumps it once per iteration (`Bridge::watch_party_pump`, beside the delete poll): the threads'
+  arrivals become `Net` and `Got` inputs, then `Wake` goes to the party and to `Relays` until neither has a
+  deadline due. A thread that posts wakes the loop (`present::wake_from_worker`).
+- `now_ms` is the loop's frame tick, carried past the u32 wrap; a tick that goes back counts as no time.
+- A party is replaced only once it has closed every connection and has no deadline left; `start` refuses with
+  `already_in_room` before that. Connections and list fetches are keyed by the party's generation as well as
+  their ID, so a late answer from a replaced party's thread cannot answer for the new party's of the same ID.
+- `Close` only queues the close frame with the party's code; the thread's cancel flag is never raised for it,
+  since a raised flag sends 1001 instead. The flag is raised only when the app exits with a connection still
+  open after `EXIT_WAIT_MS` (1 s), once the exit's `Close` has run.
+- A relay's `wss://` is verified against the device store, and retried once against `pkg/le-roots.pem` when the
+  store lacks the issuer, as a `*.plex.direct` request is (`connect_only::open`): the public relays chain to an
+  ISRG root an older device store may not carry. The list fetch to `openwatch.party` uses the device store only.
+- `Command`, `Resolve` and `Probe` cannot occur yet: no player is attached and the party runs with
+  `resolver: false`. If one did, it is answered as failed, never left waiting: `Command` and `Resolve` with an
+  error, `Probe` with no duration.
+
+Until the interface lands, a developer build reaches it through two triggers. `/tmp/plxnative-owprelay` holds a
+relay base, such as `http://192.168.1.5:8080`, and `/tmp/plxnative-owp` one command: `create`, `join <code>` or
+`leave`. The command runs once a profile is seated, then its file is removed; without `owprelay` it is refused,
+so a developer build never reaches the public relays. `create` and `join` start a new party with the current
+relay base and profile, so they get `already_in_room` until the last room has closed; `leave` goes to the
+current party and starts none. The log carries `watchparty:` lines for every outcome, event and state. A local
+relay for a television on the LAN:
+
+```sh
+docker run --rm -p 8080:8080 ghcr.io/edde746/owp-relay@sha256:bd6fa02210a04c82ab0cf173958cecb501403d25821ecedad5d33febf321e00b \
+  -addr 0.0.0.0:8080 -admin-addr=
+```
+
+A second participant is OWP's `owp-peer` (`conformance/peer/` in that repository, Node 22.18 or later):
+`node conformance/peer/owp-peer.js --relay http://<host>:8080 --name Bob join <code> stay`.
+
+The SDK.md §17 scenarios that need no player run against such a relay as ignored tests in
+`app/watch_party_scenarios_tests.rs`: `OWP_RELAY=http://127.0.0.1:<port>` for 1 and 3, and for 4 also
+`OWP_PROXY` and `OWP_PROXY_CONTROL`, a `tools/netloss-proxy.py` in front of the same relay.
+
+## Registration
+
 `Party` is registered in `ci/machines.ini`, with three child machines: `Link` (one connection), `Lane` (one
 adapter's commands) and `Matching` (the resolve, probe and cancellation lifecycle of SDK.md §9). `Party`
 decides when matching starts and applies its result to the player. `Relays` is registered on its own. Each

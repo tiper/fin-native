@@ -371,9 +371,9 @@
       ".cargo/config": null,
       ".cargo/config.toml": "82f061c716740e16cfee63a74d87159e0e0dc253e1092b87c54190c603515b14"
     },
-    "lock_sha256": "db83e384b50d2d320065d373ef4083c254acaf4eec1d753ea732a19be5283575",
+    "lock_sha256": "5eb06faa54135e031b1743da727f0e36ce2dd26d4538120dce2a1652da444f74",
     "manifests": {
-      "Cargo.toml": "fe84e04dff3cc80c897abf10bf27288bac63d2eb54c1e8299229b5835fe7bb09",
+      "Cargo.toml": "53aa5c30b019bbd5090b569cae5961230a191db7b99ca5c294824c6f203cc2d5",
       "appkit/Cargo.toml": "5cc1214cba7746fe0f2d4cfa5047b599e0d5124abe7bdaebe210381021b88c4a",
       "base/Cargo.toml": "70381756942ed7c9e61532bcb3bdab9a135ebcca5de2e343669b12f2d6086bc7",
       "data/Cargo.toml": "a593eb0dc89108bf0aeaa97ae81f357c45c935d55e288b9393db8f902db409dd",
@@ -545,7 +545,7 @@
         ],
         "edition": "2021",
         "lib": "play-feed/src/lib.rs",
-        "lib_sha256": "deb3f16cd1e91a2057e3395708efbace3f408e8844dd86a290dd61d25ff6739a"
+        "lib_sha256": "4e79e7c7b7d0b7ebcab1aa920af5ec0618909ac1e04135c4fb1b887b154a277e"
       },
       "play-uri/Cargo.toml": {
         "dependency": [
@@ -653,7 +653,7 @@
         ],
         "edition": "2021",
         "lib": "ui/src/lib.rs",
-        "lib_sha256": "ac1390bb26f95abbe700f867669de42a528d7a7e37bd63328130a1e5a0c8518a"
+        "lib_sha256": "504697b3d45cc86f83ae4726b052c75145c972a2efd81095ca63d4d7bbb38149"
       }
     },
     "text_hashing": "sha256-utf8-bytes-crlf-to-lf-local-root-version-v1"

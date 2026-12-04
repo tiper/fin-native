@@ -1,5 +1,8 @@
 use super::*;
-use crate::net::{curl_ready, dead_port, SerialTlsGuard};
+use crate::net::{
+    curl_ready, dead_port, expired_leaf, keypin, mint_ca_issued_cert, mint_cert, ymd_from_now, SerialTlsGuard, TestCaGuard,
+    TestCert,
+};
 use crate::ws::{accept_key, encode, Frame, FrameParser, Opcode, Sender};
 use plx_base::task::OffFrame;
 use plx_base::testnet::{self, CLIENT_WAIT};
@@ -17,6 +20,10 @@ struct Peer<S> {
 impl<S: Read + Write> Peer<S> {
     fn upgrade(mut io: S) -> (Peer<S>, String) {
         let head = read_head(&mut io);
+        (Peer::answer(io, &head), head)
+    }
+
+    fn answer(mut io: S, head: &str) -> Peer<S> {
         let key = head
             .lines()
             .find_map(|line| line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("sec-websocket-key")))
@@ -28,7 +35,7 @@ impl<S: Read + Write> Peer<S> {
         );
         io.write_all(answer.as_bytes()).unwrap();
         io.flush().unwrap();
-        (Peer { io, frames: FrameParser::new(Sender::Client, LIMIT) }, head)
+        Peer { io, frames: FrameParser::new(Sender::Client, LIMIT) }
     }
 
     fn send(&mut self, opcode: Opcode, payload: &[u8]) {
@@ -75,6 +82,18 @@ fn read_head(io: &mut impl Read) -> String {
         head.push(byte[0]);
     }
     String::from_utf8(head).unwrap()
+}
+
+fn heard_head(io: &mut impl Read) -> Option<String> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if !matches!(io.read(&mut byte), Ok(1)) {
+            return None;
+        }
+        head.push(byte[0]);
+    }
+    String::from_utf8(head).ok()
 }
 
 fn accept(listener: &TcpListener) -> TcpStream {
@@ -292,6 +311,147 @@ fn a_certificate_outside_the_bundle_is_refused() {
     let end = go(trusting(&url, &other), inbox, &mut |event| panic!("{event:?}"));
     let _ = server.join();
     assert!(matches!(end, End::Refused(Refusal::Open(OpenError::Connect { .. }))), "{end:?}");
+}
+
+fn issued(names: &[&str]) -> TestCert {
+    mint_ca_issued_cert(names, ymd_from_now(-1), ymd_from_now(30))
+}
+
+fn unrelated_store() -> String {
+    mint_cert(&["unrelated.invalid"]).pem
+}
+
+fn serve_issued(cert: &TestCert) -> (String, Arc<AtomicUsize>) {
+    let config = cert.server_config();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dials = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&dials);
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            counted.fetch_add(1, Ordering::AcqRel);
+            stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(Arc::clone(&config)).unwrap(), stream);
+            if tls.conn.complete_io(&mut tls.sock).is_err() {
+                continue;
+            }
+            let Some(head) = heard_head(&mut tls) else { continue };
+            let mut peer = Peer::answer(tls, &head);
+            if let Some(close) = peer.next() {
+                peer.send(Opcode::Close, &close.payload[..2]);
+            }
+        }
+    });
+    (format!("wss://127.0.0.1:{port}/v1/ws"), dials)
+}
+
+fn dial_closing(dial: Dial<'_>) -> (End, bool) {
+    let (outbox, inbox) = channel().unwrap();
+    let mut opened = false;
+    let end = go(dial, inbox, &mut |event| match event {
+        Event::Opened => {
+            opened = true;
+            assert!(outbox.close(1000, String::new()));
+        }
+        other => panic!("{other:?}"),
+    });
+    (end, opened)
+}
+
+fn refused_with_60(end: &End) -> bool {
+    matches!(end, End::Refused(Refusal::Open(OpenError::Connect { rc: 60, .. })))
+}
+
+#[test]
+fn a_wss_whose_issuer_the_device_store_lacks_is_verified_once_more_through_the_bundle() {
+    let _serial = plx_base::testlock::serial();
+    if !curl_ready() {
+        return;
+    }
+    let cert = issued(&["127.0.0.1"]);
+    let _device = TestCaGuard::install(&unrelated_store(), "ws-roots-lacks");
+    let _roots = keypin::test_roots::Guard::install(&cert.pem, "ws-roots-lacks");
+    let (url, dials) = serve_issued(&cert);
+    let (end, opened) = dial_closing(plain(&url));
+    assert!(opened, "{end:?}");
+    assert_eq!(end, End::Closed { code: Some(1000), reason: String::new() });
+    assert_eq!(dials.load(Ordering::Acquire), 2, "the device store first, then the bundle");
+}
+
+#[test]
+fn a_wss_the_device_store_verifies_never_reaches_the_bundle() {
+    let _serial = plx_base::testlock::serial();
+    if !curl_ready() {
+        return;
+    }
+    let cert = issued(&["127.0.0.1"]);
+    let _device = TestCaGuard::install(&cert.pem, "ws-roots-device");
+    let _roots = keypin::test_roots::Guard::install(&unrelated_store(), "ws-roots-device");
+    let (url, dials) = serve_issued(&cert);
+    let (end, opened) = dial_closing(plain(&url));
+    assert!(opened, "{end:?}");
+    assert_eq!(dials.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn without_a_bundle_a_wss_whose_issuer_the_device_store_lacks_is_refused_after_one_dial() {
+    let _serial = plx_base::testlock::serial();
+    if !curl_ready() {
+        return;
+    }
+    let cert = issued(&["127.0.0.1"]);
+    let _device = TestCaGuard::install(&unrelated_store(), "ws-roots-none");
+    keypin::test_roots::set(Some("/nonexistent/le-roots.pem"));
+    let (url, dials) = serve_issued(&cert);
+    let (end, opened) = dial_closing(plain(&url));
+    keypin::test_roots::set(None);
+    assert!(!opened && refused_with_60(&end), "{end:?}");
+    assert_eq!(dials.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn a_wss_given_its_own_ca_file_never_reaches_the_bundle() {
+    let _serial = plx_base::testlock::serial();
+    if !curl_ready() {
+        return;
+    }
+    let cert = issued(&["127.0.0.1"]);
+    let _roots = keypin::test_roots::Guard::install(&cert.pem, "ws-roots-own");
+    let (_, other) = certificate(&[]);
+    let (url, dials) = serve_issued(&cert);
+    let (end, opened) = dial_closing(trusting(&url, &other));
+    assert!(!opened && refused_with_60(&end), "{end:?}");
+    assert_eq!(dials.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn a_wss_refused_on_its_dates_never_reaches_the_bundle() {
+    let _serial = plx_base::testlock::serial();
+    if !curl_ready() {
+        return;
+    }
+    let cert = expired_leaf(&["127.0.0.1"]);
+    let _device = TestCaGuard::install(&cert.pem, "ws-roots-date");
+    let _roots = keypin::test_roots::Guard::install(&cert.pem, "ws-roots-date");
+    let (url, dials) = serve_issued(&cert);
+    let (end, opened) = dial_closing(plain(&url));
+    assert!(!opened && refused_with_60(&end), "{end:?}");
+    assert_eq!(dials.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn a_wss_certificate_for_another_name_never_opens_through_the_bundle() {
+    let _serial = plx_base::testlock::serial();
+    if !curl_ready() {
+        return;
+    }
+    let cert = issued(&["relay.invalid"]);
+    let _device = TestCaGuard::install(&unrelated_store(), "ws-roots-name");
+    let _roots = keypin::test_roots::Guard::install(&cert.pem, "ws-roots-name");
+    let (url, _dials) = serve_issued(&cert);
+    let (end, opened) = dial_closing(plain(&url));
+    assert!(!opened && matches!(end, End::Refused(Refusal::Open(OpenError::Connect { .. }))), "{end:?}");
 }
 
 #[test]

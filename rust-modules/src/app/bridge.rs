@@ -633,6 +633,7 @@ pub(crate) struct Bridge<'a> {
     pub(super) store_runner: &'a mut super::adapters::stores::StoreRunner,
     pub(super) mounter: &'a mut AppMounter,
     pub(super) huds: &'a mut super::adapters::huds::HudDriver,
+    pub(super) watch_party: &'a mut super::watch_party::WatchParty,
     pub(super) retained: &'a mut BridgeRetained,
 }
 
@@ -3835,6 +3836,20 @@ impl Bridge<'_> {
                 })
             }
         }
+    }
+
+    pub(crate) fn watch_party_pump(&mut self, now: u32) {
+        #[cfg(feature = "devtriggers")]
+        crate::dev::watch_party_trigger(self.watch_party, now);
+        self.watch_party.pump(now);
+        #[cfg(feature = "devtriggers")]
+        crate::dev::watch_party_log(self.watch_party);
+    }
+
+    pub(crate) fn watch_party_leave_for_exit(&mut self) {
+        self.watch_party.leave_for_exit(super::clock::now, || {
+            plx_shell_sdl::init::delay_ms(plx_machine::motion::report::IDLE_POLL_MS)
+        });
     }
 
     pub(crate) fn media_delete_poll(&mut self) -> Option<(MachineId, plx_screens::registry::MediaDeleteRequest, plx_plex::plex::DeleteResult)> {

@@ -1727,7 +1727,8 @@ check("Noto Sans Thai" in _subs_notices and "pkg/fonts/subs" in _subs_notices,
 print("== shipped roots bundle ==")
 # `pkg/le-roots.pem` is a TRUST ANCHOR set, so what it holds is graded by content, not by presence:
 # exactly the four public ISRG roots (SHA-256 of each DER, from letsencrypt.org/certificates), and
-# nothing else — a stray extra root here would widen what a `*.plex.direct` host may chain to.
+# nothing else — a stray extra root here would widen what a `*.plex.direct` host or an Open Watch
+# Party relay may chain to.
 # `rust-modules/net/src/net_roots_tests.rs` pins the same four and verifies a real YR/YE chain.
 import base64 as _b64, hashlib as _hashlib, re as _re
 _LE_ROOTS = {
