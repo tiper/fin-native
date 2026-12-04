@@ -14,7 +14,7 @@ Every other conflict is left as it was, markers and all, for a human. A file who
 resolved is staged.
 
 usage: merge-fork-tokens.py [--repo DIR] [--no-add] [PATH...]       inside a merge (default: every
-                                                                    unmerged .rs file)
+                                                                    unmerged .rs file; PATHs from the top)
        merge-fork-tokens.py --files OURS BASE THEIRS [-o OUT]       three files, outside a merge
 Exit: 0 every conflict resolved, 1 some left (named on stderr), 2 not in a merge, 3 a git command failed.
 """
@@ -128,7 +128,7 @@ def main():
             sys.stdout.write(text)
         return 1 if left else 0
 
-    repo = Path(a.repo).resolve()
+    repo = Path(git(a.repo, 'rev-parse', '--show-toplevel').strip())  # git names paths from the top
     if git(repo, 'rev-parse', '-q', '--verify', 'MERGE_HEAD', check=False) is None:
         print('not in a merge', file=sys.stderr)
         return 2

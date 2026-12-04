@@ -106,7 +106,8 @@ class InAMerge(unittest.TestCase):
         q.write_text('f(3)\n')
         self.git('commit', '-qam', 'fork')
         self.git('merge', '-q', 'up', check=False)
-        r = subprocess.run([sys.executable, str(HERE / 'merge-fork-tokens.py'), '--repo', self.dir],
+        Path(self.dir, 'sub').mkdir()
+        r = subprocess.run([sys.executable, str(HERE / 'merge-fork-tokens.py'), '--repo', str(Path(self.dir, 'sub'))],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 1)
         self.assertIn('b.rs: 1 conflict(s) left', r.stderr)

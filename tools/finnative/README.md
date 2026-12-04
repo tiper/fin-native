@@ -65,7 +65,8 @@ python3 tools/finnative/merge-fork-tokens.py      # every unmerged .rs file; or 
 # resolve what it names, then the CI files step above
 ```
 
-Exit 0 every conflict settled (files staged), 1 some left (named on stderr), 2 not in a merge.
+Exit 0 every conflict settled (files staged), 1 some left (named on stderr), 2 not in a merge, 3 a
+git command failed. PATHs are relative to the top of the repository.
 `--files OURS BASE THEIRS [-o OUT]` does the same for three files outside a merge.
 
 To keep a fork edit in its reach, add words rather than change upstream's: give the fork its own
