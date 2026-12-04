@@ -2,9 +2,9 @@
 
 ## Issues and discussions
 
-Use the [bug report form](https://github.com/plxnative/plx-native/issues/new?template=bug_report.yml)
-when something breaks. Share feature ideas in [Discussions](https://github.com/plxnative/plx-native/discussions/categories/ideas)
-and setup questions in [Q&A](https://github.com/plxnative/plx-native/discussions/categories/q-a).
+Use the [bug report form](https://github.com/plyn-tv/plyn/issues/new?template=bug_report.yml)
+when something breaks. Share feature ideas in [Discussions](https://github.com/plyn-tv/plyn/discussions/categories/ideas)
+and setup questions in [Q&A](https://github.com/plyn-tv/plyn/discussions/categories/q-a).
 
 When filing an issue as a maintainer, set its GitHub Type in the sidebar or with `gh issue create --type`.
 Use **Bug** for broken behavior, **Feature** for an accepted addition or improvement, and **Task**

@@ -41,7 +41,7 @@ class StorageServicePackage(unittest.TestCase):
                 root = Path(tmp)
                 (root / "pkg").mkdir()
                 (root / "pkg/plxnative-storage").write_bytes(b"\x7fELF\x01\x01" + bytes(12) + b"\x28\x00")
-                app = {"id": app_id, "title": "PlxNative", "vendor": "PlxNative", "version": "0.6.6"}
+                app = {"id": app_id, "title": "Plyn", "vendor": "Plyn", "version": "0.6.6"}
                 data = root / "data"
                 self.stage_app(data, app)
                 mkipk.stage_storage_service(root, data, app)

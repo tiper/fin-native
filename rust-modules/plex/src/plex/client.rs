@@ -112,7 +112,7 @@ pub struct Client {
     // What "fixed" was actually protecting is stability ACROSS RUNS, and the persisted UUID gives
     // that too, per install rather than per binary.
     pub(super) client_id: String, // X-Plex-Client-Identifier — stable device id (NEVER per-item)
-    pub(super) product: String,   // "PlxNative"
+    pub(super) product: String,   // "Plyn"
     pub(super) version: String,   // "0.1.0"
     // Token generation, PER SERVER. Bumped by `set_token`; read by caches keyed on a path that
     // bakes the token in (`app::adapters::poster::built_key`'s memo). This used to be a process-global
@@ -1136,7 +1136,7 @@ mod tests {
             socket.set_read_timeout(Some(CLIENT_WAIT)).unwrap();
             let headers: Vec<_> = BufReader::new(&socket).lines().map(Result::unwrap)
                 .skip(1).take_while(|line| !line.is_empty()).collect();
-            let identified = ["X-Plex-Product: PlxNative", "X-Plex-Platform: webOS",
+            let identified = ["X-Plex-Product: Plyn", "X-Plex-Platform: webOS",
                 "X-Plex-Client-Identifier: cid"].iter().all(|h| headers.iter().any(|line| line == h));
             let mut media = vec![serde_json::json!({"videoResolution": "1080"})];
             if identified {

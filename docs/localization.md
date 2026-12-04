@@ -2,7 +2,7 @@
 
 PlxNative's interface is available in English, Spanish, French, Italian, European Portuguese, German, Hungarian, Russian, Polish, Dutch,
 Belarusian (official Cyrillic orthography), Catalan, Croatian and Albanian. Help improve a translation or contribute another language through a pull request
-at https://github.com/plxnative/plx-native.
+at https://github.com/plyn-tv/plyn.
 
 ## Translate a message
 

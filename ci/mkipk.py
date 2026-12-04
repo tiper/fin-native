@@ -92,7 +92,7 @@ def stage_storage_service(repo: Path, data: Path, app: dict) -> Path:
     shutil.copyfile(executable, target / "plxnative-storage")
     (target / "plxnative-storage").chmod(0o755)
     (target / "services.json").write_text(json.dumps({
-        "id": service_id, "description": "PlxNative private storage",
+        "id": service_id, "description": "Plyn private storage",
         "engine": "native", "executable": "plxnative-storage",
         "services": [{"name": service_id, "commands": []}],
     }, indent=4) + "\n")
@@ -131,7 +131,7 @@ def storage_archive_errors(blob: bytes, app_id: str) -> list[str]:
                     continue
                 metadata = json.load(tf.extractfile(member))
                 if name.endswith("services.json"):
-                    if metadata != {"id": service_id, "description": "PlxNative private storage", "engine": "native", "executable": "plxnative-storage", "services": [{"name": service_id, "commands": []}]}:
+                    if metadata != {"id": service_id, "description": "Plyn private storage", "engine": "native", "executable": "plxnative-storage", "services": [{"name": service_id, "commands": []}]}:
                         errors.append("service identity/activation-only metadata differs")
                 else:
                     if metadata.get("id") != app_id or metadata.get("requiredPermissions") != STORAGE_PERMISSIONS:

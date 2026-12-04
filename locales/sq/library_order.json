@@ -11,7 +11,7 @@
   "library_order.state_dropped": "{title} tani është {home} në Kreu dhe {header} në kokën e faqes {kind}.",
   "library_order.state_confirm": "Shtyp sërish OK për t’i rikthyer bibliotekat e preferuara në renditjen që i listojnë serverët. Çdo buton tjetër e ruan renditjen tënde.",
   "library_order.state_reset_done": "Bibliotekat e preferuara janë rikthyer në renditjen që i listojnë serverët.",
-  "library_order.state_unsaved": "Kjo renditje nuk u ruajt dot; vlen derisa të riniset PlxNative.",
+  "library_order.state_unsaved": "Kjo renditje nuk u ruajt dot; vlen derisa të riniset Plyn.",
   "library_order.preview_caption": "{kind} · Koka e bibliotekës",
   "library_order.preview_more": "Bibliotekat që s’kanë vend shfaqen te ….",
   "library_order.state_idle_livetv": "Shtyp OK për ta lëvizur {title} lart ose poshtë. Kreu i shfaq kanalet e fundit në këtë renditje.",

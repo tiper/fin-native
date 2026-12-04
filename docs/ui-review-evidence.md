@@ -60,8 +60,8 @@ These observations do **not** certify the new working-tree patch:
 
 * Historical PR head `43e6b841b2f1b2e81242846455b2440685c4dd70` had 15 successful checks
   reported (nine CI, six CodeQL). On this review date the public API independently confirmed
-  [CI run 43756021407, attempt 2](https://github.com/plxnative/plx-native/actions/runs/43756021407)
-  and [CodeQL run 43755455634, attempt 1](https://github.com/plxnative/plx-native/actions/runs/43755455634)
+  [CI run 43756021407, attempt 2](https://github.com/plyn-tv/plyn/actions/runs/43756021407)
+  and [CodeQL run 43755455634, attempt 1](https://github.com/plyn-tv/plyn/actions/runs/43755455634)
   completed successfully on that exact SHA. Cancelled earlier attempts are not passes.
 * Retained historical native reports recorded 69 PASS / 1 not applicable on an **older** ELF.
   A later bounded retest of the 43e6 ELF covered Library idle and critical interactions

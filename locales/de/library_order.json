@@ -11,7 +11,7 @@
   "library_order.state_dropped": "{title} steht jetzt {home} auf „Start“ und {header} in der Kopfzeile für {kind}.",
   "library_order.state_confirm": "Drücke erneut OK, um deine Lieblingsmediatheken auf die Reihenfolge deiner Server zurückzusetzen. Jede andere Taste behält deine Reihenfolge bei.",
   "library_order.state_reset_done": "Deine Lieblingsmediatheken stehen wieder in der Reihenfolge, in der deine Server sie auflisten.",
-  "library_order.state_unsaved": "Diese Reihenfolge konnte nicht gespeichert werden; sie gilt, bis PlxNative neu gestartet wird.",
+  "library_order.state_unsaved": "Diese Reihenfolge konnte nicht gespeichert werden; sie gilt, bis Plyn neu gestartet wird.",
   "library_order.preview_caption": "{kind} · Kopfzeile der Mediathek",
   "library_order.preview_more": "Mediatheken, die nicht passen, verbergen sich hinter ….",
   "library_order.state_idle_livetv": "Drücke OK, um {title} nach oben oder unten zu verschieben. „Start“ zeigt deine zuletzt gesehenen Sender in dieser Reihenfolge.",

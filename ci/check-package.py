@@ -1797,8 +1797,8 @@ for loc in staged_locales:
     check(set(staged_loc) == LOCALIZED_KEYS,
           f"staged {loc}/appinfo.json carries exactly {sorted(LOCALIZED_KEYS)} (saw {sorted(staged_loc)})")
     # THE flavour assertion, and the only one that can fail for the debug package alone: a localized
-    # descriptor overrides the top-level one, so a tile reading `PlxNative debug` in English and
-    # `PlxNative` in Korean is two installs that cannot be told apart on a Korean set.
+    # descriptor overrides the top-level one, so a tile reading `Plyn debug` in English and
+    # `Plyn` in Korean is two installs that cannot be told apart on a Korean set.
     check(staged_loc.get("title") == appinfo["title"],
           f'staged {loc}/appinfo.json title == the staged top-level title ({appinfo["title"]!r})')
     if loc in tracked_locales:

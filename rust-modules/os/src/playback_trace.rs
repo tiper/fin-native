@@ -212,7 +212,7 @@ fn start(gst_available: bool, trace_path: &std::path::Path) -> Status {
     if capture
         .push(
             Duration::ZERO,
-            b"PlxNative playback trace: limit=8MiB duration=60s; local diagnostic recording\n",
+            b"Plyn playback trace: limit=8MiB duration=60s; local diagnostic recording\n",
         )
         .is_err()
     {

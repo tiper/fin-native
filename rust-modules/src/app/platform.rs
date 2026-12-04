@@ -693,7 +693,7 @@ mod tests {
         let mt = unsafe { MainThread::assume() };
         assert_eq!(s.init(&mt), Ok(()), "there is no windowing to bring up");
         let ask = OpenAsk {
-            title: c"PlxNative",
+            title: c"Plyn",
             placement: Placement::Panel { size: (1920, 1080), fallback: None },
             high_dpi: false,
         };

@@ -135,7 +135,7 @@ const SDL: InitHooks = InitHooks {
 /// The window a desktop asks for: centred at whatever fits the display, sized for its pixel density once a
 /// window exists (the shell crate's `Placement::Desktop`), titled as a desktop shows it. The request is the
 /// desktop's own size, not a setting, so the stored Interface resolution is not read and there is no retry.
-const WINDOW: WindowPlan = WindowPlan { title: c"PlxNative", placement: Placement::Desktop };
+const WINDOW: WindowPlan = WindowPlan { title: c"Plyn", placement: Placement::Desktop };
 
 /// Bind the one vertex array object a desktop core profile requires.
 ///

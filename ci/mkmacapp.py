@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build `PlxNative.app` — the app core as a SELF-CONTAINED macOS application.
+"""Build `Plyn.app` — the app core as a SELF-CONTAINED macOS application.
 
 This is the desktop platform's build (`rust-modules/platform-desktop/src/lib.rs`, entered by
 `rust-modules/platform-desktop/src/bin/sim.rs`, package `plx_platform_desktop`, feature `sim`): the same UI, the same Plex data layer and the same
@@ -160,9 +160,9 @@ def write_plist(contents: Path, ver: str):
     same 1:1 texel contract the television renders under. Without it the OS hands back a
     half-resolution surface and doubles the whole interface."""
     plist = {
-        "CFBundleName": "PlxNative",
-        "CFBundleDisplayName": "PlxNative",
-        "CFBundleExecutable": "PlxNative",
+        "CFBundleName": "Plyn",
+        "CFBundleDisplayName": "Plyn",
+        "CFBundleExecutable": "Plyn",
         "CFBundleIdentifier": "com.beb.plxnative",
         "CFBundleIconFile": "AppIcon",
         "CFBundleInfoDictionaryVersion": "6.0",
@@ -173,7 +173,7 @@ def write_plist(contents: Path, ver: str):
         "CFBundleVersion": package_version(),
         # Free-form by definition, and the one plist field that may carry the suffix. It is what
         # Finder's Get Info shows, so "which build is this?" is answerable without launching it.
-        "CFBundleGetInfoString": f"PlxNative {ver}",
+        "CFBundleGetInfoString": f"Plyn {ver}",
         "LSMinimumSystemVersion": "11.0",
         "NSHighResolutionCapable": True,
         "NSHumanReadableCopyright":
@@ -181,7 +181,7 @@ def write_plist(contents: Path, ver: str):
         # macOS 15+ asks before letting an app reach the LAN, and a Plex client that cannot is
         # useless. The string is what the person sees in that prompt, so it says why.
         "NSLocalNetworkUsageDescription":
-            "PlxNative streams from a Plex Media Server on your local network.",
+            "Plyn streams from a Plex Media Server on your local network.",
     }
     (contents / "Info.plist").write_bytes(plistlib.dumps(plist))
 
@@ -266,7 +266,7 @@ def main():
 
     ver = version()
     out = Path(args.out)
-    app = out / "PlxNative.app"
+    app = out / "Plyn.app"
     contents, = (app / "Contents",)
     macos, frameworks, res = contents / "MacOS", contents / "Frameworks", contents / "Resources"
 
@@ -278,8 +278,8 @@ def main():
         shutil.rmtree(app)
     for d in (macos, frameworks, res):
         d.mkdir(parents=True)
-    shutil.copy2(binary, macos / "PlxNative")
-    (macos / "PlxNative").chmod(0o755)
+    shutil.copy2(binary, macos / "Plyn")
+    (macos / "Plyn").chmod(0o755)
 
     # paths::app_dir resolves Contents/Resources: both fonts and the dynamically
     # loaded native subtitle renderer must be placed there.
@@ -297,11 +297,11 @@ def main():
     write_icon(res)
     write_plist(contents, ver)
 
-    bundle_libraries(macos / "PlxNative", frameworks)
+    bundle_libraries(macos / "Plyn", frameworks)
     bundle_dlopened_sdl3(frameworks)
     # One rpath, on the executable: every rewritten reference is `@rpath/<leaf>` and resolves
     # through it, including the ones inside the bundled libraries themselves.
-    run("install_name_tool", "-add_rpath", "@executable_path/../Frameworks", macos / "PlxNative")
+    run("install_name_tool", "-add_rpath", "@executable_path/../Frameworks", macos / "Plyn")
     verify_self_contained(macos, frameworks, res)
 
     # Ad-hoc signing is what is available without a paid Developer ID: it satisfies Apple Silicon's
@@ -315,10 +315,10 @@ def main():
 
     readme = REPO / "docs/macos-app-readme.md"
     if readme.exists():
-        shutil.copy2(readme, out / "PlxNative-README.md")
+        shutil.copy2(readme, out / "Plyn-README.md")
 
     if args.zip:
-        zip_path = out / f"PlxNative-{ver}-{platform.machine()}.zip"
+        zip_path = out / f"Plyn-{ver}-{platform.machine()}.zip"
         zip_path.unlink(missing_ok=True)
         # ditto, not zipfile: it is the tool that preserves the extended attributes and symlink
         # layout a signed bundle needs. A plain zip can arrive with a broken signature.

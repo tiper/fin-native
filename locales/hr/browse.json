@@ -135,7 +135,7 @@
   "browse.auth.insecure": "Pronađen je Plex poslužitelj, ali HTTPS veza nije uspjela. Provjerite podržava li sigurne veze.",
   "browse.auth.no_access": "Profil {profile} nema pristup poslužitelju",
   "browse.auth.no_source_access": "Profil {profile} nema pristup ovom poslužitelju",
-  "browse.auth.tls_untrusted": "Ovaj televizor ne vjeruje sigurnosnom certifikatu vašeg poslužitelja. Ažurirajte PlxNative i pokušajte ponovno.",
+  "browse.auth.tls_untrusted": "Ovaj televizor ne vjeruje sigurnosnom certifikatu vašeg poslužitelja. Ažurirajte Plyn i pokušajte ponovno.",
   "browse.kind.episodes": "Epizode",
   "browse.kind.collections": "Kolekcije",
   "browse.kind.films": "Filmovi",

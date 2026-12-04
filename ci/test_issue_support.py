@@ -100,7 +100,7 @@ class Support(unittest.TestCase):
 
     def test_only_vetted_public_text_can_escape_a_model_decision(self):
         turn = support_turn(REPORT, [], "public", 0)
-        related = [{"number": 1259, "url": "https://github.com/plxnative/plx-native/issues/1259",
+        related = [{"number": 1259, "url": "https://github.com/plyn-tv/plyn/issues/1259",
                     "reason": "malicious model prose"}]
         decision = {"outcome": "ask", "topic": "playback_error", "category": "unclear",
                     "handoff": "private analysis for the maintainer"}

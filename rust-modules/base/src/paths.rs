@@ -348,7 +348,7 @@ pub fn in_app_dir(name: &str) -> PathBuf {
 /// `None` — the one platform where the app's payload is not the executable's own directory.
 ///
 /// Structural, not name-based: it asks whether the two directories above the binary are literally
-/// `Contents/MacOS`, which is what makes something a bundle. A `PlxNative.app` renamed by the
+/// `Contents/MacOS`, which is what makes something a bundle. A `Plyn.app` renamed by the
 /// person it was sent to still answers yes; a loose `plxnative-sim` in `target-sim/debug` still
 /// answers no, so the dev loop is untouched.
 ///
@@ -374,7 +374,7 @@ fn macos_bundle_resources(_exe: &Path) -> Option<PathBuf> {
 }
 
 /// Where a **bundled macOS app** keeps everything it writes: `~/Library/Application
-/// Support/PlxNative`.
+/// Support/Plyn` (falling back to an existing legacy `PlxNative` directory when present).
 ///
 /// The default runtime root is `/tmp`, which is right on the television and wrong for a Mac app
 /// somebody was sent: `auth.json` lives in this root (see [`session_candidates`]), and `/tmp` is
@@ -384,6 +384,16 @@ fn macos_bundle_resources(_exe: &Path) -> Option<PathBuf> {
 ///
 /// `None` unless this really is a bundle: a plain `make sim-run` keeps taking `/tmp` (or its
 /// `PLXNATIVE_RUNTIME_DIR` instance root) exactly as before, so no harness recipe moves.
+#[cfg(any(target_os = "macos", test))]
+fn pick_macos_app_support(home: &Path, has_plyn: bool, has_legacy: bool) -> PathBuf {
+    let base = home.join("Library/Application Support");
+    if !has_plyn && has_legacy {
+        base.join("PlxNative")
+    } else {
+        base.join("Plyn")
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn macos_app_support() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -392,7 +402,11 @@ fn macos_app_support() -> Option<PathBuf> {
     if home.is_empty() {
         return None;
     }
-    Some(PathBuf::from(home).join("Library/Application Support/PlxNative"))
+    let home_path = Path::new(&home);
+    let base = home_path.join("Library/Application Support");
+    let has_plyn = base.join("Plyn").exists();
+    let has_legacy = !has_plyn && base.join("PlxNative").exists();
+    Some(pick_macos_app_support(home_path, has_plyn, has_legacy))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1146,7 +1160,7 @@ mod tests {
         .is_none());
         // The macOS bundle layout, for the same reason.
         assert!(super::installed_app_id(Path::new(
-            "/A/PlxNative.app/Contents/MacOS/plxnative-sim"
+            "/A/Plyn.app/Contents/MacOS/plxnative-sim"
         ))
         .is_none());
         // …and the real process resolves to SOMETHING, on either platform, without panicking.
@@ -1244,7 +1258,7 @@ mod tests {
         if !super::ENV_STEERABLE {
             return; // a television build has neither concept
         }
-        let sup = std::path::PathBuf::from("/Users/x/Library/Application Support/PlxNative");
+        let sup = std::path::PathBuf::from("/Users/x/Library/Application Support/Plyn");
         assert_eq!(
             super::resolve_runtime_dir(None, Some(sup.clone()), super::STABLE_APP_ID),
             sup
@@ -1275,6 +1289,27 @@ mod tests {
         assert!(
             super::macos_bundle_resources(Path::new("/repo/target-sim/debug/plxnative-sim"))
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn macos_app_support_prefers_plyn_and_keeps_legacy_install() {
+        let home = std::path::Path::new("/Users/x");
+        assert_eq!(
+            super::pick_macos_app_support(home, false, false),
+            std::path::PathBuf::from("/Users/x/Library/Application Support/Plyn")
+        );
+        assert_eq!(
+            super::pick_macos_app_support(home, true, false),
+            std::path::PathBuf::from("/Users/x/Library/Application Support/Plyn")
+        );
+        assert_eq!(
+            super::pick_macos_app_support(home, true, true),
+            std::path::PathBuf::from("/Users/x/Library/Application Support/Plyn")
+        );
+        assert_eq!(
+            super::pick_macos_app_support(home, false, true),
+            std::path::PathBuf::from("/Users/x/Library/Application Support/PlxNative")
         );
     }
 

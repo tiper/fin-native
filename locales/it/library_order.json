@@ -11,7 +11,7 @@
   "library_order.state_dropped": "{title} ora è {home} in Home e {header} nell’intestazione {kind}.",
   "library_order.state_confirm": "Premi di nuovo OK per riportare le tue librerie preferite nell’ordine dei tuoi server. Qualsiasi altro pulsante mantiene il tuo ordine.",
   "library_order.state_reset_done": "Le tue librerie preferite sono tornate nell’ordine in cui le elencano i tuoi server.",
-  "library_order.state_unsaved": "Impossibile salvare questo ordine; vale finché PlxNative non viene riavviato.",
+  "library_order.state_unsaved": "Impossibile salvare questo ordine; vale finché Plyn non viene riavviato.",
   "library_order.preview_caption": "{kind} · Intestazione Libreria",
   "library_order.preview_more": "Le librerie che non entrano sono dietro ….",
   "library_order.state_idle_livetv": "Premi OK per spostare {title} in su o in giù. Home mostra i tuoi canali recenti in quest’ordine.",
