@@ -443,7 +443,8 @@ mod tests {
 
 /// Viewer capabilities from Plex Web's authenticated `/api/v2/features` collection. A server's
 /// subscription is deliberately absent: a shared server owner cannot grant viewer features.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MarkerAccess {
     pub intro: bool,
     pub credits: bool,

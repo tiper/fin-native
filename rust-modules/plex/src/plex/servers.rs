@@ -1185,8 +1185,9 @@ fn register_lazy(
         let pin_arrived = pin.is_some() && c.resolve_pin() != pin;
         if c.origin() != origin || c.machine_id() != mid || pin_arrived {
             // Re-point. The old `Client` stays alive and merely stale for anyone mid-request
-            // with it; the fresh one also gets a fresh token generation, so token-baked caches
-            // flush without a special case.
+            // with it; `instance_gen` and `token_gen` always advance on the fresh `Client`, while
+            // `grant_epoch` is preserved only on an active live-to-live same-server re-point (and
+            // advances after any revocation or ineligible plaintext re-point).
             //
             // `log_form`: the bare authority for a plaintext origin, so this line stays
             // byte-identical to the `{host}:{port}` it has always been and an archived log is
@@ -1198,6 +1199,10 @@ fn register_lazy(
                 id.0,
                 origin.log_form()
             ));
+            let preserve_grant = s.active.load(Ordering::Acquire)
+                && c.has_token()
+                && !admitted_token.is_empty();
+            let prior_grant = c.grant_epoch();
             // The pointer is leaked, so a worker may retain it forever. Defang that old reference
             // before publishing the replacement; later sign-out/profile revocation can only walk
             // the current pointer stored in this slot and cannot discover superseded clients.
@@ -1205,11 +1210,12 @@ fn register_lazy(
             // The old origin's answer says nothing about the replacement. The activation that
             // proved this address writes its result after `register_origin` returns.
             s.probe.store(PROBE_UNKNOWN, Ordering::Release);
-            publish(
-                id,
-                Client::new(id, mid, origin.clone(), admitted_token, &client_id)
-                    .with_resolve_pin(pin.cloned()),
-            );
+            let mut replacement = Client::new(id, mid, origin.clone(), admitted_token, &client_id)
+                .with_resolve_pin(pin.cloned());
+            if preserve_grant {
+                replacement = replacement.with_grant_epoch(prior_grant);
+            }
+            publish(id, replacement);
             ROSTER_GEN.fetch_add(1, Ordering::AcqRel);
         } else {
             c.set_token(admitted_token); // every reference already handed out follows along
@@ -2650,5 +2656,81 @@ mod tests {
             facts(c).map(|f| (f.name.as_str(), f.handle.as_str(), f.owned)),
             Some(("nas-loft", "friend", false))
         );
+    }
+
+    #[test]
+    fn repoint_preserves_grant_epoch_only_on_live_to_live_same_server_transition() {
+        let _g = fresh();
+        let o0 = Origin::parse("https://127-0-0-1.h4sh.plex.direct:32400").unwrap();
+        let id = register_pinned_with_client_id_and_policy(
+            "m-repoint",
+            &o0,
+            "tok-1",
+            None,
+            "cid",
+            ConnectionFacts::default(),
+            CredentialPolicy::HttpsOnly,
+        );
+        let c0 = client_for(id).expect("initial client");
+        let (i0, t0, g0) = (c0.instance_gen(), c0.token_gen(), c0.grant_epoch());
+
+        let o1 = Origin::parse("https://127-0-0-1.h4sh.plex.direct:32401").unwrap();
+        let id1 = register_pinned_with_client_id_and_policy(
+            "m-repoint",
+            &o1,
+            "tok-2",
+            None,
+            "cid",
+            ConnectionFacts::default(),
+            CredentialPolicy::HttpsOnly,
+        );
+        assert_eq!(id1, id);
+        let c1 = client_for(id).expect("live re-pointed client");
+        assert_ne!(c1.instance_gen(), i0);
+        assert_ne!(c1.token_gen(), t0);
+        assert_eq!(c1.grant_epoch(), g0);
+
+        revoke_before_foreign_retoken("m-repoint", "tok-foreign");
+        let o2 = Origin::parse("https://127-0-0-1.h4sh.plex.direct:32402").unwrap();
+        let _ = register_pinned_with_client_id_and_policy(
+            "m-repoint",
+            &o2,
+            "tok-foreign",
+            None,
+            "cid",
+            ConnectionFacts::default(),
+            CredentialPolicy::HttpsOnly,
+        );
+        let g1 = client_for(id).expect("foreign re-pointed client").grant_epoch();
+        assert_ne!(g1, g0);
+
+        revoke_for_profile_switch();
+        let o3 = Origin::parse("https://127-0-0-1.h4sh.plex.direct:32403").unwrap();
+        let _ = register_pinned_with_client_id_and_policy(
+            "m-repoint",
+            &o3,
+            "tok-prof2",
+            None,
+            "cid",
+            ConnectionFacts::default(),
+            CredentialPolicy::HttpsOnly,
+        );
+        let g2 = client_for(id).expect("profile-switched re-pointed client").grant_epoch();
+        assert_ne!(g2, g1);
+
+        let plain = Origin::http("192.0.2.10", 32400);
+        let _ = register_pinned_with_client_id_and_policy(
+            "m-repoint",
+            &plain,
+            "tok-prof2",
+            None,
+            "cid",
+            ConnectionFacts::default(),
+            CredentialPolicy::HttpsOnly,
+        );
+        let insec = client_for(id).expect("insecure-only slot still resolves client");
+        assert!(!insec.has_token());
+        assert_ne!(insec.grant_epoch(), g2);
+        assert_eq!(probe_result(id), Some(Outcome::InsecureOnly));
     }
 }

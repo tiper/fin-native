@@ -6,7 +6,10 @@ fn keys(n: u16) -> ClientKeys {
     ClientKeys::from_keys((0..n).map(|n| (sid(n), ClientKey { instance: n as u32 + 1, token: 1, grant: 1 })))
 }
 fn input(keys: &ClientKeys, now: i64) -> LiveTvInput<'_> {
-    LiveTvInput { keys, now: Some(now), recent: RecentSeat::Unseated }
+    LiveTvInput { keys, now: Some(now), recent: RecentSeat::Unseated, seeded: &[] }
+}
+fn input_seeded<'a>(keys: &'a ClientKeys, now: i64, seeded: &'a [(ServerId, u32)]) -> LiveTvInput<'a> {
+    LiveTvInput { keys, now: Some(now), recent: RecentSeat::Unseated, seeded }
 }
 fn pump(stores: &mut Stores, keys: &ClientKeys, now: i64) -> bool { stores.livetv_pump(&input(keys, now)) }
 fn run(stores: &mut Stores, cmd: LiveTvCmd, keys: &ClientKeys, now: i64) -> bool { stores.livetv_run(cmd, &input(keys, now)) }
@@ -695,4 +698,276 @@ fn single_server_identifies_a_sole_provider_and_returns_none_for_empty_unset_or_
     assert_eq!(LiveTvView::for_test(LiveTvStatus::Ready, &one, &[], 1).single_server(), Some(s1));
     let two = [ch(s1, "1"), ch(s2, "2")];
     assert_eq!(LiveTvView::for_test(LiveTvStatus::Ready, &two, &[], 1).single_server(), None);
+}
+
+// ---- the lineup outlives a change of the credential that does not change WHO is asking ----
+//
+// The Live TV pill is shown while the lineup is non-empty, and it sits in the middle of the tab strip: a lineup
+// dropped and re-read around sign-in made the pill, and everything to its right, blink and shift under the viewer's
+// press. `ClientKey` is (instance, token, grant): a retoken keeps the identity, a re-point replaces the client of the
+// same server, and only a grant move (revocation, profile switch) or a removed slot is a different asker.
+fn keyed(instance: u32, token: u32, grant: u32) -> ClientKeys {
+    ClientKeys::from_keys([(sid(0), ClientKey { instance, token, grant })])
+}
+fn ready_lineup(stores: &mut Stores, keys: &ClientKeys) {
+    pump(stores, keys, 100);
+    answer(stores, Some(vec![guide(&["2", "10"], 1_000)]));
+    assert!(pump(stores, keys, 100));
+    assert_eq!(stores.livetv_view().channels.len(), 2);
+}
+
+#[test]
+fn livetv_a_retoken_keeps_the_lineup_and_asks_nothing() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    let revision = stores.livetv_view().revision();
+    let retoken = keyed(1, 2, 1);
+    pump(&mut stores, &retoken, 101);
+    assert_eq!(stores.livetv_view().channels.len(), 2, "a live-to-live retoken is the same asker: the lineup stays");
+    assert_eq!(stores.livetv_view().status, LiveTvStatus::Ready);
+    assert_eq!(stores.livetv_view().revision(), revision, "nothing was republished");
+    assert!(stores.take_jobs_of(StoreId::LiveTv).is_empty(), "nothing is re-read for a token that says the same");
+}
+
+#[test]
+fn livetv_a_repoint_keeps_the_lineup_while_it_is_read_again() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    let repoint = keyed(2, 1, 1);
+    pump(&mut stores, &repoint, 101);
+    assert_eq!(stores.livetv_view().channels.len(), 2, "the lineup is held until the new client answers");
+    assert_eq!(stores.livetv_view().status, LiveTvStatus::Ready);
+    let (job, _port) = take(&mut stores);
+    assert_eq!(job.req.server().1.instance, 2, "the re-read goes out under the new client");
+    assert!(matches!(job.req.work, Work::Discover));
+}
+
+#[test]
+fn livetv_a_failed_read_after_a_repoint_does_not_withdraw_the_lineup() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    let repoint = keyed(2, 1, 1);
+    pump(&mut stores, &repoint, 101);
+    let (job, port) = take(&mut stores);
+    finish_with(&port, job.addr, job.req, |_| None);
+    pump(&mut stores, &repoint, 101);
+    assert_eq!(stores.livetv_view().channels.len(), 2, "a failure says nothing about whether the server has Live TV");
+    assert_eq!(stores.livetv_view().status, LiveTvStatus::Ready);
+}
+
+#[test]
+fn livetv_an_answered_read_after_a_repoint_replaces_the_lineup() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    let repoint = keyed(2, 1, 1);
+    pump(&mut stores, &repoint, 101);
+    answer(&mut stores, Some(vec![guide(&["5"], 1_000)]));
+    assert!(pump(&mut stores, &repoint, 101));
+    assert_eq!(stores.livetv_view().channels.iter().map(|c| c.vcn.as_str()).collect::<Vec<_>>(), ["5"], "a definitive answer wins");
+}
+
+#[test]
+fn livetv_an_empty_answer_after_a_repoint_withdraws_the_lineup() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    let repoint = keyed(2, 1, 1);
+    pump(&mut stores, &repoint, 101);
+    answer(&mut stores, Some(Vec::new()));
+    pump(&mut stores, &repoint, 101);
+    assert!(stores.livetv_view().channels.is_empty(), "the server answered that it has no Live TV");
+    assert_eq!(stores.livetv_view().status, LiveTvStatus::Empty);
+}
+
+#[test]
+fn livetv_a_grant_move_or_a_removed_slot_still_drops_the_lineup() {
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    pump(&mut stores, &keyed(1, 2, 2), 101);
+    assert!(stores.livetv_view().channels.is_empty(), "a revocation or a profile switch is a different asker");
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    pump(&mut stores, &ClientKeys::default(), 101);
+    assert!(stores.livetv_view().channels.is_empty(), "a removed server has no lineup");
+}
+
+// ---- Frame-0 LiveTvPresence seeding, multi-server presence, and definitive clears ----
+
+#[test]
+fn livetv_seeded_presence_shows_immediately_on_frame_zero_while_discover_still_fires() {
+    let mut stores = Stores::default();
+    let k = keyed(1, 1, 1);
+    let seed = [(sid(0), 12)];
+    assert!(stores.livetv_pump(&input_seeded(&k, 100, &seed)), "seeding Frame 0 publishes presence change");
+    let view = stores.livetv_view();
+    assert!(view.channels.is_empty(), "seed does not fabricate playable channels");
+    assert_eq!(view.status, LiveTvStatus::Loading);
+    assert_eq!(view.presence_channels(), 12, "presence reports seeded channels on Frame 0");
+    assert_eq!(view.presence_single_server(), Some(sid(0)));
+    assert!(view.definitive_presence().is_empty(), "seeded is NOT definitive");
+
+    // Rule Zero: Discover job still fired in background!
+    let (job, port) = take(&mut stores);
+    assert!(matches!(job.req.work, Work::Discover));
+
+    // A transient failure does not drop the seeded presence.
+    finish_with(&port, job.addr, job.req, |_| None);
+    stores.livetv_pump(&input_seeded(&k, 100, &seed));
+    let view = stores.livetv_view();
+    assert_eq!(view.presence_channels(), 12);
+    assert_eq!(view.presence_single_server(), Some(sid(0)));
+    assert!(view.definitive_presence().is_empty());
+
+    // A retoken or repoint keeps the seeded presence too.
+    let repoint = keyed(2, 1, 1);
+    stores.livetv_pump(&input_seeded(&repoint, 101, &seed));
+    assert_eq!(stores.livetv_view().presence_channels(), 12);
+    assert_eq!(stores.livetv_view().presence_single_server(), Some(sid(0)));
+}
+
+#[test]
+fn livetv_multi_server_empty_answer_from_other_server_preserves_seeded_primary() {
+    let mut stores = Stores::default();
+    let k = keys(2);
+    let seed = [(sid(0), 12)];
+    assert!(stores.livetv_pump(&input_seeded(&k, 100, &seed)));
+    let jobs = stores.take_jobs_of(StoreId::LiveTv);
+    assert_eq!(jobs.len(), 2);
+
+    // Server 1 answers first with dvrs=[] (no tuner on server 1). Server 0 stays pending.
+    let mut pending_s0 = None;
+    for job in jobs {
+        let StoreJob::LiveTv(job, port) = job else { unreachable!() };
+        if job.req.server().0 == sid(1) {
+            finish_with(&port, job.addr, job.req, |_| Some(complete(Vec::new())));
+        } else {
+            pending_s0 = Some((job, port));
+        }
+    }
+    let _keep_s0 = pending_s0;
+    stores.livetv_pump(&input_seeded(&k, 100, &seed));
+    let view = stores.livetv_view();
+    assert_eq!(view.presence_channels(), 12, "server 1 empty never drops server 0 seeded presence");
+    assert_eq!(view.presence_single_server(), Some(sid(0)));
+    assert_eq!(view.definitive_presence(), &[(sid(1), 0)]);
+}
+
+#[test]
+fn livetv_definitive_empty_clears_seeded_presence_and_grant_move_revokes() {
+    let mut stores = Stores::default();
+    let k = keyed(1, 1, 1);
+    let seed = [(sid(0), 12)];
+    assert!(stores.livetv_pump(&input_seeded(&k, 100, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 12);
+
+    // Server answers definitively empty -> Absent + definitive (s0, 0).
+    answer(&mut stores, Some(Vec::new()));
+    assert!(stores.livetv_pump(&input_seeded(&k, 100, &seed)));
+    let view = stores.livetv_view();
+    assert_eq!(view.presence_channels(), 0);
+    assert_eq!(view.presence_single_server(), None);
+    assert_eq!(view.definitive_presence(), &[(sid(0), 0)]);
+    // Re-passing the same seed on subsequent frames does not resurrect Absent!
+    assert!(!stores.livetv_pump(&input_seeded(&k, 101, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+
+    // Grant move revokes presence without emitting definitive 0 from an empty list,
+    // and keeps the slot suppressed across same-tick and subsequent-tick seed inputs until reset.
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    assert_eq!(stores.livetv_view().presence_channels(), 2);
+    assert_eq!(stores.livetv_view().presence_single_server(), Some(sid(0)));
+    stores.livetv_pump(&input_seeded(&keyed(1, 2, 2), 101, &seed));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+    assert!(stores.livetv_view().definitive_presence().is_empty());
+    assert!(!stores.livetv_pump(&input_seeded(&keyed(1, 2, 2), 102, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+
+    // Tokenless slot (`key == None` in ClientKeys::captured) is never seeded either.
+    let mut stores = Stores::default();
+    let tokenless = ClientKeys::captured(
+        sid(0),
+        1,
+        1,
+        [(
+            sid(0),
+            None,
+            plx_plex::plex::ClientFacts {
+                machine_id: "m0".to_owned(),
+                described: None,
+                source: None,
+                stream_allowed: false,
+            },
+        )],
+    );
+    let _ = stores.livetv_pump(&input_seeded(&tokenless, 100, &seed));
+    assert_eq!(stores.livetv_view().status, LiveTvStatus::Failed);
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+    assert!(!stores.livetv_pump(&input_seeded(&tokenless, 101, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+}
+
+#[test]
+fn livetv_live_repoint_keeps_lineup_while_grant_change_or_disallowed_repoint_revokes() {
+    let seed = [(sid(0), 12)];
+    let captured_facts = |allowed: bool| plx_plex::plex::ClientFacts {
+        machine_id: "m0".to_owned(),
+        described: None,
+        source: None,
+        stream_allowed: allowed,
+    };
+
+    // 1. Live-to-live same-server re-point preserves `grant` while advancing `instance` & `token`.
+    let mut stores = Stores::default();
+    let initial = ClientKeys::captured(
+        sid(0), 1, 1,
+        [(sid(0), Some(ClientKey { instance: 1, token: 1, grant: 10 }), captured_facts(true))],
+    );
+    ready_lineup(&mut stores, &initial);
+    assert_eq!(stores.livetv_view().channels.len(), 2);
+    assert_eq!(stores.livetv_view().presence_channels(), 2);
+
+    let live_repoint = ClientKeys::captured(
+        sid(0), 2, 1,
+        [(sid(0), Some(ClientKey { instance: 2, token: 2, grant: 10 }), captured_facts(true))],
+    );
+    stores.livetv_pump(&input_seeded(&live_repoint, 101, &seed));
+    assert_eq!(stores.livetv_view().channels.len(), 2, "live-to-live same-grant re-point keeps lineup");
+    assert_eq!(stores.livetv_view().presence_channels(), 2);
+    let (job, _port) = take(&mut stores);
+    assert!(matches!(job.req.work, Work::Discover), "re-point still enqueues fresh discovery");
+
+    // 2. `InsecureOnly`-shaped re-point (replacement client key present, stream_allowed == false)
+    //    revokes lineup immediately and suppresses Frame-0 re-seeding even while `seed` is passed.
+    let insecure_repoint = ClientKeys::captured(
+        sid(0), 3, 1,
+        [(sid(0), Some(ClientKey { instance: 3, token: 3, grant: 30 }), captured_facts(false))],
+    );
+    stores.livetv_pump(&input_seeded(&insecure_repoint, 102, &seed));
+    assert!(stores.livetv_view().channels.is_empty());
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+    assert!(!stores.livetv_pump(&input_seeded(&insecure_repoint, 103, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+
+    // 3. Foreign-retoken / profile-switch re-point (`instance` AND `grant` both advance) revokes
+    //    the prior lineup and suppresses Frame-0 re-seeding.
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &initial);
+    let foreign_repoint = ClientKeys::captured(
+        sid(0), 2, 1,
+        [(sid(0), Some(ClientKey { instance: 2, token: 2, grant: 20 }), captured_facts(true))],
+    );
+    stores.livetv_pump(&input_seeded(&foreign_repoint, 101, &seed));
+    assert!(stores.livetv_view().channels.is_empty(), "grant move across re-point must revoke lineup");
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+    assert!(!stores.livetv_pump(&input_seeded(&foreign_repoint, 102, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+
+    // 4. Same-instance grant move also revokes lineup and suppresses Frame-0 re-seeding.
+    let mut stores = Stores::default();
+    ready_lineup(&mut stores, &keyed(1, 1, 1));
+    stores.livetv_pump(&input_seeded(&keyed(1, 2, 2), 101, &seed));
+    assert!(stores.livetv_view().channels.is_empty());
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
+    assert!(!stores.livetv_pump(&input_seeded(&keyed(1, 2, 2), 102, &seed)));
+    assert_eq!(stores.livetv_view().presence_channels(), 0);
 }

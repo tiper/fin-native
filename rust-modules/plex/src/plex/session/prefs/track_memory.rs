@@ -164,7 +164,7 @@ impl TryFrom<TrackMemoryEntryWire> for TrackMemoryEntry {
 }
 
 /// Cut `s` to at most `max` bytes at a character boundary.
-fn truncate_at_boundary(s: &mut String, max: usize) {
+pub(super) fn truncate_at_boundary(s: &mut String, max: usize) {
     if s.len() > max {
         let mut end = max;
         while !s.is_char_boundary(end) {

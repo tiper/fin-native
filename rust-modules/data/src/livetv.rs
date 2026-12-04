@@ -9,6 +9,8 @@ use plx_plex::plex::{Client, ClientKey, ClientKeys, ServerId};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
+mod presence;
+use presence::{LiveTvPresence, PresenceEffect, PresenceEvent};
 mod recent;
 pub use recent::{entry_of, resolve, RecentKey, RecentSeat, MAX_RECENT};
 use recent::Recent;
@@ -76,6 +78,8 @@ pub struct LiveTvView<'a> {
     pub recent: &'a [Channel],
     /// [`Self::recent`] projected as shelf tiles for Home, kept synchronized with `recent`.
     pub recent_tiles: &'a [Arc<PmsMovie>],
+    sources_presence: &'a [(ServerId, u32)],
+    definitive_presence: &'a [(ServerId, u32)],
     revision: u32,
 }
 impl<'a> LiveTvView<'a> {
@@ -86,9 +90,58 @@ impl<'a> LiveTvView<'a> {
         let first = self.channels.first()?.sid;
         (first != ServerId::UNSET && self.channels.iter().all(|ch| ch.sid == first)).then_some(first)
     }
+    /// Channel count visible for availability UI from [`LiveTvPresence`] across sources, falling back
+    /// to `self.channels.len()` when a fixture has populated channels without registered sources.
+    pub fn presence_channels(self) -> usize {
+        if self.sources_presence.is_empty() {
+            self.channels.len()
+        } else {
+            self.sources_presence
+                .iter()
+                .map(|&(_, count)| count as usize)
+                .sum::<usize>()
+                .max(self.channels.len())
+        }
+    }
+    /// Sole registered server currently visible as a Live TV provider (from seed, partial discovery, or confirmed
+    /// lineup), returning `None` if zero or more than one distinct server has channels.
+    pub fn presence_single_server(self) -> Option<ServerId> {
+        if self.sources_presence.is_empty() {
+            return self.single_server();
+        }
+        let mut sole: Option<ServerId> = None;
+        let mut accept = |sid: ServerId| -> bool {
+            if sid == ServerId::UNSET {
+                return false;
+            }
+            match sole {
+                None => {
+                    sole = Some(sid);
+                    true
+                }
+                Some(prev) if prev == sid => true,
+                Some(_) => false,
+            }
+        };
+        for &(sid, count) in self.sources_presence {
+            if count > 0 && !accept(sid) {
+                return None;
+            }
+        }
+        for ch in self.channels {
+            if !accept(ch.sid) {
+                return None;
+            }
+        }
+        sole
+    }
+    /// Per-source channel counts definitively confirmed by complete Live TV discovery (`Absent` = `0`).
+    pub fn definitive_presence(self) -> &'a [(ServerId, u32)] {
+        self.definitive_presence
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(status: LiveTvStatus, channels: &'a [Channel], tiles: &'a [Arc<PmsMovie>], revision: u32) -> Self {
-        Self { status, channels, tiles, recent: &[], recent_tiles: &[], revision }
+        Self { status, channels, tiles, recent: &[], recent_tiles: &[], sources_presence: &[], definitive_presence: &[], revision }
     }
     /// [`for_test`](Self::for_test) with a Recent row.
     #[cfg(any(test, feature = "test-support"))]
@@ -103,7 +156,7 @@ impl<'a> LiveTvView<'a> {
         self.recent_tiles = recent_tiles;
         self
     }
-    pub const LOADING: Self = Self { status: LiveTvStatus::Loading, channels: &[], tiles: &[], recent: &[], recent_tiles: &[], revision: 0 };
+    pub const LOADING: Self = Self { status: LiveTvStatus::Loading, channels: &[], tiles: &[], recent: &[], recent_tiles: &[], sources_presence: &[], definitive_presence: &[], revision: 0 };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,6 +185,8 @@ pub struct LiveTvInput<'a> {
     pub now: Option<i64>,
     /// Who is seated and what the memory door holds for them ([`recent`]).
     pub recent: RecentSeat,
+    /// Per-server Live TV channel counts remembered for the seated profile for Frame-0 seeding.
+    pub seeded: &'a [(ServerId, u32)],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,11 +312,18 @@ struct Source {
     retry_cd: u32,
     /// Consecutive failed lineup reads, which set the next wait ([`Source::backoff`]).
     strikes: u32,
+    presence: LiveTvPresence,
+    /// Suppresses Frame-0 re-seeding after a grant revocation on this slot until reset.
+    seed_suppressed: bool,
 }
 impl Source {
     fn new(sid: ServerId, key: Option<ClientKey>) -> Self {
         Self { sid, key, adapter: Arc::new(Default::default()), request: 0, guides: Vec::new(),
-            reading_grid: None, answered: false, complete: false, failed: false, retry_cd: 0, strikes: 0 }
+            reading_grid: None, answered: false, complete: false, failed: false, retry_cd: 0, strikes: 0,
+            presence: LiveTvPresence::new(), seed_suppressed: false }
+    }
+    fn total_channels(&self) -> u32 {
+        self.guides.iter().map(|g| g.channels.len() as u32).sum()
     }
     fn work(&self, now: i64, reach: i64) -> Option<Work> {
         self.guides.iter().filter(|g| g.due(now, reach)).min_by_key(|g| g.refresh_at).cloned().map(Work::Grid)
@@ -298,25 +360,31 @@ pub struct LiveTvState {
     /// How far ahead the page shows ([`LiveTvCmd::Reach`]: the Guide's window and a step, or Browse's Later today, the end
     /// of the local day); `0` when it shows no more than the live window.
     reach: i64,
+    sources_presence: Vec<(ServerId, u32)>,
+    definitive_presence: Vec<(ServerId, u32)>,
     pub(crate) jobs: Vec<crate::stores::StoreJob>,
 }
 impl Default for LiveTvState {
     fn default() -> Self {
         Self { sources: Vec::new(), channels: Vec::new(), tiles: Vec::new(), status: LiveTvStatus::Loading,
             revision: 0, fanout: Default::default(), recent: Default::default(), recent_row: Vec::new(),
-            recent_tiles: Vec::new(), reach: 0, jobs: Vec::new() }
+            recent_tiles: Vec::new(), reach: 0, sources_presence: Vec::new(), definitive_presence: Vec::new(),
+            jobs: Vec::new() }
     }
 }
 impl LiveTvState {
     pub fn view(&self) -> LiveTvView<'_> {
         LiveTvView { status: self.status, channels: &self.channels, tiles: &self.tiles, recent: &self.recent_row,
-            recent_tiles: &self.recent_tiles, revision: self.revision }
+            recent_tiles: &self.recent_tiles, sources_presence: &self.sources_presence,
+            definitive_presence: &self.definitive_presence, revision: self.revision }
     }
     pub fn run(&mut self, cmd: LiveTvCmd, gate: &plx_machine::landgate::Gate, input: &LiveTvInput<'_>) -> bool {
         let reset = matches!(cmd, LiveTvCmd::Reset);
         match cmd {
             LiveTvCmd::Reset => {
                 self.sources.clear();
+                self.sources_presence.clear();
+                self.definitive_presence.clear();
                 self.jobs.clear();
                 self.fanout = Fanout::default();
             }
@@ -351,17 +419,65 @@ impl LiveTvState {
         if gate.is_armed() { return recent; }
         let slots: Vec<_> = keys.slots().filter(|s| *s != ServerId::UNSET).collect();
         let before = self.sources.len();
+        for s in &mut self.sources {
+            if !slots.contains(&s.sid) {
+                step_presence(s, PresenceEvent::Revoked);
+            }
+        }
         self.sources.retain(|s| slots.contains(&s.sid));
         let mut dirty = before != self.sources.len();
         for sid in slots {
-            let key = keys.key(sid);
+            let key = keys
+                .key(sid)
+                .filter(|_| !keys.facts(sid).is_some_and(|f| !f.stream_allowed));
             match self.sources.iter_mut().find(|s| s.sid == sid) {
-                Some(s) if s.key != key => { *s = Source::new(sid, key); dirty = true; }
+                Some(s) if s.key != key => {
+                    let (was, now) = (s.key, key);
+                    // Who is asking, not which token or which endpoint: slots with
+                    // `stream_allowed == false` project to `key = None` (revoking any prior lineup
+                    // and refusing seeding). `keep_lineup` holds strictly when `was.grant == now.grant`:
+                    // both an in-place retoken and an active live-to-live same-server re-point
+                    // preserve `grant_epoch`, while every revocation, profile switch,
+                    // `revoke_before_foreign_retoken` + re-point, and `InsecureOnly` re-point
+                    // advances `grant_epoch` or clears `key`. `repointed` (`was.instance != now.instance`)
+                    // still rebuilds `Source::new` to re-discover on the new endpoint while keeping
+                    // the held lineup and visible presence when `keep_lineup` is true.
+                    let repointed = was.zip(now).is_some_and(|(was, now)| was.instance != now.instance);
+                    let keep_lineup = was.zip(now).is_some_and(|(was, now)| was.grant == now.grant);
+                    let revoking = was.is_some() && !keep_lineup;
+                    let held = if keep_lineup { std::mem::take(&mut s.guides) } else { Vec::new() };
+                    let held_presence = if keep_lineup {
+                        std::mem::replace(&mut s.presence, LiveTvPresence::new())
+                    } else {
+                        step_presence(s, PresenceEvent::Revoked);
+                        LiveTvPresence::new()
+                    };
+                    let (answered, failed) = (s.answered, s.failed);
+                    if keep_lineup && !repointed {
+                        s.key = now;
+                        s.guides = held;
+                        s.presence = held_presence;
+                    } else {
+                        let prev_suppressed = s.seed_suppressed;
+                        *s = Source::new(sid, key);
+                        s.guides = held;
+                        s.presence = held_presence;
+                        s.answered = keep_lineup && answered;
+                        s.failed = keep_lineup && failed;
+                        s.seed_suppressed = if keep_lineup { prev_suppressed } else { prev_suppressed || revoking };
+                    }
+                    dirty = true;
+                }
                 Some(_) => {}
                 None => { self.sources.push(Source::new(sid, key)); dirty = true; }
             }
         }
         for s in &mut self.sources {
+            if s.key.is_some() && !s.seed_suppressed {
+                if let Some(&(_, channels)) = input.seeded.iter().find(|&&(sid, _)| sid == s.sid) {
+                    dirty |= step_presence(s, PresenceEvent::Seed(channels));
+                }
+            }
             s.retry_cd = s.retry_cd.saturating_sub(1);
             for guide in &mut s.guides { guide.retry_cd = guide.retry_cd.saturating_sub(1); }
             let adapter = Arc::clone(&s.adapter);
@@ -382,15 +498,24 @@ impl LiveTvState {
                         } else { s.guides = result.guides; }
                         if !mail.answer.grid {
                             if result.retry { s.backoff(); } else { s.strikes = 0; }
+                            let total = s.total_channels();
+                            step_presence(s, PresenceEvent::Discovered { channels: total, complete: result.complete });
                         }
                         s.answered = true;
                         if !mail.answer.grid { s.complete = result.complete; }
                         s.failed = result.retry;
                     }
-                    None => s.failed(),
+                    None => {
+                        s.failed();
+                        step_presence(s, PresenceEvent::TransientFailure);
+                    }
                 }
             }
-            if fetch.take_refused(s.request) { s.failed(); dirty = true; }
+            if fetch.take_refused(s.request) {
+                s.failed();
+                step_presence(s, PresenceEvent::TransientFailure);
+                dirty = true;
+            }
         }
         // With no time to judge a due refresh by, nothing is asked (the next frame that has one asks).
         if let Some(now) = input.now {
@@ -402,6 +527,7 @@ impl LiveTvState {
                     dirty |= !s.failed;
                     s.failed = true;
                     s.backoff();
+                    step_presence(s, PresenceEvent::TransientFailure);
                     turn.finished();
                     continue;
                 };
@@ -435,18 +561,99 @@ impl LiveTvState {
             else if self.sources.is_empty() || self.sources.iter().any(|s| !s.answered) { LiveTvStatus::Loading }
             else { LiveTvStatus::Empty };
         let recent = self.recent.row(seat, keys, &channels);
-        if channels == self.channels && status == self.status && recent.iter().copied().eq(self.recent_row.iter()) { return false; }
-        let recent: Vec<Channel> = recent.into_iter().cloned().collect();
-        self.tiles = channels.iter().map(|c| Arc::new(channel_tile(c))).collect();
-        self.recent_tiles = recent.iter().map(|c| Arc::new(channel_tile(c))).collect();
-        self.recent_row = recent;
-        self.channels = channels;
-        self.status = status;
-        self.revision = self.revision.wrapping_add(1);
-        true
+        let sources_presence: Vec<(ServerId, u32)> = self
+            .sources
+            .iter()
+            .filter_map(|s| s.presence.visible_channels().map(|c| (s.sid, c)))
+            .collect();
+        let definitive_presence: Vec<(ServerId, u32)> = self
+            .sources
+            .iter()
+            .filter_map(|s| s.presence.definitive_channels().map(|c| (s.sid, c)))
+            .collect();
+        let view_changed = channels != self.channels
+            || status != self.status
+            || !recent.iter().copied().eq(self.recent_row.iter())
+            || sources_presence != self.sources_presence;
+        let definitive_changed = definitive_presence != self.definitive_presence;
+        if !view_changed && !definitive_changed {
+            return false;
+        }
+        self.sources_presence = sources_presence;
+        self.definitive_presence = definitive_presence;
+        if view_changed {
+            let recent: Vec<Channel> = recent.into_iter().cloned().collect();
+            self.tiles = channels.iter().map(|c| Arc::new(channel_tile(c))).collect();
+            self.recent_tiles = recent.iter().map(|c| Arc::new(channel_tile(c))).collect();
+            self.recent_row = recent;
+            self.channels = channels;
+            self.status = status;
+            self.revision = self.revision.wrapping_add(1);
+        }
+        view_changed
     }
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn install_for_test(&mut self, channels: Vec<Channel>) {
+        for s in &mut self.sources {
+            s.request = s.request.wrapping_add(1);
+            s.guides.clear();
+        }
+        if channels.is_empty() {
+            for s in &mut self.sources {
+                step_presence(s, PresenceEvent::Revoked);
+            }
+            self.sources_presence.clear();
+            self.definitive_presence.clear();
+        } else {
+            for s in &mut self.sources {
+                let matching: Vec<&Channel> = channels.iter().filter(|c| c.sid == s.sid).collect();
+                for ch in &matching {
+                    let live_ch = LiveChannel {
+                        dvr: ch.dvr.clone(),
+                        channel: ch.channel.clone(),
+                        vcn: ch.vcn.clone(),
+                        name: ch.name.clone(),
+                        thumb: ch.thumb.clone(),
+                        airings: ch.airings.clone(),
+                    };
+                    if let Some(guide) = s.guides.iter_mut().find(|g| g.dvr == ch.dvr) {
+                        guide.channels.push(live_ch);
+                    } else {
+                        s.guides.push(Guide {
+                            dvr: ch.dvr.clone(),
+                            provider: String::new(),
+                            channels: vec![live_ch],
+                            refresh_at: i64::MAX,
+                            retry_cd: 0,
+                            strikes: 0,
+                            until: 0,
+                            far_at: 0,
+                        });
+                    }
+                }
+                let n = s.total_channels();
+                if n > 0 {
+                    step_presence(s, PresenceEvent::Discovered { channels: n, complete: true });
+                } else {
+                    step_presence(s, PresenceEvent::Revoked);
+                }
+            }
+            if self.sources.is_empty() {
+                self.sources_presence.clear();
+                self.definitive_presence.clear();
+            } else {
+                self.sources_presence = self
+                    .sources
+                    .iter()
+                    .filter_map(|s| s.presence.visible_channels().map(|c| (s.sid, c)))
+                    .collect();
+                self.definitive_presence = self
+                    .sources
+                    .iter()
+                    .filter_map(|s| s.presence.definitive_channels().map(|c| (s.sid, c)))
+                    .collect();
+            }
+        }
         self.status = if channels.is_empty() { LiveTvStatus::Empty } else { LiveTvStatus::Ready };
         self.tiles = channels.iter().map(|c| Arc::new(channel_tile(c))).collect();
         // A seated row is resolved by the next step, which holds the list and the roster it joins through.
@@ -455,6 +662,24 @@ impl LiveTvState {
         self.channels = channels;
         self.revision = self.revision.wrapping_add(1);
     }
+}
+
+fn step_presence(s: &mut Source, event: PresenceEvent) -> bool {
+    let mut transitioned = false;
+    for eff in s.presence.step(event) {
+        match eff {
+            PresenceEffect::Transitioned { from, to, cause } => {
+                transitioned = true;
+                plx_base::eventlog::log(&format!(
+                    "livetv: presence sid={} {}->{} cause={cause}",
+                    s.sid.raw(),
+                    from.label(),
+                    to.label(),
+                ));
+            }
+        }
+    }
+    transitioned
 }
 
 /// The only IO in this model; even a panic answers once so the next pump releases the claim.

@@ -371,9 +371,11 @@ tunable lineup and the current grid. When a shown airing ends, only the grid is 
 one read per source in flight and a per-DVR retry hold-off on grid failure. A partial discovery
 retry never blocks an expired known guide. The last good lineup and airings
 survive a failed refresh. Home borrows an extra shelf from the store's cached channel tiles; the
-Home hubs fetch contains no Live TV read. The strip's availability requires both a nonempty Live TV
-lineup (under the Feed backend) and the Browse directory's `live_tv_pinned()` — unpinning Live TV
-in Favorite libraries hides the pill even while tunable channels exist. This lane is `Direct`, not taped: there is no Live TV controlled-record schema.
+Home hubs fetch contains no Live TV read. The strip's availability reads `LiveTvView::presence_channels()`
+(backed by `LiveTvPresence`: Frame-0 `CachedServerCatalog` seed, partial discovery, or confirmed
+lineup) under the Feed backend together with the Browse directory's `live_tv_pinned()` — unpinning
+Live TV in Favorite libraries hides the pill even while channels or seeded presence exist. This
+lane is `Direct`, not taped: there is no Live TV controlled-record schema.
 
 The Metadata store's detail request (`request_detail`) was the first to stop starting its own
 worker. Its three ledger lines are gone and the shape is the one the other `data/` stores copy.
@@ -510,8 +512,9 @@ worker start and the `client_for` read inside that worker are gone too. The hous
   leaves (`StoreJob::ViewWrite`), and `reconcile_pump` drains `RECONCILE_FILLS`
   (`[ViewState, ViewReconcile]`) because an end-of-stream fan-out it queues starts the next write.
   Draining inside each pump, not at the frame's end, keeps every store's
-  admissions in the tape where they were: the frame pumps Person, then Collection, then Live TV, then reconciles
-  the Detail page. A caller that holds only the store (`describe_movie` gets a `&mut MetadataStore`, and the
+  admissions in the tape where they were: `bridge::frame_ingest` pumps Live TV ahead of
+  `browse_discover_pump` and `capture_views` inside `step()`, while `update()` pumps Person,
+  then Collection, then reconciles the Detail page. A caller that holds only the store (`describe_movie` gets a `&mut MetadataStore`, and the
   menu-play wait's season press in `input.rs` runs `LoadSeason` on the bare store)
   drains with `Bridge::start_store_jobs` the moment its call returns. A new store joins by implementing its
   own outbox and adding it to `Stores::take_jobs_of` and `Stores::has_jobs_of` AND to the `*_FILLS`
@@ -828,7 +831,8 @@ worker start and the `client_for` read inside that worker are gone too. The hous
     and the controlled arm drains inside the arm to admit. `app/browse_discovery_drain_tests.rs`
     fails when an entry's drain is removed, and `app/adapters/stores.rs` has a test for each branch
     of the runner's start.
-- **The pins' session input.** `resolve_pins_from` (through `append_sections_with` and `record::apply_to`),
+- **The pins' session input.** `resolve_pins_from` (through `reconcile_sections_with`,
+  `sync_roster_owned`'s Frame-0 catalog seed, `record::apply_to`, and test-only `append_sections_with`),
   `pin_record_for`, `record_pins_from` (through `apply_pins_from`) and `onboard::asks_for_sources` read no
   registry: each is handed the `&Session` the app read. This is the second consumer of the pattern Search's
   household scope began (`Bridge::household_ids`, the Bridge reads, the store takes the value), and of the

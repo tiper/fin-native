@@ -10,6 +10,23 @@ use plx_plex::plex::session::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref
 use plx_screens::registry::{AccountPreferenceReply, PreferenceCmd};
 use std::sync::mpsc::Sender;
 
+/// **Keep a capability answer with the seated profile's record**, off the frame: the record is written under the session's
+/// storage lock, which the main thread may never take (the guard aborts the process, as it did for a Live TV pill that
+/// wrote from the frame). The profile is captured here, on the main thread, and the write is refused on the worker if the
+/// seat, the credentials or the tenure moved in between, so an answer can never land on another profile's record.
+pub(crate) fn keep_capability(what: &'static str,
+    persist: impl FnOnce(&plx_plex::plex::session::ProfileWrite) -> bool + Send + 'static)
+    -> Option<plx_base::storage_worker::TypedTicket<bool>> {
+    let write = plx_plex::plex::session::ProfileWrite::capture()?;
+    Some(plx_base::storage_worker::submit_retained(move || {
+        let ok = persist(&write);
+        if !ok {
+            plx_base::eventlog::log(&format!("capability: {what} not kept: the write was refused"));
+        }
+        ok
+    }))
+}
+
 /// The one place a Settings pick meets the write door: each row's own `SETTINGS` policy
 /// (`How::settings`) decides whether the pick is confirmed first or published at once.
 fn choose_setting(choice: Choice, reply: Sender<bool>) {

@@ -679,9 +679,10 @@ pub(super) fn projected_document(
 /// all of it, because per-profile memory grew. So before a write that carries `public` is sent, its
 /// projected document is measured with the os layer's own counting rule (`state::logical_size`;
 /// the loaded envelope, ledger and any pending refresh are in hand, and future preference keys
-/// preserved above count), and if it would not fit, per-profile memory is shed from the payload —
-/// `track_memory`, then `subtitle_offsets`, then `library_sorts`, each oldest-first from the record
-/// holding the most entries (`prefs::shed_memory`) — only as far as the document needs.
+/// preserved above count), and if it would not fit, regenerable Frame-0 hints and per-profile
+/// memory are shed from the payload — `server_catalog`, `track_memory`, `subtitle_offsets`,
+/// `version_choices`, then `library_sorts` (`prefs::shed_memory`) — only as far as the document
+/// needs.
 ///
 /// Returns the lists that lost entries and how many. Nothing is ever refused here: if everything
 /// sheddable is gone and the document still does not fit, the write goes out as it would have and
