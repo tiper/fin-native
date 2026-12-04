@@ -190,8 +190,8 @@ impl JfBackend {
     /// since would show stale for good. Asks the server whose the token is, off the launch's
     /// path, through the installed client's read of the user, which Home's settings share
     /// ([`JfClient::user_value`]); when the name or avatar tag differ, saves the new record and
-    /// swaps in a client that carries them (the generation moves, so what shows the user reads it
-    /// again). A server that does not answer leaves the saved record; the next launch asks again.
+    /// gives them to the installed client in place, so a playback, its play queue and the keys
+    /// handed out this run carry on (the generation moves, so what shows the user reads it again). A server that does not answer leaves the saved record; the next launch asks again.
     fn refresh_user(&self, saved: &plx_plex::plex::session::Session) {
         let token = saved.pms_token();
         let Some(current) = self.installed().filter(|c| c.session().is_some_and(|s| s.token == token)) else { return };
@@ -203,12 +203,9 @@ impl JfBackend {
             return;
         }
         let _ = plx_plex::plex::session::queue_update(move |current| with_user(current, &machine_id, &record));
-        let mut slot = self.client.write().unwrap_or_else(|p| p.into_inner());
-        if slot.as_ref().is_some_and(|s| s.session().is_some_and(|s| s.token == token && s.user_id == user.user_id)) {
-            let mut c = saved_client(saved);
-            c.resume_saved(user);
-            c.remember_user(value);
-            *slot = Some(Arc::new(c));
+        let slot = self.client.read().unwrap_or_else(|p| p.into_inner());
+        if slot.as_ref().is_some_and(|c| Arc::ptr_eq(c, &current)) {
+            current.rename_user(&user);
             self.generation.fetch_add(1, Ordering::Release);
         }
     }
@@ -749,9 +746,10 @@ impl Backend for Shared {
     }
     fn signed_in_user(&self) -> Option<(String, String)> {
         let c = self.0.installed()?;
-        let s = c.session()?;
-        let avatar = s.avatar_tag.as_deref().map(|t| paths::user_image(&s.user_id, t)).unwrap_or_default();
-        Some((s.user_name.clone(), avatar)).filter(|(name, _)| !name.is_empty())
+        let user_id = &c.session()?.user_id;
+        let (name, tag) = c.shown_user()?;
+        let avatar = tag.map(|t| paths::user_image(user_id, &t)).unwrap_or_default();
+        Some((name, avatar)).filter(|(name, _)| !name.is_empty())
     }
     fn signed_in_generation(&self) -> u32 {
         self.0.generation.load(Ordering::Acquire)
@@ -1450,6 +1448,55 @@ mod resume_tests {
         assert_eq!((next.home_users[0].title.as_str(), next.home_users[0].thumb.as_str()), ("new name", fresh.as_str()));
         assert_eq!((next.profiles[0].user.title.as_str(), next.profiles[0].user.thumb.as_str()), ("new name", fresh.as_str()));
         assert!(with_user(&next, SERVER, &user_record(&renamed)).is_none(), "everything current: nothing to write");
+    }
+
+    /// A transport that answers the user's read with a new name and every report with 204,
+    /// recording the paths asked.
+    struct Server(std::sync::Mutex<Vec<String>>);
+
+    impl super::super::client::Transport for std::sync::Arc<Server> {
+        fn send(&self, url: &str, _: super::super::client::Verb, _: &[String], _: Option<&[u8]>)
+            -> Option<super::super::client::Answer> {
+            let path = url.strip_prefix("http://jf:8096").unwrap_or(url).to_string();
+            let body = if path.starts_with("/Users/") {
+                format!(r#"{{"Id":"{}","Name":"new name","PrimaryImageTag":"tag2"}}"#, user().user_id)
+            } else {
+                String::new()
+            };
+            self.0.lock().unwrap().push(path);
+            Some(super::super::client::Answer { status: if body.is_empty() { 204 } else { 200 }, body: body.into_bytes() })
+        }
+    }
+
+    /// The server renamed the user while a film plays: the name and avatar shown change, and the
+    /// playback goes on in the same client, so its next report is progress, not a second start.
+    #[test]
+    fn a_renamed_user_keeps_the_playback_going() {
+        use super::super::client::{JfClient, PlayState, PlaybackReport};
+        use super::{paths, Backend, JfBackend, Shared};
+        let server = std::sync::Arc::new(Server(std::sync::Mutex::new(Vec::new())));
+        let mut client = JfClient::new("jf:8096", super::identity("dev1"), Box::new(server.clone()));
+        client.resume_saved(user());
+        let backend = std::sync::Arc::new(JfBackend::default());
+        backend.set_client(Some(client));
+        let report = |state| PlaybackReport { item_id: "film", play_session_id: "play1", state, position_ms: 0, audio_index: 0, subtitle_index: 0 };
+        let playing = backend.installed().expect("signed in");
+        assert!(playing.report(&report(PlayState::Playing)));
+
+        let mut saved = with_user(&signed_in(), SERVER, &user_record(&user())).expect("saved");
+        saved.server.token = user().token;
+        let shown = backend.generation.load(std::sync::atomic::Ordering::Acquire);
+        backend.refresh_user(&saved);
+        assert_ne!(backend.generation.load(std::sync::atomic::Ordering::Acquire), shown, "the chip reads the user again");
+        let avatar = paths::user_image(&user().user_id, "tag2");
+        assert_eq!(Shared(backend.clone()).signed_in_user(), Some(("new name".into(), avatar)));
+
+        let c = backend.installed().expect("still signed in");
+        assert!(std::sync::Arc::ptr_eq(&c, &playing), "the playing client was replaced");
+        assert!(c.report(&report(PlayState::Playing)));
+        let paths = server.0.lock().unwrap().clone();
+        let reports: Vec<_> = paths.iter().filter(|p| p.starts_with("/Sessions/")).map(String::as_str).collect();
+        assert_eq!(reports, ["/Sessions/Playing", "/Sessions/Playing/Progress"]);
     }
 }
 

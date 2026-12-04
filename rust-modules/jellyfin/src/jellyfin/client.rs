@@ -208,6 +208,9 @@ pub struct JfClient {
     /// This app's server-side display preferences, where the dismissed Next Up episodes are kept
     /// (`display_prefs`): read once per [`RECENT_CONFIG`], and replaced by this client's own write.
     recent_prefs: Recent<Arc<serde_json::Value>, ()>,
+    /// The user's name and avatar tag when the server changed them after the sign-in
+    /// ([`Self::rename_user`]); [`Self::session`] keeps the ones it signed in with.
+    renamed: Mutex<Option<(String, Option<String>)>>,
     transport: Box<dyn Transport>,
 }
 
@@ -299,6 +302,7 @@ impl JfClient {
             recent_user: Recent::default(),
             recent_libraries: Recent::default(),
             recent_prefs: Recent::default(),
+            renamed: Mutex::new(None),
             transport,
         }
     }
@@ -408,6 +412,20 @@ impl JfClient {
             let a = preference_answer(self.send(Verb::Get, &paths::user(self.user_id()), None))?;
             serde_json::from_slice(&a.body).map(Arc::new).map_err(|_| PreferenceError::InvalidResponse)
         })
+    }
+
+    /// Show `user`'s name and avatar from now on. The server changed them while this client is
+    /// signed in, and everything it holds for this run (a playback's reports, the play queue, the
+    /// keys it handed out) carries on.
+    pub fn rename_user(&self, user: &Session) {
+        *self.renamed.lock().unwrap_or_else(|p| p.into_inner()) = Some((user.user_name.clone(), user.avatar_tag.clone()));
+    }
+
+    /// The signed-in user's name and avatar tag, as the server last described them.
+    pub fn shown_user(&self) -> Option<(String, Option<String>)> {
+        let s = self.session()?;
+        let renamed = self.renamed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Some(renamed.unwrap_or_else(|| (s.user_name.clone(), s.avatar_tag.clone())))
     }
 
     /// Keep `user` as the latest read of the signed-in user ([`Self::user_value`]).
