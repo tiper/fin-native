@@ -60,3 +60,10 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
 - Deep links accept GUID keys, not only digits; the player window title is `FinNative`; the locale
   overlay `locales-finnative/` is laid over `locales/` by `os/build.rs`; the per-profile player settings are
   one more than upstream's ten (`audio_conversion`).
+- Settings > Playback lists Convert audio after Direct play (`settings_nav_structure_tests.rs`).
+- Composite rating keys (`plex/src/plex/artwork.rs`) accept lowercase hexadecimal, since a Jellyfin id is a GUID.
+- The server-unreachable text reads "Can't reach your server" (overlay), not "your Plex server".
+- Search arrival raises the keyboard (`search_owned_tests.rs`), so its first probe reads `editing=1`.
+- The side reader's look-back (`side_reader.rs`) is a ceiling that shrinks once `on_cue_span` has measured the
+  track; a reader begun mid-play starts where the live remux began in the film (`remux_start_ns`), and an
+  anchored restart's keyframe is raw too (`FeedRaw::conversion_keyframe_ns`).
