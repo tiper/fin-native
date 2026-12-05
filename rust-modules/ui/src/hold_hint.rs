@@ -14,7 +14,8 @@
 //!    a covered page — a menu or modal is open); `settled` is "nothing under that card is still
 //!    moving" (scroll, snap, focus glide); `held_ms` is `cx.press.held_ms`, passed straight
 //!    through. The screen never divides by the hold time or names `press::LONG_MS`: the
-//!    constructor does that.
+//!    constructor does that. Pass `cx.hold_hint` and `cx.modal` with it: the hint holds still
+//!    while a menu veils the page.
 //! 3. Call [`HoldHint::draw`] LAST in the page draw, over everything the page paints. It is
 //!    non-interactive: record no focus stop and no hit rect for it.
 //! 4. Emit the returned [`HoldHintEvent`] through `Fx::HoldHint`. The item menu's `Mount` emits
@@ -323,7 +324,14 @@ impl HoldHint {
     /// Advance one frame — the owner's whole per-`Tick` job. `note` receives [`PresentEvent::Motion`]
     /// on every frame the fill is moving — the fill is steered by a clock the springs cannot see, and an idle gate that never
     /// heard it would freeze the progress mid-hold.
-    pub fn step(&mut self, input: HintInput, now_ms: u32, dt: f32, note: &mut dyn FnMut(PresentEvent), read: HoldHintRead) -> Option<HoldHintEvent> {
+    ///
+    /// **Nothing steps while a menu veils the page** (`modal`, the owner's `cx.modal`), as nothing of a
+    /// landing does (`cards::landing`): a fading menu keeps standing on its frozen host, and the capsule
+    /// a hold left on screen drains once the menu has let go of the page.
+    pub fn step(&mut self, input: HintInput, now_ms: u32, dt: f32, note: &mut dyn FnMut(PresentEvent), read: HoldHintRead, modal: plx_machine::machine::ModalRead) -> Option<HoldHintEvent> {
+        if modal.page_veiled() {
+            return None;
+        }
         if self.context != read.context {
             if self.visible() || self.fill > 0.0 { note(PresentEvent::Motion); }
             *self = Self::new();
@@ -644,6 +652,8 @@ mod tests {
     #[derive(Default)]
     struct Owner {
         read: HoldHintRead,
+        /// The owner's `cx.modal`: no menu up unless a test raises one.
+        modal: plx_machine::machine::ModalRead,
         events: Vec<HoldHintEvent>,
         frame: u32,
     }
@@ -658,7 +668,7 @@ mod tests {
     /// `HoldHint::step` at the next 60 Hz frame's `Tick.ms`.
     fn tstep(owner: &mut Owner, h: &mut HoldHint, input: HintInput, note: &mut dyn FnMut(PresentEvent)) {
         owner.frame += 1;
-        if let Some(event) = h.step(input, (owner.frame as u64 * 1000 / 60) as u32, DT, note, owner.read) {
+        if let Some(event) = h.step(input, (owner.frame as u64 * 1000 / 60) as u32, DT, note, owner.read, owner.modal) {
             owner.apply(event);
         }
     }
@@ -826,6 +836,31 @@ mod tests {
         assert!(h.fill() > 0.0 && h.fill() < 0.8, "draining");
         run(&mut owner, &mut h, rested(7), secs(0.15));
         assert_eq!(h.fill(), 0.0, "empty again");
+    }
+
+    /// The capsule a hold left on screen does not drain under the menu the hold opened: while the
+    /// menu veils the page (opening, open, or closing above `CLOSING_GONE`) the hint neither moves nor
+    /// reports motion, so the fading menu keeps standing on its frozen host; it drains once the veil
+    /// is gone. Red before the veil gate: the fill drained and the fade ran under the close, which
+    /// `popover::host_refresh` read as the page moving and answered by drawing the host live.
+    #[test]
+    fn the_capsule_waits_for_the_menu_to_let_go_of_the_page() {
+        let (_g, mut h, mut owner) = fresh();
+        tstep(&mut owner, &mut h, HintInput { hold: Some(0.8), ..rested(7) }, &mut |_| {});
+        assert!(h.visible() && h.fill() > 0.7, "premise: the hold shows the capsule with its fill");
+        let before = (h.fill(), h.fade.pos, h.rise.pos);
+        for veil in [1.0, 0.6, 0.2, 0.05, plx_machine::machine::MODAL_CLOSING_GONE] {
+            owner.modal = plx_machine::machine::ModalRead { closing_only: veil < 1.0, veil, ..Default::default() };
+            plx_machine::motion::report::frame_begin(DT);
+            let mut notes = 0;
+            tstep(&mut owner, &mut h, rested(7), &mut |_| notes += 1);
+            assert_eq!(notes, 0, "veil {veil}: no motion noted under the menu");
+            assert!(!plx_machine::motion::report::page_moving(), "veil {veil}: no page motion under the menu");
+            assert_eq!((h.fill(), h.fade.pos, h.rise.pos), before, "veil {veil}: the capsule holds still");
+        }
+        owner.modal = plx_machine::machine::ModalRead::default();
+        run(&mut owner, &mut h, rested(7), secs(0.3));
+        assert_eq!(h.fill(), 0.0, "drained once the menu has let go");
     }
 
     #[test]

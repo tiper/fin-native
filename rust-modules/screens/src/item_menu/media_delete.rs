@@ -26,7 +26,7 @@ pub(super) struct DeleteUi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::tests::{HostFixture, tick, with_cx};
+    use super::super::tests::{HostFixture, step_ev, tick, with_cx};
     use plx_machine::machine::{InputEvent, InstanceId, MachineId, PressId, Source, Tick};
 
     fn question() -> DeleteUi {
@@ -129,6 +129,71 @@ mod tests {
         let mut menu = ItemMenuScreen::new(EntryId(7), hero_arg(vec![HeroCtl::Restart, HeroCtl::Version]));
         with_cx(|cx| menu.deletion.capture(&menu.arg, <HostFixture as crate::registry::MetadataLike>::metadata(cx), cx.views));
         assert!(menu.deletion.request.is_none());
+    }
+
+    /// **The alert stands in front of the lifted card, and the card stays.** A tile's menu keeps its
+    /// card whole and lifted above the dim; the delete alert is drawn after that lift
+    /// (`Screen::draw_over_opener`) for both its steps, so the card neither covers its text nor
+    /// leaves, and the menu's own rows go back to the menu's pass once the alert is gone.
+    #[test]
+    fn the_delete_alert_is_drawn_over_the_lifted_card() {
+        let _guard = plx_base::testlock::serial();
+        let mut menu = ItemMenuScreen::new(EntryId(7), hero_arg(Vec::new()));
+        let over = |menu: &ItemMenuScreen| Screen::<HostFixture>::draws_over_opener(menu);
+        let alpha = |menu: &ItemMenuScreen| Screen::<HostFixture>::opener_alpha(menu);
+        let whole = alpha(&menu);
+        assert!(!over(&menu), "the rows are drawn in the menu's own pass");
+        menu.deletion = question();
+        assert!(over(&menu), "the confirmation is drawn above the lifted card");
+        assert_eq!(alpha(&menu), whole, "the card stays as the menu left it under the confirmation");
+        menu.deletion.fail(DeleteResult::Forbidden);
+        assert!(over(&menu), "so is the result");
+        assert_eq!(alpha(&menu), whole, "and the card stays under the result too");
+    }
+
+    /// **Cancel closes the hero's … with the alert, not after it.** The alert stands in the glass's
+    /// place, so the `…` is whole under it as a card is; Cancel dismisses the surface, and the glass
+    /// drains on the frames the alert fades on, its dim with it. Red while the alert took every
+    /// event: the glass never heard the close or a tick, so its dim stood at full until the surface
+    /// was retired, and the Detail page brightened by a third and its `…` came back on that one frame.
+    #[test]
+    fn cancel_drains_the_hero_menu_with_the_alert() {
+        let _guard = plx_base::testlock::serial();
+        let mut menu = ItemMenuScreen::new(EntryId(7), hero_arg(Vec::new()));
+        let dim = |menu: &ItemMenuScreen| {
+            let scrim = Screen::<HostFixture>::scrim(menu);
+            scrim.alpha * scrim.ramp.unwrap_or(1.0)
+        };
+        let alpha = |menu: &ItemMenuScreen| Screen::<HostFixture>::opener_alpha(menu);
+        let handed = |menu: &ItemMenuScreen| Screen::<HostFixture>::handed_back(menu);
+        step_ev(&mut menu, &ScreenEvent::Mount);
+        let mut ms = 0;
+        tick(&mut menu, &mut ms, 90);
+        assert_eq!(alpha(&menu), 0.0, "the glass stands over its button");
+        let standing = dim(&menu);
+        assert!(standing > 0.0);
+        menu.deletion = question();
+        tick(&mut menu, &mut ms, 60);
+        assert!(menu.deletion.alert.settled());
+        assert_eq!(alpha(&menu), 1.0, "the button is whole under the alert, as a card is");
+        assert!((dim(&menu) - standing).abs() < 1e-6, "the menu's dim stands under the alert");
+        // Cancel: the alert fades and the surface is dismissed (the dispatcher delivers `Closing`).
+        step_ev(&mut menu, &ScreenEvent::PressCommit(PressId(0)));
+        assert!(menu.deletion.visible() && !menu.deletion.alert.is_open());
+        step_ev(&mut menu, &ScreenEvent::Closing);
+        let mut gone = None;
+        for frame in 0..120 {
+            tick(&mut menu, &mut ms, 1);
+            assert!(!handed(&menu) || !menu.deletion.visible(), "frame {frame}: the surface is retired under the alert");
+            if gone.is_none() && !menu.deletion.visible() {
+                gone = Some(dim(&menu));
+            }
+            if handed(&menu) { break; }
+        }
+        let left = gone.expect("the alert faded");
+        assert!(left < 0.01 * standing, "the menu's dim drained with the alert ({left} of {standing})");
+        assert!(handed(&menu), "the glass handed its button back");
+        assert_eq!(alpha(&menu), 1.0);
     }
 
     /// **The confirmation names its answers.** While the sheet is up its two answers are the page's
@@ -305,7 +370,9 @@ impl DeleteUi {
         }
         if !self.visible() { return false; }
         match ev {
-            ScreenEvent::Tick(tick) => self.alert.update(tick.dt()),
+            // The menu's own life goes on under the alert: its tick and its close.
+            ScreenEvent::Tick(tick) => { self.alert.update(tick.dt()); return false; }
+            ScreenEvent::Closing => return false,
             ScreenEvent::FocusMoved { to, .. } => self.alert.set_choice(if to.elem == DELETE { Choice::Destructive } else { Choice::Cancel }),
             ScreenEvent::Input(input) if matches!(input.kind, InputKind::Key { key: Key::Back, edge: Edge::Down, .. }) => {
                 self.alert.dismiss(); fx.push(Fx::Nav(NavOp::Dismiss(entry)));
@@ -340,8 +407,12 @@ impl DeleteUi {
         }
         true
     }
-    pub fn draw<H: AppLike>(&mut self, entry: EntryId, f: &mut DrawFrame<'_, '_, H>) {
+    /// The alert's dim, drawn in the menu's own pass: under the opener lift, so the card stays lifted.
+    pub fn draw_scrim<H: AppLike>(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         self.alert.draw_scrim(f);
+    }
+    /// The alert's sheet and its answers, drawn above the opener lift (`Screen::draw_over_opener`).
+    pub fn draw<H: AppLike>(&mut self, entry: EntryId, f: &mut DrawFrame<'_, '_, H>) {
         let cancel = if self.phase == 1 { msg::settings_cancel_c() } else { msg::settings_login_close_c() };
         self.alert.draw(cancel, msg::settings_delete_c(), f.measure, f.route_navigation(), f.press);
         if self.alert.is_open() && self.alert.settled() {

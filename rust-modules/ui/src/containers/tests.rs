@@ -1260,6 +1260,52 @@ fn the_page_openers_lift_is_drawn_after_the_surfaces_on_both_plans() {
     }
 }
 
+/// **A sheet a surface raises in front of its own opener is drawn ABOVE the lift** (the item menu's
+/// delete alert over a grid card). The lift paints the card above the dim and every panel, so an alert
+/// drawn in the surface's own pass lay under the card and the card covered its text. A surface that
+/// answers `Screen::draws_over_opener` is drawn again after the lift pass, on both plans, with the
+/// card still lifted (whole) under it; one that does not answer is never asked.
+#[test]
+fn a_surfaces_sheet_over_its_opener_is_drawn_after_the_lift() {
+    use crate::fixture::{FixtureModal, FixtureScreen};
+    let _guard = plx_base::testlock::serial();
+    let (mut d, mut rig, _) = booted();
+    let home = d.nav.top_page().unwrap().id;
+    let opener = FocusKey { entry: home, elem: 0 };
+    let mut ms = 16;
+    let mut step = |d: &mut Dispatcher<FixtureHost>, rig: &mut FixtureRig, keys: Vec<_>| {
+        ms += 16;
+        let r = d.frame(rig, tick(ms), keys, vec![], &mut NoTap);
+        d.draw(rig, true);
+        d.prune(&r.unmounted);
+    };
+    let lift_at = |d: &Dispatcher<FixtureHost>| d.nav.entry(home).unwrap().inst.as_ref().unwrap().screen.as_any().unwrap()
+        .downcast_ref::<FixtureScreen>().unwrap().redrawn_at.get();
+    let modal = |d: &Dispatcher<FixtureHost>| d.nav.modals.top().unwrap().entry.inst.as_ref().unwrap().screen.as_any().unwrap()
+        .downcast_ref::<FixtureModal>().map(|m| (m.draw_at, m.over_at)).unwrap();
+    d.set_focus(Some(opener));
+    d.nav.next_style = Style::Compact;
+    d.request(MachineId::Nav, NavOp::Present(FixtureArg::Modal));
+    step(&mut d, &mut rig, vec![]);
+    let id = d.nav.modals.top().expect("presented").entry.id;
+    modal_mut(&mut d, id).opener = Some((home, Some(opener)));
+    for _ in 0..200 {
+        step(&mut d, &mut rig, vec![]);
+        if d.nav.modals.top().is_some_and(|s| s.phase == Phase::Open) { break; }
+    }
+    assert_eq!(d.nav.modals.top().unwrap().phase, Phase::Open, "the menu is up");
+    assert_eq!(modal(&d).1, 0, "a surface that draws nothing over its opener is never asked to");
+
+    modal_mut(&mut d, id).over_opener = true;
+    for pages in [true, false] {
+        d.draw(&mut rig, pages);
+        let ((panel, over), lift) = (modal(&d), lift_at(&d));
+        assert_eq!(d.lifted_opener(), Some((home, Some(opener))), "pages={pages}: the card stays lifted under the sheet");
+        assert!(panel < lift, "pages={pages}: the surface's own pass is under the lift (panel {panel}, lift {lift})");
+        assert!(over > lift, "pages={pages}: the sheet is drawn AFTER the lift, over the card (sheet {over}, lift {lift})");
+    }
+}
+
 /// **An opener that LEFT the page keeps its lift while the menu fades** (Remove from Watchlist): the
 /// focus reconciles to the next card, but the opener element is not a card focus moved off — it is
 /// the removed card, still drawn as its landing's ghost. Standing the lift down there dropped the
@@ -1880,6 +1926,53 @@ fn a_surface_spring_and_a_page_spring_are_told_apart_by_the_idle_gate() {
         !plx_machine::motion::report::page_moving(),
         "…and none of it is attributed to the page underneath"
     );
+}
+
+/// **A press on a surface's control is the surface's motion, never the page's.** The press spring
+/// is stepped by the dispatcher for whoever owns the dip; when that is a surface (the delete alert's
+/// Cancel), its spring-back runs on under the closing surface, and read as page motion it made
+/// `popover::host_refresh` draw the frozen host live on every frame of the close. Red before the
+/// dispatcher scoped the press to its owner: the surface's press read as the page moving. A press on
+/// the page is still the page's.
+#[test]
+fn a_press_on_a_surface_is_not_page_motion() {
+    use plx_machine::machine::{PressArm, PressFrom};
+    let _serial = plx_base::testlock::serial();
+    let (mut d, mut rig, ai) = booted();
+    let mut ms = 16;
+    let surface = open_modal(&mut d, &mut rig, Style::Compact, ms);
+    let sid = d.nav.modals.top().expect("the panel is up").entry.inst.as_ref().expect("mounted").id;
+    for _ in 0..60 {
+        plx_machine::motion::report::frame_begin(1.0 / 60.0);
+        ms += 16;
+        d.frame(&mut rig, tick(ms), vec![], vec![], &mut NoTap);
+    }
+    plx_machine::motion::report::frame_begin(1.0 / 60.0);
+    ms += 16;
+    d.frame(&mut rig, tick(ms), vec![], vec![], &mut NoTap);
+    assert!(!plx_machine::motion::report::present_moving(), "premise: everything settled");
+
+    let on_surface = FocusKey { entry: surface, elem: 1 };
+    d.input.arm(PressArm { key: on_surface, from: PressFrom::Key, holdable: false }, MachineId::Instance(sid), ms);
+    plx_machine::motion::report::frame_begin(1.0 / 60.0);
+    ms += 16;
+    d.frame(&mut rig, tick(ms), vec![], vec![], &mut NoTap);
+    assert!(plx_machine::motion::report::present_moving(), "the press dips");
+    assert!(!plx_machine::motion::report::page_moving(), "…on the surface, not the page under it");
+    d.input.cancel_press();
+    for _ in 0..30 {
+        plx_machine::motion::report::frame_begin(1.0 / 60.0);
+        ms += 16;
+        d.frame(&mut rig, tick(ms), vec![], vec![], &mut NoTap);
+        assert!(!plx_machine::motion::report::page_moving(), "the spring-back is the surface's too");
+    }
+
+    let on_page = FocusKey { entry: d.nav.top_page().expect("the page").id, elem: 100 };
+    d.input.arm(PressArm { key: on_page, from: PressFrom::Key, holdable: false }, MachineId::Instance(ai), ms);
+    plx_machine::motion::report::frame_begin(1.0 / 60.0);
+    ms += 16;
+    d.frame(&mut rig, tick(ms), vec![], vec![], &mut NoTap);
+    assert!(plx_machine::motion::report::page_moving(), "a press on the page is the page's motion");
 }
 
 /// A tap that grades the logical-state hash (the recorder's, the fixture's) asks for it by calling

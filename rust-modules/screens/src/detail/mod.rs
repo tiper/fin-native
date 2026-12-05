@@ -4394,7 +4394,7 @@ impl DetailScreen {
                 plx_media::route::is_preview(H::session(cx)) && H::transport_paused(cx), fx, meta);
         }
         let hint = self.hint_input(cx, focused);
-        if let Some(event) = self.hold_hint.step(hint, t.ms, dt, &mut |ev| fx.note(ev), cx.hold_hint) {
+        if let Some(event) = self.hold_hint.step(hint, t.ms, dt, &mut |ev| fx.note(ev), cx.hold_hint, cx.modal) {
             fx.push(Fx::HoldHint(event));
         }
     }
