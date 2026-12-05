@@ -1,6 +1,6 @@
 # Install FinNative on an LG webOS TV
 
-FinNative is an unofficial, open-source Jellyfin app for LG webOS TVs, built on PlxNative. It is not in the LG Content Store, but you can install it on a regular LG webOS TV using LG's Developer Mode and a computer. **No root is required.** If something goes wrong, see [troubleshooting](troubleshooting-finnative.md).
+FinNative is an unofficial, open-source Jellyfin app for LG webOS TVs, built on Płyń. It is not in the LG Content Store, but you can install it on a regular LG webOS TV using LG's Developer Mode and a computer. **No root is required.** If something goes wrong, see [troubleshooting](troubleshooting-finnative.md).
 
 ## Before you start
 
@@ -58,7 +58,7 @@ The route is **set up the TV → connect from your computer → install FinNativ
 
 For future updates, repeat this with the newer `.ipk`. Install over the existing app rather than uninstalling it first, so you stay signed in.
 
-FinNative installs beside PlxNative and never replaces it, so you can keep both.
+FinNative installs beside Płyń and never replaces it, so you can keep both.
 
 ## 4. Open FinNative and sign in
 
@@ -94,7 +94,7 @@ See [LG's session guidance](https://webostv.developer.lge.com/develop/getting-st
 
 **FinNative opens but finds no server:** check that the Jellyfin server is running and on the same network as the TV, or use **Manual sign-in** and type its address. FinNative does not include a media library or set up a Jellyfin server for you.
 
-For more connection help, see [webOSbrew's troubleshooting guide](https://www.webosbrew.org/devmode/#troubleshooting). To [report a FinNative problem](https://github.com/tiper/fin-native/issues), include your TV model, webOS version, FinNative version, Jellyfin server version, and the exact error. Do not post passwords, the Passphrase, access tokens, or screenshots containing them. Please report FinNative problems there, not to the PlxNative project.
+For more connection help, see [webOSbrew's troubleshooting guide](https://www.webosbrew.org/devmode/#troubleshooting). To [report a FinNative problem](https://github.com/tiper/fin-native/issues), include your TV model, webOS version, FinNative version, Jellyfin server version, and the exact error. Do not post passwords, the Passphrase, access tokens, or screenshots containing them. Please report FinNative problems there, not to the Płyń project.
 
 If FinNative itself is installed and opens but something inside it doesn't work — sign-in, playback, or anything else — see [Troubleshooting](troubleshooting-finnative.md).
 
@@ -106,7 +106,7 @@ The installation walkthrough ends above. The sections below are a technical refe
 
 The app runs in LG's normal sandbox: an unprivileged uid, chrooted, under the stock jail profile. `appinfo.json` declares two ACGs, `database.operation` and `securitykey.operation` — both are the storage helper's, for the local DB8 keystore and the platform key manager it uses to keep your sign-in off plain disk; neither reaches the network or anything outside this app's own data.
 
-Per-release facts — the hash, sizes, payload, and what was tested on which set — are in that version's [technical audit](https://github.com/tiper/fin-native/tree/main/docs/release-audits). FinNative's is v0.1.0; every other audit in that folder is PlxNative's, a different application.
+Per-release facts — the hash, sizes, payload, and what was tested on which set — are in that version's [technical audit](https://github.com/tiper/fin-native/tree/main/docs/release-audits). FinNative's is v0.1.0; every other audit in that folder is Płyń's, a different application.
 
 ### Which file to download
 
@@ -168,7 +168,7 @@ The Jellyfin server you sign in to, and nothing else. While you sign in, the app
 
 Stable builds send your password or token over plaintext HTTP only to a server at a numeric private address on your home network, such as `http://192.168.1.20:8096`. A server typed as a plain `http://` name, or at a public address, is refused with a message saying so; use its `https://` address instead. The permission is checked again whenever the app starts from a saved sign-in or comes back from the background, because the app cannot see the television change network. Settings → **Unencrypted connections** lists the server once it has been allowed and turns it off at once. Developer-trigger builds may enable plaintext for a local lab and log that exception.
 
-FinNative sends no crash reports or analytics. The reporting code it inherits from PlxNative is compiled without any destination in builds made from this repository, so it has nowhere to send to.
+FinNative sends no crash reports or analytics. The reporting code it inherits from Płyń is compiled without any destination in builds made from this repository, so it has nowhere to send to.
 
 Nothing is sent anywhere else. A build carries an endpoint only if one was compiled into it, so `strings` on the binary answers the question directly, and each release audit reports what it found there.
 

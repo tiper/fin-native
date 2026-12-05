@@ -1,11 +1,11 @@
 # Contributing
 
-FinNative is a Jellyfin client built on [PlxNative](https://github.com/GLinnik21/plx-native).
+FinNative is a Jellyfin client built on [Płyń](https://github.com/plyn-tv/plyn).
 Contributions to FinNative go here, to <https://github.com/tiper/fin-native>. A change that is not
-about Jellyfin (the player, the interface, the TV integration) belongs in PlxNative itself: open it
-there, and FinNative picks it up when it next merges PlxNative.
+about Jellyfin (the player, the interface, the TV integration) belongs in Płyń itself: open it
+there, and FinNative picks it up when it next merges Płyń.
 
-New contributions to FinNative are offered under GPL-3.0-or-later, the licence of PlxNative and of
+New contributions to FinNative are offered under GPL-3.0-or-later, the licence of Płyń and of
 FinNative's changes to it, without copyright assignment; to `rust-modules/owp/` (`plx_owp`), under
 Apache-2.0, as `LICENSING.md` says. Retain existing third-party notices and identify external code,
 its source revision, license and modifications. Do not submit code whose redistribution rights you

@@ -59,7 +59,7 @@ on this television.
 Privacy questions: <https://github.com/tiper/fin-native/issues>. Security vulnerabilities: report
 them privately, as [SECURITY.md](SECURITY.md) describes.
 
-FinNative is an independent, unofficial application. It is not endorsed by the PlxNative project,
+FinNative is an independent, unofficial application. It is not endorsed by the Płyń project,
 and it is not produced by, endorsed by, or affiliated with the Jellyfin project, Plex, Inc. or LG
 Electronics Inc.
 
@@ -67,7 +67,7 @@ Electronics Inc.
 
 ## Appendix: the reporting code FinNative inherits from PlxNative
 
-FinNative is built on PlxNative, whose code can send optional crash reports and product analytics,
+FinNative is built on Płyń, whose code can send optional crash reports and product analytics,
 but only from a build that carries a Sentry DSN and a PostHog key. **Builds made from this
 repository carry neither**, so FinNative never asks about reports and none of what follows happens
 in them. The text below is PlxNative's own policy, kept because it is the exact account of what

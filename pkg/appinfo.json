@@ -5,7 +5,7 @@
   "type": "native",
   "main": "plxnative",
   "title": "FinNative",
-  "appDescription": "Unofficial native Jellyfin client, powered by PlxNative - not affiliated with Jellyfin or PlxNative",
+  "appDescription": "Unofficial native Jellyfin client, powered by Płyń - not affiliated with Jellyfin or Płyń",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
   "iconColor": "#060606",

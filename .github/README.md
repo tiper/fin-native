@@ -2,11 +2,11 @@
 
 An unofficial, native [Jellyfin](https://jellyfin.org/) client for LG webOS televisions.
 
-FinNative is powered by **[PlxNative](https://github.com/GLinnik21/plx-native)**, the fast native Plex
+FinNative is powered by **[Płyń](https://github.com/plyn-tv/plyn)** (formerly PlxNative), the fast native Plex
 client written by **Gleb Linnik**. Everything that makes it fast is his work: the interface drawn
 straight on the GPU with SDL2 and OpenGL ES, the FFmpeg demuxer feeding the TV's own hardware
 decoder through LG's media pipeline, the layout, widgets, player and storage layers. FinNative adds
-a Jellyfin backend to that engine and ships it as a separate app. If you use Plex, use PlxNative.
+a Jellyfin backend to that engine and ships it as a separate app. If you use Plex, use Płyń.
 
 > **Status: early.** 0.1.0 is FinNative's first release. It has been developed and tested on one
 > television (an LG C1) against one Jellyfin server, so expect rough edges, and please
@@ -65,13 +65,13 @@ whether video plays. webOS 3.9.2 and older can't start it.
 
 ### Known issues
 
-FinNative shares PlxNative's player, so it shares the problems PlxNative has documented on
+FinNative shares Płyń's player, so it shares the problems Płyń has documented on
 particular sets:
 
 | Where | What happens |
 |---|---|
 | **Some 2019 sets on LG's k5lp or k3lp chip**, installed through Developer Mode | Video won't play. LG's Developer Mode sandbox on these sets can withhold a device the video path needs. The app checks for it and says so instead of crashing. On a rooted TV with Homebrew Channel, the failure screen offers **Repair** ([what it does](../docs/native-video-sandbox.md)); without root there is no fix. |
-| **Sets on LG's k6hp chip** | PlxNative has a crash report from these sets that hasn't been reproduced: [GLinnik21/plx-native#174](https://github.com/GLinnik21/plx-native/issues/174). |
+| **Sets on LG's k6hp chip** | Płyń has a crash report from these sets that hasn't been reproduced: [plyn-tv/plyn#174](https://github.com/plyn-tv/plyn/issues/174). |
 
 [Troubleshooting](../docs/troubleshooting-finnative.md) covers the rest. If your set isn't an LG C1, a report
 that it works is as useful as one that it doesn't.
@@ -97,8 +97,8 @@ appears in the list, and Homebrew Channel offers each new release.
 
 ## Credit
 
-- **PlxNative** — Copyright (c) 2026 Gleb Linnik and contributors, GPL-3.0-or-later.
-  Upstream: <https://github.com/GLinnik21/plx-native>. The upstream README is the
+- **Płyń** — Copyright (c) 2026 Gleb Linnik and contributors, GPL-3.0-or-later.
+  Upstream: <https://github.com/plyn-tv/plyn>. The upstream README is the
   repository's root [`README.md`](../README.md), and its full history is preserved in this
   repository.
 - **FinNative's changes** (the Jellyfin layer in `rust-modules/jellyfin/`, the backend hook in
@@ -106,7 +106,7 @@ appears in the list, and Homebrew Channel offers each new release.
   maintainer ([@tiper](https://github.com/tiper)), under the same GPL-3.0-or-later terms.
 - **Other Jellyfin clients for LG webOS** that FinNative takes code or designs from, each credited
   in the source file that uses it: [Native Jelly](https://github.com/sostk/native-jelly) by sostk
-  and [Butaca](https://github.com/gnacho/butaca) by gnacho, both forks of PlxNative under
+  and [Butaca](https://github.com/gnacho/butaca) by gnacho, both forks of Płyń under
   GPL-3.0-or-later, and [WebOS-Jellyfin-Native](https://github.com/SchulzCode/WebOS-Jellyfin-Native)
   by SchulzCode (0BSD).
 - Third-party components keep their own licences: see
@@ -117,24 +117,24 @@ appears in the list, and Homebrew Channel offers each new release.
   *Sintel* (c) 2010 Blender Foundation | durian.blender.org and *Tears of Steel* (c) 2012 Blender
   Foundation | mango.blender.org. Their posters and stills are the films' own artwork.
 
-FinNative is not endorsed by the PlxNative project. Please report FinNative problems
+FinNative is not endorsed by the Płyń project. Please report FinNative problems
 [here](https://github.com/tiper/fin-native/issues), not upstream.
 
 ## A separate app, not a replacement
 
-FinNative installs **beside** PlxNative and never over it:
+FinNative installs **beside** Płyń and never over it:
 
-| | PlxNative | FinNative |
+| | Płyń | FinNative |
 |---|---|---|
 | App id | `com.beb.plxnative` | `io.github.tiper.finnative` |
-| Name on the TV | PlxNative | FinNative |
+| Name on the TV | Płyń | FinNative |
 | Icon and splash | PLX artwork (reserved by its author) | its own FinNative artwork |
 | Stored data | `plxstate.*` records | `finstate.*` records |
 | Server | Plex | Jellyfin |
 
-PlxNative's name and artwork are reserved by its author (see [`TRADEMARKS.md`](../TRADEMARKS.md)), so
-FinNative carries its own. The name PlxNative appears in this app only to credit the work it is
-built on.
+Płyń's name and artwork are reserved by its author (see [`TRADEMARKS.md`](../TRADEMARKS.md)), so
+FinNative carries its own. The name Płyń (spelled "Plyn" in most languages) appears in this app only to credit the work it is built
+on.
 
 ## Privacy
 
@@ -146,13 +146,13 @@ Settings → Legal.
 
 ## Building
 
-The build, simulator and TV workflows are PlxNative's, unchanged; see
+The build, simulator and TV workflows are Płyń's, unchanged; see
 [`docs/building.md`](../docs/building.md) and [`docs/agent-reference.md`](../docs/agent-reference.md).
 The default `FLAVOR=debug` package installs as `io.github.tiper.finnative.debug`.
 
 ## Licence
 
-GPL-3.0-or-later, the same as PlxNative; `rust-modules/owp/` is Apache-2.0. [`LICENSE`](../LICENSE) is
+GPL-3.0-or-later, the same as Płyń; `rust-modules/owp/` is Apache-2.0. [`LICENSE`](../LICENSE) is
 the unmodified GPLv3 text and [`LICENSING.md`](../LICENSING.md) states the "or later" choice and the
 Apache-2.0 crate.
 

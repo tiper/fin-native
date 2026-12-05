@@ -2,13 +2,13 @@
 
 This file accompanies the **FinNative** application package (`io.github.tiper.finnative`), an
 unofficial native Jellyfin client for LG webOS televisions. FinNative is a modified version of
-**PlxNative** (<https://github.com/GLinnik21/plx-native>), Copyright (c) 2026 Gleb Linnik and
+**Płyń**, formerly PlxNative (<https://github.com/plyn-tv/plyn>), Copyright (c) 2026 Gleb Linnik and
 contributors; FinNative's changes are Copyright (c) 2026 Tiago. Both are distributed under
 GPL-3.0-or-later (see `LICENSE`; the brand reservation and the non-affiliation statements are in
 `TRADEMARKS.md`, alongside it in both the repository and this package). FinNative's source is at
 <https://github.com/tiper/fin-native>.
 
-Where this file says **PlxNative**, it means that engine, which FinNative ships whole: everything
+Where this file says **PlxNative** (now Płyń), it means that engine, which FinNative ships whole: everything
 said here about PlxNative's binary, libraries and releases holds for FinNative's package and its
 releases too. Code FinNative takes from other Jellyfin clients is in section 2.10.
 

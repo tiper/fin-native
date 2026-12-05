@@ -90,14 +90,14 @@ If you are not sure, attach all three. They are small.
 ### Where they are
 
 FinNative keeps its logs in a folder of its own under `/tmp/`, so it never overwrites
-PlxNative's:
+Płyń's:
 
 | Install | Where the log files are |
 | --- | --- |
 | FinNative (release) | in the folder `/tmp/io.github.tiper.finnative/` |
 | FinNative debug build | in the folder `/tmp/io.github.tiper.finnative.debug/` |
 
-The three files have the same names in both places (they keep PlxNative's names):
+The three files have the same names in both places (they keep Płyń's names):
 
 - `plxnative-events.log` — the event log: what the app did, line by line.
 - `plxnative-crash.log` — the crash log: a record each time the app was stopped by a fault.
@@ -176,7 +176,7 @@ an issue with your logs and TV details is the only way a problem reaches the pro
 
 FinNative direct plays AV1 only on a television whose own codec table lists an AV1 decoder, and
 VP9 only on one whose table lists a VP9 decoder, and 10-bit (Profile 2) VP9, HDR10 included, only on a
-webOS 4 television, the one family PlxNative has measured it on. On any other set, or for a 10-bit VP9 file
+webOS 4 television, the one family Płyń has measured it on. On any other set, or for a 10-bit VP9 file
 on a newer webOS, the server has to convert the item, which fails when your server can't transcode or
 transcoding is switched off.
 
@@ -197,5 +197,5 @@ logs](#collecting-logs) before you reopen the app. Include:
 - whether the item was Direct Play or a chosen quality;
 - what happened after you pressed Play.
 
-Report it in [GitHub Issues](https://github.com/tiper/fin-native/issues), not to the PlxNative
+Report it in [GitHub Issues](https://github.com/tiper/fin-native/issues), not to the Płyń
 project.

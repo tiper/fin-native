@@ -3,7 +3,7 @@
 
     python3 tools/mklogo.py && python3 tools/mkicons.py assets/logo-master.png --splash=assets/splash-master.png
 
-The mark is "FIN" in rounded bars, after PlxNative's PLX: the N's diagonal carries the accent, a
+The mark is "FIN" in rounded bars, after Płyń's PLX: the N's diagonal carries the accent, a
 cyan-to-violet gradient, split from its stems by a hairline of background the way PLX's X is split.
 The I is a lowercase i whose dot is a small rounded triangle in the same gradient as the N, with a dark play on it.
 Every corner is a true fillet computed here, so the masters are exact at any size. `tools/mkicons.py`
@@ -147,7 +147,7 @@ def splash(repo):
     fill.paste(grad(256, 1, C0, C1).resize((hi - lo, SH)), (lo, 0))
     img.paste(fill, (0, 0), m)
     f2 = ImageFont.truetype(str(repo / 'pkg/appfont.ttf'), 26)
-    credit = 'powered by PlxNative'
+    credit = 'powered by Płyń'
     d.text(((SW - d.textlength(credit, font=f2)) / 2, 980), credit, font=f2, fill=(120, 120, 124))
     return img
 

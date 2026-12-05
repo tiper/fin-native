@@ -63,7 +63,7 @@
     "description": "Settings, account, onboarding or privacy UI: settings.legal.privacy.subtitle"
   },
   "settings.legal.copy": {
-    "value": "Read the notices that apply to this build, its open-source components and its relationship with Jellyfin, PlxNative, Plex and LG.",
+    "value": "Read the notices that apply to this build, its open-source components and its relationship with Jellyfin, Plyn, Plex and LG.",
     "description": "Settings, account, onboarding or privacy UI: settings.legal.copy"
   },
   "settings.legal.privacy.responsible_body": {
@@ -99,15 +99,15 @@
     "description": "Settings, account, onboarding or privacy UI: settings.legal.ffmpeg.body"
   },
   "settings.legal.trademarks.body": {
-    "value": "Jellyfin and the Jellyfin logo belong to the Jellyfin project.\n\nPlex, the Plex logo and Plex Media Server are trademarks of Plex, Inc.\n\nLG and webOS are trademarks of LG Electronics Inc.\n\nPlxNative is the name of Gleb Linnik's application; FinNative uses it only to credit the work it is built on.\n\nFinNative is an independent, unofficial application. It is not produced by, endorsed by, or affiliated with the Jellyfin project, the PlxNative project, Plex, Inc. or LG Electronics Inc.\n\nThis product uses the TMDB API but is not endorsed or certified by TMDB.",
+    "value": "Jellyfin and the Jellyfin logo belong to the Jellyfin project.\n\nPlex, the Plex logo and Plex Media Server are trademarks of Plex, Inc.\n\nLG and webOS are trademarks of LG Electronics Inc.\n\nPlyn is the name of Gleb Linnik's application; FinNative uses it only to credit the work it is built on.\n\nFinNative is an independent, unofficial application. It is not produced by, endorsed by, or affiliated with the Jellyfin project, the Plyn project, Plex, Inc. or LG Electronics Inc.\n\nThis product uses the TMDB API but is not endorsed or certified by TMDB.",
     "description": "Settings, account, onboarding or privacy UI: settings.legal.trademarks.body"
   },
   "settings.legal.contact.body": {
-    "value": "Questions about FinNative, including privacy and security, may be sent to its maintainer, Tiago (github.com/tiper). Please do not report FinNative problems to the PlxNative project, and do not include access tokens, server addresses or personal media information in a report.",
+    "value": "Questions about FinNative, including privacy and security, may be sent to its maintainer, Tiago (github.com/tiper). Please do not report FinNative problems to the Plyn project, and do not include access tokens, server addresses or personal media information in a report.",
     "description": "Settings, account, onboarding or privacy UI: settings.legal.contact.body"
   },
   "settings.legal.opensource.body": {
-    "value": "FinNative is open-source software licensed under GPL-3.0-or-later. It is a modified version of PlxNative, Copyright (c) 2026 Gleb Linnik and contributors; the Jellyfin changes are Copyright (c) 2026 Tiago. You may modify and redistribute it under these terms. There is no warranty, to the extent permitted by law.\n\nThird-party components retain their own licences. The package includes THIRD-PARTY-NOTICES.md and licence texts for the Rust runtime and crates, FFmpeg, Sentry Native, libunwind, NanoSVG, fonts and icons. Platform libraries have separate terms.",
+    "value": "FinNative is open-source software licensed under GPL-3.0-or-later. It is a modified version of Plyn, Copyright (c) 2026 Gleb Linnik and contributors; the Jellyfin changes are Copyright (c) 2026 Tiago. You may modify and redistribute it under these terms. There is no warranty, to the extent permitted by law.\n\nThird-party components retain their own licences. The package includes THIRD-PARTY-NOTICES.md and licence texts for the Rust runtime and crates, FFmpeg, Sentry Native, libunwind, NanoSVG, fonts and icons. Platform libraries have separate terms.",
     "description": "Settings, account, onboarding or privacy UI: settings.legal.opensource.body"
   },
   "settings.legal.source.body": {
@@ -118,7 +118,7 @@
     }
   },
   "settings.about.body": {
-    "value": "Version {version}\nBuild {build}\nPlxNative {plxnative}\n\nFinNative, maintained by Tiago (github.com/tiper)\nPowered by PlxNative, developed by Gleb Linnik\n© 2026 Gleb Linnik and contributors\n\nOpen source under GPL-3.0-or-later\ngithub.com/tiper/fin-native\n\nFinNative is an independent, unofficial application. It is not endorsed by the PlxNative project, and it is not produced by, endorsed by, or affiliated with the Jellyfin project, Plex, Inc. or LG Electronics Inc.",
+    "value": "Version {version}\nBuild {build}\nPlyn {plxnative}\n\nFinNative, maintained by Tiago (github.com/tiper)\nPowered by Plyn, developed by Gleb Linnik\n© 2026 Gleb Linnik and contributors\n\nOpen source under GPL-3.0-or-later\ngithub.com/tiper/fin-native\n\nFinNative is an independent, unofficial application. It is not endorsed by the Plyn project, and it is not produced by, endorsed by, or affiliated with the Jellyfin project, Plex, Inc. or LG Electronics Inc.",
     "description": "Settings, account, onboarding or privacy UI: settings.about.body",
     "args": {
       "build": "str",
