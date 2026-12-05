@@ -241,6 +241,8 @@ SAME(AV_PKT_DATA_DOVI_CONF, 29, "AV_PKT_DATA_DOVI_CONF != 29 — the side-data e
 /* --- AVSubtitle: avcodec_decode_subtitle2 writes into media-codecs/src/ffi.rs's stack copy, so this size IS
        load-bearing. Unchanged from n3.3. --- */
 SAME(sizeof(AVSubtitle), 32, "sizeof(AVSubtitle) != 32 — media-codecs/src/ffi.rs stack-allocates this one");
+SAME(offsetof(AVSubtitle, start_display_time), 4, "AVSubtitle.start_display_time moved");
+SAME(offsetof(AVSubtitle, end_display_time), 8, "AVSubtitle.end_display_time moved");
 SAME(offsetof(AVSubtitle, num_rects), 12, "AVSubtitle.num_rects moved");
 SAME(offsetof(AVSubtitle, rects), 16, "AVSubtitle.rects moved");
 SAME(offsetof(AVSubtitle, pts), 24, "AVSubtitle.pts moved");

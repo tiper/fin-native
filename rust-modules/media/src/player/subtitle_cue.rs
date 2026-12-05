@@ -120,13 +120,8 @@ impl SubCue<'_> {
                 };
                 if !accepted { return; }
                 if track == crate::player::desired_sub_idx() {
-                    let (w, h, x, y) = first_rect.expect("bitmap display set has at least one rect");
-                    let end = until.map_or_else(|| "open".to_string(), |u| format!("{}ms", u / 1_000_000));
-                    crate::player::log(&format!(
-                        "image cue [{}ms..{end}] {}x{} at {},{} rects={} canvas={cw}x{ch}",
-                        pts / 1_000_000,
-                        w, h, x, y, rects_kept,
-                    ));
+                    let first_rect = first_rect.expect("bitmap display set has at least one rect");
+                    crate::player::log(&format_image_cue_log(pts, until, first_rect, rects_kept, cw, ch));
                 }
                 if rects_kept < total_rects {
                     crate::player::log(&format!(
@@ -256,10 +251,43 @@ impl SideTracks {
     }
 }
 
+fn format_image_cue_log(
+    pts_ns: i64,
+    until_ns: Option<i64>,
+    (w, h, x, y): (i32, i32, i32, i32),
+    rects_kept: usize,
+    cw: i32,
+    ch: i32,
+) -> String {
+    let end = until_ns.map_or_else(|| "open".to_string(), |u| format!("{}ms", u / 1_000_000));
+    format!(
+        "image cue [{}ms] {}x{} at {},{} rects={} canvas={cw}x{ch} until={end}",
+        pts_ns / 1_000_000,
+        w, h, x, y, rects_kept,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use plx_media_codecs::subtitle_extract::{RawCue, TrackInfo};
+
+    #[test]
+    fn image_cue_log_keeps_harness_prefix_for_timed_and_open_cues() {
+        const TIMED: &str = // wire-example
+            "image cue [1000ms] 320x48 at 200,400 rects=2 canvas=720x480 until=1234ms";
+        const OPEN: &str = // wire-example
+            "image cue [1000ms] 320x48 at 200,400 rects=1 canvas=1920x1080 until=open";
+
+        assert_eq!(
+            format_image_cue_log(1_000_000_000, Some(1_234_000_000), (320, 48, 200, 400), 2, 720, 480),
+            TIMED,
+        );
+        assert_eq!(
+            format_image_cue_log(1_000_000_000, None, (320, 48, 200, 400), 1, 1920, 1080),
+            OPEN,
+        );
+    }
 
     #[test]
     fn side_job_owned_bytes_keep_mov_text_length_and_authored_ass() {

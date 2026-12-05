@@ -12957,6 +12957,44 @@ class MockRouteSideReader(unittest.TestCase):
             self.assertEqual(c["transcode_path"], os.path.join(root, "pipe_side_reader_remux.mkv"))
 
 
+class TheImageCueLineMatchesTheHarnessRegex(unittest.TestCase):
+    """Pin `subtitle_cue.rs`'s `image cue` log lines against `run.RE_IMGCUE` / `op_image_subtitle`.
+
+    PR #1651 changed `[<ms>ms]` to `[<ms>ms..<end>]`, breaking `RE_IMGCUE`. Reading the
+    Rust test module's `// wire-example` literals back out of source ensures the emitter and
+    the harness regex stay coupled for both timed (`until=1234ms`) and open-ended (`until=open`)
+    bitmap cues.
+    """
+
+    SUBTITLE_CUE_RS = os.path.join(
+        REPO_ROOT, "rust-modules", "media", "src", "player", "subtitle_cue.rs",
+    )
+
+    @classmethod
+    def wire_examples(cls):
+        with open(cls.SUBTITLE_CUE_RS, encoding="utf-8") as fh:
+            source = fh.read()
+        pattern = r'// wire-example\n\s*"((?:[^"\\]|\\[\s\S])*)"'
+        return [re.sub(r"\\\n\s*", "", body) for body in re.findall(pattern, source)]
+
+    def test_timed_and_open_examples_match_re_imgcue_and_op_image_subtitle(self):
+        examples = self.wire_examples()
+        self.assertGreaterEqual(len(examples), 2, f"no wire examples found in {self.SUBTITLE_CUE_RS}")
+        self.assertTrue(any("until=" in ln and ln.endswith("ms") for ln in examples), examples)
+        self.assertTrue(any(ln.endswith("until=open") for ln in examples), examples)
+        for line in examples:
+            with self.subTest(line=line):
+                self.assertIsNotNone(run.RE_IMGCUE.search(line), f"RE_IMGCUE missed {line!r}")
+                ok, why = run.op_image_subtitle([line])
+                self.assertTrue(ok, why)
+
+    def test_range_inside_brackets_is_rejected_by_op_image_subtitle(self):
+        broken = "image cue [1000ms..1234ms] 320x48 at 200,400 rects=2 canvas=720x480"
+        self.assertIsNone(run.RE_IMGCUE.search(broken))
+        ok, _ = run.op_image_subtitle([broken])
+        self.assertFalse(ok)
+
+
 def load_tests(loader, tests, pattern):
     """Whole-module runs (`python3 tests/test_harness.py`, `make check`) run `DepGates` in
     parallel; naming a test on the command line still runs it alone, in the foreground.

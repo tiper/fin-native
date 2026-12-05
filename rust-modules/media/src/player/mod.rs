@@ -4987,6 +4987,7 @@ mod tests {
         push_subtitle_bitmap_until(0, 30 * SEC, Some(30 * SEC), 720, 480, vec![rect(0, 0, 8, 8)], r);
         assert_eq!(active_bitmap_key(31 * SEC), Some(30 * SEC));
         SHARED.sub_bitmaps.lock().unwrap().clear();
+        SHARED.desired_sub_idx.store(-1, Relaxed);
     }
 
     /// **A delayed set is still in the store when its moment comes.** The store prunes sets more
