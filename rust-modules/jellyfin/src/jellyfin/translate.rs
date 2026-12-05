@@ -708,6 +708,17 @@ pub fn media(item_id: &str, s: &MediaSourceInfo) -> Media {
     }
 }
 
+/// The model's id for a source's stream `index`. Jellyfin numbers a source's streams from 0 and
+/// the model reads a stream id of 0 as "no choice", so the id is the index plus one.
+pub fn stream_id(index: i64) -> i64 {
+    index + 1
+}
+
+/// The Jellyfin stream index a model stream id names, or `None` for 0 ("no choice").
+pub fn stream_index(id: i64) -> Option<i64> {
+    (id > 0).then(|| id - 1)
+}
+
 /// One stream, or `None` for kinds the player has no use for (cover art, data, lyrics).
 fn stream(item_id: &str, src: &MediaSourceInfo, m: &MediaStream) -> Option<Stream> {
     let stream_type = match m.kind.as_str() {
@@ -726,7 +737,7 @@ fn stream(item_id: &str, src: &MediaSourceInfo, m: &MediaStream) -> Option<Strea
     let lang = m.language.clone().unwrap_or_default();
     let mut s = Stream {
         // Jellyfin indexes streams per media source; the model's id need only be unique within one.
-        id: m.index,
+        id: stream_id(m.index),
         stream_type,
         index: m.index,
         codec: codec_name(&m.codec),
@@ -1041,6 +1052,20 @@ mod tests {
         assert_eq!((ext.codec.as_str(), ext.forced, ext.selected), ("srt", 1, 0));
         assert_eq!(ext.key, "/Videos/f137a2dd21bbc1b99aa5c0f6bf02a805/f137a2dd21bbc1b99aa5c0f6bf02a805/Subtitles/3/0/Stream.srt");
         assert_eq!((pgs.codec.as_str(), pgs.key.as_str()), ("pgs", ""));
+    }
+
+    /// Stream 0 (the audio of an audio-only file, a remux that put a track first) is a choice like
+    /// any other: its id is not the model's "no choice".
+    #[test]
+    fn stream_zero_can_be_chosen() {
+        let ids = SectionIds::new();
+        let json = r#"{"Id":"ab12","Name":"Song","Type":"Movie","MediaSources":[{"Id":"ab12","Container":"flac",
+            "MediaStreams":[{"Type":"Audio","Index":0,"Codec":"flac"},{"Type":"Subtitle","Index":1,"Codec":"srt"}]}]}"#;
+        let m = metadata(&parse(json), &Ctx { sections: &ids, section_guid: None, user_id: "" }).unwrap();
+        let streams = &m.media[0].part[0].stream;
+        assert_eq!(streams.iter().map(|s| (s.index, s.id)).collect::<Vec<_>>(), [(0, 1), (1, 2)]);
+        assert_eq!(streams.iter().map(|s| stream_index(s.id)).collect::<Vec<_>>(), [Some(0), Some(1)]);
+        assert_eq!(stream_index(0), None);
     }
 
     #[test]

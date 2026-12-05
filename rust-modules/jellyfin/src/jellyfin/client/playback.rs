@@ -10,16 +10,7 @@ impl JfClient {
     /// (`Client::image_transcode_path`): the path (under the server's base path) the app's `Client`
     /// fetches from its own origin. Jellyfin scales on the server, like Plex's photo transcoder.
     pub fn image_path(&self, model_path: &str, w: i64, h: i64) -> String {
-        let model_path = plex_image_path(model_path).unwrap_or_else(|| model_path.to_string());
-        let model_path = model_path.as_str();
-        let mut path = format!("{}{model_path}", base_path(&self.base));
-        if w > 0 {
-            paths::append_param(&mut path, "fillWidth", &w.to_string());
-        }
-        if h > 0 {
-            paths::append_param(&mut path, "fillHeight", &h.to_string());
-        }
-        path
+        image_path(&self.base, model_path, w, h)
     }
 
     /// The direct-play URL for a part key from the model (`Client::direct_play_url`).

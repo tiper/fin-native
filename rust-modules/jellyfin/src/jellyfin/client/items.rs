@@ -4,8 +4,6 @@ use super::*;
 
 /// The key in the display preferences' `CustomPrefs` holding the dismissed Next Up episodes.
 const DISMISSED_KEY: &str = "dismissedNextUp";
-/// How many dismissed episodes are kept.
-pub(super) const DISMISSED_MAX: usize = 50;
 
 /// The ids in a display-preferences answer's dismissed list (comma-separated).
 fn dismissed_in(prefs: &serde_json::Value) -> Vec<String> {
@@ -374,9 +372,16 @@ impl JfClient {
             return clear();
         }
         // Read anew, beside the clearing: the write replaces the whole record, so it starts from
-        // the server's.
-        let (cleared, prefs) = both(clear, || self.display_prefs(Duration::ZERO));
-        cleared && prefs.and_then(Result::ok).is_some_and(|prefs| self.dismiss_next_up(item_id, &prefs))
+        // the server's. Next Up beside them, for the dismissed episodes still in it.
+        let (cleared, read) = both(clear, || both(|| self.display_prefs(Duration::ZERO), || self.next_up_ids()));
+        let Some((prefs, next_up)) = read else { return false };
+        cleared && prefs.is_ok_and(|prefs| self.dismiss_next_up(item_id, &prefs, next_up.flatten().as_deref()))
+    }
+
+    /// The ids of the whole of Next Up, or `None` when the server doesn't answer.
+    fn next_up_ids(&self) -> Option<Vec<String>> {
+        let page = self.get::<QueryResult<BaseItemDto>>(&paths::next_up(self.user_id(), None, 0, 0, false))?;
+        Some(page.items.iter().map(|i| normalize(&i.id)).collect())
     }
 
     /// Whether the item is an episode: by the kind its listing noted, else by asking.
@@ -386,14 +391,14 @@ impl JfClient {
         kind.as_deref() == Some("episode")
     }
 
-    /// Record `item_id` among the Next Up episodes the user dismissed, keeping the last
-    /// [`DISMISSED_MAX`] (an episode that was played moves Next Up on and is never named again).
-    fn dismiss_next_up(&self, item_id: &str, prefs: &serde_json::Value) -> bool {
+    /// Record `item_id` among the Next Up episodes the user dismissed, keeping of the others only
+    /// those still in `next_up` (an episode that was played moves Next Up on and is never named
+    /// again), or all of them when Next Up could not be read.
+    fn dismiss_next_up(&self, item_id: &str, prefs: &serde_json::Value, next_up: Option<&[String]>) -> bool {
         let mut prefs = prefs.clone();
         let mut ids = dismissed_in(&prefs);
-        ids.retain(|d| d != item_id);
+        ids.retain(|d| d != item_id && next_up.is_none_or(|n| n.contains(d)));
         ids.push(item_id.to_owned());
-        ids.drain(..ids.len().saturating_sub(DISMISSED_MAX));
         prefs["CustomPrefs"][DISMISSED_KEY] = ids.join(",").into();
         let written = self.send(Verb::Post, &paths::display_preferences(self.user_id()), Some(&prefs.to_string()))
             .is_some_and(|a| a.ok());
@@ -414,6 +419,11 @@ impl JfClient {
     /// The Next Up episodes the user dismissed; none when the server doesn't answer.
     pub(super) fn dismissed_next_up(&self) -> Vec<String> {
         self.display_prefs(super::RECENT_CONFIG).map(|p| dismissed_in(&p)).unwrap_or_default()
+    }
+
+    /// How many episodes the dismissed list held when it was last read, at any age; 0 before.
+    pub(super) fn dismissed_known(&self) -> usize {
+        self.recent_prefs.within(Duration::MAX).and_then(Result::ok).map_or(0, |p| dismissed_in(&p).len())
     }
 
     /// Continue Watching inside one library (a library page's first shelf).
@@ -463,8 +473,7 @@ impl JfClient {
     }
 
     /// Report playback state (`Client::timeline`): the first report of a play session is its
-    /// start, a stop ends it, and everything between is progress. Stream indexes of 0 are left out,
-    /// as the model uses 0 for "no choice".
+    /// start, a stop ends it, and everything between is progress.
     pub fn report(&self, r: &PlaybackReport<'_>) -> bool {
         // The resume point moves; the playback's own steps (a seek's new transcode, an audio
         // switch) still read the item, so it is forgotten when the playback ends, not on progress.
@@ -479,11 +488,11 @@ impl JfClient {
             "PlayMethod": if self.is_transcoding(r.play_session_id) { "Transcode" } else { "DirectPlay" },
             "CanSeek": true,
         });
-        if r.audio_index > 0 {
-            body["AudioStreamIndex"] = r.audio_index.into();
+        if let Some(i) = r.audio_index {
+            body["AudioStreamIndex"] = i.into();
         }
-        if r.subtitle_index > 0 {
-            body["SubtitleStreamIndex"] = r.subtitle_index.into();
+        if let Some(i) = r.subtitle_index {
+            body["SubtitleStreamIndex"] = i.into();
         }
         let path = {
             let mut started = self.started.lock().unwrap_or_else(|p| p.into_inner());
