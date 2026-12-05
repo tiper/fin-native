@@ -1,12 +1,12 @@
 name: Bug report
-description: Something in PlxNative does not work, for example playback fails, the app closes or sign-in breaks.
+description: Something in Płyń does not work, for example playback fails, the app closes or sign-in breaks.
 type: Bug
 labels: ["user-report"]
 body:
   - type: markdown
     attributes:
       value: |
-        This form is for something that is **broken**. If PlxNative works on your TV, please [tell me in Discussions](https://github.com/plyn-tv/plyn/discussions/new?category=compatibility) instead; those reports feed the [compatibility list](https://github.com/plyn-tv/plyn/blob/main/docs/compatibility.md).
+        This form is for something that is **broken**. If Płyń works on your TV, please [tell me in Discussions](https://github.com/plyn-tv/plyn/discussions/new?category=compatibility) instead; those reports feed the [compatibility list](https://github.com/plyn-tv/plyn/blob/main/docs/compatibility.md).
   - type: input
     id: tv-model
     attributes:
@@ -24,14 +24,14 @@ body:
   - type: input
     id: plxnative-version
     attributes:
-      label: PlxNative version
-      description: For example `0.7.0`, or the nightly's version.
+      label: Płyń version
+      description: For example `0.10.0`, or the nightly's version.
     validations:
       required: true
   - type: dropdown
     id: install-method
     attributes:
-      label: How you installed PlxNative
+      label: How you installed Płyń
       options:
         - Dev Manager (Developer Mode)
         - Homebrew Channel
@@ -43,7 +43,7 @@ body:
     id: what-happened
     attributes:
       label: What happened
-      description: What you did, what you expected, and what happened instead. For a playback failure, paste the bottom line of the failure screen (it starts with `PlxNative`) or attach a photo.
+      description: What you did, what you expected, and what happened instead. For a playback failure, paste the bottom line of the failure screen (it starts with `Plyn` or `PlxNative`) or attach a photo.
     validations:
       required: true
   - type: dropdown

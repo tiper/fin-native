@@ -1,4 +1,6 @@
-# PlxNative
+# Płyń
+
+*Formerly PlxNative.*
 
 A fast, unofficial [Plex](https://www.plex.tv/) client for LG webOS televisions. Native, not a web
 page — the interface is drawn straight on the GPU at 60 fps, and video plays on the TV's own decoder.
@@ -8,7 +10,7 @@ page — the interface is drawn straight on the GPU at 60 fps, and video plays o
 
 <a href="https://trendshift.io/repositories/244171?utm_source=repository-badge&utm_medium=badge&utm_campaign=badge-repository-244171" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/244171" alt="plyn-tv/plyn | Trendshift" width="250" height="55"/></a>
 
-*In daily use on a 2019 LG set. PlxNative is an independent project and is not affiliated with Plex, Inc.
+*In daily use on a 2019 LG set. Płyń (formerly PlxNative) is an independent project and is not affiliated with Plex, Inc.
 or LG. The same install steps are in the repo: [installation guide](docs/install-and-verify.md).*
 
 ## Why this exists
@@ -19,7 +21,7 @@ Chromium. Patching it doesn't help — the ceiling isn't the code, it's the brow
 
 So I threw the browser away.
 
-PlxNative draws straight on the GPU and hands video to the same silicon the built-in apps use. No
+Płyń draws straight on the GPU and hands video to the same silicon the built-in apps use. No
 Chromium, no JavaScript, no web view. It just draws. Almost all of it is Rust, and I use it every
 day to watch things off my server in the next room.
 
@@ -116,12 +118,12 @@ server. **No root is required.**
 
 Set up LG Developer Mode and connect with webOS Dev Manager, then choose:
 
-- **Install PlxNative directly:** add only PlxNative to the TV; install future `.ipk` updates from
+- **Install Płyń directly:** add only Płyń to the TV; install future `.ipk` updates from
   your computer.
-- **Install Homebrew Channel first:** get an app catalogue on the TV, then install PlxNative and
+- **Install Homebrew Channel first:** get an app catalogue on the TV, then install Płyń and
   its updates with the remote.
 
-**Already have Homebrew Channel?** Find [PlxNative in its catalogue](https://repo.webosbrew.org/apps/com.beb.plxnative/)
+**Already have Homebrew Channel?** Find [Płyń in its catalogue](https://repo.webosbrew.org/apps/com.beb.plxnative/)
 and select **Install**. Skip the computer setup.
 
 **Developer Mode needs periodic renewal.** If it expires and LG disables Developer Mode, apps
@@ -142,16 +144,16 @@ theme. The launcher has no sponsored rows, and on a regular TV it installs throu
 ## Nightly builds
 
 Every day `main` moves, CI cuts a nightly `.ipk` from wherever it stands. It installs beside the
-regular app as **"PlxNative Nightly"** — its own tile, its own sign-in — so trying it never touches
+regular app as **"Plyn Nightly"** — its own tile, its own sign-in — so trying it never touches
 the release you already trust.
 
 **With Homebrew Channel:** under Settings choose **Add repository**, enter
-`https://plyn.tv/nightly/repo.json`, then install PlxNative Nightly. Every later nightly
+`https://plyn.tv/nightly/repo.json`, then install Plyn Nightly. Every later nightly
 appears there as an update. The [nightly builds guide](docs/nightly-builds.md) has the steps, how
 the versions work and what to do if something goes wrong.
 
 **Without it:** each build is a release of
-[plyn-tv/plx-native-nightly](https://github.com/plyn-tv/plx-native-nightly/releases), and the
+[plyn-tv/plyn-nightly](https://github.com/plyn-tv/plyn-nightly/releases), and the
 newest is always linked from
 [plyn.tv/nightly/latest.json](https://plyn.tv/nightly/latest.json). Install
 it with Dev Manager; a package installed that way does not update itself.
@@ -163,8 +165,8 @@ published, so link to a specific `.ipk` at your own risk.
 ## Release candidates
 
 Before a release, CI may publish a release candidate as a
-[prerelease](https://github.com/plyn-tv/plyn/releases?q=rc) named like `PlxNative 0.8.0-rc.1`.
-It is the release build itself, so it **installs as the regular PlxNative app**, replacing the one
+[prerelease](https://github.com/plyn-tv/plyn/releases?q=rc) named like `Plyn 0.10.0-rc.1`.
+It is the release build itself, so it **installs as the regular Płyń app**, replacing the one
 you have the way an update would. It is not in the Homebrew Channel, and the Channel will not offer
 the final release over it either: reinstall the final by hand once it is out.
 
@@ -205,16 +207,16 @@ hardware I most need help with. Feature ideas go to [Discussions >
 Ideas](https://github.com/plyn-tv/plyn/discussions/categories/ideas). Security issues go
 through [`SECURITY.md`](SECURITY.md) rather than a public issue.
 
-## Building on PlxNative
+## Building on Płyń
 
 Clients for other servers and other kinds of television app have been built from this code, and
 that is welcome. If you do the same:
 
 - **Licence.** Your app is a derived work under [GPL-3.0-or-later](LICENSE): publish the matching
   source next to every binary you ship ([`LICENSING.md`](LICENSING.md) has the details).
-- **Your own name.** Ship it under your own name, icon and splash; the PlxNative name and artwork
+- **Your own name.** Ship it under your own name, icon and splash; the Płyń / PlxNative names and artwork
   are not part of the grant ([`TRADEMARKS.md`](TRADEMARKS.md)).
-- **Credit.** Say in your README that it is built on PlxNative, with a link back here, and keep
+- **Credit.** Say in your README that it is built on Płyń, with a link back here, and keep
   the copyright and third-party notices.
 - **Where the reusable parts are.** The UI stack is the `base`, `machine`, `os`, `gfx` and `ui`
   crates under `rust-modules/`. [`docs/module-layers.md`](docs/module-layers.md) says what each
@@ -227,7 +229,7 @@ that is welcome. If you do the same:
 
 ## Acknowledgements
 
-Error monitoring for PlxNative is sponsored by [Sentry](https://sentry.io/for/good/).
+Error monitoring for Płyń is sponsored by [Sentry](https://sentry.io/for/good/).
 
 <a href="https://sentry.io/for/good/">
   <picture>
@@ -239,7 +241,7 @@ Error monitoring for PlxNative is sponsored by [Sentry](https://sentry.io/for/go
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE), © 2026 Gleb Linnik; `rust-modules/owp/` is Apache-2.0 ([`LICENSING.md`](LICENSING.md)). The PlxNative name and its brand artwork are excluded — see
+[GPL-3.0-or-later](LICENSE), © 2026 Gleb Linnik; `rust-modules/owp/` is Apache-2.0 ([`LICENSING.md`](LICENSING.md)). The Płyń / PlxNative names and brand artwork are excluded — see
 [`TRADEMARKS.md`](TRADEMARKS.md), which also carries the Plex and LG non-affiliation statements.
 Third-party components and their licences are in
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) and `licenses/` — notably the app ships its own

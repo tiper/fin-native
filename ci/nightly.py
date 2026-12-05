@@ -56,7 +56,7 @@ TAG_PREFIX = "nightly/v"
 #: Where nightly releases are published (see the module docstring). Writing to it needs a token
 #: scoped to that repository — the workflow's own `GITHUB_TOKEN` can write only to the source
 #: repository — which the workflows pass as `NIGHTLY_RELEASE_TOKEN`.
-RELEASE_REPO = "plyn-tv/plx-native-nightly"
+RELEASE_REPO = "plyn-tv/plyn-nightly"
 
 #: The Homebrew Channel repository this file generates. A nightly is NOT in the webosbrew
 #: catalogue (that listing is keyed to the stable app id), so Homebrew Channel users add this URL
@@ -854,7 +854,7 @@ def _selftest() -> int:
           "a release in the release repository targets its own branch, so its commit comes from the tag")
     check(commit_from_release({"_repo": "o/src", "target_commitish": "main"}, "o/src") is None,
           "a source-repository release targeting a branch name does not pass for a commit")
-    check(RELEASE_REPO != "o/src" and RELEASE_REPO.endswith("/plx-native-nightly"),
+    check(RELEASE_REPO != "o/src" and RELEASE_REPO.endswith("/plyn-nightly"),
           "nightlies publish to the dedicated nightly repository")
 
     # the install text in the notes

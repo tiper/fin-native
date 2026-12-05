@@ -22,7 +22,7 @@ def dispatch(pin=None, tag="", probe=""):
                             + "/plxnative-hud-simulator-linux-x86_64.tar.gz")
         body = {"event_type": "app-release", "client_payload": {"simulator": simulator}}
     # GH_TOKEN is supplied by the workflow environment; it is never read or logged here.
-    subprocess.run(["gh", "api", "repos/plyn-tv/plxnative-huds/dispatches", "--input", "-"],
+    subprocess.run(["gh", "api", "repos/plyn-tv/plyn-huds/dispatches", "--input", "-"],
                    input=json.dumps(body), text=True, check=True)
 
 
