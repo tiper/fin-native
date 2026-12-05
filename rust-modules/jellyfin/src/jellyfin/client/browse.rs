@@ -397,12 +397,11 @@ impl JfClient {
 /// Next Up's `page` without the `dismissed` episodes, cut to `size` items from `start` (all of
 /// them when `size` is 0), its offset and total corrected to match.
 fn cut_next_up(mut page: MediaContainer, dismissed: &[String], start: i64, size: i64) -> MediaContainer {
-    let listed = page.metadata.len() as i64;
+    let listed = page.metadata.len();
     page.metadata.retain(|m| !dismissed.contains(&m.rating_key));
-    let kept = page.metadata.len() as i64;
-    // A read of the whole list counts what is left; past a partial one, every dismissed episode is
-    // still in Next Up (`dismiss_next_up` keeps no other), read or not.
-    page.total_size = if page.total_size <= listed { kept } else { (page.total_size - dismissed.len() as i64).max(kept) };
+    // Only the dismissed episodes read are known to be in Next Up: one played since it was
+    // dismissed has left it, so counting the others could hide its last episodes.
+    page.total_size = (page.total_size - (listed - page.metadata.len()) as i64).max(page.metadata.len() as i64);
     page.metadata = page.metadata.into_iter().skip(start as usize).take(if size > 0 { size as usize } else { usize::MAX }).collect();
     page.size = page.metadata.len() as i64;
     page.offset = start;

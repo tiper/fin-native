@@ -9,7 +9,8 @@
 //! bundled libraries, and reads the AC3 that comes out frame by frame: sync word, sample rate,
 //! bit rate and channel mode from each frame's own header, and a clock that advances exactly one
 //! frame per frame. Like the other FFmpeg tests it is `#[ignore]`d in the plain suite and skips,
-//! loudly, without the command line tools; `make check-ffmpeg` runs it.
+//! loudly, without the command line tools. `make check-ffmpeg` runs `plx_media`'s tests only; these run with
+//! `PLX_FFMPEG_DIR=<host FFmpeg lib dir> cargo test --lib -p plx_play_feed --features test-support ff::audio -- --ignored`.
 
 use super::{ac3_pts_ns, app_decodes_with, clock_drift_ns, converted_declaration_mismatch, fed_natively, Ac3Target, AudioConverter, SampleQueue};
 use super::*;
@@ -244,7 +245,7 @@ fn assert_ac3_stream(frames: &[(i64, Vec<u8>)], want: Ac3Header, seconds: u32, w
 }
 
 #[test]
-#[ignore = "requires the bundled host FFmpeg and the ffmpeg command line; run make check-ffmpeg"]
+#[ignore = "requires the bundled host FFmpeg and the ffmpeg command line; see the module doc"]
 fn every_converted_codec_comes_out_as_the_ac3_its_source_calls_for() {
     if !tool_present("ffmpeg") {
         eprintln!("SKIP: no ffmpeg command line tool to write the fixtures with");
@@ -277,7 +278,7 @@ fn every_converted_codec_comes_out_as_the_ac3_its_source_calls_for() {
 }
 
 #[test]
-#[ignore = "requires the bundled host FFmpeg and the ffmpeg command line; run make check-ffmpeg"]
+#[ignore = "requires the bundled host FFmpeg and the ffmpeg command line; see the module doc"]
 fn a_reset_reanchors_the_clock_on_the_next_frame() {
     if !tool_present("ffmpeg") {
         eprintln!("SKIP: no ffmpeg command line tool to write the fixture with");
@@ -325,7 +326,7 @@ fn a_reset_reanchors_the_clock_on_the_next_frame() {
 /// it refused) re-anchors the clock on the frame after it, so the AC3 lands where the source does
 /// instead of running early by the gap for the rest of the play.
 #[test]
-#[ignore = "requires the bundled host FFmpeg and the ffmpeg command line; run make check-ffmpeg"]
+#[ignore = "requires the bundled host FFmpeg and the ffmpeg command line; see the module doc"]
 fn a_gap_in_the_source_reanchors_the_clock() {
     if !tool_present("ffmpeg") {
         eprintln!("SKIP: no ffmpeg command line tool to write the fixture with");

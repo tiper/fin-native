@@ -936,18 +936,6 @@ fn next_up_pages_after_the_dismissed_episodes_are_left_out() {
     assert_eq!(reads, 3, "a list read before sets the depth of the next read, which is then enough");
 }
 
-/// The dismissed episodes count against the total also where the read stops before them.
-#[test]
-fn next_ups_total_leaves_out_dismissed_episodes_past_the_read() {
-    let prefs = r#"{"Id":"finnative","CustomPrefs":{"dismissedNextUp":"e7"}}"#;
-    let (c, _) = signed_in(vec![
-        ("/DisplayPreferences/finnative", 200, prefs),
-        ("/Shows/NextUp", 200, r#"{"TotalRecordCount":9,"Items":[{"Id":"e1","Name":"First","Type":"Episode"},
-            {"Id":"e2","Name":"Second","Type":"Episode"}]}"#),
-    ]);
-    assert_eq!(c.next_up(0, 1).unwrap().total_size, 8);
-}
-
 /// The dismissed list has no cap: it keeps every dismissed episode still in Next Up and lets go of
 /// the ones Next Up has moved past.
 #[test]
