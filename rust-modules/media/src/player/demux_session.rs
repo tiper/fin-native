@@ -189,7 +189,7 @@ mod tests {
         let cue = |pts| RawCue::Bitmap {
             track: 0, pts,
             display: BitmapDisplay::Set {
-                cw: 1920, ch: 1080, total_rects: 1,
+                cw: 1920, ch: 1080, total_rects: 1, shown_ms: None,
                 rects: vec![IndexedRect {
                     x: 0, y: 0, w: 1, h: 1, index: vec![1],
                     palette: Box::new([[0; 4]; 256]),

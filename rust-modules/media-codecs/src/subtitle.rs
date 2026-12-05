@@ -165,6 +165,16 @@ pub fn rects_within_budget<T>(
 /// The palette's share of a rect's store cost (`SubRect::bytes`).
 pub const PALETTE_BYTES: usize = std::mem::size_of::<[[u8; 4]; 256]>();
 
+/// The end of a decoded display set, in ms after its pts, when the decoder knows one: VobSub's stop
+/// command and DVB's page time-out set `end_display_time`, and libavcodec fills it from the packet's
+/// duration when the decoder left it 0. PGS has no end of its own (`UINT32_MAX`, ended by a later
+/// CLEAR), and 0 or an end not after the start is no end either. Without this a VobSub line, which
+/// is never followed by a CLEAR, stayed on screen until the next line.
+pub fn authored_end_ms(start_display_time: u32, end_display_time: u32) -> Option<u32> {
+    (end_display_time != 0 && end_display_time != u32::MAX && end_display_time > start_display_time)
+        .then_some(end_display_time)
+}
+
 /// Decode one image-subtitle packet into owned data for the media layer to publish.
 /// A CLEAR (num_rects==0) closes the open cue; otherwise EVERY rect of the display set is
 /// copied in indexed form (`rect_to_indexed`). Two-line dialogue and sign-plus-dialogue are
@@ -195,8 +205,23 @@ pub unsafe fn decode_bitmap(
         None
     } else {
         let (cw, ch) = sub_canvas(dec);
-        Some(BitmapDisplay::Set { cw, ch, rects, total_rects: sub.num_rects as usize })
+        let shown_ms = authored_end_ms(sub.start_display_time, sub.end_display_time);
+        Some(BitmapDisplay::Set { cw, ch, rects, total_rects: sub.num_rects as usize, shown_ms })
     };
     avsubtitle_free(&mut sub);
     cue
+}
+
+#[cfg(test)]
+mod authored_end_tests {
+    use super::authored_end_ms;
+
+    #[test]
+    fn a_decoder_end_is_kept_only_when_it_is_a_real_end() {
+        assert_eq!(authored_end_ms(0, 2_340), Some(2_340), "a VobSub stop command / DVB time-out");
+        assert_eq!(authored_end_ms(120, 2_340), Some(2_340), "a start delay does not move the end");
+        assert_eq!(authored_end_ms(0, u32::MAX), None, "PGS: ended only by a later CLEAR");
+        assert_eq!(authored_end_ms(0, 0), None, "no end given");
+        assert_eq!(authored_end_ms(500, 500), None, "an end not after the start");
+    }
 }

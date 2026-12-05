@@ -405,6 +405,12 @@ pub(crate) fn publish_composition(
         if composed.resolver.is_some() { "yes" } else { "no" }
     ));
     session.install_uri_preflight_port(composed.resolver);
+    // The side subtitle reader's duplicate read is priced against the link it would run over: the
+    // port measures the Part's throughput through the media plane's own client, on the resolve
+    // worker, so a remux never has to burn a subtitle the link could have carried twice.
+    session.install_side_link_port(plx_media::route::SideLinkPort::new(std::sync::Arc::new(
+        plx_media::route::PartThroughput,
+    )));
     session.install_backends(set);
 }
 
@@ -693,7 +699,7 @@ mod tests {
         let mt = unsafe { MainThread::assume() };
         assert_eq!(s.init(&mt), Ok(()), "there is no windowing to bring up");
         let ask = OpenAsk {
-            title: c"PlxNative",
+            title: c"Plyn",
             placement: Placement::Panel { size: (1920, 1080), fallback: None },
             high_dpi: false,
         };

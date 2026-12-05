@@ -11,7 +11,7 @@
   "library_order.state_dropped": "{title} est maintenant {home} sur l’Accueil et {header} dans l’en-tête {kind}.",
   "library_order.state_confirm": "Appuyez de nouveau sur OK pour remettre vos bibliothèques favorites dans l’ordre indiqué par vos serveurs. Tout autre bouton conserve votre ordre.",
   "library_order.state_reset_done": "Vos bibliothèques favorites sont revenues dans l’ordre indiqué par vos serveurs.",
-  "library_order.state_unsaved": "Impossible d’enregistrer cet ordre ; il s’applique jusqu’au redémarrage de PlxNative.",
+  "library_order.state_unsaved": "Impossible d’enregistrer cet ordre ; il s’applique jusqu’au redémarrage de Plyn.",
   "library_order.preview_caption": "{kind} · En-tête Bibliothèque",
   "library_order.preview_more": "Les bibliothèques qui ne tiennent pas passent derrière ….",
   "library_order.state_idle_livetv": "Appuyez sur OK pour déplacer {title} vers le haut ou vers le bas. L’Accueil affiche vos chaînes récentes dans cet ordre.",

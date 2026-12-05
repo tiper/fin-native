@@ -24,7 +24,7 @@ fn lineup(server: u16, numbers: &[&str]) -> Vec<Channel> { numbers.iter().map(|n
 fn roster(roster_gen: u32, machines: &[(u16, &str)]) -> ClientKeys {
     ClientKeys::captured(ServerId::UNSET, roster_gen, 0, machines.iter().map(|(n, machine)| {
         (sid(*n), Some(ClientKey { instance: u32::from(*n) + 1, token: 1, grant: 1 }),
-            ClientFacts { machine_id: (*machine).into(), described: None, source: None, stream_allowed: false })
+            ClientFacts { machine_id: (*machine).into(), described: None, source: None, stream_allowed: true })
     }))
 }
 
@@ -32,10 +32,10 @@ fn vcns(channels: &[Channel]) -> Vec<&str> { channels.iter().map(|c| c.vcn.as_st
 fn row(stores: &Stores) -> Vec<String> { stores.livetv_view().recent.iter().map(|c| c.vcn.clone()).collect() }
 
 fn unseated<'a>(keys: &'a ClientKeys) -> LiveTvInput<'a> {
-    LiveTvInput { keys, now: Some(100), recent: RecentSeat::Unseated }
+    LiveTvInput { keys, now: Some(100), recent: RecentSeat::Unseated, seeded: &[] }
 }
 fn seated<'a>(keys: &'a ClientKeys, stored: &[RecentChannelEntry]) -> LiveTvInput<'a> {
-    LiveTvInput { keys, now: Some(100), recent: RecentSeat::Seated(stored.to_vec()) }
+    LiveTvInput { keys, now: Some(100), recent: RecentSeat::Seated(stored.to_vec()), seeded: &[] }
 }
 /// One step under `input`, then `lineup` as the store's published lineup (the roster the step
 /// registered owns no guide of its own here), then one more step: the row the input resolves to.
@@ -228,7 +228,7 @@ fn a_frame_with_no_time_asks_nothing_and_still_resolves_the_row() {
     let keys = roster(1, &[(0, "machine-a")]);
     let stored = vec![entry("machine-a", "1")];
     let mut stores = Stores::default();
-    let dark = LiveTvInput { keys: &keys, now: None, recent: RecentSeat::Seated(stored.clone()) };
+    let dark = LiveTvInput { keys: &keys, now: None, recent: RecentSeat::Seated(stored.clone()), seeded: &[] };
     assert_eq!(show(&mut stores, &dark, lineup(0, &["1"])), ["1"]);
     assert!(!stores.has_jobs(), "no time, no request");
     let lit = LiveTvInput { now: Some(100), ..dark.clone() };

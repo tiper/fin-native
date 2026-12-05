@@ -16,10 +16,10 @@
   ],
   "budget_overrides": {
     "binary_bytes": {
-      "limit": 21500000,
-      "measured": 21080896,
-      "measured_on": "2026-11-28",
-      "headroom": "2% (limit raised from 21,000,000 to 21,500,000 by the owner at the 2026-11-28 upstream merge: upstream Live TV Browse, the playback failure read-out and the menus on plx_ui::menu, on top of the Jellyfin backend crate; earlier raised from 20,000,000 to 21,000,000 at the 2026-11-26 merge)"
+      "limit": 22400000,
+      "measured": 21960560,
+      "measured_on": "2026-12-05",
+      "headroom": "2% (limit raised from 21,500,000 to 22,400,000 at the 2026-12-05 upstream merge: upstream's Watch Party runtime and the measured side-reader link; runtime performance comes before size. Raised from 21,000,000 to 21,500,000 by the owner at the 2026-11-28 upstream merge: upstream Live TV Browse, the playback failure read-out and the menus on plx_ui::menu, on top of the Jellyfin backend crate; earlier raised from 20,000,000 to 21,000,000 at the 2026-11-26 merge)"
     }
   },
   "module_layers": {

@@ -56,12 +56,13 @@
 //! source or section at the step (from the `ClientKeys` the caller filled) and the runner resolves
 //! it to the client at the launch, refusing a job whose client has moved on.
 //!
-//! **It grows by APPEND and never by rebuild**, which is what keeps the page mailbox sound. A page
-//! landing is blamed on a section INDEX (`PageResult.sec`), so an index that moved under an
-//! in-flight fetch would splice one library's items into another's store. The old
-//! the old synchronous discovery's early-return was the only thing preventing that; appending is the property
-//! that replaces it, and it holds for every source that lands later rather than only for the
-//! second call.
+//! **Frame-0 seeding reconciles on live landing rather than strictly appending.** Returning sessions
+//! seed Frame 0 from the profile's `CachedServerCatalog`, after which live section discovery runs
+//! [`BrowseState::reconcile_sections_with`] (`append_sections_with` is `test-support`-only). When live
+//! discovery prunes stale seeded rows, it compacts `sections`/`states`, remaps `left`/`cur`, clears
+//! stale in-flight state, re-arms surviving `SecHubs`, and bumps `self.epoch` + `self.bump_gen()`
+//! (`query_gen`) so stale in-flight `PageResult` and `DirectoryResult` landings are discarded cleanly
+//! instead of splicing into shifted indices.
 use plx_plex::plex::{ClientKeys, SectionQuery, ServerId};
 use letters::LettersKey;
 use saved_view::ViewField;
@@ -314,6 +315,8 @@ pub struct BrowseRosterInput<'a> {
     pub tenure: u64,
     pub settled: bool,
     pub profile_key: &'a str,
+    /// Explicit seating verdict (`Seat::Unseated` refuses per-profile cache reads even when `profile_key` is empty).
+    pub seat: &'a plx_plex::plex::session::Seat,
     pub live_tv_channels: usize,
     pub live_tv_source: Option<ServerId>,
 }
@@ -1051,6 +1054,7 @@ pub struct BrowseState {
     profile_key: String,
     roster_profile_key: String,
     session_settled: bool,
+    roster_seat_seated: bool,
     sources: Vec<BrowseSource>,
     sections: Vec<BrowseSection>,
     states: Vec<SecState>,
@@ -1304,6 +1308,7 @@ impl Default for BrowseState {
             profile_key: String::new(),
             roster_profile_key: String::new(),
             session_settled: false,
+            roster_seat_seated: false,
         }
     }
 }
@@ -1320,8 +1325,10 @@ impl BrowseState {
     }
 
     pub fn discovery_needs_pump(&self, adapter: &BrowseAdapter, input: &BrowseRosterInput<'_>) -> bool {
+        let seat_seated = matches!(input.seat, plx_plex::plex::session::Seat::Seated { .. });
         if self.session_generation != input.visible_generation || self.current_sid != input.keys.current()
-            || self.roster_profile_key != input.profile_key || self.session_settled != input.settled { return true; }
+            || self.roster_profile_key != input.profile_key || self.session_settled != input.settled
+            || self.roster_seat_seated != seat_seated { return true; }
         if adapter.src_result.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return true;
         }
@@ -2752,6 +2759,7 @@ impl BrowseState {
     /// Append the sections a discovery found, then re-resolve the pins from `session` for `user`: the
     /// live landing hands the profile key and the session the Bridge read, the controlled one hands its
     /// `preferences` under the `""` key.
+    #[cfg(any(test, feature = "test-support"))]
     fn append_sections_with(&mut self, source: usize, list: Vec<(i64, String, SecKind)>,
         session: &plx_plex::plex::session::Session, user: &str) {
         let fresh: Vec<_> = list.into_iter().filter(|(key, _, _)| {
@@ -2778,6 +2786,218 @@ impl BrowseState {
         }
         self.bump_sections_gen();
 
+    }
+    #[cfg(test)]
+    fn reconcile_sections_for_test(
+        &mut self,
+        source: usize,
+        list: Option<Vec<(i64, String, SecKind)>>,
+        session: &plx_plex::plex::session::Session,
+        user: &str,
+    ) {
+        let answered = list.is_some();
+        if let Some(list) = list {
+            self.reconcile_sections_with(source, list, session, user);
+        }
+        if let Some(src) = self.source_mut(source) {
+            src.sections_done = answered;
+        }
+    }
+    /// Reconcile a source's live `/library/sections` landing against any Frame-0 seeded rows:
+    /// prunes stale seeded keys no longer on PMS, updates renames or kind changes in place, appends
+    /// new keys, and avoids bumping `sections_gen` / `tabs_gen` when the table is unchanged.
+    fn reconcile_sections_with(
+        &mut self,
+        source: usize,
+        list: Vec<(i64, String, SecKind)>,
+        session: &plx_plex::plex::session::Session,
+        user: &str,
+    ) {
+        let mut mutated = false;
+        let mut pruned = false;
+        let prev_was_pinned = self.sections.get(self.cur).is_some_and(|s| s.pinned);
+        let mut cur_survived = true;
+
+        let keep: Vec<bool> = self
+            .sections
+            .iter()
+            .map(|sec| sec.src != source || list.iter().any(|(key, _, _)| *key == sec.key))
+            .collect();
+        let mut old_to_new: Vec<Option<usize>> = if keep.iter().any(|&k| !k) {
+            let mut old_to_new = Vec::with_capacity(keep.len());
+            let mut next_idx = 0usize;
+            for &k in &keep {
+                if k {
+                    old_to_new.push(Some(next_idx));
+                    next_idx += 1;
+                } else {
+                    old_to_new.push(None);
+                }
+            }
+            let mut idx = 0usize;
+            self.sections.retain(|_| {
+                let k = keep[idx];
+                idx += 1;
+                k
+            });
+            let mut idx = 0usize;
+            self.states.retain(|_| {
+                let k = keep[idx];
+                idx += 1;
+                k
+            });
+            self.left = self
+                .left
+                .iter()
+                .filter_map(|&(sec, win)| old_to_new.get(sec).copied().flatten().map(|n| (n, win)))
+                .collect();
+            let prev_cur = self.cur;
+            let mapped_cur = old_to_new.get(prev_cur).copied().flatten();
+            cur_survived = mapped_cur.is_some();
+            self.cur = mapped_cur.unwrap_or(0);
+            mutated = true;
+            pruned = true;
+            old_to_new
+        } else {
+            (0..self.sections.len()).map(Some).collect()
+        };
+
+        let mut kind_changed = Vec::new();
+        for &(key, ref title, kind) in &list {
+            if let Some(idx) = self.sections.iter().position(|sec| sec.src == source && sec.key == key) {
+                if self.sections[idx].title != *title {
+                    self.sections[idx].title.clone_from(title);
+                    mutated = true;
+                }
+                if self.sections[idx].kind != kind {
+                    self.sections[idx].kind = kind;
+                    self.states[idx] = SecState::default();
+                    kind_changed.push(idx);
+                    for slot in &mut old_to_new {
+                        if *slot == Some(idx) {
+                            *slot = None;
+                        }
+                    }
+                    mutated = true;
+                }
+            }
+        }
+        if pruned || !kind_changed.is_empty() {
+            self.epoch = self.epoch.wrapping_add(1);
+            self.bump_gen();
+            self.hubs_on_epoch_prune(&old_to_new);
+        }
+
+        let first_fresh = self.sections.len();
+        for (key, title, kind) in list {
+            if !self.sections.iter().any(|sec| sec.src == source && sec.key == key) {
+                self.sections.push(BrowseSection {
+                    src: source,
+                    key,
+                    title,
+                    kind,
+                    count: -1,
+                    pinned: false,
+                });
+                self.states.push(SecState::default());
+                mutated = true;
+            }
+        }
+
+        if !mutated {
+            return;
+        }
+        self.resolve_pins_from(session, user);
+        if pruned || self.cur() >= first_fresh || kind_changed.contains(&self.cur()) {
+            let visiting =
+                (pruned || kind_changed.contains(&self.cur())) && cur_survived && !prev_was_pinned;
+            self.repoint_cur(visiting);
+        }
+        for &index in &kind_changed {
+            self.seed_saved_view(index);
+        }
+        for index in first_fresh..self.sections.len() {
+            self.seed_saved_view(index);
+        }
+        self.bump_sections_gen();
+    }
+    /// Project settled per-server sections and definitively landed Live TV counts into the profile's
+    /// persisted catalog, preserving unlanded halves from `existing` and pruning removed servers once
+    /// every active source is identified and at least one has settled. Returns `None` if equal.
+    pub fn export_server_catalog(
+        &self,
+        live_definitive: &[(ServerId, u32)],
+        existing: &[plx_plex::plex::session::CachedServerCatalog],
+    ) -> Option<Vec<plx_plex::plex::session::CachedServerCatalog>> {
+        use plx_plex::plex::session::{CachedSection, CachedServerCatalog};
+        use std::collections::HashSet;
+
+        if !self.session_settled || self.sources.is_empty() {
+            return None;
+        }
+        let can_prune = self.sources.iter().any(|s| s.sections_done)
+            && self.sources.iter().all(|s| !s.machine_id.is_empty());
+
+        let mut ranked: Vec<usize> = (0..self.sources.len()).collect();
+        ranked.sort_by_key(|&idx| (source_rank(Some(self.sources[idx].verdict()), self.sources[idx].sid), idx));
+
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for idx in ranked {
+            let source = &self.sources[idx];
+            if source.machine_id.is_empty() || !seen.insert(source.machine_id.as_str()) {
+                continue;
+            }
+            let prev = existing.iter().find(|e| e.machine_id == source.machine_id);
+            let sections: Vec<CachedSection> = if source.sections_done {
+                self.sections
+                    .iter()
+                    .filter(|sec| sec.src == idx)
+                    .map(|sec| CachedSection {
+                        key: sec.key,
+                        title: sec.title.clone(),
+                        kind: sec.kind.wire().to_owned(),
+                    })
+                    .collect()
+            } else {
+                prev.map(|e| e.sections.clone()).unwrap_or_default()
+            };
+            let live_tv_channels = live_definitive
+                .iter()
+                .find(|&&(sid, _)| sid == source.sid)
+                .map(|&(_, count)| count)
+                .or_else(|| prev.and_then(|e| e.live_tv_channels));
+            if !sections.is_empty() || live_tv_channels.is_some() {
+                out.push(CachedServerCatalog {
+                    machine_id: source.machine_id.clone(),
+                    sections,
+                    live_tv_channels,
+                });
+            }
+        }
+        if !can_prune {
+            for entry in existing {
+                if !entry.machine_id.is_empty() && seen.insert(entry.machine_id.as_str()) {
+                    out.push(entry.clone());
+                }
+            }
+        }
+        let out = plx_plex::plex::session::normalize_server_catalog(out);
+        if out == existing {
+            None
+        } else {
+            Some(out)
+        }
+    }
+    /// Lightweight stamp for callers polling `export_server_catalog` at frame rate so unchanged
+    /// frames skip scanning `sources`/`sections` and allocating `Vec`s.
+    pub fn catalog_stamp(&self) -> (u32, u32, usize, usize) {
+        (
+            self.sections_gen,
+            self.src_facts_gen,
+            self.sources.len(),
+            self.sources.iter().filter(|s| s.sections_done).count(),
+        )
     }
     #[cfg(test)]
     fn record_pins(&mut self, asked: bool, touched: &[bool])
@@ -2960,8 +3180,9 @@ impl BrowseState {
                 match what {
                     SrcWhat::Sections(list) => {
                         let answered = list.is_some();
-                        self.append_sections_with(
-                            source_index, list.unwrap_or_default(), session, user);
+                        if let Some(list) = list {
+                            self.reconcile_sections_with(source_index, list, session, user);
+                        }
                         if let Some(source) = self.source_mut(source_index) {
                             source.sections_done = answered;
                             source.retry_cd = if answered { 0 } else { SRC_RETRY_CD };
@@ -3060,8 +3281,10 @@ impl BrowseState {
     pub fn sync_roster_owned(&mut self, input: &BrowseRosterInput<'_>) -> RosterSync {
         self.preference_writes.prepare(input.session, input.tenure);
         let keys = input.keys;
+        let seat_seated = matches!(input.seat, plx_plex::plex::session::Seat::Seated { .. });
         let session_changed = self.session_generation != input.visible_generation
-            || self.roster_profile_key != input.profile_key || self.session_settled != input.settled;
+            || self.roster_profile_key != input.profile_key || self.session_settled != input.settled
+            || self.roster_seat_seated != seat_seated;
         if self.roster_profile_key != input.profile_key {
             self.roster_profile_key.clear();
             self.roster_profile_key.push_str(input.profile_key);
@@ -3074,6 +3297,7 @@ impl BrowseState {
             self.profile_key.push_str(input.profile_key);
         }
         self.session_settled = input.settled;
+        self.roster_seat_seated = seat_seated;
         let live_tv_changed = self.live_tv_channels != input.live_tv_channels
             || self.live_tv_source != input.live_tv_source;
         let retire_adapter = self.sources.iter().any(|source| !keys.slots().any(|sid| sid == source.sid));
@@ -3183,6 +3407,49 @@ impl BrowseState {
         }
         if self.sources.len() != known {
             plx_base::eventlog::log(&format!("browse: roster now {} source(s)", self.sources.len()));
+        }
+        if input.settled {
+            let catalog = plx_plex::plex::session::stored_server_catalog(input.session, input.seat);
+            if !catalog.is_empty() {
+                let first_seeded = self.sections.len();
+                for (src_idx, source) in self.sources.iter().enumerate() {
+                    if source.sections_done
+                        || source.machine_id.is_empty()
+                        || self.sections.iter().any(|sec| sec.src == src_idx)
+                    {
+                        continue;
+                    }
+                    let Some(entry) = catalog.iter().find(|c| c.machine_id == source.machine_id) else {
+                        continue;
+                    };
+                    for sec in &entry.sections {
+                        let Some(kind) = SecKind::from_wire(&sec.kind) else { continue };
+                        if self.sections.iter().any(|s| s.src == src_idx && s.key == sec.key) {
+                            continue;
+                        }
+                        self.sections.push(BrowseSection {
+                            src: src_idx,
+                            key: sec.key,
+                            title: sec.title.clone(),
+                            kind,
+                            count: -1,
+                            pinned: false,
+                        });
+                        self.states.push(SecState::default());
+                    }
+                }
+                if self.sections.len() > first_seeded {
+                    self.resolve_pins_from(input.session, input.profile_key);
+                    if self.cur() >= first_seeded {
+                        self.repoint_cur(false);
+                    }
+                    for index in first_seeded..self.sections.len() {
+                        self.seed_saved_view(index);
+                    }
+                    self.bump_sections_gen();
+                    changed = true;
+                }
+            }
         }
         if reclassified || session_changed || live_tv_changed || retire_adapter {
             // **A source changed sides, so the WHOLE pin table is re-resolved** — `pins::resolve`
@@ -3885,16 +4152,16 @@ fn fetch_listing_page(
     ListingPage { items, total, sorts, restored, genres, genre, resolved }
 }
 
-/// Bumped whenever the section table's SHAPE changes — a source's sections appended, or the whole
-/// table wiped by [`reset`]. Label/measurement caches keyed on the table (the tab strip's pill
-/// widths, the rail's letters) invalidate on it. Because the table only ever GROWS, a cache keyed
-/// on this is complete: no existing entry can have changed under it.
-/// The table's IDENTITY epoch — bumped by [`reset`] and by nothing else, i.e. exactly when the
-/// signed-in account changes and every index in the table stops meaning what it meant.
+/// Bumped whenever the section table's SHAPE changes — a source's sections seeded/reconciled,
+/// appended, or the whole table wiped by [`reset`]. Label/measurement caches keyed on the table
+/// (the tab strip's pill widths, the rail's letters) invalidate on it.
+/// The table's IDENTITY epoch — bumped on [`reset`] and when live reconciliation prunes stale
+/// seeded rows and shifts indices (`reconcile_sections_with`), i.e. whenever existing section
+/// indices stop referring to the same entries.
 ///
-/// Landings blamed on a section INDEX gate on this rather than on the section-shape generation: an APPEND from
-/// one source must not discard a landing in flight for another, and it cannot invalidate one
-/// either, because appending never moves an existing index.
+/// Landings blamed on a section INDEX gate on this (and `query_gen`) rather than only on
+/// section-shape generation: appending from one source must not discard a landing in flight for
+/// another, whereas a reset or prune invalidates pre-shift landings cleanly.
 /// Frames left before another page fetch may be asked for after a FAILED one (main-thread; pump
 /// decrements). Stops a fast-failing network from starting a worker per frame.
 
@@ -3978,10 +4245,12 @@ fn ensure_sections_with(
     );
     let session = plx_plex::plex::session::peek();
     let profile_key = plx_plex::plex::session::current_profile_key();
+    let seat = plx_plex::plex::session::current_seat();
     let input = BrowseRosterInput { tenure: 0,
         keys: &keys, session: &session,
         visible_generation: plx_plex::plex::session::visible_generation(),
         settled: plx_plex::plex::session::peek_settled().is_some(), profile_key: &profile_key,
+        seat: &seat,
         live_tv_channels: 0,
         live_tv_source: None,
     };
@@ -4356,10 +4625,12 @@ pub fn queue_discovery_for_owner_test(
         plx_plex::plex::server_facts_gen(), plx_plex::plex::server_ids(),
         plx_plex::plex::client_for, plx_plex::plex::server_facts, plx_plex::plex::server_probe_result);
     let session = plx_plex::plex::session::peek();
+    let seat = plx_plex::plex::session::current_seat();
     let _ = state.sync_roster_owned(&BrowseRosterInput { tenure: 0,
         keys: &keys, session: &session, visible_generation: plx_plex::plex::session::visible_generation(),
         settled: plx_plex::plex::session::peek_settled().is_some(),
         profile_key: &plx_plex::plex::session::current_profile_key(),
+        seat: &seat,
         live_tv_channels: 0,
         live_tv_source: None,
     });

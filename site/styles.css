@@ -223,20 +223,26 @@ video::-webkit-media-controls-start-playback-button {
   [data-intro] {
     animation: intro 650ms cubic-bezier(0.19, 1, 0.22, 1) both;
   }
+  .hero-brand {
+    animation-delay: 0ms;
+  }
   .hero-line--lead {
-    animation-delay: 40ms;
+    animation-delay: 50ms;
   }
   .hero-line--sub {
-    animation-delay: 90ms;
+    animation-delay: 100ms;
   }
   .hero-lede {
-    animation-delay: 140ms;
+    animation-delay: 150ms;
   }
   .hero-actions {
-    animation-delay: 200ms;
+    animation-delay: 210ms;
   }
   .hero-meta {
     animation-delay: 280ms;
+  }
+  .hero-version {
+    animation-delay: 320ms;
   }
   /* The TV scene below never leads the hero: where it shows at load (a tall
      window, a phone), its heading and TV come in once the hero has landed.
@@ -244,9 +250,9 @@ video::-webkit-media-controls-start-playback-button {
      own animations on .feel-heading and .feel-stage (translate, rotate,
      scale), nor the zoom's fades on the heading's lines (scale); `backwards`
      leaves nothing behind once it has run. */
-  .feel-heading > *,
-  .feel-stage > * {
-    animation: intro 650ms cubic-bezier(0.19, 1, 0.22, 1) 600ms backwards;
+  .feel-stage > *,
+  .feel-bar {
+    animation: intro 650ms cubic-bezier(0.19, 1, 0.22, 1) 480ms backwards;
   }
 }
 @keyframes intro {
@@ -336,19 +342,31 @@ video::-webkit-media-controls-start-playback-button {
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
   height: var(--header-item-h);
-  padding: 0 14px 0 0;
+  padding: 0 12px;
   border-radius: 999px;
   color: var(--text-primary);
+  transition: background-color 200ms ease;
 }
 .brand:hover {
   color: var(--text-primary);
+  background: var(--color-white-a07);
 }
-/* A circle as tall as the header's items, so it sits in the capsule's
-   rounded end concentrically (the bar's end radius less its 6px padding),
-   as the Install pill does at the other end. */
+/* Compact PŁ monogram mark in the floating header capsule. The subtle -1px
+   optical lift centers the letters vertically beneath the floating amber acute. */
+.brand-wordmark {
+  display: block;
+  height: 28px;
+  width: 28px;
+  transform: translateY(-1px);
+  transition: filter 180ms ease;
+}
+.brand:hover .brand-wordmark {
+  filter: brightness(1.08);
+}
+/* Compact square mark kept for icon contexts if ever paired. */
 .brand-mark {
   width: var(--header-item-h);
   height: var(--header-item-h);
@@ -361,7 +379,7 @@ video::-webkit-media-controls-start-playback-button {
   flex: none;
 }
 .brand-mark img {
-  height: calc(var(--header-item-h) * 0.55);
+  height: calc(var(--header-item-h) * 0.62);
   width: auto;
   display: block;
 }
@@ -371,11 +389,18 @@ video::-webkit-media-controls-start-playback-button {
   letter-spacing: 0.2px;
   white-space: nowrap;
 }
-/* Sub-pages only (credits, 404, the doc pages): a leading chevron on the brand
+/* Sub-pages only (credits, 404, the doc pages): a leading arrow on the brand
    link so it reads as a way back to the landing page, not just a logo. The
    landing page's own header never has this span. */
 .back-arrow {
   color: var(--text-secondary);
+  font-size: 15px;
+  line-height: 1;
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), color 200ms ease;
+}
+.brand:hover .back-arrow {
+  color: var(--text-primary);
+  transform: translateX(-2px);
 }
 
 .site-nav {
@@ -392,16 +417,24 @@ video::-webkit-media-controls-start-playback-button {
   display: flex;
   align-items: center;
   height: var(--header-item-h);
-  padding: 0 16px;
+  padding: 0 clamp(10px, 1.35vw, 15px);
   border-radius: 999px;
-  font-size: 15px;
+  font-size: clamp(14px, 1.15vw, 15px);
   color: var(--text-secondary);
   white-space: nowrap;
-  transition: color 250ms ease;
+  transition: color 250ms ease, background-color 200ms ease;
 }
 .site-nav a:hover,
 .site-nav a.is-current {
   color: var(--text-primary);
+}
+/* Static sub-pages (Nightly, Troubleshooting) have no sliding .nav-pill, so
+   their active tab gets the exact same frosted selection pill directly. */
+.site-nav:not(.has-pill) a.is-current {
+  background: var(--selected-fill);
+  box-shadow:
+    inset 0 0 0 1px var(--selected-rim),
+    inset 0 1px 0 var(--selected-sheen);
 }
 /* The selection pill; site.js places it under the current section's link. */
 .nav-pill {
@@ -530,21 +563,28 @@ video::-webkit-media-controls-start-playback-button {
     inset 0 1px 0 var(--selected-sheen),
     0 2px 10px rgba(0, 0, 0, 0);
 }
-.site-header a:focus-visible {
+.site-header a:focus-visible,
+.site-header summary:focus-visible {
   outline: 2px solid var(--text-primary);
   outline-offset: 2px;
+}
+/* Mobile navigation menu: hidden on desktop where the inline 5-tab capsule
+   has plenty of room; enabled on phones as a frosted-glass dropdown sheet. */
+.header-menu {
+  display: none;
 }
 
 /* ---------- Hero ---------- */
 .hero {
   position: relative;
   isolation: isolate;
-  padding: clamp(88px, 10vh, 124px) 0 clamp(8px, 3vh, 40px);
+  padding: clamp(24px, 3.6vh, 44px) 0 clamp(16px, 2.2vh, 26px);
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
   transform-origin: 50% 0;
+  scroll-margin-top: var(--header-h);
 }
 /* A soft light behind the headline, warm on one side and cool on the other,
    like the app's route ground. Gradients only: no filter to redraw. */
@@ -562,11 +602,48 @@ video::-webkit-media-controls-start-playback-button {
     radial-gradient(34% 44% at 64% 50%, rgba(170, 190, 230, 0.08), transparent 70%);
   pointer-events: none;
 }
+/* Hero brand showcase: luminous frosted-glass PŁYŃ wordmark floating cleanly
+   above the primary headline with a subtle warm amber halo echoing the acute
+   mark over Ń. */
+.hero-brand {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 0 0 clamp(14px, 2vh, 22px);
+}
+.hero-brand::before {
+  content: "";
+  position: absolute;
+  inset: -95% -65%;
+  z-index: -1;
+  background:
+    radial-gradient(
+      32% 38% at 62% 44%,
+      rgba(250, 184, 46, 0.14) 0%,
+      rgba(250, 184, 46, 0.05) 45%,
+      transparent 100%
+    ),
+    radial-gradient(
+      34% 36% at 42% 52%,
+      rgba(215, 226, 245, 0.07) 0%,
+      rgba(215, 226, 245, 0.025) 45%,
+      transparent 100%
+    );
+  pointer-events: none;
+}
+.hero-wordmark {
+  display: block;
+  width: clamp(142px, 16vw, 204px);
+  height: auto;
+  filter: drop-shadow(0 16px 34px rgba(0, 0, 0, 0.42));
+  user-select: none;
+}
 .hero h1 {
-  font-size: clamp(40px, 7.4vw, 104px);
+  font-size: clamp(36px, 5.8vw, 82px);
   line-height: 1.02;
   font-weight: 700;
-  margin: 0 0 clamp(22px, 3vh, 34px);
+  margin: 0 0 clamp(14px, 2vh, 22px);
   letter-spacing: -0.045em;
   text-wrap: balance;
   max-width: 1100px;
@@ -587,13 +664,22 @@ video::-webkit-media-controls-start-playback-button {
   max-width: 680px;
 }
 .hero-lede {
-  font-size: clamp(18px, 1.8vw, 23px);
+  font-size: clamp(17px, 1.55vw, 21px);
   line-height: 1.45;
   letter-spacing: -0.01em;
   color: var(--text-reading);
-  margin: 0 0 30px;
+  margin: 0 0 clamp(18px, 2.4vh, 24px);
   max-width: 42ch;
   text-wrap: balance;
+}
+.hero-lede a {
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: var(--color-white-a22);
+  text-underline-offset: 4px;
+}
+.hero-lede a:hover {
+  color: var(--text-primary);
 }
 .hero-actions {
   display: flex;
@@ -601,7 +687,7 @@ video::-webkit-media-controls-start-playback-button {
   gap: 12px 16px;
   align-items: center;
   justify-content: center;
-  margin-bottom: 20px;
+  margin-bottom: 16px;
 }
 .button {
   display: inline-flex;
@@ -661,8 +747,8 @@ video::-webkit-media-controls-start-playback-button {
 /* Wherever the section scrolls with the page (the TV in its flow), the Demo
    link lands its heading 16px under the header's band (--header-h). */
 .feel {
-  --feel-pad: clamp(40px, 6vh, 72px);
-  --feel-land: calc(var(--header-h) + 16px - var(--feel-pad));
+  --feel-pad: clamp(16px, 2.5vh, 32px);
+  --feel-land: calc(var(--header-h) + 12px - var(--feel-pad));
   position: relative;
   padding: var(--feel-pad) 0 0;
   scroll-margin-top: var(--feel-land);
@@ -671,36 +757,28 @@ video::-webkit-media-controls-start-playback-button {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: clamp(18px, 3vh, 34px);
-  gap: clamp(18px, 3svh, 34px);
+  gap: clamp(10px, 1.6vh, 16px);
+  gap: clamp(10px, 1.6svh, 16px);
   perspective: 2200px;
 }
-/* 1.3 screens of scroll drive the pinned scene; every stretch of it moves
-   something, so the scroll always visibly answers. The Demo link lands on
-   its first frame, the pinned box's own padding clearing the header. */
+/* 1.25 screens of scroll drive the pinned scene; every stretch of it moves
+   something, so the scroll always visibly answers. Pinning at top: var(--header-h)
+   eliminates dead top padding so the TV peeks directly below the hero above
+   the fold on desktop. */
 .fx .feel {
-  height: 230vh;
-  height: 230svh;
+  height: 225vh;
+  height: 225svh;
   padding: 0;
-  scroll-margin-top: 0;
+  scroll-margin-top: var(--header-h);
 }
 .fx .feel-sticky {
   position: sticky;
-  top: 0;
-  height: 100vh;
-  height: 100svh;
+  top: var(--header-h);
+  height: calc(100vh - var(--header-h));
+  height: calc(100svh - var(--header-h));
   justify-content: center;
-  padding-top: var(--header-h);
+  padding-top: 0;
 }
-/* The TV in the page's flow instead: no pin and no zoom, the heading above it
-   and the caption below scrolling with the page. On phones (narrow windows,
-   either way up), where the column is nearly the window's width and a zoom
-   had little to add to the screen, and in a short landscape window, where
-   heading, TV and caption cannot share the screen. There the TV only rises in
-   as it comes on screen (the scroll-driven block below); site.js's flowQuery
-   is this media query. And, set by site.js as .is-still, where autoplay is
-   refused (Low Power Mode) and the pinned scene would be drawn by script
-   every frame: there it does not move at all. */
 @media (max-width: 759px), (max-height: 559px) and (orientation: landscape) {
   .fx .feel {
     height: auto;
@@ -725,41 +803,17 @@ video::-webkit-media-controls-start-playback-button {
   height: auto;
   padding-top: 0;
 }
-.feel-heading {
-  position: relative;
-  z-index: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 10px;
+/* As wide as the column allows while the TV, stand and quiet control bar
+   fit cleanly under the header, pinned or not. Both share the exact same
+   width so the pause button aligns flush with the TV's right bezel edge. */
+.feel-stage,
+.feel-bar {
+  width: min(100%, calc((100vh - 196px) * 16 / 9));
+  width: min(100%, calc((100svh - 196px) * 16 / 9));
 }
-.feel-heading h2 {
-  font-size: clamp(30px, 4.6vw, 64px);
-  line-height: 1.04;
-  font-weight: 700;
-  margin: 0;
-  letter-spacing: -0.04em;
-  text-wrap: balance;
-}
-.feel-heading p {
-  max-width: 40ch;
-  font-size: clamp(16px, 1.6vw, 21px);
-  line-height: 1.45;
-  letter-spacing: -0.01em;
-  color: var(--text-reading);
-  margin: 0;
-  text-wrap: balance;
-}
-/* As wide as the column allows while the heading, the whole TV and the
-   caption still fit the window under the header, pinned or not: 330px is the
-   header, the heading, the stand, the caption and the gaps between them.
-   Phones and short landscape windows size it their own way (at the end). */
 .feel-stage {
   position: relative;
   z-index: 2;
-  width: min(100%, calc((100vh - 330px) * 16 / 9));
-  width: min(100%, calc((100svh - 330px) * 16 / 9));
 }
 /* A layer of its own only while the scene is near the screen (site.js sets
    .is-near), not all page long. */
@@ -843,17 +897,6 @@ video::-webkit-media-controls-start-playback-button {
 .fx .feel.is-zoomed .stand {
   opacity: 0;
 }
-/* The heading leaves in place, fading and settling back a little, never
-   travelling up into the header capsule. */
-.fx .feel-heading > * {
-  transition:
-    opacity 250ms ease,
-    scale 350ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-.fx .feel.is-zoomed .feel-heading > * {
-  opacity: 0;
-  scale: 0.97;
-}
 .stand {
   position: relative;
   z-index: 1;
@@ -874,50 +917,71 @@ video::-webkit-media-controls-start-playback-button {
   background: #141417;
   box-shadow: 0 12px 26px rgba(0, 0, 0, 0.5), inset 0 1px 0 var(--color-white-a10);
 }
+/* Quiet bar directly below the TV bezel: low-contrast footage note centred
+   beneath the stand, and the play/pause control floated cleanly outside the
+   hardware display under the bottom-right corner. */
+.feel-bar {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+}
 .feel-caption {
+  grid-column: 2;
   position: relative;
   z-index: 0;
-  font-size: 15px;
-  line-height: 1.6;
-  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  color: var(--text-tertiary);
   margin: 0;
   text-align: center;
+  white-space: nowrap;
 }
-.fx .feel-caption {
+.fx .feel-bar {
   transition: opacity 250ms ease;
 }
-.fx .feel.is-zoomed .feel-caption {
+.fx .feel.is-zoomed .feel-bar {
   opacity: 0;
+  pointer-events: none;
 }
-/* The video plays itself while it is on screen, with no native controls; this
-   is the one control left, so motion can always be stopped. */
+/* Floats outside the bezel under the bottom-right corner so the TV display
+   stays 100% unobstructed. */
 .demo-toggle {
-  position: absolute;
-  right: clamp(10px, 1.6vw, 18px);
-  bottom: clamp(10px, 1.6vw, 18px);
+  grid-column: 3;
+  justify-self: end;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   border: 0;
   border-radius: 50%;
-  color: var(--text-primary);
-  background: rgba(40, 40, 44, 0.55);
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.06);
   -webkit-backdrop-filter: blur(14px) saturate(1.4);
   backdrop-filter: blur(14px) saturate(1.4);
-  box-shadow: inset 0 0 0 1px var(--color-white-a22);
+  box-shadow: inset 0 0 0 1px var(--color-white-a10);
   cursor: pointer;
-  transform-origin: 100% 100%;
-  transition: background 160ms ease;
+  transition:
+    background 160ms ease,
+    color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
-/* Always shown, whatever the video is doing, so a viewer whose autoplay was
-   refused (Low Power Mode) can start it. */
 .demo-toggle[hidden] {
   display: none;
 }
 .demo-toggle:hover {
-  background: rgba(60, 60, 66, 0.7);
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 1px var(--color-white-a22);
+}
+.demo-toggle:active {
+  transform: scale(0.94);
 }
 @media (prefers-reduced-transparency: reduce) {
   .demo-toggle {
@@ -936,31 +1000,23 @@ video::-webkit-media-controls-start-playback-button {
 /* A triangle centred by its box looks right-heavy; this puts its visual
    weight, not its bounding box, in the middle of the circle. */
 .demo-toggle .demo-toggle-play {
-  translate: -0.7px 0;
+  translate: 0.7px 0;
 }
 .demo-toggle[data-state="playing"] .demo-toggle-play,
 .demo-toggle:not([data-state="playing"]) .demo-toggle-pause {
   display: none;
 }
-/* Autoplay refused (Low Power Mode, a browser set never to play by itself):
-   until the video first plays, the button is the poster's play button,
-   centred and larger, the same glass. site.js sets .is-start and clears it
-   at the first play, when it becomes the small corner control again. It
-   scales about its own centre, so the scene's counter-scale keeps it
-   centred on the screen. */
+/* Autoplay refused (Low Power Mode, or a browser set never to auto-play):
+   highlight the play button in the bar without covering the TV screen. */
 .demo-toggle.is-start {
-  right: calc(50% - 36px);
-  bottom: calc(50% - 36px);
-  width: 72px;
-  height: 72px;
-  transform-origin: 50% 50%;
+  color: var(--accent-ink);
+  background: var(--accent-face-fill);
+  box-shadow: inset 0 0 0 1px var(--color-white-a22), 0 6px 18px rgba(0, 0, 0, 0.35);
 }
-.demo-toggle.is-start svg {
-  width: 30px;
-  height: 30px;
-}
-.demo-toggle.is-start .demo-toggle-play {
-  translate: -1.2px 0;
+.demo-toggle.is-start:hover {
+  color: var(--accent-ink);
+  background: var(--accent-face-fill);
+  transform: scale(1.04);
 }
 
 /* The scene's geometry, run by the browser from the scroll position itself.
@@ -999,7 +1055,7 @@ video::-webkit-media-controls-start-playback-button {
   @media (prefers-reduced-motion: no-preference) {
     .fx .feel {
       view-timeline: --feel block;
-      view-timeline-inset: 0px;
+      view-timeline-inset: 0px var(--header-h);
     }
     .fx .feel-stage {
       animation:
@@ -1010,39 +1066,21 @@ video::-webkit-media-controls-start-playback-button {
         entry 0% entry 100%,
         contain 0% contain 100%;
     }
-    .fx .demo-toggle {
-      animation:
-        feel-toggle-in linear both,
-        feel-toggle-counter linear both;
-      animation-timeline: --feel, --feel;
-      animation-range:
-        entry 0% entry 100%,
-        contain 0% contain 100%;
-    }
-    .fx .feel-heading {
-      animation: feel-heading-in linear both;
-      animation-timeline: --feel;
-      animation-range: entry 0% entry 60%;
-    }
     @media (max-width: 759px), (max-height: 559px) and (orientation: landscape) {
       .fx .feel-stage {
         animation: feel-stage-rise linear both;
         animation-timeline: view();
         animation-range: entry 0% entry 100%;
       }
-      .fx .demo-toggle,
-      .fx .feel-heading {
-        animation: none;
-      }
     }
   }
 }
 @keyframes feel-stage-in {
   from {
-    opacity: 0.3;
-    translate: 0 60px;
-    rotate: x 22deg;
-    scale: 0.8;
+    opacity: 0.65;
+    translate: 0 28px;
+    rotate: x 12deg;
+    scale: 0.92;
     animation-timing-function: cubic-bezier(0.3333, 1, 0.6667, 1);
   }
   to {
@@ -1054,10 +1092,10 @@ video::-webkit-media-controls-start-playback-button {
 }
 @keyframes feel-stage-rise {
   from {
-    opacity: 0.3;
-    translate: 0 40px;
-    rotate: x 22deg;
-    scale: 0.9;
+    opacity: 0.55;
+    translate: 0 30px;
+    rotate: x 14deg;
+    scale: 0.92;
     animation-timing-function: cubic-bezier(0.3333, 1, 0.6667, 1);
   }
   to {
@@ -1069,7 +1107,7 @@ video::-webkit-media-controls-start-playback-button {
 }
 @keyframes feel-stage-zoom {
   0% {
-    transform: translate(0px, 0px) scale(0.94);
+    transform: translate(0px, 0px) scale(0.96);
     animation-timing-function: cubic-bezier(0.3333, 0, 0.6667, 1);
   }
   12% {
@@ -1084,47 +1122,6 @@ video::-webkit-media-controls-start-playback-button {
   88%,
   100% {
     transform: translate(0px, 0px) scale(1);
-  }
-}
-/* The pause button keeps its size while the TV around it grows in and
-   zooms: the inverse of the stage's scale, in the same two ranges. */
-@keyframes feel-toggle-in {
-  from {
-    scale: 1.25;
-    animation-timing-function: cubic-bezier(0.3333, 1, 0.6667, 1);
-  }
-  to {
-    scale: 1;
-  }
-}
-@keyframes feel-toggle-counter {
-  0% {
-    transform: scale(calc(1 / 0.94));
-    animation-timing-function: cubic-bezier(0.3333, 0, 0.6667, 1);
-  }
-  12% {
-    transform: scale(1);
-    animation-timing-function: cubic-bezier(0.3333, 0, 0.6667, 1);
-  }
-  52%,
-  70% {
-    transform: scale(var(--zoom-inv, 1));
-    animation-timing-function: cubic-bezier(0.3333, 0, 0.6667, 1);
-  }
-  88%,
-  100% {
-    transform: scale(1);
-  }
-}
-@keyframes feel-heading-in {
-  from {
-    opacity: 0;
-    transform: translateY(40px);
-    animation-timing-function: cubic-bezier(0.3333, 1, 0.6667, 1);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0px);
   }
 }
 
@@ -1711,29 +1708,36 @@ video::-webkit-media-controls-start-playback-button {
 }
 /* The store review: a line under the install cards, set at their body size so it
    reads as a note on them rather than as a second lede. */
+.store-notes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: clamp(16px, 2.2vw, 26px);
+  margin-top: clamp(16px, 2.4vh, 26px);
+}
 .store-note {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 18px;
-  margin-top: clamp(20px, 3vh, 32px);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: clamp(18px, 2vw, 24px) clamp(22px, 2.4vw, 30px);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.035);
+  box-shadow: inset 0 0 0 1px var(--hairline);
 }
 .store-pill {
   display: inline-flex;
   align-items: center;
-  min-height: 36px;
-  padding: 0 16px;
+  min-height: 32px;
+  padding: 0 14px;
   border-radius: 999px;
   background: var(--color-white-a10);
   box-shadow: inset 0 0 0 1px var(--color-white-a22);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   white-space: nowrap;
 }
 .store-note p {
-  flex: 1 1 320px;
-  max-width: 68ch;
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1.6;
   color: var(--text-reading);
   margin: 0;
@@ -2176,10 +2180,10 @@ video::-webkit-media-controls-start-playback-button {
    Narrow layout (<760px)
    ========================================================= */
 @media (max-width: 759px) {
-  /* On phones the capsule spans the column: brand at the left, GitHub, Ko-fi
-     and Install at the right, every target 44px. The section links would not
-     fit beside them, and a sideways-scrolling strip of links is exactly the
-     kind of scroller that steals vertical swipes. */
+  /* On phones the capsule stays clean and airy: brand at the left, Install
+     and a circular glass menu button at the right (every target 44px).
+     Tapping Menu opens a frosted-glass sheet with all 5 destinations plus
+     GitHub and Ko-fi, never stealing vertical scroll swipes. */
   :root {
     --header-bar-h: 56px;
     --header-item-h: 44px;
@@ -2188,14 +2192,197 @@ video::-webkit-media-controls-start-playback-button {
     width: 100%;
     padding: 0 6px;
   }
-  .site-nav {
+  .site-nav,
+  .header-bar:has(.header-menu) .header-github,
+  .header-bar:has(.header-menu) .header-kofi {
     display: none;
   }
   .header-actions {
     margin-left: auto;
+    gap: 6px;
   }
   .header-cta {
+    margin-left: 0;
     padding: 0 18px;
+  }
+  .header-menu {
+    display: block;
+    position: static;
+  }
+  .header-menu-btn {
+    list-style: none;
+    display: grid;
+    place-items: center;
+    width: var(--header-item-h);
+    height: var(--header-item-h);
+    border-radius: 50%;
+    background: var(--color-white-a07);
+    box-shadow: inset 0 0 0 1px var(--color-white-a10);
+    color: var(--text-primary);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 200ms ease, box-shadow 200ms ease;
+  }
+  .header-menu-btn::-webkit-details-marker {
+    display: none;
+  }
+  .header-menu[open] > .header-menu-btn {
+    background: var(--selected-fill);
+    box-shadow:
+      inset 0 0 0 1px var(--selected-rim),
+      inset 0 1px 0 var(--selected-sheen);
+  }
+  .header-menu-icon {
+    position: relative;
+    width: 18px;
+    height: 12px;
+    display: block;
+  }
+  .header-menu-icon::before,
+  .header-menu-icon::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 1.75px;
+    border-radius: 2px;
+    background: currentColor;
+    transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), top 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .header-menu-icon::before {
+    top: 2px;
+  }
+  .header-menu-icon::after {
+    top: 8.5px;
+  }
+  .header-menu[open] .header-menu-icon::before {
+    top: 5.25px;
+    transform: rotate(45deg);
+  }
+  .header-menu[open] .header-menu-icon::after {
+    top: 5.25px;
+    transform: rotate(-45deg);
+  }
+  .header-menu-sheet {
+    position: absolute;
+    top: calc(100% + 10px);
+    left: 0;
+    right: 0;
+    z-index: 10;
+    padding: 10px;
+    border-radius: 24px;
+    background: color-mix(in srgb, var(--surface-app) 92%, transparent);
+    -webkit-backdrop-filter: blur(30px) saturate(1.8);
+    backdrop-filter: blur(30px) saturate(1.8);
+    box-shadow:
+      inset 0 0 0 1px var(--color-white-a10),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1),
+      0 24px 60px rgba(0, 0, 0, 0.58);
+    transform-origin: top center;
+    animation: header-sheet-in 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes header-sheet-in {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.98);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .header-menu-sheet {
+      animation: none;
+    }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    .header-menu-sheet {
+      background: var(--surface-app);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+  }
+  .header-menu-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .header-menu-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 52px;
+    padding: 10px 14px;
+    border-radius: 16px;
+    color: var(--text-primary);
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 180ms ease;
+  }
+  .header-menu-link:active,
+  .header-menu-link:hover {
+    background: var(--color-white-a07);
+  }
+  .header-menu-link.is-current {
+    background: var(--selected-fill);
+    box-shadow:
+      inset 0 0 0 1px var(--selected-rim),
+      inset 0 1px 0 var(--selected-sheen);
+  }
+  .header-menu-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .header-menu-title {
+    font-size: 15.5px;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--text-primary);
+  }
+  .header-menu-sub {
+    font-size: 12.5px;
+    line-height: 1.3;
+    color: var(--text-secondary);
+  }
+  .header-menu-chev {
+    flex: none;
+    color: var(--text-tertiary);
+    transition: transform 180ms ease, color 180ms ease;
+  }
+  .header-menu-link.is-current .header-menu-chev {
+    color: #ffd9a6;
+  }
+  .header-menu-footer {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--color-white-a10);
+  }
+  .header-menu-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 14px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: rgba(255, 255, 255, 0.05);
+    box-shadow: inset 0 0 0 1px var(--color-white-a10);
+    -webkit-tap-highlight-color: transparent;
+    transition: color 180ms ease, background-color 180ms ease;
+  }
+  .header-menu-action:hover,
+  .header-menu-action:active {
+    color: var(--text-primary);
+    background: var(--color-white-a10);
   }
   .footer-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -2284,8 +2471,13 @@ video::-webkit-media-controls-start-playback-button {
      column allows and a little more: the bezel runs out into the gutter, to
      12px from the window's edges. A TV this close wants a nearer eye, or its
      tilt as it rises in would barely read. */
-  .fx .feel-stage {
+  .fx .feel-stage,
+  .fx .feel-bar {
     width: calc(100% + 2 * var(--gutter) - 24px);
+  }
+  .demo-toggle {
+    width: 44px;
+    height: 44px;
   }
   .fx .feel-sticky {
     perspective: 1000px;
@@ -2332,10 +2524,17 @@ video::-webkit-media-controls-start-playback-button {
    thumbnail at the wide layout's width and too tall at a phone's: it only has
    to fit under the header, alone on the screen. After the phone rule above,
    which a phone on its side can match as well. */
-/* Under 390px (iPhone SE and mini) the brand, GitHub, Ko-fi and Install do
-   not fit on one capsule, the sub-pages' "<- PlxNative" being the widest:
-   the PLX mark stands for the name, and the link keeps its aria-label. */
+/* Under 390px (iPhone SE and mini) keep the header compact so the PŁYŃ
+   wordmark, GitHub, Ko-fi and Install fit comfortably on one capsule. */
 @media (max-width: 389px) {
+  .brand {
+    padding: 0 10px 0 12px;
+    gap: 6px;
+  }
+  .brand-wordmark {
+    height: 24px;
+    width: 24px;
+  }
   .brand-name {
     display: none;
   }
@@ -2343,9 +2542,11 @@ video::-webkit-media-controls-start-playback-button {
 
 @media (max-height: 559px) and (orientation: landscape) {
   .feel-stage,
-  .fx .feel-stage {
-    width: min(100%, calc((100vh - 100px) * 16 / 9));
-    width: min(100%, calc((100svh - 100px) * 16 / 9));
+  .fx .feel-stage,
+  .feel-bar,
+  .fx .feel-bar {
+    width: min(100%, calc((100vh - 110px) * 16 / 9));
+    width: min(100%, calc((100svh - 110px) * 16 / 9));
   }
 }
 
@@ -2353,7 +2554,7 @@ video::-webkit-media-controls-start-playback-button {
 .hero-version {
   font-size: 14px;
   color: var(--text-tertiary);
-  margin: 10px 0 0;
+  margin: 8px 0 0;
 }
 .hero-version a {
   color: var(--text-secondary);
@@ -3144,6 +3345,19 @@ video::-webkit-media-controls-start-playback-button {
 }
 .notes-stack p {
   margin: 0;
+}
+.notes-stack p a {
+  display: inline;
+  min-height: 0;
+  font-size: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: underline;
+  text-decoration-color: var(--color-white-a22);
+  text-underline-offset: 4px;
+}
+.notes-stack p a:hover {
+  color: var(--text-primary);
 }
 .notes-split .notes-links {
   display: flex;

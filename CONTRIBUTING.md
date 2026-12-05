@@ -2,9 +2,9 @@
 
 ## Issues and discussions
 
-Use the [bug report form](https://github.com/plxnative/plx-native/issues/new?template=bug_report.yml)
-when something breaks. Share feature ideas in [Discussions](https://github.com/plxnative/plx-native/discussions/categories/ideas)
-and setup questions in [Q&A](https://github.com/plxnative/plx-native/discussions/categories/q-a).
+Use the [bug report form](https://github.com/plyn-tv/plyn/issues/new?template=bug_report.yml)
+when something breaks. Share feature ideas in [Discussions](https://github.com/plyn-tv/plyn/discussions/categories/ideas)
+and setup questions in [Q&A](https://github.com/plyn-tv/plyn/discussions/categories/q-a).
 
 When filing an issue as a maintainer, set its GitHub Type in the sidebar or with `gh issue create --type`.
 Use **Bug** for broken behavior, **Feature** for an accepted addition or improvement, and **Task**
@@ -19,7 +19,7 @@ Use labels for areas such as `playback` and `subtitles`, or signals such as `use
 `needs-info`. The [issue-label workflow](.github/workflows/issue-labels.yml) adds approved area
 labels and `user-report`. Use `is:issue type:Bug` or `is:issue type:Feature` in new saved searches.
 
-If the PlxNative support assistant asks for details, reply in the same issue. Share the requested
+If the Płyń support assistant asks for details, reply in the same issue. Share the requested
 diagnostic only, with tokens, addresses and private identifiers removed. The
 [troubleshooting guide](docs/troubleshooting.md#collecting-logs) explains which log to collect.
 
@@ -79,7 +79,7 @@ or corrections.
 
 ## Code and translations
 
-New contributions to PlxNative's own code are offered under GPL-3.0-or-later, without copyright
+New contributions to Płyń's own code are offered under GPL-3.0-or-later, without copyright
 assignment; to `rust-modules/owp/` (`plx_owp`), under Apache-2.0, as `LICENSING.md` says. Retain existing third-party notices and identify external code, its source revision,
 license and modifications. Do not submit code whose redistribution rights you cannot establish.
 

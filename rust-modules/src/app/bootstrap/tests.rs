@@ -265,8 +265,10 @@ fn controlled_discovery(io: &mut HomeIo, runner: &mut StoreRunner, stores: &mut 
     let visible_generation = plx_plex::plex::session::visible_generation();
     let settled = plx_plex::plex::session::peek_settled().is_some();
     let profile_key = plx_plex::plex::session::current_profile_key();
+    let seat = plx_plex::plex::session::current_seat();
     stores.browse_controlled_discover(&plx_data::browse::BrowseRosterInput { tenure: 0,
         keys: &keys, session: &session, visible_generation, settled, profile_key: &profile_key,
+        seat: &seat,
         live_tv_channels: 0,
         live_tv_source: None,
     });
@@ -833,8 +835,10 @@ fn controlled_discovery_replays_refusal_retry_and_success_with_exact_identity() 
         let visible_generation = plx_plex::plex::session::visible_generation();
         let settled = plx_plex::plex::session::peek_settled().is_some();
         let profile_key = plx_plex::plex::session::current_profile_key();
+        let seat = plx_plex::plex::session::current_seat();
         let input = plx_data::browse::BrowseRosterInput { tenure: 0,
             keys: &keys, session: &session, visible_generation, settled, profile_key: &profile_key,
+            seat: &seat,
             live_tv_channels: 0,
         live_tv_source: None,
         };

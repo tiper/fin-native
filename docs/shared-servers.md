@@ -556,13 +556,17 @@ Step 1's registry now has its first real consumer, and deliverable A of the desi
   from, and `BrowseSource` is the granted roster projected out of `plex::server_ids()` — the §3 table's
   verified collision (both servers have a section `1`) is what the address closes. Every fetch goes
   through `client_for(sid)` **captured at the spawn site**; nothing reads `client()` inside a worker.
-- **It grows by APPEND while the roster is stable; grant removal uses the existing whole-store
-  identity reset.** A page landing is blamed on a section INDEX, so compacting the table under an
-  in-flight fetch would splice one library's items into another's store. New sources therefore
-  append, while an exact active-id change supersedes every landing before rebuilding.
-  Two generations now, each with a crisp job: `SECTIONS_GEN` (shape — bumped by an append, what the
-  label caches key on) and `EPOCH` (identity — bumped by `reset` alone, what index-blamed landings
-  gate on, so one source's append cannot discard another's answer).
+- **Frame-0 catalog seeding reconciles live landings; grant removal uses whole-store identity reset.**
+  Returning sessions seed Frame 0 from `CachedServerCatalog`, after which live section discovery
+  runs `BrowseState::reconcile_sections_with` (`append_sections_with` is `test-support`-only).
+  Purely additive landings still append without discarding another source's in-flight fetch; when
+  reconciliation prunes stale seeded rows or a section changes kind, it compacts
+  `sections`/`states`, remaps `left`/`cur`, re-arms surviving `SecHubs`, and bumps `EPOCH` +
+  `query_gen` (`bump_gen()`) so pre-shift index-blamed landings are discarded instead of splicing
+  into shifted indices, while an unchanged landing leaves `SECTIONS_GEN` unbumped. Two
+  generations with distinct jobs: `SECTIONS_GEN` (shape — bumped on seed, mutating reconciliation,
+  or `reset`, what label caches key on) and `EPOCH` (identity — bumped on `reset` and on prune or
+  kind-change reconciliation, what index-blamed landings gate on).
 - **Every source is discovered off the main thread.** Home, Library, Search and Onboard drive the
   same worker/mailbox pump — sections, then the server's own `friendlyName`, then a `size=0` count
   probe per library — with a 10 s per-source backoff. Entering Library only selects a type and view

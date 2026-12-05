@@ -78,6 +78,7 @@ CASES = [
     (FIRE, "the appkit layer crate\\'s source", edit("/repo/rust-modules/appkit/src/player_hud/mod.rs"), ROOT),
     (FIRE, "the screens layer crate\\'s source", edit("/repo/rust-modules/screens/src/home/mod.rs"), ROOT),
     (FIRE, "the shell_sdl layer crate's source", edit("/repo/rust-modules/shell-sdl/src/window.rs"), ROOT),
+    (FIRE, "the owp layer crate's source", edit("/repo/rust-modules/owp/src/party/machine.rs"), ROOT),
     (FIRE, "the webOS platform crate's source (the ARM staticlib's own crate)", edit("/repo/rust-modules/platform-webos/src/port.rs"), ROOT),
     (FIRE, "MultiEdit", edit("/repo/rust-modules/src/app/run.rs", tool="MultiEdit"), ROOT),
     (FIRE, "relative to root", edit("rust-modules/src/route.rs"), ROOT),

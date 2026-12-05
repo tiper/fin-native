@@ -28,7 +28,7 @@ use super::registry::word;
 /// `every_document_prints_only_the_one_contact_address` scans the documents for stray `@`s;
 /// `screens::consent` imports it.
 #[cfg(not(feature = "finnative"))]
-pub const CONTACT_EMAIL: &str = "support@plxnative.com";
+pub const CONTACT_EMAIL: &str = "support@plyn.tv";
 // FinNative: its own contact address, the PlxNative base it names, its policy and their tests.
 #[cfg(feature = "finnative")]
 mod finnative;

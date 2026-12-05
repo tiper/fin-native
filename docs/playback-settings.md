@@ -205,7 +205,7 @@ PMS propagation measurement is still outstanding.
 
 ## Intro and credits skipping
 
-Requested in [discussion #826](https://github.com/plxnative/plx-native/discussions/826).
+Requested in [discussion #826](https://github.com/plyn-tv/plyn/discussions/826).
 
 Playback settings offers **Skip intros** and **Skip credits** separately for a viewer whose
 Plex account feature list grants the corresponding capability. These are per-profile choices:
@@ -236,8 +236,9 @@ decision (2026-11-11):** a seated Plex Home profile that is not the administrato
 profile) has no Plex Pass of its own, so when its own list leaves either grant out, its Home
 administrator's feature list is read as well and what it grants is added; the administrator's
 `pass` therefore covers the household's profiles. Nothing else about the household's account is
-used. A seat with no answer yet, or whose
-latest landed answer lacks the grant, hides the new settings and uses the existing manual controls; a
-stale answer, or a re-read that fails, keeps the last settled grants, so a row never drops away while the
-viewer sits on it. Saved choices remain intact.
+used. A seat with neither stored `marker_grants` nor a live answer yet, or whose latest landed
+answer lacks the grant, hides the new settings and uses the existing manual controls; a returning
+seat starts from its persisted `marker_grants` as soon as it is seated (which immediately initiates a
+fresh plex.tv check), and a stale answer or failed re-read keeps the last settled grants, so a row
+never drops away while the viewer sits on it. Saved choices remain intact.
 No Plex viewing-history write is needed to change these local settings.

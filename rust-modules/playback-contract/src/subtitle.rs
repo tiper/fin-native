@@ -80,7 +80,10 @@ impl IndexedRect {
 /// A decoded display set or a clear instruction; media assigns the stream clock and publishes it.
 pub enum BitmapDisplay {
     Clear,
-    Set { cw: i32, ch: i32, rects: Vec<IndexedRect>, total_rects: usize },
+    /// `shown_ms` is how long after its pts the decoder says the set is shown, when the stream says
+    /// (a VobSub's stop command, a DVB page time-out, a Matroska block duration); `None` when only a
+    /// later CLEAR or set can end it (PGS).
+    Set { cw: i32, ch: i32, rects: Vec<IndexedRect>, total_rects: usize, shown_ms: Option<u32> },
 }
 
 /// The lower codec's owned, bounded container metadata. Each header slot corresponds to the

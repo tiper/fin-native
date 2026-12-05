@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 
 # A diagnosis is chosen from these checked-in questions and safe, documented checks.
-GUIDE = "https://plxnative.com/troubleshooting/"
+GUIDE = "https://plyn.tv/troubleshooting/"
 TOPICS = {
     "tv_model": "What is the exact TV model on the sticker or in **Settings → About This TV**?",
     "platform": "Which TV platform and version are you running? On LG, look in **Settings → About This TV**.",

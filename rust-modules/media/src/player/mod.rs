@@ -2823,24 +2823,39 @@ pub fn push_subtitle_bitmap(
     rects: Vec<SubRect>,
     retention: plx_playback_contract::subtitle::CaptionRetention,
 ) {
+    push_subtitle_bitmap_until(track, start_ns, None, cw, ch, rects, retention);
+}
+
+/// [`push_subtitle_bitmap`] for a set the stream gave its own end (`until_ns`, same clock as
+/// `start_ns`): it stops being shown there even if no CLEAR or later set ever comes.
+pub fn push_subtitle_bitmap_until(
+    track: i32,
+    start_ns: i64,
+    until_ns: Option<i64>,
+    cw: i32,
+    ch: i32,
+    rects: Vec<SubRect>,
+    retention: plx_playback_contract::subtitle::CaptionRetention,
+) {
     let mut v = SHARED.sub_bitmaps.lock().unwrap();
-    push_subtitle_bitmap_locked(&mut v, track, start_ns, cw, ch, rects, retention);
+    push_subtitle_bitmap_locked(&mut v, track, start_ns, until_ns, cw, ch, rects, retention);
 }
 
 /// Publish from a captured demux only while its bitmap store generation still
 /// owns the slot. Reset changes the generation under this same store mutex.
 pub(crate) fn push_subtitle_bitmap_for_generation(
-    generation: u64, track: i32, start_ns: i64, cw: i32, ch: i32, rects: Vec<SubRect>,
+    generation: u64, track: i32, start_ns: i64, until_ns: Option<i64>, cw: i32, ch: i32, rects: Vec<SubRect>,
     retention: plx_playback_contract::subtitle::CaptionRetention,
 ) -> bool {
     let mut v = SHARED.sub_bitmaps.lock().unwrap();
     if SHARED.bitmap_generation.load(std::sync::atomic::Ordering::Acquire) != generation { return false; }
-    push_subtitle_bitmap_locked(&mut v, track, start_ns, cw, ch, rects, retention);
+    push_subtitle_bitmap_locked(&mut v, track, start_ns, until_ns, cw, ch, rects, retention);
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_subtitle_bitmap_locked(
-    v: &mut Vec<SubBitmap>, track: i32, start_ns: i64, cw: i32, ch: i32, rects: Vec<SubRect>,
+    v: &mut Vec<SubBitmap>, track: i32, start_ns: i64, until_ns: Option<i64>, cw: i32, ch: i32, rects: Vec<SubRect>,
     retention: plx_playback_contract::subtitle::CaptionRetention,
 ) {
     if rects.is_empty() {
@@ -2852,11 +2867,13 @@ fn push_subtitle_bitmap_locked(
         }
     }
     let floor = subtitle_floor_ns(retention);
-    v.retain(|c| c.end_ns >= floor);
+    v.retain(|c| c.shown_until() >= floor);
     v.push(SubBitmap {
         track,
         start_ns,
         end_ns: i64::MAX,
+        // an end not after the start would hide the set for good: keep it open instead
+        limit_ns: until_ns.filter(|&u| u > start_ns).unwrap_or(i64::MAX),
         cw,
         ch,
         rects,
@@ -2884,7 +2901,7 @@ fn push_subtitle_bitmap_locked(
     while total > SUB_BITMAP_BUDGET && v.len() > 1 {
         let i = v
             .iter()
-            .position(|c| c.end_ns <= passed)
+            .position(|c| c.shown_until() <= passed)
             .or_else(|| v.iter().rposition(|c| c.track != sel))
             .unwrap_or(v.len() - 1);
         total -= v[i].bytes();
@@ -2922,7 +2939,7 @@ pub fn active_bitmap_key(now_ns: i64) -> Option<i64> {
     let lookup_ns = subtitle_clock_ns(now_ns);
     v.iter()
         .rev()
-        .find(|c| c.track == sel && lookup_ns >= c.start_ns && lookup_ns < c.end_ns)
+        .find(|c| c.track == sel && lookup_ns >= c.start_ns && lookup_ns < c.shown_until())
         .map(|c| c.start_ns)
 }
 /// Fetch (canvas_w, canvas_h, rects) for the selected track's display set with this `start_ns`
@@ -4915,7 +4932,7 @@ mod tests {
     /// A rect whose share of the store's byte budget is about `bytes`, whatever a rect's pixels
     /// cost in the store's representation (measured, not assumed).
     fn rect_of(bytes: usize) -> SubRect {
-        let set = |h| SubBitmap { track: 0, start_ns: 0, end_ns: 0, cw: 0, ch: 0, rects: vec![rect(0, 0, 1024, h)] };
+        let set = |h| SubBitmap { track: 0, start_ns: 0, end_ns: 0, limit_ns: i64::MAX, cw: 0, ch: 0, rects: vec![rect(0, 0, 1024, h)] };
         let per_row = set(2).bytes() - set(1).bytes();
         rect(0, 0, 1024, (bytes / per_row) as i32)
     }
@@ -4943,6 +4960,42 @@ mod tests {
 
         set_subtitle_offset(0);
         sidecar::reset();
+    }
+
+    /// **A set the stream ended itself leaves on time.** A VobSub line (and a DVB page) carries its
+    /// own end and is never followed by a CLEAR: it used to stay on screen until the next line. The
+    /// stream's end now takes it down, a CLEAR or a later set before that still does, and a set
+    /// with no end of its own (PGS) still waits for one.
+    #[test]
+    fn a_set_with_its_own_end_leaves_on_time_without_a_clear() {
+        let _g = plx_base::testlock::serial();
+        SHARED.sub_bitmaps.lock().unwrap().clear();
+        SHARED.desired_sub_idx.store(0, Relaxed);
+        set_subtitle_offset(0);
+        FEED_SHARED.playpos_ns.store(0, Relaxed);
+        let r = caption_retention();
+
+        // shown 1 s .. 3 s, then nothing until the next line at 10 s
+        push_subtitle_bitmap_until(0, SEC, Some(3 * SEC), 720, 480, vec![rect(0, 0, 8, 8)], r);
+        assert_eq!(active_bitmap_key(2 * SEC), Some(SEC));
+        assert_eq!(active_bitmap_key(3 * SEC), None, "gone at its own end, with no CLEAR");
+        assert_eq!(active_bitmap_key(8 * SEC), None, "and stays gone through the silence");
+        push_subtitle_bitmap_until(0, 10 * SEC, Some(12 * SEC), 720, 480, vec![rect(0, 0, 8, 8)], r);
+        assert_eq!(active_bitmap_key(11 * SEC), Some(10 * SEC));
+
+        // a CLEAR before the stream's end still ends it there
+        close_subtitle_bitmap(0, 11 * SEC + SEC / 2);
+        assert_eq!(active_bitmap_key(11 * SEC + SEC / 2), None);
+
+        // ...and a set with no end of its own still waits for the next one
+        push_subtitle_bitmap(0, 20 * SEC, 1920, 1080, vec![rect(0, 0, 8, 8)]);
+        assert_eq!(active_bitmap_key(25 * SEC), Some(20 * SEC));
+
+        // an end that is not after the start leaves the set open rather than hidden
+        push_subtitle_bitmap_until(0, 30 * SEC, Some(30 * SEC), 720, 480, vec![rect(0, 0, 8, 8)], r);
+        assert_eq!(active_bitmap_key(31 * SEC), Some(30 * SEC));
+        SHARED.sub_bitmaps.lock().unwrap().clear();
+        SHARED.desired_sub_idx.store(-1, Relaxed);
     }
 
     /// **A delayed set is still in the store when its moment comes.** The store prunes sets more

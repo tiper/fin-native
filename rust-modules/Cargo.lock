@@ -1075,6 +1075,7 @@ dependencies = [
  "plx_media_codecs",
  "plx_net",
  "plx_os",
+ "plx_owp",
  "plx_play_feed",
  "plx_play_uri",
  "plx_playback_contract",

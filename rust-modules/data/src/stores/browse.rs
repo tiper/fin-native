@@ -192,6 +192,7 @@ impl BrowseStore {
         let session = plx_plex::plex::session::Session::default();
         self.run_with_input(cmd, &BrowseRosterInput { tenure: 0,
             keys, session: &session, visible_generation: 0, settled: false, profile_key: "",
+            seat: &plx_plex::plex::session::Seat::Unseated,
             live_tv_channels: 0,
             live_tv_source: None,
         })
@@ -251,11 +252,13 @@ impl BrowseStore {
     pub fn run_for_test(&mut self, cmd: BrowseCmd) -> bool {
         self.observe_pin_write();
         let session = plx_plex::plex::session::peek();
+        let seat = plx_plex::plex::session::current_seat();
         self.run_with_input(cmd, &BrowseRosterInput { tenure: plx_plex::plex::session::tenure(),
             keys: &ClientKeys::default(), session: &session,
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
+            seat: &seat,
             live_tv_channels: 0,
             live_tv_source: None,
         })
@@ -294,6 +297,7 @@ impl BrowseStore {
     pub fn pump(&mut self) -> super::StoreOutcome {
         self.observe_pin_write();
         let session = plx_plex::plex::session::peek();
+        let seat = plx_plex::plex::session::current_seat();
         let mut keys = ClientKeys::default();
         keys.refill_roster(plx_plex::plex::current_server(), plx_plex::plex::server_roster_gen(),
             plx_plex::plex::server_facts_gen(), plx_plex::plex::server_ids(),
@@ -303,6 +307,7 @@ impl BrowseStore {
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
+            seat: &seat,
             live_tv_channels: 0,
             live_tv_source: None,
         })
@@ -333,6 +338,7 @@ impl BrowseStore {
     pub fn discover_pump(&mut self) -> super::StoreOutcome {
         self.observe_pin_write();
         let session = plx_plex::plex::session::peek();
+        let seat = plx_plex::plex::session::current_seat();
         let mut keys = ClientKeys::default();
         keys.refill_roster(plx_plex::plex::current_server(), plx_plex::plex::server_roster_gen(),
             plx_plex::plex::server_facts_gen(), plx_plex::plex::server_ids(),
@@ -342,6 +348,7 @@ impl BrowseStore {
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
+            seat: &seat,
             live_tv_channels: 0,
             live_tv_source: None,
         })
@@ -370,6 +377,18 @@ impl BrowseStore {
     pub fn capture_directory(&mut self, snapshot: &mut DirectorySnapshot, input: &BrowseRosterInput<'_>) {
         if self.sync_roster(input) { self.bump(); }
         snapshot.capture_from(&mut self.state, input.keys);
+    }
+
+    pub fn export_server_catalog(
+        &self,
+        live_definitive: &[(ServerId, u32)],
+        existing: &[plx_plex::plex::session::CachedServerCatalog],
+    ) -> Option<Vec<plx_plex::plex::session::CachedServerCatalog>> {
+        self.state.export_server_catalog(live_definitive, existing)
+    }
+
+    pub fn catalog_stamp(&self) -> (u32, u32, usize, usize) {
+        self.state.catalog_stamp()
     }
 
     /// Project an already-seeded table without adopting the live roster. The caller supplies
@@ -962,10 +981,12 @@ mod contract_tests {
         );
         let session = plx_plex::plex::session::peek();
         let profile_key = plx_plex::plex::session::current_profile_key();
+        let seat = plx_plex::plex::session::current_seat();
         let input = BrowseRosterInput { tenure: 0,
             keys: &keys, session: &session,
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(), profile_key: &profile_key,
+            seat: &seat,
             live_tv_channels: 0,
             live_tv_source: None,
         };
@@ -1216,11 +1237,13 @@ mod contract_tests {
             plx_plex::plex::client_for, plx_plex::plex::server_facts,
             plx_plex::plex::server_probe_result,
         );
+        let seat = plx_plex::plex::session::current_seat();
         let input = BrowseRosterInput { tenure: 0,
             keys: &keys, session: &plx_plex::plex::session::peek(),
             visible_generation: plx_plex::plex::session::visible_generation(),
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: &plx_plex::plex::session::current_profile_key(),
+            seat: &seat,
             live_tv_channels: 0,
             live_tv_source: None,
         };
@@ -1376,7 +1399,7 @@ mod contract_tests {
         let keys = ClientKeys::default();
         let session = plx_plex::plex::session::Session::default();
         let input = BrowseRosterInput { tenure: 0, keys: &keys, session: &session,
-            visible_generation: 0, settled: false, profile_key: "", live_tv_channels: 0, live_tv_source: None };
+            visible_generation: 0, settled: false, profile_key: "", seat: &plx_plex::plex::session::Seat::Unseated, live_tv_channels: 0, live_tv_source: None };
         let ask = |store: &mut BrowseStore, target, work| store.run_with_input_outcome(
             BrowseCmd::Addressed { target, work }, &input);
         let quiet = CommandOutcome { accepted: true, changed: false };

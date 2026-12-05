@@ -116,7 +116,7 @@
             SubCue::Ass { track, start, end, .. } => assert_eq!((track, start, end), (2, 2_500_000_000, 3_500_000_000)),
             _ => panic!("an ASS cue stays an ASS cue"),
         }
-        match (SubCue::BitmapSet { track: 3, pts: 9_000_000_000, cw: 1920, ch: 1080, rects: Vec::new(), total_rects: 4 })
+        match (SubCue::BitmapSet { track: 3, pts: 9_000_000_000, cw: 1920, ch: 1080, rects: Vec::new(), total_rects: 4, until: None })
             .shifted(by)
         {
             SubCue::BitmapSet { track, pts, cw, ch, total_rects, .. } => {

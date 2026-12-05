@@ -7,7 +7,7 @@
   <profile name="tv" />
   <ui-application appid="plxntizen0" exec="PlxHost.dll" type="dotnet"
                   multiple="false" taskmanage="true" nodisplay="false" launch_mode="single">
-    <label>PlxNative</label>
+    <label>Plyn</label>
     <icon>plxntizen0.png</icon>
   </ui-application>
   <privileges>

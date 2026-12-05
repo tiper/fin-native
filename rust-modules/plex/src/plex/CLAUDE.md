@@ -533,10 +533,11 @@ a dead source is **absent** from Home and states itself in its own library secti
   the token fingerprint while the roster names no owner, the owner
   `user: ""`), and what a profile reads is `stored_effective` = its own value, else the frozen
   top-level key (`Setting::get`, a garbage own value included), else the default. The top-level keys
-  are never copied and never written by a pick (`persist_profile_pref`, for a `Copy` `Setting`, and `persist_profile_hud`, for the HUD package id string,
-  are the only writers and share `persist_profile_with`; they
-  refuse without a seat, across a tenure or credential change and with an empty stamp, and prune
-  records of other accounts). A same-owner re-sign-in keeps the records; an older build's token
+  are never copied and never written by a pick (`persist_profile_pref`, for a `Copy` `Setting`,
+  `persist_profile_hud`, for the HUD package id string, `persist_profile_grants`, for the last
+  plex.tv marker grant capability, and `persist_profile_server_catalog`, for the Frame-0 server
+  catalog hint cache, share `persist_profile_with`; they refuse without a seat, across a tenure or
+  credential change and with an empty stamp, and prune records of other accounts). A same-owner re-sign-in keeps the records; an older build's token
   stamp is adopted once while that token is still the session's. A known different owner drops the
   list at that re-sign-in. An unnamed roster leaves it. `profile_prefs` is account-bound (`ACCOUNT_BOUND_PREFERENCES`, so
   sign-out drops it and the legacy keys stay). Who is seated is `session::Seat`
@@ -679,9 +680,10 @@ a dead source is **absent** from Home and states itself in its own library secti
   write onto an ABSENT record, a sign-in or a legacy import, is measured against the fresh state the
   helper starts from; the sealed credentials are sized as the helper will seal them, `Seal`: ACL-only,
   keymanager, or whichever of the two is larger when a fallback is permitted) and, if it
-  would not fit, sheds from the payload `track_memory`, then `subtitle_offsets`, then `version_choices`, then
+  would not fit, sheds from the payload `server_catalog` (a regenerable Frame-0 hint cache inside
+  `profile_prefs`), then `track_memory`, then `subtitle_offsets`, then `version_choices`, then
   `library_sorts` (`prefs::shed_memory`; the same oldest-from-the-largest-record rule as the
-  household budget), only as far as it needs, and logs `prefs: evicted <n> <list> entries to fit
+  household budget for the four memory lists), only as far as it needs, and logs `prefs: evicted <n> <list> entries to fit
   the 256 KiB document`. The live session keeps what the payload lost until the next load. It never
   refuses a write: with nothing sheddable left the os layer still does, as before. The file backend
   has no cap and no guard. A stored document already AT the cap leaves no room for the strict tier's

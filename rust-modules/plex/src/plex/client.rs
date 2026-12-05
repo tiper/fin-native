@@ -112,7 +112,7 @@ pub struct Client {
     // What "fixed" was actually protecting is stability ACROSS RUNS, and the persisted UUID gives
     // that too, per install rather than per binary.
     pub(super) client_id: String, // X-Plex-Client-Identifier — stable device id (NEVER per-item)
-    pub(super) product: String,   // "PlxNative"
+    pub(super) product: String,   // "Plyn"
     pub(super) version: String,   // "0.1.0"
     // Token generation, PER SERVER. Bumped by `set_token`; read by caches keyed on a path that
     // bakes the token in (`app::adapters::poster::built_key`'s memo). This used to be a process-global
@@ -124,15 +124,18 @@ pub struct Client {
     // when `client()` starts answering with a different server.
     token_gen: AtomicU32,
     /// **Grant epoch**: which IDENTITY the token speaks for, as opposed to which token string it
-    /// is. Moves only when a token is revoked (blanked) or admitted after a revocation — the two
-    /// edges every change of who is asking passes through, because the registry blanks a slot's
-    /// token before a profile switch, a sign-out or a withdrawn plaintext grant re-keys it
-    /// (`servers::revoke_for_profile_switch`, `revoke_all`, `regrade_credentials`). A live token
-    /// replaced in place by another live one is the same identity's credential refreshed —
-    /// discovery re-registering a stored server under plex.tv's current grant — and keeps it.
-    /// Read by caches of what a server SERVED rather than of a request string (resident poster
-    /// art, `app::adapters::poster::lookup`), which must drop on a new identity and survive a
-    /// refresh. Seeded from the same sequence as `token_gen`, so a new `Client` never shares one.
+    /// is. A new [`Client`] draws a fresh epoch from `next_gen()`, except that an active
+    /// live-to-live same-server re-point in [`super::servers::register_lazy`] carries the
+    /// superseded client's `grant_epoch` across the replacement (while `instance_gen` and
+    /// `token_gen` advance). Otherwise it moves only when a token is revoked (blanked) or
+    /// admitted after a revocation — the edges every change of who is asking passes through,
+    /// because the registry blanks a slot's token before a profile switch, a sign-out, a foreign
+    /// retoken, or a withdrawn plaintext grant re-keys it (`servers::revoke_for_profile_switch`,
+    /// `revoke_all`, `revoke_before_foreign_retoken`, `regrade_credentials`), and an
+    /// `InsecureOnly` re-point starts a fresh tokenless client. A live token replaced in place by
+    /// another live one is the same identity's credential refreshed and keeps it. Read by caches of
+    /// what a server SERVED (`app::adapters::poster::lookup`, `collections_probe` paired with
+    /// `instance_gen`, and `LiveTvState`).
     grant_epoch: AtomicU32,
     /// The credential the registration NAMED for this server, whether the slot holds it or
     /// withholds it for want of a plaintext grant ([`Client::set_token_named`]).
@@ -290,6 +293,14 @@ impl Client {
     /// a bare client stays as it was.
     pub(super) fn with_resolve_pin(mut self, pin: Option<super::origin::ResolvePin>) -> Client {
         self.resolve_pin = pin;
+        self
+    }
+
+    /// Carry the superseded client's [`Client::grant_epoch`] across an active live-to-live
+    /// same-server re-point in [`super::servers::register_lazy`]. `instance_gen` and `token_gen`
+    /// still advance so object- and token-keyed caches distinguish the replacement client.
+    pub(super) fn with_grant_epoch(mut self, grant_epoch: u32) -> Client {
+        self.grant_epoch = AtomicU32::new(grant_epoch);
         self
     }
 
@@ -1172,7 +1183,7 @@ mod tests {
             socket.set_read_timeout(Some(CLIENT_WAIT)).unwrap();
             let headers: Vec<_> = BufReader::new(&socket).lines().map(Result::unwrap)
                 .skip(1).take_while(|line| !line.is_empty()).collect();
-            let identified = ["X-Plex-Product: PlxNative", "X-Plex-Platform: webOS",
+            let identified = ["X-Plex-Product: Plyn", "X-Plex-Platform: webOS",
                 "X-Plex-Client-Identifier: cid"].iter().all(|h| headers.iter().any(|line| line == h));
             let mut media = vec![serde_json::json!({"videoResolution": "1080"})];
             if identified {

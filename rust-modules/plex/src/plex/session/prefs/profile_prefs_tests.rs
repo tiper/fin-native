@@ -70,6 +70,10 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         detail_autoplay: Some(DetailAutoplay::ThemeMusic),
         hud_end_time: Some(false),
         hud_selection: Some("com.example.hud".into()),
+        // A capability plex.tv granted, not a setting: it has no row and no legacy fallback, so it stays absent here.
+        marker_grants: None,
+        // Per-profile server catalog hint: capability/structure seed, not a setting with a legacy fallback.
+        server_catalog: Vec::new(),
     };
     let fields: BTreeSet<String> = serde_json::to_value(&full).unwrap().as_object().unwrap().keys().cloned().collect();
     let rows: BTreeSet<String> = DESCRIPTORS
@@ -663,4 +667,217 @@ fn detail_autoplay_migrates_legacy_trailer_autoplay_per_profile_and_install() {
     assert_eq!(stored_effective::<DetailAutoplayPref>(&mixed, &sibling), DetailAutoplay::Trailers);
     assert!(put_own::<DetailAutoplayPref>(&mut mixed.prefs.profile_prefs, "kid", STAMP, DetailAutoplay::ThemeMusic));
     assert_eq!(own_prefs(&mixed.prefs.profile_prefs, "kid", STAMP).and_then(|p| p.trailer_autoplay), Some(false));
+}
+
+// ---- the plex.tv grants a profile was last given ----------------------------------------------
+
+/// What plex.tv granted is kept per profile under the account stamp, so the first frame of Settings > Playback after a
+/// restart lists the skip rows without waiting for a read.
+#[test]
+fn marker_grants_are_kept_per_profile_and_per_account() {
+    use crate::plex::account::MarkerAccess;
+    let both = MarkerAccess { intro: true, credits: true };
+    let intro = MarkerAccess { intro: true, credits: false };
+    let mut records = Vec::new();
+    assert!(!put_own_grants(&mut records, "kid", "", both), "an empty stamp can be read back by nothing");
+    assert!(put_own_grants(&mut records, "kid", "acct", both));
+    assert!(!put_own_grants(&mut records, "kid", "acct", both), "the same answer is not a change");
+    assert!(put_own_grants(&mut records, "", "acct", intro), "the owner's record is its own");
+    assert_eq!(own_prefs(&records, "kid", "acct").and_then(|p| p.marker_grants), Some(both));
+    assert_eq!(own_prefs(&records, "", "acct").and_then(|p| p.marker_grants), Some(intro));
+    assert_eq!(own_prefs(&records, "kid", "other").and_then(|p| p.marker_grants), None, "another account reads nothing");
+    assert!(put_own_grants(&mut records, "kid", "acct", MarkerAccess::default()), "a definitive 'no' is a value, and replaces a 'yes'");
+    assert_eq!(own_prefs(&records, "kid", "acct").and_then(|p| p.marker_grants), Some(MarkerAccess::default()));
+    assert!(put_own_grants(&mut records, "kid", "next", both));
+    assert!(records.iter().all(|r| r.account == "next"), "a sign-in under another account prunes the previous one's records");
+}
+
+#[test]
+fn a_garbage_marker_grants_value_reads_as_never_answered() {
+    let record: ProfilePrefs = serde_json::from_str(r#"{"marker_grants":"yes","subtitle_size":"large"}"#).unwrap();
+    assert_eq!(record.marker_grants, None);
+    assert_eq!(record.subtitle_size, Some(SubtitleSize::Large));
+}
+
+// ---- the per-profile cached server catalog (Frame-0 structure & Live TV presence seed) --------
+
+#[test]
+fn server_catalog_is_kept_per_profile_and_per_account_and_cleared_on_sign_out() {
+    let _g = plx_base::testlock::serial();
+    let _session = TempSession::new("server-catalog");
+    let stamp = _session.seated("", "account-token");
+
+    let cat_owner = vec![CachedServerCatalog {
+        machine_id: "m1".into(),
+        sections: vec![
+            CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() },
+            CachedSection { key: 2, title: "TV Shows".into(), kind: "show".into() },
+        ],
+        live_tv_channels: Some(12),
+    }];
+    let cat_kid = vec![CachedServerCatalog {
+        machine_id: "m1".into(),
+        sections: vec![CachedSection { key: 3, title: "Kids".into(), kind: "movie".into() }],
+        live_tv_channels: Some(0),
+    }];
+
+    // Pure helpers: empty stamp refused, identical write is a no-op, distinct profiles stay apart, account change prunes.
+    let mut records = Vec::new();
+    assert!(!put_own_server_catalog(&mut records, "", "", cat_owner.clone()));
+    assert!(put_own_server_catalog(&mut records, "", "acct", cat_owner.clone()));
+    assert!(!put_own_server_catalog(&mut records, "", "acct", cat_owner.clone()), "identical catalog is no-op");
+    assert!(put_own_server_catalog(&mut records, "kid", "acct", cat_kid.clone()));
+    assert_eq!(own_prefs(&records, "", "acct").map(|p| p.server_catalog.as_slice()), Some(cat_owner.as_slice()));
+    assert_eq!(own_prefs(&records, "kid", "acct").map(|p| p.server_catalog.as_slice()), Some(cat_kid.as_slice()));
+    assert_eq!(own_prefs(&records, "", "other"), None);
+
+    // Updating channel count or removing a server replaces the previous catalog cleanly.
+    let updated = vec![CachedServerCatalog {
+        machine_id: "m1".into(),
+        sections: vec![CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() }],
+        live_tv_channels: Some(0),
+    }];
+    assert!(put_own_server_catalog(&mut records, "", "acct", updated.clone()));
+    assert_eq!(own_prefs(&records, "", "acct").map(|p| p.server_catalog.as_slice()), Some(updated.as_slice()));
+    assert!(put_own_server_catalog(&mut records, "", "next", cat_owner.clone()));
+    assert!(records.iter().all(|r| r.account == "next"), "new account stamp prunes previous account records");
+
+    // Durable persistence through ProfileWrite + stored_server_catalog + sign-out clear.
+    let w_owner = ProfileWrite::capture().expect("owner seated");
+    assert!(persist_profile_server_catalog(&w_owner, cat_owner.clone()));
+    _session.seated("kid", "account-token");
+    let w_kid = ProfileWrite::capture().expect("kid seated");
+    assert!(persist_profile_server_catalog(&w_kid, cat_kid.clone()));
+
+    let session = crate::plex::session::load();
+    let owner_seat = Seat::Seated { user: String::new(), stamp: stamp.clone() };
+    let kid_seat = Seat::Seated { user: "kid".into(), stamp: stamp.clone() };
+    let other_seat = Seat::Seated { user: String::new(), stamp: OTHER_STAMP.into() };
+    assert_eq!(stored_server_catalog(&session, &owner_seat), cat_owner.as_slice());
+    assert_eq!(stored_server_catalog(&session, &kid_seat), cat_kid.as_slice());
+    assert_eq!(stored_server_catalog(&session, &other_seat), &[]);
+    assert_eq!(stored_server_catalog(&session, &Seat::Unseated), &[]);
+
+    let _ = crate::plex::session::clear();
+    let cleared = crate::plex::session::load();
+    assert!(cleared.prefs.profile_prefs.is_empty(), "sign-out wipes profile_prefs including server_catalog");
+    assert_eq!(stored_server_catalog(&cleared, &owner_seat), &[]);
+}
+
+#[test]
+fn corrupt_server_catalog_falls_back_to_empty_without_losing_other_prefs() {
+    let record: ProfilePrefs = serde_json::from_str(r#"{"server_catalog":"garbage","subtitle_size":"large"}"#).unwrap();
+    assert!(record.server_catalog.is_empty());
+    assert_eq!(record.subtitle_size, Some(SubtitleSize::Large));
+
+    let partial: ProfilePrefs = serde_json::from_str(
+        r#"{"server_catalog":[
+            {"machine_id":"m1","sections":[
+                {"key":1,"title":"Movies","kind":"movie"},
+                {"key":2,"title":"","kind":"movie"},
+                {"key":3,"title":"Bad","kind":"photo"},
+                {"key":1,"title":"Dup","kind":"movie"}
+            ],"live_tv_channels":12},
+            {"machine_id":"","sections":[{"key":4,"title":"Orphan","kind":"show"}]},
+            {"machine_id":"m1","sections":[{"key":5,"title":"DupServer","kind":"show"}]},
+            "bad_item"
+        ]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        partial.server_catalog,
+        vec![CachedServerCatalog {
+            machine_id: "m1".into(),
+            sections: vec![CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() }],
+            live_tv_channels: Some(12),
+        }]
+    );
+}
+
+#[test]
+fn server_catalog_enforces_bounds_truncates_utf8_and_sheds_first_under_db8_cap() {
+    use crate::plex::account::MarkerAccess;
+
+    // Exceeds SERVER_CATALOG_MAX_SERVERS, SERVER_CATALOG_MAX_SECTIONS, string bounds, and SERVER_CATALOG_MAX_BYTES.
+    let long_title = format!("🎬 {}", "Ж".repeat(70));
+    let long_machine = format!("srv-{}", "ä".repeat(90));
+    let huge: Vec<CachedServerCatalog> = (0..(SERVER_CATALOG_MAX_SERVERS + 4))
+        .map(|srv| CachedServerCatalog {
+            machine_id: if srv == 0 { long_machine.clone() } else { format!("m-{srv:02}-{}", "x".repeat(40)) },
+            sections: (1..=(SERVER_CATALOG_MAX_SECTIONS + 6) as i64)
+                .map(|key| CachedSection {
+                    key,
+                    title: if srv == 0 && key == 1 {
+                        long_title.clone()
+                    } else {
+                        format!("Library {srv}-{key} {}", "Z".repeat(40))
+                    },
+                    kind: "movie".into(),
+                })
+                .collect(),
+            live_tv_channels: Some(25),
+        })
+        .collect();
+
+    let mut records = Vec::new();
+    assert!(put_own_server_catalog(&mut records, "kid", STAMP, huge));
+    let stored = own_prefs(&records, "kid", STAMP).expect("stored record");
+    assert!(stored.server_catalog.len() <= SERVER_CATALOG_MAX_SERVERS);
+    assert!(stored.server_catalog.iter().all(|s| s.sections.len() <= SERVER_CATALOG_MAX_SECTIONS));
+    assert!(stored.server_catalog[0].machine_id.len() <= SERVER_CATALOG_MACHINE_MAX_BYTES);
+    assert!(stored.server_catalog[0].sections[0].title.len() <= SERVER_CATALOG_TITLE_MAX_BYTES);
+    let logical_bytes = super::logical(&stored.server_catalog);
+    assert!(
+        logical_bytes <= SERVER_CATALOG_MAX_BYTES,
+        "normalized server_catalog must stay within byte budget ({logical_bytes} <= {SERVER_CATALOG_MAX_BYTES})"
+    );
+
+    // Build preferences containing both `profile_prefs` (user picks + grants + server_catalog)
+    // and `track_memory`, then verify `shed_memory` sheds `server_catalog` first without touching
+    // `track_memory`, user settings, or `marker_grants`, and prunes records left empty.
+    let small_cat = |name: &str| CachedServerCatalog {
+        machine_id: name.into(),
+        sections: vec![CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() }],
+        live_tv_channels: Some(12),
+    };
+    let mut shed_records = Vec::new();
+    assert!(put_own::<SubtitleSizePref>(&mut shed_records, "owner", STAMP, SubtitleSize::Large));
+    assert!(put_own_grants(&mut shed_records, "owner", STAMP, MarkerAccess { intro: true, credits: true }));
+    assert!(put_own_server_catalog(&mut shed_records, "owner", STAMP, vec![small_cat("m1")]));
+    assert!(put_own_server_catalog(
+        &mut shed_records,
+        "cache_only",
+        STAMP,
+        vec![small_cat("m1"), small_cat("m2")],
+    ));
+    let mut prefs_val = json!({
+        "profile_prefs": shed_records,
+        "track_memory": [{
+            "user": "owner",
+            "account": STAMP,
+            "items": [{ "rating_key": "1", "updated_at_s": 1, "audio": { "lang": "eng" } }]
+        }]
+    });
+    let shed = super::shed_memory(&mut prefs_val, |freed| freed < 280);
+    assert!(
+        shed.iter().any(|(name, count)| *name == "server_catalog" && *count == 3),
+        "all three server_catalog entries must shed first before touching track_memory: {shed:?}"
+    );
+    assert!(
+        !shed.iter().any(|(name, _)| *name == "track_memory"),
+        "track_memory must remain untouched while server_catalog satisfies eviction: {shed:?}"
+    );
+    let remaining: Vec<ProfilePrefsRecord> =
+        serde_json::from_value(prefs_val["profile_prefs"].clone()).unwrap();
+    let owner = own_prefs(&remaining, "owner", STAMP).expect("owner record kept");
+    assert_eq!(owner.subtitle_size, Some(SubtitleSize::Large));
+    assert_eq!(owner.marker_grants, Some(MarkerAccess { intro: true, credits: true }));
+    assert!(
+        own_prefs(&remaining, "cache_only", STAMP).is_none(),
+        "record with only evicted server_catalog entries must be pruned"
+    );
+
+    let mut unreadable = json!({ "profile_prefs": "corrupt" });
+    assert!(super::shed_memory(&mut unreadable, |freed| freed < 100).is_empty());
+    assert_eq!(unreadable["profile_prefs"], json!("corrupt"));
 }

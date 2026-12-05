@@ -11,7 +11,7 @@
   "library_order.state_dropped": "{title} és ara {home} a l’Inici i {header} a la capçalera de {kind}.",
   "library_order.state_confirm": "Prem OK una altra vegada per tornar les teves biblioteques preferides a l’ordre dels servidors. Qualsevol altre botó conserva el teu ordre.",
   "library_order.state_reset_done": "Les teves biblioteques preferides han tornat a l’ordre en què les llisten els servidors.",
-  "library_order.state_unsaved": "No s’ha pogut desar aquest ordre; s’aplica fins que es reiniciï PlxNative.",
+  "library_order.state_unsaved": "No s’ha pogut desar aquest ordre; s’aplica fins que es reiniciï Plyn.",
   "library_order.preview_caption": "{kind} · Capçalera de Biblioteca",
   "library_order.preview_more": "Les biblioteques que no hi caben van darrere de ….",
   "library_order.state_idle_livetv": "Prem OK per moure {title} amunt o avall. L’Inici mostra els teus canals recents en aquest ordre.",

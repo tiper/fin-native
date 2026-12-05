@@ -56,8 +56,11 @@ mod track_memory_document_tests;
 #[cfg(test)]
 mod track_memory_tests;
 pub use profile_prefs::{
-    effective, effective_hud, own_prefs, persist_profile_hud, persist_profile_pref, put_own_hud, stored_effective_hud, put_own, stored_effective, ProfilePrefs, ProfilePrefsPref,
-    ProfilePrefsRecord, ProfileSetting, ProfileWrite,
+    effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud,
+    persist_profile_pref, persist_profile_server_catalog, put_own, put_own_grants, put_own_hud,
+    put_own_server_catalog, stored_effective, stored_effective_hud, stored_marker_grants,
+    stored_server_catalog, CachedSection, CachedServerCatalog, ProfilePrefs, ProfilePrefsPref,
+    ProfilePrefsRecord, ProfileSetting, ProfileWrite, SERVER_CATALOG_TITLE_MAX_BYTES,
 };
 pub use recent_channels::{RecentChannelEntry, RecentChannelsPref, MAX_RECENT};
 pub use track_memory::{
@@ -1348,11 +1351,12 @@ pub(super) fn evict_by_rule<R: EvictionRecord>(
 ///
 /// `still_over(freed)` is asked before every step with the logical bytes this call has taken out of
 /// `preferences` so far, and the call stops as soon as it says no. Returns the lists that lost
-/// entries and how many each lost. The lists it sheds are `track_memory`, `subtitle_offsets`,
-/// `version_choices` and `library_sorts`, in that order; `recent_channels` is NOT shed (its own cap,
-/// [`MAX_RECENT`] per profile, bounds it). A list that empties leaves the payload (each skips
-/// itself while empty), and a payload that does not hold a list as its typed form leaves it
-/// alone: shedding is for data this build wrote, never a reason to rewrite what it cannot read.
+/// entries and how many each lost. The lists it sheds are `server_catalog` (inside `profile_prefs`,
+/// a regenerable Frame-0 hint cache), `track_memory`, `subtitle_offsets`, `version_choices` and
+/// `library_sorts`, in that order; `recent_channels` is NOT shed (its own cap, [`MAX_RECENT`] per
+/// profile, bounds it). A list that empties leaves the payload (each skips itself while empty), and
+/// a payload that does not hold a list as its typed form leaves it alone: shedding is for data this
+/// build wrote, never a reason to rewrite what it cannot read.
 pub(super) fn shed_memory(
     preferences: &mut serde_json::Value,
     mut still_over: impl FnMut(usize) -> bool,
@@ -1366,6 +1370,7 @@ pub(super) fn shed_memory(
             shed.push((name, evicted));
         }
     };
+    note("server_catalog", shed_server_catalog(object, freed_total.get(), &mut still_over));
     note("track_memory", shed_list::<ProfileList<TrackMemoryEntry>>(object, "track_memory", freed_total.get(), &mut still_over));
     note(
         "subtitle_offsets",
@@ -1377,6 +1382,58 @@ pub(super) fn shed_memory(
     );
     note("library_sorts", shed_list::<super::LibraryViews>(object, "library_sorts", freed_total.get(), &mut still_over));
     shed
+}
+
+/// Evict cached Frame-0 `server_catalog` entries from `profile_prefs` records (largest catalog
+/// first), preserving each profile's user settings and `marker_grants`.
+fn shed_server_catalog(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    freed_before: usize,
+    still_over: &mut impl FnMut(usize) -> bool,
+) -> (usize, usize) {
+    let Some(raw) = object.get("profile_prefs") else {
+        return (0, 0);
+    };
+    let Ok(mut records) = serde_json::from_value::<Vec<ProfilePrefsRecord>>(raw.clone()) else {
+        return (0, 0);
+    };
+    if records.iter().all(|r| r.prefs.server_catalog.is_empty()) {
+        return (0, 0);
+    }
+    let before = logical(&records);
+    let mut evicted = 0usize;
+    let mut freed = 0usize;
+    while still_over(freed_before + freed) {
+        let victim = records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !r.prefs.server_catalog.is_empty())
+            .max_by_key(|(idx, r)| {
+                (
+                    r.prefs.server_catalog.len(),
+                    logical(&r.prefs.server_catalog),
+                    usize::MAX - *idx,
+                )
+            })
+            .map(|(idx, _)| idx);
+        let Some(at) = victim else { break };
+        records[at].prefs.server_catalog.pop();
+        records.prune_empty();
+        freed = if records.is_empty() {
+            before
+        } else {
+            before.saturating_sub(logical(&records))
+        };
+        evicted += 1;
+    }
+    if evicted > 0 {
+        if records.is_empty() {
+            object.remove("profile_prefs");
+        } else if let Ok(value) = serde_json::to_value(&records) {
+            object.insert("profile_prefs".to_string(), value);
+        }
+    }
+    (evicted, freed)
 }
 
 /// One list of the payload, brought back through its typed form `R`, shed by [`evict_by_rule`] and

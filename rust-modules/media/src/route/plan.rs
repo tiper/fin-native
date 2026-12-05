@@ -1458,6 +1458,10 @@ pub struct ResolveEnv {
     pub backends: plx_playback_contract::BackendSet,
     /// The same boot-captured URI IO port used to configure its physical executor.
     pub uri_preflight_port: Option<super::uri_preflight::ResolvePort>,
+    /// The typed effect that measures a Part's throughput (`route::link_probe`), carried from the
+    /// session. `None` = nothing can measure here: the side reader's admission falls back to the
+    /// conservative unmeasured Part ceiling.
+    pub side_link_port: Option<super::link_probe::SideLinkPort>,
     pub uri_offers: super::uri_preflight::UriOfferEligibility,
     /// An exact Feed Original may win before a compatible PMS URI. Captured from the
     /// current finite catalog, including its explicit reopen/rollback exception.
@@ -1747,6 +1751,11 @@ pub struct Plan {
     pub src_measure: (i64, i64, i64),
     /// Whole-file wire rate used by Auto's runtime Original watchdog (video + audio).
     pub transport_kbps: i64,
+    /// The link this resolve MEASURED its Part over (kbps), or `None` where it did not measure (a
+    /// route the reader cannot serve, a preview, a refused or failed probe). Installed as
+    /// `PlaybackSession::cur_side_link_kbps`, which is what a subtitle picked mid-film is admitted
+    /// against — measuring once per plan keeps the live pick free of network IO.
+    pub side_link_kbps: Option<i64>,
     /// `video_direct_plays` for this source — see [`Session::cur_source_decodable`].
     ///
     /// **`bool::default()` is the wrong default and it is not a style point.** `false` is the
@@ -2540,20 +2549,55 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 .filter(|&v| v > 0)
                 .unwrap_or(src_kbps);
             // **Does the app draw the picked EMBEDDED subtitle itself, beside a remux?** On a local link
-            // with a known, moderate Part bitrate the side reader (`plx_play_feed::side_reader`) reads the track from
-            // the film's own Part, so the server neither burns it nor needs a different audio track for
-            // it: the intended track is kept, the route is the plain (or enhanced) remux and the wire says
-            // `subtitles=none`. The cold-start twin of `decision::side_reader_admitted`. A declared Dolby
-            // Vision source stays on the stand-in/burn path: the stand-in direct play keeps its DV.
+            // with a real Part to read the side reader (`plx_play_feed::side_reader`) reads the track
+            // from the film's own Part, so the server neither burns it nor needs a different audio
+            // track: the intended track is kept, the route is the plain (or enhanced) remux and the
+            // wire says `subtitles=none`. The cold-start twin of `decision::side_reader_admitted`.
+            // A declared Dolby Vision source stays on the stand-in/burn path: the stand-in direct
+            // play keeps its DV.
+            //
+            // Whether the link can carry the duplicate read is MEASURED here, once per plan, rather
+            // than assumed from the Part's size: the reader parks `WINDOW_NS` ahead of the playhead,
+            // so it costs about the film's own rate on top of the film. Only a route the reader can
+            // serve is worth measuring — a subtitle can be picked long after this plan lands, and the
+            // session carries the rate so that pick pays no network IO of its own.
+            let local_link = client.link() == Some(plx_plex::plex::probe::Location::Local);
+            let dv_declared = dv_decision.presentation.declared().is_some();
+            let side_shape = side_reader_shape(
+                video_dp, copy_blocked, part, playback_quality, dv_declared, local_link,
+            );
+            let selected_audio_can_enhance = audio_sel.as_ref().is_some_and(|(_, _, id)| {
+                *id > 0 && tracks.iter().find(|t| t.id == *id).is_some_and(|t| t.can_normalize_loudness)
+            });
+            let remux_prospect = !copy_blocked
+                && (audio_sel.is_none()
+                    || !part_is_streamable(part)
+                    || env.direct_play_mode == DirectPlayMode::Disabled
+                    || (env.audio_enhancements.any()
+                        && env.pass == plx_plex::plex::serverinfo::Subscription::Yes
+                        && selected_audio_can_enhance));
+            let side_probe_eligible = side_shape
+                && remux_prospect
+                && !env.preview
+                && part.starts_with('/')
+                && source_transport_kbps > 0;
+            let side_link_kbps = side_probe_eligible
+                .then(|| {
+                    let url = client.direct_play_url(part, &session).to_url();
+                    env.side_link_port.as_ref().and_then(|port| port.measure_kbps(&url))
+                })
+                .flatten();
+            plan.side_link_kbps = side_link_kbps;
             let side_draws = side_reader_draws(
                 sub_pick.is_some_and(|(_, ord)| ord >= 0),
                 video_dp,
                 copy_blocked,
                 part,
                 playback_quality,
-                dv_decision.presentation.declared().is_some(),
-                client.link() == Some(plx_plex::plex::probe::Location::Local),
+                dv_declared,
+                local_link,
                 source_transport_kbps,
+                side_link_kbps,
             );
             // **A sidecar the app will draw itself** over a remux (the landing's `restore_selection`): the
             // one the server has selected, or the one the profile's memory chose (`memory_sidecar`; the
@@ -2765,11 +2809,29 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 plan.original_declined = Some(why);
                 crate::player::log(&format!("original: no candidate ({})", why.log_name()));
             }
+            // A re-resolve carrying a track the app was drawing re-asks the admission the live route asks
+            // (`decision::side_subs_allowed_for`) with THIS plan's shape, link, Part and bitrate: an
+            // embedded track only stays drawn where the reader is admitted (including the DV refusal in
+            // `side_shape`), a sidecar (negative ordinal) anywhere. Decided before the enhancement route
+            // so a rejected carried embedded track classifies as `SubtitleEffect::Embedded` (forcing a
+            // burn) rather than `SubtitleEffect::Sidecar` (taking a copy remux that would drop it).
+            let carried_draw = env.sub_sid > 0
+                && env.sub_drawn.is_some_and(|ord| {
+                    ord < 0
+                        || (side_shape
+                            && super::decision::side_reader_inputs_admit(
+                                local_link,
+                                part,
+                                source_transport_kbps,
+                                side_link_kbps,
+                            ))
+                });
             // Issue #266: the audio enhancement decorates the Original route only (I5), so it is judged
             // against the candidate captured above — its DV facts (I7), its carried track, and the family
-            // it would play as. `env.sub_sid` is an already-active burn, which reads as Embedded too.
+            // it would play as. `env.sub_sid` is an already-active burn (or a carried embedded track the
+            // reader cannot draw on this plan), which reads as Embedded too.
             let subtitle_effect = if env.sub_sid > 0 {
-                if env.sub_drawn.is_some() { SubtitleEffect::Sidecar } else { SubtitleEffect::Embedded }
+                if carried_draw { SubtitleEffect::Sidecar } else { SubtitleEffect::Embedded }
             } else if side_draws || plan.memory_sidecar.is_some() {
                 SubtitleEffect::Sidecar
             } else {
@@ -3018,23 +3080,16 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             }
             plan.contract.audio = audio;
             // A forced burn is never a copy: the flavour that would otherwise have been the plain remux
-            // above becomes the real re-encode below, carrying the picked subtitle's id.
-            let remux = remux && !force_burn && !burn_for_audio;
+            // above becomes the real re-encode below, carrying the picked subtitle's id. A carried
+            // embedded subtitle the app was drawing (`env.sub_drawn` set) that this plan's link or DV
+            // gate rejects (`!carried_draw`) forces the same re-encode even when audio enhancement is
+            // off, unsubscribed, or unanalyzed: keeping `remux = true` would drop `plan.sub_sid` to 0
+            // while `transcode_spec_carrying_burn` still puts `subtitles=burn` on a remux wire.
+            let carried_burn = env.sub_sid > 0 && env.sub_drawn.is_some() && !carried_draw;
+            let remux = remux && !force_burn && !burn_for_audio && !carried_burn;
             // The subtitle the app draws over the remux: no burn rides the wire (`client_draws`), but the
-            // selection is still the real id (persisted, reported, kept by every rebuild).
-            // A re-resolve carrying a track the app was drawing re-asks the admission the live route asks
-            // (`decision::side_subs_allowed_for`) with THIS plan's link, Part and bitrate: an embedded track
-            // only stays drawn where the reader is admitted, a sidecar (negative ordinal) anywhere. The
-            // wire and the presenter the landing reads back then cannot disagree.
-            let carried_draw = env.sub_sid > 0
-                && env.sub_drawn.is_some_and(|ord| {
-                    ord < 0
-                        || super::decision::side_reader_inputs_admit(
-                            client.link() == Some(plx_plex::plex::probe::Location::Local),
-                            part,
-                            source_transport_kbps,
-                        )
-                });
+            // selection is still the real id (persisted, reported, kept by every rebuild). `carried_draw`
+            // was computed before the enhancement route so the wire and the landed presenter agree.
             let client_draws = remux && (side_draws || carried_draw || sidecar_id.is_some());
             // A server transcode that is not a copy (a capped or HLS re-encode) cannot leave the app to draw
             // the sidecar, and moving the selection to 0 would make PMS discard a downloaded one: it stays
@@ -3042,7 +3097,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let reencodes = reencodes_video(directplay, remux, rk);
             let reencode_burns_sidecar = sidecar_id.is_some() && reencodes;
             // **Q-TOP (b): a remembered subtitle is burned only on a route that already re-encodes video**
-            // (`force_burn` and `burn_for_audio` have rebound `remux` above, so they count). It never forces
+            // (`force_burn`, `burn_for_audio` and `carried_burn` have rebound `remux` above, so they count). It never forces
             // a re-encode for a subtitle: a copy remux the app cannot draw shows nothing and says so below.
             // A remembered pick is the profile's choice, not a burn the session was already carrying
             // (`env.sub_sid`), and the ladder only reports it when the server has no sidecar selected.
@@ -3051,7 +3106,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // First, ahead of `force_burn`: that arm names the profile-advertised id, 0 for a codec the
                 // app draws but PMS is not told about, which would drop a remembered pick it can burn.
                 id
-            } else if force_burn {
+            } else if force_burn && env.sub_sid == 0 {
                 subtitle_id
             } else if burn_for_audio && env.sub_sid == 0 {
                 sub_pick.map_or(0, |(id, _)| id)
@@ -3080,6 +3135,32 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let burn_rides_wire = burn_sub_sid > 0 && reencodes;
             if burn_for_audio || force_burn || client_draws || reencode_burns_sidecar || burn_rides_wire {
                 plan.sub_sid = burn_sub_sid;
+            }
+            // ONE line per plan that could have used the reader, saying what the plan ACTUALLY did
+            // with the subtitle — the admission alone would read "burn" for a selection the copy
+            // simply drops (Q-TOP (b)), which is the opposite of what the set does.
+            if side_probe_eligible {
+                let outcome = if directplay {
+                    "is unused (direct play)"
+                } else if burn_rides_wire {
+                    "burns the pick into a re-encode"
+                } else if client_draws {
+                    "draws it in the app"
+                } else if sub_pick.is_some() {
+                    "shows nothing of the pick (a copy cannot carry it)"
+                } else {
+                    "is unused (no subtitle at the start)"
+                };
+                crate::player::log(&format!(
+                    "subtitles: side reader {} — a {}kbps part needs {}kbps on {}",
+                    outcome,
+                    source_transport_kbps,
+                    super::decision::side_link_need_kbps(source_transport_kbps),
+                    match side_link_kbps {
+                        Some(k) => format!("a link measured {k}kbps"),
+                        None => "an unmeasured link (30 Mbit/s fallback)".to_string(),
+                    },
+                ));
             }
             // A remembered subtitle this route shows nothing of: not a direct play, the app does not draw
             // it and no burn rides it (a copy remux, the one route Q-TOP (b) will not re-encode for it).
@@ -4262,22 +4343,35 @@ fn playing_audio_language(
         .unwrap_or_default()
 }
 
-/// **Does the app draw the picked embedded subtitle itself beside a remux?** (`build_stream`'s
-/// `side_draws`, and the detail page's preview of it.) A subtitle that renders from the container,
-/// a copyable video, a Part to read, a ceiling that keeps the Original flavor, no declared Dolby
-/// Vision, and an admitted side reader ([`super::decision::side_reader_inputs_admit`]).
-#[allow(clippy::too_many_arguments)]
-fn side_reader_draws(
-    embedded_sub: bool, video_dp: bool, copy_blocked: bool, part: &str, quality: Quality,
-    dv_declared: bool, local_link: bool, part_kbps: i64,
+/// **Could the side reader be used at all on this plan?** The shape terms of
+/// [`side_reader_draws`] without the subtitle itself: a copyable video, a Part to read, a ceiling
+/// that keeps the Original flavor, no declared Dolby Vision, a local link. `build_stream` asks it to
+/// decide whether the link is worth MEASURING (a pick can arrive after the start), and
+/// [`side_reader_draws`] asks it with the pick in hand.
+fn side_reader_shape(
+    video_dp: bool, copy_blocked: bool, part: &str, quality: Quality, dv_declared: bool, local_link: bool,
 ) -> bool {
-    embedded_sub
-        && video_dp
+    video_dp
         && !copy_blocked
         && !part.is_empty()
         && matches!(quality, Quality::Auto | Quality::Original)
         && !dv_declared
-        && super::decision::side_reader_inputs_admit(local_link, part, part_kbps)
+        && local_link
+}
+
+/// **Does the app draw the picked embedded subtitle itself beside a remux?** (`build_stream`'s
+/// `side_draws`, and the detail page's preview of it.) A subtitle that renders from the container,
+/// the [`side_reader_shape`] of the route, and an admitted side reader
+/// ([`super::decision::side_reader_inputs_admit`]) — admitted against the MEASURED link where one
+/// was measured, else the conservative unmeasured fallback.
+#[allow(clippy::too_many_arguments)]
+fn side_reader_draws(
+    embedded_sub: bool, video_dp: bool, copy_blocked: bool, part: &str, quality: Quality,
+    dv_declared: bool, local_link: bool, part_kbps: i64, link_kbps: Option<i64>,
+) -> bool {
+    embedded_sub
+        && side_reader_shape(video_dp, copy_blocked, part, quality, dv_declared, local_link)
+        && super::decision::side_reader_inputs_admit(local_link, part, part_kbps, link_kbps)
 }
 
 /// **Is the cold-start stand-in pick (`StandIn::Any`) tried when the intended track has no
@@ -4394,11 +4488,12 @@ pub(super) fn pick_dp_subtitle(subs: &[plx_data::metadata::Stream]) -> Option<(i
 
 /// **Does this route already re-encode video?** The one definition of "a burn costs nothing more":
 /// not a direct play, not the codec-copy remux and a Part to encode. Read after `build_stream` has
-/// rebound `remux` for `force_burn` and `burn_for_audio`, it is true for every encode flavour: a
-/// fixed rung (the ceiling denies the remux), adaptive HLS, a relay, a Dolby Vision base layer
-/// (`no_video_copy`), an MDE video `transcode` veto, M7's forced burn and the commentary stand-in's
-/// burn. A server sidecar (`reencode_burns_sidecar`) and a remembered subtitle (Q-TOP (b)) are
-/// burned on exactly such a route; neither asks for a re-encode itself.
+/// rebound `remux` for `force_burn`, `burn_for_audio` and `carried_burn`, it is true for every
+/// encode flavour: a fixed rung (the ceiling denies the remux), adaptive HLS, a relay, a Dolby
+/// Vision base layer (`no_video_copy`), an MDE video `transcode` veto, M7's forced burn, the
+/// commentary stand-in's burn, and a carried embedded subtitle rejected by the side reader. A server
+/// sidecar (`reencode_burns_sidecar`) and a remembered subtitle (Q-TOP (b)) are burned on exactly
+/// such a route; neither asks for a re-encode itself.
 fn reencodes_video(directplay: bool, remux: bool, rk: &str) -> bool {
     !directplay && !remux && !rk.is_empty()
 }
@@ -4917,6 +5012,9 @@ pub(super) fn audio_intent_needs_conversion(
     let side_draws = side_reader_draws(
         inputs.sub_selected, video_dp, false, part, inputs.quality, inputs.dv_declared,
         inputs.local_link, inputs.part_kbps,
+        // A page cannot measure the link; the unmeasured fallback answers, as it did before the
+        // measurement existed.
+        None,
     );
     if !stand_in_retry(false, inputs.sub_selected, side_draws, true, true) {
         return true;

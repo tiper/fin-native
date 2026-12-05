@@ -85,16 +85,28 @@ impl AccessState {
         self.answer = None;
         Some(self.scope)
     }
-    fn land(&mut self, scope: u64, answer: Result<MarkerAccess, PreferenceError>, now: u32) {
+    /// **Start the seat from what plex.tv last granted it** (the stored record), so the first frame already shows the
+    /// rows the grants allow. It stands in for "not known yet" and nothing more: `needs_refresh` is untouched, so the
+    /// seat still asks, and any answer replaces it. A seat that already has an answer keeps that.
+    fn seed(&mut self, stored: Option<MarkerAccess>) {
+        if self.settled.is_none() {
+            self.settled = stored;
+        }
+    }
+    /// Take an answer. Returns the grants to keep when this answer CHANGED what the seat is granted (so the runner
+    /// writes it back), and `None` for a stale reply, a failure, or an answer that says what was already known.
+    fn land(&mut self, scope: u64, answer: Result<MarkerAccess, PreferenceError>, now: u32) -> Option<MarkerAccess> {
         if scope != self.scope || !self.awaiting {
-            return;
+            return None;
         }
         self.awaiting = false;
-        if let Ok(access) = answer {
-            self.settled = Some(access);
-        }
+        let changed = match answer {
+            Ok(access) if self.settled != Some(access) => { self.settled = Some(access); Some(access) }
+            Ok(_) | Err(_) => None,
+        };
         self.answer = Some(answer);
         self.at = now;
+        changed
     }
     fn view(&self, now: u32, intro: MarkerSkipMode, credits: MarkerSkipMode) -> MarkerPrefsView {
         let grants = self.settled.unwrap_or_default();
@@ -130,6 +142,19 @@ fn outcome_line(member: bool, answer: &Result<MarkerAccess, PreferenceError>) ->
     }
 }
 impl MarkerAccessRunner {
+    /// Follow the seated profile; a new seat starts from the grants its record holds (see [`AccessState::seed`]).
+    fn align(&mut self, profile: &CurrentProfile) {
+        if self.state.align(profile) {
+            self.pending = None;
+            let stored = plx_plex::plex::session::stored_marker_grants(&plx_plex::plex::session::peek(), &profile.seat());
+            self.state.seed(stored);
+        }
+    }
+    /// Keep a changed answer with the profile it was read for, so the next start shows it from the first frame.
+    fn remember(changed: Option<MarkerAccess>) {
+        let Some(grants) = changed else { return };
+        let _ = super::keep_capability("marker grants", move |write| plx_plex::plex::session::persist_profile_grants(write, grants));
+    }
     pub fn poll(
         &mut self,
         profile: &CurrentProfile,
@@ -137,9 +162,7 @@ impl MarkerAccessRunner {
         intro: MarkerSkipMode,
         credits: MarkerSkipMode,
     ) -> MarkerPrefsView {
-        if self.state.align(profile) {
-            self.pending = None;
-        }
+        self.align(profile);
         if let Some((scope, rx)) = &self.pending {
             let answer = match rx.try_recv() {
                 Ok(answer) => Some(answer),
@@ -147,24 +170,22 @@ impl MarkerAccessRunner {
                 Err(mpsc::TryRecvError::Empty) => None,
             };
             if let Some(answer) = answer {
-                self.state.land(*scope, answer, now);
+                let changed = self.state.land(*scope, answer, now);
                 self.pending = None;
+                Self::remember(changed);
             }
         }
         self.state.view(now, intro, credits)
     }
     pub fn ensure(&mut self, profile: &CurrentProfile, now: u32) {
-        if self.state.align(profile) {
-            self.pending = None;
-        }
+        self.align(profile);
         let Some(scope) = self.state.begin(now) else {
             return;
         };
         let Some(request) = PreferenceRequest::capture_marker_access().filter(|r| r.matches_profile(profile))
         else {
             plx_base::eventlog::log("marker-grants: unavailable (no plex.tv credential is held for the seated profile)");
-            self.state
-                .land(scope, Err(PreferenceError::Unavailable), now);
+            let _ = self.state.land(scope, Err(PreferenceError::Unavailable), now);
             return;
         };
         let (tx, rx) = mpsc::channel();
@@ -286,4 +307,34 @@ mod tests {
         state.seat(Some(profile(2)));
         assert!(!view(&state, ttl + 60_003).intro_granted);
     }
+
+    /// **A seat starts from what its record holds, and still asks.** The first view already lists the rows the stored
+    /// grants allow (Settings > Playback no longer inserts them a read later), the seat is still due a read, an answer
+    /// that repeats the stored one writes nothing, and one that differs is handed back to be kept.
+    #[test]
+    fn a_seeded_seat_shows_its_stored_grants_at_once_and_is_still_due_a_read() {
+        let both = MarkerAccess { intro: true, credits: true };
+        let view = |state: &AccessState, now| state.view(now, MarkerSkipMode::Automatic, MarkerSkipMode::Automatic);
+        let mut state = AccessState::default();
+        state.seat(Some(profile(1)));
+        state.seed(Some(both));
+        let first = view(&state, 0);
+        assert!(first.intro_granted && first.credits_granted, "the first frame lists the skip rows");
+        assert!(first.needs_refresh, "a stored answer never replaces the read");
+        let scope = state.begin(0).unwrap();
+        assert!(view(&state, 1).intro_granted, "the read in flight does not withdraw it");
+        assert_eq!(state.land(scope, Ok(both), 2), None, "the same answer writes nothing");
+        let scope = state.begin(ttl_after(2)).unwrap();
+        assert_eq!(state.land(scope, Err(PreferenceError::TimedOut), 3), None, "a failure keeps the stored grant and writes nothing");
+        assert!(view(&state, 4).intro_granted);
+        let scope = state.begin(ttl_after(4) + 60_000).unwrap();
+        let lapsed = MarkerAccess::default();
+        assert_eq!(state.land(scope, Ok(lapsed), 5), Some(lapsed), "a definitive 'no' replaces the stored 'yes' and is kept");
+        assert!(!view(&state, 6).intro_granted);
+        state.seat(Some(profile(2)));
+        assert!(!view(&state, 7).intro_granted, "another profile starts from its own record, not this one's");
+        state.seed(None);
+        assert!(!view(&state, 8).intro_granted, "a profile with no record starts unknown");
+    }
+    fn ttl_after(now: u32) -> u32 { now + plx_plex::plex::account::AUDIO_PREFERENCES_SUCCESS_TTL.as_millis() as u32 + 1 }
 }
