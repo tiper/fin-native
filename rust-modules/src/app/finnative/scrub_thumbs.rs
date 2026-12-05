@@ -14,20 +14,47 @@
 //! The protocol is the sidecar worker's: the main thread states what it wants ([`Trickplays::want`]),
 //! one worker at a time serves the latest want, and a generation drops a result that a change of
 //! item or a release made stale. The main thread collects a finished picture with
-//! [`Trickplays::take_ready`]; it owns the texture from there. There is no process-wide instance:
-//! the player screen's render resources hold one ([`crate::player_hud::ScrubThumb`]), so it ends
-//! with the screen.
+//! [`Trickplays::take_ready`]; it owns the texture from there. This is the HUD's
+//! [`ScrubSource`], installed at boot ([`install`]); the player screen's render resource
+//! ([`plx_appkit::player_hud::ScrubThumb`]) tells it to forget the item when the screen ends.
+use plx_appkit::player_hud::{ScrubSource, ScrubTile as Tile};
 use plx_plex::plex::{ServerId, Trickplay};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+
+/// The one instance, over the playing item's server.
+static TRICKPLAYS: LazyLock<Arc<Trickplays<ServerSource>>> = LazyLock::new(|| Trickplays::new(ServerSource));
+
+/// Hand the HUD its scrubbing pictures (`finnative::install_seams`, at boot).
+pub(crate) fn install() {
+    plx_appkit::player_hud::install_scrub_source(&Installed);
+}
+
+/// The HUD's [`ScrubSource`]: [`TRICKPLAYS`].
+struct Installed;
+
+impl ScrubSource for Installed {
+    fn want(&self, server: ServerId, rk: &str, part: i64, pos_ms: i64) {
+        TRICKPLAYS.want(server, rk, part, pos_ms);
+    }
+    fn take_ready(&self) -> Option<Tile> {
+        TRICKPLAYS.take_ready()
+    }
+    fn release(&self) {
+        TRICKPLAYS.release();
+    }
+    fn forget(&self) {
+        TRICKPLAYS.forget();
+    }
+}
 
 /// Where the layout and the sheets come from: the playing item's server, or a test's fake.
-pub trait Source: Send + Sync + 'static {
+trait Source: Send + Sync + 'static {
     fn info(&self, server: ServerId, rk: &str, part: i64) -> Option<Trickplay>;
     fn sheet(&self, server: ServerId, rk: &str, part: i64, info: &Trickplay, sheet: u32) -> Option<Vec<u8>>;
 }
 
 /// The playing item's own server (`Client::trickplay`, `Client::trickplay_sheet`).
-pub struct ServerSource;
+struct ServerSource;
 
 impl Source for ServerSource {
     fn info(&self, server: ServerId, rk: &str, part: i64) -> Option<Trickplay> {
@@ -36,15 +63,6 @@ impl Source for ServerSource {
     fn sheet(&self, server: ServerId, rk: &str, part: i64, info: &Trickplay, sheet: u32) -> Option<Vec<u8>> {
         plx_plex::plex::client_for(server)?.trickplay_sheet(rk, part, info, sheet)
     }
-}
-
-/// One picture, ready to upload: `width`×`height` straight RGBA, tightly packed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tile {
-    pub index: u32,
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,13 +103,13 @@ struct State {
     served: Option<u32>,
 }
 
-pub struct Trickplays<S: Source> {
+struct Trickplays<S: Source> {
     source: S,
     state: Mutex<State>,
 }
 
 impl<S: Source> Trickplays<S> {
-    pub fn new(source: S) -> Arc<Self> {
+    fn new(source: S) -> Arc<Self> {
         Arc::new(Self { source, state: Mutex::new(State::default()) })
     }
 
@@ -101,7 +119,7 @@ impl<S: Source> Trickplays<S> {
 
     /// The viewer is scrubbing part `part` of `rk` on `server` at `pos_ms`. Cheap and non-blocking:
     /// it records the want and starts the worker if none is running. MAIN THREAD.
-    pub fn want(self: &Arc<Self>, server: ServerId, rk: &str, part: i64, pos_ms: i64) {
+    fn want(self: &Arc<Self>, server: ServerId, rk: &str, part: i64, pos_ms: i64) {
         if rk.is_empty() || pos_ms < 0 {
             return;
         }
@@ -139,14 +157,14 @@ impl<S: Source> Trickplays<S> {
     }
 
     /// The picture cut since the last call, if any. MAIN THREAD.
-    pub fn take_ready(&self) -> Option<Tile> {
+    fn take_ready(&self) -> Option<Tile> {
         self.state().ready.take()
     }
 
     /// Scrubbing ended: drop the decoded sheet and any picture not yet taken. The item's layout and
     /// the last sheet's JPEG are kept, so the next scrub of the same item near the same place asks
     /// the server nothing. MAIN THREAD.
-    pub fn release(&self) {
+    fn release(&self) {
         let mut st = self.state();
         st.generation = st.generation.wrapping_add(1);
         st.want_ms = None;
@@ -156,7 +174,7 @@ impl<S: Source> Trickplays<S> {
     }
 
     /// The playback ended: forget the item too. MAIN THREAD.
-    pub fn forget(&self) {
+    fn forget(&self) {
         let mut st = self.state();
         let running = st.running;
         *st = State { generation: st.generation.wrapping_add(1), running, ..State::default() };
@@ -272,7 +290,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
-    /// How many 5 ms waits a test gives the worker (10 s): a count, since `appkit` reads no clock.
+    /// How many 5 ms waits a test gives the worker (10 s).
     const WAITS: u32 = 2_000;
 
     const LAYOUT: Trickplay = Trickplay { width: 4, height: 2, tile_cols: 3, tile_rows: 2, count: 10, interval_ms: 1000 };
