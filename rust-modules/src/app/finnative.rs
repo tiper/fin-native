@@ -3,18 +3,23 @@
 //!
 //! Each item says which upstream site calls it. Nothing here starts work of its own: every
 //! function runs on the call site's thread, inside the step that called it, exactly as the code
-//! did when it sat at that site.
+//! did when it sat at that site. The one runner is [`scrub_thumbs`], the HUD's scrubbing pictures,
+//! which starts its own worker as the art cache's source does.
 
 use plx_screens::registry::AppArg;
 use plx_ui::dispatch::Dispatcher;
 
 use super::bridge::AppHost;
 
-/// Install the Jellyfin backend (`boot.rs`'s `install_plex_seams`): every hooked `Client` call is
-/// answered by it. Not in unit tests, which drive the Plex paths against their own fakes.
-pub(crate) fn install_backend() {
+mod scrub_thumbs;
+
+/// Install FinNative's seams (`boot.rs`'s `install_plex_seams`): the Jellyfin backend, which
+/// answers every hooked `Client` call, and the HUD's scrubbing pictures. The backend is not
+/// installed in unit tests, which drive the Plex paths against their own fakes.
+pub(crate) fn install_seams() {
     #[cfg(not(test))]
     plx_jellyfin::jellyfin::backend::install();
+    scrub_thumbs::install();
 }
 
 /// Right after the codec boot of an uncontrolled run (`boot.rs`'s `construct`): "Convert audio:

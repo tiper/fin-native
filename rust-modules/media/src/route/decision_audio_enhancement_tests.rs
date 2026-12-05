@@ -4263,10 +4263,10 @@ fn an_unmeasured_link_keeps_the_legacy_part_ceiling() {
     ps.cur_transport_kbps = 30_001;
     pick_embedded(&mut ps);
     assert_eq!(subtitle_presenter(&ps), SubtitlePresenter::ServerBurn(BurnReason::AudioConversion));
-    assert_eq!(side_reader_refusal(&ps), Some("part bitrate"), "the log names the refused term");
+    assert!(side_reader_refusal(&ps).is_some_and(|why| why.contains("part 30001 kbps")), "the log names what the admission read");
     ps.cur_transport_kbps = 30_000;
     assert_eq!(subtitle_presenter(&ps), SubtitlePresenter::ClientOverRemux, "the bound is inclusive");
-    assert_eq!(side_reader_refusal(&ps).filter(|why| !matches!(*why, "no session" | "no part")), None);
+    assert_eq!(side_reader_refusal(&ps).filter(|why| !matches!(why.as_str(), "no session" | "no part")), None);
     live.finish();
     cleanup(&mut ps);
 }

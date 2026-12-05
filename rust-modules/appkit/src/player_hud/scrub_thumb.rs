@@ -1,31 +1,61 @@
 //! The scrubbing thumbnail (FinNative): the picture of the moment being scrubbed to, above the
-//! playhead, from the server's trickplay sheets (`scrub_thumbs.rs`). It is drawn as upstream's scrub
-//! preview card ([`crate::scrub_preview`]: its size, place, shadow and rim), over the bar the layout
-//! reports ([`HudGeometry::playbar`](super::geometry::HudGeometry::playbar)).
+//! playhead, from the server's trickplay sheets. It is drawn as upstream's scrub preview card
+//! ([`crate::scrub_preview`]: its size, place, shadow and rim), over the bar the layout reports
+//! ([`HudGeometry::playbar`](super::geometry::HudGeometry::playbar)).
+//!
+//! The pictures come from a [`ScrubSource`] the application installs at boot, the way the art
+//! cache's source is installed (`plx_ui::tex::install`): the application's worker fetches and
+//! decodes the sheets and cuts out the picture asked for. The HUD only says what it wants and
+//! collects what was cut; it starts no work and reads no server.
 use super::*;
 use crate::scrub_preview::{card_rect, card_size, draw};
+use plx_plex::plex::ServerId;
 use std::sync::atomic::Ordering::Relaxed;
 
-/// **The scrubbing thumbnail on screen, and the worker that cuts it** — a RENDER resource of the
-/// player's instance (`PlayerScreen::render`), like [`SubtitleBitmaps`]: the GL name is OWNED, and
-/// [`Self::release`] deletes it and forgets the item when the screen is unmounted.
+/// One picture, ready to upload: `width`×`height` straight RGBA, tightly packed. `index` is its
+/// number on the item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScrubTile {
+    pub index: u32,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Where the scrubbing pictures come from. Every call is cheap and never blocks: MAIN THREAD.
+pub trait ScrubSource: Sync {
+    /// The viewer is scrubbing part `part` of `rk` on `server` at `pos_ms`.
+    fn want(&self, server: ServerId, rk: &str, part: i64, pos_ms: i64);
+    /// The picture cut since the last call, if any.
+    fn take_ready(&self) -> Option<ScrubTile>;
+    /// Scrubbing ended: drop what is only needed while it lasts.
+    fn release(&self);
+    /// The playback ended: forget the item too.
+    fn forget(&self);
+}
+
+static SOURCE: std::sync::OnceLock<&'static dyn ScrubSource> = std::sync::OnceLock::new();
+
+/// Install the scrubbing pictures' source, once, at boot. Without one the HUD draws no picture.
+pub fn install_scrub_source(source: &'static dyn ScrubSource) {
+    let _ = SOURCE.set(source);
+}
+
+fn with_source(f: impl FnOnce(&dyn ScrubSource)) {
+    if let Some(source) = SOURCE.get() {
+        f(*source);
+    }
+}
+
+/// **The scrubbing thumbnail on screen** — a RENDER resource of the player's instance
+/// (`PlayerScreen::render`), like [`SubtitleBitmaps`]: the GL name is OWNED, and [`Self::release`]
+/// deletes it and tells the source to forget the item when the screen is unmounted.
+#[derive(Default)]
 pub struct ScrubThumb {
-    source: std::sync::Arc<crate::scrub_thumbs::Trickplays<crate::scrub_thumbs::ServerSource>>,
     tex: c_uint,
     /// The picture in `tex` (`None` until one arrives for this scrub), and its size.
     shown: Option<(u32, u32, u32)>,
     scrubbing: bool,
-}
-
-impl Default for ScrubThumb {
-    fn default() -> Self {
-        Self {
-            source: crate::scrub_thumbs::Trickplays::new(crate::scrub_thumbs::ServerSource),
-            tex: 0,
-            shown: None,
-            scrubbing: false,
-        }
-    }
 }
 
 impl ScrubThumb {
@@ -34,7 +64,7 @@ impl ScrubThumb {
         self.tex = 0;
         self.shown = None;
         self.scrubbing = false;
-        self.source.forget();
+        with_source(|s| s.forget());
     }
 }
 
@@ -46,9 +76,9 @@ pub(super) fn scrub_thumb_rect(frac: f64, w: u32, h: u32, bar: Rect) -> Rect {
 }
 
 /// The picture of the moment being scrubbed to, above the playhead, while the viewer scrubs with
-/// the transport up. Asks the worker for the scrub position every frame (a want for the picture
+/// the transport up. Asks the source for the scrub position every frame (a want for the picture
 /// already shown is free) and uploads a newly cut picture into its one texture. When scrubbing
-/// ends the worker drops its decoded sheet. Draws nothing for an item without thumbnails, and
+/// ends the source drops its decoded sheet. Draws nothing for an item without thumbnails, and
 /// nothing until the first picture of a scrub arrives. Main-thread only (GL).
 pub fn draw_scrub_thumb(t: &mut ScrubThumb, ps: &plx_media::route::PlaybackSession, transport: bool, bar: Rect) {
     let scrub = plx_media::player::TX.scrub_ns.load(Relaxed);
@@ -56,15 +86,19 @@ pub fn draw_scrub_thumb(t: &mut ScrubThumb, ps: &plx_media::route::PlaybackSessi
         if t.scrubbing {
             t.scrubbing = false;
             t.shown = None;
-            t.source.release();
+            with_source(|s| s.release());
         }
         return;
     }
     t.scrubbing = true;
     let rk = plx_media::route::cur_rk(ps);
     let sid = plx_media::route::item_sid(plx_media::route::cur_sid(ps));
-    t.source.want(sid, &rk, plx_media::route::cur_part_id(ps), scrub / 1_000_000);
-    if let Some(tile) = t.source.take_ready() {
+    let mut ready = None;
+    with_source(|s| {
+        s.want(sid, &rk, plx_media::route::cur_part_id(ps), scrub / 1_000_000);
+        ready = s.take_ready();
+    });
+    if let Some(tile) = ready {
         t.tex = upload_rgba(t.tex, tile.width as c_int, tile.height as c_int, tile.rgba.as_ptr());
         t.shown = Some((tile.index, tile.width, tile.height));
     }
