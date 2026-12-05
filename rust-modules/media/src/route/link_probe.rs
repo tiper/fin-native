@@ -48,16 +48,21 @@ impl SideLinkPort {
 /// bytes actually read inside the window are the honest rate.
 pub struct PartThroughput;
 
+/// Convert one bounded throughput sample to measured kbps, or `None` when no body bytes arrived.
+/// Any positive byte count clamps to at least 1 kbps so a severely stalled sub-1 kbps link is
+/// reported as a real (slow) measurement rather than `Some(0)` (which admission treats as unmeasured).
+fn sample_to_kbps(sample: crate::curlio::ThroughputSample) -> Option<i64> {
+    (sample.bytes > 0).then(|| i64::try_from(sample.kbps().max(1)).unwrap_or(i64::MAX))
+}
+
 impl PartProbe for PartThroughput {
     fn measure_kbps(&self, url: &str) -> Option<i64> {
         const BYTES: usize = 8 * 1024 * 1024;
         const SETUP_BUDGET: Duration = Duration::from_millis(1500);
         const BODY_BUDGET: Duration = Duration::from_millis(600);
         match crate::curlio::sample_throughput_result(url, BYTES, SETUP_BUDGET, BODY_BUDGET) {
-            Ok(sample) if sample.bytes > 0 => {
-                Some(i64::try_from(sample.kbps()).unwrap_or(i64::MAX))
-            }
-            _ => None,
+            Ok(sample) => sample_to_kbps(sample),
+            Err(_) => None,
         }
     }
 }
@@ -89,5 +94,40 @@ mod tests {
     #[test]
     fn an_unopenable_url_measures_nothing() {
         assert_eq!(PartThroughput.measure_kbps("http://127.0.0.1:1/nothing"), None);
+    }
+
+    /// A severely stalled sample that still delivered body bytes (`sample.bytes > 0`) must clamp
+    /// to at least 1 kbps instead of returning `Some(0)`: `side_reader_inputs_admit` treats `Some(0)`
+    /// as unmeasured and would fall back to the 30 Mbit/s ceiling.
+    #[test]
+    fn a_sub_1_kbps_sample_clamps_to_one_instead_of_zero() {
+        let stalled = crate::curlio::ThroughputSample {
+            bytes: 10,
+            elapsed: Duration::from_millis(600),
+            target_reached: false,
+        };
+        assert_eq!(stalled.kbps(), 0, "precondition: raw integer division truncates sub-1 kbps to 0");
+        assert_eq!(sample_to_kbps(stalled), Some(1));
+        assert!(
+            !super::super::decision::side_reader_inputs_admit(
+                true,
+                "/library/parts/1/1/file.mkv",
+                7_400,
+                sample_to_kbps(stalled),
+            ),
+            "a stalled sub-1 kbps link must refuse the duplicate read rather than fall back to unmeasured"
+        );
+        let empty = crate::curlio::ThroughputSample {
+            bytes: 0,
+            elapsed: Duration::from_millis(600),
+            target_reached: false,
+        };
+        assert_eq!(sample_to_kbps(empty), None);
+        let fast = crate::curlio::ThroughputSample {
+            bytes: 1_000_000,
+            elapsed: Duration::from_millis(100),
+            target_reached: true,
+        };
+        assert_eq!(sample_to_kbps(fast), Some(80_000));
     }
 }
