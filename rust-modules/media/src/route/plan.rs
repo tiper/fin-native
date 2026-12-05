@@ -24,13 +24,16 @@ use super::track_memory::{blank_lang, match_audio, memory_subtitle, Miss, SubMod
 mod memory;
 pub(super) use memory::external_on_part;
 use memory::{consulted_memory, landed_sub_mode, memory_log, memory_subtitle_id, show_memory, write_back_of};
+#[path = "plan/finnative.rs"]
+mod finnative;
+pub use finnative::*;
 use plx_plex::plex::ServerId;
 use std::sync::atomic::Ordering;
 
 use super::decision::{
     measure_remote_original, measure_remote_remux, put_selection, resolve_playqueue,
-    server_decision, forced_server_decision, audio_direct_plays_or_converted, ActiveEncoderState, AutomaticRouteIntent,
-    MdeVerdict, PlayerControl, QueueInfo, ENCODER_GENERATION,
+    server_decision, forced_server_decision, ActiveEncoderState, AutomaticRouteIntent, MdeVerdict, PlayerControl, QueueInfo,
+    ENCODER_GENERATION,
 };
 
 /// The selected source Part and streams before any executor chooses a playable wire recipe.
@@ -481,7 +484,7 @@ pub(super) fn transcode_spec_carrying_burn<'a>(
 }
 
 
-pub use plx_plex::plex::session::{PlaybackQuality as Quality, AudioConversion, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, SkipInterval, SubtitleSize, SubtitlePosition, SubtitleTone};
+pub use plx_plex::plex::session::{PlaybackQuality as Quality, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, SkipInterval, SubtitleSize, SubtitlePosition, SubtitleTone};
 
 
 /// The ladder IN ORDER, best first. The ONE place row order lives, so the picker's index mapping
@@ -575,9 +578,6 @@ pub(super) fn quality_policy(
 }
 
 
-/// Auto adapts over HLS when Original is out of reach, on a server that has the fixed-HLS
-/// transcode (`plx_plex::plex::fixed_hls_available`); without it Auto is Original or the
-/// progressive transcode at the device's own bound.
 pub(super) fn auto_uses_hls(q: Quality, auto_original: bool) -> bool {
     q == Quality::Auto && !auto_original && plx_plex::plex::fixed_hls_available()
 }
@@ -1444,9 +1444,7 @@ pub struct ResolveEnv {
     /// the mode so the worker never reads the process cache. A regression sets it directly: no
     /// test mutates the production `OnceLock` or makes the whole host a DV set.
     pub dv_capability: plx_os::devcaps::dv::DvCapability,
-    /// "Convert audio: on the TV" (`devcaps::tv_audio_conversion`), read once at the request with
-    /// the modes above so the worker never reads the process cell: a track only the app converts
-    /// counts as direct play when it is on.
+    /// "Convert audio: on the TV" (`devcaps::tv_audio_conversion`), read once at the request.
     pub audio_conversion: bool,
     /// **The capability value this attempt plans from**, copied off the session
     /// ([`PlaybackSession::attempt_caps`]) beside the quality and the mode, so the worker never reads the
@@ -1687,8 +1685,7 @@ pub struct Plan {
     pub tsession: String,
     pub sess: String,
     pub part_id: i64,
-    /// The key of the Part this plan plays: the caller's, the one read from the item for a row
-    /// that carried none (a FinNative row, played by its key), or the picked version's.
+    /// The key of the Part this plan plays (a FinNative row, played by its key, names none).
     pub part: String,
     /// The played version's `mediaIndex`: 0 for the default, else the picked version's position
     /// in the item this resolve fetched. `part_id` and the source codecs are that version's too.
@@ -1891,18 +1888,9 @@ fn uri_subtitle_streams(_: Option<&plx_data::metadata::PlayingItem>) -> super::u
 /// the wrong authority for every id in this function. The server arrives in `env.sid` and the only
 /// client here is `client_for` of it.
 pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str, vcodec: &str, acodec: &str, env: &ResolveEnv) -> Plan {
-    // A FinNative row (Home shelf, library grid, episode list) carries no media: the listing
-    // leaves it out. Played by its key, the file and its codecs are read from the item itself,
-    // or every such play would reach the gate below with no source codec and be re-encoded.
-    // That read is also the playing item's below, so the item is asked for once.
-    let item = (part.is_empty() && !rk.is_empty() && plx_plex::plex::rows_resolve_by_key())
-        .then(|| plx_plex::plex::client_for(env.sid).and_then(|c| c.metadata(rk)))
-        .flatten();
+    let item = bare_row(rk, part).then(|| plx_plex::plex::client_for(env.sid).and_then(|c| c.metadata(rk))).flatten();
     let resolved = item.as_ref().and_then(item_media);
-    let (part, vcodec, acodec) = match &resolved {
-        Some((p, v, a)) => (p.as_str(), v.as_str(), a.as_str()),
-        None => (part, vcodec, acodec),
-    };
+    let (part, vcodec, acodec) = resolved.as_ref().map_or((part, vcodec, acodec), |(p, v, a)| (p.as_str(), v.as_str(), a.as_str()));
     // The play queue is asked for beside the rest of the plan, on a sibling thread of this scope
     // (`plx_base::task::beside`). The scope joins it on EVERY exit of the body, the early returns
     // included, and `land_queue` is the one place its answer joins the plan.
@@ -1958,10 +1946,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
         // Both candidates are built from the same metadata response.
         let mut first_for_uri = None;
         let (playing, played) = match env.version {
-            // nor when the item was just read at the top
-            None => match env.cached_item.clone()
-                .or_else(|| item.as_ref().map(|it| plx_data::metadata::playing_version_from(env.sid, rk, Some(it), None).0))
-            {
+            None => match env.cached_item.clone().or_else(|| bare_row_playing(env.sid, rk, item.as_ref())) {
                 Some(item) => (Some(item), None),
                 None => match plx_data::metadata::fetch_playing_item_choosing(client, env.sid, rk, |it| {
                     let versions = plx_data::pms::versions_of(it);
@@ -2446,15 +2431,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             if forced && audio_sel.is_none() {
                 audio_sel = pick_audio(StandIn::SameKind, &eligible);
                 if let Some((i, raw, _)) = &audio_sel {
-                    let converted = usize::try_from(*i).ok().and_then(|i| tracks.get(i)).is_some_and(|t| {
-                        plx_os::devcaps::converted_with(&env.caps, env.audio_conversion, &t.codec, t.channels, t.sampling_rate)
-                    });
-                    crate::player::log(&format!(
-                        "playback_policy: Force Direct Play {} audio codec {raw} ({}) {}",
-                        if converted { "converts" } else { "decodes" },
-                        plx_data::metadata::friendly_codec(raw),
-                        if converted { "to AC3 on the TV" } else { "in the app, stereo" },
-                    ));
+                    log_forced_audio(env, tracks, *i, raw);
                 }
             }
             if forced && audio_sel.is_none() {
@@ -2651,21 +2628,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // The reasoning, and what is measured versus documented, is at `plex::link_policy`.
             let location = client.link();
             let link = plx_plex::plex::link_policy(location);
-            // One line that says what this play start decided from: the mode, the Convert audio
-            // choice, the quality, the audio track it picked and the link (no URL, no token).
-            let audio_pick = match &audio_sel {
-                Some((i, raw, _)) => {
-                    let channels = usize::try_from(*i).ok().and_then(|i| tracks.get(i)).map_or(0, |t| t.channels);
-                    format!("{raw}/{channels}ch")
-                }
-                None => "none".to_owned(),
-            };
-            crate::player::log(&format!(
-                "playback_policy: direct_play_mode={:?} convert_audio={} quality={:?} audio_pick={audio_pick} link={location:?}",
-                env.direct_play_mode,
-                if env.audio_conversion { "tv" } else { "server" },
-                playback_quality,
-            ));
+            log_play_start(env, tracks, audio_sel.as_ref(), playback_quality, location);
             // …and what the USER has asked for, on top of what the link allows. Same two flags, composed
             // by AND, so the STRICTER of the two always wins: a relay link cannot be loosened by picking a
             // high rung, and a low rung is not rescued by a fast link. The reasoning — and why a ceiling
@@ -5068,40 +5031,6 @@ pub fn playback_preview_with_audio(
     })
 }
 
-
-/// An item's first part and its video and audio codecs, as a listing row would have carried them:
-/// `(part key, video codec, audio codec)`. `None` when the item has no part.
-pub(super) fn item_media(m: &plx_plex::plex::Metadata) -> Option<(String, String, String)> {
-    let media = m.media.first()?;
-    let part = media.part.first().filter(|p| !p.key.is_empty())?;
-    Some((part.key.clone(), media.video_codec.clone(), media.audio_codec.clone()))
-}
-
-#[cfg(test)]
-mod item_media_tests {
-    use super::item_media;
-    use plx_plex::plex::{Media, MediaPart, Metadata};
-
-    // The Jellyfin row a movie card or an episode list hands the route has no media; the route
-    // reads it from the item so the direct-play gate sees the real codecs instead of none.
-    #[test]
-    fn the_item_supplies_the_part_and_codecs_a_bare_row_lacks() {
-        let m = Metadata {
-            media: vec![Media {
-                video_codec: "hevc".into(),
-                audio_codec: "eac3".into(),
-                part: vec![MediaPart { key: "/Videos/a/stream.mkv?static=true&mediaSourceId=a".into(), ..Default::default() }],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        assert_eq!(
-            item_media(&m),
-            Some(("/Videos/a/stream.mkv?static=true&mediaSourceId=a".into(), "hevc".into(), "eac3".into()))
-        );
-        assert_eq!(item_media(&Metadata::default()), None);
-    }
-}
 
 /// True when the part's container is one the buffer-feed demuxer streams over HTTP: MKV, or
 /// MP4/M4V since the AVIO became seekable (see the `streamable` note at the decision site — the

@@ -74,10 +74,99 @@ pub fn dispatch_refusal_on_tv(ps: &mut PlaybackSession, offset_secs: i64) -> Opt
     }
 }
 
+// ---- Rows played by their key, and a live server stream's length ------------------------------
+
+/// Whether a movie row can start a play. A row with its part plays it; a row without one (a
+/// FinNative listing, which leaves media out) is resolved by its key like an episode is, when the
+/// server's rows work that way ([`plx_plex::plex::rows_resolve_by_key`]).
+pub(crate) fn movie_row_playable(part: &str, rk: &str, resolve_by_key: bool) -> bool {
+    !part.is_empty() || (resolve_by_key && !rk.is_empty())
+}
+
+/// Hand the item's runtime to the demuxer as the length of a live server stream, which never
+/// carries one (`plx_play_feed::shared::Shared::adopt_duration_hint`, through
+/// `FeedOpenRequest::capture`). Only a transcode or remux plan gets it: a direct-play file with no
+/// duration of its own is a bug to see, not to paper over. Every plan replaces it.
+pub(super) fn store_duration_hint(plan: &Plan) {
+    let hint_ns = plan.playing.as_ref()
+        .filter(|_| !plan.tsession.is_empty())
+        .and_then(|p| p.duration_ms)
+        .map_or(0, |ms| i64::try_from(ms).unwrap_or(i64::MAX).saturating_mul(1_000_000));
+    crate::player::SHARED.duration_hint_ns.store(hint_ns, std::sync::atomic::Ordering::Relaxed);
+}
+
+// ---- Seeks on a conversion that keeps the file's timestamps -----------------------------------
+
+/// The offset a seek's rebuild asks the server for ([`dispatch_transcode_seek`]). A conversion
+/// that keeps the file's timestamps is measured against the target itself
+/// (`player::readout::realign_target` restarts it on a keyframe, to the millisecond), so it is
+/// asked for exactly that; any other starts on the whole second, as it always has.
+pub(super) fn seek_offset(target_ns: i64, keeps_file_time: bool) -> plx_plex::plex::TranscodeOffset {
+    if keeps_file_time {
+        plx_plex::plex::TranscodeOffset::from_micros(target_ns / 1_000)
+    } else {
+        plx_plex::plex::TranscodeOffset::from_seconds((target_ns / 1_000_000_000).max(0))
+    }
+}
+
+// ---- Why the side reader is not reading -------------------------------------------------------
+
+/// Say why the side reader does not read the selected embedded subtitle over this remux, if it
+/// does not ([`side_reader_refusal`]).
+pub(super) fn log_side_reader_refusal(ps: &PlaybackSession) {
+    if let Some(why) = side_reader_refusal(ps) {
+        crate::player::log(&format!("subside: reader not admitted ({why})"));
+    }
+}
+
+/// Why the side reader does not read the selected embedded subtitle over this remux, for the
+/// `subside:` log line; `None` when it may, or when nothing asks it to. The decision stays with
+/// upstream's predicates ([`side_subs_allowed_for`], [`side_reader_target`]): this names the gate
+/// that said no, with the facts it read, and never re-decides a term.
+pub(super) fn side_reader_refusal(ps: &PlaybackSession) -> Option<String> {
+    if ps.cur_sub_sid == 0 || ps.cur_sub_sidecar || !is_transcoding(ps) {
+        return None;
+    }
+    let why = if !ps.cur_sub_client_drawable {
+        "not drawable"
+    } else if ps.side_subs_refused {
+        "refused earlier"
+    } else if !original_remux_shape(ps) {
+        return Some(format!(
+            "not an Original remux: quality {:?}, candidate {}, ceiling {:?}, delivery {:?}, video copied {}",
+            quality(),
+            ps.auto_original.is_some(),
+            ps.cur_contract.ceiling,
+            cur_delivery(ps),
+            !is_no_video_copy(ps),
+        ));
+    } else if !side_reader_admitted(ps) {
+        return Some(format!(
+            "link {:?} at {:?} kbps, part {:?} at {} kbps",
+            cur_client(ps).and_then(|c| c.link()),
+            ps.cur_side_link_kbps,
+            ps.auto_original.as_ref().map_or("", |c| c.probe_part.as_str()),
+            ps.cur_transport_kbps,
+        ));
+    } else if !ps.cur_contract.remux {
+        "not a remux"
+    } else if ps.cur_sub_ordinal < 0 {
+        "no ordinal"
+    } else if ps.tsession.is_empty() {
+        "no session"
+    } else if ps.cur_part.is_empty() {
+        "no part"
+    } else {
+        return None;
+    };
+    Some(why.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use super::super::test_support::{apply_plan, fresh_registry, HD};
 
     fn track(codec: &str, channels: i64, sample_rate: i64) -> CarriedAudio {
         CarriedAudio {
@@ -138,5 +227,87 @@ mod tests {
         assert!(dispatch_refusal_on_tv(&mut ps, 12).is_none());
         ps.tsession = "remux-1".into();
         assert!(!refusal_reloads_on_tv(&ps, true), "a server session converts on the server");
+    }
+
+    #[test]
+    fn only_a_conversion_in_file_time_is_asked_for_the_exact_target() {
+        use plx_plex::plex::TranscodeOffset;
+        assert_eq!(seek_offset(46_850_000_000, true), TranscodeOffset::from_micros(46_850_000));
+        assert_eq!(seek_offset(46_850_000_000, false), TranscodeOffset::from_seconds(46));
+        assert_eq!(seek_offset(-1, false), TranscodeOffset::from_seconds(0));
+        assert_eq!(seek_offset(-1, true), TranscodeOffset::from_micros(0));
+    }
+
+    // FinNative's Home and library rows carry no part (the listing leaves media out); under a
+    // backend whose rows resolve by key they still play.
+    #[test]
+    fn a_row_without_a_part_plays_by_key_only_where_rows_resolve_that_way() {
+        assert!(movie_row_playable("", "abc", true));
+        assert!(!movie_row_playable("", "abc", false));
+        assert!(!movie_row_playable("", "", true));
+        assert!(movie_row_playable("/library/parts/1/file.mkv", "abc", false));
+    }
+
+    /// The item's runtime stands in for the length of a live server stream, and for nothing else:
+    /// a transcode or remux plan installs it as the duration hint, a direct play installs none, so a
+    /// direct-play file with no duration of its own still shows as the bug it is.
+    #[test]
+    fn apply_plan_hints_the_items_runtime_for_a_server_stream_only() {
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let playing = || {
+            Some(plx_data::metadata::PlayingItem { duration_ms: Some(5_400_000), ..plx_data::metadata::PlayingItem::with_subs(Vec::new()) })
+        };
+        apply_plan(
+            &mut ps,
+            Plan {
+                url: "https://example.invalid/stream.mkv?static=false".into(),
+                tsession: "enc-1".into(),
+                playing: playing(),
+                ..Default::default()
+            },
+            "rk-live",
+        );
+        assert_eq!(crate::player::SHARED.duration_hint_ns.load(std::sync::atomic::Ordering::Relaxed), 5_400_000_000_000);
+        apply_plan(
+            &mut ps,
+            Plan { url: "https://example.invalid/f.mkv".into(), playing: playing(), ..Default::default() },
+            "rk-direct",
+        );
+        assert_eq!(
+            crate::player::SHARED.duration_hint_ns.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "a direct play never adopts the item's runtime"
+        );
+    }
+
+    /// **Auto on a server with no fixed-HLS transcode plays Original unwatched**, the way a manual
+    /// Original does: every exit of the Original watchdog lands on HLS, and such a server (FinNative's
+    /// Jellyfin) cannot build it. Watched, a buffer that fell to 1.8 s an hour into a film fired
+    /// `auto: Original -> HLS EmergencyLowBuffer`, the demux stopped to hand Original over, the
+    /// fallback was refused (`AUTO_HLS_REJECTED`) and playback ended on the error screen. Unwatched,
+    /// the demux keeps feeding Original and the set rebuffers.
+    #[test]
+    fn auto_does_not_watch_original_when_the_server_cannot_build_hls() {
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        restore_quality(Quality::Auto);
+        assert_eq!(
+            arm_auto_fixture(&mut ps, "http://host/clip.mkv", 24_862, "http://host/__abr", false, HD),
+            None,
+        );
+
+        assert!(
+            auto_original_watch_on(&ps, true).is_some(),
+            "a server with the fixed-HLS transcode keeps Auto's Original watchdog",
+        );
+        assert!(
+            auto_original_watch_on(&ps, false).is_none(),
+            "a server without it has nowhere to fall back to, so nothing may stop the Original",
+        );
+
+        restore_quality(Quality::Original);
+        install_active_encoder("");
+        reset_session(&mut ps);
     }
 }

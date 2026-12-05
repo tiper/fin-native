@@ -167,7 +167,7 @@ mod panic_log_tests {
 ///   telemetry/consent legacy-file sweep a durable sign-out runs. It is installed on every platform:
 ///   the sweep retires files only where the storage helper owns them; unset, `plex` reads it as retired.
 pub(crate) fn install_plex_seams() {
-    super::finnative::install_backend();
+    super::finnative::install_seams();
     plx_plex::plex::session::install_auto_quality_ready(plx_media::route::auto_quality_ready);
     plx_plex::plex::session::install_account_clear_cleanup(plx_telemetry::telemetry::cleanup_after_account_clear);
 }

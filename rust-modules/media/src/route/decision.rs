@@ -553,8 +553,7 @@ pub struct PlaybackSession {
     /// the playing item's Part id (from the part key), so an audio switch can PUT the
     /// server-side stream selection — the transcoder encodes the part's SELECTED audio.
     cur_part_id: i64,
-    /// The playing Part's key, as the plan resolved it: the request's, or the one read from the
-    /// item for a row played by its key (a FinNative row carries none). What the side reader reads.
+    /// The playing Part's key as the plan resolved it (a FinNative row, played by its key, names none).
     cur_part: String,
     /// Opaque internal playback generation, regenerated on each play_movie/play_episode. It is
     /// also the first encoder's PMS session id. Adaptive replacements keep this app generation
@@ -720,19 +719,6 @@ struct CarriedLink {
 
 /// Compatibility name at the URI qualifier boundary; the session keeps one common intent.
 pub use super::plan::SourceSelection as UriSelection;
-
-#[cfg(test)]
-mod seek_offset_tests {
-    use plx_plex::plex::TranscodeOffset;
-
-    #[test]
-    fn only_a_conversion_in_file_time_is_asked_for_the_exact_target() {
-        assert_eq!(super::seek_offset(46_850_000_000, true), TranscodeOffset::from_micros(46_850_000));
-        assert_eq!(super::seek_offset(46_850_000_000, false), TranscodeOffset::from_seconds(46));
-        assert_eq!(super::seek_offset(-1, false), TranscodeOffset::from_seconds(0));
-        assert_eq!(super::seek_offset(-1, true), TranscodeOffset::from_micros(0));
-    }
-}
 
 #[cfg(test)]
 mod source_selection_tests {
@@ -5766,18 +5752,10 @@ impl AutoOriginalWatch {
     }
 }
 
-/// Auto's Original watchdog, for the demux worker to run: `None` when the current route is not an
-/// Auto Original it may abandon.
 pub fn auto_original_watch(ps: &PlaybackSession) -> Option<AutoOriginalWatch> {
     auto_original_watch_on(ps, plx_plex::plex::fixed_hls_available())
 }
 
-/// [`auto_original_watch`] for a server that does (`fixed_hls`) or does not have the fixed-HLS
-/// transcode. Every exit the watchdog takes lands on HLS ([`plan_auto_hls`]), so on a server
-/// without it (FinNative's Jellyfin) a watched Original could only stop the demux to hand over to
-/// a fallback that is then refused ([`AUTO_HLS_REJECTED`]), ending playback on the error screen.
-/// Unwatched, Auto plays Original the way a manual Original does: the demux keeps feeding and the
-/// set rebuffers.
 pub(super) fn auto_original_watch_on(ps: &PlaybackSession, fixed_hls: bool) -> Option<AutoOriginalWatch> {
     if !fixed_hls || forced_direct_play(ps) { return None; }
     let s = &*ps;
@@ -6365,9 +6343,7 @@ fn plan_auto_hls_for(
     visible_switch: bool,
     reason: crate::player::report::DeliveryReason,
 ) -> Option<AutoHlsPlan> {
-    if !plx_plex::plex::fixed_hls_available() {
-        return None;
-    }
+    if !plx_plex::plex::fixed_hls_available() { return None; }
     let route = if ps.auto_fixture_base.is_empty() {
         AutoHlsRoute::Encode {
             inputs: prepare_retranscode_inputs(ps, expected, offset_secs)?,
@@ -10011,18 +9987,6 @@ pub enum SeekDispatch {
     Refused,
 }
 
-/// The offset a seek's rebuild asks the server for. A conversion that keeps the file's timestamps
-/// is measured against the target itself (`player::readout::realign_target` restarts it on a
-/// keyframe, to the millisecond), so it is asked for exactly that; any other starts on the whole
-/// second, as it always has.
-fn seek_offset(target_ns: i64, keeps_file_time: bool) -> plx_plex::plex::TranscodeOffset {
-    if keeps_file_time {
-        plx_plex::plex::TranscodeOffset::from_micros(target_ns / 1_000)
-    } else {
-        plx_plex::plex::TranscodeOffset::from_seconds((target_ns / 1_000_000_000).max(0))
-    }
-}
-
 /// Start the flight for a seek on a live transcode: plan on the frame thread, hand the PMS half to
 /// a worker, and keep the reducer in `Preparing(serial)` — a start transaction this flight owns —
 /// until the landing installs or discards it. The caller (the pump) holds presentation for the
@@ -12477,28 +12441,6 @@ pub fn request_play_movie(
     )
 }
 
-/// Whether a movie row can start a play. A row with its part plays it; a row without one (a
-/// FinNative listing, which leaves media out) is resolved by its key like an episode is, when the
-/// server's rows work that way ([`plx_plex::plex::rows_resolve_by_key`]).
-pub(crate) fn movie_row_playable(part: &str, rk: &str, resolve_by_key: bool) -> bool {
-    !part.is_empty() || (resolve_by_key && !rk.is_empty())
-}
-
-#[cfg(test)]
-mod movie_row_tests {
-    use super::movie_row_playable;
-
-    // FinNative's Home and library rows carry no part (the listing leaves media out); under a
-    // backend whose rows resolve by key they still play.
-    #[test]
-    fn a_row_without_a_part_plays_by_key_only_where_rows_resolve_that_way() {
-        assert!(movie_row_playable("", "abc", true));
-        assert!(!movie_row_playable("", "abc", false));
-        assert!(!movie_row_playable("", "", true));
-        assert!(movie_row_playable("/library/parts/1/file.mkv", "abc", false));
-    }
-}
-
 /// The show a played row belongs to, for the queue built from it: only an EPISODE has one
 /// (`PmsMovie::show_rk` also names a season's parent show, and a movie has none).
 fn episode_show_rk(m: &PmsMovie) -> &str {
@@ -12809,18 +12751,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     // The remembered choice this landing applied and the server may not have (W6). Computed here
     // because the playing item moves into the store just below, and only for a playable landing.
     let write_back = parked_write_back(&plan);
-    // The item's runtime stands in for the length of a LIVE server stream, which never carries one
-    // (the demuxer adopts it, `plx_play_feed::shared::Shared::adopt_duration_hint`, handed over by `FeedOpenRequest::capture`). Only a transcode or remux plan gets
-    // it: a direct-play file with no duration of its own is a bug to see, not to paper over.
-    // Replaced by every plan: it describes this item.
-    crate::player::SHARED.duration_hint_ns.store(
-        plan.playing
-            .as_ref()
-            .filter(|_| !plan.tsession.is_empty())
-            .and_then(|p| p.duration_ms)
-            .map_or(0, |ms| i64::try_from(ms).unwrap_or(i64::MAX).saturating_mul(1_000_000)),
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    store_duration_hint(&plan);
     // What the server holds of this Part: the fetched item's selected streams, then the PUTs the plan
     // sent (its resolve worker returned them on the plan, the only way back to this owner).
     let server_selection = plan
@@ -13103,9 +13034,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             plan.sub_sid
         ));
         crate::player::request_subtitle(ord);
-        if let Some(why) = side_reader_refusal(ps) {
-            crate::player::log(&format!("subside: reader not admitted ({why})"));
-        }
+        log_side_reader_refusal(ps);
     }
     // A retry or a remembered per-item correction carried its subtitle offset through the reset
     // (`reset_track_selection`); hold it to the range of the subtitle that actually landed, so an
@@ -13417,18 +13346,11 @@ fn plain_rebuild_is_remux(ps: &PlaybackSession) -> bool {
 /// copyable. [`plain_rebuild_is_remux`] adds the subtitle term; [`side_subs_allowed`] adds who
 /// draws it.
 fn original_remux_shape(ps: &PlaybackSession) -> bool {
-    original_remux_refusal(ps).is_none()
-}
-
-/// The first term [`original_remux_shape`] fails, `None` when it holds (the reason is for
-/// [`side_reader_refusal`]'s log).
-fn original_remux_refusal(ps: &PlaybackSession) -> Option<&'static str> {
-    if !enhancement_quality() { return Some("quality"); }
-    if ps.auto_original.is_none() { return Some("no original candidate"); }
-    if ps.cur_contract.ceiling.is_some() { return Some("ceiling"); }
-    if cur_delivery(ps) != plx_plex::plex::TranscodeDelivery::ProgressiveMkv { return Some("delivery"); }
-    if is_no_video_copy(ps) { return Some("video re-encoded"); }
-    None
+    enhancement_quality()
+        && ps.auto_original.is_some()
+        && ps.cur_contract.ceiling.is_none()
+        && cur_delivery(ps) == plx_plex::plex::TranscodeDelivery::ProgressiveMkv
+        && !is_no_video_copy(ps)
 }
 
 /// The Part bitrate the reader is admitted at when NOBODY HAS MEASURED the link: a path that cannot
@@ -13454,12 +13376,7 @@ const SIDE_LINK_NEED_PCT: i64 = 240;
 /// design. A sidecar needs none of this to be DRAWN (the app fetches it on its own); this gate
 /// decides only whether the reader also runs clock-only to place it on the remux's clock.
 fn side_reader_admitted(ps: &PlaybackSession) -> bool {
-    side_reader_admission_refusal(ps).is_none()
-}
-
-/// The first term [`side_reader_admitted`] fails, `None` when the reader is admitted.
-fn side_reader_admission_refusal(ps: &PlaybackSession) -> Option<&'static str> {
-    side_reader_inputs_refusal(
+    side_reader_inputs_admit(
         cur_client(ps).is_some_and(|c| c.link() == Some(plx_plex::plex::probe::Location::Local)),
         ps.auto_original.as_ref().map_or("", |c| c.probe_part.as_str()),
         ps.cur_transport_kbps,
@@ -13479,22 +13396,12 @@ pub(super) fn side_reader_inputs_admit(
     part_kbps: i64,
     link_kbps: Option<i64>,
 ) -> bool {
-    side_reader_inputs_refusal(local_link, part, part_kbps, link_kbps).is_none()
-}
-
-/// The first term [`side_reader_inputs_admit`] fails, `None` when it admits.
-fn side_reader_inputs_refusal(
-    local_link: bool,
-    part: &str,
-    part_kbps: i64,
-    link_kbps: Option<i64>,
-) -> Option<&'static str> {
-    if !local_link { return Some("link not local"); }
-    if !part.starts_with('/') { return Some("no server part"); }
-    if part_kbps <= 0 { return Some("part bitrate"); }
+    if !local_link || !part.starts_with('/') || part_kbps <= 0 {
+        return false;
+    }
     match link_kbps {
-        Some(link) if link > 0 => (link < side_link_need_kbps(part_kbps)).then_some("link too slow"),
-        _ => (part_kbps > SIDE_UNMEASURED_MAX_PART_KBPS).then_some("part bitrate"),
+        Some(link) if link > 0 => link >= side_link_need_kbps(part_kbps),
+        _ => part_kbps <= SIDE_UNMEASURED_MAX_PART_KBPS,
     }
 }
 
@@ -13509,36 +13416,16 @@ pub(super) fn side_link_need_kbps(part_kbps: i64) -> i64 {
 /// failure has retired the app's drawing for this playback, the route is the Original remux's
 /// shape, and nothing but the app has to read the track (a sidecar, or an admitted reader).
 fn side_subs_allowed_for(ps: &PlaybackSession, sid: i64, drawable: bool, sidecar: bool) -> bool {
-    side_subs_refusal_for(ps, sid, drawable, sidecar).is_none()
-}
-
-/// The first term [`side_subs_allowed_for`] fails, `None` when the app may draw the pick.
-fn side_subs_refusal_for(ps: &PlaybackSession, sid: i64, drawable: bool, sidecar: bool) -> Option<&'static str> {
-    if sid == 0 { return Some("no subtitle"); }
-    if !drawable { return Some("not drawable"); }
-    if ps.side_subs_refused { return Some("refused earlier"); }
-    original_remux_refusal(ps).or_else(|| if sidecar { None } else { side_reader_admission_refusal(ps) })
+    sid != 0
+        && drawable
+        && !ps.side_subs_refused
+        && original_remux_shape(ps)
+        && (sidecar || side_reader_admitted(ps))
 }
 
 /// **May the app draw the selected subtitle over a remux** instead of the server burning it?
 fn side_subs_allowed(ps: &PlaybackSession) -> bool {
     side_subs_allowed_for(ps, ps.cur_sub_sid, ps.cur_sub_client_drawable, ps.cur_sub_sidecar)
-}
-
-/// The first term that keeps the side reader from reading the selected embedded track over a
-/// remux, or `None` when it may (or when nothing asks it to): the gate's own reason
-/// ([`side_subs_refusal_for`]), then what [`side_reader_target`] adds. For the log only.
-fn side_reader_refusal(ps: &PlaybackSession) -> Option<&'static str> {
-    if ps.cur_sub_sid == 0 || ps.cur_sub_sidecar || !is_transcoding(ps) {
-        return None;
-    }
-    side_subs_refusal_for(ps, ps.cur_sub_sid, ps.cur_sub_client_drawable, false).or_else(|| {
-        if !ps.cur_contract.remux { return Some("not a remux"); }
-        if ps.cur_sub_ordinal < 0 { return Some("no ordinal"); }
-        if ps.tsession.is_empty() { return Some("no session"); }
-        if ps.cur_part.is_empty() { return Some("no part"); }
-        None
-    })
 }
 
 /// Log the harness-readable pair every enhancement-graded decision produces, shared by
