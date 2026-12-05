@@ -7,9 +7,7 @@
 //! {"id":"com.beb.plxnative","params":{"plex":{"server":"<machineIdentifier>","ratingKey":"12345","action":"open"}}}
 //! ```
 //!
-//! - `ratingKey` (required): the item to open, exactly as given. A string or a number: ASCII letters,
-//!   digits and dashes, at most 64 (a Plex key is digits; a server behind an alternative backend may
-//!   key its items by GUID).
+//! - `ratingKey` (required): the item to open, exactly as given. A string or a number, digits only.
 //! - `server` (optional): the server's `machineIdentifier`. Without it, the signed-in current server.
 //! - `action` (optional): `open` (the default) lands on the item's detail page; `play` starts it
 //!   where Resume would. Anything else is `open`.

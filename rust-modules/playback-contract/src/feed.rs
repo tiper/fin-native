@@ -38,8 +38,7 @@
 //! are the intents [`FeedCommand::Seek`], [`FeedCommand::SeekTaken`], [`FeedCommand::SeekRequeued`],
 //! [`FeedCommand::AbandonSeek`] and [`FeedCommand::ArmOpen`]. `disp_base` is raw too
 //! ([`FeedRaw::disp_base`]): the feed zeroes it on its own seek and on every reset, so the player reads it
-//! back from the sample, and a transcode restart's new base is the intent [`FeedCommand::Rebase`]; the
-//! keyframe an anchored restart landed on is raw as well ([`FeedRaw::conversion_keyframe_ns`]). The
+//! back from the sample, and a transcode restart's new base is the intent [`FeedCommand::Rebase`]. The
 //! feed-written diagnostics are [`FeedRaw::diag`] ([`FeedDiag`]) and the demux's Auto-quality facts are
 //! [`FeedRaw::abr`] ([`DemuxAbr`]); the adaptive worker's are not the feed's at all
 //! ([`AbrReadout`](crate::adaptive::AbrReadout), sent by its [`AdaptiveEffects`](crate::adaptive::AdaptiveEffects)).

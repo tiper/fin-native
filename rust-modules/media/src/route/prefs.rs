@@ -52,6 +52,9 @@ use std::sync::atomic::{AtomicU16, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::Mutex;
 
+// FinNative: the Convert-audio setting, on a line of its own.
+use plx_plex::plex::session::{AudioConversion, AudioConversionPref};
+
 // ---- the cell -------------------------------------------------------------------------------
 
 /// A value that packs into the 16 bits a [`LiveCell`] holds (most types use only the low byte; Under
@@ -244,8 +247,6 @@ live_cell!(
     /// The seated profile's Direct Play mode; each resolve captures its own immutable copy.
     pub(super) DIRECT_PLAY_MODE: DirectPlayMode, "direct-play preference"
 );
-// FinNative: the Convert-audio setting, on lines of its own.
-use plx_plex::plex::session::{AudioConversion, AudioConversionPref};
 packed_by_index!(AudioConversion = 0);
 live_cell!(
     /// Where the seated profile has audio the TV cannot decode converted. Its publish also tells

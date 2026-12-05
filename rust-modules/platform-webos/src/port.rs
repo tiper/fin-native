@@ -94,7 +94,7 @@ const SDL: InitHooks = InitHooks {
     gl: GlProfile::Es2,
 };
 
-/// The webOS window ask: the product title (`"FinNative"`), and a
+/// The webOS window ask: the product title (`"Plyn"`), and a
 /// panel at the canvas size unless a webOS 1-3 owner picked a smaller Interface resolution (or the debug
 /// drawable trigger asked for one), retried once at the canvas if the set refuses it.
 fn window(stored: Option<(c_int, c_int)>) -> WindowPlan {

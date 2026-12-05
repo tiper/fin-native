@@ -61,7 +61,7 @@ upstream's own new words where both added at one spot). Anything else stays a co
 
 ```
 git merge --no-commit upstream/main
-python3 tools/finnative/merge-fork-tokens.py      # every unmerged .rs file; or name paths
+python3 tools/finnative/merge-fork-tokens.py      # every unmerged .rs or .py file; or name paths
 # resolve what it names, then the CI files step above
 ```
 
@@ -71,7 +71,7 @@ git command failed. PATHs are relative to the top of the repository.
 
 To keep a fork edit in its reach, add words rather than change upstream's: give the fork its own
 line where the language allows (a `use` line, a match arm), and write a count FinNative raises as
-upstream's number plus its own (`assert_eq!(rows.len(), 20 + 1, ...)`), with upstream's message.
+upstream's number plus its own (`assert_eq!(rows.len(), 20 + 1, ...)`, `"globals": 19 + 1` in `tests/test_harness.py`), with upstream's message.
 A new upstream struct literal still needs the fork's field by hand: that is a compile error, not a
 conflict.
 

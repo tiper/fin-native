@@ -44,3 +44,19 @@ narrowed attempt (`route::audio_converts_on_tv`), `route::dispatch_refusal_on_tv
 `ClaimWork::KeepRoute` instead (no server round trip): the landing reloads the same route and the
 Load declares AC3 for the demuxer's conversion (`ff_audio::converts_load` reads the attempt too,
 through `PhysicalOpen::audio_converts_on_tv`).
+
+## Where upstream's comments run behind FinNative
+
+Upstream's comments are kept word for word, so a few describe PlxNative's behaviour where FinNative differs:
+
+- Runtime root (`base/src/paths.rs`): every FinNative install, the stable one included, takes
+  `/tmp/<app id>`, because a stable PlxNative on the same set owns the bare `/tmp`. The app ids are
+  `io.github.tiper.finnative[.debug]`, and the saved-state keys read `finstate.*`.
+- Link order (`media-codecs/src/ffi.rs`): `libswresample` sits between avcodec and avutil in the load order.
+- Profile switch (`Account`, `plex/src/plex/session.rs`): a backend with no plex.tv account cannot switch
+  profiles until two of its users are saved (`can_switch_profiles`).
+- Picture subtitles: `on_cue_span` reports how long an image set stayed up, and a server whose conversion
+  keeps the file's timestamps anchors on its first keyframe (`anchored_disp_base`, `conversion_keeps_file_time`).
+- Deep links accept GUID keys, not only digits; the player window title is `FinNative`; the locale
+  overlay `locales-finnative/` is laid over `locales/` by `os/build.rs`; the per-profile player settings are
+  one more than upstream's ten (`audio_conversion`).

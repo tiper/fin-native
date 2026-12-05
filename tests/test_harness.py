@@ -11152,12 +11152,12 @@ static mut MUTABLE: u8 = 0;
         # screens/, ui/, appkit/ and machine/ (it read only data/, plex/, media/, session/), +17 (58 -> 75).
         # S4 Browse explicit roster inputs remove its 14 registry reads (103 -> 89).
         # Retained screen inputs remove the screen family's remaining registry reads.
-        "globals": 20,  # Person -11, then Search -14 / Metadata -5 / PMS -3 / ViewState -2.
+        "globals": 19 + 1,  # Person -11, then Search -14 / Metadata -5 / PMS -3 / ViewState -2.
         # Dolby Vision setting (#1156): -1 on forks (`build_stream` takes the DV probe from `ResolveEnv`, captured
         # at the request, so its test/production read of `devcaps::dv::capability` is gone).
         # Actual pre-M4 entries were 68 (the previous pin 71 was a loose ceiling).
         # FinNative: +1 global (`build_stream`'s second `client_for`, for the Jellyfin item read) and +2 forks (`consent/finnative.rs::reporting_configured`).
-        "forks": 60,  # production test/production forks in every machine crate: data/, plex/, media/, session/, screens/, ui/, appkit/, machine/ (`ci/allow/forks/`)
+        "forks": 58 + 2,  # production test/production forks in every machine crate: data/, plex/, media/, session/, screens/, ui/, appkit/, machine/ (`ci/allow/forks/`)
         "fxlanes": 0,  # all app families yield to the same FIFO runner (`ci/allow/fxlanes/`)
     }
 

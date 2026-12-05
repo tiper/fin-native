@@ -62,7 +62,7 @@ pub fn side_reader_dev_armed_ordinal(ps: &PlaybackSession) -> Option<i32> {
 /// The route only says what it wants (a readout event); the pump hands it to the feed on its next
 /// frame (`FeedCommand::SyncSideReader`).
 ///
-/// A reader begun mid-play starts where the live remux began in the film ([`remux_start_ns`]).
+/// A reader begun mid-play starts at the display base the live sample carries.
 pub fn sync_side_reader(ps: &mut PlaybackSession, target: Option<SideReaderTarget>) {
     if !ps.backends().feed { return; }
     let want = target

@@ -8,8 +8,7 @@
 //! `storage/state.rs` by `#[path]` and runs `install_identities` from its own build script, so the
 //! client and the helper cannot disagree about which installs exist.
 //!
-//! The inputs are the only things this script re-runs for: the catalog sources under `locales/` (and
-//! a brand overlay beside it, `locales-finnative/`, when present),
+//! The inputs are the only things this script re-runs for: the catalog sources under `locales/`,
 //! the packaging manifest of installs, and the two generator files. No environment variable is
 //! read, so an ordinary rebuild never re-runs it.
 

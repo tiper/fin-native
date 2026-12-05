@@ -1147,7 +1147,7 @@ fn owned_search_content_probe_reports_zone_row_col_pill_and_card_as_focus_moves(
         })] }]);
     frame(&mut d, &mut rig, AppArg::Search, tick(0), vec![]);
 
-    // Mount seats focus on the field, with no shelf or strip position, and raises the keyboard.
+    // Mount seats focus on the field: no shelf/strip position, not editing.
     let on_field = content_probe(&d, &rig);
     assert!(on_field.contains("zone=Field"), "mount must seat focus on the field: {on_field}");
     assert!(on_field.contains(" row=-1 col=-1 recent=-1 pill=-1 card=0 "),

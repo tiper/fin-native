@@ -15,9 +15,9 @@ pub const LEDGER_CAPACITY: usize = 16;
 
 // Install identities come from the packaging manifest via `build_support/install_identities.rs`,
 // called from each package's build.rs (the os crate and the storage helper).
-// Compatibility: finstate.stable/debug are live DB8 keys and must never change. The allowlist
+// Compatibility: plxstate.stable/debug are live DB8 keys and must never change. The allowlist
 // landed in 6f78842e (2026-09-17), before nightly in 1c96bb7e (2026-09-19). Nightly now uses
-// finstate.night (14 bytes): on webOS 4.10.2, the earlier 16-byte ID failed get with -995
+// plxstate.night (14 bytes): on webOS 4.10.2, the earlier 16-byte ID failed get with -995
 // (generated base64 ID), and the 18-byte ID failed put with -3968 ("Invalid _id length").
 // Neither ID ever stored anything, so there is nothing to migrate.
 // Flavor is serialized as snake_case. An old binary rejects the unknown "nightly" variant
@@ -170,7 +170,7 @@ pub struct AuthContext {
 /// show (`plex::session::prefs::TrackMemoryEntry`), which name a `machineIdentifier` and a show
 /// and belong to the account that watched it.
 ///
-/// `profile_prefs` is each profile's own value of the per-profile player settings and of hero trailer autoplay
+/// `profile_prefs` is each profile's own value of the ten player settings and of hero trailer autoplay
 /// (`plex::session::prefs::ProfilePrefsRecord`); a record carries the stamp of the account that
 /// picked it, and it is a household member's habits, so it goes with the credentials. The
 /// install-wide top-level keys of the same names stay (they are the fallback every profile reads
