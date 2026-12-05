@@ -7,6 +7,6 @@ Installed-Size: 10117
 Maintainer: Tiago <tiper@users.noreply.github.com>
 Homepage: https://github.com/tiper/fin-native
 License: GPL-3.0-or-later
-Description: FinNative — unofficial native Jellyfin client for LG webOS, built on PlxNative by Gleb Linnik (not affiliated with Jellyfin or PlxNative)
+Description: FinNative — unofficial native Jellyfin client for LG webOS, built on Płyń by Gleb Linnik (not affiliated with Jellyfin or Płyń)
 webOS-Package-Format-Version: 2
 webOS-Packager-Version: plxnative-mkipk/1

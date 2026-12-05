@@ -2,13 +2,13 @@
 
 This file accompanies the **FinNative** application package (`io.github.tiper.finnative`), an
 unofficial native Jellyfin client for LG webOS televisions. FinNative is a modified version of
-**PlxNative** (<https://github.com/GLinnik21/plx-native>), Copyright (c) 2026 Gleb Linnik and
+**Płyń**, formerly PlxNative (<https://github.com/plyn-tv/plyn>), Copyright (c) 2026 Gleb Linnik and
 contributors; FinNative's changes are Copyright (c) 2026 Tiago. Both are distributed under
 GPL-3.0-or-later (see `LICENSE`; the brand reservation and the non-affiliation statements are in
 `TRADEMARKS.md`, alongside it in both the repository and this package). FinNative's source is at
 <https://github.com/tiper/fin-native>.
 
-Where this file says **PlxNative**, it means that engine, which FinNative ships whole: everything
+Where this file says **PlxNative** (now Płyń), it means that engine, which FinNative ships whole: everything
 said here about PlxNative's binary, libraries and releases holds for FinNative's package and its
 releases too. Code FinNative takes from other Jellyfin clients is in section 2.10.
 
@@ -672,8 +672,8 @@ credited at the place it is used, in the source file named below.
 
 | Project | Licence | What FinNative takes, and where |
 |---|---|---|
-| **Native Jelly** — <https://github.com/sostk/native-jelly>, by sostk, itself a fork of PlxNative | GPL-3.0-or-later | The BlurHash decoder that turns a Jellyfin image's BlurHash into the four ambient corner colours (`rust-modules/jellyfin/src/jellyfin/blurhash.rs`) |
-| **Butaca** — <https://github.com/gnacho/butaca>, by gnacho, itself a fork of PlxNative | GPL-3.0-or-later | Asking the server for its playback decision with a device profile, `POST /Items/{id}/PlaybackInfo` (`rust-modules/jellyfin/src/jellyfin/playback_info.rs`) |
+| **Native Jelly** — <https://github.com/sostk/native-jelly>, by sostk, itself a fork of PlxNative (now Płyń) | GPL-3.0-or-later | The BlurHash decoder that turns a Jellyfin image's BlurHash into the four ambient corner colours (`rust-modules/jellyfin/src/jellyfin/blurhash.rs`) |
+| **Butaca** — <https://github.com/gnacho/butaca>, by gnacho, itself a fork of PlxNative (now Płyń) | GPL-3.0-or-later | Asking the server for its playback decision with a device profile, `POST /Items/{id}/PlaybackInfo` (`rust-modules/jellyfin/src/jellyfin/playback_info.rs`) |
 | **WebOS-Jellyfin-Native** — <https://github.com/SchulzCode/WebOS-Jellyfin-Native>, Copyright (C) 2026 SchulzCode, at commit `63daba7` | 0BSD | Converting audio the television cannot decode to AC3 (`rust-modules/media/src/ff_audio.rs`, from its `src/player/audio.rs`), and opening an item from the launch parameters (`rust-modules/src/app/launch.rs`, from its `src/app.rs`) |
 
 Native Jelly and Butaca are GPL-3.0-or-later, the licence of this package, so their code is covered

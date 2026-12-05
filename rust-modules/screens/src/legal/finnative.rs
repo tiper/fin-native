@@ -35,13 +35,14 @@ mod tests {
     use super::super::{Page, ABOUT};
     use super::*;
 
-    /// FinNative: About names the PlxNative it is built on, on a line of its own under the build,
-    /// in the form PlxNative's own build reports (`X.Y.Z`, or the next minor `X.Y.0-dev`).
+    /// FinNative: About names the Plyn (formerly PlxNative) it is built on, on a line of its own
+    /// under the build, in the form Plyn's own build reports (`X.Y.Z`, or the next minor
+    /// `X.Y.0-dev`).
     #[test]
     fn about_names_the_plxnative_it_is_built_on() {
         assert!(
-            ABOUT.contains(&format!("\nPlxNative {PLXNATIVE_BASE}\n")),
-            "About should name PlxNative {PLXNATIVE_BASE}, says: {ABOUT:?}"
+            ABOUT.contains(&format!("\nPlyn {PLXNATIVE_BASE}\n")),
+            "About should name Plyn {PLXNATIVE_BASE}, says: {ABOUT:?}"
         );
         let (number, dev) = match PLXNATIVE_BASE.strip_suffix("-dev") {
             Some(n) => (n, true),
