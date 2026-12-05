@@ -329,6 +329,16 @@ pub struct PlaybackSession {
     /// else the whole file's), because the wire has to carry
     /// both lanes. `0` means PMS did not provide one and disables the watchdog fail-safely.
     cur_transport_kbps: i64,
+    /// **The link this playback's Part was MEASURED over** (kbps), read by
+    /// [`side_reader_admitted`] so the duplicate subtitle read is priced against what the link
+    /// actually carries rather than a fixed Part ceiling. `None` = nobody measured it (a route that
+    /// never asked, a probe that failed, no port installed); the admission then keeps its
+    /// conservative [`SIDE_UNMEASURED_MAX_PART_KBPS`] answer. Installed by `apply_plan` from `Plan`.
+    cur_side_link_kbps: Option<i64>,
+    /// The typed effect that measures a Part's throughput (`route::link_probe`), installed by the
+    /// composition at boot. `None` in a session no composition wired — the resolve then measures
+    /// nothing and the admission falls back, exactly as it did before the measurement existed.
+    side_link_port: Option<super::link_probe::SideLinkPort>,
     /// **Can this television decode the SOURCE video stream as it stands** — `video_direct_plays`
     /// evaluated by [`build_stream`], carried rather than re-derived.
     ///
@@ -1624,6 +1634,16 @@ impl PlaybackSession {
         self.uri_preflight_port = port.into();
     }
 
+    /// Install the typed effect that measures a Part's throughput ([`super::link_probe`]). The
+    /// composition does this once at boot; a session without one measures nothing, and the side
+    /// reader's admission keeps its conservative unmeasured fallback.
+    pub fn install_side_link_port(
+        &mut self,
+        port: impl Into<Option<super::link_probe::SideLinkPort>>,
+    ) {
+        self.side_link_port = port.into();
+    }
+
     /// The resolver the composition published, `None` when it published none.
     pub fn uri_preflight_port(&self) -> Option<&super::uri_preflight::ResolvePort> {
         self.uri_preflight_port.as_ref()
@@ -2010,6 +2030,8 @@ impl PlaybackSession {
         cur_enhancement: EnhancementOutcome::Off,
         cur_src: (0, 0, 0),
         cur_transport_kbps: 0,
+        cur_side_link_kbps: None,
+        side_link_port: None,
         cur_source_decodable: true,
         cur_auto_original_watched: false,
         auto_original: None,
@@ -2130,6 +2152,8 @@ impl PlaybackSession {
             cur_enhancement,
             cur_src,
             cur_transport_kbps,
+            cur_side_link_kbps,
+            side_link_port: _,
             cur_source_decodable,
             cur_auto_original_watched,
             auto_original,
@@ -2210,6 +2234,7 @@ impl PlaybackSession {
             reconfigure_pause_goal: *reconfigure_pause_goal,
             backends: *backends,
             uri_preflight_port: None,
+            side_link_port: None,
             direct_play_mode: *direct_play_mode,
             jail_load_blocked: *jail_load_blocked,
             native_start_refused: *native_start_refused,
@@ -2231,6 +2256,7 @@ impl PlaybackSession {
             cur_enhancement: *cur_enhancement,
             cur_src: *cur_src,
             cur_transport_kbps: *cur_transport_kbps,
+            cur_side_link_kbps: *cur_side_link_kbps,
             cur_source_decodable: *cur_source_decodable,
             cur_auto_original_watched: *cur_auto_original_watched,
             auto_original: auto_original.clone(),
@@ -2415,6 +2441,11 @@ pub fn uri_restore_owed(ps: &PlaybackSession) -> bool {
 /// manual Original, where no adaptive controller exists to publish `dg_abr_kbps`.
 pub fn transport_kbps(ps: &PlaybackSession) -> i64 {
     ps.cur_transport_kbps
+}
+/// The link this playback's Part was measured over (kbps), or `None` where nobody measured it. The
+/// side reader's admission and the diagnostics read it; `None` is not "slow", it is "unmeasured".
+pub fn side_link_kbps(ps: &PlaybackSession) -> Option<i64> {
+    ps.cur_side_link_kbps
 }
 pub fn set_url(ps: &mut PlaybackSession, s: &str) {
     ps.url = s.to_owned()
@@ -11017,6 +11048,7 @@ impl ResolveEnv {
             caps: ps.attempt_caps(),
             backends: ps.backends,
             uri_preflight_port: ps.uri_preflight_port.clone(),
+            side_link_port: ps.side_link_port.clone(),
             uri_offers: super::uri_preflight::UriOfferEligibility::ALL,
             feed_original_eligible: ps.backends.feed,
             requested_rate_permille: ps.requested_rate_permille,
@@ -12820,6 +12852,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             reconfigure_pause_goal,
             backends: s.backends,
             uri_preflight_port: s.uri_preflight_port.clone(),
+            side_link_port: s.side_link_port.clone(),
             direct_play_mode: plan.direct_play_mode,
             jail_load_blocked: false,
             native_start_refused: None,
@@ -12850,6 +12883,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             cur_enhancement: plan.enhancement,
             cur_src: plan.src_measure,
             cur_transport_kbps: plan.transport_kbps,
+            cur_side_link_kbps: plan.side_link_kbps,
             cur_source_decodable: plan.source_decodable,
             cur_auto_original_watched: plan.auto_original_watched,
             auto_original: plan.auto_original,
@@ -13299,29 +13333,63 @@ fn original_remux_shape(ps: &PlaybackSession) -> bool {
         && !is_no_video_copy(ps)
 }
 
-/// The largest Part (whole-file bitrate, kbps) the app reads a second time beside a remux. The
-/// reader's scan reads the Part's own bytes at about this rate, so a heavy Part would compete with
-/// the remux for the same link; Part sizes above it keep the server's burn.
-const SIDE_MAX_PART_KBPS: i64 = 30_000;
+/// The Part bitrate the reader is admitted at when NOBODY HAS MEASURED the link: a path that cannot
+/// probe (the detail page's preview), a build whose bounded client is absent, or a probe that failed
+/// or was refused. A conservative fallback, never the policy — a part with a MEASURED link is judged
+/// on what that link can carry ([`SIDE_LINK_NEED_PCT`]), up or down.
+const SIDE_UNMEASURED_MAX_PART_KBPS: i64 = 30_000;
+
+/// What the reader's duplicate read needs of the link, as a percentage of the Part's whole-file
+/// bitrate: the film itself (the remux the player is already pulling, ~100 %), the reader's second
+/// read (it parks `WINDOW_NS` ahead of the playhead and so runs at about the film's own rate,
+/// ~100 %), plus a fifth of headroom → 240 %.
+///
+/// This is the number that replaced a fixed 30 Mbit/s Part ceiling: the duplicate used to be priced
+/// off the Part alone, which refused a 40 Mbit/s Part on a gigabit LAN and admitted anything under
+/// 30 Mbit/s on a link that could not carry it twice.
+const SIDE_LINK_NEED_PCT: i64 = 240;
 
 /// **May the app read an EMBEDDED track itself** — from a second, subtitle-only demux of the film's
 /// original Part (`plx_play_feed::side_reader`) — so the server need not burn it? Only on a LOCAL link (a
 /// relay or remote link would carry two reads of the film), with a real server Part to read (not
-/// a fixture or a pinned URL), and a known, moderate Part bitrate: `0` means nobody measured it
-/// and burns by design. A sidecar needs none of this to be DRAWN (the app fetches it on its own);
-/// this gate decides only whether the reader also runs clock-only to place it on the remux's clock.
+/// a fixture or a pinned URL), and a known Part bitrate: `0` means nobody reported one and burns by
+/// design. A sidecar needs none of this to be DRAWN (the app fetches it on its own); this gate
+/// decides only whether the reader also runs clock-only to place it on the remux's clock.
 fn side_reader_admitted(ps: &PlaybackSession) -> bool {
     side_reader_inputs_admit(
         cur_client(ps).is_some_and(|c| c.link() == Some(plx_plex::plex::probe::Location::Local)),
         ps.auto_original.as_ref().map_or("", |c| c.probe_part.as_str()),
         ps.cur_transport_kbps,
+        ps.cur_side_link_kbps,
     )
 }
 
 /// The facts [`side_reader_admitted`] reads, as plain values, so the cold start (which has no
 /// session yet) asks the same question.
-pub(super) fn side_reader_inputs_admit(local_link: bool, part: &str, part_kbps: i64) -> bool {
-    local_link && part.starts_with('/') && (1..=SIDE_MAX_PART_KBPS).contains(&part_kbps)
+///
+/// `link_kbps` is the link measured beside this Part (`Some`), or `None` where nothing was measured.
+/// A measured rate is held to what the duplicate read needs; without one the conservative
+/// [`SIDE_UNMEASURED_MAX_PART_KBPS`] fallback answers, exactly as before the measurement existed.
+pub(super) fn side_reader_inputs_admit(
+    local_link: bool,
+    part: &str,
+    part_kbps: i64,
+    link_kbps: Option<i64>,
+) -> bool {
+    if !local_link || !part.starts_with('/') || part_kbps <= 0 {
+        return false;
+    }
+    match link_kbps {
+        Some(link) if link > 0 => link >= side_link_need_kbps(part_kbps),
+        _ => part_kbps <= SIDE_UNMEASURED_MAX_PART_KBPS,
+    }
+}
+
+/// The link rate the duplicate read needs for this Part — the film, the reader's second read and
+/// the headroom, as one number. The admission compares against it and the plan's diagnostic line
+/// quotes it, so the sentence a viewer's log shows cannot drift from the rule that decided.
+pub(super) fn side_link_need_kbps(part_kbps: i64) -> i64 {
+    part_kbps.saturating_mul(SIDE_LINK_NEED_PCT) / 100
 }
 
 /// [`side_subs_allowed`] for a prospective pick: a subtitle is chosen, the app can draw it, no

@@ -4223,13 +4223,40 @@ fn relay_or_remote_link_burns() {
     }
 }
 
+/// The admission itself, as a pure table: the duplicate read is priced off the MEASURED link where
+/// one exists, and off the conservative Part ceiling where none does.
 #[test]
-fn part_over_30mbps_burns() {
+fn side_reader_inputs_admit_prices_the_duplicate_read() {
+    let part = "/library/parts/1/1/file.mkv";
+    // Measured: 240 % of the Part's rate — the film, the reader's second read, a fifth of headroom —
+    // and the line itself is inclusive.
+    assert!(side_reader_inputs_admit(true, part, 40_000, Some(96_000)));
+    assert!(!side_reader_inputs_admit(true, part, 40_000, Some(95_999)));
+    // A measured link overrides the Part ceiling in BOTH directions.
+    assert!(side_reader_inputs_admit(true, part, 39_322, Some(1_000_000)), "a gigabit LAN carries E.T.");
+    assert!(!side_reader_inputs_admit(true, part, 20_000, Some(45_000)), "45 Mbit/s cannot carry a 20 Mbit/s film twice");
+    // Unmeasured: the conservative Part ceiling, inclusive, exactly as before the measurement.
+    assert!(side_reader_inputs_admit(true, part, 30_000, None));
+    assert!(!side_reader_inputs_admit(true, part, 30_001, None));
+    // A zero reading is a failed probe, not a slow link: it is unmeasured.
+    assert!(!side_reader_inputs_admit(true, part, 30_001, Some(0)));
+    // The shape terms that were never about the link.
+    assert!(!side_reader_inputs_admit(false, part, 7_400, Some(1_000_000)), "a relay carries one read");
+    assert!(!side_reader_inputs_admit(true, "", 7_400, Some(1_000_000)), "nothing to read");
+    assert!(!side_reader_inputs_admit(true, part, 0, Some(1_000_000)), "no Part rate");
+}
+
+/// The Part ceiling is the UNMEASURED fallback now, not the policy: a session that measured nothing
+/// keeps the conservative 30 Mbit/s answer (inclusive), exactly as every build before the
+/// measurement did.
+#[test]
+fn an_unmeasured_link_keeps_the_legacy_part_ceiling() {
     let mut ps = PlaybackSession::IDLE;
     let _g = fresh_registry(&mut ps);
     let live = Live::start(EnhMode::Honor("ac3"));
     install_truehd_remux(&mut ps, &live);
     admit_side_reader(&mut ps);
+    ps.cur_side_link_kbps = None;
     ps.cur_transport_kbps = 30_001;
     pick_embedded(&mut ps);
     assert_eq!(subtitle_presenter(&ps), SubtitlePresenter::ServerBurn(BurnReason::AudioConversion));
@@ -4237,6 +4264,72 @@ fn part_over_30mbps_burns() {
     assert_eq!(subtitle_presenter(&ps), SubtitlePresenter::ClientOverRemux, "the bound is inclusive");
     live.finish();
     cleanup(&mut ps);
+}
+
+/// A MEASURED link is judged on what the duplicate read needs, not on the Part's own size: the same
+/// 39.3 Mbit/s Part the unmeasured ceiling refuses is drawn over a gigabit link, which carries the
+/// film and the reader's second read with room to spare.
+#[test]
+fn a_measured_fast_link_draws_a_part_over_the_unmeasured_ceiling() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let live = Live::start(EnhMode::Honor("ac3"));
+    install_truehd_remux(&mut ps, &live);
+    admit_side_reader(&mut ps);
+    ps.cur_transport_kbps = 39_322;
+    ps.cur_side_link_kbps = Some(1_000_000);
+    pick_embedded(&mut ps);
+    assert_eq!(
+        subtitle_presenter(&ps),
+        SubtitlePresenter::ClientOverRemux,
+        "a measured gigabit link carries the duplicate read the Part ceiling used to refuse"
+    );
+    live.finish();
+    cleanup(&mut ps);
+}
+
+/// …and the other direction: a measured link that cannot carry the film twice keeps the burn, even
+/// under the old Part ceiling. The measurement is the policy in both directions.
+#[test]
+fn a_measured_slow_link_burns_under_the_old_part_ceiling() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let live = Live::start(EnhMode::Honor("ac3"));
+    install_truehd_remux(&mut ps, &live);
+    admit_side_reader(&mut ps);
+    ps.cur_transport_kbps = 20_000;
+    ps.cur_side_link_kbps = Some(45_000);
+    pick_embedded(&mut ps);
+    assert_eq!(
+        subtitle_presenter(&ps),
+        SubtitlePresenter::ServerBurn(BurnReason::AudioConversion),
+        "45 Mbit/s cannot carry a 20 Mbit/s film and its 20 Mbit/s duplicate"
+    );
+    live.finish();
+    cleanup(&mut ps);
+}
+
+/// The duplicate is priced at 240 % of the Part's rate — the film, the reader's second read, and a
+/// fifth of headroom — and the comparison is inclusive at that line.
+#[test]
+fn the_duplicate_read_is_priced_at_the_part_rate_plus_headroom() {
+    for (link_kbps, draws) in [(96_000, true), (95_999, false)] {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let live = Live::start(EnhMode::Honor("ac3"));
+        install_truehd_remux(&mut ps, &live);
+        admit_side_reader(&mut ps);
+        ps.cur_transport_kbps = 40_000;
+        ps.cur_side_link_kbps = Some(link_kbps);
+        pick_embedded(&mut ps);
+        assert_eq!(
+            subtitle_presenter(&ps) == SubtitlePresenter::ClientOverRemux,
+            draws,
+            "a {link_kbps}kbps link against a 40 Mbit/s Part"
+        );
+        live.finish();
+        cleanup(&mut ps);
+    }
 }
 
 #[test]

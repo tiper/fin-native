@@ -571,6 +571,60 @@ fn cold_reresolve_of_a_drawn_embedded_track_burns_where_the_reader_is_not_admitt
     }
 }
 
+/// The typed effect the resolve asks for a Part's throughput: a test names the rate instead of
+/// opening a socket, exactly as `docs/sans-io.md` asks.
+struct FixedLink(Option<i64>);
+
+impl crate::route::PartProbe for FixedLink {
+    fn measure_kbps(&self, _url: &str) -> Option<i64> {
+        self.0
+    }
+}
+
+/// **The cold start prices the reader's duplicate read against the MEASURED link, not the Part's
+/// size**, and the landing carries the rate so a subtitle picked after the start costs no probe of
+/// its own. The same 40 Mbit/s Part the unmeasured fallback refuses is drawn over a measured
+/// 200 Mbit/s link, and burned over a measured 50 Mbit/s one.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_measured_link_decides_the_embedded_track_over_a_remux() {
+    for (armed, draws) in [(Some(200_000), true), (Some(50_000), false), (None, false)] {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
+            |sid| {
+                let mut item = fourk_item(sid, vec![track(1, "truehd", 8, true)]);
+                item.bitrate = 40_000; // over the unmeasured 30 Mbit/s ceiling
+                item
+            },
+            |env, client| {
+                client.set_link(plx_plex::plex::probe::Location::Local);
+                env.sub_sid = 77;
+                env.subtitle_override = Some(77);
+                env.sub_drawn = Some(0);
+                env.side_link_port = armed.map(|kbps| {
+                    crate::route::SideLinkPort::new(std::sync::Arc::new(FixedLink(Some(kbps))))
+                });
+            });
+        assert!(r.plan.contract.remux, "{armed:?}: {}", r.plan.url);
+        assert_eq!(r.plan.side_link_kbps, armed, "{armed:?}: the plan carries what was measured");
+        assert_eq!(
+            query_param(&r.plan.url, "subtitles") == Some("none"),
+            draws,
+            "{armed:?}: {}",
+            r.plan.url
+        );
+        assert_eq!(r.plan.sub_render_ordinal.is_some(), draws, "{armed:?}");
+        apply_plan(&mut ps, r.plan, "rk-enh");
+        assert_eq!(
+            crate::route::side_link_kbps(&ps),
+            armed,
+            "the landing installs the measurement on the session"
+        );
+        plx_plex::plex::reset_servers_for_test();
+    }
+}
+
 /// **Cold start, a selected subtitle the app draws but the profile does not advertise** (MicroDVD,
 /// SAMI, …): `mde_subtitle_id_of` is 0 for it, yet the side reader's decoder set covers it, so the
 /// plan must still carry the selection and the track to draw. Without them the route is a
