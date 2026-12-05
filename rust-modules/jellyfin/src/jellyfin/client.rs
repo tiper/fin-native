@@ -524,8 +524,8 @@ pub struct PlaybackReport<'a> {
     pub play_session_id: &'a str,
     pub state: PlayState,
     pub position_ms: i64,
-    pub audio_index: i64,
-    pub subtitle_index: i64,
+    pub audio_index: Option<i64>,
+    pub subtitle_index: Option<i64>,
 }
 
 /// One page of a library grid.
@@ -594,6 +594,20 @@ pub fn normalize_base(base: &str) -> String {
     } else {
         format!("{scheme}://{authority}:{default_port}{path}")
     }
+}
+
+/// [`JfClient::image_path`] for a client at `base` (a normalized base URL), without one: the
+/// poster pipeline asks before the sign-in has made a client.
+pub fn image_path(base: &str, model_path: &str, w: i64, h: i64) -> String {
+    let model_path = plex_image_path(model_path).unwrap_or_else(|| model_path.to_string());
+    let mut path = format!("{}{model_path}", base_path(base));
+    if w > 0 {
+        paths::append_param(&mut path, "fillWidth", &w.to_string());
+    }
+    if h > 0 {
+        paths::append_param(&mut path, "fillHeight", &h.to_string());
+    }
+    path
 }
 
 /// The path part of a base URL (`/jellyfin` for a server behind a reverse-proxy path, `""` at the

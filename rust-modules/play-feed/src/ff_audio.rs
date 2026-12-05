@@ -23,6 +23,10 @@
 //! **The clock.** The first decoded frame's timestamp is the stream's anchor, and every AC3 frame
 //! after it is placed by the samples the encoder has been fed before it. A seek resets the anchor
 //! ([`AudioConverter::reset`]), since the decoder's next frame is from somewhere else in the file.
+//! So does a frame that sits off that clock by more than the PCM path's tolerance
+//! (`AU_GAP_TOLERANCE_NS`, the one `ff_pcm`'s converter re-anchors by: a gap in the source's
+//! timestamps, a packet the decoder refused, a frame that did not convert): the samples counted
+//! no longer match the source, and audio would run early or late until the next seek.
 //!
 //! Adapted from SchulzCode/WebOS-Jellyfin-Native (0BSD), `src/player/audio.rs` at 63daba7, which
 //! measured the cost at ~11% of one core on webOS 10. Differences: the bundled FFmpeg 9.0's
@@ -112,6 +116,8 @@ const AV_SAMPLE_FMT_FLTP: c_int = 8;
 const AV_CHANNEL_ORDER_UNSPEC: c_int = 0;
 /// AC3's sample rates, the ones that pass through unchanged.
 const AC3_RATES: [c_int; 3] = [48_000, 44_100, 32_000];
+/// The most channels an AC3 target has (5.1), so the planes of one frame fit on the stack.
+const AC3_PLANES: usize = 6;
 /// The AC3 frame, in samples per channel. The encoder states it after `avcodec_open2` and that is
 /// what is used; this is only the fallback for an encoder that did not.
 const AC3_FRAME_SAMPLES: usize = 1536;
@@ -167,7 +173,7 @@ impl Ac3Target {
             48_000
         };
         Ac3Target {
-            channels: if surround { 6 } else { 2 },
+            channels: if surround { AC3_PLANES as c_int } else { 2 },
             sample_rate: rate,
             bit_rate: if surround { 640_000 } else { 256_000 },
         }
@@ -190,10 +196,10 @@ impl SampleQueue {
         SampleQueue { channels: vec![Vec::new(); channels] }
     }
 
-    /// Append `n` samples of each channel from `planes` (one slice per channel, each at least `n`).
-    pub fn push(&mut self, planes: &[&[f32]], n: usize) {
+    /// Append `n` samples of each channel from `planes` (one per channel, each at least `n`).
+    pub fn push<P: AsRef<[f32]>>(&mut self, planes: &[P], n: usize) {
         for (q, p) in self.channels.iter_mut().zip(planes) {
-            q.extend_from_slice(&p[..n]);
+            q.extend_from_slice(&p.as_ref()[..n]);
         }
     }
 
@@ -229,6 +235,12 @@ pub(crate) fn ac3_pts_ns(anchor_ns: i64, samples_before: i64, sample_rate: c_int
         return anchor_ns;
     }
     anchor_ns + (samples_before as i128 * 1_000_000_000 / sample_rate as i128) as i64
+}
+
+/// How far a frame at `ts_ns` sits from where the clock places the next sample: after the
+/// `placed` samples (at the output rate) since the anchor. Positive when the frame is late (a gap).
+pub(crate) fn clock_drift_ns(anchor_ns: i64, placed: i64, sample_rate: c_int, ts_ns: i64) -> i64 {
+    ts_ns - ac3_pts_ns(anchor_ns, placed, sample_rate)
 }
 
 /// Whether the pipeline takes this FFmpeg codec name itself, so it is fed as it is and never
@@ -310,7 +322,8 @@ pub(crate) struct AudioConverter {
     scratch: Vec<Vec<f32>>,
     /// The stream's time base, which the decoder's timestamps are in.
     tb: AVRational,
-    /// Where the first sample kept since the last anchor sits on the stream clock, in ns.
+    /// Where the first sample kept since the last anchor (a seek, a jump off the clock) sits on the
+    /// stream clock, in ns.
     anchor_ns: Option<i64>,
     /// Samples handed to the encoder since the anchor.
     fed: i64,
@@ -433,20 +446,19 @@ impl AudioConverter {
         out
     }
 
-    /// Resample the decoded frame in `self.frame` into the queue.
+    /// Resample the decoded frame in `self.frame` into the queue, re-anchoring the clock first when
+    /// the frame does not sit where the samples before it end.
     unsafe fn take_frame(&mut self) {
         let f = self.frame as *const c_void;
         let n_in: c_int = peek(f, OFF_FRAME_NB_SAMPLES);
         if n_in <= 0 {
             return;
         }
-        if self.anchor_ns.is_none() {
-            let ts: i64 = peek(f, OFF_FRAME_BEST_EFFORT_TS);
-            if ts == AV_NOPTS_VALUE {
-                // Nothing to place it by: wait for a frame that says where it is.
-                return;
-            }
-            self.anchor_ns = Some(av_rescale_q(ts, self.tb, NS_TB));
+        let ts: i64 = peek(f, OFF_FRAME_BEST_EFFORT_TS);
+        let ts_ns = (ts != AV_NOPTS_VALUE).then(|| av_rescale_q(ts, self.tb, NS_TB));
+        if self.anchor_ns.is_none() && ts_ns.is_none() {
+            // Nothing to place it by: wait for a frame that says where it is.
+            return;
         }
         let layout = (f as *const u8).add(OFF_FRAME_CH_LAYOUT) as *const AVChannelLayout;
         let input = InputFormat {
@@ -461,19 +473,30 @@ impl AudioConverter {
             return;
         }
         let cap = swr_get_out_samples(self.swr, n_in).max(0) as usize;
-        for b in &mut self.scratch {
+        let mut planes = [std::ptr::null_mut::<u8>(); AC3_PLANES];
+        for (p, b) in planes.iter_mut().zip(&mut self.scratch) {
             b.resize(cap, 0.0);
+            *p = b.as_mut_ptr().cast();
         }
-        let mut planes: Vec<*mut u8> = self.scratch.iter_mut().map(|b| b.as_mut_ptr() as *mut u8).collect();
         let data: *const *const u8 = peek(f, OFF_FRAME_EXTENDED_DATA);
         let got = swr_convert(self.swr, planes.as_mut_ptr(), cap as c_int, data, n_in);
         if got <= 0 {
             return;
         }
-        let slices: Vec<&[f32]> = self.scratch.iter().map(Vec::as_slice).collect();
-        if let Some(out) = self.out.as_mut() {
-            out.queue.push(&slices, got as usize);
+        let Some(out) = self.out.as_mut() else { return };
+        if let (Some(anchor), Some(ts)) = (self.anchor_ns, ts_ns) {
+            let drift = clock_drift_ns(anchor, self.fed + out.queue.len() as i64, out.target.sample_rate, ts);
+            if drift.abs() > crate::ff_pcm::AU_GAP_TOLERANCE_NS {
+                plx_base::eventlog::log(&format!("ff: audio convert: re-anchored, the source is {} ms off the clock", drift / 1_000_000));
+                out.queue.clear();
+                self.anchor_ns = None;
+                self.fed = 0;
+            }
         }
+        // Unanchored (the first frame, or one after a jump), it anchors here: the early return
+        // above left only frames that say where they are.
+        self.anchor_ns = self.anchor_ns.or(ts_ns);
+        out.queue.push(&self.scratch, got as usize);
     }
 
     /// Open the AC3 encoder this source calls for, from its first decoded frame.
@@ -553,11 +576,10 @@ impl AudioConverter {
                 return;
             }
             let data = (ef as *mut u8).add(OFF_FRAME_DATA) as *const *mut f32;
-            let mut planes: Vec<&mut [f32]> = (0..out.target.channels as usize)
-                .map(|c| std::slice::from_raw_parts_mut(*data.add(c), n))
-                .collect();
-            out.queue.pop_into(n, &mut planes);
-            drop(planes);
+            let channels = out.target.channels as usize;
+            let mut planes: [&mut [f32]; AC3_PLANES] =
+                std::array::from_fn(|c| if c < channels { std::slice::from_raw_parts_mut(*data.add(c), n) } else { &mut [] });
+            out.queue.pop_into(n, &mut planes[..channels]);
             let frame_pts = self.fed;
             poke_i64(ef, OFF_FRAME_PTS, frame_pts);
             self.fed += n as i64;

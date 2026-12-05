@@ -171,7 +171,7 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
     };
     let audio_index = audio.as_ref().map(|a| a.index);
 
-    let burn = (spec.subtitle_stream_id > 0 && !spec.client_subtitles).then_some(spec.subtitle_stream_id);
+    let burn = super::translate::stream_index(spec.subtitle_stream_id).filter(|_| !spec.client_subtitles);
     let start_ticks = match spec.offset {
         TranscodeOffset::Fresh => 0,
         TranscodeOffset::AtMicros(us) => ms_to_ticks(us / 1000),
@@ -256,12 +256,13 @@ fn arriving(mut s: Stream, copied: bool, target: &str) -> Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::translate::stream_id;
     use plx_plex::plex::{AudioEnhancements, EncodeContract, Media, MediaPart};
 
-    fn stream(id: i64, kind: i64, codec: &str, channels: i64, selected: bool) -> Stream {
+    fn stream(index: i64, kind: i64, codec: &str, channels: i64, selected: bool) -> Stream {
         Stream {
-            id,
-            index: id,
+            id: stream_id(index),
+            index,
             stream_type: kind,
             codec: codec.into(),
             channels,
@@ -423,8 +424,8 @@ mod tests {
     #[test]
     fn the_asked_audio_track_is_the_one_carried_and_a_subtitle_is_burned() {
         let mut s = spec(false, None);
-        s.audio_stream_id = 2;
-        s.subtitle_stream_id = 9;
+        s.audio_stream_id = stream_id(2);
+        s.subtitle_stream_id = stream_id(9);
         s.offset = TranscodeOffset::from_seconds(90);
         let p = plan(item("h264", &[("aac", 2), ("dts", 6)]), &s, &device()).unwrap();
         assert_eq!(p.audio_index, Some(2));
@@ -434,6 +435,18 @@ mod tests {
         s.client_subtitles = true;
         s.subtitle_stream_id = 0;
         assert_eq!(plan(item("h264", &[("aac", 2)]), &s, &device()).unwrap().burn_subtitle, None);
+    }
+
+    /// Stream 0 is asked for like any other: the audio of an audio-only file, a subtitle a remux
+    /// put first.
+    #[test]
+    fn stream_zero_can_be_asked_for() {
+        let streams = [stream(0, 2, "aac", 2, false), stream(1, 2, "dts", 6, true)];
+        assert_eq!(pick_audio(&streams, stream_id(0)), Some(0));
+        assert_eq!(pick_audio(&streams, 0), Some(1), "no choice is the selected track");
+        let mut s = spec(false, None);
+        s.subtitle_stream_id = stream_id(0);
+        assert_eq!(plan(item("h264", &[("aac", 2)]), &s, &device()).unwrap().burn_subtitle, Some(0));
     }
 
     #[test]

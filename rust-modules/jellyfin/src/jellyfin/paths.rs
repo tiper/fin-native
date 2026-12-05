@@ -202,16 +202,27 @@ pub fn remote_subtitle(item_id: &str, subtitle_id: &str) -> String {
     format!("/Items/{}/RemoteSearch/Subtitles/{}", enc(item_id), enc(subtitle_id))
 }
 
-/// Next Up: the next unwatched episode of each show in progress; `total` as for [`resume`].
+/// The ids of the whole of [`next_up`]: no fields, images or user data.
+pub fn next_up_ids(user_id: &str) -> String {
+    format!(
+        "/Shows/NextUp?userId={}&enableTotalRecordCount=false&disableFirstEpisode=false&enableResumable=false&enableImages=false&enableUserData=false",
+        enc(user_id)
+    )
+}
+
+/// Next Up: the next unwatched episode of each show in progress, `limit` of them (0: all);
+/// `total` as for [`resume`].
 pub fn next_up(user_id: &str, parent_id: Option<&str>, start: i64, limit: i64, total: bool) -> String {
     let mut p = format!(
-        "/Shows/NextUp?userId={}&startIndex={}&limit={}&fields={}&enableTotalRecordCount={}&disableFirstEpisode=false&enableResumable=false",
+        "/Shows/NextUp?userId={}&startIndex={}&fields={}&enableTotalRecordCount={}&disableFirstEpisode=false&enableResumable=false",
         enc(user_id),
         start.max(0),
-        limit.max(1),
         LIST_FIELDS,
         total
     );
+    if limit > 0 {
+        p.push_str(&format!("&limit={limit}"));
+    }
     if let Some(id) = parent_id {
         p.push_str(&format!("&parentId={}", enc(id)));
     }

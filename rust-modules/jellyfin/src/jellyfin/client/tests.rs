@@ -926,8 +926,35 @@ fn next_up_pages_after_the_dismissed_episodes_are_left_out() {
     assert_eq!(names, ["Second"]);
     assert_eq!((page.offset, page.size, page.total_size), (1, 1, 2));
     let log = fake.log.lock().unwrap();
-    let read = log.iter().find(|(p, ..)| p.starts_with("/Shows/NextUp")).unwrap();
-    assert!(read.0.contains("startIndex=0&limit=52&"), "read from the top, past the window: {}", read.0);
+    let reads: Vec<_> = log.iter().filter(|(p, ..)| p.starts_with("/Shows/NextUp")).map(|(p, ..)| p.as_str()).collect();
+    assert!(reads.iter().all(|p| p.contains("startIndex=0&")), "read from the top: {reads:?}");
+    assert!(reads[0].ends_with("&limit=2"), "beside the first read of the dismissed list, to the window's end: {}", reads[0]);
+    assert!(reads[1].ends_with("&limit=3"), "then past it by the dismissed episodes: {}", reads[1]);
+    drop(log);
+    c.next_up(1, 1).unwrap();
+    let reads = fake.log.lock().unwrap().iter().filter(|(p, ..)| p.starts_with("/Shows/NextUp")).count();
+    assert_eq!(reads, 3, "a list read before sets the depth of the next read, which is then enough");
+}
+
+/// The dismissed list has no cap: it keeps every dismissed episode still in Next Up and lets go of
+/// the ones Next Up has moved past.
+#[test]
+fn a_dismissal_keeps_every_episode_still_in_next_up() {
+    let ids: Vec<String> = (0..60).map(|n| format!("e{n}")).collect();
+    let prefs: &'static str = format!(r#"{{"Id":"finnative","CustomPrefs":{{"dismissedNextUp":"gone,{}"}}}}"#, ids.join(",")).leak();
+    let items = ids.iter().map(|id| format!(r#"{{"Id":"{id}","Name":"Ep","Type":"Episode"}}"#)).collect::<Vec<_>>().join(",");
+    let next_up: &'static str = format!(r#"{{"Items":[{items}]}}"#).leak();
+    let (c, fake) = signed_in(vec![
+        ("/UserItems/", 200, "{}"),
+        ("/DisplayPreferences/finnative", 200, prefs),
+        ("/Shows/NextUp", 200, next_up),
+    ]);
+    image_tags::note_kind("e99", "episode");
+    assert!(c.leave_continue_watching("e99"));
+    let log = fake.log.lock().unwrap();
+    let write = log.iter().find(|(p, v, ..)| p.starts_with("/DisplayPreferences/") && *v == Verb::Post).unwrap();
+    let want = format!(r#""dismissedNextUp":"{},e99""#, ids.join(","));
+    assert!(write.2.as_deref().unwrap().contains(&want), "{:?}", write.2);
 }
 
 #[test]
@@ -960,8 +987,9 @@ fn playback_reports_start_then_progress_then_stop() {
         play_session_id: "ps1",
         state,
         position_ms,
-        audio_index: 1,
-        subtitle_index: 0,
+        // Stream 0 is reported like any other.
+        audio_index: Some(0),
+        subtitle_index: None,
     };
     assert!(c.report(&r(PlayState::Playing, 0)));
     assert!(c.report(&r(PlayState::Paused, 61_000)));
@@ -973,7 +1001,7 @@ fn playback_reports_start_then_progress_then_stop() {
     let body: serde_json::Value = serde_json::from_str(log[1].2.as_deref().unwrap()).unwrap();
     assert_eq!(body["PositionTicks"], 610_000_000);
     assert_eq!(body["IsPaused"], true);
-    assert_eq!(body["AudioStreamIndex"], 1);
+    assert_eq!(body["AudioStreamIndex"], 0);
     assert!(body.get("SubtitleStreamIndex").is_none());
 }
 
@@ -1016,6 +1044,11 @@ fn urls_for_the_player_and_the_image_loader() {
     assert_eq!(
         c.image_path("/Items/m1/Images/Primary?quality=90&tag=t", 300, 450),
         "/Items/m1/Images/Primary?quality=90&tag=t&fillWidth=300&fillHeight=450"
+    );
+    // Before a client is made, from the saved server's base alone.
+    assert_eq!(
+        image_path("https://media.example:443/jellyfin", "/Items/m1/Images/Primary?quality=90", 300, 0),
+        "/jellyfin/Items/m1/Images/Primary?quality=90&fillWidth=300"
     );
 }
 
@@ -1137,7 +1170,7 @@ fn only_a_stop_forgets_the_playing_item() {
         ("/MediaSegments/m1", 200, r#"{"Items":[]}"#),
         ("/Sessions/Playing", 204, ""),
     ]);
-    let r = |state| PlaybackReport { item_id: "m1", play_session_id: "ps1", state, position_ms: 1_000, audio_index: 0, subtitle_index: 0 };
+    let r = |state| PlaybackReport { item_id: "m1", play_session_id: "ps1", state, position_ms: 1_000, audio_index: None, subtitle_index: None };
     c.metadata("m1").unwrap();
     c.report(&r(PlayState::Playing));
     c.report(&r(PlayState::Playing));
@@ -1160,7 +1193,7 @@ fn the_item_is_held_while_it_plays() {
     let until = || c.recent_item.lock().unwrap().as_ref().map(|(_, until, ..)| *until).unwrap();
     c.metadata("m1").unwrap();
     assert!(until() <= Instant::now() + RECENT_ITEM);
-    c.report(&PlaybackReport { item_id: "m1", play_session_id: "ps1", state: PlayState::Playing, position_ms: 0, audio_index: 0, subtitle_index: 0 });
+    c.report(&PlaybackReport { item_id: "m1", play_session_id: "ps1", state: PlayState::Playing, position_ms: 0, audio_index: None, subtitle_index: None });
     assert!(until() > Instant::now() + RECENT_ITEM, "held past the page's reuse");
 }
 
