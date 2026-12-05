@@ -624,8 +624,8 @@ pub(crate) fn dispatch_remote_token(flavor: SdlFlavor, tok: &str, ps: &plx_media
         let ev = crate::textinput::encode_event(flavor, &text.replace('+', " "));
         crate::textinput::on_event(flavor, &ev);
         log(&format!(
-            "txt: decoded {:?} pending={}",
-            crate::textinput::decode(flavor, &ev),
+            "txt: {} bytes pending={}",
+            text.len(),
             crate::textinput::pending()
         ));
         true
