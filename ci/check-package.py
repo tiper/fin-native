@@ -350,7 +350,7 @@ def _selftest() -> int:
     variables that no Python test can otherwise see. `make check` runs it, beside `flavor.py`'s.
     """
     maintainer_cases = {
-        "Gleb Linnik <support@plxnative.com>": True,
+        "Gleb Linnik <support@plyn.tv>": True,
         "Gleb Linnik <GLinnik21@users.noreply.github.com>": True,
         # RFC 5322 permits `+`, but LG's Seller Lounge IPK validator rejects it.
         "Gleb Linnik <23104281+GLinnik21@users.noreply.github.com>": False,
@@ -1732,7 +1732,8 @@ check("Noto Sans Thai" in _subs_notices and "pkg/fonts/subs" in _subs_notices,
 print("== shipped roots bundle ==")
 # `pkg/le-roots.pem` is a TRUST ANCHOR set, so what it holds is graded by content, not by presence:
 # exactly the four public ISRG roots (SHA-256 of each DER, from letsencrypt.org/certificates), and
-# nothing else — a stray extra root here would widen what a `*.plex.direct` host may chain to.
+# nothing else — a stray extra root here would widen what a `*.plex.direct` host or an Open Watch
+# Party relay may chain to.
 # `rust-modules/net/src/net_roots_tests.rs` pins the same four and verifies a real YR/YE chain.
 import base64 as _b64, hashlib as _hashlib, re as _re
 _LE_ROOTS = {
@@ -1801,8 +1802,8 @@ for loc in staged_locales:
     check(set(staged_loc) == LOCALIZED_KEYS,
           f"staged {loc}/appinfo.json carries exactly {sorted(LOCALIZED_KEYS)} (saw {sorted(staged_loc)})")
     # THE flavour assertion, and the only one that can fail for the debug package alone: a localized
-    # descriptor overrides the top-level one, so a tile reading `PlxNative debug` in English and
-    # `PlxNative` in Korean is two installs that cannot be told apart on a Korean set.
+    # descriptor overrides the top-level one, so a tile reading `Plyn debug` in English and
+    # `Plyn` in Korean is two installs that cannot be told apart on a Korean set.
     check(staged_loc.get("title") == appinfo["title"],
           f'staged {loc}/appinfo.json title == the staged top-level title ({appinfo["title"]!r})')
     if loc in tracked_locales:

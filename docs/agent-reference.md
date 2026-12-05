@@ -442,7 +442,7 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
     the failing message says the same. Run it locally with
     `python3 ci/check-build-budgets.py --graph --src rust-modules/src` plus one `--src` per layer crate,
     as `ci.yml` spells it (add `--binary <path>` to grade a stripped binary); `ci/test_build_budgets.py` covers pass, fail, warn and the json schema.
-  - *Live chart.* https://plxnative.com/ci/ (`site/ci/index.html`, noindex, not linked from the
+  - *Live chart.* https://plyn.tv/ci/ (`site/ci/index.html`, noindex, not linked from the
     landing page) is the working instrument for what a developer waits on: a "now" block (each
     metric's 7-day median, its change against the previous 7 days and 30 days ago: worse ones first,
     then the waits, the local loop and the longest jobs; a job under a minute, a part of a whole and a
@@ -552,7 +552,7 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   changed. The benchmark now restores the file's original mtime, so only the first build of a run is
   an untimed warm-up. One record per day is appended to `build-history.json` on the `ci-metrics`
   branch (the same branch as `ci-history.json`, pushed with a retry because `ci-metrics.yml` writes it
-  too) and summarised into `ci-summary.json` beside it; the page at plxnative.com/ci/ reads those
+  too) and summarised into `ci-summary.json` beside it; the page at plyn.tv/ci/ reads those
   files. The numbers are for the trend of one runner type (3 vCPUs of a shared Apple M1 virtual
   machine; the record names it and the page prints that next to the charts), not the absolute time on
   a dev Mac. **Failures are loud and cost only their own rows.** A build that failed, or a leg that
@@ -872,7 +872,7 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   headers by hand. Neither bug is visible from the other's side: `webosbrew-ipk-verify` reads a
   GNU-named archive fine, and the TV never gets far enough to miss a descriptor. `check-package.py`
   now asserts both. Full account: `docs/distribution.md` §9.
-- `make macapp` / `make macapp-zip` — **`pkg/PlxNative.app`: the app as a self-contained macOS
+- `make macapp` / `make macapp-zip` — **`pkg/Plyn.app`: the app as a self-contained macOS
   application**, for sending to somebody who has none of this installed. Same `sim` core the
   simulator runs, built `--release --no-default-features` (so no dev counter, no `/tmp` trigger
   surface, no FIFO, no capture listener), with every non-system dylib copied in and rewritten to
@@ -886,7 +886,7 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   television: `stable` (`com.beb.plxnative` — the app users install, the id in every release,
   manifest and channel listing), `debug` (`com.beb.plxnative.debug` — the day-to-day developer
   build beside it, with its own launcher tile, its own sign-in and its own runtime root), and
-  `nightly` (`com.beb.plxnative.nightly` — a third install beside both, tile "PlxNative Nightly",
+  `nightly` (`com.beb.plxnative.nightly` — a third install beside both, tile "Plyn Nightly",
   own sign-in, own runtime root, but ALWAYS a `RELEASE=1` build — `release-guard` refuses one
   without it, with no `ALLOW_DEV_ON_STABLE`-shaped hatch, because nightly ships no dev-trigger
   surface ever).
@@ -972,7 +972,7 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   else's checkout. It type-checks the bare `--no-default-features` set, which drops `play-uri` and `play-feed` too (a build with
   no playback backend), so it does not replace `make check-nodef`, which passes the Makefile's `RUST_BACKEND_FEATURES`. It type-checks after
   every edit to a `rust-modules/src/**.rs` or any crate `src/` directory in the hook's `layer_srcs` (the layer crates and `platform-webos`, which it checks with `-p plx_platform_webos` beside the application; `platform-desktop` and `platform-tizen` are absent on purpose, their libraries are empty without `sim` and `tizen`; it does not watch `playback-contract`, `media-codecs`,
-  `play-feed` or `play-uri`, for which `make check-nodef` is the only gate that compiles them in the shipping set, nor `owp`, which the application does not link yet); it costs well under a second warm, because cargo keys
+  `play-feed` or `play-uri`, for which `make check-nodef` is the only gate that compiles them in the shipping set); it costs well under a second warm, because cargo keys
   fingerprints by feature set and the two configurations coexist in one `target/`. The hazard it
   guards is hand-written `#[cfg(feature = "devtriggers")]` PAIRS, where a spliced-in function
   swallows a neighbour's attribute — `devtrig::latched_flag!` exists to avoid most of them.
@@ -2669,6 +2669,12 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   and green on the simulator with a stored session; pair a `/tmp/plxnative-servers` entry's
   `"scheme":"https"` with its new `"pin":"<address>"` field to put a pinned TLS origin through the
   registry headlessly),
+  `/tmp/plxnative-owprelay=<http://host:port>` (an Open Watch Party relay base, normally a local
+  `owp-relay` in plain `ws://`; `DIAG`) with `/tmp/plxnative-owp=<create|join CODE|leave>` (one call to
+  the Watch Party runtime once a profile is seated, then the file is removed; not `DIAG`; refused
+  without `owprelay`, so a developer build never reaches the public relays before the privacy text
+  ships; the outcomes, events and state are logged as `watchparty:` lines, and
+  [owp-session.md](owp-session.md) has the recipe),
   `/tmp/plxnative-failtest[=verdict|audio|novideo|stream|connection|tv|jail|policy|disabled|no_backend|none]` (force one
   variant of the full-screen **failure read-out** — the one screen that cannot be reached on
   purpose, since it needs a server that refuses, and the one most meant to be LOOKED at: it is

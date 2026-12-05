@@ -81,11 +81,11 @@ impl Shell for FakeShell {
     /// the application hands to `open` unchanged.
     #[cfg(feature = "sim")]
     fn window(&self, _stored: Option<(c_int, c_int)>) -> WindowPlan {
-        WindowPlan { title: c"PlxNative", placement: Placement::Desktop }
+        WindowPlan { title: c"Plyn", placement: Placement::Desktop }
     }
     #[cfg(not(feature = "sim"))]
     fn window(&self, _stored: Option<(c_int, c_int)>) -> WindowPlan {
-        WindowPlan { title: c"PlxNative", placement: Placement::Panel { size: (1920, 1080), fallback: None } }
+        WindowPlan { title: c"Plyn", placement: Placement::Panel { size: (1920, 1080), fallback: None } }
     }
     fn init(&self, _mt: &MainThread) -> Result<(), Exit> {
         self.note("init");
@@ -352,7 +352,7 @@ fn run_boots_the_fake_platform_through_init_then_open_and_returns_the_refusal() 
     assert_eq!(exit, Exit { code: REFUSAL, release: Release::Retained }, "the fake's refusal is the entry's Exit");
     assert_eq!(*SHELL.log.lock().unwrap(), ["init", "open"], "init, then open, and nothing after the refusal");
     let (title, placement, high_dpi) = SHELL.asked.lock().unwrap().clone().expect("open was asked for a window");
-    assert_eq!(title, "PlxNative", "the title the platform stated, handed to `open` unchanged");
+    assert_eq!(title, "Plyn", "the title the platform stated, handed to `open` unchanged");
     assert_eq!(placement, Placement::Desktop, "the placement the platform stated, handed to `open` unchanged");
     eprintln!("open was asked for: title {title:?}, {placement:?}, high_dpi {high_dpi}");
     assert!(

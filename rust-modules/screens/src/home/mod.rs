@@ -2142,7 +2142,7 @@ impl HomeScreen {
         );
         self.prefetch(view);
         let hint = self.hint_input(cx, snap_moving);
-        if let Some(event) = self.hold_hint.step(hint, t.ms, dt, &mut |ev| fx.note(ev), cx.hold_hint) {
+        if let Some(event) = self.hold_hint.step(hint, t.ms, dt, &mut |ev| fx.note(ev), cx.hold_hint, cx.modal) {
             fx.push(Fx::HoldHint(event));
         }
 

@@ -97,6 +97,7 @@ struct BrowseContext {
     tenure: u64,
     settled: bool,
     profile_key: String,
+    seat: plx_plex::plex::session::Seat,
     live_tv_channels: usize,
     live_tv_source: Option<plx_plex::plex::ServerId>,
 }
@@ -105,7 +106,7 @@ impl BrowseContext {
     fn capture(stores: &plx_data::stores::Stores, feed_enabled: bool) -> Self {
         let (live_tv_channels, live_tv_source) = if feed_enabled {
             let live = stores.livetv_view();
-            (live.channels.len(), live.single_server())
+            (live.presence_channels(), live.presence_single_server())
         } else {
             (0, None)
         };
@@ -117,6 +118,7 @@ impl BrowseContext {
             tenure,
             settled: plx_plex::plex::session::peek_settled().is_some(),
             profile_key: plx_plex::plex::session::current_profile_key(),
+            seat: plx_plex::plex::session::current_seat(),
             live_tv_channels,
             live_tv_source,
         }
@@ -126,6 +128,7 @@ impl BrowseContext {
         plx_data::browse::BrowseRosterInput { tenure: self.tenure,
             keys, session: &self.session, visible_generation: self.visible_generation,
             settled: self.settled, profile_key: &self.profile_key,
+            seat: &self.seat,
             live_tv_channels: self.live_tv_channels,
             live_tv_source: self.live_tv_source,
         }
@@ -630,11 +633,14 @@ pub(crate) struct Bridge<'a> {
     pub(super) store_runner: &'a mut super::adapters::stores::StoreRunner,
     pub(super) mounter: &'a mut AppMounter,
     pub(super) huds: &'a mut super::adapters::huds::HudDriver,
+    pub(super) watch_party: &'a mut super::watch_party::WatchParty,
     pub(super) retained: &'a mut BridgeRetained,
 }
 
 /// Per-App publications, capture scratch and resource bookkeeping, never machine owners.
 /// These remain separate from RuntimeOwners and are lent at the same App boundary.
+type CatalogKey = (u64, String, String, Vec<plx_plex::plex::session::CachedServerCatalog>);
+
 pub(crate) struct BridgeRetained {
     #[cfg(feature = "devtriggers")]
     api_profile_correlation: u32,
@@ -660,6 +666,17 @@ pub(crate) struct BridgeRetained {
     session_ready: Option<(u64, plx_session::auth::owner::ProfileScope, plx_plex::plex::session::ServerRef, String, plx_session::auth::owner::ReadyInstall)>,
     /// The seat the per-profile cells (the player settings and trailer autoplay) were last restored for ([`SeatWatch`]).
     seat_watch: SeatWatch,
+    /// Last server catalog inputs observed (`(tenure, visible_gen, user, stamp, browse_stamp, live_definitive)`),
+    /// skipping catalog export and `Session` lookups on steady frames.
+    last_catalog_check: Option<(u64, u64, String, String, (u32, u32, usize, usize), Vec<(plx_plex::plex::ServerId, u32)>)>,
+    /// Last server catalog snapshot confirmed persisted (`(tenure, stamp, user, catalog)`),
+    /// deduplicating frame-rate writes once saved.
+    last_catalog_written: Option<CatalogKey>,
+    /// Last server catalog snapshot whose write failed (`Ok(false)` / disconnected), suppressed
+    /// until the catalog, seat, or tenure changes so an unwritable store cannot spin cache drops.
+    last_catalog_failed: Option<CatalogKey>,
+    /// In-flight server catalog persistence ticket awaiting confirmation (`Ok(true)`) before latching `last_catalog_written`.
+    pending_catalog_write: Option<(CatalogKey, plx_base::storage_worker::TypedTicket<bool>)>,
 
     /// The open Player HUD page's channel and what it was last sent ([`Bridge::huds_publish`]).
     huds_pages: Vec<(std::sync::mpsc::Sender<plx_screens::hud_settings::HudList>, u64, Option<bool>)>,
@@ -860,6 +877,14 @@ impl BridgeRetained {
     /// read now (`route::recall_all`) and kept nowhere, so a profile publication, this process's own
     /// write and a re-seeded mirror are all seen by the next step without a refresh to forget.
     fn livetv_input<'a>(&'a self, keys: &'a plx_plex::plex::ClientKeys) -> plx_data::livetv::LiveTvInput<'a> {
+        self.livetv_input_seeded(keys, &[])
+    }
+
+    fn livetv_input_seeded<'a>(
+        &'a self,
+        keys: &'a plx_plex::plex::ClientKeys,
+        seeded: &'a [(plx_plex::plex::ServerId, u32)],
+    ) -> plx_data::livetv::LiveTvInput<'a> {
         plx_data::livetv::LiveTvInput {
             keys,
             now: self.clock.map(super::clock::Reading::unix_s),
@@ -867,6 +892,7 @@ impl BridgeRetained {
                 None => plx_data::livetv::RecentSeat::Unseated,
                 Some(user) => plx_data::livetv::RecentSeat::Seated(plx_media::route::recall_all::<RecentChannelEntry>(user)),
             },
+            seeded,
         }
     }
 
@@ -985,7 +1011,9 @@ impl BridgeRetained {
         let mut directory = plx_data::stores::browse::DirectorySnapshot::default();
         let browse = stores.capture_browse(&mut directory, &plx_data::browse::BrowseRosterInput { tenure: plx_plex::plex::session::tenure(),
             keys: &Default::default(), session: &init.persisted,
-            visible_generation: 0, settled: false, profile_key: "", live_tv_channels: 0, live_tv_source: None,
+            visible_generation: 0, settled: false, profile_key: "",
+            seat: &plx_plex::plex::session::Seat::Unseated,
+            live_tv_channels: 0, live_tv_source: None,
         });
 
         let (mut runtime, mut retained) = Self::with_publications_and_stores(measure, now_us, shell, init, session_adapter, consent,
@@ -1079,6 +1107,10 @@ impl BridgeRetained {
             api_profile_admission: None,
             session_ready: None,
             seat_watch: SeatWatch::new(),
+            last_catalog_check: None,
+            last_catalog_written: None,
+            last_catalog_failed: None,
+            pending_catalog_write: None,
 
             huds_pages: Vec::new(),
             huds_profile_seated: false,
@@ -2245,7 +2277,7 @@ impl Bridge<'_> {
 
     pub(crate) fn livetv_available(&self) -> bool {
         self.retained.screen_inputs.backends.feed
-            && !self.livetv_view().channels.is_empty()
+            && self.livetv_view().presence_channels() > 0
             && self.retained.directory.view().live_tv_pinned()
     }
 
@@ -2254,7 +2286,8 @@ impl Bridge<'_> {
     pub(crate) fn livetv_pump(&mut self) -> bool {
         if !self.retained.screen_inputs.backends.feed { return false; }
         super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-        let changed = self.stores.livetv_pump(&self.retained.livetv_input(&self.retained.client_keys));
+        let seeded = Self::seeded_live_tv(&self.retained.client_keys);
+        let changed = self.stores.livetv_pump(&self.retained.livetv_input_seeded(&self.retained.client_keys, &seeded));
         self.start_store_jobs_of(StoreId::LiveTv);
         changed
     }
@@ -2266,9 +2299,132 @@ impl Bridge<'_> {
                 && self.stores.livetv_run(cmd, &self.retained.livetv_input(&none));
         }
         super::adapters::stores::refill_client_keys(&mut self.retained.client_keys);
-        let changed = self.stores.livetv_run(cmd, &self.retained.livetv_input(&self.retained.client_keys));
+        let seeded = if matches!(cmd, plx_data::livetv::LiveTvCmd::Reset) {
+            Vec::new()
+        } else {
+            Self::seeded_live_tv(&self.retained.client_keys)
+        };
+        let changed = self.stores.livetv_run(cmd, &self.retained.livetv_input_seeded(&self.retained.client_keys, &seeded));
         self.start_store_jobs_of(StoreId::LiveTv);
         changed
+    }
+
+    fn seeded_live_tv(keys: &plx_plex::plex::ClientKeys) -> Vec<(plx_plex::plex::ServerId, u32)> {
+        let Some(session) = plx_plex::plex::session::peek_settled() else {
+            return Vec::new();
+        };
+        let seat = plx_plex::plex::session::current_seat();
+        let catalog = plx_plex::plex::session::stored_server_catalog(&session, &seat);
+        if catalog.is_empty() {
+            return Vec::new();
+        }
+        keys.slots()
+            .filter(|sid| *sid != plx_plex::plex::ServerId::UNSET && keys.stream_allowed(*sid))
+            .filter_map(|sid| {
+                let machine = keys.machine_of(sid)?;
+                let count = catalog
+                    .iter()
+                    .find(|entry| entry.machine_id == machine)
+                    .and_then(|entry| entry.live_tv_channels)?;
+                Some((sid, count))
+            })
+            .collect()
+    }
+
+    fn persist_server_catalog_if_changed(&mut self) {
+        if let Some((key, ticket)) = self.retained.pending_catalog_write.take() {
+            match ticket.try_recv() {
+                Ok(true) => {
+                    self.retained.last_catalog_written = Some(key);
+                    self.retained.last_catalog_failed = None;
+                }
+                Ok(false) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.retained.last_catalog_failed = Some(key);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.retained.pending_catalog_write = Some((key, ticket));
+                }
+            }
+        }
+        let Some(session) = plx_plex::plex::session::peek_settled() else {
+            return;
+        };
+        let seat = plx_plex::plex::session::current_seat();
+        let plx_plex::plex::session::Seat::Seated { ref user, ref stamp } = seat else {
+            return;
+        };
+        let tenure = plx_plex::plex::session::tenure();
+        let visible_gen = plx_plex::plex::session::visible_generation();
+        let browse_stamp = self.stores.browse.borrow().catalog_stamp();
+        let live_definitive = {
+            let live_view = self.stores.livetv_view();
+            let slice = live_view.definitive_presence();
+            if let Some((ct, cg, cu, cs, cb, cl)) = &self.retained.last_catalog_check {
+                if *ct == tenure
+                    && *cg == visible_gen
+                    && cu == user
+                    && cs == stamp
+                    && *cb == browse_stamp
+                    && cl.as_slice() == slice
+                {
+                    return;
+                }
+            }
+            slice.to_vec()
+        };
+        let existing = plx_plex::plex::session::stored_server_catalog(&session, &seat);
+        let Some(catalog) = self
+            .stores
+            .browse
+            .borrow()
+            .export_server_catalog(&live_definitive, existing)
+        else {
+            self.retained.last_catalog_check = Some((
+                tenure,
+                visible_gen,
+                user.clone(),
+                stamp.clone(),
+                browse_stamp,
+                live_definitive,
+            ));
+            return;
+        };
+        let candidate: CatalogKey = (tenure, stamp.clone(), user.clone(), catalog);
+        if self.retained.last_catalog_written.as_ref() == Some(&candidate)
+            || self.retained.last_catalog_failed.as_ref() == Some(&candidate)
+        {
+            self.retained.last_catalog_check = Some((
+                tenure,
+                visible_gen,
+                user.clone(),
+                stamp.clone(),
+                browse_stamp,
+                live_definitive,
+            ));
+            return;
+        }
+        if let Some((pending_key, _)) = &self.retained.pending_catalog_write {
+            if pending_key == &candidate {
+                return;
+            }
+        }
+        if self.retained.pending_catalog_write.is_some() {
+            return;
+        }
+        self.retained.last_catalog_check = Some((
+            tenure,
+            visible_gen,
+            user.clone(),
+            stamp.clone(),
+            browse_stamp,
+            live_definitive,
+        ));
+        let enqueued = candidate.3.clone();
+        if let Some(ticket) = super::preferences::keep_capability("server catalog", move |write| {
+            plx_plex::plex::session::persist_profile_server_catalog(write, enqueued)
+        }) {
+            self.retained.pending_catalog_write = Some((candidate, ticket));
+        }
     }
 
     /// A live channel's plan landed: note the channel it asked for. The landing is the gate: `pump_play`
@@ -3682,6 +3838,20 @@ impl Bridge<'_> {
         }
     }
 
+    pub(crate) fn watch_party_pump(&mut self, now: u32) {
+        #[cfg(feature = "devtriggers")]
+        crate::dev::watch_party_trigger(self.watch_party, now);
+        self.watch_party.pump(now);
+        #[cfg(feature = "devtriggers")]
+        crate::dev::watch_party_log(self.watch_party);
+    }
+
+    pub(crate) fn watch_party_leave_for_exit(&mut self) {
+        self.watch_party.leave_for_exit(super::clock::now, || {
+            plx_shell_sdl::init::delay_ms(plx_machine::motion::report::IDLE_POLL_MS)
+        });
+    }
+
     pub(crate) fn media_delete_poll(&mut self) -> Option<(MachineId, plx_screens::registry::MediaDeleteRequest, plx_plex::plex::DeleteResult)> {
         let result = self.retained.media_delete.poll()?;
         if result.2 == plx_plex::plex::DeleteResult::Deleted {
@@ -4171,8 +4341,10 @@ fn frame_ingest(
     if rig.retained.home_io.is_none() {
         plx_base::storage_worker::pump_retained();
         rig.land_session_cache(d);
+        rig.livetv_pump();
         let outcome = rig.browse_discover_pump();
         execute_endpoint_outcomes(d, outcome.endpoints);
+        rig.persist_server_catalog_if_changed();
     }
     // A Related window that landed is installed here, ahead of the notices below, so the Detail
     // page is told of it in the frame that first draws it (`MetadataStore::pump_related`).
@@ -6781,3 +6953,120 @@ mod screen_input_cache_revision_tests {
 #[cfg(test)]
 #[path = "person_boundary_tests.rs"]
 mod person_boundary_tests;
+
+#[cfg(all(test, unix))]
+mod server_catalog_write_suppression_tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreDirMode(std::path::PathBuf);
+    impl Drop for RestoreDirMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    fn channel(sid: plx_plex::plex::ServerId, vcn: &str) -> plx_data::livetv::Channel {
+        plx_data::livetv::Channel {
+            sid,
+            dvr: "7".into(),
+            channel: format!("C{vcn}"),
+            vcn: vcn.into(),
+            name: format!("Ch {vcn}"),
+            thumb: String::new(),
+            airings: Default::default(),
+        }
+    }
+
+    #[test]
+    fn unwritable_session_dir_suppresses_repeated_server_catalog_writes() {
+        let _serial = plx_base::testlock::serial();
+        let session_guard = plx_plex::plex::session::TempSession::new("catalog-readonly-no-spin");
+        session_guard.seated("", "tok-ro");
+        assert!(plx_plex::plex::session::update(|cur| {
+            let mut next = cur.clone();
+            next.client_id = "cid-ro".into();
+            Some(next)
+        }));
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("mac-ro", "127.0.0.1", 9, "tok-ro", "cid-ro");
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 1_000);
+        let dir = session_guard.path().parent().expect("temp dir").to_path_buf();
+
+        {
+            let mut bridge = owner.bridge();
+            bridge.livetv_pump();
+            let _ = bridge.browse_discover_pump();
+            bridge.stores.livetv.install_for_test(vec![channel(sid, "101")]);
+        }
+
+        // Declared after `session_guard` so `RestoreDirMode::drop` restores 0o700 before `TempSession::drop` removes the dir.
+        let _restore = RestoreDirMode(dir.clone());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).expect("chmod 0o500");
+        if std::fs::OpenOptions::new().create_new(true).write(true).open(dir.join("probe")).is_ok() {
+            let _ = std::fs::remove_file(dir.join("probe"));
+            plx_plex::plex::reset_servers_for_test();
+            return;
+        }
+
+        {
+            let mut bridge = owner.bridge();
+            bridge.persist_server_catalog_if_changed();
+            assert!(bridge.retained.pending_catalog_write.is_some(), "first persist attempt is enqueued");
+        }
+        plx_base::storage_worker::drain_for_test();
+        {
+            let mut bridge = owner.bridge();
+            bridge.persist_server_catalog_if_changed();
+            assert!(bridge.retained.pending_catalog_write.is_none());
+            assert!(bridge.retained.last_catalog_failed.is_some());
+            assert!(bridge.retained.last_catalog_written.is_none());
+            assert!(plx_plex::plex::session::peek_settled().is_none(), "failed write drops cache");
+        }
+
+        let need = plx_plex::plex::session::refresh_need().expect("dropped cache needs refresh");
+        let outcome = plx_base::storage_worker::submit_retained(
+            plx_plex::plex::session::refresh_cache_job(need.generation),
+        )
+        .wait_blocking()
+        .expect("refresh completes");
+        assert!(!matches!(outcome, plx_plex::plex::session::CacheRefreshOutcome::Refused));
+        assert!(plx_plex::plex::session::peek_settled().is_some());
+        let gen_after_refresh = plx_plex::plex::session::visible_generation();
+
+        for _ in 0..5 {
+            let mut bridge = owner.bridge();
+            bridge.persist_server_catalog_if_changed();
+            assert!(
+                bridge.retained.pending_catalog_write.is_none(),
+                "same failed catalog must remain suppressed after RefreshCache reload"
+            );
+            assert_eq!(plx_plex::plex::session::visible_generation(), gen_after_refresh);
+            assert!(plx_plex::plex::session::peek_settled().is_some());
+        }
+
+        drop(_restore);
+        {
+            let mut bridge = owner.bridge();
+            bridge.stores.livetv.install_for_test(vec![channel(sid, "101"), channel(sid, "102")]);
+            bridge.persist_server_catalog_if_changed();
+            assert!(
+                bridge.retained.pending_catalog_write.is_some(),
+                "changed catalog clears suppression and retries write"
+            );
+        }
+        plx_base::storage_worker::drain_for_test();
+        {
+            let mut bridge = owner.bridge();
+            bridge.persist_server_catalog_if_changed();
+            assert!(bridge.retained.last_catalog_written.is_some());
+            assert!(bridge.retained.last_catalog_failed.is_none());
+            let snap = plx_plex::plex::session::peek();
+            let seat = plx_plex::plex::session::current_seat();
+            let persisted = plx_plex::plex::session::stored_server_catalog(&snap, &seat);
+            assert_eq!(persisted.len(), 1);
+            assert_eq!(persisted[0].live_tv_channels, Some(2));
+        }
+
+        plx_plex::plex::reset_servers_for_test();
+    }
+}

@@ -23,7 +23,7 @@ pub(super) struct PlexVisualInputs {
     facts: u32,
     servers: Vec<ServerVisualInput>,
     preferences: Vec<u16>,
-    collections: Vec<((u16, u32, i64), Option<u32>)>,
+    collections: Vec<((u16, u32, u32, i64), Option<u32>)>,
     dv: plx_os::devcaps::dv::DvProbe,
 }
 

@@ -571,6 +571,492 @@ fn cold_reresolve_of_a_drawn_embedded_track_burns_where_the_reader_is_not_admitt
     }
 }
 
+/// The typed effect the resolve asks for a Part's throughput: a test names the rate instead of
+/// opening a socket, exactly as `docs/sans-io.md` asks.
+struct FixedLink(Option<i64>);
+
+impl crate::route::PartProbe for FixedLink {
+    fn measure_kbps(&self, _url: &str) -> Option<i64> {
+        self.0
+    }
+}
+
+/// **The cold start prices the reader's duplicate read against the MEASURED link, not the Part's
+/// size**, and the landing carries the rate so a subtitle picked after the start costs no probe of
+/// its own. The same 40 Mbit/s Part the unmeasured fallback refuses is drawn over a measured
+/// 200 Mbit/s link, and burned over a measured 50 Mbit/s one.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_measured_link_decides_the_embedded_track_over_a_remux() {
+    for (armed, draws) in [(Some(200_000), true), (Some(50_000), false), (None, false)] {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
+            |sid| {
+                let mut item = fourk_item(sid, vec![track(1, "truehd", 8, true)]);
+                item.bitrate = 40_000; // over the unmeasured 30 Mbit/s ceiling
+                item
+            },
+            |env, client| {
+                client.set_link(plx_plex::plex::probe::Location::Local);
+                env.sub_sid = 77;
+                env.subtitle_override = Some(77);
+                env.sub_drawn = Some(0);
+                env.side_link_port = armed.map(|kbps| {
+                    crate::route::SideLinkPort::new(std::sync::Arc::new(FixedLink(Some(kbps))))
+                });
+            });
+        assert_eq!(r.plan.contract.remux, draws, "{armed:?}: {}", r.plan.url);
+        assert_eq!(r.plan.sub_sid, 77, "{armed:?}: carried subtitle must stay selected");
+        assert_eq!(r.plan.side_link_kbps, armed, "{armed:?}: the plan carries what was measured");
+        assert_eq!(
+            query_param(&r.plan.url, "subtitles"),
+            Some(if draws { "none" } else { "burn" }),
+            "{armed:?}: {}",
+            r.plan.url
+        );
+        assert_eq!(r.plan.sub_render_ordinal.is_some(), draws, "{armed:?}");
+        apply_plan(&mut ps, r.plan, "rk-enh");
+        assert_eq!(
+            crate::route::side_link_kbps(&ps),
+            armed,
+            "the landing installs the measurement on the session"
+        );
+        plx_plex::plex::reset_servers_for_test();
+    }
+}
+
+/// A link probe that records how many times the route asked it for a measurement.
+struct CountingLink {
+    answer: Option<i64>,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingLink {
+    fn new(answer: Option<i64>) -> (crate::route::SideLinkPort, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let port = crate::route::SideLinkPort::new(std::sync::Arc::new(Self {
+            answer,
+            calls: calls.clone(),
+        }));
+        (port, calls)
+    }
+}
+
+impl crate::route::PartProbe for CountingLink {
+    fn measure_kbps(&self, _url: &str) -> Option<i64> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.answer
+    }
+}
+
+/// **Regression (#1615 follow-up 1):** re-resolving with a carried embedded subtitle (`sub_drawn >= 0`)
+/// whose new link measurement (or declared DV) rejects the side reader must classify as `Embedded`
+/// before enhancement route selection, forcing a burn with `env.sub_sid` rather than taking a copy
+/// remux that drops `plan.sub_sid` to 0. A carried sidecar (`sub_drawn < 0`) stays drawn over remux.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn carried_embedded_subtitle_rejected_by_slow_link_burns_instead_of_dropping() {
+    // Slow measured link rejects the carried embedded subtitle -> burns id 77.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
+            |sid| {
+                let mut item = fourk_item(sid, vec![track(1, "truehd", 8, true)]);
+                item.bitrate = 40_000;
+                item
+            },
+            |env, client| {
+                client.set_link(plx_plex::plex::probe::Location::Local);
+                env.sub_sid = 77;
+                env.sub_drawn = Some(0);
+                env.side_link_port = Some(crate::route::SideLinkPort::new(
+                    std::sync::Arc::new(FixedLink(Some(50_000))),
+                ));
+            });
+        assert!(!r.plan.contract.remux, "rejected carried embedded track must force burn: {}", r.plan.url);
+        assert_eq!(r.plan.sub_sid, 77, "carried subtitle must not be dropped to 0");
+        assert_eq!(r.plan.sub_render_ordinal, None);
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("burn"), "{}", r.plan.url);
+        assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("77"), "{}", r.plan.url);
+        plx_plex::plex::reset_servers_for_test();
+    }
+    // Declared DV source refuses embedded side-reader drawing -> burns id 77 even on a fast link.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
+            |sid| {
+                let mut item = fourk_item(sid, vec![track(1, "truehd", 8, true)]);
+                item.bitrate = 7_400;
+                item.dovi = p8();
+                item
+            },
+            |env, client| {
+                client.set_link(plx_plex::plex::probe::Location::Local);
+                env.dv_capability = plx_os::devcaps::dv::DvCapability::Supported;
+                env.sub_sid = 77;
+                env.sub_drawn = Some(0);
+                env.side_link_port = Some(crate::route::SideLinkPort::new(
+                    std::sync::Arc::new(FixedLink(Some(200_000))),
+                ));
+            });
+        assert!(!r.plan.contract.remux, "DV declared refuses embedded side reader: {}", r.plan.url);
+        assert_eq!(r.plan.sub_sid, 77);
+        assert_eq!(r.plan.sub_render_ordinal, None);
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("burn"), "{}", r.plan.url);
+        assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("77"), "{}", r.plan.url);
+        plx_plex::plex::reset_servers_for_test();
+    }
+    // Carried sidecar (`ord < 0`) stays drawn over remux even on a slow measured link.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
+            |sid| {
+                let mut item = fourk_item(sid, vec![track(1, "truehd", 8, true)]);
+                item.bitrate = 40_000;
+                item
+            },
+            |env, client| {
+                client.set_link(plx_plex::plex::probe::Location::Local);
+                env.sub_sid = 77;
+                env.sub_drawn = Some(-1);
+                env.side_link_port = Some(crate::route::SideLinkPort::new(
+                    std::sync::Arc::new(FixedLink(Some(50_000))),
+                ));
+            });
+        assert!(r.plan.contract.remux, "sidecar stays on enhanced remux: {}", r.plan.url);
+        assert_eq!(r.plan.sub_sid, 77);
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "{}", r.plan.url);
+        plx_plex::plex::reset_servers_for_test();
+    }
+}
+
+/// **Regression (#1615 follow-up 2):** streamable MKV+AC3 forced into remux by audio enhancement or
+/// `DirectPlayMode::Disabled` must probe the link instead of falling back to the 30 Mbit/s ceiling,
+/// while ordinary direct play skips the probe.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn enhanced_remux_and_disabled_direct_play_probe_the_link_while_direct_play_skips_it() {
+    // 1. Enhanced remux on a 40 Mbit/s MKV+AC3 over a measured 200 Mbit/s LAN draws instead of burning.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, calls) = CountingLink::new(Some(200_000));
+        let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "ac3",
+            |sid| {
+                let mut item = fourk_item_with_subs(sid, vec![track(1, "ac3", 2, true)], vec![selected_sub(9, "srt")]);
+                item.bitrate = 40_000;
+                item
+            },
+            |env, _| env.side_link_port = Some(port));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "enhanced remux must probe");
+        assert_eq!(r.plan.side_link_kbps, Some(200_000));
+        assert!(r.plan.contract.remux, "200 Mbit/s LAN carries 40 Mbit/s twice: {}", r.plan.url);
+        assert_eq!(r.plan.sub_render_ordinal, Some(0));
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "{}", r.plan.url);
+        plx_plex::plex::reset_servers_for_test();
+    }
+    // 2. Enhanced remux on a 20 Mbit/s MKV+AC3 over a measured 45 Mbit/s link burns instead of drawing.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, calls) = CountingLink::new(Some(45_000));
+        let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "ac3",
+            |sid| {
+                let mut item = fourk_item_with_subs(sid, vec![track(1, "ac3", 2, true)], vec![selected_sub(9, "srt")]);
+                item.bitrate = 20_000;
+                item
+            },
+            |env, _| env.side_link_port = Some(port));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "enhanced remux must probe");
+        assert_eq!(r.plan.side_link_kbps, Some(45_000));
+        assert!(!r.plan.contract.remux, "45 Mbit/s cannot carry 20 Mbit/s twice: {}", r.plan.url);
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("burn"), "{}", r.plan.url);
+        plx_plex::plex::reset_servers_for_test();
+    }
+    // 3. DirectPlayMode::Disabled on a 40 Mbit/s MKV+AC3 probes and draws over a 200 Mbit/s LAN.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, calls) = CountingLink::new(Some(200_000));
+        let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "ac3",
+            |sid| {
+                let mut item = fourk_item_with_subs(sid, vec![track(1, "ac3", 2, true)], vec![selected_sub(9, "srt")]);
+                item.bitrate = 40_000;
+                item
+            },
+            |env, _| {
+                env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+                env.direct_play_mode = DirectPlayMode::Disabled;
+                env.side_link_port = Some(port);
+            });
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "disabled direct play must probe");
+        assert_eq!(r.plan.side_link_kbps, Some(200_000));
+        assert!(r.plan.contract.remux, "{}", r.plan.url);
+        assert_eq!(r.plan.sub_render_ordinal, Some(0));
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "{}", r.plan.url);
+        plx_plex::plex::reset_servers_for_test();
+    }
+    // 4. Ordinary direct play (no enhancement, direct play enabled, streamable MKV+AC3) skips the probe.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, calls) = CountingLink::new(Some(200_000));
+        let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "ac3",
+            |sid| {
+                let mut item = fourk_item_with_subs(sid, vec![track(1, "ac3", 2, true)], vec![selected_sub(9, "srt")]);
+                item.bitrate = 40_000;
+                item
+            },
+            |env, _| {
+                env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+                env.side_link_port = Some(port);
+            });
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0, "ordinary direct play must skip probe");
+        assert_eq!(r.plan.side_link_kbps, None);
+        assert!(r.plan.url.contains("/library/parts/"), "direct play expected: {}", r.plan.url);
+        plx_plex::plex::reset_servers_for_test();
+    }
+}
+
+/// **Regression (#1615 review follow-up 1):** a rejected carried embedded subtitle (`env.sub_sid > 0`,
+/// `env.sub_drawn = Some(ord)` with `ord >= 0`, `!carried_draw`) must still force a burn re-encode
+/// (`!remux`, `subtitles=burn`, `plan.sub_sid == env.sub_sid`) and log the burn when audio enhancement
+/// is off, unsubscribed, or unanalyzed — not leave a remux contract with `plan.sub_sid == 0`.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn carried_embedded_subtitle_rejected_by_slow_link_burns_without_audio_enhancement() {
+    // 1. AudioEnhancements::NONE + slow measured link rejecting carried embedded subtitle -> burns id 77.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (r, appended) = plx_base::eventlog::with_private_log(|| {
+            let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
+                |sid| {
+                    let mut item = fourk_item(sid, vec![track(1, "truehd", 8, true)]);
+                    item.bitrate = 40_000;
+                    item
+                },
+                |env, client| {
+                    client.set_link(plx_plex::plex::probe::Location::Local);
+                    env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+                    env.sub_sid = 77;
+                    env.sub_drawn = Some(0);
+                    env.side_link_port = Some(crate::route::SideLinkPort::new(
+                        std::sync::Arc::new(FixedLink(Some(50_000))),
+                    ));
+                });
+            (r, std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default())
+        });
+        assert!(!r.plan.contract.remux, "rejected carried embedded track must force burn even with enhancement off: {}", r.plan.url);
+        assert_eq!(r.plan.sub_sid, 77, "carried subtitle must not drop to 0");
+        assert_eq!(r.plan.sub_render_ordinal, None);
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("burn"), "{}", r.plan.url);
+        assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("77"), "{}", r.plan.url);
+        assert!(!appended.contains("is unused"), "burn must not log unused :: {appended:?}");
+        assert!(!appended.contains("shows nothing"), "burn must not log shows nothing :: {appended:?}");
+        assert!(
+            appended.contains("subtitles: side reader burns the pick into a re-encode"),
+            "expected burn log :: {appended:?}"
+        );
+        plx_plex::plex::reset_servers_for_test();
+    }
+    // 2. Enhancement requested, but unsubscribed + unanalyzed track + slow link -> still burns id 77.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (r, appended) = plx_base::eventlog::with_private_log(|| {
+            let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
+                |sid| {
+                    let mut item = fourk_item(sid, vec![track(1, "truehd", 8, false)]);
+                    item.bitrate = 40_000;
+                    item
+                },
+                |env, client| {
+                    client.set_link(plx_plex::plex::probe::Location::Local);
+                    env.pass = plx_plex::plex::serverinfo::Subscription::No;
+                    env.sub_sid = 77;
+                    env.sub_drawn = Some(0);
+                    env.side_link_port = Some(crate::route::SideLinkPort::new(
+                        std::sync::Arc::new(FixedLink(Some(50_000))),
+                    ));
+                });
+            (r, std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default())
+        });
+        assert!(!r.plan.contract.remux, "unsubscribed/unanalyzed rejected carried track must force burn: {}", r.plan.url);
+        assert_eq!(r.plan.sub_sid, 77);
+        assert_eq!(r.plan.sub_render_ordinal, None);
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("burn"), "{}", r.plan.url);
+        assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("77"), "{}", r.plan.url);
+        assert!(!appended.contains("is unused"), "burn must not log unused :: {appended:?}");
+        assert!(!appended.contains("shows nothing"), "burn must not log shows nothing :: {appended:?}");
+        plx_plex::plex::reset_servers_for_test();
+    }
+    // 3. AudioEnhancements::NONE + declared DV refuses embedded side-reader drawing -> burns id 77.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
+            |sid| {
+                let mut item = fourk_item(sid, vec![track(1, "truehd", 8, true)]);
+                item.bitrate = 7_400;
+                item.dovi = p8();
+                item
+            },
+            |env, client| {
+                client.set_link(plx_plex::plex::probe::Location::Local);
+                env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+                env.dv_capability = plx_os::devcaps::dv::DvCapability::Supported;
+                env.sub_sid = 77;
+                env.sub_drawn = Some(0);
+                env.side_link_port = Some(crate::route::SideLinkPort::new(
+                    std::sync::Arc::new(FixedLink(Some(200_000))),
+                ));
+            });
+        assert!(!r.plan.contract.remux, "DV declared without enhancement must force burn: {}", r.plan.url);
+        assert_eq!(r.plan.sub_sid, 77);
+        assert_eq!(r.plan.sub_render_ordinal, None);
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("burn"), "{}", r.plan.url);
+        assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("77"), "{}", r.plan.url);
+        plx_plex::plex::reset_servers_for_test();
+    }
+}
+
+/// **Regression (#1615 review follow-up 2):** an unanalyzed direct-play track (`can_normalize_loudness:
+/// false`) cannot be promoted into an enhanced remux (`enhancement_source_offer` returns
+/// `Disabled(NotAnalyzed)`), so it must skip the 8 MB side-link probe even when audio enhancement
+/// is enabled and the server carries Plex Pass.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn unanalyzed_direct_play_track_skips_side_link_probe_even_with_enhancement_enabled() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, calls) = CountingLink::new(Some(200_000));
+    let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "ac3",
+        |sid| {
+            let mut item = fourk_item_with_subs(sid, vec![track(1, "ac3", 2, false)], vec![selected_sub(9, "srt")]);
+            item.bitrate = 40_000;
+            item
+        },
+        |env, _| {
+            env.audio_enhancements = plx_plex::plex::AudioEnhancements {
+                boost_dialog: false,
+                normalize_loudness: true,
+            };
+            env.pass = plx_plex::plex::serverinfo::Subscription::Yes;
+            env.side_link_port = Some(port);
+        });
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0, "unanalyzed direct play must skip probe");
+    assert_eq!(r.plan.side_link_kbps, None);
+    assert!(r.plan.url.contains("/library/parts/") && !r.plan.url.contains("start.mkv"), "direct play expected: {}", r.plan.url);
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// **Regression (#1615 follow-up 3):** hero previews and non-admissible parts (`!part.starts_with('/')`
+/// or `source_transport_kbps == 0`) must neither invoke the 8 MB link probe nor log `subtitles: side reader`.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn preview_and_non_admissible_parts_skip_the_side_link_probe_and_log() {
+    // 1. Hero preview on a non-direct-playable local TrueHD MKV.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, calls) = CountingLink::new(Some(200_000));
+        let (r, appended) = plx_base::eventlog::with_private_log(|| {
+            let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
+                |sid| {
+                    let mut item = fourk_item(sid, vec![track(1, "truehd", 8, true)]);
+                    item.bitrate = 20_000;
+                    item
+                },
+                |env, _| {
+                    env.set_preview(true);
+                    env.side_link_port = Some(port);
+                });
+            (r, std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default())
+        });
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0, "preview must never probe");
+        assert_eq!(r.plan.side_link_kbps, None);
+        assert!(!appended.contains("subtitles: side reader"), "preview must not log side reader :: {appended:?}");
+        assert!(matches!(r.plan.verdict, Some(PlayVerdict::PreviewNeedsDirectPlay { .. })));
+        plx_plex::plex::reset_servers_for_test();
+    }
+    // 2. Zero Part bitrate (`source_transport_kbps == 0`).
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, calls) = CountingLink::new(Some(200_000));
+        let (r, appended) = plx_base::eventlog::with_private_log(|| {
+            let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
+                |sid| {
+                    let mut item = fourk_item(sid, vec![track(1, "truehd", 8, true)]);
+                    item.bitrate = 0;
+                    item
+                },
+                |env, _| env.side_link_port = Some(port));
+            (r, std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default())
+        });
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0, "unknown bitrate must skip probe");
+        assert_eq!(r.plan.side_link_kbps, None);
+        assert!(!appended.contains("subtitles: side reader"), "unknown bitrate must not log side reader :: {appended:?}");
+        plx_plex::plex::reset_servers_for_test();
+    }
+    // 3. Part path not starting with '/'.
+    {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        let (port, calls) = CountingLink::new(Some(200_000));
+        let (r, appended) = plx_base::eventlog::with_private_log(|| {
+            let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, "fixture.avi", "truehd",
+                |sid| {
+                    let mut item = fourk_item(sid, vec![track(1, "truehd", 8, true)]);
+                    item.bitrate = 20_000;
+                    item
+                },
+                |env, _| env.side_link_port = Some(port));
+            (r, std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default())
+        });
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0, "non-slash part must skip probe");
+        assert_eq!(r.plan.side_link_kbps, None);
+        assert!(!appended.contains("subtitles: side reader"), "non-slash part must not log side reader :: {appended:?}");
+        plx_plex::plex::reset_servers_for_test();
+    }
+}
+
+/// **Regression (#1615 follow-up 4a):** when `stand_in_retry` turns a prospective remux into a
+/// direct play, the app draws the subtitle on direct play — the diagnostic log must not claim
+/// `"shows nothing of the pick (a copy cannot carry it)"`.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn stand_in_direct_play_does_not_log_shows_nothing_of_the_pick() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (r, appended) = plx_base::eventlog::with_private_log(|| {
+        let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
+            |sid| truehd_with_ac3_sibling_and_embedded_sub(sid, 40_000),
+            |env, _| {
+                env.audio_enhancements = plx_plex::plex::AudioEnhancements::NONE;
+                env.side_link_port = Some(crate::route::SideLinkPort::new(
+                    std::sync::Arc::new(FixedLink(Some(50_000))),
+                ));
+            });
+        (r, std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default())
+    });
+    assert!(r.plan.url.contains("/library/parts/"), "stand-in direct play expected: {}", r.plan.url);
+    assert!(
+        !appended.contains("shows nothing of the pick"),
+        "direct play draws the pick itself :: {appended:?}"
+    );
+    assert!(
+        appended.contains("subtitles: side reader is unused (direct play)"),
+        "expected direct-play unused log :: {appended:?}"
+    );
+    plx_plex::plex::reset_servers_for_test();
+}
+
 /// **Cold start, a selected subtitle the app draws but the profile does not advertise** (MicroDVD,
 /// SAMI, …): `mde_subtitle_id_of` is 0 for it, yet the side reader's decoder set covers it, so the
 /// plan must still carry the selection and the track to draw. Without them the route is a

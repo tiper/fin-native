@@ -1,4 +1,4 @@
 {
-  "brand": {"PlxNative": "FinNative"},
+  "brand": {"PlxNative": "FinNative", "Płyń": "FinNative", "Plyn": "FinNative"},
   "server_words": {"Plex": "Jellyfin"}
 }

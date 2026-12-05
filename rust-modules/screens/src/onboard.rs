@@ -1568,7 +1568,7 @@ pub(crate) mod tests {
     fn run_commit(browse: &mut BrowseFixture, answers: Vec<(usize, bool)>, client_id: &str) {
         let session = plx_plex::plex::session::Session { client_id: client_id.into(), ..Default::default() };
         browse.stores.browse_run(BrowseCmd::ApplyPins { libs: answers, live_tv: None }, &plx_data::stores::browse::BrowseRosterInput {
-            tenure: 0, keys: &Default::default(), session: &session, visible_generation: 0, settled: true, profile_key: "", live_tv_channels: 0, live_tv_source: None,
+            tenure: 0, keys: &Default::default(), session: &session, visible_generation: 0, settled: true, profile_key: "", seat: &plx_plex::plex::session::Seat::Unseated, live_tv_channels: 0, live_tv_source: None,
         });
     }
 

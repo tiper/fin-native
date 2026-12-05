@@ -1492,11 +1492,11 @@ re-fetches every manifest, so expect **~1.5–3 h** plus a ~10 min CDN TTL. The 
 compares versions by **plain string equality** — its `versionHigher()` helper is dead code.
 
 **The nightly channel is a custom repository, not a listing.** The webosbrew catalogue's entry is
-keyed to the stable id, so nightlies are served from `https://plxnative.com/nightly/repo.json`
+keyed to the stable id, so nightlies are served from `https://plyn.tv/nightly/repo.json`
 (users add it under Homebrew Channel > Settings > Add repository). `ci/nightly.py repo-json`
 builds it from the newest nightly release: the index, that nightly's manifest with an absolute
 `ipkUrl`, and a description page; `pages.yml` stages it after every published nightly. Nightly
-releases are published to their own repository, `plxnative/plx-native-nightly`
+releases are published to their own repository, `plyn-tv/plyn-nightly`
 (`ci/nightly.py`'s `RELEASE_REPO`, written with the `NIGHTLY_RELEASE_TOKEN` secret), so watching
 this repository's releases announces real releases only; their `nightly/v*` tags stay here, at the
 commit built, for `plan` and the notes' compare link. Because the

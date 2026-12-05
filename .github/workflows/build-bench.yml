@@ -1,4 +1,4 @@
-# The DAILY build-time measurement behind the live page https://plxnative.com/ci/.
+# The DAILY build-time measurement behind the live page https://plyn.tv/ci/.
 #
 # Once a day this builds the tip of main on GitHub-hosted macOS runners with the repository's own
 # benchmark (`make build-bench`, tools/build-bench.py) and appends one record to build-history.json
@@ -84,7 +84,7 @@ concurrency:
 jobs:
   measure:
     name: Time the build on a macOS runner (${{ matrix.leg }})
-    if: github.repository == 'plxnative/plx-native' && github.ref_name == github.event.repository.default_branch
+    if: github.repository == 'plyn-tv/plyn' && github.ref_name == github.event.repository.default_branch
     runs-on: macos-latest
     strategy:
       # A leg that fails must not cancel the other: its rows are still worth having.
@@ -175,7 +175,7 @@ jobs:
   gate:
     name: Time the whole host gate on a macOS runner
     # Not for a narrowed manual run (`only`), which asked for something else.
-    if: github.repository == 'plxnative/plx-native' && github.ref_name == github.event.repository.default_branch && !inputs.only
+    if: github.repository == 'plyn-tv/plyn' && github.ref_name == github.event.repository.default_branch && !inputs.only
     runs-on: macos-latest
     permissions:
       contents: read

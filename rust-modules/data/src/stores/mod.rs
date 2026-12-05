@@ -196,6 +196,7 @@ impl Stores {
         self.browse_run(cmd, &browse::BrowseRosterInput { tenure: 0,
             keys: &Default::default(), session: &Default::default(),
             visible_generation: 0, settled: false, profile_key: "",
+            seat: &plx_plex::plex::session::Seat::Unseated,
             live_tv_channels: 0,
             live_tv_source: None,
         })

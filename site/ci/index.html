@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- Live build-time page: https://plxnative.com/ci/
+<!-- Live build-time page: https://plyn.tv/ci/
      A working instrument, not a report: what a developer waits for now, what got slower, what to attack next,
      and the charts behind those numbers. Three files on the `ci-metrics` branch feed it, kept current by
      .github/workflows/ci-metrics.yml (ci-history.json, tools/ci-history.py, and the derived ci-summary.json,
@@ -23,9 +23,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<meta name="description" content="What a PlxNative developer waits for: pull request CI, every job, local rebuilds measured daily, what got slower and what to fix next.">
+<meta name="description" content="What a Plyn developer waits for: pull request CI, every job, local rebuilds measured daily, what got slower and what to fix next.">
 <meta name="theme-color" content="#202022">
-<title>PlxNative Build Time</title>
+<title>Plyn Build Time</title>
 <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
 <link rel="icon" type="image/png" sizes="48x48" href="/icons/favicon-48.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
@@ -173,7 +173,7 @@ code { font-family: var(--font-mono); font-size: 0.92em; background: var(--chip)
 <body>
 <div class="wrap">
   <header>
-    <h1>PlxNative build time</h1>
+    <h1>Plyn build time</h1>
     <p class="lede">What a developer waits for, what got slower, and what to fix next. CI numbers are GitHub's own timings of every finished run of CI and Simulator CI, on <code>main</code> and on pull requests; local numbers are measured every day on a GitHub macOS runner. <span id="asof"></span></p>
   </header>
 
@@ -269,12 +269,12 @@ code { font-family: var(--font-mono); font-size: 0.92em; background: var(--chip)
 
   <footer>
     <p>Host checks ran as one job until Oct 1; since then they are parallel jobs plus a short aggregator, and the chart shows each separately. Runner timings on shared GitHub machines are noisy, so read the median, not single runs. The thresholds that decide worse, better and flat are in <code>tools/ci-summary.py</code>.</p>
-    <p>The data is <a href="https://raw.githubusercontent.com/plxnative/plx-native/ci-metrics/ci-history.json"><code>ci-history.json</code></a>, <code>build-history.json</code> and <code>ci-summary.json</code> on the <code>ci-metrics</code> branch. Runs older than 90 days are folded into one row per day.</p>
+    <p>The data is <a href="https://raw.githubusercontent.com/plyn-tv/plyn/ci-metrics/ci-history.json"><code>ci-history.json</code></a>, <code>build-history.json</code> and <code>ci-summary.json</code> on the <code>ci-metrics</code> branch. Runs older than 90 days are folded into one row per day.</p>
   </footer>
 </div>
 
 <script>
-const REPO = "plxnative/plx-native";
+const REPO = "plyn-tv/plyn";
 const RAW = "https://raw.githubusercontent.com/" + REPO + "/ci-metrics/";
 
 // `?data=<relative path>` (and `?summary=`, `?bench=`) point the page at local files for testing (see the

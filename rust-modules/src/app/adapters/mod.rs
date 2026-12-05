@@ -14,3 +14,4 @@ pub(crate) mod sim_present;
 pub(crate) mod stores;
 
 pub(crate) mod media_delete;
+pub(crate) mod watch_party;

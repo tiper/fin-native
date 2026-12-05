@@ -541,7 +541,7 @@ presentation in a design pass.
    slab's height on a close). The morph draws no opener face: every header
    opener, the profile chip included, is the lift pass's, and the morph starts and ends on the opener's LIVE drawn rect (`Screen::opener_rect` -> `Menu::track_opener`, which moves the panel laid over it and the glass's `Popover::track_opener`, so the chip follows the bar's tuck; a header pill's menu is handed the pill's `place(At::Drawn)` plate the same way, so a page that glides under an open menu moves the glass with it, and no menu holds an anchor taken at open). The morph is not
    faded by the container's appear: the surface begins and ends as the opener. A held surface is ticked with no time, so a morph starts on the first
-   frame anyone sees. The item hold menu keeps lift+appear. A new morph constant is named in
+   frame anyone sees. The item hold menu keeps lift+appear. A sheet a surface raises in front of its own opener (the item menu's delete alert) is drawn after the lift (`Screen::draw_over_opener`, `Z::OVER_OPENER`), so the card stays lifted under it and never covers the sheet's text. A new morph constant is named in
    `popover_morph.rs`. A menu whose opener is a flat focused pill names that fill
    (`Popover::opener_fill(page_header::OPENER_FILL)`, the colour `PageHeader::draw_opener` paints) so
    the close's re-forming blob whitens toward it and the hand-back to the real pill does not pop; an

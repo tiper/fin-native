@@ -11,7 +11,7 @@
   "library_order.state_dropped": "{title} está agora em {home} no Início e em {header} no cabeçalho de {kind}.",
   "library_order.state_confirm": "Prima OK novamente para repor as suas bibliotecas favoritas pela ordem dos servidores. Qualquer outro botão mantém a sua ordem.",
   "library_order.state_reset_done": "As suas bibliotecas favoritas voltaram à ordem em que os servidores as listam.",
-  "library_order.state_unsaved": "Não foi possível guardar esta ordem; aplica-se até o PlxNative reiniciar.",
+  "library_order.state_unsaved": "Não foi possível guardar esta ordem; aplica-se até o Plyn reiniciar.",
   "library_order.preview_caption": "{kind} · Cabeçalho da Biblioteca",
   "library_order.preview_more": "As bibliotecas que não cabem ficam atrás de ….",
   "library_order.state_idle_livetv": "Prima OK para mover {title} para cima ou para baixo. O Início mostra os seus canais recentes por esta ordem.",

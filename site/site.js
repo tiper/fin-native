@@ -262,11 +262,9 @@
     const pin = document.querySelector(".feel");
     const q = (sel) => (pin ? pin.querySelector(sel) : null);
     const sticky = q(".feel-sticky");
-    const heading = q(".feel-heading");
     const stage = q(".feel-stage");
     const bezel = q(".feel-bezel");
     const screen = q(".demo-card");
-    const toggle = q(".demo-toggle");
     const headerBar = document.querySelector(".site-header .header-bar");
     const frames = [...document.querySelectorAll("[data-unveil]")].map((frame) => ({
       frame,
@@ -358,11 +356,6 @@
       if (!still) return;
       set(stage, "transform", "");
       set(stage, "opacity", "");
-      if (toggle) set(toggle, "transform", "");
-      if (heading) {
-        set(heading, "opacity", "");
-        set(heading, "transform", "");
-      }
     };
 
     const measure = () => {
@@ -396,7 +389,6 @@
           stage.style.setProperty("--zoom-x", zx.toFixed(1) + "px");
           stage.style.setProperty("--zoom-y", zy.toFixed(1) + "px");
           stage.style.setProperty("--zoom-s", L.full.toFixed(4));
-          stage.style.setProperty("--zoom-inv", (1 / L.full).toFixed(4));
         }
       }
       frames.forEach((f) => (f.top = docTop(f.frame)));
@@ -453,39 +445,22 @@
       // The hero recedes: fades, drops a little and shrinks. No blur: a
       // filter redrawn every scroll frame over the whole hero cost frames.
       if (hero) {
-        const p = clamp01(y / (vh * 0.7));
+        const p = clamp01(y / (vh * 0.55));
         set(hero, "opacity", (1 - p * 0.85).toFixed(3));
-        set(hero, "transform", p > 0 ? `translateY(${(p * 60).toFixed(1)}px) scale(${(1 - p * 0.06).toFixed(4)})` : "");
+        set(hero, "transform", p > 0 ? `translateY(${(p * 24).toFixed(1)}px) scale(${(1 - p * 0.04).toFixed(4)})` : "");
       }
 
       if (scene) {
         const top = L.pinTop - y;
-        const enter = easeOut3(clamp01((vh - top) / vh));
-        const p = clamp01(-top / Math.max(1, L.pinH - vh));
+        const enter = easeOut3(clamp01((vh - top) / Math.max(1, vh - L.stickyTop)));
+        const p = clamp01((L.stickyTop - top) / Math.max(1, L.pinH - L.stickyH));
         const ss = (a, b) => {
           const t = clamp01((p - a) / (b - a));
           return t * t * (3 - 2 * t);
         };
-        // Progress through the pinned scene, p = 0..1, with the video playing
-        // throughout (the same timeline as the CSS animations):
-        //   0.00–0.12  the upright TV comes a little closer…
-        //   0.12–0.52  …the screen grows to the window's width…
-        //   0.52–0.70  …holds there…
-        //   0.70–0.88  …and settles back, the heading, caption, stand and
-        //              glow returning on the way (from about 0.85)…
-        //   0.88–1.00  …to the whole scene at rest before the page moves on.
-        // Every other stretch moves something, so the scene always answers
-        // the scroll; a long still stretch read as the page not responding.
-        const approach = 0.94 + 0.06 * ss(0, 0.12);
+        const approach = 0.96 + 0.04 * ss(0, 0.12);
         const zoom = ss(0.12, 0.52) * (1 - ss(0.7, 0.88));
 
-        // The timed state (styles.css, .feel.is-zoomed), tied to the zoom
-        // itself: on once the screen is a sixth of the way to the window's
-        // width (p ≈ 0.22), so the heading and caption do not leave an empty
-        // band before it has grown into it; off again while it is still
-        // settling (p ≈ 0.85), so they are back with the TV, not after it.
-        // The gap between the two is hysteresis: resting on a threshold never
-        // flickers.
         zoomed = !still && (zoomed ? zoom > 0.1 : zoom > 0.15);
         pin.classList.toggle("is-zoomed", zoomed);
 
@@ -496,23 +471,14 @@
           const dx = vw / 2 - (L.stickyLeft + L.stageLeft + L.cx);
           const dy = (vh + L.headerBottom) / 2 - (hostTop + L.stageTop + L.cy);
           const full = L.full;
-          const scale = (0.8 + 0.2 * enter) * approach * (1 + (full - 1) * zoom);
+          const scale = (0.92 + 0.08 * enter) * approach * (1 + (full - 1) * zoom);
           set(
             stage,
             "transform",
-            `translate(${(dx * zoom).toFixed(1)}px, ${((1 - enter) * 60 + dy * zoom).toFixed(1)}px) ` +
-              `rotateX(${((1 - enter) * 22).toFixed(2)}deg) scale(${scale.toFixed(4)})`
+            `translate(${(dx * zoom).toFixed(1)}px, ${((1 - enter) * 28 + dy * zoom).toFixed(1)}px) ` +
+              `rotateX(${((1 - enter) * 12).toFixed(2)}deg) scale(${scale.toFixed(4)})`
           );
-          set(stage, "opacity", (0.3 + 0.7 * enter).toFixed(3));
-          // Counter-scale so the pause button keeps its size while the TV zooms.
-          if (toggle) set(toggle, "transform", `scale(${(1 / scale).toFixed(4)})`);
-          // The heading rises in with the section; it leaves (and comes back)
-          // with .is-zoomed.
-          if (heading) {
-            const hv = easeOut3(clamp01((vh - top) / (vh * 0.6)));
-            set(heading, "opacity", hv.toFixed(3));
-            set(heading, "transform", hv < 0.999 ? `translateY(${((1 - hv) * 40).toFixed(1)}px)` : "");
-          }
+          set(stage, "opacity", (0.65 + 0.35 * enter).toFixed(3));
         }
         // Play from half a screen before the scene comes up until half a
         // screen after it has gone, so the TV is already playing when it
@@ -678,6 +644,9 @@
     const nav = header.querySelector(".site-nav");
     const links = nav ? [...nav.querySelectorAll('a[href^="#"]')] : [];
     const cta = header.querySelector('.header-cta[href^="#"]');
+    const menu = header.querySelector(".header-menu");
+    const menuSummary = menu ? menu.querySelector("summary") : null;
+    const menuHashLinks = menu ? [...menu.querySelectorAll('a[href^="#"]')] : [];
     const items = [...links, cta]
       .filter((a) => a && document.getElementById(a.hash.slice(1)))
       .map((a) => ({ a, el: document.getElementById(a.hash.slice(1)), top: 0 }));
@@ -685,6 +654,14 @@
     let active = null;
     let atTop = null;
     let raf = 0;
+    const syncMenuCurrent = (hash) => {
+      menuHashLinks.forEach((a) => {
+        const match = !!hash && a.hash === hash;
+        a.classList.toggle("is-current", match);
+        if (match) a.setAttribute("aria-current", "true");
+        else a.removeAttribute("aria-current");
+      });
+    };
     const placePill = (instant) => {
       if (!nav) return;
       const link = active && links.includes(active.a) ? active.a : null;
@@ -721,6 +698,7 @@
         active.a.classList.add("is-current");
         active.a.setAttribute("aria-current", "true");
       }
+      syncMenuCurrent(active ? active.a.hash : "");
       placePill(!wasShown);
     };
     const schedule = () => {
@@ -732,6 +710,27 @@
       placePill(true);
       schedule();
     };
+    if (menu) {
+      const closeMenu = (restoreFocus) => {
+        if (!menu.open) return;
+        menu.open = false;
+        if (restoreFocus && menuSummary) menuSummary.focus();
+      };
+      menu.addEventListener("click", (e) => {
+        if (e.target.closest("a")) closeMenu(false);
+      });
+      document.addEventListener("click", (e) => {
+        if (menu.open && !header.contains(e.target)) closeMenu(false);
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && menu.open) closeMenu(true);
+      });
+      if (narrowQuery && narrowQuery.addEventListener) {
+        narrowQuery.addEventListener("change", () => {
+          if (!isNarrow()) closeMenu(false);
+        });
+      }
+    }
     window.addEventListener("scroll", schedule, { passive: true });
     onLayoutChange(measure);
     // The first state now rather than a frame later, so a page opened at the

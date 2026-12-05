@@ -864,7 +864,7 @@ Refresh, an install) tries them again, with no second line. The selection is kep
 restores it, at the next launch.
 
 The gap: an app release can lengthen a translation or add a language, so a package that passed can fail later.
-- (a) Re-lint on every app release: YES. A job in `plxnative-huds`, triggered by a `repository_dispatch` from this
+- (a) Re-lint on every app release: YES. A job in `plyn-huds`, triggered by a `repository_dispatch` from this
   repo's release workflow and also weekly as a backstop (a missed dispatch must not leave the index stale), re-lints
   the latest version of every entry with the new release's simulator in all shipped languages. Per entry it records the
   result in the index as `unfit: [{"from": "<app release>", "langs": [...]}]`; when every language fails, or a
@@ -1596,7 +1596,7 @@ it takes an explicit confirmation on the TV.
 "A GitHub repo like Homebrew" is right for SUBMISSION and wrong for DELIVERY; Homebrew itself moved its
 clients from cloning `homebrew-core` to a JSON API generated from the repo (Homebrew 4.0, 2023; UNVERIFIED in
 this session, no network).
-- Source of truth: a separate public repo, `plxnative-huds`, one directory per HUD (`huds/<id>/manifest.json` plus its HUD and resource files
+- Source of truth: a separate public repo, `plyn-huds`, one directory per HUD (`huds/<id>/manifest.json` plus its HUD and resource files
   plus a README); a PR is the submission and the author's GitHub identity is the identity. Separate from the
   app repo so contributor PRs never touch app `main` (squash-only, AGENTS.md).
 - CI on each PR: (1) `plxnative-sim --hud-lint`, the app's own validator in the simulator artifact pinned to
@@ -1925,11 +1925,11 @@ in `hudpacks/address.rs`, the store's Fetch / Fetched / InstallOffer / DeclineOf
 row and the offer prompt. Verified on the host (parser, store, runner and page tests; the bounded door against a local
 server). STILL OWED on the set: a real GitHub release fetch and the CA question.
 
-PR12. Registry repository (shipped): [plxnative-huds](https://github.com/plxnative/plxnative-huds) with CI
+PR12. Registry repository (shipped): [plyn-huds](https://github.com/plyn-tv/plyn-huds) with CI
 (lint, xvfb previews, diff), the publisher (index, original-byte packs, revoked list),
 [Pages](https://huds.plxnative.com/), and the authoring kit (`AGENTS.md`, `llms.txt`, `AUTHORING.md`,
 examples, schema mirror and schema/parser agreement test); this repo publishes the `plxnative-sim` artifact.
-[Seeded PR #1](https://github.com/plxnative/plxnative-huds/pull/1) passed 70 Reference and 32 Minimal native Linux
+[Seeded PR #1](https://github.com/plyn-tv/plyn-huds/pull/1) passed 70 Reference and 32 Minimal native Linux
 states, all eleven languages, and the two-iteration authoring exercise. Public readback matched all 87 catalog files.
 Immutable per-release pins select the oldest compatible app. App-release dispatch and the weekly re-lint backstop
 record `unfit` and `app.max` and deduplicate author issues; incompatible executable protocol fixtures exercise failure
@@ -1937,7 +1937,7 @@ and recovery. A live app probe triggered the registry receiver and its green, la
 actual stable app release carrying the SDK remains a future observation; the current bootstrap is a source-bound
 development utility. The real TV/Linux corpus measures 12,276 widths and sets per-rung registry-only skew margins
 of 4–9 px, leaving TV admission unchanged. The registry's
-[acceptance record](https://github.com/plxnative/plxnative-huds/blob/main/IMPLEMENTATION.md) links the exact runs,
+[acceptance record](https://github.com/plyn-tv/plyn-huds/blob/main/IMPLEMENTATION.md) links the exact runs,
 source pins and verification evidence.
 
 PR13. Gallery (shipped, behind a flavour gate until PR14): a Settings FormTable page with preview art through the image cache, the refresh policy, updates by

@@ -274,7 +274,7 @@ def rust_src_target(payload, root, cwd=None):
     src = os.path.realpath(os.path.join(root, "rust-modules", "src"))
     # The layer crates split out of `src` (docs/module-layers.md) are compiled by the same
     # `cargo check --lib` as a dependency, so an edit there is a release-configuration risk too.
-    layer_srcs = [os.path.realpath(os.path.join(root, "rust-modules", layer, "src")) for layer in ("base", "machine", "net", "os", "gfx", "ui", "plex", "telemetry", "data", "session", "media", "appkit", "screens", "shell-sdl", "platform-webos")]
+    layer_srcs = [os.path.realpath(os.path.join(root, "rust-modules", layer, "src")) for layer in ("base", "machine", "net", "os", "gfx", "ui", "plex", "telemetry", "data", "session", "media", "appkit", "screens", "shell-sdl", "owp", "platform-webos")]
     # `platform-desktop` is deliberately NOT here: the crate is `#![cfg(feature = "sim")]` (its `lib.rs`) and its
     # one binary needs `sim`, so under the release configuration it compiles to nothing and an edit there grades nothing.
     # Neither is `platform-tizen`: its library is `#![cfg(feature = "tizen")]`, which the release set never has.

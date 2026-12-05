@@ -5,44 +5,44 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="PlxNative is an unofficial, open-source Plex client for LG webOS TVs (4.0+): a fast native client for your Plex Media Server. Install without root."
+      content="Płyń (formerly PlxNative) is an unofficial, open-source Plex client for LG webOS TVs (4.0+): a fast native client for your Plex Media Server. Install without root."
     />
     <meta name="robots" content="index,follow,max-image-preview:large" />
-    <title>PlxNative — Unofficial Plex Client for LG webOS TVs</title>
-    <link rel="canonical" href="https://plxnative.com/" />
+    <title>Płyń (formerly PlxNative) — Unofficial Plex Client for LG webOS TVs</title>
+    <link rel="canonical" href="https://plyn.tv/" />
     <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png" />
     <link rel="icon" type="image/png" sizes="48x48" href="icons/favicon-48.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
     <meta name="theme-color" content="#202022" />
 
-    <!-- Link previews (forums, messengers, social). The card is rendered from site/og/card.html
-         by tools/render-og-card.sh; crawlers need absolute URLs. -->
+    <!-- Link previews (forums, messengers, social). Crawlers need absolute URLs. -->
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="PlxNative" />
-    <meta property="og:url" content="https://plxnative.com/" />
-    <meta property="og:title" content="PlxNative — Unofficial Plex Client for LG webOS TVs" />
+    <meta property="og:site_name" content="Płyń" />
+    <meta property="og:url" content="https://plyn.tv/" />
+    <meta property="og:title" content="Płyń (formerly PlxNative) — Unofficial Plex Client for LG webOS TVs" />
     <meta
       property="og:description"
-      content="PlxNative is an unofficial, open-source Plex client for LG webOS TVs (4.0+): a fast native client for your Plex Media Server. Install without root."
+      content="Płyń (formerly PlxNative) is an unofficial, open-source Plex client for LG webOS TVs (4.0+): a fast native client for your Plex Media Server. Install without root."
     />
-    <meta property="og:image" content="https://plxnative.com/media/og-card.jpg" />
+    <meta property="og:image" content="https://plyn.tv/media/og-card.jpg" />
     <meta property="og:image:type" content="image/jpeg" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="PlxNative home screen on an LG TV, next to the headline: Plex that feels fast on LG TVs." />
+    <meta property="og:image:alt" content="Płyń home screen on an LG TV, next to the headline: Plex that feels fast on LG TVs." />
     <meta property="og:locale" content="en_US" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="PlxNative — Unofficial Plex Client for LG webOS TVs" />
+    <meta name="twitter:title" content="Płyń (formerly PlxNative) — Unofficial Plex Client for LG webOS TVs" />
     <meta
       name="twitter:description"
-      content="PlxNative is an unofficial, open-source Plex client for LG webOS TVs (4.0+): a fast native client for your Plex Media Server. Install without root."
+      content="Płyń (formerly PlxNative) is an unofficial, open-source Plex client for LG webOS TVs (4.0+): a fast native client for your Plex Media Server. Install without root."
     />
-    <meta name="twitter:image" content="https://plxnative.com/media/og-card.jpg" />
-    <meta name="twitter:image:alt" content="PlxNative home screen on an LG TV, next to the headline: Plex that feels fast on LG TVs." />
+    <meta name="twitter:image" content="https://plyn.tv/media/og-card.jpg" />
+    <meta name="twitter:image:alt" content="Płyń home screen on an LG TV, next to the headline: Plex that feels fast on LG TVs." />
     <link rel="stylesheet" href="styles.css" />
     <!-- The one custom font the app UI mirrors on the site (see @font-face in styles.css);
          preloading the regular weight avoids a flash of fallback text on first paint. -->
     <link rel="preload" href="fonts/appfont.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="icons/plyn-wordmark.webp" as="image" type="image/webp" fetchpriority="high" />
     <!-- The demo video's poster (feel-poster*.jpg) is a CSS background-image on
          `.demo-card video` (styles.css), not the `poster` attribute, so it can vary by
          viewport — the preload scanner cannot discover a background-image on its own, and this
@@ -56,23 +56,23 @@
         "mainEntity": [
           {
             "@type": "Question",
-            "name": "Is PlxNative an unofficial Plex client for webOS?",
+            "name": "Is Płyń an unofficial Plex client for webOS?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Yes. PlxNative is an unofficial, open-source Plex client for LG webOS TVs (webOS 4.0 and newer). It connects to your own Plex Media Server and runs as a native app, not a web page."
+              "text": "Yes. Płyń (formerly PlxNative) is an unofficial, open-source Plex client for LG webOS TVs (webOS 4.0 and newer). It connects to your own Plex Media Server and runs as a native app, not a web page."
             }
           },
           {
             "@type": "Question",
-            "name": "How do I install PlxNative on an LG webOS TV?",
+            "name": "How do I install Płyń on an LG webOS TV?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Install PlxNative from your computer through LG Developer Mode, or open Homebrew Channel on your TV and install it from the catalogue. The step-by-step guide covers both."
+              "text": "Install Płyń from your computer through LG Developer Mode, or open Homebrew Channel on your TV and install it from the catalogue. The step-by-step guide covers both."
             }
           },
           {
             "@type": "Question",
-            "name": "Does PlxNative need a rooted TV?",
+            "name": "Does Płyń need a rooted TV?",
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "No. Developer Mode installation works on a regular LG webOS TV. Homebrew Channel is optional and only needed for catalogue installs and updates."
@@ -83,7 +83,7 @@
             "name": "Does it work with a free Plex server?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Yes. PlxNative works with free Plex servers. You need a Plex account and a Plex Media Server."
+              "text": "Yes. Płyń works with free Plex servers. You need a Plex account and a Plex Media Server."
             }
           },
           {
@@ -91,12 +91,12 @@
             "name": "Does it play music or Live TV?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "No. PlxNative plays movies and TV shows. There is no music, photos or Live TV."
+              "text": "No. Płyń plays movies and TV shows. There is no music, photos or Live TV."
             }
           },
           {
             "@type": "Question",
-            "name": "Is PlxNative made by Plex or LG?",
+            "name": "Is Płyń made by Plex or LG?",
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "No. It is an independent, unofficial project and is not affiliated with or endorsed by Plex GmbH or LG Electronics."
@@ -109,8 +109,9 @@
       {
         "@context": "https://schema.org",
         "@type": "SoftwareApplication",
-        "name": "PlxNative",
-        "description": "PlxNative is an unofficial, open-source Plex client for LG webOS TVs (4.0+): a fast native client for your Plex Media Server. Install without root.",
+        "name": "Płyń",
+        "alternateName": ["Plyn", "PlxNative"],
+        "description": "Płyń (formerly PlxNative) is an unofficial, open-source Plex client for LG webOS TVs (4.0+): a fast native client for your Plex Media Server. Install without root.",
         "operatingSystem": "LG webOS 4.0 or later",
         "applicationCategory": "MultimediaApplication",
         "offers": {
@@ -118,24 +119,25 @@
           "price": "0",
           "priceCurrency": "USD"
         },
-        "license": "https://github.com/plxnative/plx-native/blob/main/LICENSE",
+        "license": "https://github.com/plyn-tv/plyn/blob/main/LICENSE",
         "author": {
           "@type": "Person",
           "name": "Gleb Linnik"
         },
-        "url": "https://plxnative.com/",
-        "image": "https://plxnative.com/media/og-card.jpg",
-        "screenshot": "https://plxnative.com/docs/screenshots/home.jpg",
-        "installUrl": "https://plxnative.com/install/",
-        "downloadUrl": "https://plxnative.com/install/"
+        "url": "https://plyn.tv/",
+        "image": "https://plyn.tv/media/og-card.jpg",
+        "screenshot": "https://plyn.tv/docs/screenshots/home.jpg",
+        "installUrl": "https://plyn.tv/install/",
+        "downloadUrl": "https://plyn.tv/install/"
       }
     </script>
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
         "@type": "WebSite",
-        "name": "PlxNative",
-        "url": "https://plxnative.com/"
+        "name": "Płyń",
+        "alternateName": "Plyn",
+        "url": "https://plyn.tv/"
       }
     </script>
     <script>
@@ -194,29 +196,98 @@
       <main class="page-root">
         <header class="site-header">
           <div class="header-bar">
-            <a class="brand" href="#top" aria-label="PlxNative home">
-              <span class="brand-mark"><img src="icons/brand-mark.png" alt="" width="22" height="22" /></span>
-              <span class="brand-name">PlxNative</span>
+            <a class="brand" href="#top" aria-label="Płyń home">
+              <img class="brand-wordmark" src="icons/brand-mark.png" alt="Płyń" width="28" height="28" />
             </a>
             <nav class="site-nav" aria-label="Primary navigation">
               <a href="#features">Features</a>
-              <a href="#approach">Approach</a>
+              <a href="#approach">Why native</a>
               <a href="#faq">FAQ</a>
+              <a href="/nightly/">Nightly</a>
+              <a href="/troubleshooting/">Help</a>
               <span class="nav-pill" aria-hidden="true"></span>
             </nav>
             <div class="header-actions">
-              <a class="header-github" href="https://github.com/plxnative/plx-native" aria-label="PlxNative on GitHub">
+              <a class="header-github" href="https://github.com/plyn-tv/plyn" aria-label="Płyń on GitHub">
                 <svg class="gh-icon" viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true"><path d="M12 1.5a10.5 10.5 0 0 0-3.32 20.46c.53.1.72-.23.72-.5v-1.76c-2.92.64-3.54-1.4-3.54-1.4-.48-1.22-1.17-1.55-1.17-1.55-.95-.65.07-.64.07-.64 1.06.08 1.61 1.09 1.61 1.09.94 1.6 2.46 1.14 3.06.87.1-.68.37-1.14.67-1.4-2.33-.27-4.78-1.17-4.78-5.2 0-1.15.41-2.09 1.08-2.83-.11-.27-.47-1.34.1-2.79 0 0 .88-.28 2.88 1.08a9.98 9.98 0 0 1 5.24 0c2-1.36 2.88-1.08 2.88-1.08.57 1.45.21 2.52.1 2.79.67.74 1.08 1.68 1.08 2.83 0 4.04-2.46 4.93-4.8 5.19.38.33.72.97.72 1.96v2.9c0 .28.19.62.73.51A10.5 10.5 0 0 0 12 1.5Z"></path></svg>
               </a>
               <a class="header-kofi" href="https://ko-fi.com/0xbeb" aria-label="Support the project on Ko-fi" title="Support the project on Ko-fi">
                 <svg class="kofi-icon" viewBox="-1 0 242 194" width="25" height="20" fill="currentColor" aria-hidden="true"><mask id="kofi-cut" maskUnits="userSpaceOnUse" x="-1" y="0" width="242" height="194"><rect x="-1" y="0" width="242" height="194" fill="white"></rect><path d="M15.1975 67.7674C15.1975 37.5285 33.3866 21.164 54.7559 18.4334C70.8987 16.387 90.906 16.1589 114.544 16.1589C151.372 16.1589 160.919 16.6151 174.559 17.9772C206.617 21.1576 225.255 40.937 225.255 69.3577V72.9941C225.255 99.3687 205.932 120.966 179.786 123.234C177.74 130.058 174.559 136.874 170.238 143.698C160.235 159.156 140.228 178.707 103.4 178.707H96.1264C66.1155 178.707 42.9277 165.751 29.0595 142.107C16.7814 121.422 15.1912 98.4563 15.1912 67.7674" fill="black"></path><path d="M32.2469 67.9899C32.2469 97.3168 34.0654 116.184 43.6127 133.689C54.5225 153.924 74.3018 161.653 96.8117 161.653H103.857C133.411 161.653 147.736 147.329 155.693 134.829C159.558 128.462 162.966 121.417 164.784 112.547L166.147 106.864H174.332C192.521 106.864 208.208 92.09 208.208 73.2166V69.8082C208.208 48.6669 195.024 37.5228 172.058 34.7987C159.102 33.6646 151.372 33.2084 114.538 33.2084C89.7602 33.2084 72.0272 33.4364 58.6152 35.4828C39.7483 38.2134 32.2407 48.8951 32.2407 67.9899" fill="white"></path><path d="M166.158 83.6801C166.158 86.4107 168.204 88.4572 171.841 88.4572C183.435 88.4572 189.802 81.8619 189.802 70.9523C189.802 60.0427 183.435 53.2195 171.841 53.2195C168.204 53.2195 166.158 55.2657 166.158 57.9963V83.6866V83.6801Z" fill="black"></path><path d="M54.5321 82.3198C54.5321 95.732 62.0332 107.326 71.5807 116.424C77.9478 122.562 87.9515 128.93 94.7685 133.022C96.8147 134.157 98.8611 134.841 101.136 134.841C103.866 134.841 106.134 134.157 107.959 133.022C114.782 128.93 124.779 122.562 130.919 116.424C140.694 107.332 148.195 95.7383 148.195 82.3198C148.195 67.7673 137.286 54.8115 121.599 54.8115C112.28 54.8115 105.912 59.5882 101.136 66.1772C96.8147 59.582 90.2259 54.8115 80.9001 54.8115C64.9855 54.8115 54.5256 67.7673 54.5256 82.3198" fill="black"></path></mask><path d="M96.1344 193.911C61.1312 193.911 32.6597 178.256 15.9721 149.829C1.19788 124.912 -0.00585938 97.9229 -0.00585938 67.7662C-0.00585938 49.8876 5.37293 34.3215 15.5413 22.7466C24.8861 12.1157 38.1271 5.22907 52.8317 3.35378C70.2858 1.14271 91.9848 0.958984 114.545 0.958984C151.259 0.958984 161.63 1.4088 176.075 2.85328C195.29 4.76026 211.458 11.932 222.824 23.5955C234.368 35.4428 240.469 51.2624 240.469 69.3627V72.9994C240.469 103.885 219.821 129.733 191.046 136.759C188.898 141.827 186.237 146.871 183.089 151.837L183.006 151.964C172.869 167.632 149.042 193.918 103.401 193.918H96.1281L96.1344 193.911Z" mask="url(#kofi-cut)"></path></svg>
               </a>
               <a class="header-cta" href="#install">Install</a>
+              <details class="header-menu">
+                <summary class="header-menu-btn" aria-label="Open navigation menu">
+                  <span class="header-menu-icon" aria-hidden="true"></span>
+                </summary>
+                <nav class="header-menu-sheet" aria-label="Mobile navigation">
+                  <div class="header-menu-list">
+                    <a class="header-menu-link" href="#features">
+                      <span class="header-menu-text">
+                        <span class="header-menu-title">Features</span>
+                        <span class="header-menu-sub">Interface, playback &amp; controls</span>
+                      </span>
+                      <svg class="header-menu-chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
+                    </a>
+                    <a class="header-menu-link" href="#approach">
+                      <span class="header-menu-text">
+                        <span class="header-menu-title">Why native</span>
+                        <span class="header-menu-sub">Rust &amp; OpenGL, no TV browser</span>
+                      </span>
+                      <svg class="header-menu-chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
+                    </a>
+                    <a class="header-menu-link" href="#faq">
+                      <span class="header-menu-text">
+                        <span class="header-menu-title">FAQ</span>
+                        <span class="header-menu-sub">Compatibility &amp; common questions</span>
+                      </span>
+                      <svg class="header-menu-chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
+                    </a>
+                    <a class="header-menu-link" href="/nightly/">
+                      <span class="header-menu-text">
+                        <span class="header-menu-title">Nightly builds</span>
+                        <span class="header-menu-sub">Early LG webOS &amp; Samsung Tizen builds</span>
+                      </span>
+                      <svg class="header-menu-chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
+                    </a>
+                    <a class="header-menu-link" href="/troubleshooting/">
+                      <span class="header-menu-text">
+                        <span class="header-menu-title">Troubleshooting</span>
+                        <span class="header-menu-sub">Logs, playback &amp; connection help</span>
+                      </span>
+                      <svg class="header-menu-chev" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg>
+                    </a>
+                  </div>
+                  <div class="header-menu-footer">
+                    <a class="header-menu-action" href="https://github.com/plyn-tv/plyn">
+                      <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M12 1.5a10.5 10.5 0 0 0-3.32 20.46c.53.1.72-.23.72-.5v-1.76c-2.92.64-3.54-1.4-3.54-1.4-.48-1.22-1.17-1.55-1.17-1.55-.95-.65.07-.64.07-.64 1.06.08 1.61 1.09 1.61 1.09.94 1.6 2.46 1.14 3.06.87.1-.68.37-1.14.67-1.4-2.33-.27-4.78-1.17-4.78-5.2 0-1.15.41-2.09 1.08-2.83-.11-.27-.47-1.34.1-2.79 0 0 .88-.28 2.88 1.08a9.98 9.98 0 0 1 5.24 0c2-1.36 2.88-1.08 2.88-1.08.57 1.45.21 2.52.1 2.79.67.74 1.08 1.68 1.08 2.83 0 4.04-2.46 4.93-4.8 5.19.38.33.72.97.72 1.96v2.9c0 .28.19.62.73.51A10.5 10.5 0 0 0 12 1.5Z"></path></svg>
+                      <span>GitHub</span>
+                    </a>
+                    <a class="header-menu-action" href="https://ko-fi.com/0xbeb">
+                      <svg class="kofi-icon" viewBox="-1 0 242 194" width="20" height="16" fill="currentColor" aria-hidden="true"><mask id="kofi-cut-menu" maskUnits="userSpaceOnUse" x="-1" y="0" width="242" height="194"><rect x="-1" y="0" width="242" height="194" fill="white"></rect><path d="M15.1975 67.7674C15.1975 37.5285 33.3866 21.164 54.7559 18.4334C70.8987 16.387 90.906 16.1589 114.544 16.1589C151.372 16.1589 160.919 16.6151 174.559 17.9772C206.617 21.1576 225.255 40.937 225.255 69.3577V72.9941C225.255 99.3687 205.932 120.966 179.786 123.234C177.74 130.058 174.559 136.874 170.238 143.698C160.235 159.156 140.228 178.707 103.4 178.707H96.1264C66.1155 178.707 42.9277 165.751 29.0595 142.107C16.7814 121.422 15.1912 98.4563 15.1912 67.7674" fill="black"></path><path d="M32.2469 67.9899C32.2469 97.3168 34.0654 116.184 43.6127 133.689C54.5225 153.924 74.3018 161.653 96.8117 161.653H103.857C133.411 161.653 147.736 147.329 155.693 134.829C159.558 128.462 162.966 121.417 164.784 112.547L166.147 106.864H174.332C192.521 106.864 208.208 92.09 208.208 73.2166V69.8082C208.208 48.6669 195.024 37.5228 172.058 34.7987C159.102 33.6646 151.372 33.2084 114.538 33.2084C89.7602 33.2084 72.0272 33.4364 58.6152 35.4828C39.7483 38.2134 32.2407 48.8951 32.2407 67.9899" fill="white"></path><path d="M166.158 83.6801C166.158 86.4107 168.204 88.4572 171.841 88.4572C183.435 88.4572 189.802 81.8619 189.802 70.9523C189.802 60.0427 183.435 53.2195 171.841 53.2195C168.204 53.2195 166.158 55.2657 166.158 57.9963V83.6866V83.6801Z" fill="black"></path><path d="M54.5321 82.3198C54.5321 95.732 62.0332 107.326 71.5807 116.424C77.9478 122.562 87.9515 128.93 94.7685 133.022C96.8147 134.157 98.8611 134.841 101.136 134.841C103.866 134.841 106.134 134.157 107.959 133.022C114.782 128.93 124.779 122.562 130.919 116.424C140.694 107.332 148.195 95.7383 148.195 82.3198C148.195 67.7673 137.286 54.8115 121.599 54.8115C112.28 54.8115 105.912 59.5882 101.136 66.1772C96.8147 59.582 90.2259 54.8115 80.9001 54.8115C64.9855 54.8115 54.5256 67.7673 54.5256 82.3198" fill="black"></path></mask><path d="M96.1344 193.911C61.1312 193.911 32.6597 178.256 15.9721 149.829C1.19788 124.912 -0.00585938 97.9229 -0.00585938 67.7662C-0.00585938 49.8876 5.37293 34.3215 15.5413 22.7466C24.8861 12.1157 38.1271 5.22907 52.8317 3.35378C70.2858 1.14271 91.9848 0.958984 114.545 0.958984C151.259 0.958984 161.63 1.4088 176.075 2.85328C195.29 4.76026 211.458 11.932 222.824 23.5955C234.368 35.4428 240.469 51.2624 240.469 69.3627V72.9994C240.469 103.885 219.821 129.733 191.046 136.759C188.898 141.827 186.237 146.871 183.089 151.837L183.006 151.964C172.869 167.632 149.042 193.918 103.401 193.918H96.1281L96.1344 193.911Z" mask="url(#kofi-cut-menu)"></path></svg>
+                      <span>Support</span>
+                    </a>
+                  </div>
+                </nav>
+              </details>
             </div>
           </div>
         </header>
 
         <section class="hero" id="top" aria-labelledby="hero-title">
+          <div class="hero-brand" data-intro>
+            <picture>
+              <source srcset="icons/plyn-wordmark.webp" type="image/webp" />
+              <img
+                class="hero-wordmark"
+                src="icons/plyn-wordmark.png"
+                alt="Płyń"
+                width="880"
+                height="408"
+                fetchpriority="high"
+                decoding="async"
+              />
+            </picture>
+          </div>
           <h1 id="hero-title">
             <span class="hero-line hero-line--lead" data-intro>Your Plex library.</span>
             <span class="hero-line hero-line--sub" data-intro><span class="hero-shine">A pleasure to explore.</span></span>
@@ -224,11 +295,11 @@
           <div class="hero-copy">
             <p class="hero-lede" data-intro>
               An independent Plex app for LG webOS TVs that keeps up with your remote and plays video on the
-              TV's own decoder.
+              TV's own decoder — plus an early <a href="/nightly/samsung/">Samsung build</a>.
             </p>
             <div class="hero-actions" data-intro>
-              <a class="button button-primary" href="#install">Install PlxNative</a>
-              <a class="button button-secondary" href="https://github.com/plxnative/plx-native">View on GitHub</a>
+              <a class="button button-primary" href="#install">Install on your TV</a>
+              <a class="button button-secondary" href="https://github.com/plyn-tv/plyn">View on GitHub</a>
             </div>
             <p class="hero-meta" data-intro>
               <span class="hero-meta-item">Open source</span><span class="sep" aria-hidden="true">&nbsp;·</span>
@@ -236,8 +307,9 @@
               <span class="hero-meta-item">12 languages</span>
             </p>
             <p class="hero-version" data-intro>
-              Version 0.9.0<span class="sep" aria-hidden="true">&nbsp;·</span>
-              <a href="https://github.com/plxnative/plx-native/releases">Changelog</a>
+              Formerly PlxNative<span class="sep" aria-hidden="true">&nbsp;·</span>
+              Version 0.10.0<span class="sep" aria-hidden="true">&nbsp;·</span>
+              <a href="https://github.com/plyn-tv/plyn/releases">Changelog</a>
             </p>
           </div>
         </section>
@@ -246,11 +318,8 @@
              screen, then the screen zooms out to the full window width and settles back. The scroll
              position drives it (CSS scroll-driven animations, or site.js where those are missing);
              without JS it is a plain TV with a video and its native controls. -->
-        <section class="feel" id="feel" aria-labelledby="feel-title">
+        <section class="feel" id="feel" aria-label="Płyń app showcase">
           <div class="feel-sticky">
-            <div class="feel-heading">
-              <h2 id="feel-title">See how it feels</h2>
-            </div>
             <div class="feel-stage">
               <picture>
                 <source media="(max-width: 759px)" srcset="media/feel-glow-narrow.png" />
@@ -260,7 +329,7 @@
                 <div class="demo-card" id="demo-card">
                   <video
                     id="demo-video"
-                    aria-label="PlxNative on a television: the Home screen and its featured titles turning, a film's page scrolled from its cast to its details, then the Movies library scrolled past its shelves to the full poster grid and back"
+                    aria-label="Płyń on a television: the Home screen and its featured titles turning, a film's page scrolled from its cast to its details, then the Movies library scrolled past its shelves to the full poster grid and back"
                     controls
                     muted
                     loop
@@ -279,10 +348,6 @@
                     <source src="media/feel-1080p60.av1.mp4" type='video/mp4; codecs="av01.0.09M.08"' />
                     <source src="media/feel-1080p60.h264.mp4" type='video/mp4; codecs="avc1.64002A"' />
                   </video>
-                  <button class="demo-toggle" id="demo-toggle" type="button" aria-label="Play video" hidden>
-                    <svg class="demo-toggle-play" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"></path></svg>
-                    <svg class="demo-toggle-pause" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2"></rect><rect x="14" y="5" width="4" height="14" rx="1.2"></rect></svg>
-                  </button>
                 </div>
               </div>
               <div class="stand" aria-hidden="true">
@@ -290,7 +355,13 @@
                 <div class="stand-foot"></div>
               </div>
             </div>
-            <p class="feel-caption">Home, a title page and the Movies poster grid, rendered frame by frame in the webOS simulator from an openly licensed demo library.</p>
+            <div class="feel-bar">
+              <p class="feel-caption">Actual app footage.</p>
+              <button class="demo-toggle" id="demo-toggle" type="button" aria-label="Play video" hidden>
+                <svg class="demo-toggle-play" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"></path></svg>
+                <svg class="demo-toggle-pause" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2"></rect><rect x="14" y="5" width="4" height="14" rx="1.2"></rect></svg>
+              </button>
+            </div>
           </div>
         </section>
 
@@ -300,14 +371,14 @@
               <span class="quote-mark" aria-hidden="true">&ldquo;</span
               ><span>The most responsive and speedy Plex experience I've had on any platform</span>
             </p>
-            <a class="quote-lead-link" href="https://github.com/plxnative/plx-native/issues/103"
+            <a class="quote-lead-link" href="https://github.com/plyn-tv/plyn/issues/103"
               >Read the original comment on GitHub →</a
             >
           </div>
         </section>
 
         <section class="features-section" id="features" aria-labelledby="features-title">
-          <h2 id="features-title" class="visually-hidden">What PlxNative looks and feels like</h2>
+          <h2 id="features-title" class="visually-hidden">What Płyń looks and feels like</h2>
           <p class="look-lead" data-reveal>Glass panels over your own posters and artwork. Text is large enough to read from across the room, and the focused item is always obvious.</p>
           <div class="feature-grid">
             <figure class="look-panel look-panel--glass" data-reveal="media">
@@ -315,7 +386,7 @@
                    which ends at "TV S" and loses the search button. -->
               <picture>
                 <source srcset="media/closeup-glass.webp" type="image/webp" />
-                <img src="media/closeup-glass.jpg" alt="Close-up of the PlxNative navigation bar: a frosted glass pane over movie posters, with Home, Movies, TV Shows and search" width="2640" height="480" loading="lazy" decoding="async" />
+                <img src="media/closeup-glass.jpg" alt="Close-up of the Płyń navigation bar: a frosted glass pane over movie posters, with Home, Movies, TV Shows and search" width="2640" height="480" loading="lazy" decoding="async" />
               </picture>
               <figcaption>
                 <span class="look-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="12" height="12" rx="3"></rect><rect x="8.5" y="9" width="12" height="10" rx="3"></rect></svg></span>
@@ -354,7 +425,7 @@
             </div>
             <div class="feature-card feature-card--wide feature-card--shot" data-reveal="card" data-spot>
               <div class="feature-stage feature-stage--shot">
-                <img src="docs/screenshots/player.jpg" alt="PlxNative player with the transport bar over video" width="1600" height="900" loading="lazy" decoding="async" />
+                <img src="docs/screenshots/player.jpg" alt="Płyń player with the transport bar over video" width="1600" height="900" loading="lazy" decoding="async" />
               </div>
               <div class="feature-chips" aria-hidden="true"><span>Resume</span><span>Chapters</span><span>Audio tracks</span><span>ASS subtitles</span><span>Playback speed</span><span class="is-opt">Auto-skip intros</span></div>
               <h3>A full player</h3>
@@ -381,20 +452,20 @@
                 <span class="net-label">Home network · on</span>
               </div>
               <h3>Works without internet</h3>
-              <p>After the first sign-in, PlxNative talks to your Plex server directly. Your library keeps working on your home network when the internet is down.</p>
+              <p>After the first sign-in, Płyń talks to your Plex server directly. Your library keeps working on your home network when the internet is down.</p>
             </div>
           </div>
           <p class="kicker shots-kicker" data-reveal>Real captures from the app</p>
           <div class="shot-grid">
             <figure class="shot">
-              <div class="shot-frame" data-reveal="media" data-unveil><img src="docs/screenshots/ux-library-sort.jpg" alt="PlxNative Movies library as a poster grid, with the Sort by menu open on Title and the A to Z rail at the right edge" width="1920" height="1080" loading="lazy" decoding="async" /></div>
+              <div class="shot-frame" data-reveal="media" data-unveil><img src="docs/screenshots/ux-library-sort.jpg" alt="Płyń Movies library as a poster grid, with the Sort by menu open on Title and the A to Z rail at the right edge" width="1920" height="1080" loading="lazy" decoding="async" /></div>
               <figcaption data-reveal>
                 <h3>Library</h3>
                 <p>Every movie or show in one grid, sorted and filtered the way you choose.</p>
               </figcaption>
             </figure>
             <figure class="shot">
-              <div class="shot-frame" data-reveal="media" data-unveil><img src="docs/screenshots/search.jpg" alt="PlxNative Search screen with grouped results" width="1600" height="900" loading="lazy" decoding="async" /></div>
+              <div class="shot-frame" data-reveal="media" data-unveil><img src="docs/screenshots/search.jpg" alt="Płyń Search screen with grouped results" width="1600" height="900" loading="lazy" decoding="async" /></div>
               <figcaption data-reveal>
                 <h3>Search</h3>
                 <p>One query across every server you can reach, with results grouped by kind.</p>
@@ -431,19 +502,19 @@
         <section class="approach-section" id="approach" aria-labelledby="approach-title">
           <h2 id="approach-title" data-reveal>Built differently.</h2>
           <p class="approach-statement" data-words>Browsing my Plex library on my 2019 LG TV felt slower than it needed to, even though the picture still looked great.</p>
-          <p class="approach-lede" data-reveal>I wanted an interface that felt quick under the remote and enjoyable to spend time in. PlxNative takes a different route: it is written in Rust, and video goes to the TV's own decoder. I use it every day to watch things off my server in the next room.</p>
+          <p class="approach-lede" data-reveal>I wanted an interface that felt quick under the remote and enjoyable to spend time in. Płyń takes a different route: it is written in Rust, and video goes to the TV's own decoder. I use it every day to watch things off my server in the next room.</p>
           <!-- One stack that changes as it scrolls (site.js sets the progress; pinned, in the
                page's flow only in short landscape windows): a typical TV app's seven layers, as
                glass plates under a plain wireframe of a TV app, then its three browser layers slide away, the
                four that stay close up under the app, and a still motion blur of the picture shows it
-               dropping straight from the app to the screen; the picture sharpens into PlxNative's
+               dropping straight from the app to the screen; the picture sharpens into Płyń's
                as the label turns. Without the scene (no JS, reduced
-               motion) it is the settled PlxNative stack. -->
+               motion) it is the settled Płyń stack. -->
           <figure class="stack-scene" aria-labelledby="stack-title">
             <div class="stack-sticky">
-              <p class="stack-title" id="stack-title"><strong>Most TV apps run inside a browser.</strong> PlxNative doesn't.</p>
-              <div class="stack-stage" role="img" aria-label="An exploded stack of layers. A typical TV app: the app as a web page, JavaScript, a browser engine, a compositor, OpenGL, the GPU, the screen. PlxNative has no JavaScript, browser engine or compositor: the app, in native code, draws with OpenGL straight to the GPU and the screen.">
-                <p class="stack-kicker" aria-hidden="true"><span class="is-typical">A typical TV app</span><span class="is-ours">PlxNative</span></p>
+              <p class="stack-title" id="stack-title"><strong>Most TV apps run inside a browser.</strong> Płyń doesn't.</p>
+              <div class="stack-stage" role="img" aria-label="An exploded stack of layers. A typical TV app: the app as a web page, JavaScript, a browser engine, a compositor, OpenGL, the GPU, the screen. Płyń has no JavaScript, browser engine or compositor: the app, in native code, draws with OpenGL straight to the GPU and the screen.">
+                <p class="stack-kicker" aria-hidden="true"><span class="is-typical">A typical TV app</span><span class="is-ours">Płyń</span></p>
                 <div class="stack-layers" aria-hidden="true">
                   <div class="layer" data-layer data-y0="0" data-y1="0" style="--z: 9; --f: 0">
                     <div class="plate plate--picture"><picture><source media="(max-width: 759px)" srcset="media/feel-poster-narrow.jpg" /><img src="media/feel-poster.jpg" alt="" width="1920" height="1080" loading="lazy" decoding="async" /></picture><span class="plate-generic"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></div>
@@ -510,14 +581,14 @@
               ><span class="quote-text">She said it feels like a real streaming service</span
               ><span class="quote-source">Reddit &middot; LG C2</span></a
             >
-            <a data-reveal data-drift="0.9" class="quote-sm" href="https://github.com/plxnative/plx-native/issues/103"
+            <a data-reveal data-drift="0.9" class="quote-sm" href="https://github.com/plyn-tv/plyn/issues/103"
               ><span class="quote-text">Love the liquid glass aesthetic</span
               ><span class="quote-source">GitHub</span></a
             >
           </div>
           <p class="quote-caption" data-reveal>
             Selected from public feedback on
-            <a href="https://github.com/plxnative/plx-native/issues?q=is%3Aissue">GitHub</a>,
+            <a href="https://github.com/plyn-tv/plyn/issues?q=is%3Aissue">GitHub</a>,
             <a href="https://www.reddit.com/r/webos/comments/1wj44l2/i_built_a_native_plex_client_for_lg_webos/">Reddit</a> and the
             <a href="https://forums.plex.tv/t/plxnative-a-native-plex-client-for-lg-webos/942985">Plex Forum</a>.
           </p>
@@ -582,15 +653,15 @@
             </li>
           </ol>
           <!-- Trendshift renders today's rank into this image, so the rank is never frozen here. -->
-          <a class="press-badge" data-reveal href="https://trendshift.io/repositories/244171?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-244171" target="_blank" rel="noopener noreferrer" aria-label="PlxNative on Trendshift (opens in a new tab)">
-            <img src="https://trendshift.io/api/badge/repositories/244171" alt="PlxNative on Trendshift" width="250" height="55" loading="lazy" decoding="async" onerror="this.closest('.press-badge').hidden=true">
+          <a class="press-badge" data-reveal href="https://trendshift.io/repositories/244171?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-244171" target="_blank" rel="noopener noreferrer" aria-label="Płyń on Trendshift (opens in a new tab)">
+            <img src="https://trendshift.io/api/badge/repositories/244171" alt="Płyń on Trendshift" width="250" height="55" loading="lazy" decoding="async" onerror="this.closest('.press-badge').hidden=true">
           </a>
         </section>
 
 
         <section class="install-section" id="install" aria-labelledby="install-title">
           <div class="install-intro" data-reveal>
-            <h2 id="install-title" data-scrub-big>Bring PlxNative to your LG TV.</h2>
+            <h2 id="install-title" data-scrub-big>Bring Płyń to your LG TV.</h2>
             <p>Start with a regular LG webOS TV, or use your existing Homebrew Channel setup.</p>
             <div class="install-chips">
               <span class="chip"><svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5.5c0 4.2 2.8 7.6 7 9.5 4.2-1.9 7-5.3 7-9.5V6z"></path><path d="m9 12 2.2 2.2L15.5 10"></path></svg>Developer Mode is LG's official feature</span>
@@ -600,20 +671,26 @@
             <article class="install-card" data-reveal="card" data-spot>
               <p class="install-eyebrow">First-time installation</p>
               <h3>Developer Mode</h3>
-              <p>Use your computer to install PlxNative through LG's Developer Mode.</p>
-              <p class="install-note">Renew the Developer Mode session before it expires and your apps stay. If it lapses, LG removes the apps installed through it and you install again. <a href="https://github.com/plxnative/plx-native/blob/main/docs/install-and-verify.md#important-developer-mode-expires">How to renew</a></p>
+              <p>Use your computer to install Płyń through LG's Developer Mode.</p>
+              <p class="install-note">Renew the Developer Mode session before it expires and your apps stay. If it lapses, LG removes the apps installed through it and you install again. <a href="https://github.com/plyn-tv/plyn/blob/main/docs/install-and-verify.md#important-developer-mode-expires">How to renew</a></p>
               <a href="/install/">Step-by-step install guide →</a>
             </article>
             <article class="install-card" data-reveal="card" data-spot>
               <p class="install-eyebrow">Already have Homebrew Channel?</p>
               <h3>Homebrew Channel</h3>
-              <p>Open Homebrew Channel on your TV, find PlxNative, and select Install. Updates arrive there too.</p>
+              <p>Open Homebrew Channel on your TV, find Płyń (formerly PlxNative), and select Install. Updates arrive there too.</p>
               <a href="https://repo.webosbrew.org/apps/com.beb.plxnative/">Open in the catalogue →</a>
             </article>
           </div>
-          <div class="store-note" data-reveal>
-            <span class="store-pill">LG Content Store</span>
-            <p>Not available. LG’s standard store process is Web-only, so a native app like PlxNative can’t go through it. I’ve asked LG whether any other route exists. <a href="https://github.com/plxnative/plx-native/discussions/754">Full story and updates →</a></p>
+          <div class="store-notes">
+            <div class="store-note" data-reveal>
+              <span class="store-pill">LG Content Store</span>
+              <p>Not available yet. LG’s standard store process is Web-only, so a native app like Płyń can’t go through it. I’ve asked LG whether any other route exists, and we’re exploring ways to publish it there. <a href="https://github.com/plyn-tv/plyn/discussions/754">Full story and updates →</a></p>
+            </div>
+            <div class="store-note" data-reveal>
+              <span class="store-pill">Samsung TVs</span>
+              <p>Early alpha nightly builds are now available for 2021 and newer Samsung TVs (Tizen 6.0+). Tested on one user’s TV and Samsung’s emulator so far — it may still fail to start on other models, so send a log if you try it. <a href="/nightly/samsung/">Samsung nightly guide →</a></p>
+            </div>
           </div>
           <div class="notes-split">
             <div data-reveal>
@@ -624,12 +701,16 @@
                   <p>Needs webOS 4.0 or newer. Compatibility can vary by TV model.</p>
                 </div>
                 <div>
+                  <h3>Samsung Tizen (early alpha)</h3>
+                  <p>Needs a 2021 or newer Samsung TV (Tizen 6.0+) and Apps2Samsung. Tested on one user’s TV and Samsung’s emulator so far. <a href="/nightly/samsung/">Samsung nightly guide →</a></p>
+                </div>
+                <div>
                   <h3>Plex</h3>
                   <p>Needs a Plex account and a Plex Media Server.</p>
                 </div>
                 <div>
                   <h3>Playback</h3>
-                  <p>PlxNative uses the codecs your television lists and falls back to Plex transcoding when needed.</p>
+                  <p>Płyń uses the codecs your television lists and falls back to Plex transcoding when needed.</p>
                 </div>
               </div>
               <div class="notes-links">
@@ -639,44 +720,44 @@
             <div class="privacy-card" data-reveal>
               <h2>Privacy</h2>
               <p class="privacy-lead">Your library data never reaches me. Crash reports and usage analytics are off until you turn them on. No title, search term, subtitle line, server name or address appears in any report.</p>
-              <a href="https://github.com/plxnative/plx-native/blob/main/PRIVACY.md">Read the privacy policy →</a>
+              <a href="https://github.com/plyn-tv/plyn/blob/main/PRIVACY.md">Read the privacy policy →</a>
             </div>
           </div>
         </section>
 
         <section class="faq-section" id="faq" aria-labelledby="faq-title">
-          <h2 id="faq-title" data-reveal>PlxNative on LG webOS: common questions</h2>
+          <h2 id="faq-title" data-reveal>Płyń on LG webOS: common questions</h2>
           <div class="faq-grid">
             <div data-reveal>
-              <h3>Is PlxNative an unofficial Plex client for webOS?</h3>
-              <p>Yes. PlxNative is an unofficial, open-source Plex client for LG webOS TVs (webOS 4.0 and newer). It connects to your own Plex Media Server and runs as a native app, not a web page.</p>
+              <h3>Is Płyń an unofficial Plex client for webOS?</h3>
+              <p>Yes. Płyń (formerly PlxNative) is an unofficial, open-source Plex client for LG webOS TVs (webOS 4.0 and newer). It connects to your own Plex Media Server and runs as a native app, not a web page.</p>
             </div>
             <div data-reveal>
-              <h3>How do I install PlxNative on an LG webOS TV?</h3>
-              <p>Install PlxNative from your computer through LG Developer Mode, or open Homebrew Channel on your TV and install it from the catalogue. The step-by-step guide covers both.</p>
+              <h3>How do I install Płyń on an LG webOS TV?</h3>
+              <p>Install Płyń from your computer through LG Developer Mode, or open Homebrew Channel on your TV and install it from the catalogue. The step-by-step guide covers both.</p>
             </div>
             <div data-reveal>
-              <h3>Does PlxNative need a rooted TV?</h3>
+              <h3>Does Płyń need a rooted TV?</h3>
               <p>No. Developer Mode installation works on a regular LG webOS TV. Homebrew Channel is optional and only needed for catalogue installs and updates.</p>
             </div>
             <div data-reveal>
               <h3>Does it work with a free Plex server?</h3>
-              <p>Yes. PlxNative works with free Plex servers. You need a Plex account and a Plex Media Server.</p>
+              <p>Yes. Płyń works with free Plex servers. You need a Plex account and a Plex Media Server.</p>
             </div>
             <div data-reveal>
               <h3>Does it play music or Live TV?</h3>
-              <p>No. PlxNative plays movies and TV shows. There is no music, photos or Live TV.</p>
+              <p>No. Płyń plays movies and TV shows. There is no music, photos or Live TV.</p>
             </div>
             <div data-reveal>
-              <h3>Is PlxNative made by Plex or LG?</h3>
+              <h3>Is Płyń made by Plex or LG?</h3>
               <p>No. It is an independent, unofficial project and is not affiliated with or endorsed by Plex GmbH or LG Electronics.</p>
             </div>
           </div>
         </section>
 
-        <section class="support-section" aria-label="Support PlxNative">
+        <section class="support-section" aria-label="Support Płyń">
           <div class="community-support" data-reveal="card">
-            <p>PlxNative is free and open source. Support helps keep it going.</p>
+            <p>Płyń is free and open source. Support helps keep it going.</p>
             <a class="footer-kofi" href="https://ko-fi.com/0xbeb">
               <img src="icons/support_me_on_kofi_dark.png" alt="Support me on Ko-fi" width="180" height="36" loading="lazy" />
             </a>
@@ -687,8 +768,8 @@
           <div class="footer-grid">
             <div class="footer-about">
               <p class="footer-disclaimer">
-                PlxNative is an independent, unofficial client for Plex Media Server. It is not affiliated with or
-                endorsed by Plex GmbH or LG Electronics.
+                Płyń (formerly PlxNative) is an independent, unofficial client for Plex Media Server. It is not
+                affiliated with or endorsed by Plex GmbH or LG Electronics.
               </p>
               <p class="footer-credit">
                 Demo artwork: open movies by Blender Studio and others, CC&nbsp;BY &mdash;
@@ -696,11 +777,11 @@
               </p>
             </div>
             <nav class="footer-links" aria-label="Footer navigation">
-              <a href="https://github.com/plxnative/plx-native">GitHub</a>
-              <a href="https://github.com/plxnative/plx-native/tree/main/docs">Documentation</a>
-              <a href="https://github.com/plxnative/plx-native/blob/main/PRIVACY.md">Privacy</a>
-              <a href="https://github.com/plxnative/plx-native/blob/main/THIRD-PARTY-NOTICES.md">Third-party notices</a>
-              <a href="https://github.com/plxnative/plx-native/blob/main/TRADEMARKS.md">Trademarks</a>
+              <a href="https://github.com/plyn-tv/plyn">GitHub</a>
+              <a href="https://github.com/plyn-tv/plyn/tree/main/docs">Documentation</a>
+              <a href="https://github.com/plyn-tv/plyn/blob/main/PRIVACY.md">Privacy</a>
+              <a href="https://github.com/plyn-tv/plyn/blob/main/THIRD-PARTY-NOTICES.md">Third-party notices</a>
+              <a href="https://github.com/plyn-tv/plyn/blob/main/TRADEMARKS.md">Trademarks</a>
             </nav>
           </div>
           <p class="footer-meta">

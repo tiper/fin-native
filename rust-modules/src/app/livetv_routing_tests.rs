@@ -860,3 +860,440 @@ fn library_order_moves_home_recent_channels_and_reset_returns_it_to_bottom() {
     plx_media::route::unseed_memory_for_test::<RecentChannelEntry>();
     plx_plex::plex::reset_servers_for_test();
 }
+
+fn tab_ids(app: &mut App) -> Vec<String> {
+    let mut bridge = app.runtime.bridge(&mut app.bridge);
+    let snap = app.pages.a11y_snapshot(&mut bridge);
+    snap.elems
+        .into_iter()
+        .filter(|e| e.id.starts_with("nav."))
+        .map(|e| e.id)
+        .collect()
+}
+
+fn a11y_ids(app: &mut App) -> Vec<String> {
+    let mut bridge = app.runtime.bridge(&mut app.bridge);
+    app.pages
+        .a11y_snapshot(&mut bridge)
+        .elems
+        .into_iter()
+        .map(|e| e.id)
+        .collect()
+}
+
+#[test]
+fn warm_boot_tab_strip_is_stable_from_frame_zero_across_retoken_repoint_and_failure() {
+    use plx_plex::plex::account::MarkerAccess;
+    use plx_plex::plex::livetv::{LIVE_TV_PIN_KEY, LIVE_TV_PIN_MACHINE};
+    use plx_plex::plex::session::{
+        prefs::{put_own_grants, put_own_server_catalog},
+        CachedSection, CachedServerCatalog, HomePins, PinnedLib,
+    };
+
+    let _serial = plx_base::testlock::serial();
+    let session_guard = plx_plex::plex::session::TempSession::new("warm-boot-frame-zero");
+    let stamp = session_guard.seated("", "tok-initial");
+    assert!(plx_plex::plex::session::update(|cur| {
+        let mut next = cur.clone();
+        next.client_id = "cid-warm".into();
+        let s = plx_plex::plex::session::account_stamp(&next);
+        assert!(put_own_server_catalog(
+            &mut next.prefs.profile_prefs,
+            "",
+            &s,
+            vec![CachedServerCatalog {
+                machine_id: "mac-mini".into(),
+                sections: vec![
+                    CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() },
+                    CachedSection { key: 2, title: "TV Shows".into(), kind: "show".into() },
+                ],
+                live_tv_channels: Some(12),
+            }],
+        ));
+        assert!(put_own_grants(
+            &mut next.prefs.profile_prefs,
+            "",
+            &s,
+            MarkerAccess { intro: true, credits: true },
+        ));
+        next.home_pins.push(HomePins {
+            user: String::new(),
+            asked: true,
+            on: vec![
+                PinnedLib { machine_id: "mac-mini".into(), key: 1, ..Default::default() },
+                PinnedLib { machine_id: "mac-mini".into(), key: 2, ..Default::default() },
+                PinnedLib { machine_id: LIVE_TV_PIN_MACHINE.into(), key: LIVE_TV_PIN_KEY, ..Default::default() },
+            ],
+            off: Vec::new(),
+            ..Default::default()
+        });
+        Some(next)
+    }));
+    let _ = stamp;
+
+    plx_plex::plex::reset_servers_for_test();
+    let own = plx_plex::plex::register_for_test("mac-mini", "127.0.0.1", 9, "tok-1", "cid-warm");
+
+    let mut app = app();
+    app.runtime.bridge(&mut app.bridge).clock_for_test(1_000);
+    let mut now = 0;
+    super::nav_root(&mut app.pages, AppArg::Home);
+
+    let expected_tabs = vec![
+        "nav.profile".to_owned(),
+        "nav.home".to_owned(),
+        "nav.movies".to_owned(),
+        "nav.shows".to_owned(),
+        "nav.tab.6".to_owned(),
+        "nav.watchlist".to_owned(),
+        "nav.search".to_owned(),
+    ];
+
+    // Frame 0: strip already has Movies, TV Shows, and Live TV without waiting for PMS,
+    // and emits the live discovery request which we drive to a real transient failure.
+    step(&mut app, &mut now, Vec::new());
+    assert_eq!(tab_ids(&mut app), expected_tabs, "Frame 0 must already present full seeded tab strip");
+    let init_jobs = app
+        .runtime
+        .bridge(&mut app.bridge)
+        .run_held_store_jobs_of_for_test(plx_data::stores::StoreId::LiveTv);
+    assert!(init_jobs > 0, "Frame 0 must enqueue live LiveTv discovery alongside seeded state");
+
+    // Step across transient discovery failure landing frames: zero flips.
+    for frame in 1..=8 {
+        step(&mut app, &mut now, Vec::new());
+        assert_eq!(tab_ids(&mut app), expected_tabs, "tab strip flipped on frame {frame}");
+    }
+
+    // Retoken on same client keeps seeded presence without spurious re-asks or tab flips.
+    assert_eq!(plx_plex::plex::register_for_test("mac-mini", "127.0.0.1", 9, "tok-2", "cid-warm"), own);
+    for frame in 9..=12 {
+        step(&mut app, &mut now, Vec::new());
+        let _ = app
+            .runtime
+            .bridge(&mut app.bridge)
+            .run_held_store_jobs_of_for_test(plx_data::stores::StoreId::LiveTv);
+        assert_eq!(tab_ids(&mut app), expected_tabs, "retoken caused tab strip flip on frame {frame}");
+    }
+
+    // Re-point to another endpoint for the same server: drive fresh failure and assert zero flips.
+    assert_eq!(plx_plex::plex::register_for_test("mac-mini", "127.0.0.1", 10, "tok-2", "cid-warm"), own);
+    step(&mut app, &mut now, Vec::new());
+    assert_eq!(tab_ids(&mut app), expected_tabs, "repoint frame 13 caused tab strip flip");
+    let repoint_jobs = app
+        .runtime
+        .bridge(&mut app.bridge)
+        .run_held_store_jobs_of_for_test(plx_data::stores::StoreId::LiveTv);
+    assert!(repoint_jobs > 0, "repoint must enqueue a fresh LiveTv discovery job");
+    for frame in 14..=16 {
+        step(&mut app, &mut now, Vec::new());
+        assert_eq!(tab_ids(&mut app), expected_tabs, "repoint caused tab strip flip on frame {frame}");
+    }
+
+    // Settings > Playback has Skip intro / Skip credits on Frame 0 from persisted marker_grants.
+    {
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        bridge.publish_marker_preferences(now);
+        let prefs = bridge.marker_preferences();
+        assert!(prefs.intro_granted && prefs.credits_granted, "seeded marker grants ready before Settings opens");
+    }
+    super::nav_push(&mut app.pages, AppArg::Settings(plx_screens::family::SettingsPage::Playback));
+    step(&mut app, &mut now, Vec::new());
+    let playback_ids = a11y_ids(&mut app);
+    assert!(
+        playback_ids.iter().any(|id| id.ends_with(".intro_skip")),
+        "Settings > Playback missing intro_skip on Frame 0: {playback_ids:?}"
+    );
+    assert!(
+        playback_ids.iter().any(|id| id.ends_with(".credits_skip")),
+        "Settings > Playback missing credits_skip on Frame 0: {playback_ids:?}"
+    );
+
+    plx_plex::plex::reset_servers_for_test();
+}
+
+#[test]
+fn onboarding_and_favorite_libraries_expose_live_tv_from_frame_zero_and_toggle_controls_tab_and_home() {
+    use plx_data::stores::browse::BrowseCmd;
+    use plx_os::i18n::msg;
+    use plx_plex::plex::session::{
+        prefs::{put_own_server_catalog, RecentChannelEntry},
+        CachedSection, CachedServerCatalog,
+    };
+
+    let _serial = plx_base::testlock::serial();
+    let session_guard = plx_plex::plex::session::TempSession::new("onboard-live-tv-frame0");
+    session_guard.seated("", "tok-onboard");
+    assert!(plx_plex::plex::session::update(|cur| {
+        let mut next = cur.clone();
+        next.client_id = "cid-onboard".into();
+        let s = plx_plex::plex::session::account_stamp(&next);
+        assert!(put_own_server_catalog(
+            &mut next.prefs.profile_prefs,
+            "",
+            &s,
+            vec![CachedServerCatalog {
+                machine_id: "mac-mini".into(),
+                sections: vec![CachedSection { key: 1, title: "Movies".into(), kind: "movie".into() }],
+                live_tv_channels: Some(12),
+            }],
+        ));
+        Some(next)
+    }));
+    plx_media::route::seed_memory_for_test::<RecentChannelEntry>(&plx_plex::plex::session::peek());
+    plx_plex::plex::reset_servers_for_test();
+    let own = plx_plex::plex::register_for_test("mac-mini", "127.0.0.1", 9, "tok-1", "cid-onboard");
+
+    let mut app = app();
+    app.runtime.bridge(&mut app.bridge).clock_for_test(1_000);
+    let mut now = 0;
+
+    // Step Frame 0 on Onboard: directory already exposes Live TV under `own`!
+    super::nav_root(&mut app.pages, AppArg::Onboard);
+    step(&mut app, &mut now, Vec::new());
+    {
+        let bridge = app.runtime.bridge(&mut app.bridge);
+        let dir = bridge.browse_directory();
+        assert!(dir.has_live_tv(), "Onboarding directory must expose seeded Live TV on Frame 0");
+        assert_eq!(dir.live_tv_channels(), 12);
+        assert_eq!(dir.live_tv_source(), Some(own));
+    }
+
+    // Settings > Favorite libraries also exposes Live TV row (`12 channels`) on Frame 0.
+    super::nav_push(&mut app.pages, AppArg::Settings(plx_screens::family::SettingsPage::Favourites));
+    step(&mut app, &mut now, Vec::new());
+    {
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        let snap = app.pages.a11y_snapshot(&mut bridge);
+        let has_live_row = snap.elems.iter().any(|e| {
+            e.label.as_deref() == Some(msg::browse_home_live_tv())
+                || e.subject.as_deref() == Some(msg::browse_home_live_tv())
+        });
+        assert!(has_live_row, "Settings > Favorite libraries missing Live TV row on Frame 0: {:?}", snap.elems);
+    }
+
+    // Switch to Home with installed channel + tuned Recent channel -> toggling Off/On hides/shows tab & shelf.
+    super::nav_root(&mut app.pages, AppArg::Home);
+    step(&mut app, &mut now, Vec::new());
+    {
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        bridge.seed_hubs_for_directory_test(own, 1, plx_data::pms::HubState::Ready);
+        let mut ch = channel("101", "News");
+        ch.sid = own;
+        bridge.stores.livetv.install_for_test(vec![ch]);
+        bridge.seat_recent_for_test();
+        bridge.note_recent_for_test(own, "7", "C101.242.ersatztv.org");
+        bridge.livetv_pump();
+    }
+    step(&mut app, &mut now, Vec::new());
+    assert!(tab_ids(&mut app).iter().any(|id| id == "nav.tab.6"));
+    assert!(home_hub_summaries(&mut app).iter().any(|(t, _)| t == msg::browse_livetv_recent()));
+
+    {
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        bridge.browse_run(BrowseCmd::ApplyPins { libs: Vec::new(), live_tv: Some(false) });
+    }
+    plx_base::storage_worker::drain_for_test();
+    settle(&mut app, &mut now);
+    assert!(!tab_ids(&mut app).iter().any(|id| id == "nav.tab.6"), "unpinning hides Live TV pill");
+    assert!(!home_hub_summaries(&mut app).iter().any(|(t, _)| t == msg::browse_livetv_recent()),
+        "unpinning hides Home Recent channels shelf");
+
+    {
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        bridge.browse_run(BrowseCmd::ApplyPins { libs: Vec::new(), live_tv: Some(true) });
+    }
+    plx_base::storage_worker::drain_for_test();
+    settle(&mut app, &mut now);
+    assert!(tab_ids(&mut app).iter().any(|id| id == "nav.tab.6"), "re-pinning restores Live TV pill");
+    assert!(home_hub_summaries(&mut app).iter().any(|(t, _)| t == msg::browse_livetv_recent()),
+        "re-pinning restores Home Recent channels shelf");
+
+    plx_media::route::unseed_memory_for_test::<RecentChannelEntry>();
+    plx_plex::plex::reset_servers_for_test();
+}
+
+#[test]
+fn ended_grant_or_stream_disallowed_slot_is_not_reseeded_for_live_tv() {
+    use plx_plex::plex::session::{prefs::put_own_server_catalog, CachedServerCatalog};
+
+    let _serial = plx_base::testlock::serial();
+    let session_guard = plx_plex::plex::session::TempSession::new("livetv-regrade-no-reseed");
+    session_guard.seated("", "tok-initial");
+    assert!(plx_plex::plex::session::update(|cur| {
+        let mut next = cur.clone();
+        next.client_id = "cid-regrade".into();
+        let s = plx_plex::plex::session::account_stamp(&next);
+        assert!(put_own_server_catalog(
+            &mut next.prefs.profile_prefs,
+            "",
+            &s,
+            vec![CachedServerCatalog {
+                machine_id: "mac-regrade".into(),
+                sections: Vec::new(),
+                live_tv_channels: Some(16),
+            }],
+        ));
+        Some(next)
+    }));
+
+    plx_plex::plex::reset_servers_for_test();
+    let sid = plx_plex::plex::register_for_test("mac-regrade", "127.0.0.1", 9, "tok-plain", "cid-regrade");
+
+    let mut owner = crate::app::runtime_owners::Harness::new(|| 1_000);
+    {
+        let mut bridge = owner.bridge();
+        bridge.livetv_pump();
+        assert!(bridge.livetv_available(), "active slot seeds Live TV availability on Frame 0");
+    }
+
+    // Revoking via empty key / regrade clears stream_allowed and key -> Bridge::seeded_live_tv
+    // yields nothing and LiveTvState::pump drops visibility even with cached catalog still on disk.
+    plx_plex::plex::revoke_for_profile_switch();
+    {
+        let mut bridge = owner.bridge();
+        bridge.livetv_pump();
+        assert!(!bridge.livetv_available(), "revoked slot must not re-seed Live TV on the same tick");
+        assert_eq!(bridge.livetv_view().presence_channels(), 0);
+        // Pump again with stream_allowed == false (even if a synthetic ClientKeys keeps a key):
+        let disallowed = plx_plex::plex::ClientKeys::captured(
+            sid,
+            1,
+            1,
+            [(
+                sid,
+                Some(plx_plex::plex::ClientKey { instance: 99, token: 99, grant: 99 }),
+                plx_plex::plex::ClientFacts {
+                    machine_id: "mac-regrade".into(),
+                    described: None,
+                    source: None,
+                    stream_allowed: false,
+                },
+            )],
+        );
+        assert!(
+            Bridge::seeded_live_tv(&disallowed).is_empty(),
+            "Bridge::seeded_live_tv must skip slots with stream_allowed == false"
+        );
+    }
+
+    plx_plex::plex::reset_servers_for_test();
+}
+
+#[test]
+fn insecure_repoint_and_foreign_retoken_repoint_revoke_and_never_reseed_live_tv() {
+    use plx_plex::plex::{
+        probe::Outcome,
+        session::{prefs::put_own_server_catalog, CachedServerCatalog},
+        ConnectionFacts, CredentialPolicy, Origin,
+    };
+
+    let _serial = plx_base::testlock::serial();
+    let session_guard = plx_plex::plex::session::TempSession::new("livetv-repoint-revocation");
+    session_guard.seated("", "tok-initial");
+    assert!(plx_plex::plex::session::update(|cur| {
+        let mut next = cur.clone();
+        next.client_id = "cid-repoint-revocation".into();
+        let s = plx_plex::plex::session::account_stamp(&next);
+        assert!(put_own_server_catalog(
+            &mut next.prefs.profile_prefs,
+            "",
+            &s,
+            vec![
+                CachedServerCatalog {
+                    machine_id: "mac-insec".into(),
+                    sections: Vec::new(),
+                    live_tv_channels: Some(16),
+                },
+                CachedServerCatalog {
+                    machine_id: "mac-foreign".into(),
+                    sections: Vec::new(),
+                    live_tv_channels: Some(16),
+                },
+            ],
+        ));
+        Some(next)
+    }));
+
+    // (a) Re-point from TLS to plaintext origin without consent grant (`InsecureOnly`).
+    plx_plex::plex::reset_servers_for_test();
+    let tls_origin = Origin::parse("https://127-0-0-1.h4sh.plex.direct:32400").unwrap();
+    let sid_a = plx_plex::plex::register_pinned_with_client_id_and_policy(
+        "mac-insec",
+        &tls_origin,
+        "tok-tls",
+        None,
+        "cid-repoint-revocation",
+        ConnectionFacts::default(),
+        CredentialPolicy::HttpsOnly,
+    );
+    let mut owner_a = crate::app::runtime_owners::Harness::new(|| 1_000);
+    {
+        let mut bridge = owner_a.bridge();
+        bridge.livetv_pump();
+        assert!(bridge.livetv_available(), "TLS slot seeds Live TV availability on Frame 0");
+        assert_eq!(bridge.livetv_view().presence_channels(), 16);
+    }
+
+    let plain_origin = Origin::http("192.0.2.10", 32400);
+    let sid_a2 = plx_plex::plex::register_pinned_with_client_id_and_policy(
+        "mac-insec",
+        &plain_origin,
+        "tok-tls",
+        None,
+        "cid-repoint-revocation",
+        ConnectionFacts::default(),
+        CredentialPolicy::HttpsOnly,
+    );
+    assert_eq!(sid_a2, sid_a);
+    let client_a2 = plx_plex::plex::client_for(sid_a).expect("active tokenless slot stays registered");
+    assert!(!client_a2.has_token());
+    assert_eq!(plx_plex::plex::server_probe_result(sid_a), Some(Outcome::InsecureOnly));
+
+    for _ in 0..2 {
+        let mut bridge = owner_a.bridge();
+        bridge.livetv_pump();
+        assert!(
+            !bridge.livetv_available(),
+            "InsecureOnly re-point must revoke Live TV availability and never re-seed from disk"
+        );
+        assert_eq!(bridge.livetv_view().presence_channels(), 0);
+    }
+
+    // (b) `revoke_before_foreign_retoken` immediately followed by same-commit endpoint re-point.
+    plx_plex::plex::reset_servers_for_test();
+    let _sid_b = plx_plex::plex::register_for_test(
+        "mac-foreign",
+        "127.0.0.1",
+        9,
+        "tok-a",
+        "cid-repoint-revocation",
+    );
+    let mut owner_b = crate::app::runtime_owners::Harness::new(|| 1_000);
+    {
+        let mut bridge = owner_b.bridge();
+        bridge.livetv_pump();
+        assert!(bridge.livetv_available(), "initial foreign slot seeds Live TV availability on Frame 0");
+        assert_eq!(bridge.livetv_view().presence_channels(), 16);
+    }
+
+    plx_plex::plex::revoke_before_foreign_retoken("mac-foreign", "tok-b");
+    let _sid_b2 = plx_plex::plex::register_for_test(
+        "mac-foreign",
+        "127.0.0.1",
+        10,
+        "tok-b",
+        "cid-repoint-revocation",
+    );
+    for _ in 0..2 {
+        let mut bridge = owner_b.bridge();
+        bridge.livetv_pump();
+        assert!(
+            !bridge.livetv_available(),
+            "foreign-identity retoken + re-point must revoke Live TV presence and never re-seed"
+        );
+        assert_eq!(bridge.livetv_view().presence_channels(), 0);
+    }
+
+    plx_plex::plex::reset_servers_for_test();
+}

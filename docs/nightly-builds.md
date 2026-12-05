@@ -39,7 +39,7 @@ Do this once, on the TV:
 2. Choose **Add repository** and enter:
 
    ```
-   https://plxnative.com/nightly/repo.json
+   https://plyn.tv/nightly/repo.json
    ```
 
 3. Go back to the app list. **PlxNative Nightly** now appears beside the other entries.
@@ -66,7 +66,7 @@ outside the website and docs changed.
 
 If you do not use Homebrew Channel, or want a specific build:
 
-1. Open [plxnative.com/nightly/latest.json](https://plxnative.com/nightly/latest.json). It names
+1. Open [plyn.tv/nightly/latest.json](https://plyn.tv/nightly/latest.json). It names
    the newest nightly, its `.ipk` download and its SHA-256 checksum.
 2. Download the `.ipk` and [verify the checksum](install-and-verify.md#verifying-the-package).
 3. Install it with webOS Dev Manager, as in the [installation guide](install-and-verify.md).
@@ -132,13 +132,13 @@ Some consequences:
 - **Homebrew Channel will not take the URL.** Check it character by character, including `https://`
   and the `.json` ending. Typing with the TV remote makes this the most common slip.
 - **Install or update fails.** Note the exact message, the version Homebrew Channel lists and your
-  TV model and webOS version, and [open an issue](https://github.com/plxnative/plx-native/issues/new/choose).
+  TV model and webOS version, and [open an issue](https://github.com/plyn-tv/plyn/issues/new/choose).
   Installing nightlies through Homebrew Channel is new, so a failure here is worth reporting.
 - **The app is gone after a while.** That is the Developer Mode session expiring, not the nightly.
   See the [installation guide](install-and-verify.md#important-developer-mode-expires).
 
 ## Reporting problems
 
-[Open an issue](https://github.com/plxnative/plx-native/issues/new/choose) and include the **reported
+[Open an issue](https://github.com/plyn-tv/plyn/issues/new/choose) and include the **reported
 version** from the About screen, for example `0.8.0-nightly-20261006`, with your TV model and webOS
 version. Do not post passwords, Plex tokens or screenshots that show them.

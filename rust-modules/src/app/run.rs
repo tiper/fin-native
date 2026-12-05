@@ -186,6 +186,16 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
             app.pages.emit(plx_machine::machine::MachineId::Input,
                 plx_machine::machine::Fx::App(plx_screens::registry::AppFx::Preferences(command)));
         }
+        // **A seated profile's plex.tv grants are asked for when it is seated, not when a page that shows them opens.**
+        // Settings > Playback lists Skip intro / Skip credits from them, and the read used to start only when that page
+        // did: the rows came in a second after the page, under the viewer's hand. The effect is the one the page
+        // pushes (`EnsureMarkerAccess`), so admission, the answer fence and the TTL are the same; it is a no-op while a
+        // read is in flight or fresh, and for a profile with nothing to ask for.
+        if app.runtime.bridge(&mut app.bridge).marker_preferences().needs_refresh {
+            app.pages.emit(plx_machine::machine::MachineId::Input,
+                plx_machine::machine::Fx::App(plx_screens::registry::AppFx::Preferences(
+                    plx_screens::registry::PreferenceCmd::EnsureMarkerAccess)));
+        }
     }
     fn ingest(&mut self) {
         unsafe { ingest(self.app, &mut self.fr); }
@@ -425,6 +435,7 @@ fn clock_and_press(app: &mut App, fr: &mut Frame) {
             app.reread.resume();
         }
     }
+    app.runtime.bridge(&mut app.bridge).watch_party_pump(fr.now);
     if app.boot_initial.is_some() && app.prev == 0 {
         plx_base::eventlog::log(&format!("bootstrap: first-loop tree={:016x} now={}", app.pages.state_hash(), fr.now));
     }
@@ -3225,7 +3236,6 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         super::bridge::execute_endpoint_outcomes(&mut app.pages, upgrades);
         app.runtime.bridge(&mut app.bridge).person_pump();
         app.runtime.bridge(&mut app.bridge).collection_pump();
-        app.runtime.bridge(&mut app.bridge).livetv_pump();
         // …and the Detail pages whose item, season or show it just spoke about: re-read from the
         // server's word, wherever on the stack they are (`content::reconcile_details`).
         let landed = app.runtime.bridge(&mut app.bridge).take_landed_views();

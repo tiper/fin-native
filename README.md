@@ -1,14 +1,16 @@
-# PlxNative
+# Płyń
+
+*Formerly PlxNative.*
 
 A fast, unofficial [Plex](https://www.plex.tv/) client for LG webOS televisions. Native, not a web
 page — the interface is drawn straight on the GPU at 60 fps, and video plays on the TV's own decoder.
 
-**Website: [plxnative.com](https://plxnative.com/)** · [Install guide](https://plxnative.com/install/) ·
-[Troubleshooting](https://plxnative.com/troubleshooting/)
+**Website: [plyn.tv](https://plyn.tv/)** · [Install guide](https://plyn.tv/install/) ·
+[Troubleshooting](https://plyn.tv/troubleshooting/)
 
-<a href="https://trendshift.io/repositories/244171?utm_source=repository-badge&utm_medium=badge&utm_campaign=badge-repository-244171" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/244171" alt="plxnative/plx-native | Trendshift" width="250" height="55"/></a>
+<a href="https://trendshift.io/repositories/244171?utm_source=repository-badge&utm_medium=badge&utm_campaign=badge-repository-244171" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/244171" alt="plyn-tv/plyn | Trendshift" width="250" height="55"/></a>
 
-*In daily use on a 2019 LG set. PlxNative is an independent project and is not affiliated with Plex, Inc.
+*In daily use on a 2019 LG set. Płyń (formerly PlxNative) is an independent project and is not affiliated with Plex, Inc.
 or LG. The same install steps are in the repo: [installation guide](docs/install-and-verify.md).*
 
 ## Why this exists
@@ -19,7 +21,7 @@ Chromium. Patching it doesn't help — the ceiling isn't the code, it's the brow
 
 So I threw the browser away.
 
-PlxNative draws straight on the GPU and hands video to the same silicon the built-in apps use. No
+Płyń draws straight on the GPU and hands video to the same silicon the built-in apps use. No
 Chromium, no JavaScript, no web view. It just draws. Almost all of it is Rust, and I use it every
 day to watch things off my server in the next room.
 
@@ -77,7 +79,7 @@ itself. (In this capture the frame under it was decoded by the simulator.)
 **It needs webOS 4.0 or newer**, with two tested exceptions: a 2016 set on **webOS 3.4.3** signs
 in, browses, searches and plays (direct play, transcodes, subtitles and seeking) through Developer
 Mode, and a 2018 set on **webOS 3.9.3** plays direct play the same way when built from source at
-or after [`60f99c7`](https://github.com/plxnative/plx-native/commit/60f99c7) — the catalogue's
+or after [`60f99c7`](https://github.com/plyn-tv/plyn/commit/60f99c7) — the catalogue's
 prebuilt v0.8.0 predates that fix (see [Known issues](#known-issues)). Other 3.x releases are
 untested, and anything older than 3.4 is unknown. Past that, it most
 likely will. I develop and test on a 2019 set, and opt-in usage reports show
@@ -91,9 +93,9 @@ Owners' reports, set by set, are in the [compatibility list](docs/compatibility.
 | Where | What happens |
 |---|---|
 | **Some 2019 sets on LG's k5lp or k3lp chip**, installed through Developer Mode | Video won't play. On these sets LG's Developer Mode sandbox can withhold a device the video path needs — Kodi and Moonlight hit the same wall. The app checks for it and says so instead of crashing; other sets on the same chip play normally. On a rooted TV with Homebrew Channel, the failure screen offers **Repair**, which applies the Homebrew Channel fix to the sandbox (one owner fixed it this way from a root shell; the button itself hasn't been run on an affected set yet). Without root there is no fix. |
-| **2018 sets on firmware that reports platform release 3.9.3** | Sign-in and browsing work. The prebuilt **v0.8.0** holds a strong ELF reference to the cxx11 `StarfishMediaAPIs::Feed` symbol, which 3.x `libplayerAPIs` does not export, so on the prebuilt video never starts and no error is reported: [#249](https://github.com/plxnative/plx-native/issues/249). A source build at or after [`60f99c7`](https://github.com/plxnative/plx-native/commit/60f99c7) resolves Feed with a dual-ABI `dlsym` and plays direct play on a 2018 C7 (W17H chassis, 3.9.3). |
+| **2018 sets on firmware that reports platform release 3.9.3** | Sign-in and browsing work. The prebuilt **v0.8.0** holds a strong ELF reference to the cxx11 `StarfishMediaAPIs::Feed` symbol, which 3.x `libplayerAPIs` does not export, so on the prebuilt video never starts and no error is reported: [#249](https://github.com/plyn-tv/plyn/issues/249). A source build at or after [`60f99c7`](https://github.com/plyn-tv/plyn/commit/60f99c7) resolves Feed with a dual-ABI `dlsym` and plays direct play on a 2018 C7 (W17H chassis, 3.9.3). |
 | **webOS 3.x** | Seeking jumps in place through LG's public `Seek`, as on webOS 5 and newer (tested on platform release 3.9.3 only). The in-place path webOS 4 uses depends on the internal layout of LG's 4.x media player, which differs on 3.x, so it is not used there. A set that refuses `Seek` falls back to restarting the stream at the new position, as all 3.x sets did before. Menus can drop frames at 1920x1080 on these sets; **Settings → System → Interface resolution** trades sharper text for smoother menus. |
-| **Sets on LG's k6hp chip** | A crash seen in opt-in crash reports and not reproduced here, because I have no such set: [#174](https://github.com/plxnative/plx-native/issues/174). |
+| **Sets on LG's k6hp chip** | A crash seen in opt-in crash reports and not reproduced here, because I have no such set: [#174](https://github.com/plyn-tv/plyn/issues/174). |
 
 ### Rooted or not
 
@@ -103,9 +105,9 @@ installed through it ([how to keep them](docs/install-and-verify.md#important-de
 A rooted TV with Homebrew Channel has no expiry.
 
 If something goes wrong, check [Troubleshooting](docs/troubleshooting.md) first, then
-[tell me what happened](https://github.com/plxnative/plx-native/issues/new/choose) — and if you own one of the
+[tell me what happened](https://github.com/plyn-tv/plyn/issues/new/choose) — and if you own one of the
 sets above, it working is as useful a report as it failing: post it under
-[Discussions > Compatibility](https://github.com/plxnative/plx-native/discussions/categories/compatibility).
+[Discussions > Compatibility](https://github.com/plyn-tv/plyn/discussions/categories/compatibility).
 
 ## Installing
 
@@ -116,12 +118,12 @@ server. **No root is required.**
 
 Set up LG Developer Mode and connect with webOS Dev Manager, then choose:
 
-- **Install PlxNative directly:** add only PlxNative to the TV; install future `.ipk` updates from
+- **Install Płyń directly:** add only Płyń to the TV; install future `.ipk` updates from
   your computer.
-- **Install Homebrew Channel first:** get an app catalogue on the TV, then install PlxNative and
+- **Install Homebrew Channel first:** get an app catalogue on the TV, then install Płyń and
   its updates with the remote.
 
-**Already have Homebrew Channel?** Find [PlxNative in its catalogue](https://repo.webosbrew.org/apps/com.beb.plxnative/)
+**Already have Homebrew Channel?** Find [Płyń in its catalogue](https://repo.webosbrew.org/apps/com.beb.plxnative/)
 and select **Install**. Skip the computer setup.
 
 **Developer Mode needs periodic renewal.** If it expires and LG disables Developer Mode, apps
@@ -142,18 +144,18 @@ theme. The launcher has no sponsored rows, and on a regular TV it installs throu
 ## Nightly builds
 
 Every day `main` moves, CI cuts a nightly `.ipk` from wherever it stands. It installs beside the
-regular app as **"PlxNative Nightly"** — its own tile, its own sign-in — so trying it never touches
+regular app as **"Plyn Nightly"** — its own tile, its own sign-in — so trying it never touches
 the release you already trust.
 
 **With Homebrew Channel:** under Settings choose **Add repository**, enter
-`https://plxnative.com/nightly/repo.json`, then install PlxNative Nightly. Every later nightly
+`https://plyn.tv/nightly/repo.json`, then install Plyn Nightly. Every later nightly
 appears there as an update. The [nightly builds guide](docs/nightly-builds.md) has the steps, how
 the versions work and what to do if something goes wrong.
 
 **Without it:** each build is a release of
-[plxnative/plx-native-nightly](https://github.com/plxnative/plx-native-nightly/releases), and the
+[plyn-tv/plyn-nightly](https://github.com/plyn-tv/plyn-nightly/releases), and the
 newest is always linked from
-[plxnative.com/nightly/latest.json](https://plxnative.com/nightly/latest.json). Install
+[plyn.tv/nightly/latest.json](https://plyn.tv/nightly/latest.json). Install
 it with Dev Manager; a package installed that way does not update itself.
 
 **It is not tested on a television.** It passes the same automated build and packaging checks a
@@ -163,8 +165,8 @@ published, so link to a specific `.ipk` at your own risk.
 ## Release candidates
 
 Before a release, CI may publish a release candidate as a
-[prerelease](https://github.com/plxnative/plx-native/releases?q=rc) named like `PlxNative 0.8.0-rc.1`.
-It is the release build itself, so it **installs as the regular PlxNative app**, replacing the one
+[prerelease](https://github.com/plyn-tv/plyn/releases?q=rc) named like `Plyn 0.10.0-rc.1`.
+It is the release build itself, so it **installs as the regular Płyń app**, replacing the one
 you have the way an update would. It is not in the Homebrew Channel, and the Channel will not offer
 the final release over it either: reinstall the final by hand once it is out.
 
@@ -202,19 +204,19 @@ If that fits, it's genuinely nice to use. If it doesn't, the official app will s
 Issues and pull requests are welcome, especially from anyone whose television or library differs
 from mine — [**docs/building.md**](docs/building.md) is the build and the test loop, and says what
 hardware I most need help with. Feature ideas go to [Discussions >
-Ideas](https://github.com/plxnative/plx-native/discussions/categories/ideas). Security issues go
+Ideas](https://github.com/plyn-tv/plyn/discussions/categories/ideas). Security issues go
 through [`SECURITY.md`](SECURITY.md) rather than a public issue.
 
-## Building on PlxNative
+## Building on Płyń
 
 Clients for other servers and other kinds of television app have been built from this code, and
 that is welcome. If you do the same:
 
 - **Licence.** Your app is a derived work under [GPL-3.0-or-later](LICENSE): publish the matching
   source next to every binary you ship ([`LICENSING.md`](LICENSING.md) has the details).
-- **Your own name.** Ship it under your own name, icon and splash; the PlxNative name and artwork
+- **Your own name.** Ship it under your own name, icon and splash; the Płyń / PlxNative names and artwork
   are not part of the grant ([`TRADEMARKS.md`](TRADEMARKS.md)).
-- **Credit.** Say in your README that it is built on PlxNative, with a link back here, and keep
+- **Credit.** Say in your README that it is built on Płyń, with a link back here, and keep
   the copyright and third-party notices.
 - **Where the reusable parts are.** The UI stack is the `base`, `machine`, `os`, `gfx` and `ui`
   crates under `rust-modules/`. [`docs/module-layers.md`](docs/module-layers.md) says what each
@@ -227,7 +229,7 @@ that is welcome. If you do the same:
 
 ## Acknowledgements
 
-Error monitoring for PlxNative is sponsored by [Sentry](https://sentry.io/for/good/).
+Error monitoring for Płyń is sponsored by [Sentry](https://sentry.io/for/good/).
 
 <a href="https://sentry.io/for/good/">
   <picture>
@@ -239,7 +241,7 @@ Error monitoring for PlxNative is sponsored by [Sentry](https://sentry.io/for/go
 
 ## Licence
 
-[GPL-3.0-or-later](LICENSE), © 2026 Gleb Linnik; `rust-modules/owp/` is Apache-2.0 ([`LICENSING.md`](LICENSING.md)). The PlxNative name and its brand artwork are excluded — see
+[GPL-3.0-or-later](LICENSE), © 2026 Gleb Linnik; `rust-modules/owp/` is Apache-2.0 ([`LICENSING.md`](LICENSING.md)). The Płyń / PlxNative names and brand artwork are excluded — see
 [`TRADEMARKS.md`](TRADEMARKS.md), which also carries the Plex and LG non-affiliation statements.
 Third-party components and their licences are in
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) and `licenses/` — notably the app ships its own
@@ -252,10 +254,10 @@ respective owners; where they appear in the app, they identify whose service or 
 
 ## Star history
 
-<a href="https://www.star-history.com/?repos=plxnative%2Fplx-native&type=date&legend=bottom-right">
+<a href="https://www.star-history.com/?repos=plyn-tv%2Fplyn&type=date&legend=bottom-right">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=plxnative/plx-native&type=date&theme=dark&legend=bottom-right">
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=plxnative/plx-native&type=date&legend=bottom-right">
-    <img alt="Star history chart" src="https://api.star-history.com/chart?repos=plxnative/plx-native&type=date&legend=bottom-right">
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=plyn-tv/plyn&type=date&theme=dark&legend=bottom-right">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=plyn-tv/plyn&type=date&legend=bottom-right">
+    <img alt="Star history chart" src="https://api.star-history.com/chart?repos=plyn-tv/plyn&type=date&legend=bottom-right">
   </picture>
 </a>

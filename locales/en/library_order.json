@@ -67,7 +67,7 @@
     "description": "Sentence on the Library order page right after the order was reset."
   },
   "library_order.state_unsaved": {
-    "value": "Couldn't save this order; it applies until PlxNative restarts.",
+    "value": "Couldn't save this order; it applies until Plyn restarts.",
     "description": "Sentence added on the Library order page when the order could not be written to disk: it still applies, but only until the app restarts."
   },
   "library_order.preview_caption": {

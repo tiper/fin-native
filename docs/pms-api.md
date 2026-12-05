@@ -2071,8 +2071,11 @@ five-minute success lifetime and 45-second failure cooldown, but only to SCHEDUL
 `AccessState::view` publishes as the independent intro/credits frame inputs is the last SETTLED
 answer for the seat. A stale answer, a re-read in flight and a failed re-read all keep those settled
 grants, so a Settings row or an automatic offer never drops out and returns while the viewer sits on
-it; only a landed successful answer replaces them, and another seat clears them. A seat with no
-answer yet has no grants. It never logs a response body or credentials.
+it; only a landed successful answer replaces them, and another seat switches to its own state. A
+returning seat with no live answer yet starts from any grants persisted in
+`ProfilePrefs::marker_grants` (`stored_marker_grants`, seeded at seat alignment while
+`needs_refresh` remains true so seating still queries plex.tv); only a seat with neither a live
+answer nor a stored record starts without grants. It never logs a response body or credentials.
 
 An implicit owner (no Home profile selected) keeps its original blank profile key. Marker access
 uses the unique admin roster identity only when the captured credential is the same account token,

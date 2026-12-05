@@ -54,6 +54,10 @@ pub(crate) struct MounterIo {
     pub(super) mounter: plx_screens::registry::AppMounter,
 }
 
+pub(crate) struct WatchPartyOwner {
+    pub(super) driver: super::watch_party::WatchParty,
+}
+
 /// Physical children of one App. No Rc, shared mutable aggregate, or rig Deref.
 /// Playback's machine and native adapter remain App.player and App.adapters.player.
 pub(crate) struct RuntimeOwners {
@@ -62,6 +66,7 @@ pub(crate) struct RuntimeOwners {
     pub(super) stores: StoreOwners,
     pub(super) mounting: MounterIo,
     pub(super) hud: HudRuntimeOwner,
+    pub(super) watch_party: WatchPartyOwner,
 }
 
 impl RuntimeOwners {
@@ -79,6 +84,7 @@ impl RuntimeOwners {
             stores: StoreOwners { machines: stores, runner },
             mounting: MounterIo { mounter: Default::default() },
             hud: HudRuntimeOwner { driver: adapters::huds::HudDriver::off() },
+            watch_party: WatchPartyOwner { driver: super::watch_party::WatchParty::live() },
         }
     }
 
@@ -123,6 +129,7 @@ impl RuntimeOwners {
             store_runner: &mut self.stores.runner,
             mounter: &mut self.mounting.mounter,
             huds: &mut self.hud.driver,
+            watch_party: &mut self.watch_party.driver,
             retained,
         }
     }

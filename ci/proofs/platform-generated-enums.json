@@ -30,10 +30,10 @@
     }
   },
   "include": "include!(concat!(env!(\"OUT_DIR\"), \"/languages.rs\"));",
-  "lock": "dd131eaf575ad4152170e502cdf7ddea80b4704711f484cf8b20f2997f393718",
+  "lock": "1ffc40b31cccb0ec49654fe189371813fcf1b454c2f269d4ce961666e109c1ed",
   "machine_newtype": "reviewed local newtype macro emits pub struct Name(pub u32); doc attributes only",
   "manifests": {
-    "Cargo.toml": "0523c9ba3ea3583b4439b29fdbbbe301b9fb54d7cf3afb89750312ebf15268f5",
+    "Cargo.toml": "65b45815b817daade82116f1e9334c6057038e5831a189382485e1f939835a09",
     "appkit/Cargo.toml": "5cc1214cba7746fe0f2d4cfa5047b599e0d5124abe7bdaebe210381021b88c4a",
     "base/Cargo.toml": "70381756942ed7c9e61532bcb3bdab9a135ebcca5de2e343669b12f2d6086bc7",
     "data/Cargo.toml": "a593eb0dc89108bf0aeaa97ae81f357c45c935d55e288b9393db8f902db409dd",

@@ -244,7 +244,7 @@ def write_splash(src: Path, out: Path, lift=None) -> None:
 #: `pkg/icon160.png` — the last of which release.yml publishes as a raw.githubusercontent URL for
 #: the webosbrew channel listing. One mistyped letter, and the artwork thousands of people see
 #: before installing carries a DEV bar.
-OPTIONS = ("--band=", "--splash=", "--splash-lift=", "--out-dir=", "--sizes=", "--badge=", "--badge-fill=", "--appinfo=")
+OPTIONS = ("--band=", "--splash=", "--splash-lift=", "--out-dir=", "--sizes=", "--badge=", "--badge-fill=", "--appinfo=", "--center=")
 
 
 def opt(name: str, default=None):
@@ -257,6 +257,9 @@ def main() -> int:
     if bad:
         raise SystemExit(f"unknown option(s) {' '.join(bad)} — accepts: {' '.join(OPTIONS)}")
     band_arg = opt("--band=")
+    center_mode = opt("--center=", "ink")
+    if center_mode not in ("ink", "body"):
+        raise SystemExit(f"--center={center_mode!r} is not valid — expected 'ink' or 'body'")
     splash = opt("--splash=")
     badge = opt("--badge=")
     badge_fill = opt("--badge-fill=", BADGE_FILL)
@@ -302,7 +305,14 @@ def main() -> int:
         top, bot = bands[0][0], bands[-1][1]
     x0, _, x1, _ = ink_bbox(a[top:bot], bg)
     ink_w, ink_h = x1 - x0, bot - top
-    cx, cy = (x0 + x1) / 2, (top + bot) / 2   # centre the TILE on the ink, not on the canvas
+    if center_mode == "body":
+        row_counts = (np.abs(a[top:bot, x0:x1] - bg).sum(axis=2) > 40).sum(axis=1)
+        dense = np.where(row_counts >= 0.30 * row_counts.max())[0]
+        cy_top = top + int(dense.min())
+        cy_bot = top + int(dense.max()) + 1
+    else:
+        cy_top, cy_bot = top, bot
+    cx, cy = (x0 + x1) / 2, (cy_top + cy_bot) / 2   # centre the TILE on the ink (or dense body)
     hexcolor = "#%02x%02x%02x" % tuple(bg)
     print(f"  master {src.size[0]}x{src.size[1]}  panel {hexcolor}  bands {len(bands)}"
           f"{'' if band_arg is None else f' (using band {band_arg})'}  "

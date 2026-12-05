@@ -126,6 +126,8 @@ jobs:
           cp site/icons/favicon-48.png _site/icons/favicon-48.png
           cp site/icons/apple-touch-icon.png _site/icons/apple-touch-icon.png
           cp site/icons/brand-mark.png _site/icons/brand-mark.png
+          cp site/icons/plyn-wordmark.webp _site/icons/plyn-wordmark.webp
+          cp site/icons/plyn-wordmark.png _site/icons/plyn-wordmark.png
           cp site/icons/support_me_on_kofi_dark.png _site/icons/support_me_on_kofi_dark.png
 
           cp docs/screenshots/home.jpg _site/docs/screenshots/home.jpg
@@ -168,7 +170,7 @@ jobs:
 
       - name: Stage the nightly Homebrew Channel repository
         # `repo.json`, the newest nightly's manifest and its description page — what a user's
-        # Homebrew Channel fetches after adding `https://plxnative.com/nightly/repo.json`. An empty
+        # Homebrew Channel fetches after adding `https://plyn.tv/nightly/repo.json`. An empty
         # index when there is no nightly with a manifest yet, so the site still builds. A manifest
         # that disagrees with its own release (id, hash, dated version) FAILS this step on purpose:
         # serving it would break installs on televisions, where the hash is checked and nothing

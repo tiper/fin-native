@@ -10,7 +10,7 @@ GPL-3.0-or-later (see `LICENSE`; the brand reservation and the non-affiliation s
 
 Where this file says **PlxNative**, it means that engine, which FinNative ships whole: everything
 said here about PlxNative's binary, libraries and releases holds for FinNative's package and its
-releases too. Code FinNative takes from other Jellyfin clients is in section 2.9.
+releases too. Code FinNative takes from other Jellyfin clients is in section 2.10.
 
 The file is organised by **relationship**. Both the applicable license and the actual
 relationship affect obligations; dynamic linking is not a blanket exemption:
@@ -544,11 +544,15 @@ header comments.
 a television whose trust store predates the 2025 roots cannot verify a chain that ends in
 ISRG Root YR or YE. For a `*.plex.direct` host whose verification against the television's own
 store failed for that reason, the application retries once against this file, with the
-certificate chain, its dates and the host name all still checked. It is offered for no other host
-name, and only after the television's own store has said no (for ten minutes after it has verified a
+certificate chain, its dates and the host name all still checked. Among Plex requests it is offered for
+no other host name, and only after the television's own store has said no (for ten minutes after it has verified a
 host, a request to that host starts there instead of repeating the handshake the store failed). A
 redirect is a request of its own, verified against the television's own store, and is offered this
 file only if its target is itself a `*.plex.direct` name that fails the same way.
+
+The Watch Party runtime's `wss://` connections to the Open Watch Party relays (2.9) take the same
+retry, for any host name: when the television's own store lacks the issuer, the connection is
+retried once against this file (`rust-modules/net/src/net/connect_only.rs`).
 
 ### 2.8 The Tizen package: SDL2, SDL2_ttf and FreeType, statically linked into `libplx.so`, and the ASS renderer beside it
 
@@ -624,6 +628,7 @@ outside `lib/`, so a new assembly or native library needs an entry in this secti
 - **2.6 Native crash capture: does not apply.** The webOS platform declares the Sentry Native symbols. The Tizen package has no native crash handler.
 - **2.7 Public CA root certificates: does not apply.** `le-roots.pem` is not staged.
 - **2.8** (this section): the Tizen package's own entry for SDL2, SDL2_ttf and FreeType, and where it carries the 1.2 renderer.
+- **2.9 The Open Watch Party relay list: applies as written.** It is part of `plx_owp`, which the library links.
 - **3 Dynamically linked: applies with a difference.** It describes the webOS television's libraries. For the Tizen package every library below
   is the Tizen image's own, at that image's versions (none is the table's), and none is distributed here: glibc and `libgcc_s.so.1` (linked,
   `DT_NEEDED`); `libGLESv2.so.2` (linked, required; see 4); libcurl, `libEGL.so.1`, `libecore_wl2.so.1`, `libecore_input.so.1`, `libwayland-egl.so.1`,
@@ -641,16 +646,26 @@ outside `lib/`, so a new assembly or native library needs an entry in this secti
   The `.tpk` ships the same `licenses/*.txt` set under `res/licenses/` (and `LICENSE`, `LICENSING.md`, `TRADEMARKS.md` beside them rather than at a
   package root); the texts this package's contents need are `Zlib.txt` and `FreeType.txt` (this section and 1.2), `libass-ISC.txt`,
   `HarfBuzz-Old-MIT.txt` and `libunibreak-Zlib.txt` (1.2), `MIT.txt`, `Apache-2.0.txt`, `LLVM-exception.txt`, `Unicode-3.0.txt`, `ICU4X.txt`,
-  `libm.txt` and `qrcodegen.txt` (2.2, 2.4), `LGPL-2.1.txt` (1.2's FriBidi, 1.3), and `res/OFL.txt` (2.3). `verify_tpk` refuses a package without
+  `libm.txt` and `qrcodegen.txt` (2.2, 2.4, 2.9), `LGPL-2.1.txt` (1.2's FriBidi, 1.3), and `res/OFL.txt` (2.3). `verify_tpk` refuses a package without
   the 1.2 texts.
 - **6 Deliberately not listed: applies as written.** libjpeg-turbo (looked up in the application directory by the dev capture, and not staged),
-  jsmpeg and the Open Watch Party data are not in the `.tpk` either (nothing of them is staged or linked).
+  jsmpeg and the Open Watch Party test data are not in the `.tpk` either (nothing of them is staged or linked).
 - **Source-only attribution: applies with a difference.** The Frank Muller paragraph applies as written, and the last paragraph (no SDL2, GLES2 or KHR headers or
   sources in the repository) names this package's SDL2, SDL2_ttf and FreeType (this section). The first paragraph (the historical polyfill archive, checked by `ci/check-link-evidence.py` and `ci/check-packaged-elf.py`)
   is the webOS ELF's; `tizen-verify` checks this library's `DT_NEEDED`, undefined symbols, exports and static SDL/SDL_ttf/FreeType symbols, which is not
   the exact-linker-input proof `ci/check-link-evidence.py` gives the webOS ELF.
 
-### 2.9 Code adapted from other Jellyfin clients for webOS
+### 2.9 The Open Watch Party public relay list
+
+**`relays.json`** — the list of the public Open Watch Party relays, copied unchanged from
+[edde746/openwatchparty](https://github.com/edde746/openwatchparty) at revision `d8c3c2abc753`.
+Licence: **Apache-2.0** (`licenses/Apache-2.0.txt`; the repository's own copy is
+`rust-modules/owp/fixtures/LICENSE`). It is compiled into `plx_owp` (`EMBEDDED_PUBLIC_LIST`): a watch
+party starts from it until its first refresh (SDK.md §3.1). Until the interface lands only a developer
+build starts a watch party, so a release `plxnative` may leave the list out. The rest of
+`rust-modules/owp/fixtures/` is test data and is not installed (section 6).
+
+### 2.10 Code adapted from other Jellyfin clients for webOS
 
 FinNative takes code and designs from three other Jellyfin clients for LG webOS. Each one is
 credited at the place it is used, in the source file named below.
@@ -732,8 +747,8 @@ runtime notices listed below:
 | File | Required by |
 |---|---|
 | `licenses/LGPL-2.1.txt` | FFmpeg, FriBidi, GLib, GNU C Library (§1) — GNU Lesser General Public License, version 2.1 |
-| `licenses/MIT.txt` | Feather Icons, Heroicons, the MIT-elected Rust packages, Sentry Native, libunwind and BlurHash (§2.2, §2.4, §2.6, §2.8). One copy of the MIT text; the copyright holders it refers to are the ones named in this file |
-| `licenses/Apache-2.0.txt` | Google Material Design Icons; calendrical_calculations; moxcms; pxfm; compiler_builtins (§2.2, §2.4) |
+| `licenses/MIT.txt` | Feather Icons, Heroicons, the MIT-elected Rust packages, Sentry Native, libunwind and BlurHash (§2.2, §2.4, §2.6, §2.10). One copy of the MIT text; the copyright holders it refers to are the ones named in this file |
+| `licenses/Apache-2.0.txt` | Google Material Design Icons; calendrical_calculations; moxcms; pxfm; compiler_builtins; the Open Watch Party relay list (§2.2, §2.4, §2.9) |
 | `licenses/LLVM-exception.txt` | compiler_builtins (§2.4) |
 | `licenses/Unicode-3.0.txt` | Unicode Character Database tables in Rust `core` (§2.4) — UNICODE LICENSE V3, "Copyright © 1991-2024 Unicode, Inc." |
 | `licenses/ICU4X.txt` | ICU4X runtime code and compiled locale data, including its Unicode and IBM notices (§2.4) |
@@ -766,15 +781,15 @@ package, and therefore carry no obligation discharged here: **libjpeg-turbo**
 (`libturbojpeg.so.0`, copied to developer televisions by the development deploy step only),
 **jsmpeg** (a host-side development tool; `tools/stream-screen.py` downloads it at the upstream commit
 `ci/dependencies.json` pins, so no copy of it is in the repository; its licence is `licenses/jsmpeg.txt`), and
-the **Open Watch Party** conformance data described below. None of the three is present in the installed application.
+the **Open Watch Party** conformance data described below. None of the three is present in the installed application,
+apart from the relay list of the third that a build may carry (§2.9).
 
 The Open Watch Party data in `rust-modules/owp/fixtures/` holds test vectors,
 descriptor and `setMedia` examples and the public relay list, copied unchanged from
 [edde746/openwatchparty](https://github.com/edde746/openwatchparty) at revision `d8c3c2abc753`
 (Apache-2.0, its text in `rust-modules/owp/fixtures/LICENSE`, the file list and hashes in that
-directory's `README.md`). The `plx_owp` tests read them; the application does not link `plx_owp`, so
-none of it is installed. The relay list `relays.json` is compiled into `plx_owp` and moves to §2 when
-the application links it.
+directory's `README.md`). The `plx_owp` tests read them, and none of them is installed except the relay
+list `relays.json`, which is compiled into `plx_owp` and which a build may carry (§2.9).
 
 ## Source-only attribution
 

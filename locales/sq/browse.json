@@ -176,7 +176,7 @@
   "browse.auth.insecure": "Serveri yt Plex u gjet, por nuk u lidh dot në mënyrë të sigurt (HTTPS). Kontrollo që serveri lejon lidhje të sigurta, pastaj provo sërish.",
   "browse.auth.no_access": "{profile} nuk ka qasje në server",
   "browse.auth.no_source_access": "{profile} nuk ka qasje në këtë server",
-  "browse.auth.tls_untrusted": "Ky televizor nuk i beson certifikatës së sigurisë së serverit tënd. Përditëso PlxNative dhe provo sërish.",
+  "browse.auth.tls_untrusted": "Ky televizor nuk i beson certifikatës së sigurisë së serverit tënd. Përditëso Plyn dhe provo sërish.",
   "browse.kind.episodes": "Episodet",
   "browse.kind.collections": "Koleksionet",
   "browse.kind.films": "Filma",

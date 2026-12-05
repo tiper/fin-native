@@ -21,8 +21,8 @@ Five subcommands, each independently testable as a pure function plus a thin CLI
 
   plan        — today's version/label/tag, the previous nightly tag, and whether to skip.
   notes       — render the release body (markdown, no hard wrapping, absolute links only).
-  latest-json — what `plxnative.com/nightly/latest.json` serves; `{"available": false}` if none.
-  repo-json   — the Homebrew Channel repository at `plxnative.com/nightly/repo.json`: the index,
+  latest-json — what `plyn.tv/nightly/latest.json` serves; `{"available": false}` if none.
+  repo-json   — the Homebrew Channel repository at `plyn.tv/nightly/repo.json`: the index,
                 the newest nightly's manifest and a description page; an empty index if none.
   prune       — delete nightly releases (and their tags) older than N days, keeping the newest.
   release-repo — print `RELEASE_REPO`, so the workflow publishes where this file reads.
@@ -56,14 +56,14 @@ TAG_PREFIX = "nightly/v"
 #: Where nightly releases are published (see the module docstring). Writing to it needs a token
 #: scoped to that repository — the workflow's own `GITHUB_TOKEN` can write only to the source
 #: repository — which the workflows pass as `NIGHTLY_RELEASE_TOKEN`.
-RELEASE_REPO = "plxnative/plx-native-nightly"
+RELEASE_REPO = "plyn-tv/plyn-nightly"
 
 #: The Homebrew Channel repository this file generates. A nightly is NOT in the webosbrew
 #: catalogue (that listing is keyed to the stable app id), so Homebrew Channel users add this URL
 #: under Settings > Add repository instead — `docs/nightly-builds.md` is the guide. The files live
 #: on the project's own site because a release asset's URL carries the nightly's tag, which
 #: changes every day, while the URL a user typed on a television must not.
-SITE_ORIGIN = "https://plxnative.com"
+SITE_ORIGIN = "https://plyn.tv"
 REPO_JSON_URL = f"{SITE_ORIGIN}/nightly/repo.json"
 GUIDE_URL = f"{SITE_ORIGIN}/nightly/"
 SAMSUNG_GUIDE_URL = f"{GUIDE_URL}samsung/"
@@ -273,7 +273,7 @@ def render_notes(*, label: str, sha: str, prev_tag: "str | None", ipk: str, sha2
         "[dev-manager-desktop](https://github.com/webosbrew/dev-manager-desktop) — no rooted "
         "television is needed. A package installed this way does not update itself; the newest "
         "nightly is always linked from "
-        "[plxnative.com/nightly/latest.json](https://plxnative.com/nightly/latest.json).\n\n"
+        "[plyn.tv/nightly/latest.json](https://plyn.tv/nightly/latest.json).\n\n"
         f"```\n{sha256}  {ipk}\n```\n\n"
         "This package bundles FFmpeg under LGPL-2.1-or-later; the complete corresponding source is "
         "attached below. Nightly builds are deleted after 30 days.",
@@ -411,7 +411,7 @@ def _fail(msg: str) -> "SystemExit":
 def repo_manifest(manifest: dict, *, ipk_url: str, ipk_name: str, sha256: str, label: str) -> dict:
     """The manifest Homebrew Channel is pointed at: the one `build-package.yml` generated for the
     package, with `ipkUrl` made absolute. Its bare filename resolves against the manifest's own
-    URL, and that is now `plxnative.com`, while the package is a release asset on GitHub.
+    URL, and that is now `plyn.tv`, while the package is a release asset on GitHub.
 
     Everything Homebrew Channel enforces on the television is re-checked here against facts that
     do not come from the manifest, because a mismatch is invisible until it breaks a user's
@@ -508,7 +508,7 @@ def pick_servable_release(releases: "list[dict]") -> "tuple[dict, dict, dict] | 
 
 def build_repo_files(release: "dict | None", sha256_text: str, manifest_text: "str | None",
                      repo: str, commit: str = "") -> "dict[str, str]":
-    """Every file `plxnative.com/nightly/` serves for the Homebrew Channel repository, as
+    """Every file `plyn.tv/nightly/` serves for the Homebrew Channel repository, as
     `{filename: text}`. Pure — takes what `gh api` and the asset downloads already returned, so
     `--selftest` covers it without a network.
 
@@ -666,7 +666,7 @@ def _selftest() -> int:
     body = render_notes(
         label="0.7.0-nightly-20260919", sha="abc1234def5678900000000000000000000000",
         prev_tag="nightly/v0.7.0-nightly-20260918", ipk="plxnative-v0.7.0-nightly-20260919.ipk",
-        sha256="deadbeef" * 8, repo="plxnative/plx-native",
+        sha256="deadbeef" * 8, repo="plyn-tv/plyn",
         changes=["- session: one in-memory cache owned by the session module (#136)"],
     )
     check("PlxNative Nightly" in body, "notes name the nightly tile")
@@ -685,7 +685,7 @@ def _selftest() -> int:
           "the first paragraph is not internally hard-wrapped")
     first_notes = render_notes(
         label="0.7.0-nightly-20260919", sha="0" * 40, prev_tag=None,
-        ipk="plxnative-v0.7.0-nightly-20260919.ipk", sha256="0" * 64, repo="plxnative/plx-native",
+        ipk="plxnative-v0.7.0-nightly-20260919.ipk", sha256="0" * 64, repo="plyn-tv/plyn",
         changes=[],
     )
     check("First nightly." in first_notes, "no prev_tag -> 'First nightly.'")
@@ -697,7 +697,7 @@ def _selftest() -> int:
     tpk = "plxnative-tizen-v0.7.0-nightly-20260919-armv7.tpk"
     samsung_notes = render_notes(
         label="0.7.0-nightly-20260919", sha="0" * 40, prev_tag=None,
-        ipk="plxnative-v0.7.0-nightly-20260919.ipk", sha256="0" * 64, repo="plxnative/plx-native",
+        ipk="plxnative-v0.7.0-nightly-20260919.ipk", sha256="0" * 64, repo="plyn-tv/plyn",
         changes=[], tpk=tpk, tpk_sha256="1" * 64,
     )
     samsung_guide = (Path(__file__).resolve().parents[1] / "docs/samsung-nightly.md").read_text()
@@ -711,7 +711,7 @@ def _selftest() -> int:
     fake_release = {
         "tag_name": "nightly/v0.7.0-nightly-20260919",
         "target_commitish": "abc1234def5678900000000000000000000000",
-        "html_url": "https://github.com/plxnative/plx-native/releases/tag/nightly%2Fv0.7.0-nightly-20260919",
+        "html_url": "https://github.com/plyn-tv/plyn/releases/tag/nightly%2Fv0.7.0-nightly-20260919",
         "assets": [
             {"name": "plxnative-v0.7.0-nightly-20260919.ipk",
              "browser_download_url": "https://example.invalid/ipk"},
@@ -756,7 +756,7 @@ def _selftest() -> int:
         "ipkHash": {"sha256": "ab" * 32}, "iconUri": "https://example.invalid/i.png",
     }
     ipk_name = "plxnative-v0.8.0-nightly-20261006.ipk"
-    ipk_url = "https://github.com/plxnative/plx-native/releases/download/x/plxnative-v0.8.0.ipk"
+    ipk_url = "https://github.com/plyn-tv/plyn/releases/download/x/plxnative-v0.8.0.ipk"
     out = repo_manifest(good_manifest, ipk_url=ipk_url, ipk_name=ipk_name,
                         sha256=("ab" * 32) + "  file.ipk\n", label=label)
     check(out["ipkUrl"] == ipk_url and out["version"] == "0.8.20261006",
@@ -791,7 +791,7 @@ def _selftest() -> int:
     check(refuses(good_manifest, lbl="0.6.2-nightly-20261006"),
           "a trunk manifest (0.8.<date>) does not match a 0.6.2 maintenance-line label")
 
-    index = repo_index("plxnative/plx-native")
+    index = repo_index("plyn-tv/plyn")
     pkg = index["packages"][0]
     check(pkg["id"] == PACKAGE_ID and pkg["manifestUrl"] == f"{SITE_ORIGIN}/nightly/{MANIFEST_NAME}",
           "repo.json names the nightly id and the manifest staged beside it")
@@ -799,12 +799,12 @@ def _selftest() -> int:
     check(pkg["fullDescriptionUrl"].startswith("https://") and pkg["iconUri"].startswith("https://"),
           "repo.json's description and icon URLs are absolute https")
 
-    rel = {**fake_release, "html_url": "https://github.com/plxnative/plx-native/releases/tag/x",
+    rel = {**fake_release, "html_url": "https://github.com/plyn-tv/plyn/releases/tag/x",
            "assets": fake_release["assets"] + [{"name": MANIFEST_NAME,
                                                 "browser_download_url": "https://example.invalid/m"}]}
     rel["assets"][0] = {"name": "plxnative-v0.8.0-nightly-20261006.ipk", "browser_download_url": ipk_url}
     rel["tag_name"] = "nightly/v" + label
-    files = build_repo_files(rel, ("ab" * 32) + "  x\n", json.dumps(good_manifest), "plxnative/plx-native",
+    files = build_repo_files(rel, ("ab" * 32) + "  x\n", json.dumps(good_manifest), "plyn-tv/plyn",
                              "abc1234def5678900000000000000000000000")
     check(set(files) == {"repo.json", MANIFEST_NAME, "description.html"},
           "a nightly with a manifest yields the index, the manifest and the description page")
@@ -854,7 +854,7 @@ def _selftest() -> int:
           "a release in the release repository targets its own branch, so its commit comes from the tag")
     check(commit_from_release({"_repo": "o/src", "target_commitish": "main"}, "o/src") is None,
           "a source-repository release targeting a branch name does not pass for a commit")
-    check(RELEASE_REPO != "o/src" and RELEASE_REPO.endswith("/plx-native-nightly"),
+    check(RELEASE_REPO != "o/src" and RELEASE_REPO.endswith("/plyn-nightly"),
           "nightlies publish to the dedicated nightly repository")
 
     # the install text in the notes

@@ -48,11 +48,14 @@ because the overlay's state shape changed on purpose.
   style); once the server draws the selected subtitle (`route::subtitle_presenter` = `ServerBurn`) both
   stay, disabled, with a reason under Style: "Drawn by your server while it converts the audio."
   (`BurnReason::AudioConversion`: an embedded track on a remux the app cannot read beside the stream —
-  a relay or remote link, an unmeasured or over-30 Mbit/s Part, a failed reader — the app's own enhanced
+  a relay or remote link, a Part the link cannot carry twice, a Part whose rate nobody reported, a
+  failed reader — the app's own enhanced
   burn, or the plain Original-quality burn) or "Drawn by your server at this quality." (a burn outside that family, e.g. a
   quality-limited re-encode). An external sidecar over a remux is drawn by the app
   (`SubtitlePresenter::ClientOverRemux`): the video stays a copy, and Timing and Style are live with no reason.
-  So is an embedded track on a local-link remux of a Part of at most 30 Mbit/s: the side reader
+  So is an embedded track on a local-link remux whose measured link can carry the film and the
+  reader's second read (`route::decision::side_reader_inputs_admit`: 240 % of the Part's rate, or the
+  conservative 30 Mbit/s Part ceiling where nothing was measured): the side reader
   (`plx_play_feed::side_reader`) reads the track from the film's own Part beside the stream, and a pick, a switch
   or Off changes nothing about the stream itself.
 - Per active renderer: image -> Size and Position disabled ("Image subtitles keep their

@@ -474,7 +474,7 @@ fn live_tv_appears_last_in_order_and_can_be_toggled_and_reordered() {
     let session = signed_in();
     state.sync_roster_owned(&BrowseRosterInput {
         tenure: 0, keys: &keys, session: &session, visible_generation: 0,
-        settled: true, profile_key: "", live_tv_channels: 12, live_tv_source: Some(home),
+        settled: true, profile_key: "", seat: &plx_plex::plex::session::Seat::Unseated, live_tv_channels: 12, live_tv_source: Some(home),
     });
     assert!(state.live_tv_pinned);
     assert_eq!(state.live_tv_source, Some(home));
@@ -500,12 +500,12 @@ fn live_tv_appears_last_in_order_and_can_be_toggled_and_reordered() {
     // When Live TV channels go absent and another library pin changes, the stored Live TV off-answer survives.
     state.sync_roster_owned(&BrowseRosterInput {
         tenure: 0, keys: &keys, session: &session, visible_generation: 0,
-        settled: true, profile_key: "", live_tv_channels: 0, live_tv_source: None,
+        settled: true, profile_key: "", seat: &plx_plex::plex::session::Seat::Unseated, live_tv_channels: 0, live_tv_source: None,
     });
     state.apply_pins_from(&[(0, true)], None, &session);
     state.sync_roster_owned(&BrowseRosterInput {
         tenure: 0, keys: &keys, session: &session, visible_generation: 0,
-        settled: true, profile_key: "", live_tv_channels: 12, live_tv_source: Some(home),
+        settled: true, profile_key: "", seat: &plx_plex::plex::session::Seat::Unseated, live_tv_channels: 12, live_tv_source: Some(home),
     });
     assert!(!state.live_tv_pinned, "carry_forward kept the Live TV pin while channels were absent");
     // A snapshot carries live_tv_source and changing it bumps source_list_gen.
@@ -515,7 +515,7 @@ fn live_tv_appears_last_in_order_and_can_be_toggled_and_reordered() {
     let gen_before = state.source_list_gen();
     state.sync_roster_owned(&BrowseRosterInput {
         tenure: 0, keys: &keys, session: &session, visible_generation: 0,
-        settled: true, profile_key: "", live_tv_channels: 12, live_tv_source: None,
+        settled: true, profile_key: "", seat: &plx_plex::plex::session::Seat::Unseated, live_tv_channels: 12, live_tv_source: None,
     });
     assert_ne!(state.source_list_gen(), gen_before, "changing live_tv_source bumps source_list_gen");
     snap.capture_from(&mut state, &keys);
@@ -527,7 +527,7 @@ fn live_tv_appears_last_in_order_and_can_be_toggled_and_reordered() {
     only_home.refill_roster(home, 1, 0, [home], plx_plex::plex::client_for, plx_plex::plex::server_facts, plx_plex::plex::server_probe_result);
     state.sync_roster_owned(&BrowseRosterInput {
         tenure: 0, keys: &only_home, session: &session, visible_generation: 0,
-        settled: true, profile_key: "", live_tv_channels: 12, live_tv_source: Some(home),
+        settled: true, profile_key: "", seat: &plx_plex::plex::session::Seat::Unseated, live_tv_channels: 12, live_tv_source: Some(home),
     });
     assert_eq!(state.live_tv_channels, 12);
     assert_eq!(state.live_tv_source, Some(home));

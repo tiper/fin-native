@@ -41,7 +41,8 @@ impl SubRect {
 /// one decoded image-subtitle display set (PGS/VobSub/DVB) — every rect of it, not just the
 /// first: a two-line dialogue or a sign-plus-dialogue set is authored as several rects and they
 /// belong to the same on-screen moment. `end_ns` is i64::MAX until a CLEAR display-set (or a
-/// superseding set) truncates it. Pushed for EVERY image track while subtitles are on (ff.rs
+/// superseding set) truncates it; `limit_ns` is the end the stream itself gave the set (i64::MAX
+/// when it gave none), and the set is shown until the earlier of the two ([`SubBitmap::shown_until`]). Pushed for EVERY image track while subtitles are on (ff.rs
 /// decodes them all so a switch between image tracks is instant) and keyed by `start_ns` for the
 /// renderer; the store's byte budget and eviction order (`player::push_subtitle_bitmap`) keep the
 /// selected track's sets first.
@@ -49,6 +50,7 @@ pub struct SubBitmap {
     pub track: i32,
     pub start_ns: i64,
     pub end_ns: i64,
+    pub limit_ns: i64,
     /// authoring-canvas width/height the rects' coords are expressed in — 1920×1080 for
     /// Blu-ray PGS, 720×480/576 for a DVD VobSub rip, 3840×2160 for some 4K PGS. `0` = the
     /// decoder never declared one, in which case the renderer falls back to 1:1.
@@ -57,6 +59,12 @@ pub struct SubBitmap {
     pub rects: Vec<SubRect>,
 }
 impl SubBitmap {
+    /// The end of the set on screen: the CLEAR or superseding set, or the stream's own end if that
+    /// comes first (a VobSub line, which no CLEAR ever follows).
+    pub fn shown_until(&self) -> i64 {
+        self.end_ns.min(self.limit_ns)
+    }
+
     /// total bytes held by this display set (what the store's byte budget counts)
     pub fn bytes(&self) -> usize {
         self.rects.iter().map(SubRect::bytes).sum()

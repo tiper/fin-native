@@ -38,6 +38,8 @@ impl Z {
     pub const CHROME: Self = Self(1 << 32);
     pub const DIM: Self = Self(2 << 32);
     pub const OPENER: Self = Self(1 << 63);
+    /// What a surface draws above its lifted opener (`Screen::draw_over_opener`): one band over the lift.
+    pub const OVER_OPENER: Self = Self((1 << 63) | (1 << 32));
     pub const ALL: Self = Self(u64::MAX);
     pub fn page(n: usize) -> Self {
         Self((n as u64) << 24)
