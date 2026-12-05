@@ -48,13 +48,13 @@ impl ScrubSource for Installed {
 }
 
 /// Where the layout and the sheets come from: the playing item's server, or a test's fake.
-pub trait Source: Send + Sync + 'static {
+trait Source: Send + Sync + 'static {
     fn info(&self, server: ServerId, rk: &str, part: i64) -> Option<Trickplay>;
     fn sheet(&self, server: ServerId, rk: &str, part: i64, info: &Trickplay, sheet: u32) -> Option<Vec<u8>>;
 }
 
 /// The playing item's own server (`Client::trickplay`, `Client::trickplay_sheet`).
-pub struct ServerSource;
+struct ServerSource;
 
 impl Source for ServerSource {
     fn info(&self, server: ServerId, rk: &str, part: i64) -> Option<Trickplay> {
@@ -103,13 +103,13 @@ struct State {
     served: Option<u32>,
 }
 
-pub struct Trickplays<S: Source> {
+struct Trickplays<S: Source> {
     source: S,
     state: Mutex<State>,
 }
 
 impl<S: Source> Trickplays<S> {
-    pub fn new(source: S) -> Arc<Self> {
+    fn new(source: S) -> Arc<Self> {
         Arc::new(Self { source, state: Mutex::new(State::default()) })
     }
 
@@ -119,7 +119,7 @@ impl<S: Source> Trickplays<S> {
 
     /// The viewer is scrubbing part `part` of `rk` on `server` at `pos_ms`. Cheap and non-blocking:
     /// it records the want and starts the worker if none is running. MAIN THREAD.
-    pub fn want(self: &Arc<Self>, server: ServerId, rk: &str, part: i64, pos_ms: i64) {
+    fn want(self: &Arc<Self>, server: ServerId, rk: &str, part: i64, pos_ms: i64) {
         if rk.is_empty() || pos_ms < 0 {
             return;
         }
@@ -157,14 +157,14 @@ impl<S: Source> Trickplays<S> {
     }
 
     /// The picture cut since the last call, if any. MAIN THREAD.
-    pub fn take_ready(&self) -> Option<Tile> {
+    fn take_ready(&self) -> Option<Tile> {
         self.state().ready.take()
     }
 
     /// Scrubbing ended: drop the decoded sheet and any picture not yet taken. The item's layout and
     /// the last sheet's JPEG are kept, so the next scrub of the same item near the same place asks
     /// the server nothing. MAIN THREAD.
-    pub fn release(&self) {
+    fn release(&self) {
         let mut st = self.state();
         st.generation = st.generation.wrapping_add(1);
         st.want_ms = None;
@@ -174,7 +174,7 @@ impl<S: Source> Trickplays<S> {
     }
 
     /// The playback ended: forget the item too. MAIN THREAD.
-    pub fn forget(&self) {
+    fn forget(&self) {
         let mut st = self.state();
         let running = st.running;
         *st = State { generation: st.generation.wrapping_add(1), running, ..State::default() };

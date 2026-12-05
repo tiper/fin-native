@@ -11,7 +11,7 @@ pub use plx_plex::plex::session::AudioConversion;
 /// would reach the direct-play gate with no source codec and be re-encoded, and the same read is
 /// the playing item ([`bare_row_playing`]). Never on Plex, whose rows carry their part.
 pub(super) fn bare_row(rk: &str, part: &str) -> bool {
-    part.is_empty() && !rk.is_empty() && plx_plex::plex::rows_resolve_by_key()
+    part.is_empty() && super::super::decision::movie_row_playable(part, rk, plx_plex::plex::rows_resolve_by_key())
 }
 
 /// An item's first part and its video and audio codecs, as a listing row would have carried them:

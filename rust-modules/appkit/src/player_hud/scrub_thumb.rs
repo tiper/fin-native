@@ -41,10 +41,8 @@ pub fn install_scrub_source(source: &'static dyn ScrubSource) {
     let _ = SOURCE.set(source);
 }
 
-fn with_source(f: impl FnOnce(&dyn ScrubSource)) {
-    if let Some(source) = SOURCE.get() {
-        f(*source);
-    }
+fn source() -> Option<&'static dyn ScrubSource> {
+    SOURCE.get().copied()
 }
 
 /// **The scrubbing thumbnail on screen** — a RENDER resource of the player's instance
@@ -64,7 +62,9 @@ impl ScrubThumb {
         self.tex = 0;
         self.shown = None;
         self.scrubbing = false;
-        with_source(|s| s.forget());
+        if let Some(s) = source() {
+            s.forget();
+        }
     }
 }
 
@@ -86,19 +86,18 @@ pub fn draw_scrub_thumb(t: &mut ScrubThumb, ps: &plx_media::route::PlaybackSessi
         if t.scrubbing {
             t.scrubbing = false;
             t.shown = None;
-            with_source(|s| s.release());
+            if let Some(s) = source() {
+                s.release();
+            }
         }
         return;
     }
     t.scrubbing = true;
+    let Some(source) = source() else { return };
     let rk = plx_media::route::cur_rk(ps);
     let sid = plx_media::route::item_sid(plx_media::route::cur_sid(ps));
-    let mut ready = None;
-    with_source(|s| {
-        s.want(sid, &rk, plx_media::route::cur_part_id(ps), scrub / 1_000_000);
-        ready = s.take_ready();
-    });
-    if let Some(tile) = ready {
+    source.want(sid, &rk, plx_media::route::cur_part_id(ps), scrub / 1_000_000);
+    if let Some(tile) = source.take_ready() {
         t.tex = upload_rgba(t.tex, tile.width as c_int, tile.height as c_int, tile.rgba.as_ptr());
         t.shown = Some((tile.index, tile.width, tile.height));
     }

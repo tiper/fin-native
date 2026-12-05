@@ -121,8 +121,8 @@ pub(super) fn log_side_reader_refusal(ps: &PlaybackSession) {
 
 /// Why the side reader does not read the selected embedded subtitle over this remux, for the
 /// `subside:` log line; `None` when it may, or when nothing asks it to. The decision stays with
-/// [`side_subs_allowed_for`] and [`side_reader_target`]: this names the gate that said no, with
-/// the values the admission read.
+/// upstream's predicates ([`side_subs_allowed_for`], [`side_reader_target`]): this names the gate
+/// that said no, with the facts it read, and never re-decides a term.
 pub(super) fn side_reader_refusal(ps: &PlaybackSession) -> Option<String> {
     if ps.cur_sub_sid == 0 || ps.cur_sub_sidecar || !is_transcoding(ps) {
         return None;
@@ -132,12 +132,20 @@ pub(super) fn side_reader_refusal(ps: &PlaybackSession) -> Option<String> {
     } else if ps.side_subs_refused {
         "refused earlier"
     } else if !original_remux_shape(ps) {
-        "not an Original remux"
+        return Some(format!(
+            "not an Original remux: quality {:?}, candidate {}, ceiling {:?}, delivery {:?}, video copied {}",
+            applied_quality(),
+            ps.auto_original.is_some(),
+            ps.cur_contract.ceiling,
+            cur_delivery(ps),
+            !is_no_video_copy(ps),
+        ));
     } else if !side_reader_admitted(ps) {
         return Some(format!(
-            "link {:?} at {:?} kbps, part {} kbps",
+            "link {:?} at {:?} kbps, part {:?} at {} kbps",
             cur_client(ps).and_then(|c| c.link()),
             ps.cur_side_link_kbps,
+            ps.auto_original.as_ref().map_or("", |c| c.probe_part.as_str()),
             ps.cur_transport_kbps,
         ));
     } else if !ps.cur_contract.remux {
