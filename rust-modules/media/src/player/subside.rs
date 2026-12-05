@@ -31,8 +31,9 @@ impl SideReaderJobPort for MediaSideReaderJob {
         clock: &dyn Fn() -> (i64, i64),
         retention: &dyn Fn() -> CaptionRetention,
         on_exact_delta: &dyn Fn(i64),
+        on_cue_span: &dyn Fn(i64),
     ) -> RunEnd {
-        crate::subtitle_job::read_once(cfg, stop, anchor, delta, resume_part_ns, playpos, clock, retention, on_exact_delta)
+        crate::subtitle_job::read_once(cfg, stop, anchor, delta, resume_part_ns, playpos, clock, retention, on_exact_delta, on_cue_span)
     }
 
     fn desired_sub_idx(&self) -> i32 { super::desired_sub_idx() }
