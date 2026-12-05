@@ -1363,6 +1363,11 @@ pub struct RelatedTail {
     /// held stay the head and one window.
     #[serde(default, skip_serializing_if = "crate::stores::paging::RowState::is_default")]
     pub row: crate::stores::paging::RowState,
+    /// Monotonic count of landed tail pages (`pump_related_pages`), so `plx_ui::cards::Shelf`'s
+    /// paging state (`CardSource::page_epoch`) settles its flight even on terminal (`more = false`)
+    /// or `offset = 0` landings.
+    #[serde(skip)]
+    pub epoch: u32,
 }
 
 impl RelatedTail {
@@ -5002,7 +5007,7 @@ fn carry_related_window(old: &Detail, d: &mut Detail) {
     }
     let t = &mut d.related_tail;
     (t.positions, t.hubs, t.row) = (positions, was.hubs.clone(), was.row.clone());
-    (t.offset, t.end, t.total, t.more) = (was.offset, was.end, was.total, was.more);
+    (t.offset, t.end, t.total, t.more, t.epoch) = (was.offset, was.end, was.total, was.more, was.epoch);
     d.related.extend(cards);
 }
 
@@ -6343,6 +6348,7 @@ pub fn pump_related_pages(state: &mut MetadataState, adapter: &MetadataAdapter) 
         t.positions = rows.iter().map(|(position, _)| *position).collect();
         d.related.extend(rows.into_iter().map(|(_, m)| std::sync::Arc::try_unwrap(m).unwrap_or_else(|m| (*m).clone())));
         (t.offset, t.end, t.total, t.more, t.hubs, t.row) = (info.offset, info.end, info.total, info.more, hubs, state);
+        t.epoch = t.epoch.wrapping_add(1);
         since = since.min(l.stamp);
         changed = true;
     }

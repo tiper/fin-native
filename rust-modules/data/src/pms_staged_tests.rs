@@ -111,7 +111,11 @@ impl Rig {
     }
 
     fn publish(&mut self, visible: bool, focus: Option<usize>, press: bool) -> crate::stores::StoreOutcome {
-        self.run(Some(HubsCmd::Publish { home_top_visible: visible, focused_hub: focus, press_live: press }), 0.0).0
+        self.run(Some(HubsCmd::Publish {
+            home_top_visible: visible,
+            focused_hub: focus.map(crate::pms::CatalogRow::from_index_for_test),
+            press_live: press,
+        }), 0.0).0
     }
 
     fn rows(&self) -> Vec<Vec<String>> { (0..hub_count(&self.o.state)).map(|h| rks(&self.o.state, h)).collect() }
@@ -542,7 +546,7 @@ fn a_page_ask_that_took_a_deferred_quiet_read_leaves_nothing_deferred_behind() {
         s.deferred = true; // the gate had no room for the quiet ask
     }
     let sid = r.sid(0);
-    let seen = r.o.state.catalog_gen;
+    let seen = crate::pms::CatalogGen::from_raw_for_test(r.o.state.catalog_gen);
     let (_, mut asked) = r.run(Some(HubsCmd::Page { sid, id: "home.movies".into(),
         key: "/hubs/sections/1/movies".into(), before: false, seen }), 0.0);
     assert_eq!(asked.len(), 1, "the page ask kicks at once, ungated");

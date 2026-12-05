@@ -1719,8 +1719,11 @@ impl Bridge<'_> {
 
     /// The catalog row Home's focus is on, when it is on a card of one (`None`: the billboard, a
     /// heading, the top bar or no Home mounted).
-    pub(crate) fn home_focused_hub(&self, d: &Dispatcher<AppHost>) -> Option<usize> {
-        self.with_home(d, |home, cx, focus| home.grid_position::<AppHost>(focus, cx)).flatten().map(|(row, _)| row)
+    pub(crate) fn home_focused_hub(&self, d: &Dispatcher<AppHost>) -> Option<plx_data::pms::CatalogRow> {
+        self.with_home(d, |home, cx, focus| {
+            let (row, _) = home.grid_position::<AppHost>(focus, cx)?;
+            <AppHost as HomeLike>::hubs(cx).catalog_hub_index(row)
+        }).flatten()
     }
 
     #[cfg(feature = "devtriggers")]
@@ -1938,9 +1941,9 @@ impl Bridge<'_> {
         if search_changed {
             self.retained.search = search;
         }
-        let before = (self.retained.hubs.view().generation, self.retained.hubs.view().state);
+        let before = (self.retained.hubs.view().view_key(), self.retained.hubs.view().state);
         self.retained.hubs = self.stores.hubs.snapshot();
-        let after = (self.retained.hubs.view().generation, self.retained.hubs.view().state);
+        let after = (self.retained.hubs.view().view_key(), self.retained.hubs.view().state);
         let home_clock_changed = clock_notice_changed(home_clock_before, &self.retained.clock_facts, self.retained.clock_facts.current_machine());
         let hubs_changed = before != after || home_clock_changed;
         (browse_changed || inputs_changed, hubs_changed || inputs_changed, search_changed)

@@ -14,7 +14,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use plx_data::pms::{HeroRef, HubIdentity, HubRef, HubsView, PmsMovie};
+use plx_data::pms::{HeroRef, HubIdentity, HubRef, HubsView, HubsViewKey, PmsMovie};
 use plx_ui::a11y::{A11y, A11yPath, Role as A11yRole, Seg};
 use plx_data::stores::hubs::HubsCmd;
 use plx_data::stores::{StoreCmd, StoreId, StoreWork};
@@ -738,6 +738,13 @@ pub struct HomeScreen {
     item_index: HashMap<HomeHubIdentity, HubKeys>,
     group_index: HashMap<HomeHubIdentity, usize>,
     projected_generation: Option<u32>,
+    /// Extra non-catalog shelf revision projected alongside `projected_generation` (`None`: not yet
+    /// projected; `Some(rev)`: `HubsView::view_key().extra`). Kept alongside `projected_generation`
+    /// so [`SHAPE`] and session replay layouts remain unchanged.
+    projected_extra: Option<Option<u32>>,
+    /// Monotonic counter incremented on every projection in [`Self::sync_catalog`], letting
+    /// [`CardSource::revision`] distinguish projections where only `projected_extra` moved.
+    projection_epoch: u64,
     /// The Continue Watching row's cards by element as the latest projection showed them (an
     /// `Arc` clone each, not the catalog), so the NEXT publication can fade out the ones it
     /// removes. Not canon.
@@ -852,6 +859,8 @@ impl HomeScreen {
             item_index: HashMap::new(),
             group_index: HashMap::new(),
             projected_generation: None,
+            projected_extra: None,
+            projection_epoch: 0,
             cw_cards: HashMap::new(),
             cw_offset: 0,
             rebound: HashSet::new(),
@@ -941,8 +950,17 @@ impl HomeScreen {
     /// and a key table edited from outside a projection (a restore, an adopted show) would then
     /// disagree with the rows kept over it: a tile listing an element that now names another
     /// card, a key remembering the place of the instance it came from.
+    fn projected_tuple(&self) -> (Option<u32>, Option<Option<u32>>) {
+        (self.projected_generation, self.projected_extra)
+    }
+
+    fn is_projected(&self, key: HubsViewKey) -> bool {
+        self.projected_generation == Some(key.catalog.raw()) && self.projected_extra == Some(key.extra)
+    }
+
     fn invalidate_projection(&mut self) {
         self.projected_generation = None;
+        self.projected_extra = None;
         for row in &mut self.rows {
             row.stale = true;
         }
@@ -961,7 +979,7 @@ impl HomeScreen {
                 key: key.into(),
             },
             None => HomeHubIdentity::Ephemeral {
-                generation: view.generation,
+                generation: view.catalog_generation().raw(),
                 ordinal: row as u32,
             },
         }
@@ -1100,9 +1118,9 @@ impl HomeScreen {
     /// new generation). A page that comes back from under a cover raises damage on this and on a
     /// moved caption policy (`step`'s head), and on nothing else.
     fn sync_catalog_changed<H: HomeLike>(&mut self, cx: &Cx<'_, H>) -> bool {
-        let projected = self.projected_generation;
+        let projected = self.projected_tuple();
         self.sync_catalog(cx);
-        self.projected_generation != projected
+        self.projected_tuple() != projected
     }
 
     /// Project the published catalog onto the page's rows, keys and shelves. **The cost follows the
@@ -1115,9 +1133,11 @@ impl HomeScreen {
     fn sync_catalog<H: HomeLike>(&mut self, cx: &Cx<'_, H>) {
         self.caption_policy = crate::registry::captions::policy_for(H::screen_inputs(cx));
         let view = H::hubs(cx);
-        if self.projected_generation == Some(view.generation) {
+        let view_key = view.view_key();
+        if self.is_projected(view_key) {
             return;
         }
+        let catalog_gen = view_key.catalog.raw();
         let mut rows = Vec::with_capacity(view.hub_count());
         // Where a row was, by identity: at the same position first (the ring changes a row's
         // cards, not its place), then by the map of the old rows. The matching is the registry's,
@@ -1160,7 +1180,7 @@ impl HomeScreen {
                     let mut elems = Vec::with_capacity(hub.items.len().min(MAX_ITEMS));
                     for (col, item) in hub.items.iter().take(MAX_ITEMS).enumerate() {
                         let item_ref = if item.rk.is_empty() {
-                            ItemRef::Slot { generation: view.generation, ordinal: col as u32 }
+                            ItemRef::Slot { generation: catalog_gen, ordinal: col as u32 }
                         } else {
                             ItemRef::Item { sid: item.sid, rk: &item.rk }
                         };
@@ -1266,9 +1286,11 @@ impl HomeScreen {
             view.state != plx_data::pms::HubState::Ready
                 && !self.rows.iter().any(|row| row.group.0 == *group)
         });
-        self.projected_generation = Some(view.generation);
+        self.projected_generation = Some(catalog_gen);
+        self.projected_extra = Some(view_key.extra);
+        self.projection_epoch = self.projection_epoch.wrapping_add(1).max(1);
         self.stash_removed_continue_watching(view);
-        self.prune_keys(&removed, view.generation, cx.focus.current.map(|key| key.elem), &cx.focus.remembered);
+        self.prune_keys(&removed, catalog_gen, cx.focus.current.map(|key| key.elem), &cx.focus.remembered);
         self.reconcile_carousel(view);
     }
 
@@ -1884,7 +1906,10 @@ impl HomeScreen {
         // rest when they wake rather than being adopted whole.
         let dormant = self.snap.pos <= 0.5;
         let mut shelves = std::mem::take(&mut self.grid.shelves);
-        let mut on_screen: Option<(usize, usize)> = focused.map(|(row, _)| (row, row));
+        let mut on_screen: Option<(usize, usize)> = focused
+            .and_then(|(row, _)| view.catalog_hub_index(row))
+            .map(|row| (row.index(), row.index()));
+        let mut fallback_view_row: Option<usize> = focused.map(|(row, _)| row);
         for (row, shelf) in shelves.iter_mut().enumerate() {
             // the Continue Watching row stands in view on the hero's page: it is live there
             let asleep = dormant && !self.holds_page(row);
@@ -1893,7 +1918,12 @@ impl HomeScreen {
             let bottom = shelf.base_y() + self.row_style(row).h + shelf.under_band();
             let visible = !asleep && on_axis(top, bottom - top, SCR_H, 0.0);
             if visible {
-                on_screen = Some(on_screen.map_or((row, row), |(lo, hi)| (lo.min(row), hi.max(row))));
+                fallback_view_row.get_or_insert(row);
+                if let Some(catalog_row) = view.catalog_hub_index(row).map(|r| r.index()) {
+                    on_screen = Some(on_screen.map_or((catalog_row, catalog_row), |(lo, hi)| {
+                        (lo.min(catalog_row), hi.max(catalog_row))
+                    }));
+                }
             }
             let mut src = self.cards_with(cx, view, row);
             src.paging = visible && focused.is_some_and(|(r, col)|
@@ -1912,7 +1942,7 @@ impl HomeScreen {
             if let Some(edge) = shelf.page_ask(cx, &src, wanted, offset, visible) {
                 let before = edge == ui_cards::PageEdge::Before;
                 if let Some(cmd) = self.hub(view, row).and_then(|hub| hub_page_cmd(&hub,
-                    |sid, id, key| HubsCmd::Page { sid, id, key, before, seen: view.generation })) {
+                    |sid, id, key| HubsCmd::Page { sid, id, key, before, seen: view.catalog_generation() })) {
                     fx.push(Fx::App(AppFx::Store(StoreId::Hubs, StoreCmd::Hubs(cmd))));
                 }
             }
@@ -1924,11 +1954,23 @@ impl HomeScreen {
         // The store holds cards for the rows in view and `HOLD_MARGIN` either side (`HoldBand` asks
         // for `HOLD_SLACK` more, once, so a scroll does not re-send the band on every row); the rest
         // keep a descriptor.
-        if !self.rows.is_empty() {
-            let (lo, hi) = on_screen.unwrap_or((0, 0));
-            if let Some(hold) = self.hold.next((lo, hi), self.rows.len()) {
-                fx.push(Fx::App(AppFx::Store(StoreId::Hubs, StoreCmd::Hubs(HubsCmd::Hold { lo: hold.0, hi: hold.1 }))));
+        let catalog_len = view.catalog_hub_count();
+        if catalog_len > 0 {
+            let band = on_screen.unwrap_or_else(|| {
+                let row = fallback_view_row
+                    .and_then(|row| view.nearest_catalog_row(row))
+                    .map_or(0, |r| r.index());
+                (row, row)
+            });
+            if let Some((lo, hi)) = self
+                .hold
+                .next(band, catalog_len)
+                .and_then(|hold| view.catalog_hold_band(hold))
+            {
+                fx.push(Fx::App(AppFx::Store(StoreId::Hubs, StoreCmd::Hubs(HubsCmd::Hold { lo, hi }))));
             }
+        } else {
+            self.hold.forget();
         }
         if let Some(row) = self.rest_row(engine).filter(|row| *row < self.rows.len() && !self.free) {
             self.grid.scroll_target = self.rest_scroll_of(row);
@@ -2974,7 +3016,7 @@ impl LogicalState for HomeScreen {
         let Self { deck_press: _, caption_policy: _, entry: _, instance: _, groups: _, items: _, next_group: _, next_elem: _,
             // `elem_at` is derived from `rows`, which the census already covers via its elems.
             // `item_index` / `group_index` are caches of `items` / `groups`, which are covered.
-            rows: _, elem_at: _, item_index: _, group_index: _, projected_generation: _, cw_cards: _, cw_offset: _, carousel_anchor: _, rebound: _, ghost_cards: _, restored_scroll: _, restore_reveal: _, hold: _, since_prune: _, #[cfg(test)] cost: _, carousel: _,
+            rows: _, elem_at: _, item_index: _, group_index: _, projected_generation: _, projected_extra: _, projection_epoch: _, cw_cards: _, cw_offset: _, carousel_anchor: _, rebound: _, ghost_cards: _, restored_scroll: _, restore_reveal: _, hold: _, since_prune: _, #[cfg(test)] cost: _, carousel: _,
             outgoing: _, hero_flip_cd: _, hero_slide: _, hero_dir: _, hero_auto: _, hero_pinned: _, covered: _,
             snap_target: _,
             // Whether the tick pulls the scroll to the focused shelf. What it decides is
@@ -3494,7 +3536,7 @@ impl HomeScreen {
 
     fn cancel_row_page<H: HomeLike>(&mut self, row: usize, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
         let requested = self.grid.shelves.get(row).is_some_and(ui_cards::Shelf::has_page_request);
-        if let Some(shelf) = self.grid.shelves.get_mut(row) { shelf.reset_page_requests(); shelf.drop_page_flight(); }
+        if let Some(shelf) = self.grid.shelves.get_mut(row) { shelf.drop_page_flight(); }
         if !requested { return; }
         if let Some(hub) = self.hub(H::hubs(cx), row).filter(|hub| hub.more || hub.offset > 0) {
             if let Some(cmd) = hub_page_cmd(&hub, |sid, id, key| HubsCmd::CancelPage { sid, id, key }) {
@@ -3717,12 +3759,12 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                 // The dispatcher hands this to the host page of EVERY dismissal, and a covered page
                 // comes back to the place and projection it was frozen at: that is not a change.
                 // A body minted again (a pop, an eviction) lands somewhere else, and is.
-                let before = (self.projected_generation, self.place());
+                let before = (self.projected_tuple(), self.place());
                 self.adopt_shows(memory, H::hubs(cx));
                 self.restore(memory);
                 self.sync_catalog(cx);
                 self.cta_available = self.hero_len(H::hubs(cx)) > 0;
-                if before != (self.projected_generation, self.place()) {
+                if before != (self.projected_tuple(), self.place()) {
                     fx.invalidate(Provenance::Nav);
                 }
                 Handled::Yes
@@ -3762,9 +3804,23 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
                 self.tick(*tick, cx, fx);
                 Handled::Yes
             }
-            ScreenEvent::StoreChanged(ord, _) if *ord == StoreId::Hubs.ord() || *ord == StoreId::LiveTv.ord() => {
-                for shelf in &mut self.grid.shelves { shelf.reset_page_requests(); }
+            ScreenEvent::StoreChanged(ord, _) if *ord == StoreId::Browse.ord() => {
+                if self.sync_catalog_changed(cx) {
+                    if self.rows.is_empty() {
+                        self.snap_target = 0.0;
+                    }
+                    fx.invalidate(Provenance::Landing(fx.from()));
+                }
+                Handled::Yes
+            }
+            ScreenEvent::StoreChanged(ord, _)
+                if *ord == StoreId::Hubs.ord() || *ord == StoreId::LiveTv.ord() =>
+            {
+                if *ord == StoreId::Hubs.ord() {
+                    for shelf in &mut self.grid.shelves { shelf.reset_page_requests(); }
+                }
                 self.projected_generation = None;
+                self.projected_extra = None;
                 self.sync_catalog(cx);
                 if self.rows.is_empty() {
                     self.snap_target = 0.0;
@@ -4783,7 +4839,7 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
     }
     /// The rows change only when a publication is projected.
     fn revision(&self) -> Option<u64> {
-        self.home.projected_generation.map(u64::from)
+        self.home.projected_generation.map(|_| self.home.projection_epoch)
     }
     /// The placeholder rule is not the paging rule: a row that continues shows it whether or not
     /// focus is near the edge that asks.

@@ -576,13 +576,16 @@ fn every_installed_related_landing_reports_a_change_even_when_the_window_is_the_
     let mc = related_response(&[(1, 12, 112, true)], "");
     open(&server, &mc);
     let at = (detail().related_tail.offset, detail().related_tail.end);
+    let epoch_before = detail().related_tail.epoch;
     let same = detail().clone();
     land_related_for_test(test_adapter(), at, &same);
     assert!(pump_related_pages(test_state(), test_adapter()), "the same window, landed, is still a landing");
     assert_eq!((detail().related_tail.offset, detail().related_tail.end), at);
+    assert_eq!(detail().related_tail.epoch, epoch_before.wrapping_add(1), "installed landing bumps tail epoch");
     test_adapter().rel_pages.lock().unwrap().landed.push(RelLanded {
         sid: detail().sid, rk: detail().rk.clone(), from: at, window: None, stamp: 0 });
     assert!(!pump_related_pages(test_state(), test_adapter()), "a failed read changes nothing and is not announced");
+    assert_eq!(detail().related_tail.epoch, epoch_before.wrapping_add(1), "failed landing leaves tail epoch untouched");
 }
 
 /// A page read afresh holds only the head, and its focus was last seen deep in the row: the store

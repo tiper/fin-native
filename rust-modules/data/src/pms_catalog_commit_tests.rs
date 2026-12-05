@@ -92,7 +92,7 @@ fn retained_home_publication_survives_commit_and_reset_without_copying_items() {
     reset(&mut o.state, &o.adapter);
     let empty = hubs_snapshot(&o.state);
     assert!(!Arc::ptr_eq(&first.data, &empty.data));
-    assert_ne!(view.generation, empty.view().generation);
+    assert_ne!(view.view_key(), empty.view().view_key());
     assert_eq!(empty.view().hub_count(), 0);
     assert_eq!(empty.view().state, HubState::Loading);
     assert_eq!(title, "Continue Watching");
