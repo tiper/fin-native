@@ -78,9 +78,20 @@ fn play_link(id: &str) -> String {
     serde_json::json!({ "parameters": { "plex": { "ratingKey": id, "action": "play" } } }).to_string()
 }
 
+/// What the event log says of a command. Typed text (a password, a search) is only counted.
+fn describe(command: &Command) -> String {
+    match command {
+        Command::Key(token) => match token.strip_prefix("txt:") {
+            Some(text) => format!("Text({} bytes)", text.len()),
+            None => format!("Key({token:?})"),
+        },
+        Command::Play(_) => format!("{command:?}"),
+    }
+}
+
 /// Act on a command: a play goes to the launch link, a key waits for the next frame.
 pub fn act(command: Command) {
-    plx_base::eventlog::log(&format!("jellyfin: remote {command:?}"));
+    plx_base::eventlog::log(&format!("jellyfin: remote {}", describe(&command)));
     match command {
         Command::Play(id) => plx_os::tv::launch::offer(&play_link(&id)),
         Command::Key(token) => {
@@ -121,6 +132,12 @@ mod tests {
         assert_eq!(msg("Play", r#"{"ItemIds":["ab"]}"#), Some(Command::Play("ab".into())));
         assert_eq!(msg("Play", r#"{"ItemIds":["ab"],"PlayCommand":"PlayNext"}"#), None);
         assert_eq!(msg("Play", r#"{"ItemIds":[]}"#), None);
+    }
+
+    #[test]
+    fn typed_text_is_counted_in_the_log_not_written() {
+        assert_eq!(describe(&Command::Key("txt:hunter2".into())), "Text(7 bytes)");
+        assert_eq!(describe(&Command::Key("ok".into())), "Key(\"ok\")");
     }
 
     #[test]

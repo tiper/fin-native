@@ -1197,6 +1197,19 @@ fn the_item_is_held_while_it_plays() {
     assert!(until() > Instant::now() + RECENT_ITEM, "held past the page's reuse");
 }
 
+/// A slow transcode start can delay the first report past the page's reuse: the play decision holds.
+#[test]
+fn the_item_is_held_from_the_play_decision() {
+    let (c, _) = signed_in(vec![
+        ("/Items/m1", 200, r#"{"Id":"m1","Name":"Film","Type":"Movie"}"#),
+        ("/MediaSegments/m1", 200, r#"{"Items":[]}"#),
+    ]);
+    c.metadata("m1").unwrap();
+    c.metadata_playing("m1").unwrap();
+    let until = c.recent_item.lock().unwrap().as_ref().map(|(_, until, ..)| *until).unwrap();
+    assert!(until > Instant::now() + RECENT_ITEM, "held before any report");
+}
+
 /// A page lists its children right after reading the item: the item it read says what it is.
 #[test]
 fn children_of_a_page_just_read_ask_once() {
