@@ -48,6 +48,9 @@ pub(crate) enum SubCue<'a> {
         /// Rects the decoder produced, before the byte budget and the unusable-rect skip (for the
         /// log line that reports a set the store had to thin).
         total_rects: usize,
+        /// When the stream says the set stops being shown, in the same clock as `pts`; `None` when
+        /// only a later CLEAR or set ends it ([`plx_media_codecs::subtitle::authored_end_ms`]).
+        until: Option<i64>,
     },
     /// An image-subtitle CLEAR: closes the track's open bitmap cue at `pts`.
     BitmapClear { track: c_int, pts: i64 },
@@ -65,8 +68,11 @@ impl<'a> SubCue<'a> {
             SubCue::Ass { track, start, end, payload } => {
                 SubCue::Ass { track, start: start.saturating_add(by_ns), end: end.saturating_add(by_ns), payload }
             }
-            SubCue::BitmapSet { track, pts, cw, ch, rects, total_rects } => {
-                SubCue::BitmapSet { track, pts: pts.saturating_add(by_ns), cw, ch, rects, total_rects }
+            SubCue::BitmapSet { track, pts, cw, ch, rects, total_rects, until } => {
+                SubCue::BitmapSet {
+                    track, pts: pts.saturating_add(by_ns), cw, ch, rects, total_rects,
+                    until: until.map(|u| u.saturating_add(by_ns)),
+                }
             }
             SubCue::BitmapClear { track, pts } => SubCue::BitmapClear { track, pts: pts.saturating_add(by_ns) },
         }
@@ -103,20 +109,21 @@ impl SubCue<'_> {
                     crate::player::close_subtitle_bitmap(track, pts);
                 }
             }
-            SubCue::BitmapSet { track, pts, cw, ch, rects, total_rects } => {
+            SubCue::BitmapSet { track, pts, cw, ch, rects, total_rects, until } => {
                 let rects_kept = rects.len();
                 let first_rect = rects.first().map(|r| (r.w, r.h, r.x, r.y));
                 let accepted = if let Some(generation) = bitmap_generation {
-                    crate::player::push_subtitle_bitmap_for_generation(generation, track, pts, cw, ch, rects, retention)
+                    crate::player::push_subtitle_bitmap_for_generation(generation, track, pts, until, cw, ch, rects, retention)
                 } else {
-                    crate::player::push_subtitle_bitmap(track, pts, cw, ch, rects, retention);
+                    crate::player::push_subtitle_bitmap_until(track, pts, until, cw, ch, rects, retention);
                     true
                 };
                 if !accepted { return; }
                 if track == crate::player::desired_sub_idx() {
                     let (w, h, x, y) = first_rect.expect("bitmap display set has at least one rect");
+                    let end = until.map_or_else(|| "open".to_string(), |u| format!("{}ms", u / 1_000_000));
                     crate::player::log(&format!(
-                        "image cue [{}ms] {}x{} at {},{} rects={} canvas={cw}x{ch}",
+                        "image cue [{}ms..{end}] {}x{} at {},{} rects={} canvas={cw}x{ch}",
                         pts / 1_000_000,
                         w, h, x, y, rects_kept,
                     ));
@@ -135,8 +142,9 @@ impl SubCue<'_> {
 pub(crate) fn bitmap_cue(display: plx_media_codecs::subtitle::BitmapDisplay, track: c_int, pts: i64) -> SubCue<'static> {
     match display {
         plx_media_codecs::subtitle::BitmapDisplay::Clear => SubCue::BitmapClear { track, pts },
-        plx_media_codecs::subtitle::BitmapDisplay::Set { cw, ch, rects, total_rects } => {
+        plx_media_codecs::subtitle::BitmapDisplay::Set { cw, ch, rects, total_rects, shown_ms } => {
             SubCue::BitmapSet {
+                until: shown_ms.map(|ms| pts.saturating_add(i64::from(ms) * 1_000_000)),
                 track, pts, cw, ch,
                 rects: rects.into_iter().map(|r| crate::player::SubRect {
                     x: r.x, y: r.y, w: r.w, h: r.h, index: r.index, palette: r.palette,

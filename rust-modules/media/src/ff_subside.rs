@@ -298,9 +298,9 @@ impl Delivery {
     /// Deliver one cue stamped in Part time. `clock_ns` is [`judged_clock`].
     pub(super) fn deliver(&mut self, cue: SubCue<'_>, delta_ns: i64, clock_ns: i64, generation: u64, retention: CaptionRetention) {
         match cue.shifted(-delta_ns) {
-            SubCue::BitmapSet { track, pts, cw, ch, rects, total_rects } => {
+            SubCue::BitmapSet { track, pts, cw, ch, rects, total_rects, until } => {
                 self.settle(pts, clock_ns, generation, retention);
-                let set = SubCue::BitmapSet { track, pts, cw, ch, rects, total_rects };
+                let set = SubCue::BitmapSet { track, pts, cw, ch, rects, total_rects, until };
                 if pts > clock_ns {
                     set.push(generation, retention);
                 } else {
@@ -462,7 +462,7 @@ mod tests {
     /// A one-pixel image set on `track` stamped `pts` (Part time).
     fn set(track: i32, pts: i64) -> SubCue<'static> {
         let rect = crate::player::SubRect { x: 0, y: 0, w: 1, h: 1, index: vec![1], palette: Box::new([[255; 4]; 256]) };
-        SubCue::BitmapSet { track, pts, cw: 1920, ch: 1080, rects: vec![rect], total_rects: 1 }
+        SubCue::BitmapSet { track, pts, cw: 1920, ch: 1080, rects: vec![rect], total_rects: 1, until: None }
     }
 
     fn clear(track: i32, pts: i64) -> SubCue<'static> {
