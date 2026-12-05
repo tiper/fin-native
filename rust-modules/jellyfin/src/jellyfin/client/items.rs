@@ -380,7 +380,7 @@ impl JfClient {
 
     /// The ids of the whole of Next Up, or `None` when the server doesn't answer.
     fn next_up_ids(&self) -> Option<Vec<String>> {
-        let page = self.get::<QueryResult<BaseItemDto>>(&paths::next_up(self.user_id(), None, 0, 0, false))?;
+        let page = self.get::<QueryResult<BaseItemDto>>(&paths::next_up_ids(self.user_id()))?;
         Some(page.items.iter().map(|i| normalize(&i.id)).collect())
     }
 

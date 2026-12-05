@@ -23,7 +23,8 @@
 //! **The clock.** The first decoded frame's timestamp is the stream's anchor, and every AC3 frame
 //! after it is placed by the samples the encoder has been fed before it. A seek resets the anchor
 //! ([`AudioConverter::reset`]), since the decoder's next frame is from somewhere else in the file.
-//! So does a frame that sits off that clock by more than [`CLOCK_SLACK_NS`] (a gap in the source's
+//! So does a frame that sits off that clock by more than the PCM path's tolerance
+//! (`AU_GAP_TOLERANCE_NS`, the one `ff_pcm`'s converter re-anchors by: a gap in the source's
 //! timestamps, a packet the decoder refused, a frame that did not convert): the samples counted
 //! no longer match the source, and audio would run early or late until the next seek.
 //!
@@ -117,10 +118,6 @@ const AV_CHANNEL_ORDER_UNSPEC: c_int = 0;
 const AC3_RATES: [c_int; 3] = [48_000, 44_100, 32_000];
 /// The most channels an AC3 target has (5.1), so the planes of one frame fit on the stack.
 const AC3_PLANES: usize = 6;
-/// How far a decoded frame may sit from where the clock places it before the clock re-anchors on
-/// it: past Matroska's millisecond timestamps and the resampler's delay, and under the 20 ms an
-/// Opus packet leaves out when the decoder refuses it. Smaller misses add up until they pass it.
-const CLOCK_SLACK_NS: i64 = 10_000_000;
 /// The AC3 frame, in samples per channel. The encoder states it after `avcodec_open2` and that is
 /// what is used; this is only the fallback for an encoder that did not.
 const AC3_FRAME_SAMPLES: usize = 1536;
@@ -176,7 +173,7 @@ impl Ac3Target {
             48_000
         };
         Ac3Target {
-            channels: if surround { 6 } else { 2 },
+            channels: if surround { AC3_PLANES as c_int } else { 2 },
             sample_rate: rate,
             bit_rate: if surround { 640_000 } else { 256_000 },
         }
@@ -487,20 +484,18 @@ impl AudioConverter {
             return;
         }
         let Some(out) = self.out.as_mut() else { return };
-        match (self.anchor_ns, ts_ns) {
-            (None, ts) => self.anchor_ns = ts,
-            (Some(anchor), Some(ts)) => {
-                let placed = self.fed + out.queue.len() as i64;
-                let drift = clock_drift_ns(anchor, placed, out.target.sample_rate, ts);
-                if drift.abs() > CLOCK_SLACK_NS {
-                    plx_base::eventlog::log(&format!("ff: audio convert: re-anchored, the source is {} ms off the clock", drift / 1_000_000));
-                    out.queue.clear();
-                    self.anchor_ns = Some(ts);
-                    self.fed = 0;
-                }
+        if let (Some(anchor), Some(ts)) = (self.anchor_ns, ts_ns) {
+            let drift = clock_drift_ns(anchor, self.fed + out.queue.len() as i64, out.target.sample_rate, ts);
+            if drift.abs() > crate::ff_pcm::AU_GAP_TOLERANCE_NS {
+                plx_base::eventlog::log(&format!("ff: audio convert: re-anchored, the source is {} ms off the clock", drift / 1_000_000));
+                out.queue.clear();
+                self.anchor_ns = None;
+                self.fed = 0;
             }
-            (Some(_), None) => {}
         }
+        // Unanchored (the first frame, or one after a jump), it anchors here: the early return
+        // above left only frames that say where they are.
+        self.anchor_ns = self.anchor_ns.or(ts_ns);
         out.queue.push(&self.scratch, got as usize);
     }
 

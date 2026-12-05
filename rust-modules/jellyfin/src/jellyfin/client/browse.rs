@@ -50,24 +50,24 @@ impl JfClient {
     fn read_deck(&self, depth: i64) -> Option<Arc<DeckRead>> {
         let (resume, next) = both(
             || self.get(&paths::resume(self.user_id(), None, 0, depth, false)),
-            || self.next_up_read(None, depth, false),
+            || self.next_up_read(None, Some(depth), false),
         );
         let (next_up, dismissed) = next?.unwrap_or_default();
         Some(Arc::new(DeckRead { depth, resume: resume?, next_up, dismissed }))
     }
 
-    /// Next Up from the top, deep enough that `want` episodes (0: all) are left once the dismissed
-    /// ones are, and the dismissed ones. The list is read beside the dismissed episodes, as deep as
-    /// the dismissed list last read asks; only a list that has grown since, over a read that did not
-    /// reach Next Up's end, is read again.
-    fn next_up_read(&self, parent: Option<&str>, want: i64, counted: bool) -> Option<(QueryResult<BaseItemDto>, Vec<String>)> {
-        let limit = |hidden: usize| if want > 0 { want + hidden as i64 } else { 0 };
-        let read = |hidden| self.get::<QueryResult<BaseItemDto>>(&paths::next_up(self.user_id(), parent, 0, limit(hidden), counted));
+    /// Next Up from the top, deep enough that `want` episodes (`None`: all) are left once the
+    /// dismissed ones are, and the dismissed ones. The list is read beside the dismissed episodes, as
+    /// deep as the dismissed list last read asks; only a list that has grown since, over a read that
+    /// did not reach Next Up's end, is read again.
+    fn next_up_read(&self, parent: Option<&str>, want: Option<i64>, counted: bool) -> Option<(QueryResult<BaseItemDto>, Vec<String>)> {
+        let read = |limit: i64| self.get::<QueryResult<BaseItemDto>>(&paths::next_up(self.user_id(), parent, 0, limit, counted));
         let known = self.dismissed_known();
-        let (page, dismissed) = both(|| read(known), || self.dismissed_next_up());
+        let limit = want.map_or(0, |w| w + known as i64);
+        let (page, dismissed) = both(|| read(limit), || self.dismissed_next_up());
         let (page, dismissed) = (page?, dismissed.unwrap_or_default());
-        let whole = want <= 0 || (page.items.len() as i64) < limit(known);
-        let page = if dismissed.len() > known && !whole { read(dismissed.len())? } else { page };
+        let short = want.is_some() && page.items.len() as i64 >= limit && dismissed.len() > known;
+        let page = if short { read(limit + (dismissed.len() - known) as i64)? } else { page };
         Some((page, dismissed))
     }
 
@@ -91,7 +91,7 @@ impl JfClient {
 
     fn next_up_under(&self, parent: Option<&str>, start: i64, size: i64) -> Option<MediaContainer> {
         let start = start.max(0);
-        let (page, dismissed) = self.next_up_read(parent, if size > 0 { start + size } else { 0 }, true)?;
+        let (page, dismissed) = self.next_up_read(parent, (size > 0).then_some(start + size), true)?;
         Some(cut_next_up(translate::container(&page, &self.ctx(parent)), &dismissed, start, size))
     }
 

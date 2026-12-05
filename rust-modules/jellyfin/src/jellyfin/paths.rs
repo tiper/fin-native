@@ -202,6 +202,14 @@ pub fn remote_subtitle(item_id: &str, subtitle_id: &str) -> String {
     format!("/Items/{}/RemoteSearch/Subtitles/{}", enc(item_id), enc(subtitle_id))
 }
 
+/// The ids of the whole of [`next_up`]: no fields, images or user data.
+pub fn next_up_ids(user_id: &str) -> String {
+    format!(
+        "/Shows/NextUp?userId={}&enableTotalRecordCount=false&disableFirstEpisode=false&enableResumable=false&enableImages=false&enableUserData=false",
+        enc(user_id)
+    )
+}
+
 /// Next Up: the next unwatched episode of each show in progress, `limit` of them (0: all);
 /// `total` as for [`resume`].
 pub fn next_up(user_id: &str, parent_id: Option<&str>, start: i64, limit: i64, total: bool) -> String {
