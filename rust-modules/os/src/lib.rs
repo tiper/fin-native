@@ -7,8 +7,8 @@
 //! (`webos`) and the LS2 key stores (`keymanager`) are not here: they are the webOS platform
 //! crate's (`plx_platform_webos`, W7b of `docs/platform-ports.md`), which fills `tv` at boot.
 //!
-//! The crate owns its build script: it generates the `i18n::msg` catalog and the `Preference`/`Language` enums from `locales/` and
-//! `locales/languages.json`, and the
+//! The crate owns its build script: it generates the `i18n::msg` catalog and the `Preference`/`Language` enums from `locales/` (with a brand overlay
+//! laid over it when `locales-finnative/` exists) and `locales/languages.json`, and the
 //! install-identity `Flavor` enum `storage::state` includes (the storage helper includes the same
 //! file, through the same generator). The application's version string is NOT known here; the
 //! application hands it to `storage::diagnostics::start`.
