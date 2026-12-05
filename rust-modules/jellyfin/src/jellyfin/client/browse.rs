@@ -48,13 +48,27 @@ impl JfClient {
     /// Both lists of the deck, `depth` items deep. The deck's total is its own length, so the server
     /// counts neither list; the dismissed episodes are read beside Continue Watching, for a first Home.
     fn read_deck(&self, depth: i64) -> Option<Arc<DeckRead>> {
-        let next_up = paths::next_up(self.user_id(), None, 0, depth + super::items::DISMISSED_MAX as i64, false);
-        let (resume, rest) = both(
+        let (resume, next) = both(
             || self.get(&paths::resume(self.user_id(), None, 0, depth, false)),
-            || both(|| self.get(&next_up), || self.dismissed_next_up()),
+            || self.next_up_read(None, Some(depth), false),
         );
-        let (next_up, dismissed) = rest?;
-        Some(Arc::new(DeckRead { depth, resume: resume?, next_up: next_up.unwrap_or_default(), dismissed: dismissed.unwrap_or_default() }))
+        let (next_up, dismissed) = next?.unwrap_or_default();
+        Some(Arc::new(DeckRead { depth, resume: resume?, next_up, dismissed }))
+    }
+
+    /// Next Up from the top, deep enough that `want` episodes (`None`: all) are left once the
+    /// dismissed ones are, and the dismissed ones. The list is read beside the dismissed episodes, as
+    /// deep as the dismissed list last read asks; only a list that has grown since, over a read that
+    /// did not reach Next Up's end, is read again.
+    fn next_up_read(&self, parent: Option<&str>, want: Option<i64>, counted: bool) -> Option<(QueryResult<BaseItemDto>, Vec<String>)> {
+        let read = |limit: i64| self.get::<QueryResult<BaseItemDto>>(&paths::next_up(self.user_id(), parent, 0, limit, counted));
+        let known = self.dismissed_known();
+        let limit = want.map_or(0, |w| w + known as i64);
+        let (page, dismissed) = both(|| read(limit), || self.dismissed_next_up());
+        let (page, dismissed) = (page?, dismissed.unwrap_or_default());
+        let short = want.is_some() && page.items.len() as i64 >= limit && dismissed.len() > known;
+        let page = if short { read(limit + (dismissed.len() - known) as i64)? } else { page };
+        Some((page, dismissed))
     }
 
     /// Continue Watching (`Client::continue_watching_page`).
@@ -63,10 +77,9 @@ impl JfClient {
     }
 
     /// Next Up across every show, without the episodes the user dismissed
-    /// ([`Self::leave_continue_watching`]); the list is read beside the page, so it costs no wait.
-    /// The server pages the list WITH the dismissed episodes, so the read starts at the top and
-    /// reaches as far past the window as there can be dismissed episodes, and the window, its
-    /// offset and the total are cut from what is left.
+    /// ([`Self::leave_continue_watching`]), read from the top past the window ([`Self::next_up_read`]):
+    /// the server pages the list WITH the dismissed episodes, so the window, its offset and the total
+    /// are cut from what is left.
     pub fn next_up(&self, start: i64, size: i64) -> Option<MediaContainer> {
         self.next_up_under(None, start, size)
     }
@@ -78,10 +91,8 @@ impl JfClient {
 
     fn next_up_under(&self, parent: Option<&str>, start: i64, size: i64) -> Option<MediaContainer> {
         let start = start.max(0);
-        let reach = if size > 0 { start + size + super::items::DISMISSED_MAX as i64 } else { size };
-        let path = paths::next_up(self.user_id(), parent, 0, reach, true);
-        let (page, dismissed) = both(|| self.listing(&path, parent), || self.dismissed_next_up());
-        Some(cut_next_up(page?, &dismissed.unwrap_or_default(), start, size))
+        let (page, dismissed) = self.next_up_read(parent, (size > 0).then_some(start + size), true)?;
+        Some(cut_next_up(translate::container(&page, &self.ctx(parent)), &dismissed, start, size))
     }
 
     /// The movies, shows and episodes the user marked as favourites, by name.
@@ -388,6 +399,8 @@ impl JfClient {
 fn cut_next_up(mut page: MediaContainer, dismissed: &[String], start: i64, size: i64) -> MediaContainer {
     let listed = page.metadata.len();
     page.metadata.retain(|m| !dismissed.contains(&m.rating_key));
+    // Only the dismissed episodes read are known to be in Next Up: one played since it was
+    // dismissed has left it, so counting the others could hide its last episodes.
     page.total_size = (page.total_size - (listed - page.metadata.len()) as i64).max(page.metadata.len() as i64);
     page.metadata = page.metadata.into_iter().skip(start as usize).take(if size > 0 { size as usize } else { usize::MAX }).collect();
     page.size = page.metadata.len() as i64;

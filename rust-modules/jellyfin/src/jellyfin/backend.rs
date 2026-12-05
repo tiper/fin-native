@@ -295,7 +295,7 @@ impl JfBackend {
 /// A client for the saved sign-in (see [`JfBackend::client`]). Section keys are not listed here:
 /// Home's first requests list them anyway, and a page that needs one first lists them itself.
 fn resume(saved: &plx_plex::plex::session::Session, token: &str) -> Option<JfClient> {
-    let mut c = saved_client(saved);
+    let mut c = curl_client(&saved_base(&saved.server), &saved.client_id);
     if let Some(user) = saved_user(&saved.server, token) {
         c.resume_saved(user);
         return Some(c);
@@ -522,11 +522,6 @@ pub fn base_of(ext: &plx_plex::plex::session::OpaqueExtensions, origin: &Origin)
         Some(base) if !base.is_empty() => base.to_string(),
         _ => origin.base(),
     }
-}
-
-/// A client for the saved session's server, with no user yet.
-fn saved_client(saved: &plx_plex::plex::session::Session) -> JfClient {
-    curl_client(&saved_base(&saved.server), &saved.client_id)
 }
 
 /// How the next sign-in reaches its user: Quick Connect, or a username and password.
@@ -1003,7 +998,7 @@ impl Backend for Shared {
         if saved.pms_token().is_empty() {
             return String::new();
         }
-        saved_client(&saved).image_path(src_path, w, h)
+        super::client::image_path(&super::client::normalize_base(&saved_base(&saved.server)), src_path, w, h)
     }
     fn art_outlives_grant(&self, path: &str) -> bool {
         // A TMDB poster carries no credential either.
@@ -1033,7 +1028,7 @@ impl Backend for Shared {
         let verdict = if forced {
             None
         } else {
-            c.playback_info(rating_key, source.as_deref(), (audio > 0).then_some(audio), (subtitle > 0).then_some(subtitle), &profile)
+            c.playback_info(rating_key, source.as_deref(), translate::stream_index(audio), translate::stream_index(subtitle), &profile)
         };
         if let Some(v) = &verdict {
             plx_base::eventlog::log(&format!(
@@ -1157,8 +1152,8 @@ impl Backend for Shared {
                 TimelineState::Stopped => PlayState::Stopped,
             },
             position_ms: r.time_ms,
-            audio_index: r.audio_stream_id,
-            subtitle_index: r.subtitle_stream_id,
+            audio_index: translate::stream_index(r.audio_stream_id),
+            subtitle_index: translate::stream_index(r.subtitle_stream_id),
         })
     }
 
@@ -1444,7 +1439,7 @@ mod resume_tests {
         client.resume_saved(user());
         let backend = Arc::new(JfBackend::default());
         backend.set_client(Some(client));
-        let report = |state| PlaybackReport { item_id: "film", play_session_id: "play1", state, position_ms: 0, audio_index: 0, subtitle_index: 0 };
+        let report = |state| PlaybackReport { item_id: "film", play_session_id: "play1", state, position_ms: 0, audio_index: None, subtitle_index: None };
         let playing = backend.installed().expect("signed in");
         assert!(playing.report(&report(PlayState::Playing)));
 

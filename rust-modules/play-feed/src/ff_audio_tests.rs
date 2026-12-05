@@ -11,7 +11,7 @@
 //! frame per frame. Like the other FFmpeg tests it is `#[ignore]`d in the plain suite and skips,
 //! loudly, without the command line tools; `make check-ffmpeg` runs it.
 
-use super::{ac3_pts_ns, app_decodes_with, converted_declaration_mismatch, fed_natively, Ac3Target, AudioConverter, SampleQueue};
+use super::{ac3_pts_ns, app_decodes_with, clock_drift_ns, converted_declaration_mismatch, fed_natively, Ac3Target, AudioConverter, SampleQueue};
 use super::*;
 
 /// "Convert audio: On the TV": a Load that declared the AC3 the app encodes
@@ -86,6 +86,15 @@ fn the_frame_clock_is_the_anchor_plus_the_samples_encoded() {
     assert_eq!(ac3_pts_ns(5_000_000_000, 1536, 48_000), 5_032_000_000);
     assert_eq!(ac3_pts_ns(0, 1536, 44_100), 34_829_931);
     assert_eq!(ac3_pts_ns(7, 1536, 0), 7, "a rate of 0 cannot place anything");
+}
+
+/// How far a frame sits from the clock: after 1536 samples at 48 kHz the next one is due at
+/// 32 ms; a frame there is on it, one 500 ms later is that far late, one earlier is negative.
+#[test]
+fn a_frame_off_the_clock_is_measured_from_the_samples_placed() {
+    assert_eq!(clock_drift_ns(1_000_000_000, 1536, 48_000, 1_032_000_000), 0);
+    assert_eq!(clock_drift_ns(1_000_000_000, 1536, 48_000, 1_532_000_000), 500_000_000);
+    assert_eq!(clock_drift_ns(1_000_000_000, 1536, 48_000, 1_022_000_000), -10_000_000);
 }
 
 /// A multichannel FLAC under "Convert audio: on the TV" is declared AC3, so the PCM decoder must not
@@ -309,5 +318,53 @@ fn a_reset_reanchors_the_clock_on_the_next_frame() {
         let first = after.first().expect("frames after the seek").0;
         assert!((3_900_000_000..=4_100_000_000).contains(&first), "the first frame after the seek is at {first} ns");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A gap in the source (packets the decoder never sees: a hole in the file's timestamps, a packet
+/// it refused) re-anchors the clock on the frame after it, so the AC3 lands where the source does
+/// instead of running early by the gap for the rest of the play.
+#[test]
+#[ignore = "requires the bundled host FFmpeg and the ffmpeg command line; run make check-ffmpeg"]
+fn a_gap_in_the_source_reanchors_the_clock() {
+    if !tool_present("ffmpeg") {
+        eprintln!("SKIP: no ffmpeg command line tool to write the fixture with");
+        return;
+    }
+    let _g = plx_base::testlock::serial();
+    let _ffmpeg = plx_media_codecs::host_test_support::bind_host_ffmpeg();
+    let dir = std::env::temp_dir().join(format!("plx-audio-gap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = write_fixture(&dir, "flac", 48_000, 2, 6);
+    let (gap_from, gap_to) = (2_000_000_000, 2_500_000_000);
+    let (frames, resumed) = unsafe {
+        let c = CString::new(path.to_str().unwrap()).unwrap();
+        let mut fmt = std::ptr::null_mut();
+        assert!(avformat_open_input(&mut fmt, c.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut()) >= 0);
+        assert!(avformat_find_stream_info(fmt, std::ptr::null_mut()) >= 0);
+        let st = *(*fmt).streams;
+        let tb = stream_time_base(st);
+        let mut conv = AudioConverter::open(stream_codecpar(st), tb).unwrap();
+        let pkt = av_packet_alloc();
+        let (mut out, mut resumed) = (Vec::new(), None);
+        while av_read_frame(fmt, pkt) >= 0 {
+            let at = av_rescale_q((*pkt).pts, tb, NS_TB);
+            if !(gap_from..gap_to).contains(&at) {
+                resumed = resumed.or((at >= gap_to).then_some(at));
+                out.extend(conv.decode(pkt));
+            }
+            av_packet_unref(pkt);
+        }
+        av_packet_free(&mut { pkt });
+        avformat_close_input(&mut fmt);
+        (out, resumed.expect("packets after the gap"))
+    };
+    let per_frame_ns = 1536 * 1_000_000_000 / 48_000;
+    let jump = frames.windows(2).position(|w| w[1].0 - w[0].0 != per_frame_ns).expect("a jump at the gap");
+    let (before, after) = (frames[jump].0, frames[jump + 1].0);
+    assert!(before < gap_from && after == resumed, "the frames around the gap are at {before} and {after} ns, the source resumes at {resumed}");
+    assert!(frames[jump + 1..].windows(2).all(|w| w[1].0 - w[0].0 == per_frame_ns), "one clock after the gap");
+    let last = frames.last().unwrap().0;
+    assert!(last > 6_000_000_000 - 2 * per_frame_ns, "the last frame is at {last} ns, where the source ends");
     let _ = std::fs::remove_dir_all(&dir);
 }
