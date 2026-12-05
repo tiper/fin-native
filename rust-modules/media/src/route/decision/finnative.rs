@@ -134,7 +134,7 @@ pub(super) fn side_reader_refusal(ps: &PlaybackSession) -> Option<String> {
     } else if !original_remux_shape(ps) {
         return Some(format!(
             "not an Original remux: quality {:?}, candidate {}, ceiling {:?}, delivery {:?}, video copied {}",
-            applied_quality(),
+            quality(),
             ps.auto_original.is_some(),
             ps.cur_contract.ceiling,
             cur_delivery(ps),
