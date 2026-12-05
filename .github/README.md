@@ -133,8 +133,8 @@ FinNative installs **beside** Płyń and never over it:
 | Server | Plex | Jellyfin |
 
 Płyń's name and artwork are reserved by its author (see [`TRADEMARKS.md`](../TRADEMARKS.md)), so
-FinNative carries its own. The name Płyń (spelled "Plyn" in most languages, as in Płyń's own app) appears in this app only to credit the
-work it is built on.
+FinNative carries its own. The name Płyń (spelled "Plyn" in most languages) appears in this app only to credit the work it is built
+on.
 
 ## Privacy
 

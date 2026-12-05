@@ -1,6 +1,6 @@
 # Contributing
 
-FinNative is a Jellyfin client built on [Płyń (formerly PlxNative)](https://github.com/plyn-tv/plyn).
+FinNative is a Jellyfin client built on [Płyń](https://github.com/plyn-tv/plyn).
 Contributions to FinNative go here, to <https://github.com/tiper/fin-native>. A change that is not
 about Jellyfin (the player, the interface, the TV integration) belongs in Płyń itself: open it
 there, and FinNative picks it up when it next merges Płyń.

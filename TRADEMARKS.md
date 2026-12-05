@@ -28,7 +28,7 @@ comes from use in commerce rather than from authorship.
 ## FinNative
 
 This repository is **FinNative**, a modified version of Płyń (formerly PlxNative) that talks to Jellyfin servers.
-Following the reservation above, it does not use the Płyń or PlxNative names or the PLX artwork as its
+Following the reservation above, it does not use the Płyń name (or its former one, PlxNative) or the PLX artwork as its
 identity: it is named FinNative, installs under its own app id (`io.github.tiper.finnative`), and
 the files listed above have been replaced with its own placeholder artwork. The names "Płyń" and "PlxNative"
 and Gleb Linnik's name appear only to credit the work FinNative is built on. FinNative is not

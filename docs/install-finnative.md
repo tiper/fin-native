@@ -1,6 +1,6 @@
 # Install FinNative on an LG webOS TV
 
-FinNative is an unofficial, open-source Jellyfin app for LG webOS TVs, built on Płyń (formerly PlxNative). It is not in the LG Content Store, but you can install it on a regular LG webOS TV using LG's Developer Mode and a computer. **No root is required.** If something goes wrong, see [troubleshooting](troubleshooting-finnative.md).
+FinNative is an unofficial, open-source Jellyfin app for LG webOS TVs, built on Płyń. It is not in the LG Content Store, but you can install it on a regular LG webOS TV using LG's Developer Mode and a computer. **No root is required.** If something goes wrong, see [troubleshooting](troubleshooting-finnative.md).
 
 ## Before you start
 

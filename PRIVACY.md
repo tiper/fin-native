@@ -67,7 +67,7 @@ Electronics Inc.
 
 ## Appendix: the reporting code FinNative inherits from PlxNative
 
-FinNative is built on Płyń (formerly PlxNative), whose code can send optional crash reports and product analytics,
+FinNative is built on Płyń, whose code can send optional crash reports and product analytics,
 but only from a build that carries a Sentry DSN and a PostHog key. **Builds made from this
 repository carry neither**, so FinNative never asks about reports and none of what follows happens
 in them. The text below is PlxNative's own policy, kept because it is the exact account of what

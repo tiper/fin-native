@@ -3,7 +3,7 @@
 ## FinNative: read this first
 
 This repository is **FinNative**, a native Jellyfin client for LG webOS televisions built on
-PlxNative, now renamed Płyń (upstream: `plyn-tv/plyn`, formerly `GLinnik21/plx-native`). Everything after this section is PlxNative's own
+Płyń, formerly PlxNative (upstream: `plyn-tv/plyn`). Everything after this section is PlxNative's own
 guidance and still applies, with the differences below; where they disagree, this section wins.
 
 - **What is FinNative's.** The Jellyfin layer is the `plx_jellyfin` crate (`rust-modules/jellyfin`):
