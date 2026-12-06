@@ -120,7 +120,6 @@ impl Link {
 
     /// Build a Companion `playMedia` launch link. When `preflight` is `Some(target)`, enforces
     /// `server.as_deref() == Some(target.machine_id.as_str())`, TLS origin, and `transient-` token.
-    #[allow(dead_code)]
     pub(crate) fn for_companion_play(
         server: Option<String>,
         rk: String,
@@ -149,6 +148,23 @@ impl Link {
             play_queue_id,
             preflight,
             dismiss_non_consent_modals,
+            from_companion: true,
+        })
+    }
+
+    /// Build a Companion `mirror/details` launch link (`Action::Open`). Rejects empty `rk` or `Some("")` server.
+    pub(crate) fn for_companion_open(server: Option<String>, rk: String) -> Option<Self> {
+        if rk.is_empty() || server.as_deref().is_some_and(str::is_empty) {
+            return None;
+        }
+        Some(Self {
+            server,
+            rk,
+            action: Action::Open,
+            offset_ns: None,
+            play_queue_id: None,
+            preflight: None,
+            dismiss_non_consent_modals: true,
             from_companion: true,
         })
     }
@@ -595,6 +611,17 @@ impl DeepLink {
         out
     }
 
+    /// Cancel any pending or leaving Companion-originated link without disturbing launcher links.
+    pub(crate) fn cancel_companion(&mut self) {
+        let is_companion = match &self.state {
+            LinkState::Waiting { link, .. } | LinkState::Leaving { link, .. } => link.from_companion,
+            LinkState::Idle => false,
+        };
+        if is_companion {
+            self.state = LinkState::Idle;
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn leaving_for_test(link: Link, leave_deadline: u32) -> Self {
         DeepLink {
@@ -837,15 +864,18 @@ pub(crate) fn perform_with_driver(
                 sid
             }
         };
-        *menu_play_await = Some(super::input::MenuPlayAwait::for_external_launch(
-            sid,
-            arm.rk,
-            arm.open,
-            arm.offset_ns,
-            arm.play_queue_id,
-            arm.from_companion,
-            now,
-        ));
+        *menu_play_await = Some(
+            super::input::MenuPlayAwait::for_external_launch(
+                sid,
+                arm.rk,
+                arm.open,
+                arm.offset_ns,
+                arm.play_queue_id,
+                arm.from_companion,
+                now,
+            )
+            .with_companion(arm.from_companion),
+        );
     }
 }
 
@@ -1472,5 +1502,74 @@ mod tests {
         e.dismissible_surfaces.clear();
         let out = dl.step(LinkEvent::Frame, &e);
         assert!(matches!(out.arm, Some(LinkArm { target: ArmTarget::Server(_), ref rk, .. }) if rk == "7"));
+    }
+
+    #[test]
+    fn for_companion_open_validates_and_arms_open_with_modal_dismiss() {
+        assert!(Link::for_companion_open(Some("abc".into()), String::new()).is_none());
+        assert!(Link::for_companion_open(Some(String::new()), "7".into()).is_none());
+
+        let link_no_srv = Link::for_companion_open(None, "7".into()).unwrap();
+        assert_eq!(link_no_srv.action, Action::Open);
+        assert!(link_no_srv.dismiss_non_consent_modals);
+        assert!(link_no_srv.from_companion);
+        assert_eq!(link_no_srv.offset_ns, None);
+        assert_eq!(link_no_srv.play_queue_id, None);
+        assert_eq!(link_no_srv.preflight, None);
+
+        let link = Link::for_companion_open(Some("abc".into()), "42".into()).unwrap();
+        let mut dl = DeepLink::default();
+        let modal_id = plx_machine::machine::EntryId(9);
+        let mut e = env(&KNOWN);
+        e.surface_up = true;
+        e.dismissible_surfaces = vec![modal_id];
+
+        let out = dl.step(LinkEvent::Arrived(Parsed::Link(link)), &e);
+        assert!(out.arm.is_none());
+        assert_eq!(
+            fx_names(&out.fx),
+            ["log:deeplink: Open rk=42 server=named".into(), format!("dismiss:{modal_id:?}")],
+        );
+
+        e.surface_up = false;
+        e.dismissible_surfaces.clear();
+        let landed = dl.step(LinkEvent::Frame, &e);
+        assert!(matches!(
+            landed.arm,
+            Some(LinkArm { target: ArmTarget::Server(_), ref rk, open: true, from_companion: true, .. }) if rk == "42"
+        ));
+        assert!(dl.is_idle());
+    }
+
+    #[test]
+    fn cancel_companion_clears_companion_waiting_and_leaving_but_keeps_launcher_links() {
+        // Companion Waiting -> cancelled to Idle.
+        let comp = Link::for_companion_open(Some("abc".into()), "11".into()).unwrap();
+        let mut dl_wait = DeepLink::waiting_for_test(comp.clone(), None, false);
+        assert!(!dl_wait.is_idle());
+        dl_wait.cancel_companion();
+        assert!(dl_wait.is_idle());
+
+        // Companion Leaving -> cancelled to Idle.
+        let mut dl_leave = DeepLink::leaving_for_test(comp, 1_000 + LEAVE_WAIT_MS);
+        assert!(dl_leave.is_leaving());
+        dl_leave.cancel_companion();
+        assert!(dl_leave.is_idle());
+
+        // Launcher Waiting and Leaving -> untouched.
+        let launcher = Link::simple(Some("abc".into()), "22".into(), Action::Play);
+        let mut dl_l_wait = DeepLink::waiting_for_test(launcher.clone(), None, false);
+        dl_l_wait.cancel_companion();
+        assert!(!dl_l_wait.is_idle());
+
+        let mut dl_l_leave = DeepLink::leaving_for_test(launcher, 1_000 + LEAVE_WAIT_MS);
+        dl_l_leave.cancel_companion();
+        assert!(dl_l_leave.is_leaving());
+        assert_eq!(dl_l_leave.leaving_rk(), Some("22"));
+
+        // Idle -> no-op.
+        let mut dl_idle = DeepLink::default();
+        dl_idle.cancel_companion();
+        assert!(dl_idle.is_idle());
     }
 }

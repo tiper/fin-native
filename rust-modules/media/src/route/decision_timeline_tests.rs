@@ -2120,9 +2120,11 @@ fn apply_refreshed_queue_updates_version_and_up_next_and_refuses_mismatch() {
     ];
     ps.queue = initial.clone();
 
-    assert!(!apply_refreshed_queue(&mut ps, "99", 4, initial.clone()));
+    assert!(!apply_refreshed_queue(&mut ps, sid, "99", 4, initial.clone()));
+    assert!(!apply_refreshed_queue(&mut ps, ServerId::from_raw(2), "88", 4, initial.clone()));
     assert!(!apply_refreshed_queue(
         &mut ps,
+        sid,
         "88",
         4,
         vec![plx_plex::plex::QueueRow { item_id: 7001, sid, rk: "101".into(), kind: "episode".into(), ..Default::default() }],
@@ -2130,6 +2132,7 @@ fn apply_refreshed_queue_updates_version_and_up_next_and_refuses_mismatch() {
     assert!(
         !apply_refreshed_queue(
             &mut ps,
+            sid,
             "88",
             4,
             vec![plx_plex::plex::QueueRow { item_id: 9999, sid, rk: "102".into(), kind: "episode".into(), ..Default::default() }],
@@ -2143,7 +2146,7 @@ fn apply_refreshed_queue_updates_version_and_up_next_and_refuses_mismatch() {
         plx_plex::plex::QueueRow { item_id: 7002, sid, rk: "102".into(), kind: "episode".into(), ..Default::default() },
         plx_plex::plex::QueueRow { item_id: 7003, sid, rk: "103".into(), kind: "episode".into(), ..Default::default() },
     ];
-    assert!(apply_refreshed_queue(&mut ps, "88", 4, updated.clone()));
+    assert!(apply_refreshed_queue(&mut ps, sid, "88", 4, updated.clone()));
     assert_eq!(ps.pq_version, 4);
     assert_eq!(ps.queue.len(), 3);
     assert_eq!(up_next(&ps).map(|u| u.rk.as_str()), Some("103"));
@@ -2152,8 +2155,8 @@ fn apply_refreshed_queue_updates_version_and_up_next_and_refuses_mismatch() {
     let stale = vec![
         plx_plex::plex::QueueRow { item_id: 7002, sid, rk: "102".into(), kind: "episode".into(), ..Default::default() },
     ];
-    assert!(!apply_refreshed_queue(&mut ps, "88", 3, stale.clone()));
-    assert!(!apply_refreshed_queue(&mut ps, "88", 0, stale));
+    assert!(!apply_refreshed_queue(&mut ps, sid, "88", 3, stale.clone()));
+    assert!(!apply_refreshed_queue(&mut ps, sid, "88", 0, stale));
     assert_eq!((ps.pq_version, ps.queue.len()), (4, 3));
     assert_eq!(up_next(&ps).map(|u| u.rk.as_str()), Some("103"));
 
@@ -2161,7 +2164,7 @@ fn apply_refreshed_queue_updates_version_and_up_next_and_refuses_mismatch() {
         plx_plex::plex::QueueRow { item_id: 7002, sid, rk: "102".into(), kind: "episode".into(), ..Default::default() },
         plx_plex::plex::QueueRow { item_id: 7004, sid, rk: "104".into(), kind: "episode".into(), ..Default::default() },
     ];
-    assert!(apply_refreshed_queue(&mut ps, "88", 4, reordered_same_version));
+    assert!(apply_refreshed_queue(&mut ps, sid, "88", 4, reordered_same_version));
     assert_eq!(ps.pq_version, 4);
     assert_eq!(up_next(&ps).map(|u| u.rk.as_str()), Some("104"));
 }

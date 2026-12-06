@@ -120,6 +120,7 @@ impl SubscriberBook {
         }
     }
 
+    #[allow(dead_code)]
     fn len(&self) -> usize {
         self.entries.len()
     }
@@ -258,6 +259,7 @@ impl WaiterBook {
         }
     }
 
+    #[allow(dead_code)]
     fn len(&self) -> usize {
         self.entries.len()
     }
@@ -379,6 +381,7 @@ pub(crate) enum CompanionEvent {
     /// TCP connection closed while a `wait=1` poll was parked.
     HttpWaiterClosed { conn_id: u64 },
     /// Incoming PMS `/player/proxy/poll` or PubSub XML command envelope (PR 5).
+    #[allow(dead_code)]
     ProxyEnvelope { now_ms: u64, xml_bytes: Vec<u8> },
     /// Monotonic wake timer expired (`next_wake_ms()`).
     Wake { now_ms: u64 },
@@ -583,6 +586,7 @@ impl CompanionMachine {
         self.transition(event, fx);
     }
 
+    #[allow(dead_code)]
     pub(crate) fn state(&self) -> State {
         self.state
     }
@@ -591,22 +595,27 @@ impl CompanionMachine {
         self.state == State::Active
     }
 
+    #[allow(dead_code)]
     pub(crate) fn http_port(&self) -> u16 {
         self.bound_port
     }
 
+    #[allow(dead_code)]
     pub(crate) fn active_waiter_count(&self) -> usize {
         self.waiters.len()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn subscriber_count(&self) -> usize {
         self.subscribers.len()
     }
 
+    #[allow(dead_code)]
     pub(crate) fn controller_command_id(&self, client_id: &str) -> Option<i64> {
         self.controllers.command_id(client_id)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn timeline_rev(&self) -> u64 {
         self.timeline_rev
     }

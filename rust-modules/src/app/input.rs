@@ -390,6 +390,7 @@ pub(crate) struct MenuPlayAwait {
     /// Stay on Home without opening Detail when a loaded item has nothing playable (Companion
     /// `playMedia`), whereas ordinary launcher `for_link` keeps the `open_detail` fallback.
     suppress_unplayable_detail: bool,
+    from_companion: bool,
     #[cfg(feature = "devtriggers")]
     api: bool,
 }
@@ -416,6 +417,7 @@ impl MenuPlayAwait {
             sid, expect, season_index, hud_ms, deadline: now.wrapping_add(12_000), phase: MenuPlayPhase::Detail,
             open: false, stay_on_miss: false, offset_ns: None, play_queue_id: None,
             suppress_unplayable_detail: false,
+            from_companion: false,
             #[cfg(feature = "devtriggers")]
             api: false,
         }
@@ -447,6 +449,15 @@ impl MenuPlayAwait {
             suppress_unplayable_detail,
             ..Self::new(sid, rk, None, plx_screens::player::input::HUD_LINGER_MS, now)
         }
+    }
+
+    pub(crate) fn with_companion(mut self, from_companion: bool) -> Self {
+        self.from_companion = from_companion;
+        self
+    }
+
+    pub(crate) fn is_companion(&self) -> bool {
+        self.from_companion
     }
 
     #[cfg(feature = "devtriggers")]
@@ -598,6 +609,7 @@ fn collection_content_arg(mm: &plx_data::pms::PmsMovie) -> plx_screens::registry
 /// from (right beside `plx_data::stores::metadata::pump_detail()`): a landing must never depend on
 /// which screen is mounted, since the press that started the wait may have come from Home while a
 /// different page is up by the time it settles.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn menu_play_tick(
     ps: &mut plx_media::route::PlaybackSession,
@@ -607,9 +619,24 @@ pub(crate) unsafe fn menu_play_tick(
     menu_play_await: &mut Option<MenuPlayAwait>,
     now: u32,
 ) {
+    let mut ignored = None;
+    menu_play_tick_with(ps, pa, pages, bridge, menu_play_await, &mut ignored, now);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn menu_play_tick_with(
+    ps: &mut plx_media::route::PlaybackSession,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    bridge: &mut super::bridge::Bridge,
+    menu_play_await: &mut Option<MenuPlayAwait>,
+    companion_resolve_gen: &mut Option<u32>,
+    now: u32,
+) {
     let Some(wait) = menu_play_await.clone() else {
         return;
     };
+    let is_companion = wait.is_companion();
     let MenuPlayAwait {
         sid,
         ref expect,
@@ -682,6 +709,8 @@ pub(crate) unsafe fn menu_play_tick(
         }
         *menu_play_await = None;
         play_loaded_hero(ps, pa, pages, bridge, sid, expect, hud_ms, suppress_unplayable_detail, offset_ns, play_queue_id);
+        *companion_resolve_gen = (is_companion && plx_media::route::play_pending())
+            .then(plx_media::route::resolve_gen);
         return;
     }
     let landed = bridge.metadata_view().current()
@@ -746,6 +775,8 @@ pub(crate) unsafe fn menu_play_tick(
     }
     *menu_play_await = None;
     play_loaded_hero(ps, pa, pages, bridge, sid, expect, hud_ms, suppress_unplayable_detail, offset_ns, play_queue_id);
+    *companion_resolve_gen = (is_companion && plx_media::route::play_pending())
+        .then(plx_media::route::resolve_gen);
 }
 
 /// **The play door of a [`MenuPlayAwait`]:** the landing may play only through the one door every
@@ -1083,6 +1114,24 @@ mod external_launch_await_tests {
 
         bridge.metadata_mut().run(MetadataCmd::Clear);
         plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn with_companion_tracks_companion_provenance() {
+        let plain = MenuPlayAwait::for_external_launch(
+            plx_plex::plex::ServerId::UNSET,
+            "10".into(),
+            false,
+            None,
+            None,
+            false,
+            0,
+        );
+        assert!(!plain.is_companion());
+
+        let comp = plain.with_companion(true);
+        assert!(comp.is_companion());
+        assert!(!comp.with_companion(false).is_companion());
     }
 }
 

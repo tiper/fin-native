@@ -42,6 +42,7 @@ mod app {
         pub mod consent { pub struct ConsentAdapter; }
         pub mod stores { pub struct StoreRunner; }
         pub mod huds { pub struct HudDriver; }
+        pub mod companion { pub struct CompanionOwner; }
     }
     pub mod watch_party { pub struct WatchParty; }
     pub mod bridge {

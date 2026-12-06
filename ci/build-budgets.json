@@ -6,10 +6,10 @@
       "what": "Size in bytes of the STRIPPED ARM plxnative binary that `make ipk FLAVOR=debug` stages into the package (ipkroot/data/usr/palm/applications/<appid>/plxnative), as the CI cross-build job builds it: `make ipk FLAVOR=debug` with RELEASE unset, so the Makefile's dev feature set (both playback backends plus devtools, devtriggers and threadcheck), the fat-LTO `release` cargo profile (CI selects it by itself) and a stripped binary. The shipped RELEASE=1 binary is built with the shipping feature set (no devtools, devtriggers or threadcheck) and is smaller; this is the number CI can measure on every PR.",
       "unit": "bytes",
       "mode": "fail",
-      "limit": 21500000,
-      "measured": 21050816,
-      "measured_on": "2026-12-03",
-      "headroom": "2.1% (raised to 21,500,000 on 2026-12-03 for #1640, the Watch Party runtime, which links plx_owp, the WebSocket transport and connect_only into the application for the first time; `measured` is #1640's CI cross-build at 4183cb4ea, 21,050,816, against main's 20,669,888 at f1fdf6bc6; the previous 21,000,000 limit was the owner's of 2026-11-26 for #1571)"
+      "limit": 21750000,
+      "measured": 21505568,
+      "measured_on": "2026-12-06",
+      "headroom": "1.1% (raised from 21,500,000 to 21,750,000 on 2026-12-06 for PR #1699 / Plex Companion LAN runtime after PRs 1–4 added the HTTP/GDM/XML protocol codec, CompanionMachine, non-blocking poll() HTTP listener, UDP GDM responder, LAN subscriber poster, playQueue adoption/refresh, ephemeral TLS guest slots, and RemoteControl UI/runtime integration; measured is PR #1699's stripped debug IPK plxnative at 2c9a2461c, 21,505,568 bytes, +454,752 bytes vs #1640's 21,050,816 baseline; RELEASE=1 shipping binary omits devtriggers/devtools/threadcheck)"
     },
     "packages_default": {
       "what": "Third-party (registry/git) packages the app crate compiles for armv7-unknown-linux-gnueabi with its DEFAULT features: normal + build dependencies, dev-dependencies excluded, workspace members excluded.",

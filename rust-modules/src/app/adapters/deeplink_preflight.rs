@@ -51,9 +51,13 @@ impl DeeplinkPreflightDriver {
 
     /// Queue an external launch link (Companion `playMedia`) to be drained on the next frame
     /// alongside OS launch payloads.
-    #[allow(dead_code)]
     pub(crate) fn enqueue_external_link(&mut self, link: Link) {
         self.external_links.push_back(link);
+    }
+
+    /// Drop queued Companion links while preserving non-companion external/launcher links.
+    pub(crate) fn clear_companion_links(&mut self) {
+        self.external_links.retain(|link| !link.from_companion);
     }
 
     /// Drain all external links queued since the last frame in FIFO order.
@@ -214,6 +218,24 @@ mod tests {
         assert_eq!(drained[0].rk, "10");
         assert_eq!(drained[1].rk, "20");
         assert!(driver.drain_external_links().is_empty());
+    }
+
+    #[test]
+    fn clear_companion_links_drops_only_companion_entries() {
+        let mut driver = DeeplinkPreflightDriver::fixture();
+        driver.enqueue_external_link(Link::simple(Some("s1".into()), "10".into(), Action::Open));
+        driver.enqueue_external_link(
+            Link::for_companion_play(Some("s2".into()), "20".into(), None, None, None, true).unwrap(),
+        );
+        driver.enqueue_external_link(Link::simple(Some("s3".into()), "30".into(), Action::Play));
+        driver.enqueue_external_link(
+            Link::for_companion_open(Some("s4".into()), "40".into()).unwrap(),
+        );
+
+        driver.clear_companion_links();
+        let remaining = driver.drain_external_links();
+        let rks: Vec<&str> = remaining.iter().map(|l| l.rk.as_str()).collect();
+        assert_eq!(rks, vec!["10", "30"]);
     }
 
     #[test]
