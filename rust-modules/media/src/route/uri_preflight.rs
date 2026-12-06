@@ -217,6 +217,10 @@ pub enum UriDecline {
     /// Standard would play the file as Dolby Vision and the TV's own pipeline would show only its base
     /// layer ([`pipeline_carries_dolby_vision`]).
     DolbyVisionBaseLayer,
+    /// The selected audio track is DTS on a webOS 8+ TV whose `tv.model.edidType` lacks `"dts"`
+    /// (`libpf` `GenericPipeline` omits `"dts-support"` on the demuxer) and no `dts_restore` patch
+    /// is installed ([`pipeline_drops_dts`]).
+    PipelineNoDts,
     /// A trailer preview, which the exported window cannot place.
     Preview,
     /// The Part has no known duration or no URL.
@@ -271,6 +275,8 @@ impl UriDecline {
             Self::DolbyVisionOff => "the file has Dolby Vision and the Dolby Vision setting is Off",
             Self::DolbyVisionBaseLayer =>
                 "the TV's own player would show only this file's Dolby Vision base layer; Standard plays it as Dolby Vision",
+            Self::PipelineNoDts =>
+                "the TV's own player disables DTS for this model's EDID profile; Standard tries the stream directly",
             Self::Preview => "a trailer preview",
             Self::NoDurationOrUrl => "no duration or URL for the file",
             Self::NotCertified => "the qualifier did not certify the file",
@@ -297,6 +303,20 @@ pub(crate) fn pipeline_carries_dolby_vision(dovi: plx_data::metadata::Dovi, matr
     !dovi.converts_to_p81() && (!matroska || matroska_dolby_vision)
 }
 
+/// PURE: whether the TV's own player (`libpf` `GenericPipeline`) drops DTS from its container
+/// demuxer on a URI Load: webOS 8+ sets `platformSupportDTS` / `"dts-support"` only when
+/// `tv.model.edidType` contains `"dts"`. A `dts_restore` / `dts_restore_plus` patch rebuilds the
+/// demuxers and leaves `edidType` override opt-in, so restored sets are exempt (#1567, #1064).
+pub(crate) fn pipeline_drops_dts(
+    audio_codec: &str,
+    edid_dts: plx_os::devcaps::edid::EdidDts,
+    dts_restored: bool,
+) -> bool {
+    plx_os::devcaps::audio_codec_id(audio_codec) == "dts"
+        && !dts_restored
+        && edid_dts == plx_os::devcaps::edid::EdidDts::Unsupported
+}
+
 /// URI source facts gathered from the selected PMS Part before Feed picks a sibling or encoder.
 /// The Part URL and stream identifiers are intentionally absent from Debug/log output.
 pub struct OriginalRequest {
@@ -317,6 +337,9 @@ pub struct OriginalRequest {
     /// Standard's frozen decision declares this original as Dolby Vision and the TV's own pipeline
     /// would show only its base layer ([`pipeline_carries_dolby_vision`]).
     pub dolby_vision_base_layer_only: bool,
+    /// Selected audio is DTS and the TV's own URI pipeline disables DTS for this EDID profile without
+    /// a `dts_restore` patch ([`pipeline_drops_dts`]).
+    pub pipeline_drops_dts: bool,
     /// The viewer turned on Settings > Playback > Playback engine (`UriEngine::On`). That choice is
     /// the viewer's own qualification of a URI source for their own playback and nobody else's: a
     /// qualifier answers for it, never without it, and never past [`standard`](Self::standard).
@@ -794,6 +817,8 @@ impl ResolvePort {
             Some(UriDecline::DolbyVisionOff)
         } else if request.dolby_vision_base_layer_only {
             Some(UriDecline::DolbyVisionBaseLayer)
+        } else if request.pipeline_drops_dts {
+            Some(UriDecline::PipelineNoDts)
         } else if request.preview && !evidence.display.preview_rectangle { Some(UriDecline::Preview) }
         else { None }
     }
@@ -1248,7 +1273,7 @@ mod tests {
             source_url: "https://example.invalid/part.mkv".to_owned(), duration_ms: Some(60_000),
             video_codec: "h264".to_owned(), dolby_vision: plx_data::metadata::Dovi::NONE,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
-            dolby_vision_base_layer_only: false, uri_opt_in,
+            dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in,
             standard: PLAYS, audio_codec: "aac".to_owned(), audio_ordinal: Some(1), has_multiple_audio_tracks: false, audio_language: String::new(),
             subtitle_source: None, subtitle_streams: SubtitleStreams::default(), subtitle_choice: TrackChoice::Unspecified,
             source_kbps: Some(4000), raster: Some((1280, 720)),
@@ -1428,7 +1453,7 @@ mod tests {
             source_url: "https://example.invalid/part.mkv".to_owned(), duration_ms: Some(60_000),
             video_codec: "hevc".to_owned(), dolby_vision: dovi,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
-            dolby_vision_base_layer_only: false, uri_opt_in: false,
+            dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in: false,
             standard: PLAYS, audio_codec: "ac3".to_owned(), audio_ordinal: Some(0), has_multiple_audio_tracks: false, audio_language: String::new(),
             subtitle_source: None,
             subtitle_streams: SubtitleStreams::default(),
@@ -1511,7 +1536,7 @@ mod tests {
         let p8 = plx_data::metadata::Dovi { present: true, profile: 8, bl_compat: 1,
             ..plx_data::metadata::Dovi::NONE };
         type Tweak = fn(&mut OriginalRequest);
-        let cases: [(&str, &str, Option<UriDecline>, Tweak); 18] = [
+        let cases: [(&str, &str, Option<UriDecline>, Tweak); 19] = [
             ("the control", "known", None, |_| {}),
             ("speed", "refused", Some(UriDecline::Rate),
                 |r| r.requested_rate_permille = plx_playback_contract::RATE_NORMAL + 250),
@@ -1536,6 +1561,10 @@ mod tests {
             ("dolby vision the pipeline shows as its base layer", "refused",
                 Some(UriDecline::DolbyVisionBaseLayer), |r| {
                 r.dolby_vision_base_layer_only = true;
+            }),
+            ("dts disabled by the TV pipeline EDID profile", "refused",
+                Some(UriDecline::PipelineNoDts), |r| {
+                r.pipeline_drops_dts = true;
             }),
             ("preview", "refused", Some(UriDecline::Preview), |r| r.preview = true),
             ("no duration", "unknown", Some(UriDecline::NoDurationOrUrl), |r| r.duration_ms = None),
@@ -1684,6 +1713,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_pipeline_drops_dts_only_when_edid_says_unsupported_and_not_restored() {
+        use plx_os::devcaps::edid::EdidDts;
+        for codec in ["dca", "dts", "DTS"] {
+            assert!(pipeline_drops_dts(codec, EdidDts::Unsupported, false), "{codec}");
+            assert!(!pipeline_drops_dts(codec, EdidDts::Unsupported, true), "restored {codec}");
+            assert!(!pipeline_drops_dts(codec, EdidDts::Supported, false), "supported {codec}");
+            assert!(!pipeline_drops_dts(codec, EdidDts::Unknown, false), "unknown {codec}");
+        }
+        assert!(!pipeline_drops_dts("ac3", EdidDts::Unsupported, false));
+        assert!(!pipeline_drops_dts("", EdidDts::Unsupported, false));
+    }
+
     /// The log phrases are distinct, one line, and carry no parenthesis of their own: the line wraps
     /// the phrase in one.
     #[test]
@@ -1691,7 +1733,7 @@ mod tests {
         use UriDecline::*;
         let all = [NoPort, NotOffered, TrackPickUnresolved, Rate, QualityOrDirectPlay, Relay,
             AutoOnNonLocalLink, AudioEnhancement, SubtitleBurn, ClientSubtitle, SubtitleOff,
-            DolbyVisionOff, DolbyVisionBaseLayer, Preview, NoDurationOrUrl, NotCertified, NotOptedIn, StandardVideo,
+            DolbyVisionOff, DolbyVisionBaseLayer, PipelineNoDts, Preview, NoDurationOrUrl, NotCertified, NotOptedIn, StandardVideo,
             StandardDolbyVision, StandardAudio, StandardContainer, ManyAudioTracksExported,
             CertificateMismatch, SubtitleNotCarried, NoDisplayEvidence];
         let mut seen = std::collections::HashSet::new();

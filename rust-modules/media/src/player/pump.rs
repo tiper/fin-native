@@ -1265,7 +1265,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     }
     // ---------- the Dolby Vision landing guard (#1166): a declared landing the firmware's splitter
     // would skip (the keyframe was held back at the landing) or that no position update follows turns
-    // the declaration off for this play and reloads once. It runs BEFORE the native surround-audio
+    // the declaration off for this play and reloads once. It runs BEFORE the native-audio
     // watchdog below and before the seek stuck-watchdog further down, which yield to a held landing
     // (they could neither retry the reopen nor reload with the node still sent). The order against
     // `native_audio_stall_fired` matters on a tie: a pipeline that took some video and audio in one
@@ -1293,8 +1293,8 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         }
         // The stall is a refusal like `type=18`, and so is its ending: a combination the attempt
         // already lacks (a stored refusal is in `start`) fails the Engine like any refusal the ladder
-        // has no rung for, never a spinner for good. Nothing fed natively (the watchdog needs more
-        // than two channels of it, so only a race gets here) names no audio to confirm, and the
+        // has no rung for, never a spinner for good. Nothing fed natively (`native_audio::fed()`, e.g.
+        // surround Opus or native DTS, so only a race gets here) names no audio to confirm, and the
         // frame goes on.
         if let Some(audio) = native_audio_fact(ps) {
             let why = "it swallowed the feed: no picture";
@@ -4000,6 +4000,257 @@ mod flight_tests {
             crate::player::PlaybackState::Error,
             "a stall of a combination the install already knew left the viewer on {state:?}"
         );
+    }
+
+    /// Scope guard for `native_stall::WATCH` + `native_audio` tests driven through `Rig`: silences the
+    /// host sink's asynchronous position ticker so real elapsed wall time cannot bump `frames` to 1.
+    struct StallWatchGuard;
+
+    impl StallWatchGuard {
+        fn enter() -> Self {
+            plx_play_feed::ffi_host::hush_ticker_for_test(true);
+            *plx_play_feed::native_stall::WATCH.lock().unwrap_or_else(|e| e.into_inner()) =
+                plx_play_feed::native_stall::Watch::new();
+            plx_play_feed::native_audio::reset();
+            StallWatchGuard
+        }
+    }
+
+    impl Drop for StallWatchGuard {
+        fn drop(&mut self) {
+            plx_play_feed::native_audio::reset();
+            *plx_play_feed::native_stall::WATCH.lock().unwrap_or_else(|e| e.into_inner()) =
+                plx_play_feed::native_stall::Watch::new();
+            plx_play_feed::ffi_host::hush_ticker_for_test(false);
+        }
+    }
+
+    fn arm_stalled_native_dts(rig: &mut Rig, channels: u32) {
+        plx_play_feed::native_audio::publish_fed(plx_play_feed::native_audio::Kind::Dts, channels);
+        let epoch = engine_epoch(rig).expect("the rig's Engine");
+        assert!(
+            FEED_SHARED.native_load_returned(epoch),
+            "the Load returned: the watchdog's precondition"
+        );
+        FEED_SHARED.pres_fed.store(0, Relaxed);
+        let mut guard = rig.pa.engine().expect("the rig's Engine");
+        let eng = &mut *guard;
+        eng.prime_play = false;
+        for (queue, es, later) in [
+            (eng.aq_video.as_mut(), 1, [6_000_000_000, 6_100_000_000]),
+            (eng.aq_audio.as_mut(), 2, [5_000_000_000, 5_100_000_000]),
+        ] {
+            let q = &mut **queue.expect("the Engine's AU queues") as *mut plx_play_feed::aq::AuQueue;
+            for pts in [1_000_000_000, later[0], later[1]] {
+                assert_eq!(plx_play_feed::aq::aq_push(q, [0u8; 64].as_ptr(), 64, pts, 1, es), 0);
+            }
+        }
+    }
+
+    fn drive_native_stall(rig: &mut Rig) -> String {
+        plx_base::eventlog::with_private_log(|| {
+            rig.frame();
+            rig.frame();
+            rig.now += plx_play_feed::native_stall::NATIVE_AUDIO_STALL_MS + 100;
+            rig.frame();
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        })
+    }
+
+    /// **Issue #1567 (Auto 5.1 DTS stall)**: when a TV's table announces DTS without a working
+    /// decoder (Realtek `k8lpn2` webOS 10), Starfish accepts initial AUs up to feed-ahead and
+    /// stalls silently at 0 fps. `native_stall` fires after 4 s, converts the audio while keeping
+    /// video copied, and persists `(build, "dts", 6)` so future surround DTS plays convert from frame 0.
+    #[test]
+    fn a_native_dts_stall_converts_the_audio_and_remembers_the_refusal() {
+        let mut rig = Rig::new(40);
+        let _watch = StallWatchGuard::enter();
+        let _set = plx_os::devcaps::firmware_on_this_thread_for_test(
+            "ponytail-paparoa",
+            "10.2.1-5205",
+            (*measured_dts_start()).clone(),
+        );
+        let _session = plx_plex::plex::session::TempSession::new("dts-stall-auto-6ch");
+        rig.flight.begin_attempt(&rig.ps);
+        FlightRig::plan_on(&mut rig.ps, plx_os::devcaps::caps());
+        FlightRig::declare_audio(&mut rig.ps, "dca", 6);
+        let epoch = engine_epoch(&mut rig);
+
+        arm_stalled_native_dts(&mut rig, 6);
+        let log = drive_native_stall(&mut rig);
+        assert!(log.contains("native audio: STALL, no picture"), "{log}");
+        assert!(crate::route::flight_outstanding(), "must dispatch a conversion flight");
+
+        rig.frames_until("the conversion's landing", |_| !crate::route::flight_outstanding());
+        assert_dts_converted_in_one_flight(&mut rig, epoch);
+
+        plx_base::storage_worker::drain_for_test();
+        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+        assert!(!start.audio_supports("dca", 6), "next play must convert 5.1 DTS");
+        assert!(start.audio_supports("dca", 2), "5.1 refusal leaves stereo bound intact");
+        assert!(!start.forced_feeds_audio_track("dca", 6));
+    }
+
+    /// **Issue #1567 (Stereo DTS stall)**: once a surround stall narrows `dts<=2`, a subsequent
+    /// stereo DTS stall must still be watched (`channels > 0`): under Auto it removes `dts`
+    /// completely from `start_caps`; under Force Direct Play it falls through to in-app PCM decode
+    /// without contacting PMS.
+    #[test]
+    fn a_stereo_native_dts_stall_removes_dts_under_auto_and_decodes_in_app_under_force() {
+        {
+            let mut rig = Rig::new(40);
+            let _watch = StallWatchGuard::enter();
+            let _set = plx_os::devcaps::firmware_on_this_thread_for_test(
+                "ponytail-paparoa",
+                "10.2.1-5205",
+                (*measured_dts_start()).clone(),
+            );
+            let _session = plx_plex::plex::session::TempSession::new("dts-stall-auto-2ch");
+            rig.flight.begin_attempt(&rig.ps);
+            FlightRig::plan_on(&mut rig.ps, plx_os::devcaps::caps());
+            FlightRig::declare_audio(&mut rig.ps, "dca", 2);
+            let epoch = engine_epoch(&mut rig);
+
+            arm_stalled_native_dts(&mut rig, 2);
+            let log = drive_native_stall(&mut rig);
+            assert!(log.contains("native audio: STALL, no picture"), "{log}");
+            rig.frames_until("the conversion's landing", |_| !crate::route::flight_outstanding());
+            assert_eq!(rig.flight.decisions(), 1);
+            assert_ne!(engine_epoch(&mut rig), epoch);
+            assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+            assert!(!rig.ps.open_recovery().attempt().audio_has("dts"));
+
+            plx_base::storage_worker::drain_for_test();
+            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+            assert!(!start.audio_has("dts"), "stereo DTS refusal removes dts completely");
+            assert!(!start.forced_admits_dts());
+        }
+
+        {
+            let mut rig = forced_dts_rig(2);
+            let _watch = StallWatchGuard::enter();
+            let _set = plx_os::devcaps::firmware_on_this_thread_for_test(
+                "ponytail-paparoa",
+                "10.2.1-5205",
+                (*measured_dts_start()).clone(),
+            );
+            let _session = plx_plex::plex::session::TempSession::new("dts-stall-forced-2ch");
+            let epoch = engine_epoch(&mut rig);
+
+            arm_stalled_native_dts(&mut rig, 2);
+            let log = drive_native_stall(&mut rig);
+            assert!(log.contains("native audio: STALL, no picture"), "{log}");
+            assert!(log.contains("open recovery: decoding dts in the app (stereo)"), "{log}");
+            assert_ne!(engine_epoch(&mut rig), epoch, "reloads direct play as stereo PCM");
+            assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+            assert!(rig.ps.open_recovery().attempt().app_lossy_in_force.contains("dts"));
+            assert_eq!(
+                crate::route::stream_pcm(&rig.ps).and_then(Result::ok),
+                Some(crate::route::PcmFormat::STEREO_48K),
+            );
+            assert!(
+                !rig.flight.requests().iter().any(|r| r.contains("/decision")),
+                "Force Direct Play asks PMS nothing: {:?}",
+                rig.flight.requests()
+            );
+
+            plx_base::storage_worker::drain_for_test();
+            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+            assert!(!start.audio_has("dts"), "stereo DTS refusal also persists under Force");
+        }
+    }
+
+    /// **Issue #1567 (Force Direct Play 5.1 DTS stall)**: must not silently spin or show a generic
+    /// error; names `DTS` in `ForcedFailure::Audio`, persists `(build, "dts", 6)`, and refuses
+    /// subsequent Forced 5.1 DTS plays up-front before `Load`.
+    #[test]
+    fn a_forced_surround_dts_stall_names_dts_and_persists_the_refusal() {
+        let mut rig = forced_dts_rig(6);
+        let _watch = StallWatchGuard::enter();
+        let _set = plx_os::devcaps::firmware_on_this_thread_for_test(
+            "ponytail-paparoa",
+            "10.2.1-5205",
+            (*measured_dts_start()).clone(),
+        );
+        let _session = plx_plex::plex::session::TempSession::new("dts-stall-forced-6ch");
+        let epoch = engine_epoch(&mut rig);
+
+        arm_stalled_native_dts(&mut rig, 6);
+        let log = drive_native_stall(&mut rig);
+        assert!(log.contains("native audio: STALL, no picture"), "{log}");
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+        assert_eq!(engine_epoch(&mut rig), epoch, "no reload");
+        assert_eq!(
+            crate::route::play_verdict_typed(&rig.ps),
+            Some(&crate::route::PlayVerdict::Forced(crate::route::ForcedFailure::Audio {
+                codec: "DTS".into(),
+            })),
+        );
+        assert!(
+            !rig.flight.requests().iter().any(|r| r.contains("/decision")),
+            "Force Direct Play asks PMS nothing: {:?}",
+            rig.flight.requests()
+        );
+
+        plx_base::storage_worker::drain_for_test();
+        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+        assert!(
+            !start.forced_feeds_audio_track("dca", 6),
+            "next Forced 5.1 DTS play must refuse up-front before Load"
+        );
+    }
+
+    /// **Slow `loadCompleted` guard**: while `eng.stage == Stage::Loading`, `tick_presentation` does
+    /// not call `feed_both_lanes`, so waiting >= 4 s for `loadCompleted` on a healthy DTS start
+    /// must neither arm nor fire `native_stall` with 0 AUs fed.
+    #[test]
+    fn a_slow_load_completed_while_loading_does_not_false_fire_native_dts_stall() {
+        let mut rig = Rig::new(40);
+        let _watch = StallWatchGuard::enter();
+        let _set = plx_os::devcaps::firmware_on_this_thread_for_test(
+            "ponytail-paparoa",
+            "10.2.1-5205",
+            (*measured_dts_start()).clone(),
+        );
+        let _session = plx_plex::plex::session::TempSession::new("dts-loading-no-false-fire");
+        rig.flight.begin_attempt(&rig.ps);
+        FlightRig::plan_on(&mut rig.ps, plx_os::devcaps::caps());
+        FlightRig::declare_audio(&mut rig.ps, "dca", 6);
+
+        plx_play_feed::native_audio::publish_fed(plx_play_feed::native_audio::Kind::Dts, 6);
+        plx_play_feed::ffi_host::force_loaded_for_test(false);
+        FEED_SHARED.load_completed.store(false, Relaxed);
+        let epoch = engine_epoch(&mut rig).expect("the rig's Engine");
+        assert!(FEED_SHARED.native_load_returned(epoch));
+        assert!(!FEED_SHARED.load_completed.load(Relaxed));
+        assert_eq!(
+            unsafe { crate::player::test_physical::sink().is_load_completed(&MainThread::assume()) },
+            0
+        );
+        {
+            let mut guard = rig.pa.engine().expect("the rig's Engine");
+            let eng = &mut *guard;
+            eng.stage = Stage::Loading;
+            for (queue, es, later) in [
+                (eng.aq_video.as_mut(), 1, [6_000_000_000, 6_100_000_000]),
+                (eng.aq_audio.as_mut(), 2, [5_000_000_000, 5_100_000_000]),
+            ] {
+                let q = &mut **queue.expect("the Engine's AU queues") as *mut plx_play_feed::aq::AuQueue;
+                for pts in [1_000_000_000, later[0], later[1]] {
+                    assert_eq!(plx_play_feed::aq::aq_push(q, [0u8; 64].as_ptr(), 64, pts, 1, es), 0);
+                }
+            }
+        }
+        let log = drive_native_stall(&mut rig);
+        assert_eq!(
+            rig.pa.engine().expect("engine").stage,
+            Stage::Loading,
+            "must remain in Loading while loadCompleted is absent"
+        );
+        assert!(!log.contains("native audio: watching"), "{log}");
+        assert!(!log.contains("native audio: STALL"), "{log}");
+        assert!(!crate::route::flight_outstanding(), "loading wait must not start recovery");
+        assert_eq!(FEED_SHARED.native_audio_refusals.load(Relaxed), 0);
     }
 
     // ---- S1a: a pipeline refusal of a stream the attempt can do without --------------------------

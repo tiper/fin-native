@@ -148,12 +148,12 @@ fn a_deck_ask_computed_from_a_window_the_deck_has_since_moved_is_refused() {
     let b = Listing::new(1, (0..60).map(|i| 8990 - i * 20));
     let listings = [&a, &b];
     let mut owner = deck_owner(&listings);
-    let cmd = |seen: u32| Some(crate::stores::hubs::HubsCmd::Page { sid: sid(0), id: DECK_ID.into(), key: String::new(),
+    let cmd = |seen: crate::pms::CatalogGen| Some(crate::stores::hubs::HubsCmd::Page { sid: sid(0), id: DECK_ID.into(), key: String::new(),
         before: false, seen });
-    let seen = hubs_snapshot(&owner.state).view().generation;
+    let seen = hubs_snapshot(&owner.state).view().catalog_generation();
     move_deck(&mut owner, &listings, false, None);
     let moved = rks(&owner.state, 0);
-    let now = hubs_snapshot(&owner.state).view().generation;
+    let now = hubs_snapshot(&owner.state).view().catalog_generation();
     assert_ne!(seen, now, "the landing published a new window");
     let mut launched = 0;
     let _ = controlled_work(&mut owner.state, &owner.adapter, cmd(seen), 0.0, &mut |_| { launched += 1; true });
@@ -389,12 +389,12 @@ fn a_two_server_deck_reads_through_the_workers_to_its_end_and_back() {
     plx_plex::plex::reset_servers_for_test();
 }
 
-/// The shelf takes an ask as answered when the store publishes, and Home resets the deck row's
-/// asks on every Hubs notice, so the deck needs no landing count of its own (`HubRef::epoch` stays
-/// 0 for it): every landing of a deck read, and a read that failed and let the deck move without
-/// its server, commits a publication.
+/// Every landing of a deck read publishes and advances the merged Continue Watching row's landing
+/// epoch (`HubRef::epoch`), including a move where a failing server left the deck to move without
+/// it, so `plx_ui::cards::Shelf`'s paging state (`CardSource::page_epoch`) settles its flight on
+/// terminal or offset-0 landings.
 #[test]
-fn every_landing_of_a_deck_read_publishes_so_the_row_needs_no_epoch_of_its_own() {
+fn every_landing_of_a_deck_read_publishes_and_advances_the_deck_epoch() {
     let _guard = plx_base::testlock::serial();
     let a = Listing::new(0, (0..40).map(|i| 9000 - i * 20));
     let b = Listing::new(1, (0..30).map(|i| 8990 - i * 20));
@@ -402,10 +402,10 @@ fn every_landing_of_a_deck_read_publishes_so_the_row_needs_no_epoch_of_its_own()
     let mut owner = deck_owner(&listings);
     let mut moves = 0;
     while hubs(&owner.state)[0].more && moves < 30 {
-        let (gen, fail) = (owner.state.catalog_gen, (moves % 4 == 3).then_some(1));
+        let (gen, fail, prev_epoch) = (owner.state.catalog_gen, (moves % 4 == 3).then_some(1), hubs(&owner.state)[0].epoch);
         move_deck(&mut owner, &listings, false, fail);
         assert_ne!(owner.state.catalog_gen, gen, "move {moves} (failed server: {fail:?}) published");
-        assert_eq!(hubs(&owner.state)[0].epoch, 0, "and the deck row counts nothing itself");
+        assert_eq!(hubs(&owner.state)[0].epoch, prev_epoch.wrapping_add(1), "deck epoch advances on every landing");
         moves += 1;
     }
     assert!(moves >= 4, "the walk took {moves} moves");

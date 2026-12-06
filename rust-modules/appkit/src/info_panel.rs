@@ -97,7 +97,7 @@ pub(crate) struct InfoContent<'a> {
     pub year: i64,
     pub dur_ms: i64,
     pub rating: String,
-    /// the 16:9 still (episode) or landscape art (movie)
+    /// the 16:9 still (episode) or poster (movie)
     pub thumb: String,
     pub genres: &'a [String],
     pub audio: &'a [metadata::Stream],
@@ -122,7 +122,7 @@ pub(crate) fn info_content<'a>(meta: metadata::MetadataView<'a>) -> Option<InfoC
     let thumb = np
         .map(|n| n.thumb.clone())
         .filter(|s| !s.is_empty())
-        .or_else(|| d.map(|x| if !x.art.is_empty() { x.art.clone() } else { x.thumb.clone() }))
+        .or_else(|| d.map(|x| if !x.thumb.is_empty() { x.thumb.clone() } else { x.art.clone() }))
         .unwrap_or_default();
     let (audio, subs): (&[metadata::Stream], &[metadata::Stream]) = match meta.playing() {
         Some(t) => (&t.audio, &t.subs),
@@ -445,6 +445,33 @@ mod detail_tests {
         );
 
         test_store().run(plx_data::stores::metadata::MetadataCmd::SetNowPlaying(None));
+        plx_data::metadata::set_current_for_test(test_store().state_mut(), None);
+    }
+
+    #[test]
+    fn info_content_prefers_poster_thumb_over_background_art_for_movie_fallback() {
+        let _g = plx_base::testlock::serial();
+        test_store().run(plx_data::stores::metadata::MetadataCmd::SetNowPlaying(None));
+        plx_data::metadata::set_current_for_test(test_store().state_mut(), Some(plx_data::metadata::Detail {
+            rk: "movie".into(),
+            kind: "movie".into(),
+            title: "Movie".into(),
+            thumb: "/poster".into(),
+            art: "/background".into(),
+            ..Default::default()
+        }));
+        assert_eq!(info_content(test_store().view()).map(|c| c.thumb), Some("/poster".into()));
+
+        plx_data::metadata::set_current_for_test(test_store().state_mut(), Some(plx_data::metadata::Detail {
+            rk: "movie".into(),
+            kind: "movie".into(),
+            title: "Movie".into(),
+            thumb: String::new(),
+            art: "/background".into(),
+            ..Default::default()
+        }));
+        assert_eq!(info_content(test_store().view()).map(|c| c.thumb), Some("/background".into()));
+
         plx_data::metadata::set_current_for_test(test_store().state_mut(), None);
     }
 }

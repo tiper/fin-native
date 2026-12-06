@@ -113,6 +113,7 @@ impl Initial {
             catalog_gen: self.catalog_generation,
             fanout: Default::default(),
             deck_ask: None,
+            deck_epoch: 0,
             hold: (0, super::HOLD_ROWS - 1),
             staged_gen: 0,
             publish_memo: None,

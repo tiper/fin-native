@@ -81,7 +81,7 @@ pub(crate) mod framedump;
 // `test` as well as the feature: `any_trigger_present` is the only caller and it is cfg'd out of a
 // release build, but the test below asserts this list's contents and runs with default features.
 #[cfg(any(feature = "devtriggers", test))]
-const DIAG: [&str; 55] = [
+const DIAG: [&str; 57] = [
     "plxnative-diag.log",
     "plxnative-hud-text-metrics",
     "plxnative-hud-text-metrics.json",
@@ -191,6 +191,10 @@ const DIAG: [&str; 55] = [
     // route policy, so an experiment must not independently replace Home with the profile picker.
     "plxnative-dvcaps0",
     "plxnative-dvcaps1",
+    // Boot-latched EDID DTS capability A/B (`plx_os::devcaps::edid`). Same as `dvcaps0`/`dvcaps1`:
+    // alters only the platform answer used by the URI route policy, never the boot screen.
+    "plxnative-ediddts0",
+    "plxnative-ediddts1",
     // The AV1 framing A/B (`media::ff`'s `av1obu` tokens: notd, noseq, raw). It alters only
     // how an AV1 packet is framed before the decoder sees it, so an on-device comparison of the
     // variants must not move the boot screen out from under the playback being compared.

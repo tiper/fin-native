@@ -326,7 +326,7 @@ fn paging_a_sparse_pinned_row_retains_its_selected_visible_card() {
     seed(&mut owner.state,vec![src(registered.raw(),"",HubState::Ready,Some(build))]);
     let scope=BrowseScope { verdicts: &[], order: crate::pms::HomeOrder::Natural, sections_gen:1,pins:&[(registered,7,true),(registered,8,false)],live_tv_pinned:true,clients:std::borrow::Cow::Owned(registry_keys_for_test()) };
     let mut held=None;
-    let seen=owner.state.catalog_gen;
+    let seen=crate::pms::CatalogGen::from_raw_for_test(owner.state.catalog_gen);
     let _=run_with_scope(&mut owner.state,&owner.adapter,
         crate::stores::hubs::HubsCmd::Page { sid:registered,id:"home.movies.recent".into(),
             key:"/hubs/home/recentlyAdded?type=1".into(),before:false,seen },&scope);
@@ -812,12 +812,12 @@ fn a_page_of_only_held_rows_adds_nothing_and_stops_at_the_request_bound() {
 fn an_ask_computed_from_a_window_the_store_has_since_moved_is_refused() {
     let _guard = plx_base::testlock::serial();
     let mut owner = owner();
-    let cmd = |seen: u32| Some(crate::stores::hubs::HubsCmd::Page { sid: sid(0), id: "home.movies.recent".into(),
+    let cmd = |seen: crate::pms::CatalogGen| Some(crate::stores::hubs::HubsCmd::Page { sid: sid(0), id: "home.movies.recent".into(),
         key: "/hubs/home/recentlyAdded?type=1".into(), before: false, seen });
-    let seen = hubs_snapshot(&owner.state).view().generation;
+    let seen = hubs_snapshot(&owner.state).view().catalog_generation();
     let request = ask(&mut owner, false).unwrap();
     deliver(&mut owner, request, Some(page(0, 24, true)));
-    let now = hubs_snapshot(&owner.state).view().generation;
+    let now = hubs_snapshot(&owner.state).view().catalog_generation();
     assert_ne!(seen, now, "the landing published a new window");
     let mut launched = 0;
     let _ = controlled_work(&mut owner.state, &owner.adapter, cmd(seen), 0.0, &mut |_| { launched += 1; true });
@@ -831,6 +831,32 @@ fn an_ask_computed_from_a_window_the_store_has_since_moved_is_refused() {
     plx_plex::plex::reset_servers_for_test();
 }
 
+#[test]
+fn regular_shelf_page_using_catalog_generation_succeeds_with_borrowed_shelf_revision() {
+    let _guard = plx_base::testlock::serial();
+    let mut owner = owner();
+    let cmd = |seen: crate::pms::CatalogGen| Some(crate::stores::hubs::HubsCmd::Page {
+        sid: sid(0),
+        id: "home.movies.recent".into(),
+        key: "/hubs/home/recentlyAdded?type=1".into(),
+        before: false,
+        seen,
+    });
+    let base = hubs_snapshot(&owner.state);
+    let view = base.view().with_shelf("live.tv.recent", "Recent channels", &[], 3);
+    assert_ne!(view.view_key(), base.view().view_key());
+    assert_eq!(view.catalog_generation(), base.view().catalog_generation());
+
+    let mut launched = 0;
+    let _ = controlled_work(&mut owner.state, &owner.adapter, cmd(view.catalog_generation()), 0.0, &mut |_| {
+        launched += 1;
+        true
+    });
+    assert_eq!(launched, 1, "the unshifted catalog generation launches the regular shelf page");
+    reset(&mut owner.state, &owner.adapter);
+    plx_plex::plex::reset_servers_for_test();
+}
+
 /// Reach survives the guard: every landing is met by an ask from the window it replaced (the worst
 /// frame order), the store refuses it, and the ask from the window that stands moves the row on, so
 /// the row still walks window by window to its end.
@@ -838,10 +864,10 @@ fn an_ask_computed_from_a_window_the_store_has_since_moved_is_refused() {
 fn a_row_whose_every_landing_meets_a_stale_ask_still_reaches_its_last_window() {
     let _guard = plx_base::testlock::serial();
     let mut owner = owner();
-    let cmd = |seen: u32| Some(crate::stores::hubs::HubsCmd::Page { sid: sid(0), id: "home.movies.recent".into(),
+    let cmd = |seen: crate::pms::CatalogGen| Some(crate::stores::hubs::HubsCmd::Page { sid: sid(0), id: "home.movies.recent".into(),
         key: "/hubs/home/recentlyAdded?type=1".into(), before: false, seen });
     for start in (0..600).step_by(12) {
-        let seen = hubs_snapshot(&owner.state).view().generation;
+        let seen = hubs_snapshot(&owner.state).view().catalog_generation();
         let mut held = None;
         let _ = controlled_work(&mut owner.state, &owner.adapter, cmd(seen), 0.0, &mut |request| { held = Some(request); true });
         let request = held.expect("the ask from the window that stands is honoured");

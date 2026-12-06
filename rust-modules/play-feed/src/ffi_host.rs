@@ -729,6 +729,10 @@ pub fn force_destroy_refusal_for_test(on: bool) {
 pub fn force_object_ready_for_test(on: bool) {
     OBJECT_READY.store(on, Relaxed);
 }
+#[cfg(any(test, feature = "test-support"))]
+pub fn force_loaded_for_test(on: bool) {
+    LOADED.store(on, Relaxed);
+}
 
 /// A fresh host test process without paying for a process per case. Production has deliberately no
 /// equivalent: once a real object is quarantined, clearing this latch would reintroduce reuse.

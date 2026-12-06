@@ -65,10 +65,13 @@ that original: the plan carries its own verdicts in `OriginalRequest::standard` 
 certifies a DV record only where the frozen decision admitted it. So a codec or raster the caps refuse, a
 Profile 5 file on a set without Dolby Vision, an audio track only the app decodes or the set cannot decode,
 and a container Standard hands the server to remux (anything but .mkv/.mp4/.m4v) play exactly as in Standard.
-The gate is Standard's own verdicts for the video, Dolby Vision, audio and container, plus one check of the
+The gate is Standard's own verdicts for the video, Dolby Vision, audio and container, plus two checks of the
 TV's pipeline: an original Standard plays as Dolby Vision is declined where the TV's own demuxer would show
-only its base layer (`pipeline_carries_dolby_vision`: a Profile 7 Feed converts, or an MKV before webOS 10.3).
-It is
+only its base layer (`pipeline_carries_dolby_vision`: a Profile 7 Feed converts, or an MKV before webOS 10.3),
+and a DTS track is declined to Feed on webOS 8+ where `tv.model.edidType` lacks `"dts"` (`EdidDts::Unsupported`,
+which omits `platformSupportDTS` / `"dts-support"` on `GenericPipeline` demuxers) unless a `dts_restore` /
+`dts_restore_plus` patch is installed (`Caps::dts_restored`, `UriDecline::PipelineNoDts`; Feed decodes natively
+or learns a stall). It is
 NOT the server's decision, which the URI offer is made before (no Media Decision Engine round trip), so a
 file that clears these checks but that the server would still convert is offered all the same. A converted PMS output
 (`qualify_pms`) and any file whose Part carries a subtitle stream, whether or not a subtitle is on (the
@@ -522,7 +525,7 @@ something.
   experiment separately permits a reconstructed descriptor for its known SDR720p24 fixture;
   that exception applies neither to normal buffer-feed playback nor to the production URI backend,
   which forwards only an envelope the service reported.
-- **Opus goes to LG's own decoder only as far as the set is known to take it** (`ff_native_audio.rs`,
+- **Opus and DTS go to LG's own decoder natively only as far as the set is known to take them** (`ff_native_audio.rs`,
   `devcaps.rs`). What a set announces is layered, in this order and logged at boot as `devcaps: ...
   audio layers:`: the codec table, minus the codecs disabled by `/etc/gst/gstcool.conf`
   (`apply_gst_decoders` keeps `aac`, `ac3` and `eac3` even if the file lists their decoders at rank 0.
@@ -534,9 +537,9 @@ something.
   takes no audio away and is not skipped by `nativeaudiowide`),
   minus the refusals this install learned. Auto's own stereo ceiling for Opus
   (`OPUS_AUTO_MAX_CHANNELS`) stays as it is; the rows add a ceiling Force Direct Play also holds
-  (`Caps::forced_feeds_audio_track`). FLAC, ALAC and LPCM are not native: the app decodes them and feeds PCM
-  (`ff_pcm.rs`, `devcaps::APP_DECODED`), so a PCM Load never raises the NAMED refusal below
-  (`native_audio::Kind` is Opus only). They are NOT outside the learner, though: `recovery::suspect_audio` excludes only
+  (`Caps::forced_feeds_audio_track`). FLAC, ALAC and LPCM (and DTS when app-decoded under `AppLossy`) are not native: the app decodes them and feeds PCM
+  (`ff_pcm.rs`, `devcaps::APP_DECODED`), so a PCM or non-1x speed Load never publishes `native_audio::fed()` or raises the NAMED refusal below
+  (`native_audio::Kind` covers natively fed Opus and DTS, published in `ff.rs` after framing and `LoadMismatch` checks pass). They are NOT outside the learner, though: `recovery::suspect_audio` excludes only
   aac/ac3/eac3, so a PCM Load refused before its first picture can take the facet rung (the server converts
   the track), and a proven conversion is stored by codec like any audio facet (`NativeAudioRefusal::of_facet`).
   After two such plays an ALAC or LPCM row can remove that codec from the set's value, as FLAC's already can.
@@ -561,7 +564,7 @@ something.
   in the app (`app_decodes_lossy_track` is false for it, in either arm, the codec being in force or not), so the
   Forced pick refuses it like any unplayable track (`ForcedFailure::Audio`, naming the codec; before S4 the same)
   and a pipeline refusal of it reads out (`RecoveryEffect::NameRefusedAudio`: LG's 601 names no codec and is also a video/resource refusal, so the read-out names the
-  track the Load was fed only when the refusal is attributable to it (`OpenRecovery::refusal_attributable_to_audio`: an Engine with no picture, a codec the attempt's `Caps::native_audio_track(.., forced)` says the set does not play, not the app's PCM decode, and no video above `VIDEO_REFUSAL_FLOOR` that the facet rungs would suspect; Opus, DTS on a set with a DTS row and FLAC/ALAC/LPCM keep the generic read-out), then the same `ForcedFailure::Audio` sentence as the planner's up-front refusal; scheme of discussion #695 row 10); a track of one or two channels is no downmix and keeps the app decode. Under
+  track the Load was fed only when the refusal is attributable to it (`OpenRecovery::refusal_attributable_to_audio`: an Engine with no picture, suspect non-PCM audio, and either positive native-audio evidence — `LoadRefusal::Stalled` or `facts.native_audio.is_some()` on `num=200`, even if the device's table claimed the codec or 4K video was present — or, for an ambiguous numbered refusal like `num=601`, a codec `Caps::native_audio_track(.., forced)` says the set does not play with no video above `VIDEO_REFUSAL_FLOOR` that the facet rungs would suspect; ambiguous `601` on Opus, DTS with a DTS row, or FLAC/ALAC/LPCM keeps the generic read-out), then the same `ForcedFailure::Audio` sentence as the planner's up-front refusal; scheme of discussion #695 row 10); a track of one or two channels is no downmix and keeps the app decode. Under
   Auto (D2) the surround downmix is only the very last rung of the ladder (below), after every server option was
   refused, and stays labelled; Auto's default for a 5.1 track the set cannot take is the server conversion that keeps its channels.
   **One exception, inside a request:** once the app-decode rung has put a codec in force (`Caps::app_lossy_in_force`) for a track of at most two channels,
@@ -731,18 +734,18 @@ something.
   `pump` returns before the ladder (`settled_by_foreground`) and `ForegroundLifecycle` settles it as
   #1018's retry (`Prepared`, the Engine retired). A fresh play's synchronous refusal has no
   lifecycle behind it and stays the ladder's. A
-  silent stall is learned too, for surround only (`play-feed/src/native_stall.rs`, checked in the pump): a native
-  Opus track with more than two channels, Load returned, no picture, both AU queues holding data and no
-  AU accepted for `NATIVE_AUDIO_STALL_MS` (4 s; a slow server has empty queues) is learned and
-  recovered the same way, and never after the first picture. The stall is a refusal of the same class
-  as `type=18` (`LoadRefusal::Stalled`), so a stall of a combination the attempt already lacks takes
-  the next rung (for a manual Original the both-facets encode while the source's video is still fed
-  and not yet excluded, else the read-out); it used to return from the watchdog with
-  nothing done and leave the viewer on "Buffering..." for good (TV run G, 2026-10-26). Garbled playback (no stall, no event)
-  still needs a static row. The event log has `native audio: watching`, `STALL, no picture`, the
-  `remembered` line, `devcaps: play start less learned refusals` (once per play whose start value
-  a stored row narrowed), and once per play the fed packets' `max` and
-  `p95` size (the C1's 6-channel Opus decoder stalls at packets of 1536 B and above).
+  silent stall is learned too (`play-feed/src/native_stall.rs`, checked in the pump): for surround native Opus
+  (`channels > 2`) and any-width native DTS (`channels > 0`), with Load returned, feeding open
+  (`feed_open && !seek_holding && !landing_held`, where `feed_open` requires `eng.stage >= Stage::Playing && FEED_TX.feed_allowed()`), no picture, both AU queues holding data and no
+  audio AU accepted for `NATIVE_AUDIO_STALL_MS` (4 s; a slow server has empty queues, and waiting for `loadCompleted` in `Loading` or paused startup/seek holding keeps `feed_open` or `!seek_holding` false so healthy DTS sets never false-fire),
+  the stall is learned and recovered like `type=18` (`LoadRefusal::Stalled`), and never after the first
+  picture. A stall of a combination the attempt already lacks takes the next rung (for a manual Original
+  the both-facets encode while the source's video is still fed and not yet excluded, else the read-out);
+  it used to return from the watchdog with nothing done and leave the viewer on "Buffering..." for good
+  (TV run G, 2026-10-26). Garbled playback (no stall, no event) still needs a static row. The event log
+  has `native audio: watching`, `STALL, no picture`, the `remembered` line, `devcaps: play start less learned
+  refusals` (once per play whose start value a stored row narrowed), and once per play the fed packets'
+  `max` and `p95` size (the C1's 6-channel Opus decoder stalls at packets of 1536 B and above).
   A learned row records the firmware BUILD it was watched on (`tv::device::Info::build`, nyx's
   `core_os_release`, e.g. `6.5.3-47`). A refusal is evidence only on its own build, so an LG update
   gets a fresh native try: the answer ignores another build's rows (and rows an older record never

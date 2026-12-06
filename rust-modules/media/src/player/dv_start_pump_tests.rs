@@ -8,7 +8,7 @@
 //! and `FeedCommand::DvStandDown`. `reload_at` has no route in a unit rig, so each call is read off
 //! `engine::RELOAD_AT_LOG`.
 //!
-//! The last group is the guard beside the native surround-audio watchdog (`native_stall`): both read the
+//! The last group is the guard beside the native audio watchdog (`native_stall`): both read the
 //! same silence (a pipeline that accepts nothing and shows no picture), and only the Dolby Vision guard
 //! may act on it once the prime has released Play, so a declared play with native 5.1 Opus withdraws the
 //! node and never writes the install-wide learned Opus refusal.
@@ -388,7 +388,7 @@ fn rpus_on_a_set_without_confirmed_support_change_nothing() {
     assert!(!is_declared(&rig));
 }
 
-// -- beside the native surround-audio watchdog -------------------------------------------------------
+// -- beside the native audio watchdog ----------------------------------------------------------------
 
 /// One audio access unit's duration in these rigs.
 const A_STEP_NS: i64 = 20_000_000;
@@ -410,6 +410,7 @@ impl NativeOpus51 {
 
 impl Drop for NativeOpus51 {
     fn drop(&mut self) {
+        ffi_host::refuse_feed_lane_for_test(None);
         native_audio::reset();
         *WATCH.lock().unwrap_or_else(|e| e.into_inner()) = Watch::new();
         FEED_SHARED.native_audio_refusals.store(0, Release);
@@ -479,13 +480,14 @@ fn a_surround_opus_stall_before_the_prime_leaves_only_native_stall() {
     let _serial = plx_base::testlock::serial();
     let mut rig = declared(p81(), false);
     let _opus = NativeOpus51::on(&mut rig);
-    // The Load returned, both queues hold data and nothing is accepted, and the prime never released
-    // Play: the Engine is still `Loading` (no frame feeds), `prime_play` set, so the guard's clock cannot
-    // run (it needs the prime released and 700 ms of video accepted) and the audio watchdog is the
-    // only reader of the silence.
-    rig.eng().stage = Stage::Loading;
+    // The Load returned, feeding is open in `Stage::Playing`, both queues hold data, audio feeding is
+    // backpressured (`BufferFull`) so nothing is accepted, and the prime never released Play
+    // (`prime_play` set): the DV guard's clock cannot run (it needs the prime released and 700 ms of
+    // video accepted) and the audio watchdog is the only reader of the silence.
+    assert_eq!(rig.eng().stage, Stage::Playing);
     rig.eng().prime_play = true;
-    push_video(&mut rig, TARGET_NS, 3);
+    ffi_host::refuse_feed_lane_for_test(Some(0));
+    push_video(&mut rig, TARGET_NS, 130);
     push_audio(&mut rig, TARGET_NS, 3);
     let log = logged(|| {
         rig.frame();

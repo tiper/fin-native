@@ -65,15 +65,8 @@ pub struct Shelf {
     /// out, which lets that tile go over frames. Without one, a focused card that is no longer in
     /// the source left it in a content landing (it joined another section), and nobody lets go.
     left: bool,
-    asked: Option<(usize, usize)>,
-    asked_before: Option<usize>,
-    /// The edge a page ask handed to the owner is out for, until it lands or is cancelled
-    /// ([`Shelf::page_cancel`]).
-    in_flight: Option<PageEdge>,
-    /// When the ask out is repeated if nothing answered it ([`Retry`]).
-    retry: Retry,
-    /// The source's landing count when the shelf last looked ([`CardSource::page_epoch`]).
-    epoch: u32,
+    /// Edge-paging sub-machine (`ShelfPaging`): window latches, flight edge, retry ladder, and epoch.
+    paging: ShelfPaging,
     /// Cards at the row's start that are not part of the window (a pinned head the window's offset
     /// does not count): the leading edge's zone starts after them ([`Shelf::set_head`]).
     head: usize,
@@ -105,6 +98,88 @@ pub struct Shelf {
     landing: Landing,
 }
 
+/// Cohesive edge-paging state for one [`Shelf`], keeping `CardEvent::Want` look-ahead
+/// deduplication separate from edge-ask latches so an early `Want` never blocks a later edge ask.
+struct ShelfPaging {
+    epoch: u32,
+    flight: Option<PageEdge>,
+    want_after: Option<(usize, usize)>,
+    asked_after: Option<usize>,
+    asked_before: Option<usize>,
+    retry: Retry,
+}
+
+impl ShelfPaging {
+    const fn new() -> Self {
+        Self { epoch: 0, flight: None, want_after: None, asked_after: None, asked_before: None, retry: Retry::new() }
+    }
+
+    fn observe_landing(&mut self, epoch: u32) {
+        if epoch != self.epoch {
+            self.epoch = epoch;
+            self.clear_flight();
+        }
+    }
+
+    fn rearm(&mut self) {
+        self.want_after = None;
+        self.asked_after = None;
+        self.asked_before = None;
+        self.retry.reset();
+    }
+
+    fn clear_flight(&mut self) {
+        self.flight = None;
+        self.want_after = None;
+        self.asked_after = None;
+        self.asked_before = None;
+        self.retry.reset();
+    }
+
+    fn has_request(&self) -> bool {
+        self.asked_after.is_some() || self.asked_before.is_some() || self.flight.is_some()
+    }
+
+    fn tick(&mut self, ms: u32) {
+        self.retry.tick(ms);
+    }
+
+    fn flight(&self) -> Option<PageEdge> {
+        self.flight
+    }
+
+    fn ask_edge(asked: &mut Option<usize>, flight: Option<PageEdge>, edge: PageEdge, key: usize, active: bool, retry: &mut Retry) -> bool {
+        if !active {
+            *asked = None;
+            return false;
+        }
+        if *asked == Some(key) {
+            return flight == Some(edge) && retry.due();
+        }
+        *asked = Some(key);
+        retry.mark_fresh();
+        true
+    }
+
+    fn ask_before(&mut self, offset: usize, active: bool) -> bool {
+        Self::ask_edge(&mut self.asked_before, self.flight, PageEdge::Before, offset, active, &mut self.retry)
+    }
+
+    fn ask_after(&mut self, len: usize, active: bool) -> bool {
+        Self::ask_edge(&mut self.asked_after, self.flight, PageEdge::After, len, active, &mut self.retry)
+    }
+
+    fn want_after(&mut self, len: usize, end: usize, more: bool) -> Option<std::ops::Range<usize>> {
+        let retry = self.flight == Some(PageEdge::After) && self.retry.due();
+        super::want(&mut self.want_after, len, end, more, retry)
+    }
+
+    fn mark_sent(&mut self, edge: PageEdge) {
+        self.flight = Some(edge);
+        self.retry.sent();
+    }
+}
+
 /// Render history of the shelf's artwork warm-ahead: never canonised, restored or compared.
 #[derive(Clone, Copy)]
 struct Warm {
@@ -129,7 +204,7 @@ struct WalkKey {
 
 impl Shelf {
     pub const fn new(entry: EntryId, style: RowStyle) -> Self {
-        Self { entry, style, row: CardRow::new(), seen: Seen::Nothing, landed: None, left: false, asked: None, asked_before: None, in_flight: None, retry: Retry::new(), epoch: 0, head: 0, anchor: None,
+        Self { entry, style, row: CardRow::new(), seen: Seen::Nothing, landed: None, left: false, paging: ShelfPaging::new(), head: 0, anchor: None,
             margin: 0.0, unfocused_label_h: 0.0, dormant: false, slept: false, returning: false, pool: RowPool::new(),
             warm: Warm { last: None, forward: true, walk: None }, landing: Landing::new() }
     }
@@ -308,8 +383,8 @@ impl Shelf {
     ) -> Option<CardEvent<H::Elem>> {
         match ev {
             ScreenEvent::Tick(t) => {
-                self.retry.tick(t.ms);
-                self.observe_landing(src);
+                self.paging.observe_landing(src.page_epoch());
+                self.paging.tick(t.ms);
                 self.tick(t.dt(), cx, src, held);
                 if self.landing.held(cx.page_image) {
                     // a landing waits under a held page image: a frame must follow its release
@@ -511,35 +586,20 @@ impl Shelf {
     }
 
     pub fn has_page_request(&self) -> bool {
-        self.asked.is_some() || self.asked_before.is_some() || self.in_flight.is_some()
+        self.paging.has_request()
     }
 
-    /// Release paging demand when the owner leaves this row.
+    /// Release paging demand so the next tick/move can re-ask immediately without withdrawing an
+    /// active store flight (`page_cancel` handles edge withdrawal; `drop_page_flight` clears both).
     pub fn reset_page_requests(&mut self) {
-        self.asked = None;
-        self.asked_before = None;
-        self.retry.reset();
-    }
-
-    /// A page landed for the row since the last look, whatever it changed: the ask that was out is
-    /// answered, so the next one goes out at once and the ladder starts over. Without this a landing
-    /// that moved nothing the shelf sees (a rescan of known keys) would wait out a rung of the ladder
-    /// as if the store had ignored it. Each landing admits one ask, so the pace is the store's own.
-    fn observe_landing<H: Host, S: CardSource<H>>(&mut self, src: &S) {
-        let epoch = src.page_epoch();
-        if epoch != self.epoch {
-            self.epoch = epoch;
-            self.asked = None;
-            self.asked_before = None;
-        }
+        self.paging.rearm();
     }
 
     /// The owner withdrew the ask itself (it left the row): there is nothing for
-    /// [`page_cancel`](Self::page_cancel) to withdraw. A landing does not call this: the ask it
-    /// answered is simply no longer in the store, and a late cancel for it is a no-op there.
+    /// [`page_cancel`](Self::page_cancel) to withdraw. A landing settles the flight automatically via
+    /// [`CardSource::page_epoch`].
     pub fn drop_page_flight(&mut self) {
-        self.in_flight = None;
-        self.retry.reset();
+        self.paging.clear_flight();
     }
 
     /// The row leads with `head` cards that no window slides over (Detail's Related head): the leading
@@ -548,51 +608,36 @@ impl Shelf {
         self.head = head;
     }
 
-    /// Request an earlier window while its leading edge remains active: once per window, and again
-    /// when the ask has stood unanswered for a rung of the [`Retry`] ladder (the store may have
-    /// refused it for a reason that has passed, or given the page up). Leaving the edge or landing
-    /// another offset admits a new request.
-    pub fn want_before(&mut self, offset: usize, active: bool) -> bool {
-        if !active {
-            self.asked_before = None;
-            return false;
-        }
-        if self.asked_before == Some(offset) {
-            return self.in_flight == Some(PageEdge::Before) && self.retry.due();
-        }
-        self.asked_before = Some(offset);
-        self.retry.mark_fresh();
-        true
-    }
-
     /// The page the owner should ask for this tick, if focus is near one edge of the row (or, with
     /// focus elsewhere, the row paints a pending cell in view, [`pending_in_view`](Self::pending_in_view)): one per
     /// window per edge, and the same one again each time it has stood unanswered for a rung of the
-    /// [`Retry`](super::Retry) ladder. `wanted` is whether this tick's [`on`](Self::on) returned a
-    /// [`CardEvent::Want`](super::CardEvent::Want) (the trailing edge's latch lives there), `offset`
-    /// is the window the source shows (`0` when it has nothing before it), and `active` is whether the
-    /// owner shows the row at all. The owner maps the edge to its own store command, and asks
-    /// [`reset_page_requests`](Self::reset_page_requests) when focus leaves the row.
+    /// [`Retry`](super::Retry) ladder. `_wanted` is retained for caller compatibility while the
+    /// leading and trailing edge latches both live in [`ShelfPaging`] so look-ahead `Want`
+    /// suppression cannot block a later edge ask. `offset` is the window the source shows (`0` when
+    /// it has nothing before it), and `active` is whether the owner shows the row at all. The owner
+    /// maps the edge to its own store command, and calls [`drop_page_flight`](Self::drop_page_flight)
+    /// when focus leaves the row (or [`reset_page_requests`](Self::reset_page_requests) to re-arm).
     pub fn page_ask<H: Host, S: CardSource<H>>(
         &mut self,
         cx: &Cx<'_, H>,
         src: &S,
-        wanted: bool,
+        _wanted: bool,
         offset: usize,
         active: bool,
     ) -> Option<PageEdge> {
-        self.observe_landing(src);
+        self.paging.observe_landing(src.page_epoch());
         let focus = self.engine_focus(cx, src);
         let before = self.near(PageEdge::Before, focus, src, offset);
-        let edge = if self.want_before(offset, active && before) {
+        let after = self.near(PageEdge::After, focus, src, offset);
+        let edge = if self.paging.ask_before(offset, active && before) {
             Some(PageEdge::Before)
+        } else if self.paging.ask_after(src.len(), active && after && !before) {
+            Some(PageEdge::After)
         } else {
-            let after = self.near(PageEdge::After, focus, src, offset);
-            (active && wanted && after && !before).then_some(PageEdge::After)
+            None
         };
-        if edge.is_some() {
-            self.in_flight = edge;
-            self.retry.sent();
+        if let Some(edge) = edge {
+            self.paging.mark_sent(edge);
         }
         edge
     }
@@ -609,7 +654,7 @@ impl Shelf {
     fn near<H: Host, S: CardSource<H>>(&self, edge: PageEdge, focus: Option<usize>, src: &S, offset: usize) -> bool {
         match edge {
             PageEdge::Before => offset > 0 && focus.is_some_and(|i| i < self.head.saturating_add(PAGE_EDGE_CARDS)),
-            PageEdge::After => match focus {
+            PageEdge::After => src.more() && match focus {
                 Some(i) => i.saturating_add(PAGE_EDGE_CARDS) >= src.len(),
                 None => self.pending_in_view(src),
             },
@@ -646,25 +691,22 @@ impl Shelf {
     /// end, and asked again as focus nears the end. The margin argument covers only the focused kind.
     pub fn page_cancel<H: Host, S: CardSource<H>>(&mut self, cx: &Cx<'_, H>, src: &S, offset: usize, active: bool)
         -> Option<PageEdge> {
-        let edge = self.in_flight?;
+        self.paging.observe_landing(src.page_epoch());
+        let edge = self.paging.flight()?;
         let focus = self.engine_focus(cx, src);
         if active && self.near(edge, focus, src, offset) { return None; }
-        self.reset_page_requests();
-        self.in_flight = None;
+        self.paging.clear_flight();
         Some(edge)
     }
 
     /// The paging rule: the window's last card plus look-ahead (or the focused card's, if further).
     fn want<H: Host, S: CardSource<H>>(&mut self, cx: &Cx<'_, H>, src: &S) -> Option<CardEvent<H::Elem>> {
+        self.paging.observe_landing(src.page_epoch());
         let pitch = self.style.w + self.style.gap;
         let window = ((self.row.scroll_x() + SCR_W - self.style.margin_x) / pitch).ceil().max(0.0) as usize;
         let focus = super::focused_index(&cx.focus, self.entry, src).map_or(0, |i| i + 1);
         let end = window.max(focus).saturating_add(LOOK_AHEAD);
-        let retry = self.in_flight == Some(PageEdge::After) && self.retry.due();
-        let was = self.asked;
-        let ask = super::want(&mut self.asked, src.len(), end, src.more(), retry);
-        if ask.is_some() && self.asked != was { self.retry.mark_fresh(); }
-        ask.map(CardEvent::Want)
+        self.paging.want_after(src.len(), end, src.more()).map(CardEvent::Want)
     }
 
     /// Request the artwork of the cards the focus is travelling toward, before they scroll in.
