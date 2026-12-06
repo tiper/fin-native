@@ -830,7 +830,8 @@ pub trait RangeFactory: Send + Sync {
     fn reserve_open(&self) -> Result<OpenReservation, OpenErr>;
     fn open_reserved(&self, url: &str, at: i64, reservation: OpenReservation)
         -> Result<Box<dyn RangeReader>, OpenErr>;
-    fn open_reserved_checked(&self, url: &str, at: i64, reservation: OpenReservation,
+    /// Open at byte zero and confine this reader's requests, including reopens and seeks, to `origin`.
+    fn open_reserved_on_origin(&self, url: &str, origin: &Origin, reservation: OpenReservation,
         deadline: Option<std::time::Instant>, checkpoint: &mut dyn Checkpoint)
         -> Result<Box<dyn RangeReader>, OpenErr>;
 }
@@ -851,11 +852,12 @@ impl<A: UrlAuthorizer + Send + Sync + 'static> RangeFactory for AuthorizingRange
         -> Result<Box<dyn RangeReader>, OpenErr> {
         CurlSource::<A>::open_reserved(url, at, reservation).map(|reader| reader as Box<dyn RangeReader>)
     }
-    fn open_reserved_checked(&self, url: &str, at: i64, reservation: OpenReservation,
+    fn open_reserved_on_origin(&self, url: &str, origin: &Origin, reservation: OpenReservation,
         deadline: Option<std::time::Instant>, checkpoint: &mut dyn Checkpoint)
         -> Result<Box<dyn RangeReader>, OpenErr> {
-        CurlSource::<A>::open_reserved_checked(url, at, reservation, deadline, checkpoint)
-            .map(|reader| reader as Box<dyn RangeReader>)
+        CurlSource::<A>::open_with_reservation_range_until(
+            url, 0, None, reservation, deadline, checkpoint, Some(origin),
+        ).map(|reader| reader as Box<dyn RangeReader>)
     }
 }
 
@@ -872,6 +874,8 @@ pub struct CurlSource<A: UrlAuthorizer> {
     /// open, reopen and seek replays. Never the URL a past chain ended at: a presigned CDN URL
     /// expires, and the server that redirected to it is the one that can issue the next.
     url: CString,
+    /// The HLS source origin, fixed at creation. Reopening changes only the request URL.
+    permitted_origin: Option<Origin>,
     /// The URL the CURRENT attempt's easy handle was given: [`url`](Self::url) for the first hop of
     /// a chain, whatever a `Location` spelled for a later one. Held for the life of the attempt, as
     /// `range` is.
@@ -1011,7 +1015,7 @@ impl<A: UrlAuthorizer> CurlSource<A> {
     }
 
     /// A reserved open whose every blocking wait consults `checkpoint`, with or without a caller
-    /// deadline — the HLS segment open, which must never drop its acquisition's checkpoint.
+    /// deadline.
     pub fn open_reserved_checked(
         url: &str,
         at: i64,
@@ -1019,7 +1023,7 @@ impl<A: UrlAuthorizer> CurlSource<A> {
         deadline: Option<std::time::Instant>,
         checkpoint: &mut dyn Checkpoint,
     ) -> Result<Box<CurlSource<A>>, OpenErr> {
-        Self::open_with_reservation_range_until(url, at, None, reservation, deadline, checkpoint)
+        Self::open_with_reservation_range_until(url, at, None, reservation, deadline, checkpoint, None)
     }
 
     /// [`open`](Self::open) with the availability verdict injected, so the host suite can grade
@@ -1055,6 +1059,7 @@ impl<A: UrlAuthorizer> CurlSource<A> {
             reservation,
             deadline,
             &mut NoCheckpoint,
+            None,
         )
     }
 
@@ -1081,6 +1086,7 @@ impl<A: UrlAuthorizer> CurlSource<A> {
             reservation,
             deadline,
             &mut NoCheckpoint,
+            None,
         )
     }
 
@@ -1091,8 +1097,9 @@ impl<A: UrlAuthorizer> CurlSource<A> {
         reservation: OpenReservation,
         deadline: Option<std::time::Instant>,
         checkpoint: &mut dyn Checkpoint,
+        permitted_origin: Option<&Origin>,
     ) -> Result<Box<CurlSource<A>>, OpenErr> {
-        if !A::allows(url) {
+        if !url_on_origin(url, permitted_origin) || !A::allows(url) {
             return Err(OpenErr::Local);
         }
         // The resolve pin, by this URL's host and port — see `net::resolve` for why the media
@@ -1112,6 +1119,7 @@ impl<A: UrlAuthorizer> CurlSource<A> {
             hop_url: url_c.clone(),
             hop_origin: None,
             url: url_c,
+            permitted_origin: permitted_origin.cloned(),
             range: None,
             range_finite: false,
             key_pin: None,
@@ -1152,7 +1160,7 @@ impl<A: UrlAuthorizer> CurlSource<A> {
         if self.abort.is_set() {
             return Err(OpenErr::Aborted);
         }
-        if !A::allows(url) {
+        if !url_on_origin(url, self.permitted_origin.as_ref()) || !A::allows(url) {
             return Err(OpenErr::Local);
         }
         let (origin, _) = crate::net::origin::split(url);
@@ -1691,6 +1699,11 @@ impl<A: UrlAuthorizer> CurlSource<A> {
                     return Err(e);
                 }
             };
+            if self.permitted_origin.as_ref().is_some_and(|origin| !same_origin(origin, &next.origin)) {
+                plx_base::eventlog::log("curlio: redirect refused outside the permitted origin");
+                self.stop();
+                return Err(OpenErr::Status(status));
+            }
             let same = target_of(original).is_some_and(|first| same_origin(&first.origin, &next.origin));
             plx_base::eventlog::log(&format!(
                 "curlio: redirect {status} -> {} hop={} same_origin={same}",
@@ -2435,6 +2448,10 @@ impl Hop {
 fn target_of(url: &str) -> Option<Target> {
     let abs = |scheme: &str| url.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme));
     (abs("https://") || abs("http://")).then(|| resolve_location(&no_base(), url)).flatten()
+}
+
+fn url_on_origin(url: &str, permitted: Option<&Origin>) -> bool {
+    permitted.is_none_or(|origin| target_of(url).is_some_and(|target| same_origin(origin, &target.origin)))
 }
 
 /// A base for resolving a `Location` that is absolute and so needs none.

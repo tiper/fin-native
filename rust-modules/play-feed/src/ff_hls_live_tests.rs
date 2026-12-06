@@ -45,7 +45,7 @@ impl RangeFactory for NoDial {
     fn reserve_open(&self) -> Result<range_io::OpenReservation, range_io::OpenErr> { unreachable!() }
     fn open_reserved(&self, _: &str, _: i64, _: range_io::OpenReservation)
         -> Result<Box<dyn RangeReader>, range_io::OpenErr> { unreachable!() }
-    fn open_reserved_checked(&self, _: &str, _: i64, _: range_io::OpenReservation,
+    fn open_reserved_on_origin(&self, _: &str, _: &Origin, _: range_io::OpenReservation,
         _: Option<std::time::Instant>, _: &mut dyn plx_base::checkpoint::Checkpoint)
         -> Result<Box<dyn RangeReader>, range_io::OpenErr> { unreachable!() }
 }

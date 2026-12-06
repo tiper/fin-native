@@ -184,6 +184,61 @@ fn progressive_open_uses_the_injected_credential_gate_before_connect() {
 }
 
 #[test]
+fn https_hls_keeps_redirects_on_the_source_origin() {
+    use plx_net::net::{curl_ready, mint_ca_issued_cert, spawn_scripted, ymd_from_now, Reply, TestCaGuard};
+
+    let _serial = plx_base::testlock::serial();
+    assert!(curl_ready(), "this test requires libcurl");
+    let cert = std::sync::Arc::new(mint_ca_issued_cert(
+        &["127.0.0.1"], ymd_from_now(-1), ymd_from_now(30),
+    ));
+    let _ca = TestCaGuard::install(&cert.pem, "hls-redirect-origin");
+    // No service answers on this port. A queued connection alone would violate confinement.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    other.set_nonblocking(true).unwrap();
+    let other_port = other.local_addr().unwrap().port();
+    let served = spawn_scripted(cert, [
+        ("/master", Reply::redirect(302, "/playlist")),
+        ("/playlist", Reply::ok(vec![b'x'; 1024])),
+        ("/segment", Reply::redirect(302, &format!("https://127.0.0.1:{other_port}/segment"))),
+    ]);
+    let origin = Origin::new(plx_net::net::origin::Scheme::Https, "127.0.0.1", i32::from(served.port));
+    let resource = plx_play_feed::hls::Resource::new(origin, "/master").unwrap();
+    let mut hs = plx_net::stream::http_stream_boxed();
+    let mut aq = plx_play_feed::aq::aq_new(1 << 20);
+    let mut net = HlsNet {
+        hs: &mut *hs,
+        curl: None,
+        range: crate::curlio::range_factory(),
+        credential_gate: crate::curlio::CREDENTIAL_GATE,
+        observer: super::test_support::demux_observer(),
+        carry: None,
+    };
+
+    let mut open = |path, net: &mut HlsNet| {
+        hls_open_source(
+            &resource, path, &mut *aq, net,
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(2)),
+            &mut plx_base::checkpoint::NoCheckpoint,
+        )
+    };
+    let (Src::Curl(mut reader), size, _) = open("/master", &mut net).expect("same origin redirect") else {
+        panic!("expected a curl reader");
+    };
+    assert_eq!(size, 1024);
+    assert!(reader.seek(128), "range restart can follow a same origin redirect");
+
+    net.curl = Some(reader);
+    assert!(matches!(open("/segment", &mut net), Err(HlsExit::Failed(_))));
+    let mut reader = net.curl.take().expect("redirect refusal keeps the reader");
+    assert!(!reader.seek(128), "range restart must also refuse the redirect");
+    drop(reader);
+    assert!(matches!(open("/segment", &mut net), Err(HlsExit::Failed(_))));
+    assert!(matches!(other.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    plx_play_feed::aq::aq_destroy(&mut *aq);
+}
+
+#[test]
 fn an_hls_open_follows_an_absolute_same_origin_302_and_keeps_the_token() {
     let _serial = plx_base::testlock::serial();
     let pms = Scripted::start(|head, port| {
