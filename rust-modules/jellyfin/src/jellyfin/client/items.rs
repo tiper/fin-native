@@ -42,7 +42,7 @@ impl JfClient {
     }
 
     /// The item as [`Self::metadata`] read it while that read is held ([`RECENT_ITEM`], or until its
-    /// playback ends once it has started), else read now.
+    /// playback ends once it is decided), else read now.
     pub fn metadata_recent(&self, item_id: &str) -> Option<Metadata> {
         match self.recent(item_id) {
             Some((dto, segs)) => self.item_page(&dto, segs.as_deref(), None),
@@ -50,9 +50,16 @@ impl JfClient {
         }
     }
 
-    /// Keeps the item [`Self::metadata`] read, once its playback has started, for the playback's
-    /// own steps (a seek's new transcode, an audio switch, a trickplay sheet): [`Self::report`]
-    /// forgets it when the playback ends.
+    /// [`Self::metadata_recent`] for an item about to play: held from here, not from the first
+    /// report, which a slow transcode start can delay past [`RECENT_ITEM`].
+    pub fn metadata_playing(&self, item_id: &str) -> Option<Metadata> {
+        let m = self.metadata_recent(item_id)?;
+        self.hold_recent(item_id);
+        Some(m)
+    }
+
+    /// Keeps the item [`Self::metadata`] read for the playback's own steps (a seek's new transcode,
+    /// an audio switch, a trickplay sheet): [`Self::report`] forgets it when the playback ends.
     fn hold_recent(&self, item_id: &str) {
         if let Some((id, until, ..)) = self.recent_item.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
             if id == item_id && Instant::now() < *until {

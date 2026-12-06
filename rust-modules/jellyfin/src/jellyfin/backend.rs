@@ -1019,7 +1019,7 @@ impl Backend for Shared {
         // Dashboard's bitrate limits and which subtitles it must burn in. Forced direct play (the
         // viewer's setting) and a server that cannot be asked keep the original file.
         let c = self.0.client()?;
-        let mut m = c.metadata_recent(rating_key)?;
+        let mut m = c.metadata_playing(rating_key)?;
         // The version asked for, by its position in the item's versions (the server's order).
         let chosen = m.media.get_mut(media_index)?;
         chosen.selected = true;

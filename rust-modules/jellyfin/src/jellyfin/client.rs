@@ -195,7 +195,7 @@ pub struct JfClient {
     live: livetv::LiveTv,
     /// The item [`Self::metadata`] read last, and until when it is reused: starting a playback asks for the same item
     /// at each step (the decision, the queue, a transcode's plan), seconds after its page did.
-    /// Held until the playback ends once it has started ([`Self::hold_recent`]), and forgotten by every
+    /// Held until the playback ends from its play decision ([`Self::metadata_playing`]), and forgotten by every
     /// write this client makes about an item ([`Self::forget_recent`]).
     recent_item: Mutex<Option<(String, Instant, BaseItemDto, Option<Vec<MediaSegmentDto>>)>>,
     /// The queue [`Self::play_queue`] built last: its id and its rows' item ids, in order, which
@@ -218,7 +218,7 @@ pub struct JfClient {
     transport: Box<dyn Transport>,
 }
 
-/// How long the item [`JfClient::metadata`] read is reused before its playback starts; once it has,
+/// How long the item [`JfClient::metadata`] read is reused before its play decision; from then,
 /// [`PLAYBACK_MAX`] holds it.
 const RECENT_ITEM: Duration = Duration::from_secs(30);
 /// How long a playing item is held at most: a playback that is never reported as stopped (the app
