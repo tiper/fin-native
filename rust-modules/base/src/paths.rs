@@ -436,8 +436,8 @@ fn macos_app_support() -> Option<PathBuf> {
 /// keeps every existing recipe — the trigger names, the `ok`/`down`/`ck:X,Y` tokens — working
 /// verbatim inside it.
 ///
-/// The override is gated on [`ENV_STEERABLE`], so a television build of any feature set resolves
-/// to the literal `/tmp` at compile time and cannot be steered by the environment.
+/// The override is gated on [`ENV_STEERABLE`], so television builds cannot be steered by the
+/// environment. An unsafe flavoured directory disables runtime IO for the process.
 ///
 /// **This function must never log, and nothing it calls may log.** `crate::eventlog::log` resolves the event
 /// log's path through this very `OnceLock`, so a `log()` inside the initializer re-enters
@@ -445,8 +445,6 @@ fn macos_app_support() -> Option<PathBuf> {
 /// line of output exists to explain why. That is not hypothetical: it is what the first version of
 /// this function did, and the simulator hung silently at startup with an empty log and no stderr.
 ///
-/// There is nothing to announce anyway. On a television the answer is always `/tmp`, and the one
-/// configuration that overrides it is the one that passed the value in.
 pub fn runtime_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
@@ -455,8 +453,7 @@ pub fn runtime_dir() -> &'static Path {
             macos_app_support(),
             app_id(),
         );
-        ensure_runtime_dir(&d);
-        d
+        ensure_runtime_dir(d)
     })
 }
 
@@ -522,50 +519,66 @@ pub fn ensure_sim_runtime_dir(root: &Path) -> std::io::Result<()> {
 /// silently drop the group/other bits, hence the explicit `fchmod` after it ([`share_runtime_dir`],
 /// which also refuses to widen a symlink or a directory this uid does not own).
 ///
-/// Best-effort and silent by necessity: this runs inside [`runtime_dir`]'s `OnceLock` initializer,
-/// where logging deadlocks (see that function's doc). A failure here surfaces as the log the app
-/// could not open, which is the same signal by a slower route.
-fn ensure_runtime_dir(d: &Path) {
-    // Television builds only, and only for a flavoured root. A host build's root is created by
-    // `make sim` and written by exactly one uid, so there is nothing here to solve — and
-    // `PLXNATIVE_RUNTIME_DIR` can point anywhere, including inside somebody's home directory,
-    // which is not a thing to silently chmod 1777.
+/// Refusals are silent: logging here would re-enter the runtime path initializer.
+fn ensure_runtime_dir(d: PathBuf) -> PathBuf {
+    // Host roots are selected by the user or launcher and already managed by the host tooling.
     if ENV_STEERABLE || d == Path::new(DEFAULT_RUNTIME_DIR) {
-        return;
+        return d;
     }
     #[cfg(unix)]
-    share_runtime_dir(d, unsafe { libc::geteuid() });
+    {
+        use std::os::unix::fs::MetadataExt;
+        // /tmp is a direct child of the system root. A sticky, root-owned /tmp protects the
+        // validated flavoured entry against renames by other apps, just as the sticky flavoured
+        // directory protects our files inside it. This keeps path-based Rust and C callers safe.
+        if std::fs::symlink_metadata(DEFAULT_RUNTIME_DIR)
+            .is_ok_and(|meta| meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o1000 != 0)
+        {
+            return flavoured_runtime_dir(d, unsafe { libc::geteuid() });
+        }
+        PathBuf::from(DISABLED_RUNTIME_DIR)
+    }
+    #[cfg(not(unix))]
+    d
 }
 
-/// The body of [`ensure_runtime_dir`], with the uid it must own the directory as passed in so a test
-/// can stand in a foreign owner.
-///
-/// **What stands at the name decides what gets widened, so it is looked at before it is chmod'ed.**
-/// The path is in the shared, sticky `/tmp`, where a co-resident app can plant a SYMLINK to a
-/// directory this app owns (a path-based `chmod` follows it and makes the TARGET 1777) or create the
-/// directory first under its own uid. So: `mkdir` (never `create_dir_all`, which follows a symlink at
-/// the final component and calls it "exists"), then open the directory with `O_NOFOLLOW` and
-/// `fchmod` THAT descriptor after `fstat` says it is a directory owned by `owner`. Nothing is
-/// checked by path and used by path, so there is no window between the check and the chmod. A refusal
-/// is silent, for the reason [`ensure_runtime_dir`] gives, and surfaces as the log the app could not
-/// open.
+// The shared resolver has infallible path callers (including the C boot shim).
+// Children of this device node fail with ENOTDIR and cannot fall back to another install.
+const DISABLED_RUNTIME_DIR: &str = "/dev/null";
+
 #[cfg(unix)]
-fn share_runtime_dir(d: &Path, owner: u32) {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-    let _ = std::fs::create_dir(d);
+fn flavoured_runtime_dir(d: PathBuf, owner: u32) -> PathBuf {
+    if share_runtime_dir(&d, owner) {
+        d
+    } else {
+        PathBuf::from(DISABLED_RUNTIME_DIR)
+    }
+}
+
+/// Open without following a symlink and only chmod the checked descriptor. Root may have
+/// pre-created a sticky directory through the TV tools. An existing non-sticky directory open
+/// to other writers is unsafe even if we own it: its children could already have been replaced.
+#[cfg(unix)]
+fn share_runtime_dir(d: &Path, owner: u32) -> bool {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(d);
     let Ok(dir) = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(d)
     else {
-        return;
+        return false;
     };
-    match dir.metadata() {
-        Ok(meta) if meta.file_type().is_dir() && meta.uid() == owner => {
-            let _ = dir.set_permissions(std::fs::Permissions::from_mode(0o1777));
-        }
-        _ => {}
+    let Ok(meta) = dir.metadata() else {
+        return false;
+    };
+    let mode = meta.mode() & 0o7777;
+    if mode == 0o1777 {
+        return meta.uid() == owner || meta.uid() == 0;
     }
+    meta.uid() == owner
+        && (mode & 0o1000 != 0 || mode & 0o022 == 0)
+        && dir.set_permissions(std::fs::Permissions::from_mode(0o1777)).is_ok()
 }
 
 /// Open a runtime directory without following symlinks and verify that only `euid` or root owns it
@@ -815,7 +828,7 @@ pub fn session_candidates() -> Vec<PathBuf> {
     // in this list would resolve to the identical file. `app_id()` differs per flavour, and so
     // does `runtime_dir()` (see [`resolve_runtime_dir`]), so two installs on one television still
     // do not share this fallback either.
-    if !ENV_STEERABLE {
+    if !ENV_STEERABLE && runtime_dir() != Path::new(DISABLED_RUNTIME_DIR) {
         v.push(in_runtime_dir("auth.json"));
     }
     v
@@ -1127,22 +1140,21 @@ mod tests {
     #[test]
     fn the_runtime_root_is_never_chmoded_through_a_symlink_or_when_foreign_owned() {
         use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
-        let base = std::env::temp_dir().join(format!("plx-runtime-root-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir(&base).unwrap();
+        let base = crate::testscratch::process_dir("plx-runtime-root");
         let euid = unsafe { libc::geteuid() };
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().mode() & 0o7777;
+        let disabled = std::path::Path::new(super::DISABLED_RUNTIME_DIR);
 
         // A name that does not exist is created, and made 1777 whatever the umask says.
         let fresh = base.join("fresh");
-        super::share_runtime_dir(&fresh, euid);
+        assert_eq!(super::flavoured_runtime_dir(fresh.clone(), euid), fresh);
         assert_eq!(mode(&fresh), 0o1777, "a new runtime root is world-writable and sticky");
 
         // A real directory this uid owns is widened (the install-time shape: created, then chmod'ed).
         let ours = base.join("ours");
         std::fs::create_dir(&ours).unwrap();
         std::fs::set_permissions(&ours, std::fs::Permissions::from_mode(0o700)).unwrap();
-        super::share_runtime_dir(&ours, euid);
+        assert_eq!(super::flavoured_runtime_dir(ours.clone(), euid), ours);
         assert_eq!(mode(&ours), 0o1777);
 
         // A symlink at the name is refused: its target keeps its mode.
@@ -1151,7 +1163,11 @@ mod tests {
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).unwrap();
         let link = base.join("link");
         symlink(&target, &link).unwrap();
-        super::share_runtime_dir(&link, euid);
+        assert_eq!(
+            super::flavoured_runtime_dir(link, euid),
+            disabled,
+            "a refused directory must never reach runtime callers"
+        );
         assert_eq!(mode(&target), 0o700, "a symlinked runtime root must not widen its target");
 
         // A directory owned by someone else is refused (a foreign uid is simulated by passing a
@@ -1159,10 +1175,26 @@ mod tests {
         let foreign = base.join("foreign");
         std::fs::create_dir(&foreign).unwrap();
         std::fs::set_permissions(&foreign, std::fs::Permissions::from_mode(0o700)).unwrap();
-        super::share_runtime_dir(&foreign, euid.wrapping_add(1));
+        assert_eq!(
+            super::flavoured_runtime_dir(foreign.clone(), euid.wrapping_add(1)),
+            disabled,
+            "a directory owned by another uid must never reach runtime callers"
+        );
         assert_eq!(mode(&foreign), 0o700, "a directory another uid owns is not ours to chmod");
 
-        let _ = std::fs::remove_dir_all(&base);
+        let unsafe_mode = base.join("nonsticky");
+        std::fs::create_dir(&unsafe_mode).unwrap();
+        std::fs::set_permissions(&unsafe_mode, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(super::flavoured_runtime_dir(unsafe_mode.clone(), euid), disabled);
+        assert_eq!(mode(&unsafe_mode), 0o777);
+
+        if euid == 0 {
+            assert_eq!(
+                super::flavoured_runtime_dir(fresh.clone(), 1),
+                fresh,
+                "root may prepare the sticky directory before the app launches"
+            );
+        }
     }
 
     #[cfg(unix)]
