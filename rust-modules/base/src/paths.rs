@@ -460,6 +460,54 @@ pub fn runtime_dir() -> &'static Path {
     })
 }
 
+/// Ensure the simulator's runtime directory exists and is not group/world-writable.
+#[cfg(feature = "sim")]
+pub fn ensure_sim_runtime_dir(root: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+        // Strip trailing slashes (preserving `/`) so `O_NOFOLLOW` applies to the final component.
+        let root = root.components().as_path();
+        if let Some(parent) = root.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        match std::fs::DirBuilder::new().mode(0o700).create(root) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        if root != Path::new("/tmp") && root != Path::new("/private/tmp") {
+            let dir = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                .open(root)?;
+            let meta = dir.metadata()?;
+            let uid = unsafe { libc::geteuid() };
+            if meta.uid() == uid && (meta.mode() & 0o022 != 0) && (meta.mode() & 0o1000 == 0) {
+                dir.set_permissions(std::fs::Permissions::from_mode(
+                    (meta.mode() & 0o7777) & !0o022,
+                ))?;
+            }
+            let meta = dir.metadata()?;
+            if (meta.uid() != uid && meta.uid() != 0)
+                || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0)
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "unsafe simulator runtime directory",
+                ));
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(root)
+    }
+}
+
 /// Create the runtime root if it is not `/tmp` itself, and make it world-writable + sticky.
 ///
 /// **1777, deliberately, and it must be a separate `chmod`.** Two different uids write into this
@@ -1595,6 +1643,33 @@ mod tests {
         assert_eq!(cell.publish(STATED), Err(super::PublishError::AlreadyRead));
         assert_eq!(super::state_root_of(cell.get()), super::derive_state_root());
         assert_eq!(super::resolve_app_dir(cell.get()), super::derive_app_dir());
+    }
+
+    #[cfg(all(feature = "sim", unix))]
+    #[test]
+    fn ensure_sim_runtime_dir_creates_0700_tightens_0775_and_rejects_symlinks() {
+        use std::os::unix::fs::{symlink, DirBuilderExt, MetadataExt, PermissionsExt};
+        let base = std::env::temp_dir().join(format!("plx-sim-rtdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+
+        let fresh = base.join("fresh");
+        super::ensure_sim_runtime_dir(&fresh).unwrap();
+        assert_eq!(std::fs::metadata(&fresh).unwrap().mode() & 0o777, 0o700);
+
+        let pre = base.join("precreated-0775");
+        std::fs::create_dir(&pre).unwrap();
+        std::fs::set_permissions(&pre, std::fs::Permissions::from_mode(0o775)).unwrap();
+        super::ensure_sim_runtime_dir(&pre).unwrap();
+        assert_eq!(std::fs::metadata(&pre).unwrap().mode() & 0o022, 0);
+
+        let link = base.join("alias");
+        symlink(&fresh, &link).unwrap();
+        assert!(super::ensure_sim_runtime_dir(&link).is_err());
+        let trailing_link = PathBuf::from(format!("{}/", link.display()));
+        assert!(super::ensure_sim_runtime_dir(&trailing_link).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

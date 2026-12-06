@@ -2043,8 +2043,9 @@ you get without waking a television. What it covers today, by module:
   - `remote.rs` (3) — **the remote-FIFO token framing**: complete tokens fire while a partial
     trailing one is held over to the next drain, and a multi-byte whitespace separates tokens
     without panicking the tokenizer (the separator search is ASCII-only because the split that
-    follows is by BYTE index). The FIFO is world-writable in `/tmp` and drained every frame on every
-    boot, so a panic here unwinds out of the SDL loop and kills the app.
+    follows is by BYTE index). A `devtriggers` build creates the FIFO as an app-owned
+    mode-`0600` pipe in the install's runtime root and drains it every frame, so a panic here
+    unwinds out of the SDL loop and kills the app.
   - `ff.rs` (11) — the **pure** demuxer logic: the `nal_end` 32-bit bounds guard, AVCC→Annex-B
     conversion (keyframe detection, parameter-set prepending, truncation instead of panic), and the
     AVIO abort guards (a seek after teardown must not open a second connection — graded on an
@@ -2770,9 +2771,12 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   collection-hold 60 / 50 (41, 42.6), home-tap and collection-tap 8 / 40 with `bench_drift_ms` 4.0 (4 and 3
   missed). A tree WITHOUT the item-menu opener-lift fix (PR #561) reads 525 / 498 / 12 missed on home-hold /
   collection-hold / home-tap, so the hold scenes FAIL there and depend on #561 being on main.
-  Remote-driving: `/tmp/plxnative-remote` is **not** a trigger — the app mkfifos and drains it
-  every frame on every boot (so it never affects the picker; its DIAG entry is a permanent
-  requirement, not an exception). Write key tokens like `down`/`ok`, or pointer clicks `ck:X,Y`
+  Remote-driving: `plxnative-remote` in the install's runtime root is **not** a trigger. A build
+  with `devtriggers` creates an app-owned FIFO with mode `0600` and drains it every frame (the
+  DIAG entry keeps it from affecting the picker). TV tools write over SSH as root; simulator tools
+  use the app's uid. On upgrade, if a legacy FIFO is refused, stop the old app and have the
+  operator remove that FIFO from the install's runtime root before relaunching. Changing its mode
+  would leave any already open descriptors usable. Write key tokens like `down`/`ok`, or pointer clicks `ck:X,Y`
   in authored 1920x1080 coords, and they replay through the real key/pointer handlers. `ok` is a
   TAP (both edges at once); **`okdown` / `okup` are the split halves**, which is the only way to
   drive a press-and-**hold** — `okdown`, sleep past `press::LONG_MS` (500 ms), `okup` opens the

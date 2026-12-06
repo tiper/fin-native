@@ -114,7 +114,7 @@ fn main() {
     // per launch — `src/main.c` does the same on the television, and `tests/run.py` relies on the
     // log starting empty to date its first line.
     let root = plxnative_modules::sim_runtime_dir();
-    if let Err(e) = std::fs::create_dir_all(&root) {
+    if let Err(e) = plx_base::paths::ensure_sim_runtime_dir(&root) {
         eprintln!(
             "plxnative-sim: cannot create runtime dir {}: {e}",
             root.display()
