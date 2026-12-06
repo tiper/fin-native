@@ -211,8 +211,8 @@ class ApplyPatches(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             build_libass.apply_patches(dep or self.dep, self.source, root=self.repo)
 
-    def test_the_premise_git_skips_an_ignored_path_without_the_ceiling(self):
-        # Why the ceiling exists: from inside the ignored tree git resolves the patch against the
+    def test_the_premise_git_skips_an_ignored_path_when_it_discovers_the_parent(self):
+        # From inside the ignored tree Git resolves the patch against the
         # enclosing repository, applies nothing, and still exits 0.
         env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
         result = subprocess.run(['git', 'apply', str(self.repo / self.patch)], cwd=self.source, env=env)
@@ -223,18 +223,14 @@ class ApplyPatches(unittest.TestCase):
         self.apply()
         self.assertEqual((self.source / 'libass/f.c').read_bytes(), AFTER)
 
-    def test_the_ceiling_is_the_source_dirs_parent(self):
-        seen = []
-        real = subprocess.run
-
-        def spy(args, **kwargs):
-            seen.append(kwargs.get('env', {}).get('GIT_CEILING_DIRECTORIES'))
-            return real(args, **kwargs)
-
-        with mock.patch.object(build_libass.subprocess, 'run', spy):
-            self.apply()
-        self.assertTrue(seen)
-        self.assertEqual(set(seen), {str(self.source.parent)})
+    def test_patch_ignores_git_config_in_the_source_tree(self):
+        subprocess.run(['git', 'init', '-q', '--template=', str(self.source)], check=True)
+        subprocess.run(['git', '-C', str(self.source), 'config', '--local',
+                        'apply.whitespace', 'error'], check=True)
+        patch = GIT_PATCH.replace(b'+int c;\n', b'+int c; \n')
+        (self.repo / self.patch).write_bytes(patch)
+        self.dep['patches'][0].update(sha256=sha(patch), result={'libass/f.c': sha(b'int a;\nint c; \n')})
+        self.apply()
 
     def test_a_git_environment_from_the_caller_does_not_redirect_it(self):
         elsewhere = Path(self.temp.name) / 'elsewhere'

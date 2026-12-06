@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import json
 import io
+import os
 import re
 import shutil
 import subprocess
@@ -364,9 +365,10 @@ class PatchCheck(unittest.TestCase):
         self.dep = {'id': 'x', 'version': '1', 'archive': 'x-1.tar.gz', 'url': 'https://example.invalid/x',
                     'patches': [{'path': 'ci/patches/p.patch', 'sha256': '0', 'result': {'f.c': '0' * 64}}]}
 
-    def run_check(self, source, **kw):
-        tarball(self.archive, {'f.c': source})
-        with mock.patch.object(du, 'tarfile', FilteringTarfile), \
+    def run_check(self, source, files=None, sha256=None, **kw):
+        tarball(self.archive, {'f.c': source, **(files or {})})
+        self.dep['sha256'] = sha256 or hashlib.sha256(self.archive.read_bytes()).hexdigest()
+        with mock.patch.object(du, 'tarfile', tarfile if hasattr(tarfile, 'data_filter') else FilteringTarfile), \
                 mock.patch.object(du, 'download_to', lambda url, path: shutil.copy(self.archive, path)):
             return du.check_patches(self.dep, root=self.scratch, **kw)
 
@@ -382,6 +384,28 @@ class PatchCheck(unittest.TestCase):
             self.run_check(SOURCE.replace('one', 'uno'))
         self.assertIn('ci/patches/p.patch no longer applies', str(raised.exception))
         self.assertEqual(self.dep['patches'][0]['result']['f.c'], '0' * 64)
+
+    def test_embedded_git_metadata_is_refused_before_git_runs(self):
+        for member in ('.git/config', '.git', 'nested/.GIT/config'):
+            with self.subTest(member=member), \
+                    mock.patch.object(subprocess, 'run', side_effect=AssertionError('Git ran')):
+                with self.assertRaisesRegex(du.BumpError, 'embedded Git metadata') as raised:
+                    self.run_check(SOURCE, {member: ''})
+                self.assertNotIsInstance(raised.exception, du.PatchError)  # must not publish a draft
+
+    def test_patch_check_refuses_bytes_different_from_the_proposed_pin(self):
+        with mock.patch.object(du, 'unpack_source', side_effect=AssertionError('unpacked')):
+            with self.assertRaisesRegex(du.BumpError, 'does not match the proposed SHA-256'):
+                self.run_check(SOURCE, sha256='0' * 64)
+
+    def test_patch_git_does_not_inherit_tokens_or_git_configuration(self):
+        env = {'GH_TOKEN': 'synthetic', 'GITHUB_TOKEN': 'synthetic',
+               'GIT_DIR': '/not-the-patch-repository', 'GIT_CONFIG_COUNT': '1'}
+        with mock.patch.dict(os.environ, env), mock.patch.object(subprocess, 'run', wraps=subprocess.run) as run:
+            self.run_check(SOURCE)
+        self.assertTrue(run.called)
+        for call in run.call_args_list:
+            self.assertFalse(env.keys() & call.kwargs['env'].keys())
 
     def test_no_data_filter_refuses_before_downloading(self):
         legacy = types.SimpleNamespace(open=tarfile.open)
