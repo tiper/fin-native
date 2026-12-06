@@ -520,7 +520,11 @@ reads=refused` at boot). That is a standing decision (fail closed), and it settl
 person the provider has never heard of, once, with nothing retried; `person-page`, `person-bio`,
 `filmography-idle`, `push-100` and `deep-100` are the scenes that open one. Arming the
 stand-in (`plxnative-discover`, or a loopback `plxnative-plextv`) brings the mock's synthetic reads
-back; `plxnative-personbio` and `plxnative-personcredits` seed the content instead.
+back; `plxnative-personbio` and `plxnative-personcredits` seed the content instead. Service
+override files (`plxnative-discover`, `plxnative-plextv`) must be single-link regular files owned
+by root or the app's effective user without group or other write permissions, and loopback
+stand-ins receive a synthetic token (and omit Plex Home PINs on user switch) rather than real
+account credentials.
 
 A scene is runnable under `--mock` only if it carries a `"mock"` block (`{}` for the default
 library); everything else needs real library content and is skipped with that reason. `"only":
