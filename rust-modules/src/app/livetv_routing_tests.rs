@@ -861,6 +861,92 @@ fn library_order_moves_home_recent_channels_and_reset_returns_it_to_bottom() {
     plx_plex::plex::reset_servers_for_test();
 }
 
+#[test]
+fn home_focused_hub_maps_past_reordered_live_tv_shelf_and_view_exposes_unshifted_catalog_gen() {
+    use plx_data::stores::browse::BrowseCmd;
+    use plx_os::i18n::msg;
+    use plx_plex::plex::livetv::{LIVE_TV_PIN_KEY, LIVE_TV_PIN_MACHINE};
+    use plx_plex::plex::session::prefs::RecentChannelEntry;
+    use plx_screens::registry::HomeCmd;
+
+    let _serial = plx_base::testlock::serial();
+    let _session = plx_plex::plex::session::TempSession::new("livetv-home-focus-index");
+    let acct = plx_plex::plex::session::Session {
+        client_id: "cid-1".into(), account_token: "acct".into(), ..Default::default()
+    };
+    plx_plex::plex::session::save(&acct);
+    plx_media::route::seed_memory_for_test::<RecentChannelEntry>(&acct);
+    plx_plex::plex::reset_servers_for_test();
+    let own = plx_plex::plex::register_for_test("mac-mini", "127.0.0.1", 9, "synthetic", "fixture");
+    let shared = plx_plex::plex::register_for_test("nas-home", "127.0.0.1", 10, "synthetic", "fixture");
+
+    let mut app = app();
+    let mut now = 0;
+    {
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        bridge.seed_registered_browse_for_test([own, shared]);
+        bridge.browse_run(BrowseCmd::ApplyPins { libs: Vec::new(), live_tv: None });
+        bridge.refresh_browse_directory();
+        let adapter = bridge.stores.hubs.adapter_for_test();
+        let directory = bridge.retained.directory.view();
+        plx_data::pms::seed_named_hubs_for_directory_test(
+            bridge.stores.hubs.state_mut(), &adapter, own, 2,
+            &[("movie.recentlyadded.1", "/library/sections/1/all", "Recently Added Movies", 1),
+              ("tv.recentlyadded.2", "/library/sections/2/all", "Recently Added TV", 2)],
+            directory,
+        );
+        bridge.seat_recent_for_test();
+        bridge.clock_for_test(1_000);
+        bridge.livetv_pump();
+    }
+    settle(&mut app, &mut now);
+    {
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        let mut ch1 = channel("101", "Family Channel");
+        ch1.sid = own;
+        bridge.stores.livetv.install_for_test(vec![ch1]);
+        bridge.note_recent_for_test(own, "7", "C101.242.ersatztv.org");
+        bridge.livetv_pump();
+    }
+    plx_base::storage_worker::drain_for_test();
+    super::nav_root(&mut app.pages, AppArg::Home);
+    settle(&mut app, &mut now);
+    assert!(app.route() == AppArg::Home, "Home should be mounted");
+
+    {
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        bridge.browse_run(BrowseCmd::SetLibraryOrder(vec![
+            (LIVE_TV_PIN_MACHINE.into(), LIVE_TV_PIN_KEY),
+            ("mac-mini".into(), 1),
+            ("mac-mini".into(), 2),
+        ]));
+    }
+    plx_base::storage_worker::drain_for_test();
+    settle(&mut app, &mut now);
+
+    let titles: Vec<String> = home_hub_summaries(&mut app).into_iter().map(|(t, _)| t).collect();
+    assert_eq!(titles, [msg::browse_livetv_recent(), "Recently Added Movies", "Recently Added TV"]);
+
+    app.runtime.bridge(&mut app.bridge).with_home(&app.pages, |_, cx, _| {
+        let hubs = <AppHost as plx_screens::registry::HomeLike>::hubs(cx);
+        assert_ne!(hubs.view_key(), cx.views.hubs.view_key(), "premise: Live TV revision updates HubsView::view_key");
+        assert_eq!(hubs.catalog_generation(), cx.views.hubs.catalog_generation());
+    }).unwrap();
+
+    for (row, expected) in [(0, None), (1, Some(0)), (2, Some(1))] {
+        assert!(app.runtime.bridge(&mut app.bridge).home_command(HomeCmd::FocusGrid { row, col: 0 }));
+        settle(&mut app, &mut now);
+        assert_eq!(
+            app.runtime.bridge(&mut app.bridge).home_focused_hub(&app.pages).map(plx_data::pms::CatalogRow::index),
+            expected,
+            "view row {row} must map to catalog hub {expected:?}",
+        );
+    }
+
+    plx_media::route::unseed_memory_for_test::<RecentChannelEntry>();
+    plx_plex::plex::reset_servers_for_test();
+}
+
 fn tab_ids(app: &mut App) -> Vec<String> {
     let mut bridge = app.runtime.bridge(&mut app.bridge);
     let snap = app.pages.a11y_snapshot(&mut bridge);

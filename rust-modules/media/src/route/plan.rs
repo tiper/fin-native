@@ -1446,6 +1446,9 @@ pub struct ResolveEnv {
     pub dv_capability: plx_os::devcaps::dv::DvCapability,
     /// "Convert audio: on the TV" (`devcaps::tv_audio_conversion`), read once at the request.
     pub audio_conversion: bool,
+    /// The set's EDID DTS answer (`devcaps::edid::capability`), snapshotted beside `dv_capability`
+    /// so `plan.rs` reads zero globals.
+    pub edid_dts: plx_os::devcaps::edid::EdidDts,
     /// **The capability value this attempt plans from**, copied off the session
     /// ([`PlaybackSession::attempt_caps`]) beside the quality and the mode, so the worker never reads the
     /// process-wide capability answer: every direct-play gate, the audio pick and the transcode
@@ -2203,6 +2206,9 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                             env.direct_play_mode, codec, 0, 0),
                     }
                 });
+                let audio_codec = source_audio
+                    .as_ref()
+                    .map_or_else(|| acodec.to_owned(), |(_, codec, _)| codec.clone());
                 let request = super::uri_preflight::OriginalRequest {
                     selection: source_selection,
                     server_origin: client.origin().clone(),
@@ -2214,6 +2220,11 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     dolby_vision_base_layer_only: dv_decision.presentation.declared().is_some()
                         && !super::uri_preflight::pipeline_carries_dolby_vision(dovi,
                             part_file_name(part).ends_with(".mkv"), env.caps.dv_matroska),
+                    pipeline_drops_dts: super::uri_preflight::pipeline_drops_dts(
+                        &audio_codec,
+                        env.edid_dts,
+                        env.caps.dts_restored,
+                    ),
                     uri_opt_in: env.uri_engine == plx_plex::plex::session::UriEngine::On,
                     standard: super::uri_preflight::StandardDirectPlay {
                         video: source_decodable,
@@ -2223,7 +2234,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                         // server remux is not an original the pipeline may take whole.
                         container: streamable,
                     },
-                    audio_codec: source_audio.as_ref().map_or_else(|| acodec.to_owned(), |(_, codec, _)| codec.clone()),
+                    audio_codec,
                     audio_ordinal: source_audio.as_ref().filter(|(position, _, sid)| *position >= 0 && *sid > 0)
                         .map(|(position, _, _)| i64::from(plx_data::metadata::audio_ordinal(tracks, *position as usize))),
                     has_multiple_audio_tracks: tracks.len() > 1,

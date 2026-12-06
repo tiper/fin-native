@@ -341,7 +341,7 @@ pub(super) fn describe_cards(w: &mut World, cols: usize, edit: &dyn Fn(&mut plx_
 fn a_setting_changed_under_a_kept_home_reaches_the_card_after_back() {
     let mut w = home_poster("cap-home-kept");
     let _cell = Cell::default();
-    let published = |w: &World| plx_data::pms::hubs_snapshot(w.bridge.stores().hubs.state()).view().generation;
+    let published = |w: &World| plx_data::pms::hubs_snapshot(w.bridge.stores().hubs.state()).view().view_key();
     let (focus, generation, entry) = (w.focus(), published(&w), w.d.nav.top_page().map(|page| page.id));
     assert!(focus.is_some() && entry.is_some(), "premise: Home holds focus on a poster");
     assert_eq!(w.drawn().caption_lines(), [YEAR_LENGTH], "premise: the default draws the year and length");

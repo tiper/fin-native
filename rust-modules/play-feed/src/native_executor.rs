@@ -411,8 +411,6 @@ pub fn launch_native_open(
             let session = open.session.take().expect("one demux session per captured feed open");
             let abr = open.hls_abr.take();
             let auto_original = open.auto_original.take();
-            // Before the demuxer exists, so what it publishes is this session's.
-            crate::native_audio::reset();
             // A clock-only reader (a sidecar) reads no subtitle: the demuxer keeps what it enumerates.
             shared.side_subs_owner.store(side_reader.embedded_owner(), Ordering::Release);
             stream_th = plx_base::task::spawn_off_frame_keeping("demux", move |off| {
@@ -612,7 +610,7 @@ pub fn reap_abandoned_load_resource(
 
 /// Everything a native open does before it prepares anything: release an abandoned Load that has
 /// returned, refuse (`false`) while one has not (it still owns the one native object the C seam
-/// holds), and zero the per-session fed counters and the stall watchdog's window.
+/// holds), and zero the per-session fed counters, native audio record, and stall watchdog's window.
 pub fn begin_native_open(feed: &mut FeedResources, mt: &MainThread) -> bool {
     reap_abandoned_load_resource(feed, mt, &feed.hooks().release);
     if feed.has_abandoned_load() {
@@ -621,6 +619,7 @@ pub fn begin_native_open(feed: &mut FeedResources, mt: &MainThread) -> bool {
         return false;
     }
     reset_fed_counters();
+    crate::native_audio::reset();
     crate::native_stall::reset();
     true
 }

@@ -583,7 +583,9 @@ impl Retry {
     }
 
     pub fn reset(&mut self) {
-        *self = Self::new();
+        self.at = 0;
+        self.n = 0;
+        self.fresh = false;
     }
 }
 

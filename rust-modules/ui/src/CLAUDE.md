@@ -208,8 +208,8 @@ scroll (`pending_in_view`; horizontal only, so a short Detail Related row below 
 the page's open too), so a row
 shorter than the screen — Detail's Related head, cut to a card or two when a member movie's
 collection takes its previews — does not stand there as a screenful of skeletons until somebody
-focuses it. A row whose `more()` is gated on focus (Home, the Library) emits no `Want` unfocused and
-so still asks only from focus; Detail's Related and Search's rows are not gated.
+focuses it. A row whose `more()` is gated on focus (Home, the Library) keeps `near(After)` false
+unfocused and so still asks only from focus; Detail's Related and Search's rows are not gated.
 
 `GridSpec::new(top, edge)` is the six-column `cards::GRID_STYLE` grid from `MARGIN_X`;
 `.columns(cols, style, left)` sets the column count, card style and left edge (a rail-aware or

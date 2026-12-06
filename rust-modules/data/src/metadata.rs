@@ -1363,6 +1363,11 @@ pub struct RelatedTail {
     /// held stay the head and one window.
     #[serde(default, skip_serializing_if = "crate::stores::paging::RowState::is_default")]
     pub row: crate::stores::paging::RowState,
+    /// Monotonic count of landed tail pages (`pump_related_pages`), so `plx_ui::cards::Shelf`'s
+    /// paging state (`CardSource::page_epoch`) settles its flight even on terminal (`more = false`)
+    /// or `offset = 0` landings.
+    #[serde(skip)]
+    pub epoch: u32,
 }
 
 impl RelatedTail {
@@ -2394,7 +2399,7 @@ pub fn set_playing_chapters_for_test(state: &mut MetadataState, chapters: Vec<Ch
 /// A compact descriptor of the item currently *playing*, for the in-player Info card. Unlike
 /// `current()` (which stays on the detail page's show/movie), this always describes the playing
 /// **leaf**: an episode carries the show title + SxEy + episode name + its still; a movie carries the
-/// movie title + landscape art. Set by the play paths — `sync_now_playing()` after a leaf load, or
+/// movie title + poster. Set by the play paths — `sync_now_playing()` after a leaf load, or
 /// explicitly by show-page episode play (where `current()` is still the show).
 #[derive(Clone, Debug)]
 pub struct NowPlaying {
@@ -2420,7 +2425,7 @@ pub struct NowPlaying {
     pub year: i64,
     pub dur_ms: i64,
     pub rating: String,
-    pub thumb: String, // 16:9 still (episode) / landscape art (movie)
+    pub thumb: String, // 16:9 still (episode) / poster (movie)
     pub detail_rk: String, // "Go to Show"/"Go to Movie" target
 }
 fn set_now_playing(state: &mut MetadataState, np: Option<NowPlaying>) {
@@ -2457,10 +2462,10 @@ fn sync_now_playing(state: &mut MetadataState) {
             year: d.year,
             dur_ms: d.dur_ms,
             rating: d.rating.clone(),
-            thumb: if !d.art.is_empty() {
-                d.art.clone()
-            } else {
+            thumb: if !d.thumb.is_empty() {
                 d.thumb.clone()
+            } else {
+                d.art.clone()
             },
             detail_rk: d.rk.clone(),
         }),
@@ -2497,10 +2502,10 @@ pub fn trailer_now_playing(
         year: d.year,
         dur_ms: extra.dur_ms,
         rating: d.rating.clone(),
-        thumb: if !d.art.is_empty() {
-            d.art.clone()
-        } else {
+        thumb: if !d.thumb.is_empty() {
             d.thumb.clone()
+        } else {
+            d.art.clone()
         },
         detail_rk: d.rk.clone(),
     })
@@ -5002,7 +5007,7 @@ fn carry_related_window(old: &Detail, d: &mut Detail) {
     }
     let t = &mut d.related_tail;
     (t.positions, t.hubs, t.row) = (positions, was.hubs.clone(), was.row.clone());
-    (t.offset, t.end, t.total, t.more) = (was.offset, was.end, was.total, was.more);
+    (t.offset, t.end, t.total, t.more, t.epoch) = (was.offset, was.end, was.total, was.more, was.epoch);
     d.related.extend(cards);
 }
 
@@ -6343,6 +6348,7 @@ pub fn pump_related_pages(state: &mut MetadataState, adapter: &MetadataAdapter) 
         t.positions = rows.iter().map(|(position, _)| *position).collect();
         d.related.extend(rows.into_iter().map(|(_, m)| std::sync::Arc::try_unwrap(m).unwrap_or_else(|m| (*m).clone())));
         (t.offset, t.end, t.total, t.more, t.hubs, t.row) = (info.offset, info.end, info.total, info.more, hubs, state);
+        t.epoch = t.epoch.wrapping_add(1);
         since = since.min(l.stamp);
         changed = true;
     }
@@ -7356,6 +7362,44 @@ mod trailer_tests {
         assert_eq!(show.dur_ms, 90_000);
         assert_eq!(show.detail_rk, "show");
         set_current_for_test(&mut state, None);
+    }
+
+    #[test]
+    fn movie_now_playing_prefers_poster_thumb_over_background_art() {
+        let _g = plx_base::testlock::serial();
+        let mut state = MetadataState::default();
+        set_current_for_test(&mut state, Some(Detail {
+            sid: plx_plex::plex::ServerId::UNSET,
+            rk: "movie".into(),
+            kind: "movie".into(),
+            title: "Movie".into(),
+            thumb: "/poster".into(),
+            art: "/background".into(),
+            extras: vec![Extra {
+                rk: "9".into(),
+                title: "Trailer".into(),
+                dur_ms: 90_000,
+                part: "/p".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }));
+        sync_now_playing(&mut state);
+        assert_eq!(state.now.as_ref().map(|n| n.thumb.as_str()), Some("/poster"));
+        let trailer = trailer_now_playing(&state, plx_plex::plex::ServerId::UNSET, "9").unwrap();
+        assert_eq!(trailer.thumb, "/poster");
+
+        set_current_for_test(&mut state, Some(Detail {
+            sid: plx_plex::plex::ServerId::UNSET,
+            rk: "movie".into(),
+            kind: "movie".into(),
+            title: "Movie".into(),
+            thumb: String::new(),
+            art: "/background".into(),
+            ..Default::default()
+        }));
+        sync_now_playing(&mut state);
+        assert_eq!(state.now.as_ref().map(|n| n.thumb.as_str()), Some("/background"));
     }
 }
 

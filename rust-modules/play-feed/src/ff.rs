@@ -7515,21 +7515,6 @@ pub fn demux(
                     free_avio(avio);
                     break;
                 };
-                // Opus goes to the television's own decoder (`ff_native_audio.rs`; its header travels
-                // in the Load). What is fed natively is recorded for the player, which learns a
-                // refusal from it. FLAC, ALAC and LPCM are decoded in the app (`pcm_dec`) and are not native.
-                if ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) && speed_dec.is_none() && converter.is_none() {
-                    let acp = stream_codecpar(*streams.add(ai as usize));
-                    let aname = std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_string_lossy().into_owned();
-                    if let Some(kind) = native_audio::Kind::from_ffmpeg_name(&aname) {
-                        let channels = u32::try_from((*acp).ch_layout.nb_channels).unwrap_or(0);
-                        session.media().record(&format!(
-                            "ff: {aname} fed to the TV's own decoder (channels={channels} rate={})",
-                            (*acp).sample_rate
-                        ));
-                        native_audio::publish_fed(kind, channels);
-                    }
-                }
                 let dur = fmt_duration(fmt);
                 if dur > 0 {
                     session.media().publish(DemuxEffect::DurationNs(dur.saturating_mul(1000)));
@@ -7655,6 +7640,30 @@ pub fn demux(
                     avformat_close_input(&mut fmt);
                     free_avio(avio);
                     break;
+                }
+                // Opus and native DTS go to the television's own decoder (`ff_native_audio.rs`): record
+                // only after framing / LoadMismatch guards pass and never when the app is decoding PCM
+                // or running off 1x speed, so app-decoded DTS never triggers a native decoder refusal.
+                if ai >= 0 && converter.is_none() {
+                    let acp = stream_codecpar(*streams.add(ai as usize));
+                    let aname = std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id))
+                        .to_string_lossy()
+                        .into_owned();
+                    if let Some(kind) = native_audio_fed_for(
+                        &aname,
+                        FEED_AUDIO.load(Ordering::Relaxed),
+                        pcm_out().is_some(),
+                        pcm_dec.is_some(),
+                        speed_permille == crate::shared::RATE_NORMAL,
+                        speed_dec.is_some(),
+                    ) {
+                        let channels = u32::try_from((*acp).ch_layout.nb_channels).unwrap_or(0);
+                        session.media().record(&format!(
+                            "ff: {aname} fed to the TV's own decoder (channels={channels} rate={})",
+                            (*acp).sample_rate
+                        ));
+                        native_audio::publish_fed(kind, channels);
+                    }
                 }
                 // WHAT THE STREAM ACTUALLY IS, not just what it is called. `codec=hevc` is the same
                 // four letters for an SDR file, an HDR10 file, a Dolby Vision Profile 8.1 file whose
@@ -8322,3 +8331,48 @@ mod packet_framing_tests;
 #[cfg(test)]
 #[path = "ff_hls_live_tests.rs"]
 mod hls_live_tests;
+
+/// Pure gate deciding whether a demuxed audio stream is natively fed to Starfish (`Opus` / `Dts`)
+/// rather than decoded to PCM by the app (`pcm_out` / `pcm_dec`) or time-stretched off 1x.
+fn native_audio_fed_for(
+    codec_name: &str,
+    feed_audio: bool,
+    pcm_declared: bool,
+    has_pcm_dec: bool,
+    normal_rate: bool,
+    has_speed_dec: bool,
+) -> Option<native_audio::Kind> {
+    if !feed_audio || pcm_declared || has_pcm_dec || !normal_rate || has_speed_dec {
+        return None;
+    }
+    native_audio::Kind::from_ffmpeg_name(codec_name)
+}
+
+#[cfg(test)]
+mod native_audio_fed_tests {
+    use super::{native_audio, native_audio_fed_for};
+
+    #[test]
+    fn native_audio_fed_for_gates_on_pcm_rate_and_codec() {
+        assert_eq!(
+            native_audio_fed_for("opus", true, false, false, true, false),
+            Some(native_audio::Kind::Opus)
+        );
+        assert_eq!(
+            native_audio_fed_for("dts", true, false, false, true, false),
+            Some(native_audio::Kind::Dts)
+        );
+        for other in ["ac3", "eac3", "aac", "flac", "pcm_s16le", "dca", ""] {
+            assert_eq!(
+                native_audio_fed_for(other, true, false, false, true, false),
+                None,
+                "{other:?}"
+            );
+        }
+        assert_eq!(native_audio_fed_for("dts", false, false, false, true, false), None);
+        assert_eq!(native_audio_fed_for("dts", true, true, false, true, false), None);
+        assert_eq!(native_audio_fed_for("dts", true, false, true, true, false), None);
+        assert_eq!(native_audio_fed_for("dts", true, false, false, false, false), None);
+        assert_eq!(native_audio_fed_for("dts", true, false, false, true, true), None);
+    }
+}

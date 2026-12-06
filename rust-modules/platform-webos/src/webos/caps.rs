@@ -7,10 +7,12 @@
 //! mistaken for an affirmative capability.
 
 use plx_os::devcaps::dv::{self, DvCapability, DvProbe, ProbeSource};
+use plx_os::devcaps::edid::{self, EdidDts, EdidDtsProbe};
 use std::sync::OnceLock;
 use std::time::Instant;
 
 const KEY: &str = dv::CONFIG_KEY;
+const EDID_KEY: &str = edid::CONFIG_KEY;
 
 static STARTED: OnceLock<()> = OnceLock::new();
 
@@ -26,13 +28,24 @@ pub fn start_probe() {
         return;
     }
     if plx_base::task::spawn("dv-caps-probe", run_probe).is_none() {
+        let now = Instant::now();
         dv::publish_logged(
             DvProbe {
                 capability: DvCapability::Unknown,
                 source: ProbeSource::Failure,
                 reason: "spawn",
             },
-            Instant::now(),
+            now,
+            None,
+            None,
+        );
+        edid::publish_logged(
+            EdidDtsProbe {
+                capability: EdidDts::Unknown,
+                source: ProbeSource::Failure,
+                reason: "spawn",
+            },
+            now,
             None,
             None,
         );
@@ -41,16 +54,81 @@ pub fn start_probe() {
 
 fn run_probe() {
     let started = Instant::now();
-    if dv::publish_forced(started) {
+    let major = plx_os::tv::device::info().major;
+    let dv_forced = dv::publish_forced(started);
+    let mut edid_done = edid::publish_forced(started);
+    if !edid_done && major < 8 {
+        edid::publish_logged(
+            EdidDtsProbe {
+                capability: EdidDts::Unknown,
+                source: ProbeSource::Platform,
+                reason: "pre-webos8",
+            },
+            started,
+            None,
+            None,
+        );
+        edid_done = true;
+    }
+    if dv_forced && edid_done {
         return;
     }
-    run_transport(started);
+    run_transport(started, !dv_forced, !edid_done, major);
+}
+
+fn get_configs_payload(want_dv: bool, want_edid: bool) -> Option<&'static str> {
+    match (want_dv, want_edid) {
+        (true, true) => {
+            Some(r#"{"configNames":["tv.config.supportDolbyHDRContents","tv.model.edidType"]}"#)
+        }
+        (true, false) => Some(r#"{"configNames":["tv.config.supportDolbyHDRContents"]}"#),
+        (false, true) => Some(r#"{"configNames":["tv.model.edidType"]}"#),
+        (false, false) => None,
+    }
 }
 
 #[cfg(not(test))]
-fn run_transport(started: Instant) {
+fn publish_both_failures(
+    started: Instant,
+    want_dv: bool,
+    want_edid: bool,
+    reason: &'static str,
+    code: Option<i64>,
+    detail: Option<&str>,
+) {
+    if want_dv {
+        dv::publish_logged(
+            DvProbe {
+                capability: DvCapability::Unknown,
+                source: ProbeSource::Failure,
+                reason,
+            },
+            started,
+            code,
+            detail,
+        );
+    }
+    if want_edid {
+        edid::publish_logged(
+            EdidDtsProbe {
+                capability: EdidDts::Unknown,
+                source: ProbeSource::Failure,
+                reason,
+            },
+            started,
+            code,
+            detail,
+        );
+    }
+}
+
+#[cfg(not(test))]
+fn run_transport(started: Instant, want_dv: bool, want_edid: bool, major: u32) {
     use std::time::Duration;
 
+    let Some(payload) = get_configs_payload(want_dv, want_edid) else {
+        return;
+    };
     let registration = match super::ls2::register() {
         Ok(registration) => registration,
         Err(super::ls2::RegisterFail::Setup {
@@ -58,13 +136,11 @@ fn run_transport(started: Instant) {
             detail,
             code,
         }) => {
-            dv::publish_logged(
-                DvProbe {
-                    capability: DvCapability::Unknown,
-                    source: ProbeSource::Failure,
-                    reason: stage,
-                },
+            publish_both_failures(
                 started,
+                want_dv,
+                want_edid,
+                stage,
                 code.map(i64::from),
                 Some(&detail),
             );
@@ -73,74 +149,100 @@ fn run_transport(started: Instant) {
     };
     let reply = registration.call(
         "luna://com.webos.service.config/getConfigs",
-        r#"{"configNames":["tv.config.supportDolbyHDRContents"]}"#,
+        payload,
         Duration::from_millis(1500),
     );
     match reply {
-        Ok(reply) => match parse_dv_reply(&reply) {
-            Ok(capability) => dv::publish_logged(
-                platform_gate(
-                    DvProbe {
-                        capability,
-                        source: ProbeSource::Configd,
-                        reason: "configd",
-                    },
-                    plx_os::tv::device::info().major,
-                ),
-                started,
-                None,
-                None,
-            ),
-            Err(failure) => dv::publish_logged(
-                DvProbe {
-                    capability: DvCapability::Unknown,
-                    source: ProbeSource::Failure,
-                    reason: failure.stage(),
-                },
-                started,
-                reply_error_code(&reply),
-                None,
-            ),
-        },
-        Err(super::ls2::Fail::Timeout) => dv::publish_logged(
-            DvProbe {
-                capability: DvCapability::Unknown,
-                source: ProbeSource::Failure,
-                reason: "timeout",
-            },
-            started,
-            None,
-            None,
-        ),
+        Ok(reply) => {
+            if want_dv {
+                match parse_dv_reply(&reply) {
+                    Ok(capability) => dv::publish_logged(
+                        platform_gate(
+                            DvProbe {
+                                capability,
+                                source: ProbeSource::Configd,
+                                reason: "configd",
+                            },
+                            major,
+                        ),
+                        started,
+                        None,
+                        None,
+                    ),
+                    Err(failure) => dv::publish_logged(
+                        DvProbe {
+                            capability: DvCapability::Unknown,
+                            source: ProbeSource::Failure,
+                            reason: failure.stage(),
+                        },
+                        started,
+                        reply_error_code(&reply),
+                        None,
+                    ),
+                }
+            }
+            if want_edid {
+                match parse_edid_dts_reply(&reply, major) {
+                    Ok(probe) => edid::publish_logged(probe, started, None, None),
+                    Err(failure) => edid::publish_logged(
+                        EdidDtsProbe {
+                            capability: EdidDts::Unknown,
+                            source: ProbeSource::Failure,
+                            reason: failure.stage(),
+                        },
+                        started,
+                        reply_error_code(&reply),
+                        None,
+                    ),
+                }
+            }
+        }
+        Err(super::ls2::Fail::Timeout) => {
+            publish_both_failures(started, want_dv, want_edid, "timeout", None, None);
+        }
         Err(super::ls2::Fail::Setup {
             stage,
             detail,
             code,
-        }) => dv::publish_logged(
-            DvProbe {
-                capability: DvCapability::Unknown,
-                source: ProbeSource::Failure,
-                reason: stage,
-            },
-            started,
-            code.map(i64::from),
-            Some(&detail),
-        ),
+        }) => {
+            publish_both_failures(
+                started,
+                want_dv,
+                want_edid,
+                stage,
+                code.map(i64::from),
+                Some(&detail),
+            );
+        }
     }
 }
 
 #[cfg(test)]
-fn run_transport(started: Instant) {
-    dv::publish_logged(
-        DvProbe {
-            capability: DvCapability::Unknown,
-            source: ProbeSource::Host,
-            reason: "host",
-        },
-        started,
-        None,
-        None,
-    );
+fn run_transport(started: Instant, want_dv: bool, want_edid: bool, _major: u32) {
+    if want_dv {
+        dv::publish_logged(
+            DvProbe {
+                capability: DvCapability::Unknown,
+                source: ProbeSource::Host,
+                reason: "host",
+            },
+            started,
+            None,
+            None,
+        );
+    }
+    if want_edid {
+        edid::publish_logged(
+            EdidDtsProbe {
+                capability: EdidDts::Unknown,
+                source: ProbeSource::Host,
+                reason: "host",
+            },
+            started,
+            None,
+            None,
+        );
+    }
 }
 
 #[cfg(not(test))]
@@ -193,10 +295,9 @@ fn platform_gate(probe: DvProbe, webos_major: u32) -> DvProbe {
     probe
 }
 
-/// Strictly grade the one configd shape this decision is allowed to trust. A syntactically valid
-/// service refusal is still uncertainty, and a contradictory `missingConfigs` cannot be rescued
-/// by a boolean elsewhere in the object.
-fn parse_dv_reply(reply: &str) -> Result<DvCapability, ProbeFailure> {
+/// Extract a single key's JSON value from a `com.webos.service.config/getConfigs` reply after
+/// verifying `returnValue == true` and that `key` is absent from `missingConfigs`.
+fn parse_configd_key(reply: &str, key: &str) -> Result<serde_json::Value, ProbeFailure> {
     let value: serde_json::Value = serde_json::from_str(reply).map_err(|_| ProbeFailure::Json)?;
     let root = value.as_object().ok_or(ProbeFailure::Json)?;
     if root.get("returnValue").and_then(serde_json::Value::as_bool) != Some(true) {
@@ -207,7 +308,7 @@ fn parse_dv_reply(reply: &str) -> Result<DvCapability, ProbeFailure> {
         let mut target_missing = false;
         for item in missing {
             let item = item.as_str().ok_or(ProbeFailure::MissingConfigs)?;
-            target_missing |= item == KEY;
+            target_missing |= item == key;
         }
         if target_missing {
             return Err(ProbeFailure::MissingConfigs);
@@ -217,8 +318,16 @@ fn parse_dv_reply(reply: &str) -> Result<DvCapability, ProbeFailure> {
         .get("configs")
         .and_then(serde_json::Value::as_object)
         .ok_or(ProbeFailure::MissingKey)?;
-    let requested = configs.get(KEY).ok_or(ProbeFailure::MissingKey)?;
-    let answer = requested.as_bool().ok_or(ProbeFailure::ValueType)?;
+    configs.get(key).cloned().ok_or(ProbeFailure::MissingKey)
+}
+
+/// Strictly grade the one configd shape this decision is allowed to trust. A syntactically valid
+/// service refusal is still uncertainty, and a contradictory `missingConfigs` cannot be rescued
+/// by a boolean elsewhere in the object.
+fn parse_dv_reply(reply: &str) -> Result<DvCapability, ProbeFailure> {
+    let answer = parse_configd_key(reply, KEY)?
+        .as_bool()
+        .ok_or(ProbeFailure::ValueType)?;
     Ok(if answer {
         DvCapability::Supported
     } else {
@@ -226,10 +335,39 @@ fn parse_dv_reply(reply: &str) -> Result<DvCapability, ProbeFailure> {
     })
 }
 
+/// Parse `tv.model.edidType` for webOS 8+, mirroring `libplayerAPIs::MediaApiPrivate::handleConfig`'s
+/// `edidType.find("dts") != std::string::npos`. Pre-webOS 8 firmwares never define the key and stay
+/// `EdidDts::Unknown`.
+fn parse_edid_dts_reply(reply: &str, webos_major: u32) -> Result<EdidDtsProbe, ProbeFailure> {
+    if webos_major < 8 {
+        return Ok(EdidDtsProbe {
+            capability: EdidDts::Unknown,
+            source: ProbeSource::Platform,
+            reason: "pre-webos8",
+        });
+    }
+    let val = parse_configd_key(reply, EDID_KEY)?;
+    let edid = val
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or(ProbeFailure::ValueType)?;
+    let capability = if edid.contains("dts") {
+        EdidDts::Supported
+    } else {
+        EdidDts::Unsupported
+    };
+    Ok(EdidDtsProbe {
+        capability,
+        source: ProbeSource::Configd,
+        reason: "configd",
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{parse_dv_reply, platform_gate, DvCapability, ProbeFailure};
+    use super::{get_configs_payload, parse_dv_reply, parse_edid_dts_reply, platform_gate, DvCapability, ProbeFailure};
     use plx_os::devcaps::dv::{DvProbe, ProbeSource};
+    use plx_os::devcaps::edid::{EdidDts, EdidDtsProbe};
 
     fn configd(capability: DvCapability) -> DvProbe {
         DvProbe {
@@ -364,6 +502,92 @@ mod tests {
                 Err(ProbeFailure::MissingConfigs),
                 "{reply}"
             );
+        }
+    }
+
+    #[test]
+    fn get_configs_payload_omits_edid_type_when_not_wanted() {
+        assert_eq!(
+            get_configs_payload(true, true),
+            Some(r#"{"configNames":["tv.config.supportDolbyHDRContents","tv.model.edidType"]}"#)
+        );
+        assert_eq!(
+            get_configs_payload(true, false),
+            Some(r#"{"configNames":["tv.config.supportDolbyHDRContents"]}"#)
+        );
+        assert_eq!(
+            get_configs_payload(false, true),
+            Some(r#"{"configNames":["tv.model.edidType"]}"#)
+        );
+        assert_eq!(get_configs_payload(false, false), None);
+    }
+
+    #[test]
+    fn edid_dts_reply_parser_handles_versions_shapes_and_key_independence() {
+        for major in [0, 4, 5, 6, 7] {
+            assert_eq!(
+                parse_edid_dts_reply("not json", major),
+                Ok(EdidDtsProbe {
+                    capability: EdidDts::Unknown,
+                    source: ProbeSource::Platform,
+                    reason: "pre-webos8",
+                }),
+                "webOS {major}"
+            );
+        }
+
+        for major in [8, 9, 10, 11] {
+            for supported in ["dts", "TrueHD+dts", "Atmos+dts", "dolby+dts+pcm"] {
+                let reply = format!(
+                    r#"{{"returnValue":true,"configs":{{"tv.model.edidType":"{supported}"}}}}"#
+                );
+                assert_eq!(
+                    parse_edid_dts_reply(&reply, major),
+                    Ok(EdidDtsProbe {
+                        capability: EdidDts::Supported,
+                        source: ProbeSource::Configd,
+                        reason: "configd",
+                    }),
+                    "{supported} on webOS {major}"
+                );
+            }
+            for unsupported in ["TrueHD", "Atmos", "PCM", "AC3"] {
+                let reply = format!(
+                    r#"{{"returnValue":true,"configs":{{"tv.model.edidType":"{unsupported}"}}}}"#
+                );
+                assert_eq!(
+                    parse_edid_dts_reply(&reply, major),
+                    Ok(EdidDtsProbe {
+                        capability: EdidDts::Unsupported,
+                        source: ProbeSource::Configd,
+                        reason: "configd",
+                    }),
+                    "{unsupported} on webOS {major}"
+                );
+            }
+        }
+
+        // Combined replies keep DV and EDID keys independent when one key is in missingConfigs.
+        let missing_edid = r#"{"returnValue":true,"configs":{"tv.config.supportDolbyHDRContents":true},"missingConfigs":["tv.model.edidType"]}"#;
+        assert_eq!(parse_dv_reply(missing_edid), Ok(DvCapability::Supported));
+        assert_eq!(parse_edid_dts_reply(missing_edid, 10), Err(ProbeFailure::MissingConfigs));
+
+        let missing_dv = r#"{"returnValue":true,"configs":{"tv.model.edidType":"TrueHD"},"missingConfigs":["tv.config.supportDolbyHDRContents"]}"#;
+        assert_eq!(parse_dv_reply(missing_dv), Err(ProbeFailure::MissingConfigs));
+        assert_eq!(
+            parse_edid_dts_reply(missing_dv, 10).map(|p| p.capability),
+            Ok(EdidDts::Unsupported)
+        );
+
+        for (reply, want) in [
+            ("not json", ProbeFailure::Json),
+            (r#"{"returnValue":false,"configs":{"tv.model.edidType":"TrueHD"}}"#, ProbeFailure::ReplyReturnValue),
+            (r#"{"returnValue":true,"configs":{}}"#, ProbeFailure::MissingKey),
+            (r#"{"returnValue":true,"configs":{"tv.model.edidType":""}}"#, ProbeFailure::ValueType),
+            (r#"{"returnValue":true,"configs":{"tv.model.edidType":true}}"#, ProbeFailure::ValueType),
+            (r#"{"returnValue":true,"configs":{"tv.model.edidType":null}}"#, ProbeFailure::ValueType),
+        ] {
+            assert_eq!(parse_edid_dts_reply(reply, 10), Err(want), "{reply}");
         }
     }
 }

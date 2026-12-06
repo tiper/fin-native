@@ -1368,6 +1368,60 @@ fn a_landing_that_changed_nothing_the_shelf_sees_restarts_the_ladder_and_is_aske
     assert!((gaps[0] - 0.25).abs() < 0.05, "{gaps:?}");
 }
 
+#[test]
+fn page_cancel_is_silent_after_a_leading_landing_brings_offset_to_zero() {
+    let mut r = settled::<Shelf>(30);
+    r.land_focus(101, By::Dir);
+    assert_eq!(page_frame(&mut r, 12, true), Some(PageEdge::Before));
+    assert!(r.sect.has_page_request());
+    // Leading landing brings window offset to 0 and advances page_epoch.
+    r.src.epoch += 1;
+    assert_eq!(cancel_frame(&mut r, 0, true), None, "a landing settles the flight so offset=0 must not trigger CancelPage");
+    assert!(!r.sect.has_page_request());
+}
+
+#[test]
+fn page_cancel_is_silent_after_a_trailing_landing_ends_the_list() {
+    let mut r = settled::<Shelf>(30);
+    r.src.more = true;
+    r.land_focus(129, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After));
+    assert!(r.sect.has_page_request());
+    // Trailing landing finishes the list (`more = false`) and advances page_epoch.
+    r.src.epoch += 1;
+    r.src.more = false;
+    r.land_focus(110, By::Dir);
+    assert_eq!(cancel_frame(&mut r, 0, true), None, "a landing settles the flight so more=false must not trigger CancelPage");
+    assert!(!r.sect.has_page_request());
+}
+
+#[test]
+fn page_ask_fires_after_early_lookahead_want_was_rejected_before_reaching_edge() {
+    let mut r = settled::<Shelf>(11);
+    r.src.more = true;
+    // Focus card 0 (`end` already exceeds `len=11`, so `Want` fires, while focus is outside the
+    // trailing edge zone and pending cell sits past SCR_W): `page_ask` rejects and must not latch.
+    r.land_focus(100, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), None, "not at trailing edge yet");
+    assert!(!r.sect.has_page_request(), "rejected Want must not latch ShelfPaging");
+    // Step to card 5 (`5 + PAGE_EDGE_CARDS(6) >= 11`, scroll_x unchanged at 0.0): now at trailing edge.
+    r.land_focus(105, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After), "reaching trailing edge must emit PageEdge::After");
+}
+
+#[test]
+fn page_ask_after_landing_does_not_immediately_repeat_on_the_next_frame() {
+    let mut r = settled::<Shelf>(30);
+    r.src.more = true;
+    r.land_focus(129, By::Dir);
+    // Clock is well past the first rung (250 ms) when a landing settles the flight.
+    r.ms = 4800;
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After));
+    r.src.epoch += 1;
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After), "landing re-arms at once");
+    assert_eq!(page_frame(&mut r, 0, true), None, "the very next frame (+16 ms) must not repeat prematurely");
+}
+
 // ---- the loading edge: placeholders where the list goes on ------------------------------------
 
 /// How many skeleton cards the shelf paints that are not real cards: every card draws through the

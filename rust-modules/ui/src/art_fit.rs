@@ -122,6 +122,8 @@ pub enum Derive {
 impl Derive {
     /// A poster tile's copy ([`CopySpec::POSTER`]).
     pub const POSTER: Self = Self::Copy(CopySpec::POSTER);
+    /// A 16:9 still slot's copy ([`CopySpec::STILL`]).
+    pub const STILL: Self = Self::Copy(CopySpec::STILL);
     /// A channel plate's logo asks for the ink box ([`Derive::Ink`]).
     pub const INK: Self = Self::Ink;
 
@@ -167,6 +169,17 @@ impl CopySpec {
     pub const POSTER: Self = Self {
         short_side: POSTER_BACKDROP_SIDE,
         skip_shape: Some((2, 3)),
+        ground: Some(theme::CHANNEL_PLATE_RGB8),
+        dim: percent(theme::ART_BACKDROP_DIM),
+    };
+
+    /// A 16:9 still slot's: [`POSTER_BACKDROP_SIDE`] texels, none for a picture within the tolerance
+    /// of 16:9 (an episode still covers the slot unchanged), and for a picture with transparency the
+    /// channel plate ground. A movie poster (2:3) in the player Info panel's 16:9 slot gets a blurred
+    /// backdrop so the whole poster fits uncropped inside the rounded frame.
+    pub const STILL: Self = Self {
+        short_side: POSTER_BACKDROP_SIDE,
+        skip_shape: Some((16, 9)),
         ground: Some(theme::CHANNEL_PLATE_RGB8),
         dim: percent(theme::ART_BACKDROP_DIM),
     };
@@ -465,6 +478,18 @@ mod tests {
         assert!(any.wanted_for(250, 375), "a spec with no shape to skip wants every picture");
         assert_eq!(ArtFit::Cover.derive_request(), None);
         assert_eq!(ArtFit::ContainOnBlur.derive_request(), Some(Derive::POSTER));
+    }
+
+    #[test]
+    fn a_still_spec_skips_16_9_and_contains_a_movie_poster_in_a_still_slot() {
+        let spec = CopySpec::STILL;
+        assert!(!spec.wanted_for(480, 270), "16:9 episode still needs no blurred backdrop");
+        assert!(spec.wanted_for(480, 720), "2:3 movie poster gets a blurred backdrop");
+        let slot = Rect::new(0.0, 0.0, 320.0, 180.0);
+        let Placement::Contained { inner, .. } = place(ArtFit::ContainOnBlur, Crop::Centre, 480.0, 720.0, slot, true)
+            else { panic!("2:3 poster in 16:9 slot must be contained") };
+        assert_eq!(inner, Rect::new(100.0, 0.0, 120.0, 180.0));
+        assert!(matches!(place(ArtFit::ContainOnBlur, Crop::Centre, 480.0, 270.0, slot, true), Placement::Cover { .. }));
     }
 
     #[test]

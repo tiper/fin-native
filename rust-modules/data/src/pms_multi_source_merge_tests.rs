@@ -982,14 +982,117 @@ fn livetv_borrowed_shelf_composes_at_bottom_by_default_and_does_not_change_heroe
     assert_eq!(view.hero_count(), base.hero_count());
     assert!(view.find(sid(0), "external").is_some());
     assert!(base.find(sid(0), "external").is_none());
-    assert_eq!(view.generation, 10);
-    assert_ne!(view.generation, base.with_shelf("extra", "Independent", &tiles, 4).generation);
+    assert_eq!(view.view_key(), crate::pms::HubsViewKey {
+        catalog: base.catalog_generation(),
+        extra: Some(3),
+    });
+    assert_eq!(view.hub(2).unwrap().identity, Some(HubIdentity::Identifier {
+        sid: plx_plex::plex::ServerId::UNSET,
+        id: "extra",
+        key: "",
+    }));
+    assert_ne!(view.view_key(), base.with_shelf("extra", "Independent", &tiles, 4).view_key());
     let empty = HubsSnapshot::empty_for_test();
     let view = empty.view().with_shelf("extra", "Independent", &tiles, 3);
     assert_eq!(view.hub(0).unwrap().title, "Independent");
     assert_eq!(view.hero_count(), 0);
     assert_eq!(empty.view().with_shelf("extra", "Independent", &[], 4).hub_count(), 0);
-    assert_ne!(empty.view().with_shelf("extra", "Independent", &[], 4).generation, empty.view().generation);
+    assert_ne!(empty.view().with_shelf("extra", "Independent", &[], 4).view_key(), empty.view().view_key());
+}
+
+#[test]
+fn with_shelf_preserves_catalog_generation_and_maps_catalog_indices() {
+    let owned = built(0, &[(10, "cw1")], vec![shelf(0, "Recent", "home.movies.recent", &["r1"])]);
+    let (items, hubs, heroes) = merge(&[src(0, "", HubState::Ready, Some(owned))]);
+    let snapshot = HubsSnapshot {
+        data: Arc::new(HomeCatalog { items: items.clone(), hubs: hubs.clone(), heroes: heroes.clone(), live_tv_at: None }),
+        generation: 7,
+        state: HubState::Ready,
+    };
+    let tiles = vec![row(0, "external")];
+    let base = snapshot.view();
+    let g7 = crate::pms::CatalogGen::from_raw_for_test(7);
+    let c0 = crate::pms::CatalogRow::from_index_for_test(0);
+    let c1 = crate::pms::CatalogRow::from_index_for_test(1);
+    assert_eq!(base.catalog_generation(), g7);
+    assert_eq!(base.catalog_hub_count(), 2);
+    assert_eq!((base.catalog_hub_index(0), base.catalog_hub_index(1), base.catalog_hub_index(2)), (Some(c0), Some(c1), None));
+
+    // Bottom insertion sets extra revision in view_key() without shifting catalog_generation() or catalog row indices.
+    let bottom = base.with_shelf("extra", "Independent", &tiles, 3);
+    assert_eq!(bottom.view_key(), crate::pms::HubsViewKey { catalog: g7, extra: Some(3) });
+    assert_eq!(bottom.catalog_generation(), g7);
+    assert_eq!((bottom.hub_count(), bottom.catalog_hub_count()), (3, 2));
+    assert_eq!((bottom.catalog_hub_index(0), bottom.catalog_hub_index(1), bottom.catalog_hub_index(2)), (Some(c0), Some(c1), None));
+    assert_eq!(
+        (bottom.nearest_catalog_row(0), bottom.nearest_catalog_row(2), bottom.nearest_catalog_row(60)),
+        (Some(c0), Some(c1), Some(c1)),
+    );
+    assert_eq!(bottom.catalog_hold_band((0, 10)), Some((c0, c1)));
+    assert_eq!(bottom.catalog_hold_band((5, 2)), Some((c1, c1)));
+
+    // View key product distinction prevents wrapping_add aliasing: (catalog+1, None) != (catalog, Some(1)),
+    // and (catalog, Some(0)) != (catalog, None).
+    let next_catalog = HubsSnapshot {
+        data: Arc::new(HomeCatalog { items: items.clone(), hubs: hubs.clone(), heroes: heroes.clone(), live_tv_at: None }),
+        generation: 8,
+        state: HubState::Ready,
+    };
+    assert_ne!(next_catalog.view().view_key(), base.with_shelf("extra", "Independent", &tiles, 1).view_key());
+    assert_ne!(base.with_shelf("extra", "Independent", &[], 0).view_key(), base.view_key());
+
+    // Empty borrowed shelf with non-zero revision updates view_key() without adding a row or shifting catalog_generation().
+    let empty_extra = base.with_shelf("extra", "Independent", &[], 4);
+    assert_eq!(empty_extra.view_key(), crate::pms::HubsViewKey { catalog: g7, extra: Some(4) });
+    assert_eq!(empty_extra.catalog_generation(), g7);
+    assert_eq!((empty_extra.hub_count(), empty_extra.catalog_hub_count()), (2, 2));
+    assert_eq!((empty_extra.catalog_hub_index(0), empty_extra.catalog_hub_index(1), empty_extra.catalog_hub_index(2)), (Some(c0), Some(c1), None));
+
+    // Middle insertion at live_tv_at = Some(1) maps row 0 -> 0, row 1 -> None, row 2 -> 1.
+    let mid_snapshot = HubsSnapshot {
+        data: Arc::new(HomeCatalog { items, hubs, heroes, live_tv_at: Some(1) }),
+        generation: 7,
+        state: HubState::Ready,
+    };
+    let mid = mid_snapshot.view().with_shelf("extra", "Independent", &tiles, 3);
+    assert_eq!(mid.view_key(), crate::pms::HubsViewKey { catalog: g7, extra: Some(3) });
+    assert_eq!(mid.catalog_generation(), g7);
+    assert_eq!((mid.hub_count(), mid.catalog_hub_count()), (3, 2));
+    assert_eq!(
+        (mid.catalog_hub_index(0), mid.catalog_hub_index(1), mid.catalog_hub_index(2), mid.catalog_hub_index(3)),
+        (Some(c0), None, Some(c1), None),
+    );
+    assert_eq!(
+        (mid.nearest_catalog_row(0), mid.nearest_catalog_row(1), mid.nearest_catalog_row(2)),
+        (Some(c0), Some(c1), Some(c1)),
+    );
+    let empty_snap = HubsSnapshot::empty_for_test();
+    let empty_view = empty_snap.view();
+    assert_eq!(empty_view.nearest_catalog_row(0), None);
+    assert_eq!(empty_view.catalog_hold_band((0, 0)), None);
+}
+
+#[test]
+fn hubs_reset_restores_default_hold_band_and_clears_publish_memo() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = PmsState::default();
+    let adapter = std::sync::Arc::new(PmsAdapter::default());
+    let scope = BrowseScope::standalone();
+    let lo = crate::pms::CatalogRow::from_index_for_test(20);
+    let hi = crate::pms::CatalogRow::from_index_for_test(30);
+    let _ = run_with_scope(&mut state, &adapter, crate::stores::hubs::HubsCmd::Hold { lo, hi }, &scope);
+    assert_eq!(state.hold, (20, 30));
+    state.publish_memo = Some(PublishKey {
+        catalog_gen: 1,
+        staged_gen: 1,
+        hold: (20, 30),
+        visible: true,
+        focused_hub: Some(25),
+        press_live: false,
+    });
+    let _ = run_with_scope(&mut state, &adapter, crate::stores::hubs::HubsCmd::Reset, &scope);
+    assert_eq!(state.hold, (0, plx_base::hold::HOLD_ROWS - 1));
+    assert!(state.publish_memo.is_none());
 }
 
 // ---- one tile per show across servers (#892) -------------------------------------------------------
