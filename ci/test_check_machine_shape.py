@@ -142,6 +142,8 @@ class MandatoryCohort(unittest.TestCase):
                 shutil.copyfile(crate / 'Cargo.toml', destination / 'Cargo.toml')
                 if (crate / 'src').is_dir():
                     shutil.copytree(crate / 'src', destination / 'src')
+            if (ROOT / 'rust-modules/src').is_dir():
+                shutil.copytree(ROOT / 'rust-modules/src', modules / 'src')
             # The dependency proof checks the exact locked workspace, even in mutation fixtures.
             for relative in ('Cargo.toml', 'Cargo.lock', '.cargo/config', '.cargo/config.toml'):
                 source = ROOT / 'rust-modules' / relative
