@@ -1190,21 +1190,26 @@ fn sign_in_home_users_with_clock(ac: &AccountClient, epoch: u64,
     if !output.progress(LoginProgress::DiscoveryRetrySettled {
         epoch, run: DiscoveryRetryRun::HomeUsers,
     }.into()) { return None; }
-    let users = match users_run.result {
-        AccountCallEnd::Answer(users) => Ok(users),
-        AccountCallEnd::Failed(evidence) => Err(evidence),
-        AccountCallEnd::Cancelled => return None,
-    };
-    let users = match users {
-        Ok(users) => users.iter().map(UserTile::of).collect(),
-        Err(evidence) => {
+    match users_run.result {
+        AccountCallEnd::Answer(users) => Some(users.iter().map(UserTile::of).collect()),
+        AccountCallEnd::Cancelled => None,
+        AccountCallEnd::Failed(evidence) => {
+            let refused = plx_plex::plex::account::refused_identity(&evidence).is_some();
             log(&format!("auth: home users {} ({})",
-                if plx_plex::plex::account::refused_identity(&evidence).is_some() { "refused" } else { "unavailable" },
+                if refused { "refused" } else { "unavailable" },
                 plx_plex::plex::account::describe_evidence(&evidence)));
-            Vec::<UserTile>::new()
+            let (message, kind) = if refused {
+                (plx_os::i18n::msg::browse_auth_signin_refused(), IncidentKind::Authorization)
+            } else {
+                (plx_os::i18n::msg::browse_auth_roster_unreachable(),
+                    IncidentKind::Discovery(DiscoveryClass::Silent))
+            };
+            let incident = IncidentContext::new(kind, Some(evidence))
+                .with_retry_run(users_run.attempts, users_run.elapsed);
+            output_failed(output, epoch, message, incident, None);
+            None
         }
-    };
-    Some(users)
+    }
 }
 
 fn rediscovery_worker_with_output(cid: String, token: String, epoch: u64, ask: &PlaintextAsk,
