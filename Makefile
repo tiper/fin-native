@@ -2547,8 +2547,10 @@ SIM_W ?=
 SIM_H ?=
 SIM_WIN = $(if $(and $(SIM_W),$(SIM_H)),PLXNATIVE_WIN=$(SIM_W)x$(SIM_H),)
 SIM_ENV = PLXNATIVE_RUNTIME_DIR=$(SIM_DIR) PLXNATIVE_APP_DIR=$(CURDIR)/pkg $(SIM_WIN)
-SIM_PRE = mkdir -p $(SIM_DIR); test -n "$(SIM_PMS)" || \
-          { echo "no PMS host — set SIM_PMS=<ip> or add PMS_HOST to src/config.local.h"; exit 1; }
+# Use a trusted parent (for example the sticky /tmp or a directory under your home).
+SIM_RUNTIME = python3 tools/sim_runtime.py "$(SIM_DIR)"
+SIM_PRE = $(SIM_RUNTIME) && { test -n "$(SIM_PMS)" || \
+          { echo "no PMS host — set SIM_PMS=<ip> or add PMS_HOST to src/config.local.h"; exit 1; }; }
 
 # **The simulator needs its own FFmpeg, and that is what makes it able to STREAM.** `media-codecs/src/ffi.rs` opens
 # the bundled libraries by absolute path out of the app directory, where they are 32-bit ARM ELF —
@@ -2719,9 +2721,7 @@ sim-macos-shot: sim-macos
 # variadic C function correctly) — this line used to say it could not.
 sim-token: sim-macos-token
 sim-macos-token:
-	@mkdir -p $(SIM_DIR)
-	@printf '%s' '$(call cfg_macro,PMS_TOKEN)' > $(SIM_DIR)/plxnative-token
-	@test -s $(SIM_DIR)/plxnative-token || { echo "no PMS_TOKEN in src/config.local.h"; rm -f $(SIM_DIR)/plxnative-token; exit 1; }
+	@python3 tools/sim_runtime.py --stage-token "$(SIM_DIR)" src/config.local.h
 	@echo "token staged in $(SIM_DIR)"
 
 # `make sim-play` — a REAL playback session on this Mac, with no television and no Plex.
@@ -2746,7 +2746,7 @@ sim-play: sim-macos-play
 sim-macos-play: sim-macos
 	@test -n "$(SIM_SAMPLE)" || { echo "SIM_SAMPLE=<file.h264> is required — an Annex-B elementary stream WITH access-unit delimiters, e.g."; \
 	  echo "  ffmpeg -i clip.ts -c:v copy -an -bsf:v h264_metadata=aud=insert -f h264 /tmp/sample.h264"; exit 1; }
-	@mkdir -p $(SIM_DIR)
+	@$(SIM_RUNTIME)
 	@rm -f $(SIM_DIR)/plxnative-playurl $(SIM_DIR)/plxnative-events.log
 	@cp $(SIM_SAMPLE) $(SIM_DIR)/sample.h264
 	@touch $(SIM_DIR)/plxnative-clocksink $(SIM_DIR)/plxnative-autoplay $(SIM_DIR)/plxnative-stats
