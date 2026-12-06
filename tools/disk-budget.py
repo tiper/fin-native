@@ -373,6 +373,7 @@ class Tree:
     merged: bool = False                  # the owning lane's HEAD is already contained in the base ref
     clean: bool = False                   # ... and its working tree has no change
     locked: bool = False                  # ... and git does not lock the worktree (a live session)
+    park_identity: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None
     protected: str = ""                   # non-empty: never plan it, and why (a test seam)
 
 
@@ -839,7 +840,7 @@ def has_plx_marker(tree: str) -> bool:
     return False
 
 
-def newest_mtime(tree: str, ctime: bool = False) -> float:
+def newest_mtime(tree: str, ctime: bool = False, *, trusted=None) -> float:
     """When cargo last wrote in `tree`: directory-entry stats of deps/.fingerprint/build/incremental in
     each profile dir, no full walk. A directory's own mtime does not move while a compiler rewrites a
     file inside it, hence the entries.
@@ -851,18 +852,36 @@ def newest_mtime(tree: str, ctime: bool = False) -> float:
         return max(st.st_mtime, st.st_ctime) if ctime else st.st_mtime
 
     try:
-        newest = stamp(os.lstat(tree))
+        st_root = os.lstat(tree)
+        if trusted is not None and (not stat.S_ISDIR(st_root.st_mode) or not trusted(st_root, target=tree)):
+            return 0.0
+        newest = stamp(st_root)
     except OSError:
         return 0.0
     for profile in profile_dirs(tree):
+        if trusted is not None:
+            chain = [profile]
+            if os.path.dirname(profile) != tree:
+                chain.append(os.path.dirname(profile))
+            try:
+                if not all(stat.S_ISDIR(st.st_mode) and trusted(st, target=p)
+                           for p, st in ((p, os.lstat(p)) for p in chain)):
+                    continue
+            except OSError:
+                continue
         for sub in PROFILE_SUBDIRS:
             d = os.path.join(profile, sub)
             try:
-                newest = max(newest, stamp(os.lstat(d)))
+                st = os.lstat(d)
+                if trusted is not None and (not stat.S_ISDIR(st.st_mode) or not trusted(st, target=d)):
+                    continue
+                newest = max(newest, stamp(st))
                 with os.scandir(d) as it:
                     for e in it:
                         try:
-                            newest = max(newest, stamp(e.stat(follow_symlinks=False)))
+                            st = e.stat(follow_symlinks=False)
+                            if trusted is None or (not stat.S_ISLNK(st.st_mode) and trusted(st, target=e.path)):
+                                newest = max(newest, stamp(st))
                         except OSError:
                             pass
             except OSError:
@@ -933,7 +952,7 @@ def measure(tree: str, incr_roots: Sequence[str]) -> Tuple[int, int, int]:
     return private, alloc, incr_private
 
 
-def discover_tmp_trees(roots: Sequence[str], skip: Sequence[str]) -> List[str]:
+def discover_tmp_trees(roots: Sequence[str], skip: Sequence[str], resolve_root=real) -> List[str]:
     """Directories carrying a CACHEDIR.TAG at most TMP_DEPTH below a root, as
     `find -maxdepth 4 -name CACHEDIR.TAG` finds them. Registered checkouts are not entered: their trees
     are enumerated through git. A tagged directory that holds one (or the fleet dir) is not listed."""
@@ -941,7 +960,10 @@ def discover_tmp_trees(roots: Sequence[str], skip: Sequence[str]) -> List[str]:
     seen = set()
     skipped = [real(x) for x in skip]
     for root in roots:
-        root = real(root)
+        try:
+            root = resolve_root(root)
+        except OSError:
+            continue
         if root in seen or not os.path.isdir(root):
             continue
         seen.add(root)
@@ -993,11 +1015,11 @@ def build_cache(env) -> str:
     return real(env.get("PLX_BUILD_CACHE") or os.path.expanduser("~/.cache/plxnative"))
 
 
-def tmp_candidates(env, checkouts: Sequence[str]) -> List[str]:
+def tmp_candidates(env, checkouts: Sequence[str], resolve_root=real) -> List[str]:
     """Every cargo-tagged directory under the tmp roots that is not a checkout, nor inside the fleet dir."""
     fleet = fleet_dir(env)
     skip = list(checkouts) + ([real(fleet)] if fleet and os.path.isdir(fleet) else [])
-    return discover_tmp_trees(tmp_roots(env), skip)
+    return discover_tmp_trees(tmp_roots(env), skip, resolve_root)
 
 
 def flock_held(path: str) -> bool:
@@ -1124,7 +1146,7 @@ class Probes:
         return flock_held(seed.rstrip(os.sep) + ".lock")
 
 
-def collect(root: str, env, probes: Probes, now: float, size_foreign: bool = False) -> Inventory:
+def collect(root: str, env, probes: Probes, now: float, size_foreign: bool = False, *, cold=None) -> Inventory:
     """Walk the disk and build the inventory. Reads only: no cache, no lock file, no object is written.
 
     A tree on another volume than the checkout's (a lane worktree on a slow external disk) is listed with its
@@ -1156,20 +1178,33 @@ def collect(root: str, env, probes: Probes, now: float, size_foreign: bool = Fal
 
     # (path, kind, checkout, owner, orphan) for every candidate, deduplicated by realpath.
     seen: Dict[str, Tuple[str, Optional[str], str, bool]] = {}
+    park_identities = {}
+
+    def remember(path, facts):
+        if cold is not None:
+            try:
+                path, identity = cold.park_source(path)
+            except OSError:
+                return
+            park_identities.setdefault(path, identity)
+        else:
+            path = real(path)
+        seen.setdefault(path, facts)
+
     lane_facts: Dict[str, Tuple[bool, bool, bool]] = {}
     for w in wts:
         for d in sorted(subdirs(os.path.join(w.path, "rust-modules"))):
             if os.path.basename(d).startswith("target"):
-                seen.setdefault(real(d), ("main" if w.path == main else "lane", w.path, names[w.path], False))
+                remember(d, ("main" if w.path == main else "lane", w.path, names[w.path], False))
     lane_names = {os.path.basename(w.path): w.path for w in wts}
     if fleet and os.path.isdir(fleet):
         for lane in sorted(subdirs(fleet)):
             for d in sorted(subdirs(lane)):
                 if os.path.basename(d).startswith("target"):
                     owner = lane_names.get(os.path.basename(lane))
-                    seen.setdefault(real(d), ("fleet", owner, os.path.basename(lane), owner is None))
-    for d in tmp_candidates(env, [w.path for w in wts]):
-        seen.setdefault(real(d), ("tmp", owning(real(d)), "", False))
+                    remember(d, ("fleet", owner, os.path.basename(lane), owner is None))
+    for d in tmp_candidates(env, [w.path for w in wts], cold.trusted_root if cold else real):
+        remember(d, ("tmp", owning(d if cold else real(d)), "", False))
 
     for kind_dir in ("ffmpeg", "cargo-seed"):
         for d in sorted(subdirs(os.path.join(cache, kind_dir))):
@@ -1209,6 +1244,8 @@ def collect(root: str, env, probes: Probes, now: float, size_foreign: bool = Fal
             trees.append(Tree(path=path, kind=kind, checkout=checkout, owner=owner, orphan=orphan,
                               tombstone=".tombstone." in base, dev=dev))
             continue
+        if cold is not None and kind == "tmp" and not os.path.lexists(os.path.join(path, "CACHEDIR.TAG")):
+            continue
         plx = kind != "tmp" or has_plx_marker(path)
         if not plx and not size_foreign:
             trees.append(Tree(path=path, kind="tmp", plx=False, dev=dev,
@@ -1244,7 +1281,7 @@ def collect(root: str, env, probes: Probes, now: float, size_foreign: bool = Fal
             live=live_for(path, checkout, kind == "fleet" and owner or None, snap,
                           probes.cargo_locked(path), probes.check_locked(checkout) if checkout else False,
                           [w.path for w in wts]),
-            merged=merged, clean=clean, locked=locked))
+            merged=merged, clean=clean, locked=locked, park_identity=park_identities.get(path)))
     protected = []
     for w in wts:
         protected += [os.path.join(w.path, "pkg"), os.path.join(w.path, "vendor")]
@@ -1668,6 +1705,8 @@ def device_of(path: str) -> int:
 
 def inventory_to_json(inv: Inventory) -> dict:
     out = asdict(inv)
+    for tree in out["trees"]:
+        tree.pop("park_identity")  # only a fresh parking inventory can approve a move
     out["schema"] = INVENTORY_SCHEMA
     return out
 
@@ -2111,6 +2150,7 @@ class Candidate:
     private_bytes: int           # what parking it frees: the whole tree, its incremental dirs included
     last_built: float
     rung: int
+    identity: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None
 
 
 def park_candidates(inv: Inventory, th: Thresholds, now: float) -> List[Candidate]:
@@ -2131,7 +2171,7 @@ def park_candidates(inv: Inventory, th: Thresholds, now: float) -> List[Candidat
             continue
         seen.add(a.tree)
         out.append(Candidate(t.path, t.kind, t.checkout or "", t.owner if t.kind != "tmp" else "", t.private_bytes,
-                             t.last_built, a.rung))
+                             t.last_built, a.rung, t.park_identity))
     out.sort(key=lambda c: (c.last_built, c.path))
     return out
 
@@ -2165,7 +2205,7 @@ def cmd_park_candidates(args, env) -> int:
     idle_min = args.idle_min if args.idle_min is not None else (store.cfg.park_idle_min if configured
                                                                 else DEFAULT_PARK_IDLE_MIN)
     now = clock(env)
-    inv = collect(root, env, Probes(env), now)
+    inv = collect(root, env, Probes(env), now, cold=cold)
     cands = park_candidates(inv, replace(thresholds_from_env(env), idle_secs=int(idle_min * 60)), now)
     if args.emit:
         print(emit_candidates(cands))
@@ -2280,7 +2320,7 @@ def run_park_pass(store, cands: Sequence[Candidate], *, probes: Probes, checkout
         try:
             out = store.park(cand.path, kind=cand.kind, checkout=cand.checkout, head=head_of(cand.checkout),
                              live=None if dry_run else park_probe(cand, probes, checkouts, idle_secs, lane_secs, now),
-                             private_bytes=cand.private_bytes, dry_run=dry_run)
+                             private_bytes=cand.private_bytes, dry_run=dry_run, expected_source=cand.identity)
         except Exception as exc:  # noqa: BLE001 - see the docstring: a FAILED that ends the pass, not a traceback
             out = ParkCrash("the park raised %s: %s" % (type(exc).__name__, exc))
         summary.outcomes.append((cand, out))
@@ -2313,15 +2353,12 @@ def prune_facts(cold, store, root: str, env):
     longer a worktree of this repository, MERGED when its HEAD is already on the base ref (the planner's own
     `is_merged`), and an origin that exists again was last built when its newest cargo entry says. When git
     cannot list the worktrees at all, nothing is claimed gone or merged."""
-    facts = cold.PruneFacts()
+    facts = cold.PruneFacts(read_built=lambda path: newest_mtime(path, trusted=cold.trusted))
     wts, main = worktrees(root)
     ref = base_ref(root)
     live = {w.path: w for w in wts}
     volume = device_of(root)
     for rec in store.records():
-        origin = rec["origin"]
-        if os.path.lexists(origin):
-            facts.built[origin] = newest_mtime(origin)
         checkout = rec.get("checkout") or ""
         if not checkout or not wts:
             continue
@@ -2426,7 +2463,7 @@ def park_run(args, env, root: str, cold, store, free: int, idle_secs: int, lock:
     now = clock(env)
     probes = Probes(env)
     th = replace(thresholds_from_env(env), idle_secs=idle_secs)
-    inv = collect(root, env, probes, now)
+    inv = collect(root, env, probes, now, cold=cold)
     cands = park_candidates(inv, th, now)
     stop_free = int((cfg.park_below_gib + HYSTERESIS_GIB) * GIB) if args.auto else None
     print("park: %s free%s; %d idle tree(s) are candidates (idle >= %g min, at most %s this run)" % (
