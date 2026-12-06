@@ -9,7 +9,6 @@ use plx_playback_contract::feed::{bf_split, SampleBuf};
 pub(super) struct FeedOpenRequest {
     /// The stream's address as the network layer spells it, for the credential policy; `stream`
     /// carries the same address in the feed's plain form.
-    origin: plx_net::net::origin::Origin,
     pub stream: plx_playback_contract::feed::OpenStream,
     /// The player's end of the channel the open's adaptive worker reports on. The open is claimed
     /// under an attempt only after it is captured, so the caller takes this out
@@ -122,7 +121,6 @@ impl FeedOpenRequest {
         let (readouts_tx, readouts) = crate::adaptive::readout_channel();
         Self {
             readouts: Some(readouts),
-            origin: source.origin.clone(),
             stream: plx_playback_contract::feed::OpenStream {
                 origin: plx_playback_contract::feed::OpenOrigin {
                     tls: source.origin.scheme() == plx_net::net::origin::Scheme::Https,
@@ -153,11 +151,6 @@ impl FeedOpenRequest {
                 }),
             },
         }
-    }
-
-    /// The common owner checks the credential policy before claiming the native attempt.
-    pub fn credential_transport_allowed(&self) -> bool {
-        plx_plex::http::credential_transport_allowed(&self.origin, &self.stream.path, &[])
     }
 
     /// The inbox of the open's adaptive worker (once).
@@ -241,7 +234,9 @@ mod tests {
         route::set_stream_codecs(&mut ps, "h264", "aac");
         let open = FeedOpenRequest::capture(&ps, "https://example.invalid/first".into());
         route::set_stream_codecs(&mut ps, "hevc", "eac3");
-        assert_eq!(open.origin.base(), "https://example.invalid:32400");
+        assert!(open.stream.origin.tls);
+        assert_eq!(open.stream.origin.host, "example.invalid");
+        assert_eq!(open.stream.origin.port, 32400);
         assert_eq!(open.stream.path, "/first");
         assert_eq!(open.stream.video_codec, "h264");
         assert_eq!(open.stream.audio_codec, "aac");

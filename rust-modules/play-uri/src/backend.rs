@@ -190,6 +190,8 @@ pub struct Config {
     pub plane: &'static plx_os::tv::plane::PlaneOwner,
     pub clock: Box<dyn MonotonicClock>,
     pub app_id: String,
+    /// Live URL authorization, evaluated when a Load is sent.
+    pub authorize_url: fn(&str) -> bool,
     pub binding: Binding,
     pub capabilities: Capabilities,
     pub startup_timeout_ms: u64,
@@ -919,6 +921,7 @@ impl UriBackend {
                 }
                 if let Some(answer) = session_io::transport_answer(
                     &effect, self.config.transport, self.url.as_deref().unwrap_or(""), &self.config.app_id,
+                    self.config.authorize_url,
                 ) {
                     queue.push_back(answer);
                     continue;
@@ -1363,7 +1366,7 @@ mod tests {
             let bus = Box::leak(Box::new(Bus::new()));
             let driver = UriBackend::new(Config { transport: bus, display, plane,
                 clock: Box::new(Clock(clock.clone())),
-                app_id: "app.test".into(), binding, capabilities: CAPS,
+                app_id: "app.test".into(), authorize_url: |_| true, binding, capabilities: CAPS,
                 startup_timeout_ms: 500, release_allowance_ms: 100, source_ttl_ms: 50 });
             let mut state = BackendState::new();
             let mut fx = Vec::new();
@@ -1679,6 +1682,33 @@ mod tests {
         assert_eq!(rig.driver.poll(&rig.mt), [DriverEvent::Observation { attempt: A,
             observation: Observation::Playback(Observed { value: Playback::ReadyAwaitPlay,
                 from: EvidenceSource::BackendReport }) }]);
+    }
+
+    #[test]
+    fn a_retry_does_not_send_the_cached_url_after_authorization_is_revoked() {
+        use std::sync::atomic::AtomicBool;
+        static ALLOWED: AtomicBool = AtomicBool::new(true);
+        let mut rig = Rig::new();
+        rig.driver.config.authorize_url = |url| {
+            assert_eq!(url, URL);
+            ALLOWED.load(Ordering::Relaxed)
+        };
+        assert_eq!(rig.start(A), DispatchResult::Queued);
+        rig.bus.say("register", "");
+        assert!(rig.driver.poll(&rig.mt).is_empty());
+        assert_eq!(rig.bus.calls("load"), 1);
+        rig.bus.say("load", r#"{"returnValue":false,"errorText":"Denied method call"}"#);
+        assert!(rig.driver.poll(&rig.mt).is_empty());
+        assert!(rig.driver.poll(&rig.mt).is_empty());
+        assert_eq!(rig.bus.shapes(), [Shape::Named, Shape::Anon]);
+
+        ALLOWED.store(false, Ordering::Relaxed);
+        rig.bus.say("register", "");
+        let events = rig.driver.poll(&rig.mt);
+        assert_eq!(rig.bus.calls("load"), 1, "the retry must not send the cached URL");
+        assert!(events.contains(&DriverEvent::Observation {
+            attempt: A, observation: Observation::Failed(Failure::Refused),
+        }));
     }
 
     /// A refusal of BOTH rungs takes the one existing path: the same `Failed(Refused)` and release

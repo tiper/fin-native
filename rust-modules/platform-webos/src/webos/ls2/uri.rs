@@ -23,7 +23,7 @@
 //!
 //! Log lines carry the prefix `ls2uri:` and never a payload.
 use super::{error_text, g_main_context_iteration, register_as, LSCall, LSError, LSErrorFree, LSErrorInit, LSMessageGetPayload, Registration};
-use plx_os::tv::uri::{CloseSignal, CloseStatus, ReplyQueue, RequestId, SessionId, SessionSlot, Shape, UriMedia, UriPoll};
+use plx_os::tv::uri::{CallGuard, CALL_REFUSED, CloseSignal, CloseStatus, ReplyQueue, RequestId, SessionId, SessionSlot, Shape, UriMedia, UriPoll};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_void;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -42,7 +42,7 @@ const PUMP_ROUNDS: usize = 64;
 
 /// What the callers post to the worker.
 enum Op {
-    Call { request: RequestId, method: &'static str, payload: CString },
+    Call { request: RequestId, method: &'static str, payload: CString, authorize: Option<CallGuard> },
     Close,
 }
 
@@ -88,11 +88,13 @@ impl UriMedia for Transport {
     }
 
     fn call(&self, session: SessionId, request: RequestId, method: &'static str, payload: &str) -> Result<(), String> {
-        let slot = lock();
-        let worker = slot.get(session)?;
-        if worker.shared.close.status() != CloseStatus::Open { return Err("registration closing".to_owned()); }
-        let payload = CString::new(payload).map_err(|_| "payload holds a NUL".to_owned())?;
-        worker.ops.send(Op::Call { request, method, payload }).map_err(|_| "worker gone".to_owned())
+        if method == "load" { return Err(CALL_REFUSED.to_owned()); }
+        enqueue_call(session, request, method, payload, None)
+    }
+
+    fn call_guarded(&self, session: SessionId, request: RequestId, method: &'static str,
+        payload: &str, authorize: CallGuard) -> Result<(), String> {
+        enqueue_call(session, request, method, payload, Some(authorize))
     }
 
     fn poll(&self, session: SessionId) -> Result<UriPoll, String> {
@@ -111,6 +113,15 @@ impl UriMedia for Transport {
         }
         Ok(())
     }
+}
+
+fn enqueue_call(session: SessionId, request: RequestId, method: &'static str, payload: &str,
+    authorize: Option<CallGuard>) -> Result<(), String> {
+    let slot = lock();
+    let worker = slot.get(session)?;
+    if worker.shared.close.status() != CloseStatus::Open { return Err("registration closing".to_owned()); }
+    let payload = CString::new(payload).map_err(|_| "payload holds a NUL".to_owned())?;
+    worker.ops.send(Op::Call { request, method, payload, authorize }).map_err(|_| "worker gone".to_owned())
 }
 
 extern "C" fn on_message(_handle: *mut c_void, message: *mut c_void, context: *mut c_void) -> bool {
@@ -182,7 +193,11 @@ fn run(shape: Shape, inbox: mpsc::Receiver<Op>, shared: Arc<Shared>) {
     shared.replies.push(RequestId::new(0), "register", String::new(), true);
     loop {
         match inbox.recv_timeout(PUMP_EVERY) {
-            Ok(Op::Call { request, method, payload }) => match send(&registration, request, method, &payload, &shared) {
+            Ok(Op::Call { request, method, payload, authorize }) => match if authorize.is_some_and(|authorize| !authorize()) {
+                Err(CALL_REFUSED.to_owned())
+            } else {
+                send(&registration, request, method, &payload, &shared)
+            } {
                 Ok(context) => {
                     contexts.push(context);
                     plx_base::eventlog::log("ls2uri: call sent");

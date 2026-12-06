@@ -12,9 +12,30 @@ pub struct PlexAuthorization;
 
 impl plx_net::range_io::UrlAuthorizer for PlexAuthorization {
     fn allows(url: &str) -> bool {
-        let (origin, path) = plx_net::net::origin::split(url);
-        plx_plex::http::credential_transport_allowed(&origin, path, &[])
+        credential_url_allowed(url)
     }
+}
+
+pub(crate) fn credential_url_allowed(url: &str) -> bool {
+    let (origin, path) = plx_net::net::origin::split(url);
+    plx_plex::http::credential_transport_allowed(&origin, path, &[])
+}
+
+/// Native receives the URL verbatim, so a URL without a port uses the scheme's default
+/// rather than the Feed parser's PMS default. Inspect the whole URL for a query token,
+/// including when there is no slash before the query.
+pub fn native_credential_url_allowed(url: &str) -> bool {
+    use plx_net::net::origin::Origin;
+    let default_port = if url.starts_with("https://") {
+        443
+    } else if url.starts_with("http://") {
+        80
+    } else {
+        return false;
+    };
+    let target = url.split(['?', '#']).next().unwrap_or(url);
+    Origin::parse_connection(target, default_port)
+        .is_some_and(|origin| plx_plex::http::credential_transport_allowed(&origin, url, &[]))
 }
 
 pub type CurlSource = plx_net::range_io::CurlSource<PlexAuthorization>;
@@ -193,5 +214,31 @@ mod first_read_tests {
         assert_eq!(FirstReadFailure::Read(0).to_string(), "read=0");
         assert_eq!(FirstReadFailure::Open(OpenErr::Transport(60)).to_string(), "rc=60");
         assert_eq!(FirstReadFailure::Reserve(OpenErr::Transport(60)).to_string(), format!("open={:?}", OpenErr::Transport(60)));
+    }
+}
+
+#[cfg(test)]
+mod native_credential_tests {
+    use super::native_credential_url_allowed;
+    use plx_plex::plex::{grant, CredentialPolicy, Origin};
+
+    #[test]
+    fn native_load_checks_the_live_grant_for_its_exact_plaintext_origin() {
+        let _serial = plx_base::testlock::serial();
+        let origin = Origin::http("192.168.0.10", 32400);
+        let url = "http://192.168.0.10:32400?X-Plex-Token=TEST";
+        let default_port_url = "http://192.168.0.10?X-Plex-Token=TEST";
+        let dev_allows_plaintext = CredentialPolicy::build() == CredentialPolicy::AllowPlaintext;
+        grant::mint(grant::scope(), "native-uri-test", &origin,
+            &grant::eligible_evidence_for_test()).unwrap();
+
+        let allowed = native_credential_url_allowed(url);
+        let allowed_on_other_port = native_credential_url_allowed(default_port_url);
+        assert!(grant::revoke("native-uri-test"));
+        assert!(allowed);
+        assert_eq!(allowed_on_other_port, dev_allows_plaintext);
+        assert_eq!(native_credential_url_allowed(url), dev_allows_plaintext);
+        assert!(native_credential_url_allowed("http://192.168.0.10:32400/file"));
+        assert!(native_credential_url_allowed("https://example.invalid/file?X-Plex-Token=TEST"));
     }
 }

@@ -12,6 +12,7 @@ use std::os::raw::c_int;
 /// delivered to the caller, which owns the attempt and decides what they mean.
 pub(crate) fn transport_answer(
     effect: &Fx, transport: &dyn UriMedia, url: &str, app_id: &str,
+    authorize_url: fn(&str) -> bool,
 ) -> Option<Event> {
     match effect {
         Fx::Open { request, shape } => {
@@ -19,12 +20,16 @@ pub(crate) fn transport_answer(
             Some(Event::OpenAnswered { request: *request, result })
         }
         Fx::Call { session, request, call } => {
-            let payload = match call {
-                crate::uri_protocol::UriCall::Load { window_id, bps } =>
-                    build_load(url, app_id, window_id.as_deref(), *bps),
-                other => other.payload().unwrap_or_default(),
+            let result = match call {
+                crate::uri_protocol::UriCall::Load { window_id, bps } => {
+                    let payload = build_load(url, app_id, window_id.as_deref(), *bps);
+                    let url = url.to_owned();
+                    transport.call_guarded(*session, *request, call.method(), &payload,
+                        Box::new(move || authorize_url(&url)))
+                }
+                other => transport.call(*session, *request, other.method(),
+                    &other.payload().unwrap_or_default()),
             };
-            let result = transport.call(*session, *request, call.method(), &payload);
             let message = result.as_ref().err()
                 .map(|text| Message::transport_failure(text)).unwrap_or_default();
             Some(Event::CallQueued { session: *session, request: *request,
