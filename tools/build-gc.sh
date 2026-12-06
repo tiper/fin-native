@@ -1417,7 +1417,8 @@ BASE_REF=$(resolve_base_ref)
 # it, and it treats the plan as UNTRUSTED INPUT: a stale plan, a hand-edited plan and a plan from a
 # future planner must all fail safe. Every line is therefore re-derived from the machine, not read:
 #
-#   1. WHAT IT IS. The path is resolved physically and must BE one of: a registered checkout's
+#   1. WHAT IT IS. The physical path must have a directory chain another local user cannot
+#      replace. It must also BE one of: a registered checkout's
 #      `rust-modules/target*` (or an `incremental` dir inside one), a `target*` under $PLX_FLEET_DIR,
 #      an interrupted delete's leftover under the build cache, or a PlxNative cargo tree found by the
 #      planner's own `/tmp` discovery (`disk-budget.py tmp-trees`: one scanner, not two). Anything
@@ -1445,7 +1446,7 @@ BASE_REF=$(resolve_base_ref)
 # full. After every path it re-reads free space and stops at the plan's goal; the
 # plan's `stale` line runs `--stale` in its own rung-5 slot; a last `settle:` line says whether the
 # free space it re-read covers the build's estimate plus the reserve.
-EV_WT_FILE=
+EV_WORKTREES=
 EV_MAIN=
 EV_ROOT=
 EV_CLASS=
@@ -1466,7 +1467,6 @@ EV_FREED_KIB=0
 EV_EXIT=0
 
 ev_py() { python3 -B "$ROOT/tools/disk-budget.py" "$@" </dev/null; }
-ev_cleanup() { cleanup_live; if [ -n "$EV_WT_FILE" ]; then rm -f "$EV_WT_FILE"; fi; }
 ev_refuse() {
   printf '  REFUSED          %s  (%s)\n' "$1" "$2" >&2
   EV_REFUSED=$((EV_REFUSED + 1))
@@ -1507,7 +1507,9 @@ ev_classify() {
         return 0
       fi
     done
-  done < "$EV_WT_FILE"
+  done <<EOF
+$EV_WORKTREES
+EOF
   if [ -n "$FLEET_DIR" ] && [ -d "$FLEET_DIR" ]; then
     _fp=$(ev_phys "$FLEET_DIR") || _fp=
     if [ -n "$_fp" ]; then
@@ -1521,7 +1523,9 @@ ev_classify() {
           while IFS= read -r _w; do
             [ -n "$_w" ] || continue
             if [ "${_w##*/}" = "$EV_LANE" ]; then EV_CHECKOUT=$(ev_phys "$_w") || EV_CHECKOUT=; fi
-          done < "$EV_WT_FILE"
+          done <<EOF
+$EV_WORKTREES
+EOF
           return 0
         fi
       done
@@ -1638,6 +1642,11 @@ ev_line() {
     if [ -n "$EV_SPARE" ]; then ev_skip "$_path" "spared: $EV_WHY"; else ev_refuse "$_path" "$EV_WHY"; fi
     return 0
   fi
+  # Walk the unresolved plan path top-down so another local user cannot redirect it via an ancestor symlink.
+  if ! _why=$(ev_py eviction-path "$_path" --expect-real "$_real" 2>&1); then
+    ev_skip "$_path" "$(printf '%s\n' "$_why" | head -n 1)"
+    return 0
+  fi
 
   # --- liveness, re-asked now ---
   _cur=0
@@ -1684,8 +1693,8 @@ ev_line() {
     *.tombstone.*) _tomb=$_real ;;
     *) _tomb="$EV_TREE.tombstone.$$.$EV_N" ;;
   esac
-  if [ "$_tomb" != "$_real" ] && ! mv "$_real" "$_tomb" 2>/dev/null; then
-    printf '  FAILED to rename %s — left in place\n' "$_real" >&2
+  if [ "$_tomb" != "$_real" ] && ! _why=$(ev_py eviction-path "$_real" --tombstone "$_tomb" 2>&1); then
+    printf '  FAILED to rename %s — left in place (%s)\n' "$_real" "$_why" >&2
     EV_SKIPPED=$((EV_SKIPPED + 1))
     return 0
   fi
@@ -1718,11 +1727,10 @@ run_evict_mode() {
     EV_EXIT=2
     return 0
   fi
-  trap ev_cleanup EXIT
+  trap cleanup_live EXIT
   EV_MAIN=$(ev_phys "$MAIN") || EV_MAIN=$MAIN
   EV_ROOT=$(ev_phys "$ROOT") || EV_ROOT=$ROOT
-  EV_WT_FILE="${TMPDIR:-/tmp}/plx-build-gc-evict-wt.$$"
-  worktrees > "$EV_WT_FILE"
+  EV_WORKTREES=$(worktrees)
   _goal=$(sed -n 's/^# goal_kib //p' "$PLAN_FILE" | head -n 1)
   case "$_goal" in ''|*[!0-9]*) _goal= ;; esac
   echo "== evict: the planner's order, each path re-checked against the live machine first =="
