@@ -280,6 +280,79 @@ pub fn run(pms_host: &CStr, pms_port: u16) -> c_int {
     host::run(&PLATFORM, pms_host, pms_port).code
 }
 
+/// Reset the simulator's event log safely through [`plx_base::eventlog::open_log_append`],
+/// preserving existing permission bounds while rejecting symlinks, non-regular files,
+/// hard links, and files owned by another user before truncating and writing `banner`.
+pub fn reset_event_log(path: &std::path::Path, banner: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = plx_base::eventlog::open_log_append(path)?;
+    file.set_len(0)?;
+    file.write_all(banner.as_bytes())
+}
+
+#[cfg(test)]
+mod reset_event_log_tests {
+    use super::reset_event_log;
+
+    struct ScratchDir(std::path::PathBuf);
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reset_event_log_caps_modes_and_refuses_symlinks_and_hard_links() {
+        use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
+
+        let base = std::env::temp_dir().join(format!("plx-reset-eventlog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir(&base).unwrap();
+        let _cleanup = ScratchDir(base.clone());
+        let banner = "sim: banner\n";
+
+        // 1. Fresh create gets mode 0640 and writes the banner.
+        let fresh = base.join("fresh.log");
+        reset_event_log(&fresh, banner).unwrap();
+        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), banner);
+        assert_eq!(std::fs::metadata(&fresh).unwrap().mode() & 0o7777, 0o640);
+
+        // 2. Existing 0600 file is truncated without widening permissions.
+        let private_log = base.join("existing-0600.log");
+        std::fs::write(&private_log, b"old secret\n").unwrap();
+        std::fs::set_permissions(&private_log, std::fs::Permissions::from_mode(0o600)).unwrap();
+        reset_event_log(&private_log, banner).unwrap();
+        assert_eq!(std::fs::read_to_string(&private_log).unwrap(), banner);
+        assert_eq!(std::fs::metadata(&private_log).unwrap().mode() & 0o7777, 0o600);
+
+        // 3. Existing 0664 file is truncated and tightened to 0640.
+        let permissive_log = base.join("existing-0664.log");
+        std::fs::write(&permissive_log, b"old lines\n").unwrap();
+        std::fs::set_permissions(&permissive_log, std::fs::Permissions::from_mode(0o664)).unwrap();
+        reset_event_log(&permissive_log, banner).unwrap();
+        assert_eq!(std::fs::read_to_string(&permissive_log).unwrap(), banner);
+        assert_eq!(std::fs::metadata(&permissive_log).unwrap().mode() & 0o7777, 0o640);
+
+        // 4. Symlink to a 0600 victim is refused with victim untouched.
+        let victim = base.join("victim.json");
+        std::fs::write(&victim, b"session").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let sym = base.join("symlink.log");
+        symlink(&victim, &sym).unwrap();
+        assert!(reset_event_log(&sym, banner).is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"session");
+        assert_eq!(std::fs::metadata(&victim).unwrap().mode() & 0o7777, 0o600);
+
+        // 5. Hard link to a 0600 victim is refused with victim untouched.
+        let hard = base.join("hardlink.log");
+        std::fs::hard_link(&victim, &hard).unwrap();
+        assert!(reset_event_log(&hard, banner).is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"session");
+        assert_eq!(std::fs::metadata(&victim).unwrap().mode() & 0o7777, 0o600);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -24,7 +24,7 @@ answers what a QA pass would find.
 | Ship via **webOS Homebrew Channel**? | **Yes** — it is a real, current, native-app-friendly path. ~1 day of packaging work plus the licence fixes below. |
 | Ship via **LG Content Store**? | **No — not through Seller Lounge.** LG Seller Lounge answered in writing on 2026-10-20 that its registration and Functional QA support **Web Type applications only**, that Native Type applications are "not eligible for submission or review", and that it gives no information on any native program, NDK access or partnership. The 2026-08-23 "submittable" verdict (the portal parsing our ipk as `File Type: Native`) is superseded — §2. Distribution is Developer Mode or Homebrew Channel. |
 | Runs on **newer webOS**? | 32-bit armv7 is *not* the problem — it stays the native userland through webOS 26. **ACB is the problem**: `libAcbAPI` exists on webOS 4.x only. Today's binary does not reach `main()` on 5.0+. |
-| Is **private data** in the repo? | Git history is clean of credentials. Release CI has no `config.local.h`, remaps host paths, compiles out the trigger/FIFO/capture surfaces, and verifies the shipped bytes. The event log scrubs tokens, server addresses, household names and media text before writing, and the three runtime logs (events, crash, stderr) are mode 0640 — group read for a Dev Mode user's file tool, never world-readable; §4 records the remaining diagnostic surface and the residual risk. |
+| Is **private data** in the repo? | Git history is clean of credentials. Release CI has no `config.local.h`, remaps host paths, compiles out the trigger/FIFO/capture surfaces, and verifies the shipped bytes. The event log scrubs tokens, server addresses, household names and media text before writing, and the three runtime logs (events, crash, stderr) are created at mode 0640 — group read for a Dev Mode user's file tool, never world-readable; §4 records the remaining diagnostic surface and the residual risk. |
 | Needs a **rooted** TV? | **No** — the unprivileged Dev Mode jail is device-proven in §3.5. Homebrew and retail layouts now use probed writable paths; Key Manager permission is capability-tested and denial keeps the mode-0600 fallback. A real LG Content Store entitlement/install is still an acceptance test, not something the rooted development set can prove. |
 | **Licensing** clear? | Font blocker **CLEARED 2026-08-01** — Inter (OFL 1.1) replaced Monotype Arial. FFmpeg/LGPL is fine. The repo still has **no LICENSE file at all**. |
 | **Trademarks**? | Plex itself is fine (their guidelines have an explicit permitted formula). **Rotten Tomatoes marks have no public licence** (RT reviews each proposed use case by case, and this project holds no permission), so the rating row names its providers in words and ships no RT, IMDb or TMDB marks (§11). |
@@ -701,16 +701,19 @@ world-readable `/tmp` on the TV across many runs.
   `eventlog::scrub`'s `no_log_call_site_interpolates_viewing_content` greps the tree to keep it that
   way, and is itself proven to fail on a reintroduced leak.
 
-  **UPDATE 2026-10-04 — the mode is now 0640, not 0600, for all three sinks (events, crash,
+  **UPDATE 2026-10-04 — the creation mode is now 0640, not 0600, for all three sinks (events, crash,
   stderr).** `src/main.c`'s `open_fd_log` and `eventlog::open_log_append` create them owner
   read/write, the app's own group (gid 5000 on the television) read, and nothing for "other";
-  the `fchmod` makes that independent of the umask and corrects a 0600 file left by an older
-  release. `plxnative-diag.log` has always shipped the same 0640. **Both openers refuse a sink
+  the `fchmod` makes that independent of the umask for files created with an exclusive open.
+  Existing files can only lose permissions. Ownership and a single link cannot distinguish a
+  log from a private file renamed into place. An older 0600 log stays private until recreated.
+  `plxnative-diag.log` has always shipped the same 0640. **Both openers refuse a sink
   whose `fstat` shows more than one link** (and anything that is a symlink, not a regular file or
   not ours), on the OPENED descriptor, and only create a missing name, with `O_EXCL`: a co-resident
   app in gid 5000 that can link names in the sticky `/tmp` could otherwise `link(2)` one of our 0600
   files (the `auth.json` session fallback shares the directory) onto a sink name when
-  `fs.protected_hardlinks` is off, and the next open would pass every other check and widen it. The
+  `fs.protected_hardlinks` is off, and the next open would pass every other check and truncate or
+  append to it. The
   panic hook's crash-log write goes through the same open (`eventlog::append_record`), and
   `paths::ensure_runtime_dir` `fchmod`s a `/tmp/<app id>` root it has opened `O_NOFOLLOW` and
   confirmed is a directory it owns, never by path.
@@ -1052,12 +1055,12 @@ Listed because each could change a decision above.
 9. **Support model.** A Dev Mode user has no shell, so "send me `/tmp/plxnative-events.log`" does
    not work as a bug-report path **by shell**. Their one tool is webOS Dev Manager, which reads files
    as an unprivileged user that is in the app's group (gid 5000) but is not the app's uid. As of
-   2026-10-04 the event, crash and stderr logs are mode 0640 in `/tmp` (§4 has why, and the
+   2026-10-04 newly created event, crash and stderr logs are mode 0640 in `/tmp` (§4 has why, and the
    residual risk of a co-resident app in the same group), so those three files can be downloaded
    with Dev Manager without root, exactly as `plxnative-diag.log` already could. **Not yet proven
    on a real unrooted set**: the host tests prove the mode (under a restrictive umask, from a fresh
-   create and from a 0600 survivor), not that Dev Manager's reader is in the group the file lands
-   in on the television.
+   create, and preservation of 0600 for an existing file), not that Dev Manager's reader is in
+   the group the file lands in on the television.
 10. ~~**`requiredMemory: 60`** vs a measured ~74 MB peak.~~ **RESOLVED 2026-08-22 — the “~74 MB” was never a measurement.** It was an uncited sentence written into this very section (“things nobody has verified”) and then copied verbatim into five other files, where it reads as established. The real figure, taken on the dev set (M16p3, webOS 4.10.2) from a `features=release` build via `VmHWM`: **35 MB** at boot, **119 MB** browsing Home/detail, **155,292 kB ≈ 152 MiB peak** with playback. Note `VmRSS` on this TV already INCLUDES Mali pages — proven arithmetically, `smaps_rollup` 38,540 kB + `/proc/gpu` 20,159×4 kB = 119,176 kB against `VmRSS` 119,044 kB — so roughly two thirds of the footprint is texture memory and adding `/proc/gpu` on top double-counts. `requiredMemory` is now **160**; it was raised because webOS substitutes a default of **120** when the field is absent or ≤ 0, which made 60 strictly worse than declaring nothing at all.
 11. **Does this binary run on webOS 26 at all?** Its glibc 2.12 floor does not stop it loading (§2,
     2026-11-13), but whether the private media stack (`libplayerAPIs`, `libpf`, the exported window)

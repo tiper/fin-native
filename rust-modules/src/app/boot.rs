@@ -54,7 +54,7 @@ pub(crate) fn install_panic_logger() {
 /// message is whatever the failing call was formatting, and the raw line used to go to this file
 /// while only the event-log copy ([`log`]) was redacted. And the open is
 /// [`plx_base::eventlog::open_log_append`]'s (`O_NOFOLLOW`, a regular file this uid owns with ONE
-/// link, 0640, never truncated) rather than a bare `OpenOptions` at the umask's mode, so a name
+/// link, created at 0640 and never widened on reuse, never truncated) rather than a bare `OpenOptions` at the umask's mode, so a name
 /// planted in the shared `/tmp` is refused instead of written through. `Err` is for the hook to
 /// ignore: a panic hook has nowhere to report a failure to.
 ///
@@ -113,7 +113,7 @@ mod panic_log_tests {
     }
 
     /// The same open discipline as the event log's sink ([`plx_base::eventlog::open_log_append`]):
-    /// 0640 even under a restrictive umask, appended to, never truncated.
+    /// created at 0640 even under a restrictive umask (existing files can only lose permission bits), appended to, never truncated.
     #[test]
     fn the_crash_log_is_0640_and_appended_to() {
         let dir = scratch("mode");
@@ -126,6 +126,11 @@ mod panic_log_tests {
             std::fs::read_to_string(&path).unwrap(),
             "*** SIGNAL 11 earlier\n*** RUST PANIC [t] at src/a.rs:1: boom\ntime: 1750000000\n"
         );
+        let private = dir.join("private.log");
+        std::fs::write(&private, b"*** SIGNAL 11 earlier\n").unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o600)).unwrap();
+        record_panic_in_crash_log(&private, "*** RUST PANIC [t] at src/a.rs:1: boom", 1_750_000_000).unwrap();
+        assert_eq!(std::fs::metadata(&private).unwrap().mode() & 0o7777, 0o600, "existing 0600 file must not be widened");
         let fresh = dir.join("fresh.log");
         record_panic_in_crash_log(&fresh, "*** RUST PANIC [t] at src/a.rs:1: boom", 1_750_000_000).unwrap();
         assert_eq!(std::fs::metadata(&fresh).unwrap().mode() & 0o7777, 0o640);

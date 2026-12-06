@@ -127,7 +127,7 @@ fn main() {
     // (`DesktopProbe::heartbeat_tag`) — one marker at the top is easy to scroll past.
     let banner = "sim: THIS IS THE DESKTOP SIMULATOR, not a television. No video pipeline; \
                   frame rates here describe this Mac's GPU and must never be read as an fps gate.\n";
-    if let Err(e) = std::fs::write(&events, banner) {
+    if let Err(e) = plx_platform_desktop::reset_event_log(&events, banner) {
         eprintln!("plxnative-sim: cannot truncate {}: {e}", events.display());
         plx_base::process::exit_now(1);
     }

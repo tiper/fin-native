@@ -75,7 +75,7 @@ static int open_fd_log(const char *path, int flags);
  * corruption that makes a log untrustworthy at the moment you most need it — and it silently ate
  * whole lines whenever the C side wrote more than Rust had.
  *
- * Mode 0640, like the other two sinks — see `open_fd_log` for why group read and why that is
+ * Created at 0640, like the other two sinks — see `open_fd_log` for why group read and why that is
  * acceptable. Every line Rust appends passes `eventlog::scrub::scrub_local` first, so the server name,
  * LAN addresses, Plex GUIDs, search queries and household names this file once held in the clear
  * are rewritten before they reach the disk. */
@@ -84,7 +84,7 @@ static FILE *open_event_log(void) {
     return fd >= 0 ? fdopen(fd, "a") : NULL;
 }
 
-/* The three log sinks — events, crash, stderr — are all opened here, and all end up **0640**:
+/* The three log sinks — events, crash, stderr — are all opened here, and are created at **0640**:
  * owner read/write, the app's own group (gid 5000 on the television) read, nothing for anyone else.
  * They have to be opened this way rather than with `fopen`, which creates 0666 & ~umask and gave
  * two of them mode 0644 on the television (measured 2026-08-12, installing the v0.3.0 package):
@@ -120,26 +120,19 @@ static FILE *open_event_log(void) {
  * The fixed path lives in shared `/tmp`, so opening is also a security boundary: `O_NOFOLLOW`
  * rejects symlinks; `fstat` on the OPENED descriptor requires a regular file owned by this app uid
  * with exactly ONE link; only after that check may `fchmod` or a requested truncate touch the
- * inode. The `fchmod` is what makes the mode independent of the umask and corrects an append
- * target that survived from a 0600 release.
+ * inode. A sink with a second name could be a hard link to another file we own and is refused.
  *
- * `st_nlink == 1` is the hard-link half of the boundary. A co-resident app in gid 5000 that can
- * link names in the sticky `/tmp` can `link(2)` one of OUR 0600 files (the `auth.json` session
- * fallback lives in the same runtime directory) onto a sink name when `fs.protected_hardlinks` is
- * off: the open then lands on an inode that is a regular file and ours, so every other check
- * passes, and the `fchmod` would publish it to the group while a requested truncate would empty
- * it. A sink with a second name is therefore somebody else's inode and is refused, untouched.
- *
- * An existing file is opened WITHOUT `O_CREAT`; only a name that does not exist is created, with
- * `O_EXCL`, so the `fchmod` below runs on an inode this process just made or on a single-link one it
- * already owned, and never on whatever happened to be at the name. */
+ * Only a successful exclusive create gets mode 0640 regardless of umask. An existing file
+ * can only lose permission bits: ownership and a single link do not identify it as a log. */
 static int open_fd_log(const char *path, int flags) {
     const int truncate = flags & O_TRUNC;
     const int base = (flags & ~O_TRUNC) | O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
+    int created = 0;
     int fd = open(path, base);
     if (fd < 0 && errno == ENOENT) {
         fd = open(path, base | O_CREAT | O_EXCL, 0640);
-        if (fd < 0 && errno == EEXIST) fd = open(path, base); /* lost a race to a creator: re-check it */
+        if (fd >= 0) created = 1;
+        else if (errno == EEXIST) fd = open(path, base); /* lost a race to a creator: re-check it */
     }
     if (fd < 0) return -1;
     struct stat st;
@@ -147,7 +140,9 @@ static int open_fd_log(const char *path, int flags) {
         close(fd);
         return -1;
     }
-    if (fchmod(fd, 0640) != 0 || (truncate && ftruncate(fd, 0) != 0)) {
+    const mode_t current = st.st_mode & 07777;
+    const mode_t mode = created ? 0640 : current & 0640;
+    if ((mode != current && fchmod(fd, mode) != 0) || (truncate && ftruncate(fd, 0) != 0)) {
         close(fd);
         return -1;
     }
