@@ -296,12 +296,23 @@ parse_resp() {
 }
 fld() { printf '%s\n' "$2" | sed -n "s/^$1=//p" | head -1; }
 
+# Device records are untrusted. Bound the digits before Bash arithmetic or writing a
+# value to the shell-format local lease. Only TTL offsets can legitimately be negative.
+owner_number() {
+  local value sign=1
+  value=$(fld "$1" "$2")
+  if [ "$1" = ttl ] && [[ "$value" == -* ]]; then value=${value#-}; sign=-1; fi
+  case "$value" in ''|*[!0123456789]*) return 1 ;; esac
+  [ "${#value}" -le 12 ] || return 1
+  printf '%s\n' "$((sign * 10#$value))"
+}
+
 # "gleb@studio [bridge-cse] since 12m, 33m left — why: fps suite" — one line, because it is
 # printed by tools that are in the middle of saying something else.
 describe() {
   local blk="$1" u h l w lab exp acq n
   u=$(fld user "$blk"); h=$(fld host "$blk"); l=$(fld lane "$blk"); w=$(fld why "$blk")
-  lab=$(fld label "$blk"); exp=$(fld expires "$blk"); acq=$(fld acquired "$blk"); n=$(now)
+  lab=$(fld label "$blk"); exp=$(owner_number expires "$blk"); acq=$(owner_number acquired "$blk"); n=$(now)
   local who="$u@$h"; [ -n "$lab" ] && who="$who ($lab)"
   local held="" left=""
   [ -n "$acq" ] && held=" held $(fmt_dur $((n - acq)))"
@@ -405,13 +416,14 @@ do_acquire() {  # $1 = ttl minutes, $2 = force ; assumes TOKEN set
   # VERIFY, always. Stealing an expired lease is a write, not a compare-and-swap, so two lanes
   # deciding to steal in the same second can both write — and the loser has to find out here
   # rather than in an fps number three minutes from now.
-  local got; got=$(fld token "$OWNER_BLK")
+  local got exp; got=$(fld token "$OWNER_BLK")
   case "$ACT" in
     acquired|renewed|stolen|broken)
       if [ "$got" != "$TOKEN" ]; then
         bad "lost a race for the lock — it is now held by:"; describe "$OWNER_BLK" >&2; return 1
       fi
-      lease_write "$(fld expires "$OWNER_BLK")"
+      exp=$(owner_number expires "$OWNER_BLK") || { bad "invalid expiry in the TV lock reply"; return 2; }
+      lease_write "$exp"
       return 0 ;;
     held) return 1 ;;
     *)    bad "unexpected lock reply: $ACT"; return 2 ;;
@@ -430,7 +442,7 @@ cmd_acquire() {
   if lease_load; then
     RESP="$(remote_op status 0 0)"; parse_resp
     if [ "$(fld token "$OWNER_BLK")" = "$TOKEN" ]; then
-      ACQUIRED_AT="$(fld acquired "$OWNER_BLK")"
+      ACQUIRED_AT="$(owner_number acquired "$OWNER_BLK")"
       # An expired lease still names its owner until someone else takes it, so the token matches and
       # do_acquire answers `renewed`; but the set may have sat idle past the expiry, so it is a new
       # lease as far as the person is concerned. do_acquire overwrites $ACT, so read it first.
@@ -496,11 +508,13 @@ cmd_renew() {
   parse_opts "$@"
   need_host || exit 2
   lease_load || { bad "no lease in this lane to renew"; exit 1; }
-  local ttl="${TTL_OVERRIDE:-$TTL_MIN}" me; me="$(cur_session)"
+  local ttl="${TTL_OVERRIDE:-$TTL_MIN}" me exp; me="$(cur_session)"
   case " $SESSIONS " in *" $me "*) ;; *) [ -z "$me" ] || SESSIONS="${SESSIONS:+$SESSIONS }$me" ;; esac
   RESP="$(remote_op renew $(( ttl * 60 )) 0)"; parse_resp
   case "$ACT" in
-    renewed) lease_write "$(fld expires "$OWNER_BLK")"; ok "lease renewed — $(fmt_dur $((ttl*60))) from now" ;;
+    renewed)
+      exp=$(owner_number expires "$OWNER_BLK") || { bad "invalid expiry in the TV lock reply"; exit 1; }
+      lease_write "$exp"; ok "lease renewed — $(fmt_dur $((ttl*60))) from now" ;;
     *) bad "cannot renew (act=$ACT) — the lease is no longer yours"; exit 1 ;;
   esac
 }
@@ -722,7 +736,11 @@ cmd_break() {
   if [ "$ACT" = free ]; then info "nothing to break — the lock is free"; exit 0; fi
   echo "breaking a lease held by:" >&2; describe "$OWNER_BLK" >&2
   if [ "$FORCE" != 1 ] && [ "$ACT" = held ]; then
-    local exp; exp=$(fld expires "$OWNER_BLK")
+    local exp; exp=$(owner_number expires "$OWNER_BLK")
+    if [ -n "$OWNER_BLK" ] && [ -z "$exp" ]; then
+      bad "cannot verify when this lease expires; use break --yes only if it is safe to take"
+      exit 1
+    fi
     if [ -n "$exp" ] && [ "$(now)" -lt "$exp" ]; then
       bad "that lease is LIVE ($(fmt_dur $((exp - $(now)))) left). If you are sure it is a corpse:"
       echo "    tools/tv-lock.sh break --yes" >&2
@@ -770,7 +788,7 @@ cmd_require() {
   if lease_load && [ "$(fld token "$OWNER_BLK")" = "$TOKEN" ]; then
     # Renew when under half the lease is left, so a long session never expires mid-run and a short
     # command does not pay for an extra round trip it does not need.
-    local exp ttl; exp=$(fld expires "$OWNER_BLK"); ttl=$(fld ttl "$OWNER_BLK")
+    local exp ttl; exp=$(owner_number expires "$OWNER_BLK"); ttl=$(owner_number ttl "$OWNER_BLK")
     if [ -n "$exp" ] && [ -n "$ttl" ] && [ $(( exp - $(now) )) -lt $(( ttl / 2 )) ]; then
       remote_op renew "$ttl" 0 >/dev/null && lease_write $(( $(now) + ttl ))
     fi
@@ -974,6 +992,29 @@ cmd_selftest() {
   want "re-taking your own EXPIRED lease prints one HEADS-UP" 0 1 "HEADS-UP: back after expiry, lease 7 min"
   hu A acquire --why "live again" --ttl 7
   want "and the next acquire, now live, is a renew: none" 0 0
+
+  # Device timestamps are data, including when status describes someone else's lease.
+  mkdir -p "$d/headsup.lock"
+  printf '%s\n' token=fixture user=fixture host=tv 'acquired=1+1' expires=9999999999999 > "$d/headsup.lock/owner"
+  hu B status
+  if [ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | grep '^fixture@tv')" = fixture@tv ]; then
+    printf '  ✓ status omits malformed and oversized device timestamps\n'
+  else
+    printf '  ✗ status should omit malformed and oversized device timestamps: %s\n' "$out"
+    fails=$((fails+1))
+  fi
+  printf '%s\n' token=fixture user=fixture host=tv acquired=000000000008 expires=000000000009 > "$d/headsup.lock/owner"
+  hu B status
+  if [ "$rc" = 0 ] && [[ "$out" == *'fixture@tv held '[0123456789]*', EXPIRED '[0123456789]*' ago'* ]]; then
+    printf '  ✓ status treats zero-padded timestamps as decimal\n'
+  else
+    printf '  ✗ status should treat zero-padded timestamps as decimal: %s\n' "$out"
+    fails=$((fails+1))
+  fi
+  printf '%s\n' token=fixture expires=invalid > "$d/headsup.lock/owner"
+  hu B break
+  want "an unreadable expiry requires --yes to break" 1 0
+  rm -rf "$d/headsup.lock"
 
   # SESSIONS: the one field tv-lock-guard.py reads to decide whether a lane named by a script path or
   # a cd (not the cwd's own) is THIS session's. tools/tv-lock.sh is its only writer, from
