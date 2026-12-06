@@ -143,11 +143,11 @@ mod tests {
     fn an_unarmed_trigger_asks_for_no_track() {
         plx_base::devtrig::with_private_triggers(|| {
             assert_eq!(dev_armed_ordinal(), None, "no file, no reader");
-            std::fs::write(plx_base::devtrig::path("subside"), "2\n").unwrap();
+            plx_base::devtrig::write_test_file("subside", "2\n");
             assert_eq!(dev_armed_ordinal(), Some(2));
-            std::fs::write(plx_base::devtrig::path("subside"), "-1").unwrap();
+            plx_base::devtrig::write_test_file("subside", "-1");
             assert_eq!(dev_armed_ordinal(), None);
-            std::fs::write(plx_base::devtrig::path("subside"), "").unwrap();
+            plx_base::devtrig::write_test_file("subside", "");
             assert_eq!(dev_armed_ordinal(), None, "an empty trigger names no track");
         });
     }

@@ -361,6 +361,21 @@ fn superseding_a_pending_commit_revokes_permit_and_returns_owned_credit_once() {
 }
 
 #[test]
+fn stored_restore_cannot_bypass_the_boot_picker() {
+    use plx_plex::plex::session::HomeUserRef;
+    let mut session = local().persisted;
+    session.user.uuid = "synthetic-admin".into();
+    session.home_users = vec![
+        HomeUserRef { uuid: session.user.uuid.clone(), protected: true, ..Default::default() },
+        HomeUserRef { uuid: "synthetic-other".into(), ..Default::default() },
+    ];
+    let mut owner = SessionMachine::from_init(SessionInit::captured(session));
+    assert!(command(&mut owner, Command::ResumeStored).is_empty());
+    assert_eq!(owner.read().0.phase, Phase::Idle);
+    assert!(owner.common.pending_commit.is_none());
+}
+
+#[test]
 fn stored_ready_admission_is_not_durability_and_background_is_not_saved_login() {
     let mut owner = SessionMachine::from_init(local());
     let fx = command(&mut owner, Command::ResumeStored);

@@ -359,7 +359,7 @@ mod tests {
     fn with_triggers<R>(armed: &[(&str, &str)], f: impl FnOnce() -> R) -> R {
         plx_base::devtrig::with_private_triggers(|| {
             for (name, content) in armed {
-                std::fs::write(plx_base::devtrig::path(name), content).unwrap();
+                plx_base::devtrig::write_test_file(name, content);
             }
             f()
         })

@@ -6494,7 +6494,7 @@ mod explicit_source_start_tests {
         let _cleanup = Cleanup;
         let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe { plx_base::task::MainThread::assume() });
         plx_base::devtrig::with_private_triggers(|| {
-            std::fs::write(plx_base::devtrig::path("playurl"), PLAYURL).unwrap();
+            plx_base::devtrig::write_test_file("playurl", PLAYURL);
             body(&mut ps, &mut pa);
         });
     }

@@ -12932,6 +12932,58 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(stops.len(), 1, "{:?}", rig.requests.lock().unwrap());
         assert!(stops[0].contains("time=30000&"), "{}", stops[0]);
     }
+
+    /// Bench/oscillator ticks and delayed card triggers must not open screens/modals or consume
+    /// their one-shot latches while the boot who's-watching picker (`AppArg::Profiles`) owns the route.
+    #[test]
+    fn bench_modal_osc_and_card_arms_do_not_bypass_or_latch_over_profiles() {
+        use crate::dev::scenarios::{
+            self,
+            bench::{DeepBench, HeroBench, ModalBench, PongTarget, PressBench, PressKind, PushBench},
+        };
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        crate::app::bridge::nav_root_if_unsettled(&mut app.pages, AppArg::Profiles);
+        frame(&mut app, 0);
+        assert!(matches!(app.route(), AppArg::Profiles));
+
+        app.scenarios.dev.modal_osc = true;
+        app.scenarios.settings_tried = true;
+        app.scenarios.push_bench = Some(PushBench::new(2, "42".into()));
+        app.scenarios.modal_bench = Some(ModalBench::new(2, "42".into()));
+        app.scenarios.deep_bench = Some(DeepBench::new(2, "42".into()));
+        app.scenarios.hero_bench = Some(HeroBench::new(2, 1000, PongTarget::Hero));
+        app.scenarios.hold_bench = Some(PressBench::new(2, 1500, PressKind::Hold));
+
+        for now in [0, 5_000, 15_000, 20_000] {
+            scenarios::modal_osc_tick(&mut app, now);
+            scenarios::push_bench_tick(&mut app, now);
+            scenarios::modal_bench_tick(&mut app, now);
+            scenarios::deep_bench_tick(&mut app, now);
+            scenarios::hero_bench_tick(&mut app, now);
+            scenarios::hold_bench_tick(&mut app, now);
+        }
+
+        assert!(matches!(app.route(), AppArg::Profiles));
+        assert!(!crate::app::bridge::settings_up(&app.pages));
+        assert!(!crate::app::bridge::account_menu_up(&app.pages));
+        assert!(!crate::app::bridge::item_menu_up(&app.pages));
+        assert!(app.inputs.is_empty());
+
+        if plx_base::devtrig::ENABLED {
+            plx_base::devtrig::with_private_triggers(|| {
+                plx_base::devtrig::write_test_file("press", "");
+                plx_base::devtrig::write_test_file("itemmenu", "");
+                let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+                fr.now = 2_500;
+                scenarios::press_arm(&mut app, &mut fr);
+                scenarios::itemmenu_arm(&mut app, &mut fr);
+                assert!(!app.scenarios.press_tried, "press_arm must wait past Profiles");
+                assert!(!app.scenarios.itemmenu_tried, "itemmenu_arm must wait past Profiles");
+                assert!(app.inputs.is_empty());
+            });
+        }
+    }
 }
 
 #[cfg(test)]

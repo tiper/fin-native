@@ -528,9 +528,8 @@ publish old credentials. Historical test totals below are snapshots; re-derive t
   the rest of the session with nothing on screen admitting it. An EMPTY answer is `Ready`, never
   `Failed`. Section discovery now has its own Loading/Empty/Failed state and Retry path.
 - **The harness can hand the TV a second server** — `/tmp/plxnative-servers`, a JSON array of
-  additional servers beside the unchanged token file, deliberately **not** DIAG-exempt (it must
-  suppress the who's-watching picker like the token file, or a headless run grades the wrong
-  screen). Its own connection ranking does **not** copy the app's sign-in rule, for the reason §2(a)
+  additional servers beside the unchanged token file, deliberately **not** DIAG-exempt (like the token
+  file, it marks the boot automated for onboarding prompts, though stored multi-user sessions still show the who's-watching picker). Its own connection ranking does **not** copy the app's sign-in rule, for the reason §2(a)
   gives: public wins for a non-owned server, dotted quads beat hostnames, relay last.
 
 Three tests are worth knowing about, because each was written after a mutation showed the suite
@@ -796,8 +795,8 @@ or action coordinates.
 
 **`/tmp/plxnative-firstrun` forces the route.** A screen asked once per profile is otherwise
 unreachable the moment you have answered it, and the two-source roster it needs comes from
-`/tmp/plxnative-servers`, which marks the boot automated — and an automated boot is exempt from the
-question, exactly as it is from the who's-watching picker. Both halves are why looking at this
+`/tmp/plxnative-servers`, which marks the boot automated — and an automated boot skips this onboarding
+question (though stored multi-user sessions still show the who's-watching picker). Both halves are why looking at this
 screen headlessly needs a trigger of its own.
 
 One fix fell out of building it and applies to the Sources PANEL too: the counts and the machine

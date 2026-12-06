@@ -930,7 +930,7 @@ mod tests {
         }
         let _g = plx_base::testlock::serial();
         plx_base::devtrig::with_private_triggers(|| {
-            std::fs::write(plx_base::devtrig::path("eglage"), "").unwrap();
+            plx_base::devtrig::write_test_file("eglage", "");
             reset_late_probe();
             remember_late_handles(0x1000 as *mut c_void, 0x2000 as *mut c_void);
             let (dpy, surface) = unsafe { (LATE_DPY, LATE_SURFACE) };

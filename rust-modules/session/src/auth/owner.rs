@@ -2439,6 +2439,7 @@ let (req, arrival, terminal, plan, delta,): (u32, u64, bool, CommitPlan, CommitD
 
         if !matches!(self.common.authority, BootstrapAuthority::Account { .. }) { break 'resume_stored false; }
         if self.state.phase() != Phase::Idle || !self.common.persisted.can_go_local()
+            || self.common.persisted.boot_shows_picker(false)
             || self.common.pending_commit.is_some() { break 'resume_stored false; }
         let Some(req) = ('reservation: { let (op, lifecycle): (SessionOp, Option<ServerLifecycle>) = (SessionOp::Ready, None); let Some(WorkReservation { req, pending }) = self.plan_reservation(op, lifecycle) else { break 'reservation None }; self.common.next_req = req; self.common.pending.insert(req, pending); Some(req) }) else { break 'resume_stored false };
         let plan = CommitPlan { registry_client_id: self.common.persisted.client_id.clone(),

@@ -860,7 +860,7 @@ mod tests {
             return;
         }
         plx_base::devtrig::with_private_triggers(|| {
-            std::fs::write(plx_base::devtrig::path("discover"), "http://127.0.0.1:41999/").unwrap();
+            plx_base::devtrig::write_test_file("discover", "http://127.0.0.1:41999/");
             assert_eq!(discover(), "http://127.0.0.1:41999");
             assert!(stand_in_armed());
             let (_, seen) = run(vec![ok(&list_body(&[], 0))], |c, t| c.watchlist_page(0, 100, None, t));
@@ -868,7 +868,7 @@ mod tests {
         });
         // A redirected plex.tv carries its Discover along (the mock serves both on one listener).
         plx_base::devtrig::with_private_triggers(|| {
-            std::fs::write(plx_base::devtrig::path("plextv"), "http://127.0.0.1:41998").unwrap();
+            plx_base::devtrig::write_test_file("plextv", "http://127.0.0.1:41998");
             assert_eq!(discover(), "http://127.0.0.1:41998");
             assert!(stand_in_armed());
         });
@@ -886,7 +886,7 @@ mod tests {
         const BASE: &str = "http://127.0.0.1:41999";
         let page = || ok(&list_body(&[], 0));
         plx_base::devtrig::with_private_triggers(|| {
-            std::fs::write(plx_base::devtrig::path("discover"), BASE).unwrap();
+            plx_base::devtrig::write_test_file("discover", BASE);
             let sites: Vec<(&str, Vec<WatchRequest>)> = vec![
                 ("watchlist_page", run(vec![page()], |c, t| { let _ = c.watchlist_page(0, 100, None, t); }).1),
                 ("watchlist_released", run(vec![page(), page(), page()], |c, t| { let _ = c.watchlist_released(t); }).1),

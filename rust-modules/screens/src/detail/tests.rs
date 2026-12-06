@@ -137,7 +137,7 @@ fn adjacent_cold_controlled_detail_never_initializes_native_preview_latch() {
     }
     let guard = install(detail(ServerId::UNSET, "cold-controlled"));
     plx_base::devtrig::with_private_triggers(|| {
-        std::fs::write(plx_base::devtrig::path("nopreview"), "").unwrap();
+        plx_base::devtrig::write_test_file("nopreview", "");
         let mut screen = bare(&guard, ServerId::UNSET, "cold-controlled");
         let scope = plx_base::step::StepScope::enter();
         assert!(std::panic::catch_unwind(plx_media::player::preview::enabled).is_err(), "fresh process must start with an uninitialized latch");

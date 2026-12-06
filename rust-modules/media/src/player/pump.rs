@@ -5018,7 +5018,7 @@ mod flight_tests {
     #[test]
     fn refuse601_publishes_once_per_request_after_the_load() {
         plx_base::devtrig::with_private_triggers(|| {
-            std::fs::write(plx_base::devtrig::path("refuse601"), "").expect("arm the trigger");
+            plx_base::devtrig::write_test_file("refuse601", "");
             let mut rig = dts_rig(Rig::new_load_return_pending(60));
             let refusals = |log: &str| log.matches("Load refused by the pipeline before any picture (type=18 num=601)").count();
             let log = plx_base::eventlog::with_private_log(|| {

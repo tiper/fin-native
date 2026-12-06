@@ -568,6 +568,34 @@ fn share_runtime_dir(d: &Path, owner: u32) {
     }
 }
 
+/// Open a runtime directory without following symlinks and verify that only `euid` or root owns it
+/// and that any group/other write permission requires the sticky bit.
+#[cfg(unix)]
+pub fn open_trusted_runtime_dir(root: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    #[cfg(target_os = "macos")]
+    let root = if root == Path::new(DEFAULT_RUNTIME_DIR) {
+        Path::new("/private/tmp")
+    } else {
+        root
+    };
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(root)?;
+    let meta = dir.metadata()?;
+    let uid = unsafe { libc::geteuid() };
+    if (meta.uid() != uid && meta.uid() != 0)
+        || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "unsafe runtime directory",
+        ));
+    }
+    Ok(dir)
+}
+
 /// The television's runtime root, and the only one a television build can ever have.
 const DEFAULT_RUNTIME_DIR: &str = "/tmp";
 
@@ -596,8 +624,7 @@ const DEFAULT_RUNTIME_DIR: &str = "/tmp";
 /// **The separator is a DOT and that is load-bearing.** `dev::any_trigger_present` scans this
 /// directory for entries beginning `plxnative-` to decide whether the boot is automated, so a
 /// sibling root spelled with a HYPHEN after `plxnative` would itself read as an armed trigger and
-/// silently suppress the OTHER install's who's-watching picker — changing which screen it boots to,
-/// with no log line anywhere. The full app id contains no `plxnative-`, so it cannot. (The bad name
+/// silently mark the OTHER install's boot as automated. The full app id contains no `plxnative-`, so it cannot. (The bad name
 /// is deliberately not written out here: the trigger catalog this project publishes is a `grep` for
 /// that very prefix over these sources, so spelling it would mint a catalog entry for a trigger
 /// that must never exist.) (That function also
@@ -1134,6 +1161,39 @@ mod tests {
         std::fs::set_permissions(&foreign, std::fs::Permissions::from_mode(0o700)).unwrap();
         super::share_runtime_dir(&foreign, euid.wrapping_add(1));
         assert_eq!(mode(&foreign), 0o700, "a directory another uid owns is not ours to chmod");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_trusted_runtime_dir_accepts_private_or_sticky_dirs_and_rejects_symlinks_or_writable_dirs() {
+        use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
+        let base = std::env::temp_dir().join(format!("plx-trusted-rtdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+
+        let private = base.join("private");
+        std::fs::DirBuilder::new().mode(0o700).create(&private).unwrap();
+        std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(super::open_trusted_runtime_dir(&private).is_ok());
+
+        let sticky = base.join("sticky");
+        std::fs::create_dir(&sticky).unwrap();
+        std::fs::set_permissions(&sticky, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(super::open_trusted_runtime_dir(&sticky).is_ok());
+
+        for bad_mode in [0o777, 0o775] {
+            let bad = base.join(format!("bad-{bad_mode:o}"));
+            std::fs::create_dir(&bad).unwrap();
+            std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(bad_mode)).unwrap();
+            let err = super::open_trusted_runtime_dir(&bad).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "mode {bad_mode:o} must fail");
+        }
+
+        let alias = base.join("alias");
+        symlink(&private, &alias).unwrap();
+        assert!(super::open_trusted_runtime_dir(&alias).is_err());
 
         let _ = std::fs::remove_dir_all(&base);
     }

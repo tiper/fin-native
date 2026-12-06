@@ -2557,12 +2557,12 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   device-verified on the stable install: no FIFO and nothing on `:8910`. This line used to assert
   the device measurement alone, which could only ever have probed the one port it knew about). The same feature gates `Remote::open` and
   `capture::init` — those are structural surfaces with no path literal, which is also why
-  `dev::any_trigger_present` (the whole-`/tmp` scan behind the picker suppression) lives there
+  `dev::any_trigger_present` (the whole-`/tmp` scan behind automated-boot detection) lives there
   rather than being greppable. The harness is unaffected: `tests/run.py` builds with plain `make`.
   Two behaviours bite:
   `make run` clears ONLY the event log (unlike `tests/run.py`, which glob-clears triggers), so a
-  by-hand run inherits whatever the last session armed; and any non-DIAG trigger left behind also
-  suppresses the who's-watching picker, silently changing which screen you boot to. The
+  by-hand run inherits whatever the last session armed; and any trusted non-DIAG trigger left behind also
+  marks the boot as automated (suppressing onboarding prompts; stored multi-user sessions still show the who's-watching picker unless Automatic Sign-In is enabled). The
   **`tv-session` skill** drives all of this (clear → arm → launch → assert) and owns the
   screen-to-trigger recipes. **`/tmp/plxnative-storepolicy`** gives a developer build the STORE's
   credential policy (`CredentialPolicy::HttpsOnly`, `plex/origin.rs`) for the whole launch: every
@@ -2821,17 +2821,17 @@ path. Never run only this one before a release. `tests/README.md` has the tier t
   and `media-codecs/src/venc.rs` (using `media-codecs/src/ffi.rs`'s verified FFmpeg ABI offsets and the RGBA→NV12-NEON
   colorspace path). `make deploy` also ships the NDK's NEON libjpeg-turbo next to the binary
   best-effort, which JPEG mode dlopen's).
-  **Any `plxnative-*` file in the install's runtime root marks the boot as automated and suppresses
-  the boot who's-watching picker** unless it is EXEMPT — and the exemption list is **`dev::DIAG` in
-  `rust-modules/src/dev.rs`, and only that**. This line used to transcribe it as the logs plus five
-  names, and the array had already grown well past that — the GPU-time log, the hardware-counter
-  pair, the GStreamer pair and the focus probe are exempt as well. A transcribed list, or a count,
-  rots here without anything failing, because nothing compiles this file. Read the array; its doc
-  comment carries the reasoning per entry, and it is the thing to extend when a new diagnostic must
-  not move the boot screen out from under the very session it was armed to watch.
+  A trusted non-diagnostic trigger marks the boot as automated for onboarding prompts.
+  Trigger files must be regular files owned by root or the app UID, with one link and no
+  group or other write permission. See `dev::DIAG` for the diagnostic exemptions.
+  Automation does not bypass the stored profile picker. For headless Home runs, supply
+  the harness test identity rather than relying on a stored profile; stored-session
+  automation (`tests/run.py` `session: stored` cases and `tools/tv-session.sh --server N`)
+  on a multi-user Plex Home requires either Automatic Sign-In enabled or an explicit
+  unprotected `plxnative-pickuser=<index>`.
   `/tmp/plxnative-token` beats the stored session entirely — so headless runs always land on a
   deterministic Home.
-  `/tmp/plxnative-pickuser=<index>` forces the picker anyway and auto-picks that roster tile.
+  `/tmp/plxnative-pickuser=<index>` requests the multi-user picker and selects the tile if it is not PIN protected.
 - **`/tmp/plxnative-consent` is the same escape hatch for the CONSENT question**, and it exists
   because that screen is suppressed BY the presence of any trigger — so without an override it is
   the one screen in the app that cannot be reached headlessly at all: arming anything to reach it

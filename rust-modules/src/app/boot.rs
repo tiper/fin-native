@@ -891,14 +891,8 @@ pub(crate) unsafe fn construct(
     #[cfg(feature = "devtriggers")]
     super::api::init(); // command API — both transports are devtrig-only; a release build has no door at all (see api.rs's doc)
 
-    // Any dev trigger under /tmp marks the boot as automated (the harness token override,
-    // autoplay/detail captures, playback-path knobs): those runs need a deterministic Home,
-    // so the boot who's-watching picker is skipped. Pure diagnostics (the logs, the profiler,
-    // the anim overlay) don't count as automation.
-    // The scan itself, and the DIAG exemption list that decides what does NOT count as
-    // automation, live in `dev::any_trigger_present` — together with the `plxnative-anim.log`
-    // bug that list was rewritten for. It is the one dev-trigger surface that names no file,
-    // so it is also the one a release build had to be taught about explicitly.
+    // Trusted automation can suppress onboarding prompts. Stored profile selection
+    // follows the same policy whether or not the boot is automated.
     let automated_boot = || controlled || crate::dev::any_trigger_present();
 
     // Boot gate. Order matters:
@@ -906,9 +900,9 @@ pub(crate) unsafe fn construct(
     //  2. /tmp/plxnative-token (the harness / headless runs) beats the stored session — automation
     //     must run as the injected test identity no matter who is signed in on the TV.
     //  3. A stored session (offline-capable LAN server) → Home. A multi-user Plex Home roster
-    //     still goes through the who's-watching picker first on interactive boots, unless
+    //     still goes through the who's-watching picker first, unless
     //     Automatically Sign In is on and a profile is already seated (that skip is an explicit
-    //     opt-in, PIN included). Automated boots and a roster of one still skip the picker.
+    //     opt-in, PIN included). A roster of one still skips the picker.
     //  4. Nothing → the QR sign-in flow (no credentials are compiled in — like a real client).
     // The destination itself is [`BootTo`], at module scope with the rest of the vocabulary.
     //
@@ -1042,7 +1036,7 @@ pub(crate) unsafe fn construct(
             BootTo::Home
         } else { BootTo::Login }
     } else if session.can_go_local() {
-        if session.boot_shows_picker(automated_boot(), pick_user.is_some()) {
+        if session.boot_shows_picker(pick_user.is_some()) {
             // The Session owner installs the avatar read client and retained grants, publishes
             // the captured profile, then owns the picker/refresh flows. It does NOT issue the
             // Ready handoff before a viewer is selected. Boot BACK therefore retains its
@@ -1070,7 +1064,6 @@ pub(crate) unsafe fn construct(
                 if session.auto_sign_in()
                     && session.home_users.len() > 1
                     && session.seated_in_roster()
-                    && !automated_boot()
                     && pick_user.is_none()
                 {
                     log("boot: stored session — auto sign-in");
@@ -1411,8 +1404,7 @@ pub(crate) unsafe fn construct(
     // picker at all: the two paths into Home are the picker's `take_ready` and this gate, and
     // a question asked on only one of them is a question half the accounts never see.
     // `install_pms` above has already registered the stored roster, so "is there a source"
-    // has a real answer by this line. An AUTOMATED boot is exempt for the reason the picker is
-    // — a harness run must land on a deterministic Home.
+    // has a real answer by this line. Automated runs skip this onboarding prompt.
     //
     // dev: `/tmp/plxnative-firstrun` forces it — a screen that is by definition asked once is
     // otherwise unreachable the moment you have answered it, and the two-source roster it

@@ -6646,8 +6646,7 @@ mod screen_input_publication_tests {
         assert_eq!(bridge.retained.screen_inputs.install_language, chosen);
         plx_base::devtrig::with_private_triggers(|| {
             let ps = plx_media::route::PlaybackSession::IDLE;
-            let path = plx_base::devtrig::path("failtest");
-            std::fs::write(&path, "policy").unwrap();
+            plx_base::devtrig::write_test_file("failtest", "policy");
             let _step = plx_base::step::StepScope::enter();
             assert!(!bridge.publish_player_presentation(&ps), "controlled capture must perform no IO");
             assert_eq!(bridge.retained.screen_inputs.player_presentation, Default::default());

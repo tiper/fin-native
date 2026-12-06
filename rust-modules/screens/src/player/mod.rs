@@ -6291,8 +6291,7 @@ mod repair_confirmation_tests {
         // read `plxnative-failtest` there (`app::player_presentation::capture_failure`), so arming it for the length of this
         // test turned their click on the picture into a click on a failed playback.
         plx_base::devtrig::with_private_triggers(|| {
-            let path = plx_base::devtrig::path("failtest");
-            std::fs::write(&path, "jail").unwrap();
+            plx_base::devtrig::write_test_file("failtest", "jail");
             let mut ps = plx_media::route::PlaybackSession::IDLE;
             plx_media::route::reset_player_control_for_test(&ps);
             let hardware_verdict = plx_os::tv::native_video::blocked();
@@ -6307,7 +6306,7 @@ mod repair_confirmation_tests {
             ps.jail_load_blocked = false;
             deliver(&mut page, &ps, None, ScreenEvent::Tick(Tick { ms: 32, dt_us: 16_000 }));
             assert!(!page.repair_alert.is_open(), "retiring the session still closes its confirmation");
-            std::fs::write(&path, "tv").unwrap();
+            plx_base::devtrig::write_test_file("failtest", "tv");
             plx_media::player::failure_fixture(&mut ps);
             assert!(!ps.jail_load_blocked, "other failure fixtures must not claim a jail refusal");
         });

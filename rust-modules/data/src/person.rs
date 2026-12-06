@@ -3951,7 +3951,7 @@ fn sync_roster(&mut self) -> bool {
         // The refusal: over ten simulated seconds the transport is reached at most once per read,
         // and both reads end settled.
         plx_base::devtrig::with_private_triggers(|| {
-            std::fs::write(plx_base::devtrig::path("token"), "t").unwrap();
+            plx_base::devtrig::write_test_file("token", "t");
             transport_asks::PROFILE.store(0, SeqCst);
             transport_asks::CREDITS.store(0, SeqCst);
             let mut owner = Owner::default();
