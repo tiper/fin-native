@@ -884,6 +884,85 @@ class CaptureDriver(unittest.TestCase):
         self.assertIn("plxnative-remote", str(caught.exception))
         self.assertTrue((out / "w6" / "x.out").is_file(), "the console log is kept beside the missing shot")
 
+    def assert_rejected_output(self, root, out, file):
+        scenario = root / "scenario.json"
+        scenario.write_text(json.dumps({
+            "output_dir": str(root / "unused"),
+            "captures": [{"file": name, "keys": [], "board": "test"} for name in ("ok.png", file)],
+        }))
+        argv = ["watchlist_captures.py", "--sim", "unused", "--scenario", str(scenario), "--out", str(out)]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(captures, "capture") as capture, \
+                mock.patch.object(sys, "stdout"), mock.patch.object(sys, "stderr") as stderr:
+            self.assertEqual(captures.main(), 1)
+            capture.assert_not_called()
+            self.assertIn(file, "".join(call.args[0] for call in stderr.write.call_args_list))
+
+    def test_invalid_names_fail_before_output_directory_creation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            out = root / "captures"
+            for file in (str(root / "absolute.png"), "nested/../shot.png", "shot.log"):
+                with self.subTest(file=file):
+                    self.assert_rejected_output(root, out, file)
+                    self.assertFalse(out.exists())
+
+    def test_existing_symlinks_cannot_redirect_screenshots_or_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            out = root / "captures"
+            out.mkdir()
+            (out / "nested").symlink_to(root, target_is_directory=True)
+            self.assert_rejected_output(root, out, "nested/shot.png")
+            for ext in (".png", ".log", ".out"):
+                with self.subTest(ext=ext):
+                    link = out / ("shot" + ext)
+                    link.symlink_to(root / ("missing" + ext))
+                    self.assert_rejected_output(root, out, "shot.png")
+                    self.assertFalse(link.exists(), "the dangling link must not create its target")
+                    link.unlink()
+
+    def test_replacing_a_capture_does_not_overwrite_a_hard_link_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            original, source = root / "original.png", root / "source.png"
+            original.write_bytes(b"original")
+            source.write_bytes(b"new screenshot")
+            out = root / "captures"
+            out.mkdir()
+            screenshot, _, _ = captures.output_paths(out, "shot.png")
+            os.link(original, screenshot)
+            captures.copy_artifact(source, screenshot)
+            self.assertEqual(screenshot.read_bytes(), b"new screenshot")
+            self.assertEqual(original.read_bytes(), b"original")
+
+    def test_internal_symlink_non_directory_and_post_preflight_symlink_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            out = root / "captures"
+            out.mkdir()
+            baseline = out / "baseline.png"
+            baseline.write_bytes(b"baseline")
+            (out / "shot.png").symlink_to(baseline)
+            self.assert_rejected_output(root, out, "shot.png")
+            self.assertEqual(baseline.read_bytes(), b"baseline")
+            (out / "shot.png").unlink()
+
+            (out / "w6").write_text("not a dir")
+            self.assert_rejected_output(root, out, "w6/shot.png")
+            (out / "w6").unlink()
+
+            (out / "loop").symlink_to(out / "loop")
+            self.assert_rejected_output(root, out, "loop/shot.png")
+            (out / "loop").unlink()
+
+            screenshot, _, _ = captures.output_paths(out, "sub/shot.png")
+            (out / "sub").symlink_to(root, target_is_directory=True)
+            source = root / "source.png"
+            source.write_bytes(b"payload")
+            with self.assertRaises(captures.Failure):
+                captures.copy_artifact(source, screenshot, root=out)
+            self.assertFalse((root / "shot.png").exists())
+
     def test_the_wait_is_passed_to_the_read_back(self):
         with mock.patch.object(a11y, "expect_focus", return_value={}) as asked:
             captures.check_focus(pathlib.Path("/nonexistent"), {"file": "a.png", "expect_focus": "nav.watchlist"})
