@@ -70,18 +70,45 @@ pub(super) fn icon(compiled: &crate::hud_format::compile::Compiled, q: Painter, 
     }
 }
 
-/// An `Image`. `info.still` is the playing item's 16:9 still, cropped to the box and never squashed (a 4:3
-/// still or a movie's art of any aspect comes back at its own shape: `minSize=1` covers the box, it does
-/// not fit it), from the PLAYING item's server; a still that has not arrived is the flat placeholder.
+/// An `Image`. `info.still` is the playing item's art — a 16:9 still for an episode or a 2:3 poster
+/// for a movie — from the PLAYING item's server. A picture matching the box's shape (episode still)
+/// covers the box; a mismatched shape (movie poster in a 16:9 slot) is contained whole over its own
+/// dimmed blurred copy via [`plx_ui::art_fit::ArtFit::ContainOnBlur`]; an image that has not arrived
+/// is the flat placeholder.
 pub(super) fn image(f: &Frame<'_>, q: Painter, rect: Rect, bind: &str, radius: f32) {
     if bind != "info.still" {
         return;
     }
     let Some(c) = info_content(f.meta) else { return };
-    still(q, rect, radius, plx_media::route::item_sid(plx_media::route::cur_sid(f.ps)).raw(), &c.thumb, plx_ui::placeholder::Reason::InfoPanelStill);
+    let sid = plx_media::route::item_sid(plx_media::route::cur_sid(f.ps)).raw();
+    let art = if c.thumb.is_empty() {
+        plx_ui::tex::ArtTex::default()
+    } else {
+        plx_ui::tex::resolve_art_on(sid, &c.thumb, 480, 270, false, Some(plx_ui::art_fit::Derive::STILL))
+    };
+    if art.id != 0 {
+        match plx_ui::art_fit::place(
+            plx_ui::art_fit::ArtFit::ContainOnBlur,
+            plx_ui::Crop::Centre,
+            art.w,
+            art.h,
+            rect,
+            art.backdrop != 0,
+        ) {
+            plx_ui::art_fit::Placement::Cover { uv } => {
+                q.tex_uv(art.id, uv, rect, radius, theme::TINT_WHITE);
+            }
+            plx_ui::art_fit::Placement::Contained { inner, backdrop_uv } => {
+                q.tex_uv(art.backdrop, backdrop_uv, rect, radius, theme::TINT_WHITE);
+                q.tex(art.id, inner, 0.0, theme::TINT_WHITE);
+            }
+        }
+    } else {
+        plx_ui::placeholder::flat(q, plx_ui::placeholder::Reason::InfoPanelStill, &c.thumb, rect, radius);
+    }
 }
 
-/// The shared still image path for a section and an image declared inside a chapter template.
+/// The shared still image path for an image declared inside a chapter template.
 pub(super) fn still(q: Painter, rect: Rect, radius: f32, sid: u16, key: &str, reason: plx_ui::placeholder::Reason) {
     let (t, tw, th) = if key.is_empty() { (0, 0.0, 0.0) } else { resolve_tex_wh_on(sid, key, 480, 270, 0) };
     if t != 0 {
