@@ -3840,6 +3840,48 @@ fn experimental_keeps_an_audio_codec_the_set_cannot_decode_in_standard() {
         "the premise: Standard has the server convert the DTS: {}", standard.url);
 }
 
+/// On webOS 8+, `libpf` `GenericPipeline` only enables DTS on its container demuxers when
+/// `tv.model.edidType` contains `"dts"`. A DTS-announcing table with `EdidDts::Unsupported`
+/// declines URI Original to Standard unless a `dts_restore` / `dts_restore_plus` patch is present.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn experimental_leaves_dts_on_standard_when_edid_disables_dts_unless_restored() {
+    use plx_os::devcaps::edid::EdidDts;
+    use plx_plex::plex::session::UriEngine;
+    let resolve = |tag, edid_dts, dts_restored| {
+        uri_engine_resolve(
+            tag,
+            UriEngine::On,
+            1,
+            MDE_DIRECTPLAY,
+            vec![cold_track(1, "dca", "eng", true, "")],
+            "dca",
+            |env, _| {
+                let mut caps = (*env.caps).clone();
+                caps.audio = "aac,ac3,eac3,dts".into();
+                caps.audio_channels.insert("dts".into(), 6);
+                caps.dts_restored = dts_restored;
+                env.caps = std::sync::Arc::new(caps);
+                env.edid_dts = edid_dts;
+            },
+        )
+        .0
+    };
+
+    let blocked = resolve("uri-edid-no-dts", EdidDts::Unsupported, false);
+    assert!(blocked.uri_original.is_none());
+    assert_eq!(blocked.uri_decline, Some(crate::route::uri_preflight::UriDecline::PipelineNoDts));
+
+    let restored = resolve("uri-edid-dts-restored", EdidDts::Unsupported, true);
+    assert!(restored.uri_original.is_some(), "dts_restore_plus must keep URI DTS enabled");
+
+    let supported = resolve("uri-edid-dts-supported", EdidDts::Supported, false);
+    assert!(supported.uri_original.is_some());
+
+    let unknown = resolve("uri-edid-dts-unknown", EdidDts::Unknown, false);
+    assert!(unknown.uri_original.is_some(), "pre-webOS 8 or probe failure fails open");
+}
+
 /// Standard may decode a codec in the APP (the lossy rows, `Caps::app_lossy_in_force`), which the TV's
 /// own pipeline cannot: that file direct-plays in Standard and must not be handed to URI.
 #[test]

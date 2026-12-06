@@ -955,7 +955,7 @@ mod tests {
             source_url: "https://example.invalid/part.mkv".to_owned(), duration_ms: Some(60_000),
             video_codec: "h264".to_owned(), dolby_vision: plx_data::metadata::Dovi::NONE,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
-            dolby_vision_base_layer_only: false, uri_opt_in,
+            dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in,
             standard: plx_media::route::uri_preflight::StandardDirectPlay { video: true,
                 dolby_vision: true, audio: true, container: true },
             audio_codec: "aac".to_owned(), audio_ordinal: Some(1), has_multiple_audio_tracks: false, audio_language: String::new(),

@@ -626,11 +626,11 @@ pub fn dv_stand_down(feed: &mut FeedResources) {
     }
 }
 
-/// The native surround audio watchdog ([`crate::native_stall`]): the pipeline took the Load and a few
-/// access units of a native Opus track with more than two channels, then stopped
-/// accepting with both our queues full and no picture. True when it fired, with the refusal flag
-/// raised: the caller hands the audio to the failed-open ladder, whose named write is the learner
-/// ([`confirm_refusal`]).
+/// The native audio watchdog ([`crate::native_stall`]): the pipeline took the Load and a few
+/// access units of a watched native track (surround Opus or native DTS), then stopped
+/// accepting with both our queues full, feeding open, and no picture. True when it fired, with the
+/// refusal flag raised: the caller hands the audio to the failed-open ladder, whose named write is
+/// the learner ([`confirm_refusal`]).
 pub fn native_audio_stall_fired(feed: &mut FeedResources, now: u32) -> bool {
     let Some(eng) = feed.engine() else { return false; };
     if eng.preview_abandon { return false; }
@@ -641,8 +641,10 @@ pub fn native_audio_stall_fired(feed: &mut FeedResources, now: u32) -> bool {
     let accepted = fed_totals().1;
     let probe = Probe {
         now,
-        channels: fed.map_or(0, |(_, c)| c),
+        fed,
         load_returned: FEED_SHARED.native_load_returned(eng.native_epoch),
+        feed_open: eng.stage >= Stage::Playing && FEED_TX.feed_allowed(),
+        seek_holding: FEED_TX.seek_to_ns.load(Relaxed) >= 0 || eng.rebase_pending,
         frames: FEED_SHARED.frames.load(Relaxed),
         accepted,
         audio_queue_bytes: qa,

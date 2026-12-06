@@ -101,8 +101,9 @@ pub enum LoadRefusal {
     Refused { num: i32 },
     /// The Load budget ran out with the pipeline silent.
     TimedOut,
-    /// The surround native-audio watchdog fired: the pipeline took the Load and a few access units,
-    /// then swallowed the feed with no picture (`plx_play_feed::native_stall`).
+    /// The native-audio watchdog fired: the pipeline took the Load and initial access units
+    /// of a watched native track (surround Opus or native DTS), then swallowed the feed with no
+    /// picture (`plx_play_feed::native_stall`).
     Stalled,
     /// Not the pipeline: the demuxer or the transport died before a picture.
     SourceFailed,
@@ -121,7 +122,7 @@ impl LoadRefusal {
     }
 
     /// Whether a rescue of this refusal is reported: the television's pipeline refused the Load
-    /// (a number, or the surround stall) or answered nothing within the Load budget. A source
+    /// (a number, or the native-audio stall) or answered nothing within the Load budget. A source
     /// failure is the demuxer's or the transport's, and a stalled live playlist the recording's,
     /// not the television's refusal.
     pub fn reports(self) -> bool {
@@ -717,27 +718,31 @@ impl OpenRecovery {
 
     /// The codec Force Direct Play's read-out may name for `refusal`, or `None` when the refusal is not
     /// attributable to the audio track (the read-out then stays the generic one). LG's `num=601`
-    /// names no stream and is also a video/resource refusal, so the audio is named on positive
-    /// evidence from this attempt's own value ([`OpenRecovery::attempt`]), never by elimination:
+    /// names no stream and is also a video/resource refusal, so an ambiguous numbered refusal names
+    /// the audio only on positive evidence from [`OpenRecovery::attempt`], never by elimination:
     /// * a pipeline refusal of an Engine that showed no picture, with audio [`suspect_audio`] puts under
     ///   suspicion (not AAC/AC-3/E-AC-3, not the app's own lossy decode);
     /// * not a lossless PCM codec ([`plx_os::devcaps::is_pcm_codec`]): the app decodes it and the
     ///   TV was fed PCM (scheme row 6);
-    /// * a codec the set is NOT expected to play from the file under Force
-    ///   ([`Caps::native_audio_track`] false): Opus on a table that lists it and DTS on a set with a
-    ///   DTS row play (rows 2 and 3), so a refusal there says nothing about them;
-    /// * and, for a numbered refusal, a video that is not itself a suspect: the test the facet rungs
-    ///   use (`Caps::without` of its [`suspect_video`] changes the attempt, i.e. the raster is above
-    ///   [`plx_os::devcaps::VIDEO_REFUSAL_FLOOR`], where the H.264 4K60 and 4K@30-limited
-    ///   `num=601` refusals live, `engine::sink_envelope`). A `Stalled` Load is audio's alone.
+    /// * when the refusal is NOT positively named by the audio path (`LoadRefusal::Stalled` or
+    ///   `facts.native_audio.is_some()` on `num=200`):
+    ///   - the set is NOT expected to play it from the file under Force ([`Caps::native_audio_track`]);
+    ///   - and no video above [`plx_os::devcaps::VIDEO_REFUSAL_FLOOR`] is itself a suspect.
+    ///
+    /// A `Stalled` Load or a `num=200` on natively fed audio positively identifies the audio track
+    /// even when the device's own codec table falsely advertised it (e.g. a first Forced 5.1 DTS
+    /// stall on a `DTS/6`-announcing table, #1567).
     fn refusal_attributable_to_audio(&self, refusal: LoadRefusal, facts: &OpenFacts) -> Option<String> {
         if !refusal.names_pipeline() || !facts.no_frames {
             return None;
         }
         suspect_audio(facts.audio.as_ref())?;
         let a = facts.audio.as_ref()?;
-        let set_plays_it = self.attempt.native_audio_track(&a.codec, i64::from(a.channels), 0, true);
-        let video_may_be_it = matches!(refusal, LoadRefusal::Refused { .. })
+        let named_audio = matches!(refusal, LoadRefusal::Stalled) || facts.native_audio.is_some();
+        let set_plays_it = !named_audio
+            && self.attempt.native_audio_track(&a.codec, i64::from(a.channels), 0, true);
+        let video_may_be_it = !named_audio
+            && matches!(refusal, LoadRefusal::Refused { .. })
             && suspect_video(facts.video.as_ref()).is_some_and(|f| self.attempt.without(&f) != *self.attempt);
         (!plx_os::devcaps::is_pcm_codec(&a.codec) && !set_plays_it && !video_may_be_it).then(|| a.codec.clone())
     }
@@ -2026,9 +2031,25 @@ mod tests {
         // A 4K H.264 refused with 601 is the video's known refusal, whatever the audio.
         assert_eq!(end(assumed(), base(audio("dca", 6), h264(3840, 2160))), ERROR, "video 601");
         assert_eq!(end(assumed(), base(audio("truehd", 8), h264(3840, 2160))), ERROR, "video 601, truehd");
-        // A Stalled Load is audio's alone: the video is no suspect for it.
+        // A Stalled Load or a num=200 on natively fed audio is positively attributable to audio
+        // even on a DTS/6-announcing set or alongside 4K video (#1567), while ambiguous 601 stays generic.
         let stalled = run(&mut assumed(), refused(LoadRefusal::Stalled, base(audio("dca", 6), h264(3840, 2160)))).1;
         assert_eq!(stalled[0], RecoveryEffect::NameRefusedAudio { codec: "dca".into() });
+        let stalled_on_dts_set = run(&mut machine(), refused(LoadRefusal::Stalled, base(audio("dca", 6), h264(1920, 1080)))).1;
+        assert_eq!(stalled_on_dts_set[0], RecoveryEffect::NameRefusedAudio { codec: "dca".into() });
+        let num200_dts_4k = OpenFacts {
+            native_audio: Some(dts6()),
+            ..base(audio("dca", 6), h264(3840, 2160))
+        };
+        let named_200 = run(&mut machine(), refused(LoadRefusal::Refused { num: 200 }, num200_dts_4k)).1;
+        assert_eq!(
+            named_200,
+            vec![
+                RecoveryEffect::ConfirmRefusal { facet: dts6(), evidence: Evidence::Named },
+                RecoveryEffect::NameRefusedAudio { codec: "dca".into() },
+                RecoveryEffect::ShowError { refusal: LoadRefusal::Refused { num: 200 } },
+            ]
+        );
     }
 
     #[test]

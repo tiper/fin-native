@@ -1275,6 +1275,7 @@ mod tests {
             app_lossy_in_force: Default::default(),
             dv_first_picture: plx_os::devcaps::DvFirstPicture::AnyIrap,
             dv_matroska: false,
+            dts_restored: false,
             },
             s.contract.delivery,
         );
@@ -1709,6 +1710,7 @@ mod tests {
             app_lossy_in_force: Default::default(),
             dv_first_picture: plx_os::devcaps::DvFirstPicture::AnyIrap,
             dv_matroska: false,
+            dts_restored: false,
         };
         let p = super::profile_for(&caps);
         assert!(!p.contains("hevc"), "hevc must not appear anywhere in {p}");
@@ -1746,6 +1748,7 @@ mod tests {
                 app_lossy_in_force: Default::default(),
                 dv_first_picture: plx_os::devcaps::DvFirstPicture::AnyIrap,
                 dv_matroska: false,
+                dts_restored: false,
             },
         ] {
             let p = super::profile_for(&caps);
@@ -1780,6 +1783,7 @@ mod tests {
             app_lossy_in_force: Default::default(),
             dv_first_picture: plx_os::devcaps::DvFirstPicture::AnyIrap,
             dv_matroska: false,
+            dts_restored: false,
         };
         let p = super::profile_for(&caps);
         let dp = p.split("add-transcode-target").next().unwrap();

@@ -44,6 +44,7 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 pub mod dv;
+pub mod edid;
 
 /// The AUDIO codec set the buffer-feed PIPELINE decodes. This is the software half of a
 /// two-sided test — what our demuxer/payload path can feed, before asking whether this
@@ -531,6 +532,16 @@ pub fn parse_gst_ranks(text: &str) -> std::collections::BTreeMap<String, i64> {
     ranks
 }
 
+/// Whether `gstcool.conf` ranks a `dts_restore` / `dts_restore_plus` decoder element (`avdec_dca`,
+/// `adecswitch`, or `avdec_truehd`) above zero. Kept separate from [`apply_gst_decoders`] because that
+/// step only removes disabled rows from the table.
+pub fn gst_conf_dts_restored(conf: &str) -> bool {
+    let ranks = parse_gst_ranks(conf);
+    ["avdec_dca", "adecswitch", "avdec_truehd"]
+        .iter()
+        .any(|e| ranks.get(*e).is_some_and(|r| *r > 0))
+}
+
 /// Drop from `caps` the audio codecs that `gstcool.conf` **positively shows are switched off**, and
 /// say what happened as `(dropped, kept because the file never names a decoder for them)`.
 ///
@@ -764,6 +775,11 @@ pub struct Caps {
     /// ([`matroska_dolby_vision_for`]): true from webOS 10.3 in a table read, false in
     /// [`Caps::assumed`]. Read by the URI engine's original offer, never by the PMS profile.
     pub dv_matroska: bool,
+    /// Whether a `dts_restore` / `dts_restore_plus` patch is installed (`TRUEHD` in the device codec
+    /// table or `avdec_dca` / `adecswitch` / `avdec_truehd` ranked above zero in `gstcool.conf`).
+    /// Keeps URI Original DTS playback enabled on patched sets even when `tv.model.edidType` was
+    /// not overridden in `factorydb.json` (#1567, #1064).
+    pub dts_restored: bool,
 }
 
 impl Caps {
@@ -790,6 +806,7 @@ impl Caps {
             app_lossy_in_force: Default::default(),
             dv_first_picture: DvFirstPicture::AnyIrap,
             dv_matroska: false,
+            dts_restored: false,
         }
     }
 
@@ -1374,6 +1391,7 @@ fn parse(s: &str) -> Option<Caps> {
         }
     }
     let table_audio: Vec<String> = t.audio_codecs.iter().map(|r| canon(&r.name)).collect();
+    let dts_restored = table_audio.iter().any(|t| t == "truehd");
     let audio: Vec<&str> = DP_AUDIO_CODECS
         .split(',')
         .filter(|c| !PIPELINE_ONLY_AUDIO.contains(c))
@@ -1420,6 +1438,7 @@ fn parse(s: &str) -> Option<Caps> {
         app_lossy_in_force: Default::default(),
         dv_first_picture: DvFirstPicture::AnyIrap,
         dv_matroska: false,
+        dts_restored,
     })
 }
 
@@ -1598,7 +1617,10 @@ fn read_caps(files: &Files) -> (Caps, bool) {
                 c.dv_matroska = matroska_dolby_vision_for(&crate::tv::device::info().release);
                 // Before the exclusions: a codec the conf lists as switched off is not a candidate to limit.
                 let (gst_dropped, gst_unlisted) = match (files.read)(GST_CONF) {
-                    Ok(conf) => apply_gst_decoders(&mut c, &conf),
+                    Ok(conf) => {
+                        c.dts_restored |= gst_conf_dts_restored(&conf);
+                        apply_gst_decoders(&mut c, &conf)
+                    }
                     Err(_) => (Vec::new(), Vec::new()),
                 };
                 plx_base::eventlog::log(&format!(
@@ -3285,5 +3307,47 @@ mod tests {
         let (kept, measured) = read_caps(&SERVES_TABLE_ONLY);
         assert!(measured, "a missing gstcool.conf does not make the table any less read");
         assert!(kept.audio_has("dts"), "without the conf nothing is dropped");
+        assert!(!kept.dts_restored, "stock table and no gstcool.conf: not dts_restored");
+    }
+
+    #[test]
+    fn dts_restored_detects_patch_markers_and_ignores_stock_confs() {
+        assert!(!Caps::assumed().dts_restored);
+        assert!(!parse(REAL).unwrap().dts_restored);
+        for stock in [GST_C1, GST_SOFTWARE_ONLY, GST_HARDWARE_OFF] {
+            assert!(!gst_conf_dts_restored(stock), "stock conf must not read as restored");
+        }
+        for restored in [
+            GST_C2_PATCHED,
+            GST_G5_O24,
+            "[sw_decoder]\navdec_dca=290\n",
+            "[rank]\nadecswitch=320\n",
+        ] {
+            assert!(gst_conf_dts_restored(restored), "restored conf marker missed: {restored}");
+        }
+
+        let truehd_table = REAL.replace(
+            r#""name" : "DTS",
+      "channels" : 6"#,
+            r#""name" : "DTS",
+      "channels" : 6
+    },
+    {
+      "name" : "TRUEHD",
+      "channels" : 8"#,
+        );
+        assert!(parse(&truehd_table).unwrap().dts_restored);
+
+        let files = Files {
+            read: |path| match path {
+                CAPS_TABLE => Ok(REAL.to_owned()),
+                GST_CONF => Ok(GST_C2_PATCHED.to_owned()),
+                _ => Err(std::io::ErrorKind::NotFound.into()),
+            },
+            exists: |_| false,
+        };
+        let (restored_caps, measured) = read_caps(&files);
+        assert!(measured);
+        assert!(restored_caps.dts_restored);
     }
 }

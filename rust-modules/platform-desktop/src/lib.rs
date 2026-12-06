@@ -45,6 +45,7 @@ use plxnative_modules::host::{
     Platform, SdlFlavor, Shell, Surface, WindowPlan,
 };
 use plx_os::devcaps::dv::{self, DvCapability, DvProbe, ProbeSource};
+use plx_os::devcaps::edid::{self, EdidDts, EdidDtsProbe};
 use plx_os::tv::toast::{Identity, Outcome, Sent};
 use plx_os::tv::{IdentityHooks, Layout, Libraries, LegacyWebosMedia, SecureHooks, Services, StorageHooks, SystemHooks};
 use std::ffi::CStr;
@@ -97,15 +98,22 @@ static SERVICES: Services = Services {
 /// and the app reads it only after boot.
 fn start_capability_probe() {
     let started = std::time::Instant::now();
-    if dv::publish_forced(started) {
-        return;
+    if !dv::publish_forced(started) {
+        dv::publish_logged(
+            DvProbe { capability: DvCapability::Unknown, source: ProbeSource::Host, reason: "host" },
+            started,
+            None,
+            None,
+        );
     }
-    dv::publish_logged(
-        DvProbe { capability: DvCapability::Unknown, source: ProbeSource::Host, reason: "host" },
-        started,
-        None,
-        None,
-    );
+    if !edid::publish_forced(started) {
+        edid::publish_logged(
+            EdidDtsProbe { capability: EdidDts::Unknown, source: ProbeSource::Host, reason: "host" },
+            started,
+            None,
+            None,
+        );
+    }
 }
 
 /// The root press: there is no launcher to hand a desktop window to, so the screen does not change

@@ -1,32 +1,41 @@
-//! native_stall — the watchdog for a native surround audio feed the TV's decoder swallows
-//! without a word, and the evidence line about the size of the packets that were fed.
+//! native_stall — the watchdog for a native audio feed the TV's decoder swallows without a word,
+//! and the evidence line about the size of the packets that were fed.
 //!
-//! A pipeline that cannot take a native Opus track usually says so (`type=18 num=200`,
-//! which the media player turns into a learned refusal). The LG C1's 6-channel Opus decoder does not:
-//! given a packet of 1536 B or more it accepts the Load, takes a handful of access units and then
-//! never produces a picture or an error. [`Watch`] tells that stall from a slow server by what OUR
-//! side holds: both AU queues have data (the demuxer is not the bottleneck) while the pipeline has
-//! accepted nothing new for [`NATIVE_AUDIO_STALL_MS`]. The pump turns a [`Step::Fire`] into the same
-//! learned refusal and recovery flight as the loud failure.
+//! A pipeline that cannot take a native Opus or DTS track usually says so (`type=18 num=200` or
+//! `num=601`, which the media player turns into a learned refusal). Some decoders instead swallow the
+//! Load silently: e.g. the LG C1's 6-channel Opus decoder (packets >= 1536 B) or Realtek `k8lpn2`
+//! (`W24P` DTS on un-licensed SKUs, #1567) accept the Load and initial access units up to the
+//! feed-ahead cap and then never produce a picture or an error. [`Watch`] tells that stall from a
+//! slow server or paused startup by what OUR side holds: both AU queues have data (the demuxer is not
+//! the bottleneck), feeding is open (`feed_open && !seek_holding && !landing_held`), and the pipeline
+//! has accepted nothing new for [`NATIVE_AUDIO_STALL_MS`]. The pump turns a [`Step::Fire`] into the
+//! same learned refusal and recovery flight as the loud failure.
 //!
 //! Pure state, no clock and no globals read here: the pump hands in a [`Probe`], so every rule is a
 //! unit test.
 
 use std::sync::Mutex;
 
-/// How long the pipeline may accept no access unit, with both queues holding data and no picture
-/// shown, before a native surround audio feed counts as swallowed. A clean native play shows its
-/// first picture within about a second of the Load returning.
+/// How long the pipeline may accept no access unit, with both queues holding data, feeding open,
+/// and no picture shown, before a watched native audio feed counts as swallowed. A clean native
+/// play shows its first picture within about a second of the Load returning.
 pub const NATIVE_AUDIO_STALL_MS: u32 = 4_000;
 
 /// What the pump knows this tick.
 pub struct Probe {
     /// The pump's millisecond clock.
     pub now: u32,
-    /// Channel count of the natively fed audio track; 0 when the audio is not fed natively.
-    pub channels: u32,
+    /// What this session feeds the pipeline natively (`crate::ff::native_audio::fed()`).
+    pub fed: Option<(crate::native_audio::Kind, u32)>,
     /// `sf_load` returned for this session's epoch.
     pub load_returned: bool,
+    /// The pipeline has reached `Stage::Playing` and the feed gate is open
+    /// (`eng.stage >= Stage::Playing && FEED_TX.feed_allowed()`): waiting on `loadCompleted` or a
+    /// viewer pause before frame 1 holds feeding intentionally rather than stalling in the decoder.
+    pub feed_open: bool,
+    /// An in-place seek or keyframe rebase is holding the audio feeder back
+    /// (`FEED_TX.seek_to_ns >= 0 || eng.rebase_pending`).
+    pub seek_holding: bool,
     /// Pictures the pipeline has shown this session.
     pub frames: i32,
     /// Access units the pipeline has ACCEPTED this session: audio only (`engine::fed_totals().1`), the
@@ -81,10 +90,12 @@ impl Watch {
             self.armed = None;
             return Step::Quiet;
         }
-        // Stereo is proven fine natively, so it is never learned from a stall, and a feed the Dolby
-        // Vision guard is holding back is not one either: the window restarts when it lets go.
-        let candidate = p.channels > 2
+        // Per-codec eligibility (`stall_watched`): stereo Opus is clean natively, while any native
+        // DTS width is watched. Disarm when feeding is held (paused startup, seek/rebase, or DV landing).
+        let candidate = p.fed.is_some_and(|(kind, ch)| kind.stall_watched(ch))
             && p.load_returned
+            && p.feed_open
+            && !p.seek_holding
             && p.audio_queue_bytes > 0
             && p.video_queue_bytes > 0
             && !p.landing_held;
@@ -116,8 +127,8 @@ impl Watch {
     }
 }
 
-/// The first `SIZE_SAMPLE` natively fed audio access units' sizes: evidence for the per-packet size
-/// limit of the C1's Opus decoder, logged once per play.
+/// The first `SIZE_SAMPLE` natively fed audio access units' sizes: logged once per play as
+/// diagnostic evidence for packet-size sensitivity on watched native codecs (Opus, DTS).
 const SIZE_SAMPLE: usize = 200;
 
 #[derive(Default)]
@@ -173,12 +184,15 @@ pub fn reset() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native_audio::Kind;
 
     fn probe(now: u32) -> Probe {
         Probe {
             now,
-            channels: 6,
+            fed: Some((Kind::Opus, 6)),
             load_returned: true,
+            feed_open: true,
+            seek_holding: false,
             frames: 0,
             accepted: 8,
             audio_queue_bytes: 200_000,
@@ -198,6 +212,21 @@ mod tests {
             Step::Fire { armed_ms: NATIVE_AUDIO_STALL_MS, stalled_ms: NATIVE_AUDIO_STALL_MS, accepted: 8 }
         );
         assert_eq!(w.step(&probe(60_000)), Step::Quiet, "once");
+    }
+
+    #[test]
+    fn a_stalled_native_dts_feed_arms_and_fires_for_stereo_and_surround() {
+        for channels in [1, 2, 6, 8] {
+            let mut w = Watch::new();
+            let p = |now| Probe { fed: Some((Kind::Dts, channels)), ..probe(now) };
+            assert_eq!(w.step(&p(1_000)), Step::Armed, "{channels}ch");
+            assert_eq!(w.step(&p(1_000 + NATIVE_AUDIO_STALL_MS - 1)), Step::Quiet, "{channels}ch");
+            assert_eq!(
+                w.step(&p(1_000 + NATIVE_AUDIO_STALL_MS)),
+                Step::Fire { armed_ms: NATIVE_AUDIO_STALL_MS, stalled_ms: NATIVE_AUDIO_STALL_MS, accepted: 8 },
+                "{channels}ch"
+            );
+        }
     }
 
     #[test]
@@ -229,19 +258,25 @@ mod tests {
     }
 
     #[test]
-    fn a_held_landing_is_not_a_stall_and_restarts_the_window() {
-        let mut w = Watch::new();
-        assert_eq!(w.step(&probe(0)), Step::Armed);
-        // The Dolby Vision guard holds the landing keyframe: nothing feeds, for far longer than the window.
-        let mut p = probe(NATIVE_AUDIO_STALL_MS - 1);
-        p.landing_held = true;
-        assert_eq!(w.step(&p), Step::Quiet);
-        p.now = 20_000;
-        assert_eq!(w.step(&p), Step::Quiet, "a held feed never fires");
-        // Let go: the window starts over from the first tick, it does not resume the old one.
-        assert_eq!(w.step(&probe(20_100)), Step::Armed);
-        assert_eq!(w.step(&probe(20_100 + NATIVE_AUDIO_STALL_MS - 1)), Step::Quiet);
-        assert!(matches!(w.step(&probe(20_100 + NATIVE_AUDIO_STALL_MS)), Step::Fire { .. }));
+    fn a_held_landing_or_shut_gate_or_seek_is_not_a_stall_and_restarts_the_window() {
+        for hold in [
+            (|p: Probe| Probe { landing_held: true, ..p }) as fn(Probe) -> Probe,
+            |p| Probe { feed_open: false, ..p },
+            |p| Probe { seek_holding: true, ..p },
+        ] {
+            let mut w = Watch::new();
+            let dts_stereo = |now| Probe { fed: Some((Kind::Dts, 2)), ..probe(now) };
+            assert_eq!(w.step(&dts_stereo(0)), Step::Armed);
+            // Holding back the feed (DV guard, paused startup, or seek/rebase) disarms the watch.
+            let p = hold(dts_stereo(NATIVE_AUDIO_STALL_MS - 1));
+            assert_eq!(w.step(&p), Step::Quiet);
+            let p = hold(dts_stereo(20_000));
+            assert_eq!(w.step(&p), Step::Quiet, "a held feed never fires");
+            // Let go: the window starts over from the first tick, it does not resume the old one.
+            assert_eq!(w.step(&dts_stereo(20_100)), Step::Armed);
+            assert_eq!(w.step(&dts_stereo(20_100 + NATIVE_AUDIO_STALL_MS - 1)), Step::Quiet);
+            assert!(matches!(w.step(&dts_stereo(20_100 + NATIVE_AUDIO_STALL_MS)), Step::Fire { .. }));
+        }
     }
 
     #[test]
@@ -256,14 +291,20 @@ mod tests {
     }
 
     #[test]
-    fn stereo_and_non_native_audio_are_never_watched() {
-        for channels in [0, 1, 2] {
+    fn stereo_opus_zero_channels_and_non_native_audio_are_never_watched() {
+        for fed in [
+            None,
+            Some((Kind::Opus, 0)),
+            Some((Kind::Opus, 1)),
+            Some((Kind::Opus, 2)),
+            Some((Kind::Dts, 0)),
+        ] {
             let mut w = Watch::new();
             let mut p = probe(0);
-            p.channels = channels;
-            assert_eq!(w.step(&p), Step::Quiet);
+            p.fed = fed;
+            assert_eq!(w.step(&p), Step::Quiet, "{fed:?}");
             p.now = 30_000;
-            assert_eq!(w.step(&p), Step::Quiet, "{channels} channels");
+            assert_eq!(w.step(&p), Step::Quiet, "{fed:?}");
         }
     }
 
