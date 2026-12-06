@@ -790,12 +790,17 @@ def make_argv(target_args):
     return ["make", "-s", "-C", REPO_ROOT] + target_args + [f"FLAVOR={FLAVOUR}"]
 
 
+def _tv_probe_rc(tv, timeout=8):
+    """Return `tv-ssh` exit code from probing the television, or -1 if the command failed to run."""
+    try:
+        return ssh(tv, "true", timeout=timeout).returncode
+    except Exception:
+        return -1
+
+
 def tv_awake(tv, timeout=8):
     """Does the television answer ssh at all. One probe, no lease, no side effects."""
-    try:
-        return ssh(tv, "true", timeout=timeout).returncode == 0
-    except Exception:
-        return False
+    return _tv_probe_rc(tv, timeout=timeout) == 0
 
 
 def require_tv(tv, name):
@@ -813,8 +818,14 @@ def require_tv(tv, name):
     change. It does NOT wake the set itself: waking is a lease-holding operation with its own
     skill, and a harness that silently resurrects the hardware hides how often this happens.
     """
-    if tv_awake(tv):
+    rc = _tv_probe_rc(tv)
+    if rc == 0:
         return
+    if rc == 78:
+        sys.exit(
+            f"\nTELEVISION HOST KEY NOT VERIFIED before `{name}` — stopping rather than grading.\n"
+            f"  Verify the TV SSH host key through a trusted channel and update known_hosts (see docs/building.md).\n"
+        )
     sys.exit(
         f"\nTELEVISION UNREACHABLE before `{name}` — stopping rather than grading.\n"
         f"  Every assertion would fail at once and would read as a code regression.\n"

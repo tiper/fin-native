@@ -380,10 +380,21 @@ need_host() {
 # unreachable: the TV drops to standby after a few idle minutes and every automation session starts
 # there. Asleep, every assertion downstream reads as a total regression.
 ensure_awake() {
-  ssh_tv true && return 0
+  local rc
+  ssh_tv true; rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  if [ "$rc" -eq 78 ]; then
+    bad "TV SSH host key not verified — verify the TV host key and update known_hosts (see docs/building.md)"
+    return 78
+  fi
   info "TV not answering — waking (Wake-on-LAN)"
   TV_HOST="$HOST" "$REPO/.agents/skills/wake-tv/wake-tv.sh" >/dev/null 2>&1
-  ssh_tv true
+  ssh_tv true; rc=$?
+  if [ "$rc" -eq 78 ]; then
+    bad "TV SSH host key not verified — verify the TV host key and update known_hosts (see docs/building.md)"
+    return 78
+  fi
+  return "$rc"
 }
 
 # ------------------------------------------------------------------ commands ---
@@ -434,7 +445,13 @@ cmd_acquire() {
   parse_opts "$@"
   need_host || exit 2
   local ttl="${TTL_OVERRIDE:-$TTL_MIN}"
-  ensure_awake || { bad "TV unreachable — cannot take the lock (see the wake-tv skill)"; exit 2; }
+  local _aw=0
+  ensure_awake || _aw=$?
+  if [ "$_aw" -eq 78 ]; then
+    exit 2
+  elif [ "$_aw" -ne 0 ]; then
+    bad "TV unreachable — cannot take the lock (see the wake-tv skill)"; exit 2
+  fi
 
   # Already mine? Renew in place. Two acquires in one lane is the normal shape when a session
   # spans several Bash calls, and it must not be an error, or every wrapper would need to know
