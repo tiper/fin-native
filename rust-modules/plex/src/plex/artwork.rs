@@ -29,7 +29,7 @@ fn is_catalog_hex(s: &str) -> bool {
     s.len() == 24 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// A rating key as the composite key spells it: decimal digits, or lowercase hexadecimal.
+/// A PMS rating key as the composite key spells it: decimal digits.
 fn is_rating_key(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

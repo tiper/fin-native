@@ -384,8 +384,7 @@ fn measured_delta(matched: Option<i64>, k_le: Option<i64>, anchor_pts_ns: i64, c
 /// simply ends idles until the stop.
 ///
 /// `playpos` is the remux playhead, `clock` its `(pts_shift, disp_base)`, and
-/// `on_exact_delta` publishes only a byte-exact keyframe match to the caller, and `on_cue_span` how
-/// long an image set stayed on screen (what a later reopen's look-back has to cover). A
+/// `on_exact_delta` publishes only a byte-exact keyframe match to the caller. A
 /// [`ReadCfg::clock_only`] pass returns [`RunEnd::Measured`] after the keyframe scan (or at once if
 /// handed a delta) instead of decoding anything. Never panics on bad input: every FFmpeg value is
 /// checked before use.

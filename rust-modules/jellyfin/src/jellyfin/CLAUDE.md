@@ -44,3 +44,25 @@ narrowed attempt (`route::audio_converts_on_tv`), `route::dispatch_refusal_on_tv
 `ClaimWork::KeepRoute` instead (no server round trip): the landing reloads the same route and the
 Load declares AC3 for the demuxer's conversion (`ff_audio::converts_load` reads the attempt too,
 through `PhysicalOpen::audio_converts_on_tv`).
+
+## Where upstream's comments run behind FinNative
+
+Upstream's comments are kept word for word, so a few describe PlxNative's behaviour where FinNative differs:
+
+- Runtime root (`base/src/paths.rs`): every FinNative install, the stable one included, takes
+  `/tmp/<app id>`, because a stable PlxNative on the same set owns the bare `/tmp`. The app ids are
+  `io.github.tiper.finnative[.debug]`, and the saved-state keys read `finstate.*`.
+- Link order (`media-codecs/src/ffi.rs`): `libswresample` sits between avcodec and avutil in the load order.
+- Profile switch (`Account`, `plex/src/plex/session.rs`): a backend with no plex.tv account cannot switch
+  profiles until two of its users are saved (`can_switch_profiles`).
+- Picture subtitles: `on_cue_span` reports how long an image set stayed up, and a server whose conversion
+  keeps the file's timestamps anchors on its first keyframe (`anchored_disp_base`, `conversion_keeps_file_time`).
+- Deep links accept GUID keys, not only digits; the player window title is `FinNative`; the per-profile player settings are
+  one more than upstream's ten (`audio_conversion`).
+- Settings > Playback lists Convert audio after Direct play (`settings_nav_structure_tests.rs`).
+- Composite rating keys (`plex/src/plex/artwork.rs`) accept lowercase hexadecimal, since a Jellyfin id is a GUID.
+- The server-unreachable text reads "Can't reach your server" (overlay), not "your Plex server".
+- Search arrival raises the keyboard (`search_owned_tests.rs`), so its first probe reads `editing=1`.
+- The side reader's look-back (`side_reader.rs`) is a ceiling that shrinks once `on_cue_span` has measured the
+  track; a reader begun mid-play starts where the live remux began in the film (`remux_start_ns`), and an
+  anchored restart's keyframe is raw too (`FeedRaw::conversion_keyframe_ns`).

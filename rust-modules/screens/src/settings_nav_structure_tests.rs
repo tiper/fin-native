@@ -352,7 +352,7 @@ fn assert_a_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row(
 /// `RouteSurface::request` queues the destination's default first-row seat BEFORE that mount runs;
 /// queued after, it put every one of them back on the first row. Each row stores the LAST line of
 /// its ladder, so a first-row seat is a red row:
-/// Video & playback (Quality, Direct play, Convert audio, Dolby Vision, Playback engine, HDR overlay, Next episode, Continue Watching,
+/// Video & playback (Quality, Direct play, Dolby Vision, Playback engine, HDR overlay, Next episode, Continue Watching,
 /// Skip interval, Instant D-pad seeking), Audio & subtitles (Audio language, Subtitle mode, Subtitle language,
 /// Forced subtitles, and the Look rows Subtitle size and position), the Settings root (Language). The Interface
 /// resolution picker is not in the table: its row exists only where the platform offers it.

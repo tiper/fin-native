@@ -44,6 +44,9 @@ use super::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
+// FinNative: the Convert-audio setting, on a line of its own.
+use super::AudioConversion;
+
 mod profile_prefs;
 #[cfg(test)]
 mod profile_prefs_tests;
@@ -1676,9 +1679,6 @@ where
 fn is_default_subtitle_position(position: &SubtitlePosition) -> bool {
     *position == SubtitlePosition::default()
 }
-
-// FinNative: the Convert-audio setting, on a line of its own.
-use super::AudioConversion;
 
 /// Where audio is converted is a preference too: a spelling this build does not know degrades to the server.
 fn de_soft_audio_conversion<'de, D>(d: D) -> Result<AudioConversion, D::Error>

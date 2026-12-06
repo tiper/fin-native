@@ -61,7 +61,7 @@ upstream's own new words where both added at one spot). Anything else stays a co
 
 ```
 git merge --no-commit upstream/main
-python3 tools/finnative/merge-fork-tokens.py      # every unmerged .rs file; or name paths
+python3 tools/finnative/merge-fork-tokens.py      # every unmerged .rs or .py file; or name paths
 # resolve what it names, then the CI files step above
 ```
 

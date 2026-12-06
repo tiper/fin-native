@@ -5947,8 +5947,7 @@ pub struct Account {
     pub signed_in: bool,
     /// Profile switching is possible. It needs the **plex.tv account token**: both the Plex Home
     /// roster and the per-user tokens come from plex.tv, so a server-only session cannot switch
-    /// (`auth::start_switch` refuses one outright), and neither can a backend with no plex.tv
-    /// account behind it until two of its users are saved ([`super::can_switch_profiles`]). Deliberately NOT gated on the roster length —
+    /// (`auth::start_switch` refuses one outright). Deliberately NOT gated on the roster length —
     /// see `home_users`' note on why an empty roster means "unknown", not "there are none".
     pub can_switch: bool,
     /// Who we may say the user is: the active managed profile, else the account owner off the

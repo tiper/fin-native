@@ -51,10 +51,11 @@ use crate::plex::session::{
 };
 use crate::plex::AudioEnhancements;
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashSet;
+
 // FinNative: the Convert-audio setting, on lines of its own.
 use super::AudioConversionPref;
 use crate::plex::session::AudioConversion;
-use std::collections::HashSet;
 
 /// Maximum servers kept in one profile's Frame-0 catalog cache (`SERVER_CATALOG_MAX_*` enforce a
 /// fixed ~4 KiB ceiling inside DB8's 256 KiB document; live discovery still fetches all servers).

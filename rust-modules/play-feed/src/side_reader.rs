@@ -88,8 +88,7 @@ const MAX_REOPENS: u32 = 3;
 /// How long the reader waits between looks at the anchor, and between a failure and its reopen.
 const POLL: Duration = Duration::from_millis(50);
 const BACKOFF: Duration = Duration::from_millis(500);
-/// The most a reopen reads behind the playhead, so a cue already on screen comes back. It is also
-/// what a reopen reads until the reader has seen how long this track's cues stay on screen.
+/// How far before the playhead a reopen starts reading, so a cue already on screen comes back.
 const REOPEN_LEAD_NS: i64 = 15_000_000_000;
 /// The least a reopen reads behind the playhead, and what it adds to the longest cue seen.
 const REOPEN_LEAD_MIN_NS: i64 = 5_000_000_000;
