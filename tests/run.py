@@ -2928,10 +2928,10 @@ class LinkConditioner:
     while reporting that it did. `usable` is what a case's skip decision reads.
     """
 
-    def __init__(self, listen, target, allow_client, control=None):
+    def __init__(self, listen, target, allow_client):
         self.listen, self.target, self.allow_client = listen, target, allow_client
-        self.control = control or os.path.join(
-            tempfile.gettempdir(), f"netcond-run-{os.getpid()}.mode")
+        self.control = None
+        self._control_dir = None
         self.proc = None
         self.usable = False
         self.why = "not started"
@@ -2953,8 +2953,8 @@ class LinkConditioner:
             self.why = (f"the binary talks to the server DIRECTLY on :{self.listen}; rebuild with "
                         f"PMS_PORT set to a proxy port to condition the link")
             return
-        with open(self.control, "w") as fh:
-            fh.write("pass")
+        self._control_dir = tempfile.TemporaryDirectory(prefix="netcond-run-")
+        self.control = os.path.join(self._control_dir.name, "netcond.mode")
         argv = [sys.executable, os.path.join(REPO_ROOT, "tools", "netcond.py"),
                 "--listen", str(self.listen),
                 "--target", f"{self.target[0]}:{self.target[1]}",
@@ -3028,10 +3028,10 @@ class LinkConditioner:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
             self.proc = None
-        try:
-            os.unlink(self.control)
-        except OSError:
-            pass
+        if self._control_dir:
+            self._control_dir.cleanup()
+            self._control_dir = None
+        self.usable = False
 
 
 def early_exit_allowed(case, cfg):

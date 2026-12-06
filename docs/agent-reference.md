@@ -1486,7 +1486,9 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
 - `tools/netcond.py` — **network-conditioning TCP proxy** (host-side), for the failures a healthy LAN
   cannot produce. Sits between the TV and the PMS (`--listen 32499 --target 127.0.0.1:32400
   --allow-client <TV_IP>`; the PMS runs on the dev Mac) and makes the server misbehave on demand
-  via `/tmp/netcond.mode`. A non-loopback listener refuses to start without an allowlisted client:
+  via the private control file printed as `control=` at startup. For a fixed path, pass
+  `--control` with a new filename in a private directory you own. A non-loopback listener
+  refuses to start without an allowlisted client:
   PMS request URLs carry credentials, so a LAN-wide forwarding proxy may never be open by default.
   Modes:
   `pass` / `stall` (accept, hold open, answer nothing — the case that turns a join into a parked

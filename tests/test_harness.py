@@ -24,6 +24,7 @@ tomorrow that breaks one of them should fail here rather than on the television.
 """
 import array
 import concurrent.futures
+import contextlib
 import functools
 import hashlib
 import http.client
@@ -3468,6 +3469,72 @@ class FixtureKeepAlive(unittest.TestCase):
             )
 
 
+class NetcondControl(unittest.TestCase):
+    def test_cli_default_creates_and_cleans_up_a_private_control(self):
+        def start(_listen, _target, mode, **_kwargs):
+            self.assertEqual(os.stat(os.path.dirname(mode.path)).st_mode & 0o777, 0o700)
+            self.assertEqual(mode.read(), "stall")
+            return mock.Mock(), 0
+
+        with mock.patch.object(sys, "argv", ["netcond", "--mode", "stall"]), \
+             mock.patch.object(netcond, "start_proxy", side_effect=start) as proxy, \
+             mock.patch.object(netcond.threading, "Event"), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(netcond.main(), 0)
+        self.assertFalse(os.path.exists(proxy.call_args.args[2].path))
+
+    def test_control_requires_a_private_parent(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "mode")
+            os.chmod(d, 0o755)
+            with self.assertRaises(PermissionError):
+                netcond._create_control(path, "pass")
+            self.assertFalse(os.path.lexists(path))
+
+    def test_cli_refuses_existing_control_without_overwriting_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "mode")
+            with open(path, "w") as f:
+                f.write("previous")
+            with mock.patch.object(sys, "argv", ["netcond", "--control", path]), \
+                 contextlib.redirect_stderr(io.StringIO()) as stderr, \
+                 mock.patch.object(netcond, "start_proxy") as start:
+                with self.assertRaises(SystemExit) as result:
+                    netcond.main()
+            self.assertEqual(result.exception.code, 2)
+            self.assertIn("cannot create control file", stderr.getvalue())
+            start.assert_not_called()
+            with open(path) as f:
+                self.assertEqual(f.read(), "previous")
+
+    def test_control_stays_private_and_ignores_unsafe_replacements(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "mode")
+            netcond._create_control(path, "pass")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            mode = netcond.Mode(path, "reject")
+            self.assertEqual(mode.read(), "pass")
+            target = os.path.join(d, "other")
+            netcond._create_control(target, "stall")
+            os.unlink(path)
+            os.symlink(target, path)
+            with self.assertRaises(FileExistsError):
+                netcond._create_control(path, "reject")
+            self.assertEqual(mode.read(), "pass")
+            with open(target) as f:
+                self.assertEqual(f.read(), "stall")
+            os.unlink(path)
+            os.mkfifo(path, 0o600)
+            self.assertEqual(mode.read(), "pass")
+            os.unlink(path)
+            os.link(target, path)
+            self.assertEqual(mode.read(), "pass")
+            os.unlink(path)
+            os.chmod(target, 0o644)
+            os.replace(target, path)
+            self.assertEqual(mode.read(), "pass")
+
+
 class NetcondRate(unittest.TestCase):
     """`tools/netcond.py`'s `rate:<kbps>` — the mode LG #43 CASE1's legs are produced with.
 
@@ -3502,7 +3569,7 @@ class NetcondRate(unittest.TestCase):
         self.origin, oport = netcond.start_origin(self.N)
         self.addCleanup(self.origin.close)
         self.mode = netcond.Mode(self.ctl, "pass")
-        self._set("pass")
+        netcond._create_control(self.ctl, "pass")
         self.proxy, self.port = netcond.start_proxy(
             0,
             ("127.0.0.1", oport),
@@ -11544,7 +11611,6 @@ unittest.TextTestRunner(stream=io.StringIO()).run(suite)
                 self.assertNotIn("ran-after-stop", os.listdir(probe))
 
 
-import contextlib
 import copy
 import urllib.request
 

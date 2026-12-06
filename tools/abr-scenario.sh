@@ -46,7 +46,6 @@ RUN_SECS="${RUN_SECS:-180}"
 PROXY_PORT="${PROXY_PORT:-32499}"
 DIR="/tmp/abr-sim-$NAME"
 LOG="$DIR/plxnative-events.log"
-MODEFILE="/tmp/netcond-$NAME.mode"
 # Ask the Makefile where it put the binary rather than restating the path: `SIM_TDIR` is
 # overridable (agents running several simulators keep separate target dirs) and a literal copy
 # here would silently test a stale build from another lane.
@@ -88,13 +87,16 @@ for leg in $LEGS; do
 done
 
 # ---- netcond, on loopback -----------------------------------------------------
-rm -f "$MODEFILE"; echo pass > "$MODEFILE"
+CONTROL_DIR="$(mktemp -d "${TMPDIR:-/tmp}/netcond-abr.XXXXXXXX")" || exit 1
+trap 'rm -rf -- "$CONTROL_DIR"' EXIT
+MODEFILE="$CONTROL_DIR/netcond.mode"
+PROXY_LOG="$CONTROL_DIR/netcond.log"
 python3 -u tools/netcond.py --bind 127.0.0.1 --listen "$PROXY_PORT" \
     --target "127.0.0.1:$PMS_PORT" --control "$MODEFILE" \
-    > "/tmp/netcond-$NAME.log" 2>&1 &
+    > "$PROXY_LOG" 2>&1 &
 NETCOND_PID=$!
 sleep 1
-kill -0 "$NETCOND_PID" 2>/dev/null || { echo "netcond died:"; tail -5 "/tmp/netcond-$NAME.log"; exit 1; }
+kill -0 "$NETCOND_PID" 2>/dev/null || { echo "netcond died:"; tail -5 "$PROXY_LOG"; exit 1; }
 
 # ---- the instance root --------------------------------------------------------
 rm -rf "$DIR"; mkdir -p "$DIR"
@@ -126,7 +128,9 @@ cleanup() {
   wait "$SIM_PID" 2>/dev/null || true
   wait "$NETCOND_PID" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap 'cleanup; rm -rf -- "$CONTROL_DIR"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 PLXNATIVE_RUNTIME_DIR="$DIR" PLXNATIVE_APP_DIR="$REPO/pkg" PLXNATIVE_WIN=640x360 \
   "$SIM_BIN" 127.0.0.1 "$PROXY_PORT" > "$DIR/sim.stdout" 2>&1 &
@@ -154,6 +158,7 @@ done
 
 while [ $(( $(date +%s) - START )) -lt "$RUN_SECS" ] && kill -0 "$SIM_PID" 2>/dev/null; do sleep 2; done
 cleanup
+trap 'rm -rf -- "$CONTROL_DIR"' EXIT
 
 # ---- what the controller did --------------------------------------------------
 echo
