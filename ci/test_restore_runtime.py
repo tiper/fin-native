@@ -45,5 +45,27 @@ class NoBuildStdPlumbing(unittest.TestCase):
         self.assertFalse(hasattr(m, 'merge_runtime_vendor'))
 
 
+class CacheTarget(unittest.TestCase):
+    def test_resolved_asset_must_stay_inside_the_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            cache = root / 'cache'
+            cache.mkdir()
+            dep = {'id': 'fixture', 'version': '1', 'assets': {}}
+            asset = {'name': 'header.h'}
+            asset_dir = cache / 'fixture-1'
+            self.assertEqual(m.cache_target(dep, asset, cache), asset_dir / asset['name'])
+
+            # Exercise both path resolutions without opening an output file.
+            asset_dir.symlink_to(root, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'escapes the download cache'):
+                m.cache_target(dep, asset, cache)
+            asset_dir.unlink()
+            asset_dir.mkdir()
+            (asset_dir / asset['name']).symlink_to(root / 'missing.h')
+            with self.assertRaisesRegex(ValueError, 'escapes the download cache'):
+                m.cache_target(dep, asset, cache)
+
+
 if __name__ == '__main__':
     unittest.main()

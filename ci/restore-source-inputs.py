@@ -47,6 +47,21 @@ def require_prebuilt_std(sysroot, target=TARGET):
         fail('isolated toolchain has no prebuilt std for ' + target + ' (rustup target add ' + target + ')')
 
 
+def cache_target(dep, asset, cache_root):
+    components = [('asset name', asset['name'])]
+    if 'assets' in dep:
+        components.extend([('dependency ID', dep['id']), ('version', dep['version'])])
+    for field, value in components:
+        if (not isinstance(value, str) or '\0' in value or ':' in value
+                or len(safe_name(value).parts) != 1):
+            fail(f'unsafe dependency cache component ({field}): {value!r}')
+
+    target = deps_module.cached_path(dep, asset, cache_root)
+    if not target.resolve().is_relative_to(cache_root):
+        fail('recipe source path escapes the download cache: ' + str(target))
+    return target
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archive', type=Path)
@@ -77,23 +92,22 @@ def main():
     # present and verified, and fetches nothing.
     pins = destination / 'ci/dependencies.json'
     if pins.is_file():
+        shared = bool(os.environ.get('PLX_DEPS_CACHE'))
+        cache_root = (deps_module.cache_dir() if shared else destination / 'vendor/downloads').resolve()
         for dep in json.loads(pins.read_text()):
             if not dep.get('bundled'):
                 continue
             by_name = {Path(entry['path']).name: entry for entry in deps[dep['id']]['sources']}
             for asset in deps_module.assets_of(dep).values():
+                target = cache_target(dep, asset, cache_root)
                 source = destination / by_name[asset['name']]['path']
-                shared = bool(os.environ.get('PLX_DEPS_CACHE'))
-                if shared:
-                    target = deps_module.cached_path(dep, asset, deps_module.cache_dir().resolve())
-                else:
-                    target = destination / deps_module.cached_path(dep, asset, Path('vendor/downloads'))
                 if shared and target.is_file() and deps_module.digest(target) == asset['sha256']:
                     continue  # a shared cache may already hold the verified bytes
-                if target.exists():
+                if target.exists() or target.is_symlink():
                     fail('recipe source path already exists: ' + str(target))
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, target)
+                with source.open('rb') as src, target.open('xb') as out:
+                    shutil.copyfileobj(src, out)
     crate_root = destination / 'rust-modules'
     extract_regular(destination / deps['cargo-vendor']['sources'][0]['path'], crate_root)
     config = crate_root / '.cargo/config.toml'
