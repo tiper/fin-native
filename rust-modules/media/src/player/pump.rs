@@ -1167,6 +1167,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
             ps.readout(),
             super::duration_ns(ps).unwrap_or(0),
             crate::route::is_live(ps),
+            super::transport::viewer_paused(ps),
         );
         pa.publish_timeline(attempt, snapshot);
     }
@@ -5496,6 +5497,7 @@ mod native_seek_pump_tests {
         assert!(rig.ps.readout().seeking(), "the segment is still awaiting presentation");
         assert!(super::super::timeline::TimelineSnapshot::from_feed(
             rig.ps.readout(), 7_200_000_000_000, false,
+            super::super::transport::viewer_paused(&rig.ps),
         ).is_none(), "Plex must not save the stale clock");
         assert!(reloads().is_empty(), "presentation gets time to land");
         rig.now += 10_000;

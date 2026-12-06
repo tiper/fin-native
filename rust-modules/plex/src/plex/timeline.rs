@@ -130,12 +130,23 @@ impl Client {
     /// item with the existing window read ([`Client::play_queue_window`]), so Previous is not lost
     /// to the page the create answered with. A read that fails, or that does not hold the selected
     /// row, leaves the answer as it was.
-    fn complete_before(&self, queue: PlayQueueResult) -> PlayQueueResult {
+    pub(super) fn complete_before(&self, queue: PlayQueueResult) -> PlayQueueResult {
         if !queue.opens_on_selected_with_rows_before() {
             return queue;
         }
-        match self.play_queue_window(&queue.id.to_string(), queue.selected_item_id) {
-            Some(rows) => queue.with_window(rows),
+        self.complete_selected_window(queue)
+    }
+
+    pub(super) fn complete_around_selected(&self, queue: PlayQueueResult) -> PlayQueueResult {
+        if !queue.needs_window_completion() {
+            return queue;
+        }
+        self.complete_selected_window(queue)
+    }
+
+    fn complete_selected_window(&self, queue: PlayQueueResult) -> PlayQueueResult {
+        match self.play_queue_window_snapshot(&queue.id.to_string(), queue.selected_item_id) {
+            Some(snapshot) => queue.with_window_snapshot(snapshot),
             None => queue,
         }
     }
@@ -283,7 +294,7 @@ pub fn queue_index_of(
 /// The queue row that follows the selected one — None at the end of the queue, and None when the
 /// selection matches no row at all (handing back `items[1]` there would start something the user
 /// was never watching).
-fn next_after<'a>(
+pub(super) fn next_after<'a>(
     items: &'a [QueueRow],
     selected_item_id: i64,
     sid: ServerId,
@@ -681,6 +692,121 @@ mod tests {
             assert!(!ordinary.contains("continuing"), "{ordinary}");
         }
     }
+
+    #[test]
+    fn with_window_and_version_updates_version_on_accept_and_preserves_on_reject() {
+        let sid = ServerId::from_raw(2);
+        let initial: PlayQueueResult = PlayQueueResult::of(
+            serde_json::from_str::<Envelope>(
+                r#"{"MediaContainer":{
+                "playQueueID":12,"playQueueVersion":3,"playQueueSelectedItemID":7002,
+                "playQueueSelectedItemOffset":1,"playQueueTotalCount":4,"Metadata":[
+                {"playQueueItemID":7002,"ratingKey":"102","type":"episode"}]}}"#,
+            )
+            .unwrap()
+            .media_container,
+            sid,
+            "102",
+        );
+        let mismatched = vec![QueueRow { item_id: 9999, sid, rk: "199".into(), ..Default::default() }];
+        let rejected = initial.with_window_and_version(mismatched, 9);
+        assert_eq!((rejected.version, rejected.items.len()), (3, 1));
+        assert_eq!(rejected.items[0].item_id, 7002);
+
+        let completed = vec![
+            QueueRow { item_id: 7001, sid, rk: "101".into(), ..Default::default() },
+            QueueRow { item_id: 7002, sid, rk: "102".into(), ..Default::default() },
+            QueueRow { item_id: 7003, sid, rk: "103".into(), ..Default::default() },
+        ];
+        // Stale or unversioned snapshots must not overwrite a newer versioned result.
+        let stale = rejected.with_window_and_version(completed.clone(), 2);
+        assert_eq!((stale.version, stale.items.len(), stale.remaining), (3, 1, 2));
+        let unversioned = stale.with_window_and_version(completed.clone(), 0);
+        assert_eq!((unversioned.version, unversioned.items.len(), unversioned.remaining), (3, 1, 2));
+
+        let accepted = unversioned.with_window_and_version(completed, 9);
+        assert_eq!((accepted.version, accepted.items.len()), (9, 3));
+        assert_eq!(accepted.next.as_ref().map(|r| r.rk.as_str()), Some("103"));
+        assert_eq!((accepted.before, accepted.remaining), (1, 1));
+    }
+
+    #[test]
+    fn with_window_snapshot_updates_before_and_remaining_from_whole_queue_counts() {
+        let sid = ServerId::from_raw(2);
+        let initial = PlayQueueResult::of(
+            serde_json::from_str::<Envelope>(
+                r#"{"MediaContainer":{
+                "playQueueID":12,"playQueueVersion":3,"playQueueSelectedItemID":7003,
+                "playQueueSelectedItemOffset":2,"playQueueTotalCount":6,"Metadata":[
+                {"playQueueItemID":7003,"ratingKey":"103","type":"episode"}]}}"#,
+            )
+            .unwrap()
+            .media_container,
+            sid,
+            "103",
+        );
+        assert_eq!((initial.before, initial.remaining), (2, 3));
+
+        // Queue shrinks on the server (total_count=3, 7003 is now last at offset 2 -> remaining=0).
+        let completed = initial.with_window_snapshot(super::super::queue_window::QueueWindowSnapshot {
+            version: 4,
+            total_count: 3,
+            selected_item_id: 7002,
+            selected_item_offset: 1,
+            rows: vec![
+                QueueRow { item_id: 7001, sid, rk: "101".into(), ..Default::default() },
+                QueueRow { item_id: 7002, sid, rk: "102".into(), ..Default::default() },
+                QueueRow { item_id: 7003, sid, rk: "103".into(), ..Default::default() },
+            ],
+        });
+        assert_eq!((completed.version, completed.before, completed.remaining), (4, 2, 0));
+        assert!(completed.next.is_none());
+
+        // Absent counters fall back to the completed window offsets while still rejecting stale versions.
+        let stale_snapshot = completed.with_window_snapshot(super::super::queue_window::QueueWindowSnapshot {
+            version: 3,
+            total_count: 10,
+            selected_item_id: 7002,
+            selected_item_offset: 5,
+            rows: vec![QueueRow { item_id: 7003, sid, rk: "103".into(), ..Default::default() }],
+        });
+        assert_eq!((stale_snapshot.version, stale_snapshot.before, stale_snapshot.remaining, stale_snapshot.items.len()), (4, 2, 0, 3));
+    }
+
+    #[test]
+    fn with_window_snapshot_preserves_whole_queue_counts_when_orig_selected_is_off_window() {
+        let sid = ServerId::from_raw(2);
+        let mut initial = PlayQueueResult::of(
+            serde_json::from_str::<Envelope>(
+                r#"{"MediaContainer":{
+                "playQueueID":12,"playQueueVersion":5,"playQueueSelectedItemID":7151,
+                "playQueueSelectedItemOffset":150,"playQueueTotalCount":200,"Metadata":[
+                {"playQueueItemID":7151,"ratingKey":"251","type":"episode"}]}}"#,
+            )
+            .unwrap()
+            .media_container,
+            sid,
+            "251",
+        );
+        initial.before = 150;
+        initial.remaining = 49;
+
+        // Reselected item 7151 is 150 rows into a 200-item queue while the server's own
+        // playQueueSelectedItemID (7001) sits outside the returned 3-row completion window.
+        let completed = initial.with_window_snapshot(super::super::queue_window::QueueWindowSnapshot {
+            version: 5,
+            total_count: 200,
+            selected_item_id: 7001,
+            selected_item_offset: 0,
+            rows: vec![
+                QueueRow { item_id: 7150, sid, rk: "250".into(), ..Default::default() },
+                QueueRow { item_id: 7151, sid, rk: "251".into(), ..Default::default() },
+                QueueRow { item_id: 7152, sid, rk: "252".into(), ..Default::default() },
+            ],
+        });
+        assert_eq!((completed.version, completed.before, completed.remaining), (5, 150, 49));
+        assert_eq!(completed.next.as_ref().map(|r| r.rk.as_str()), Some("252"));
+    }
 }
 
 /// What a POST /playQueues gives the app: the two ids the `/:/timeline` report carries, plus the
@@ -689,6 +815,8 @@ mod tests {
 pub struct PlayQueueResult {
     pub id: i64,
     pub selected_item_id: i64,
+    /// `playQueueVersion` (0 = absent) — bumped by PMS whenever items are added, removed, or reordered.
+    pub version: i64,
     /// items queued AFTER the one now playing (0 = this is the last)
     pub remaining: i64,
     /// The returned window of the queue, projected — the row now playing INCLUDED, in queue order,
@@ -704,7 +832,7 @@ pub struct PlayQueueResult {
     /// `playQueueSelectedItemOffset`: how many rows the WHOLE queue holds before the selected one
     /// (0 when the server omitted it). A window that opens on the selected row while this is above
     /// zero has lost the predecessors the server says exist ([`Self::opens_on_selected_with_rows_before`]).
-    before: i64,
+    pub(super) before: i64,
 }
 
 impl PlayQueueResult {
@@ -723,30 +851,93 @@ impl PlayQueueResult {
     }
 
     /// The server says rows precede the selected one, and the returned window starts ON it.
-    fn opens_on_selected_with_rows_before(&self) -> bool {
+    pub(super) fn opens_on_selected_with_rows_before(&self) -> bool {
         self.before > 0
             && self.selected_item_id != 0
             && self.items.first().is_some_and(|row| row.item_id == self.selected_item_id)
     }
 
-    /// This result over `rows`, a window read of the same queue around the selected row. Only a
-    /// window that holds the selected row replaces the answer: an expired or mismatched one cannot
-    /// discard the selection.
-    fn with_window(self, rows: Vec<QueueRow>) -> PlayQueueResult {
+    /// True when the returned window lacks rows needed for Previous (`opens_on_selected_with_rows_before`)
+    /// or Next (`remaining > 0` with no following row inside the window).
+    pub(super) fn needs_window_completion(&self) -> bool {
+        self.opens_on_selected_with_rows_before()
+            || (self.remaining > 0 && self.next.is_none() && self.selected_item_id != 0)
+    }
+
+    /// This result over `rows`, a window read of the same queue around the selected row, adopting
+    /// `version` when fresh and rows match. Only a window that holds the selected row and is not
+    /// older or unversioned relative to `self.version` replaces the answer.
+    pub(super) fn with_window_and_version(
+        self,
+        rows: Vec<QueueRow>,
+        version: i64,
+    ) -> PlayQueueResult {
+        self.with_window_snapshot(super::queue_window::QueueWindowSnapshot {
+            version,
+            total_count: 0,
+            selected_item_id: 0,
+            selected_item_offset: 0,
+            rows,
+        })
+    }
+
+    pub(super) fn with_window_snapshot(
+        self,
+        snapshot: super::queue_window::QueueWindowSnapshot,
+    ) -> PlayQueueResult {
+        let super::queue_window::QueueWindowSnapshot {
+            version,
+            total_count,
+            selected_item_id: orig_selected_id,
+            selected_item_offset: selected_offset,
+            rows,
+        } = snapshot;
+        if self.version > 0 && (version <= 0 || version < self.version) {
+            return self;
+        }
         let Some(selected) = self.items.iter().find(|row| row.item_id == self.selected_item_id) else {
             return self;
         };
         let (sid, rk) = (selected.sid, selected.rk.clone());
-        if !rows.iter().any(|row| row.item_id == self.selected_item_id && row.rk == rk) {
+        let Some(pos) = rows
+            .iter()
+            .position(|row| row.item_id == self.selected_item_id && row.rk == rk)
+        else {
             return self;
-        }
+        };
+        let (before, remaining) = if total_count > 0 {
+            super::queue_window::whole_window_counts(
+                &rows,
+                pos,
+                total_count,
+                orig_selected_id,
+                selected_offset,
+            )
+            .unwrap_or((self.before, self.remaining))
+        } else if version > 0 && version != self.version {
+            (pos as i64, (rows.len() - 1 - pos) as i64)
+        } else {
+            (self.before, self.remaining)
+        };
         let next = next_after(&rows, self.selected_item_id, sid, &rk).cloned();
-        PlayQueueResult { items: rows, next, ..self }
+        let version = if version > 0 { version } else { self.version };
+        PlayQueueResult {
+            items: rows,
+            next,
+            version,
+            before,
+            remaining,
+            ..self
+        }
+    }
+
+    fn with_window(self, rows: Vec<QueueRow>) -> PlayQueueResult {
+        self.with_window_and_version(rows, 0)
     }
 
     /// The WHOLE response→result mapping, kept out of `create_play_queue` so the host tests grade
     /// the code that ships instead of a copy of it (only the request build is left up there).
-    fn of(
+    pub(super) fn of(
         mc: super::models::MediaContainer,
         sid: super::ServerId,
         rating_key: &str,
@@ -768,6 +959,7 @@ impl PlayQueueResult {
         PlayQueueResult {
             id: mc.play_queue_id,
             selected_item_id: selected,
+            version: mc.play_queue_version.max(0),
             remaining,
             items,
             next,

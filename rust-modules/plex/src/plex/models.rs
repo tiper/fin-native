@@ -72,6 +72,8 @@ pub struct MediaContainer {
         deserialize_with = "de_i64"
     )]
     pub play_queue_selected_item_id: i64,
+    #[serde(rename = "playQueueVersion", default, deserialize_with = "de_i64")]
+    pub play_queue_version: i64,
     /// How many items the whole queue holds (the returned `Metadata[]` may be a window of it) —
     /// the resolve logs how many remain, derived from this and the offset below.
     #[serde(rename = "playQueueTotalCount", default, deserialize_with = "de_i64")]

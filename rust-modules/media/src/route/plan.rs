@@ -1487,6 +1487,9 @@ pub struct ResolveEnv {
     pub queue_show_rk: String,
     /// An explicit queue-item handoff reuses the existing queue instead of POSTing a new tail.
     pub queue_continuation: Option<super::queue_navigation::QueueContinuation>,
+    /// Existing server PlayQueue ID from an external controller (`playMedia` `containerKey`) to adopt
+    /// via `GET /playQueues/{id}` before falling back to creating a new PlayQueue.
+    pub adopted_play_queue: Option<i64>,
     /// Hero preview. Skip the PlayQueue entirely, and refuse anything that is not a direct play.
     pub preview: bool,
     /// The viewer's Plex Pass audio-DSP preference (`player::audio_enhancements`), captured at the
@@ -1688,6 +1691,7 @@ pub struct Plan {
     pub media_index: usize,
     pub pq_id: String,
     pub pq_item_id: String,
+    pub pq_version: i64,
     pub machine_id: String, // "" = leave the cached one alone
     pub vcodec: String,
     pub acodec: String,
@@ -1924,10 +1928,25 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // Both candidate passes share one PlayQueue and one playback session.
             let session = session.clone();
             Some(plx_base::task::beside(s, "route-queue", move || {
-                env.queue_continuation.as_ref().filter(|queue| queue.matches(env.sid, rk))
-                    .map(|queue| queue.refreshed(client).resolve()).unwrap_or_else(|| resolve_playqueue(
-                        client, rk, &env.queue_show_rk, &session, &env.machine_id, !env.omit_queue_continuous,
-                    ))
+                env.queue_continuation
+                    .as_ref()
+                    .filter(|queue| queue.matches(env.sid, rk))
+                    .map(|queue| queue.refreshed(client).resolve())
+                    .or_else(|| {
+                        env.adopted_play_queue.and_then(|pq_id| {
+                            super::decision::adopt_playqueue(client, pq_id, rk, &env.machine_id)
+                        })
+                    })
+                    .unwrap_or_else(|| {
+                        resolve_playqueue(
+                            client,
+                            rk,
+                            &env.queue_show_rk,
+                            &session,
+                            &env.machine_id,
+                            !env.omit_queue_continuous,
+                        )
+                    })
             }))
         } else {
             None
@@ -3500,10 +3519,11 @@ pub(super) fn no_backend_text(uri: Option<super::uri_preflight::UriDecline>,
 /// The play queue's answer joins the plan. Destructured whole, so a field `QueueInfo` gains cannot
 /// be dropped here unnoticed.
 fn land_queue(plan: &mut Plan, q: QueueInfo) {
-    let QueueInfo { machine_id, id, item_id, up_next, rows } = q;
+    let QueueInfo { machine_id, id, item_id, version, up_next, rows } = q;
     plan.machine_id = machine_id;
     plan.pq_id = id;
     plan.pq_item_id = item_id;
+    plan.pq_version = version;
     plan.up_next = up_next;
     plan.queue = rows;
 }

@@ -4181,6 +4181,7 @@ fn admit_side_reader(ps: &mut PlaybackSession) {
         live: None,
         version: None,
         show_rk: String::new(),
+        adopted_play_queue: None,
     });
 }
 

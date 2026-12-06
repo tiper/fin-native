@@ -16,7 +16,9 @@ pub use uri_offer::{QualifiedUriOffer, UriRecoveryNotice, UriSourceRecipe};
 mod decision;
 mod link_probe;
 mod queue_navigation;
-pub use queue_navigation::{QueueContinuation, QueueStep, queue_neighbor, queue_neighbors};
+pub use queue_navigation::{
+    queue_neighbor, queue_neighbors, queue_row_by_id_or_rk, QueueContinuation, QueueStep,
+};
 pub use link_probe::{PartProbe, PartThroughput, SideLinkPort};
 mod flight;
 mod plan;
@@ -28,6 +30,7 @@ pub use server_selection::arm_start_selection_for_test;
 mod track_memory;
 
 pub use decision::*;
+pub(crate) use decision::{report_timeline_detailed, TimelineReportOutcome};
 /// The playback backends a composition supplies, for the layers (screens) that read the set the
 /// session was told and may not name the contract crate.
 pub use plx_playback_contract::BackendSet;

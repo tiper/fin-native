@@ -137,8 +137,9 @@ pub use servers::{
     client, client_for, client_opt, commit_if_current, commit_reachability_if_current,
     count as server_count, current as current_server, describe as describe_server,
     describe_name as describe_server_name, facts as server_facts, id_space_exhausted, ids as server_ids, install,
-    facts_gen as server_facts_gen, is_household, owner_credit,
+    facts_gen as server_facts_gen, is_ephemeral as is_ephemeral_server, is_household, owner_credit,
     probe_result as server_probe_result, publish_probe_result, register,
+    register_ephemeral_companion, retire_ephemeral as retire_ephemeral_server,
     roster_gen as server_roster_gen, same_item, set_current, Grant, GrantEvidence,
     ServerFacts,
     ServerId,
@@ -166,7 +167,7 @@ pub use servers::{
 // Only reached from `auth::register_observed_origin`'s `#[cfg(test)]` arm and from test files, so
 // a plain `cargo check --lib` (which builds no test code at all) sees no caller.
 #[allow(unused_imports)]
-pub use servers::register_pinned_with_client_id;
+pub use servers::{register_ephemeral_companion_with_client_id, register_pinned_with_client_id};
 
 /// Evidence from the authenticated admission request made when an identity winner is considered
 /// for primary. Reaching `/identity` proves the machine; this proves the exact per-(profile,
@@ -250,7 +251,7 @@ pub use servers::{
 // wire DTOs, so they are re-exported by name (route.rs names the row in `Plan`/`QueueInfo` — the
 // rest of `timeline` is reached through `Client`'s methods and needs none).
 #[allow(unused_imports)]
-pub use timeline::{queue_index_of, QueueRow};
+pub use timeline::{queue_index_of, PlayQueueResult, QueueRow};
 // DP_AUDIO_CODECS is defined in `devcaps`, which intersects it with the device's own codec
 // table, and re-exported here — normal routing and its profile read the same codec and channel
 // limits.
