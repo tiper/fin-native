@@ -9,5 +9,9 @@
   "settings.playback.uri_engine": "Рухавік прайгравання",
   "settings.playback.uri_engine.copy": "Рэжым «Эксперыментальны» дазваляе тэлевізару самастойна атрымліваць файл. Кіраванне застаецца ранейшым. Калі не атрымаецца, відэа пачнецца нанова ў «Стандартным». Некаторыя відэа заўсёды ідуць у ім.",
   "settings.playback.uri_engine.off": "Стандартны",
-  "settings.playback.uri_engine.on": "Эксперыментальны"
+  "settings.playback.uri_engine.on": "Эксперыментальны",
+  "settings.playback.remote_control": "Дыстанцыйнае кіраванне",
+  "settings.playback.remote_control.copy": "Дазваляе праграмам Plex у вашай сетцы або ўліковым запісе выяўляць гэты тэлевізар і кіраваць прайграваннем. «Выключана» спыняе выяўленне і аддаленыя каманды.",
+  "settings.playback.remote_control.on": "Уключана",
+  "settings.playback.remote_control.off": "Выключана"
 }

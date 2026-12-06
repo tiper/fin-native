@@ -9,5 +9,9 @@
   "settings.playback.uri_engine": "Lejátszómotor",
   "settings.playback.uri_engine.copy": "A Kísérleti mód a TV-re bízza a fájl streamelését. A vezérlők ugyanazok maradnak. Hiba esetén a videó Normál módban indul újra. Egyes videók mindig Normál módban játszódnak le.",
   "settings.playback.uri_engine.off": "Normál",
-  "settings.playback.uri_engine.on": "Kísérleti"
+  "settings.playback.uri_engine.on": "Kísérleti",
+  "settings.playback.remote_control": "Távvezérlés",
+  "settings.playback.remote_control.copy": "Lehetővé teszi, hogy a hálózaton vagy fiókban lévő Plex-alkalmazások felismerjék ezt a TV-t és vezéreljék a lejátszást. A Ki leállítja az észlelést és a távoli parancsokat.",
+  "settings.playback.remote_control.on": "Be",
+  "settings.playback.remote_control.off": "Ki"
 }

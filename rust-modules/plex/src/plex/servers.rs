@@ -1115,13 +1115,13 @@ pub fn retire_ephemeral(id: ServerId) {
     let Some(s) = slot_of(id).filter(|s| s.ephemeral.load(Ordering::Acquire)) else {
         return;
     };
-    if let Some(c) = populated(id) {
-        c.set_token("");
-    }
-    s.retired.store(true, Ordering::Release);
+    s.retired.store(true, Ordering::SeqCst);
     s.active.store(false, Ordering::Release);
     s.credential_eligible.store(false, Ordering::Release);
     s.probe.store(PROBE_UNKNOWN, Ordering::Release);
+    if let Some(c) = populated(id) {
+        c.request_token_wipe_on_release();
+    }
 }
 
 /// Whether `id` names a currently live ephemeral Companion guest slot.
@@ -1129,6 +1129,71 @@ pub fn is_ephemeral(id: ServerId) -> bool {
     client_for(id).is_some()
         && slot_of(id)
             .is_some_and(|s| s.ephemeral.load(Ordering::Acquire) && !s.retired.load(Ordering::Acquire))
+}
+
+/// Result of verifying a transient Companion guest server over TLS `/identity`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompanionIdentityCheck {
+    Verified,
+    Refused(String),
+}
+
+fn grade_companion_identity_reply(
+    reply: &crate::http::Reply,
+    expected_machine_id: &str,
+) -> CompanionIdentityCheck {
+    if !reply.ok() {
+        return CompanionIdentityCheck::Refused(format!("HTTP {}", reply.status));
+    }
+    let Ok(env) = serde_json::from_slice::<super::models::Envelope>(&reply.body) else {
+        return CompanionIdentityCheck::Refused("malformed /identity response".into());
+    };
+    let actual = env.media_container.machine_identifier.as_str();
+    if actual.is_empty() {
+        return CompanionIdentityCheck::Refused("missing machineIdentifier".into());
+    }
+    if actual != expected_machine_id {
+        return CompanionIdentityCheck::Refused("machineIdentifier mismatch".into());
+    }
+    CompanionIdentityCheck::Verified
+}
+
+/// Blocking tokenless `GET /identity` over verified TLS (`origin.is_tls()` required).
+/// Must run off the frame thread (`http::request_probe` enforces `assert_may_block`).
+pub fn verify_companion_identity(
+    origin: &Origin,
+    expected_machine_id: &str,
+    pin: Option<&ResolvePin>,
+) -> CompanionIdentityCheck {
+    if !origin.is_tls() {
+        return CompanionIdentityCheck::Refused("HTTPS required".into());
+    }
+    if expected_machine_id.is_empty() {
+        return CompanionIdentityCheck::Refused("missing expected machineIdentifier".into());
+    }
+    match crate::http::request_probe(
+        origin,
+        "/identity",
+        crate::http::Method::Get,
+        &[crate::http::ACCEPT_JSON],
+        65_536,
+        5,
+        pin,
+    ) {
+        Ok(reply) => grade_companion_identity_reply(&reply, expected_machine_id),
+        Err(Some(failure)) => {
+            let detail = match (failure.curl_rc, failure.verify) {
+                (Some(rc), Some(v)) => format!("TLS/transport error (curl rc={rc}, verify={v})"),
+                (Some(rc), None) => format!("TLS/transport error (curl rc={rc})"),
+                (None, _) => match failure.cause {
+                    plx_net::net::RequestError::TimedOut => "request timed out".into(),
+                    plx_net::net::RequestError::Transport => "TLS/transport error".into(),
+                },
+            };
+            CompanionIdentityCheck::Refused(detail)
+        }
+        Err(None) => CompanionIdentityCheck::Refused("TLS/transport error".into()),
+    }
 }
 
 /// Carries connection facts (#95 step 8) to apply to the published `Client` AT registration, in
@@ -3022,5 +3087,117 @@ mod tests {
         assert!(perm.is_set(), "permanent server slot remains available");
         assert!(client_for(perm).is_some());
         reset_for_test();
+    }
+
+    #[test]
+    fn verify_companion_identity_rejects_non_tls_and_empty_machine_id_without_network() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let plain = Origin::http("127.0.0.1", port as i32);
+        let tls = Origin::parse(&format!("https://127.0.0.1:{port}")).unwrap();
+
+        // Enter FrameScope to prove both pre-checks return before touching `http::request_probe`.
+        let _frame = plx_base::task::FrameScope::enter();
+        assert!(matches!(
+            verify_companion_identity(&plain, "m-guest", None),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(matches!(
+            verify_companion_identity(&tls, "", None),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "rejected preflight must not touch the network"
+        );
+    }
+
+    #[test]
+    fn grade_companion_identity_reply_enforces_status_json_and_exact_machine_id() {
+        let reply = |status: i32, body: &[u8]| crate::http::Reply {
+            status,
+            body: body.to_vec(),
+            peer_pin: None,
+        };
+        let valid_body = br#"{"MediaContainer":{"machineIdentifier":"m-guest"}}"#;
+
+        assert_eq!(
+            grade_companion_identity_reply(&reply(200, valid_body), "m-guest"),
+            CompanionIdentityCheck::Verified
+        );
+        assert!(matches!(
+            grade_companion_identity_reply(&reply(200, valid_body), "m-other"),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(matches!(
+            grade_companion_identity_reply(
+                &reply(200, br#"{"MediaContainer":{"machineIdentifier":""}}"#),
+                "m-guest"
+            ),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(matches!(
+            grade_companion_identity_reply(&reply(200, br#"{"MediaContainer":{}}"#), "m-guest"),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(matches!(
+            grade_companion_identity_reply(&reply(200, b"not-json"), "m-guest"),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(matches!(
+            grade_companion_identity_reply(&reply(401, valid_body), "m-guest"),
+            CompanionIdentityCheck::Refused(msg) if msg.contains("401")
+        ));
+        assert!(matches!(
+            grade_companion_identity_reply(&reply(500, valid_body), "m-guest"),
+            CompanionIdentityCheck::Refused(msg) if msg.contains("500")
+        ));
+    }
+
+    #[test]
+    fn retire_ephemeral_defers_token_wipe_while_teardown_hold_is_live() {
+        let _g = fresh();
+        let tls = Origin::parse("https://guest.example.invalid:32400").unwrap();
+        let guest = register_ephemeral_companion_with_client_id(
+            "m-guest-hold",
+            &tls,
+            "transient-hold-tok",
+            None,
+            "cid",
+        );
+        assert!(guest.is_set());
+        let guest_client = client_for(guest).expect("ephemeral client resolves");
+        let hold1 = guest_client.hold_token_for_teardown();
+        let hold2 = hold1.clone();
+
+        retire_ephemeral(guest);
+        assert!(
+            client_for(guest).is_none(),
+            "retire_ephemeral hides the slot immediately"
+        );
+        assert!(
+            !is_ephemeral(guest),
+            "retire_ephemeral marks the slot retired immediately"
+        );
+        assert_eq!(
+            token_of(guest_client),
+            "transient-hold-tok",
+            "live TeardownTokenHold preserves token across retire_ephemeral"
+        );
+
+        drop(hold1);
+        assert_eq!(
+            token_of(guest_client),
+            "transient-hold-tok",
+            "token stays intact while a second hold remains live"
+        );
+
+        drop(hold2);
+        assert_eq!(
+            token_of(guest_client),
+            "",
+            "dropping the final TeardownTokenHold wipes the retired token"
+        );
     }
 }

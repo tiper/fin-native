@@ -3,7 +3,7 @@
 //! seats. The live half (cells, the door, the restore) is `media::route::prefs_tests`; the seat
 //! trigger is the app's `restore_characterisation_tests`.
 use super::super::{
-    DetailAutoplay, DetailAutoplayPref, DolbyVisionMode, InstantDpadSeeking, UriEngine, current_seat, AudioEnhancementsPref, CurrentProfile, DeckPress, DeckPressPref, UnderPosters, DetailPart, DetailParts, DirectPlayMode, DirectPlayModePref,
+    DetailAutoplay, DetailAutoplayPref, DolbyVisionMode, InstantDpadSeeking, RemoteControl, RemoteControlPref, UriEngine, current_seat, AudioEnhancementsPref, CurrentProfile, DeckPress, DeckPressPref, UnderPosters, DetailPart, DetailParts, DirectPlayMode, DirectPlayModePref,
     HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, PlaybackQuality, QualityPref, Seat, Session, SkipInterval, SkipIntervalPref,
     SubtitlePosition, SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TempSession,
     TrailerAutoplayPref, HudEndTimePref, UserRef,
@@ -61,6 +61,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         dolby_vision_mode: Some(DolbyVisionMode::Off),
         intro_skip: Some(crate::plex::session::MarkerSkipMode::Automatic),
         credits_skip: Some(crate::plex::session::MarkerSkipMode::Disabled),
+        remote_control: Some(RemoteControl::Off),
         deck_press: Some(DeckPress::Play),
         under_posters: Some(UnderPosters { title: true, details: DetailParts::of(&[DetailPart::VideoQuality]), show_details: DetailParts::SHOW_DEFAULT, sort_value: false }),
         audio_enhancements: Some(AudioEnhancements { boost_dialog: true, normalize_loudness: true }),
@@ -79,7 +80,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         .filter(|d| d.fallback == Fallback::LegacyInstallKey)
         .map(|d| d.key.to_string())
         .collect();
-    assert_eq!(rows.len(), 20, "every per-profile setting has a legacy fallback");
+    assert_eq!(rows.len(), 21, "every per-profile setting has a legacy fallback");
     assert_eq!(fields, rows, "ProfilePrefs and the rows with a legacy fallback drifted");
     assert!(effective::<HudEndTimePref>(&Preferences::default(), None), "a profile with no pick defaults the end-time label on");
     assert!(!effective::<HudEndTimePref>(&Preferences::default(), Some(&full)), "a profile's explicit OFF overrides the default");
@@ -878,4 +879,28 @@ fn server_catalog_enforces_bounds_truncates_utf8_and_sheds_first_under_db8_cap()
     let mut unreadable = json!({ "profile_prefs": "corrupt" });
     assert!(super::shed_memory(&mut unreadable, |freed| freed < 100).is_empty());
     assert_eq!(unreadable["profile_prefs"], json!("corrupt"));
+}
+
+#[test]
+fn remote_control_profile_pref_preserves_off_and_isolates_per_profile() {
+    let mut records = Vec::new();
+    assert!(put_own::<RemoteControlPref>(&mut records, "kid", STAMP, RemoteControl::Off));
+    let own = own_prefs(&records, "kid", STAMP).expect("kid record exists");
+    assert_eq!(own.remote_control, Some(RemoteControl::Off));
+    assert!(!own.is_empty(), "Some(RemoteControl::Off) must not be treated as empty");
+
+    let mut tv = Session::default();
+    tv.prefs.profile_prefs = records;
+    let kid = Seat::Seated { user: "kid".into(), stamp: STAMP.into() };
+    let sibling = Seat::Seated { user: "sibling".into(), stamp: STAMP.into() };
+    assert_eq!(stored_effective::<RemoteControlPref>(&tv, &kid), RemoteControl::Off);
+    assert_eq!(stored_effective::<RemoteControlPref>(&tv, &sibling), RemoteControl::On);
+    assert_eq!(stored_effective::<RemoteControlPref>(&tv, &Seat::Unseated), RemoteControl::On);
+
+    let serialized = serde_json::to_value(&tv.prefs).unwrap();
+    let round_tripped: Preferences = serde_json::from_value(serialized).unwrap();
+    assert_eq!(
+        own_prefs(&round_tripped.profile_prefs, "kid", STAMP).and_then(|p| p.remote_control),
+        Some(RemoteControl::Off)
+    );
 }

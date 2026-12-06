@@ -740,3 +740,27 @@ fn file_backend_sign_out_then_in_reads_the_defaults() {
     assert_eq!(stored_effective::<SubtitleSizePref>(&fresh, &seat), SubtitleSize::Medium,
         "the profile reads the default: neither its pick nor the legacy Large is left");
 }
+
+#[test]
+fn remote_control_is_omitted_at_default_and_round_trips_off() {
+    assert_eq!(Preferences::default().remote_control, RemoteControl::On);
+    assert!(legacy(&Session::default()).get("remote_control").is_none());
+    assert!(public(&Session::default())["preferences"].get("remote_control").is_none());
+
+    let legacy_without: Session = legacy_from(json!({}));
+    assert_eq!(legacy_without.prefs.remote_control, RemoteControl::On);
+
+    let mut off_session = Session::default();
+    off_session.prefs.remote_control = RemoteControl::Off;
+    assert_eq!(legacy_key(&off_session, "remote_control"), Some(json!("off")));
+    assert_eq!(canonical_key(&off_session, "remote_control"), Some(json!("off")));
+
+    let parsed_off: Session = legacy_from(json!({ "remote_control": "off" }));
+    assert_eq!(parsed_off.prefs.remote_control, RemoteControl::Off);
+
+    for bad in [json!("future"), json!(null), json!(42), json!(false)] {
+        let parsed: Session = legacy_from(json!({ "remote_control": bad }));
+        assert_eq!(parsed.prefs.remote_control, RemoteControl::On);
+        assert!(legacy_key(&parsed, "remote_control").is_none());
+    }
+}

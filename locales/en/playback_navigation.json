@@ -42,5 +42,21 @@
   "settings.playback.uri_engine.on": {
     "value": "Experimental",
     "description": "Choice for the Playback engine setting: the television fetches and decodes the file itself while this app's player and controls stay, an experimental opt-in. A table row label, so short."
+  },
+  "settings.playback.remote_control": {
+    "value": "Remote control",
+    "description": "Playback setting title. Whether Plex apps on phones and computers can discover and control playback on this TV; default On."
+  },
+  "settings.playback.remote_control.copy": {
+    "value": "Allows Plex apps on your network or account to discover this TV and control playback. Off disables discovery and remote commands.",
+    "description": "Explanation of the Remote control playback setting. Off stops Plex Companion discovery and remote playback control."
+  },
+  "settings.playback.remote_control.on": {
+    "value": "On",
+    "description": "Choice for the Remote control playback setting: discovery and remote playback control enabled."
+  },
+  "settings.playback.remote_control.off": {
+    "value": "Off",
+    "description": "Choice for the Remote control playback setting: discovery and remote playback control disabled."
   }
 }

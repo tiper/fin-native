@@ -808,22 +808,36 @@ fn handle_transport(app: &mut super::App, fr: &super::run::Frame, play: bool) ->
 }
 
 fn handle_stop(app: &mut super::App) -> bool {
-    app.menu_play_await = None;
-    if plx_media::player::state(&app.player.session) != plx_media::player::PlaybackState::Idle
-        || super::bridge::player(&app.pages).is_some()
-    {
-        super::playback::exit_player(
-            &mut app.player,
-            &mut app.adapters.player,
-            &mut app.repause_at,
-            &mut app.refresh_hubs,
-            &mut app.pages,
-        );
-    }
-    drop_plays(
+    handle_stop_with(
+        &mut app.player,
+        &mut app.adapters.player,
+        &mut app.repause_at,
+        &mut app.refresh_hubs,
+        &mut app.pages,
+        &mut app.menu_play_await,
         &mut app.api_waiting,
+    )
+}
+
+fn handle_stop_with(
+    player: &mut plx_media::player::machine::Player,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    repause_at: &mut i64,
+    refresh_hubs: &mut bool,
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    menu_play_await: &mut Option<super::input::MenuPlayAwait>,
+    api_waiting: &mut VecDeque<InFlight>,
+) -> bool {
+    if plx_media::player::state(&player.session) != plx_media::player::PlaybackState::Idle
+        || super::bridge::player(pages).is_some()
+    {
+        super::playback::exit_player(player, pa, repause_at, refresh_hubs, pages);
+    }
+    super::input::retire_menu_play_await(menu_play_await);
+    drop_plays(
+        api_waiting,
         "superseded by a stop or a newer play",
-        plx_media::player::state(&app.player.session),
+        plx_media::player::state(&player.session),
     );
     true
 }
@@ -840,35 +854,11 @@ fn handle_track(app: &mut super::App, sid: i64, audio: bool) -> Result<(), socke
     };
     use plx_appkit::track_menu::TrackCommit;
     let commit = if audio {
-        let Some(i) = item.audio.iter().position(|stream| stream.id == sid) else {
-            return Err(socket::ApiError::NoTrack { sid });
-        };
-        let ordinal = plx_data::metadata::audio_ordinal(&item.audio, i);
-        TrackCommit::Audio {
-            carried: plx_media::route::CarriedAudio::from_stream(&item.audio[i], ordinal),
-            memo: None,
-        }
-    } else if sid == 0 {
-        TrackCommit::Subtitle {
-            render_ordinal: -1,
-            stream_id: 0,
-            sidecar_key: None,
-            sidecar_codec: String::new(),
-            memo: None,
-        }
+        TrackCommit::audio_for_stream_id(item, sid)
     } else {
-        let Some(i) = item.subs.iter().position(|stream| stream.id == sid) else {
-            return Err(socket::ApiError::NoTrack { sid });
-        };
-        let stream = &item.subs[i];
-        TrackCommit::Subtitle {
-            render_ordinal: plx_data::metadata::sub_render_ordinal(&item.subs, i),
-            stream_id: sid,
-            sidecar_key: stream.sidecar_renderable().then(|| stream.key.clone()),
-            sidecar_codec: stream.codec.clone(),
-            memo: None,
-        }
-    };
+        TrackCommit::subtitle_for_stream_id(item, sid)
+    }
+    .ok_or_else(|| socket::ApiError::NoTrack { sid })?;
     let mut bridge = bridge;
     super::playback::commit_track(
         &mut app.player.session,
@@ -1141,5 +1131,150 @@ mod tests {
         assert_eq!(seek_ns(123), Some(123_000_000));
         assert_eq!(seek_ns(u64::MAX), None);
         assert_eq!(seek_ns(i64::MAX as u64), None);
+    }
+
+    #[test]
+    fn handle_stop_retires_shared_ephemeral_await_after_teardown_and_when_idle() {
+        use plx_data::metadata::Detail;
+        use plx_net::net::{mint_cert, spawn_scripted, Reply, TestCaGuard};
+        use plx_playback_contract::{Capabilities, DriverEvent, EvidenceSource, Observation, Observed, Playback};
+        use plx_plex::plex::{session::TempSession, Origin};
+        use std::time::{Duration, Instant};
+
+        let _serial = plx_base::testlock::serial();
+        let _session = TempSession::new("api-handle-stop-ephem");
+        if !plx_net::net::global_init() || !plx_net::net::available() || !plx_net::net::threaded_tls_ready() {
+            return;
+        }
+        let cert = std::sync::Arc::new(mint_cert(&["127.0.0.1"]));
+        let _ca = TestCaGuard::install(&cert.pem, "api-handle-stop-ephem");
+        let decided = r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"key":"/library/parts/1/file.mkv","decision":"transcode","Stream":[{"streamType":1,"codec":"h264"},{"streamType":2,"codec":"aac"}]}]}]}]}}"#;
+        let obs = spawn_scripted(
+            std::sync::Arc::clone(&cert),
+            [
+                ("/video/:/transcode/universal/decision", Reply::ok(decided.as_bytes().to_vec())),
+                ("/:/timeline", Reply::ok(b"{}".to_vec())),
+                ("/video/:/transcode/universal/stop", Reply::ok(b"{}".to_vec())),
+            ],
+        );
+        let tls_origin = Origin::parse(&format!("https://127.0.0.1:{}", obs.port)).unwrap();
+        plx_plex::plex::reset_servers_for_test();
+        let ephem = plx_plex::plex::register_ephemeral_companion_with_client_id(
+            "m-api-stop", &tls_origin, "transient-api-stop", None, "cid-api-stop",
+        );
+        let client = plx_plex::plex::client_for(ephem).expect("ephemeral client resolves");
+        client.set_link(plx_plex::plex::probe::Location::Local);
+
+        const CAPS: Capabilities = Capabilities {
+            progressive_uri: true,
+            hls_uri: false,
+            packet_feed: false,
+            pause: true,
+            seek: true,
+            audio_track: true,
+            subtitle_track: true,
+            audio_off: false,
+            subtitle_off: false,
+        };
+        let (mut ps, mut pa, handle, route) = plx_media::player::adapter::open_fake_uri_for_test(
+            CAPS,
+            Vec::<plx_playback_contract::uri::NativeTrackIndex>::new(),
+        );
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+        plx_data::metadata::set_current_for_test(
+            meta.state_mut(),
+            Some(Detail {
+                sid: ephem,
+                rk: "101".into(),
+                kind: "movie".into(),
+                title: "Film".into(),
+                part: "/library/parts/1/file.mkv".into(),
+                vcodec: "h264".into(),
+                acodec: "aac".into(),
+                dur_ms: 600_000,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(crate::app::playback::request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while plx_media::route::pump_play(&mut ps, &mut meta).is_none() {
+            assert!(Instant::now() < deadline, "resolve timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(plx_media::route::cur_sid(&ps), ephem);
+        ps.begin_attempt_view(route, plx_media::player::attempt_view::Backend::Uri);
+        handle.queue([
+            DriverEvent::Observation {
+                attempt: route.contract_id(),
+                observation: Observation::Playback(Observed {
+                    value: Playback::Playing,
+                    from: EvidenceSource::BackendReport,
+                }),
+            },
+            DriverEvent::Observation {
+                attempt: route.contract_id(),
+                observation: Observation::Position(Observed {
+                    value: plx_playback_contract::ContentTime::from_millis(12_000),
+                    from: EvidenceSource::BackendReport,
+                }),
+            },
+        ]);
+        let at = pa.backend_tick();
+        let _ = pa.backend_poll_session_at(&mut ps, at);
+        assert_ne!(plx_media::player::state(&ps), PlaybackState::Idle);
+
+        let mut player = plx_media::player::machine::Player::new();
+        player.session = ps;
+        let mut repause_at = -1;
+        let mut refresh_hubs = false;
+        let mut pages = plx_ui::dispatch::Dispatcher::<crate::app::bridge::AppHost>::new();
+        let mut menu_play_await = Some(crate::app::input::MenuPlayAwait::for_external_launch(
+            ephem, "102".into(), false, Some(0), None, true, 0,
+        ));
+        let mut api_waiting = VecDeque::new();
+
+        assert!(handle_stop_with(
+            &mut player,
+            &mut pa,
+            &mut repause_at,
+            &mut refresh_hubs,
+            &mut pages,
+            &mut menu_play_await,
+            &mut api_waiting,
+        ));
+        assert!(menu_play_await.is_none());
+        assert!(!plx_plex::plex::is_ephemeral_server(ephem));
+        assert!(plx_plex::plex::client_for(ephem).is_none());
+        plx_media::route::drain_scrobble();
+        assert_eq!(client.token_for_test(), "");
+        let reqs: Vec<String> = obs.requests.lock().unwrap()
+            .iter()
+            .map(|r| String::from_utf8_lossy(r).into_owned())
+            .collect();
+        assert!(
+            reqs.iter().any(|r| r.starts_with("GET /video/:/transcode/universal/stop?") && r.contains("X-Plex-Token=transient-api-stop")),
+            "handle_stop must preserve shared cur_client during exit_player teardown: {reqs:?}"
+        );
+        plx_media::route::reset_player_control_for_test(&player.session);
+
+        // Idle player still retires an armed ephemeral MenuPlayAwait.
+        let ephem_idle = plx_plex::plex::register_ephemeral_companion_with_client_id(
+            "m-api-idle", &tls_origin, "transient-api-idle", None, "cid-api-idle",
+        );
+        let mut idle_await = Some(crate::app::input::MenuPlayAwait::for_external_launch(
+            ephem_idle, "103".into(), false, Some(0), None, true, 0,
+        ));
+        assert!(handle_stop_with(
+            &mut player,
+            &mut pa,
+            &mut repause_at,
+            &mut refresh_hubs,
+            &mut pages,
+            &mut idle_await,
+            &mut api_waiting,
+        ));
+        assert!(idle_await.is_none());
+        assert!(!plx_plex::plex::is_ephemeral_server(ephem_idle));
+        plx_plex::plex::reset_servers_for_test();
     }
 }

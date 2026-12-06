@@ -9,5 +9,9 @@
   "settings.playback.uri_engine": "Moteur de lecture",
   "settings.playback.uri_engine.copy": "Expérimental laisse le téléviseur lire lui-même le fichier en streaming. Les commandes restent les mêmes. En cas d'échec, la vidéo redémarre en Standard. Certaines vidéos utilisent toujours Standard.",
   "settings.playback.uri_engine.off": "Standard",
-  "settings.playback.uri_engine.on": "Expérimental"
+  "settings.playback.uri_engine.on": "Expérimental",
+  "settings.playback.remote_control": "Contrôle à distance",
+  "settings.playback.remote_control.copy": "Permet aux applis Plex sur votre réseau ou compte de détecter ce téléviseur et de contrôler la lecture. Désactivé coupe la détection et les commandes à distance.",
+  "settings.playback.remote_control.on": "Activé",
+  "settings.playback.remote_control.off": "Désactivé"
 }

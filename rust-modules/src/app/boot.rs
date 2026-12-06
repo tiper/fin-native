@@ -1562,6 +1562,7 @@ pub(crate) unsafe fn construct(
         #[cfg(feature = "devtriggers")]
         api_waiting: Default::default(),
         deeplink: Default::default(),
+        deeplink_preflight: Default::default(),
         prev,
         refresh_hubs,
         return_hold: Default::default(),

@@ -9,5 +9,9 @@
   "settings.playback.uri_engine": "Motori i luajtjes",
   "settings.playback.uri_engine.copy": "Eksperimental lë televizorin ta transmetojë vetë skedarin. Kontrollet mbeten të njëjta. Nëse dështon, videoja rinis në Standard. Disa video përdorin gjithmonë Standard.",
   "settings.playback.uri_engine.off": "Standard",
-  "settings.playback.uri_engine.on": "Eksperimental"
+  "settings.playback.uri_engine.on": "Eksperimental",
+  "settings.playback.remote_control": "Kontrolli në distancë",
+  "settings.playback.remote_control.copy": "Lejon aplikacionet Plex në rrjetin ose llogarinë tënde ta zbulojnë këtë televizor dhe të kontrollojnë luajtjen. Joaktiv ndal zbulimin dhe komandat në distancë.",
+  "settings.playback.remote_control.on": "Aktiv",
+  "settings.playback.remote_control.off": "Joaktiv"
 }

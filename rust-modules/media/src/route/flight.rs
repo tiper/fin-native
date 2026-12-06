@@ -504,10 +504,12 @@ pub(super) fn stop_encoder_session(client: &'static plx_plex::plex::Client, sess
     if session.is_empty() {
         return;
     }
+    let _token_hold = client.hold_token_for_teardown();
     plx_base::task::spawn_small_or_inline(
         "retransc-stop",
         const { &plx_base::task::BlockingLabel::new("encoder stop (worker thread refused)") },
         move || {
+            let _token_hold = _token_hold;
             let _ = client.transcode_stop(&session);
         },
     );

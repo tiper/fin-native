@@ -9,5 +9,9 @@
   "settings.playback.uri_engine": "Motor de reproducción",
   "settings.playback.uri_engine.copy": "Experimental deja que el TV reciba el archivo en streaming. Los controles no cambian. Si falla, el vídeo se reinicia en Estándar. Algunos vídeos siempre usan Estándar.",
   "settings.playback.uri_engine.off": "Estándar",
-  "settings.playback.uri_engine.on": "Experimental"
+  "settings.playback.uri_engine.on": "Experimental",
+  "settings.playback.remote_control": "Control remoto",
+  "settings.playback.remote_control.copy": "Permite que las apps de Plex en tu red o cuenta detecten este televisor y controlen la reproducción. Desactivado detiene la detección y los comandos remotos.",
+  "settings.playback.remote_control.on": "Activado",
+  "settings.playback.remote_control.off": "Desactivado"
 }

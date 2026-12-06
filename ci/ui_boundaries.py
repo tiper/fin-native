@@ -51,13 +51,13 @@ def code(tokens):
 AMBIENT_PREFERENCES = (
     'quality', 'direct_play_mode', 'subtitle_tone', 'subtitle_size', 'subtitle_position',
     'hdr_overlay_brightness', 'next_episode_mode', 'deck_press', 'skip_interval',
-    'instant_dpad_seeking', 'uri_engine', 'dolby_vision_mode',
+    'instant_dpad_seeking', 'uri_engine', 'dolby_vision_mode', 'remote_control',
 )
 PROFILE_SETTINGS = (
     'QualityPref', 'DirectPlayModePref', 'SubtitleTonePref', 'SubtitleSizePref',
     'SubtitlePositionPref', 'HdrOverlayBrightnessPref', 'NextEpisodeModePref',
     'DeckPressPref', 'SkipIntervalPref', 'InstantDpadSeekingPref', 'UriEnginePref',
-    'DolbyVisionModePref',
+    'DolbyVisionModePref', 'RemoteControlPref',
 )
 
 

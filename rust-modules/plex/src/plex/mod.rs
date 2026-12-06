@@ -133,6 +133,7 @@ pub use origin::{plex_direct_literal, url_host, CredentialPolicy, Origin, Resolv
 // singleton accessors, so every call site outside `plex/` reads unchanged; `client_for`,
 // `register`, `set_current` and `ServerId` are the multi-server additions.
 #[allow(unused_imports)]
+pub use client::TeardownTokenHold;
 pub use servers::{
     client, client_for, client_opt, commit_if_current, commit_reachability_if_current,
     count as server_count, current as current_server, describe as describe_server,
@@ -140,9 +141,8 @@ pub use servers::{
     facts_gen as server_facts_gen, is_ephemeral as is_ephemeral_server, is_household, owner_credit,
     probe_result as server_probe_result, publish_probe_result, register,
     register_ephemeral_companion, retire_ephemeral as retire_ephemeral_server,
-    roster_gen as server_roster_gen, same_item, set_current, Grant, GrantEvidence,
-    ServerFacts,
-    ServerId,
+    roster_gen as server_roster_gen, same_item, set_current, verify_companion_identity,
+    CompanionIdentityCheck, Grant, GrantEvidence, ServerFacts, ServerId,
 };
 // Sign-out. `pub` like the function itself: retiring the whole table is `auth::sign_out`'s
 // to call and nothing else's — a caller that merely wants to stop using a server wants

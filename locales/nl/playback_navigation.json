@@ -9,5 +9,9 @@
   "settings.playback.uri_engine": "Afspeelengine",
   "settings.playback.uri_engine.copy": "Experimenteel laat de tv het bestand zelf streamen. De bediening blijft hetzelfde. Bij een fout start de video opnieuw in Standaard. Sommige video's gebruiken altijd Standaard.",
   "settings.playback.uri_engine.off": "Standaard",
-  "settings.playback.uri_engine.on": "Experimenteel"
+  "settings.playback.uri_engine.on": "Experimenteel",
+  "settings.playback.remote_control": "Afstandsbediening",
+  "settings.playback.remote_control.copy": "Laat Plex-apps op je netwerk of account deze tv vinden en het afspelen bedienen. Uit stopt detectie en opdrachten op afstand.",
+  "settings.playback.remote_control.on": "Aan",
+  "settings.playback.remote_control.off": "Uit"
 }

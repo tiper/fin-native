@@ -1351,6 +1351,7 @@ pub(crate) fn settings_boot_page(target: &str) -> Option<plx_screens::family::Se
         "picker-dolby-vision" => SettingsPage::Picker(PickerKind::DolbyVision),
         "picker-uri-engine" => SettingsPage::Picker(PickerKind::UriEngine),
         "picker-skip-interval" => SettingsPage::Picker(PickerKind::SkipInterval),
+        "picker-remote-control" => SettingsPage::Picker(PickerKind::RemoteControl),
         // root → Playback → the Player HUD page (`SettingsPage::boot_trail`; BACK dismisses the surface, see there)
         "player-hud" => SettingsPage::PlayerHud,
         "audio" => SettingsPage::AudioSubtitles,
