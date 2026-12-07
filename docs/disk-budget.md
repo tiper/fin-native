@@ -235,11 +235,16 @@ all (exit 2).
 **What `--evict` does with a line.** The plan is untrusted: a stale plan, a hand-edited one and one
 from a future planner must all fail safe, so nothing is taken on its word.
 
-1. *What it is.* The path is resolved physically and must be a derived PlxNative build tree, found
+1. *What it is.* The path must classify as a derived PlxNative build tree, found
    again from the machine: a registered checkout's `rust-modules/target*` or an `incremental` dir in
    one; a `target*` under `$PLX_FLEET_DIR`; an interrupted delete's leftover (`.tmp.`, `.restore.`,
    `.old.`, `.tombstone.`) under `<cache>/cargo-seed` or a `.tombstone.` under `<cache>/ffmpeg`; or a
-   tree `disk-budget.py tmp-trees` lists. Anything else is **refused** (reported as `REFUSED`, exit 1,
+   tree `disk-budget.py tmp-trees` lists. GC also walks the unresolved path top-down, skipping it if
+   any component is owned by someone other than the caller or root, if an untrusted ancestor symlink
+   redirects it, or if another local user can replace a component (sticky shared ancestors like `/tmp`,
+   and sole-user private groups without POSIX ACLs, are allowed; on macOS, paths with permissive
+   non-deny extended ACLs or volumes with ownership disabled are skipped). Anything else is
+   **refused** (reported as `REFUSED`, exit 1,
    nothing touched): a tracked file, `pkg/`, `vendor/`, another project's tree, a symlink, a path
    outside every root, the cargo seed, a live FFmpeg cache entry, a relative path, a bad rung or
    scope, and a path whose shape does not match its scope (`tree` is the tree root, `incremental` is
@@ -261,7 +266,8 @@ from a future planner must all fail safe, so nothing is taken on its word.
    fails or prints nothing counts as live. A tree that turned live is **skipped** with the reason
    (`in use, skipped`), not refused: the plan was right when it was written.
 4. *The deletion.* A rename to `<tree>.tombstone.<pid>.<n>`, a sibling of the tree root so that a
-   later sweep finds an interrupted delete, then `rm -rf`. The log (`$PLX_GC_LOG`) gets one line per
+   later sweep finds an interrupted delete, then `rm -rf`. GC reserves the tombstone name before
+   renaming and skips the tree if that name is already taken. The log (`$PLX_GC_LOG`) gets one line per
    removal, `evict: rung R SCOPE freed ~SIZE from OWNER: PATH`.
 
 After every path `--evict` re-reads free space and stops once it is over the plan's `goal_kib`.
@@ -458,8 +464,11 @@ volume than the build, and a cold root on the build's own volume (parking would 
 the device). A young tree, or one whose lane changed anything under its checkout (a source edit counts, `.git`
 does not) within `park_idle_min`. A tree whose liveness probe says live when the pass asks again, right before
 the rename: the probe is `disk-budget.py probe`'s own `probe_tree` (open handles, a held cargo lock, a `make
-check` lock, a builder in the checkout), the same one `--evict` asks. One refused tree is skipped and the pass
-goes on; a failed copy ends it.
+check` lock, a builder in the checkout), the same one `--evict` asks. Parking also requires the tree to be owned by
+the current user and protected from other users' writes. Its directory path must be controlled by root or the
+current user; a shared sticky directory like `/tmp` can contain a protected tree. The store checks the inventory's
+directory identities again before moving the tree. One refused tree is skipped and the pass goes on; a failed
+copy ends it.
 
 **How one tree moves.** (1) Rename it out of the checkout to `$PLX_BUILD_CACHE/cold-store/parking/<id>/` (same
 volume, atomic; a build that starts in the lane now sees an absent tree, as after a deletion). (2) `ditto` it to
@@ -485,9 +494,10 @@ needs the ladder, and why nothing here may count on a preflight waiting longer t
 handed the lock over ends there (the preflight plans its own eviction); a flag whose process is gone, or that
 nobody refreshed for two minutes, is not a waiter.
 
-**Prune.** After the pass (and `recover`) it drops parked copies whose origin exists again and was built since;
-whose lane is gone or already merged; older than `max_days`; and, while the cold volume is under
-`min_free_gib`, the oldest. Merged and gone come from git for the lanes the records name.
+**Prune.** After the pass (and `recover`) it drops parked copies whose tree was rebuilt since parking in the same
+protected parent directory. Older records without a parent identity cannot use the rebuild rule. Copies are also
+dropped when their lane is gone or already merged, when they are older than `max_days`, and, while the cold volume
+is under `min_free_gib`, oldest first. Merged and gone come from git for the lanes the records name.
 
 **The cost rule** (when a parked tree is worth bringing back; `cold-store.py unpark PATH`): only into an ABSENT
 tree, and only when `apparent_bytes / min(rate_floor, the park's measured rate)` is under the directory's
@@ -497,7 +507,7 @@ starts (the decision and the claim of the parked copy under build-gc's auto lock
 `target-sim` parked gets each back when an entry naming it runs (the others wait, and expire after `max_days`). A
 declined or failed unpark leaves the parked copy where it is and the build rebuilds, or restores from the seed,
 exactly as after any eviction. A direct `cargo` reaches no preflight and rebuilds cold; prune then drops the stale
-parked copy, since the origin exists and is newer. `PLX_COLD_STORE=off` skips the check altogether.
+parked copy, when the rebuilt tree meets the prune rule above. `PLX_COLD_STORE=off` skips the check altogether.
 
 **Where the files are.** SSD: `$PLX_BUILD_CACHE/cold-store/index/<escaped origin>.json` (one record per parked
 tree: origin, kind, owning checkout and its HEAD, parked-at, file count, apparent bytes, private bytes freed, the

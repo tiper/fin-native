@@ -106,29 +106,21 @@ def check_patch_set(pins, root=ROOT):
 def apply_patches(dep, source_dir, root=ROOT):
     """Apply the dependency's pinned patches to its extracted `source_dir`, then prove they took.
 
-    `git apply` is a strict plain-patch tool only when it does not discover a repository: `source_dir`
-    sits inside this work tree (gitignored), so without GIT_CEILING_DIRECTORIES git resolves the
-    patch paths against the enclosing repository and skips what that repository ignores. The ceiling
-    stops discovery at `source_dir`; GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE (set by a hook or a
-    wrapper) would defeat it, so they are removed. `patch(1)` is not used: it accepts fuzz.
-    The result hashes are checked independently of git, so a patch that silently skipped fails."""
+    Use a fresh Git directory outside the sources so neither the enclosing checkout nor any
+    repository in the archive supplies configuration. `patch(1)` is not used: it accepts fuzz.
+    The result hashes are checked independently of Git, so a patch that silently skipped fails."""
     source_dir = Path(source_dir).resolve()
     patches = patch_pins(dep, root)
     if not patches:
         return
-    if shutil.which('git') is None:
+    git = shutil.which('git')
+    if git is None:
         raise ValueError('git is required to apply the ' + dep['id'] + ' patches (see setup-environment)')
-    env = os.environ.copy()
-    for name in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'):
-        env.pop(name, None)
-    env['GIT_CEILING_DIRECTORIES'] = str(source_dir.parent)
     for patch in patches:
         path = (root / patch['path']).resolve()
-        for check in (['--check'], []):
-            result = subprocess.run(['git', 'apply', *check, str(path)], cwd=source_dir, env=env,
-                                    capture_output=True, text=True)
-            if result.returncode != 0:
-                raise ValueError('libass patch does not apply: ' + patch['path'] + ': ' + result.stderr.strip())
+        result = deps.apply_source_patch(git, source_dir, path)
+        if result.returncode != 0:
+            raise ValueError('libass patch does not apply: ' + patch['path'] + ': ' + result.stderr.strip())
         for relative, expected in sorted(patch['result'].items()):
             target = source_dir / relative
             if not target.is_file() or digest(target) != expected:

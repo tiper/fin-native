@@ -148,9 +148,8 @@ pub(super) fn finish_sign_in(ac: &AccountClient, epoch: u64, server: ServerRef, 
     // kept on the session so it persists with the creds — the boot picker and every later
     // "Change profile" render from it instantly, online or not.
     //
-    // A failed fetch still signs in (as a single user) and persists an empty roster, which the
-    // session reads as "unknown" (`Session::account`) — but it now says WHY in the log, in the
-    // same grading the Change-profile refresh uses, rather than a bare `n=0`.
+    // Only a successful lookup may reach SignedIn. An unavailable roster leaves the
+    // profile and PIN policy unknown, so the lookup reports a sign-in error instead.
     let mut clock = LiveRetryClock { output, started: clock_now() };
     let Some(users) = sign_in_home_users_with_clock(ac, epoch, output, &mut clock,
         |ac, remaining| ac.home_users_with(account_timeouts(remaining))) else { return };

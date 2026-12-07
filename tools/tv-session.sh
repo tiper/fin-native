@@ -303,10 +303,15 @@ info() { printf '  · %s\n' "$*"; }
 
 # ---------------------------------------------------------------- wake -------
 ensure_awake() {
-  if tvq true; then ok "TV reachable"; return 0; fi
+  local rc
+  tvq true; rc=$?
+  if [ "$rc" -eq 0 ]; then ok "TV reachable"; return 0; fi
+  if [ "$rc" -eq 78 ]; then bad "TV SSH host key not verified — verify the TV host key and update known_hosts (see docs/building.md)"; return 78; fi
   info "TV asleep — waking"
   "$REPO/.agents/skills/wake-tv/wake-tv.sh" >/dev/null 2>&1
-  if tvq true; then ok "TV woken"; return 0; fi
+  tvq true; rc=$?
+  if [ "$rc" -eq 0 ]; then ok "TV woken"; return 0; fi
+  if [ "$rc" -eq 78 ]; then bad "TV SSH host key not verified — verify the TV host key and update known_hosts (see docs/building.md)"; return 78; fi
   bad "TV unreachable (see the wake-tv skill)"; return 1
 }
 

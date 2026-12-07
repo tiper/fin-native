@@ -1,5 +1,5 @@
 //! Queue transport policy and existing-queue window refresh for the episode controls.
-use super::{cur_rk, cur_sid, pq_id, pq_item_id, with_queue, PlaybackSession};
+use super::{cur_rk, cur_sid, pq_id, pq_item_id, pq_version, with_queue, PlaybackSession};
 use plx_plex::plex::{queue_index_of, QueueRow, ServerId};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +13,7 @@ const STOP_WAIT: Duration = Duration::from_millis(1500);
 #[derive(Clone)]
 pub struct QueueContinuation {
     id: String,
+    version: i64,
     rows: Arc<Vec<QueueRow>>,
     selected: usize,
     /// How many `state=stopped` reports had been announced when the continuation was captured,
@@ -38,7 +39,7 @@ impl QueueContinuation {
 
     pub(super) fn from_queue(id: String, rows: Vec<QueueRow>, target: &QueueRow) -> Option<Self> {
         let selected = Self::select(&id, &rows, target)?;
-        Some(Self { id, rows: Arc::new(rows), selected, stop: 0 })
+        Some(Self { id, version: 0, rows: Arc::new(rows), selected, stop: 0 })
     }
 
     /// This continuation, its window re-read set to wait for the stops announced up to `stop`.
@@ -60,6 +61,7 @@ impl QueueContinuation {
             let selected = Self::select(&id, rows, target)?;
             Some(Self {
                 id,
+                version: pq_version(ps),
                 rows: Arc::new(rows.to_vec()),
                 selected,
                 stop: super::decision::timeline_stops_announced(),
@@ -71,9 +73,13 @@ impl QueueContinuation {
         self.rows[self.selected].sid == sid && self.rows[self.selected].rk == rk
     }
 
-    fn with_window(&self, rows: Vec<QueueRow>) -> Self {
+    fn with_window(&self, version: i64, rows: Vec<QueueRow>) -> Self {
         Self::from_queue(self.id.clone(), rows, &self.rows[self.selected])
-            .map(|window| Self { stop: self.stop, ..window })
+            .map(|window| Self {
+                version: if version > 0 { version } else { self.version },
+                stop: self.stop,
+                ..window
+            })
             .unwrap_or_else(|| self.clone())
     }
 
@@ -92,8 +98,8 @@ impl QueueContinuation {
     pub(super) fn refreshed_within(&self, client: &plx_plex::plex::Client, bound: Duration) -> Self {
         super::decision::wait_for_timeline_stop(self.stop, bound);
         client
-            .play_queue_window(&self.id, self.rows[self.selected].item_id)
-            .map(|rows| self.with_window(rows))
+            .play_queue_window_with_version(&self.id, self.rows[self.selected].item_id)
+            .map(|(version, rows)| self.with_window(version, rows))
             .unwrap_or_else(|| self.clone())
     }
 
@@ -101,6 +107,7 @@ impl QueueContinuation {
         super::decision::QueueInfo {
             id: self.id.clone(),
             item_id: self.rows[self.selected].item_id.to_string(),
+            version: self.version,
             up_next: self
                 .rows
                 .get(self.selected + 1)
@@ -143,6 +150,24 @@ pub fn queue_neighbors(ps: &PlaybackSession) -> (bool, bool) {
             return (false, false);
         };
         (index > 0, index + 1 < rows.len())
+    })
+}
+
+/// Look up a queue row for Companion `skipTo` / `playMedia` queue navigation.
+/// When an explicit `item_id > 0` is given, only that exact `playQueueItemID` matches (never
+/// falling back to `rk` if that item lies outside the current window).
+pub fn queue_row_by_id_or_rk(ps: &PlaybackSession, item_id: i64, rk: &str) -> Option<QueueRow> {
+    with_queue(ps, |rows| {
+        if item_id > 0 {
+            rows.iter().find(|r| r.item_id == item_id).cloned()
+        } else if !rk.is_empty() {
+            let sid = cur_sid(ps);
+            rows.iter()
+                .find(|r| plx_plex::plex::same_item((r.sid, &r.rk), (sid, rk)))
+                .cloned()
+        } else {
+            None
+        }
     })
 }
 
@@ -207,13 +232,14 @@ mod tests {
             .collect();
         let handoff =
             QueueContinuation::from_queue("queue-7".into(), rows[..2].to_vec(), &rows[1]).unwrap();
-        let landed = handoff.with_window(rows.clone()).resolve();
+        let landed = handoff.with_window(9, rows.clone()).resolve();
         assert_eq!(landed.rows.len(), 3);
         assert_eq!(landed.item_id, "12");
+        assert_eq!(landed.version, 9);
         assert_eq!(landed.up_next.unwrap().rk, "13");
         // Empty/expired/wrong-item windows cannot discard the known predecessor or selection.
-        assert_eq!(handoff.with_window(Vec::new()).resolve().rows.len(), 2);
-        assert_eq!(handoff.with_window(rows[2..].to_vec()).resolve().item_id, "12");
+        assert_eq!(handoff.with_window(0, Vec::new()).resolve().rows.len(), 2);
+        assert_eq!(handoff.with_window(0, rows[2..].to_vec()).resolve().item_id, "12");
     }
 
     #[test]

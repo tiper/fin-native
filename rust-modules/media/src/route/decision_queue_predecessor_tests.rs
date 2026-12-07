@@ -43,7 +43,7 @@ fn queue_answer(from: usize, selected: &str) -> Vec<u8> {
         .collect();
     let at = SEASON[from..].iter().position(|(rk, _)| *rk == selected).unwrap_or(0);
     format!(
-        r#"{{"MediaContainer":{{"size":{},"playQueueID":88,"playQueueSelectedItemID":{},
+        r#"{{"MediaContainer":{{"size":{},"playQueueID":88,"playQueueVersion":5,"playQueueSelectedItemID":{},
         "playQueueSelectedItemOffset":{at},"playQueueTotalCount":{},"Metadata":[{}]}}}}"#,
         rows.len(),
         SEASON[from + at].1,
@@ -66,6 +66,9 @@ enum ShowQueue {
 fn answer(line: &str, show_queue: ShowQueue) -> Vec<u8> {
     if line.contains("/decision?") {
         return MDE_DIRECTPLAY.to_vec();
+    }
+    if line.starts_with("GET /playQueues/88?") {
+        return queue_answer(0, "102");
     }
     if !line.starts_with("POST /playQueues") {
         return EMPTY_MC.to_vec();
@@ -328,4 +331,41 @@ fn the_window_reread_waits_for_the_outgoing_stop_within_its_bound() {
     drop(stuck);
     assert!(waited >= Duration::from_millis(120) && waited < Duration::from_secs(10), "{waited:?}");
     assert_eq!(fx.pms.window_reads(), 2, "the window is still read once the bound passed");
+}
+
+#[test]
+#[cfg(feature = "devtriggers")]
+fn an_adopted_play_queue_reuses_the_queue_without_posting_and_falls_back_on_mismatch() {
+    let fx = Fx::new(ShowQueue::Honoured);
+    assert!(plx_net::net::global_init());
+    let sid = plx_plex::plex::register_for_test("adopt-queue", "127.0.0.1", fx.pms.port, "token", "adopt-client");
+    let mut env = ResolveEnv::snapshot(&fx.ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "102");
+    env.cached_item = Some(fourk_item(sid, vec![eac3_track()]));
+    env.queue_show_rk = SHOW.into();
+    env.adopted_play_queue = Some(88);
+
+    let adopted = build_stream(
+        &plx_base::task::OffFrame::for_test(),
+        "102",
+        "/library/parts/36013/1/file.mkv",
+        "hevc",
+        "eac3",
+        &env,
+    );
+    assert_eq!(fx.pms.queue_posts().len(), 0, "adopting an existing queue does not POST a new one");
+    assert_eq!(fx.pms.window_reads(), 1);
+    assert_eq!((adopted.pq_id.as_str(), adopted.pq_item_id.as_str(), adopted.pq_version), ("88", "7002", 5));
+    assert_eq!(shape(&adopted, "102").0, ["101", "102", "103", "104"]);
+
+    env.adopted_play_queue = Some(999);
+    let fallback = build_stream(
+        &plx_base::task::OffFrame::for_test(),
+        "102",
+        "/library/parts/36013/1/file.mkv",
+        "hevc",
+        "eac3",
+        &env,
+    );
+    assert_eq!(fx.pms.queue_posts().len(), 1, "mismatched adopt falls back to POST /playQueues");
+    assert_eq!(fallback.pq_id, "88");
 }

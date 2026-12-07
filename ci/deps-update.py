@@ -41,10 +41,9 @@ import datetime
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import shutil
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -53,6 +52,9 @@ import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'ci'))  # also when the workflow runs Python in isolated mode
+import deps  # noqa: E402
+
 MANIFEST = ROOT / 'ci/dependencies.json'
 NOTICES = ROOT / 'THIRD-PARTY-NOTICES.md'
 # The most an upstream source archive may unpack to (bytes) and how many members it may have.
@@ -327,6 +329,8 @@ def unpack_source(archive, tree):
         if len(members) > MAX_EXTRACT_MEMBERS or sum(m.size for m in members) > MAX_EXTRACT_BYTES:
             raise BumpError(Path(archive).name + ' unpacks to more than ' + str(MAX_EXTRACT_BYTES >> 20) +
                             ' MiB or ' + str(MAX_EXTRACT_MEMBERS) + ' members; refusing')
+        if any(part.casefold() == '.git' for member in members for part in PurePosixPath(member.name).parts):
+            raise BumpError(Path(archive).name + ' contains embedded Git metadata; refusing')
         tar.extractall(tree, members=members, filter='data')  # an upstream tarball, into a throwaway directory
 
 
@@ -342,7 +346,8 @@ def check_patches(dep, root=ROOT):
     patches = dep.get('patches', [])
     if not patches or 'archive' not in dep:
         return []
-    if shutil.which('git') is None:
+    git = shutil.which('git')
+    if git is None:
         raise BumpError('git is required to check the ' + dep['id'] + ' patches')
     notes = []
     with tempfile.TemporaryDirectory() as scratch:
@@ -350,20 +355,17 @@ def check_patches(dep, root=ROOT):
         tree = Path(scratch) / 'src'
         require_data_filter()  # before anything is downloaded
         download_to(dep['url'], archive)
+        if deps.digest(archive) != dep['sha256']:
+            raise BumpError(archive.name + ' does not match the proposed SHA-256; refusing')
         unpack_source(archive, tree)
         tops = [p for p in tree.iterdir()]
         source = tops[0] if len(tops) == 1 and tops[0].is_dir() else tree
-        # `source` is outside any repository; the ceiling keeps git from discovering one anyway.
-        env = {k: v for k, v in os.environ.items() if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}
-        env['GIT_CEILING_DIRECTORIES'] = str(source.parent)
         for patch in patches:
             path = (root / patch['path']).resolve()
-            for extra in (['--check'], []):
-                result = subprocess.run(['git', 'apply', *extra, str(path)], cwd=source, env=env,
-                                        capture_output=True, text=True)
-                if result.returncode != 0:
-                    raise PatchError(patch['path'] + ' no longer applies to ' + dep['id'] + ' ' + dep['version'] +
-                                     ':\n' + (result.stdout + result.stderr).strip())
+            result = deps.apply_source_patch(git, source, path)
+            if result.returncode != 0:
+                raise PatchError(patch['path'] + ' no longer applies to ' + dep['id'] + ' ' + dep['version'] +
+                                 ':\n' + (result.stdout + result.stderr).strip())
             for relative in sorted(patch.get('result', {})):
                 target = source / relative
                 if not target.is_file():

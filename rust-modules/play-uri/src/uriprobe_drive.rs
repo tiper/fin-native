@@ -46,6 +46,8 @@ pub struct DriverConfig<A: Copy> {
     pub kind: Kind,
     pub url: String,
     pub app_id: String,
+    /// Live URL authorization, evaluated when a Load is sent.
+    pub authorize_url: fn(&str) -> bool,
     /// The set's firmware, read by the caller from the platform (the machine reads no global).
     pub firmware: Firmware,
     pub transport: &'static dyn UriMedia,
@@ -66,6 +68,7 @@ pub struct UriSession<A: Copy> {
     /// out the moment the session ends.
     url: String,
     app_id: String,
+    authorize_url: fn(&str) -> bool,
     /// The route-start attempt this session stands in for; the machine settles it exactly once.
     attempt: A,
     sink: &'static dyn DisplaySink,
@@ -87,7 +90,7 @@ impl<A: Copy> UriSession<A> {
     /// Create the exported window for the variants which use one, build the machine and take its
     /// first step (`Start`: the `armed` line and the first registration).
     pub fn open(input: DriverConfig<A>, mt: &MainThread) -> UriSession<A> {
-        let DriverConfig { attempt, variant, bps, kind, url, app_id, firmware, transport, sink, log, plane, release_allowance_ms } = input;
+        let DriverConfig { attempt, variant, bps, kind, url, app_id, authorize_url, firmware, transport, sink, log, plane, release_allowance_ms } = input;
         let clock = Instant::now();
         let mut window_id = None;
         let mut created = false;
@@ -116,6 +119,7 @@ impl<A: Copy> UriSession<A> {
             transport,
             url,
             app_id,
+            authorize_url,
             attempt,
             sink,
             log,
@@ -232,14 +236,14 @@ impl<A: Copy> UriSession<A> {
             for effect in effects {
                 match effect {
                     LifeFx::Open { .. } => {
-                        events.push_back(super::session_io::transport_answer(&effect, self.transport, &self.url, &self.app_id).expect("open answer"));
+                        events.push_back(super::session_io::transport_answer(&effect, self.transport, &self.url, &self.app_id, self.authorize_url).expect("open answer"));
                     }
                     LifeFx::Call { request, ref call, .. } => {
                         self.inbox.push_back(UriEvent::Dispatched { method: super::uri_protocol::Method::of(call.method()), kind: match &call { UriCall::SelectTrack {kind,..} => Some(*kind), _ => None }, request });
-                        events.push_back(super::session_io::transport_answer(&effect, self.transport, &self.url, &self.app_id).expect("call answer"));
+                        events.push_back(super::session_io::transport_answer(&effect, self.transport, &self.url, &self.app_id, self.authorize_url).expect("call answer"));
                     }
                     LifeFx::Close { .. } => {
-                        events.push_back(super::session_io::transport_answer(&effect, self.transport, &self.url, &self.app_id).expect("close answer"));
+                        events.push_back(super::session_io::transport_answer(&effect, self.transport, &self.url, &self.app_id, self.authorize_url).expect("close answer"));
                     }
                     LifeFx::Deliver { method, ok, mut message } => {
                         if ok && message.accepted() != Some(false) {
@@ -493,7 +497,7 @@ mod tests {
             *transport.refuse_open.lock().unwrap() = refuse_open.map(str::to_owned);
             let session = UriSession::open(DriverConfig {
                 attempt, variant, bps, kind: Kind::Direct, url: URL.to_owned(),
-                app_id: "com.example.plxnative".to_owned(), firmware: Firmware::default(), transport, sink: &NO_SINK,
+                app_id: "com.example.plxnative".to_owned(), authorize_url: |_| true, firmware: Firmware::default(), transport, sink: &NO_SINK,
                 log: plx_base::eventlog::log, plane: no_acb(), release_allowance_ms: 10_000,
             }, &mt);
             Rig { mt, transport, attempt, status: Status::Pending, session: Some(session), now: 0 }

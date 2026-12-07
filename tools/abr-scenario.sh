@@ -44,9 +44,6 @@ LEGS="${3:?legs, e.g. \"0:pass 40:rate:2500\"}"
 RUN_SECS="${RUN_SECS:-180}"
 
 PROXY_PORT="${PROXY_PORT:-32499}"
-DIR="/tmp/abr-sim-$NAME"
-LOG="$DIR/plxnative-events.log"
-MODEFILE="/tmp/netcond-$NAME.mode"
 # Ask the Makefile where it put the binary rather than restating the path: `SIM_TDIR` is
 # overridable (agents running several simulators keep separate target dirs) and a literal copy
 # here would silently test a stale build from another lane.
@@ -87,18 +84,48 @@ for leg in $LEGS; do
   printf '     t=%-4s %s\n' "${leg%%:*}s" "$(resolve_leg "${leg#*:}")"
 done
 
+# Keep the proxy files and simulator token in one private directory per run.
+_tmp="${TMPDIR:-/tmp}"
+_tmp="${_tmp%/}"
+DIR="$(mktemp -d "$_tmp/abr-sim.XXXXXX")" || exit 1
+LOG="$DIR/plxnative-events.log"
+MODEFILE="$DIR/netcond.mode"
+PROXY_LOG="$DIR/netcond.log"
+NETCOND_PID=""
+SIM_PID=""
+
+# **A bare `wait` here HANGS the whole matrix**, and it did: the simulator is an SDL application
+# and under `nohup` there is no controlling terminal, so a plain TERM does not always end it — the
+# scenario then sat in `wait` forever with its legs already applied and its verdict never printed,
+# which reads exactly like a slow run. Escalate instead: TERM, a bounded grace, then KILL, and
+# never block on a process that has already been sent both.
+cleanup() {
+  if [ -n "$SIM_PID" ]; then kill "$SIM_PID" 2>/dev/null || true; fi
+  if [ -n "$NETCOND_PID" ]; then kill "$NETCOND_PID" 2>/dev/null || true; fi
+  local waited=0
+  while [ -n "$SIM_PID" ] && [ $waited -lt 20 ] && kill -0 "$SIM_PID" 2>/dev/null; do
+    sleep 0.25; waited=$((waited+1))
+  done
+  if [ -n "$SIM_PID" ]; then kill -9 "$SIM_PID" 2>/dev/null || true; fi
+  if [ -n "$NETCOND_PID" ]; then kill -9 "$NETCOND_PID" 2>/dev/null || true; fi
+  if [ -n "$SIM_PID" ]; then wait "$SIM_PID" 2>/dev/null || true; fi
+  if [ -n "$NETCOND_PID" ]; then wait "$NETCOND_PID" 2>/dev/null || true; fi
+  rm -f "$DIR/plxnative-token"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # ---- netcond, on loopback -----------------------------------------------------
-rm -f "$MODEFILE"; echo pass > "$MODEFILE"
 python3 -u tools/netcond.py --bind 127.0.0.1 --listen "$PROXY_PORT" \
     --target "127.0.0.1:$PMS_PORT" --control "$MODEFILE" \
-    > "/tmp/netcond-$NAME.log" 2>&1 &
+    > "$PROXY_LOG" 2>&1 &
 NETCOND_PID=$!
 sleep 1
-kill -0 "$NETCOND_PID" 2>/dev/null || { echo "netcond died:"; tail -5 "/tmp/netcond-$NAME.log"; exit 1; }
+kill -0 "$NETCOND_PID" 2>/dev/null || { echo "netcond died:"; tail -5 "$PROXY_LOG"; exit 1; }
 
 # ---- the instance root --------------------------------------------------------
-rm -rf "$DIR"; mkdir -p "$DIR"
-printf '%s' "$TOKEN" > "$DIR/plxnative-token"
+(umask 077; printf '%s' "$TOKEN" > "$DIR/plxnative-token")
 : > "$DIR/plxnative-clocksink"   # accept AUs, discard them, advance a real-time clock
 : > "$DIR/plxnative-noidle"      # the present gate would otherwise stall a settled screen
 : > "$DIR/plxnative-detailplay"  # press Play once the detail page has landed
@@ -112,21 +139,6 @@ printf '%s' "$RK" > "$DIR/plxnative-detail"
 # first step fires ~12 s after the player route is entered, so `gap=` is how you put a seek AFTER a
 # commit rather than before.
 [ -n "${AUTOSEEK:-}" ] && printf '%s' "$AUTOSEEK" > "$DIR/plxnative-autoseek"
-
-# **A bare `wait` here HANGS the whole matrix**, and it did: the simulator is an SDL application
-# and under `nohup` there is no controlling terminal, so a plain TERM does not always end it — the
-# scenario then sat in `wait` forever with its legs already applied and its verdict never printed,
-# which reads exactly like a slow run. Escalate instead: TERM, a bounded grace, then KILL, and
-# never block on a process that has already been sent both.
-cleanup() {
-  kill "$SIM_PID" "$NETCOND_PID" 2>/dev/null
-  local waited=0
-  while [ $waited -lt 20 ] && kill -0 "$SIM_PID" 2>/dev/null; do sleep 0.25; waited=$((waited+1)); done
-  kill -9 "$SIM_PID" "$NETCOND_PID" 2>/dev/null
-  wait "$SIM_PID" 2>/dev/null || true
-  wait "$NETCOND_PID" 2>/dev/null || true
-}
-trap cleanup EXIT INT TERM
 
 PLXNATIVE_RUNTIME_DIR="$DIR" PLXNATIVE_APP_DIR="$REPO/pkg" PLXNATIVE_WIN=640x360 \
   "$SIM_BIN" 127.0.0.1 "$PROXY_PORT" > "$DIR/sim.stdout" 2>&1 &

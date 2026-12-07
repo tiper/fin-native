@@ -282,7 +282,7 @@ fn reads_do_not_refresh_fetch_time_and_recency_survives_reopen() {
     }
     assert!(cache.read_at(0, &poster(0)).unwrap().stale);
     assert_eq!(
-        read_file(&dir.0.join(&poster(0).name), false).unwrap().1,
+        read_file(&open_dir(&dir.0, None).unwrap(), &poster(0).name, false).unwrap().1,
         old
     );
     let touched = fs::metadata(dir.0.join(&poster(0).name))
@@ -367,7 +367,7 @@ fn legacy_avatar_migrates_without_resetting_refresh_clock() {
     assert!(hit.stale);
     assert!(!legacy.exists());
     assert!(dir.0.join(&key.name).exists());
-    assert_eq!(read_file(&dir.0.join(&key.name), false).unwrap().1, 100);
+    assert_eq!(read_file(&open_dir(&dir.0, None).unwrap(), &key.name, false).unwrap().1, 100);
     assert_eq!(cache.stats().entries, 1);
 }
 
@@ -473,7 +473,7 @@ fn the_byte_ceiling_takes_at_most_half_of_what_the_filesystem_can_spare() {
 #[test]
 fn a_test_directory_reports_its_free_space() {
     let dir = TestDir::new();
-    assert!(free_bytes(&dir.0).is_some_and(|b| b > 0));
+    assert!(free_bytes(&open_dir(&dir.0, None).unwrap()).is_some_and(|b| b > 0));
 }
 
 /// `/media/developer/temp` is mode 777, so a cache directory made there with the default mode
@@ -484,7 +484,7 @@ fn a_private_root_is_created_for_its_owner_alone() {
     let dir = TestDir::new();
     fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o777)).unwrap();
     let root = dir.0.join("imgcache");
-    assert!(probe_dir(&root, true));
+    assert!(probe_dir(&root, true).is_some());
     assert_eq!(fs::metadata(&root).unwrap().mode() & 0o7777, 0o700);
 }
 
@@ -496,18 +496,18 @@ fn a_looser_private_root_we_own_is_tightened_and_a_foreign_or_linked_one_is_refu
     let ours = dir.0.join("ours");
     fs::create_dir(&ours).unwrap();
     fs::set_permissions(&ours, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(probe_dir(&ours, true));
+    assert!(probe_dir(&ours, true).is_some());
     assert_eq!(mode(&ours), 0o700);
     // Not ours: left as found, and not used.
     let theirs = dir.0.join("theirs");
     fs::create_dir(&theirs).unwrap();
     fs::set_permissions(&theirs, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(!private_dir(&theirs, unsafe { libc::geteuid() } + 1));
+    assert!(open_dir(&theirs, Some(unsafe { libc::geteuid() } + 1)).is_none());
     assert_eq!(mode(&theirs), 0o755);
     // A link planted at the name must not carry the chmod, or the cache, to its target.
     let link = dir.0.join("link");
     symlink(&theirs, &link).unwrap();
-    assert!(!probe_dir(&link, true));
+    assert!(probe_dir(&link, true).is_none());
     assert_eq!(mode(&theirs), 0o755);
 }
 
@@ -516,7 +516,7 @@ fn a_root_that_is_not_private_keeps_the_mode_it_has() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let dir = TestDir::new();
     fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(probe_dir(&dir.0, false));
+    assert!(probe_dir(&dir.0, false).is_some());
     assert_eq!(fs::metadata(&dir.0).unwrap().mode() & 0o7777, 0o755);
 }
 
@@ -533,4 +533,37 @@ fn public_content_images_survive_reopen_and_share_lru_byte_accounting() {
     assert!(reopened.write_at(0,&c,b"third"));
     assert!(reopened.read_at(0,&b).is_none());assert!(reopened.read_at(0,&a).is_some());
     assert_eq!(reopened.stats().eviction,1);assert_eq!(reopened.stats().entries,2);
+}
+
+#[test]
+fn artwork_files_have_no_group_or_other_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TestDir::new();
+    let cache = dir.cache(10, MAX_BYTES);
+    let key = poster(0);
+    assert!(cache.write_at(0, &key, b"fixture"));
+    let mode = fs::metadata(dir.0.join(&key.name)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0);
+}
+
+#[test]
+fn an_open_cache_keeps_using_its_directory_after_a_rename() {
+    let dir = TestDir::new();
+    let root = dir.0.join("cache");
+    let moved = dir.0.join("renamed");
+    let cache = Cache::new(vec![root.clone()], Limits { entries: 1, bytes: MAX_BYTES });
+    let first = poster(0);
+    let second = poster(1);
+
+    assert!(cache.write_at(0, &first, b"first"));
+    fs::rename(&root, &moved).unwrap();
+    assert_eq!(cache.read_at(0, &first).unwrap().bytes, b"first");
+    assert!(cache.write_at(0, &second, b"second"));
+    assert!(!moved.join(&first.name).exists());
+    assert!(moved.join(&second.name).is_file());
+    assert!(!root.exists());
+
+    cache.clear();
+    assert!(!moved.join(&second.name).exists());
 }

@@ -569,6 +569,10 @@ pub struct PlayerAdapter {
     abr_inbox: Option<(crate::route::RouteStartAttempt, crate::adaptive::AbrInbox)>,
     /// Backend-independent periodic reporting resource for the current physical attempt.
     timeline: Option<timeline::TimelineRunner>,
+    /// Preserves an armed urgent timeline wakeup across `Teardown::Reload` (reload-based seeks).
+    timeline_urgent_carry: bool,
+    /// True after a URI `SeekLanded { position: None }` until fresh `Observation::Position` arrives.
+    uri_seek_awaiting_position: Option<AttemptId>,
     repair: Option<(u64, std::sync::mpsc::Receiver<Result<(), plx_os::tv::native_video::Failure>>)>,
     release: super::release::NativeRelease,
     /// Effects produced by an addressed URI release while the backend poll has no session
@@ -652,6 +656,8 @@ impl PlayerAdapter {
             feed_attempt: None,
             abr_inbox: None,
             timeline: None,
+            timeline_urgent_carry: false,
+            uri_seek_awaiting_position: None,
             repair: None,
             release: super::release::NativeRelease::new(),
             release_fx: Vec::new(),
@@ -1089,12 +1095,14 @@ impl PlayerAdapter {
                 | plx_playback_contract::Fx::CommandRefused { .. })) {
             return Some(false);
         }
+        self.uri_seek_awaiting_position = None;
         let mut facts = *ps.attempt_view().facts();
         facts.ended = Some(false);
         facts.seek_pending_ns = Some(target_ns.max(0));
         facts.seek_display_ns = Some(target_ns.max(0));
         facts.status = Some(plx_playback_contract::readout::PlaybackState::Seeking);
         let _ = ps.ingest_attempt_facts(route_attempt, super::attempt_view::Backend::Uri, facts);
+        self.nudge_timeline_after_seek();
         Some(true)
     }
 
@@ -1395,6 +1403,7 @@ impl PlayerAdapter {
         self.pending_uri_subtitle = None;
         self.refused_uri_audio = None;
         self.refused_uri_subtitle = None;
+        self.uri_seek_awaiting_position = None;
         self.clear_uri_captions();
     }
 
@@ -1574,11 +1583,14 @@ impl PlayerAdapter {
                         route.contract_id() == attempt) {
                         let mut facts = *ps.attempt_view().facts();
                         facts.seek_pending_ns = None;
-                        facts.seek_display_ns = None;
                         if let Some(position) = position {
+                            self.uri_seek_awaiting_position = None;
+                            facts.seek_display_ns = None;
                             facts.position_ns = position.value.as_millis()
                                 .checked_mul(1_000_000)
                                 .and_then(|ns| i64::try_from(ns).ok());
+                        } else {
+                            self.uri_seek_awaiting_position = Some(attempt);
                         }
                         facts.status = Some(match self.backend.snapshot().playback.map(|p| p.value) {
                             Some(Playback::Playing) => plx_playback_contract::readout::PlaybackState::Playing,
@@ -1595,6 +1607,7 @@ impl PlayerAdapter {
                 } => {
                     if let Some(route_attempt) = self.uri_route_attempt.filter(|route|
                         route.contract_id() == attempt) {
+                        self.uri_seek_awaiting_position = None;
                         let mut facts = *ps.attempt_view().facts();
                         facts.seek_pending_ns = None;
                         facts.seek_display_ns = None;
@@ -1710,11 +1723,16 @@ impl PlayerAdapter {
                             // Replacement did not run the full stop ritual. Retire this exact
                             // reporter before the release queue starts another backend; its
                             // mailbox stop is sticky and dropping the handle does not join here.
-                            let _ = self.stop_timeline(route_attempt);
+                            // Guard on `self.timeline.is_some()` so an earlier `stop_timeline_for(..., true)`
+                            // from a reload teardown does not lose `timeline_urgent_carry`.
+                            if self.timeline.is_some() {
+                                let _ = self.stop_timeline(route_attempt);
+                            }
                         }
                         self.uri_route_attempt = None;
                         self.uri_offer_id = None;
                         self.uri_stop_requested = false;
+                        self.uri_seek_awaiting_position = None;
                         self.pending_uri_audio = None;
                         self.pending_uri_subtitle = None;
                         self.refused_uri_audio = None;
@@ -1746,26 +1764,44 @@ impl PlayerAdapter {
         result
     }
 
-    /// The existing attempt-bound reporter consumes normalized URI clocks too. Missing native
-    /// position or a non-playing state clears its mailbox, so it cannot repeat an old playhead.
-    fn publish_uri_timeline(&self, ps: &crate::route::PlaybackSession) {
-        if ps.attempt_view().backend() != Some(super::attempt_view::Backend::Uri) { return; }
-        let Some(attempt) = ps.attempt_view().attempt() else { return; };
+    fn uri_timeline_snapshot(
+        &self,
+        ps: &crate::route::PlaybackSession,
+        attempt: crate::route::RouteStartAttempt,
+    ) -> Option<timeline::TimelineSnapshot> {
         let facts = ps.attempt_view().facts();
-        let snapshot = match (facts.position_ns, facts.duration_ns, facts.status) {
+        if self.uri_seek_awaiting_position == Some(attempt.contract_id()) {
+            return match (facts.seek_display_ns, facts.duration_ns, facts.status) {
+                (
+                    Some(target),
+                    Some(duration),
+                    Some(plx_playback_contract::readout::PlaybackState::Paused),
+                ) => timeline::TimelineSnapshot::from_content_ns(target, duration, true),
+                _ => None,
+            };
+        }
+        match (facts.position_ns, facts.duration_ns, facts.status) {
             (Some(position), Some(duration), Some(status)) if matches!(status,
                 plx_playback_contract::readout::PlaybackState::Playing
                 | plx_playback_contract::readout::PlaybackState::Paused) =>
                 timeline::TimelineSnapshot::from_content_ns(position, duration,
                     status == plx_playback_contract::readout::PlaybackState::Paused),
             _ => None,
-        };
+        }
+    }
+
+    /// The existing attempt-bound reporter consumes normalized URI clocks too. Missing native
+    /// position or a non-playing state clears its mailbox, so it cannot repeat an old playhead.
+    fn publish_uri_timeline(&self, ps: &crate::route::PlaybackSession) {
+        if ps.attempt_view().backend() != Some(super::attempt_view::Backend::Uri) { return; }
+        let Some(attempt) = ps.attempt_view().attempt() else { return; };
+        let snapshot = self.uri_timeline_snapshot(ps, attempt);
         self.publish_timeline(attempt, snapshot);
     }
 
     /// Map only addressed URI reports into the session's sparse readout. Playing and clock
     /// remain service reports; neither claims panel presentation or a Feed TX start flag.
-    fn publish_uri_observation(&self, ps: &mut crate::route::PlaybackSession,
+    fn publish_uri_observation(&mut self, ps: &mut crate::route::PlaybackSession,
         attempt: AttemptId, observation: plx_playback_contract::Observation) {
         let Some(route_attempt) = self.uri_route_attempt.filter(|route|
             route.contract_id() == attempt) else { return; };
@@ -1794,6 +1830,15 @@ impl PlayerAdapter {
                 if let Some(ns) = i64::try_from(observed.value.as_millis()).ok()
                     .and_then(|ms| ms.checked_mul(1_000_000)) {
                     facts.position_ns = Some(ns);
+                    if self.uri_seek_awaiting_position == Some(attempt)
+                        || (facts.seek_pending_ns.is_none()
+                            && facts.playing_observed == Some(true))
+                    {
+                        if self.uri_seek_awaiting_position == Some(attempt) {
+                            self.uri_seek_awaiting_position = None;
+                        }
+                        facts.seek_display_ns = None;
+                    }
                 }
             }
             plx_playback_contract::Observation::Failed(failure) => {
@@ -2074,6 +2119,10 @@ impl PlayerAdapter {
     /// `common`.
     pub(super) fn reset_session(&mut self, scope: plx_playback_contract::feed::ResetScope,
         common: &mut dyn FnMut()) {
+        if scope == plx_playback_contract::feed::ResetScope::Stop {
+            self.timeline_urgent_carry = false;
+            self.uri_seek_awaiting_position = None;
+        }
         match self.physical.feed() {
             Some(feed) => feed.reset(scope, common),
             None => common(),
@@ -2314,8 +2363,14 @@ impl PlayerAdapter {
         attempt: crate::route::RouteStartAttempt) {
         debug_assert!(self.timeline.is_none(), "one reporter per player adapter");
         if self.timeline.is_some() { return; }
+        let carry_urgent = std::mem::take(&mut self.timeline_urgent_carry);
         if let Some(lease) = crate::route::begin_timeline_reporting(ps) {
             self.timeline = timeline::TimelineRunner::start(attempt, lease);
+            if carry_urgent {
+                if let Some(runner) = self.timeline.as_ref() {
+                    runner.nudge_after_seek();
+                }
+            }
         }
     }
 
@@ -2324,13 +2379,41 @@ impl PlayerAdapter {
         if let Some(runner) = self.timeline.as_ref() { runner.publish(attempt, snapshot); }
     }
 
+    #[allow(dead_code)]
+    pub fn nudge_timeline(&self) {
+        if let Some(runner) = self.timeline.as_ref() { runner.nudge_active(); }
+    }
+
+    pub fn nudge_timeline_after_seek(&mut self) {
+        if let Some(runner) = self.timeline.as_ref() {
+            runner.nudge_after_seek();
+        } else {
+            self.timeline_urgent_carry = true;
+        }
+    }
+
     /// Stop and detach without joining on the main thread. Real stop passes this handle to
-    /// route::scrobble_stop; reload simply drops it after the stop signal became sticky.
+    /// route::scrobble_stop; reload keeps any pending urgent wakeup for the replacement runner.
     pub(super) fn stop_timeline(&mut self, attempt: crate::route::RouteStartAttempt)
         -> Option<std::thread::JoinHandle<()>> {
-        let runner = self.timeline.take()?;
+        self.stop_timeline_for(attempt, false)
+    }
+
+    pub(super) fn stop_timeline_for(
+        &mut self,
+        attempt: crate::route::RouteStartAttempt,
+        for_reload: bool,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        let Some(runner) = self.timeline.take() else {
+            if !for_reload {
+                self.timeline_urgent_carry = false;
+            }
+            return None;
+        };
         debug_assert_eq!(runner.attempt(), attempt, "reporter must belong to the Engine being torn down");
-        Some(runner.stop())
+        let (handle, urgent) = runner.stop();
+        self.timeline_urgent_carry = for_reload && (self.timeline_urgent_carry || urgent);
+        Some(handle)
     }
 
     /// Install the freshly-built session. Overwriting a live slot would DROP an Engine whose
@@ -2668,6 +2751,327 @@ mod uri_stop_refusal_tests {
         crate::player::stop_playback(&mut ps, &mut adapter);
         assert_ne!(crate::player::ended(&ps), Some(true),
             "the finished URI play's end of stream outlived its stop: the next play's page would exit at once");
+    }
+
+    #[test]
+    fn uri_seek_landed_without_position_waits_for_fresh_position_before_clearing_gate() {
+        let _serial = plx_base::testlock::serial();
+        let caps = Capabilities { progressive_uri: true, hls_uri: false, packet_feed: false,
+            pause: true, seek: true, audio_track: false, subtitle_track: false,
+            audio_off: false, subtitle_off: false };
+        let mut adapter = PlayerAdapter::new_fed(unsafe { MainThread::assume() });
+        let (driver, handle) = plx_playback_contract::test_support::FakeUriDriver::new(caps);
+        assert!(adapter.install_uri_driver(Box::new(driver)).is_ok());
+
+        let route = crate::route::RouteStartAttempt::fixture();
+        let attempt = route.contract_id();
+        adapter.bind_uri_attempt(route, crate::route::backend_policy::OfferId::URI_ORIGINAL);
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        ps.begin_attempt_view(route, super::super::attempt_view::Backend::Uri);
+        let _ = ps.ingest_attempt_facts(route, super::super::attempt_view::Backend::Uri,
+            super::super::attempt_view::AttemptFacts {
+                position_ns: Some(60_000_000_000),
+                duration_ns: Some(600_000_000_000),
+                ..Default::default()
+            });
+
+        handle.queue([
+            DriverEvent::Observation {
+                attempt,
+                observation: Observation::Playback(Observed {
+                    value: Playback::ReadyAwaitPlay,
+                    from: EvidenceSource::BackendReport,
+                }),
+            },
+            DriverEvent::Observation {
+                attempt,
+                observation: Observation::Playback(Observed {
+                    value: Playback::Playing,
+                    from: EvidenceSource::BackendReport,
+                }),
+            },
+        ]);
+        let at = adapter.backend_tick();
+        let _ = adapter.backend_send_at(&mut ps, Intent::Start {
+            backend: BackendKind::Uri,
+            attempt,
+            source: SourceKey::new(1),
+            requirements: Requirements {
+                source: SourceKind::ProgressiveUri,
+                video: Fidelity::Exact,
+                audio: Fidelity::Exact,
+                audio_track: TrackChoice::Unspecified,
+                subtitle_track: TrackChoice::Unspecified,
+            },
+            initial: InitialPlayback { position: None, paused: false },
+        }, crate::player::attempt_metrics::Origin::Fresh, at);
+        let at = adapter.backend_tick();
+        let _ = adapter.backend_poll_session_at(&mut ps, at);
+
+        // Playing SeekLanded without position: retains seek_display_ns and prior position_ns,
+        // clears timeline mailbox until Observation::Position, and reports target in readouts.
+        assert_eq!(adapter.seek_uri(&mut ps, 300_000_000_000), Some(true));
+        let seek_cmd = handle.dispatched().into_iter().rev()
+            .find_map(|(_, cid, op)| matches!(op, Operation::Seek(_)).then_some(cid))
+            .expect("dispatched Seek command");
+        handle.queue([DriverEvent::SeekLanded { attempt, command: seek_cmd, position: None }]);
+        let at = adapter.backend_tick();
+        let poll1 = adapter.backend_poll_session_at(&mut ps, at);
+        assert!(poll1.playback.iter().any(|fx| matches!(
+            fx,
+            plx_playback_contract::Fx::AcceptedSeekLanded { position: None, .. }
+        )));
+        assert_eq!(adapter.uri_seek_awaiting_position, Some(attempt));
+        assert_eq!(ps.attempt_view().facts().position_ns, Some(60_000_000_000));
+        assert_eq!(ps.attempt_view().facts().seek_display_ns, Some(300_000_000_000));
+        assert!(
+            adapter.uri_timeline_snapshot(&ps, route).is_none(),
+            "Playing SeekLanded without position must clear timeline mailbox until Observation::Position"
+        );
+        let playing_readout = crate::route::external_player_readout(&ps);
+        assert_eq!(playing_readout.state, crate::route::ExternalPlaybackState::Playing);
+        assert_eq!(playing_readout.time_ms, 300_000);
+        assert_eq!(super::super::intended_pos_known_ns(&ps), Some(300_000_000_000));
+
+        handle.queue([DriverEvent::Observation {
+            attempt,
+            observation: Observation::Position(Observed {
+                value: plx_playback_contract::ContentTime::from_millis(300_500),
+                from: EvidenceSource::BackendReport,
+            }),
+        }]);
+        let at = adapter.backend_tick();
+        let _ = adapter.backend_poll_session_at(&mut ps, at);
+        assert_eq!(adapter.uri_seek_awaiting_position, None);
+        assert_eq!(ps.attempt_view().facts().seek_display_ns, None);
+        assert_eq!(ps.attempt_view().facts().position_ns, Some(300_500_000_000));
+        let live_snap = adapter.uri_timeline_snapshot(&ps, route).expect("live clock timeline");
+        assert!(live_snap.state == plx_plex::plex::TimelineState::Playing);
+        assert_eq!((live_snap.time_ms, live_snap.duration_ms), (300_500, 600_000));
+        assert_eq!(crate::route::external_player_readout(&ps).time_ms, 300_500);
+        assert_eq!(super::super::intended_pos_known_ns(&ps), Some(300_500_000_000));
+
+        // Paused SeekLanded without position: publishes Paused snapshot at seek_display_ns while
+        // keeping uri_seek_awaiting_position armed, then resumes cleanly via Playing -> Position.
+        assert_eq!(adapter.backend_transport_control(&mut ps, true), Some(true));
+        handle.queue([DriverEvent::Observation {
+            attempt,
+            observation: Observation::Playback(Observed {
+                value: Playback::Paused,
+                from: EvidenceSource::BackendReport,
+            }),
+        }]);
+        let at = adapter.backend_tick();
+        let _ = adapter.backend_poll_session_at(&mut ps, at);
+
+        assert_eq!(adapter.seek_uri(&mut ps, 420_000_000_000), Some(true));
+        let seek_cmd2 = handle.dispatched().into_iter().rev()
+            .find_map(|(_, cid, op)| matches!(op, Operation::Seek(_)).then_some(cid))
+            .expect("second Seek command");
+        handle.queue([DriverEvent::SeekLanded { attempt, command: seek_cmd2, position: None }]);
+        let at = adapter.backend_tick();
+        let _ = adapter.backend_poll_session_at(&mut ps, at);
+        assert_eq!(adapter.uri_seek_awaiting_position, Some(attempt));
+        assert_eq!(ps.attempt_view().facts().position_ns, Some(300_500_000_000));
+        assert_eq!(ps.attempt_view().facts().seek_display_ns, Some(420_000_000_000));
+        let paused_snap = adapter.uri_timeline_snapshot(&ps, route)
+            .expect("paused SeekLanded without position publishes paused seek target");
+        assert!(paused_snap.state == plx_plex::plex::TimelineState::Paused);
+        assert_eq!((paused_snap.time_ms, paused_snap.duration_ms), (420_000, 600_000));
+        let paused_readout = crate::route::external_player_readout(&ps);
+        assert_eq!(paused_readout.state, crate::route::ExternalPlaybackState::Paused);
+        assert_eq!(paused_readout.time_ms, 420_000);
+        assert_eq!(super::super::intended_pos_known_ns(&ps), Some(420_000_000_000));
+
+        // Resuming after the paused seek keeps uri_seek_awaiting_position armed and clears the
+        // timeline mailbox until the first post-seek Observation::Position lands.
+        assert_eq!(adapter.backend_transport_control(&mut ps, false), Some(true));
+        handle.queue([DriverEvent::Observation {
+            attempt,
+            observation: Observation::Playback(Observed {
+                value: Playback::Playing,
+                from: EvidenceSource::BackendReport,
+            }),
+        }]);
+        let at = adapter.backend_tick();
+        let _ = adapter.backend_poll_session_at(&mut ps, at);
+        assert_eq!(adapter.uri_seek_awaiting_position, Some(attempt));
+        assert_eq!(ps.attempt_view().facts().seek_display_ns, Some(420_000_000_000));
+        assert!(
+            adapter.uri_timeline_snapshot(&ps, route).is_none(),
+            "resume before post-seek Position must not publish stale 300.5s clock"
+        );
+        let resumed_readout = crate::route::external_player_readout(&ps);
+        assert_eq!(resumed_readout.state, crate::route::ExternalPlaybackState::Playing);
+        assert_eq!(resumed_readout.time_ms, 420_000);
+
+        handle.queue([DriverEvent::Observation {
+            attempt,
+            observation: Observation::Position(Observed {
+                value: plx_playback_contract::ContentTime::from_millis(420_500),
+                from: EvidenceSource::BackendReport,
+            }),
+        }]);
+        let at = adapter.backend_tick();
+        let _ = adapter.backend_poll_session_at(&mut ps, at);
+        assert_eq!(adapter.uri_seek_awaiting_position, None);
+        assert_eq!(ps.attempt_view().facts().seek_display_ns, None);
+        assert_eq!(ps.attempt_view().facts().position_ns, Some(420_500_000_000));
+        let resumed_live_snap = adapter.uri_timeline_snapshot(&ps, route)
+            .expect("live clock timeline after post-resume Position");
+        assert!(resumed_live_snap.state == plx_plex::plex::TimelineState::Playing);
+        assert_eq!((resumed_live_snap.time_ms, resumed_live_snap.duration_ms), (420_500, 600_000));
+
+        // SeekLanded with position clears both uri_seek_awaiting_position and seek_display_ns.
+        assert_eq!(adapter.seek_uri(&mut ps, 480_000_000_000), Some(true));
+        let seek_cmd3 = handle.dispatched().into_iter().rev()
+            .find_map(|(_, cid, op)| matches!(op, Operation::Seek(_)).then_some(cid))
+            .expect("third Seek command");
+        handle.queue([DriverEvent::SeekLanded {
+            attempt,
+            command: seek_cmd3,
+            position: Some(Observed {
+                value: plx_playback_contract::ContentTime::from_millis(480_000),
+                from: EvidenceSource::BackendReport,
+            }),
+        }]);
+        let at = adapter.backend_tick();
+        let _ = adapter.backend_poll_session_at(&mut ps, at);
+        assert_eq!(adapter.uri_seek_awaiting_position, None);
+        assert_eq!(ps.attempt_view().facts().seek_display_ns, None);
+        assert_eq!(ps.attempt_view().facts().position_ns, Some(480_000_000_000));
+    }
+
+    #[test]
+    fn uri_startup_resume_retains_seek_display_until_post_playing_position() {
+        let _serial = plx_base::testlock::serial();
+        let mut adapter = PlayerAdapter::new_fed(unsafe { MainThread::assume() });
+        let route = crate::route::RouteStartAttempt::fixture();
+        let attempt = route.contract_id();
+        adapter.bind_uri_attempt(route, crate::route::backend_policy::OfferId::URI_ORIGINAL);
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        ps.begin_attempt_view(route, super::super::attempt_view::Backend::Uri);
+        let _ = ps.ingest_attempt_facts(route, super::super::attempt_view::Backend::Uri,
+            super::super::attempt_view::AttemptFacts {
+                duration_ns: Some(600_000_000_000),
+                seek_display_ns: Some(120_000_000_000),
+                ..Default::default()
+            });
+
+        // Early Position before Playing keeps seek_display_ns.
+        adapter.publish_uri_observation(&mut ps, attempt, Observation::Position(Observed {
+            value: plx_playback_contract::ContentTime::from_millis(0),
+            from: EvidenceSource::BackendReport,
+        }));
+        assert_eq!(ps.attempt_view().facts().position_ns, Some(0));
+        assert_eq!(ps.attempt_view().facts().seek_display_ns, Some(120_000_000_000));
+        assert_eq!(super::super::intended_pos_known_ns(&ps), Some(120_000_000_000));
+
+        // Playing alone keeps seek_display_ns until the first post-Playing Position arrives.
+        adapter.publish_uri_observation(&mut ps, attempt, Observation::Playback(Observed {
+            value: Playback::Playing,
+            from: EvidenceSource::BackendReport,
+        }));
+        assert_eq!(ps.attempt_view().facts().seek_display_ns, Some(120_000_000_000));
+
+        adapter.publish_uri_observation(&mut ps, attempt, Observation::Position(Observed {
+            value: plx_playback_contract::ContentTime::from_millis(120_500),
+            from: EvidenceSource::BackendReport,
+        }));
+        assert_eq!(ps.attempt_view().facts().seek_display_ns, None);
+        assert_eq!(ps.attempt_view().facts().position_ns, Some(120_500_000_000));
+        assert_eq!(super::super::intended_pos_known_ns(&ps), Some(120_500_000_000));
+    }
+
+    #[test]
+    fn uri_release_outcome_after_reload_stop_preserves_timeline_urgent_carry() {
+        let _serial = plx_base::testlock::serial();
+        let caps = Capabilities { progressive_uri: true, hls_uri: false, packet_feed: false,
+            pause: true, seek: true, audio_track: false, subtitle_track: false,
+            audio_off: false, subtitle_off: false };
+        let mut adapter = PlayerAdapter::new_fed(unsafe { MainThread::assume() });
+        let (driver, handle) = plx_playback_contract::test_support::FakeUriDriver::new(caps);
+        assert!(adapter.install_uri_driver(Box::new(driver)).is_ok());
+
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        crate::route::reset_player_control_for_test(&ps);
+        crate::route::swap_cur_sid_for_test(&mut ps, plx_plex::plex::ServerId::from_raw(1));
+        crate::route::seed_queue_for_test(&mut ps, "42", Vec::new(), None);
+
+        let ticket = crate::route::begin_route_start().expect("route start ticket");
+        assert!(crate::route::prepare_route_start(ticket));
+        let route = crate::route::claim_route_start_attempt(ticket).expect("route attempt");
+        let attempt = route.contract_id();
+        ps.begin_attempt_view(route, super::super::attempt_view::Backend::Uri);
+        adapter.bind_uri_attempt(route, crate::route::backend_policy::OfferId::URI_ORIGINAL);
+
+        handle.queue([DriverEvent::Observation {
+            attempt,
+            observation: Observation::Playback(Observed {
+                value: Playback::ReadyAwaitPlay,
+                from: EvidenceSource::BackendReport,
+            }),
+        }]);
+        let at = adapter.backend_tick();
+        let _ = adapter.backend_send_at(&mut ps, Intent::Start {
+            backend: BackendKind::Uri,
+            attempt,
+            source: SourceKey::new(1),
+            requirements: Requirements {
+                source: SourceKind::ProgressiveUri,
+                video: Fidelity::Exact,
+                audio: Fidelity::Exact,
+                audio_track: TrackChoice::Unspecified,
+                subtitle_track: TrackChoice::Unspecified,
+            },
+            initial: InitialPlayback { position: None, paused: false },
+        }, crate::player::attempt_metrics::Origin::Fresh, at);
+        let at = adapter.backend_tick();
+        let _ = adapter.backend_poll_session_at(&mut ps, at);
+
+        adapter.start_timeline(&ps, route);
+        assert!(adapter.timeline.is_some());
+        adapter.nudge_timeline_after_seek();
+        let handle_th = adapter.stop_timeline_for(route, true);
+        assert!(adapter.timeline.is_none());
+        assert!(adapter.timeline_urgent_carry);
+        if let Some(th) = handle_th {
+            let _ = th.join();
+        }
+
+        // Complete the URI stop and receive ReleaseOutcome::Released while timeline is already None.
+        let at = adapter.backend_tick();
+        let _ = adapter.backend_send_at(&mut ps, Intent::Stop {
+            backend: BackendKind::Uri,
+            attempt,
+            reason: plx_playback_contract::StopReason::Replace,
+        }, crate::player::attempt_metrics::Origin::Fresh, at);
+        handle.queue([DriverEvent::Release { attempt, status: ReleaseStatus::Released }]);
+        let at = adapter.backend_tick();
+        let poll = adapter.backend_poll_session_at(&mut ps, at);
+        assert!(poll.playback.iter().any(|fx| matches!(
+            fx,
+            plx_playback_contract::Fx::ReleaseOutcome {
+                backend: BackendKind::Uri,
+                status: ReleaseStatus::Released,
+                ..
+            }
+        )));
+        assert!(
+            adapter.timeline_urgent_carry,
+            "ReleaseOutcome::Released after a reload stop must preserve timeline_urgent_carry"
+        );
+
+        // Explicit Stop and ResetScope::Stop still clear timeline_urgent_carry.
+        assert!(adapter.stop_timeline(route).is_none());
+        assert!(!adapter.timeline_urgent_carry);
+
+        adapter.nudge_timeline_after_seek();
+        assert!(adapter.timeline_urgent_carry);
+        adapter.reset_session(plx_playback_contract::feed::ResetScope::Stop, &mut || {});
+        assert!(!adapter.timeline_urgent_carry);
+
+        crate::route::reset_player_control_for_test(&ps);
     }
 }
 

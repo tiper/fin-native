@@ -181,8 +181,7 @@ fn adjacent_player_input_hash_and_overlay_use_retained_diagnostics() {
     plx_base::devtrig::with_private_triggers(|| {
         let original = INPUTS.with(|inputs| inputs.get());
         let ps = plx_media::route::idle_session_for_test();
-        let path = plx_base::devtrig::path("failtest");
-        std::fs::write(&path, "policy").unwrap();
+        plx_base::devtrig::write_test_file("failtest", "policy");
         let mut page = super::PlayerScreen::new(ENTRY, plx_appkit::player_hud::loaded::classic_for_test());
         let inputs = crate::registry::ScreenInputs::default();
         INPUTS.with(|current| current.set(Box::leak(Box::new(inputs))));
@@ -214,8 +213,7 @@ fn adjacent_captured_failure_drives_keys_clicks_hash_and_render_after_live_clear
     plx_base::devtrig::with_private_triggers(|| {
         let original = retained_inputs_fixture();
         let ps = plx_media::route::idle_session_for_test();
-        let path = plx_base::devtrig::path("failtest");
-        std::fs::write(&path, "policy").unwrap();
+        let path = plx_base::devtrig::write_test_file("failtest", "policy");
         let captured = presentation_fixture(ps);
         std::fs::remove_file(&path).unwrap();
         publish_presentation_fixture(captured.clone());

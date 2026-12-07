@@ -201,7 +201,9 @@ pub(super) fn halt_preview_now(
         // PreviewStart is declined below without Feed. An already marked preview still owns an
         // addressed attempt and must be retired through the common playback stop door.
         if plx_media::route::is_preview(ps) {
+            let prior = super::playback::snapshot_session_sids(ps);
             plx_media::player::stop_playback(ps, pa);
+            super::playback::retire_outgoing_ephemerals(prior, None);
         }
     }
 }
@@ -248,6 +250,8 @@ pub(super) fn request_play_intent(
     meta: &mut plx_data::stores::metadata::MetadataStore,
     play: &plx_screens::registry::PlayIntent,
 ) -> bool {
+    let prior_cur = plx_media::route::cur_sid(session);
+    let prior_req = plx_media::route::request_sid(session);
     match play {
         plx_screens::registry::PlayIntent::Item {
             sid, rk, part, vcodec, acodec, title, context, version, show_rk,
@@ -257,15 +261,34 @@ pub(super) fn request_play_intent(
                 show_rk,
             );
             if ok {
+                super::playback::retire_overwritten_request_ephemeral(
+                    prior_req,
+                    plx_media::route::item_sid(*sid),
+                    prior_cur,
+                );
                 note_extra_now_playing(meta, *sid, rk, context);
             }
             ok
         }
-        plx_screens::registry::PlayIntent::Movie { item, version } =>
-            plx_media::route::request_play_movie(session, meta, super::playback::start_caps(), item, &super::playback::movie_ctx(item), *version),
+        plx_screens::registry::PlayIntent::Movie { item, version } => {
+            let ok = plx_media::route::request_play_movie(session, meta, super::playback::start_caps(), item, &super::playback::movie_ctx(item), *version);
+            if ok {
+                super::playback::retire_overwritten_request_ephemeral(
+                    prior_req,
+                    plx_media::route::item_sid(item.sid),
+                    prior_cur,
+                );
+            }
+            ok
+        }
         plx_screens::registry::PlayIntent::Live { sid, dvr, channel, title } => {
             let ok = plx_media::route::request_live(session, meta, super::playback::start_caps(), *sid, dvr, channel, title);
             if ok {
+                super::playback::retire_overwritten_request_ephemeral(
+                    prior_req,
+                    plx_media::route::item_sid(*sid),
+                    prior_cur,
+                );
                 // The previous item's caption would otherwise label the channel for the whole tune.
                 meta.run(plx_data::stores::metadata::MetadataCmd::SetNowPlaying(None));
             }
@@ -322,7 +345,9 @@ pub(super) fn clear_engine_for_play(
         PlayClearance::Clear => true,
         PlayClearance::RetireOrphan => {
             log("play: stopping an off-route engine nothing owns before the new Load");
+            let prior = super::playback::snapshot_session_sids(ps);
             plx_media::player::stop_playback(ps, pa);
+            super::playback::retire_outgoing_ephemerals(prior, None);
             true
         }
     }

@@ -68,10 +68,21 @@ impl std::fmt::Debug for UriReply {
 }
 pub struct UriPoll { pub replies: Vec<UriReply>, pub close: CloseStatus }
 
+pub type CallGuard = Box<dyn FnOnce() -> bool + Send>;
+
+pub const CALL_REFUSED: &str = "insecure credential transport refused";
+
 pub trait UriMedia: Sync {
     fn open(&self, shape: Shape) -> Result<SessionId, String>;
     /// Success means queued, never that the bus sent it or the service accepted it.
     fn call(&self, session: SessionId, request: RequestId, method: &'static str, payload: &str) -> Result<(), String>;
+    /// A URL-bearing call needs a live authorization check. Implementations that queue work
+    /// must carry the guard to the sender and report a refusal as an addressed failed reply.
+    fn call_guarded(&self, session: SessionId, request: RequestId, method: &'static str,
+        payload: &str, authorize: CallGuard) -> Result<(), String> {
+        if !authorize() { return Err(CALL_REFUSED.to_owned()); }
+        self.call(session, request, method, payload)
+    }
     fn poll(&self, session: SessionId) -> Result<UriPoll, String>;
     fn close(&self, session: SessionId) -> Result<(), String>;
 }

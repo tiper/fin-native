@@ -105,7 +105,11 @@ hr() { printf '%s\n' "----------------------------------------------------------
 
 # ---- 0. is the TV even up? a sleeping TV mimics every failure ----------------
 echo "== triaging $APPID [$FLAVOR] on the TV"
-if ! tv true; then
+tv true; rc=$?
+if [ "$rc" -eq 78 ]; then
+  echo "the TV SSH host key is not verified — verify the TV host key and update known_hosts (see docs/building.md)." >&2
+  exit 78
+elif [ "$rc" -ne 0 ]; then
   echo "the TV is unreachable — wake it first (.agents/skills/wake-tv/wake-tv.sh)."
   echo "NOTE: a sleeping TV makes every log assertion fail as 'no line found'; that is"
   echo "      not a crash. Re-run whatever failed after waking before triaging."

@@ -201,7 +201,7 @@ fn start(gst_available: bool, trace_path: &std::path::Path) -> Status {
     }
     // Stop the previous capture before touching its file or installing logging callbacks.
     stop();
-    let file = plx_base::eventlog::open_log_append(trace_path).and_then(|file| {
+    let file = plx_base::eventlog::open_app_group_log_append(trace_path).and_then(|file| {
         file.set_len(0)?;
         Ok(file)
     });
@@ -466,7 +466,7 @@ fn export() -> SaveResult<()> {
 }
 fn export_at(trace_path: &std::path::Path, events_path: &std::path::Path, output_path: &std::path::Path) -> SaveResult<()> {
     let trace = save_step("open-trace", open_owned_log(trace_path))?;
-    let mut output = save_step("open-output", plx_base::eventlog::open_log_append(output_path))?;
+    let mut output = save_step("open-output", plx_base::eventlog::open_app_group_log_append(output_path))?;
     save_step("truncate-output", output.set_len(0))?;
     let events = open_owned_log(events_path)
         .ok()

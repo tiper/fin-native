@@ -18,6 +18,13 @@ Windows and needs no webOS NDK; run `tools/sim.ps1 setup` there.
 - The **pinned stable Rust toolchain** (`channel` in `rust-modules/rust-toolchain.toml`) with the `armv7-unknown-linux-gnueabi` rust-std and `clippy` (the lint gate). No nightly, no `rust-src`.
 - **CMake** — the normal build cross-compiles Sentry Native, and `ci/build-sentry-native.sh` stops
   with an explicit error without it.
+- OpenSSH, for the tools that connect to the TV. Before the first connection, obtain the
+  TV's SSH host public key through a trusted channel, such as a trusted console, and add it
+  to your OpenSSH known hosts file (normally `~/.ssh/known_hosts`) under the address used by
+  the tools. If you collect a candidate key with `ssh-keyscan`, compare its fingerprint with
+  one obtained independently from the TV before adding it. Unknown and changed keys are
+  refused. If the TV legitimately changes keys, verify the replacement before updating the
+  record.
 - `sshpass`, for the deploy/run targets that talk to a television. Optional if your ssh key is
   authorized on it: `tools/tv-ssh` tries the key first and falls back to the password only when the
   key is refused.

@@ -751,7 +751,7 @@ mod tests {
         let tiles: Vec<(String, String)> = next.home_users.iter().map(|u| (u.uuid.clone(), u.thumb.clone())).collect();
         assert_eq!(tiles, [("a1".to_owned(), String::new()), ("b2".to_owned(), "/Users/b2/Images/Primary?quality=90&tag=tag".to_owned())],
             "no avatar for the user on another server");
-        assert!(next.boot_shows_picker(false, false), "two users: the boot asks who is watching");
+        assert!(next.boot_shows_picker(false), "two users: the boot asks who is watching");
     }
 
     /// Signing in again as a saved user replaces its record where it was; a sign-in after a sign-out
@@ -769,7 +769,7 @@ mod tests {
         let mut fresh = session_on(SERVER, "c3", "tok-c");
         add_user(&mut fresh, &owner::CredentialPatch::of(&Saved::default()));
         assert_eq!(uuids(&fresh), ["c3"]);
-        assert!(!fresh.boot_shows_picker(false, false));
+        assert!(!fresh.boot_shows_picker(false));
     }
 
     /// The picker lists the saved users, the seated one included when it has no record yet.

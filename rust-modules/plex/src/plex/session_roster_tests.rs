@@ -9,16 +9,12 @@ use super::test_support::*;
 fn boot_shows_picker_table() {
     let multi_off = dialable_home(2, "u-0", false);
     assert!(
-        multi_off.boot_shows_picker(false, false),
-        "multi-user interactive still raises the picker when the switch is off"
+        multi_off.boot_shows_picker(false),
+        "multi-user boot raises the picker when the switch is off"
     );
     assert!(
-        !multi_off.boot_shows_picker(true, false),
-        "an automated boot still skips the picker"
-    );
-    assert!(
-        multi_off.boot_shows_picker(true, true),
-        "pickuser forces the picker even on an automated boot"
+        multi_off.boot_shows_picker(true),
+        "pickuser forces the picker"
     );
 
     let multi_on = dialable_home(2, "u-0", true);
@@ -27,37 +23,37 @@ fn boot_shows_picker_table() {
         "u-0 is the PIN-protected admin in this fixture"
     );
     assert!(
-        !multi_on.boot_shows_picker(false, false),
+        !multi_on.boot_shows_picker(false),
         "the switch skips the picker when a profile is seated, PIN included"
     );
     assert!(
-        multi_on.boot_shows_picker(false, true),
+        multi_on.boot_shows_picker(true),
         "pickuser still forces the picker when the switch is on"
     );
 
     let abandoned = dialable_home(2, "", true);
     assert!(
-        abandoned.boot_shows_picker(false, false),
+        abandoned.boot_shows_picker(false),
         "an empty uuid still raises the picker so the owner's token is not handed out"
     );
 
     let gone = dialable_home(2, "u-gone", true);
     assert!(
-        gone.boot_shows_picker(false, false),
+        gone.boot_shows_picker(false),
         "a uuid no longer on the roster still raises the picker — leftover tokens are not a seat"
     );
 
     let solo = dialable_home(1, "u-0", false);
     assert!(
-        !solo.boot_shows_picker(false, false),
+        !solo.boot_shows_picker(false),
         "a one-person account already skips the picker"
     );
-    assert!(!dialable_home(1, "u-0", true).boot_shows_picker(false, false));
+    assert!(!dialable_home(1, "u-0", true).boot_shows_picker(false));
 
     let mut undialable = dialable_home(2, "u-0", false);
     undialable.server = ServerRef::default();
     assert!(
-        !undialable.boot_shows_picker(false, false),
+        !undialable.boot_shows_picker(false),
         "this helper is not the QR path: no local session, no picker"
     );
 }

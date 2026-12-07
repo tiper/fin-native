@@ -65,15 +65,20 @@ next `claim` of that origin and `recover` put back as the index entry. Python st
 the one copy primitive (macOS), replaced by tests.
 """
 import argparse
+import ctypes
 import errno
 import fcntl
+import grp
 import json
 import os
+import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 GIB = 1 << 30
@@ -140,6 +145,222 @@ def norm(path: str) -> str:
     """The key a tree is known by: its parent resolved, its own name kept (a symlinked tree is never parked)."""
     path = os.path.abspath(path)
     return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+
+def directory_id(st):
+    return st.st_dev, st.st_ino
+
+
+class _AttrList(ctypes.Structure):
+    _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_uint16),
+                ("commonattr", ctypes.c_uint32), ("volattr", ctypes.c_uint32),
+                ("dirattr", ctypes.c_uint32), ("fileattr", ctypes.c_uint32),
+                ("forkattr", ctypes.c_uint32)]
+
+
+def _darwin_acl_text_denies_only(text: str) -> bool:
+    """Return True when a macOS `!#acl 1` dump contains zero non-deny entries."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines or lines[0] != "!#acl 1":
+        return False
+    for line in lines[1:]:
+        fields = line.split(":")
+        if len(fields) < 6 or fields[4] != "deny":
+            return False
+    return True
+
+
+def _darwin_uses_mode_permissions(target) -> bool:
+    """Reject non-deny extended ACLs and volumes mounted with ownership disabled."""
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if isinstance(target, int):
+            get_acl = libc.acl_get_fd_np
+            get_acl.argtypes = (ctypes.c_int, ctypes.c_int)
+            acl_arg = target
+        elif isinstance(target, (str, bytes)):
+            get_acl = libc.acl_get_link_np
+            get_acl.argtypes = (ctypes.c_char_p, ctypes.c_int)
+            acl_arg = os.fsencode(target)
+        else:
+            return False
+        get_acl.restype = ctypes.c_void_p
+        libc.acl_free.argtypes = (ctypes.c_void_p,)
+        libc.acl_free.restype = ctypes.c_int
+        ctypes.set_errno(0)
+        acl = get_acl(acl_arg, 0x100)  # ACL_TYPE_EXTENDED
+        if acl:
+            try:
+                to_text = libc.acl_to_text
+                to_text.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+                to_text.restype = ctypes.c_void_p
+                text_ptr = to_text(acl, None)
+                if not text_ptr:
+                    return False
+                try:
+                    raw = ctypes.string_at(text_ptr).decode("utf-8", "replace")
+                finally:
+                    libc.acl_free(text_ptr)
+                if not _darwin_acl_text_denies_only(raw):
+                    return False
+            finally:
+                libc.acl_free(acl)
+        elif ctypes.get_errno() != errno.ENOENT:
+            return False
+        attrs = _AttrList(5, 0, 0, 0x80004000, 0, 0, 0)  # ATTR_VOL_INFO | ATTR_VOL_MOUNTFLAGS
+        buf = (ctypes.c_uint32 * 2)()
+        if isinstance(target, int):
+            get_attrs = libc.fgetattrlist
+            get_attrs.argtypes = (ctypes.c_int, ctypes.POINTER(_AttrList), ctypes.c_void_p,
+                                  ctypes.c_size_t, ctypes.c_uint32)
+            rc = get_attrs(target, ctypes.byref(attrs), buf, ctypes.sizeof(buf), 0)
+        else:
+            get_attrs = libc.getattrlist
+            get_attrs.argtypes = (ctypes.c_char_p, ctypes.POINTER(_AttrList), ctypes.c_void_p,
+                                  ctypes.c_size_t, ctypes.c_uint32)
+            rc = get_attrs(os.fsencode(target), ctypes.byref(attrs), buf, ctypes.sizeof(buf), 0x1)  # FSOPT_NOFOLLOW
+        return rc == 0 and buf[0] == ctypes.sizeof(buf) and not (buf[1] & 0x00200000)  # MNT_IGNORE_OWNERSHIP
+    except (AttributeError, OSError):
+        return False
+
+
+def _has_posix_acl(target) -> bool:
+    if not sys.platform.startswith("linux") or not hasattr(os, "listxattr"):
+        return False
+    try:
+        names = (os.listxattr(target, follow_symlinks=False)
+                 if isinstance(target, (str, bytes)) else os.listxattr(target))
+    except OSError as exc:
+        if exc.errno in (getattr(errno, "ENOTSUP", 95), getattr(errno, "EOPNOTSUPP", 95), errno.ENOSYS):
+            return False
+        return True
+    return "system.posix_acl_access" in names
+
+
+def _sole_user_private_group(gid: int, uid: int) -> bool:
+    try:
+        pw = pwd.getpwuid(uid)
+        gr = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    if pw.pw_gid != gid or gr.gr_name != pw.pw_name:
+        return False
+    if any(m != pw.pw_name for m in gr.gr_mem):
+        return False
+    try:
+        for entry in pwd.getpwall():
+            if entry.pw_gid == gid and entry.pw_uid != uid:
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def _anchor_raw(path: str) -> str:
+    """Anchor relative paths at cwd without lexically collapsing `..` across symlinks."""
+    raw = os.path.join(os.getcwd(), path) if not os.path.isabs(path) else path
+    stripped = raw.rstrip(os.sep)
+    return stripped if stripped else os.sep
+
+
+def trusted(st, *, sticky=False, target=None):
+    """Root and the store's user are trusted; sticky shared dirs protect entries they own;
+    Linux sole-user private groups (umask 0002) are allowed without POSIX ACLs, and macOS
+    rejects non-deny extended ACLs and volumes with ownership disabled."""
+    uid = os.geteuid()
+    if st.st_uid not in (0, uid):
+        return False
+    if sys.platform == "darwin":
+        if target is None or not _darwin_uses_mode_permissions(target):
+            return False
+    if not st.st_mode & 0o022:
+        return True
+    if sticky and st.st_mode & stat.S_ISVTX:
+        return True
+    if (st.st_mode & stat.S_IWGRP) and not (st.st_mode & stat.S_IWOTH) and st.st_uid == uid:
+        if _sole_user_private_group(st.st_gid, uid):
+            if sys.platform.startswith("linux"):
+                return target is not None and not _has_posix_acl(target)
+            return True
+    return False
+
+
+@contextmanager
+def trusted_dir(path):
+    """Open from / one component at a time. Resolve only links protected by a trusted parent
+    and owner, including macOS's /tmp and /var aliases."""
+    pending = _anchor_raw(path).split(os.sep)[1:]
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(os.sep, flags)
+    resolved = []
+    links = 0
+    try:
+        if not trusted(os.fstat(fd), sticky=True, target=fd):
+            raise PermissionError("untrusted filesystem root")
+        while pending:
+            name = pending.pop(0)
+            if name in ("", "."):
+                continue
+            if name == "..":
+                if resolved:
+                    resolved.pop()
+                child = os.open("..", flags, dir_fd=fd)
+            else:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if st.st_uid not in (0, os.geteuid()):
+                    raise PermissionError("directory path is owned by another user: %s" % path)
+                if stat.S_ISLNK(st.st_mode):
+                    links += 1
+                    if links > 40:
+                        raise OSError(errno.ELOOP, "too many symbolic links", path)
+                    target = os.readlink(name, dir_fd=fd)
+                    if os.path.isabs(target):
+                        child = os.open(os.sep, flags)
+                        os.close(fd)
+                        fd = child
+                        resolved.clear()
+                    pending = target.split(os.sep) + pending
+                    continue
+                child = os.open(name, flags, dir_fd=fd)
+                resolved.append(name)
+            os.close(fd)
+            fd = child
+            if not trusted(os.fstat(fd), sticky=True, target=fd):
+                raise PermissionError("directory path is writable by other users: %s" % path)
+        yield os.sep + os.sep.join(resolved), fd
+    finally:
+        os.close(fd)
+
+
+def trusted_root(path):
+    with trusted_dir(path) as (resolved, _fd):
+        return resolved
+
+
+def source_stat(parent_fd, name):
+    if not name or name in (".", "..") or os.sep in name:
+        raise PermissionError("invalid directory entry: %r" % name)
+    try:
+        dfd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+    except OSError as exc:
+        raise PermissionError("cannot inspect directory %s: %s" % (name, exc)) from exc
+    try:
+        st = os.fstat(dfd)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or not trusted(st, target=dfd):
+            raise PermissionError("not a directory owned and controlled by this user: %s" % name)
+        return st
+    finally:
+        os.close(dfd)
+
+
+def park_source(path):
+    anchored = _anchor_raw(path)
+    parent, name = os.path.split(anchored)
+    if not name or name in (".", ".."):
+        raise PermissionError("invalid source directory path: %s" % path)
+    with trusted_dir(parent) as (resolved, fd):
+        st = source_stat(fd, name)
+        return os.path.join(resolved, name), (directory_id(os.fstat(fd)), directory_id(st))
 
 
 def nearest_existing(path: str) -> str:
@@ -363,10 +584,12 @@ class PruneFacts:
     """What prune is told about the world (the caller knows the lanes; this module does no git). `gone` and
     `merged` are checkout paths; `built` maps an origin that exists to when it was last built."""
 
-    def __init__(self, gone: Iterable[str] = (), merged: Iterable[str] = (), built: Optional[Dict[str, float]] = None):
+    def __init__(self, gone: Iterable[str] = (), merged: Iterable[str] = (), built: Optional[Dict[str, float]] = None,
+                 read_built: Optional[Callable[[str], float]] = None):
         self.gone: Set[str] = set(gone)
         self.merged: Set[str] = set(merged)
         self.built: Dict[str, float] = dict(built or {})
+        self.read_built = read_built
 
     @classmethod
     def from_disk(cls, records: Iterable[dict]) -> "PruneFacts":
@@ -574,7 +797,7 @@ class ColdStore:
     # --- park ---
     def park(self, tree: str, *, kind: str, checkout: str = "", head: str = "",
              live: Optional[Callable[[str], Optional[str]]] = None, private_bytes: Optional[int] = None,
-             now: Optional[float] = None, dry_run: bool = False) -> Outcome:
+             now: Optional[float] = None, dry_run: bool = False, expected_source=None) -> Outcome:
         """Move an idle derived tree to the cold volume. `live(path)` returns a reason the tree must stay (the caller
         wires disk-budget's probe) or None; it is asked once more right before the rename. The tree is back in
         place when anything fails before the cold copy is complete."""
@@ -583,12 +806,15 @@ class ColdStore:
         refusal = refuse_test_env(self.env)
         if refusal:
             return Outcome(REFUSED, refusal)
-        origin = norm(tree)
+        try:
+            origin, observed = park_source(tree)
+            if expected_source is not None and (origin != tree or expected_source != observed):
+                return Outcome(REFUSED, "the source changed since inventory")
+        except OSError as exc:
+            return Outcome(REFUSED, str(exc))
         holder = self.claimed_by(origin)
         if holder:                               # a restore is copying this origin's record back: its tree is not ours to move
             return Outcome(REFUSED, "being restored by pid %d" % holder)
-        if not os.path.isdir(origin) or os.path.islink(origin):
-            return Outcome(REFUSED, "not a directory (or a symlink): %s" % origin)
         build_dev = device_of(origin)
         why = self.available(build_dev, write_probe=not dry_run)
         if why:
@@ -610,7 +836,7 @@ class ColdStore:
         files, apparent = tree_stats(origin)
         parked_at = now if now is not None else clock(self.env)
         record = {"schema": SCHEMA, "id": ident, "origin": origin, "kind": kind, "checkout": checkout, "head": head,
-                  "parked_at": parked_at, "files": files, "apparent_bytes": apparent,
+                  "origin_parent": list(observed[0]), "parked_at": parked_at, "files": files, "apparent_bytes": apparent,
                   "private_bytes_freed": private_bytes if private_bytes is not None else private_size(origin),
                   "park_rate": 0.0, "root": self.cfg.root}
         if dry_run:
@@ -623,7 +849,12 @@ class ColdStore:
         with open(parked + ".pid", "w") as fh:
             fh.write("%d\n" % os.getpid())
         try:
-            os.rename(origin, parked)
+            parent, name = os.path.split(origin)
+            with trusted_dir(parent) as (resolved, fd):
+                current = directory_id(os.fstat(fd)), directory_id(source_stat(fd, name))
+                if resolved != parent or current != observed:
+                    raise OSError("the source changed before parking")
+                os.rename(name, parked, src_dir_fd=fd)
         except OSError as exc:
             self._drop_parking_files(ident)
             return Outcome(REFUSED, "cannot move the tree out of its checkout: %s" % exc)
@@ -949,6 +1180,28 @@ class ColdStore:
         except OSError:
             pass                                 # the next park of this origin sets the stale copy aside itself
 
+    @staticmethod
+    def _rebuilt(rec, facts) -> bool:
+        # Legacy records do not identify the parent that was approved for parking.
+        origin = rec.get("origin")
+        if not isinstance(origin, str) or not os.path.isabs(origin) or os.path.normpath(origin) != origin:
+            return False
+        parent, name = os.path.split(origin)
+        if not name or name in (".", "..") or os.path.sep in name:
+            return False
+        try:
+            with trusted_dir(parent) as (resolved, fd):
+                if resolved != parent or rec.get("origin_parent") != list(directory_id(os.fstat(fd))):
+                    return False
+                st = source_stat(fd, name)
+                if origin in facts.built:
+                    built = facts.built[origin]
+                else:
+                    built = facts.read_built(origin) if facts.read_built else st.st_mtime
+                return built > rec.get("parked_at", 0)
+        except OSError:
+            return False
+
     # --- prune ---
     def prune(self, now: Optional[float] = None, facts: Optional[PruneFacts] = None, *,
               dry_run: bool = False, stop: Optional[Callable[[], bool]] = None) -> List[Tuple[str, str, int]]:
@@ -965,13 +1218,7 @@ class ColdStore:
         keep: List[dict] = []
         for rec in self.records():
             origin, why = rec["origin"], ""
-            built = facts.built.get(origin)
-            if built is None and os.path.lexists(origin):
-                try:
-                    built = os.lstat(origin).st_mtime
-                except OSError:
-                    built = None
-            if built is not None and os.path.lexists(origin) and built > rec.get("parked_at", 0):
+            if self._rebuilt(rec, facts):
                 why = "the tree was rebuilt since it was parked"
             elif rec.get("checkout") in facts.gone:
                 why = "its lane is gone"
@@ -1112,11 +1359,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         out = store.unpark(args.path, dry_run=args.dry_run)
         print("%s%s" % (out.status, ": " + out.reason if out.reason else ""))
         return 0 if out.status in (UNPARKED, DRY_RUN, SKIPPED, DECLINED) else 1
-    tree = norm(args.path)
+    try:
+        tree, expected_source = park_source(args.path)
+    except OSError as exc:
+        print("%s: %s" % (REFUSED, exc))
+        return 1
     kind = args.kind or tree_kind(tree, store.env)
     checkout = checkout_of(tree)
     live = None if args.dry_run else disk_budget_probe(store, kind, checkout)
-    out = store.park(tree, kind=kind, checkout=checkout, head=head_of(checkout), live=live, dry_run=args.dry_run)
+    out = store.park(tree, kind=kind, checkout=checkout, head=head_of(checkout), live=live, dry_run=args.dry_run,
+                     expected_source=expected_source)
     print("%s%s" % (out.status, ": " + out.reason if out.reason else ""))
     return 0 if out.ok else 1
 

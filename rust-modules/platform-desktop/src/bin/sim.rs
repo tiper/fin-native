@@ -114,7 +114,7 @@ fn main() {
     // per launch — `src/main.c` does the same on the television, and `tests/run.py` relies on the
     // log starting empty to date its first line.
     let root = plxnative_modules::sim_runtime_dir();
-    if let Err(e) = std::fs::create_dir_all(&root) {
+    if let Err(e) = plx_base::paths::ensure_sim_runtime_dir(&root) {
         eprintln!(
             "plxnative-sim: cannot create runtime dir {}: {e}",
             root.display()
@@ -127,7 +127,7 @@ fn main() {
     // (`DesktopProbe::heartbeat_tag`) — one marker at the top is easy to scroll past.
     let banner = "sim: THIS IS THE DESKTOP SIMULATOR, not a television. No video pipeline; \
                   frame rates here describe this Mac's GPU and must never be read as an fps gate.\n";
-    if let Err(e) = std::fs::write(&events, banner) {
+    if let Err(e) = plx_platform_desktop::reset_event_log(&events, banner) {
         eprintln!("plxnative-sim: cannot truncate {}: {e}", events.display());
         plx_base::process::exit_now(1);
     }

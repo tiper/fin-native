@@ -27,9 +27,9 @@
 # (tests/run.py --tv) may instead pass an explicit `<user>@<address>`; it is honoured and used for
 # the probe.
 #
-# Host-key options match what every caller used before (StrictHostKeyChecking=no,
-# UserKnownHostsFile=/dev/null), scp keeps `-O` (the legacy protocol the set's dropbear needs), and
-# arguments are passed through untouched, so a quoted remote command stays ONE argument.
+# Provision the TV's verified host key in OpenSSH's known_hosts before connecting (docs/building.md).
+# Every connection checks the host key, including the final one after the probe. scp keeps `-O`
+# (the legacy protocol the set's dropbear needs), and a quoted remote command stays ONE argument.
 # The final command is `exec`'d: streaming commands (`tail -F`), stdin pipes, a tty (-tt) and the
 # remote exit status all behave exactly as with a bare ssh.
 #
@@ -40,6 +40,7 @@ TV_PASSWORD="${TV_PASS:-alpine}"   # TV_PASS: the override capture-screen.sh alw
 user=root
 TIMEOUT="${PLX_TV_SSH_TIMEOUT:-8}"
 
+# Exit 78 (EX_CONFIG): TV host key could not be verified — callers must not retry Wake-on-LAN.
 die() { printf 'tv-ssh: %s\n' "$1" >&2; exit "${2:-255}"; }
 
 mode="${1:-}"
@@ -98,13 +99,14 @@ done
 
 # Option order: OpenSSH keeps the FIRST value of an option, and these come before the caller's, so a
 # caller-supplied ConnectTimeout or LogLevel is silently ignored. Use PLX_TV_SSH_TIMEOUT / PLX_VERBOSE.
-COMMON=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o "ConnectTimeout=$TIMEOUT")
+# Keep the normal known_hosts lookup. Do not reuse a master that may have skipped verification.
+COMMON=(-o StrictHostKeyChecking=yes -o VerifyHostKeyDNS=no -o ControlPath=none -o "ConnectTimeout=$TIMEOUT")
 KEY=(-o BatchMode=yes -o PreferredAuthentications=publickey)
 if [ -n "${PLX_VERBOSE:-}" ]; then FINAL_LOG=ERROR; else FINAL_LOG=QUIET; fi
 
 # ---------------------------------------------------------- is the key accepted? ---
 # One throwaway `true`, stdin from /dev/null so a piped payload reaches the real command intact.
-probe_err="$(command ssh "${COMMON[@]}" "${KEY[@]}" -o LogLevel=ERROR "$user@$host" true \
+probe_err="$(LC_ALL=C command ssh "${COMMON[@]}" "${KEY[@]}" -o LogLevel=ERROR "$user@$host" true \
               </dev/null 2>&1 >/dev/null)"
 rc=$?
 
@@ -115,8 +117,14 @@ if [ "$rc" -eq 0 ]; then
   exec "$mode" "${extra[@]}" "${COMMON[@]}" "${KEY[@]}" -o "LogLevel=$FINAL_LOG" "${args[@]}"
 fi
 
-# Only a REFUSED key falls back to the password. Anything else (timeout, no route, connection
-# refused, host down) is a television we cannot reach, and a password cannot help it.
+if [ "$rc" -eq 255 ] && printf '%s\n' "$probe_err" | tr -d '\r' | grep -qxF 'Host key verification failed.'; then
+  msg="verify the TV host key through a trusted channel and update SSH known_hosts (see docs/building.md)"
+  if [ -n "${PLX_VERBOSE:-}" ]; then msg="$msg: $probe_err"; fi
+  die "$msg" 78
+fi
+
+# Only a REFUSED login key falls back to the password. A password cannot help with a host we
+# cannot verify or reach.
 if [ "$rc" -eq 255 ] && printf '%s' "$probe_err" | grep -qiE 'permission denied|too many authentication failures'; then
   command -v sshpass >/dev/null 2>&1 \
     || die "the TV refused this machine's ssh key and sshpass is not installed — authorize your key on the TV (wake-tv skill) or install sshpass"

@@ -9,5 +9,9 @@
   "settings.playback.uri_engine": "Wiedergabe-Engine",
   "settings.playback.uri_engine.copy": "Experimentell lässt den Fernseher die Datei selbst streamen. Die Bedienung bleibt gleich. Bei einem Fehler startet das Video neu in Standard. Manche Videos laufen immer in Standard.",
   "settings.playback.uri_engine.off": "Standard",
-  "settings.playback.uri_engine.on": "Experimentell"
+  "settings.playback.uri_engine.on": "Experimentell",
+  "settings.playback.remote_control": "Fernsteuerung",
+  "settings.playback.remote_control.copy": "Erlaubt Plex-Apps im Netzwerk oder Konto, diesen Fernseher zu finden und die Wiedergabe zu steuern. Aus stoppt Erkennung und Fernbefehle.",
+  "settings.playback.remote_control.on": "Ein",
+  "settings.playback.remote_control.off": "Aus"
 }

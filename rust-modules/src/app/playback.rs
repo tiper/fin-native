@@ -20,7 +20,7 @@
 //! through a `PlayerReq`.
 
 use super::*;
-mod queue_transport;
+pub(super) mod queue_transport;
 // The list is what the LOOP still spells, and phase 12 (PX-PLAYER) is why it is short: the scrub
 // gesture's constants and its two pure policies (`scrub_press`, `failed_key_action`) are read by
 // `screens::player` alone now, so re-exporting them here would be this module claiming a
@@ -512,6 +512,11 @@ pub(super) fn start_playback_with<R: PlaybackResources>(
     let entering = resources.prepare_start(ps, pa, resume_ns);
     if entering {
         enter_player(pages, bridge, from, ret);
+    } else if !pa.playback_needs_teardown(ps) && !pa.parked_uri_owes_stop(ps) {
+        retire_session_ephemerals(ps, None);
+    } else if let Some(req_sid) = plx_media::route::request_sid(ps) {
+        let cur_sid = plx_media::route::cur_sid(ps);
+        retire_overwritten_request_ephemeral(Some(req_sid), plx_plex::plex::ServerId::UNSET, cur_sid);
     }
     // A NEW session starts on the scrubber. The cursor is per-session state that nothing
     // else clears: the auto-hide re-park later in the loop only runs while the route is
@@ -598,28 +603,145 @@ fn tune_live_channel(
     }
 }
 
-/// Legacy card launches resolve media data without creating an invisible Detail screen.
-pub(crate) fn request_loaded_hero(ps: &mut plx_media::route::PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore) -> Option<i64> {
-    let d = meta.view().current()?.clone();
-    if d.kind == "show" || !d.seasons.is_empty() {
-        let ep = d.play_episode()?;
-        request_episode(ps, meta, &d, ep, None).then(|| plx_data::metadata::resume_ns(ep.resume_ms, ep.dur_ms))
-    } else {
-        plx_media::route::request_play(ps, meta, start_caps(), plx_media::route::item_sid(d.sid), &d.rk, &d.part,
-            &d.vcodec, &d.acodec, &d.title, "", None, d.episodes_show_rk())
-            .then(|| plx_data::metadata::resume_ns(d.resume_ms, d.dur_ms))
+/// Retire a transient Companion guest slot if it is still live.
+pub(crate) fn retire_ephemeral_if_live(sid: plx_plex::plex::ServerId) {
+    if plx_plex::plex::is_ephemeral_server(sid) {
+        plx_plex::plex::retire_ephemeral_server(sid);
     }
+}
+
+/// Snapshot the session's current and in-flight server IDs before a replacement request overwrites `ps.request`.
+pub(crate) fn snapshot_session_sids(
+    ps: &plx_media::route::PlaybackSession,
+) -> [plx_plex::plex::ServerId; 2] {
+    [
+        plx_media::route::cur_sid(ps),
+        plx_media::route::request_sid(ps).unwrap_or(plx_plex::plex::ServerId::UNSET),
+    ]
+}
+
+/// Retire any ephemeral guest slots in `prior` that differ from `keep`.
+pub(crate) fn retire_outgoing_ephemerals(
+    prior: [plx_plex::plex::ServerId; 2],
+    keep: Option<plx_plex::plex::ServerId>,
+) {
+    for sid in prior {
+        if Some(sid) != keep {
+            retire_ephemeral_if_live(sid);
+        }
+    }
+}
+
+/// Retire an overwritten in-flight `request_sid` when replaced by `keep_new`, excluding
+/// `keep_cur` (`cur_sid`) so [`plx_media::player::stop_playback`] /
+/// [`plx_media::player::stop_for_replacement`] can still read [`plx_media::route::cur_client`]
+/// during teardown.
+pub(crate) fn retire_overwritten_request_ephemeral(
+    prior_req: Option<plx_plex::plex::ServerId>,
+    keep_new: plx_plex::plex::ServerId,
+    keep_cur: plx_plex::plex::ServerId,
+) {
+    if let Some(sid) = prior_req {
+        if sid != keep_new && sid != keep_cur {
+            retire_ephemeral_if_live(sid);
+        }
+    }
+}
+
+/// Retire any live ephemeral guest slot currently bound to `ps` (playing or resolving) unless it matches `keep`.
+pub(crate) fn retire_session_ephemerals(
+    ps: &plx_media::route::PlaybackSession,
+    keep: Option<plx_plex::plex::ServerId>,
+) {
+    retire_outgoing_ephemerals(snapshot_session_sids(ps), keep);
+}
+
+/// Legacy card launches resolve media data without creating an invisible Detail screen.
+#[allow(dead_code)]
+pub(crate) fn request_loaded_hero(
+    ps: &mut plx_media::route::PlaybackSession,
+    meta: &mut plx_data::stores::metadata::MetadataStore,
+) -> Option<i64> {
+    request_loaded_hero_with(ps, meta, None, None)
+}
+
+/// Resolve the currently loaded `Detail` item for playback, with optional adopted `play_queue_id`
+/// and explicit `offset_ns` override (`Some(0)` forces 0; `None` uses PMS `viewOffset`).
+pub(crate) fn request_loaded_hero_with(
+    ps: &mut plx_media::route::PlaybackSession,
+    meta: &mut plx_data::stores::metadata::MetadataStore,
+    play_queue_id: Option<i64>,
+    offset_ns: Option<i64>,
+) -> Option<i64> {
+    let d = meta.view().current()?.clone();
+    let prior_cur = plx_media::route::cur_sid(ps);
+    let prior_req = plx_media::route::request_sid(ps);
+    let new_sid = plx_media::route::item_sid(d.sid);
+    let (started, default_resume) = if d.kind == "show" || !d.seasons.is_empty() {
+        let ep = d.play_episode()?;
+        let started = request_episode_with(ps, meta, &d, ep, None, play_queue_id);
+        (started, plx_data::metadata::resume_ns(ep.resume_ms, ep.dur_ms))
+    } else {
+        let started = if let Some(pq_id) = play_queue_id.filter(|&id| id > 0) {
+            plx_media::route::request_play_adopted_queue(
+                ps,
+                meta,
+                start_caps(),
+                new_sid,
+                &d.rk,
+                &d.part,
+                &d.vcodec,
+                &d.acodec,
+                &d.title,
+                "",
+                d.episodes_show_rk(),
+                pq_id,
+            )
+        } else {
+            plx_media::route::request_play(
+                ps,
+                meta,
+                start_caps(),
+                new_sid,
+                &d.rk,
+                &d.part,
+                &d.vcodec,
+                &d.acodec,
+                &d.title,
+                "",
+                None,
+                d.episodes_show_rk(),
+            )
+        };
+        (started, plx_data::metadata::resume_ns(d.resume_ms, d.dur_ms))
+    };
+    if !started {
+        return None;
+    }
+    retire_overwritten_request_ephemeral(prior_req, new_sid, prior_cur);
+    Some(offset_ns.map_or(default_resume, |ns| ns.max(0)))
 }
 
 pub(crate) fn request_loaded_episode(ps: &mut plx_media::route::PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore, rk: &str,
     version: Option<plx_plex::plex::MediaId>) -> bool {
     let Some(d) = meta.view().current().cloned() else { return false };
     let Some(ep) = d.episodes.position(rk).and_then(|i| d.episodes.get(i)).cloned() else { return false };
-    request_episode(ps, meta, &d, &ep, version)
+    let prior_cur = plx_media::route::cur_sid(ps);
+    let prior_req = plx_media::route::request_sid(ps);
+    let ok = request_episode(ps, meta, &d, &ep, version);
+    if ok {
+        retire_overwritten_request_ephemeral(prior_req, plx_media::route::item_sid(d.sid), prior_cur);
+    }
+    ok
 }
 
 fn request_episode(ps: &mut plx_media::route::PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore, d: &plx_data::metadata::Detail, ep: &plx_data::metadata::Episode,
     version: Option<plx_plex::plex::MediaId>) -> bool {
+    request_episode_with(ps, meta, d, ep, version, None)
+}
+
+fn request_episode_with(ps: &mut plx_media::route::PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore, d: &plx_data::metadata::Detail, ep: &plx_data::metadata::Episode,
+    version: Option<plx_plex::plex::MediaId>, play_queue_id: Option<i64>) -> bool {
     meta.run(plx_data::stores::metadata::MetadataCmd::SetNowPlaying(Some(plx_data::metadata::NowPlaying {
         is_episode: true, is_real_episode: true, is_movie: false, title: d.title.clone(), ep_title: ep.title.clone(),
         season: ep.season, index: ep.index, summary: ep.summary.clone(),
@@ -628,8 +750,38 @@ fn request_episode(ps: &mut plx_media::route::PlaybackSession, meta: &mut plx_da
     })));
     let title = if ep.title.is_empty() { &d.title } else { &ep.title };
     let context = plx_ui::fmt::episode_context(&d.title, ep.season, ep.index);
-    plx_media::route::request_play(ps, meta, start_caps(), plx_media::route::item_sid(d.sid), &ep.rk, &ep.part,
-        &ep.vcodec, &ep.acodec, title, &context, version, d.episodes_show_rk())
+    let sid = plx_media::route::item_sid(d.sid);
+    if let Some(pq_id) = play_queue_id.filter(|&id| id > 0).filter(|_| version.is_none()) {
+        plx_media::route::request_play_adopted_queue(
+            ps,
+            meta,
+            start_caps(),
+            sid,
+            &ep.rk,
+            &ep.part,
+            &ep.vcodec,
+            &ep.acodec,
+            title,
+            &context,
+            d.episodes_show_rk(),
+            pq_id,
+        )
+    } else {
+        plx_media::route::request_play(
+            ps,
+            meta,
+            start_caps(),
+            sid,
+            &ep.rk,
+            &ep.part,
+            &ep.vcodec,
+            &ep.acodec,
+            title,
+            &context,
+            version,
+            d.episodes_show_rk(),
+        )
+    }
 }
 
 /// Leaving playback (Stop / BACK / EOS / Info's jump-to-detail): retire every in-player panel.
@@ -818,6 +970,143 @@ pub(crate) fn commit_track(
         }
     }
     true
+}
+
+pub(super) fn play_queue_row(
+    ps: &mut plx_media::route::PlaybackSession,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    row: plx_plex::plex::QueueRow,
+    hud_ms: u32,
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    bridge: &mut super::bridge::Bridge,
+) -> bool {
+    queue_transport::play(ps, pa, row, hud_ms, pages, bridge)
+}
+
+fn reconfigure_uri_tracks_pair(
+    ps: &mut plx_media::route::PlaybackSession,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    meta: &mut plx_data::stores::metadata::MetadataStore,
+    audio_sid: i64,
+    audio_memo: Option<plx_plex::plex::session::prefs::AudioMemo>,
+    subtitle_sid: i64,
+    subtitle_memo: Option<plx_plex::plex::session::prefs::SubtitleMemo>,
+) -> bool {
+    let position = plx_media::player::intended_pos_known_ns(ps);
+    let paused = pa.backend_viewer_paused();
+    let accepted = plx_media::route::request_viewer_reconfigure(
+        ps,
+        meta,
+        plx_media::route::ViewerReconfigure::SourceTracks {
+            audio_sid,
+            subtitle_sid,
+        },
+        position,
+        paused,
+    );
+    if accepted {
+        pa.cancel_uri_interactive_picks();
+        if let Some(memo) = audio_memo {
+            plx_media::route::remember_accepted_source_audio(ps, memo);
+        }
+        if let Some(memo) = subtitle_memo {
+            plx_media::route::remember_accepted_source_subtitle(ps, memo);
+        }
+    }
+    accepted
+}
+
+pub(crate) fn commit_track_pair(
+    ps: &mut plx_media::route::PlaybackSession,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    meta: &mut plx_data::stores::metadata::MetadataStore,
+    audio: Option<plx_appkit::track_menu::TrackCommit>,
+    subtitle: Option<plx_appkit::track_menu::TrackCommit>,
+) -> bool {
+    use plx_appkit::track_menu::TrackCommit;
+    if ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri) {
+        if let (
+            Some(TrackCommit::Audio { carried, memo: a_memo }),
+            Some(TrackCommit::Subtitle {
+                render_ordinal,
+                stream_id,
+                sidecar_key,
+                sidecar_codec,
+                memo: s_memo,
+            }),
+        ) = (audio.as_ref(), subtitle.as_ref())
+        {
+            let audio_needs_sync = pa.uri_maps_track(
+                ps,
+                plx_playback_contract::TrackKind::Audio,
+                carried.sid,
+            ) == Some(false)
+                || plx_media::route::cur_sub_mode(ps) == plx_media::route::SubMode::ForcedOnly;
+            let off = *stream_id == 0 && sidecar_key.is_none() && pa.uri_delivers_captions();
+            let sub_needs_sync = !off
+                && (*render_ordinal < 0
+                    || sidecar_key.is_some()
+                    || pa.uri_maps_track(
+                        ps,
+                        plx_playback_contract::TrackKind::Subtitle,
+                        *stream_id,
+                    ) == Some(false));
+            if audio_needs_sync || sub_needs_sync {
+                return reconfigure_uri_tracks_pair(
+                    ps,
+                    pa,
+                    meta,
+                    carried.sid,
+                    a_memo.clone(),
+                    *stream_id,
+                    s_memo.clone(),
+                );
+            }
+            if !pa.commit_audio_track(ps, carried.clone(), a_memo.clone()) {
+                return reconfigure_uri_tracks_pair(
+                    ps,
+                    pa,
+                    meta,
+                    carried.sid,
+                    a_memo.clone(),
+                    *stream_id,
+                    s_memo.clone(),
+                );
+            }
+            if !pa.commit_subtitle_track(
+                ps,
+                *render_ordinal,
+                *stream_id,
+                sidecar_key.clone(),
+                sidecar_codec.clone(),
+                s_memo.clone(),
+            ) {
+                return reconfigure_uri_tracks_pair(
+                    ps,
+                    pa,
+                    meta,
+                    carried.sid,
+                    a_memo.clone(),
+                    *stream_id,
+                    s_memo.clone(),
+                );
+            }
+            drain_uri_track_fallbacks(ps, pa, meta);
+            return true;
+        }
+    }
+    let mut any = false;
+    let mut ok = true;
+    if let Some(a) = audio {
+        any = true;
+        ok &= commit_track(ps, pa, meta, a);
+    }
+    if let Some(s) = subtitle {
+        any = true;
+        ok &= commit_track(ps, pa, meta, s);
+    }
+    drain_uri_track_fallbacks(ps, pa, meta);
+    any && ok
 }
 
 #[derive(Default)]
@@ -1080,7 +1369,7 @@ pub(crate) fn exit_player(
 }
 
 /// A channel switch retires the same resources as Exit while retaining the mounted return path.
-fn stop_player_resources(
+pub(super) fn stop_player_resources(
     player: &mut plx_media::player::machine::Player,
     pa: &mut plx_media::player::adapter::PlayerAdapter,
     repause_at: &mut i64,
@@ -1095,11 +1384,13 @@ fn stop_player_resources(
         &mut PlayerForegroundActuator { pa: &mut *pa, repause_at },
     );
     let ps = &mut player.session;
+    let prior = snapshot_session_sids(ps);
     ps.finish_metric_request(plx_media::player::attempt_metrics::RequestOutcome::Cancelled);
     pa.sync_request_metrics(ps);
     plx_media::route::cancel_play(ps); // BACK during a load: supersede, drop the landing
     close_player_overlays(pages);
     plx_media::player::stop_playback(ps, pa);
+    retire_outgoing_ephemerals(prior, None);
     // `stop_bufferfeed` reports/clears a real engine through `report::ended`, but a refusal or a
     // BACK during resolve has no engine for teardown to take. The exit ritual still ends that
     // attempt, so retire its in-memory trace here as the common backstop.
@@ -1389,9 +1680,12 @@ pub(super) fn play_item_now_with<R: PlaybackResources>(
     if mm.rk.is_empty() {
         return;
     }
+    let prior_cur = plx_media::route::cur_sid(ps);
+    let prior_req = plx_media::route::request_sid(ps);
     if !resources.request_movie(ps, bridge.metadata_mut(), mm, version) {
         return;
     }
+    retire_overwritten_request_ephemeral(prior_req, plx_media::route::item_sid(mm.sid), prior_cur);
     // resolve OFF the SDL loop — pump_play starts it
     // Fetch OFF the loop too — pump_detail lands it. Nothing here reads current(): every
     // start_playback argument comes from `mm` (the catalog row), and the in-player track
@@ -2334,5 +2628,779 @@ mod uri_subtitle_off_tests {
         assert!(!plx_media::route::play_pending(), "nothing was re-resolved");
         assert_eq!(pa.backend_snapshot().phase, plx_playback_contract::Phase::Active, "the play goes on");
         plx_media::route::reset_player_control_for_test(&ps);
+    }
+}
+
+#[cfg(test)]
+mod request_loaded_hero_with_tests {
+    use super::*;
+    use crate::app::bridge::test_support::Pms;
+    use plx_data::metadata::{Detail, Episode, Season};
+    use plx_plex::plex::{Origin, ServerId};
+    use std::sync::Mutex;
+
+    static RECORDED_PATHS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn record_pq_pms(path: &str) -> (&'static str, String) {
+        RECORDED_PATHS.lock().unwrap().push(path.to_owned());
+        if path.starts_with("/playQueues/777") {
+            ("200 OK", r#"{"MediaContainer":{"playQueueID":777,"playQueueSelectedItemID":1,"Metadata":[]}}"#.into())
+        } else {
+            ("404 Not Found", String::new())
+        }
+    }
+
+    fn setup_detail(meta: &mut plx_data::stores::metadata::MetadataStore, detail: Detail) {
+        plx_data::metadata::set_current_for_test(meta.state_mut(), Some(detail));
+    }
+
+    fn movie_detail(sid: ServerId, rk: &str, resume_ms: i64, dur_ms: i64) -> Detail {
+        Detail {
+            sid,
+            rk: rk.into(),
+            kind: "movie".into(),
+            title: "Film".into(),
+            part: "/library/parts/1/file.mkv".into(),
+            vcodec: "h264".into(),
+            acodec: "aac".into(),
+            resume_ms,
+            dur_ms,
+            ..Default::default()
+        }
+    }
+
+    fn show_detail(sid: ServerId, rk: &str, ep_resume_ms: i64, ep_dur_ms: i64) -> Detail {
+        Detail {
+            sid,
+            rk: rk.into(),
+            kind: "show".into(),
+            is_show: true,
+            title: "Series".into(),
+            seasons: vec![Season {
+                rk: "s1".into(),
+                index: 1,
+                title: "Season 1".into(),
+                leaf_count: 1,
+                viewed_leaf_count: 0,
+            }],
+            episodes: vec![Episode {
+                rk: "ep1".into(),
+                title: "Pilot".into(),
+                season: 1,
+                index: 1,
+                part: "/library/parts/2/ep1.mkv".into(),
+                vcodec: "h264".into(),
+                acodec: "aac".into(),
+                resume_ms: ep_resume_ms,
+                dur_ms: ep_dur_ms,
+                ..Default::default()
+            }]
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    fn cancel_and_join(ps: &mut plx_media::route::PlaybackSession) {
+        plx_media::route::cancel_play(ps);
+        assert!(plx_media::route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn offset_overrides_and_none_fallback_work_for_movies_and_shows() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("hero-with-offset");
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("hero-offset", "127.0.0.1", 1, "t", "c-hero-offset");
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+        let mut ps = plx_media::route::PlaybackSession::default();
+
+        // Movie with saved viewOffset = 60s (10% of 600s).
+        setup_detail(&mut meta, movie_detail(sid, "10", 60_000, 600_000));
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+        cancel_and_join(&mut ps);
+
+        assert_eq!(
+            request_loaded_hero_with(&mut ps, &mut meta, None, Some(123_000_000_000)),
+            Some(123_000_000_000)
+        );
+        cancel_and_join(&mut ps);
+
+        assert_eq!(
+            request_loaded_hero_with(&mut ps, &mut meta, None, None),
+            Some(60_000_000_000)
+        );
+        cancel_and_join(&mut ps);
+
+        // Show with episode viewOffset = 90s.
+        setup_detail(&mut meta, show_detail(sid, "20", 90_000, 1_800_000));
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+        cancel_and_join(&mut ps);
+
+        assert_eq!(
+            request_loaded_hero_with(&mut ps, &mut meta, None, None),
+            Some(90_000_000_000)
+        );
+        cancel_and_join(&mut ps);
+
+        // No current detail returns None.
+        plx_data::metadata::set_current_for_test(meta.state_mut(), None);
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), None);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn play_queue_id_adopts_server_playqueue() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("hero-with-pq");
+        assert!(plx_net::net::global_init() && plx_net::net::available());
+        RECORDED_PATHS.lock().unwrap().clear();
+        let pms = Pms::serve(record_pq_pms);
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("hero-pq", "127.0.0.1", pms.port, "t", "c-hero-pq");
+        plx_plex::plex::client_for(sid).unwrap().set_link(plx_plex::plex::probe::Location::Local);
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+        let mut ps = plx_media::route::PlaybackSession::default();
+        setup_detail(&mut meta, movie_detail(sid, "10", 60_000, 600_000));
+
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, Some(777), Some(0)), Some(0));
+        assert!(plx_media::route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5)));
+        plx_media::route::cancel_play(&mut ps);
+        let seen = RECORDED_PATHS.lock().unwrap().clone();
+        assert!(
+            seen.iter().any(|p| p.starts_with("/playQueues/777")),
+            "expected GET /playQueues/777 from request_play_adopted_queue, got {seen:?}"
+        );
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn ephemeral_slots_retire_on_replacement_stop_and_exit() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("hero-with-ephem");
+        plx_plex::plex::reset_servers_for_test();
+        let perm = plx_plex::plex::register_for_test("perm", "127.0.0.1", 1, "t", "c-perm");
+        let tls = Origin::parse("https://127.0.0.1:32443").unwrap();
+        let ephem1 = plx_plex::plex::register_ephemeral_companion_with_client_id(
+            "m-ephem-1", &tls, "transient-1", None, "c-ephem",
+        );
+        let ephem2 = plx_plex::plex::register_ephemeral_companion_with_client_id(
+            "m-ephem-2", &tls, "transient-2", None, "c-ephem",
+        );
+        assert!(plx_plex::plex::is_ephemeral_server(ephem1));
+        assert!(plx_plex::plex::is_ephemeral_server(ephem2));
+        assert!(!plx_plex::plex::is_ephemeral_server(perm));
+
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+        let mut ps = plx_media::route::PlaybackSession::default();
+        setup_detail(&mut meta, movie_detail(ephem1, "10", 0, 600_000));
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+        assert_eq!(plx_media::route::request_sid(&ps), Some(ephem1));
+        assert!(plx_plex::plex::is_ephemeral_server(ephem1));
+
+        // Replacing ephem1 with ephem2 retires ephem1 while keeping ephem2 live.
+        setup_detail(&mut meta, movie_detail(ephem2, "11", 0, 600_000));
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+        assert!(plx_media::route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5)));
+        assert!(!plx_plex::plex::is_ephemeral_server(ephem1), "replaced ephemeral slot must retire");
+        assert!(plx_plex::plex::is_ephemeral_server(ephem2), "incoming ephemeral slot stays live");
+
+        // When prior_req == cur_sid and keep_new != cur_sid, retire_overwritten_request_ephemeral keeps cur_sid live.
+        retire_overwritten_request_ephemeral(Some(ephem2), perm, ephem2);
+        assert!(plx_plex::plex::is_ephemeral_server(ephem2), "keep_cur must keep active cur_sid live");
+
+        // Exiting playback retires ephem2 (and never touches permanent servers).
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut pa = plx_media::player::adapter::PlayerAdapter::new(mt);
+        crate::app::run::end_playback_for_exit(&mut ps, &mut pa);
+        assert!(!plx_plex::plex::is_ephemeral_server(ephem2), "exit must retire active/resolving ephemeral slot");
+        assert!(plx_plex::plex::client_for(perm).is_some(), "permanent slot untouched");
+        plx_media::route::cancel_play(&mut ps);
+        assert!(plx_media::route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5)));
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn ephemeral_stop_end_and_queue_replace_keep_client_live_during_teardown_then_retire_and_wipe_token() {
+        use plx_net::net::{mint_cert, spawn_scripted, Reply, TestCaGuard};
+        use plx_playback_contract::{
+            Capabilities, ContentTime, DriverEvent, EvidenceSource, Observation, Observed, Playback,
+        };
+        use std::time::{Duration, Instant};
+
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("hero-ephem-teardown-order");
+        if !plx_net::net::global_init() || !plx_net::net::available() || !plx_net::net::threaded_tls_ready() {
+            return;
+        }
+        let cert = std::sync::Arc::new(mint_cert(&["127.0.0.1"]));
+        let _ca = TestCaGuard::install(&cert.pem, "hero-ephem-teardown-order");
+        let decided = r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"key":"/library/parts/1/file.mkv","decision":"transcode","Stream":[{"streamType":1,"codec":"h264"},{"streamType":2,"codec":"aac"}]}]}]}]}}"#;
+        let obs = spawn_scripted(
+            std::sync::Arc::clone(&cert),
+            [
+                ("/video/:/transcode/universal/decision", Reply::ok(decided.as_bytes().to_vec())),
+                ("/:/timeline", Reply::ok(b"{}".to_vec())),
+                ("/video/:/transcode/universal/stop", Reply::ok(b"{}".to_vec())),
+            ],
+        );
+        let tls_origin = Origin::parse(&format!("https://127.0.0.1:{}", obs.port)).unwrap();
+
+        const CAPS: Capabilities = Capabilities {
+            progressive_uri: true,
+            hls_uri: false,
+            packet_feed: false,
+            pause: true,
+            seek: true,
+            audio_track: true,
+            subtitle_track: true,
+            audio_off: false,
+            subtitle_off: false,
+        };
+
+        let install_ephemeral_active_play = |tag: &str, tok: &str| {
+            plx_plex::plex::reset_servers_for_test();
+            let ephem = plx_plex::plex::register_ephemeral_companion_with_client_id(
+                tag, &tls_origin, tok, None, "cid-order",
+            );
+            let client = plx_plex::plex::client_for(ephem).expect("ephemeral client resolves");
+            client.set_link(plx_plex::plex::probe::Location::Local);
+
+            let (mut ps, mut pa, handle, route) =
+                plx_media::player::adapter::open_fake_uri_for_test(
+                    CAPS,
+                    Vec::<plx_playback_contract::uri::NativeTrackIndex>::new(),
+                );
+            let mut meta = plx_data::stores::metadata::MetadataStore::default();
+            setup_detail(&mut meta, movie_detail(ephem, "101", 0, 600_000));
+            assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while plx_media::route::pump_play(&mut ps, &mut meta).is_none() {
+                assert!(Instant::now() < deadline, "resolve timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(plx_media::route::cur_sid(&ps), ephem);
+            assert!(plx_plex::plex::client_for(ephem).is_some());
+
+            let attempt = route.contract_id();
+            handle.queue([
+                DriverEvent::Observation {
+                    attempt,
+                    observation: Observation::Playback(Observed {
+                        value: Playback::Playing,
+                        from: EvidenceSource::BackendReport,
+                    }),
+                },
+                DriverEvent::Observation {
+                    attempt,
+                    observation: Observation::Position(Observed {
+                        value: ContentTime::from_millis(12_000),
+                        from: EvidenceSource::BackendReport,
+                    }),
+                },
+            ]);
+            let at = pa.backend_tick();
+            let _ = pa.backend_poll_session_at(&mut ps, at);
+
+            (ephem, client, ps, pa, handle)
+        };
+
+        // 1. stop_player_resources keeps cur_client live during stop_playback, then retires + wipes token.
+        {
+            let before_len = obs.requests.lock().unwrap().len();
+            let (ephem, client, ps, mut pa, _handle) =
+                install_ephemeral_active_play("m-order-stop", "transient-stop-tok");
+            let mut player = plx_media::player::machine::Player::new();
+            player.session = ps;
+            let mut repause_at = -1;
+            let mut pages = plx_ui::dispatch::Dispatcher::<crate::app::bridge::AppHost>::new();
+
+            super::stop_player_resources(&mut player, &mut pa, &mut repause_at, &mut pages);
+            assert!(!plx_plex::plex::is_ephemeral_server(ephem), "retired after stop_player_resources");
+            assert!(plx_plex::plex::client_for(ephem).is_none());
+
+            plx_media::route::drain_scrobble();
+            assert_eq!(client.token_for_test(), "", "token wiped after off-frame stop settles");
+
+            let reqs: Vec<String> = obs.requests.lock().unwrap()[before_len..]
+                .iter()
+                .map(|r| String::from_utf8_lossy(r).into_owned())
+                .collect();
+            assert!(
+                reqs.iter().any(|r| r.starts_with("GET /video/:/transcode/universal/stop?") && r.contains("X-Plex-Token=transient-stop-tok")),
+                "stop_player_resources must preserve cur_client for transcode stop: {reqs:?}"
+            );
+            plx_media::route::reset_player_control_for_test(&player.session);
+        }
+
+        // 2. end_playback_for_exit keeps cur_client live during stop_playback, then retires + wipes token.
+        {
+            let before_len = obs.requests.lock().unwrap().len();
+            let (ephem, client, mut ps, mut pa, _handle) =
+                install_ephemeral_active_play("m-order-exit", "transient-exit-tok");
+
+            crate::app::run::end_playback_for_exit(&mut ps, &mut pa);
+            assert!(!plx_plex::plex::is_ephemeral_server(ephem), "retired after end_playback_for_exit");
+            assert!(plx_plex::plex::client_for(ephem).is_none());
+
+            plx_media::route::drain_scrobble();
+            assert_eq!(client.token_for_test(), "", "token wiped after exit stop settles");
+
+            let reqs: Vec<String> = obs.requests.lock().unwrap()[before_len..]
+                .iter()
+                .map(|r| String::from_utf8_lossy(r).into_owned())
+                .collect();
+            assert!(
+                reqs.iter().any(|r| r.starts_with("GET /video/:/transcode/universal/stop?") && r.contains("X-Plex-Token=transient-exit-tok")),
+                "end_playback_for_exit must preserve cur_client for transcode stop: {reqs:?}"
+            );
+            plx_media::route::reset_player_control_for_test(&ps);
+        }
+
+        // 3. queue_transport::play keeps outgoing cur_client live during stop_for_replacement, then retires + wipes token.
+        {
+            let before_len = obs.requests.lock().unwrap().len();
+            let (ephem, client, mut ps, mut pa, _handle) =
+                install_ephemeral_active_play("m-order-qt", "transient-qt-tok");
+            let perm = plx_plex::plex::register_for_test("perm-qt", "127.0.0.1", 1, "t-perm", "c-qt");
+            let next_row = plx_plex::plex::QueueRow {
+                item_id: 2,
+                sid: perm,
+                rk: "202".into(),
+                kind: "movie".into(),
+                title: "Next".into(),
+                show_title: String::new(),
+                show_rk: String::new(),
+                watched: false,
+                season: 0,
+                index: 0,
+                thumb: String::new(),
+                poster: String::new(),
+                dur_ms: 0,
+                resume_ms: 0,
+                part: String::new(),
+                vcodec: String::new(),
+                acodec: String::new(),
+            };
+            let mut pages = plx_ui::dispatch::Dispatcher::<crate::app::bridge::AppHost>::new();
+            let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+            let mut bridge = owner.bridge();
+
+            let _ok = super::queue_transport::play(&mut ps, &mut pa, next_row, super::HUD_LINGER_MS, &mut pages, &mut bridge);
+            assert!(!plx_plex::plex::is_ephemeral_server(ephem), "retired after queue_transport replacement stop");
+            assert!(plx_plex::plex::client_for(ephem).is_none());
+
+            plx_media::route::drain_scrobble();
+            assert_eq!(client.token_for_test(), "", "token wiped after replacement stop settles");
+
+            let reqs: Vec<String> = obs.requests.lock().unwrap()[before_len..]
+                .iter()
+                .map(|r| String::from_utf8_lossy(r).into_owned())
+                .collect();
+            assert!(
+                reqs.iter().any(|r| r.starts_with("GET /video/:/transcode/universal/stop?") && r.contains("X-Plex-Token=transient-qt-tok")),
+                "queue_transport::play must preserve cur_client during stop_for_replacement: {reqs:?}"
+            );
+            plx_media::route::cancel_play(&mut ps);
+            assert!(plx_media::route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+            plx_media::route::reset_player_control_for_test(&ps);
+        }
+
+        plx_plex::plex::reset_servers_for_test();
+    }
+}
+
+#[cfg(test)]
+mod commit_track_pair_tests {
+    use super::*;
+    use crate::app::bridge::test_support::Pms;
+    use plx_appkit::track_menu::TrackCommit;
+    use plx_playback_contract::uri::NativeTrackIndex;
+    use plx_playback_contract::{
+        Capabilities, ContentTime, DriverEvent, EvidenceSource, Observation, Observed, Operation,
+        Playback, TrackChoice, TrackKind, TrackSelection,
+    };
+    use std::time::{Duration, Instant};
+
+    const CAPS: Capabilities = Capabilities {
+        progressive_uri: true,
+        hls_uri: false,
+        packet_feed: false,
+        pause: true,
+        seek: true,
+        audio_track: true,
+        subtitle_track: true,
+        audio_off: false,
+        subtitle_off: true,
+    };
+
+    fn pms_handler(path: &str) -> (&'static str, String) {
+        if path.starts_with("/video/:/transcode/universal/decision") {
+            (
+                "200 OK",
+                r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"id":7,"key":"/library/parts/7/file.mkv","decision":"directplay","Stream":[{"id":1,"streamType":1,"codec":"h264"},{"id":71,"streamType":2,"codec":"aac","channels":2,"selected":true},{"id":72,"streamType":2,"codec":"aac","channels":2},{"id":81,"streamType":3,"codec":"srt"},{"id":82,"streamType":3,"codec":"srt"}]}]}]}]}}"#
+                    .into(),
+            )
+        } else if path.starts_with("/library/metadata/") || path.starts_with("/playQueues") {
+            (
+                "200 OK",
+                r#"{"MediaContainer":{"machineIdentifier":"pair-pms","size":1,"playQueueID":1,"playQueueSelectedItemID":11,"playQueueTotalCount":1,"Metadata":[{"ratingKey":"42","playQueueItemID":11,"type":"movie","title":"Film","duration":60000,"Media":[{"videoCodec":"h264","audioCodec":"aac","width":1280,"height":720,"Part":[{"id":7,"key":"/library/parts/7/file.mkv","Stream":[{"id":1,"streamType":1,"codec":"h264"},{"id":71,"streamType":2,"codec":"aac","channels":2,"selected":true},{"id":72,"streamType":2,"codec":"aac","channels":2},{"id":81,"streamType":3,"codec":"srt"},{"id":82,"streamType":3,"codec":"srt"}]}]}]}]}}"#
+                    .into(),
+            )
+        } else {
+            ("200 OK", "{}".into())
+        }
+    }
+
+    struct MappedQualifier {
+        mapped: Vec<NativeTrackIndex>,
+        recorded: std::sync::Arc<std::sync::Mutex<Vec<(i64, i64)>>>,
+    }
+
+    impl plx_media::route::uri_preflight::OriginalQualifier for MappedQualifier {
+        fn qualify(
+            &self,
+            _: &plx_base::task::OffFrame,
+            request: plx_media::route::uri_preflight::OriginalRequest,
+        ) -> plx_media::route::uri_preflight::Verdict {
+            use plx_media::route::uri_preflight::{KnownSource, Verdict};
+            self.recorded
+                .lock()
+                .unwrap()
+                .push((request.selection.audio_sid, request.selection.subtitle_sid));
+            let audio = u64::try_from(request.selection.audio_sid)
+                .ok()
+                .filter(|id| *id > 0)
+                .map(TrackChoice::Selected)
+                .unwrap_or(TrackChoice::Unspecified);
+            Verdict::Known(KnownSource {
+                selection: request.selection,
+                source: plx_playback_contract::uri::UriSource::new(
+                    request.source_url,
+                    self.mapped.clone(),
+                ),
+                requirements: plx_playback_contract::Requirements {
+                    source: plx_playback_contract::SourceKind::ProgressiveUri,
+                    video: plx_playback_contract::Fidelity::Exact,
+                    audio: plx_playback_contract::Fidelity::Exact,
+                    audio_track: audio,
+                    subtitle_track: request.subtitle_choice,
+                },
+                expires_at: plx_media::player::adapter::uri_source_expiry_after(
+                    Duration::from_secs(30),
+                ),
+                certified_dolby_vision: None,
+                certified_subtitle_source: None,
+            })
+        }
+    }
+
+    fn setup_uri(
+        mapped: Vec<NativeTrackIndex>,
+    ) -> (
+        Pms,
+        plx_media::route::PlaybackSession,
+        plx_media::player::adapter::PlayerAdapter,
+        plx_playback_contract::test_support::FakeUriHandle,
+        plx_media::route::RouteStartAttempt,
+        plx_data::stores::metadata::MetadataStore,
+        std::sync::Arc<std::sync::Mutex<Vec<(i64, i64)>>>,
+    ) {
+        use plx_media::route::uri_preflight::{ProductEvidence, ResolvePort};
+        use plx_playback_contract::test_support::FakeUriDriver;
+        use plx_playback_contract::uri::DisplayEvidence;
+
+        let pms = Pms::serve(pms_handler);
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("pair-pms", "127.0.0.1", pms.port, "t", "c-pair");
+        plx_plex::plex::client_for(sid)
+            .unwrap()
+            .set_link(plx_plex::plex::probe::Location::Local);
+
+        let mut ps = plx_media::route::PlaybackSession::IDLE;
+        plx_media::route::reset_player_control_for_test(&ps);
+        ps.install_backends(plx_playback_contract::BackendSet::BOTH);
+        let evidence = ProductEvidence {
+            display: DisplayEvidence::ready("test"),
+            callable: CAPS,
+            certified: CAPS,
+        };
+        let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        ps.install_uri_preflight_port(Some(ResolvePort::new(
+            evidence,
+            std::sync::Arc::new(MappedQualifier {
+                mapped: mapped.clone(),
+                recorded: std::sync::Arc::clone(&recorded),
+            }),
+        )));
+
+        let mut pa =
+            plx_media::player::adapter::PlayerAdapter::new(unsafe { plx_base::task::MainThread::assume() });
+        let (driver, handle) = FakeUriDriver::new(CAPS);
+        for track in &mapped {
+            handle.map_track(track.selection);
+        }
+        assert!(pa.install_uri_driver(Box::new(driver)).is_ok());
+
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+        assert!(plx_media::route::request_play(
+            &mut ps,
+            &mut meta,
+            start_caps(),
+            sid,
+            "42",
+            "/library/parts/7/file.mkv",
+            "h264",
+            "aac",
+            "Film",
+            "",
+            None,
+            "",
+        ));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let resolved = loop {
+            if let Some(plan) = plx_media::route::pump_play(&mut ps, &mut meta) {
+                break plan;
+            }
+            assert!(Instant::now() < deadline, "resolve timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let offer = resolved.uri_offer.expect("certified original URI offer");
+        assert!(pa.offer_qualified_uri(&mut ps, offer).is_ok());
+        let route = match plx_media::player::start_playback_tracked(&mut ps, &mut pa) {
+            plx_media::player::BufferfeedStartOutcome::Launched(route) => route,
+            other => panic!("expected Launched URI route, got {other:?}"),
+        };
+        let attempt = route.contract_id();
+        handle.queue([DriverEvent::Observation {
+            attempt,
+            observation: Observation::Playback(Observed {
+                value: Playback::ReadyAwaitPlay,
+                from: EvidenceSource::BackendReport,
+            }),
+        }]);
+        let at = pa.backend_tick();
+        let _ = pa.backend_poll_session_at(&mut ps, at);
+
+        let audio_cmd = handle
+            .dispatched()
+            .into_iter()
+            .rev()
+            .find_map(|(a, cmd, op)| match (a == attempt, op) {
+                (
+                    true,
+                    Operation::SelectTrack {
+                        kind: TrackKind::Audio,
+                        choice: TrackChoice::Selected(71),
+                    },
+                ) => Some(cmd),
+                _ => None,
+            })
+            .expect("startup audio SelectTrack command");
+        handle.queue([DriverEvent::TrackSettled {
+            attempt,
+            command: audio_cmd,
+            kind: TrackKind::Audio,
+            choice: TrackChoice::Selected(71),
+        }]);
+        let at = pa.backend_tick();
+        let _ = pa.backend_poll_session_at(&mut ps, at);
+
+        let sub_cmd = handle
+            .dispatched()
+            .into_iter()
+            .rev()
+            .find_map(|(a, cmd, op)| match (a == attempt, op) {
+                (
+                    true,
+                    Operation::SelectTrack {
+                        kind: TrackKind::Subtitle,
+                        choice: TrackChoice::Off,
+                    },
+                ) => Some(cmd),
+                _ => None,
+            })
+            .expect("startup subtitle Off SelectTrack command");
+        handle.queue([DriverEvent::TrackSettled {
+            attempt,
+            command: sub_cmd,
+            kind: TrackKind::Subtitle,
+            choice: TrackChoice::Off,
+        }]);
+        let at = pa.backend_tick();
+        let _ = pa.backend_poll_session_at(&mut ps, at);
+
+        handle.queue([
+            DriverEvent::Observation {
+                attempt,
+                observation: Observation::Playback(Observed {
+                    value: Playback::Playing,
+                    from: EvidenceSource::BackendReport,
+                }),
+            },
+            DriverEvent::Observation {
+                attempt,
+                observation: Observation::Position(Observed {
+                    value: ContentTime::from_millis(12_000),
+                    from: EvidenceSource::BackendReport,
+                }),
+            },
+        ]);
+        let at = pa.backend_tick();
+        let _ = pa.backend_poll_session_at(&mut ps, at);
+
+        let stream = |id: i64| plx_data::metadata::Stream { id, ..Default::default() };
+        assert!(meta.run(plx_data::stores::metadata::MetadataCmd::InstallPlaying(Some(
+            plx_data::metadata::PlayingItem {
+                audio: vec![stream(71), stream(72)],
+                subs: vec![stream(81), stream(82)],
+                ..plx_data::metadata::PlayingItem::with_subs(Vec::new())
+            },
+        ))));
+        (pms, ps, pa, handle, route, meta, recorded)
+    }
+
+    fn audio_commit(sid: i64) -> TrackCommit {
+        TrackCommit::Audio {
+            carried: plx_media::route::CarriedAudio::named(sid, 0),
+            memo: None,
+        }
+    }
+
+    fn sub_commit(render_ordinal: i32, stream_id: i64) -> TrackCommit {
+        TrackCommit::Subtitle {
+            render_ordinal,
+            stream_id,
+            sidecar_key: None,
+            sidecar_codec: String::new(),
+            memo: None,
+        }
+    }
+
+    #[test]
+    fn coalesces_into_source_tracks_when_either_needs_sync_reconfigure() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("commit-pair-sync");
+        assert!(plx_net::net::global_init() && plx_net::net::available());
+
+        // 1. Mapped audio (72) + subtitle Off (needs sync when driver doesn't deliver captions).
+        let mapped_case1 = vec![
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 71 }, index: 0 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 72 }, index: 1 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Subtitle, id: 81 }, index: 0 },
+        ];
+        let (_pms, mut ps, mut pa, handle, _route, mut meta, _recorded) = setup_uri(mapped_case1);
+        let before = handle.dispatched().len();
+        assert!(commit_track_pair(&mut ps, &mut pa, &mut meta, Some(audio_commit(72)), Some(sub_commit(-1, 0))));
+        let after = &handle.dispatched()[before..];
+        assert!(
+            !after.iter().any(|(_, _, op)| matches!(op, Operation::SelectTrack { .. })),
+            "must not dispatch sequential SelectTrack before SourceTracks: {after:?}",
+        );
+        assert!(plx_media::route::play_pending());
+        assert_eq!(plx_media::route::cur_sub_mode(&ps), plx_media::route::SubMode::Off);
+        assert_eq!(
+            ps.attempt_origin(),
+            plx_media::player::attempt_metrics::Origin::ViewerReconfigure
+        );
+        assert!(plx_media::route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        plx_media::route::cancel_play(&mut ps);
+        plx_media::route::reset_player_control_for_test(&ps);
+
+        // 2. Unmapped audio (72) + mapped subtitle (82) -> also coalesces upfront.
+        let mapped_case2 = vec![
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 71 }, index: 0 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Subtitle, id: 82 }, index: 0 },
+        ];
+        let (_pms, mut ps, mut pa, handle, _route, mut meta, _recorded) = setup_uri(mapped_case2);
+        let before = handle.dispatched().len();
+        assert!(commit_track_pair(&mut ps, &mut pa, &mut meta, Some(audio_commit(72)), Some(sub_commit(1, 82))));
+        let after = &handle.dispatched()[before..];
+        assert!(
+            !after.iter().any(|(_, _, op)| matches!(op, Operation::SelectTrack { .. })),
+            "must not dispatch SelectTrack when audio requires sync reconfigure: {after:?}",
+        );
+        assert!(plx_media::route::play_pending());
+        assert_eq!(plx_media::route::cur_sub_mode(&ps), plx_media::route::SubMode::Track);
+        assert_eq!(
+            ps.attempt_origin(),
+            plx_media::player::attempt_metrics::Origin::ViewerReconfigure
+        );
+        assert!(plx_media::route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        plx_media::route::cancel_play(&mut ps);
+        plx_media::route::reset_player_control_for_test(&ps);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn dispatches_individually_when_both_tracks_are_natively_mapped() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("commit-pair-native");
+        assert!(plx_net::net::global_init() && plx_net::net::available());
+        let mapped = vec![
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 71 }, index: 0 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 72 }, index: 1 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Subtitle, id: 82 }, index: 0 },
+        ];
+        let (_pms, mut ps, mut pa, handle, route, mut meta, _recorded) = setup_uri(mapped);
+        let before = handle.dispatched().len();
+        assert!(commit_track_pair(&mut ps, &mut pa, &mut meta, Some(audio_commit(72)), Some(sub_commit(0, 82))));
+        let selects: Vec<_> = handle.dispatched()[before..]
+            .iter()
+            .filter_map(|(attempt, _, op)| match (*attempt == route.contract_id(), *op) {
+                (true, Operation::SelectTrack { kind, choice }) => Some((kind, choice)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            selects,
+            vec![
+                (TrackKind::Audio, TrackChoice::Selected(72)),
+                (TrackKind::Subtitle, TrackChoice::Selected(82)),
+            ]
+        );
+        assert!(!plx_media::route::play_pending());
+        plx_media::route::reset_player_control_for_test(&ps);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn native_refusal_of_one_half_preserves_both_requested_ids_in_source_tracks_fallback() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("commit-pair-refusal");
+        assert!(plx_net::net::global_init() && plx_net::net::available());
+
+        // Case 1: audio commits natively, subtitle is rejected synchronously (Busy behind 81) -> SourceTracks carries (72, 82).
+        let mapped = vec![
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 71 }, index: 0 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 72 }, index: 1 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Subtitle, id: 81 }, index: 0 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Subtitle, id: 82 }, index: 1 },
+        ];
+        let (_pms, mut ps, mut pa, handle, _route, mut meta, _recorded) = setup_uri(mapped.clone());
+        assert!(commit_track(&mut ps, &mut pa, &mut meta, sub_commit(0, 81)));
+        handle.refuse_next_track_of(
+            plx_playback_contract::TrackKind::Subtitle,
+            plx_playback_contract::Failure::Busy,
+        );
+        assert!(commit_track_pair(&mut ps, &mut pa, &mut meta, Some(audio_commit(72)), Some(sub_commit(0, 82))));
+        assert!(plx_media::route::play_pending());
+        assert!(plx_media::route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        let _ = plx_media::route::pump_play(&mut ps, &mut meta);
+        assert_eq!(ps.source_selection().map(|s| (s.audio_sid, s.subtitle_sid)), Some((72, 82)));
+        plx_media::route::cancel_play(&mut ps);
+        plx_media::route::reset_player_control_for_test(&ps);
+
+        // Case 2: audio is refused synchronously (Busy) while subtitle is also requested -> SourceTracks carries (72, 82).
+        let (_pms, mut ps, mut pa, handle, _route, mut meta, _recorded) = setup_uri(mapped);
+        handle.refuse_next_track(plx_playback_contract::Failure::Busy);
+        assert!(commit_track_pair(&mut ps, &mut pa, &mut meta, Some(audio_commit(72)), Some(sub_commit(0, 82))));
+        assert!(plx_media::route::play_pending());
+        assert!(plx_media::route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        let _ = plx_media::route::pump_play(&mut ps, &mut meta);
+        assert_eq!(ps.source_selection().map(|s| (s.audio_sid, s.subtitle_sid)), Some((72, 82)));
+        plx_media::route::cancel_play(&mut ps);
+        plx_media::route::reset_player_control_for_test(&ps);
+        plx_plex::plex::reset_servers_for_test();
     }
 }

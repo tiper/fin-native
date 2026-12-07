@@ -382,6 +382,15 @@ pub(crate) struct MenuPlayAwait {
     /// A miss logs and leaves the stack as it is instead of opening the page: a launch link's key
     /// came from outside the app, so a page for it may not exist (`app::deeplink`).
     stay_on_miss: bool,
+    /// Explicit start offset override for Companion `playMedia` (`Some(0)` restarts at 0; `None`
+    /// preserves PMS `viewOffset` resume calculation).
+    offset_ns: Option<i64>,
+    /// Existing server-side PlayQueue id to adopt for Companion `playMedia`.
+    play_queue_id: Option<i64>,
+    /// Stay on Home without opening Detail when a loaded item has nothing playable (Companion
+    /// `playMedia`), whereas ordinary launcher `for_link` keeps the `open_detail` fallback.
+    suppress_unplayable_detail: bool,
+    from_companion: bool,
     #[cfg(feature = "devtriggers")]
     api: bool,
 }
@@ -406,15 +415,49 @@ impl MenuPlayAwait {
     fn new(sid: plx_plex::plex::ServerId, expect: String, season_index: Option<i64>, hud_ms: u32, now: u32) -> Self {
         Self {
             sid, expect, season_index, hud_ms, deadline: now.wrapping_add(12_000), phase: MenuPlayPhase::Detail,
-            open: false, stay_on_miss: false,
+            open: false, stay_on_miss: false, offset_ns: None, play_queue_id: None,
+            suppress_unplayable_detail: false,
+            from_companion: false,
             #[cfg(feature = "devtriggers")]
             api: false,
         }
     }
 
     /// The wait for a launch link's item (`app::deeplink`), its detail request just issued.
+    #[allow(dead_code)]
     pub(crate) fn for_link(sid: plx_plex::plex::ServerId, rk: String, open: bool, now: u32) -> Self {
         Self { open, stay_on_miss: true, ..Self::new(sid, rk, None, plx_screens::player::input::HUD_LINGER_MS, now) }
+    }
+
+    /// The wait for an external launch (`app::deeplink` / Companion `playMedia`), carrying
+    /// optional `offset_ns`, adopted `play_queue_id`, and unplayable-detail suppression policy.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_external_launch(
+        sid: plx_plex::plex::ServerId,
+        rk: String,
+        open: bool,
+        offset_ns: Option<i64>,
+        play_queue_id: Option<i64>,
+        suppress_unplayable_detail: bool,
+        now: u32,
+    ) -> Self {
+        Self {
+            open,
+            stay_on_miss: true,
+            offset_ns,
+            play_queue_id,
+            suppress_unplayable_detail,
+            ..Self::new(sid, rk, None, plx_screens::player::input::HUD_LINGER_MS, now)
+        }
+    }
+
+    pub(crate) fn with_companion(mut self, from_companion: bool) -> Self {
+        self.from_companion = from_companion;
+        self
+    }
+
+    pub(crate) fn is_companion(&self) -> bool {
+        self.from_companion
     }
 
     #[cfg(feature = "devtriggers")]
@@ -425,6 +468,13 @@ impl MenuPlayAwait {
     #[cfg(feature = "devtriggers")]
     pub(super) fn is_api(&self) -> bool { self.api }
 
+}
+
+/// Clear `slot` and retire any live ephemeral Companion guest server slot it held.
+pub(crate) fn retire_menu_play_await(slot: &mut Option<MenuPlayAwait>) {
+    if let Some(wait) = slot.take() {
+        super::playback::retire_ephemeral_if_live(wait.sid);
+    }
 }
 
 /// **What a card ACTIVATION does, once its screen has decided whether the press means PLAY.**
@@ -484,6 +534,7 @@ pub(crate) unsafe fn activate_card(
                 };
                 // a show/season row's parent lives on the SAME server as the row itself
                 let sid = mm.sid;
+                retire_menu_play_await(menu_play_await);
                 bridge.metadata_run(plx_data::stores::metadata::MetadataCmd::RequestDetail { sid, rk: expect.clone() });
                 *menu_play_await = Some(MenuPlayAwait::new(
                     sid, expect, (mm.kind == 2).then_some(mm.season_index as i64), hud_ms, now));
@@ -558,6 +609,7 @@ fn collection_content_arg(mm: &plx_data::pms::PmsMovie) -> plx_screens::registry
 /// from (right beside `plx_data::stores::metadata::pump_detail()`): a landing must never depend on
 /// which screen is mounted, since the press that started the wait may have come from Home while a
 /// different page is up by the time it settles.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn menu_play_tick(
     ps: &mut plx_media::route::PlaybackSession,
@@ -567,10 +619,38 @@ pub(crate) unsafe fn menu_play_tick(
     menu_play_await: &mut Option<MenuPlayAwait>,
     now: u32,
 ) {
+    let mut ignored = None;
+    menu_play_tick_with(ps, pa, pages, bridge, menu_play_await, &mut ignored, now);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn menu_play_tick_with(
+    ps: &mut plx_media::route::PlaybackSession,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    bridge: &mut super::bridge::Bridge,
+    menu_play_await: &mut Option<MenuPlayAwait>,
+    companion_resolve_gen: &mut Option<u32>,
+    now: u32,
+) {
     let Some(wait) = menu_play_await.clone() else {
         return;
     };
-    let MenuPlayAwait { sid, ref expect, season_index, hud_ms, deadline, phase, open, stay_on_miss, .. } = wait;
+    let is_companion = wait.is_companion();
+    let MenuPlayAwait {
+        sid,
+        ref expect,
+        season_index,
+        hud_ms,
+        deadline,
+        phase,
+        open,
+        stay_on_miss,
+        offset_ns,
+        play_queue_id,
+        suppress_unplayable_detail,
+        ..
+    } = wait;
     // Something else already moved the app onto the player this frame (a different press, an
     // auto-advance) — the wait is moot and must not fire a second Play on top of it.
     let expired = now.wrapping_sub(deadline) < u32::MAX / 2;
@@ -581,7 +661,13 @@ pub(crate) unsafe fn menu_play_tick(
         if wait.is_api() && !expired {
             return;
         }
-        *menu_play_await = None;
+        if let Some(cleared) = menu_play_await.take() {
+            let in_use = plx_media::route::cur_sid(ps) == cleared.sid
+                || plx_media::route::request_sid(ps) == Some(cleared.sid);
+            if !in_use {
+                super::playback::retire_ephemeral_if_live(cleared.sid);
+            }
+        }
         return;
     }
     if let MenuPlayPhase::Season { gen, idx } = phase {
@@ -598,7 +684,7 @@ pub(crate) unsafe fn menu_play_tick(
             (ours, view.season_loading(), cur.is_some_and(|d| d.cur_season == idx))
         };
         if !ours {
-            *menu_play_await = None;
+            retire_menu_play_await(menu_play_await);
             return;
         }
         if loading && !expired {
@@ -606,6 +692,14 @@ pub(crate) unsafe fn menu_play_tick(
         }
         if loading || !landed {
             *menu_play_await = None;
+            if stay_on_miss || plx_plex::plex::is_ephemeral_server(sid) {
+                plx_base::eventlog::log(&format!(
+                    "deeplink: not opened, rk={expect} ({})",
+                    if loading { "season timed out" } else { "season not returned" }
+                ));
+                super::playback::retire_ephemeral_if_live(sid);
+                return;
+            }
             // ceiling, or the fetch settled as a failure — land on the page, as the detail phase does
             super::bridge::open_detail(pages, bridge, sid, expect, None, None);
             return;
@@ -614,7 +708,9 @@ pub(crate) unsafe fn menu_play_tick(
             return;
         }
         *menu_play_await = None;
-        play_loaded_hero(ps, pa, pages, bridge, sid, expect, hud_ms);
+        play_loaded_hero(ps, pa, pages, bridge, sid, expect, hud_ms, suppress_unplayable_detail, offset_ns, play_queue_id);
+        *companion_resolve_gen = (is_companion && plx_media::route::play_pending())
+            .then(plx_media::route::resolve_gen);
         return;
     }
     let landed = bridge.metadata_view().current()
@@ -631,9 +727,10 @@ pub(crate) unsafe fn menu_play_tick(
             return; // still waiting — try again next frame
         }
         *menu_play_await = None;
-        if stay_on_miss {
+        if stay_on_miss || plx_plex::plex::is_ephemeral_server(sid) {
             plx_base::eventlog::log(&format!(
                 "deeplink: not opened, rk={expect} ({})", if settled { "not returned" } else { "timed out" }));
+            super::playback::retire_ephemeral_if_live(sid);
             return;
         }
         // nothing playable / load failed — land on the page, through the transition. `season:
@@ -644,7 +741,11 @@ pub(crate) unsafe fn menu_play_tick(
     }
     if open {
         *menu_play_await = None;
-        super::bridge::open_detail(pages, bridge, sid, expect, None, None);
+        if plx_plex::plex::is_ephemeral_server(sid) {
+            super::playback::retire_ephemeral_if_live(sid);
+        } else {
+            super::bridge::open_detail(pages, bridge, sid, expect, None, None);
+        }
         return;
     }
     // The season resolution reads whatever `current()` holds — which, now that `landed` is
@@ -673,7 +774,9 @@ pub(crate) unsafe fn menu_play_tick(
         return;
     }
     *menu_play_await = None;
-    play_loaded_hero(ps, pa, pages, bridge, sid, expect, hud_ms);
+    play_loaded_hero(ps, pa, pages, bridge, sid, expect, hud_ms, suppress_unplayable_detail, offset_ns, play_queue_id);
+    *companion_resolve_gen = (is_companion && plx_media::route::play_pending())
+        .then(plx_media::route::resolve_gen);
 }
 
 /// **The play door of a [`MenuPlayAwait`]:** the landing may play only through the one door every
@@ -696,8 +799,9 @@ unsafe fn play_door_open(
     }
     if expired {
         *menu_play_await = None;
-        if stay_on_miss {
+        if stay_on_miss || plx_plex::plex::is_ephemeral_server(sid) {
             plx_base::eventlog::log(&format!("deeplink: not opened, rk={expect} (engine busy)"));
+            super::playback::retire_ephemeral_if_live(sid);
         } else {
             super::bridge::open_detail(pages, bridge, sid, expect, None, None);
         }
@@ -707,6 +811,7 @@ unsafe fn play_door_open(
 
 /// The end of a settled [`MenuPlayAwait`]: play the loaded item's hero (a show's next episode, or
 /// `episodes[0]` of the selected season), or open its page when nothing is playable.
+#[allow(clippy::too_many_arguments)]
 unsafe fn play_loaded_hero(
     ps: &mut plx_media::route::PlaybackSession,
     pa: &mut plx_media::player::adapter::PlayerAdapter,
@@ -715,9 +820,20 @@ unsafe fn play_loaded_hero(
     sid: plx_plex::plex::ServerId,
     expect: &str,
     hud_ms: u32,
+    suppress_unplayable_detail: bool,
+    offset_ns: Option<i64>,
+    play_queue_id: Option<i64>,
 ) {
-    if let Some(resume_ns) = super::playback::request_loaded_hero(ps, bridge.metadata_mut()) {
+    if let Some(resume_ns) = super::playback::request_loaded_hero_with(
+        ps,
+        bridge.metadata_mut(),
+        play_queue_id,
+        offset_ns,
+    ) {
         start_playback(ps, pa, resume_ns, Origin::Here, hud_ms, None, pages, bridge);
+    } else if suppress_unplayable_detail || plx_plex::plex::is_ephemeral_server(sid) {
+        plx_base::eventlog::log(&format!("deeplink: not opened, rk={expect} (not playable)"));
+        super::playback::retire_ephemeral_if_live(sid);
     } else {
         super::bridge::open_detail(pages, bridge, sid, expect, None, None);
     }
@@ -884,6 +1000,141 @@ mod activate_card_tests {
     }
 }
 
+#[cfg(test)]
+mod external_launch_await_tests {
+    use super::*;
+    use plx_data::metadata::Detail;
+    use plx_data::stores::metadata::MetadataCmd;
+    use plx_plex::plex::Origin;
+
+    #[test]
+    fn retire_menu_play_await_retires_ephemeral_but_leaves_permanent() {
+        let _guard = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("retire-await");
+        plx_plex::plex::reset_servers_for_test();
+        let perm = plx_plex::plex::register_for_test("perm", "127.0.0.1", 1, "t", "c-perm");
+        let tls = Origin::parse("https://127.0.0.1:32443").unwrap();
+        let ephem = plx_plex::plex::register_ephemeral_companion_with_client_id(
+            "m-ephem", &tls, "transient-tok", None, "c-ephem",
+        );
+        assert!(plx_plex::plex::is_ephemeral_server(ephem));
+
+        let mut slot = Some(MenuPlayAwait::for_external_launch(ephem, "10".into(), false, Some(0), None, true, 0));
+        retire_menu_play_await(&mut slot);
+        assert!(slot.is_none());
+        assert!(!plx_plex::plex::is_ephemeral_server(ephem));
+
+        let mut perm_slot = Some(MenuPlayAwait::for_external_launch(perm, "10".into(), false, Some(0), None, true, 0));
+        retire_menu_play_await(&mut perm_slot);
+        assert!(perm_slot.is_none());
+        assert!(plx_plex::plex::client_for(perm).is_some());
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn ephemeral_miss_and_unplayable_retire_slot_without_opening_detail() {
+        let _guard = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("ephem-miss");
+        plx_plex::plex::reset_servers_for_test();
+        let tls = Origin::parse("https://127.0.0.1:32443").unwrap();
+
+        let mut ps = plx_media::route::PlaybackSession::default();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut pa = plx_media::player::adapter::PlayerAdapter::new(mt);
+        let mut pages = plx_ui::dispatch::Dispatcher::<super::bridge::AppHost>::new();
+        let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = harness.bridge();
+
+        // 1. Timeout / miss on an ephemeral slot retires it and never calls open_detail.
+        let ephem_miss = plx_plex::plex::register_ephemeral_companion_with_client_id(
+            "m-miss", &tls, "transient-miss", None, "c-ephem",
+        );
+        let mut await_slot = Some(MenuPlayAwait::for_external_launch(
+            ephem_miss, "99".into(), false, Some(0), None, true, 0,
+        ));
+        unsafe {
+            menu_play_tick(&mut ps, &mut pa, &mut pages, &mut bridge, &mut await_slot, 12_001);
+        }
+        assert!(await_slot.is_none());
+        assert!(!plx_plex::plex::is_ephemeral_server(ephem_miss));
+        assert!(!pages.has_pending_navigation(), "must never open DetailPage for an ephemeral server");
+
+        // 2. Loaded show with no playable episodes returns None from request_loaded_hero_with -> retires ephemeral without open_detail.
+        let ephem_unplayable = plx_plex::plex::register_ephemeral_companion_with_client_id(
+            "m-empty", &tls, "transient-empty", None, "c-ephem",
+        );
+        plx_data::metadata::set_current_for_test(
+            bridge.metadata_mut().state_mut(),
+            Some(Detail {
+                sid: ephem_unplayable,
+                rk: "show-empty".into(),
+                kind: "show".into(),
+                is_show: true,
+                ..Default::default()
+            }),
+        );
+        let mut await_slot = Some(MenuPlayAwait::for_external_launch(
+            ephem_unplayable, "show-empty".into(), false, Some(0), None, true, 0,
+        ));
+        unsafe {
+            menu_play_tick(&mut ps, &mut pa, &mut pages, &mut bridge, &mut await_slot, 16);
+        }
+        assert!(await_slot.is_none());
+        assert!(!plx_plex::plex::is_ephemeral_server(ephem_unplayable));
+        assert!(!pages.has_pending_navigation(), "unplayable ephemeral item must not open DetailPage");
+
+        // 3. Permanent server unplayable show: Companion (suppress_unplayable_detail=true) stays on Home,
+        //    whereas ordinary launcher link (MenuPlayAwait::for_link, suppress_unplayable_detail=false) opens Detail.
+        let perm = plx_plex::plex::register_for_test("perm-unplayable", "127.0.0.1", 1, "t", "c-unplay");
+        plx_data::metadata::set_current_for_test(
+            bridge.metadata_mut().state_mut(),
+            Some(Detail {
+                sid: perm,
+                rk: "show-empty-perm".into(),
+                kind: "show".into(),
+                is_show: true,
+                ..Default::default()
+            }),
+        );
+        let mut companion_slot = Some(MenuPlayAwait::for_external_launch(
+            perm, "show-empty-perm".into(), false, Some(0), None, true, 0,
+        ));
+        unsafe {
+            menu_play_tick(&mut ps, &mut pa, &mut pages, &mut bridge, &mut companion_slot, 16);
+        }
+        assert!(companion_slot.is_none());
+        assert!(!pages.has_pending_navigation(), "Companion unplayable item must stay on Home");
+
+        let mut launcher_slot = Some(MenuPlayAwait::for_link(perm, "show-empty-perm".into(), false, 0));
+        unsafe {
+            menu_play_tick(&mut ps, &mut pa, &mut pages, &mut bridge, &mut launcher_slot, 16);
+        }
+        assert!(launcher_slot.is_none());
+        assert!(pages.has_pending_navigation(), "ordinary launcher action=play must open Detail on unplayable show");
+
+        bridge.metadata_mut().run(MetadataCmd::Clear);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn with_companion_tracks_companion_provenance() {
+        let plain = MenuPlayAwait::for_external_launch(
+            plx_plex::plex::ServerId::UNSET,
+            "10".into(),
+            false,
+            None,
+            None,
+            false,
+            0,
+        );
+        assert!(!plain.is_companion());
+
+        let comp = plain.with_companion(true);
+        assert!(comp.is_companion());
+        assert!(!comp.with_companion(false).is_companion());
+    }
+}
+
 /// Launch policy shared by live and fixture resources. Origin and resume choices stay here;
 /// resources cannot see the page stack or choose a return destination.
 struct LiveItemPlayback<'a, R>(&'a mut R);
@@ -905,7 +1156,11 @@ impl<R: super::playback::PlaybackResources> LiveItemPlayback<'_, R> {
                 .and_then(|d| d.episodes.position(rk).and_then(|i| d.episodes.get(i)))
                 .map_or(0, |ep| plx_data::metadata::resume_ns(ep.resume_ms, ep.dur_ms)),
         };
+        let prior_cur = plx_media::route::cur_sid(ps);
+        let prior_req = plx_media::route::request_sid(ps);
         if self.0.request_episode(ps, bridge.metadata_mut(), rk, version) {
+            let keep = plx_media::route::request_sid(ps).unwrap_or_else(|| plx_media::route::cur_sid(ps));
+            super::playback::retire_overwritten_request_ephemeral(prior_req, keep, prior_cur);
             super::playback::start_playback_with(ps, pa, resume_ns, Origin::Here, HUD_LINGER_MS,
                 None, pages, bridge, self.0);
         }

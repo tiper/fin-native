@@ -38,7 +38,9 @@ The ONE capture recipe (the scenario's `comment` repeats it):
      A capture with `unreachable` aims the plex.tv and Discover triggers at a closed loopback port
      AFTER the sign-in, so the stored mock session is the account but the service cannot answer
      (the "plex.tv unreachable" state);
-  4. move the instance root's shot-N.png to `<out>/<file>`. A capture with `expect_write` fails
+  4. copy the instance root's shot-N.png to `<out>/<file>`. Capture filenames are relative .png
+     paths without parent traversal; screenshots and their .log and .out files must stay inside
+     the output directory. A capture with `expect_write` fails
      unless the mock logged that write, and one with `expect_log` unless the app's event log holds
      that text.
 
@@ -51,7 +53,9 @@ import argparse
 import json
 import os
 import pathlib
+import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -69,6 +73,105 @@ FOCUS_WAIT_S = 8  # how long `expect_focus` waits for the app to answer with the
 
 class Failure(Exception):
     pass
+
+
+def output_paths(out_dir, file):
+    """Validate all three destinations without creating anything or following interior symlinks."""
+    if not isinstance(file, str) or "\0" in file:
+        raise Failure(f"invalid capture filename: {file!r}")
+    path = pathlib.Path(file)
+    rel_parts = [p for p in path.parts if p != "."]
+    if not rel_parts or path.is_absolute() or ".." in path.parts or path.suffix != ".png" or path.name in ("", ".", ".."):
+        raise Failure(f"capture filename must be a relative .png path without '..': {file!r}")
+    try:
+        try:
+            os.lstat(out_dir)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISDIR(os.stat(out_dir).st_mode):
+                raise Failure(f"{file!r}: output directory {out_dir} is not a directory")
+        root = out_dir.resolve()
+        cur = root
+        for part in [p for p in path.parent.parts if p != "."]:
+            cur = cur / part
+            try:
+                st = os.lstat(cur)
+            except FileNotFoundError:
+                break
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                raise Failure(f"{file!r}: output directory {cur} is not a directory")
+        paths = tuple(
+            root.joinpath(*(p for p in path.with_suffix(ext).parts if p != "."))
+            for ext in (".png", ".log", ".out")
+        )
+        for dest in paths:
+            if dest == root or root not in dest.parents:
+                raise Failure(f"{file!r}: output {dest} is outside {root}")
+            try:
+                st = os.lstat(dest)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                raise Failure(f"{file!r}: output {dest} is not a regular file")
+    except Failure:
+        raise
+    except (OSError, RuntimeError) as e:
+        raise Failure(f"{file!r}: cannot resolve capture output: {e}") from e
+    return paths
+
+
+def copy_artifact(source, dest, *, root=None):
+    base_root = root.resolve() if root is not None else dest.parent.resolve()
+    try:
+        rel_parts = [p for p in dest.relative_to(base_root).parts if p != "."]
+    except ValueError as e:
+        raise Failure(f"output {dest} is outside {base_root}: {e}") from e
+    if not rel_parts:
+        raise Failure(f"invalid output path: {dest}")
+    try:
+        dfd = os.open(base_root, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError as e:
+        raise Failure(f"cannot open output directory {base_root}: {e}") from e
+    try:
+        for part in rel_parts[:-1]:
+            try:
+                os.mkdir(part, dir_fd=dfd)
+            except FileExistsError:
+                pass
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dfd)
+            os.close(dfd)
+            dfd = next_fd
+        name = rel_parts[-1]
+        try:
+            st = os.lstat(name, dir_fd=dfd)
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                raise Failure(f"output {dest} is not a regular file")
+        # Stage and swap exclusively via dir_fd so symlinks/hard links cannot redirect the write.
+        tmp_name = f".{name}.{secrets.token_hex(8)}.tmp"
+        fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+        replaced = False
+        try:
+            with os.fdopen(fd, "wb") as dst, open(source, "rb") as src:
+                shutil.copyfileobj(src, dst)
+                os.fchmod(dst.fileno(), stat.S_IMODE(os.fstat(src.fileno()).st_mode))
+            os.replace(tmp_name, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            replaced = True
+        finally:
+            if not replaced:
+                try:
+                    os.unlink(tmp_name, dir_fd=dfd)
+                except OSError:
+                    pass
+    except Failure:
+        raise
+    except OSError as e:
+        raise Failure(f"cannot write output {dest}: {e}") from e
+    finally:
+        os.close(dfd)
 
 
 def step_kind(token):
@@ -171,6 +274,8 @@ def sign_in(sim, runtime, port, timeout=90):
 
 
 def capture(sim, spec, scenario, out_dir):
+    screenshot, events_log, console_log = output_paths(out_dir, spec["file"])
+    out_dir.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(ROOT / "tests"))
     import mock_pms
 
@@ -258,8 +363,7 @@ def capture(sim, spec, scenario, out_dir):
                 raise Failure("no complete shot-N.png appeared")
         finally:
             os.close(fd)
-        (out_dir / spec["file"]).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(shot, out_dir / spec["file"])
+        copy_artifact(shot, screenshot, root=out_dir)
         events = runtime / "plxnative-events.log"
         refused = a11y.refusals(events.read_text(errors="replace")) if events.exists() else []
         if refused:  # the picture is of a state the walk did not reach
@@ -278,19 +382,16 @@ def capture(sim, spec, scenario, out_dir):
             proc.wait()
         if log is not None:
             log.close()  # the console file the sim wrote to: a leaked handle is a ResourceWarning in a later test
-        if proc is not None:
-            # The run's event log (a panic, a frame guard's catch) and console are kept beside the
-            # capture as <file stem>.log / .out. A failed capture (a focus mismatch, a missing shot) gets here
-            # BEFORE the shot's own mkdir, so a `w6/x.png` capture makes its directory first: without it the
-            # copy raises FileNotFoundError, which hides the Failure and ends the whole run.
-            (out_dir / spec["file"]).parent.mkdir(parents=True, exist_ok=True)
-            stem = spec["file"][:-len(".png")]
-            for name, ext in (("plxnative-events.log", ".log"), ("sim.out", ".out")):
-                if (runtime / name).is_file():
-                    shutil.copy(runtime / name, out_dir / (stem + ext))
-        srv.shutdown()
-        srv.server_close()  # the listening socket too: a run of 25 captures leaves none behind
-        shutil.rmtree(runtime, ignore_errors=True)
+        try:
+            if proc is not None:
+                # Keep diagnostics even if the screenshot failed before its directory was created.
+                for name, dest in (("plxnative-events.log", events_log), ("sim.out", console_log)):
+                    if (runtime / name).is_file():
+                        copy_artifact(runtime / name, dest, root=out_dir)
+        finally:
+            srv.shutdown()
+            srv.server_close()  # the listening socket too: a run of 25 captures leaves none behind
+            shutil.rmtree(runtime, ignore_errors=True)
 
 
 def main():
@@ -302,15 +403,16 @@ def main():
     args = ap.parse_args()
     scenario = json.loads(pathlib.Path(args.scenario).read_text())
     out_dir = pathlib.Path(args.out or scenario["output_dir"])
-    out_dir.mkdir(parents=True, exist_ok=True)
     for spec in scenario["captures"]:
         try:
+            output_paths(out_dir, spec["file"])
             check_steps(spec["file"], spec["keys"])
             if spec.get("expect_focus") and not a11y.valid_id(spec["expect_focus"]):
                 raise Failure(f"{spec['file']}: expect_focus {spec['expect_focus']!r} is not an accessibility id")
         except Failure as e:
             print(f"FAIL {e}", file=sys.stderr)
             return 1
+    out_dir.mkdir(parents=True, exist_ok=True)
     failed = []
     for spec in scenario["captures"]:
         if args.only and spec["file"] not in args.only:

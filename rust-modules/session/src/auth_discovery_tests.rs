@@ -67,12 +67,15 @@ fn authorized_discovery_retries_a_dns_blip_before_settling() {
 }
 
 #[test]
-fn login_home_users_retries_then_falls_back_to_an_empty_roster() {
-    struct Live;
+fn login_home_users_failure_blocks_sign_in() {
+    struct Live(std::sync::Mutex<Vec<AuthProgress>>);
     impl owner::ObservationSink for Live {
         fn live(&self) -> bool { true }
         fn progress(&self, _: AuthProgress) -> bool { true }
-        fn terminal(&self, _: AuthProgress) -> bool { true }
+        fn terminal(&self, progress: AuthProgress) -> bool {
+            self.0.lock().unwrap().push(progress);
+            true
+        }
     }
     struct Clock(Duration);
     impl RetryClock for Clock {
@@ -82,14 +85,23 @@ fn login_home_users_retries_then_falls_back_to_an_empty_roster() {
     let account = AccountClient::new("client", Some("authorized-token"));
     let dns = Err(plx_net::net::RequestFailure { cause: plx_net::net::RequestError::Transport,
         status: None, body_limit: None, curl_rc: Some(6), verify: None });
-    let mut calls = 0;
-    let users = sign_in_home_users_with_clock(&account, 7, &Live,
-        &mut Clock(Duration::ZERO), |_, _| {
-            calls += 1;
-            Err(dns)
-        }).expect("the live login continues after roster fallback");
-    assert_eq!(calls, INTERACTIVE_ACCOUNT.max_attempts as usize);
-    assert!(users.is_empty(), "roster failure keeps the existing single-user fallback");
+    for (failure, tries, requires_new_sign_in) in [
+        (dns, INTERACTIVE_ACCOUNT.max_attempts, false),
+        (Ok(401), 1, true),
+    ] {
+        let mut calls = 0;
+        let output = Live(std::sync::Mutex::new(Vec::new()));
+        let users = sign_in_home_users_with_clock(&account, 7, &output,
+            &mut Clock(Duration::ZERO), |_, _| {
+                calls += 1;
+                Err(failure)
+            });
+        assert_eq!(calls, tries);
+        assert!(users.is_none(), "a failed lookup must not authorize sign-in");
+        assert!(matches!(output.0.lock().unwrap().as_slice(),
+            [AuthProgress::Login(LoginProgress::Failed { epoch: 7, incident, .. })]
+                if incident.kind.refuses_the_account_token() == requires_new_sign_in));
+    }
 }
 
 #[test]

@@ -26,6 +26,7 @@ struct Script {
     fail_open: Option<Failure>,
     refuse_start: Option<Failure>,
     refuse_track: Option<Failure>,
+    refuse_track_kind: Option<(crate::TrackKind, Failure)>,
     exit_preserved: bool,
     not_ready: Option<crate::uri::UriNotReady>,
     ready_asked: u32,
@@ -81,6 +82,11 @@ impl FakeUriHandle {
     pub fn refuse_next_track(&self, failure: Failure) {
         self.0.lock().unwrap().refuse_track = Some(failure);
     }
+    /// Refuse the next `SelectTrack` of `kind` at dispatch while leaving other track kinds
+    /// queued. One-shot: later picks of `kind` queue again.
+    pub fn refuse_next_track_of(&self, kind: crate::TrackKind, failure: Failure) {
+        self.0.lock().unwrap().refuse_track_kind = Some((kind, failure));
+    }
     /// Whether the driver claims the plane.
     pub fn set_plane_owned(&self, owned: bool) { self.0.lock().unwrap().plane_owned = owned; }
     /// Declare that the active source maps this selected track.
@@ -133,7 +139,12 @@ impl DriverSet for FakeUriDriver {
                     status: ReleaseStatus::Released });
             }
         }
-        if let Operation::SelectTrack { .. } = operation {
+        if let Operation::SelectTrack { kind, .. } = operation {
+            if script.refuse_track_kind.is_some_and(|(k, _)| k == kind) {
+                if let Some((_, failure)) = script.refuse_track_kind.take() {
+                    return DispatchResult::Refused(failure);
+                }
+            }
             if let Some(failure) = script.refuse_track.take() { return DispatchResult::Refused(failure); }
         }
         DispatchResult::Queued

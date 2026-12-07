@@ -102,6 +102,9 @@ impl ConnectionFacts {
 /// Slots per segment. A segment is the unit of allocation: one leaked block of sixteen slots
 /// serves the next sixteen slot numbers, so the registry grows without moving any slot.
 const SEGMENT_SLOTS: usize = 16;
+/// Capacity bounds protecting the permanent roster from transient Companion guest churn.
+const EPHEMERAL_SLOT_BUDGET: usize = 4096;
+const PERMANENT_SLOT_RESERVE: usize = 256;
 /// Usable slot numbers: every `u16` except [`ServerId::UNSET`]'s, which is reserved and never
 /// names a slot. This is the id space the code has always allowed, and it is the whole ceiling —
 /// past it a registration is refused and logged, the one exhaustion path left.
@@ -393,6 +396,11 @@ struct Slot {
     /// alone — what [`regrade_credentials`] re-asks when a grant ends. Written with
     /// `credential_eligible`, in the same registry write.
     on_grant: AtomicBool,
+    /// Transient Companion guest slot (HTTPS + `transient-...`). Never in [`ids`], never
+    /// `CURRENT`, never persisted, never receives account credentials.
+    ephemeral: AtomicBool,
+    /// Retired ephemeral slot whose token was blanked and which [`client_for`] refuses.
+    retired: AtomicBool,
 }
 
 const EMPTY_SLOT: Slot = Slot {
@@ -402,6 +410,8 @@ const EMPTY_SLOT: Slot = Slot {
     active: AtomicBool::new(false),
     credential_eligible: AtomicBool::new(false),
     on_grant: AtomicBool::new(false),
+    ephemeral: AtomicBool::new(false),
+    retired: AtomicBool::new(false),
 };
 
 /// [`SEGMENT_SLOTS`] consecutive slots, allocated and leaked on first use exactly as a `Client` is.
@@ -418,6 +428,7 @@ static SEGMENTS: [AtomicPtr<Segment>; SEGMENT_COUNT] =
 /// slot keeps its number (see the module doc), so this is not the number of servers: that is the
 /// count of [`Slot::active`] flags.
 static COUNT: AtomicUsize = AtomicUsize::new(0);
+static EPHEMERAL_COUNT: AtomicUsize = AtomicUsize::new(0);
 /// Set when a registration found the id space spent ([`SLOT_LIMIT`]). Ids are never reused, so
 /// only a new process clears it; the app reads it ([`id_space_exhausted`]) to ask for one.
 static EXHAUSTED: AtomicBool = AtomicBool::new(false);
@@ -496,7 +507,10 @@ pub fn client_for(id: ServerId) -> Option<&'static Client> {
         return None;
     }
     let s = slot(i)?;
-    if !s.active.load(Ordering::Acquire) {
+    if s.retired.load(Ordering::Acquire) {
+        return None;
+    }
+    if !s.active.load(Ordering::Acquire) && !s.ephemeral.load(Ordering::Acquire) {
         return None;
     }
     let p = s.client.load(Ordering::Acquire);
@@ -550,7 +564,9 @@ fn for_each_slot(mut f: impl FnMut(ServerId, &'static Slot)) {
 
 /// Whether a slot may carry its credential right now (see [`Slot::credential_eligible`]).
 fn may_carry_credential(id: ServerId) -> bool {
-    slot_of(id).is_some_and(|s| s.credential_eligible.load(Ordering::Acquire))
+    slot_of(id).is_some_and(|s| {
+        !s.ephemeral.load(Ordering::Acquire) && s.credential_eligible.load(Ordering::Acquire)
+    })
 }
 
 /// Which server `client()` answers with. `UNSET` before the first install.
@@ -635,7 +651,11 @@ pub fn facts_gen() -> u32 {
 pub fn ids() -> impl Iterator<Item = ServerId> {
     let hi = COUNT.load(Ordering::Acquire);
     (FLOOR.load(Ordering::Acquire).min(hi)..hi)
-        .filter(|&i| slot(i).is_some_and(|s| s.active.load(Ordering::Acquire)))
+        .filter(|&i| {
+            slot(i).is_some_and(|s| {
+                s.active.load(Ordering::Acquire) && !s.ephemeral.load(Ordering::Acquire)
+            })
+        })
         .map(|i| ServerId(i as u16))
 }
 
@@ -811,7 +831,9 @@ pub fn describe(id: ServerId, name: &str, handle: &str, grant: GrantEvidence) {
 /// reads `facts` and writes back a value derived from it, and an authoritative describe landing
 /// between the two would be overwritten by the stale credit it had just replaced.
 fn describe_locked(id: ServerId, name: &str, credit: Option<&str>, grant: GrantEvidence) {
-    let Some(s) = slot_of(id).filter(|_| client_for(id).is_some()) else {
+    let Some(s) = slot_of(id)
+        .filter(|s| client_for(id).is_some() && !s.ephemeral.load(Ordering::Acquire))
+    else {
         return;
     };
     let old = facts(id);
@@ -954,6 +976,9 @@ fn activate(id: ServerId, credential_eligible: bool) {
 fn set_active_only(keep: &[ServerId]) -> bool {
     let mut changed = false;
     for_each_slot(|id, s| {
+        if s.ephemeral.load(Ordering::Acquire) {
+            return;
+        }
         let want = keep.contains(&id);
         changed |= s.active.swap(want, Ordering::Release) != want;
     });
@@ -1017,6 +1042,167 @@ pub fn register_captured_origin_with_connection(machine_id: &str, origin: &Origi
         super::serverinfo::refresh(id);
     }
     id
+}
+
+/// Register a transient, HTTPS-verified guest Companion server slot (`token` starts with
+/// `transient-`) without mutating the granted roster, `CURRENT`, `keypin`, or `serverinfo`.
+pub fn register_ephemeral_companion(
+    machine_id: &str,
+    origin: &Origin,
+    token: &str,
+    pin: Option<&ResolvePin>,
+) -> ServerId {
+    let client_id = super::session::peek().client_id.clone();
+    register_ephemeral_inner(machine_id, origin, token, pin, &client_id)
+}
+
+/// [`register_ephemeral_companion`] with explicit `client_id` for host tests without a session file.
+pub fn register_ephemeral_companion_with_client_id(
+    machine_id: &str,
+    origin: &Origin,
+    token: &str,
+    pin: Option<&ResolvePin>,
+    client_id: &str,
+) -> ServerId {
+    register_ephemeral_inner(machine_id, origin, token, pin, client_id)
+}
+
+fn register_ephemeral_inner(
+    machine_id: &str,
+    origin: &Origin,
+    token: &str,
+    pin: Option<&ResolvePin>,
+    client_id: &str,
+) -> ServerId {
+    #[cfg(any(test, feature = "test-support"))]
+    plx_base::testlock::assert_held("the plex server registry (register_ephemeral_companion)");
+    if machine_id.is_empty()
+        || !origin.is_tls()
+        || !token.starts_with("transient-")
+        || client_id.is_empty()
+    {
+        return ServerId::UNSET;
+    }
+    let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let n = COUNT.load(Ordering::Acquire);
+    if EPHEMERAL_COUNT.load(Ordering::Acquire) >= EPHEMERAL_SLOT_BUDGET
+        || n >= SLOT_LIMIT.saturating_sub(PERMANENT_SLOT_RESERVE)
+    {
+        plx_base::eventlog::log("plex: ephemeral companion slot budget exhausted");
+        return ServerId::UNSET;
+    }
+    let _ = pin.is_some_and(plx_net::net::resolve::add);
+    let id = ServerId(n as u16);
+    let s = slot_for_write(n);
+    s.probe.store(PROBE_UNKNOWN, Ordering::Release);
+    s.active.store(false, Ordering::Release);
+    s.credential_eligible.store(false, Ordering::Release);
+    s.on_grant.store(false, Ordering::Release);
+    s.retired.store(false, Ordering::Release);
+    publish(
+        id,
+        Client::new(id, machine_id, origin.clone(), token, client_id)
+            .with_resolve_pin(pin.cloned()),
+    );
+    s.ephemeral.store(true, Ordering::Release);
+    COUNT.store(n + 1, Ordering::Release);
+    EPHEMERAL_COUNT.fetch_add(1, Ordering::AcqRel);
+    plx_base::eventlog::log(&format!(
+        "plex: ephemeral companion slot {} registered at {}",
+        id.0,
+        origin.log_form()
+    ));
+    id
+}
+
+/// Retire a transient Companion guest slot on playback end, blanking its token in place.
+/// A no-op on permanent roster slots.
+pub fn retire_ephemeral(id: ServerId) {
+    #[cfg(any(test, feature = "test-support"))]
+    plx_base::testlock::assert_held("the plex server registry (retire_ephemeral)");
+    let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(s) = slot_of(id).filter(|s| s.ephemeral.load(Ordering::Acquire)) else {
+        return;
+    };
+    s.retired.store(true, Ordering::SeqCst);
+    s.active.store(false, Ordering::Release);
+    s.credential_eligible.store(false, Ordering::Release);
+    s.probe.store(PROBE_UNKNOWN, Ordering::Release);
+    if let Some(c) = populated(id) {
+        c.request_token_wipe_on_release();
+    }
+}
+
+/// Whether `id` names a currently live ephemeral Companion guest slot.
+pub fn is_ephemeral(id: ServerId) -> bool {
+    client_for(id).is_some()
+        && slot_of(id)
+            .is_some_and(|s| s.ephemeral.load(Ordering::Acquire) && !s.retired.load(Ordering::Acquire))
+}
+
+/// Result of verifying a transient Companion guest server over TLS `/identity`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompanionIdentityCheck {
+    Verified,
+    Refused(String),
+}
+
+fn grade_companion_identity_reply(
+    reply: &crate::http::Reply,
+    expected_machine_id: &str,
+) -> CompanionIdentityCheck {
+    if !reply.ok() {
+        return CompanionIdentityCheck::Refused(format!("HTTP {}", reply.status));
+    }
+    let Ok(env) = serde_json::from_slice::<super::models::Envelope>(&reply.body) else {
+        return CompanionIdentityCheck::Refused("malformed /identity response".into());
+    };
+    let actual = env.media_container.machine_identifier.as_str();
+    if actual.is_empty() {
+        return CompanionIdentityCheck::Refused("missing machineIdentifier".into());
+    }
+    if actual != expected_machine_id {
+        return CompanionIdentityCheck::Refused("machineIdentifier mismatch".into());
+    }
+    CompanionIdentityCheck::Verified
+}
+
+/// Blocking tokenless `GET /identity` over verified TLS (`origin.is_tls()` required).
+/// Must run off the frame thread (`http::request_probe` enforces `assert_may_block`).
+pub fn verify_companion_identity(
+    origin: &Origin,
+    expected_machine_id: &str,
+    pin: Option<&ResolvePin>,
+) -> CompanionIdentityCheck {
+    if !origin.is_tls() {
+        return CompanionIdentityCheck::Refused("HTTPS required".into());
+    }
+    if expected_machine_id.is_empty() {
+        return CompanionIdentityCheck::Refused("missing expected machineIdentifier".into());
+    }
+    match crate::http::request_probe(
+        origin,
+        "/identity",
+        crate::http::Method::Get,
+        &[crate::http::ACCEPT_JSON],
+        65_536,
+        5,
+        pin,
+    ) {
+        Ok(reply) => grade_companion_identity_reply(&reply, expected_machine_id),
+        Err(Some(failure)) => {
+            let detail = match (failure.curl_rc, failure.verify) {
+                (Some(rc), Some(v)) => format!("TLS/transport error (curl rc={rc}, verify={v})"),
+                (Some(rc), None) => format!("TLS/transport error (curl rc={rc})"),
+                (None, _) => match failure.cause {
+                    plx_net::net::RequestError::TimedOut => "request timed out".into(),
+                    plx_net::net::RequestError::Transport => "TLS/transport error".into(),
+                },
+            };
+            CompanionIdentityCheck::Refused(detail)
+        }
+        Err(None) => CompanionIdentityCheck::Refused("TLS/transport error".into()),
+    }
 }
 
 /// Carries connection facts (#95 step 8) to apply to the published `Client` AT registration, in
@@ -1156,7 +1342,10 @@ fn register_lazy(
     // new slot number; a sign-out raises FLOOR, so a previous account's slot is never considered.
     let found = (floor..n)
         .map(|i| ServerId(i as u16))
-        .find(|&id| populated(id).is_some_and(|c| same_server(c, machine_id, origin)));
+        .find(|&id| {
+            !slot_of(id).is_some_and(|s| s.ephemeral.load(Ordering::Acquire))
+                && populated(id).is_some_and(|c| same_server(c, machine_id, origin))
+        });
     // THE authority (`super::grant`): TLS, a developer build, or a live consented grant for this
     // SERVER at this exact plaintext origin — the machine this registration is for (a legacy
     // id-less call adopting a slot is that slot's machine; with none known, no grant applies).
@@ -1319,6 +1508,22 @@ pub fn install(origin: &Origin, token: &str, pin: Option<&ResolvePin>, connectio
     set_current(id); // eligible session installs retarget; recovery-only metadata is refused
 }
 
+fn retire_all_ephemeral_locked(floor: usize, n: usize) {
+    for i in floor.min(n)..n {
+        let id = ServerId(i as u16);
+        let Some(s) = slot(i) else { continue };
+        if s.ephemeral.load(Ordering::Acquire) && !s.retired.load(Ordering::Acquire) {
+            if let Some(c) = populated(id) {
+                c.set_token("");
+            }
+            s.retired.store(true, Ordering::Release);
+            s.active.store(false, Ordering::Release);
+            s.credential_eligible.store(false, Ordering::Release);
+            s.probe.store(PROBE_UNKNOWN, Ordering::Release);
+        }
+    }
+}
+
 /// **Profile switch.** Blank every live token and hide every non-current slot before the new
 /// profile's grants are registered. Unlike [`revoke_all`], this does not raise [`FLOOR`]:
 /// registering a machine the new profile may use reactivates its stable slot, while an omitted
@@ -1331,6 +1536,8 @@ pub fn install(origin: &Origin, token: &str, pin: Option<&ResolvePin>, connectio
 /// it while holding auth's activation gate.
 pub fn revoke_for_profile_switch() {
     let _w = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let floor = FLOOR.load(Ordering::Acquire);
+    let n = COUNT.load(Ordering::Acquire);
     let live: Vec<ServerId> = ids().collect();
     let keep = current();
     let keep_live = client_for(keep).is_some();
@@ -1344,6 +1551,7 @@ pub fn revoke_for_profile_switch() {
             s.probe.store(PROBE_UNKNOWN, Ordering::Release);
         }
     }
+    retire_all_ephemeral_locked(floor, n);
     set_active_only(&if keep_live { vec![keep] } else { Vec::new() });
     ROSTER_GEN.fetch_add(1, Ordering::AcqRel);
     if !keep_live {
@@ -1482,6 +1690,7 @@ pub fn revoke_all() {
             s.probe.store(PROBE_UNKNOWN, Ordering::Release);
         }
     }
+    retire_all_ephemeral_locked(floor, n);
     // CURRENT first: for the instant between these stores a reader must never see an id whose
     // slot the floor has already killed, which is the one state `client()`'s `expect` would take.
     CURRENT.store(ServerId::UNSET.0 as u32, Ordering::Release);
@@ -1566,8 +1775,11 @@ pub fn reset_for_test() {
         s.active.store(false, Ordering::Release);
         s.credential_eligible.store(false, Ordering::Release);
         s.on_grant.store(false, Ordering::Release);
+        s.ephemeral.store(false, Ordering::Release);
+        s.retired.store(false, Ordering::Release);
     });
     COUNT.store(0, Ordering::Release);
+    EPHEMERAL_COUNT.store(0, Ordering::Release);
     EXHAUSTED.store(false, Ordering::Release);
     ROSTER_GEN.store(1, Ordering::Release);
     FACTS_GEN.store(1, Ordering::Release);
@@ -2745,5 +2957,260 @@ mod tests {
         assert!(!insec.has_token());
         assert_ne!(insec.grant_epoch(), g2);
         assert_eq!(probe_result(id), Some(Outcome::InsecureOnly));
+    }
+
+    #[test]
+    fn ephemeral_companion_slot_requires_tls_and_transient_token_and_stays_isolated() {
+        let _g = fresh();
+        let tls = Origin::parse("https://guest.example.invalid:32400").unwrap();
+        let plain = Origin::http("192.0.2.50", 32400);
+
+        assert_eq!(
+            register_ephemeral_companion_with_client_id("m-guest", &plain, "transient-1", None, "cid"),
+            ServerId::UNSET,
+            "plaintext guest origins are refused"
+        );
+        assert_eq!(
+            register_ephemeral_companion_with_client_id("m-guest", &tls, "regular-tok", None, "cid"),
+            ServerId::UNSET,
+            "non-transient tokens are refused"
+        );
+        assert_eq!(
+            register_ephemeral_companion_with_client_id("", &tls, "transient-1", None, "cid"),
+            ServerId::UNSET
+        );
+        assert_eq!(
+            register_ephemeral_companion_with_client_id("m-guest", &tls, "transient-1", None, ""),
+            ServerId::UNSET
+        );
+
+        let guest = register_ephemeral_companion_with_client_id(
+            "m-guest",
+            &tls,
+            "transient-guest-tok",
+            None,
+            "cid",
+        );
+        assert!(guest.is_set());
+        assert!(is_ephemeral(guest));
+        let guest_client = client_for(guest).expect("ephemeral client resolves directly");
+        assert_eq!(token_of(guest_client), "transient-guest-tok");
+        assert_eq!(count(), 0, "ephemeral slot stays outside the granted roster");
+        assert!(id_of_machine("m-guest").is_none());
+        assert!(!set_current(guest), "ephemeral slot can never become CURRENT");
+        assert!(client_opt().is_none());
+
+        // Permanent registration for the same machine never adopts the ephemeral slot.
+        let perm = register_pinned_with_client_id(
+            "m-guest",
+            &tls,
+            "perm-tok",
+            None,
+            "cid",
+            ConnectionFacts::default(),
+        );
+        assert_ne!(perm, guest);
+        assert!(ids().collect::<Vec<_>>().contains(&perm));
+        assert!(!ids().collect::<Vec<_>>().contains(&guest));
+        assert!(!is_ephemeral(perm));
+
+        // retire_ephemeral leaves normal roster slots alone, and blanks + retires the guest slot.
+        retire_ephemeral(perm);
+        assert!(client_for(perm).is_some());
+        retire_ephemeral(guest);
+        assert!(!is_ephemeral(guest));
+        assert!(client_for(guest).is_none());
+        assert_eq!(token_of(guest_client), "");
+
+        // Profile switch and sign-out both retire active ephemeral slots.
+        let guest2 = register_ephemeral_companion_with_client_id(
+            "m-guest-2",
+            &tls,
+            "transient-tok-2",
+            None,
+            "cid",
+        );
+        let g2_client = client_for(guest2).unwrap();
+        revoke_for_profile_switch();
+        assert!(!is_ephemeral(guest2));
+        assert!(client_for(guest2).is_none());
+        assert_eq!(token_of(g2_client), "");
+
+        let guest3 = register_ephemeral_companion_with_client_id(
+            "m-guest-3",
+            &tls,
+            "transient-tok-3",
+            None,
+            "cid",
+        );
+        let g3_client = client_for(guest3).unwrap();
+        revoke_all();
+        assert!(!is_ephemeral(guest3));
+        assert!(client_for(guest3).is_none());
+        assert_eq!(token_of(g3_client), "");
+    }
+
+    #[test]
+    fn ephemeral_companion_budget_exhaustion_preserves_permanent_slots() {
+        struct ClearPins;
+        impl Drop for ClearPins {
+            fn drop(&mut self) {
+                plx_net::net::resolve::clear();
+            }
+        }
+        let _g = fresh();
+        plx_net::net::resolve::clear();
+        let _clear = ClearPins;
+        let tls = Origin::parse("https://guest.example.invalid:32400").unwrap();
+        for i in 0..EPHEMERAL_SLOT_BUDGET {
+            let sid = register_ephemeral_companion_with_client_id(
+                &format!("m-ephem-{i}"),
+                &tls,
+                "transient-tok",
+                None,
+                "cid",
+            );
+            assert!(sid.is_set(), "ephemeral slot {i} should register");
+        }
+        let overflow_origin =
+            Origin::parse("https://192-168-0-99.h4sh.plex.direct:32400").unwrap();
+        let overflow_pin = ResolvePin::for_origin(&overflow_origin, "192.168.0.99")
+            .expect("valid overflow resolve pin");
+        assert_eq!(
+            register_ephemeral_companion_with_client_id(
+                "m-ephem-overflow",
+                &overflow_origin,
+                "transient-tok",
+                Some(&overflow_pin),
+                "cid",
+            ),
+            ServerId::UNSET,
+            "ephemeral registration stops at its own budget"
+        );
+        assert_eq!(
+            plx_net::net::resolve::lookup(overflow_origin.host(), overflow_origin.port()),
+            None,
+            "budget-rejected ephemeral registration must not add a resolve pin"
+        );
+        assert!(
+            !id_space_exhausted(),
+            "ephemeral budget must not mark the permanent roster exhausted"
+        );
+        let perm = register_with_client_id("m-perm-after-churn", "127.0.0.1", 32400, "tok", "cid");
+        assert!(perm.is_set(), "permanent server slot remains available");
+        assert!(client_for(perm).is_some());
+        reset_for_test();
+    }
+
+    #[test]
+    fn verify_companion_identity_rejects_non_tls_and_empty_machine_id_without_network() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let plain = Origin::http("127.0.0.1", port as i32);
+        let tls = Origin::parse(&format!("https://127.0.0.1:{port}")).unwrap();
+
+        // Enter FrameScope to prove both pre-checks return before touching `http::request_probe`.
+        let _frame = plx_base::task::FrameScope::enter();
+        assert!(matches!(
+            verify_companion_identity(&plain, "m-guest", None),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(matches!(
+            verify_companion_identity(&tls, "", None),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "rejected preflight must not touch the network"
+        );
+    }
+
+    #[test]
+    fn grade_companion_identity_reply_enforces_status_json_and_exact_machine_id() {
+        let reply = |status: i32, body: &[u8]| crate::http::Reply {
+            status,
+            body: body.to_vec(),
+            peer_pin: None,
+        };
+        let valid_body = br#"{"MediaContainer":{"machineIdentifier":"m-guest"}}"#;
+
+        assert_eq!(
+            grade_companion_identity_reply(&reply(200, valid_body), "m-guest"),
+            CompanionIdentityCheck::Verified
+        );
+        assert!(matches!(
+            grade_companion_identity_reply(&reply(200, valid_body), "m-other"),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(matches!(
+            grade_companion_identity_reply(
+                &reply(200, br#"{"MediaContainer":{"machineIdentifier":""}}"#),
+                "m-guest"
+            ),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(matches!(
+            grade_companion_identity_reply(&reply(200, br#"{"MediaContainer":{}}"#), "m-guest"),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(matches!(
+            grade_companion_identity_reply(&reply(200, b"not-json"), "m-guest"),
+            CompanionIdentityCheck::Refused(_)
+        ));
+        assert!(matches!(
+            grade_companion_identity_reply(&reply(401, valid_body), "m-guest"),
+            CompanionIdentityCheck::Refused(msg) if msg.contains("401")
+        ));
+        assert!(matches!(
+            grade_companion_identity_reply(&reply(500, valid_body), "m-guest"),
+            CompanionIdentityCheck::Refused(msg) if msg.contains("500")
+        ));
+    }
+
+    #[test]
+    fn retire_ephemeral_defers_token_wipe_while_teardown_hold_is_live() {
+        let _g = fresh();
+        let tls = Origin::parse("https://guest.example.invalid:32400").unwrap();
+        let guest = register_ephemeral_companion_with_client_id(
+            "m-guest-hold",
+            &tls,
+            "transient-hold-tok",
+            None,
+            "cid",
+        );
+        assert!(guest.is_set());
+        let guest_client = client_for(guest).expect("ephemeral client resolves");
+        let hold1 = guest_client.hold_token_for_teardown();
+        let hold2 = hold1.clone();
+
+        retire_ephemeral(guest);
+        assert!(
+            client_for(guest).is_none(),
+            "retire_ephemeral hides the slot immediately"
+        );
+        assert!(
+            !is_ephemeral(guest),
+            "retire_ephemeral marks the slot retired immediately"
+        );
+        assert_eq!(
+            token_of(guest_client),
+            "transient-hold-tok",
+            "live TeardownTokenHold preserves token across retire_ephemeral"
+        );
+
+        drop(hold1);
+        assert_eq!(
+            token_of(guest_client),
+            "transient-hold-tok",
+            "token stays intact while a second hold remains live"
+        );
+
+        drop(hold2);
+        assert_eq!(
+            token_of(guest_client),
+            "",
+            "dropping the final TeardownTokenHold wipes the retired token"
+        );
     }
 }

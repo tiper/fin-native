@@ -573,7 +573,7 @@ pub fn unlink(path: &Path) -> io::Result<()> {
 
 // All child names below are generated internally, with no path separators. Keep the already-open
 // directory descriptor across every operation: swapping the pathname cannot redirect our I/O.
-fn open_at(directory: &File, name: &str, flags: i32, mode: libc::mode_t) -> io::Result<File> {
+pub(super) fn open_at(directory: &File, name: &str, flags: i32, mode: libc::mode_t) -> io::Result<File> {
     let name = std::ffi::CString::new(name)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid record name"))?;
     let fd = unsafe {
@@ -599,7 +599,7 @@ fn remove_at(directory: &File, name: &str) {
     }
 }
 
-fn unlink_at(directory: &File, name: &str) -> io::Result<()> {
+pub(super) fn unlink_at(directory: &File, name: &str) -> io::Result<()> {
     let name = std::ffi::CString::new(name)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid temporary name"))?;
     let result = unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
@@ -620,16 +620,15 @@ impl Drop for Directory {
     }
 }
 
-fn directory_names(directory: &File) -> io::Result<Vec<String>> {
-    let duplicate = unsafe { libc::dup(directory.as_raw_fd()) };
-    if duplicate < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let dir = unsafe { libc::fdopendir(duplicate) };
+pub(super) fn directory_names(directory: &File) -> io::Result<Vec<String>> {
+    // A fresh open starts at the beginning; dup would share the previous scan's offset.
+    let scan = open_at(directory, ".", libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+    let dir = unsafe { libc::fdopendir(scan.as_raw_fd()) };
     if dir.is_null() {
-        unsafe { libc::close(duplicate) };
         return Err(io::Error::last_os_error());
     }
+    // closedir now owns the descriptor.
+    std::mem::forget(scan);
     let dir = Directory(dir);
     let mut names = Vec::new();
     loop {
@@ -652,7 +651,7 @@ fn safe_temp_name(name: &str, prefix: &str) -> bool {
     suffix.len() == 32 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn rename_at(directory: &File, from: &str, to: &str) -> io::Result<()> {
+pub(super) fn rename_at(directory: &File, from: &str, to: &str) -> io::Result<()> {
     let from = std::ffi::CString::new(from).expect("internally generated name");
     let to = std::ffi::CString::new(to).expect("fixed record name");
     let result = unsafe {
