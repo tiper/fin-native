@@ -746,6 +746,7 @@ pub fn request_seek(
     // of the target before a worker can observe the seek flag and clears the pipeline's own end of
     // stream.
     ps.step_readout(readout::ReadoutEvent::SeekRequested { target_ns: ns, display_ns: ns });
+    pa.nudge_timeline_after_seek();
     pa.feed_command(FeedCommand::Seek {
         epoch: ps.readout().seek_epoch(),
         target_ns: ns,
@@ -2139,10 +2140,10 @@ pub fn intended_pos_ns(ps: &crate::route::PlaybackSession) -> i64 {
 /// a viewer reconfiguration requires this proof before replacing the current executor.
 pub fn intended_pos_known_ns(ps: &crate::route::PlaybackSession) -> Option<i64> {
     if ps.attempt_view().backend() == Some(attempt_view::Backend::Uri) {
-        let facts = ps.attempt_view().facts();
-        if facts.seek_pending_ns.is_some() {
-            return facts.seek_display_ns.or(facts.seek_pending_ns);
+        if let Some(seek_ns) = seek_display_ns(ps).or_else(|| seek_pending(ps)) {
+            return Some(seek_ns);
         }
+        let facts = ps.attempt_view().facts();
         // URI has no panel-presentation proof to clear the old unpresented resume slot.
         // A service Playing report followed by an addressed clock still establishes where
         // playback has reached, including after the viewer paused it. Neither fact is a
@@ -3224,6 +3225,18 @@ mod tests {
             }));
         assert_eq!(intended_pos_known_ns(&ps), Some(45_000_000_000),
             "the viewer's pending exact seek still outranks the older reported clock");
+        // AcceptedSeekLanded { position: None } clears seek_pending_ns while retaining
+        // seek_display_ns; intended_pos_known_ns must keep reporting the target until a
+        // fresh post-seek Position clears seek_display_ns.
+        assert!(ps.ingest_attempt_facts(attempt, attempt_view::Backend::Uri,
+            attempt_view::AttemptFacts {
+                status: Some(PlaybackState::Paused), position_ns: Some(31_000_000_000),
+                playing_observed: Some(true),
+                seek_pending_ns: None,
+                seek_display_ns: Some(45_000_000_000), ..Default::default()
+            }));
+        assert_eq!(intended_pos_known_ns(&ps), Some(45_000_000_000),
+            "retained seek_display_ns outranks stale position_ns after position-less SeekLanded");
         crate::route::cancel_play(&mut ps);
     }
 

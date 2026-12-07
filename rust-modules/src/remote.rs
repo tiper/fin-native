@@ -14,14 +14,13 @@
 //! excluded from `automated_boot`, so its presence never changes the boot flow.
 
 use libc::c_void;
-use std::os::unix::io::RawFd;
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
+use std::path::Path;
 
-/// The control FIFO. Kept in the `plxnative-*` dev namespace for consistency — and resolved
-/// through [`plx_base::paths`] rather than a literal, so a host build running several simulators at
-/// once gives each its own FIFO instead of all of them draining one.
-fn fifo_path() -> std::path::PathBuf {
-    plx_base::paths::in_runtime_dir("plxnative-remote")
-}
+const FIFO_NAME: &std::ffi::CStr = c"plxnative-remote";
 
 pub struct Remote {
     fd: RawFd,
@@ -78,60 +77,75 @@ impl Remote {
     /// silently when the feature is off (the expected case in a release build), with a
     /// logged errno when the FIFO itself could not be opened.
     pub fn open() -> Option<Remote> {
-        // Gated HERE rather than at the call site, so there is exactly one door and the caller's
-        // `remote.as_mut()` type-checks unchanged in both feature sets.
-        //
-        // This is the surface that most needs to go. `/tmp` is mode 1777 in BOTH jail profiles,
-        // the `mkfifo` below deliberately ignores EEXIST, and `open()` then attaches to whatever
-        // object already sits at that path — so any co-resident process on an ordinary user's TV
-        // can create its own FIFO there first and drive the UI through the one real key and
-        // pointer handler. Not a theoretical hole: `ck:X,Y` clicks replay through the same path
-        // as a physical remote. It was ungated on every boot, before the event loop, with no
-        // trigger file required to arm it.
         if !plx_base::devtrig::ENABLED {
             return None;
         }
-        // Exact bytes, not `to_string_lossy`: an instance root comes from the environment, and a
-        // lossy conversion would silently `mkfifo` a DIFFERENT path than the one asked for.
-        use std::os::unix::ffi::OsStringExt;
-        let path = std::ffi::CString::new(fifo_path().into_os_string().into_vec()).ok()?;
-        unsafe {
-            // mkfifo; an existing FIFO (EEXIST) is fine, anything else and open() fails below.
-            libc::mkfifo(path.as_ptr(), 0o666);
-            let fd = libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK);
-            if fd < 0 {
-                // Logged, unlike the `devtrig::ENABLED` return above — that one is a build behaving
-                // as it was built, and a line for it would print on every release boot. This one
-                // is a real failure, and nothing downstream reports it: `app.rs` calls
-                // `Remote::open()` without branching on the answer, so the app runs on and every
-                // `ok` / `ck:X,Y` written to the FIFO is read by nobody. A `tools/stream-screen.py`
-                // session clicking a picture that never moves looks like a wedged app rather than
-                // a channel that was never opened.
-                //
-                // The errno is the diagnosis, precisely because the `mkfifo` above ignores EEXIST
-                // on purpose: `open` therefore attaches to whatever object already sits at this
-                // path, and errno is what says what was wrong with it. EACCES is the hazard
-                // `docs/agent-reference.md` already records for the event log — "never pre-create the event log
-                // on the TV — a root-owned file left in place is one it cannot write" — reaching
-                // the same 1777 `/tmp` from the same jailed uid, one path over.
-                //
-                // `last_os_error()` rather than a raw errno deref, as `capture.rs` does and for
-                // its reason: `__errno_location` is a glibc symbol, and reading errno portably is
-                // what keeps this crate compiling (and host-testing) off-device. Taken into a
-                // local BEFORE the path is rebuilt for the message, so nothing runs between the
-                // failed call and the read.
-                let err = std::io::Error::last_os_error();
+        let root = plx_base::paths::runtime_dir();
+        match Self::open_in(root) {
+            Ok(remote) => Some(remote),
+            Err(err) => {
                 plx_base::eventlog::log(&format!(
-                    "remote: open {} failed ({err}) — no remote control this run",
-                    fifo_path().display()
+                    "remote: open {}/{} failed ({err}) — no remote control this run",
+                    root.display(),
+                    FIFO_NAME.to_string_lossy()
                 ));
-                return None;
+                None
             }
-            Some(Remote {
-                fd,
-                buf: String::new(),
-            })
         }
+    }
+
+    fn open_in(root: &Path) -> io::Result<Self> {
+        let uid = unsafe { libc::geteuid() };
+        let root = root.components().as_path();
+        #[cfg(target_os = "macos")]
+        let root = if root == Path::new("/tmp") {
+            Path::new("/private/tmp")
+        } else {
+            root
+        };
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(root)?;
+        let meta = dir.metadata()?;
+        // Keep the existing path: TV tools write as root into a shared sticky runtime root;
+        // simulator tools run as the app's uid. Only root or this uid may control the directory,
+        // and a writable shared directory needs the sticky bit to protect the app's FIFO name.
+        if (meta.uid() != uid && meta.uid() != 0)
+            || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0)
+        {
+            return Err(io::Error::new(ErrorKind::PermissionDenied, "unsafe remote runtime directory"));
+        }
+
+        let dirfd = dir.as_raw_fd();
+        let name = FIFO_NAME.as_ptr();
+        if unsafe { libc::mkfifoat(dirfd, name, 0o600) } != 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() != ErrorKind::AlreadyExists {
+                return Err(err);
+            }
+        }
+        // Validate the opened object, even after successful creation. Don't chmod a legacy FIFO:
+        // unauthorized readers or writers could already hold it open.
+        let fd = unsafe {
+            libc::openat(
+                dirfd,
+                name,
+                libc::O_RDWR | libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NOCTTY,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let file = unsafe { File::from_raw_fd(fd) };
+        let meta = file.metadata()?;
+        if !meta.file_type().is_fifo() || meta.uid() != uid || meta.mode() & 0o777 != 0o600 {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "expected an app-owned FIFO with mode 0600",
+            ));
+        }
+        Ok(Self { fd: file.into_raw_fd(), buf: String::new() })
     }
 
     /// Drain all pending bytes and call `f` once per complete whitespace-delimited
@@ -160,10 +174,8 @@ impl Remote {
         // buffer at `i` and `i + 1` — byte indices — which is only a char boundary when the
         // matched separator is ONE byte long. `char::is_whitespace` also matches U+00A0, U+2028,
         // U+3000 and friends, and `rfind` reports the byte index where such a char STARTS, so
-        // both `buf[..=i]` and `buf[i + 1..]` landed mid-codepoint and panicked. This drains a
-        // world-writable FIFO in /tmp on a rooted TV, once per frame on every boot, so the
-        // panicking input is one stray keystroke away from any process on the box — and a panic
-        // here unwinds out of the SDL loop and takes the app down.
+        // both `buf[..=i]` and `buf[i + 1..]` landed mid-codepoint and panicked, unwinding
+        // out of the SDL loop and taking the app down.
         //
         // Restricting the SEPARATOR search to ASCII loses nothing: the protocol is ASCII tokens
         // by construction (`app.rs::remote_token_key` matches `up`/`down`/`ok`/`back`/… and the
@@ -196,6 +208,67 @@ impl Drop for Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_fifo_requires_a_safe_directory_and_an_owner_only_fifo() {
+        use std::io::Write;
+        use std::os::unix::fs::{symlink, DirBuilderExt, PermissionsExt};
+
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = TestDir(std::env::temp_dir().join(format!("plx-command-fifo-{}", std::process::id())));
+        std::fs::DirBuilder::new().mode(0o700).create(&root.0).unwrap();
+        let dir = root.0.join("runtime");
+        std::fs::create_dir(&dir).unwrap();
+        let set_mode = |path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        set_mode(dir.as_path(), 0o777);
+        assert!(Remote::open_in(&dir).is_err());
+        set_mode(dir.as_path(), 0o775);
+        assert!(Remote::open_in(&dir).is_err());
+        set_mode(dir.as_path(), 0o700);
+        drop(Remote::open_in(&dir).unwrap());
+        set_mode(dir.as_path(), 0o1777);
+        let path = dir.join(FIFO_NAME.to_str().unwrap());
+        assert!(path.exists());
+
+        drop(Remote::open_in(&dir).unwrap()); // the next boot can reuse it
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        let mut remote = Remote::open_in(&dir).unwrap();
+        let mut writer = OpenOptions::new().write(true)
+            .custom_flags(libc::O_NONBLOCK).open(&path).unwrap();
+        writer.write_all(b"down\n").unwrap();
+        let mut tokens = Vec::new();
+        remote.drain(|token| tokens.push(token.to_owned()));
+        assert_eq!(tokens, ["down"]);
+        drop((writer, remote));
+
+        set_mode(path.as_path(), 0o644); // legacy FIFO
+        assert!(Remote::open_in(&dir).is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"down\n").unwrap();
+        set_mode(path.as_path(), 0o600);
+        assert!(Remote::open_in(&dir).is_err());
+        std::fs::remove_file(&path).unwrap();
+
+        drop(Remote::open_in(&dir).unwrap());
+        let target = dir.join("target");
+        std::fs::rename(&path, &target).unwrap();
+        symlink(&target, &path).unwrap();
+        assert!(Remote::open_in(&dir).is_err());
+        std::fs::rename(&target, &path).unwrap();
+        let alias = root.0.join("alias");
+        symlink(&dir, &alias).unwrap();
+        assert!(Remote::open_in(&alias).is_err());
+        let trailing_alias = std::path::PathBuf::from(format!("{}/", alias.display()));
+        assert!(Remote::open_in(&trailing_alias).is_err());
+    }
 
     #[cfg(feature = "devtriggers")]
     #[test]
@@ -261,8 +334,8 @@ mod tests {
     /// Regression: the separator search was `char::is_whitespace`, whose match can be several
     /// bytes wide, while the split that follows is by BYTE index — so any multi-byte whitespace
     /// sliced through the middle of a codepoint and panicked, out of the SDL loop, taking the
-    /// app with it. U+00A0 arrives from an ordinary copy-paste; U+3000 from a CJK keyboard; the
-    /// FIFO is world-writable in /tmp, so neither needs to be our own fault.
+    /// app with it. U+00A0 arrives from an ordinary copy-paste and U+3000 from a CJK keyboard,
+    /// so a host paste can deliver multi-byte whitespace without any bug in the driver.
     ///
     /// The trailing-NBSP case is the exact panic: `rfind` returned the index where the NBSP
     /// STARTS, and `buf[..=i]` then cut between its two bytes.

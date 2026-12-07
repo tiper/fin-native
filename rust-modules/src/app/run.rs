@@ -1383,6 +1383,14 @@ unsafe fn host_background(app: &mut App, fr: &mut Frame, edge: Lifecycle, playin
     // The notification feed is a live socket the OS will not keep: cancel it at the first edge
     // that says the screen is going (idempotent on the second), reopened by DID foreground.
     app.runtime.bridge(&mut app.bridge).notify_suspend();
+    let policy = companion_policy(app);
+    if app
+        .runtime
+        .bridge(&mut app.bridge)
+        .companion_sync_policy(fr.now, policy.0, policy.1, false)
+    {
+        cancel_pending_companion_launches(app);
+    }
     // Revoke our borrowed SDL proxies before another frame can use them while backgrounded.
     // SDL owns their lifetime; foreground must query its current window again.
     release_borrowed_window(|| app.platform.shell.release_surface());
@@ -2306,10 +2314,15 @@ fn retry_refused_foreground(app: &mut App) {
 fn did_foreground_with_link(app: &mut App) -> ForegroundActivation {
     let now = clock::now();
     let stands = link_session_stands(app);
-    let (event, env) = super::deeplink::link_inputs(
-        &app.pages, app.window_activity.allow_present(true), stands, now);
-    let out = app.deeplink.step(event, &env);
-    let input = if out.leaves_playback {
+    let (outs, leaves_playback) = super::deeplink::step_with_driver(
+        &app.pages,
+        &mut app.deeplink,
+        Some(&mut app.deeplink_preflight),
+        app.window_activity.allow_present(true),
+        stands,
+        now,
+    );
+    let input = if leaves_playback {
         ForegroundInput::DidForegroundSuperseded
     } else {
         ForegroundInput::DidForeground
@@ -2323,7 +2336,13 @@ fn did_foreground_with_link(app: &mut App) -> ForegroundActivation {
             repause_at: &mut app.repause_at,
         },
     );
-    super::deeplink::perform(out, &mut app.pages, &mut app.menu_play_await, now);
+    super::deeplink::perform_all(
+        outs,
+        &mut app.pages,
+        &mut app.menu_play_await,
+        Some(&mut app.deeplink_preflight),
+        now,
+    );
     activation
 }
 
@@ -2539,10 +2558,12 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
             // The same end with no player page to leave: nothing else would ever stop this
             // engine, and its reporter would keep posting the final position forever.
             log("EOS: stopping an off-route engine nothing owns");
+            let prior = super::playback::snapshot_session_sids(&app.player.session);
             app.player.session.finish_metric_request(
                 plx_media::player::attempt_metrics::RequestOutcome::Ended);
             app.adapters.player.sync_request_metrics(&mut app.player.session);
             plx_media::player::stop_playback(&mut app.player.session, &mut app.adapters.player);
+            super::playback::retire_outgoing_ephemerals(prior, None);
         }
         // Up Next countdown elapsed → start the queued episode on its own. Beside the EOS
         // handoff so the whole auto-advance chain reads in one place.
@@ -2761,6 +2782,8 @@ pub(crate) unsafe fn land_results(app: &mut App, fr: &mut Frame) {
         // dev: /tmp/plxnative-holdbench — `crate::dev::scenarios::hold_bench_tick`.
         crate::dev::scenarios::hold_bench_tick(app, fr.now);
 
+        pump_companion(app, fr);
+
         // ---- the page cross-fade's commit frame ------------------------------------------
         // Stepped UNCONDITIONALLY, never per-route: a fader only one screen advances is a fader
         // parked at alpha 0 the moment that screen is not the one mounted. Placed AFTER every
@@ -2768,6 +2791,621 @@ pub(crate) unsafe fn land_results(app: &mut App, fr: &mut Frame) {
         // superseded request is visible as `route != req.from`, and BEFORE the per-route
         // `update(dt)` below so the incoming screen steps its springs on the same frame it first
         // draws — otherwise its first drawn frame is one update stale.
+}
+
+fn companion_policy(app: &App) -> (bool, bool, bool) {
+    let remote_control_on =
+        plx_media::route::remote_control() == plx_plex::plex::session::RemoteControl::On;
+    let session_ready = app.runtime.session_ready()
+        && app.boot_initial.is_none()
+        && !matches!(app.rec, super::recorder::Recplay::Replaying(_));
+    let foreground = app.window_activity.allow_present(true);
+    (remote_control_on, session_ready, foreground)
+}
+
+fn companion_identity() -> super::companion::CompanionIdentity {
+    super::companion::CompanionIdentity {
+        client_id: plx_plex::plex::session::peek().client_id.clone(),
+        device_name: plx_plex::plex::identity::device_name().to_owned(),
+        product: plx_plex::plex::identity::PRODUCT.to_owned(),
+        version: plx_plex::plex::identity::version().to_owned(),
+        platform: plx_plex::plex::identity::platform().to_owned(),
+        platform_version: plx_plex::plex::identity::platform_version().to_owned(),
+        http_port: 0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cancel_pending_companion_parts(
+    deeplink: &mut super::deeplink::DeepLink,
+    deeplink_preflight: &mut super::adapters::deeplink_preflight::DeeplinkPreflightDriver,
+    menu_play_await: &mut Option<super::input::MenuPlayAwait>,
+    companion_resolve_gen: &mut Option<u32>,
+    player: &mut plx_media::player::machine::Player,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    repause_at: &mut i64,
+    refresh_hubs: &mut bool,
+    pages: &mut plx_ui::dispatch::Dispatcher<AppHost>,
+) {
+    deeplink.cancel_companion();
+    deeplink_preflight.clear_companion_links();
+    if menu_play_await
+        .as_ref()
+        .is_some_and(super::input::MenuPlayAwait::is_companion)
+    {
+        super::input::retire_menu_play_await(menu_play_await);
+    }
+    if let Some(comp_gen) = companion_resolve_gen.take() {
+        if plx_media::route::resolve_gen() == comp_gen
+            && plx_media::route::is_resolving_unstarted(&player.session)
+        {
+            plx_media::route::cancel_play(&mut player.session);
+            if super::bridge::player(pages).is_some() {
+                super::playback::exit_player(player, pa, repause_at, refresh_hubs, pages);
+            }
+        }
+    }
+}
+
+fn cancel_pending_companion_launches(app: &mut App) {
+    cancel_pending_companion_parts(
+        &mut app.deeplink,
+        &mut app.deeplink_preflight,
+        &mut app.menu_play_await,
+        &mut app.companion_resolve_gen,
+        &mut app.player,
+        &mut app.adapters.player,
+        &mut app.repause_at,
+        &mut app.refresh_hubs,
+        &mut app.pages,
+    );
+}
+
+fn companion_is_seated(st: plx_media::player::PlaybackState) -> bool {
+    matches!(
+        st,
+        plx_media::player::PlaybackState::Buffering
+            | plx_media::player::PlaybackState::Paused
+            | plx_media::player::PlaybackState::Seeking
+            | plx_media::player::PlaybackState::Playing
+    )
+}
+
+unsafe fn pump_companion(app: &mut App, fr: &Frame) {
+    if !plx_media::route::play_pending() {
+        app.companion_resolve_gen = None;
+    }
+    let policy = companion_policy(app);
+    if policy.1 {
+        app.runtime
+            .bridge(&mut app.bridge)
+            .companion_set_identity(fr.now, companion_identity());
+    }
+    let timeline = super::companion::TimelineState::from(
+        &plx_media::route::external_player_readout(&app.player.session),
+    );
+    let out = app.runtime.bridge(&mut app.bridge).companion_pump(
+        fr.now,
+        policy.0,
+        policy.1,
+        policy.2,
+        Some(timeline),
+    );
+    if !out.active {
+        cancel_pending_companion_launches(app);
+    }
+    if let Some((source_sid, pq_id, version, rows)) = out.pq_update {
+        plx_media::route::apply_refreshed_queue(
+            &mut app.player.session,
+            source_sid,
+            &pq_id,
+            version,
+            rows,
+        );
+    }
+    if !out.effects.is_empty() {
+        execute_companion_effects(app, fr, out.effects);
+    }
+}
+
+fn companion_nav_home(
+    player: &mut plx_media::player::machine::Player,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    repause_at: &mut i64,
+    refresh_hubs: &mut bool,
+    pages: &mut plx_ui::dispatch::Dispatcher<AppHost>,
+) -> Option<bool> {
+    if pages.surface_up()
+        || !matches!(
+            pages.nav.tabs.stack.entries.first().map(|e| &e.arg),
+            Some(AppArg::Home)
+        )
+    {
+        return None;
+    }
+    let mut stopped_playback = false;
+    let st = plx_media::player::state(&player.session);
+    if super::bridge::player(pages).is_some() {
+        super::playback::exit_player(player, pa, repause_at, refresh_hubs, pages);
+        stopped_playback = true;
+    } else if st != plx_media::player::PlaybackState::Idle || plx_media::route::play_pending() {
+        super::playback::stop_player_resources(player, pa, repause_at, pages);
+        stopped_playback = true;
+    }
+    super::bridge::nav_select_tab(pages, AppArg::Home);
+    Some(stopped_playback)
+}
+
+unsafe fn execute_companion_effects(
+    app: &mut App,
+    fr: &Frame,
+    effects: Vec<super::companion::CompanionEffect>,
+) {
+    use super::companion::{
+        CompanionEffect, MirrorCommand, NavAction, PlayMediaCommand, PlaybackCommand, TextCommand,
+        TransientServerSpec,
+    };
+    let mut mutated = false;
+    for effect in effects {
+        match effect {
+            CompanionEffect::StartListeners
+            | CompanionEffect::StopListeners
+            | CompanionEffect::HttpReply { .. }
+            | CompanionEffect::SendGdmMulticast { .. }
+            | CompanionEffect::SendGdmUnicast { .. }
+            | CompanionEffect::PostSubscriberTimeline { .. }
+            | CompanionEffect::ProxyReply { .. } => {}
+            CompanionEffect::PlayMedia(PlayMediaCommand {
+                machine_id,
+                rk,
+                offset_ns,
+                play_queue_id,
+                transient,
+            }) => {
+                let preflight = transient.map(
+                    |TransientServerSpec {
+                         machine_id,
+                         origin,
+                         token,
+                         pin,
+                     }| super::deeplink::TransientPreflight {
+                        machine_id,
+                        origin,
+                        token,
+                        pin,
+                    },
+                );
+                if let Some(link) = super::deeplink::Link::for_companion_play(
+                    machine_id,
+                    rk,
+                    offset_ns,
+                    play_queue_id,
+                    preflight,
+                    true,
+                ) {
+                    app.deeplink_preflight.enqueue_external_link(link);
+                }
+            }
+            CompanionEffect::MirrorDetails(MirrorCommand { machine_id, rk }) => {
+                if let Some(link) = super::deeplink::Link::for_companion_open(machine_id, rk) {
+                    app.deeplink_preflight.enqueue_external_link(link);
+                }
+            }
+            CompanionEffect::Playback(cmd) => {
+                let player_mounted = super::bridge::player(&app.pages).is_some();
+                let st = plx_media::player::state(&app.player.session);
+                let is_live = plx_media::route::is_live(&app.player.session);
+                match cmd {
+                    PlaybackCommand::Play => {
+                        if player_mounted
+                            && companion_is_seated(st)
+                            && super::playback::apply_transport(
+                                &mut app.player.session,
+                                &mut app.adapters.player,
+                                Some(true),
+                                fr.now,
+                                &mut app.pages,
+                            )
+                        {
+                            mutated = true;
+                        }
+                    }
+                    PlaybackCommand::Pause => {
+                        if player_mounted
+                            && companion_is_seated(st)
+                            && super::playback::apply_transport(
+                                &mut app.player.session,
+                                &mut app.adapters.player,
+                                Some(false),
+                                fr.now,
+                                &mut app.pages,
+                            )
+                        {
+                            mutated = true;
+                        }
+                    }
+                    PlaybackCommand::Stop => {
+                        cancel_pending_companion_launches(app);
+                        if player_mounted {
+                            super::playback::exit_player(
+                                &mut app.player,
+                                &mut app.adapters.player,
+                                &mut app.repause_at,
+                                &mut app.refresh_hubs,
+                                &mut app.pages,
+                            );
+                            mutated = true;
+                        } else if st != plx_media::player::PlaybackState::Idle
+                            || plx_media::route::play_pending()
+                        {
+                            super::playback::stop_player_resources(
+                                &mut app.player,
+                                &mut app.adapters.player,
+                                &mut app.repause_at,
+                                &mut app.pages,
+                            );
+                            mutated = true;
+                        }
+                    }
+                    PlaybackCommand::SeekTo { offset_ms } => {
+                        if player_mounted && companion_is_seated(st) && !is_live {
+                            let ns = offset_ms.max(0).saturating_mul(1_000_000);
+                            super::playback::commit_seek(
+                                &mut app.player.session,
+                                &mut app.adapters.player,
+                                ns,
+                            );
+                            super::bridge::send_player_message(
+                                &mut app.pages,
+                                plx_screens::registry::AppMsg::PlayerExtendHud {
+                                    now: fr.now,
+                                    duration_ms: HUD_LINGER_MS,
+                                },
+                            );
+                            mutated = true;
+                        }
+                    }
+                    PlaybackCommand::SkipNext => {
+                        if player_mounted && companion_is_seated(st) && !is_live {
+                            super::playback::perform_hud_command(
+                                plx_appkit::player_hud::command::HudCommand::Next,
+                                &mut app.player,
+                                &mut app.adapters.player,
+                                &mut app.repause_at,
+                                fr.now,
+                                &mut app.refresh_hubs,
+                                &mut app.pages,
+                                &mut app.runtime.bridge(&mut app.bridge),
+                            );
+                            mutated = true;
+                        }
+                    }
+                    PlaybackCommand::SkipPrevious => {
+                        if player_mounted && companion_is_seated(st) && !is_live {
+                            super::playback::perform_hud_command(
+                                plx_appkit::player_hud::command::HudCommand::Previous,
+                                &mut app.player,
+                                &mut app.adapters.player,
+                                &mut app.repause_at,
+                                fr.now,
+                                &mut app.refresh_hubs,
+                                &mut app.pages,
+                                &mut app.runtime.bridge(&mut app.bridge),
+                            );
+                            mutated = true;
+                        }
+                    }
+                    PlaybackCommand::StepForward => {
+                        if player_mounted && companion_is_seated(st) && !is_live {
+                            super::playback::perform_hud_command(
+                                plx_appkit::player_hud::command::HudCommand::Seek(
+                                    plx_appkit::player_hud::command::SeekBy::Setting(
+                                        plx_appkit::player_hud::command::SeekDir::Forward,
+                                    ),
+                                ),
+                                &mut app.player,
+                                &mut app.adapters.player,
+                                &mut app.repause_at,
+                                fr.now,
+                                &mut app.refresh_hubs,
+                                &mut app.pages,
+                                &mut app.runtime.bridge(&mut app.bridge),
+                            );
+                            mutated = true;
+                        }
+                    }
+                    PlaybackCommand::StepBack => {
+                        if player_mounted && companion_is_seated(st) && !is_live {
+                            super::playback::perform_hud_command(
+                                plx_appkit::player_hud::command::HudCommand::Seek(
+                                    plx_appkit::player_hud::command::SeekBy::Setting(
+                                        plx_appkit::player_hud::command::SeekDir::Back,
+                                    ),
+                                ),
+                                &mut app.player,
+                                &mut app.adapters.player,
+                                &mut app.repause_at,
+                                fr.now,
+                                &mut app.refresh_hubs,
+                                &mut app.pages,
+                                &mut app.runtime.bridge(&mut app.bridge),
+                            );
+                            mutated = true;
+                        }
+                    }
+                    PlaybackCommand::SkipTo {
+                        play_queue_item_id,
+                        rating_key,
+                    } => {
+                        if player_mounted && companion_is_seated(st) && !is_live {
+                            if let Some(row) = plx_media::route::queue_row_by_id_or_rk(
+                                &app.player.session,
+                                play_queue_item_id.unwrap_or(0),
+                                rating_key.as_deref().unwrap_or(""),
+                            ) {
+                                if super::playback::play_queue_row(
+                                    &mut app.player.session,
+                                    &mut app.adapters.player,
+                                    row,
+                                    HUD_LINGER_MS,
+                                    &mut app.pages,
+                                    &mut app.runtime.bridge(&mut app.bridge),
+                                ) {
+                                    mutated = true;
+                                }
+                            }
+                        }
+                    }
+                    PlaybackCommand::SetStreams {
+                        audio_stream_id,
+                        subtitle_stream_id,
+                    } => {
+                        if player_mounted && companion_is_seated(st) && !is_live {
+                            let commits = app.runtime.metadata_view().playing().and_then(|item| {
+                                let cur_sid = plx_media::route::cur_sid(&app.player.session);
+                                let cur_rk = plx_media::route::cur_rk(&app.player.session);
+                                if !plx_plex::plex::same_item(
+                                    (item.sid, &item.rk),
+                                    (cur_sid, &cur_rk),
+                                ) {
+                                    return None;
+                                }
+                                let audio = audio_stream_id.and_then(|id| {
+                                    plx_appkit::track_menu::TrackCommit::audio_for_stream_id(
+                                        item, id,
+                                    )
+                                });
+                                let subtitle = subtitle_stream_id.and_then(|id| {
+                                    plx_appkit::track_menu::TrackCommit::subtitle_for_stream_id(
+                                        item, id,
+                                    )
+                                });
+                                Some((audio, subtitle))
+                            });
+                            if let Some((audio, subtitle)) = commits {
+                                if super::playback::commit_track_pair(
+                                    &mut app.player.session,
+                                    &mut app.adapters.player,
+                                    app.runtime.metadata_mut(),
+                                    audio,
+                                    subtitle,
+                                ) {
+                                    mutated = true;
+                                }
+                            }
+                        }
+                    }
+                    PlaybackCommand::RefreshPlayQueue { play_queue_id } => {
+                        if play_queue_id > 0
+                            && plx_media::route::pq_id(&app.player.session)
+                                .parse::<i64>()
+                                .ok()
+                                == Some(play_queue_id)
+                        {
+                            let sid = plx_media::route::cur_sid(&app.player.session);
+                            if sid.is_set() {
+                                let pq_id_str = play_queue_id.to_string();
+                                let center = plx_media::route::pq_item_id(&app.player.session)
+                                    .parse::<i64>()
+                                    .unwrap_or(0);
+                                app.runtime
+                                    .bridge(&mut app.bridge)
+                                    .companion_start_pq_refresh(sid, pq_id_str, center);
+                            }
+                        }
+                    }
+                }
+            }
+            CompanionEffect::Navigation(action) => match action {
+                NavAction::MoveUp
+                | NavAction::MoveDown
+                | NavAction::MoveLeft
+                | NavAction::MoveRight
+                | NavAction::Select
+                | NavAction::PageUp
+                | NavAction::PageDown => {
+                    let key_action = match action {
+                        NavAction::MoveUp => plx_ui::consts::Action::Up,
+                        NavAction::MoveDown => plx_ui::consts::Action::Down,
+                        NavAction::MoveLeft => plx_ui::consts::Action::Left,
+                        NavAction::MoveRight => plx_ui::consts::Action::Right,
+                        NavAction::Select => plx_ui::consts::Action::Ok,
+                        NavAction::PageUp => plx_ui::consts::Action::PageUp,
+                        NavAction::PageDown => plx_ui::consts::Action::PageDown,
+                        _ => unreachable!(),
+                    };
+                    let (sym, wcode) = plx_ui::consts::raw_pair(key_action);
+                    let tick = plx_machine::machine::Tick { ms: fr.now, dt_us: 0 };
+                    app.inputs.push(super::bridge::key_input(
+                        sym,
+                        wcode,
+                        1,
+                        tick,
+                        plx_machine::machine::Source::Sdl,
+                    ));
+                    app.inputs.push(super::bridge::key_input(
+                        sym,
+                        wcode,
+                        0,
+                        tick,
+                        plx_machine::machine::Source::Sdl,
+                    ));
+                    app.last_input = fr.now;
+                    app.note_presentation_damage(plx_machine::present::Provenance::Input);
+                }
+                NavAction::Back => {
+                    let root_home = !app.pages.surface_up()
+                        && app.pages.nav.tabs.stack.entries.len() <= 1
+                        && matches!(app.route(), AppArg::Home);
+                    let consent_stage_0 = app
+                        .pages
+                        .nav
+                        .modals
+                        .top()
+                        .is_some_and(|s| matches!(s.entry.arg, AppArg::FirstRunConsent(0)));
+                    if !root_home && !consent_stage_0 {
+                        let (sym, wcode) = plx_ui::consts::raw_pair(plx_ui::consts::Action::Back);
+                        let tick = plx_machine::machine::Tick { ms: fr.now, dt_us: 0 };
+                        app.inputs.push(super::bridge::key_input(
+                            sym,
+                            wcode,
+                            1,
+                            tick,
+                            plx_machine::machine::Source::Sdl,
+                        ));
+                        app.inputs.push(super::bridge::key_input(
+                            sym,
+                            wcode,
+                            0,
+                            tick,
+                            plx_machine::machine::Source::Sdl,
+                        ));
+                        app.last_input = fr.now;
+                        app.note_presentation_damage(plx_machine::present::Provenance::Input);
+                    }
+                }
+                NavAction::Home => {
+                    if let Some(stopped) = companion_nav_home(
+                        &mut app.player,
+                        &mut app.adapters.player,
+                        &mut app.repause_at,
+                        &mut app.refresh_hubs,
+                        &mut app.pages,
+                    ) {
+                        mutated |= stopped;
+                        app.last_input = fr.now;
+                        app.note_presentation_damage(plx_machine::present::Provenance::Input);
+                    }
+                }
+                NavAction::ToggleOsd => {
+                    let player_mounted = super::bridge::player(&app.pages).is_some();
+                    if player_mounted && !app.pages.surface_up() {
+                        super::bridge::send_player_message(
+                            &mut app.pages,
+                            plx_screens::registry::AppMsg::PlayerToggleHud {
+                                now: fr.now,
+                                duration_ms: HUD_LINGER_MS,
+                            },
+                        );
+                        app.last_input = fr.now;
+                        app.note_presentation_damage(plx_machine::present::Provenance::Input);
+                    }
+                }
+                NavAction::ContextMenu => {
+                    let player_mounted = super::bridge::player(&app.pages).is_some();
+                    let st = plx_media::player::state(&app.player.session);
+                    let is_live = plx_media::route::is_live(&app.player.session);
+                    if player_mounted {
+                        if !app.pages.surface_up() && companion_is_seated(st) && !is_live {
+                            super::playback::perform_hud_command(
+                                plx_appkit::player_hud::command::HudCommand::OpenMore(
+                                    plx_appkit::player_hud::command::MorePage::Root,
+                                ),
+                                &mut app.player,
+                                &mut app.adapters.player,
+                                &mut app.repause_at,
+                                fr.now,
+                                &mut app.refresh_hubs,
+                                &mut app.pages,
+                                &mut app.runtime.bridge(&mut app.bridge),
+                            );
+                            app.last_input = fr.now;
+                            app.note_presentation_damage(plx_machine::present::Provenance::Input);
+                        }
+                    } else if !app.pages.surface_up() && matches!(app.route(), AppArg::Home) {
+                        if app.runtime.bridge(&mut app.bridge).request_home_menu(&app.pages) {
+                            app.last_input = fr.now;
+                            app.note_presentation_damage(plx_machine::present::Provenance::Input);
+                        }
+                    }
+                }
+                NavAction::Music => {
+                    log("companion: navigation/music ignored (video-only client)");
+                }
+            },
+            CompanionEffect::TextInput(cmd) => {
+                if super::bridge::text_owner(&app.pages) {
+                    let at = plx_machine::machine::Tick { ms: fr.now, dt_us: 0 };
+                    let source = plx_machine::machine::Source::Sdl;
+                    if super::bridge::search_owns_input(&app.pages)
+                        && !app.pages.system_keyboard_up()
+                    {
+                        app.inputs.push(plx_machine::machine::InputEvent {
+                            at,
+                            source,
+                            kind: plx_machine::machine::InputKind::SystemKeyboard(true),
+                        });
+                    }
+                    match cmd {
+                        TextCommand::SetText { text } => {
+                            app.inputs.push(plx_machine::machine::InputEvent {
+                                at,
+                                source,
+                                kind: plx_machine::machine::InputKind::Text(
+                                    plx_machine::machine::TextEdit::Clear,
+                                ),
+                            });
+                            if !text.is_empty() {
+                                app.inputs.push(plx_machine::machine::InputEvent {
+                                    at,
+                                    source,
+                                    kind: plx_machine::machine::InputKind::Text(
+                                        plx_machine::machine::TextEdit::Commit(std::sync::Arc::from(
+                                            text.as_str(),
+                                        )),
+                                    ),
+                                });
+                            }
+                        }
+                        TextCommand::SendString { text } => {
+                            if !text.is_empty() {
+                                app.inputs.push(plx_machine::machine::InputEvent {
+                                    at,
+                                    source,
+                                    kind: plx_machine::machine::InputKind::Text(
+                                        plx_machine::machine::TextEdit::Commit(std::sync::Arc::from(
+                                            text.as_str(),
+                                        )),
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    app.last_input = fr.now;
+                    app.note_presentation_damage(plx_machine::present::Provenance::Input);
+                }
+            }
+        }
+    }
+    if mutated {
+        let timeline = super::companion::TimelineState::from(
+            &plx_media::route::external_player_readout(&app.player.session),
+        );
+        app.runtime
+            .bridge(&mut app.bridge)
+            .companion_deliver_readout(fr.now, timeline);
+        app.note_presentation_damage(plx_machine::present::Provenance::Input);
+    }
 }
 
 // (`nav_commit` stood here — 120 lines that ran at `ui::nav`'s fade floor, took the loop's
@@ -3105,6 +3743,7 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
                     if plx_media::route::is_preview(&app.player.session)
                         && !plx_media::player::preview::expects_landing()
                     {
+                        let prior = super::playback::snapshot_session_sids(&app.player.session);
                         if let Some(transaction) = plx_media::route::pending_route_start() {
                             let _ = plx_media::route::reject_route_start_preparation(transaction);
                         }
@@ -3113,6 +3752,7 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
                         app.adapters.player.sync_request_metrics(&mut app.player.session);
                         plx_media::player::stop_playback(&mut app.player.session, &mut app.adapters.player);
                         plx_media::route::clear_preview(&mut app.player.session);
+                        super::playback::retire_outgoing_ephemerals(prior, None);
                         return;
                     }
                     // A transcode with a saved position rebuilds at that offset on a worker (`begin_resume`):
@@ -3163,16 +3803,38 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         // from Home while a different page is up by the time the landing (or its settled
         // failure, or the ceiling) says the wait is over. A title the launch asked for
         // (`deeplink`) arms the same wait once Home is up.
+        let policy = companion_policy(app);
+        if app
+            .runtime
+            .bridge(&mut app.bridge)
+            .companion_sync_policy(fr.now, policy.0, policy.1, policy.2)
+        {
+            cancel_pending_companion_launches(app);
+        }
         let stands = link_session_stands(app);
-        super::deeplink::frame(&mut app.pages, &mut app.deeplink, &mut app.menu_play_await,
-            app.window_activity.allow_present(true), stands, fr.now);
+        super::deeplink::frame_with_driver(
+            &mut app.pages,
+            &mut app.deeplink,
+            &mut app.menu_play_await,
+            Some(&mut app.deeplink_preflight),
+            app.window_activity.allow_present(true),
+            stands,
+            fr.now,
+        );
         if app.menu_play_await.is_some() {
             #[cfg(feature = "devtriggers")]
             let api_wait = app.menu_play_await.as_ref().is_some_and(super::input::MenuPlayAwait::is_api);
             #[cfg(feature = "devtriggers")]
             let request_before = app.player.session.metric_request();
-            menu_play_tick(&mut app.player.session, &mut app.adapters.player,
-                &mut app.pages, &mut app.runtime.bridge(&mut app.bridge), &mut app.menu_play_await, fr.now);
+            menu_play_tick_with(
+                &mut app.player.session,
+                &mut app.adapters.player,
+                &mut app.pages,
+                &mut app.runtime.bridge(&mut app.bridge),
+                &mut app.menu_play_await,
+                &mut app.companion_resolve_gen,
+                fr.now,
+            );
             #[cfg(feature = "devtriggers")]
             if api_wait && app.menu_play_await.is_none() {
                 super::api::play_wait_finished(&mut app.api_waiting, request_before, app.player.session.metric_request(),
@@ -3977,12 +4639,14 @@ pub(crate) fn end_playback_for_exit(
     ps: &mut plx_media::route::PlaybackSession,
     pa: &mut plx_media::player::adapter::PlayerAdapter,
 ) {
+    let prior = super::playback::snapshot_session_sids(ps);
     ps.finish_metric_request(plx_media::player::attempt_metrics::RequestOutcome::Cancelled);
     pa.sync_request_metrics(ps);
     plx_media::player::report::abandon_pending(ps);
     if pa.playback_needs_teardown(ps) || pa.parked_uri_owes_stop(ps) {
         plx_media::player::stop_playback(ps, pa);
     }
+    super::playback::retire_outgoing_ephemerals(prior, None);
 }
 
 /// Teardown after the loop: abandon the pending report, stop the active backend, wait for the stop
@@ -4293,9 +4957,11 @@ pub(in crate::app) mod lifecycle_regression_tests {
             last_route_reported: Default::default(),
             ptr: Pointer::IDLE,
             menu_play_await: Default::default(),
+            companion_resolve_gen: None,
             #[cfg(feature = "devtriggers")]
             api_waiting: Default::default(),
             deeplink: Default::default(),
+            deeplink_preflight: Default::default(),
             prev: Default::default(),
             refresh_hubs: Default::default(),
             return_hold: Default::default(),
@@ -12933,6 +13599,58 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(stops.len(), 1, "{:?}", rig.requests.lock().unwrap());
         assert!(stops[0].contains("time=30000&"), "{}", stops[0]);
     }
+
+    /// Bench/oscillator ticks and delayed card triggers must not open screens/modals or consume
+    /// their one-shot latches while the boot who's-watching picker (`AppArg::Profiles`) owns the route.
+    #[test]
+    fn bench_modal_osc_and_card_arms_do_not_bypass_or_latch_over_profiles() {
+        use crate::dev::scenarios::{
+            self,
+            bench::{DeepBench, HeroBench, ModalBench, PongTarget, PressBench, PressKind, PushBench},
+        };
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        crate::app::bridge::nav_root_if_unsettled(&mut app.pages, AppArg::Profiles);
+        frame(&mut app, 0);
+        assert!(matches!(app.route(), AppArg::Profiles));
+
+        app.scenarios.dev.modal_osc = true;
+        app.scenarios.settings_tried = true;
+        app.scenarios.push_bench = Some(PushBench::new(2, "42".into()));
+        app.scenarios.modal_bench = Some(ModalBench::new(2, "42".into()));
+        app.scenarios.deep_bench = Some(DeepBench::new(2, "42".into()));
+        app.scenarios.hero_bench = Some(HeroBench::new(2, 1000, PongTarget::Hero));
+        app.scenarios.hold_bench = Some(PressBench::new(2, 1500, PressKind::Hold));
+
+        for now in [0, 5_000, 15_000, 20_000] {
+            scenarios::modal_osc_tick(&mut app, now);
+            scenarios::push_bench_tick(&mut app, now);
+            scenarios::modal_bench_tick(&mut app, now);
+            scenarios::deep_bench_tick(&mut app, now);
+            scenarios::hero_bench_tick(&mut app, now);
+            scenarios::hold_bench_tick(&mut app, now);
+        }
+
+        assert!(matches!(app.route(), AppArg::Profiles));
+        assert!(!crate::app::bridge::settings_up(&app.pages));
+        assert!(!crate::app::bridge::account_menu_up(&app.pages));
+        assert!(!crate::app::bridge::item_menu_up(&app.pages));
+        assert!(app.inputs.is_empty());
+
+        if plx_base::devtrig::ENABLED {
+            plx_base::devtrig::with_private_triggers(|| {
+                plx_base::devtrig::write_test_file("press", "");
+                plx_base::devtrig::write_test_file("itemmenu", "");
+                let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+                fr.now = 2_500;
+                scenarios::press_arm(&mut app, &mut fr);
+                scenarios::itemmenu_arm(&mut app, &mut fr);
+                assert!(!app.scenarios.press_tried, "press_arm must wait past Profiles");
+                assert!(!app.scenarios.itemmenu_tried, "itemmenu_arm must wait past Profiles");
+                assert!(app.inputs.is_empty());
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -13318,5 +14036,192 @@ mod straighten_wiring_tests {
         // The compositor stand-in sits behind the same bit the pass is handed.
         let guard = "        if app.player.video_plane_bound {\n            (app.frame.present.compose_under)();";
         assert!(src.contains(guard), "the simulator composites on exactly the frames the pass straightened");
+    }
+}
+
+#[cfg(test)]
+mod companion_nav_tests {
+    use super::companion_nav_home;
+    use crate::app::bridge::{self, AppHost};
+    use plx_machine::machine::{MachineId, NavOp, Tick};
+    use plx_screens::registry::AppArg;
+
+    #[test]
+    fn nav_action_home_requires_home_as_stack_root_and_no_surface() {
+        let _serial = plx_base::testlock::serial();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut pages = plx_ui::dispatch::Dispatcher::<AppHost>::new();
+        pages.nav.tabs.stack.transition = Box::new(plx_ui::containers::transition::Immediate);
+        let mut player = plx_media::player::machine::Player::new();
+        let mut pa = plx_media::player::adapter::PlayerAdapter::new(mt);
+        let mut repause_at = -1i64;
+        let mut refresh_hubs = false;
+
+        // 1. When AppArg::Onboard is the stack root, NavAction::Home is ignored and does not cover it.
+        bridge::nav_root(&mut pages, AppArg::Onboard);
+        bridge::frame(&mut pages, &mut harness.bridge(), Tick { ms: 16, dt_us: 16_000 }, vec![]);
+        assert_eq!(pages.nav.tabs.stack.entries.len(), 1);
+        assert!(matches!(pages.top_arg(), Some(AppArg::Onboard)));
+        assert_eq!(
+            companion_nav_home(&mut player, &mut pa, &mut repause_at, &mut refresh_hubs, &mut pages),
+            None,
+        );
+        bridge::frame(&mut pages, &mut harness.bridge(), Tick { ms: 32, dt_us: 16_000 }, vec![]);
+        assert_eq!(pages.nav.tabs.stack.entries.len(), 1);
+        assert!(matches!(pages.top_arg(), Some(AppArg::Onboard)));
+
+        // 2. When AppArg::Home is the stack root and another tab/page is above it, NavAction::Home unwinds to Home.
+        bridge::nav_root(&mut pages, AppArg::Home);
+        bridge::frame(&mut pages, &mut harness.bridge(), Tick { ms: 48, dt_us: 16_000 }, vec![]);
+        bridge::nav_select_tab(&mut pages, AppArg::Search);
+        bridge::frame(&mut pages, &mut harness.bridge(), Tick { ms: 64, dt_us: 16_000 }, vec![]);
+        assert_eq!(pages.nav.tabs.stack.entries.len(), 2);
+        assert!(matches!(pages.top_arg(), Some(AppArg::Search)));
+        assert_eq!(
+            companion_nav_home(&mut player, &mut pa, &mut repause_at, &mut refresh_hubs, &mut pages),
+            Some(false),
+        );
+        bridge::frame(&mut pages, &mut harness.bridge(), Tick { ms: 80, dt_us: 16_000 }, vec![]);
+        assert_eq!(pages.nav.tabs.stack.entries.len(), 1);
+        assert!(matches!(pages.top_arg(), Some(AppArg::Home)));
+
+        // 3. When a modal surface is up over Home, NavAction::Home is ignored.
+        pages.request(
+            MachineId::Nav,
+            NavOp::Present(AppArg::Settings(plx_screens::family::SettingsPage::Root)),
+        );
+        bridge::frame(&mut pages, &mut harness.bridge(), Tick { ms: 96, dt_us: 16_000 }, vec![]);
+        assert!(pages.surface_up());
+        assert_eq!(
+            companion_nav_home(&mut player, &mut pa, &mut repause_at, &mut refresh_hubs, &mut pages),
+            None,
+        );
+    }
+
+    #[test]
+    fn companion_cancel_pending_launches_handles_unstarted_local_and_started_resolves() {
+        let _serial = plx_base::testlock::serial();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("comp-cancel", "127.0.0.1", 1, "tok", "cid");
+
+        let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut pages = plx_ui::dispatch::Dispatcher::<AppHost>::new();
+        pages.nav.tabs.stack.transition = Box::new(plx_ui::containers::transition::Immediate);
+        bridge::nav_root(&mut pages, AppArg::Home);
+        bridge::frame(&mut pages, &mut harness.bridge(), Tick { ms: 16, dt_us: 16_000 }, vec![]);
+
+        let mut player = plx_media::player::machine::Player::new();
+        let mut pa = plx_media::player::adapter::PlayerAdapter::new(mt);
+        let mut repause_at = -1i64;
+        let mut refresh_hubs = false;
+        let mut deeplink = crate::app::deeplink::DeepLink::default();
+        let mut deeplink_preflight = crate::app::adapters::deeplink_preflight::DeeplinkPreflightDriver::fixture();
+        let mut menu_play_await = None;
+
+        // (a) Active unstarted Companion resolve (matching resolve_gen + is_resolving_unstarted) is cancelled.
+        assert!(plx_media::route::request_play(
+            &mut player.session,
+            harness.metadata_mut(),
+            crate::app::playback::start_caps(),
+            sid,
+            "101",
+            "/library/parts/101/file.mkv",
+            "h264",
+            "aac",
+            "Companion Item",
+            "",
+            None,
+            "",
+        ));
+        assert!(plx_media::route::is_resolving_unstarted(&player.session));
+        let mut companion_resolve_gen = Some(plx_media::route::resolve_gen());
+        super::cancel_pending_companion_parts(
+            &mut deeplink,
+            &mut deeplink_preflight,
+            &mut menu_play_await,
+            &mut companion_resolve_gen,
+            &mut player,
+            &mut pa,
+            &mut repause_at,
+            &mut refresh_hubs,
+            &mut pages,
+        );
+        assert!(!plx_media::route::play_pending(), "matching unstarted Companion resolve must be cancelled");
+        assert_eq!(companion_resolve_gen, None);
+
+        // (b) Local resolve (resolve_gen mismatch) is left untouched.
+        let stale_gen = plx_media::route::resolve_gen();
+        assert!(plx_media::route::request_play(
+            &mut player.session,
+            harness.metadata_mut(),
+            crate::app::playback::start_caps(),
+            sid,
+            "102",
+            "/library/parts/102/file.mkv",
+            "h264",
+            "aac",
+            "Local Item",
+            "",
+            None,
+            "",
+        ));
+        assert_ne!(plx_media::route::resolve_gen(), stale_gen);
+        let mut companion_resolve_gen = Some(stale_gen);
+        super::cancel_pending_companion_parts(
+            &mut deeplink,
+            &mut deeplink_preflight,
+            &mut menu_play_await,
+            &mut companion_resolve_gen,
+            &mut player,
+            &mut pa,
+            &mut repause_at,
+            &mut refresh_hubs,
+            &mut pages,
+        );
+        assert!(plx_media::route::play_pending(), "mismatched local resolve must remain pending");
+        assert_eq!(companion_resolve_gen, None);
+        plx_media::route::cancel_play(&mut player.session);
+
+        // (c) Already-started movie (is_resolving_unstarted == false) is NOT stopped.
+        assert!(plx_media::route::request_play(
+            &mut player.session,
+            harness.metadata_mut(),
+            crate::app::playback::start_caps(),
+            sid,
+            "103",
+            "/library/parts/103/file.mkv",
+            "h264",
+            "aac",
+            "Started Item",
+            "",
+            None,
+            "",
+        ));
+        let started_gen = plx_media::route::resolve_gen();
+        player.session.begin_attempt_view(
+            plx_media::route::RouteStartAttempt::fixture(),
+            plx_media::player::attempt_view::Backend::Uri,
+        );
+        assert!(!plx_media::route::is_resolving_unstarted(&player.session));
+        let mut companion_resolve_gen = Some(started_gen);
+        super::cancel_pending_companion_parts(
+            &mut deeplink,
+            &mut deeplink_preflight,
+            &mut menu_play_await,
+            &mut companion_resolve_gen,
+            &mut player,
+            &mut pa,
+            &mut repause_at,
+            &mut refresh_hubs,
+            &mut pages,
+        );
+        assert_eq!(plx_media::route::resolve_gen(), started_gen, "started attempt must not be cancelled");
+        assert!(player.session.attempt_view().attempt().is_some());
+        assert_eq!(companion_resolve_gen, None);
+
+        plx_media::route::cancel_play(&mut player.session);
+        plx_plex::plex::reset_servers_for_test();
     }
 }

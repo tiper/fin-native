@@ -9,6 +9,7 @@ manifest, so it fails here.
 import json
 import re
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -187,6 +188,21 @@ class StrictPatchTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             deps.apply_patch(self.source, self.patch('line nine'))
         self.assertEqual((self.source / 'f.c').read_text(), self.ORIGINAL)
+
+    def test_apply_patch_ignores_source_git_config_and_caller_env(self):
+        subprocess.run(['git', 'init', '-q', '--template=', str(self.source)], check=True)
+        subprocess.run(['git', '-C', str(self.source), 'config', '--local',
+                        'apply.whitespace', 'error'], check=True)
+        patch = self.tmp / 'ws.patch'
+        patch.write_text('--- a/f.c\n+++ b/f.c\n@@ -9,5 +9,6 @@\n line 9\n line 10\n line 11\n+added \n line 12\n line 13\n')
+        env = {'GH_TOKEN': 'synthetic', 'GITHUB_TOKEN': 'synthetic',
+               'GIT_DIR': '/not-the-patch-repository', 'GIT_CONFIG_COUNT': '1'}
+        with mock.patch.dict(os.environ, env), mock.patch.object(deps.subprocess, 'run', wraps=subprocess.run) as run:
+            deps.apply_patch(self.source, patch)
+        self.assertIn('added \n', (self.source / 'f.c').read_text())
+        self.assertTrue(run.called)
+        for call in run.call_args_list:
+            self.assertFalse(env.keys() & call.kwargs['env'].keys())
 
     def test_the_sentry_build_applies_its_patch_through_that_strict_routine(self):
         script = (ROOT / 'ci/build-sentry-native.sh').read_text()

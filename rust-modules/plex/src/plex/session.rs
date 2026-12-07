@@ -58,13 +58,13 @@
 use super::origin::Origin;
 use super::probe::Location;
 mod playback_options;
-pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, MarkerSkipMode, UriEngine};
+pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, MarkerSkipMode, RemoteControl, UriEngine};
 // FinNative: the Convert-audio setting's value and its preference row.
 mod audio_conversion;
 pub use audio_conversion::AudioConversion;
 pub use prefs::AudioConversionPref;
 
-pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
+pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, put_own, stored_marker_grants, stored_server_catalog, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
     SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
@@ -2857,23 +2857,21 @@ impl Session {
         self.prefs.audio_enhancements
     }
 
-    /// Interactive boot with a multi-user Plex Home shows the who's-watching picker unless
+    /// Boot with a multi-user Plex Home shows the who's-watching picker unless
     /// Automatically Sign In is on and a profile is already seated.
     ///
-    /// `force_pick` is `/tmp/plxnative-pickuser`: it wins even on an automated boot. An empty
+    /// Automation does not authorize a stored profile. `force_pick` may require the picker
+    /// even with automatic sign-in enabled. An empty
     /// `user.uuid` still raises the picker when the switch is on — that is the abandoned-at-picker
     /// session whose PMS token falls back to the owner. A uuid that is no longer in
     /// [`Session::home_users`] (removed Home user, stale roster) raises it too: the switch is an
     /// opt-in to skip the list for someone still on it, not a licence to boot leftover tokens.
-    pub fn boot_shows_picker(&self, automated: bool, force_pick: bool) -> bool {
+    pub fn boot_shows_picker(&self, force_pick: bool) -> bool {
         if !self.can_go_local() || self.home_users.len() <= 1 {
             return false;
         }
         if force_pick {
             return true;
-        }
-        if automated {
-            return false;
         }
         !(self.prefs.auto_sign_in && self.seated_in_roster())
     }

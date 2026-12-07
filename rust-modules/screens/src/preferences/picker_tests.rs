@@ -467,3 +467,39 @@ fn the_detail_autoplay_picker_lists_three_modes_and_saves_through_the_profile_do
         }
     }
 }
+
+#[test]
+fn the_remote_control_picker_lists_on_and_off_and_saves_the_choice() {
+    use plx_plex::plex::session::RemoteControl;
+    let _serial = plx_base::testlock::serial();
+    let _en = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let _session = plx_plex::plex::session::TempSession::new("picker-remote-control");
+    assert_eq!(PickerKind::RemoteControl.kind(), Some(Kind::Playback));
+    assert_eq!(PickerKind::RemoteControl.parent_title(), plx_os::i18n::msg::settings_playback_title());
+    let options = field_options(PickerKind::RemoteControl, Quality::Original, DirectPlayMode::Auto, None);
+    assert_eq!(options, [
+        (plx_os::i18n::msg::settings_playback_remote_control_on().to_string(), Value::RemoteControl(RemoteControl::On)),
+        (plx_os::i18n::msg::settings_playback_remote_control_off().to_string(), Value::RemoteControl(RemoteControl::Off)),
+    ]);
+
+    let mut page = PickerPage::new(EntryId(0), PickerKind::RemoteControl, &crate::registry::capture_fixture());
+    assert_eq!(page.state.checked, 0, "opens on On by default");
+    let emitted = drive(&mut page, ScreenEvent::Activate(0), 0);
+    assert!(popped(&emitted) && preference_commands(&emitted) == 0, "OK on checked On pops without write");
+
+    for ok in [false, true] {
+        let mut page = PickerPage::new(EntryId(0), PickerKind::RemoteControl, &crate::registry::capture_fixture());
+        let off = key_of(&page, &Value::RemoteControl(RemoteControl::Off));
+        let emitted = drive(&mut page, ScreenEvent::Activate(off), off);
+        assert!(!popped(&emitted), "waits for durable receipt");
+        let (mode, reply) = emitted.into_iter().find_map(|e| match e.fx {
+            Fx::App(AppFx::Preferences(PreferenceCmd::Choose(plx_media::route::Choice::RemoteControl(mode), reply))) => Some((mode, reply)),
+            _ => None,
+        }).expect("choosing Off emits Choice::RemoteControl(Off)");
+        assert_eq!(mode, RemoteControl::Off);
+        reply.send(ok).unwrap();
+        let emitted = drive(&mut page, tick(), off);
+        assert_eq!(popped(&emitted), ok);
+        assert_eq!(page.state.io.status.is_empty(), ok);
+    }
+}

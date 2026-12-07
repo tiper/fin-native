@@ -58,11 +58,13 @@ whose legs are 512 Kbps → 1 Mbps → 7 Mbps → 17.5 Mbps ("buffering should n
 and for #14's "abnormal end" under a degrading link. Without it those items are anecdote: nothing
 else in this repo can make the server slow rather than dead.
 
-    echo rate:512   > /tmp/netcond.mode      # 512 Kbps  — CASE1 leg 1
-    echo rate:1000  > /tmp/netcond.mode      # 1 Mbps    — leg 2
-    echo rate:7000  > /tmp/netcond.mode      # 7 Mbps    — leg 3
-    echo rate:17500 > /tmp/netcond.mode      # 17.5 Mbps — leg 4
-    echo pass       > /tmp/netcond.mode      # off
+Set `CONTROL` to the path printed as `control=` at startup.
+
+    echo rate:512   > "$CONTROL"      # 512 Kbps  — CASE1 leg 1
+    echo rate:1000  > "$CONTROL"      # 1 Mbps    — leg 2
+    echo rate:7000  > "$CONTROL"      # 7 Mbps    — leg 3
+    echo rate:17500 > "$CONTROL"      # 17.5 Mbps — leg 4
+    echo pass       > "$CONTROL"      # off
 
 Four properties, each deliberate:
 
@@ -85,13 +87,16 @@ Four properties, each deliberate:
 
     tools/netcond.py --listen 32401 --target 127.0.0.1:32400 \
         --allow-client <TV_IP>                                     # starts in `pass`
-    echo 'stall@/:/timeline' > /tmp/netcond.mode                    # freeze the reporter
-    echo 'rate:512'          > /tmp/netcond.mode                    # throttle the link
-    echo pass                > /tmp/netcond.mode                    # let it go again
+    echo 'stall@/:/timeline' > "$CONTROL"                    # freeze the reporter
+    echo 'rate:512'          > "$CONTROL"                    # throttle the link
+    echo pass                > "$CONTROL"                    # let it go again
 
 It logs one line per connection with the matched request line, so you can see what the app is
 actually asking for, and a summary on exit. `--mode` sets the starting mode; `--control` moves the
-control file. `--selftest` proves the shaper against a loopback transfer and exits, which is also
+control file. By default each run creates its own private temporary directory. For a fixed
+path, use `--control` with a new filename in a private directory you own, under trusted
+ancestors. If reusing that path, remove the old file after the previous proxy has stopped.
+`--selftest` proves the shaper against a loopback transfer and exits, which is also
 how to answer the macOS firewall question below without a television in the room.
 
 **macOS trap, and it costs an afternoon every time: the application firewall silently drops
@@ -111,6 +116,7 @@ import re
 import select
 import shutil
 import socket
+import stat
 import sys
 import tempfile
 import threading
@@ -149,6 +155,25 @@ def _redact(s: str) -> str:
     return re.sub(r"([?&](?:X-Plex-Token|token)=)[^&\s]*", r"\1<redacted>", s)
 
 
+def _create_control(path, initial):
+    parent, name = os.path.split(os.path.abspath(path))
+    directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(directory)
+        if st.st_uid != os.geteuid() or st.st_mode & 0o077:
+            raise PermissionError("control directory must be private and owned by the current user")
+        with open(name, "x", opener=lambda p, flags: os.open(
+                p, flags | os.O_NOFOLLOW, 0o600, dir_fd=directory)) as f:
+            f.write(initial)
+    finally:
+        os.close(directory)
+
+
+def _private_control(st):
+    return (stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid()
+            and not st.st_mode & 0o077 and st.st_nlink == 1)
+
+
 class Mode:
     """The control file, re-read on demand. `action` plus an optional path scope."""
 
@@ -167,18 +192,21 @@ class Mode:
         # a reader must never observe a new timestamp paired with the previous mode.
         with self._lock:
             try:
-                st = os.stat(self.path)
-                if self._signature(st) != self._stamp:
-                    with open(self.path) as f:
+                st = os.lstat(self.path)
+                if _private_control(st) and self._signature(st) != self._stamp:
+                    with open(self.path, opener=lambda p, flags: os.open(
+                            p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
                         opened = os.fstat(f.fileno())
+                        if not _private_control(opened):
+                            return self.raw
                         new = f.read().strip()
                     if new:
                         if new != self.raw:
                             say(f"[netcond] mode -> {new}")
                             self.raw = new
                         self._stamp = self._signature(opened)
-            except FileNotFoundError:
-                pass
+            except (OSError, UnicodeError):
+                pass  # A missing, unsafe or unreadable replacement leaves the last mode in force.
             return self.raw
 
     @staticmethod
@@ -541,18 +569,14 @@ def _selftest(kbps, kbytes):
     run covers four bitrate legs instead of four app launches.
 
     It writes its OWN control file in a temp directory and ignores `--control` deliberately. The
-    default control path is `/tmp/netcond.mode`, which is the file a live session is conditioning
-    a television through: a selftest run beside one would rewrite it three times and leave it at
-    `pass`, silently releasing the mode under a measurement in progress. There is nothing to gain
-    from sharing it — the selftest builds its own origin and its own listener.
+    selftest builds its own origin and listener so it cannot change a live session's mode.
     """
     nbytes = kbytes * 1024
     origin, oport = start_origin(nbytes)
     tmp = tempfile.mkdtemp(prefix="netcond-selftest-")
     control = os.path.join(tmp, "netcond.mode")
     mode = Mode(control, "pass")
-    with open(control, "w") as f:
-        f.write("pass")
+    _create_control(control, "pass")
     _srv, pport = start_proxy(0, ("127.0.0.1", oport), mode, bind="127.0.0.1")
     ok = True
     try:
@@ -616,7 +640,9 @@ def main():
                          "which then needs no --allow-client)")
     ap.add_argument("--target", default="127.0.0.1:32400")
     ap.add_argument("--mode", default="pass")
-    ap.add_argument("--control", default="/tmp/netcond.mode")
+    ap.add_argument("--control",
+                    help="new control file in a private directory you own "
+                         "(default: create and print a private temporary path)")
     ap.add_argument(
         "--allow-client",
         action="append",
@@ -636,15 +662,26 @@ def main():
     if a.selftest:
         return _selftest(a.selftest_kbps, a.selftest_kbytes)
 
+    def run(control):
+        try:
+            _create_control(control, a.mode)
+        except OSError as exc:
+            ap.error(f"cannot create control file {control!r}: {exc}")
+        return _run_proxy(a, control)
+
+    if a.control is not None:
+        return run(os.path.abspath(a.control))
+    with tempfile.TemporaryDirectory(prefix="netcond-") as directory:
+        return run(os.path.join(directory, "netcond.mode"))
+
+
+def _run_proxy(a, control):
     host, _, port = a.target.partition(":")
     target = (host, int(port))
-    mode = Mode(a.control, a.mode)
-    with open(a.control, "w") as f:
-        f.write(a.mode)
-
+    mode = Mode(control, a.mode)
     srv, _port = start_proxy(a.listen, target, mode, bind=a.bind, allow_clients=a.allow_client)
     print(
-        f"[netcond] {a.bind}:{a.listen} -> {target}   mode={a.mode}   control={a.control} "
+        f"[netcond] {a.bind}:{a.listen} -> {target}   mode={a.mode}   control={control} "
         f"allow_clients={len(a.allow_client)}",
         flush=True,
     )

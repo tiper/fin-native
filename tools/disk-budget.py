@@ -19,8 +19,8 @@ on a clock (hourly, and at the end of a session). Between two ticks a fleet of l
 the cargo trees agents leave in `/tmp` were visible to no tool at all. `docs/disk-budget.md` is the design
 record: the measurements, the ladder below, the safety rules and the PR plan. This file is the inventory, the
 pure planner, the read-only questions asked of them and the preflight that drives them; it removes no build
-tree itself (its own deletions are its inventory cache file and its lock). The one path that deletes trees is
-`build-gc.sh --evict`, which takes the plan `reclaim --emit` prints and re-checks every path against the live
+tree itself (its own deletions are its inventory cache file and its lock). It checks and renames paths
+for `build-gc.sh --evict`, which takes the plan `reclaim --emit` prints and re-checks every path against the live
 machine immediately before it renames it away. `make disk` prints `report` after build-gc's own table; `build-gc.sh --auto` takes its order from
 `reclaim`.
 
@@ -285,9 +285,12 @@ if __name__ == "__main__" and sys.argv[1:2] == ["preflight"]:
 
 import argparse
 import ctypes
+import errno
 import fcntl
+import grp
 import hashlib
 import importlib.util
+import pwd
 import re
 import shutil
 import signal
@@ -373,6 +376,7 @@ class Tree:
     merged: bool = False                  # the owning lane's HEAD is already contained in the base ref
     clean: bool = False                   # ... and its working tree has no change
     locked: bool = False                  # ... and git does not lock the worktree (a live session)
+    park_identity: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None
     protected: str = ""                   # non-empty: never plan it, and why (a test seam)
 
 
@@ -839,7 +843,7 @@ def has_plx_marker(tree: str) -> bool:
     return False
 
 
-def newest_mtime(tree: str, ctime: bool = False) -> float:
+def newest_mtime(tree: str, ctime: bool = False, *, trusted=None) -> float:
     """When cargo last wrote in `tree`: directory-entry stats of deps/.fingerprint/build/incremental in
     each profile dir, no full walk. A directory's own mtime does not move while a compiler rewrites a
     file inside it, hence the entries.
@@ -851,23 +855,48 @@ def newest_mtime(tree: str, ctime: bool = False) -> float:
         return max(st.st_mtime, st.st_ctime) if ctime else st.st_mtime
 
     try:
-        newest = stamp(os.lstat(tree))
+        st_root = os.lstat(tree)
+        if trusted is not None and (not stat.S_ISDIR(st_root.st_mode) or not trusted(st_root, target=tree)):
+            return 0.0
+        newest = stamp(st_root)
     except OSError:
         return 0.0
     for profile in profile_dirs(tree):
+        if trusted is not None:
+            chain = [profile]
+            if os.path.dirname(profile) != tree:
+                chain.append(os.path.dirname(profile))
+            try:
+                if not all(stat.S_ISDIR(st.st_mode) and trusted(st, target=p)
+                           for p, st in ((p, os.lstat(p)) for p in chain)):
+                    continue
+            except OSError:
+                continue
         for sub in PROFILE_SUBDIRS:
             d = os.path.join(profile, sub)
             try:
-                newest = max(newest, stamp(os.lstat(d)))
+                st = os.lstat(d)
+                if trusted is not None and (not stat.S_ISDIR(st.st_mode) or not trusted(st, target=d)):
+                    continue
+                newest = max(newest, stamp(st))
                 with os.scandir(d) as it:
                     for e in it:
                         try:
-                            newest = max(newest, stamp(e.stat(follow_symlinks=False)))
+                            st = e.stat(follow_symlinks=False)
+                            if trusted is None or (not stat.S_ISLNK(st.st_mode) and trusted(st, target=e.path)):
+                                newest = max(newest, stamp(st))
                         except OSError:
                             pass
             except OSError:
                 continue
     return newest
+
+
+class AttrList(ctypes.Structure):
+    _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_uint16),
+                ("commonattr", ctypes.c_uint32), ("volattr", ctypes.c_uint32),
+                ("dirattr", ctypes.c_uint32), ("fileattr", ctypes.c_uint32),
+                ("forkattr", ctypes.c_uint32)]
 
 
 _PRIVATE = {"fn": None, "attrs": None, "ok": sys.platform == "darwin"}
@@ -881,11 +910,6 @@ def private_size(path: str, st: os.stat_result) -> int:
         return fallback
     try:
         if _PRIVATE["fn"] is None:
-            class AttrList(ctypes.Structure):
-                _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_uint16),
-                            ("commonattr", ctypes.c_uint32), ("volattr", ctypes.c_uint32),
-                            ("dirattr", ctypes.c_uint32), ("fileattr", ctypes.c_uint32),
-                            ("forkattr", ctypes.c_uint32)]
             fn = ctypes.CDLL(None, use_errno=True).getattrlist
             fn.argtypes = [ctypes.c_char_p, ctypes.POINTER(AttrList), ctypes.c_void_p, ctypes.c_size_t,
                            ctypes.c_uint32]
@@ -933,7 +957,7 @@ def measure(tree: str, incr_roots: Sequence[str]) -> Tuple[int, int, int]:
     return private, alloc, incr_private
 
 
-def discover_tmp_trees(roots: Sequence[str], skip: Sequence[str]) -> List[str]:
+def discover_tmp_trees(roots: Sequence[str], skip: Sequence[str], resolve_root=real) -> List[str]:
     """Directories carrying a CACHEDIR.TAG at most TMP_DEPTH below a root, as
     `find -maxdepth 4 -name CACHEDIR.TAG` finds them. Registered checkouts are not entered: their trees
     are enumerated through git. A tagged directory that holds one (or the fleet dir) is not listed."""
@@ -941,7 +965,10 @@ def discover_tmp_trees(roots: Sequence[str], skip: Sequence[str]) -> List[str]:
     seen = set()
     skipped = [real(x) for x in skip]
     for root in roots:
-        root = real(root)
+        try:
+            root = resolve_root(root)
+        except OSError:
+            continue
         if root in seen or not os.path.isdir(root):
             continue
         seen.add(root)
@@ -993,11 +1020,11 @@ def build_cache(env) -> str:
     return real(env.get("PLX_BUILD_CACHE") or os.path.expanduser("~/.cache/plxnative"))
 
 
-def tmp_candidates(env, checkouts: Sequence[str]) -> List[str]:
+def tmp_candidates(env, checkouts: Sequence[str], resolve_root=real) -> List[str]:
     """Every cargo-tagged directory under the tmp roots that is not a checkout, nor inside the fleet dir."""
     fleet = fleet_dir(env)
     skip = list(checkouts) + ([real(fleet)] if fleet and os.path.isdir(fleet) else [])
-    return discover_tmp_trees(tmp_roots(env), skip)
+    return discover_tmp_trees(tmp_roots(env), skip, resolve_root)
 
 
 def flock_held(path: str) -> bool:
@@ -1124,7 +1151,7 @@ class Probes:
         return flock_held(seed.rstrip(os.sep) + ".lock")
 
 
-def collect(root: str, env, probes: Probes, now: float, size_foreign: bool = False) -> Inventory:
+def collect(root: str, env, probes: Probes, now: float, size_foreign: bool = False, *, cold=None) -> Inventory:
     """Walk the disk and build the inventory. Reads only: no cache, no lock file, no object is written.
 
     A tree on another volume than the checkout's (a lane worktree on a slow external disk) is listed with its
@@ -1156,20 +1183,33 @@ def collect(root: str, env, probes: Probes, now: float, size_foreign: bool = Fal
 
     # (path, kind, checkout, owner, orphan) for every candidate, deduplicated by realpath.
     seen: Dict[str, Tuple[str, Optional[str], str, bool]] = {}
+    park_identities = {}
+
+    def remember(path, facts):
+        if cold is not None:
+            try:
+                path, identity = cold.park_source(path)
+            except OSError:
+                return
+            park_identities.setdefault(path, identity)
+        else:
+            path = real(path)
+        seen.setdefault(path, facts)
+
     lane_facts: Dict[str, Tuple[bool, bool, bool]] = {}
     for w in wts:
         for d in sorted(subdirs(os.path.join(w.path, "rust-modules"))):
             if os.path.basename(d).startswith("target"):
-                seen.setdefault(real(d), ("main" if w.path == main else "lane", w.path, names[w.path], False))
+                remember(d, ("main" if w.path == main else "lane", w.path, names[w.path], False))
     lane_names = {os.path.basename(w.path): w.path for w in wts}
     if fleet and os.path.isdir(fleet):
         for lane in sorted(subdirs(fleet)):
             for d in sorted(subdirs(lane)):
                 if os.path.basename(d).startswith("target"):
                     owner = lane_names.get(os.path.basename(lane))
-                    seen.setdefault(real(d), ("fleet", owner, os.path.basename(lane), owner is None))
-    for d in tmp_candidates(env, [w.path for w in wts]):
-        seen.setdefault(real(d), ("tmp", owning(real(d)), "", False))
+                    remember(d, ("fleet", owner, os.path.basename(lane), owner is None))
+    for d in tmp_candidates(env, [w.path for w in wts], cold.trusted_root if cold else real):
+        remember(d, ("tmp", owning(d if cold else real(d)), "", False))
 
     for kind_dir in ("ffmpeg", "cargo-seed"):
         for d in sorted(subdirs(os.path.join(cache, kind_dir))):
@@ -1209,6 +1249,8 @@ def collect(root: str, env, probes: Probes, now: float, size_foreign: bool = Fal
             trees.append(Tree(path=path, kind=kind, checkout=checkout, owner=owner, orphan=orphan,
                               tombstone=".tombstone." in base, dev=dev))
             continue
+        if cold is not None and kind == "tmp" and not os.path.lexists(os.path.join(path, "CACHEDIR.TAG")):
+            continue
         plx = kind != "tmp" or has_plx_marker(path)
         if not plx and not size_foreign:
             trees.append(Tree(path=path, kind="tmp", plx=False, dev=dev,
@@ -1244,7 +1286,7 @@ def collect(root: str, env, probes: Probes, now: float, size_foreign: bool = Fal
             live=live_for(path, checkout, kind == "fleet" and owner or None, snap,
                           probes.cargo_locked(path), probes.check_locked(checkout) if checkout else False,
                           [w.path for w in wts]),
-            merged=merged, clean=clean, locked=locked))
+            merged=merged, clean=clean, locked=locked, park_identity=park_identities.get(path)))
     protected = []
     for w in wts:
         protected += [os.path.join(w.path, "pkg"), os.path.join(w.path, "vendor")]
@@ -1531,14 +1573,21 @@ def cmd_reclaim(args, env) -> int:
 
 def cmd_tmp_trees(args, env) -> int:
     """The PlxNative cargo trees outside any checkout and the fleet dir, on the build's volume: the one
-    discovery `build-gc.sh --evict` uses to know what a /tmp path may be. One realpath per line."""
+    discovery `build-gc.sh --evict` uses to know what a /tmp path may be. One physical path per line."""
     root = real(args.root)
     wts, _ = worktrees(root)
     checkouts = [w.path for w in wts] + [root]
     dev = os.stat(root).st_dev
-    for path in sorted({real(p) for p in tmp_candidates(env, checkouts)}):
+    seen = set()
+    for path in tmp_candidates(env, checkouts):
         try:
-            if os.stat(path).st_dev == dev and has_plx_marker(path):
+            if path in seen or os.path.islink(path) or os.path.realpath(path) != path:
+                continue
+            tag = os.path.join(path, "CACHEDIR.TAG")
+            if (os.lstat(path).st_dev == dev
+                    and os.path.lexists(tag) and not os.path.islink(tag)
+                    and has_plx_marker(path)):
+                seen.add(path)
                 print(path)
         except OSError:
             continue
@@ -1634,6 +1683,174 @@ def cmd_probe(args, env) -> int:
     return 0
 
 
+def _darwin_acl_text_denies_only(text: str) -> bool:
+    """Return True when a macOS `!#acl 1` dump contains zero non-deny entries."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines or lines[0] != "!#acl 1":
+        return False
+    for line in lines[1:]:
+        fields = line.split(":")
+        if len(fields) < 6 or fields[4] != "deny":
+            return False
+    return True
+
+
+def darwin_uses_mode_permissions(path: str) -> bool:
+    """Reject non-deny extended ACLs and volumes mounted with ownership disabled."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    get_acl = libc.acl_get_link_np
+    get_acl.argtypes = (ctypes.c_char_p, ctypes.c_int)
+    get_acl.restype = ctypes.c_void_p
+    libc.acl_free.argtypes = (ctypes.c_void_p,)
+    libc.acl_free.restype = ctypes.c_int
+    ctypes.set_errno(0)
+    acl = get_acl(os.fsencode(path), 0x100)  # ACL_TYPE_EXTENDED
+    if acl:
+        try:
+            to_text = libc.acl_to_text
+            to_text.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+            to_text.restype = ctypes.c_void_p
+            text_ptr = to_text(acl, None)
+            if not text_ptr:
+                return False
+            try:
+                raw = ctypes.string_at(text_ptr).decode("utf-8", "replace")
+            finally:
+                libc.acl_free(text_ptr)
+            if not _darwin_acl_text_denies_only(raw):
+                return False
+        finally:
+            libc.acl_free(acl)
+    elif ctypes.get_errno() != errno.ENOENT:  # libc reports ENOENT for an absent ACL
+        return False
+    attrs = AttrList(5, 0, 0, 0x80004000, 0, 0, 0)  # ATTR_VOL_INFO | ATTR_VOL_MOUNTFLAGS
+    buf = (ctypes.c_uint32 * 2)()  # length, mount flags
+    get_attrs = libc.getattrlist
+    get_attrs.argtypes = (ctypes.c_char_p, ctypes.POINTER(AttrList), ctypes.c_void_p,
+                          ctypes.c_size_t, ctypes.c_uint32)
+    return (get_attrs(os.fsencode(path), ctypes.byref(attrs), buf, ctypes.sizeof(buf), 0x1) == 0  # FSOPT_NOFOLLOW
+            and buf[0] == ctypes.sizeof(buf) and not buf[1] & 0x00200000)  # MNT_IGNORE_OWNERSHIP
+
+
+def _has_posix_acl(path: str) -> bool:
+    if not sys.platform.startswith("linux") or not hasattr(os, "listxattr"):
+        return False
+    try:
+        names = os.listxattr(path, follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno in (getattr(errno, "ENOTSUP", 95), getattr(errno, "EOPNOTSUPP", 95), errno.ENOSYS):
+            return False
+        return True
+    return "system.posix_acl_access" in names
+
+
+def _sole_user_private_group(gid: int, uid: int) -> bool:
+    try:
+        pw = pwd.getpwuid(uid)
+        gr = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    if pw.pw_gid != gid or gr.gr_name != pw.pw_name:
+        return False
+    if any(m != pw.pw_name for m in gr.gr_mem):
+        return False
+    try:
+        for entry in pwd.getpwall():
+            if entry.pw_gid == gid and entry.pw_uid != uid:
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def check_eviction_path(path: str) -> str:
+    """Walk the unresolved path top-down so only trusted-owner symlinks inside trusted ancestors
+    (such as macOS /tmp -> private/tmp) resolve; sticky shared ancestors are allowed while leaf
+    targets must be non-symlink directories owned by this user or root without shared writes."""
+    if not os.path.isabs(path) or ".." in path.split(os.sep):
+        raise ValueError("expected an absolute directory path without '..'")
+    raw_parts = [p for p in path.split(os.sep)[1:] if p not in ("", ".")]
+    if not raw_parts:
+        raise ValueError("expected a physical absolute directory path")
+    uid = os.geteuid()
+
+    def _check_dir(directory: str, *, is_leaf: bool) -> None:
+        st = os.lstat(directory)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, uid):
+            raise ValueError("not a directory owned by this user or root: %s" % directory)
+        if sys.platform == "darwin" and not darwin_uses_mode_permissions(directory):
+            raise ValueError("cannot establish directory permissions: %s" % directory)
+        if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+            if not is_leaf and (st.st_mode & stat.S_ISVTX):
+                return
+            if ((st.st_mode & stat.S_IWGRP) and not (st.st_mode & stat.S_IWOTH) and st.st_uid == uid
+                    and _sole_user_private_group(st.st_gid, uid) and not _has_posix_acl(directory)):
+                return
+            raise ValueError("shared writable directory: %s" % directory)
+
+    _check_dir(os.sep, is_leaf=False)
+    cur = os.sep
+    pending = list(raw_parts)
+    links = 0
+    while pending:
+        part = pending.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = os.path.dirname(cur)
+            continue
+        candidate = os.path.join(cur, part)
+        st = os.lstat(candidate)
+        is_leaf = not pending
+        if stat.S_ISLNK(st.st_mode):
+            if is_leaf:
+                raise ValueError("symlink at eviction target: %s" % candidate)
+            if st.st_uid not in (0, uid):
+                raise ValueError("untrusted symlink in eviction path: %s" % candidate)
+            links += 1
+            if links > 40:
+                raise ValueError("too many symlinks in eviction path: %s" % path)
+            target = os.readlink(candidate)
+            if os.path.isabs(target):
+                cur = os.sep
+                tparts = [p for p in target.split(os.sep)[1:] if p not in ("", ".")]
+            else:
+                tparts = [p for p in target.split(os.sep) if p not in ("", ".")]
+            pending = tparts + pending
+            continue
+        _check_dir(candidate, is_leaf=is_leaf)
+        cur = candidate
+    if cur == os.sep:
+        raise ValueError("expected a physical non-root directory path")
+    return cur
+
+
+def cmd_eviction_path(args, env) -> int:
+    try:
+        resolved = check_eviction_path(args.path)
+        if args.expect_real is not None and resolved != args.expect_real:
+            raise ValueError("eviction path resolved unexpectedly: %s" % args.path)
+        if args.tombstone is not None:
+            # Reserve the destination as a directory we own. rename(2) replaces this empty
+            # directory directly, unlike mv, which can move the source INSIDE a directory.
+            if not os.path.isabs(args.tombstone) or os.path.normpath(args.tombstone) != args.tombstone:
+                raise ValueError("invalid tombstone path")
+            parent, name = os.path.split(args.tombstone)
+            if (not resolved.startswith(parent.rstrip(os.sep) + os.sep) or not parent or not name
+                    or ".tombstone." not in name):
+                raise ValueError("invalid tombstone path")
+            os.mkdir(args.tombstone, 0o700)
+            try:
+                os.rename(resolved, args.tombstone)
+            except OSError:
+                os.rmdir(args.tombstone)
+                raise
+    except (AttributeError, OSError, ValueError) as err:
+        print(err)
+        return 1
+    return 0
+
+
 def cmd_settle(args, env) -> int:
     text = open(args.plan).read() if args.plan != "-" else sys.stdin.read()
     header = read_plan_header(text)
@@ -1668,6 +1885,8 @@ def device_of(path: str) -> int:
 
 def inventory_to_json(inv: Inventory) -> dict:
     out = asdict(inv)
+    for tree in out["trees"]:
+        tree.pop("park_identity")  # only a fresh parking inventory can approve a move
     out["schema"] = INVENTORY_SCHEMA
     return out
 
@@ -2111,6 +2330,7 @@ class Candidate:
     private_bytes: int           # what parking it frees: the whole tree, its incremental dirs included
     last_built: float
     rung: int
+    identity: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None
 
 
 def park_candidates(inv: Inventory, th: Thresholds, now: float) -> List[Candidate]:
@@ -2131,7 +2351,7 @@ def park_candidates(inv: Inventory, th: Thresholds, now: float) -> List[Candidat
             continue
         seen.add(a.tree)
         out.append(Candidate(t.path, t.kind, t.checkout or "", t.owner if t.kind != "tmp" else "", t.private_bytes,
-                             t.last_built, a.rung))
+                             t.last_built, a.rung, t.park_identity))
     out.sort(key=lambda c: (c.last_built, c.path))
     return out
 
@@ -2165,7 +2385,7 @@ def cmd_park_candidates(args, env) -> int:
     idle_min = args.idle_min if args.idle_min is not None else (store.cfg.park_idle_min if configured
                                                                 else DEFAULT_PARK_IDLE_MIN)
     now = clock(env)
-    inv = collect(root, env, Probes(env), now)
+    inv = collect(root, env, Probes(env), now, cold=cold)
     cands = park_candidates(inv, replace(thresholds_from_env(env), idle_secs=int(idle_min * 60)), now)
     if args.emit:
         print(emit_candidates(cands))
@@ -2280,7 +2500,7 @@ def run_park_pass(store, cands: Sequence[Candidate], *, probes: Probes, checkout
         try:
             out = store.park(cand.path, kind=cand.kind, checkout=cand.checkout, head=head_of(cand.checkout),
                              live=None if dry_run else park_probe(cand, probes, checkouts, idle_secs, lane_secs, now),
-                             private_bytes=cand.private_bytes, dry_run=dry_run)
+                             private_bytes=cand.private_bytes, dry_run=dry_run, expected_source=cand.identity)
         except Exception as exc:  # noqa: BLE001 - see the docstring: a FAILED that ends the pass, not a traceback
             out = ParkCrash("the park raised %s: %s" % (type(exc).__name__, exc))
         summary.outcomes.append((cand, out))
@@ -2313,15 +2533,12 @@ def prune_facts(cold, store, root: str, env):
     longer a worktree of this repository, MERGED when its HEAD is already on the base ref (the planner's own
     `is_merged`), and an origin that exists again was last built when its newest cargo entry says. When git
     cannot list the worktrees at all, nothing is claimed gone or merged."""
-    facts = cold.PruneFacts()
+    facts = cold.PruneFacts(read_built=lambda path: newest_mtime(path, trusted=cold.trusted))
     wts, main = worktrees(root)
     ref = base_ref(root)
     live = {w.path: w for w in wts}
     volume = device_of(root)
     for rec in store.records():
-        origin = rec["origin"]
-        if os.path.lexists(origin):
-            facts.built[origin] = newest_mtime(origin)
         checkout = rec.get("checkout") or ""
         if not checkout or not wts:
             continue
@@ -2426,7 +2643,7 @@ def park_run(args, env, root: str, cold, store, free: int, idle_secs: int, lock:
     now = clock(env)
     probes = Probes(env)
     th = replace(thresholds_from_env(env), idle_secs=idle_secs)
-    inv = collect(root, env, probes, now)
+    inv = collect(root, env, probes, now, cold=cold)
     cands = park_candidates(inv, th, now)
     stop_free = int((cfg.park_below_gib + HYSTERESIS_GIB) * GIB) if args.auto else None
     print("park: %s free%s; %d idle tree(s) are candidates (idle >= %g min, at most %s this run)" % (
@@ -2522,6 +2739,11 @@ def main(argv: Sequence[str]) -> int:
     pp.add_argument("--lane-idle-secs", type=int, default=0,
                     help="a lane or fleet tree's checkout must be unchanged this long (0: not asked)")
 
+    ep = sub.add_parser("eviction-path", help="check a physical eviction path and optionally rename it")
+    ep.add_argument("path")
+    ep.add_argument("--tombstone")
+    ep.add_argument("--expect-real")
+
     sp = sub.add_parser("settle", help="judge free space re-read after a plan ran")
     sp.add_argument("--plan", required=True, help="the plan file (or - for stdin)")
     sp.add_argument("--free-kib", type=int, required=True)
@@ -2544,7 +2766,8 @@ def main(argv: Sequence[str]) -> int:
     args = ap.parse_args(argv)
     env = dict(os.environ)
     return {"report": cmd_report, "reclaim": cmd_reclaim, "preflight": cmd_preflight, "tmp-trees": cmd_tmp_trees,
-            "probe": cmd_probe, "settle": cmd_settle, "park-candidates": cmd_park_candidates,
+            "probe": cmd_probe, "eviction-path": cmd_eviction_path, "settle": cmd_settle,
+            "park-candidates": cmd_park_candidates,
             "park": cmd_park}[args.action](args, env)
 
 

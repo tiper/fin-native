@@ -39,12 +39,19 @@ pub(super) fn play(
         String::new()
     };
     close_player_overlays(pages);
+    let prior = snapshot_session_sids(ps);
     if !plx_media::player::stop_for_replacement(ps, pa) {
+        retire_outgoing_ephemerals(prior, None);
         return false;
     }
+    retire_outgoing_ephemerals(prior, Some(row.sid));
     let requested = plx_media::route::request_play_queue_item(ps, bridge.metadata_mut(), start_caps(), &row, &context);
     bridge.start_store_jobs();
-    if !requested { return false; }
+    if !requested {
+        retire_session_ephemerals(ps, None);
+        retire_ephemeral_if_live(row.sid);
+        return false;
+    }
     bridge.metadata_run(plx_data::stores::metadata::MetadataCmd::RetirePlaying);
     bridge.metadata_run(plx_data::stores::metadata::MetadataCmd::RequestDetail {
             sid: row.sid,

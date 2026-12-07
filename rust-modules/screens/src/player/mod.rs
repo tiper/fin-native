@@ -924,6 +924,20 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Machine<H> for PlayerScreen 
                 self.publish();
                 Handled::Yes
             }
+            ScreenEvent::App(AppMsg::PlayerToggleHud { now, duration_ms }) => {
+                let ps = H::session(cx);
+                if !self.hud.sections.any() && !self.scrub.is_live() && self.hud.visible(ps, *now, self.model.paused) {
+                    self.hud.hide(false);
+                    self.scrub.cancel();
+                    self.back_cursor(crate::registry::BackCursorChange::Hide, fx);
+                } else {
+                    self.hud.dismissed = false;
+                    self.hud.exit_armed = false;
+                    self.hud.extend(*now, *duration_ms);
+                }
+                self.publish();
+                Handled::Yes
+            }
             ScreenEvent::App(AppMsg::HudSection(section)) => {
                 self.toggle_section(*section, cx, fx);
                 Handled::Yes
@@ -6298,8 +6312,7 @@ mod repair_confirmation_tests {
         // read `plxnative-failtest` there (`app::player_presentation::capture_failure`), so arming it for the length of this
         // test turned their click on the picture into a click on a failed playback.
         plx_base::devtrig::with_private_triggers(|| {
-            let path = plx_base::devtrig::path("failtest");
-            std::fs::write(&path, "jail").unwrap();
+            plx_base::devtrig::write_test_file("failtest", "jail");
             let mut ps = plx_media::route::PlaybackSession::IDLE;
             plx_media::route::reset_player_control_for_test(&ps);
             let hardware_verdict = plx_os::tv::native_video::blocked();
@@ -6314,7 +6327,7 @@ mod repair_confirmation_tests {
             ps.jail_load_blocked = false;
             deliver(&mut page, &ps, None, ScreenEvent::Tick(Tick { ms: 32, dt_us: 16_000 }));
             assert!(!page.repair_alert.is_open(), "retiring the session still closes its confirmation");
-            std::fs::write(&path, "tv").unwrap();
+            plx_base::devtrig::write_test_file("failtest", "tv");
             plx_media::player::failure_fixture(&mut ps);
             assert!(!ps.jail_load_blocked, "other failure fixtures must not claim a jail refusal");
         });
@@ -6898,5 +6911,159 @@ mod automatic_marker_tests {
         page.model.covered = false; page.auto_skip.presented();
         assert_eq!(step(&mut page, &meta, 3_000_000), vec![PlayerReq::AutoSkip { id, reply: MachineId::Instance(InstanceId(3)) }]);
         page.auto_skip.presented(); assert!(step(&mut page, &meta, 5_000_000).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod toggle_hud_tests {
+    use super::*;
+    use crate::player::overlay_tests::{derive_state, TestHost};
+    use crate::registry::{AppFx, BackCursorChange};
+    use plx_machine::machine::{Cx, Effects, EntryId, Fx, Handled, InputOwner, InstanceId, MachineId, Tick};
+    use plx_media::player::PlaybackState;
+    use plx_ui::fixture::FixtureMeasure;
+    use std::sync::atomic::Ordering::Relaxed;
+
+    const ENTRY: EntryId = EntryId(9);
+    const INST: InstanceId = InstanceId(3);
+
+    fn deliver_toggle(
+        ps: &plx_media::route::PlaybackSession,
+        page: &mut PlayerScreen,
+        now: u32,
+        duration_ms: u32,
+    ) -> (Handled, Vec<PlayerReq>) {
+        super::overlay_tests::publish_presentation_fixture(super::overlay_tests::presentation_fixture(ps));
+        let cx = Cx {
+            views: ps,
+            tick: Tick { ms: now, dt_us: 0 },
+            measure: &FixtureMeasure,
+            focus: Default::default(),
+            press: Default::default(),
+            modal: Default::default(),
+            page_image: Default::default(),
+            hold_hint: Default::default(),
+            owner: InputOwner::Entry(ENTRY),
+        };
+        let mut out = Vec::new();
+        let mut present = plx_machine::present::Present::new();
+        let handled = page.step(
+            &ScreenEvent::<TestHost>::App(AppMsg::PlayerToggleHud { now, duration_ms }),
+            &cx,
+            &mut Effects::new(&mut out, MachineId::Instance(INST), &mut present),
+        );
+        let reqs = out
+            .into_iter()
+            .filter_map(|e| match e.fx {
+                Fx::App(AppFx::Player(req)) => Some(req),
+                _ => None,
+            })
+            .collect();
+        (handled, reqs)
+    }
+
+    #[test]
+    fn toggle_hud_reveals_expired_and_dismissed_hud() {
+        let _g = plx_base::testlock::serial();
+        let mut ps = plx_media::route::PlaybackSession::IDLE;
+        derive_state(&mut ps, PlaybackState::Playing);
+        let mut page = PlayerScreen::new(ENTRY, plx_appkit::player_hud::loaded::classic_for_test());
+
+        // 1. Expired HUD reveals and extends deadline.
+        let (handled, reqs) = deliver_toggle(&ps, &mut page, 1_000, 4_500);
+        assert_eq!(handled, Handled::Yes);
+        assert!(reqs.is_empty());
+        assert!(!page.hud.dismissed);
+        assert_eq!(page.hud.until, 5_500);
+        assert!(page.hud.visible(&ps, 1_000, false));
+        assert_eq!(plx_media::player::TX.hud_until.load(Relaxed), 5_500);
+
+        // 2. Hand-dismissed HUD with remaining timer & exit_armed un-dismisses cleanly.
+        page.hud.until = 20_000;
+        page.hud.dismissed = true;
+        page.hud.exit_armed = true;
+        assert!(!page.hud.visible(&ps, 2_000, false));
+        let (handled, reqs) = deliver_toggle(&ps, &mut page, 2_000, 4_500);
+        assert_eq!(handled, Handled::Yes);
+        assert!(reqs.is_empty());
+        assert!(!page.hud.dismissed);
+        assert!(!page.hud.exit_armed);
+        assert_eq!(page.hud.until, 20_000);
+        assert!(page.hud.visible(&ps, 2_000, false));
+    }
+
+    #[test]
+    fn toggle_hud_hides_visible_hud_and_toggles_while_paused_or_busy() {
+        let _g = plx_base::testlock::serial();
+        let mut ps = plx_media::route::PlaybackSession::IDLE;
+        derive_state(&mut ps, PlaybackState::Playing);
+        let mut page = PlayerScreen::new(ENTRY, plx_appkit::player_hud::loaded::classic_for_test());
+        page.hud.extend(1_000, 4_500);
+
+        // Playing & visible -> hides and emits BackCursorChange::Hide.
+        let (handled, reqs) = deliver_toggle(&ps, &mut page, 1_500, 4_500);
+        assert_eq!(handled, Handled::Yes);
+        assert!(page.hud.dismissed);
+        assert!(!page.hud.exit_armed);
+        assert!(!page.hud.visible(&ps, 1_500, false));
+        assert_eq!(
+            reqs,
+            vec![PlayerReq::BackCursor {
+                owner: MachineId::Instance(INST),
+                playback: 0,
+                change: BackCursorChange::Hide,
+            }]
+        );
+
+        // Paused with expired timer -> visible -> hides; toggling again reveals.
+        page.hud = HudState::IDLE;
+        page.model.paused = true;
+        assert!(page.hud.visible(&ps, 3_000, true));
+        let (_, reqs) = deliver_toggle(&ps, &mut page, 3_000, 4_500);
+        assert!(page.hud.dismissed);
+        assert!(!page.hud.visible(&ps, 3_000, true));
+        assert_eq!(reqs.len(), 1);
+        let (_, reqs) = deliver_toggle(&ps, &mut page, 3_100, 4_500);
+        assert!(!page.hud.dismissed);
+        assert!(page.hud.visible(&ps, 3_100, true));
+        assert!(reqs.is_empty());
+
+        // Busy pipeline dismisses HUD without arming exit (only BACK arms exit).
+        derive_state(&mut ps, PlaybackState::Buffering);
+        page.model.paused = false;
+        page.hud.extend(4_000, 4_500);
+        let (_, reqs) = deliver_toggle(&ps, &mut page, 4_100, 4_500);
+        assert!(page.hud.dismissed);
+        assert!(!page.hud.exit_armed);
+        assert_eq!(reqs.len(), 1);
+    }
+
+    #[test]
+    fn toggle_hud_refuses_to_hide_while_section_open_or_scrub_live() {
+        let _g = plx_base::testlock::serial();
+        let mut ps = plx_media::route::PlaybackSession::IDLE;
+        derive_state(&mut ps, PlaybackState::Playing);
+
+        // Open section keeps HUD visible and refuses hide.
+        let mut page = PlayerScreen::new(ENTRY, plx_appkit::player_hud::loaded::classic_for_test());
+        page.hud.sections = Sections::NONE.toggled(Section::Info, true);
+        page.hud.dismissed = true;
+        let (handled, reqs) = deliver_toggle(&ps, &mut page, 1_000, 4_500);
+        assert_eq!(handled, Handled::Yes);
+        assert!(reqs.is_empty());
+        assert!(!page.hud.dismissed);
+        assert_eq!(page.hud.until, 5_500);
+        assert!(page.hud.sections.any());
+
+        // Live scrub keeps HUD visible and refuses hide without cancelling scrub.
+        let mut page = PlayerScreen::new(ENTRY, plx_appkit::player_hud::loaded::classic_for_test());
+        page.hud.extend(1_000, 4_500);
+        page.scrub.ns = 10_000_000_000;
+        let (handled, reqs) = deliver_toggle(&ps, &mut page, 2_000, 4_500);
+        assert_eq!(handled, Handled::Yes);
+        assert!(reqs.is_empty());
+        assert!(!page.hud.dismissed);
+        assert_eq!(page.scrub.ns, 10_000_000_000);
+        assert_eq!(page.hud.until, 6_500);
     }
 }

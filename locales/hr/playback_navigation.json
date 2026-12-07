@@ -9,5 +9,9 @@
   "settings.playback.uri_engine": "Mehanizam reprodukcije",
   "settings.playback.uri_engine.copy": "„Eksperimentalno“ omogućuje televizoru da izravno prenosi datoteku. Kontrole ostaju iste. Ako ne uspije, video se ponovno pokreće u standardnom načinu. Neki se videozapisi uvijek reproduciraju standardno.",
   "settings.playback.uri_engine.off": "Standardno",
-  "settings.playback.uri_engine.on": "Eksperimentalno"
+  "settings.playback.uri_engine.on": "Eksperimentalno",
+  "settings.playback.remote_control": "Daljinsko upravljanje",
+  "settings.playback.remote_control.copy": "Omogućuje aplikacijama Plex na mreži ili računu otkrivanje ovog televizora i upravljanje reprodukcijom. Isključeno zaustavlja otkrivanje i daljinske naredbe.",
+  "settings.playback.remote_control.on": "Uključeno",
+  "settings.playback.remote_control.off": "Isključeno"
 }

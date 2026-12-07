@@ -78,6 +78,7 @@ impl UriSession {
         let config = DriverConfig {
             attempt, variant, bps, kind, url: url.to_owned(),
             app_id, firmware, transport,
+            authorize_url: plx_media::curlio::native_credential_url_allowed,
             sink: display,
             log, plane,
             release_allowance_ms,

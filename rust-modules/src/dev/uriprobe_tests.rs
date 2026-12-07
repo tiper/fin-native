@@ -960,7 +960,7 @@ mod hostsim {
         let mut fork = Fork::new();
         let log = logged(|| {
             plx_base::devtrig::with_private_triggers(|| {
-                std::fs::write(plx_base::devtrig::path("uriprobe"), "late\n").expect("arm the trigger");
+                plx_base::devtrig::write_test_file("uriprobe", "late\n");
                 let attempt = match plx_media::player::start_bufferfeed_tracked(&mut fork.ps, &mut fork.pa) {
                     plx_media::player::BufferfeedStartOutcome::Launched(attempt) => attempt,
                     other => panic!("the fork did not launch: {other:?}"),
@@ -994,7 +994,7 @@ mod hostsim {
         let mut fork = Fork::new();
         let log = logged(|| {
             plx_base::devtrig::with_private_triggers(|| {
-                std::fs::write(plx_base::devtrig::path("uriprobe"), "").expect("arm the trigger");
+                plx_base::devtrig::write_test_file("uriprobe", "");
                 let attempt = match plx_media::player::start_bufferfeed_tracked(&mut fork.ps, &mut fork.pa) {
                     plx_media::player::BufferfeedStartOutcome::Launched(attempt) => attempt,
                     other => panic!("the fork did not launch: {other:?}"),
@@ -1023,7 +1023,7 @@ mod hostsim {
         assert!(FEED_SHARED.abandon_native_session(epoch));
         let log = logged(|| {
             plx_base::devtrig::with_private_triggers(|| {
-                std::fs::write(plx_base::devtrig::path("uriprobe"), "").expect("arm the trigger");
+                plx_base::devtrig::write_test_file("uriprobe", "");
                 assert_eq!(
                     plx_media::player::start_bufferfeed_tracked(&mut fork.ps, &mut fork.pa),
                     plx_media::player::BufferfeedStartOutcome::Failed

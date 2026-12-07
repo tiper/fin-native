@@ -233,8 +233,12 @@ fn input_budget(manifest: usize, segments: impl IntoIterator<Item = usize>) -> R
 
 fn bounded_read(path: &Path, remaining: usize) -> Result<Vec<u8>, RecError> {
     use std::os::unix::fs::OpenOptionsExt;
-    let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+    let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
         .open(path).map_err(|_| RecError::Io("cannot open recording file".into()))?;
+    bounded_read_file(file, remaining)
+}
+
+fn bounded_read_file(mut file: fs::File, remaining: usize) -> Result<Vec<u8>, RecError> {
     let metadata = file.metadata().map_err(|_| RecError::Io("cannot inspect recording file".into()))?;
     if !metadata.is_file() { return Err(RecError::Io("recording input is not a regular file".into())); }
     if metadata.len() > remaining as u64 { return Err(RecError::RecordingTooLarge { limit:CAP_BYTES }); }
@@ -251,26 +255,21 @@ fn bounded_read(path: &Path, remaining: usize) -> Result<Vec<u8>, RecError> {
 
 /// Generic typed-initial input transport, with exactly the recording reader's bounds and JSON
 /// integrity checks. Application decoding happens afterwards and never reads a fallback file.
-pub fn initial_value(path: &Path) -> Result<Value, RecError> {
-    initial_from_bytes(&bounded_read(path,DATA_CAP_BYTES)?)
+pub fn initial_from_file(file: fs::File) -> Result<Value, RecError> {
+    initial_from_bytes(&bounded_read_file(file, DATA_CAP_BYTES)?)
 }
 
-/// [`initial_value`] over bytes the caller already holds (a platform's preset table instead of a file): the same
+/// [`initial_from_file`] over bytes the caller already holds (a platform's preset table instead of a file): the same
 /// size bound and the same strict JSON decode.
 pub fn initial_from_bytes(bytes: &[u8]) -> Result<Value, RecError> {
     if bytes.len() > DATA_CAP_BYTES { return Err(RecError::RecordingTooLarge { limit:CAP_BYTES }); }
     strict_json::decode(bytes).map_err(|_| malformed(0,"initial JSON"))
 }
 
-pub fn mode_value(path: &Path) -> Result<Option<String>, RecError> {
-    match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(RecError::Io("cannot inspect recorder trigger".into())),
-        Ok(_) => {}
-    }
-    let bytes = bounded_read(path,libc::PATH_MAX as usize)?;
-    let value = String::from_utf8(bytes).map_err(|_| malformed(0,"recorder trigger UTF-8"))?;
-    Ok(Some(value.trim().to_owned()))
+pub fn mode_from_file(file: fs::File) -> Result<String, RecError> {
+    let bytes = bounded_read_file(file, libc::PATH_MAX as usize)?;
+    let value = String::from_utf8(bytes).map_err(|_| malformed(0, "recorder trigger UTF-8"))?;
+    Ok(value.trim().to_owned())
 }
 
 /// Where the bytes go: a directory of segments (the product), or memory (tests).
@@ -1225,7 +1224,7 @@ mod tests {
         let file = dir.join("initial.json");
         let text = br#"{"a":1,"b":[true,null]}"#;
         std::fs::write(&file, text).unwrap();
-        assert_eq!(initial_from_bytes(text).unwrap(), initial_value(&file).unwrap());
+        assert_eq!(initial_from_bytes(text).unwrap(), initial_from_file(fs::File::open(&file).unwrap()).unwrap());
         assert!(initial_from_bytes(b"{\"a\":1,\"a\":2}").is_err(), "the same strict decode: a repeated key is refused");
         assert!(initial_from_bytes(&vec![b' '; DATA_CAP_BYTES + 1]).is_err(), "and the same size bound");
         let _ = std::fs::remove_dir_all(&dir);

@@ -790,12 +790,17 @@ def make_argv(target_args):
     return ["make", "-s", "-C", REPO_ROOT] + target_args + [f"FLAVOR={FLAVOUR}"]
 
 
+def _tv_probe_rc(tv, timeout=8):
+    """Return `tv-ssh` exit code from probing the television, or -1 if the command failed to run."""
+    try:
+        return ssh(tv, "true", timeout=timeout).returncode
+    except Exception:
+        return -1
+
+
 def tv_awake(tv, timeout=8):
     """Does the television answer ssh at all. One probe, no lease, no side effects."""
-    try:
-        return ssh(tv, "true", timeout=timeout).returncode == 0
-    except Exception:
-        return False
+    return _tv_probe_rc(tv, timeout=timeout) == 0
 
 
 def require_tv(tv, name):
@@ -813,8 +818,14 @@ def require_tv(tv, name):
     change. It does NOT wake the set itself: waking is a lease-holding operation with its own
     skill, and a harness that silently resurrects the hardware hides how often this happens.
     """
-    if tv_awake(tv):
+    rc = _tv_probe_rc(tv)
+    if rc == 0:
         return
+    if rc == 78:
+        sys.exit(
+            f"\nTELEVISION HOST KEY NOT VERIFIED before `{name}` — stopping rather than grading.\n"
+            f"  Verify the TV SSH host key through a trusted channel and update known_hosts (see docs/building.md).\n"
+        )
     sys.exit(
         f"\nTELEVISION UNREACHABLE before `{name}` — stopping rather than grading.\n"
         f"  Every assertion would fail at once and would read as a code regression.\n"
@@ -2928,10 +2939,10 @@ class LinkConditioner:
     while reporting that it did. `usable` is what a case's skip decision reads.
     """
 
-    def __init__(self, listen, target, allow_client, control=None):
+    def __init__(self, listen, target, allow_client):
         self.listen, self.target, self.allow_client = listen, target, allow_client
-        self.control = control or os.path.join(
-            tempfile.gettempdir(), f"netcond-run-{os.getpid()}.mode")
+        self.control = None
+        self._control_dir = None
         self.proc = None
         self.usable = False
         self.why = "not started"
@@ -2953,8 +2964,8 @@ class LinkConditioner:
             self.why = (f"the binary talks to the server DIRECTLY on :{self.listen}; rebuild with "
                         f"PMS_PORT set to a proxy port to condition the link")
             return
-        with open(self.control, "w") as fh:
-            fh.write("pass")
+        self._control_dir = tempfile.TemporaryDirectory(prefix="netcond-run-")
+        self.control = os.path.join(self._control_dir.name, "netcond.mode")
         argv = [sys.executable, os.path.join(REPO_ROOT, "tools", "netcond.py"),
                 "--listen", str(self.listen),
                 "--target", f"{self.target[0]}:{self.target[1]}",
@@ -3028,10 +3039,10 @@ class LinkConditioner:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
             self.proc = None
-        try:
-            os.unlink(self.control)
-        except OSError:
-            pass
+        if self._control_dir:
+            self._control_dir.cleanup()
+            self._control_dir = None
+        self.usable = False
 
 
 def early_exit_allowed(case, cfg):

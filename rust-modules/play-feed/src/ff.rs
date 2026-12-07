@@ -3652,9 +3652,8 @@ pub fn hls_open_source(
     let origin = &resource.origin;
     if origin.is_tls() {
         let url = format!("{}{}", origin.base(), request_path);
-        // `curlio` follows any redirect itself and does not expose where it landed; the requested
-        // resource is the only base this path knows.
-        let (src, size) = hls_open_curl(&url, aq, net, deadline, checkpoint)?;
+        // The range reader follows redirects within this origin and does not expose where it landed.
+        let (src, size) = hls_open_curl(&url, origin, aq, net, deadline, checkpoint)?;
         Ok((src, size, resource.clone()))
     } else {
         hls_open_plain(origin, request_path, aq, net, deadline, checkpoint)
@@ -3662,9 +3661,10 @@ pub fn hls_open_source(
 }
 
 /// The https half of [`hls_open_source`]: reuse the session's curl multi when it has one, else
-/// dial a fresh reserved source. Also where a plaintext open lands after a redirect to https.
+/// dial a fresh reserved source confined to the same origin for its lifetime.
 fn hls_open_curl(
     url: &str,
+    origin: &Origin,
     aq: *mut AuQueue,
     net: &mut HlsNet,
     deadline: Option<std::time::Instant>,
@@ -3716,9 +3716,9 @@ fn hls_open_curl(
     if unsafe { crate::aq::aq_is_aborted(aq) } {
         return Err(HlsExit::Aborted);
     }
-    let opened = net.range.open_reserved_checked(
+    let opened = net.range.open_reserved_on_origin(
         url,
-        0,
+        origin,
         reservation,
         deadline,
         &mut *checkpoint,

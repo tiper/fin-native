@@ -8,9 +8,12 @@
 //! Fetch time drives refresh independently of recency, which is persisted at most hourly.
 //! Limits cover committed files; one atomic-write temporary can additionally occupy MAX_FILE.
 
+use super::storage::{directory_names, open_at, rename_at, unlink_at};
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -239,7 +242,7 @@ struct Entry {
 #[derive(Default)]
 struct Index {
     initialized: bool,
-    root: Option<PathBuf>,
+    root: Option<File>,
     entries: HashMap<String, Entry>,
     lru: BTreeSet<(u64, String)>,
     bytes: u64,
@@ -285,35 +288,37 @@ impl Cache {
             return;
         }
         index.initialized = true;
-        index.root = self
-            .candidates
-            .iter()
-            .find(|p| probe_dir(p, plx_base::paths::image_cache_dir_is_private(p)))
-            .cloned();
-        let Some(root) = index.root.clone() else {
+        let Some((path, root)) = self.candidates.iter().find_map(|path| {
+            probe_dir(path, plx_base::paths::image_cache_dir_is_private(path))
+                .map(|root| (path, root))
+        }) else {
             plx_base::eventlog::log("imgcache: no writable directory; disk cache unavailable");
             return;
         };
-        let Ok(files) = fs::read_dir(&root) else {
+        let Ok(names) = directory_names(&root) else {
             return;
         };
         let mut found = Vec::new();
-        for file in files.flatten() {
-            let Some(name) = file.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
+        for name in names {
             if name.contains(".tmp") {
-                let _ = fs::remove_file(file.path());
+                let _ = unlink_at(&root, &name);
                 continue;
             }
             if !cache_name(&name) {
                 continue;
             }
-            let Ok(meta) = fs::symlink_metadata(file.path()) else {
-                continue;
+            let meta = match open_at(&root, &name, libc::O_RDONLY, 0) {
+                Ok(file) => file.metadata(),
+                Err(e) => {
+                    if e.raw_os_error() == Some(libc::ELOOP) {
+                        let _ = unlink_at(&root, &name);
+                    }
+                    continue;
+                }
             };
+            let Ok(meta) = meta else { continue };
             if !meta.is_file() {
-                let _ = fs::remove_file(file.path());
+                let _ = unlink_at(&root, &name);
                 continue;
             }
             let max_size = MAX_FILE
@@ -323,7 +328,7 @@ impl Cache {
                     0
                 };
             if (meta.len() == 0 || meta.len() > max_size as u64)
-                && fs::remove_file(file.path()).is_ok()
+                && unlink_at(&root, &name).is_ok()
             {
                 continue;
             }
@@ -336,17 +341,17 @@ impl Cache {
         let Some(cap) = byte_cap(self.limits.bytes, free_bytes(&root), index.bytes) else {
             plx_base::eventlog::log(&format!(
                 "imgcache: {} has too little free space; disk cache unavailable",
-                root.display()
+                path.display()
             ));
-            index.root = None;
             return;
         };
+        index.root = Some(root);
         index.cap = Some(cap);
         self.make_room(index, None, 0, 0);
         self.publish_size(index);
         plx_base::eventlog::log(&format!(
             "imgcache: {} entries={} bytes={} cap={}",
-            root.display(),
+            path.display(),
             index.entries.len(),
             index.bytes,
             index.cap.unwrap_or(self.limits.bytes)
@@ -370,10 +375,9 @@ impl Cache {
     }
 
     fn read_locked(&self, index: &mut Index, key: &DiskKey) -> Option<CachedImage> {
-        let root = index.root.clone()?;
         let now = SystemTime::now();
         if index.entries.contains_key(&key.name) {
-            match read_file(&root.join(&key.name), false) {
+            match read_file(index.root.as_ref()?, &key.name, false) {
                 Some((bytes, fetched)) => {
                     index.touch(&key.name, now);
                     return Some(CachedImage {
@@ -390,7 +394,7 @@ impl Cache {
         if !index.entries.contains_key(legacy) {
             return None;
         }
-        let Some((bytes, fetched)) = read_file(&root.join(legacy), true) else {
+        let Some((bytes, fetched)) = read_file(index.root.as_ref()?, legacy, true) else {
             self.remove_locked(index, legacy);
             return None;
         };
@@ -417,7 +421,7 @@ impl Cache {
         if bytes.is_empty() || bytes.len() > MAX_FILE {
             return false;
         }
-        let Some(root) = index.root.clone() else {
+        let Some(root) = index.root.as_ref() else {
             return false;
         };
         let size = (bytes.len() + HEADER_LEN) as u64;
@@ -425,19 +429,22 @@ impl Cache {
             return false;
         }
         // One writer under the gate, and startup removes residue from an interrupted process.
-        let tmp = root.join(format!("{}.tmp", key.name));
-        let dst = root.join(&key.name);
-        let write = || -> std::io::Result<()> {
-            let mut f = OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+        let tmp = format!("{}.tmp", key.name);
+        let Ok(mut f) = open_at(root, &tmp, libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY, 0o600)
+        else {
+            return false;
+        };
+        let mut write = || -> std::io::Result<()> {
             f.write_all(MAGIC)?;
             f.write_all(&fetched.to_le_bytes())?;
             f.write_all(&(bytes.len() as u64).to_le_bytes())?;
             f.write_all(bytes)
         };
         if write().is_err() {
-            let _ = fs::remove_file(&tmp);
+            let _ = unlink_at(root, &tmp);
             return false;
         }
+        drop(f);
         let old_size = index.entries.get(&key.name).map_or(0, |e| e.size);
         let added_entries = usize::from(!index.entries.contains_key(&key.name));
         let enough = self.make_room(
@@ -448,8 +455,9 @@ impl Cache {
         );
         // A smaller replacement can only reduce bytes; conservatively make_room need not
         // account for that saving until the replacement actually succeeds.
-        if !enough || fs::rename(&tmp, &dst).is_err() {
-            let _ = fs::remove_file(&tmp);
+        let root = index.root.as_ref().expect("eviction keeps the directory open");
+        if !enough || rename_at(root, &tmp, &key.name).is_err() {
+            let _ = unlink_at(root, &tmp);
             self.publish_size(index);
             return false;
         }
@@ -501,7 +509,7 @@ impl Cache {
         let Some(root) = index.root.as_ref() else {
             return false;
         };
-        match fs::remove_file(root.join(name)) {
+        match unlink_at(root, name) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return false,
@@ -514,18 +522,15 @@ impl Cache {
     fn clear(&self) {
         let mut index = self.index.lock().unwrap_or_else(|e| e.into_inner());
         self.generation.fetch_add(1, Ordering::AcqRel);
-        // Sweep all candidates even when this process has never initialized the cache. A
-        // previous install may have fallen back to a different writable location.
-        for root in &self.candidates {
-            let Ok(files) = fs::read_dir(root) else {
-                continue;
-            };
-            for file in files.flatten() {
-                let name = file.file_name();
-                let name = name.to_string_lossy();
-                if name.ends_with(".img") || name.contains(".tmp") {
-                    let _ = fs::remove_file(file.path());
-                }
+        // The directory we wrote to may no longer be at its original pathname.
+        if let Some(root) = &index.root {
+            sweep(root);
+        }
+        // Also sweep locations a previous install may have used.
+        for path in &self.candidates {
+            let private = plx_base::paths::image_cache_dir_is_private(path);
+            if let Some(root) = open_dir(path, private.then(|| unsafe { libc::geteuid() })) {
+                sweep(&root);
             }
         }
         *index = Index::default();
@@ -584,9 +589,7 @@ impl Index {
         self.lru.insert((entry.order, name.into()));
         if now.duration_since(entry.touched).unwrap_or_default() >= TOUCH_AFTER {
             if let Some(root) = &self.root {
-                if File::options()
-                    .write(true)
-                    .open(root.join(name))
+                if open_at(root, name, libc::O_WRONLY, 0)
                     .and_then(|f| f.set_modified(now))
                     .is_ok()
                 {
@@ -597,16 +600,16 @@ impl Index {
     }
 }
 
-fn read_file(path: &Path, legacy: bool) -> Option<(Vec<u8>, u64)> {
+fn read_file(root: &File, name: &str, legacy: bool) -> Option<(Vec<u8>, u64)> {
     let max = MAX_FILE + if legacy { 0 } else { HEADER_LEN };
-    let meta = fs::symlink_metadata(path).ok()?;
+    let file = open_at(root, name, libc::O_RDONLY, 0).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > max as u64 {
         return None;
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    // The bound also holds if another process replaced/grew the file after metadata().
-    File::open(path)
-        .ok()?
+    // The bound also holds if another process grows the file after metadata().
+    file
         .take((max + 1) as u64)
         .read_to_end(&mut bytes)
         .ok()?;
@@ -669,63 +672,60 @@ fn byte_cap(limit: u64, free: Option<u64>, held: u64) -> Option<u64> {
     (spare >= MIN_CAP).then_some(limit.min(spare))
 }
 
-/// Bytes an unprivileged process may still write on `path`'s filesystem, or `None` if unknown.
-fn free_bytes(path: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+/// Bytes an unprivileged process may still write on the open directory's filesystem.
+fn free_bytes(root: &File) -> Option<u64> {
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+    if unsafe { libc::fstatvfs(root.as_raw_fd(), &mut st) } != 0 {
         return None;
     }
     #[allow(clippy::unnecessary_cast)] // the field widths differ between targets
     Some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
 }
 
-/// Creates `path` owner-only, or tightens it to that, and says whether it now is one. What stands
-/// at the name is looked at before anything is chmod'ed: the parent is world-writable, so another
-/// process can plant a symlink there or pre-create the directory under its own uid. So `mkdir`
-/// (never `create_dir_all`, which follows a link at the final component), then open it with
-/// `O_NOFOLLOW` and `fchmod` THAT descriptor once `fstat` says it is a directory `owner` owns.
-fn private_dir(path: &Path, owner: u32) -> bool {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+/// Open once and, for a shared parent, check ownership and tighten permissions on that handle.
+/// All later child operations use this same directory even if its pathname changes.
+fn open_dir(path: &Path, owner: Option<u32>) -> Option<File> {
+    let flags = libc::O_DIRECTORY | if owner.is_some() { libc::O_NOFOLLOW } else { 0 };
+    let dir = OpenOptions::new().read(true).custom_flags(flags).open(path).ok()?;
+    if let Some(owner) = owner {
+        let meta = dir.metadata().ok()?;
+        if meta.uid() != owner {
+            return None;
+        }
+        if meta.mode() & 0o077 != 0 {
+            dir.set_permissions(fs::Permissions::from_mode(0o700)).ok()?;
+        }
     }
-    let _ = fs::DirBuilder::new().mode(0o700).create(path);
-    let Ok(dir) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-    else {
-        return false;
-    };
-    let Ok(meta) = dir.metadata() else {
-        return false;
-    };
-    meta.is_dir()
-        && meta.uid() == owner
-        && (meta.mode() & 0o077 == 0
-            || dir.set_permissions(fs::Permissions::from_mode(0o700)).is_ok())
+    Some(dir)
 }
 
-fn probe_dir(path: &Path, private: bool) -> bool {
-    let made = if private {
-        private_dir(path, unsafe { libc::geteuid() })
+fn probe_dir(path: &Path, private: bool) -> Option<File> {
+    let owner = if private {
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        // mkdir does not follow a symlink at the final component.
+        let _ = fs::DirBuilder::new().mode(0o700).create(path);
+        Some(unsafe { libc::geteuid() })
     } else {
-        fs::create_dir_all(path).is_ok()
+        fs::create_dir_all(path).ok()?;
+        None
     };
-    if !made {
-        return false;
+    let dir = open_dir(path, owner)?;
+    // Do not truncate an existing probe. The handle was validated before any child lookup.
+    open_at(&dir, ".probe", libc::O_CREAT | libc::O_WRONLY, 0o600).ok()?;
+    let _ = unlink_at(&dir, ".probe");
+    Some(dir)
+}
+
+fn sweep(root: &File) {
+    if let Ok(names) = directory_names(root) {
+        for name in names {
+            if name.ends_with(".img") || name.contains(".tmp") {
+                let _ = unlink_at(root, &name);
+            }
+        }
     }
-    let probe = path.join(".probe");
-    let ok = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&probe)
-        .is_ok();
-    let _ = fs::remove_file(probe);
-    ok
 }
 
 fn cache() -> &'static Cache {

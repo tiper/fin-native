@@ -292,12 +292,11 @@ all three produce evidence about the wrong thing, which is worse.
 ### 4.1 `plxnative-` — why the runtime root's separator is a DOT
 
 `dev::any_trigger_present` decides whether the boot is automated by scanning the runtime root for
-entries whose name begins `plxnative-`, and suppressing the who's-watching picker if it finds one.
+trusted regular files whose name begins `plxnative-`, suppressing onboarding/consent prompts if it finds one
+(stored multi-user sessions still show the who's-watching picker unless Automatically Sign In is on).
 It is the one surface in `dev.rs` that names no path at all.
 
-A second install's root named `/tmp/plxnative-debug` would therefore sit in `/tmp` reading, to the
-*other* install, as a permanently armed trigger — silently changing which screen the released app
-boots to, with no line in any log. The full app id contains no `plxnative-`, so
+A second install's root named `/tmp/plxnative-debug` would therefore share the `plxnative-` prefix in `/tmp`, risking confusion with an armed trigger — silently marking the released app's boot as automated, with no line in any log. The full app id contains no `plxnative-`, so
 `/tmp/com.beb.plxnative.debug` cannot. That is the first reason.
 
 The second is independent, because a failure this quiet deserves two: `any_trigger_present` now

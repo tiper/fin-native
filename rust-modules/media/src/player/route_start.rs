@@ -414,6 +414,10 @@ fn start_bufferfeed_prepared(
     let sample = resolved.sample;
     let is_h265 = resolved.is_h265;
     let stream = sample.is_none();
+    if stream && !crate::curlio::credential_url_allowed(&url) {
+        plx_base::eventlog::log("stream: refused insecure credential transport");
+        return Err(crate::route::RouteStartResult::StartFailed);
+    }
     // dev: /tmp/plxnative-uriprobe — play this URL through `com.webos.media` (URI mode) instead of
     // building an Engine, to learn what webOS 5+ does with it (issue #1064). Taken AFTER the route
     // is prepared and BEFORE anything native is touched (the clock and session guards, the exported
@@ -443,10 +447,6 @@ fn start_bufferfeed_prepared(
     // payload and demux worker will use before any of those physical resources are constructed.
     let side_reader = super::feed_open::side_reader_request(ps, stream);
     let mut open = stream.then(|| super::feed_open::FeedOpenRequest::capture(ps, url));
-    if open.as_ref().is_some_and(|request| !request.credential_transport_allowed()) {
-        plx_base::eventlog::log("stream: refused insecure credential transport");
-        return Err(crate::route::RouteStartResult::StartFailed);
-    }
     let abr_inbox = open.as_mut().map(super::feed_open::FeedOpenRequest::take_readouts);
     // Payload and native callback guards are resolved before the route mints an attempt, as in
     // the original Load path. A refusal here remains a Prepared transaction until the caller
@@ -745,7 +745,11 @@ fn reload_transcode_start(ps: &mut crate::route::PlaybackSession, pa: &mut super
         "reload_transcode: fresh Load at offset {}s",
         offset_ns / 1_000_000_000
     ));
+    let reload_is_seek = ps.readout().unconfirmed_seek_target().is_some();
     teardown(ps, pa, Teardown::Reload, plx_playback_contract::StopReason::Replace); // keep the session; reload mode
+    if reload_is_seek {
+        ps.step_readout(super::readout::ReadoutEvent::ReloadSeek { target_ns: offset_ns });
+    }
     super::rebase_transcode(ps, pa, offset_ns); // transcode is 0-based at content=offset
     Some(start_bufferfeed_for(ps, pa, ticket))
 }
@@ -1434,7 +1438,7 @@ pub(super) fn teardown(ps: &mut crate::route::PlaybackSession, pa: &mut PlayerAd
     pa.stop_begin(ps, server_stopped);
     let final_report = final_report(ps, for_reload);
     pa.stop_side_reader(for_reload);
-    let mut report_th = stop_feed_timeline(pa, route_attempt);
+    let mut report_th = stop_feed_timeline(pa, route_attempt, for_reload);
     let unblocked = pa.stop_unblock();
     // The adaptive worker is joined: take its last report in (the carried link estimate a reload
     // hands on, the Original failure its probe noted, and the two members the terminal facts
@@ -1503,7 +1507,7 @@ pub(super) fn begin_teardown(ps: &mut crate::route::PlaybackSession, pa: &mut Pl
     if !feed_live {
         let uri_attempt = (ps.attempt_view().backend() == Some(super::attempt_view::Backend::Uri))
             .then(|| ps.attempt_view().attempt()).flatten();
-        let mut uri_report_th = uri_attempt.and_then(|attempt| pa.stop_timeline(attempt));
+        let mut uri_report_th = uri_attempt.and_then(|attempt| pa.stop_timeline_for(attempt, for_reload));
         // An Engine-less flight (a resume, or a rollback no Engine waits on) has no Engine to take down with it, and an app-switch suspend
         // keeps the session for the foreground restore, which reserves its own start transaction:
         // drop the flight as a live Engine's suspend would (`Stable`, landing discarded, only its
@@ -1649,8 +1653,9 @@ pub(super) fn begin_feed_teardown(for_reload: bool) {
 pub(super) fn stop_feed_timeline(
     pa: &mut PlayerAdapter,
     attempt: crate::route::RouteStartAttempt,
+    for_reload: bool,
 ) -> Option<std::thread::JoinHandle<()>> {
-    pa.stop_timeline(attempt)
+    pa.stop_timeline_for(attempt, for_reload)
 }
 
 /// Finish route ownership only after physical release and the shared facts have reset.

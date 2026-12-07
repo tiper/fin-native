@@ -1512,6 +1512,10 @@ class ParkPass(Repo):
         os.utime(lane, (NOW_REAL - hours * HOUR,) * 2)
         return lane
 
+    def collect(self, probes=None, root=None):
+        return db.collect(root or self.main, self.env, probes or QuietProbes(), NOW_REAL,
+                          size_foreign=True, cold=cold)
+
     def candidates(self, probes=None):
         return db.park_candidates(self.collect(probes), PARK_TH, NOW_REAL)
 
@@ -1540,6 +1544,16 @@ class ParkPass(Repo):
         self.assertEqual(done.stopped, "")
         self.assertGreater(done.parked_bytes, 0)
         self.assertEqual(len([l for l in self.lines if l.startswith("  parked")]), 3, self.lines)
+
+    def test_a_different_directory_after_inventory_stays_in_place(self):
+        cands = self.candidates()
+        path = self.target(self.lanes[0])
+        os.rename(path, path + "-original")
+        cargo_tree(path, size=256 * 1024, hours=9)
+        done = self.run_pass(cands=cands, dry_run=True)
+        self.assertEqual({c.owner: o.status for c, o in done.outcomes},
+                         {"p0": cold.REFUSED, "p1": cold.DRY_RUN, "p2": cold.DRY_RUN})
+        self.assertTrue(os.path.isdir(path))
 
     def test_a_tree_that_turned_live_since_the_inventory_stays_and_the_others_go(self):
         cands = self.candidates()
@@ -1768,6 +1782,112 @@ class ParkPass(Repo):
         self.assertNotIn(self.lanes[0], facts.merged, "an unmerged lane is not merged")
         self.assertIn(gone, facts.gone)
         self.assertNotIn(self.lanes[0], facts.gone)
+
+    def test_a_world_writable_worktree_nested_in_a_tmp_tree_still_protects_the_holder(self):
+        holder = os.path.join(self.tmpr, "holder")
+        cargo_tree(holder, size=64 * 1024, hours=30)
+        nested = os.path.join(holder, "nested-lane")
+        git(self.main, "worktree", "add", "-q", "-b", "nested-lane", nested)
+        os.chmod(nested, 0o777)
+
+        inv = self.collect()
+        self.assertNotIn(db.real(holder), {t.path for t in inv.trees},
+                         "a /tmp tree holding a 0o777 registered worktree must stay excluded")
+        self.run_pass()
+        self.assertNotIn(db.real(holder), {r["origin"] for r in self.store.records()},
+                         "a /tmp holder tree must never be parked")
+
+    def test_prune_prunes_legitimately_rebuilt_origin_and_leaves_untrusted_profile_subdirs(self):
+        self.run_pass()
+        by_origin = {r["origin"]: r for r in self.store.records()}
+        rebuilt_origin = db.real(os.path.join(self.lanes[0], "rust-modules", "target"))
+        symlink_origin = db.real(os.path.join(self.lanes[1], "rust-modules", "target"))
+        writable_origin = db.real(os.path.join(self.lanes[2], "rust-modules", "target"))
+        future = max(r["parked_at"] for r in by_origin.values()) + 3600
+
+        # 1) Legitimately rebuilt origin with a newer trusted profile output should be pruned.
+        cargo_tree(rebuilt_origin, size=64 * 1024, hours=0)
+        os.chmod(os.path.join(rebuilt_origin, "debug"), 0o755)
+        for root, dirs, files in os.walk(rebuilt_origin):
+            os.chmod(root, 0o755)
+            for name in files:
+                os.chmod(os.path.join(root, name), 0o644)
+                os.utime(os.path.join(root, name), (future, future))
+            os.utime(root, (future, future))
+
+        # 2) Origin whose PROFILE_SUBDIRS entry (debug/deps) is a symlink to newer outside files must NOT prune.
+        outside = os.path.join(self.tmp, "outside-prof")
+        os.makedirs(outside, mode=0o755)
+        outside_bin = os.path.join(outside, "app")
+        write(outside_bin, 64, None)
+        os.utime(outside_bin, (future, future))
+        os.utime(outside, (future, future))
+        sym_prof = os.path.join(symlink_origin, "debug")
+        os.makedirs(sym_prof, mode=0o755)
+        os.symlink(outside, os.path.join(sym_prof, "deps"))
+        old = by_origin[symlink_origin]["parked_at"] - 60
+        os.utime(sym_prof, (old, old))
+        os.utime(symlink_origin, (old, old))
+
+        # 3) Origin whose profile subdir is world-writable with a newer deps child must NOT prune.
+        os.makedirs(writable_origin, mode=0o755)
+        bad_prof = os.path.join(writable_origin, "debug")
+        os.makedirs(bad_prof)
+        bad_deps = os.path.join(bad_prof, "deps")
+        os.makedirs(bad_deps)
+        bad_bin = os.path.join(bad_deps, "app")
+        write(bad_bin, 64, None)
+        os.utime(bad_bin, (future, future))
+        os.utime(bad_deps, (future, future))
+        os.chmod(bad_deps, 0o777)
+        os.utime(bad_prof, (future, future))
+        os.chmod(bad_prof, 0o777)
+        os.utime(writable_origin, (old, old))
+
+        facts = db.prune_facts(cold, self.store, self.main, self.env)
+        dropped = self.store.prune(now=by_origin[rebuilt_origin]["parked_at"] + 60, facts=facts)
+        dropped_origins = {o for o, _, _ in dropped}
+        remaining = {r["origin"] for r in self.store.records()}
+        self.assertIn(rebuilt_origin, dropped_origins)
+        self.assertNotIn(rebuilt_origin, remaining)
+        self.assertNotIn(symlink_origin, dropped_origins)
+        self.assertIn(symlink_origin, remaining)
+        self.assertNotIn(writable_origin, dropped_origins)
+        self.assertIn(writable_origin, remaining)
+
+    def test_newest_mtime_passes_target_for_upg_posix_acl_check(self):
+        tree_dir = os.path.join(self.tmp, "upg-tree")
+        prof = os.path.join(tree_dir, "debug")
+        deps = os.path.join(prof, "deps")
+        app = os.path.join(deps, "app")
+        os.makedirs(deps, mode=0o755)
+        write(app, 64, None)
+        os.chmod(app, 0o644)
+        os.chmod(deps, 0o775)
+        os.chmod(prof, 0o755)
+        os.chmod(tree_dir, 0o755)
+        old = NOW_REAL - 600
+        future = NOW_REAL + 600
+        os.utime(app, (future, future))
+        os.utime(deps, (future, future))
+        os.utime(prof, (old, old))
+        os.utime(tree_dir, (old, old))
+
+        with mock.patch.object(cold, "_sole_user_private_group", return_value=True), \
+                mock.patch.object(cold, "_has_posix_acl", return_value=False):
+            self.assertEqual(db.newest_mtime(tree_dir, trusted=cold.trusted), future)
+
+        seen_targets = []
+
+        def acl_on_deps(target):
+            seen_targets.append(target)
+            return target == deps
+
+        with mock.patch.object(cold, "_sole_user_private_group", return_value=True), \
+                mock.patch.object(cold, "_has_posix_acl", side_effect=acl_on_deps), \
+                mock.patch.object(sys, "platform", "linux"):
+            self.assertEqual(db.newest_mtime(tree_dir, trusted=cold.trusted), old)
+        self.assertIn(deps, seen_targets)
 
 
 class WaitingFlag(unittest.TestCase):

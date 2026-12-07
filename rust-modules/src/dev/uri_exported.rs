@@ -92,7 +92,7 @@ mod tests {
     fn the_trigger_is_armed_by_the_file_being_present() {
         plx_base::devtrig::with_private_triggers(|| {
             assert!(!super::armed(), "no file, not armed");
-            std::fs::write(plx_base::devtrig::path("uriexported"), "").unwrap();
+            plx_base::devtrig::write_test_file("uriexported", "");
             assert!(super::armed(), "an empty file arms it");
         });
     }

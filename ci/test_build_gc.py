@@ -1895,6 +1895,29 @@ def copy_tree(src, dst):
         self.assertFalse(stale.exists(), "left a day-old seed leftover: " + out)
         self.assertTrue(seed.exists(), "took the seed: " + out)
 
+    def test_evict_spares_tmp_tree_beneath_a_shared_writable_parent(self):
+        fixture, _ = self.evict_fixture()
+        tmp_root = Path(fixture[1]["PLX_GC_TMP_ROOTS"])
+        tmp_root.chmod(0o1777)
+        shared = tmp_root / "shared"
+        unsafe = self.make_tree(shared / "cargo-target")
+        shared.chmod(0o777)
+        safe = self.make_tree(tmp_root / "cargo-target")
+        for tree in (unsafe, safe):
+            (tree / "CACHEDIR.TAG").touch()
+            deps = tree / "debug/deps"
+            deps.mkdir(parents=True)
+            (deps / "plxnative_modules-0123456789abcdef.d").touch()
+        plan = self.write_plan(fixture, [
+            ("evict", 0, "tree", 8, "-", 1440, "normal", tree) for tree in (unsafe, safe)
+        ])
+        result = self.run_evict(fixture, plan, extra_env={"PLX_GC_TEST_NOW": str(time.time() + 3 * 86400)})
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertTrue((unsafe / "sentinel").exists(), out)
+        self.assertFalse(safe.exists(), out)
+        self.assertIn("shared writable directory", out)
+
     def test_evict_never_takes_a_tmp_tree_that_only_looks_old(self):
         # A test fixture's `utime` backdating moves the mtime, never the ctime: that tree is minutes old.
         fixture, _ = self.evict_fixture()
@@ -2093,6 +2116,113 @@ def copy_tree(src, dst):
         self.assertIn("the --stale sweep", out)
         self.assertTrue(all(not p.exists() for p in superseded), "the sweep did not run: " + out)
         self.assertTrue(all(p.exists() for p in newest), "the sweep took the newest hash: " + out)
+
+    def _load_disk_budget(self):
+        spec = importlib.util.spec_from_file_location("disk_budget_under_test", ROOT / "tools/disk-budget.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_eviction_path_and_evict_refuse_occupied_tombstone_directory(self):
+        fixture, (lane0, _) = self.evict_fixture()
+        target = lane0 / "rust-modules/target"
+        tomb = lane0 / "rust-modules/target.tombstone.99999.1"
+        (tomb / "existing").mkdir(parents=True)
+        (tomb / "existing/file").write_text("occupied\n")
+        direct = subprocess.run(
+            [sys.executable, str(ROOT / "tools/disk-budget.py"), "eviction-path", str(target),
+             "--tombstone", str(tomb)],
+            capture_output=True, text=True, env=fixture[1])
+        self.assertNotEqual(direct.returncode, 0, direct.stdout + direct.stderr)
+        self.assertTrue((target / "sentinel").exists())
+        self.assertTrue((tomb / "existing/file").exists())
+
+        plan = self.write_plan(fixture, [("evict", 4, "tree", 64, "lane0", 0, "normal", target)])
+        # Pre-create the exact tombstone name `<tree>.tombstone.<pid>.1` that `exec sh tools/build-gc.sh` uses.
+        evict_res = run_guarded(
+            ["sh", "-c",
+             't="$1.tombstone.$$.1"; mkdir -p "$t/occupied" && printf "keep\\n" > "$t/occupied/f" && '
+             'exec sh tools/build-gc.sh --evict "$2"',
+             "_", str(target), str(plan)],
+            fixture[0], fixture[1])
+        out = evict_res.stdout + evict_res.stderr
+        self.assertIn("FAILED to rename", out)
+        self.assertTrue((target / "sentinel").exists(), out)
+        matches = list((lane0 / "rust-modules").glob("target.tombstone.*.1/occupied/f"))
+        self.assertEqual(len(matches), 1, out)
+        self.assertEqual(matches[0].read_text(), "keep\n")
+
+    def test_evict_skips_untrusted_ancestor_symlink_without_touching_target(self):
+        fixture, (_, lane1) = self.evict_fixture()
+        worlddir = fixture[0].parent / "worlddir"
+        worlddir.mkdir()
+        os.chmod(worlddir, 0o777)
+        self.addCleanup(lambda: os.chmod(worlddir, 0o700) if worlddir.exists() else None)
+        alias = worlddir / "alias"
+        alias.symlink_to(lane1, target_is_directory=True)
+        plan = self.write_plan(fixture, [
+            ("evict", 4, "tree", 64, "lane1", 0, "normal", alias / "rust-modules/target")])
+        result = self.run_evict(fixture, plan)
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertIn("skipped", out)
+        self.assertTrue((lane1 / "rust-modules/target/sentinel").exists(), out)
+
+    def test_evict_refuses_non_build_tree_inside_world_writable_tmp_dir(self):
+        fixture, _ = self.evict_fixture()
+        tmproot = Path(fixture[1]["PLX_GC_TMP_ROOTS"])
+        worlddir = tmproot / "worlddir"
+        worlddir.mkdir()
+        os.chmod(worlddir, 0o777)
+        self.addCleanup(lambda: os.chmod(worlddir, 0o700) if worlddir.exists() else None)
+        not_ours = self.make_tree(worlddir / "not-ours")
+        self.age(not_ours, 3 * 86400)
+        plan = self.write_plan(fixture, [("evict", 0, "tree", 8, "-", 1440, "normal", not_ours)])
+        result = self.run_evict(fixture, plan)
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, out)
+        self.assertIn("REFUSED", out)
+        self.assertIn("not a derived PlxNative build tree", out)
+        self.assertTrue((not_ours / "sentinel").exists(), out)
+
+    def test_darwin_acl_text_denies_only(self):
+        db_mod = self._load_disk_budget()
+        self.assertTrue(db_mod._darwin_acl_text_denies_only("!#acl 1\n"))
+        self.assertTrue(db_mod._darwin_acl_text_denies_only(
+            "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:delete\n"))
+        self.assertFalse(db_mod._darwin_acl_text_denies_only(
+            "!#acl 1\nuser:FFFFEEEE-DDDD-CCCC-BBBB-AAAA000001F5:me:501:allow:add_file\n"))
+        self.assertFalse(db_mod._darwin_acl_text_denies_only(
+            "!#acl 1\ngroup:ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C:everyone:12:deny:delete\n"
+            "user:FFFFEEEE-DDDD-CCCC-BBBB-AAAA000001F5:me:501:allow:write\n"))
+        self.assertFalse(db_mod._darwin_acl_text_denies_only(""))
+        self.assertFalse(db_mod._darwin_acl_text_denies_only("!#acl 2\n"))
+        self.assertFalse(db_mod._darwin_acl_text_denies_only("!#acl 1\ngroup:a:b:1:deny\n"))
+
+    def test_evict_upg_0775_build_tree_and_posix_acl_guard(self):
+        from unittest import mock
+        db_mod = self._load_disk_budget()
+        fixture, (lane0, lane1) = self.evict_fixture()
+        target0 = lane0 / "rust-modules/target"
+        os.chmod(lane0 / "rust-modules", 0o775)
+        os.chmod(target0, 0o775)
+        gid = os.stat(target0).st_gid
+        if sys.platform.startswith("linux") and db_mod._sole_user_private_group(gid, os.geteuid()):
+            plan = self.write_plan(fixture, [("evict", 4, "tree", 64, "lane0", 0, "normal", target0)])
+            result = self.run_evict(fixture, plan)
+            out = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 0, out)
+            self.assertFalse(target0.exists(), out)
+        # On all platforms, verify UPG branch accepts 0o775 only without a POSIX ACL and rejects ACLs.
+        target1 = lane1 / "rust-modules/target"
+        os.chmod(target1, 0o775)
+        with mock.patch.object(db_mod, "_sole_user_private_group", return_value=True), \
+                mock.patch.object(db_mod, "_has_posix_acl", return_value=False):
+            self.assertEqual(db_mod.check_eviction_path(str(target1)), str(target1.resolve()))
+        with mock.patch.object(db_mod, "_sole_user_private_group", return_value=True), \
+                mock.patch.object(db_mod, "_has_posix_acl", side_effect=lambda p: p == str(target1)):
+            with self.assertRaises(ValueError):
+                db_mod.check_eviction_path(str(target1))
 
 
 class InstallDiskWatchTests(unittest.TestCase):

@@ -63,18 +63,17 @@ mod tests {
             };
             let neutral = capture(&mut ps);
             assert!(route::failure(&ps).is_none());
-            let path = plx_base::devtrig::path("failtest");
-            std::fs::write(&path, "policy").unwrap();
+            let path = plx_base::devtrig::write_test_file("failtest", "policy");
             let failed = capture(&mut ps);
             assert!(player_hud::transport_hidden(&failed));
             assert!(failed.failure.is_some());
             assert_eq!(route::failure(&ps).map(player::PlaybackFailure::kind), Some(player::FailureKind::PlaybackPolicy));
             // a different arm is a different failure: the read-out follows the switch
-            std::fs::write(&path, "no_backend").unwrap();
+            plx_base::devtrig::write_test_file("failtest", "no_backend");
             let switched = capture(&mut ps);
             assert_eq!(route::failure(&ps).map(player::PlaybackFailure::kind), Some(player::FailureKind::NoQualifiedBackend));
             assert_ne!(switched.failure.as_ref().unwrap().reason(), failed.failure.as_ref().unwrap().reason());
-            std::fs::write(&path, "policy").unwrap();
+            plx_base::devtrig::write_test_file("failtest", "policy");
             let failed = capture(&mut ps);
             std::fs::remove_file(&path).unwrap();
             assert_eq!(capture(&mut ps), neutral, "clearing the LIVE flag must retire the failure");

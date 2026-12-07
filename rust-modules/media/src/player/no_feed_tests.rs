@@ -82,7 +82,7 @@ fn the_readouts_wording_and_offers_follow_the_composition() {
 fn the_dev_trigger_arms_the_side_reader_only_for_a_composed_feed() {
     let _serial = plx_base::testlock::serial();
     plx_base::devtrig::with_private_triggers(|| {
-        std::fs::write(plx_base::devtrig::path("subside"), "2\n").unwrap();
+        plx_base::devtrig::write_test_file("subside", "2\n");
         assert_eq!(route_fx::side_reader_dev_armed_ordinal(&session(BackendSet::URI)), None);
         assert_eq!(route_fx::side_reader_dev_armed_ordinal(&session(BackendSet::FEED)), Some(2));
     });

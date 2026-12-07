@@ -55,7 +55,7 @@ class RuntimeOwnershipContract(unittest.TestCase):
         fields = re.findall(r"pub\(super\) (\w+): ([^\n]+),", body)
         self.assertEqual({name for name, _ in fields}, {
             "session", "session_adapter", "consent", "consent_adapter",
-            "stores", "store_runner", "mounter", "huds", "watch_party", "retained",
+            "stores", "store_runner", "mounter", "huds", "watch_party", "companion", "retained",
         })
         for name, field_type in fields:
             with self.subTest(field=name):
@@ -69,6 +69,8 @@ class RuntimeOwnershipContract(unittest.TestCase):
         owners = (APP / "runtime_owners.rs").read_text()
         for child in ("SessionOwner", "ConsentOwner", "StoreOwners", "MounterIo", "HudRuntimeOwner", "WatchPartyOwner"):
             self.assertIn(f"struct {child}", owners)
+        self.assertIn("companion: adapters::companion::CompanionOwner", owners)
+        self.assertIn("struct CompanionOwner", (APP / "adapters/companion.rs").read_text())
         self.assertNotRegex(owners, r"impl[^\n]*Deref")
         self.assertNotIn("Box::leak", owners)
 

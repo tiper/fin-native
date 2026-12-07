@@ -236,7 +236,7 @@ unchanged — only the directory moved**, so read each `/tmp/plxnative-…` path
 
 `plxnative-diag.log` is the storage worker's allowlisted snapshot on every flavour (0640,
 at most 16 KiB). It records build/uid/gid, fixed-label write probes, activation and helper stages;
-it contains no session data or resolved paths. Events, crash and stderr are 0640 too (they were
+it contains no session data or resolved paths. Events, crash and stderr are created at 0640 too (existing files are never widened; they were
 0600 until 2026-10-04; group read is what lets a Dev Mode user fetch them). The diagnostics
 file is exempt from trigger detection and is replaced only when diagnostic status changes.
 
@@ -246,14 +246,13 @@ They moved into the runtime root with everything else — `$(make -s print-rundi
 not a shared `/tmp/sample.h264` — and they are read through `devtrig::read_sample`, which resolves via
 `paths::in_runtime_dir` like every other dev read. A second consequence follows from the same
 missing prefix and is easy to want the other way round: `dev::any_trigger_present` matches on
-`plxnative-`, so **a sample does NOT mark the boot as automated** and does not suppress the
-who's-watching picker. Arm one on a multi-user account and you land on the picker, not on Home.
+`plxnative-`, so **a sample does NOT mark the boot as automated** (for onboarding/consent prompts).
 
 The separator is a DOT, and that is structural rather than cosmetic. The **stable** install's
 runtime root *is* `/tmp`, and it treats every entry there whose name begins `plxnative-` as an
 armed trigger. So the flavour suffix has to stay outside that prefix namespace: a root named
 `/tmp/plxnative-debug` would sit in `/tmp` reading, to the *other* install, as a permanently armed
-trigger — silently suppressing the released app's who's-watching picker, with no line in any log.
+trigger — silently marking the released app's boot as automated (suppressing onboarding prompts), with no line in any log.
 `com.beb.plxnative.debug` contains no `plxnative-`, so it cannot. The rule is the **prefix**, not
 avoiding a clash with some file that happens to exist: there is no `plxnative-debug` trigger, and
 the dot is what makes it not matter if one is ever added. (`docs/two-installs.md` §4.1 has the
@@ -331,8 +330,8 @@ a release build answers none of them.
 **Some exceptions are deliberate and read LIVE**: `plxnative-failtest` (so a read-out variant
 can be swapped mid-playback), `plxnative-testpat` (the same for the synthetic ground),
 `plxnative-gohome` (which leg of the root press to force — armed AFTER the screen you want has
-settled, because arming it before the launch also makes the boot count as automated and moves which
-screen you land on), and `plxnative-signinfail` (`auth::scripted::signinfail_spec` is re-read on
+settled, because arming it before the launch also marks the boot as automated (suppressing
+onboarding prompts) and moves which screen you land on), and `plxnative-signinfail` (`auth::scripted::signinfail_spec` is re-read on
 every sign-in code request and every poll, so *Try again* keeps failing the same way until the file
 is removed).
 
@@ -347,8 +346,8 @@ stored setting. Like every trigger it marks the boot as automated.
    the event log — unlike `tests/run.py`, it does **not** clear triggers — so a by-hand
    run inherits whatever the last session armed. `tv-session.sh up` glob-clears first,
    in the runtime root of the flavour it was given.
-2. **Any non-DIAG trigger also suppresses the who's-watching picker.** The app treats the
-   presence of any `plxnative-*` file in its runtime root, outside an exemption list, as
+2. **Any trusted non-DIAG trigger marks the boot as automated (suppressing onboarding/consent prompts, though stored multi-user sessions still show the who's-watching picker unless Automatically Sign In is on).** The app treats the
+   presence of any trusted regular `plxnative-*` file in its runtime root, outside an exemption list, as
    "this is an automated boot" — which is why arming a live view does not change the boot
    you are observing. **The exempt list is `dev::DIAG` in `rust-modules/src/dev.rs`, and
    only that**; it has grown past the three `*.log` files and the four names this skill
@@ -537,7 +536,7 @@ the TV is signed in as whatever the automation chose.
 | `no route= heartbeat` after launch | Check the install-scoped PID with `fuser`. No PID: `crash-triage`; live PID: `profile-tv` / `tools/plxnative-sample snapshot`. |
 | Landed on the wrong screen | A stale trigger. Re-run `up` (it clears), or check `status`, which lists what is armed. |
 | Boot shows the QR sign-in screen | No token — `src/config.local.h` is missing/unreadable, or you passed `--no-token`. |
-| Picker appeared during an automated run | You armed only DIAG-exempt triggers. Add any other trigger, or use `--screen profiles` deliberately. |
+| Picker appeared during an automated run | Non-DIAG triggers do not bypass a multi-user stored session's picker; supply `plxnative-token`, enable Automatic Sign-In, arm an unprotected `plxnative-pickuser=<index>`, or pass `--screen profiles` deliberately. |
 | `<appdir> does not exist … the <f> flavour is not installed` | The one thing a deploy cannot do. `make FLAVOR=<f> install` once, then re-run `up`. |
 | `deploy did not land (md5 still differs)` | The TV likely slept mid-scp. Re-run `up`. **Check the install first** — if the flavour was never installed, `up` says so in the line above and no amount of re-running fixes it. |
 | The log names an app id you did not ask for | You are reading the other install's log. The `install:` boot line is the witness; `make -s print-eventlog FLAVOR=<f>` is the path you meant. |

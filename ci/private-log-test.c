@@ -50,15 +50,15 @@ static void boot_shim_once(void) {
     if (elogf) { fclose(elogf); elogf = NULL; }
 }
 
-static void expect_sink_modes(const char *dir, const char *when) {
+static void expect_sink_modes(const char *dir, const char *when, mode_t expected) {
     for (size_t i = 0; i < sizeof sinks / sizeof sinks[0]; i++) {
         char path[PATH_MAX], what[PATH_MAX + 96];
         struct stat st;
         snprintf(path, sizeof path, "%s/%s", dir, sinks[i]);
         snprintf(what, sizeof what, "%s: %s is a regular file", when, sinks[i]);
         expect(stat(path, &st) == 0 && S_ISREG(st.st_mode), what);
-        snprintf(what, sizeof what, "%s: %s is 0640 (got %o)", when, sinks[i], (unsigned)(st.st_mode & 07777));
-        expect((st.st_mode & 07777) == 0640, what);
+        snprintf(what, sizeof what, "%s: %s is %o (got %o)", when, sinks[i], (unsigned)expected, (unsigned)(st.st_mode & 07777));
+        expect((st.st_mode & 07777) == expected, what);
         /* No gid assertion, on purpose: the group is the kernel's choice (the process's egid on
          * Linux, where /tmp is not setgid — gid 5000 on the television — but the DIRECTORY's group
          * on a BSD/macOS host), and nothing here chowns. The mode is the contract. */
@@ -109,19 +109,13 @@ int main(void) {
     if (fd >= 0) close(fd);
     expect(stat(victim, &st) == 0 && (st.st_mode & 07777) == 0600,
            "hard-link target still 0600 after the append open");
-    /* Once the second name is gone it is an ordinary single-link survivor again, and the upgrade
-     * correction (0600 from the previous release -> 0640) still runs. */
-    unlink(sink);
-    fd = open_fd_log(victim, O_APPEND);
-    expect(fd >= 0, "a single-link survivor is accepted");
-    if (fd >= 0) close(fd);
-    expect(stat(victim, &st) == 0 && (st.st_mode & 07777) == 0640,
-           "a single-link survivor is corrected to 0640");
-
     unlink(sink);
     fd = open(sink, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     expect(fd >= 0, "permissive owned file created");
-    if (fd >= 0) close(fd);
+    if (fd >= 0) {
+        expect(fchmod(fd, 0644) == 0, "fixture mode set regardless of umask");
+        close(fd);
+    }
     fd = open_fd_log(sink, O_APPEND);
     expect(fd >= 0, "owned regular sink accepted");
     if (fd >= 0) close(fd);
@@ -136,18 +130,16 @@ int main(void) {
     runtime_root = dir;
     mode_t previous_umask = umask(077);
     boot_shim_once();
-    expect_sink_modes(dir, "fresh create under umask 077");
+    expect_sink_modes(dir, "fresh create under umask 077", 0640);
 
-    /* An install upgraded from the 0600 release finds its three files at 0600 (the events and
-     * stderr logs are truncated at boot, the crash log is appended to): the existing fchmod has to
-     * correct them, or the upgrade would leave the logs unreadable until /tmp was cleared. */
+    /* Boot can reuse an existing private file, but must not grant the group access. */
     for (size_t i = 0; i < sizeof sinks / sizeof sinks[0]; i++) {
         char path[PATH_MAX];
         snprintf(path, sizeof path, "%s/%s", dir, sinks[i]);
         expect(chmod(path, 0600) == 0, "log reset to the previous release's 0600");
     }
     boot_shim_once();
-    expect_sink_modes(dir, "upgrade from 0600");
+    expect_sink_modes(dir, "existing 0600", 0600);
 
     umask(0777);
     for (size_t i = 0; i < sizeof sinks / sizeof sinks[0]; i++) {
@@ -156,7 +148,7 @@ int main(void) {
         expect(unlink(path) == 0, "log removed for a fresh create");
     }
     boot_shim_once();
-    expect_sink_modes(dir, "fresh create under umask 777");
+    expect_sink_modes(dir, "fresh create under umask 777", 0640);
     umask(previous_umask);
 
     for (size_t i = 0; i < sizeof sinks / sizeof sinks[0]; i++) {

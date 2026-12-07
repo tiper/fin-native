@@ -20,6 +20,7 @@ TOPICS = {
     "playback_quality": "Does the same item fail on Direct Play and on a selected quality? If you only tried one, which was it?",
     "playback_scope": "Does this happen with one item or several, and does it fail before playback begins or after video has started?",
     "seek_or_resume": "Does the same item play from the beginning, and does the failure start only after seeking or resuming?",
+    "event_logs": f"Could you share the relevant redacted lines from the event log around when this happened? [Collect the log before reopening the app]({GUIDE}#collecting-logs). Leave out tokens, addresses and private identifiers.",
     "playback_events": f"Could you share the relevant redacted lines from the event log, around when playback failed? [Collect the log before reopening the app]({GUIDE}#collecting-logs). Leave out tokens, addresses and private identifiers.",
     "crash_logs": f"If PlxNative exits on its own, could you share the relevant redacted lines from the crash and event logs? [Collect the logs before reopening the app]({GUIDE}#collecting-logs). Leave out tokens, addresses and private identifiers.",
     "sign_in_error": "What exact error does the sign-in screen show? Please leave out any PIN, sign-in code, account details or token.",
@@ -230,8 +231,10 @@ A simulator or another TV does not establish what this firmware does. Use docs/p
 specialized playback evidence. A playback failure screen cannot send a sign-in Report ID.
 Classify the case as app_bug, platform_limit, configuration, feature, or unclear. Treat causal guesses as hypotheses.
 For one missing fact choose ask. For one concrete, safe diagnostic check choose check. Pick one topic
-from the list and only if the report and conversation do not already answer it. If the reporter
-cannot supply it, choose an easier alternative or hand off. If the evidence is
+from the list and only if the report and conversation do not already answer it. When a bug report does
+not make the problem or cause clear and no logs were attached, ask for logs (`event_logs`,
+`playback_events`, or `crash_logs`) rather than going quiet or handing off without evidence. If the
+reporter cannot supply it, choose an easier alternative or hand off. If the evidence is
 sufficient for a maintainer to investigate, choose handoff. Choose quiet for thanks, weak matches,
 feature requests, sensitive reports or whenever replying would add no value. If the symptoms
 have already been split into dedicated issues, leave those diagnostics to the dedicated threads.

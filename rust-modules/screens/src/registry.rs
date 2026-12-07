@@ -1920,6 +1920,9 @@ pub enum AppMsg {
     PlayerTransportReset { for_reload: bool },
     /// Extend the player's HUD from the observation time, not delivery time.
     PlayerExtendHud { now: u32, duration_ms: u32 },
+    /// Toggle the player's HUD: hide only when no section is open, no scrub is live, and the HUD
+    /// is visible; otherwise un-dismiss and extend.
+    PlayerToggleHud { now: u32, duration_ms: u32 },
     PlayerStart { now: u32, hud_ms: u32 },
     PlayerPinHud { now: u32, duration_ms: u32, tab: Option<i32> },
     PlayerSlot { slot: plx_appkit::player_hud::ControlSlot, primary: bool },

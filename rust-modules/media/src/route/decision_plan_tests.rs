@@ -1846,7 +1846,7 @@ impl PickRig {
         PlaybackRequest {
             sid: self.sid, rk: rk.into(), part: "/library/parts/9001/1/file.mkv".into(), vcodec: "h264".into(),
             acodec: "ac3".into(), title: "Film".into(), ctx: String::new(), preview: false, live: None, version: None,
-            show_rk: String::new(),
+            show_rk: String::new(), adopted_play_queue: None,
         }
     }
 
@@ -1880,7 +1880,7 @@ fn a_refused_plan_keeps_the_pick_and_the_started_one_spends_it() {
     rig.ps.request = Some(PlaybackRequest {
         sid: rig.sid, rk: "m1".into(), part: "/library/parts/9001/1/file.mkv".into(), vcodec: "h264".into(),
         acodec: "ac3".into(), title: "Film".into(), ctx: String::new(), preview: true, live: None, version: None,
-        show_rk: String::new(),
+        show_rk: String::new(), adopted_play_queue: None,
     });
     let previewed = rig.land(preview).expect("a preview's plan is playable");
     assert!(rig.settle(previewed, RouteStartResult::Started));

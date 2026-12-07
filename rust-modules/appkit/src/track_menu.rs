@@ -683,6 +683,49 @@ pub enum TrackCommit {
     SubtitleOffset(i64),
 }
 
+impl TrackCommit {
+    /// Build an un-memorized audio track commit from a Plex stream id on `item`.
+    /// Returns `None` when `sid <= 0` or no audio stream on `item` matches `sid`.
+    pub fn audio_for_stream_id(item: &metadata::PlayingItem, sid: i64) -> Option<Self> {
+        if sid <= 0 {
+            return None;
+        }
+        let idx = item.audio.iter().position(|stream| stream.id == sid)?;
+        let ordinal = metadata::audio_ordinal(&item.audio, idx);
+        Some(Self::Audio {
+            carried: plx_media::route::CarriedAudio::from_stream(&item.audio[idx], ordinal),
+            memo: None,
+        })
+    }
+
+    /// Build an un-memorized subtitle track commit from a Plex stream id on `item`.
+    /// `sid == 0` disables subtitles (`render_ordinal: -1`, `stream_id: 0`, no sidecar).
+    /// Returns `None` when `sid < 0` or a positive `sid` is absent from `item.subs`.
+    pub fn subtitle_for_stream_id(item: &metadata::PlayingItem, sid: i64) -> Option<Self> {
+        if sid < 0 {
+            return None;
+        }
+        if sid == 0 {
+            return Some(Self::Subtitle {
+                render_ordinal: -1,
+                stream_id: 0,
+                sidecar_key: None,
+                sidecar_codec: String::new(),
+                memo: None,
+            });
+        }
+        let idx = item.subs.iter().position(|stream| stream.id == sid)?;
+        let stream = &item.subs[idx];
+        Some(Self::Subtitle {
+            render_ordinal: metadata::sub_render_ordinal(&item.subs, idx),
+            stream_id: sid,
+            sidecar_key: stream.sidecar_renderable().then(|| stream.key.clone()),
+            sidecar_codec: stream.codec.clone(),
+            memo: None,
+        })
+    }
+}
+
 /// **The whole outcome of OK on the focused row**, one level up from [`TrackCommit`] — what to
 /// perform AND whether the panel stays, so the caller reads one value rather than asking twice
 /// (once before `on_ok` rebuilt the rows under the cursor). The Timing row hands off to a
@@ -7360,5 +7403,117 @@ mod classic_placement_tests {
         let r = out[0].1;
         assert_eq!((r.x + r.w, r.y + r.h, r.w), (1824.0, 764.0, plx_ui::table::MENU_MAX_W));
         assert_eq!(r.y, plx_ui::consts::SAFE.y, "the whole room");
+    }
+
+    #[test]
+    fn audio_for_stream_id_resolves_ordinal_without_memorizing() {
+        let mut item = metadata::PlayingItem::with_subs(Vec::new());
+        let mut first = stream(101, 2, "English", "eng", "Stereo");
+        first.codec = "aac".into();
+        let mut second = stream(102, 1, "Japanese", "jpn", "5.1");
+        second.codec = "ac3".into();
+        item.audio = vec![first, second];
+
+        assert_eq!(TrackCommit::audio_for_stream_id(&item, 0), None);
+        assert_eq!(TrackCommit::audio_for_stream_id(&item, -5), None);
+        assert_eq!(TrackCommit::audio_for_stream_id(&item, 999), None);
+
+        let commit_second = TrackCommit::audio_for_stream_id(&item, 102).expect("matching audio id");
+        assert_eq!(
+            commit_second,
+            TrackCommit::Audio {
+                carried: plx_media::route::CarriedAudio::from_stream(&item.audio[1], 0),
+                memo: None,
+            }
+        );
+
+        let commit_first = TrackCommit::audio_for_stream_id(&item, 101).expect("matching audio id");
+        assert_eq!(
+            commit_first,
+            TrackCommit::Audio {
+                carried: plx_media::route::CarriedAudio::from_stream(&item.audio[0], 1),
+                memo: None,
+            }
+        );
+    }
+
+    #[test]
+    fn subtitle_for_stream_id_handles_off_embedded_sidecar_and_unknown_ids() {
+        let embedded_first = stream(201, 2, "English", "eng", "");
+        let mut external_sidecar = stream(202, -1, "French", "fra", "External");
+        external_sidecar.external = true;
+        external_sidecar.key = "/library/streams/202".into();
+        external_sidecar.codec = "srt".into();
+        let mut embedded_second = stream(203, 3, "Spanish", "spa", "");
+        embedded_second.codec = "pgs".into();
+        let mut unrenderable_external = stream(204, -1, "German", "deu", "VobSub");
+        unrenderable_external.external = true;
+        unrenderable_external.key = "/library/streams/204".into();
+        unrenderable_external.codec = "vobsub".into();
+
+        let item = metadata::PlayingItem::with_subs(vec![
+            embedded_first,
+            external_sidecar,
+            embedded_second,
+            unrenderable_external,
+        ]);
+
+        assert_eq!(TrackCommit::subtitle_for_stream_id(&item, -1), None);
+        assert_eq!(TrackCommit::subtitle_for_stream_id(&item, 999), None);
+
+        assert_eq!(
+            TrackCommit::subtitle_for_stream_id(&item, 0),
+            Some(TrackCommit::Subtitle {
+                render_ordinal: -1,
+                stream_id: 0,
+                sidecar_key: None,
+                sidecar_codec: String::new(),
+                memo: None,
+            })
+        );
+
+        assert_eq!(
+            TrackCommit::subtitle_for_stream_id(&item, 201),
+            Some(TrackCommit::Subtitle {
+                render_ordinal: 0,
+                stream_id: 201,
+                sidecar_key: None,
+                sidecar_codec: "srt".into(),
+                memo: None,
+            })
+        );
+
+        assert_eq!(
+            TrackCommit::subtitle_for_stream_id(&item, 202),
+            Some(TrackCommit::Subtitle {
+                render_ordinal: -1,
+                stream_id: 202,
+                sidecar_key: Some("/library/streams/202".into()),
+                sidecar_codec: "srt".into(),
+                memo: None,
+            })
+        );
+
+        assert_eq!(
+            TrackCommit::subtitle_for_stream_id(&item, 203),
+            Some(TrackCommit::Subtitle {
+                render_ordinal: 1,
+                stream_id: 203,
+                sidecar_key: None,
+                sidecar_codec: "pgs".into(),
+                memo: None,
+            })
+        );
+
+        assert_eq!(
+            TrackCommit::subtitle_for_stream_id(&item, 204),
+            Some(TrackCommit::Subtitle {
+                render_ordinal: -1,
+                stream_id: 204,
+                sidecar_key: None,
+                sidecar_codec: "vobsub".into(),
+                memo: None,
+            })
+        );
     }
 }

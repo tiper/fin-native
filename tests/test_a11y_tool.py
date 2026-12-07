@@ -12,6 +12,8 @@ import os
 import pathlib
 import re
 import shutil
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -122,6 +124,22 @@ SMUGGLED = ["back press:home.continue.card.0", "back\tpress:x", "back\rpress:x",
 
 
 class Send(unittest.TestCase):
+    @unittest.skipUnless(HAS_FIFO, "needs os.mkfifo")
+    def test_send_rejects_non_fifo_and_symlink(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            fifo = pathlib.Path(runtime, a11y.FIFO_NAME)
+            fifo.write_bytes(b"unchanged")
+            with self.assertRaisesRegex(OSError, "not a FIFO"):
+                a11y.send(fifo, "down")
+            self.assertEqual(fifo.read_bytes(), b"unchanged")
+
+            fifo.unlink()
+            real_fifo = fifo.with_name("real-fifo")
+            os.mkfifo(real_fifo)
+            fifo.symlink_to(real_fifo)
+            with self.assertRaises(OSError):
+                a11y.send(fifo, "down")
+
     def test_a_token_with_whitespace_or_nothing_is_refused(self):
         for bad in ["", "two words", "tab\tbed", "line\nbreak", " lead"] + SMUGGLED:
             with self.assertRaises(ValueError, msg=repr(bad)):
@@ -160,6 +178,96 @@ class Send(unittest.TestCase):
         a11y.send(fifo, "state:abc")
         a11y.send(fifo, "down")
         self.assertEqual(os.read(reader, 4096), b"state:abc\ndown\n")
+
+
+@unittest.skipUnless(hasattr(os, "geteuid"), "needs Unix directory permissions")
+class SimRuntime(unittest.TestCase):
+    def test_private_creation_and_refusal_of_unsafe_existing_paths(self):
+        with tempfile.TemporaryDirectory() as parent:
+            runtime = pathlib.Path(parent, "nested", "runtime")
+            command = [sys.executable, str(ROOT / "tools" / "sim_runtime.py"), str(runtime)]
+            subprocess.run(command, check=True)
+            self.assertEqual(stat.S_IMODE(runtime.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(runtime.parent.stat().st_mode), 0o700)
+            subprocess.run(command, check=True)
+
+            runtime.chmod(0o775)
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertEqual(stat.S_IMODE(runtime.stat().st_mode), 0o775)
+
+            runtime.rmdir()
+            runtime.symlink_to(parent, target_is_directory=True)
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+
+    def test_ancestors_reject_unsticky_world_writable_and_accept_upg_or_sticky_parents(self):
+        with tempfile.TemporaryDirectory() as base:
+            base_path = pathlib.Path(base)
+            # Non-sticky world-writable parent must be refused even if runtime is new.
+            bad_parent = base_path / "world-open"
+            bad_parent.mkdir()
+            bad_parent.chmod(0o777)
+            bad_runtime = bad_parent / "sim"
+            cmd = [sys.executable, str(ROOT / "tools" / "sim_runtime.py"), str(bad_runtime)]
+            self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+            self.assertFalse(bad_runtime.exists())
+
+            # Sticky parent (e.g. /tmp-like 1777) is accepted and child created at 0700.
+            sticky_parent = base_path / "sticky"
+            sticky_parent.mkdir()
+            sticky_parent.chmod(0o1777)
+            sticky_runtime = sticky_parent / "sim"
+            subprocess.run([sys.executable, str(ROOT / "tools" / "sim_runtime.py"), str(sticky_runtime)], check=True)
+            self.assertEqual(stat.S_IMODE(sticky_runtime.stat().st_mode), 0o700)
+
+            # Owner UPG 0775 parent (same uid & primary gid) is accepted while target stays 0700.
+            upg_parent = base_path / "upg"
+            upg_parent.mkdir()
+            upg_parent.chmod(0o775)
+            upg_runtime = upg_parent / "sim"
+            subprocess.run([sys.executable, str(ROOT / "tools" / "sim_runtime.py"), str(upg_runtime)], check=True)
+            self.assertEqual(stat.S_IMODE(upg_runtime.stat().st_mode), 0o700)
+
+    def test_stage_token_writes_0600_atomically_tightens_existing_and_refuses_symlinks(self):
+        with tempfile.TemporaryDirectory() as base:
+            base_path = pathlib.Path(base)
+            runtime = base_path / "rt"
+            cfg = base_path / "config.local.h"
+            cfg.write_text('#define PMS_HOST "127.0.0.1"\n#define PMS_TOKEN "test-token-value"\n', encoding="utf-8")
+            cmd = [sys.executable, str(ROOT / "tools" / "sim_runtime.py"), "--stage-token", str(runtime), str(cfg)]
+            subprocess.run(cmd, check=True)
+            token_file = runtime / "plxnative-token"
+            self.assertEqual(token_file.read_text(encoding="utf-8"), "test-token-value")
+            self.assertEqual(stat.S_IMODE(token_file.stat().st_mode), 0o600)
+
+            # Permissive pre-existing regular file is atomically replaced with mode 0600.
+            token_file.chmod(0o644)
+            subprocess.run(cmd, check=True)
+            self.assertEqual(stat.S_IMODE(token_file.stat().st_mode), 0o600)
+
+            # Symlink at plxnative-token is refused without overwriting its target.
+            victim = base_path / "victim"
+            victim.write_text("keep-me", encoding="utf-8")
+            token_file.unlink()
+            token_file.symlink_to(victim)
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(victim.read_text(encoding="utf-8"), "keep-me")
+
+            # Missing or empty PMS_TOKEN exits non-zero cleanly without writing.
+            token_file.unlink()
+            cfg.write_text('#define PMS_TOKEN ""\n', encoding="utf-8")
+            res_empty = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertNotEqual(res_empty.returncode, 0)
+            self.assertIn("no PMS_TOKEN", res_empty.stderr)
+            self.assertFalse(token_file.exists())
+
+            missing_cfg = base_path / "missing.h"
+            res_missing = subprocess.run(
+                [sys.executable, str(ROOT / "tools" / "sim_runtime.py"), "--stage-token", str(runtime), str(missing_cfg)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_missing.returncode, 0)
+            self.assertIn("no PMS_TOKEN", res_missing.stderr)
 
 
 @unittest.skipUnless(HAS_FIFO, "needs os.mkfifo")
@@ -883,6 +991,85 @@ class CaptureDriver(unittest.TestCase):
                 captures.capture(pathlib.Path("plxnative-sim"), spec, {"boot_wait_s": 0, "key_wait_s": 0}, out)
         self.assertIn("plxnative-remote", str(caught.exception))
         self.assertTrue((out / "w6" / "x.out").is_file(), "the console log is kept beside the missing shot")
+
+    def assert_rejected_output(self, root, out, file):
+        scenario = root / "scenario.json"
+        scenario.write_text(json.dumps({
+            "output_dir": str(root / "unused"),
+            "captures": [{"file": name, "keys": [], "board": "test"} for name in ("ok.png", file)],
+        }))
+        argv = ["watchlist_captures.py", "--sim", "unused", "--scenario", str(scenario), "--out", str(out)]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(captures, "capture") as capture, \
+                mock.patch.object(sys, "stdout"), mock.patch.object(sys, "stderr") as stderr:
+            self.assertEqual(captures.main(), 1)
+            capture.assert_not_called()
+            self.assertIn(file, "".join(call.args[0] for call in stderr.write.call_args_list))
+
+    def test_invalid_names_fail_before_output_directory_creation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            out = root / "captures"
+            for file in (str(root / "absolute.png"), "nested/../shot.png", "shot.log"):
+                with self.subTest(file=file):
+                    self.assert_rejected_output(root, out, file)
+                    self.assertFalse(out.exists())
+
+    def test_existing_symlinks_cannot_redirect_screenshots_or_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            out = root / "captures"
+            out.mkdir()
+            (out / "nested").symlink_to(root, target_is_directory=True)
+            self.assert_rejected_output(root, out, "nested/shot.png")
+            for ext in (".png", ".log", ".out"):
+                with self.subTest(ext=ext):
+                    link = out / ("shot" + ext)
+                    link.symlink_to(root / ("missing" + ext))
+                    self.assert_rejected_output(root, out, "shot.png")
+                    self.assertFalse(link.exists(), "the dangling link must not create its target")
+                    link.unlink()
+
+    def test_replacing_a_capture_does_not_overwrite_a_hard_link_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            original, source = root / "original.png", root / "source.png"
+            original.write_bytes(b"original")
+            source.write_bytes(b"new screenshot")
+            out = root / "captures"
+            out.mkdir()
+            screenshot, _, _ = captures.output_paths(out, "shot.png")
+            os.link(original, screenshot)
+            captures.copy_artifact(source, screenshot)
+            self.assertEqual(screenshot.read_bytes(), b"new screenshot")
+            self.assertEqual(original.read_bytes(), b"original")
+
+    def test_internal_symlink_non_directory_and_post_preflight_symlink_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            out = root / "captures"
+            out.mkdir()
+            baseline = out / "baseline.png"
+            baseline.write_bytes(b"baseline")
+            (out / "shot.png").symlink_to(baseline)
+            self.assert_rejected_output(root, out, "shot.png")
+            self.assertEqual(baseline.read_bytes(), b"baseline")
+            (out / "shot.png").unlink()
+
+            (out / "w6").write_text("not a dir")
+            self.assert_rejected_output(root, out, "w6/shot.png")
+            (out / "w6").unlink()
+
+            (out / "loop").symlink_to(out / "loop")
+            self.assert_rejected_output(root, out, "loop/shot.png")
+            (out / "loop").unlink()
+
+            screenshot, _, _ = captures.output_paths(out, "sub/shot.png")
+            (out / "sub").symlink_to(root, target_is_directory=True)
+            source = root / "source.png"
+            source.write_bytes(b"payload")
+            with self.assertRaises(captures.Failure):
+                captures.copy_artifact(source, screenshot, root=out)
+            self.assertFalse((root / "shot.png").exists())
 
     def test_the_wait_is_passed_to_the_read_back(self):
         with mock.patch.object(a11y, "expect_focus", return_value={}) as asked:

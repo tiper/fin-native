@@ -424,9 +424,9 @@ empty state.
 **`searchosc` does not reach the screen on its own** — pair it with `plxnative-search`. Neither is on
 `dev.rs`'s `DIAG` exemption list, and neither should be: DIAG is for files that are pure diagnostics
 (the four logs, the profiler, the remote FIFO, the capture listener, the idle-gate override), and an
-oscillator is automation — it changes what the app does. Both therefore mark the boot automated and
-suppress the who's-watching picker, which for these scenes is the point: a run that landed on the
-picker would grade the wrong screen.
+oscillator is automation — it changes what the app does. Both therefore mark the boot automated
+(suppressing onboarding prompts); pair with a dev token (`plxnative-token`) or Automatic Sign-In / an
+unprotected `plxnative-pickuser=<index>` on a multi-user stored session so the run does not stop at the who's-watching picker.
 
 Both are behind the `devtriggers` cargo feature like every other `/tmp` read, so a `RELEASE=1` binary
 compiles them out entirely.

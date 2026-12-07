@@ -57,7 +57,15 @@ learn_mac() {
 # the set is still asleep (which is the answer `up` wants), and no address on any line it prints.
 TVSSH="$REPO/tools/tv-ssh"
 export PLX_TV_ADDR="$TV_HOST" PLX_TV_SSH_TIMEOUT=5
-up() { "$TVSSH" ssh "${TV_USER}@${TV_HOST}" true 2>/dev/null; }
+up() {
+  local err rc=0
+  err="$("$TVSSH" ssh "${TV_USER}@${TV_HOST}" true 2>&1)" || rc=$?
+  if [ "$rc" -eq 78 ]; then
+    printf '%s\n' "$err" >&2
+    exit 78
+  fi
+  return "$rc"
+}
 
 send_wol() {
   python3 - "$TV_MAC" "$TV_HOST" <<'PY'

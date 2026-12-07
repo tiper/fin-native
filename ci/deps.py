@@ -54,6 +54,27 @@ CURL_BOUNDS = ['--connect-timeout', '15', '--retry', '2', '--retry-delay', '2', 
 HEX = set('0123456789abcdef')
 
 
+def apply_source_patch(git, source, patch):
+    """Check and apply a pinned patch with no configuration from the source or the caller."""
+    # An archive can contain its own repository (including a bare one). Select a fresh Git
+    # directory explicitly and give Git only the environment it needs, without workflow tokens.
+    git = str(Path(git).resolve())
+    source = Path(source).resolve()
+    patch = str(Path(patch).resolve())
+    env = {'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ATTR_NOSYSTEM': '1'}
+    with tempfile.TemporaryDirectory() as git_dir:
+        subprocess.run([git, 'init', '--bare', '--quiet', '--template=', git_dir],
+                       cwd=git_dir, env=env, check=True)
+        command = [git, '--git-dir=' + git_dir, '--work-tree=' + str(source),
+                   '-c', 'core.attributesFile=' + os.devnull, 'apply']
+        for check in (['--check'], []):
+            result = subprocess.run([*command, *check, patch], cwd=source, env=env,
+                                    capture_output=True, text=True)
+            if result.returncode:
+                break
+        return result
+
+
 def cache_dir():
     """The directory fetched archives live in: $PLX_DEPS_CACHE, else vendor/downloads."""
     return Path(os.environ.get('PLX_DEPS_CACHE') or DEFAULT_CACHE)
@@ -295,21 +316,18 @@ def problems(entries=None, root=ROOT):
 def apply_patch(source, patch):
     """Apply `patch` (-p1) to the extracted tree `source` exactly, or raise ValueError and change nothing.
 
-    `git apply` is a strict plain-patch tool only when it does not discover a repository: `source`
-    usually sits inside this work tree (gitignored), so GIT_CEILING_DIRECTORIES stops discovery at
-    `source` and GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE are removed (as ci/build-libass.py does).
-    `patch(1)` is not used: it accepts fuzz, so a crash-path hunk could land in the wrong place."""
+    Uses an isolated bare Git directory outside `source` with no system/global config or caller
+    tokens so neither the enclosing checkout nor any repository inside the extracted archive
+    supplies configuration or attributes. `patch(1)` is not used: it accepts fuzz, so a crash-path
+    hunk could land in the wrong place."""
     source = Path(source).resolve()
     patch = Path(patch).resolve()
-    if shutil.which('git') is None:
+    git = shutil.which('git')
+    if git is None:
         raise ValueError('git is required to apply ' + patch.name + ' (see setup-environment)')
-    env = {k: v for k, v in os.environ.items() if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')}
-    env['GIT_CEILING_DIRECTORIES'] = str(source.parent)
-    for check in (['--check'], []):
-        result = subprocess.run(['git', 'apply', *check, str(patch)], cwd=source, env=env,
-                                capture_output=True, text=True)
-        if result.returncode != 0:
-            raise ValueError(patch.name + ' does not apply exactly: ' + (result.stdout + result.stderr).strip())
+    result = apply_source_patch(git, source, patch)
+    if result.returncode != 0:
+        raise ValueError(patch.name + ' does not apply exactly: ' + (result.stdout + result.stderr).strip())
 
 
 def main(argv=None):

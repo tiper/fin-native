@@ -9,5 +9,9 @@
   "settings.playback.uri_engine": "Motor de reproducció",
   "settings.playback.uri_engine.copy": "Experimental deixa que el televisor rebi el fitxer en streaming. Els controls continuen igual. Si falla, el vídeo es reinicia en Estàndard. Alguns vídeos sempre usen Estàndard.",
   "settings.playback.uri_engine.off": "Estàndard",
-  "settings.playback.uri_engine.on": "Experimental"
+  "settings.playback.uri_engine.on": "Experimental",
+  "settings.playback.remote_control": "Control remot",
+  "settings.playback.remote_control.copy": "Permet que les aplicacions de Plex a la teva xarxa o compte detectin aquest televisor i controlin la reproducció. Desactivat atura la detecció i les ordres remotes.",
+  "settings.playback.remote_control.on": "Activat",
+  "settings.playback.remote_control.off": "Desactivat"
 }

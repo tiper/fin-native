@@ -416,10 +416,13 @@ class BundleTests(unittest.TestCase):
         compiler.write_text('#!/bin/sh\nprintf "commit-hash: pinned-test\\n"\n')
         compiler.chmod(0o755)
         destination = self.root / 'restored'
-        result = subprocess.run([sys.executable, str(Path(__file__).with_name('restore-source-inputs.py')),
-                                 str(self.path), '--expect-snapshot', self.manifest['snapshot_sha256'],
-                                 '--destination', str(destination), '--rust-sysroot', str(sysroot)],
-                                capture_output=True)
+        def restore(destination, cache=''):
+            return subprocess.run([sys.executable, str(Path(__file__).with_name('restore-source-inputs.py')),
+                                   str(self.path), '--expect-snapshot', self.manifest['snapshot_sha256'],
+                                   '--destination', str(destination), '--rust-sysroot', str(sysroot)],
+                                  capture_output=True, env=dict(os.environ, PLX_DEPS_CACHE=str(cache)))
+
+        result = restore(destination)
         self.assertEqual(result.returncode, 0, result.stderr)
         # rust-src is the std's corresponding SOURCE, restored beside the tree; it is not installed
         # into the toolchain, because the build uses the prebuilt std and needs none.
@@ -435,12 +438,30 @@ class BundleTests(unittest.TestCase):
         for name in ['nanosvg.h', 'nanosvgrast.h']:
             self.assertEqual((destination / 'vendor/downloads/nanosvg-pinned-test' / name).read_bytes(),
                              b'corresponding source')
-        result = subprocess.run([sys.executable, str(Path(__file__).with_name('restore-source-inputs.py')),
-                                 str(self.path), '--expect-snapshot', self.manifest['snapshot_sha256'],
-                                 '--destination', str(destination), '--rust-sysroot', str(sysroot)],
-                                capture_output=True)
+        result = restore(destination)
         self.assertEqual(result.returncode, 1)
         self.assertIn(b'destination must not exist', result.stderr)
+
+        shared_cache = self.root / 'shared-cache'
+        cached_header = shared_cache / 'nanosvg-pinned-test/nanosvg.h'
+        cached_header.parent.mkdir(parents=True)
+        cached_header.write_bytes(b'corresponding source')
+        result = restore(self.root / 'restored-shared', shared_cache)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(cached_header.with_name('nanosvgrast.h').read_bytes(), b'corresponding source')
+
+        # Even names that would stay inside the cache must describe one component.
+        pins[-1]['version'] = 'dev/preview'
+        self.contents['ci/dependencies.json'] = json.dumps(pins).encode(), 0o644
+        self.refresh()
+        self.write()
+        for cache in ('', shared_cache):
+            with self.subTest(cache=cache):
+                restore_root = self.root / ('invalid-shared' if cache else 'invalid-default')
+                result = restore(restore_root, cache)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(b'unsafe dependency cache component', result.stderr)
+                self.assertFalse(((cache or restore_root / 'vendor/downloads') / 'nanosvg-dev').exists())
 
     def producer_fixture(self):
         repo = self.root / 'repo'
