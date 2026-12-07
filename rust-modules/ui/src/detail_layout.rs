@@ -10,7 +10,7 @@ pub const TITLE_BOTTOM: f32 = 566.0;
 pub const PEOPLE_W: f32 = 560.0;
 pub const PEOPLE_LEAD: f32 = 32.0;
 pub const PEOPLE_MAX_LINES: usize = 4;
-pub const PEOPLE_INK: [f32; 4] = theme::TEXT_SECONDARY;
+pub const PEOPLE_INK: [f32; 4] = theme::hero::INK_SECONDARY;
 /// The facts row's ink, and the second time this trade has been made: at `TEXT_TERTIARY`
 /// (L=0.317) the row needed α≈0.79 of scrim for 4.5:1 — an essentially black hero corner — so
 /// `widgets_hero_scrim_tests` carried it at a lowered 2.6 floor and wrote the ink step down as
@@ -20,7 +20,7 @@ pub const PEOPLE_INK: [f32; 4] = theme::TEXT_SECONDARY;
 /// measurement says it is 97% of the drop, and steepening it darkens the artwork the hero exists
 /// to show. One ink step costs nothing on screen and takes the row to the ordinary 3.0 floor,
 /// exactly as [`PEOPLE_INK`] did for the people column.
-pub const FACTS_INK: [f32; 4] = theme::TEXT_SECONDARY;
+pub const FACTS_INK: [f32; 4] = theme::hero::INK_SECONDARY;
 pub const COMPACT_TITLE_BOT: f32 = MARGIN_Y + theme::logo::COMPACT_H_MAX;
 pub const TOP_MARGIN: f32 = COMPACT_TITLE_BOT + 26.0;
 

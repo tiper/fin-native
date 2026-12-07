@@ -72,7 +72,7 @@ const PEOPLE_MAX_LINES: usize = 2;
 /// Names on the hero's Starring line: a summary. The whole cast is the Cast row further down the
 /// page, one headshot per credit with nothing cut (`cards::Cards` counts `Detail::credits_len`).
 const PEOPLE_SUMMARY: usize = 3;
-const PEOPLE_LABEL_INK: [f32; 4] = theme::TEXT_TERTIARY;
+const PEOPLE_LABEL_INK: [f32; 4] = theme::hero::INK_TERTIARY;
 const FACTS_SEP_PAD: f32 = theme::space::SM;
 
 /// The Alt pill's trailing mark: drawn by `Button::trailing_icon` and counted by [`alt_pill_w`], so
@@ -941,7 +941,7 @@ fn play_mode_bits_for(
             push(Bit::Sep);
             push(Bit::Word(
                 plx_os::i18n::msg::browse_detail_hardware_needs_c(),
-                theme::TEXT_SECONDARY,
+                theme::hero::INK_SECONDARY,
                 0,
             ));
             push(Bit::Air(theme::space::SM));
@@ -950,9 +950,9 @@ fn play_mode_bits_for(
         PlayNote::Warn => {
             push(Bit::Glyph);
             push(Bit::Air(theme::space::SM));
-            push(Bit::Word(c"HDR \u{2192} SDR", theme::TEXT_SECONDARY, 1));
+            push(Bit::Word(c"HDR \u{2192} SDR", theme::hero::INK_SECONDARY, 1));
             push(Bit::Sep);
-            push(Bit::Word(plx_os::i18n::msg::browse_detail_tonemap_needs_c(), theme::TEXT_SECONDARY, 0));
+            push(Bit::Word(plx_os::i18n::msg::browse_detail_tonemap_needs_c(), theme::hero::INK_SECONDARY, 0));
             push(Bit::Air(theme::space::SM));
             push(Bit::Capsule);
         }
@@ -1026,7 +1026,7 @@ fn paint_bits(p: Painter, bits: &[Bit], x: f32, y: f32, measure: &dyn plx_machin
             p,
             plx_ui::icons::Icon::Alert,
             Rect::new(span.x, cy - FACTS_GLYPH_D * 0.5, FACTS_GLYPH_D, FACTS_GLYPH_D),
-            theme::TEXT_SECONDARY,
+            theme::hero::INK_SECONDARY,
         ),
         Bit::Capsule => {
             plx_ui::widgets::pass_capsule(p, span.x, cy, false, measure);

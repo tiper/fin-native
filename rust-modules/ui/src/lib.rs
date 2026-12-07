@@ -2594,13 +2594,13 @@ pub fn hero_syn_h(lines: usize) -> f32 {
 /// either — that was already this function's job on the detail page, and it is now the same
 /// function.
 pub fn hero_synopsis<'a>(summary: &'a str, lead: &'a str) -> text_view::TextView<'a> {
-    let v = text_view::TextView::new(summary, theme::size::LABEL, theme::TEXT_READING)
+    let v = text_view::TextView::new(summary, theme::size::LABEL, theme::hero::INK_READING_SECONDARY)
         .leading(HERO_SYN_LEAD)
         .max_lines(HERO_SYN_MAXLINES);
     if lead.is_empty() {
         v
     } else {
-        v.lead(lead, theme::TEXT_PRIMARY)
+        v.lead(lead, theme::hero::INK_PRIMARY)
     }
 }
 

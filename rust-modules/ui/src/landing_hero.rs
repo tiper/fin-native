@@ -126,10 +126,20 @@ pub fn shelf_fade(tiles_top: f32, hero_a: f32) -> WashRamp {
 
 /// Home's fixed left shade and live shelf ramp use a single ink field, across both carousel art
 /// layers when the hero slides. The field stays put while title and controls move across it.
+///
+/// The field is the screen-space vignette ([`SideShade::Vignette`]): the panel darkened toward its
+/// foot and around a radial vignette centred up the hero, the look this branch ships. Its bottom
+/// fade covers the shelf captions (the reason the ramp existed) and its gains are `hero_a`'s, so the
+/// shade fades with the hero continuously. `shelf` still names the ink.
 pub fn home_shade(shelf: WashRamp, hero_a: f32) -> crate::widgets::WashScrim {
+    use plx_gfx::gfx::scrim::{EdgeShade, GroundShade};
     let k = hero_a.clamp(0.0, 1.0);
-    let side = SideShade::Box { horizontal: theme::shade::HOME_SIDE_X, vertical: theme::shade::HOME_SIDE_Y };
-    edge_wash(shelf, side, None, theme::shade::HOME_SIDE_A * k, k)
+    let field = if k > 0.0 {
+        GroundShade::from_edge(EdgeShade::vignette([crate::consts::SCR_W, SCR_H], k))
+    } else {
+        GroundShade::NONE
+    };
+    crate::widgets::WashScrim { ink: shelf.ink, field }
 }
 
 /// Detail's continuous edge shade. During the logo's move the left fade gives way to a shallow

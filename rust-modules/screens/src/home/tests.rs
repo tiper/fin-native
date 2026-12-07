@@ -7668,8 +7668,9 @@ fn a_settled_backdrop_is_named_by_everything_it_draws() {
     // the dive and the hero's own fade
     differs("the dive", name(&settled_backdrop(), &env_at(0.1)));
     differs("the hero's fade alone", name(&settled_backdrop(), &Env { hero_a: 0.5, ..env }));
-    // the shade over it: where the shelf stands (the ramp rides the first shelf's live top) and how
-    // far the hero has faded, both by value
+    // the shade over it: how far the hero has faded, by value. Home's shade is a whole screen-space
+    // vignette field (`SideShade::Vignette`), so it has no shelf, top fade or side of its own to
+    // place: the shelf ramp names its ink alone, and its two gains are `hero_a`'s.
     let b = settled_backdrop();
     let shaded = |tiles_top: f32, hero_a: f32| {
         b.ground_key(&env, None, Some(home_shade(shelf_fade(tiles_top, hero_a), hero_a)), true)
@@ -7677,8 +7678,22 @@ fn a_settled_backdrop_is_named_by_everything_it_draws() {
     let shade = shaded(SHELF_TOP, 1.0);
     differs("a shade", shade);
     assert_eq!(shaded(SHELF_TOP, 1.0), shade, "the same shade, the same name");
-    differs("a shade whose shelf stands elsewhere", shaded(SHELF_TOP + 40.0, 1.0));
+    assert_eq!(
+        shaded(SHELF_TOP + 40.0, 1.0),
+        shade,
+        "Home's field covers the panel wherever the shelf stands, so moving the shelf under it is the same picture"
+    );
     differs("a fainter shade", shaded(SHELF_TOP, 0.5));
+    // A joined field — a side shade with a shelf ramp, Detail's (`detail_shade`) — DOES name the
+    // shelf's geometry along with every other part of it: those are its uniforms.
+    let joined = |logo_progress: f32| {
+        let shade = plx_ui::landing_hero::detail_shade(1.0, 1.0, 1.0, logo_progress);
+        b.ground_key(&env, None, Some(shade), true)
+    };
+    let field = joined(0.0);
+    differs("a joined shade", field);
+    assert_eq!(joined(0.0), field, "the same field, the same name");
+    differs("a joined shade whose ramp and side have moved", joined(1.0));
 }
 
 /// **A backdrop that is moving has no name**, so it is drawn live and fills nothing: a name that moved

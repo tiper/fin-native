@@ -1986,20 +1986,20 @@ pub fn keyline_chip(p: Painter, x: f32, cy: f32, text: &str, col: [f32; 4], meas
 /// its column.
 /// Returns the width drawn, from `r.x` to the last chip's edge.
 pub fn hero_identity(p: Painter, r: Rect, parts: &[&str], resolution: Option<&str>, chips: &[&str], measure: &dyn plx_machine::machine::Measure) -> f32 {
-    identity_row(Some(p), r, parts, resolution, chips, theme::TEXT_SECONDARY, measure)
+    identity_row(Some(p), r, parts, resolution, chips, theme::hero::INK_SECONDARY, measure)
 }
 
 /// The width [`hero_identity`] draws in `r`, asking the same measurements and drawing nothing: the
 /// extent the hero shade stands behind ([`crate::hero_shade::HeroShade::add_ink`]).
 pub fn hero_identity_w(r: Rect, parts: &[&str], resolution: Option<&str>, chips: &[&str], measure: &dyn plx_machine::machine::Measure) -> f32 {
-    identity_row(None, r, parts, resolution, chips, theme::TEXT_SECONDARY, measure)
+    identity_row(None, r, parts, resolution, chips, theme::hero::INK_SECONDARY, measure)
 }
 
 /// Home's metadata band uses brighter reading ink over the hero art and reserves room for the rating.
 pub fn hero_metadata(p: Painter, r: Rect, parts: &[&str], quality: Option<&str>, range: Option<&str>, rating: &str, measure: &dyn plx_machine::machine::Measure) {
     let rating = (!rating.is_empty() && keyline_chip_w(rating, measure) <= r.w * 0.5).then_some(rating);
     let chips: Vec<&str> = range.into_iter().chain(rating).collect();
-    identity_row(Some(p), r, parts, quality, &chips, theme::TEXT_READING, measure);
+    identity_row(Some(p), r, parts, quality, &chips, theme::hero::INK_READING, measure);
 }
 
 /// The one layout of the identity band, painted with `paint` or only measured without it.
@@ -9874,7 +9874,7 @@ pub fn rating_group(
     // returns is the drawn width, not a second measurement (the host test compares it with
     // rating_group_w).
     rating_walk(x, caption, cells, measure, |part, span| match part {
-        RatingPart::Caption => text(caption, span.x, base, theme::size::MICRO, theme::TEXT_TERTIARY, 0),
+        RatingPart::Caption => text(caption, span.x, base, theme::size::MICRO, theme::hero::INK_TERTIARY, 0),
         RatingPart::Mark(layers) => {
             // every layer rides the SAME rect, so all of them rasterize at one size from one
             // viewBox and register exactly — see `ui/icons.rs`'s note on the layered marks
@@ -9885,9 +9885,9 @@ pub fn rating_group(
         }
         RatingPart::Value(v) => {
             let ty = plx_gfx::text::text_vcenter_y(theme::size::LABEL, 0, cy);
-            text(v, span.x, ty, theme::size::LABEL, theme::TEXT_PRIMARY, 0);
+            text(v, span.x, ty, theme::size::LABEL, theme::hero::INK_PRIMARY, 0);
         }
-        RatingPart::Suffix(s) => text(s, span.x, base, theme::size::MICRO, theme::TEXT_TERTIARY, 0),
+        RatingPart::Suffix(s) => text(s, span.x, base, theme::size::MICRO, theme::hero::INK_TERTIARY, 0),
     })
 }
 

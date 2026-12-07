@@ -133,7 +133,7 @@ fn contour_y(shade: &WashScrim, x: f32, level: f32) -> f32 {
 /// - **the top edge drops as it goes right.** Where the shade reaches half its peak must move
 ///   DOWN between the left edge and the copy's right part, not stay one horizontal line.
 ///
-/// Detail's only: Home keeps the box (`theme::shade::HOME_SIDE_X` says why).
+/// Detail's only: Home's field is the screen-space vignette, not an edge-anchored side.
 #[test]
 fn the_side_shade_falls_off_in_a_curve_not_a_box_corner() {
     use crate::landing_hero::detail_shade;
@@ -157,7 +157,7 @@ fn the_side_shade_falls_off_in_a_curve_not_a_box_corner() {
 
 /// Detail's side shade on its own, with its peak: the page's field with the bottom ramp at zero,
 /// which leaves exactly the side term (`EdgeShade::at` joins a zero ramp to nothing). Home keeps the
-/// box (`theme::shade::HOME_SIDE_X` says why), so these two tests grade Detail only.
+/// vignette, so these two tests grade Detail only.
 fn side_shades() -> [(&'static str, WashScrim, f32); 1] {
     [("detail", crate::landing_hero::detail_shade(1.0, 1.0, 0.0, 0.0), theme::shade::DETAIL_SIDE_A)]
 }

@@ -271,7 +271,8 @@ fn draw_ground_carries_the_shade_in_cells_or_hands_it_back() {
 
 // ── Legibility at the positions Home's ladder puts its copy ─────────────────────────────────────
 
-/// Grade the furthest right the hero copy can reach and the full shelf caption strip.
+/// Grade the furthest right the hero copy can reach (the title column's 943 px edge, which a long
+/// title can run to) and the full shelf caption strip.
 #[test]
 fn home_hero_and_shelf_copy_read_over_white_artwork() {
     use crate::landing_hero::{home_rows, home_shade, shelf_fade, COL_W, SHELF_TOP};
@@ -292,6 +293,11 @@ fn home_hero_and_shelf_copy_read_over_white_artwork() {
         let alpha = shade.alpha(x, y);
         assert!(contrast_over_art(ink, 0.85, alpha) >= 3.0, "bright artwork at ({x}, {y}), shade {alpha}");
         assert!(contrast_over_art(ink, 1.0, alpha) >= 2.5, "white artwork at ({x}, {y}), shade {alpha}");
+    }
+    // The bottom fade is the shelf captions' guarantee: it holds across the caption line.
+    for x in (0..=SCR_W as usize).step_by(48) {
+        let alpha = shade.alpha(x as f32, footer_y);
+        assert!(contrast_over_art(theme::TEXT_SECONDARY, 1.0, alpha) >= 2.5, "caption line at x={x}, shade {alpha}");
     }
 }
 
