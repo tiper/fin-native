@@ -1524,6 +1524,13 @@ fn decode_xml_entities(s: &str) -> Result<String, WireError> {
     Ok(out)
 }
 
+fn is_valid_xml_attr_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+}
+
 fn parse_xml_attributes(mut input: &str) -> Result<Vec<(String, String)>, WireError> {
     let mut attrs = Vec::new();
     loop {
@@ -1533,11 +1540,7 @@ fn parse_xml_attributes(mut input: &str) -> Result<Vec<(String, String)>, WireEr
         }
         let eq = input.find('=').ok_or(WireError::Malformed)?;
         let name = input[..eq].trim();
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
-        {
+        if !is_valid_xml_attr_name(name) {
             return Err(WireError::Malformed);
         }
         let after_eq = input[eq + 1..].trim_start();
@@ -1741,7 +1744,8 @@ pub(crate) fn parse_proxy_envelope(xml: &[u8]) -> Result<Vec<ProxyCommandWire>, 
                 }
             }
             if let Some(q) = extra_query {
-                for pair in parse_query(&q)? {
+                let q = q.strip_prefix('?').unwrap_or(&q);
+                for pair in parse_query(q)? {
                     if params.len() >= MAX_QUERY_PARAMS {
                         return Err(WireError::TooLarge);
                     }
@@ -1782,6 +1786,163 @@ pub(crate) fn parse_proxy_envelope(xml: &[u8]) -> Result<Vec<ProxyCommandWire>, 
     }
 
     Ok(commands)
+}
+
+fn push_json_command_maps<'a>(
+    val: &'a serde_json::Value,
+    out: &mut Vec<&'a serde_json::Map<String, serde_json::Value>>,
+) {
+    match val {
+        serde_json::Value::Object(map) => {
+            if out.len() < MAX_PROXY_COMMANDS {
+                out.push(map);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if out.len() >= MAX_PROXY_COMMANDS {
+                    break;
+                }
+                if let serde_json::Value::Object(map) = item {
+                    out.push(map);
+                }
+            }
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
+    }
+}
+
+fn collect_companion_notification_maps<'a>(
+    val: &'a serde_json::Value,
+    out: &mut Vec<&'a serde_json::Map<String, serde_json::Value>>,
+) {
+    match val {
+        serde_json::Value::Object(map) => {
+            if let Some(nested) = map.get("Command") {
+                push_json_command_maps(nested, out);
+            } else if out.len() < MAX_PROXY_COMMANDS {
+                out.push(map);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if out.len() >= MAX_PROXY_COMMANDS {
+                    break;
+                }
+                if let serde_json::Value::Object(map) = item {
+                    if let Some(nested) = map.get("Command") {
+                        push_json_command_maps(nested, out);
+                    } else {
+                        out.push(map);
+                    }
+                }
+            }
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
+    }
+}
+
+fn parse_non_neg_json_i64(val: Option<&serde_json::Value>) -> i64 {
+    match val {
+        Some(serde_json::Value::Number(n)) => n
+            .as_i64()
+            .filter(|&v| v >= 0)
+            .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
+            .unwrap_or(0),
+        Some(serde_json::Value::String(s)) => s
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|&v| v >= 0)
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
+pub(crate) fn extract_pubsub_envelope(raw: &str) -> Option<Vec<u8>> {
+    let trimmed = raw.trim_matches(|c: char| c.is_ascii_whitespace());
+    if trimmed.is_empty() || trimmed == "hello" {
+        return None;
+    }
+    if trimmed.starts_with('<') {
+        return (trimmed.len() <= MAX_HTTP_BODY_BYTES).then(|| trimmed.as_bytes().to_vec());
+    }
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let root = val
+        .get("NotificationContainer")
+        .and_then(|v| v.as_object())
+        .or_else(|| val.as_object())?;
+    if root.get("type").and_then(|v| v.as_str()) != Some("companion") {
+        return None;
+    }
+    for key in ["xml", "payload", "command", "data"] {
+        if let Some(s) = root.get(key).and_then(|v| v.as_str()) {
+            let xml = s.trim_matches(|c: char| c.is_ascii_whitespace());
+            if xml.starts_with('<') {
+                return (xml.len() <= MAX_HTTP_BODY_BYTES).then(|| xml.as_bytes().to_vec());
+            }
+        }
+    }
+
+    let mut cmd_maps = Vec::new();
+    if let Some(cmd_val) = root.get("Command") {
+        push_json_command_maps(cmd_val, &mut cmd_maps);
+    }
+    if let Some(notif_val) = root.get("CompanionNotification") {
+        collect_companion_notification_maps(notif_val, &mut cmd_maps);
+    }
+    if cmd_maps.is_empty() {
+        return None;
+    }
+
+    let container_cmd_id = parse_non_neg_json_i64(root.get("commandID"));
+    let mut xml = format!("<MediaContainer commandID=\"{container_cmd_id}\">");
+    for map in cmd_maps {
+        xml.push_str("<Command");
+        for (k, v) in map {
+            if !is_valid_xml_attr_name(k) {
+                continue;
+            }
+            match v {
+                serde_json::Value::String(s) => {
+                    xml.push(' ');
+                    xml.push_str(k);
+                    xml.push_str("=\"");
+                    xml.push_str(&xml_escape(s));
+                    xml.push('"');
+                }
+                serde_json::Value::Number(n) => {
+                    xml.push(' ');
+                    xml.push_str(k);
+                    xml.push_str("=\"");
+                    xml.push_str(&n.to_string());
+                    xml.push('"');
+                }
+                serde_json::Value::Bool(b) => {
+                    xml.push(' ');
+                    xml.push_str(k);
+                    xml.push_str("=\"");
+                    xml.push(if *b { '1' } else { '0' });
+                    xml.push('"');
+                }
+                serde_json::Value::Null
+                | serde_json::Value::Array(_)
+                | serde_json::Value::Object(_) => {}
+            }
+        }
+        xml.push_str("/>");
+    }
+    xml.push_str("</MediaContainer>");
+    (xml.len() <= MAX_HTTP_BODY_BYTES).then(|| xml.into_bytes())
 }
 
 #[cfg(test)]
@@ -2691,5 +2852,119 @@ mod tests {
             parse_proxy_envelope(br#"<MediaContainer><![CDATA[<Command"#),
             Err(WireError::Malformed)
         );
+    }
+
+    #[test]
+    fn parse_proxy_envelope_handles_pms_command_id_without_id_attr() {
+        let pms_xml = br#"<MediaContainer><Command commandID="42" path="/player/timeline/poll" query="wait=1&amp;commandID=7" clientIdentifier="ctrl-1"/></MediaContainer>"#;
+        let cmds = parse_proxy_envelope(pms_xml).unwrap();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].proxy_id, None);
+        assert_eq!(cmds[0].command_id, 42);
+        assert_eq!(cmds[0].client_id.as_deref(), Some("ctrl-1"));
+        assert_eq!(cmds[0].path, "/player/timeline/poll");
+        assert_eq!(
+            cmds[0].params,
+            vec![
+                ("wait".to_owned(), "1".to_owned()),
+                ("commandID".to_owned(), "7".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn extract_pubsub_envelope_handles_keepalive_xml_and_json_shapes() {
+        // Keepalive / empty / garbage ignored
+        assert_eq!(extract_pubsub_envelope(""), None);
+        assert_eq!(extract_pubsub_envelope(" \r\n\t "), None);
+        assert_eq!(extract_pubsub_envelope("hello"), None);
+        assert_eq!(extract_pubsub_envelope("  hello \n"), None);
+        assert_eq!(extract_pubsub_envelope("not-xml-or-json"), None);
+
+        // Raw XML accepted up to MAX_HTTP_BODY_BYTES and rejected above
+        let raw_xml = r#"  <MediaContainer commandID="3"><Command clientIdentifier="c1" path="/player/playback/play"/></MediaContainer>  "#;
+        let bytes = extract_pubsub_envelope(raw_xml).unwrap();
+        let cmds = parse_proxy_envelope(&bytes).unwrap();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].command_id, 3);
+        assert_eq!(cmds[0].path, "/player/playback/play");
+
+        let oversized_xml = format!(
+            "<MediaContainer><Command clientIdentifier=\"c1\" path=\"/player/application/setText\" text=\"{}\"/></MediaContainer>",
+            "a".repeat(MAX_HTTP_BODY_BYTES)
+        );
+        assert_eq!(extract_pubsub_envelope(&oversized_xml), None);
+
+        // Non-companion > 64 KiB JSON frames ignored without error
+        let huge_playing = format!(
+            "{{\"NotificationContainer\":{{\"type\":\"playing\",\"PlaySessionStateNotification\":[{{\"title\":\"{}\"}}]}}}}",
+            "x".repeat(MAX_HTTP_BODY_BYTES + 1024)
+        );
+        assert!(huge_playing.len() > MAX_HTTP_BODY_BYTES);
+        assert_eq!(extract_pubsub_envelope(&huge_playing), None);
+        assert_eq!(
+            extract_pubsub_envelope(r#"{"NotificationContainer":{"type":"timeline","TimelineEntry":[]}}"#),
+            None
+        );
+
+        // NotificationContainer with XML string fields ("xml", "payload", "command", "data")
+        for field in ["xml", "payload", "command", "data"] {
+            let json = format!(
+                "{{\"NotificationContainer\":{{\"type\":\"companion\",\"{field}\":\" <MediaContainer commandID=\\\"8\\\"><Command clientIdentifier=\\\"c1\\\" type=\\\"playback\\\" command=\\\"pause\\\"/></MediaContainer> \"}}}}"
+            );
+            let extracted = extract_pubsub_envelope(&json).unwrap();
+            let parsed = parse_proxy_envelope(&extracted).unwrap();
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed[0].command_id, 8);
+            assert_eq!(parsed[0].path, "/player/playback/pause");
+        }
+
+        // Direct attribute-carrying CompanionNotification + primitives only + XML escaping
+        let direct = r#"{
+            "NotificationContainer": {
+                "type": "companion",
+                "commandID": 11,
+                "CompanionNotification": {
+                    "clientIdentifier": "ctrl-direct",
+                    "path": "/player/application/setText",
+                    "text": "A & \"B\" <C>",
+                    "paused": false,
+                    "wait": true,
+                    "offset": 1500,
+                    "ignoredNull": null,
+                    "ignoredObj": {"a": 1},
+                    "ignoredArr": [1, 2],
+                    "bad key!": "dropped"
+                }
+            }
+        }"#;
+        let direct_bytes = extract_pubsub_envelope(direct).unwrap();
+        let direct_cmds = parse_proxy_envelope(&direct_bytes).unwrap();
+        assert_eq!(direct_cmds.len(), 1);
+        assert_eq!(direct_cmds[0].command_id, 11);
+        assert_eq!(direct_cmds[0].client_id.as_deref(), Some("ctrl-direct"));
+        assert_eq!(direct_cmds[0].path, "/player/application/setText");
+        assert!(direct_cmds[0].params.contains(&("text".to_owned(), "A & \"B\" <C>".to_owned())));
+        assert!(direct_cmds[0].params.contains(&("paused".to_owned(), "0".to_owned())));
+        assert!(direct_cmds[0].params.contains(&("wait".to_owned(), "1".to_owned())));
+        assert!(direct_cmds[0].params.contains(&("offset".to_owned(), "1500".to_owned())));
+        assert!(!direct_cmds[0].params.iter().any(|(k, _)| k.starts_with("ignored") || k.contains('!')));
+
+        // Root-level type == "companion" with nested CompanionNotification -> Command arrays, capped at MAX_PROXY_COMMANDS
+        let mut arr = Vec::new();
+        for i in 0..=MAX_PROXY_COMMANDS + 3 {
+            arr.push(format!(
+                "{{\"Command\":{{\"clientIdentifier\":\"c{i}\",\"commandID\":{i},\"type\":\"playback\",\"command\":\"play\"}}}}"
+            ));
+        }
+        let capped_json = format!(
+            "{{\"type\":\"companion\",\"CompanionNotification\":[{}]}}",
+            arr.join(",")
+        );
+        let capped_bytes = extract_pubsub_envelope(&capped_json).unwrap();
+        let capped_cmds = parse_proxy_envelope(&capped_bytes).unwrap();
+        assert_eq!(capped_cmds.len(), MAX_PROXY_COMMANDS);
+        assert_eq!(capped_cmds[0].command_id, 0);
+        assert_eq!(capped_cmds[MAX_PROXY_COMMANDS - 1].command_id, (MAX_PROXY_COMMANDS - 1) as i64);
     }
 }

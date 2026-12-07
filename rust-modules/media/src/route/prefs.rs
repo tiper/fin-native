@@ -340,7 +340,21 @@ macro_rules! live_setting {
 
 live_setting!(DirectPlayModePref, DIRECT_PLAY_MODE, "direct play mode");
 live_setting!(InstantDpadSeekingPref, INSTANT_DPAD_SEEKING, "instant D-pad seeking");
-live_setting!(RemoteControlPref, REMOTE_CONTROL, "remote control");
+static REMOTE_CONTROL_PUBLISH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+impl LiveSetting for RemoteControlPref {
+    fn live() -> RemoteControl { REMOTE_CONTROL.get() }
+    fn publish(v: RemoteControl) {
+        let _guard = REMOTE_CONTROL_PUBLISH_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        REMOTE_CONTROL.set(v);
+        plx_plex::plex::identity::set_pubsub_advertised(v == RemoteControl::On);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    fn publishes() -> u32 { REMOTE_CONTROL.publishes() }
+    fn log_label() -> &'static str { "remote control" }
+}
 live_setting!(UriEnginePref, URI_ENGINE, "playback engine");
 live_setting!(IntroSkipPref, INTRO_SKIP, "intro skip");
 live_setting!(CreditsSkipPref, CREDITS_SKIP, "credits skip");

@@ -72,6 +72,86 @@ fn loopback_http(v: &str) -> bool {
 /// (`ci/check-plex-requests.py`) fails on the host spelled anywhere else in request code.
 const DISCOVER: &str = "https://discover.provider.plex.tv";
 
+const PUBSUB: &str = "wss://pubsub.plex.tv";
+
+fn loopback_ws(v: &str) -> bool {
+    let port = v
+        .strip_prefix("ws://127.0.0.1:")
+        .or_else(|| v.strip_prefix("ws://localhost:"))
+        .or_else(|| v.strip_prefix("wss://127.0.0.1:"))
+        .or_else(|| v.strip_prefix("wss://localhost:"))
+        .map(|rest| rest.strip_suffix('/').unwrap_or(rest));
+    port.is_some_and(|p| {
+        !p.is_empty()
+            && p.len() <= 5
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|n| n > 0)
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PubsubTarget {
+    Disabled,
+    Real(&'static str),
+    Loopback(String),
+}
+
+fn resolve_pubsub(pubsub: Option<&str>, plextv: Option<&str>, token_boot: bool) -> PubsubTarget {
+    if let Some(v) = pubsub.filter(|v| loopback_ws(v)) {
+        return PubsubTarget::Loopback(v.trim_end_matches('/').to_owned());
+    }
+    if token_boot || plextv.is_some_and(loopback_http) {
+        PubsubTarget::Disabled
+    } else {
+        PubsubTarget::Real(PUBSUB)
+    }
+}
+
+fn format_pubsub_url_inner(base: &str, user_id: i64, client_id: &str, token: &str) -> Option<String> {
+    if user_id <= 0 || client_id.is_empty() || token.is_empty() {
+        return None;
+    }
+    let base = base.trim_end_matches('/');
+    Some(format!(
+        "{base}/sub/websockets/{user_id}/{}?X-Plex-Token={}",
+        super::urlenc_str(client_id),
+        super::urlenc_str(token),
+    ))
+}
+
+#[cfg(test)]
+pub fn format_pubsub_url(base: &str, user_id: i64, client_id: &str, token: &str) -> Option<String> {
+    format_pubsub_url_inner(base, user_id, client_id, token)
+}
+
+/// Build the Cloud PubSub WebSocket URL for `user_id`/`client_id`, respecting dev/mock trigger
+/// isolation (`pubsub`, `plextv`, `token`). Returns `None` when disabled (e.g., `--guest --mock`
+/// or `--mock-plextv` without an explicit `pubsub` loopback trigger) or on invalid inputs.
+pub fn companion_pubsub_url(user_id: i64, client_id: &str, token: &str) -> Option<String> {
+    if user_id <= 0 || client_id.is_empty() || token.is_empty() {
+        return None;
+    }
+    let pubsub = plx_base::devtrig::read_trusted("pubsub");
+    let plextv = plx_base::devtrig::read_trusted("plextv");
+    let token_boot = plx_base::devtrig::read("token").is_some_and(|t| !t.is_empty());
+    #[cfg(feature = "devtriggers")]
+    if pubsub.as_deref().is_some_and(|v| !loopback_ws(v)) {
+        static BAD_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !BAD_LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            plx_base::eventlog::log(
+                "BADTRIGGER pubsub: only ws(s)://127.0.0.1:<port> or ws(s)://localhost:<port> is accepted",
+            );
+        }
+    }
+    match resolve_pubsub(pubsub.as_deref(), plextv.as_deref(), token_boot) {
+        PubsubTarget::Disabled => None,
+        PubsubTarget::Real(base) => format_pubsub_url_inner(base, user_id, client_id, token),
+        PubsubTarget::Loopback(base) => {
+            format_pubsub_url_inner(&base, user_id, client_id, "mock-account-token")
+        }
+    }
+}
+
 /// A host test compares against the real provider without spelling the host a second time.
 #[cfg(test)]
 pub(super) const REAL_DISCOVER: &str = DISCOVER;
@@ -424,9 +504,10 @@ impl AccountClient {
     ///   PMS has been told this since issue #22, and plex.tv had not been, so an account's list
     ///   said "webOS" with no version while `/status/sessions` said "webOS 6.5.2".
     /// * **`X-Plex-Device-Vendor`** — `LG`. Not a choice this app makes; see [`identity::VENDOR`].
-    /// * **`X-Plex-Provides`** — `player`. plex.tv reports this field back per device in
-    ///   `/api/v2/resources` (it is what `Resource::is_server` reads on the way in), so a client
-    ///   that never sends it is asking to be classified by absence.
+    /// * **`X-Plex-Provides`** — `player,pubsub-player` when Remote Control is enabled (default),
+    ///   or `player` when disabled (`identity::provides`). plex.tv reports this field back per
+    ///   device in `/api/v2/resources` (it is what `Resource::is_server` reads on the way in), so a
+    ///   client that never sends it is asking to be classified by absence.
     ///
     /// Two headers the official webOS client sends are **deliberately absent from both surfaces**,
     /// and the reasons are in `Client::playback_identity`: `X-Plex-Device-Screen-Resolution` and
@@ -444,7 +525,7 @@ impl AccountClient {
             format!("X-Plex-Device-Name: {}", id::device_name()),
             format!("X-Plex-Device-Vendor: {}", id::VENDOR),
             format!("X-Plex-Model: {}", id::MODEL),
-            format!("X-Plex-Provides: {}", id::PROVIDES),
+            format!("X-Plex-Provides: {}", id::provides()),
             format!("X-Plex-Client-Identifier: {}", self.client_id),
         ];
         if let Some(language) = id::language() {
@@ -2441,5 +2522,109 @@ mod display_name_tests {
             r#"{"id":1,"uuid":"u"}"#] {
             assert_eq!(chosen(body), None, "{body}");
         }
+    }
+}
+
+#[cfg(test)]
+mod companion_pubsub_tests {
+    use super::*;
+
+    #[test]
+    fn account_headers_track_dynamic_x_plex_provides() {
+        let _serial = plx_base::testlock::serial();
+        let client = AccountClient::new("cid-pubsub", Some("acct-secret"));
+
+        let _on = super::super::identity::ProvidesGuard::set(true);
+        let h_on = client.headers_for(&format!("{PLEX_TV}/api/v2/resources")).unwrap();
+        assert!(h_on.iter().any(|h| h == "X-Plex-Provides: player,pubsub-player"), "{h_on:?}");
+
+        let _off = super::super::identity::ProvidesGuard::set(false);
+        let h_off = client.headers_for(&format!("{PLEX_TV}/api/v2/resources")).unwrap();
+        assert!(h_off.iter().any(|h| h == "X-Plex-Provides: player"), "{h_off:?}");
+        assert!(!h_off.iter().any(|h| h.contains("pubsub-player")), "{h_off:?}");
+    }
+
+    #[test]
+    fn loopback_ws_accepts_only_loopback_ws_and_wss_with_valid_port() {
+        for ok in [
+            "ws://127.0.0.1:8080",
+            "ws://127.0.0.1:8080/",
+            "wss://localhost:443",
+            "ws://localhost:65535/",
+        ] {
+            assert!(loopback_ws(ok), "expected valid: {ok}");
+        }
+        for bad in [
+            "http://127.0.0.1:8080",
+            "https://127.0.0.1:8080",
+            "wss://pubsub.plex.tv:443",
+            "ws://10.0.0.1:8080",
+            "ws://127.0.0.1:0",
+            "ws://127.0.0.1:65536",
+            "ws://127.0.0.1:8080/extra",
+            "ws://127.0.0.1",
+        ] {
+            assert!(!loopback_ws(bad), "expected rejected: {bad}");
+        }
+    }
+
+    #[test]
+    fn resolve_pubsub_enforces_mock_and_token_boot_isolation() {
+        assert_eq!(resolve_pubsub(None, None, false), PubsubTarget::Real(PUBSUB));
+        assert_eq!(resolve_pubsub(None, None, true), PubsubTarget::Disabled);
+        assert_eq!(
+            resolve_pubsub(None, Some("http://127.0.0.1:41999"), false),
+            PubsubTarget::Disabled
+        );
+        assert_eq!(
+            resolve_pubsub(Some("https://evil.example:443"), None, true),
+            PubsubTarget::Disabled
+        );
+        assert_eq!(
+            resolve_pubsub(
+                Some("ws://127.0.0.1:42000/"),
+                Some("http://127.0.0.1:41999"),
+                true,
+            ),
+            PubsubTarget::Loopback("ws://127.0.0.1:42000".to_owned())
+        );
+    }
+
+    #[test]
+    fn format_pubsub_url_percent_encodes_and_validates() {
+        assert_eq!(
+            format_pubsub_url("wss://pubsub.plex.tv/", 123, "cid/1", "tok=secret"),
+            Some("wss://pubsub.plex.tv/sub/websockets/123/cid%2F1?X-Plex-Token=tok%3Dsecret".to_owned())
+        );
+        assert_eq!(format_pubsub_url("wss://pubsub.plex.tv", 0, "cid", "tok"), None);
+        assert_eq!(format_pubsub_url("wss://pubsub.plex.tv", 1, "", "tok"), None);
+        assert_eq!(format_pubsub_url("wss://pubsub.plex.tv", 1, "cid", ""), None);
+    }
+
+    #[cfg(feature = "devtriggers")]
+    #[test]
+    fn companion_pubsub_url_uses_mock_token_for_loopback_and_disables_on_guest_mock() {
+        use plx_base::devtrig::{with_private_triggers, write_test_file};
+
+        with_private_triggers(|| {
+            assert_eq!(
+                companion_pubsub_url(7, "cid-1", "real-secret"),
+                Some("wss://pubsub.plex.tv/sub/websockets/7/cid-1?X-Plex-Token=real-secret".to_owned())
+            );
+
+            let _tok = write_test_file("token", "guest-server-token");
+            assert_eq!(
+                companion_pubsub_url(7, "cid-1", "real-secret"),
+                None,
+                "--guest --mock with stale account_token must never reach live pubsub.plex.tv"
+            );
+
+            let _pubsub = write_test_file("pubsub", "ws://127.0.0.1:43210/");
+            assert_eq!(
+                companion_pubsub_url(7, "cid-1", "real-secret"),
+                Some("ws://127.0.0.1:43210/sub/websockets/7/cid-1?X-Plex-Token=mock-account-token".to_owned()),
+                "loopback pubsub must substitute mock-account-token instead of real credential"
+            );
+        });
     }
 }

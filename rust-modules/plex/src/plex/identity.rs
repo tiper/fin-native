@@ -158,8 +158,46 @@ pub fn device_name() -> &'static str {
     })
 }
 
-/// What this client offers the network. It plays; it is not a controller and not a server.
+/// What this client offers the network when Cloud PubSub remote control is disabled (`RemoteControl::Off`).
 pub const PROVIDES: &str = "player";
+
+/// What this client offers the network when Cloud PubSub remote control is enabled (`RemoteControl::On`, default).
+pub const PROVIDES_PUBSUB: &str = "player,pubsub-player";
+
+static PUBSUB_ADVERTISED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+/// Record whether `X-Plex-Provides` advertises `pubsub-player` alongside `player`.
+pub fn set_pubsub_advertised(enabled: bool) {
+    PUBSUB_ADVERTISED.store(enabled, std::sync::atomic::Ordering::Release);
+}
+
+/// What this client currently advertises in `X-Plex-Provides` (`"player,pubsub-player"` or `"player"`).
+pub fn provides() -> &'static str {
+    if PUBSUB_ADVERTISED.load(std::sync::atomic::Ordering::Acquire) {
+        PROVIDES_PUBSUB
+    } else {
+        PROVIDES
+    }
+}
+
+#[cfg(test)]
+pub(super) struct ProvidesGuard(bool);
+
+#[cfg(test)]
+impl ProvidesGuard {
+    pub(super) fn set(enabled: bool) -> Self {
+        let prev = PUBSUB_ADVERTISED.swap(enabled, std::sync::atomic::Ordering::AcqRel);
+        Self(prev)
+    }
+}
+
+#[cfg(test)]
+impl Drop for ProvidesGuard {
+    fn drop(&mut self) {
+        PUBSUB_ADVERTISED.store(self.0, std::sync::atomic::Ordering::Release);
+    }
+}
 
 /// The `User-Agent` every request sends: the libcurl requests (plex.tv, discover.provider.plex.tv,
 /// the player's HTTPS source) and the hand-built plaintext request in `net/src/stream.rs`.
@@ -271,5 +309,23 @@ mod tests {
             plx_os::i18n::normalize("en_US\r\nX-Plex-Token: stolen"),
             None
         );
+    }
+
+    #[test]
+    fn provides_toggles_between_player_pubsub_and_player_and_restores() {
+        let _serial = plx_base::testlock::serial();
+        let initial = super::provides();
+        {
+            let _g1 = super::ProvidesGuard::set(false);
+            assert_eq!(super::provides(), super::PROVIDES);
+            assert_eq!(super::provides(), "player");
+            {
+                let _g2 = super::ProvidesGuard::set(true);
+                assert_eq!(super::provides(), super::PROVIDES_PUBSUB);
+                assert_eq!(super::provides(), "player,pubsub-player");
+            }
+            assert_eq!(super::provides(), "player");
+        }
+        assert_eq!(super::provides(), initial);
     }
 }

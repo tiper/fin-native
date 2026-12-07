@@ -1,6 +1,8 @@
 //! Sans-IO Plex Companion receiver state machine.
 #![deny(clippy::wildcard_enum_match_arm)]
 
+use plx_plex::plex::ServerId;
+
 use super::wire::{
     decode_endpoint, format_ack_xml, format_disconnected_xml, format_gdm_bye, format_gdm_hello,
     format_gdm_response, format_resources_xml, format_timeline_xml, is_known_route,
@@ -32,8 +34,15 @@ struct PolicyState {
     foreground: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TransportScope {
+    Lan,
+    Remote,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ControllerEntry {
+    scope: TransportScope,
     client_id: String,
     last_command_id: i64,
     last_seen_ms: u64,
@@ -55,18 +64,24 @@ impl ControllerBook {
         self.entries.clear();
     }
 
-    fn command_id(&self, client_id: &str) -> Option<i64> {
+    fn command_id(&self, scope: TransportScope, client_id: &str) -> Option<i64> {
         for entry in &self.entries {
-            if entry.client_id == client_id {
+            if entry.scope == scope && entry.client_id == client_id {
                 return Some(entry.last_command_id);
             }
         }
         None
     }
 
-    fn record(&mut self, client_id: &str, incoming_cmd_id: Option<i64>, now_ms: u64) -> (i64, bool) {
+    fn record(
+        &mut self,
+        scope: TransportScope,
+        client_id: &str,
+        incoming_cmd_id: Option<i64>,
+        now_ms: u64,
+    ) -> (i64, bool) {
         for entry in &mut self.entries {
-            if entry.client_id == client_id {
+            if entry.scope == scope && entry.client_id == client_id {
                 entry.last_seen_ms = now_ms;
                 if let Some(id) = incoming_cmd_id {
                     if id > entry.last_command_id {
@@ -77,19 +92,26 @@ impl ControllerBook {
                 return (entry.last_command_id, false);
             }
         }
-        if self.entries.len() >= MAX_COMPANION_CONTROLLERS {
-            let mut oldest_idx = 0;
-            let mut oldest_seen = self.entries[0].last_seen_ms;
-            for (idx, entry) in self.entries.iter().enumerate().skip(1) {
-                if entry.last_seen_ms < oldest_seen {
-                    oldest_seen = entry.last_seen_ms;
-                    oldest_idx = idx;
+        let scope_count = self.entries.iter().filter(|e| e.scope == scope).count();
+        if scope_count >= MAX_COMPANION_CONTROLLERS {
+            let mut oldest: Option<(usize, u64)> = None;
+            for (idx, entry) in self.entries.iter().enumerate() {
+                if entry.scope == scope
+                    && match oldest {
+                        Some((_, best_seen)) => entry.last_seen_ms < best_seen,
+                        None => true,
+                    }
+                {
+                    oldest = Some((idx, entry.last_seen_ms));
                 }
             }
-            self.entries.swap_remove(oldest_idx);
+            if let Some((oldest_idx, _)) = oldest {
+                self.entries.swap_remove(oldest_idx);
+            }
         }
         let initial = incoming_cmd_id.unwrap_or(0).max(0);
         self.entries.push(ControllerEntry {
+            scope,
             client_id: client_id.to_owned(),
             last_command_id: initial,
             last_seen_ms: now_ms,
@@ -231,9 +253,22 @@ impl SubscriberBook {
 enum ReplyTarget {
     Http { conn_id: u64 },
     Proxy {
+        origin_sid: ServerId,
+        origin_epoch: u64,
+        origin_grant: u32,
         proxy_cmd_id: Option<String>,
         client_id: Option<String>,
     },
+    None,
+}
+
+impl ReplyTarget {
+    fn transport_scope(&self) -> TransportScope {
+        match self {
+            Self::Http { .. } => TransportScope::Lan,
+            Self::Proxy { .. } | Self::None => TransportScope::Remote,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -283,11 +318,11 @@ impl WaiterBook {
         std::mem::take(&mut self.entries)
     }
 
-    fn take_for_client(&mut self, client_id: &str) -> Vec<PollWaiter> {
+    fn take_for_client(&mut self, scope: TransportScope, client_id: &str) -> Vec<PollWaiter> {
         let mut taken = Vec::new();
         let mut kept = Vec::with_capacity(self.entries.len());
         for w in std::mem::take(&mut self.entries) {
-            if w.client_id == client_id {
+            if w.target.transport_scope() == scope && w.client_id == client_id {
                 taken.push(w);
             } else {
                 kept.push(w);
@@ -297,19 +332,26 @@ impl WaiterBook {
         taken
     }
 
-    fn take_oldest(&mut self) -> Option<PollWaiter> {
-        if self.entries.is_empty() {
-            return None;
-        }
-        let mut oldest_idx = 0;
-        let mut oldest_deadline = self.entries[0].deadline_ms;
-        for (idx, w) in self.entries.iter().enumerate().skip(1) {
-            if w.deadline_ms < oldest_deadline {
-                oldest_deadline = w.deadline_ms;
-                oldest_idx = idx;
+    fn count_in_scope(&self, scope: TransportScope) -> usize {
+        self.entries
+            .iter()
+            .filter(|w| w.target.transport_scope() == scope)
+            .count()
+    }
+
+    fn take_oldest_in_scope(&mut self, scope: TransportScope) -> Option<PollWaiter> {
+        let mut oldest: Option<(usize, u64)> = None;
+        for (idx, w) in self.entries.iter().enumerate() {
+            if w.target.transport_scope() == scope
+                && match oldest {
+                    Some((_, best_deadline)) => w.deadline_ms < best_deadline,
+                    None => true,
+                }
+            {
+                oldest = Some((idx, w.deadline_ms));
             }
         }
-        Some(self.entries.remove(oldest_idx))
+        oldest.map(|(idx, _)| self.entries.remove(idx))
     }
 
     fn take_expired(&mut self, now_ms: u64) -> Vec<PollWaiter> {
@@ -329,13 +371,16 @@ impl WaiterBook {
     fn remove_http(&mut self, conn_id: u64) {
         self.entries.retain(|w| match w.target {
             ReplyTarget::Http { conn_id: id } => id != conn_id,
-            ReplyTarget::Proxy { .. } => true,
+            ReplyTarget::Proxy { .. } | ReplyTarget::None => true,
         });
     }
 
-    fn update_command_id(&mut self, client_id: &str, command_id: i64) {
+    fn update_command_id(&mut self, scope: TransportScope, client_id: &str, command_id: i64) {
         for w in &mut self.entries {
-            if w.client_id == client_id && command_id > w.command_id {
+            if w.target.transport_scope() == scope
+                && w.client_id == client_id
+                && command_id > w.command_id
+            {
                 w.command_id = command_id;
             }
         }
@@ -380,9 +425,16 @@ pub(crate) enum CompanionEvent {
     },
     /// TCP connection closed while a `wait=1` poll was parked.
     HttpWaiterClosed { conn_id: u64 },
-    /// Incoming PMS `/player/proxy/poll` or PubSub XML command envelope (PR 5).
-    #[allow(dead_code)]
-    ProxyEnvelope { now_ms: u64, xml_bytes: Vec<u8> },
+    /// Incoming PMS `/player/proxy/poll` XML command envelope.
+    ProxyEnvelope {
+        now_ms: u64,
+        origin_sid: ServerId,
+        origin_epoch: u64,
+        origin_grant: u32,
+        xml_bytes: Vec<u8>,
+    },
+    /// Incoming Cloud PubSub XML command envelope (one-way push).
+    PubsubEnvelope { now_ms: u64, xml_bytes: Vec<u8> },
     /// Monotonic wake timer expired (`next_wake_ms()`).
     Wake { now_ms: u64 },
     /// Clean app shutdown teardown (emits BYE + disconnected="1" + StopListeners).
@@ -435,6 +487,10 @@ pub(crate) enum CompanionEffect {
         client_identifier: String,
     },
     ProxyReply {
+        origin_sid: ServerId,
+        origin_epoch: u64,
+        origin_grant: u32,
+        is_disconnect: bool,
         proxy_cmd_id: Option<String>,
         client_id: Option<String>,
         reply: HttpResponse,
@@ -487,6 +543,7 @@ fn emit_reply(
     own_client_id: &str,
     cors_origin: Option<String>,
     cors_preflight: bool,
+    is_disconnect: bool,
     body: Vec<u8>,
     fx: &mut Vec<CompanionEffect>,
 ) {
@@ -504,15 +561,23 @@ fn emit_reply(
             fx.push(CompanionEffect::HttpReply { conn_id, reply });
         }
         ReplyTarget::Proxy {
+            origin_sid,
+            origin_epoch,
+            origin_grant,
             proxy_cmd_id,
             client_id,
         } => {
             fx.push(CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch,
+                origin_grant,
+                is_disconnect,
                 proxy_cmd_id,
                 client_id,
                 reply,
             });
         }
+        ReplyTarget::None => {}
     }
 }
 
@@ -605,6 +670,17 @@ impl CompanionMachine {
         self.waiters.len()
     }
 
+    pub(crate) fn proxy_waiter_count(&self) -> usize {
+        self.waiters
+            .entries
+            .iter()
+            .filter(|w| match w.target {
+                ReplyTarget::Proxy { .. } => true,
+                ReplyTarget::Http { .. } | ReplyTarget::None => false,
+            })
+            .count()
+    }
+
     #[allow(dead_code)]
     pub(crate) fn subscriber_count(&self) -> usize {
         self.subscribers.len()
@@ -612,7 +688,18 @@ impl CompanionMachine {
 
     #[allow(dead_code)]
     pub(crate) fn controller_command_id(&self, client_id: &str) -> Option<i64> {
-        self.controllers.command_id(client_id)
+        self.controllers
+            .command_id(TransportScope::Lan, client_id)
+            .or_else(|| self.controllers.command_id(TransportScope::Remote, client_id))
+    }
+
+    #[cfg(test)]
+    fn controller_command_id_in_scope(
+        &self,
+        scope: TransportScope,
+        client_id: &str,
+    ) -> Option<i64> {
+        self.controllers.command_id(scope, client_id)
     }
 
     #[allow(dead_code)]
@@ -683,6 +770,7 @@ impl CompanionMachine {
                                 &teardown_identity.client_id,
                                 waiter.cors_origin,
                                 false,
+                                true,
                                 format_disconnected_xml(waiter.command_id).into_bytes(),
                                 fx,
                             );
@@ -740,6 +828,7 @@ impl CompanionMachine {
                                 &self.identity.client_id,
                                 waiter.cors_origin,
                                 false,
+                                true,
                                 format_disconnected_xml(waiter.command_id).into_bytes(),
                                 fx,
                             );
@@ -815,6 +904,7 @@ impl CompanionMachine {
                             &self.identity.client_id,
                             waiter.cors_origin,
                             false,
+                            false,
                             xml.into_bytes(),
                             fx,
                         );
@@ -822,7 +912,10 @@ impl CompanionMachine {
                     self.subscribers.prune_expired(now_ms);
                     let pushes = self.subscribers.reset_all_push_deadlines(now_ms);
                     for (sub_cid, url, sub_cmd_id) in pushes {
-                        let cmd_id = self.controllers.command_id(&sub_cid).unwrap_or(sub_cmd_id);
+                        let cmd_id = self
+                            .controllers
+                            .command_id(TransportScope::Lan, &sub_cid)
+                            .unwrap_or(sub_cmd_id);
                         let xml = format_timeline_xml(cmd_id, &self.timeline, None, false);
                         fx.push(CompanionEffect::PostSubscriberTimeline {
                             client_id: sub_cid,
@@ -870,6 +963,7 @@ impl CompanionMachine {
                             &self.identity.client_id,
                             reject.cors_origin,
                             false,
+                            false,
                             Vec::new(),
                             fx,
                         );
@@ -884,6 +978,7 @@ impl CompanionMachine {
                         "text/plain; charset=utf-8",
                         &self.identity.client_id,
                         head.cors_origin,
+                        false,
                         false,
                         Vec::new(),
                         fx,
@@ -900,6 +995,7 @@ impl CompanionMachine {
                             &self.identity.client_id,
                             head.cors_origin,
                             false,
+                            false,
                             Vec::new(),
                             fx,
                         );
@@ -912,6 +1008,7 @@ impl CompanionMachine {
                             &self.identity.client_id,
                             head.cors_origin,
                             true,
+                            false,
                             Vec::new(),
                             fx,
                         );
@@ -934,15 +1031,44 @@ impl CompanionMachine {
             CompanionEvent::HttpWaiterClosed { conn_id } => {
                 self.waiters.remove_http(conn_id);
             }
-            CompanionEvent::ProxyEnvelope { now_ms, xml_bytes } => {
+            CompanionEvent::ProxyEnvelope {
+                now_ms,
+                origin_sid,
+                origin_epoch,
+                origin_grant,
+                xml_bytes,
+            } => {
+                if let Ok(cmds) = parse_proxy_envelope(&xml_bytes) {
+                    dispatch_now_ms = now_ms;
+                    for cmd in cmds {
+                        let proxy_cmd_id =
+                            cmd.proxy_id.or_else(|| Some(cmd.command_id.to_string()));
+                        dispatch_queue.push(DispatchRequest {
+                            target: ReplyTarget::Proxy {
+                                origin_sid,
+                                origin_epoch,
+                                origin_grant,
+                                proxy_cmd_id,
+                                client_id: cmd.client_id.clone(),
+                            },
+                            method: Method::Get,
+                            path: cmd.path,
+                            params: cmd.params,
+                            cors_origin: None,
+                            client_id: cmd.client_id,
+                            target_client_id: cmd.target_client_id,
+                            peer_ip: None,
+                            proxy_cmd_id_attr: Some(cmd.command_id),
+                        });
+                    }
+                }
+            }
+            CompanionEvent::PubsubEnvelope { now_ms, xml_bytes } => {
                 if let Ok(cmds) = parse_proxy_envelope(&xml_bytes) {
                     dispatch_now_ms = now_ms;
                     for cmd in cmds {
                         dispatch_queue.push(DispatchRequest {
-                            target: ReplyTarget::Proxy {
-                                proxy_cmd_id: cmd.proxy_id,
-                                client_id: cmd.client_id.clone(),
-                            },
+                            target: ReplyTarget::None,
                             method: Method::Get,
                             path: cmd.path,
                             params: cmd.params,
@@ -976,6 +1102,7 @@ impl CompanionMachine {
                         &self.identity.client_id,
                         waiter.cors_origin,
                         false,
+                        false,
                         xml.into_bytes(),
                         fx,
                     );
@@ -983,7 +1110,10 @@ impl CompanionMachine {
                 if self.timeline.state != TimelinePlaybackState::Stopped {
                     let due = self.subscribers.due_pushes(now_ms);
                     for (sub_cid, url, sub_cmd_id) in due {
-                        let cmd_id = self.controllers.command_id(&sub_cid).unwrap_or(sub_cmd_id);
+                        let cmd_id = self
+                            .controllers
+                            .command_id(TransportScope::Lan, &sub_cid)
+                            .unwrap_or(sub_cmd_id);
                         let xml = format_timeline_xml(cmd_id, &self.timeline, None, false);
                         fx.push(CompanionEffect::PostSubscriberTimeline {
                             client_id: sub_cid,
@@ -1017,6 +1147,7 @@ impl CompanionMachine {
                             &self.identity.client_id,
                             waiter.cors_origin,
                             false,
+                            true,
                             format_disconnected_xml(waiter.command_id).into_bytes(),
                             fx,
                         );
@@ -1047,6 +1178,7 @@ impl CompanionMachine {
                     &self.identity.client_id,
                     req.cors_origin,
                     false,
+                    false,
                     Vec::new(),
                     fx,
                 );
@@ -1061,6 +1193,7 @@ impl CompanionMachine {
                         "text/plain; charset=utf-8",
                         &self.identity.client_id,
                         req.cors_origin,
+                        false,
                         false,
                         Vec::new(),
                         fx,
@@ -1077,6 +1210,7 @@ impl CompanionMachine {
                     &self.identity.client_id,
                     req.cors_origin,
                     false,
+                    false,
                     Vec::new(),
                     fx,
                 );
@@ -1092,6 +1226,7 @@ impl CompanionMachine {
                         &self.identity.client_id,
                         req.cors_origin,
                         false,
+                        false,
                         Vec::new(),
                         fx,
                     );
@@ -1106,6 +1241,7 @@ impl CompanionMachine {
                     &self.identity.client_id,
                     req.cors_origin,
                     false,
+                    false,
                     xml.into_bytes(),
                     fx,
                 );
@@ -1119,6 +1255,7 @@ impl CompanionMachine {
                     "text/plain; charset=utf-8",
                     &self.identity.client_id,
                     req.cors_origin,
+                    false,
                     false,
                     Vec::new(),
                     fx,
@@ -1136,6 +1273,7 @@ impl CompanionMachine {
                         &self.identity.client_id,
                         req.cors_origin,
                         false,
+                        false,
                         Vec::new(),
                         fx,
                     );
@@ -1150,14 +1288,17 @@ impl CompanionMachine {
                         &self.identity.client_id,
                         req.cors_origin,
                         false,
+                        false,
                         Vec::new(),
                         fx,
                     );
                     continue;
                 }
             };
-            if matches!(endpoint, CompanionEndpoint::TimelineSubscribe { .. })
-                && !req.peer_ip.is_some_and(|ip| !ip.is_ipv6_link_local())
+            if (matches!(endpoint, CompanionEndpoint::TimelineSubscribe { .. })
+                && !req.peer_ip.is_some_and(|ip| !ip.is_ipv6_link_local()))
+                || (matches!(endpoint, CompanionEndpoint::TimelineUnsubscribe)
+                    && req.peer_ip.is_none())
             {
                 emit_reply(
                     req.target,
@@ -1167,23 +1308,25 @@ impl CompanionMachine {
                     &self.identity.client_id,
                     req.cors_origin,
                     false,
+                    false,
                     Vec::new(),
                     fx,
                 );
                 continue;
             }
+            let scope = req.target.transport_scope();
             let incoming_cmd_id = parse_command_id(&req.params).or(req.proxy_cmd_id_attr);
             let (cmd_id, bumped) =
                 self.controllers
-                    .record(&client_id, incoming_cmd_id, dispatch_now_ms);
+                    .record(scope, &client_id, incoming_cmd_id, dispatch_now_ms);
             if bumped {
                 if matches!(
                     endpoint,
                     CompanionEndpoint::TimelinePoll { wait: false, .. }
                 ) {
-                    self.waiters.update_command_id(&client_id, cmd_id);
+                    self.waiters.update_command_id(scope, &client_id, cmd_id);
                 } else if !matches!(endpoint, CompanionEndpoint::TimelinePoll { .. }) {
-                    let superseded = self.waiters.take_for_client(&client_id);
+                    let superseded = self.waiters.take_for_client(scope, &client_id);
                     for waiter in superseded {
                         let xml = format_timeline_xml(
                             cmd_id,
@@ -1198,6 +1341,7 @@ impl CompanionMachine {
                             "application/xml; charset=utf-8",
                             &self.identity.client_id,
                             waiter.cors_origin,
+                            false,
                             false,
                             xml.into_bytes(),
                             fx,
@@ -1216,6 +1360,7 @@ impl CompanionMachine {
                         "application/xml; charset=utf-8",
                         &self.identity.client_id,
                         req.cors_origin,
+                        false,
                         false,
                         xml.into_bytes(),
                         fx,
@@ -1241,11 +1386,15 @@ impl CompanionMachine {
                             &self.identity.client_id,
                             req.cors_origin,
                             false,
+                            false,
                             xml.into_bytes(),
                             fx,
                         );
-                    } else {
-                        let replaced = self.waiters.take_for_client(&client_id);
+                    } else if match req.target {
+                        ReplyTarget::Http { .. } | ReplyTarget::Proxy { .. } => true,
+                        ReplyTarget::None => false,
+                    } {
+                        let replaced = self.waiters.take_for_client(scope, &client_id);
                         for old in replaced {
                             let xml = format_timeline_xml(
                                 cmd_id,
@@ -1261,12 +1410,13 @@ impl CompanionMachine {
                                 &self.identity.client_id,
                                 old.cors_origin,
                                 false,
+                                false,
                                 xml.into_bytes(),
                                 fx,
                             );
                         }
-                        if self.waiters.len() >= MAX_PENDING_POLL_WAITERS {
-                            if let Some(oldest) = self.waiters.take_oldest() {
+                        if self.waiters.count_in_scope(scope) >= MAX_PENDING_POLL_WAITERS {
+                            if let Some(oldest) = self.waiters.take_oldest_in_scope(scope) {
                                 let xml = format_timeline_xml(
                                     oldest.command_id,
                                     &self.timeline,
@@ -1280,6 +1430,7 @@ impl CompanionMachine {
                                     "application/xml; charset=utf-8",
                                     &self.identity.client_id,
                                     oldest.cors_origin,
+                                    false,
                                     false,
                                     xml.into_bytes(),
                                     fx,
@@ -1307,6 +1458,7 @@ impl CompanionMachine {
                             &self.identity.client_id,
                             req.cors_origin,
                             false,
+                            false,
                             Vec::new(),
                             fx,
                         );
@@ -1321,6 +1473,7 @@ impl CompanionMachine {
                         "application/xml; charset=utf-8",
                         &self.identity.client_id,
                         req.cors_origin,
+                        false,
                         false,
                         format_ack_xml(cmd_id).into_bytes(),
                         fx,
@@ -1343,6 +1496,7 @@ impl CompanionMachine {
                         &self.identity.client_id,
                         req.cors_origin,
                         false,
+                        false,
                         format_ack_xml(cmd_id).into_bytes(),
                         fx,
                     );
@@ -1355,6 +1509,7 @@ impl CompanionMachine {
                         "application/xml; charset=utf-8",
                         &self.identity.client_id,
                         req.cors_origin,
+                        false,
                         false,
                         format_ack_xml(cmd_id).into_bytes(),
                         fx,
@@ -1424,6 +1579,7 @@ impl CompanionMachine {
                         &self.identity.client_id,
                         req.cors_origin,
                         false,
+                        false,
                         format_ack_xml(cmd_id).into_bytes(),
                         fx,
                     );
@@ -1438,6 +1594,7 @@ impl CompanionMachine {
                         &self.identity.client_id,
                         req.cors_origin,
                         false,
+                        false,
                         format_ack_xml(cmd_id).into_bytes(),
                         fx,
                     );
@@ -1451,6 +1608,7 @@ impl CompanionMachine {
                         "application/xml; charset=utf-8",
                         &self.identity.client_id,
                         req.cors_origin,
+                        false,
                         false,
                         format_ack_xml(cmd_id).into_bytes(),
                         fx,
@@ -1925,24 +2083,35 @@ mod tests {
         assert_eq!(m.next_wake_ms(), Some(110 + GDM_ANNOUNCE_INTERVAL_MS));
 
         // Proxy target mismatch -> 404
+        let sid_1 = ServerId::from_raw(1);
         let mismatch = br#"<MediaContainer commandID="1"><Command id="p0" targetClientIdentifier="other" clientIdentifier="c1" context="/player/playback/play"/></MediaContainer>"#;
         let fx = m.step(CompanionEvent::ProxyEnvelope {
             now_ms: 500,
+            origin_sid: sid_1,
+            origin_epoch: 7,
+            origin_grant: 1,
             xml_bytes: mismatch.to_vec(),
         });
         assert!(matches!(
             fx.as_slice(),
             [CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 7,
+                origin_grant: 1,
+                is_disconnect: false,
                 proxy_cmd_id: Some(_),
                 reply: HttpResponse { status: 404, .. },
                 ..
-            }]
+            }] if *origin_sid == sid_1
         ));
 
         // Proxy wait=1 poll parks and wakes on edge
         let poll = br#"<MediaContainer commandID="4"><Command id="p1" clientIdentifier="c1" type="timeline" command="poll" wait="1"/></MediaContainer>"#;
         let fx = m.step(CompanionEvent::ProxyEnvelope {
             now_ms: 600,
+            origin_sid: sid_1,
+            origin_epoch: 7,
+            origin_grant: 1,
             xml_bytes: poll.to_vec(),
         });
         assert!(fx.is_empty());
@@ -1956,12 +2125,16 @@ mod tests {
         });
         assert!(fx.iter().any(|e| {
             if let CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 7,
+                origin_grant: 1,
+                is_disconnect: false,
                 proxy_cmd_id: Some(pid),
                 reply,
                 ..
             } = e
             {
-                pid == "p1" && reply.status == 200
+                *origin_sid == sid_1 && pid == "p1" && reply.status == 200
             } else {
                 false
             }
@@ -2133,9 +2306,13 @@ mod tests {
         let mut m = boot_active_machine();
 
         // Proxy wait=1 waiter at commandID=14
+        let sid_1 = ServerId::from_raw(1);
         let poll = br#"<MediaContainer commandID="14"><Command id="pw1" clientIdentifier="proxy-c" type="timeline" command="poll" wait="1"/></MediaContainer>"#;
         let fx = m.step(CompanionEvent::ProxyEnvelope {
             now_ms: 100,
+            origin_sid: sid_1,
+            origin_epoch: 3,
+            origin_grant: 2,
             xml_bytes: poll.to_vec(),
         });
         assert!(fx.is_empty());
@@ -2150,13 +2327,18 @@ mod tests {
         });
         assert!(fx.iter().any(|e| {
             if let CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 3,
+                origin_grant: 2,
+                is_disconnect: true,
                 proxy_cmd_id: Some(pid),
                 reply,
                 ..
             } = e
             {
                 let body = String::from_utf8_lossy(&reply.body);
-                pid == "pw1"
+                *origin_sid == sid_1
+                    && pid == "pw1"
                     && body.contains("commandID=\"14\"")
                     && body.contains("disconnected=\"1\"")
             } else {
@@ -2169,15 +2351,22 @@ mod tests {
         let play = br#"<MediaContainer commandID="15"><Command id="pw2" clientIdentifier="proxy-c" context="/player/playback/play"/></MediaContainer>"#;
         let fx = m.step(CompanionEvent::ProxyEnvelope {
             now_ms: 250,
+            origin_sid: sid_1,
+            origin_epoch: 3,
+            origin_grant: 2,
             xml_bytes: play.to_vec(),
         });
         assert!(matches!(
             fx.as_slice(),
             [CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 3,
+                origin_grant: 2,
+                is_disconnect: false,
                 proxy_cmd_id: Some(_),
                 reply: HttpResponse { status: 503, .. },
                 ..
-            }]
+            }] if *origin_sid == sid_1
         ));
 
         // Re-enable still remembers commandID=14
@@ -2191,17 +2380,27 @@ mod tests {
             now_ms: 310,
             port: 32501,
         });
-        let fx = http_get(
-            &mut m,
-            320,
-            10,
-            None,
-            "/player/timeline/poll?wait=0",
-            "X-Plex-Client-Identifier: proxy-c\r\n",
-        );
+        let repoll = br#"<MediaContainer><Command id="pw3" clientIdentifier="proxy-c" type="timeline" command="poll" wait="0"/></MediaContainer>"#;
+        let fx = m.step(CompanionEvent::ProxyEnvelope {
+            now_ms: 320,
+            origin_sid: sid_1,
+            origin_epoch: 3,
+            origin_grant: 2,
+            xml_bytes: repoll.to_vec(),
+        });
         assert!(fx.iter().any(|e| {
-            if let CompanionEffect::HttpReply { conn_id: 10, reply } = e {
-                String::from_utf8_lossy(&reply.body).contains("commandID=\"14\"")
+            if let CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 3,
+                origin_grant: 2,
+                proxy_cmd_id: Some(pid),
+                reply,
+                ..
+            } = e
+            {
+                *origin_sid == sid_1
+                    && pid == "pw3"
+                    && String::from_utf8_lossy(&reply.body).contains("commandID=\"14\"")
             } else {
                 false
             }
@@ -2660,5 +2859,665 @@ mod tests {
                 false
             }
         }));
+    }
+
+    #[test]
+    fn pms_proxy_command_id_correlates_without_id_attr_and_preserves_inner_query_command_id() {
+        let mut m = boot_active_machine();
+        let sid_1 = ServerId::from_raw(42);
+
+        // Real PMS <Command commandID="42" path="/player/timeline/poll" query="wait=1&commandID=7" clientIdentifier="ctrl-1"/>
+        let poll = br#"<MediaContainer><Command commandID="42" path="/player/timeline/poll" query="wait=1&amp;commandID=7" clientIdentifier="ctrl-1"/></MediaContainer>"#;
+        let fx = m.step(CompanionEvent::ProxyEnvelope {
+            now_ms: 500,
+            origin_sid: sid_1,
+            origin_epoch: 11,
+            origin_grant: 5,
+            xml_bytes: poll.to_vec(),
+        });
+        assert!(fx.is_empty());
+        assert_eq!(m.active_waiter_count(), 1);
+        assert_eq!(m.controller_command_id("ctrl-1"), Some(7));
+
+        let mut playing = TimelineState::stopped();
+        playing.state = TimelinePlaybackState::Playing;
+        let fx = m.step(CompanionEvent::PlayerReadout {
+            now_ms: 600,
+            timeline: playing,
+        });
+        assert!(fx.iter().any(|e| {
+            if let CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 11,
+                origin_grant: 5,
+                is_disconnect: false,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply,
+            } = e
+            {
+                let body = String::from_utf8_lossy(&reply.body);
+                *origin_sid == sid_1
+                    && pid == "42"
+                    && cid == "ctrl-1"
+                    && reply.status == 200
+                    && body.contains("commandID=\"7\"")
+            } else {
+                false
+            }
+        }));
+
+        // Real PMS playback command without id="..." correlates ProxyReply via Some("99")
+        let play = br#"<MediaContainer><Command commandID="99" path="/player/playback/play" clientIdentifier="ctrl-1"/></MediaContainer>"#;
+        let fx = m.step(CompanionEvent::ProxyEnvelope {
+            now_ms: 700,
+            origin_sid: sid_1,
+            origin_epoch: 11,
+            origin_grant: 5,
+            xml_bytes: play.to_vec(),
+        });
+        assert_eq!(m.controller_command_id("ctrl-1"), Some(99));
+        assert!(fx.iter().any(|e| matches!(e, CompanionEffect::Playback(PlaybackCommand::Play))));
+        assert!(fx.iter().any(|e| matches!(
+            e,
+            CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 11,
+                origin_grant: 5,
+                is_disconnect: false,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply: HttpResponse { status: 200, .. },
+            } if *origin_sid == sid_1 && pid == "99" && cid == "ctrl-1"
+        )));
+    }
+
+    #[test]
+    fn identical_proxy_command_ids_across_origin_sids_and_epochs_route_strictly_and_only_teardown_sets_is_disconnect() {
+        let mut m = boot_active_machine();
+        let sid_a = ServerId::from_raw(10);
+        let sid_b = ServerId::from_raw(20);
+        let sid_c = ServerId::from_raw(30);
+
+        // Two distinct (origin_sid, origin_epoch) hosts both send commandID="1" (no id attr) as wait=1 polls.
+        let poll_a = br#"<MediaContainer><Command commandID="1" path="/player/timeline/poll" query="wait=1&amp;commandID=1" clientIdentifier="ctrl-a"/></MediaContainer>"#;
+        let poll_b = br#"<MediaContainer><Command commandID="1" path="/player/timeline/poll" query="wait=1&amp;commandID=1" clientIdentifier="ctrl-b"/></MediaContainer>"#;
+        assert!(m
+            .step(CompanionEvent::ProxyEnvelope {
+                now_ms: 500,
+                origin_sid: sid_a,
+                origin_epoch: 100,
+                origin_grant: 1,
+                xml_bytes: poll_a.to_vec(),
+            })
+            .is_empty());
+        assert!(m
+            .step(CompanionEvent::ProxyEnvelope {
+                now_ms: 510,
+                origin_sid: sid_b,
+                origin_epoch: 200,
+                origin_grant: 2,
+                xml_bytes: poll_b.to_vec(),
+            })
+            .is_empty());
+        assert_eq!(m.active_waiter_count(), 2);
+
+        // A third host also uses commandID="1" for an immediate playback command while both waiters remain parked.
+        let play_c = br#"<MediaContainer><Command commandID="1" path="/player/playback/play" clientIdentifier="ctrl-c"/></MediaContainer>"#;
+        let fx_c = m.step(CompanionEvent::ProxyEnvelope {
+            now_ms: 520,
+            origin_sid: sid_c,
+            origin_epoch: 300,
+            origin_grant: 3,
+            xml_bytes: play_c.to_vec(),
+        });
+        assert!(fx_c.iter().any(|e| matches!(
+            e,
+            CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 300,
+                origin_grant: 3,
+                is_disconnect: false,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply: HttpResponse { status: 200, .. },
+            } if *origin_sid == sid_c && pid == "1" && cid == "ctrl-c"
+        )));
+        assert_eq!(m.active_waiter_count(), 2);
+
+        // Significant readout edge wakes both parked waiters: each keeps its own (origin_sid, origin_epoch, origin_grant) and is_disconnect == false.
+        let mut playing = TimelineState::stopped();
+        playing.state = TimelinePlaybackState::Playing;
+        let fx_edge = m.step(CompanionEvent::PlayerReadout {
+            now_ms: 600,
+            timeline: playing,
+        });
+        assert_eq!(
+            fx_edge
+                .iter()
+                .filter(|e| matches!(e, CompanionEffect::ProxyReply { .. }))
+                .count(),
+            2
+        );
+        assert!(fx_edge.iter().any(|e| matches!(
+            e,
+            CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 100,
+                origin_grant: 1,
+                is_disconnect: false,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply: HttpResponse { status: 200, .. },
+            } if *origin_sid == sid_a && pid == "1" && cid == "ctrl-a"
+        )));
+        assert!(fx_edge.iter().any(|e| matches!(
+            e,
+            CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 200,
+                origin_grant: 2,
+                is_disconnect: false,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply: HttpResponse { status: 200, .. },
+            } if *origin_sid == sid_b && pid == "1" && cid == "ctrl-b"
+        )));
+
+        // Expired Wake drain must keep is_disconnect == false.
+        assert!(m
+            .step(CompanionEvent::ProxyEnvelope {
+                now_ms: 700,
+                origin_sid: sid_a,
+                origin_epoch: 101,
+                origin_grant: 1,
+                xml_bytes: poll_a.to_vec(),
+            })
+            .is_empty());
+        let fx_wake = m.step(CompanionEvent::Wake {
+            now_ms: 700 + POLL_HOLD_MS,
+        });
+        assert!(fx_wake.iter().any(|e| matches!(
+            e,
+            CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 101,
+                origin_grant: 1,
+                is_disconnect: false,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply: HttpResponse { status: 200, .. },
+            } if *origin_sid == sid_a && pid == "1" && cid == "ctrl-a"
+        )));
+
+        // SetPolicy(remote_control_on: false) drain marks is_disconnect == true on every flushed waiter.
+        assert!(m
+            .step(CompanionEvent::ProxyEnvelope {
+                now_ms: 1_000 + POLL_HOLD_MS,
+                origin_sid: sid_a,
+                origin_epoch: 102,
+                origin_grant: 1,
+                xml_bytes: poll_a.to_vec(),
+            })
+            .is_empty());
+        assert!(m
+            .step(CompanionEvent::ProxyEnvelope {
+                now_ms: 1_010 + POLL_HOLD_MS,
+                origin_sid: sid_b,
+                origin_epoch: 202,
+                origin_grant: 2,
+                xml_bytes: poll_b.to_vec(),
+            })
+            .is_empty());
+        let fx_off = m.step(CompanionEvent::SetPolicy {
+            now_ms: 1_020 + POLL_HOLD_MS,
+            remote_control_on: false,
+            session_ready: true,
+            foreground: true,
+        });
+        assert!(fx_off.iter().any(|e| matches!(
+            e,
+            CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 102,
+                origin_grant: 1,
+                is_disconnect: true,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply: HttpResponse { status: 200, .. },
+            } if *origin_sid == sid_a && pid == "1" && cid == "ctrl-a"
+        )));
+        assert!(fx_off.iter().any(|e| matches!(
+            e,
+            CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 202,
+                origin_grant: 2,
+                is_disconnect: true,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply: HttpResponse { status: 200, .. },
+            } if *origin_sid == sid_b && pid == "1" && cid == "ctrl-b"
+        )));
+
+        // Re-enable and verify Shutdown drain also marks is_disconnect == true.
+        m.step(CompanionEvent::SetPolicy {
+            now_ms: 2_000 + POLL_HOLD_MS,
+            remote_control_on: true,
+            session_ready: true,
+            foreground: true,
+        });
+        assert!(m
+            .step(CompanionEvent::ProxyEnvelope {
+                now_ms: 2_010 + POLL_HOLD_MS,
+                origin_sid: sid_b,
+                origin_epoch: 203,
+                origin_grant: 2,
+                xml_bytes: poll_b.to_vec(),
+            })
+            .is_empty());
+        let fx_shut = m.step(CompanionEvent::Shutdown {
+            now_ms: 2_020 + POLL_HOLD_MS,
+        });
+        assert!(fx_shut.iter().any(|e| matches!(
+            e,
+            CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 203,
+                origin_grant: 2,
+                is_disconnect: true,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply: HttpResponse { status: 200, .. },
+            } if *origin_sid == sid_b && pid == "1" && cid == "ctrl-b"
+        )));
+    }
+
+    #[test]
+    fn pubsub_envelope_executes_commands_and_never_emits_proxy_reply_or_parks_waiter() {
+        let mut m = boot_active_machine();
+
+        let xml = br#"<MediaContainer commandID="77"><Command commandID="77" clientIdentifier="ctrl-ps" type="playback" command="pause"/></MediaContainer>"#;
+        let fx = m.step(CompanionEvent::PubsubEnvelope {
+            now_ms: 500,
+            xml_bytes: xml.to_vec(),
+        });
+        assert_eq!(m.controller_command_id("ctrl-ps"), Some(77));
+        assert!(fx.iter().any(|e| matches!(e, CompanionEffect::Playback(PlaybackCommand::Pause))));
+        assert!(!fx.iter().any(|e| matches!(e, CompanionEffect::ProxyReply { .. })));
+
+        // Even a wait=1 timeline/poll delivered over PubSub neither emits ProxyReply nor parks a waiter.
+        let poll = br#"<MediaContainer commandID="78"><Command commandID="78" clientIdentifier="ctrl-ps" type="timeline" command="poll" wait="1"/></MediaContainer>"#;
+        let fx = m.step(CompanionEvent::PubsubEnvelope {
+            now_ms: 600,
+            xml_bytes: poll.to_vec(),
+        });
+        assert!(fx.is_empty());
+        assert_eq!(m.active_waiter_count(), 0);
+    }
+
+    #[test]
+    fn proxy_waiter_count_excludes_lan_http_waiters_and_remote_unsubscribe_is_forbidden() {
+        let mut m = boot_active_machine();
+        let lan = LanIp::from_ip(IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 50))).unwrap();
+
+        // Register a LAN HTTP subscriber ("sub-c") and park a LAN HTTP wait=1 poll ("http-c").
+        let fx_sub = http_get(
+            &mut m,
+            150,
+            10,
+            Some(lan),
+            "/player/timeline/subscribe?port=32550&commandID=1",
+            "X-Plex-Client-Identifier: sub-c\r\n",
+        );
+        assert!(fx_sub.iter().any(|e| matches!(
+            e,
+            CompanionEffect::HttpReply {
+                conn_id: 10,
+                reply: HttpResponse { status: 200, .. },
+            }
+        )));
+        assert_eq!(m.subscriber_count(), 1);
+
+        let fx_http_poll = http_get(
+            &mut m,
+            160,
+            11,
+            Some(lan),
+            "/player/timeline/poll?wait=1&commandID=2",
+            "X-Plex-Client-Identifier: http-c\r\n",
+        );
+        assert!(fx_http_poll.is_empty());
+        assert_eq!(m.active_waiter_count(), 1);
+        assert_eq!(m.proxy_waiter_count(), 0);
+
+        // Park one PMS proxy wait=1 poll ("proxy-c") and verify proxy_waiter_count() counts only it.
+        let sid_1 = ServerId::from_raw(7);
+        let proxy_poll = br#"<MediaContainer><Command commandID="5" path="/player/timeline/poll" query="wait=1&amp;commandID=5" clientIdentifier="proxy-c"/></MediaContainer>"#;
+        assert!(m
+            .step(CompanionEvent::ProxyEnvelope {
+                now_ms: 170,
+                origin_sid: sid_1,
+                origin_epoch: 1,
+                origin_grant: 1,
+                xml_bytes: proxy_poll.to_vec(),
+            })
+            .is_empty());
+        assert_eq!(m.active_waiter_count(), 2);
+        assert_eq!(m.proxy_waiter_count(), 1);
+
+        // Remote ProxyEnvelope /player/timeline/unsubscribe cannot remove LAN subscriber ("sub-c"),
+        // and 403 rejection runs before controller ledger update so LAN commandID stays at 1.
+        let remote_unsub = br#"<MediaContainer><Command commandID="6" path="/player/timeline/unsubscribe" clientIdentifier="sub-c"/></MediaContainer>"#;
+        let fx_remote = m.step(CompanionEvent::ProxyEnvelope {
+            now_ms: 180,
+            origin_sid: sid_1,
+            origin_epoch: 1,
+            origin_grant: 1,
+            xml_bytes: remote_unsub.to_vec(),
+        });
+        assert!(matches!(
+            fx_remote.as_slice(),
+            [CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 1,
+                origin_grant: 1,
+                is_disconnect: false,
+                proxy_cmd_id: Some(pid),
+                reply: HttpResponse { status: 403, .. },
+                ..
+            }] if *origin_sid == sid_1 && pid == "6"
+        ));
+        assert_eq!(m.subscriber_count(), 1);
+        assert_eq!(
+            m.controller_command_id_in_scope(TransportScope::Lan, "sub-c"),
+            Some(1)
+        );
+        assert_eq!(
+            m.controller_command_id_in_scope(TransportScope::Remote, "sub-c"),
+            None
+        );
+
+        // Same clientIdentifier ("http-c") over Remote 403 unsubscribe and Remote /player/playback/play
+        // never bumps the LAN controller watermark or flushes the parked LAN HTTP wait=1 waiter.
+        let remote_unsub_waiter = br#"<MediaContainer><Command commandID="90" path="/player/timeline/unsubscribe" clientIdentifier="http-c"/></MediaContainer>"#;
+        let fx_unsub_waiter = m.step(CompanionEvent::ProxyEnvelope {
+            now_ms: 182,
+            origin_sid: sid_1,
+            origin_epoch: 1,
+            origin_grant: 1,
+            xml_bytes: remote_unsub_waiter.to_vec(),
+        });
+        assert!(matches!(
+            fx_unsub_waiter.as_slice(),
+            [CompanionEffect::ProxyReply {
+                reply: HttpResponse { status: 403, .. },
+                ..
+            }]
+        ));
+        assert_eq!(m.active_waiter_count(), 2);
+        assert_eq!(
+            m.controller_command_id_in_scope(TransportScope::Lan, "http-c"),
+            Some(2)
+        );
+        assert_eq!(
+            m.controller_command_id_in_scope(TransportScope::Remote, "http-c"),
+            None
+        );
+
+        let remote_play_same_cid = br#"<MediaContainer><Command commandID="200" path="/player/playback/play" clientIdentifier="http-c"/></MediaContainer>"#;
+        let fx_remote_play = m.step(CompanionEvent::ProxyEnvelope {
+            now_ms: 185,
+            origin_sid: sid_1,
+            origin_epoch: 1,
+            origin_grant: 1,
+            xml_bytes: remote_play_same_cid.to_vec(),
+        });
+        assert_eq!(m.active_waiter_count(), 2);
+        assert!(!fx_remote_play.iter().any(|e| matches!(e, CompanionEffect::HttpReply { .. })));
+        assert!(fx_remote_play.iter().any(|e| matches!(e, CompanionEffect::Playback(PlaybackCommand::Play))));
+        assert_eq!(
+            m.controller_command_id_in_scope(TransportScope::Lan, "http-c"),
+            Some(2)
+        );
+        assert_eq!(
+            m.controller_command_id_in_scope(TransportScope::Remote, "http-c"),
+            Some(200)
+        );
+
+        // LAN HTTP /player/timeline/unsubscribe removes "sub-c" cleanly.
+        let fx_lan_unsub = http_get(
+            &mut m,
+            190,
+            12,
+            Some(lan),
+            "/player/timeline/unsubscribe?commandID=7",
+            "X-Plex-Client-Identifier: sub-c\r\n",
+        );
+        assert!(matches!(
+            fx_lan_unsub.as_slice(),
+            [CompanionEffect::HttpReply {
+                conn_id: 12,
+                reply: HttpResponse { status: 200, .. },
+            }]
+        ));
+        assert_eq!(m.subscriber_count(), 0);
+    }
+
+    #[test]
+    fn remote_controller_burst_does_not_evict_lan_subscriber_watermark() {
+        let mut m = boot_active_machine();
+        let lan = LanIp::from_ip(IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 50))).unwrap();
+
+        let fx_sub = http_get(
+            &mut m,
+            150,
+            10,
+            Some(lan),
+            "/player/timeline/subscribe?port=32550&commandID=7",
+            "X-Plex-Client-Identifier: lan-sub\r\n",
+        );
+        assert!(fx_sub.iter().any(|e| matches!(
+            e,
+            CompanionEffect::HttpReply {
+                conn_id: 10,
+                reply: HttpResponse { status: 200, .. },
+            }
+        )));
+        assert_eq!(
+            m.controller_command_id_in_scope(TransportScope::Lan, "lan-sub"),
+            Some(7)
+        );
+
+        // Fill and overflow MAX_COMPANION_CONTROLLERS in Remote scope.
+        let sid_1 = ServerId::from_raw(9);
+        for i in 0..=MAX_COMPANION_CONTROLLERS + 2 {
+            let xml = format!(
+                "<MediaContainer><Command commandID=\"{}\" path=\"/player/playback/play\" clientIdentifier=\"rem-{i}\"/></MediaContainer>",
+                i + 100
+            );
+            m.step(CompanionEvent::ProxyEnvelope {
+                now_ms: 200 + i as u64,
+                origin_sid: sid_1,
+                origin_epoch: 1,
+                origin_grant: 1,
+                xml_bytes: xml.into_bytes(),
+            });
+        }
+
+        // Oldest Remote entries evicted within Remote scope, while LAN watermark remains intact.
+        assert_eq!(
+            m.controller_command_id_in_scope(TransportScope::Remote, "rem-0"),
+            None
+        );
+        assert_eq!(
+            m.controller_command_id_in_scope(
+                TransportScope::Remote,
+                &format!("rem-{}", MAX_COMPANION_CONTROLLERS + 2),
+            ),
+            Some((MAX_COMPANION_CONTROLLERS + 2 + 100) as i64)
+        );
+        assert_eq!(
+            m.controller_command_id_in_scope(TransportScope::Lan, "lan-sub"),
+            Some(7)
+        );
+
+        let mut playing = TimelineState::stopped();
+        playing.state = TimelinePlaybackState::Playing;
+        let fx_edge = m.step(CompanionEvent::PlayerReadout {
+            now_ms: 500,
+            timeline: playing,
+        });
+        assert!(fx_edge.iter().any(|e| {
+            if let CompanionEffect::PostSubscriberTimeline { client_id, xml, .. } = e {
+                client_id == "lan-sub" && xml.contains("commandID=\"7\"")
+            } else {
+                false
+            }
+        }));
+    }
+
+    #[test]
+    fn remote_waiter_does_not_evict_full_lan_waiter_book_and_caps_enforce_per_scope() {
+        let mut m = boot_active_machine();
+        let lan = LanIp::from_ip(IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 50))).unwrap();
+
+        for i in 0..MAX_PENDING_POLL_WAITERS {
+            let fx = http_get(
+                &mut m,
+                200 + i as u64,
+                100 + i as u64,
+                Some(lan),
+                &format!("/player/timeline/poll?wait=1&commandID={}", i + 1),
+                &format!("X-Plex-Client-Identifier: lan-w-{i}\r\n"),
+            );
+            assert!(fx.is_empty());
+        }
+        assert_eq!(m.active_waiter_count(), MAX_PENDING_POLL_WAITERS);
+        assert_eq!(m.proxy_waiter_count(), 0);
+
+        // An incoming Proxy wait=1 poll must NOT evict any parked LAN waiter.
+        let sid_1 = ServerId::from_raw(11);
+        let proxy_poll = br#"<MediaContainer><Command commandID="50" path="/player/timeline/poll" query="wait=1&amp;commandID=50" clientIdentifier="remote-w-0"/></MediaContainer>"#;
+        let fx_proxy = m.step(CompanionEvent::ProxyEnvelope {
+            now_ms: 300,
+            origin_sid: sid_1,
+            origin_epoch: 1,
+            origin_grant: 1,
+            xml_bytes: proxy_poll.to_vec(),
+        });
+        assert!(fx_proxy.is_empty());
+        assert_eq!(m.active_waiter_count(), MAX_PENDING_POLL_WAITERS + 1);
+        assert_eq!(m.proxy_waiter_count(), 1);
+
+        // Another LAN wait=1 poll evicts only the oldest LAN waiter (conn_id 100), preserving the Remote waiter.
+        let fx_lan_over = http_get(
+            &mut m,
+            310,
+            999,
+            Some(lan),
+            "/player/timeline/poll?wait=1&commandID=99",
+            "X-Plex-Client-Identifier: lan-w-overflow\r\n",
+        );
+        assert!(matches!(
+            fx_lan_over.as_slice(),
+            [CompanionEffect::HttpReply {
+                conn_id: 100,
+                reply: HttpResponse { status: 200, .. },
+            }]
+        ));
+        assert_eq!(m.active_waiter_count(), MAX_PENDING_POLL_WAITERS + 1);
+        assert_eq!(m.proxy_waiter_count(), 1);
+    }
+
+    #[test]
+    fn parked_proxy_waiter_retains_original_origin_grant_into_reply_effects() {
+        let mut m = boot_active_machine();
+        let sid_1 = ServerId::from_raw(5);
+
+        // Admit a wait=1 poll under (sid_1, epoch=7, origin_grant=41).
+        let poll_1 = br#"<MediaContainer><Command commandID="1" path="/player/timeline/poll" query="wait=1&amp;commandID=1" clientIdentifier="ctrl-grant-1"/></MediaContainer>"#;
+        assert!(m
+            .step(CompanionEvent::ProxyEnvelope {
+                now_ms: 500,
+                origin_sid: sid_1,
+                origin_epoch: 7,
+                origin_grant: 41,
+                xml_bytes: poll_1.to_vec(),
+            })
+            .is_empty());
+        assert_eq!(m.proxy_waiter_count(), 1);
+
+        // Even after a replacement grant (99) arrives on the same (sid_1, epoch=7),
+        // the immediate reply uses 99 while the parked waiter keeps original origin_grant=41.
+        let immediate = br#"<MediaContainer><Command commandID="2" path="/player/playback/play" clientIdentifier="ctrl-grant-2"/></MediaContainer>"#;
+        let fx_imm = m.step(CompanionEvent::ProxyEnvelope {
+            now_ms: 510,
+            origin_sid: sid_1,
+            origin_epoch: 7,
+            origin_grant: 99,
+            xml_bytes: immediate.to_vec(),
+        });
+        assert!(fx_imm.iter().any(|e| matches!(
+            e,
+            CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 7,
+                origin_grant: 99,
+                is_disconnect: false,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply: HttpResponse { status: 200, .. },
+            } if *origin_sid == sid_1 && pid == "2" && cid == "ctrl-grant-2"
+        )));
+
+        let mut playing = TimelineState::stopped();
+        playing.state = TimelinePlaybackState::Playing;
+        let fx_edge = m.step(CompanionEvent::PlayerReadout {
+            now_ms: 600,
+            timeline: playing,
+        });
+        assert!(fx_edge.iter().any(|e| matches!(
+            e,
+            CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 7,
+                origin_grant: 41,
+                is_disconnect: false,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply: HttpResponse { status: 200, .. },
+            } if *origin_sid == sid_1 && pid == "1" && cid == "ctrl-grant-1"
+        )));
+
+        // Disconnect flush also preserves the parked waiter's original origin_grant=55.
+        let poll_2 = br#"<MediaContainer><Command commandID="3" path="/player/timeline/poll" query="wait=1&amp;commandID=3" clientIdentifier="ctrl-grant-1"/></MediaContainer>"#;
+        assert!(m
+            .step(CompanionEvent::ProxyEnvelope {
+                now_ms: 650,
+                origin_sid: sid_1,
+                origin_epoch: 7,
+                origin_grant: 55,
+                xml_bytes: poll_2.to_vec(),
+            })
+            .is_empty());
+        let fx_off = m.step(CompanionEvent::SetPolicy {
+            now_ms: 660,
+            remote_control_on: false,
+            session_ready: true,
+            foreground: true,
+        });
+        assert!(fx_off.iter().any(|e| matches!(
+            e,
+            CompanionEffect::ProxyReply {
+                origin_sid,
+                origin_epoch: 7,
+                origin_grant: 55,
+                is_disconnect: true,
+                proxy_cmd_id: Some(pid),
+                client_id: Some(cid),
+                reply: HttpResponse { status: 200, .. },
+            } if *origin_sid == sid_1 && pid == "3" && cid == "ctrl-grant-1"
+        )));
     }
 }

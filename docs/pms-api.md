@@ -1674,9 +1674,10 @@ Measured against a local server with a Guest token:
 - **No `ETag`** on any related read.
 - **One persisted client identifier.** Every new `X-Plex-Client-Identifier` the server sees raises
   a new-device alert on the account, so the feed sends the same identifier the rest of the app does
-  and never mints one per connection. It sends the identity headers (`Client-Identifier`, `Product`,
-  `Version`, `Platform`, `Platform-Version`, `Device`, `Device-Name`) and no `X-Plex-Provides`: this
-  client is not a controllable player.
+  and never mints one per connection. It sends the `client.pms_headers` identity headers (`Client-Identifier`,
+  `Product`, `Version`, `Platform`, `Platform-Version`, `Device`, `Device-Name`, plus
+  `X-Plex-Language`) and omits `X-Plex-Provides`, which is sent on playback/account/Companion
+  surfaces (`identity::provides()`) rather than ordinary PMS headers.
 
 What the parser accepts, leniently: a `data` JSON whose `NotificationContainer.type` is `playing`
 (or absent) and whose `PlaySessionStateNotification` array lists the sessions, or whose type is
