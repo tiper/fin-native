@@ -1,7 +1,7 @@
 //! Remote control: another Jellyfin client (the phone app, the web client) drives this one.
 //!
 //! The server lists this client as a cast target once it says what it can do
-//! ([`capabilities`], posted each time the socket opens), and sends the commands over the socket
+//! ([`tell`], posted each time the socket opens), and sends the commands over the socket
 //! ([`super::live`]). Each becomes what the app already acts on:
 //!
 //! * `Play` (`PlayNow`) starts the first item named where Resume would, as a launch link does
@@ -34,7 +34,7 @@ static KEYS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static WAITING: AtomicBool = AtomicBool::new(false);
 /// The Remote control setting, as the app last passed it ([`allow`]).
 static ALLOWED: AtomicBool = AtomicBool::new(true);
-/// What the server was last told ([`capabilities`]), so a change is told again ([`retell`]).
+/// What the server was last told ([`tell`]), so a change is told again ([`retell`]).
 static TOLD: AtomicBool = AtomicBool::new(true);
 
 /// Take commands or not, as Settings > Playback > Remote control says. FRAME THREAD.
@@ -42,16 +42,16 @@ pub fn allow(allowed: bool) {
     ALLOWED.store(allowed, Ordering::Relaxed);
 }
 
-/// The capabilities to tell the server now: whether this client takes commands follows
-/// [`allow`].
-pub fn capabilities() -> &'static str {
+/// The capabilities to tell the server now, noted as told: whether this client takes commands
+/// follows [`allow`].
+pub fn tell() -> &'static str {
     let allowed = ALLOWED.load(Ordering::Relaxed);
     TOLD.store(allowed, Ordering::Relaxed);
     if allowed { CONTROLLABLE } else { UNCONTROLLABLE }
 }
 
-/// Whether the setting changed since the server was last told ([`capabilities`]). SOCKET THREAD:
-/// the socket tells it again on its next message.
+/// Whether the setting changed since the server was last told ([`tell`]). SOCKET THREAD: the
+/// socket tells it again on its next message.
 pub fn retell() -> bool {
     ALLOWED.load(Ordering::Relaxed) != TOLD.load(Ordering::Relaxed)
 }
@@ -195,15 +195,15 @@ mod tests {
         assert_eq!(play_link("ab12"), r#"{"parameters":{"plex":{"action":"play","ratingKey":"ab12"}}}"#);
     }
 
-    /// One test: the setting and the queue are process-wide.
     #[test]
     fn keys_wait_for_the_frame_in_order_and_once_while_remote_control_is_on() {
+        let _serial = plx_base::testlock::serial();
         let _ = take_keys();
         act(Command::Key("pause".into()));
         act(Command::Key("play".into()));
         assert_eq!(take_keys(), ["pause", "play"]);
         assert!(take_keys().is_empty());
-        assert!(capabilities().contains(r#""SupportsMediaControl":true"#));
+        assert!(tell().contains(r#""SupportsMediaControl":true"#));
         assert!(!retell());
 
         act(Command::Key("up".into()));
@@ -211,12 +211,12 @@ mod tests {
         assert!(retell(), "the server hears of the change");
         act(Command::Key("down".into()));
         assert!(take_keys().is_empty(), "a waiting key and a new one are both dropped");
-        assert!(capabilities().contains(r#""SupportsMediaControl":false"#), "off every cast list");
+        assert!(tell().contains(r#""SupportsMediaControl":false"#), "off every cast list");
         assert!(!retell());
 
         allow(true);
         assert!(retell());
-        let _ = capabilities();
+        let _ = tell();
         act(Command::Key("ok".into()));
         assert_eq!(take_keys(), ["ok"]);
     }
