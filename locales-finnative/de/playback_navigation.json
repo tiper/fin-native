@@ -1,3 +1,4 @@
 {
-  "settings.playback.dolby_vision.copy": "„Automatisch“ nutzt Dolby Vision, wenn der Fernseher es unterstützt. „Aus“ spielt die HDR10-Ebene ab. Dateien ohne HDR10-Ebene konvertiert dein Jellyfin-Server, und sie werden womöglich nicht abgespielt."
+  "settings.playback.dolby_vision.copy": "„Automatisch“ nutzt Dolby Vision, wenn der Fernseher es unterstützt. „Aus“ spielt die HDR10-Ebene ab. Dateien ohne HDR10-Ebene konvertiert dein Jellyfin-Server, und sie werden womöglich nicht abgespielt.",
+  "settings.playback.remote_control.copy": "Erlaubt Jellyfin-Apps auf deinem Server, diesen Fernseher zu finden und die Wiedergabe zu steuern. Aus stoppt Erkennung und Fernbefehle."
 }

@@ -964,6 +964,9 @@ impl Backend for Shared {
     fn take_remote_keys(&self) -> Vec<String> {
         super::remote::take_keys()
     }
+    fn allow_remote_control(&self, allowed: bool) {
+        super::remote::allow(allowed);
+    }
     fn scrobble(&self, rating_key: &str) -> bool {
         self.0.client().is_some_and(|c| c.mark_played(rating_key))
     }

@@ -1,3 +1,4 @@
 {
-  "settings.playback.dolby_vision.copy": "En mode automàtic, s'utilitza Dolby Vision si el televisor és compatible. Si està desactivat, es reprodueix la capa HDR10. El servidor Jellyfin converteix els fitxers que no tenen capa HDR10, i és possible que no es puguin reproduir."
+  "settings.playback.dolby_vision.copy": "En mode automàtic, s'utilitza Dolby Vision si el televisor és compatible. Si està desactivat, es reprodueix la capa HDR10. El servidor Jellyfin converteix els fitxers que no tenen capa HDR10, i és possible que no es puguin reproduir.",
+  "settings.playback.remote_control.copy": "Permet que les aplicacions de Jellyfin al teu servidor detectin aquest televisor i controlin la reproducció. Desactivat atura la detecció i les ordres remotes."
 }

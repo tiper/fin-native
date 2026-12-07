@@ -240,6 +240,9 @@ pub fn open(off: &plx_base::task::OffFrame, target: &Target, cancel: &AtomicBool
                 Event::Text(text) => text,
                 _ => return,
             };
+            if remote::retell() {
+                opened();
+            }
             let read = messages.read(&text);
             if let Some(every) = read.keepalive {
                 beat.set(every);

@@ -1,3 +1,4 @@
 {
-  "settings.playback.dolby_vision.copy": "Az Automatikus a Dolby Visiont használja, ha a TV támogatja. A Ki a HDR10 réteget játssza le. A HDR10 réteg nélküli fájlokat a Jellyfin-szerver konvertálja, és lehet, hogy nem játszhatók le."
+  "settings.playback.dolby_vision.copy": "Az Automatikus a Dolby Visiont használja, ha a TV támogatja. A Ki a HDR10 réteget játssza le. A HDR10 réteg nélküli fájlokat a Jellyfin-szerver konvertálja, és lehet, hogy nem játszhatók le.",
+  "settings.playback.remote_control.copy": "Lehetővé teszi, hogy a szerveren lévő Jellyfin-alkalmazások felismerjék ezt a TV-t és vezéreljék a lejátszást. A Ki leállítja az észlelést és a távoli parancsokat."
 }
