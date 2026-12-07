@@ -2795,7 +2795,7 @@ pub(crate) unsafe fn land_results(app: &mut App, fr: &mut Frame) {
 
 fn companion_policy(app: &App) -> (bool, bool, bool) {
     let remote_control_on =
-        plx_media::route::remote_control() == plx_plex::plex::session::RemoteControl::On;
+        plx_media::route::remote_control() == plx_plex::plex::session::RemoteControl::On && super::finnative::plex_companion();
     let session_ready = app.runtime.session_ready()
         && app.boot_initial.is_none()
         && !matches!(app.rec, super::recorder::Recplay::Replaying(_));

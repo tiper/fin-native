@@ -1,3 +1,4 @@
 {
-  "settings.playback.dolby_vision.copy": "Automatik përdor Dolby Vision kur televizori e mbështet. Joaktiv luan shtresën HDR10. Skedarët pa shtresë HDR10 konvertohen nga serveri yt Jellyfin dhe mund të mos luhen."
+  "settings.playback.dolby_vision.copy": "Automatik përdor Dolby Vision kur televizori e mbështet. Joaktiv luan shtresën HDR10. Skedarët pa shtresë HDR10 konvertohen nga serveri yt Jellyfin dhe mund të mos luhen.",
+  "settings.playback.remote_control.copy": "Lejon aplikacionet Jellyfin në serverin tënd ta zbulojnë këtë televizor dhe të kontrollojnë luajtjen. Joaktiv ndal zbulimin dhe komandat në distancë."
 }

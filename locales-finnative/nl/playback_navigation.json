@@ -1,3 +1,4 @@
 {
-  "settings.playback.dolby_vision.copy": "Auto gebruikt Dolby Vision als de tv dit ondersteunt. Uit speelt de HDR10-laag af. Bestanden zonder HDR10-laag converteert je Jellyfin-server, en ze spelen mogelijk niet af."
+  "settings.playback.dolby_vision.copy": "Auto gebruikt Dolby Vision als de tv dit ondersteunt. Uit speelt de HDR10-laag af. Bestanden zonder HDR10-laag converteert je Jellyfin-server, en ze spelen mogelijk niet af.",
+  "settings.playback.remote_control.copy": "Laat Jellyfin-apps op je server deze tv vinden en het afspelen bedienen. Uit stopt detectie en opdrachten op afstand."
 }

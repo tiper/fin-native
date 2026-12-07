@@ -1292,6 +1292,7 @@ fn the_socket_address_carries_the_scheme_the_base_path_and_the_token() {
 /// The client says what it can do as the signed-in device, which lists it as a cast target.
 #[test]
 fn capabilities_are_posted_as_this_device() {
+    let _serial = plx_base::testlock::serial();
     let (mut c, fake) = client(vec![("/Users/AuthenticateByName", 200, AUTH), ("/Sessions/Capabilities/Full", 204, "")]);
     c.sign_in("alice", "pw").expect("signed in");
     c.report_capabilities();

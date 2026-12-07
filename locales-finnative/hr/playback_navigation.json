@@ -1,3 +1,4 @@
 {
-  "settings.playback.dolby_vision.copy": "Automatski koristi Dolby Vision ako ga televizor podržava. „Isključeno“ reproducira HDR10 sloj. Datoteke bez HDR10 sloja pretvara vaš Jellyfin poslužitelj i možda se neće moći reproducirati."
+  "settings.playback.dolby_vision.copy": "Automatski koristi Dolby Vision ako ga televizor podržava. „Isključeno“ reproducira HDR10 sloj. Datoteke bez HDR10 sloja pretvara vaš Jellyfin poslužitelj i možda se neće moći reproducirati.",
+  "settings.playback.remote_control.copy": "Omogućuje aplikacijama Jellyfin na poslužitelju otkrivanje ovog televizora i upravljanje reprodukcijom. Isključeno zaustavlja otkrivanje i daljinske naredbe."
 }

@@ -218,10 +218,11 @@ impl Beat {
     }
 }
 
-/// Open the socket at `target` and run it until it ends or `cancel` is set. `opened` is called
-/// once the server has taken the connection.
+/// Open the socket at `target` and run it until it ends or `cancel` is set. `tell` says what this
+/// client does: once the server has taken the connection, and again on the next message after
+/// that changed (`remote::retell`).
 pub fn open(off: &plx_base::task::OffFrame, target: &Target, cancel: &AtomicBool, on: &mut dyn FnMut(Notification),
-    opened: &dyn Fn()) -> NotifyEnd {
+    tell: &dyn Fn()) -> NotifyEnd {
     let Some((outbox, inbox)) = ws::channel() else { return NotifyEnd::Unsupported };
     let beat = Beat::new(KEEPALIVE);
     let mut messages = Messages::new(&target.user_id);
@@ -236,10 +237,13 @@ pub fn open(off: &plx_base::task::OffFrame, target: &Target, cancel: &AtomicBool
         }
         let end = ws::run(off, dial, cancel, inbox, &mut |event| {
             let text = match event {
-                Event::Opened => return opened(),
+                Event::Opened => return tell(),
                 Event::Text(text) => text,
                 _ => return,
             };
+            if remote::retell() {
+                tell();
+            }
             let read = messages.read(&text);
             if let Some(every) = read.keepalive {
                 beat.set(every);

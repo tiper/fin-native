@@ -137,3 +137,10 @@ pub fn take_remote_keys() -> Vec<String> {
     crate::alt!(b => b.take_remote_keys());
     Vec::new()
 }
+
+/// Whether other devices may control this one (Settings > Playback > Remote control). FRAME
+/// THREAD; no request: the server hears of a change on the backend's own thread.
+pub fn allow_remote_control(allowed: bool) {
+    crate::alt!(b => b.allow_remote_control(allowed));
+    let _ = allowed;
+}

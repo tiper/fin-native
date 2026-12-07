@@ -1,3 +1,4 @@
 {
-  "settings.playback.dolby_vision.copy": "Automatico usa Dolby Vision se la TV lo supporta. Disattivato riproduce il livello HDR10. Il server Jellyfin converte i file senza livello HDR10, che potrebbero non essere riprodotti."
+  "settings.playback.dolby_vision.copy": "Automatico usa Dolby Vision se la TV lo supporta. Disattivato riproduce il livello HDR10. Il server Jellyfin converte i file senza livello HDR10, che potrebbero non essere riprodotti.",
+  "settings.playback.remote_control.copy": "Consente alle app Jellyfin sul tuo server di rilevare questa TV e controllare la riproduzione. Disattivato blocca rilevamento e comandi remoti."
 }

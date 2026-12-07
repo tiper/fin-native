@@ -1,3 +1,4 @@
 {
-  "settings.playback.dolby_vision.copy": "Automático usa Dolby Vision si el televisor lo admite. Desactivado reproduce la capa HDR10. Tu servidor Jellyfin convierte los archivos sin capa HDR10, y puede que no se reproduzcan."
+  "settings.playback.dolby_vision.copy": "Automático usa Dolby Vision si el televisor lo admite. Desactivado reproduce la capa HDR10. Tu servidor Jellyfin convierte los archivos sin capa HDR10, y puede que no se reproduzcan.",
+  "settings.playback.remote_control.copy": "Permite que las apps de Jellyfin en tu servidor detecten este televisor y controlen la reproducción. Desactivado detiene la detección y los comandos remotos."
 }

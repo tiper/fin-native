@@ -1,3 +1,4 @@
 {
-  "settings.playback.dolby_vision.copy": "Automático usa Dolby Vision quando o televisor o suporta. Desativado reproduz a camada HDR10. Os ficheiros sem camada HDR10 são convertidos pelo seu servidor Jellyfin e podem não ser reproduzidos."
+  "settings.playback.dolby_vision.copy": "Automático usa Dolby Vision quando o televisor o suporta. Desativado reproduz a camada HDR10. Os ficheiros sem camada HDR10 são convertidos pelo seu servidor Jellyfin e podem não ser reproduzidos.",
+  "settings.playback.remote_control.copy": "Permite que as apps Jellyfin no seu servidor detetem esta TV e controlem a reprodução. Desativado impede a deteção e os comandos remotos."
 }

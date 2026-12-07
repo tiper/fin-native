@@ -65,9 +65,18 @@ pub(crate) fn record_text(
 }
 
 /// Keys pressed from another device (a phone app's remote), appended to the FIFO's tokens
-/// (`run.rs`'s `ingest`) so they go the FIFO's way.
+/// (`run.rs`'s `ingest`) so they go the FIFO's way. The backend hears the Remote control setting
+/// first, so a frame that turned it off takes no key after it.
 pub(crate) fn remote_keys(toks: &mut Vec<String>) {
+    plx_plex::plex::allow_remote_control(plx_media::route::remote_control().is_on());
     toks.extend(plx_plex::plex::take_remote_keys());
+}
+
+/// Whether the Plex Companion may run (`run.rs`'s `companion_policy`). It speaks for a Plex
+/// server, so a server behind another backend has none; that backend's own remote follows the
+/// same setting (`remote_keys`).
+pub(crate) fn plex_companion() -> bool {
+    !plx_plex::plex::alt_installed()
 }
 
 /// A favourite the server just took or dropped (`run.rs`'s `playback_tick`): Home's Favorites

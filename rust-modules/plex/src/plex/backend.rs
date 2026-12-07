@@ -276,6 +276,9 @@ pub trait Backend: Send + Sync {
     fn take_remote_keys(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Whether other devices may control this one (the Remote control setting). Off, this one
+    /// leaves their cast lists and takes none of their commands. FRAME THREAD; no request.
+    fn allow_remote_control(&self, _allowed: bool) {}
 
     // ---- who is signed in ----
     /// The signed-in user's name and avatar (an image path this backend resolves), for the
