@@ -158,21 +158,26 @@ pub fn device_name() -> &'static str {
     })
 }
 
-/// What this client offers the network when Cloud PubSub remote control is disabled (`RemoteControl::Off`).
-pub const PROVIDES: &str = "player";
+/// What this client offers the network when Remote Control is disabled (`RemoteControl::Off`),
+/// matching official LG webOS `_unregisterPlayer` (`X-Plex-Provides: client`).
+pub const PROVIDES: &str = "client";
 
-/// What this client offers the network when Cloud PubSub remote control is enabled (`RemoteControl::On`, default).
-pub const PROVIDES_PUBSUB: &str = "player,pubsub-player";
+/// What this client offers the network when Companion proxy registration is active without Cloud PubSub.
+pub const PROVIDES_PLAYER: &str = "client,player";
+
+/// What this client offers the network when Remote Control & Cloud PubSub are enabled (`RemoteControl::On`, default),
+/// matching official LG webOS `_registerServer` (`X-Plex-Provides: client,player,pubsub-player`).
+pub const PROVIDES_PUBSUB: &str = "client,player,pubsub-player";
 
 static PUBSUB_ADVERTISED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(true);
 
-/// Record whether `X-Plex-Provides` advertises `pubsub-player` alongside `player`.
+/// Record whether `X-Plex-Provides` advertises `client,player,pubsub-player` vs `client`.
 pub fn set_pubsub_advertised(enabled: bool) {
     PUBSUB_ADVERTISED.store(enabled, std::sync::atomic::Ordering::Release);
 }
 
-/// What this client currently advertises in `X-Plex-Provides` (`"player,pubsub-player"` or `"player"`).
+/// What this client currently advertises in `X-Plex-Provides` (`"client,player,pubsub-player"` or `"client"`).
 pub fn provides() -> &'static str {
     if PUBSUB_ADVERTISED.load(std::sync::atomic::Ordering::Acquire) {
         PROVIDES_PUBSUB
@@ -312,19 +317,20 @@ mod tests {
     }
 
     #[test]
-    fn provides_toggles_between_player_pubsub_and_player_and_restores() {
+    fn provides_toggles_between_client_player_pubsub_and_client_and_restores() {
         let _serial = plx_base::testlock::serial();
         let initial = super::provides();
         {
             let _g1 = super::ProvidesGuard::set(false);
             assert_eq!(super::provides(), super::PROVIDES);
-            assert_eq!(super::provides(), "player");
+            assert_eq!(super::provides(), "client");
+            assert_eq!(super::PROVIDES_PLAYER, "client,player");
             {
                 let _g2 = super::ProvidesGuard::set(true);
                 assert_eq!(super::provides(), super::PROVIDES_PUBSUB);
-                assert_eq!(super::provides(), "player,pubsub-player");
+                assert_eq!(super::provides(), "client,player,pubsub-player");
             }
-            assert_eq!(super::provides(), "player");
+            assert_eq!(super::provides(), "client");
         }
         assert_eq!(super::provides(), initial);
     }

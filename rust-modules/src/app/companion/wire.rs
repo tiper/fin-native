@@ -12,7 +12,7 @@ pub(crate) const GDM_SERVER_PORT: u16 = 32414;
 
 pub(crate) const COMPANION_BASE_PORT: u16 = 32500;
 pub(crate) const PROTOCOL_NAME: &str = "plex";
-pub(crate) const PROTOCOL_VERSION: &str = "1";
+pub(crate) const PROTOCOL_VERSION: &str = "3";
 pub(crate) const PROTOCOL_CAPABILITIES: &str = "timeline,playback,navigation,mirror,playqueues";
 pub(crate) const DEVICE_CLASS: &str = "tv";
 
@@ -677,7 +677,7 @@ pub(crate) enum CompanionEndpoint {
         filter_type: Option<String>,
     },
     TimelineSubscribe {
-        port: u16,
+        port: Option<u16>,
     },
     TimelineUnsubscribe,
     Playback(PlaybackWireCmd),
@@ -903,18 +903,24 @@ pub(crate) fn decode_endpoint(
         }
         "/player/timeline/subscribe" => {
             if let Some(proto) = param_last(params, "protocol") {
-                if !proto.trim().eq_ignore_ascii_case("http") {
+                let p = proto.trim();
+                if !p.eq_ignore_ascii_case("http") && !p.eq_ignore_ascii_case("ServerProxy") {
                     return Err(WireError::InvalidParam);
                 }
             }
-            let port_str = param_last(params, "port").ok_or(WireError::InvalidParam)?;
-            let port = port_str
-                .trim()
-                .parse::<u16>()
-                .map_err(|_| WireError::InvalidParam)?;
-            if port < 1024 {
-                return Err(WireError::InvalidParam);
-            }
+            let port = match param_last(params, "port") {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let parsed = raw
+                        .trim()
+                        .parse::<u16>()
+                        .map_err(|_| WireError::InvalidParam)?;
+                    if parsed < 1024 {
+                        return Err(WireError::InvalidParam);
+                    }
+                    Some(parsed)
+                }
+                Some(_) | None => None,
+            };
             Ok(Some(CompanionEndpoint::TimelineSubscribe { port }))
         }
         "/player/timeline/unsubscribe" => Ok(Some(CompanionEndpoint::TimelineUnsubscribe)),
@@ -1396,11 +1402,22 @@ fn format_video_timeline_element(t: &TimelineState) -> String {
         if duration_ms > 0 {
             out.push_str(&format!(" seekRange=\"0-{duration_ms}\""));
         }
+        out.push_str(" providerIdentifier=\"com.plexapp.plugins.library\" itemType=\"video\"");
         if !t.rk.is_empty() {
             out.push_str(&format!(" ratingKey=\"{}\"", xml_escape(&t.rk)));
         }
         if !t.key.is_empty() {
             out.push_str(&format!(" key=\"{}\"", xml_escape(&t.key)));
+        }
+        let container_key = if !t.pq_id.is_empty() {
+            Some(format!("/playQueues/{}", t.pq_id))
+        } else if !t.key.is_empty() {
+            Some(t.key.clone())
+        } else {
+            None
+        };
+        if let Some(container_key) = container_key {
+            out.push_str(&format!(" containerKey=\"{}\"", xml_escape(&container_key)));
         }
         if !t.machine_id.is_empty() {
             out.push_str(&format!(
@@ -1420,6 +1437,7 @@ fn format_video_timeline_element(t: &TimelineState) -> String {
         if t.pq_version > 0 {
             out.push_str(&format!(" playQueueVersion=\"{}\"", t.pq_version));
         }
+        out.push_str(" mediaIndex=\"0\" partIndex=\"0\"");
         if t.audio_stream_id > 0 {
             out.push_str(&format!(" audioStreamID=\"{}\"", t.audio_stream_id));
         }
@@ -1615,6 +1633,40 @@ fn next_xml_tag(mut rest: &str) -> Result<Option<(&str, &str)>, WireError> {
     }
 }
 
+fn normalize_proxy_attr_param(key: &str) -> String {
+    let Some(rest) = key.strip_prefix("query") else {
+        return key.to_owned();
+    };
+    if rest.is_empty() {
+        return key.to_owned();
+    }
+    match rest.to_ascii_lowercase().as_str() {
+        "playqueueid" => "playQueueID".to_owned(),
+        "playqueueitemid" => "playQueueItemID".to_owned(),
+        "ratingkey" => "ratingKey".to_owned(),
+        "containerkey" => "containerKey".to_owned(),
+        "machineidentifier" => "machineIdentifier".to_owned(),
+        "audiostreamid" => "audioStreamID".to_owned(),
+        "subtitlestreamid" => "subtitleStreamID".to_owned(),
+        "includemetadata" => "includeMetadata".to_owned(),
+        "mediaindex" => "mediaIndex".to_owned(),
+        "provideridentifier" => "providerIdentifier".to_owned(),
+        "commandid" => "commandID".to_owned(),
+        _ => {
+            let mut chars = rest.chars();
+            match chars.next() {
+                Some(first) if first.is_ascii() => {
+                    let mut out = String::with_capacity(rest.len());
+                    out.push(first.to_ascii_lowercase());
+                    out.push_str(chars.as_str());
+                    out
+                }
+                _ => rest.to_owned(),
+            }
+        }
+    }
+}
+
 pub(crate) fn parse_proxy_envelope(xml: &[u8]) -> Result<Vec<ProxyCommandWire>, WireError> {
     if xml.len() > MAX_HTTP_BODY_BYTES {
         return Err(WireError::TooLarge);
@@ -1760,6 +1812,7 @@ pub(crate) fn parse_proxy_envelope(xml: &[u8]) -> Result<Vec<ProxyCommandWire>, 
                         | "path"
                         | "command"
                         | "query"
+                        | "deviceName"
                         | "X-Plex-Client-Identifier"
                         | "clientIdentifier"
                         | "sourceClientIdentifier"
@@ -1770,7 +1823,7 @@ pub(crate) fn parse_proxy_envelope(xml: &[u8]) -> Result<Vec<ProxyCommandWire>, 
                     if params.len() >= MAX_QUERY_PARAMS {
                         return Err(WireError::TooLarge);
                     }
-                    params.push((k, v));
+                    params.push((normalize_proxy_attr_param(&k), v));
                 }
             }
 
@@ -2005,7 +2058,7 @@ mod tests {
             assert!(s.contains("Version: 0.10.0\r\n"));
             assert!(s.contains("Product: PlxNative\r\n"));
             assert!(s.contains("Protocol: plex\r\n"));
-            assert!(s.contains("Protocol-Version: 1\r\n"));
+            assert!(s.contains("Protocol-Version: 3\r\n"));
             assert!(s.contains(
                 "Protocol-Capabilities: timeline,playback,navigation,mirror,playqueues\r\n"
             ));
@@ -2278,12 +2331,26 @@ mod tests {
             &parse_query("protocol=http&port=80").unwrap(),
         )
         .is_err());
-        assert!(decode_endpoint(
-            Method::Get,
-            "/player/timeline/subscribe",
-            &parse_query("protocol=http").unwrap(),
-        )
-        .is_err());
+        assert_eq!(
+            decode_endpoint(
+                Method::Get,
+                "/player/timeline/subscribe",
+                &parse_query("protocol=http").unwrap(),
+            )
+            .unwrap()
+            .unwrap(),
+            CompanionEndpoint::TimelineSubscribe { port: None }
+        );
+        assert_eq!(
+            decode_endpoint(
+                Method::Get,
+                "/player/timeline/subscribe",
+                &parse_query("protocol=ServerProxy").unwrap(),
+            )
+            .unwrap()
+            .unwrap(),
+            CompanionEndpoint::TimelineSubscribe { port: None }
+        );
         assert_eq!(
             decode_endpoint(
                 Method::Get,
@@ -2292,7 +2359,7 @@ mod tests {
             )
             .unwrap()
             .unwrap(),
-            CompanionEndpoint::TimelineSubscribe { port: 32400 }
+            CompanionEndpoint::TimelineSubscribe { port: Some(32400) }
         );
 
         assert_eq!(
@@ -2414,6 +2481,11 @@ mod tests {
         assert!(xml_stopped.contains("state=\"stopped\""));
         assert!(xml_stopped.contains("continuing=\"1\""));
         assert!(!xml_stopped.contains("volume"));
+        assert!(!xml_stopped.contains("containerKey="));
+        assert!(!xml_stopped.contains("providerIdentifier="));
+        assert!(!xml_stopped.contains("itemType="));
+        assert!(!xml_stopped.contains("mediaIndex="));
+        assert!(!xml_stopped.contains("partIndex="));
 
         t.state = TimelinePlaybackState::Playing;
         t.machine_id = "srv-1".to_owned();
@@ -2431,6 +2503,11 @@ mod tests {
 
         let xml_video = format_timeline_xml(8, &t, Some("video"), false);
         assert!(xml_video.contains("location=\"fullScreenVideo\""));
+        assert!(xml_video.contains("providerIdentifier=\"com.plexapp.plugins.library\""));
+        assert!(xml_video.contains("itemType=\"video\""));
+        assert!(xml_video.contains("containerKey=\"/playQueues/88\""));
+        assert!(xml_video.contains("mediaIndex=\"0\""));
+        assert!(xml_video.contains("partIndex=\"0\""));
         assert!(xml_video.contains("playQueueID=\"88\""));
         assert!(xml_video.contains("playQueueItemID=\"99\""));
         assert!(xml_video.contains("playQueueVersion=\"3\""));
@@ -2439,6 +2516,11 @@ mod tests {
         assert!(xml_video.contains("controllable=\"playPause,stop,seekTo,stepBack,stepForward,skipPrevious,skipNext,skipTo,audioStream,subtitleStream\""));
         assert!(!xml_video.contains("volume"));
         assert!(!xml_video.contains("type=\"music\""));
+
+        let mut t_no_pq = t.clone();
+        t_no_pq.pq_id.clear();
+        let xml_no_pq = format_timeline_xml(8, &t_no_pq, Some("video"), false);
+        assert!(xml_no_pq.contains("containerKey=\"/library/metadata/101\""), "{xml_no_pq}");
 
         let xml_music = format_timeline_xml(8, &t, Some("music"), false);
         assert!(xml_music.contains("type=\"music\""));
@@ -2725,7 +2807,7 @@ mod tests {
             )
             .unwrap()
             .unwrap(),
-            CompanionEndpoint::TimelineSubscribe { port: 1024 }
+            CompanionEndpoint::TimelineSubscribe { port: Some(1024) }
         );
         assert_eq!(
             decode_endpoint(
@@ -2735,7 +2817,7 @@ mod tests {
             )
             .unwrap()
             .unwrap(),
-            CompanionEndpoint::TimelineSubscribe { port: 65535 }
+            CompanionEndpoint::TimelineSubscribe { port: Some(65535) }
         );
         assert!(decode_endpoint(
             Method::Get,
@@ -2869,6 +2951,53 @@ mod tests {
                 ("wait".to_owned(), "1".to_owned()),
                 ("commandID".to_owned(), "7".to_owned()),
             ]
+        );
+    }
+
+    #[test]
+    fn parse_proxy_envelope_normalizes_pms_query_attrs_and_proxy_subscribe() {
+        let res_xml = format_resources_xml(&CompanionIdentity {
+            client_id: "tv-1".to_owned(),
+            device_name: "TV".to_owned(),
+            product: "Plyn".to_owned(),
+            version: "0.11.0".to_owned(),
+            platform: "webOS".to_owned(),
+            platform_version: "4.10.2".to_owned(),
+            http_port: 32501,
+        });
+        assert!(res_xml.contains("protocolVersion=\"3\""), "{res_xml}");
+
+        let pms_play_xml = br#"<MediaContainer><Command path="/player/playback/playMedia" commandID="42" clientIdentifier="ctrl" deviceName="Plex Web" queryKey="/library/metadata/99" queryOffset="15000" queryContainerKey="/playQueues/7?own=1" queryPlayqueueid="7" queryMachineIdentifier="m-1" queryProtocol="https" queryAddress="127-0-0-1.abc.plex.direct" queryPort="32400" queryToken="transient-tok" queryType="video" queryCommandID="9"/></MediaContainer>"#;
+        let cmds = parse_proxy_envelope(pms_play_xml).unwrap();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].command_id, 42);
+        assert_eq!(cmds[0].client_id.as_deref(), Some("ctrl"));
+        assert!(!cmds[0].params.iter().any(|(k, _)| k == "deviceName"));
+        let decoded = decode_endpoint(Method::Get, &cmds[0].path, &cmds[0].params)
+            .unwrap()
+            .unwrap();
+        let CompanionEndpoint::Playback(PlaybackWireCmd::PlayMedia(pm)) = decoded else {
+            panic!("unexpected endpoint: {decoded:?}");
+        };
+        assert_eq!(pm.rk, "99");
+        assert_eq!(pm.offset_ns, Some(15_000 * 1_000_000));
+        assert_eq!(pm.play_queue_id, Some(7));
+        assert_eq!(pm.machine_id.as_deref(), Some("m-1"));
+        let tr = pm.transient.expect("transient server spec");
+        assert_eq!(tr.machine_id, "m-1");
+        assert_eq!(tr.token, "transient-tok");
+        assert_eq!(tr.origin.authority(), "127-0-0-1.abc.plex.direct:32400");
+        assert_eq!(parse_command_id(&cmds[0].params), Some(9));
+
+        let pms_sub_xml = br#"<MediaContainer><Command path="/player/timeline/subscribe" commandID="5" clientIdentifier="ServerProxy" deviceName="Home" queryProtocol="ServerProxy"/></MediaContainer>"#;
+        let sub_cmds = parse_proxy_envelope(pms_sub_xml).unwrap();
+        assert_eq!(sub_cmds.len(), 1);
+        assert_eq!(sub_cmds[0].command_id, 5);
+        assert_eq!(
+            decode_endpoint(Method::Get, &sub_cmds[0].path, &sub_cmds[0].params)
+                .unwrap()
+                .unwrap(),
+            CompanionEndpoint::TimelineSubscribe { port: None }
         );
     }
 

@@ -920,6 +920,17 @@ pub fn state(ps: &crate::route::PlaybackSession) -> PlaybackState {
     if claim_hold::active() {
         return PlaybackState::Buffering;
     }
+    // A freshly launched Feed attempt (including reload_at / reload_transcode / queued-start
+    // launch) publishes `Stage::Loading` (and/or `ReloadSeek`) before the next frame's `pump`
+    // steps `Presented`. Derive `Connecting` here — matching URI's `unwrap_or(Connecting)` above —
+    // so neither the HUD nor external timelines observe a spurious one-frame `Idle`/`stopped` edge.
+    if ps.readout().state() == PlaybackState::Idle
+        && ps.attempt_view().backend() == Some(attempt_view::Backend::Feed)
+        && (ps.readout().raw().load.stage == Some(plx_playback_contract::feed::Stage::Loading)
+            || ps.readout().unconfirmed_seek_target().is_some())
+    {
+        return PlaybackState::Connecting;
+    }
     ps.readout().state()
 }
 

@@ -43,7 +43,7 @@ pub mod subtitles;
 /// The PMS server-sent-event notification feed: the SSE parser, the lenient `playing` models and
 /// the one-connection client. `docs/pms-api.md` §9; the data layer decides when to connect.
 pub mod notify;
-/// Outbound PMS Companion `/player/proxy/poll` and `/player/proxy/response` transport.
+/// Outbound PMS Companion `/player/proxy/poll`, `/player/proxy/response`, and `/player/proxy/timeline` transport.
 pub mod companion_proxy;
 /// The one client-side hub-title override rule (issue #12): shared by Home's whole-catalog merge
 /// (`crate::pms`) and a library's own `/hubs/sections/{id}` shelves (`crate::browse::section_hubs`)
@@ -115,7 +115,7 @@ pub mod retry;
 pub use hubs::{is_pageable_hub_key, SearchKind};
 pub use paging::PageReq;
 pub use account::companion_pubsub_url;
-pub use session::companion_pubsub_credentials;
+pub use session::{companion_device_registration_credentials, companion_pubsub_credentials};
 pub use client::ArtFetch;
 pub use client::JsonDeadlineOutcome;
 // The one percent-encoder (RFC 3986 unreserved passthrough) — see its doc.

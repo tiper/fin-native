@@ -118,7 +118,11 @@ impl LoopbackRig {
         rig.pump_until(16, 400, |o| o.bound_http_port() > 0);
         assert_eq!(rig.owner.machine.state(), State::Active);
         assert!(rig.owner.is_enabled());
-        let hello = rig.recv_announce_matching("HELLO * HTTP/1.1");
+        let hello = if rig.owner.last_gdm_suppressed {
+            String::new()
+        } else {
+            rig.recv_announce_matching("HELLO * HTTP/1.1")
+        };
         (rig, hello)
     }
 
@@ -517,6 +521,7 @@ fn suite1_gdm_discovery_hello_msearch_periodic_and_bye() {
     assert!(hello.contains(&format!("Port: {http_port}\r\n")));
     assert!(hello.contains("Product: Plyn\r\n"));
     assert!(hello.contains("Protocol: plex\r\n"));
+    assert!(hello.contains("Protocol-Version: 3\r\n"));
     assert!(hello.contains(
         "Protocol-Capabilities: timeline,playback,navigation,mirror,playqueues\r\n"
     ));
@@ -537,6 +542,7 @@ fn suite1_gdm_discovery_hello_msearch_periodic_and_bye() {
     assert!(reply.contains(&format!("Port: {http_port}\r\n")));
     assert!(reply.contains("Product: Plyn\r\n"));
     assert!(reply.contains("Protocol: plex\r\n"));
+    assert!(reply.contains("Protocol-Version: 3\r\n"));
     assert!(reply.contains(
         "Protocol-Capabilities: timeline,playback,navigation,mirror,playqueues\r\n"
     ));
@@ -1404,6 +1410,7 @@ struct MockProxyServer {
     poll_tx: std::sync::mpsc::Sender<MockProxyAction>,
     polls: Receiver<RecordedHttpRequest>,
     responses: Receiver<RecordedHttpRequest>,
+    timelines: Receiver<RecordedHttpRequest>,
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
@@ -1418,6 +1425,7 @@ impl MockProxyServer {
         let (poll_action_tx, poll_action_rx) = mpsc::channel::<MockProxyAction>();
         let (polls_tx, polls_rx) = mpsc::channel::<RecordedHttpRequest>();
         let (responses_tx, responses_rx) = mpsc::channel::<RecordedHttpRequest>();
+        let (timelines_tx, timelines_rx) = mpsc::channel::<RecordedHttpRequest>();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_w = Arc::clone(&stop);
         let poll_action_rx = Arc::new(std::sync::Mutex::new(poll_action_rx));
@@ -1430,6 +1438,7 @@ impl MockProxyServer {
                         let poll_rx = Arc::clone(&poll_action_rx);
                         let polls_tx = polls_tx.clone();
                         let responses_tx = responses_tx.clone();
+                        let timelines_tx = timelines_tx.clone();
                         let stop_c = Arc::clone(&stop_w);
                         conns.push(std::thread::spawn(move || {
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -1491,6 +1500,12 @@ impl MockProxyServer {
                                     b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                                 );
                                 let _ = stream.flush();
+                            } else if req.path.starts_with("/player/proxy/timeline") {
+                                let _ = timelines_tx.send(req);
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                                let _ = stream.flush();
                             } else {
                                 let _ = stream.write_all(
                                     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -1515,6 +1530,7 @@ impl MockProxyServer {
             poll_tx: poll_action_tx,
             polls: polls_rx,
             responses: responses_rx,
+            timelines: timelines_rx,
             stop,
             handle: Some(handle),
         }
@@ -1533,6 +1549,15 @@ impl MockProxyServer {
         let _ = self.poll_tx.send(MockProxyAction::Reply {
             status: 204,
             reason: "No Content",
+            content_type: "text/plain",
+            body: Vec::new(),
+        });
+    }
+
+    fn queue_poll_status(&self, status: u16) {
+        let _ = self.poll_tx.send(MockProxyAction::Reply {
+            status,
+            reason: "Error",
             content_type: "text/plain",
             body: Vec::new(),
         });
@@ -1563,6 +1588,12 @@ impl MockProxyServer {
             .expect("mock proxy /player/proxy/response request")
     }
 
+    fn recv_timeline(&self) -> RecordedHttpRequest {
+        self.timelines
+            .recv_timeout(Duration::from_secs(3))
+            .expect("mock proxy /player/proxy/timeline request")
+    }
+
     fn assert_no_response(&self, wait: Duration) {
         assert!(
             matches!(
@@ -1572,6 +1603,23 @@ impl MockProxyServer {
             "expected no /player/proxy/response request"
         );
     }
+}
+
+fn decode_proxy_form_field(req: &RecordedHttpRequest, field: &str) -> String {
+    assert!(
+        req.head
+            .to_ascii_lowercase()
+            .contains("content-type: application/x-www-form-urlencoded"),
+        "expected form-urlencoded content-type in head: {}",
+        req.head
+    );
+    let pairs = super::super::super::companion::wire::parse_query(&req.body)
+        .expect("valid form-urlencoded proxy body");
+    pairs
+        .into_iter()
+        .find(|(k, _)| k == field)
+        .map(|(_, v)| v)
+        .unwrap_or_else(|| panic!("missing form field {field:?} in body: {}", req.body))
 }
 
 impl Drop for MockProxyServer {
@@ -1804,14 +1852,16 @@ fn suite7_pms_proxy_poll_response_and_shared_ephemeral_skip() {
     assert!(r42.path.starts_with("/player/proxy/response?"), "{}", r42.path);
     assert!(r42.path.contains("commandID=42"), "{}", r42.path);
     assert!(
-        r42.path.contains("X-Plex-Target-Client-Identifier=ctrl-proxy"),
+        !r42.path.contains("X-Plex-Target-Client-Identifier"),
         "{}",
         r42.path
     );
-    assert!(r42.body.contains("<MediaContainer commandID=\"11\"/>"), "{}", r42.body);
+    let r42_xml = decode_proxy_form_field(&r42, "response");
+    assert!(r42_xml.contains("<MediaContainer commandID=\"11\"/>"), "{r42_xml}");
     assert!(!r42.body.starts_with("HTTP/1.1"), "{}", r42.body);
     assert!(resp_41.path.contains("commandID=41"), "{}", resp_41.path);
-    assert!(resp_41.body.contains("<MediaContainer commandID=\"11\""), "{}", resp_41.body);
+    let resp_41_xml = decode_proxy_form_field(&resp_41, "response");
+    assert!(resp_41_xml.contains("<MediaContainer commandID=\"11\""), "{resp_41_xml}");
 
     // 4. Poll 3 parks wait=1 timeline (commandID=43), playback edge wakes it with <Timeline type="video"/>,
     //    and Poll 4 delivers pause (commandID=44) -> PlaybackCommand::Pause + POST /player/proxy/response?commandID=44.
@@ -1823,8 +1873,9 @@ fn suite7_pms_proxy_poll_response_and_shared_ephemeral_skip() {
     let _ = rig.pump(16, true, true, true, Some(playing_timeline("99", 5_000)));
     let resp_43 = owned_srv.recv_response();
     assert!(resp_43.path.contains("commandID=43"), "{}", resp_43.path);
-    assert!(resp_43.body.contains("<MediaContainer commandID=\"12\""), "{}", resp_43.body);
-    assert!(resp_43.body.contains("<Timeline type=\"video\""), "{}", resp_43.body);
+    let resp_43_xml = decode_proxy_form_field(&resp_43, "response");
+    assert!(resp_43_xml.contains("<MediaContainer commandID=\"12\""), "{resp_43_xml}");
+    assert!(resp_43_xml.contains("<Timeline type=\"video\""), "{resp_43_xml}");
 
     owned_srv.queue_poll_xml(
         r#"<MediaContainer><Command commandID="44" path="/player/playback/pause" query="commandID=13" clientIdentifier="ctrl-proxy"/></MediaContainer>"#,
@@ -1847,7 +1898,8 @@ fn suite7_pms_proxy_poll_response_and_shared_ephemeral_skip() {
     assert!(saw_pause, "expected Pause from PMS proxy poll");
     let resp_44 = owned_srv.recv_response();
     assert!(resp_44.path.contains("commandID=44"), "{}", resp_44.path);
-    assert!(resp_44.body.contains("<MediaContainer commandID=\"13\"/>"), "{}", resp_44.body);
+    let resp_44_xml = decode_proxy_form_field(&resp_44, "response");
+    assert!(resp_44_xml.contains("<MediaContainer commandID=\"13\"/>"), "{resp_44_xml}");
 
     let hold_rel = owned_srv.queue_poll_hold();
     let _ = owned_srv.recv_poll();
@@ -1901,15 +1953,14 @@ fn suite8_pms_proxy_origin_pinned_across_server_switch() {
     let _ = rig.pump(16, true, true, true, Some(playing_timeline("55", 1_000)));
     let reply_a_71 = srv_a.recv_response();
     assert!(reply_a_71.path.contains("commandID=71"), "{}", reply_a_71.path);
+    let reply_a_71_xml = decode_proxy_form_field(&reply_a_71, "response");
     assert!(
-        reply_a_71.body.contains("<Timeline type=\"video\""),
-        "{}",
-        reply_a_71.body
+        reply_a_71_xml.contains("<Timeline type=\"video\""),
+        "{reply_a_71_xml}"
     );
     assert!(
-        !reply_a_71.body.contains("disconnected=\"1\""),
-        "{}",
-        reply_a_71.body
+        !reply_a_71_xml.contains("disconnected=\"1\""),
+        "{reply_a_71_xml}"
     );
     srv_b.assert_no_response(Duration::from_millis(80));
 
@@ -1938,10 +1989,12 @@ fn suite8_pms_proxy_origin_pinned_across_server_switch() {
     assert!(!off_out.active);
     let reply_b = srv_b.recv_response();
     assert!(reply_b.path.contains("commandID=72"), "{}", reply_b.path);
-    assert!(reply_b.body.contains("disconnected=\"1\""), "{}", reply_b.body);
+    let reply_b_xml = decode_proxy_form_field(&reply_b, "response");
+    assert!(reply_b_xml.contains("disconnected=\"1\""), "{reply_b_xml}");
     let reply_a = srv_a.recv_response();
     assert!(reply_a.path.contains("commandID=73"), "{}", reply_a.path);
-    assert!(reply_a.body.contains("disconnected=\"1\""), "{}", reply_a.body);
+    let reply_a_xml = decode_proxy_form_field(&reply_a, "response");
+    assert!(reply_a_xml.contains("disconnected=\"1\""), "{reply_a_xml}");
 
     assert!(rig.owner.join_remote_for_test(Duration::from_secs(2)));
     let _ = hold_a2.send(());
@@ -2125,7 +2178,8 @@ fn suite10_remote_control_off_sends_proxy_disconnected_and_wakes_pubsub_immediat
 
     let disc = owned_srv.recv_response();
     assert!(disc.path.contains("commandID=91"), "{}", disc.path);
-    assert!(disc.body.contains("disconnected=\"1\""), "{}", disc.body);
+    let disc_xml = decode_proxy_form_field(&disc, "response");
+    assert!(disc_xml.contains("disconnected=\"1\""), "{disc_xml}");
 
     assert!(rig.owner.join_remote_for_test(Duration::from_secs(2)));
     let _ = hold_poll.send(());
@@ -2503,7 +2557,8 @@ fn suite13_proxy_reply_queue_retains_disconnect_when_inflight_saturated() {
     assert!(rig.owner.pending_proxy_replies.is_empty());
     let disc = owned_srv.recv_response();
     assert!(disc.path.contains("commandID=999"), "{}", disc.path);
-    assert!(disc.body.contains("disconnected=\"1\""), "{}", disc.body);
+    let disc_xml = decode_proxy_form_field(&disc, "response");
+    assert!(disc_xml.contains("disconnected=\"1\""), "{disc_xml}");
     drop(inflight_guards);
 
     assert!(rig.owner.join_remote_for_test(Duration::from_secs(2)));
@@ -2681,7 +2736,6 @@ fn suite16_try_spawn_proxy_reply_refusal_preserves_pending_and_releases_slot() {
         origin_sid: sid,
         origin_grant_epoch: client.grant_epoch(),
         proxy_cmd_id: "cmd-refuse-16".to_owned(),
-        target_client_id: Some("ctrl-16".to_owned()),
         reply: super::HttpResponse {
             status: 200,
             reason: "OK",
@@ -3234,7 +3288,8 @@ fn suite20_shutdown_drains_more_than_eight_disconnect_replies() {
     let mut seen_ids = Vec::new();
     for _ in 0..count {
         let resp = owned_srv.recv_response();
-        assert!(resp.body.contains("disconnected=\"1\""), "{}", resp.body);
+        let resp_xml = decode_proxy_form_field(&resp, "response");
+        assert!(resp_xml.contains("disconnected=\"1\""), "{resp_xml}");
         seen_ids.push(resp.path);
     }
     for i in 0..count {
@@ -4227,6 +4282,381 @@ fn suite26_reply_worker_recovers_on_same_grant_server_repoint_in_pre_send_hook()
     let off_out = rig.pump(16, false, true, true, None);
     assert!(!off_out.active);
     let _ = hold_poll.send(());
+    assert!(rig.owner.join_remote_for_test(Duration::from_secs(2)));
+    drop(rig.owner);
+    plx_plex::plex::reset_servers_for_test();
+}
+
+#[test]
+fn suite27_pms_query_attrs_and_proxy_timeline_push() {
+    let _serial = plx_base::testlock::serial();
+    plx_plex::plex::reset_servers_for_test();
+
+    let owned_srv = MockProxyServer::start();
+    let owned_sid = plx_plex::plex::register_for_test(
+        "m-owned-27",
+        "127.0.0.1",
+        i32::from(owned_srv.port),
+        "tok-27",
+        "cid-27",
+    );
+    plx_plex::plex::describe_server(
+        owned_sid,
+        "Home 27",
+        "home-27",
+        plx_plex::plex::GrantEvidence::ours(),
+    );
+    plx_plex::plex::client_for(owned_sid)
+        .unwrap()
+        .set_link(plx_plex::plex::probe::Location::Local);
+    plx_plex::plex::set_current(owned_sid);
+
+    let (mut rig, hello) = LoopbackRig::start_with_remote("tv-27", "Living Room TV", None);
+    assert!(
+        hello.is_empty(),
+        "GDM HELLO must be suppressed when owned local PMS is already present: {hello:?}"
+    );
+    assert!(rig.owner.last_gdm_suppressed);
+
+    // 1. PMS sends port-less /player/timeline/subscribe (queryProtocol="ServerProxy")
+    owned_srv.queue_poll_xml(
+        r#"<MediaContainer><Command commandID="50" path="/player/timeline/subscribe" clientIdentifier="ServerProxy" deviceName="Home 27" queryProtocol="ServerProxy"/></MediaContainer>"#,
+    );
+    let _ = owned_srv.recv_poll();
+    let mut r50 = None;
+    for _ in 0..200 {
+        let _ = rig.pump(16, true, true, true, None);
+        if let Ok(req) = owned_srv.responses.try_recv() {
+            r50 = Some(req);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let r50 = r50.expect("expected /player/proxy/response for subscribe");
+    assert!(r50.path.contains("commandID=50"), "{}", r50.path);
+    assert!(decode_proxy_form_field(&r50, "response").contains("commandID=\"50\""));
+
+    let tl0 = owned_srv.recv_timeline();
+    assert!(tl0.path.starts_with("/player/proxy/timeline?commandID=50"), "{}", tl0.path);
+    let tl0_xml = decode_proxy_form_field(&tl0, "timeline");
+    assert!(tl0_xml.contains("commandID=\"50\""), "{tl0_xml}");
+
+    // 2. PMS delivers playMedia using real query* attributes + deviceName + queryCommandID=80 (> sub 50).
+    owned_srv.queue_poll_xml(
+        r#"<MediaContainer><Command commandID="51" path="/player/playback/playMedia" clientIdentifier="ctrl-web" deviceName="Plex Web" queryKey="/library/metadata/99" queryOffset="12000" queryContainerKey="/playQueues/7?own=1" queryPlayqueueid="7" queryMachineIdentifier="m-owned-27" queryType="video" queryCommandID="80"/></MediaContainer>"#,
+    );
+    let _ = owned_srv.recv_poll();
+
+    let mut saw_pm = None;
+    for _ in 0..200 {
+        let out = rig.pump(16, true, true, true, None);
+        for fx in out.effects {
+            if let CompanionEffect::PlayMedia(pm) = fx {
+                saw_pm = Some(pm);
+            }
+        }
+        if saw_pm.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let pm = saw_pm.expect("expected PlayMedia from query* PMS attributes");
+    assert_eq!(pm.rk, "99");
+    assert_eq!(pm.offset_ns, Some(12_000 * 1_000_000));
+    assert_eq!(pm.play_queue_id, Some(7));
+    assert_eq!(pm.machine_id.as_deref(), Some("m-owned-27"));
+
+    let r51 = owned_srv.recv_response();
+    assert!(r51.path.contains("commandID=51"), "{}", r51.path);
+    assert!(decode_proxy_form_field(&r51, "response").contains("commandID=\"80\""));
+
+    // PlayMedia must NOT synchronously push a stale state="stopped" timeline.
+    std::thread::sleep(Duration::from_millis(30));
+    let _ = rig.pump(16, true, true, true, None);
+    assert!(
+        owned_srv.timelines.try_recv().is_err(),
+        "PlayMedia must not emit premature state=stopped /player/proxy/timeline"
+    );
+
+    // 3. Playback readout edge pushes /player/proxy/timeline?commandID=51 with full active attributes and no Expect: 100-continue.
+    let mut play_tl = playing_timeline("99", 5_000);
+    play_tl.pq_id = "7".to_owned();
+    let _ = rig.pump(16, true, true, true, Some(play_tl.clone()));
+    let mut tl_play = None;
+    for _ in 0..200 {
+        if let Ok(req) = owned_srv.timelines.try_recv() {
+            tl_play = Some(req);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        let _ = rig.pump(16, true, true, true, None);
+    }
+    let tl_play = tl_play.expect("expected playing /player/proxy/timeline");
+    assert!(tl_play.path.starts_with("/player/proxy/timeline?commandID=51"), "{}", tl_play.path);
+    assert!(
+        !tl_play.head.to_ascii_lowercase().contains("expect: 100-continue"),
+        "proxy timeline POST must suppress Expect: 100-continue: {}",
+        tl_play.head
+    );
+    let tl_play_xml = decode_proxy_form_field(&tl_play, "timeline");
+    assert!(tl_play_xml.contains("commandID=\"51\""), "{tl_play_xml}");
+    assert!(tl_play_xml.contains("ratingKey=\"99\""), "{tl_play_xml}");
+    assert!(tl_play_xml.contains("state=\"playing\""), "{tl_play_xml}");
+    assert!(tl_play_xml.contains("containerKey=\"/playQueues/7\""), "{tl_play_xml}");
+    assert!(
+        tl_play_xml.contains("providerIdentifier=\"com.plexapp.plugins.library\""),
+        "{tl_play_xml}"
+    );
+    assert!(tl_play_xml.contains("itemType=\"video\""), "{tl_play_xml}");
+    assert!(tl_play_xml.contains("mediaIndex=\"0\""), "{tl_play_xml}");
+    assert!(tl_play_xml.contains("partIndex=\"0\""), "{tl_play_xml}");
+
+    // 4. Pause while Playing advances commandID=52 without emitting a stale playing push,
+    //    then Paused readout pushes /player/proxy/timeline?commandID=52.
+    owned_srv.queue_poll_xml(
+        r#"<MediaContainer><Command commandID="52" path="/player/playback/pause" clientIdentifier="ctrl-web" queryCommandID="81"/></MediaContainer>"#,
+    );
+    let _ = owned_srv.recv_poll();
+
+    let mut saw_pause = false;
+    for _ in 0..200 {
+        let out = rig.pump(16, true, true, true, None);
+        if out
+            .effects
+            .iter()
+            .any(|fx| matches!(fx, CompanionEffect::Playback(PlaybackCommand::Pause)))
+        {
+            saw_pause = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(saw_pause, "expected PlaybackCommand::Pause from proxy");
+    let r52 = owned_srv.recv_response();
+    assert!(r52.path.contains("commandID=52"), "{}", r52.path);
+    assert!(decode_proxy_form_field(&r52, "response").contains("commandID=\"81\""));
+
+    std::thread::sleep(Duration::from_millis(30));
+    let _ = rig.pump(16, true, true, true, None);
+    assert!(
+        owned_srv.timelines.try_recv().is_err(),
+        "Pause while Playing must not emit premature state=playing /player/proxy/timeline"
+    );
+
+    play_tl.state = TimelinePlaybackState::Paused;
+    let _ = rig.pump(16, true, true, true, Some(play_tl));
+    let mut tl_paused = None;
+    for _ in 0..200 {
+        if let Ok(req) = owned_srv.timelines.try_recv() {
+            tl_paused = Some(req);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        let _ = rig.pump(16, true, true, true, None);
+    }
+    let tl_paused = tl_paused.expect("expected paused /player/proxy/timeline");
+    assert!(
+        tl_paused.path.starts_with("/player/proxy/timeline?commandID=52"),
+        "{}",
+        tl_paused.path
+    );
+    let tl_paused_xml = decode_proxy_form_field(&tl_paused, "timeline");
+    assert!(tl_paused_xml.contains("commandID=\"52\""), "{tl_paused_xml}");
+    assert!(tl_paused_xml.contains("state=\"paused\""), "{tl_paused_xml}");
+
+    // 5. SkipTo while Paused advances commandID=53 without emitting a stale rk=99 push,
+    //    reply omits X-Plex-Target-Client-Identifier, and PlayerReadout pushes rk=100 with PlayQueue attrs.
+    owned_srv.queue_poll_xml(
+        r#"<MediaContainer><Command commandID="53" path="/player/playback/skipTo" clientIdentifier="ctrl-web" queryCommandID="82" queryPlayQueueItemID="28841" queryKey="/library/metadata/100"/></MediaContainer>"#,
+    );
+    let _ = owned_srv.recv_poll();
+    let hold = owned_srv.queue_poll_hold();
+
+    let mut saw_skip_to = false;
+    for _ in 0..200 {
+        let out = rig.pump(16, true, true, true, None);
+        if out.effects.iter().any(|fx| {
+            matches!(
+                fx,
+                CompanionEffect::Playback(PlaybackCommand::SkipTo {
+                    play_queue_item_id: Some(28841),
+                    ..
+                })
+            )
+        }) {
+            saw_skip_to = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(saw_skip_to, "expected PlaybackCommand::SkipTo from proxy");
+    let r53 = owned_srv.recv_response();
+    assert!(r53.path.contains("commandID=53"), "{}", r53.path);
+    assert!(
+        !r53.path.contains("X-Plex-Target-Client-Identifier"),
+        "{}",
+        r53.path
+    );
+    assert!(decode_proxy_form_field(&r53, "response").contains("commandID=\"82\""));
+
+    std::thread::sleep(Duration::from_millis(30));
+    let _ = rig.pump(16, true, true, true, None);
+    assert!(
+        owned_srv.timelines.try_recv().is_err(),
+        "SkipTo while active must not emit premature rk=99 /player/proxy/timeline"
+    );
+
+    let mut next_tl = TimelineState::stopped();
+    next_tl.state = TimelinePlaybackState::Buffering;
+    next_tl.continuing = true;
+    next_tl.rk = "100".to_owned();
+    next_tl.key = "/library/metadata/100".to_owned();
+    next_tl.pq_id = "7".to_owned();
+    next_tl.pq_item_id = "28841".to_owned();
+    next_tl.pq_version = 1;
+    let _ = rig.pump(16, true, true, true, Some(next_tl));
+    let mut tl_skip = None;
+    for _ in 0..200 {
+        if let Ok(req) = owned_srv.timelines.try_recv() {
+            tl_skip = Some(req);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        let _ = rig.pump(16, true, true, true, None);
+    }
+    let tl_skip = tl_skip.expect("expected buffering /player/proxy/timeline after SkipTo");
+    assert!(
+        tl_skip.path.starts_with("/player/proxy/timeline?commandID=53"),
+        "{}",
+        tl_skip.path
+    );
+    let tl_skip_xml = decode_proxy_form_field(&tl_skip, "timeline");
+    assert!(tl_skip_xml.contains("commandID=\"53\""), "{tl_skip_xml}");
+    assert!(tl_skip_xml.contains("ratingKey=\"100\""), "{tl_skip_xml}");
+    assert!(
+        tl_skip_xml.contains("containerKey=\"/playQueues/7\""),
+        "{tl_skip_xml}"
+    );
+    assert!(tl_skip_xml.contains("playQueueID=\"7\""), "{tl_skip_xml}");
+    assert!(
+        tl_skip_xml.contains("playQueueItemID=\"28841\""),
+        "{tl_skip_xml}"
+    );
+    assert!(
+        tl_skip_xml.contains("playQueueVersion=\"1\""),
+        "{tl_skip_xml}"
+    );
+    assert!(tl_skip_xml.contains("continuing=\"1\""), "{tl_skip_xml}");
+
+    // 6. Shutdown pushes disconnected="1" on /player/proxy/timeline?commandID=53 and waits for it cleanly.
+    let _ = hold.send(());
+    rig.tick = rig.tick.wrapping_add(16);
+    rig.owner.shutdown(rig.tick);
+    let tl_disc = owned_srv.recv_timeline();
+    assert!(tl_disc.path.starts_with("/player/proxy/timeline?commandID=53"), "{}", tl_disc.path);
+    let tl_disc_xml = decode_proxy_form_field(&tl_disc, "timeline");
+    assert!(tl_disc_xml.contains("disconnected=\"1\""), "{tl_disc_xml}");
+
+    assert!(rig.owner.join_remote_for_test(Duration::from_secs(2)));
+    drop(rig.owner);
+    plx_plex::plex::reset_servers_for_test();
+}
+
+#[test]
+fn suite28_gdm_suppression_follows_owned_proxy_health() {
+    let _serial = plx_base::testlock::serial();
+    plx_plex::plex::reset_servers_for_test();
+
+    // 1. Boot with NO owned server -> GDM HELLO emitted & M-SEARCH answered (Protocol-Version: 3).
+    let (mut rig, hello0) = LoopbackRig::start_with_remote("tv-gdm-28", "GDM Toggle TV", None);
+    assert!(hello0.starts_with("HELLO * HTTP/1.1\r\n"), "{hello0:?}");
+    assert!(hello0.contains("Protocol-Version: 3\r\n"), "{hello0}");
+
+    let client_udp = UdpSocket::bind("127.0.0.1:0").expect("bind msearch client");
+    client_udp
+        .set_read_timeout(Some(Duration::from_millis(40)))
+        .expect("set timeout");
+    client_udp
+        .send_to(
+            b"M-SEARCH * HTTP/1.1\r\nHost: 239.0.0.250:32412\r\n\r\n",
+            SocketAddr::from(([127, 0, 0, 1], rig.disc_port)),
+        )
+        .expect("send m-search");
+    let reply0 = rig.recv_udp_matching(&client_udp, "HTTP/1.1 200 OK");
+    assert!(reply0.contains("Protocol-Version: 3\r\n"), "{reply0}");
+
+    // 2. Register owned local PMS -> proxy starts -> GDM BYE sent & M-SEARCH suppressed.
+    let owned_srv = MockProxyServer::start();
+    let hold1 = owned_srv.queue_poll_hold();
+    let owned_sid = plx_plex::plex::register_for_test(
+        "m-owned-28",
+        "127.0.0.1",
+        i32::from(owned_srv.port),
+        "tok-28",
+        "cid-28",
+    );
+    plx_plex::plex::describe_server(
+        owned_sid,
+        "Home 28",
+        "home-28",
+        plx_plex::plex::GrantEvidence::ours(),
+    );
+    plx_plex::plex::client_for(owned_sid)
+        .unwrap()
+        .set_link(plx_plex::plex::probe::Location::Local);
+    plx_plex::plex::set_current(owned_sid);
+
+    let bye1 = rig.recv_announce_matching("BYE * HTTP/1.1");
+    let _ = owned_srv.recv_poll();
+    assert!(bye1.contains("Resource-Identifier: tv-gdm-28\r\n"), "{bye1}");
+    assert!(rig.owner.last_gdm_suppressed);
+
+    client_udp
+        .send_to(
+            b"M-SEARCH * HTTP/1.1\r\nHost: 239.0.0.250:32412\r\n\r\n",
+            SocketAddr::from(([127, 0, 0, 1], rig.disc_port)),
+        )
+        .expect("send suppressed m-search");
+    for _ in 0..8 {
+        let _ = rig.pump(16, true, true, true, None);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut buf = [0u8; 4096];
+    assert!(
+        client_udp.recv_from(&mut buf).is_err(),
+        "suppressed GDM must ignore M-SEARCH"
+    );
+
+    // 3. Proxy poll error (500) -> GDM HELLO resumes and M-SEARCH works again.
+    owned_srv.queue_poll_status(500);
+    let _ = hold1.send(());
+    let _ = owned_srv.recv_poll();
+    let hello_resumed = rig.recv_announce_matching("HELLO * HTTP/1.1");
+    assert!(hello_resumed.contains("Resource-Identifier: tv-gdm-28\r\n"));
+    assert!(!rig.owner.last_gdm_suppressed);
+
+    client_udp
+        .send_to(
+            b"M-SEARCH * HTTP/1.1\r\nHost: 239.0.0.250:32412\r\n\r\n",
+            SocketAddr::from(([127, 0, 0, 1], rig.disc_port)),
+        )
+        .expect("send resumed m-search");
+    let reply1 = rig.recv_udp_matching(&client_udp, "HTTP/1.1 200 OK");
+    assert!(reply1.contains("Resource-Identifier: tv-gdm-28\r\n"));
+
+    // 4. Proxy poll recovers (204) -> GDM BYE sent again.
+    owned_srv.queue_poll_204();
+    let hold2 = owned_srv.queue_poll_hold();
+    let _ = owned_srv.recv_poll();
+    let bye2 = rig.recv_announce_matching("BYE * HTTP/1.1");
+    assert!(bye2.contains("Resource-Identifier: tv-gdm-28\r\n"));
+    assert!(rig.owner.last_gdm_suppressed);
+
+    let _ = hold2.send(());
+    rig.tick = rig.tick.wrapping_add(16);
+    rig.owner.shutdown(rig.tick);
+    assert_eq!(rig.owner.machine.state(), State::Disabled);
+    assert!(!rig.owner.is_enabled());
     assert!(rig.owner.join_remote_for_test(Duration::from_secs(2)));
     drop(rig.owner);
     plx_plex::plex::reset_servers_for_test();

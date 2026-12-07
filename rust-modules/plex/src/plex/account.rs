@@ -504,8 +504,8 @@ impl AccountClient {
     ///   PMS has been told this since issue #22, and plex.tv had not been, so an account's list
     ///   said "webOS" with no version while `/status/sessions` said "webOS 6.5.2".
     /// * **`X-Plex-Device-Vendor`** — `LG`. Not a choice this app makes; see [`identity::VENDOR`].
-    /// * **`X-Plex-Provides`** — `player,pubsub-player` when Remote Control is enabled (default),
-    ///   or `player` when disabled (`identity::provides`). plex.tv reports this field back per
+    /// * **`X-Plex-Provides`** — `client,player,pubsub-player` when Remote Control is enabled (default),
+    ///   or `client` when disabled (`identity::provides`). plex.tv reports this field back per
     ///   device in `/api/v2/resources` (it is what `Resource::is_server` reads on the way in), so a
     ///   client that never sends it is asking to be classified by absence.
     ///
@@ -768,6 +768,63 @@ impl AccountClient {
         let url = switch_user_url(&base, uuid, pin);
         switch_response(&url, self.post_raw(&url))
             .expect("uncapped account request cannot report a local body limit")
+    }
+
+    fn build_companion_device_request(
+        &self,
+        base: &str,
+        provides: &str,
+        proxied_by: Option<&str>,
+    ) -> Option<(String, Vec<String>, String)> {
+        if self.client_id.is_empty() || self.token.as_deref().is_none_or(str::is_empty) {
+            return None;
+        }
+        let provides = provides.trim();
+        if provides.is_empty()
+            || provides
+                .bytes()
+                .any(|b| b == b'\r' || b == b'\n' || b.is_ascii_control())
+        {
+            return None;
+        }
+        let trimmed_base = base.trim_end_matches('/');
+        if trimmed_base == PLEX_TV
+            && plx_base::devtrig::read("token").is_some_and(|t| !t.is_empty())
+        {
+            return None;
+        }
+        let url = format!("{trimmed_base}/devices/{}", super::urlenc_str(&self.client_id));
+        let mut headers = self.headers_for(&url)?;
+        headers.retain(|h| !h.to_ascii_lowercase().starts_with("x-plex-provides:"));
+        headers.push(format!("X-Plex-Provides: {provides}"));
+        headers.push("Content-Type: application/x-www-form-urlencoded".to_owned());
+        let body = match proxied_by.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(mid) => format!("_method=PUT&proxiedBy={}", super::urlenc_str(mid)),
+            None => "_method=PUT".to_owned(),
+        };
+        Some((url, headers, body))
+    }
+
+    /// `POST https://plex.tv/devices/{clientId}` (`_method=PUT&proxiedBy=...`) matching official
+    /// `tv-v2-webos` Companion proxy device registration and unregistration.
+    pub fn update_companion_device(&self, provides: &str, proxied_by: Option<&str>) -> bool {
+        let Some((url, headers, body)) =
+            self.build_companion_device_request(plex_tv(), provides, proxied_by)
+        else {
+            return false;
+        };
+        let response = plx_net::net::request_evidence(
+            &url,
+            &headers,
+            "POST",
+            Some(body.as_bytes()),
+            plx_net::net::API,
+            false,
+            None,
+            None,
+        );
+        note_response_contact(&url, &response);
+        response.is_ok_and(|r| (200..300).contains(&r.status))
     }
 }
 
@@ -2536,11 +2593,11 @@ mod companion_pubsub_tests {
 
         let _on = super::super::identity::ProvidesGuard::set(true);
         let h_on = client.headers_for(&format!("{PLEX_TV}/api/v2/resources")).unwrap();
-        assert!(h_on.iter().any(|h| h == "X-Plex-Provides: player,pubsub-player"), "{h_on:?}");
+        assert!(h_on.iter().any(|h| h == "X-Plex-Provides: client,player,pubsub-player"), "{h_on:?}");
 
         let _off = super::super::identity::ProvidesGuard::set(false);
         let h_off = client.headers_for(&format!("{PLEX_TV}/api/v2/resources")).unwrap();
-        assert!(h_off.iter().any(|h| h == "X-Plex-Provides: player"), "{h_off:?}");
+        assert!(h_off.iter().any(|h| h == "X-Plex-Provides: client"), "{h_off:?}");
         assert!(!h_off.iter().any(|h| h.contains("pubsub-player")), "{h_off:?}");
     }
 
@@ -2624,6 +2681,90 @@ mod companion_pubsub_tests {
                 companion_pubsub_url(7, "cid-1", "real-secret"),
                 Some("ws://127.0.0.1:43210/sub/websockets/7/cid-1?X-Plex-Token=mock-account-token".to_owned()),
                 "loopback pubsub must substitute mock-account-token instead of real credential"
+            );
+        });
+    }
+
+    #[test]
+    fn companion_device_registration_builds_register_unregister_and_respects_dev_token() {
+        let client = AccountClient::new("cid-reg/1", Some("acct-secret"));
+
+        let (reg_url, reg_hdrs, reg_body) = client
+            .build_companion_device_request(
+                PLEX_TV,
+                super::super::identity::PROVIDES_PUBSUB,
+                Some("srv=1"),
+            )
+            .expect("register request");
+        assert_eq!(reg_url, "https://plex.tv/devices/cid-reg%2F1");
+        assert_eq!(reg_body, "_method=PUT&proxiedBy=srv%3D1");
+        assert!(
+            reg_hdrs
+                .iter()
+                .any(|h| h == "X-Plex-Provides: client,player,pubsub-player"),
+            "{reg_hdrs:?}"
+        );
+        assert_eq!(
+            reg_hdrs
+                .iter()
+                .filter(|h| h.to_ascii_lowercase().starts_with("x-plex-provides:"))
+                .count(),
+            1,
+            "{reg_hdrs:?}"
+        );
+        assert!(
+            reg_hdrs
+                .iter()
+                .any(|h| h == "Content-Type: application/x-www-form-urlencoded"),
+            "{reg_hdrs:?}"
+        );
+        assert!(
+            reg_hdrs.iter().any(|h| h == "X-Plex-Token: acct-secret"),
+            "{reg_hdrs:?}"
+        );
+
+        let (unreg_url, unreg_hdrs, unreg_body) = client
+            .build_companion_device_request(PLEX_TV, super::super::identity::PROVIDES, None)
+            .expect("unregister request");
+        assert_eq!(unreg_url, "https://plex.tv/devices/cid-reg%2F1");
+        assert_eq!(unreg_body, "_method=PUT");
+        assert!(
+            unreg_hdrs.iter().any(|h| h == "X-Plex-Provides: client"),
+            "{unreg_hdrs:?}"
+        );
+
+        let unreg_blank = client
+            .build_companion_device_request(PLEX_TV, super::super::identity::PROVIDES, Some("   "))
+            .expect("blank proxiedBy normalizes to unregister");
+        assert_eq!(unreg_blank.2, "_method=PUT");
+
+        let no_token = AccountClient::new("cid-reg", None);
+        assert!(no_token
+            .build_companion_device_request(PLEX_TV, super::super::identity::PROVIDES_PUBSUB, Some("m-1"))
+            .is_none());
+
+        #[cfg(feature = "devtriggers")]
+        plx_base::devtrig::with_private_triggers(|| {
+            let _tok = plx_base::devtrig::write_test_file("token", "guest-server-token");
+            assert!(
+                client
+                    .build_companion_device_request(
+                        PLEX_TV,
+                        super::super::identity::PROVIDES_PUBSUB,
+                        Some("m-1"),
+                    )
+                    .is_none(),
+                "--guest --mock must suppress device registration to real plex.tv"
+            );
+            assert!(
+                client
+                    .build_companion_device_request(
+                        "http://127.0.0.1:41999",
+                        super::super::identity::PROVIDES_PUBSUB,
+                        Some("m-1"),
+                    )
+                    .is_some(),
+                "mock plex.tv stand-in stays allowed even when token trigger is set"
             );
         });
     }

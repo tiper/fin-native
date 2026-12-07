@@ -8,6 +8,17 @@ use std::time::Duration;
 /// (see [`QueueContinuation::refreshed`]): a stop on a slow server must not hold a start hostage.
 const STOP_WAIT: Duration = Duration::from_millis(1500);
 
+/// Queue coordinates for the target item while a queue-item switch (`skipTo`, Next/Prev, Up Next)
+/// resolves, before `apply_plan` installs the refreshed window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PendingQueueIdentity {
+    pub id: String,
+    pub item_id: String,
+    pub version: i64,
+    pub has_prev: bool,
+    pub has_next: bool,
+}
+
 /// An owned continuation of the server's existing queue, captured before request_play retires
 /// the outgoing state. Shared across resolve snapshots without copying a show's rows per frame.
 #[derive(Clone)]
@@ -114,6 +125,16 @@ impl QueueContinuation {
                 .and_then(super::plan::up_next_of),
             rows: self.rows.as_ref().clone(),
             machine_id: String::new(),
+        }
+    }
+
+    pub(super) fn pending_identity(&self) -> PendingQueueIdentity {
+        PendingQueueIdentity {
+            id: self.id.clone(),
+            item_id: self.rows[self.selected].item_id.to_string(),
+            version: self.version,
+            has_prev: self.selected > 0,
+            has_next: self.selected + 1 < self.rows.len(),
         }
     }
 }

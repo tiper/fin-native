@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, SocketAddrV6, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -43,6 +43,38 @@ const PUBSUB_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const PUBSUB_IDLE_TIMEOUT: Duration = Duration::from_secs(65);
 const PUBSUB_BACKOFF_BASE_MS: u64 = 1_000;
 const PUBSUB_BACKOFF_CEIL_MS: u64 = 30_000;
+const DEVICE_REG_RETRY_MS: u64 = 60_000;
+const REG_IDLE: u32 = 0;
+const REG_OK_ACTIVE: u32 = 1;
+const REG_OK_CLEARED: u32 = 2;
+const REG_FAILED: u32 = 3;
+const REG_GEN_MASK: u32 = 0x3FFF_FFFF;
+
+fn next_reg_gen(gen: u32) -> u32 {
+    let next = gen.wrapping_add(1) & REG_GEN_MASK;
+    if next == 0 {
+        1
+    } else {
+        next
+    }
+}
+
+fn pack_reg_outcome(gen: u32, code: u32) -> u32 {
+    ((gen & REG_GEN_MASK) << 2) | (code & 0b11)
+}
+
+fn unpack_reg_outcome(raw: u32) -> (u32, u32) {
+    (raw >> 2, raw & 0b11)
+}
+
+fn token_fingerprint(token: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in token.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
 
 #[derive(Default)]
 struct Monotonic {
@@ -181,8 +213,17 @@ struct PendingProxyReply {
     origin_sid: plx_plex::plex::ServerId,
     origin_grant_epoch: u32,
     proxy_cmd_id: String,
-    target_client_id: Option<String>,
     reply: HttpResponse,
+    cancel: Arc<AtomicBool>,
+}
+
+struct PendingProxyTimeline {
+    origin_sid: plx_plex::plex::ServerId,
+    origin_epoch: u64,
+    origin_grant_epoch: u32,
+    is_disconnect: bool,
+    command_id: i64,
+    xml: String,
     cancel: Arc<AtomicBool>,
 }
 
@@ -208,6 +249,18 @@ pub(crate) struct CompanionOwner {
     disconnect_slot_signal: Arc<(Mutex<()>, Condvar)>,
     pending_sub_timelines: Vec<PendingSubTimeline>,
     pending_proxy_replies: VecDeque<PendingProxyReply>,
+    proxy_timeline_inflight: Arc<AtomicBool>,
+    pending_proxy_timeline: Option<PendingProxyTimeline>,
+    last_logged_proxy_tl: Option<(bool, i64, &'static str)>,
+    last_gdm_suppressed: bool,
+    device_reg_inflight: Arc<AtomicBool>,
+    device_reg_outcome: Arc<AtomicU32>,
+    device_reg_gen: u32,
+    device_reg_retry_at_ms: Option<u64>,
+    plextv_proxy_registered: bool,
+    pending_device_reg: Option<(u32, String, String, String, Option<String>)>,
+    last_sent_device_reg: Option<(String, u64, String, Option<String>)>,
+    last_dev_reg_creds: Option<(String, String)>,
     last_server_roster_gen: Option<u32>,
     last_server_facts_gen: Option<u32>,
     last_current_server: Option<plx_plex::plex::ServerId>,
@@ -263,6 +316,18 @@ impl CompanionOwner {
             disconnect_slot_signal: Arc::new((Mutex::new(()), Condvar::new())),
             pending_sub_timelines: Vec::new(),
             pending_proxy_replies: VecDeque::new(),
+            proxy_timeline_inflight: Arc::new(AtomicBool::new(false)),
+            pending_proxy_timeline: None,
+            last_logged_proxy_tl: None,
+            last_gdm_suppressed: false,
+            device_reg_inflight: Arc::new(AtomicBool::new(false)),
+            device_reg_outcome: Arc::new(AtomicU32::new(0)),
+            device_reg_gen: 0,
+            device_reg_retry_at_ms: None,
+            plextv_proxy_registered: false,
+            pending_device_reg: None,
+            last_sent_device_reg: None,
+            last_dev_reg_creds: None,
             last_server_roster_gen: None,
             last_server_facts_gen: None,
             last_current_server: None,
@@ -346,6 +411,7 @@ impl CompanionOwner {
         }
         app_effects.extend(self.execute_io_effects(&mut fx));
         self.drain_pending_proxy_replies();
+        self.drain_pending_proxy_timeline();
 
         let mut remote_drained = 0usize;
         while remote_drained < MAX_COMPANION_REMOTE_DRAIN_PER_PUMP {
@@ -390,6 +456,8 @@ impl CompanionOwner {
         app_effects.extend(self.execute_io_effects(&mut fx));
         self.drain_pending_sub_timelines();
         self.drain_pending_proxy_replies();
+        self.drain_pending_proxy_timeline();
+        self.drain_pending_device_reg();
 
         let pq_update = self.drain_pq_update();
 
@@ -447,6 +515,10 @@ impl CompanionOwner {
                     && plx_plex::plex::client_for(source_sid)
                         .is_some_and(|c| c.has_token() && c.grant_epoch() == poll_grant_epoch);
                 if grant_ok {
+                    plx_base::eventlog::log(&format!(
+                        "companion: proxy envelope bytes={}",
+                        xml_bytes.len()
+                    ));
                     self.machine.step_into(
                         CompanionEvent::ProxyEnvelope {
                             now_ms,
@@ -497,10 +569,10 @@ impl CompanionOwner {
                 live.rejoin_multicast();
             }
         }
-        if self.machine.is_enabled() {
-            self.sync_remote_workers();
-        }
+        self.sync_remote_workers();
         self.drain_pending_proxy_replies();
+        self.drain_pending_proxy_timeline();
+        self.drain_pending_device_reg();
         !self.machine.is_enabled()
     }
 
@@ -611,20 +683,34 @@ impl CompanionOwner {
         self.pending_pq_refresh = None;
         self.pending_sub_timelines.clear();
         let mut fx = self.machine.step(CompanionEvent::Shutdown { now_ms });
+        self.last_logged_proxy_tl = None;
+        self.last_gdm_suppressed = false;
         let _ = self.execute_io_effects(&mut fx);
+        self.sync_device_registration(now_ms, false, None, false);
+        self.drain_pending_device_reg();
 
         let mut timeout_slices: u32 = 10;
         let mut wakeup_budget = self.pending_proxy_replies.len().saturating_add(16);
         while timeout_slices > 0 && wakeup_budget > 0 {
             self.drain_pending_proxy_replies();
-            let has_pending_disc = self.pending_proxy_replies.iter().any(|r| r.is_disconnect);
-            let inflight = self.disconnect_reply_inflight.load(Ordering::Acquire);
+            self.drain_pending_proxy_timeline();
+            self.drain_pending_device_reg();
+            let has_pending_disc = self.pending_proxy_replies.iter().any(|r| r.is_disconnect)
+                || self.pending_proxy_timeline.as_ref().is_some_and(|t| t.is_disconnect)
+                || self.pending_device_reg.is_some();
+            let inflight = self
+                .disconnect_reply_inflight
+                .load(Ordering::Acquire)
+                .saturating_add(usize::from(self.device_reg_inflight.load(Ordering::Acquire)));
             if !has_pending_disc && inflight == 0 {
                 break;
             }
             let (lock, cvar) = &*self.disconnect_slot_signal;
             if let Ok(guard) = lock.lock() {
-                let live_inflight = self.disconnect_reply_inflight.load(Ordering::Acquire);
+                let live_reply_inflight = self.disconnect_reply_inflight.load(Ordering::Acquire);
+                let live_dev_inflight =
+                    usize::from(self.device_reg_inflight.load(Ordering::Acquire));
+                let live_inflight = live_reply_inflight.saturating_add(live_dev_inflight);
                 let should_wait = if has_pending_disc {
                     live_inflight >= MAX_DISCONNECT_REPLY_INFLIGHT || live_inflight == inflight
                 } else {
@@ -635,8 +721,11 @@ impl CompanionOwner {
                         .wait_timeout(guard, Duration::from_millis(25))
                         .unwrap_or_else(|e| e.into_inner());
                     drop(wait_guard);
-                    let spawn_refused_retry =
-                        has_pending_disc && inflight < MAX_DISCONNECT_REPLY_INFLIGHT;
+                    let spawn_refused_retry = has_pending_disc
+                        && ((live_reply_inflight < MAX_DISCONNECT_REPLY_INFLIGHT
+                            && (!self.pending_proxy_replies.is_empty()
+                                || self.pending_proxy_timeline.is_some()))
+                            || (live_dev_inflight == 0 && self.pending_device_reg.is_some()));
                     if wait_res.timed_out() || spawn_refused_retry {
                         timeout_slices = timeout_slices.saturating_sub(1);
                     } else {
@@ -644,6 +733,11 @@ impl CompanionOwner {
                     }
                 }
             }
+        }
+        self.last_dev_reg_creds = None;
+        let (out_gen, code) = unpack_reg_outcome(self.device_reg_outcome.swap(0, Ordering::AcqRel));
+        if out_gen == self.device_reg_gen && code == REG_OK_CLEARED {
+            self.plextv_proxy_registered = false;
         }
     }
 
@@ -742,126 +836,365 @@ impl CompanionOwner {
 
     fn sync_remote_workers(&mut self) {
         let enabled = self.machine.is_enabled();
-        let Resources::Live(live) = &mut self.resources else {
-            return;
-        };
-        if !enabled || !live.cfg.enable_remote_transports {
-            live.cancel_remote_workers();
-            self.reset_remote_tracking();
-            return;
-        }
-
         let now_ms = self.clock.current();
-        let proxy_exited = live
-            .proxy
-            .as_ref()
-            .is_some_and(|w| w.exited_flag.load(Ordering::Acquire));
-        if proxy_exited {
-            if let Some(exited_sid) = live.active_proxy_sid {
-                self.failed_proxy_target = Some(exited_sid);
-                self.proxy_spawn_retry_at_ms =
-                    Some(now_ms.saturating_add(PROXY_BACKOFF_BASE_MS));
-            }
-            live.cancel_proxy_worker();
-        }
-        let pubsub_exited = live
-            .pubsub
-            .as_ref()
-            .is_some_and(|w| w.exited_flag.load(Ordering::Acquire));
-        if pubsub_exited {
-            if let Some(exited_url) = live.active_pubsub_url.clone() {
-                self.failed_pubsub_target = Some(exited_url);
-                self.pubsub_spawn_retry_at_ms =
-                    Some(now_ms.saturating_add(PUBSUB_BACKOFF_BASE_MS));
-            }
-            live.cancel_pubsub_worker();
-        }
-
-        let roster_gen = plx_plex::plex::server_roster_gen();
-        let facts_gen = plx_plex::plex::server_facts_gen();
-        let current_sid = plx_plex::plex::current_server();
-        let roster_changed = self.last_server_roster_gen != Some(roster_gen)
-            || self.last_server_facts_gen != Some(facts_gen)
-            || self.last_current_server != Some(current_sid);
-        let proxy_retry_due = self
-            .proxy_spawn_retry_at_ms
-            .is_some_and(|at| now_ms >= at);
-        if roster_changed || proxy_retry_due {
-            let target_sid = plx_plex::plex::companion_proxy::select_proxy_server();
-            self.has_owned_proxy_server = target_sid.is_some();
-            self.last_server_roster_gen = Some(roster_gen);
-            self.last_server_facts_gen = Some(facts_gen);
-            self.last_current_server = Some(current_sid);
-            match target_sid {
-                None => {
-                    live.sync_proxy_worker(None);
-                    self.failed_proxy_target = None;
-                    self.proxy_spawn_retry_at_ms = None;
+        let (live_enable_remote, closed_proxy, desired_pubsub_some, live_proxy_healthy, active_proxy_sid) = {
+            let Resources::Live(live) = &mut self.resources else {
+                return;
+            };
+            if !enabled || !live.cfg.enable_remote_transports {
+                let enable_remote = live.cfg.enable_remote_transports;
+                let closed = live.cancel_remote_workers();
+                (enable_remote, closed, false, false, None)
+            } else {
+                let mut closed = None;
+                let proxy_exited = live
+                    .proxy
+                    .as_ref()
+                    .is_some_and(|w| w.exited_flag.load(Ordering::Acquire));
+                if proxy_exited {
+                    if let Some(exited_sid) = live.active_proxy_sid {
+                        self.failed_proxy_target = Some(exited_sid);
+                        self.proxy_spawn_retry_at_ms =
+                            Some(now_ms.saturating_add(PROXY_BACKOFF_BASE_MS));
+                    }
+                    closed = live.cancel_proxy_worker();
                 }
-                Some(sid) => {
-                    let blocked_by_backoff =
-                        self.failed_proxy_target == Some(sid) && !proxy_retry_due;
-                    if !blocked_by_backoff {
-                        live.sync_proxy_worker(Some(sid));
-                        if live.proxy.is_none() {
-                            self.failed_proxy_target = Some(sid);
-                            self.proxy_spawn_retry_at_ms =
-                                Some(now_ms.saturating_add(PROXY_BACKOFF_BASE_MS));
-                        } else {
+                let pubsub_exited = live
+                    .pubsub
+                    .as_ref()
+                    .is_some_and(|w| w.exited_flag.load(Ordering::Acquire));
+                if pubsub_exited {
+                    if let Some(exited_url) = live.active_pubsub_url.clone() {
+                        self.failed_pubsub_target = Some(exited_url);
+                        self.pubsub_spawn_retry_at_ms =
+                            Some(now_ms.saturating_add(PUBSUB_BACKOFF_BASE_MS));
+                    }
+                    live.cancel_pubsub_worker();
+                }
+
+                let roster_gen = plx_plex::plex::server_roster_gen();
+                let facts_gen = plx_plex::plex::server_facts_gen();
+                let current_sid = plx_plex::plex::current_server();
+                let roster_changed = self.last_server_roster_gen != Some(roster_gen)
+                    || self.last_server_facts_gen != Some(facts_gen)
+                    || self.last_current_server != Some(current_sid);
+                let proxy_retry_due = self
+                    .proxy_spawn_retry_at_ms
+                    .is_some_and(|at| now_ms >= at);
+                if roster_changed || proxy_retry_due {
+                    let target_sid = plx_plex::plex::companion_proxy::select_proxy_server();
+                    self.has_owned_proxy_server = target_sid.is_some();
+                    self.last_server_roster_gen = Some(roster_gen);
+                    self.last_server_facts_gen = Some(facts_gen);
+                    self.last_current_server = Some(current_sid);
+                    match target_sid {
+                        None => {
+                            if let Some(c) = live.cancel_proxy_worker() {
+                                closed = Some(c);
+                            }
                             self.failed_proxy_target = None;
                             self.proxy_spawn_retry_at_ms = None;
                         }
+                        Some(sid) => {
+                            let blocked_by_backoff =
+                                self.failed_proxy_target == Some(sid) && !proxy_retry_due;
+                            if !blocked_by_backoff {
+                                if let Some(c) = live.sync_proxy_worker(Some(sid)) {
+                                    closed = Some(c);
+                                }
+                                if live.proxy.is_none() {
+                                    self.failed_proxy_target = Some(sid);
+                                    self.proxy_spawn_retry_at_ms =
+                                        Some(now_ms.saturating_add(PROXY_BACKOFF_BASE_MS));
+                                } else {
+                                    self.failed_proxy_target = None;
+                                    self.proxy_spawn_retry_at_ms = None;
+                                }
+                            }
+                        }
                     }
                 }
-            }
-        }
 
-        let desired_pubsub = if let Some(ref override_url) = live.cfg.pubsub_override_url {
-            Some(override_url.clone())
-        } else if !self.has_owned_proxy_server {
-            self.last_session_gen = None;
-            self.last_pubsub_url = None;
-            None
-        } else {
-            let ses_gen = plx_plex::plex::session::current_gen();
-            if self.last_session_gen != Some(ses_gen) {
-                let ses = plx_plex::plex::session::peek();
-                self.last_pubsub_url = plx_plex::plex::companion_pubsub_credentials(&ses)
-                    .and_then(|(uid, cid, tok)| {
-                        plx_plex::plex::companion_pubsub_url(uid, &cid, &tok)
-                    });
-                self.last_session_gen = Some(ses_gen);
-            }
-            self.last_pubsub_url.clone()
-        };
-        let pubsub_retry_due = self
-            .pubsub_spawn_retry_at_ms
-            .is_some_and(|at| now_ms >= at);
-        match desired_pubsub {
-            None => {
-                if live.active_pubsub_url.is_some() || live.pubsub.is_some() {
-                    live.sync_pubsub_worker(None);
-                }
-                self.failed_pubsub_target = None;
-                self.pubsub_spawn_retry_at_ms = None;
-            }
-            Some(url) => {
-                let need_sync =
-                    live.active_pubsub_url.as_ref() != Some(&url) || live.pubsub.is_none();
-                let blocked_by_backoff =
-                    self.failed_pubsub_target.as_ref() == Some(&url) && !pubsub_retry_due;
-                if need_sync && !blocked_by_backoff {
-                    live.sync_pubsub_worker(Some(url.clone()));
-                    if live.pubsub.is_none() {
-                        self.failed_pubsub_target = Some(url);
-                        self.pubsub_spawn_retry_at_ms =
-                            Some(now_ms.saturating_add(PUBSUB_BACKOFF_BASE_MS));
-                    } else {
+                let desired_pubsub = if let Some(ref override_url) = live.cfg.pubsub_override_url {
+                    Some(override_url.clone())
+                } else if !self.has_owned_proxy_server {
+                    self.last_session_gen = None;
+                    self.last_pubsub_url = None;
+                    None
+                } else {
+                    let ses_gen = plx_plex::plex::session::current_gen();
+                    if self.last_session_gen != Some(ses_gen) {
+                        let ses = plx_plex::plex::session::peek();
+                        self.last_pubsub_url = plx_plex::plex::companion_pubsub_credentials(&ses)
+                            .and_then(|(uid, cid, tok)| {
+                                plx_plex::plex::companion_pubsub_url(uid, &cid, &tok)
+                            });
+                        self.last_session_gen = Some(ses_gen);
+                    }
+                    self.last_pubsub_url.clone()
+                };
+                let pubsub_retry_due = self
+                    .pubsub_spawn_retry_at_ms
+                    .is_some_and(|at| now_ms >= at);
+                match desired_pubsub.as_ref() {
+                    None => {
+                        if live.active_pubsub_url.is_some() || live.pubsub.is_some() {
+                            live.sync_pubsub_worker(None);
+                        }
                         self.failed_pubsub_target = None;
                         self.pubsub_spawn_retry_at_ms = None;
                     }
+                    Some(url) => {
+                        let need_sync =
+                            live.active_pubsub_url.as_ref() != Some(url) || live.pubsub.is_none();
+                        let blocked_by_backoff =
+                            self.failed_pubsub_target.as_ref() == Some(url) && !pubsub_retry_due;
+                        if need_sync && !blocked_by_backoff {
+                            live.sync_pubsub_worker(Some(url.clone()));
+                            if live.pubsub.is_none() {
+                                self.failed_pubsub_target = Some(url.clone());
+                                self.pubsub_spawn_retry_at_ms =
+                                    Some(now_ms.saturating_add(PUBSUB_BACKOFF_BASE_MS));
+                            } else {
+                                self.failed_pubsub_target = None;
+                                self.pubsub_spawn_retry_at_ms = None;
+                            }
+                        }
+                    }
                 }
+
+                let healthy = live.proxy.as_ref().is_some_and(|w| {
+                    !w.exited_flag.load(Ordering::Acquire) && w.healthy.load(Ordering::Acquire)
+                });
+                (
+                    live.cfg.enable_remote_transports,
+                    closed,
+                    live.pubsub.is_some(),
+                    healthy,
+                    live.active_proxy_sid,
+                )
             }
+        };
+
+        if let Some((origin_sid, origin_epoch)) = closed_proxy {
+            let _ = self.machine.step(CompanionEvent::ProxyOriginClosed {
+                origin_sid,
+                origin_epoch,
+            });
+        }
+
+        let suppress_gdm = enabled
+            && live_enable_remote
+            && live_proxy_healthy
+            && active_proxy_sid
+                .and_then(plx_plex::plex::client_for)
+                .is_some_and(|c| {
+                    !matches!(
+                        c.link(),
+                        Some(
+                            plx_plex::plex::probe::Location::Remote
+                                | plx_plex::plex::probe::Location::Relay
+                        )
+                    )
+                });
+        if suppress_gdm != self.last_gdm_suppressed {
+            self.last_gdm_suppressed = suppress_gdm;
+            let mut fx = self.machine.step(CompanionEvent::SetGdmSuppressed {
+                now_ms,
+                suppressed: suppress_gdm,
+            });
+            let _ = self.execute_io_effects(&mut fx);
+        }
+
+        if !enabled || !live_enable_remote {
+            self.reset_remote_tracking();
+        }
+        self.sync_device_registration(
+            now_ms,
+            enabled && live_enable_remote,
+            active_proxy_sid,
+            desired_pubsub_some,
+        );
+        self.drain_pending_device_reg();
+    }
+
+    fn sync_device_registration(
+        &mut self,
+        now_ms: u64,
+        active_remote: bool,
+        active_proxy_sid: Option<plx_plex::plex::ServerId>,
+        has_pubsub: bool,
+    ) {
+        let (out_gen, out_code) =
+            unpack_reg_outcome(self.device_reg_outcome.swap(0, Ordering::AcqRel));
+        if out_code != REG_IDLE && out_gen == self.device_reg_gen {
+            match out_code {
+                REG_OK_CLEARED => {
+                    self.plextv_proxy_registered = false;
+                    self.last_dev_reg_creds = None;
+                }
+                REG_OK_ACTIVE => {
+                    self.plextv_proxy_registered = true;
+                }
+                REG_FAILED => {
+                    self.device_reg_retry_at_ms =
+                        Some(now_ms.saturating_add(DEVICE_REG_RETRY_MS));
+                }
+                _ => {}
+            }
+        }
+        if self
+            .device_reg_retry_at_ms
+            .is_some_and(|at| now_ms >= at)
+        {
+            self.device_reg_retry_at_ms = None;
+            self.last_sent_device_reg = None;
+        }
+        let desired = if active_remote {
+            active_proxy_sid
+                .and_then(plx_plex::plex::client_for)
+                .map(|c| c.machine_id().to_owned())
+                .filter(|m| !m.is_empty())
+                .map(|mid| {
+                    let provides = if has_pubsub {
+                        plx_plex::plex::identity::PROVIDES_PUBSUB
+                    } else {
+                        plx_plex::plex::identity::PROVIDES_PLAYER
+                    };
+                    (provides.to_owned(), Some(mid))
+                })
+        } else {
+            None
+        };
+        let target = match desired {
+            Some(reg) => Some(reg),
+            None if self.plextv_proxy_registered => {
+                Some((plx_plex::plex::identity::PROVIDES.to_owned(), None))
+            }
+            None => {
+                self.last_dev_reg_creds = None;
+                None
+            }
+        };
+        let Some((provides, proxied_by)) = target else {
+            return;
+        };
+        let (creds, signed_out) = if proxied_by.is_some() {
+            let ses = plx_plex::plex::session::peek();
+            let c = plx_plex::plex::companion_device_registration_credentials(&ses);
+            if let Some(ref pair) = c {
+                self.last_dev_reg_creds = Some(pair.clone());
+            }
+            (c, false)
+        } else {
+            let ses = plx_plex::plex::session::peek();
+            let live = plx_plex::plex::companion_device_registration_credentials(&ses);
+            if live.is_some() {
+                (live, false)
+            } else {
+                (self.last_dev_reg_creds.take(), true)
+            }
+        };
+        let Some((client_id, token)) = creds else {
+            if signed_out {
+                self.plextv_proxy_registered = false;
+                self.last_sent_device_reg = None;
+                self.device_reg_retry_at_ms = None;
+            }
+            return;
+        };
+        if let Some((_, pending_client, _, _, None)) = &self.pending_device_reg {
+            if *pending_client != client_id {
+                return;
+            }
+        }
+        let target_key = (
+            client_id.clone(),
+            token_fingerprint(&token),
+            provides.clone(),
+            proxied_by.clone(),
+        );
+        if self.last_sent_device_reg.as_ref() == Some(&target_key) {
+            return;
+        }
+        if proxied_by.is_some() {
+            self.plextv_proxy_registered = true;
+        }
+        self.device_reg_retry_at_ms = None;
+        self.device_reg_gen = next_reg_gen(self.device_reg_gen);
+        self.device_reg_outcome.store(0, Ordering::Release);
+        self.last_sent_device_reg = Some(target_key);
+        self.pending_device_reg = Some((
+            self.device_reg_gen,
+            client_id,
+            token,
+            provides,
+            proxied_by,
+        ));
+    }
+
+    fn drain_pending_device_reg(&mut self) {
+        let Some((reg_gen, client_id, token, provides, proxied_by)) =
+            self.pending_device_reg.take()
+        else {
+            return;
+        };
+        if !try_spawn_device_reg(
+            Arc::clone(&self.device_reg_inflight),
+            Arc::clone(&self.device_reg_outcome),
+            Arc::clone(&self.disconnect_slot_signal),
+            reg_gen,
+            client_id.clone(),
+            token.clone(),
+            provides.clone(),
+            proxied_by.clone(),
+        ) {
+            self.pending_device_reg =
+                Some((reg_gen, client_id, token, provides, proxied_by));
+        }
+    }
+
+    fn enqueue_pending_proxy_timeline(&mut self, item: PendingProxyTimeline) {
+        if self
+            .pending_proxy_timeline
+            .as_ref()
+            .is_some_and(|cur| cur.is_disconnect && !item.is_disconnect)
+        {
+            return;
+        }
+        self.pending_proxy_timeline = Some(item);
+    }
+
+    fn drain_pending_proxy_timeline(&mut self) {
+        if matches!(self.resources, Resources::Disabled) {
+            return;
+        }
+        let Some(item) = self.pending_proxy_timeline.take() else {
+            return;
+        };
+        if !is_owned_proxy_origin(item.origin_sid)
+            || plx_plex::plex::client_for(item.origin_sid)
+                .is_none_or(|c| !c.has_token() || c.grant_epoch() != item.origin_grant_epoch)
+        {
+            return;
+        }
+        if !item.is_disconnect
+            && !matches!(&self.resources, Resources::Live(live) if live.proxy_epoch == item.origin_epoch)
+        {
+            return;
+        }
+        let res = if item.is_disconnect {
+            try_spawn_proxy_timeline_disconnect(
+                Arc::clone(&self.disconnect_reply_inflight),
+                MAX_DISCONNECT_REPLY_INFLIGHT,
+                Some(Arc::clone(&self.disconnect_slot_signal)),
+                item,
+            )
+        } else {
+            try_spawn_proxy_timeline(Arc::clone(&self.proxy_timeline_inflight), item)
+        };
+        if let Err(returned) = res {
+            self.enqueue_pending_proxy_timeline(returned);
         }
     }
 
@@ -1036,12 +1369,23 @@ impl CompanionOwner {
                     self.pq_coalesced = None;
                     self.pending_sub_timelines.clear();
                     self.pending_proxy_replies.retain(|r| r.is_disconnect);
+                    self.pending_proxy_timeline = self
+                        .pending_proxy_timeline
+                        .take()
+                        .filter(|t| t.is_disconnect);
+                    self.last_logged_proxy_tl = None;
                     self.reset_remote_tracking();
                     if let Resources::Live(live) = &mut self.resources {
                         live.stop_listeners();
                     }
                 }
                 CompanionEffect::HttpReply { conn_id, reply } => {
+                    if reply.status >= 400 {
+                        plx_base::eventlog::log(&format!(
+                            "companion: http reply status={}",
+                            reply.status
+                        ));
+                    }
                     if let Resources::Live(live) = &mut self.resources {
                         live.send_http_reply(conn_id, &reply);
                     }
@@ -1086,10 +1430,16 @@ impl CompanionOwner {
                     origin_grant,
                     is_disconnect,
                     proxy_cmd_id,
-                    client_id,
+                    client_id: _,
                     reply,
                 } => {
                     if let Some(cmd_id) = proxy_cmd_id {
+                        if reply.status >= 400 {
+                            plx_base::eventlog::log(&format!(
+                                "companion: proxy reply status={}",
+                                reply.status
+                            ));
+                        }
                         let maybe_pending = if let Resources::Live(live) = &self.resources {
                             if is_owned_proxy_origin(origin_sid) {
                                 plx_plex::plex::client_for(origin_sid)
@@ -1105,7 +1455,6 @@ impl CompanionOwner {
                                             origin_sid,
                                             origin_grant_epoch: origin_grant,
                                             proxy_cmd_id: cmd_id,
-                                            target_client_id: client_id,
                                             reply,
                                             cancel,
                                         }
@@ -1165,6 +1514,71 @@ impl CompanionOwner {
                             } else {
                                 self.enqueue_pending_proxy_reply(pending);
                             }
+                        }
+                    }
+                }
+                CompanionEffect::PostProxyTimeline {
+                    origin_sid,
+                    origin_epoch,
+                    origin_grant,
+                    is_disconnect,
+                    command_id,
+                    xml,
+                } => {
+                    let maybe_pending = if let Resources::Live(live) = &self.resources {
+                        if is_owned_proxy_origin(origin_sid)
+                            && (is_disconnect || live.proxy_epoch == origin_epoch)
+                        {
+                            plx_plex::plex::client_for(origin_sid)
+                                .filter(|c| c.has_token() && c.grant_epoch() == origin_grant)
+                                .map(|_client| {
+                                    let cancel = if is_disconnect {
+                                        Arc::clone(&live.disconnect_reply_cancel)
+                                    } else {
+                                        Arc::clone(&live.proxy_reply_cancel)
+                                    };
+                                    PendingProxyTimeline {
+                                        origin_sid,
+                                        origin_epoch,
+                                        origin_grant_epoch: origin_grant,
+                                        is_disconnect,
+                                        command_id,
+                                        xml,
+                                        cancel,
+                                    }
+                                })
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(pending) = maybe_pending {
+                        let tl_state = if pending.is_disconnect {
+                            "disconnected"
+                        } else {
+                            extract_video_state(&pending.xml)
+                        };
+                        let log_key = (pending.is_disconnect, pending.command_id, tl_state);
+                        if self.last_logged_proxy_tl != Some(log_key) {
+                            self.last_logged_proxy_tl = Some(log_key);
+                            plx_base::eventlog::log(&format!(
+                                "companion: proxy timeline cmd={} state={tl_state}",
+                                pending.command_id
+                            ));
+                        }
+                        if pending.is_disconnect {
+                            if let Err(returned) = try_spawn_proxy_timeline_disconnect(
+                                Arc::clone(&self.disconnect_reply_inflight),
+                                MAX_DISCONNECT_REPLY_INFLIGHT,
+                                Some(Arc::clone(&self.disconnect_slot_signal)),
+                                pending,
+                            ) {
+                                self.enqueue_pending_proxy_timeline(returned);
+                            }
+                        } else {
+                            self.enqueue_pending_proxy_timeline(pending);
+                            self.drain_pending_proxy_timeline();
                         }
                     }
                 }
@@ -1229,6 +1643,7 @@ struct RemoteWorkerHandle {
     wake_gate: Arc<(Mutex<bool>, Condvar)>,
     outbox: Option<Arc<Mutex<Option<plx_net::ws::Outbox>>>>,
     exited_flag: Arc<AtomicBool>,
+    healthy: Arc<AtomicBool>,
     #[cfg(test)]
     exited: Arc<(Mutex<bool>, Condvar)>,
 }
@@ -1425,8 +1840,9 @@ impl LiveNet {
         self.bound_http_port = 0;
     }
 
-    fn cancel_proxy_worker(&mut self) {
-        self.active_proxy_sid = None;
+    fn cancel_proxy_worker(&mut self) -> Option<(plx_plex::plex::ServerId, u64)> {
+        let prev_sid = self.active_proxy_sid.take();
+        let prev_epoch = self.proxy_epoch;
         self.proxy_epoch = self.proxy_epoch.wrapping_add(1);
         self.peeked_proxy = None;
         if let Ok(mut order) = self.arrival_order.lock() {
@@ -1438,6 +1854,7 @@ impl LiveNet {
             #[cfg(test)]
             self.push_retired_exit(handle.exited);
         }
+        prev_sid.map(|sid| (sid, prev_epoch))
     }
 
     fn cancel_pubsub_worker(&mut self) {
@@ -1451,9 +1868,10 @@ impl LiveNet {
         }
     }
 
-    fn cancel_remote_workers(&mut self) {
-        self.cancel_proxy_worker();
+    fn cancel_remote_workers(&mut self) -> Option<(plx_plex::plex::ServerId, u64)> {
+        let closed = self.cancel_proxy_worker();
         self.cancel_pubsub_worker();
+        closed
     }
 
     #[cfg(test)]
@@ -1518,41 +1936,46 @@ impl LiveNet {
         *guard
     }
 
-    fn sync_proxy_worker(&mut self, target_sid: Option<plx_plex::plex::ServerId>) {
+    fn sync_proxy_worker(
+        &mut self,
+        target_sid: Option<plx_plex::plex::ServerId>,
+    ) -> Option<(plx_plex::plex::ServerId, u64)> {
         if target_sid == self.active_proxy_sid
             && self
                 .proxy
                 .as_ref()
                 .is_some_and(|w| !w.exited_flag.load(Ordering::Acquire))
         {
-            return;
+            return None;
         }
-        self.cancel_proxy_worker();
+        let closed = self.cancel_proxy_worker();
         let Some(sid) = target_sid else {
-            return;
+            return closed;
         };
         let Some(worker_grant_epoch) = plx_plex::plex::client_for(sid)
             .filter(|c| c.has_token())
             .map(|c| c.grant_epoch())
         else {
-            return;
+            return closed;
         };
         #[cfg(test)]
         {
             self.remote_spawn_attempts += 1;
             if self.fail_remote_spawns {
-                return;
+                return closed;
             }
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let wake_gate = Arc::new((Mutex::new(false), Condvar::new()));
         let exited_flag = Arc::new(AtomicBool::new(false));
+        let healthy = Arc::new(AtomicBool::new(true));
         #[cfg(test)]
         let exited = Arc::new((Mutex::new(false), Condvar::new()));
 
         let cancel_w = Arc::clone(&cancel);
         let wake_w = Arc::clone(&wake_gate);
         let exited_flag_w = Arc::clone(&exited_flag);
+        let healthy_w = Arc::clone(&healthy);
         #[cfg(test)]
         let exited_w = Arc::clone(&exited);
         let proxy_tx = self.proxy_tx.clone();
@@ -1575,6 +1998,7 @@ impl LiveNet {
                 sid,
                 cancel_w,
                 wake_w,
+                healthy_w,
                 proxy_tx,
                 arrival_order,
                 #[cfg(test)]
@@ -1588,10 +2012,12 @@ impl LiveNet {
                 wake_gate,
                 outbox: None,
                 exited_flag,
+                healthy,
                 #[cfg(test)]
                 exited,
             });
         }
+        closed
     }
 
     fn sync_pubsub_worker(&mut self, target_url: Option<String>) {
@@ -1658,6 +2084,7 @@ impl LiveNet {
                 wake_gate,
                 outbox: Some(outbox_slot),
                 exited_flag,
+                healthy: Arc::new(AtomicBool::new(true)),
                 #[cfg(test)]
                 exited,
             });
@@ -3297,6 +3724,7 @@ fn try_send_with_reserved_seq(
     res
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_proxy_worker(
     generation: u64,
     worker_epoch: u64,
@@ -3304,6 +3732,7 @@ fn run_proxy_worker(
     sid: plx_plex::plex::ServerId,
     cancel: Arc<AtomicBool>,
     wake_gate: Arc<(Mutex<bool>, Condvar)>,
+    healthy: Arc<AtomicBool>,
     proxy_tx: SyncSender<(u64, Arrival)>,
     arrival_order: Arc<Mutex<ArrivalOrderState>>,
     #[cfg(test)] proxy_poll_pre_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
@@ -3378,6 +3807,9 @@ fn run_proxy_worker(
             &cancel,
         ) {
             plx_plex::plex::companion_proxy::ProxyPollOutcome::Ok { xml_bytes } => {
+                if !healthy.swap(true, Ordering::AcqRel) {
+                    plx_machine::present::wake_from_worker();
+                }
                 backoff_ms = PROXY_BACKOFF_BASE_MS;
                 poll_cmd_id = poll_cmd_id.saturating_add(1);
                 if !xml_bytes.is_empty() {
@@ -3440,11 +3872,17 @@ fn run_proxy_worker(
                     );
                     continue;
                 }
+                if healthy.swap(false, Ordering::AcqRel) {
+                    plx_machine::present::wake_from_worker();
+                }
                 plx_base::eventlog::log("companion: proxy poll stale grant");
                 break;
             }
             plx_plex::plex::companion_proxy::ProxyPollOutcome::Status(status) => {
                 plx_base::eventlog::log(&format!("companion: proxy poll status={status}"));
+                if healthy.swap(false, Ordering::AcqRel) {
+                    plx_machine::present::wake_from_worker();
+                }
                 if cancel.load(Ordering::Acquire) {
                     break;
                 }
@@ -3457,6 +3895,9 @@ fn run_proxy_worker(
             }
             plx_plex::plex::companion_proxy::ProxyPollOutcome::Transport => {
                 plx_base::eventlog::log("companion: proxy poll transport error");
+                if healthy.swap(false, Ordering::AcqRel) {
+                    plx_machine::present::wake_from_worker();
+                }
                 if cancel.load(Ordering::Acquire) {
                     break;
                 }
@@ -3469,6 +3910,260 @@ fn run_proxy_worker(
             }
         }
     }
+}
+
+struct InflightFlagGuard {
+    flag: Arc<AtomicBool>,
+    slot_signal: Option<Arc<(Mutex<()>, Condvar)>>,
+}
+
+impl InflightFlagGuard {
+    fn try_acquire(
+        flag: &Arc<AtomicBool>,
+        slot_signal: Option<Arc<(Mutex<()>, Condvar)>>,
+    ) -> Option<Self> {
+        if flag
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            Some(Self {
+                flag: Arc::clone(flag),
+                slot_signal,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for InflightFlagGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+        if let Some(ref sig) = self.slot_signal {
+            let (lock, cvar) = &**sig;
+            let _g = lock.lock();
+            cvar.notify_all();
+        }
+        plx_machine::present::wake_from_worker();
+    }
+}
+
+fn extract_video_state(xml: &str) -> &'static str {
+    let needle = "type=\"video\" state=\"";
+    let Some(start) = xml.find(needle) else {
+        return "other";
+    };
+    let rest = &xml[start + needle.len()..];
+    if rest.starts_with("playing\"") {
+        "playing"
+    } else if rest.starts_with("paused\"") {
+        "paused"
+    } else if rest.starts_with("buffering\"") {
+        "buffering"
+    } else if rest.starts_with("stopped\"") {
+        "stopped"
+    } else {
+        "other"
+    }
+}
+
+fn log_proxy_send_failure(
+    kind: &str,
+    cmd: &str,
+    outcome: plx_plex::plex::companion_proxy::ProxySendOutcome,
+) {
+    use plx_plex::plex::companion_proxy::ProxySendOutcome;
+    match outcome {
+        ProxySendOutcome::Status(status) => {
+            plx_base::eventlog::log(&format!(
+                "companion: {kind} failed status={status} cmd={cmd}"
+            ));
+        }
+        ProxySendOutcome::Transport => {
+            plx_base::eventlog::log(&format!(
+                "companion: {kind} failed transport cmd={cmd}"
+            ));
+        }
+        ProxySendOutcome::Sent
+        | ProxySendOutcome::StaleGrant
+        | ProxySendOutcome::Cancelled => {}
+    }
+}
+
+fn send_with_repoint_retry(
+    origin_sid: plx_plex::plex::ServerId,
+    origin_grant_epoch: u32,
+    cancel: &AtomicBool,
+    label: &str,
+    mut send: impl FnMut(&plx_plex::plex::Client) -> plx_plex::plex::companion_proxy::ProxySendOutcome,
+) -> plx_plex::plex::companion_proxy::ProxySendOutcome {
+    use plx_plex::plex::companion_proxy::ProxySendOutcome;
+    if cancel.load(Ordering::Acquire) {
+        return ProxySendOutcome::Cancelled;
+    }
+    if !is_owned_proxy_origin(origin_sid) {
+        return ProxySendOutcome::StaleGrant;
+    }
+    let Some(mut client) = plx_plex::plex::client_for(origin_sid)
+        .filter(|c| c.has_token() && c.grant_epoch() == origin_grant_epoch)
+    else {
+        return ProxySendOutcome::StaleGrant;
+    };
+    const REPOINT_RETRY_LIMIT: usize = 4;
+    let mut retries = 0usize;
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            return ProxySendOutcome::Cancelled;
+        }
+        if !is_owned_proxy_origin(origin_sid) {
+            return ProxySendOutcome::StaleGrant;
+        }
+        if client.has_token() && client.grant_epoch() == origin_grant_epoch {
+            match send(client) {
+                ProxySendOutcome::StaleGrant => {}
+                other @ (ProxySendOutcome::Sent
+                | ProxySendOutcome::Cancelled
+                | ProxySendOutcome::Status(_)
+                | ProxySendOutcome::Transport) => return other,
+            }
+        }
+        if retries >= REPOINT_RETRY_LIMIT {
+            return ProxySendOutcome::StaleGrant;
+        }
+        let Some(fresh) = plx_plex::plex::client_for(origin_sid).filter(|c| {
+            c.instance_gen() != client.instance_gen()
+                && c.has_token()
+                && c.grant_epoch() == origin_grant_epoch
+        }) else {
+            return ProxySendOutcome::StaleGrant;
+        };
+        plx_base::eventlog::log(&format!(
+            "companion: {label} server re-pointed; retrying with refreshed client"
+        ));
+        client = fresh;
+        retries += 1;
+    }
+}
+
+fn spawn_proxy_timeline_send(
+    pending: PendingProxyTimeline,
+    slot_guard: Option<InflightFlagGuard>,
+    disconnect_guard: Option<InflightGuard>,
+) {
+    let _flag_guard = slot_guard;
+    let _disc_guard = disconnect_guard;
+    let outcome = send_with_repoint_retry(
+        pending.origin_sid,
+        pending.origin_grant_epoch,
+        &pending.cancel,
+        "proxy timeline",
+        |client| {
+            plx_plex::plex::companion_proxy::send_proxy_timeline(
+                client,
+                pending.command_id,
+                &pending.xml,
+                Some(pending.origin_grant_epoch),
+                &pending.cancel,
+            )
+        },
+    );
+    log_proxy_send_failure("proxy timeline", &pending.command_id.to_string(), outcome);
+}
+
+fn try_spawn_proxy_timeline(
+    inflight: Arc<AtomicBool>,
+    pending: PendingProxyTimeline,
+) -> Result<(), PendingProxyTimeline> {
+    let Some(guard) = InflightFlagGuard::try_acquire(&inflight, None) else {
+        return Err(pending);
+    };
+    let slot = Arc::new(Mutex::new(Some(pending)));
+    let slot_for_worker = Arc::clone(&slot);
+    let spawned = plx_base::task::spawn_off_frame("comp-proxy-tl", move |_off| {
+        let pending = slot_for_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(pending) = pending {
+            spawn_proxy_timeline_send(pending, Some(guard), None);
+        }
+    });
+    if spawned {
+        Ok(())
+    } else {
+        match slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            Some(returned) => Err(returned),
+            None => Ok(()),
+        }
+    }
+}
+
+fn try_spawn_proxy_timeline_disconnect(
+    inflight: Arc<AtomicUsize>,
+    cap: usize,
+    slot_signal: Option<Arc<(Mutex<()>, Condvar)>>,
+    pending: PendingProxyTimeline,
+) -> Result<(), PendingProxyTimeline> {
+    let Some(guard) = InflightGuard::try_acquire(&inflight, cap, slot_signal) else {
+        return Err(pending);
+    };
+    let slot = Arc::new(Mutex::new(Some(pending)));
+    let slot_for_worker = Arc::clone(&slot);
+    let spawned = plx_base::task::spawn_off_frame("comp-proxy-tl", move |_off| {
+        let pending = slot_for_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(pending) = pending {
+            spawn_proxy_timeline_send(pending, None, Some(guard));
+        }
+        plx_machine::present::wake_from_worker();
+    });
+    if spawned {
+        Ok(())
+    } else {
+        match slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            Some(returned) => Err(returned),
+            None => Ok(()),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_spawn_device_reg(
+    inflight: Arc<AtomicBool>,
+    outcome: Arc<AtomicU32>,
+    slot_signal: Arc<(Mutex<()>, Condvar)>,
+    reg_gen: u32,
+    client_id: String,
+    token: String,
+    provides: String,
+    proxied_by: Option<String>,
+) -> bool {
+    let Some(guard) = InflightFlagGuard::try_acquire(&inflight, Some(slot_signal)) else {
+        return false;
+    };
+    let is_unregister = proxied_by.is_none();
+    let spawned = plx_base::task::spawn_off_frame("comp-dev-reg", move |_off| {
+        let _guard = guard;
+        let acct = plx_plex::plex::account::AccountClient::new(&client_id, Some(&token));
+        let ok = acct.update_companion_device(&provides, proxied_by.as_deref());
+        if ok {
+            let next = if is_unregister {
+                plx_base::eventlog::log("companion: plex.tv device unregistered");
+                REG_OK_CLEARED
+            } else {
+                plx_base::eventlog::log("companion: plex.tv device registered");
+                REG_OK_ACTIVE
+            };
+            outcome.store(pack_reg_outcome(reg_gen, next), Ordering::Release);
+        } else {
+            outcome.store(pack_reg_outcome(reg_gen, REG_FAILED), Ordering::Release);
+            plx_base::eventlog::log("companion: plex.tv device registration failed");
+            plx_machine::present::wake_from_worker();
+        }
+    });
+    spawned
 }
 
 fn try_spawn_proxy_reply(
@@ -3517,65 +4212,33 @@ fn try_spawn_proxy_reply_with(
             if let Some(ref hook) = worker_hook {
                 hook();
             }
-            if is_owned_proxy_origin(pending.origin_sid) {
-                if let Some(mut client) = plx_plex::plex::client_for(pending.origin_sid).filter(|c| {
-                    c.has_token() && c.grant_epoch() == pending.origin_grant_epoch
-                }) {
-                    const REPOINT_RETRY_LIMIT: usize = 4;
-                    let mut retries = 0usize;
-                    loop {
-                        if pending.cancel.load(Ordering::Acquire)
-                            || !is_owned_proxy_origin(pending.origin_sid)
-                        {
-                            break;
+            #[cfg(test)]
+            let mut first = true;
+            let outcome = send_with_repoint_retry(
+                pending.origin_sid,
+                pending.origin_grant_epoch,
+                &pending.cancel,
+                "proxy reply",
+                |client| {
+                    #[cfg(test)]
+                    if first {
+                        first = false;
+                        if let Some(ref hook) = pre_send_hook {
+                            hook();
                         }
-                        if client.has_token()
-                            && client.grant_epoch() == pending.origin_grant_epoch
-                        {
-                            #[cfg(test)]
-                            if retries == 0 {
-                                if let Some(ref hook) = pre_send_hook {
-                                    hook();
-                                }
-                            }
-                            match plx_plex::plex::companion_proxy::send_proxy_response(
-                                client,
-                                &pending.proxy_cmd_id,
-                                pending.target_client_id.as_deref(),
-                                pending.reply.status,
-                                pending.reply.content_type,
-                                &pending.reply.body,
-                                Some(pending.origin_grant_epoch),
-                                &pending.cancel,
-                            ) {
-                                plx_plex::plex::companion_proxy::ProxySendOutcome::StaleGrant => {}
-                                plx_plex::plex::companion_proxy::ProxySendOutcome::Sent
-                                | plx_plex::plex::companion_proxy::ProxySendOutcome::Cancelled
-                                | plx_plex::plex::companion_proxy::ProxySendOutcome::Failed => {
-                                    break;
-                                }
-                            }
-                        }
-                        if retries >= REPOINT_RETRY_LIMIT {
-                            break;
-                        }
-                        let Some(fresh) = plx_plex::plex::client_for(pending.origin_sid).filter(
-                            |c| {
-                                c.instance_gen() != client.instance_gen()
-                                    && c.has_token()
-                                    && c.grant_epoch() == pending.origin_grant_epoch
-                            },
-                        ) else {
-                            break;
-                        };
-                        plx_base::eventlog::log(
-                            "companion: proxy reply server re-pointed; retrying with refreshed client",
-                        );
-                        client = fresh;
-                        retries += 1;
                     }
-                }
-            }
+                    plx_plex::plex::companion_proxy::send_proxy_response(
+                        client,
+                        &pending.proxy_cmd_id,
+                        pending.reply.status,
+                        pending.reply.content_type,
+                        &pending.reply.body,
+                        Some(pending.origin_grant_epoch),
+                        &pending.cancel,
+                    )
+                },
+            );
+            log_proxy_send_failure("proxy reply", &pending.proxy_cmd_id, outcome);
         }
         plx_machine::present::wake_from_worker();
     }));
@@ -3824,6 +4487,138 @@ mod poll_index_tests {
         assert!(!woke);
         assert_eq!(conns.len(), 1);
         assert_eq!(conns[0].id, 2);
+    }
+
+    #[test]
+    fn device_registration_retries_failed_unregister_and_clears_creds() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("dev-reg-retry");
+        plx_plex::plex::reset_servers_for_test();
+
+        let sid = plx_plex::plex::register_for_test(
+            "m-reg-test",
+            "127.0.0.1",
+            32400,
+            "srv-tok",
+            "cid-1",
+        );
+
+        let save_admin_session = |token: &str| {
+            let mut s = plx_plex::plex::session::Session::default();
+            s.client_id = "cid-1".into();
+            s.account_token = token.into();
+            s.user.id = 10;
+            s.user.uuid = "u-1".into();
+            s.home_users = vec![plx_plex::plex::session::HomeUserRef {
+                id: 10,
+                uuid: "u-1".into(),
+                admin: true,
+                ..Default::default()
+            }];
+            plx_plex::plex::session::save(&s);
+        };
+
+        save_admin_session("tok-a");
+        let mut owner = CompanionOwner::disabled();
+        owner.sync_device_registration(1_000, true, Some(sid), true);
+        let (_, cid, tok, prov, prox) = owner.pending_device_reg.take().expect("reg 1");
+        assert_eq!(
+            (cid, tok, prov, prox),
+            (
+                "cid-1".into(),
+                "tok-a".into(),
+                plx_plex::plex::identity::PROVIDES_PUBSUB.into(),
+                Some("m-reg-test".into()),
+            )
+        );
+        assert!(owner.plextv_proxy_registered);
+        assert_eq!(
+            owner.last_dev_reg_creds,
+            Some(("cid-1".into(), "tok-a".into()))
+        );
+
+        // Switching token re-enqueues registration with updated credentials.
+        save_admin_session("tok-b");
+        owner.sync_device_registration(1_500, true, Some(sid), true);
+        let (_, cid, tok, prov, prox) = owner.pending_device_reg.take().expect("reg 2");
+        assert_eq!(
+            (cid, tok, prov, prox),
+            (
+                "cid-1".into(),
+                "tok-b".into(),
+                plx_plex::plex::identity::PROVIDES_PUBSUB.into(),
+                Some("m-reg-test".into()),
+            )
+        );
+
+        // Leaving active remote queues unregister; a failed unregister retries after 60 s.
+        owner.sync_device_registration(2_000, false, None, false);
+        let (unreg_gen, cid, tok, prov, prox) = owner.pending_device_reg.take().expect("unreg 1");
+        assert_eq!(
+            (cid, tok, prov, prox),
+            (
+                "cid-1".into(),
+                "tok-b".into(),
+                plx_plex::plex::identity::PROVIDES.into(),
+                None,
+            )
+        );
+        owner
+            .device_reg_outcome
+            .store(pack_reg_outcome(unreg_gen, REG_FAILED), Ordering::Release);
+        owner.sync_device_registration(2_100, false, None, false);
+        assert!(owner.pending_device_reg.is_none());
+        assert!(owner.plextv_proxy_registered);
+
+        owner.sync_device_registration(2_100 + DEVICE_REG_RETRY_MS, false, None, false);
+        let (retry_gen, cid, tok, prov, prox) = owner.pending_device_reg.take().expect("unreg retry");
+        assert_eq!(
+            (cid, tok, prov, prox),
+            (
+                "cid-1".into(),
+                "tok-b".into(),
+                plx_plex::plex::identity::PROVIDES.into(),
+                None,
+            )
+        );
+
+        // Stale generation completion cannot clear a newer registration attempt.
+        owner.device_reg_outcome.store(
+            pack_reg_outcome(unreg_gen, REG_OK_CLEARED),
+            Ordering::Release,
+        );
+        owner.sync_device_registration(65_000, false, None, false);
+        assert!(owner.plextv_proxy_registered);
+
+        // Confirmed current-gen unregister clears registration flag and cached credentials.
+        owner.device_reg_outcome.store(
+            pack_reg_outcome(retry_gen, REG_OK_CLEARED),
+            Ordering::Release,
+        );
+        owner.sync_device_registration(70_000, false, None, false);
+        assert!(!owner.plextv_proxy_registered);
+        assert!(owner.last_dev_reg_creds.is_none());
+        assert!(owner.pending_device_reg.is_none());
+
+        // Sign-out takes cached credentials once to unregister and scrubs them immediately.
+        save_admin_session("tok-c");
+        owner.sync_device_registration(75_000, true, Some(sid), true);
+        let _ = owner.pending_device_reg.take();
+        let _ = plx_plex::plex::session::clear();
+        owner.sync_device_registration(80_000, false, None, false);
+        let (_, cid, tok, prov, prox) = owner.pending_device_reg.take().expect("sign-out unreg");
+        assert_eq!(
+            (cid, tok, prov, prox),
+            (
+                "cid-1".into(),
+                "tok-c".into(),
+                plx_plex::plex::identity::PROVIDES.into(),
+                None,
+            )
+        );
+        assert!(owner.last_dev_reg_creds.is_none());
+
+        plx_plex::plex::reset_servers_for_test();
     }
 }
 

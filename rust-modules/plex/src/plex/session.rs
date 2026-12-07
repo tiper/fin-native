@@ -7084,6 +7084,53 @@ pub fn companion_pubsub_credentials(session: &Session) -> Option<(i64, String, S
     Some((user_id, session.client_id.clone(), token.to_owned()))
 }
 
+/// Extract `(client_id, plex_tv_token)` for `POST https://plex.tv/devices/{clientId}`
+/// registration purely from a [`Session`] snapshot (zero global reads).
+///
+/// Uses the same seated-user / admin-only token selection discipline as
+/// [`companion_pubsub_credentials`], never falling back to `account_token` for non-admin
+/// managed profiles.
+pub fn companion_device_registration_credentials(session: &Session) -> Option<(String, String)> {
+    if session.client_id.is_empty() {
+        return None;
+    }
+    let user_token = session
+        .user
+        .plex_tv_token
+        .as_deref()
+        .filter(|t| !t.is_empty());
+    let admin = session.active_profile_is_admin();
+    let token = if !session.user.uuid.is_empty() {
+        if session.user.id <= 0 {
+            return None;
+        }
+        if let Some(tok) = user_token {
+            tok
+        } else if admin && !session.account_token.is_empty() {
+            session.account_token.as_str()
+        } else {
+            return None;
+        }
+    } else {
+        if !admin {
+            return None;
+        }
+        let mut admins = session.home_users.iter().filter(|u| u.admin && u.id > 0);
+        let _admin_row = admins.next()?;
+        if admins.next().is_some() {
+            return None;
+        }
+        if let Some(tok) = user_token {
+            tok
+        } else if !session.account_token.is_empty() {
+            session.account_token.as_str()
+        } else {
+            return None;
+        }
+    };
+    Some((session.client_id.clone(), token.to_owned()))
+}
+
 #[cfg(test)]
 mod companion_pubsub_credentials_tests {
     use super::*;
@@ -7117,6 +7164,10 @@ mod companion_pubsub_credentials_tests {
             companion_pubsub_credentials(&s),
             Some((10, "cid-1".into(), "acct-admin".into()))
         );
+        assert_eq!(
+            companion_device_registration_credentials(&s),
+            Some(("cid-1".into(), "acct-admin".into()))
+        );
 
         // Seated non-admin with user.plex_tv_token uses its own token.
         s.user.id = 20;
@@ -7126,15 +7177,21 @@ mod companion_pubsub_credentials_tests {
             companion_pubsub_credentials(&s),
             Some((20, "cid-1".into(), "kid-tv-tok".into()))
         );
+        assert_eq!(
+            companion_device_registration_credentials(&s),
+            Some(("cid-1".into(), "kid-tv-tok".into()))
+        );
 
         // Seated non-admin without user.plex_tv_token must NEVER fall back to account_token.
         s.user.plex_tv_token = None;
         assert_eq!(companion_pubsub_credentials(&s), None);
+        assert_eq!(companion_device_registration_credentials(&s), None);
 
         // Seated user with uuid set and id == 0 must NEVER fall through to Case B admin row!
         s.user.id = 0;
         s.user.uuid = "admin-uuid".into();
         assert_eq!(companion_pubsub_credentials(&s), None);
+        assert_eq!(companion_device_registration_credentials(&s), None);
     }
 
     #[test]
@@ -7147,20 +7204,27 @@ mod companion_pubsub_credentials_tests {
             companion_pubsub_credentials(&s),
             Some((42, "cid-2".into(), "acct-owner".into()))
         );
+        assert_eq!(
+            companion_device_registration_credentials(&s),
+            Some(("cid-2".into(), "acct-owner".into()))
+        );
 
         // Ambiguous multiple admin rows -> None
         s.home_users.push(home_user(44, "admin-2", true));
         assert_eq!(companion_pubsub_credentials(&s), None);
+        assert_eq!(companion_device_registration_credentials(&s), None);
 
         // Dev-token boot (no home_users / no account_token) -> None
         s.home_users.clear();
         s.account_token.clear();
         assert_eq!(companion_pubsub_credentials(&s), None);
+        assert_eq!(companion_device_registration_credentials(&s), None);
 
         // Missing client_id -> None
         s.client_id.clear();
         s.account_token = "acct".into();
         s.home_users = vec![home_user(42, "admin-uuid", true)];
         assert_eq!(companion_pubsub_credentials(&s), None);
+        assert_eq!(companion_device_registration_credentials(&s), None);
     }
 }

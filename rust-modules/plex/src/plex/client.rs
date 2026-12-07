@@ -1597,11 +1597,11 @@ mod tests {
 
         let _on = super::super::identity::ProvidesGuard::set(true);
         let q_on = client.playback_identity(QueryBuilder::new("/:/timeline")).build();
-        assert!(q_on.contains("X-Plex-Provides=player%2Cpubsub-player"), "{q_on}");
+        assert!(q_on.contains("X-Plex-Provides=client%2Cplayer%2Cpubsub-player"), "{q_on}");
 
         let _off = super::super::identity::ProvidesGuard::set(false);
         let q_off = client.playback_identity(QueryBuilder::new("/:/timeline")).build();
-        assert!(q_off.contains("X-Plex-Provides=player"), "{q_off}");
+        assert!(q_off.contains("X-Plex-Provides=client"), "{q_off}");
         assert!(!q_off.contains("pubsub-player"), "{q_off}");
 
         let hdrs = client.pms_headers(&["Accept: application/xml"]);

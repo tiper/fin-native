@@ -1444,7 +1444,7 @@ plex.tv can key on, not decoration:
 | **`X-Plex-Device-Screen-Resolution`** | the screen geometry | a client that never reports it is invisible to any server-side sizing decision |
 | **`X-Plex-Language`** | the UI language tag | selects the language of server-returned strings and of metadata where a server has several |
 | **`X-Plex-Features: external-media,indirect-media`** | two capability opt-ins | a client OPTS IN to shapes the server will not otherwise offer it. **What each flag unlocks is not verified in this repo** — it is copied from the official webOS client's request, which is evidence that the string is right and not evidence of what it does. Treat it as: send exactly this, do not reason from it |
-| `X-Plex-Provides` | what this client offers (`player`, …) | how it appears as a cast target |
+| `X-Plex-Provides` | what this client offers (`client,player,pubsub-player` / `client`, …) | how it appears as a cast target |
 | `X-Plex-Token` | the per-server access token | |
 
 **Two things this table is not.** It is not a census of what this app sends, and the count of new
