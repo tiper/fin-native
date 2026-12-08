@@ -472,6 +472,8 @@ pub(crate) enum WatchPartyStep {
     Wait,
     Refuse(&'static str),
     Call { name: String, base: String, request: plx_owp::party::Request },
+    InRoom(plx_owp::party::Request),
+    Watch,
 }
 
 #[cfg(any(test, feature = "devtriggers"))]
@@ -485,7 +487,12 @@ pub(crate) fn watch_party_step(command: &str, relay: Option<&str>, name: Option<
         Some(("join", code)) if !code.trim().is_empty() => Request::Join { code: code.trim().to_owned(), create: false },
         None if command == "create" => Request::Create,
         None if command == "leave" => Request::Leave,
-        Some(_) | None => return WatchPartyStep::Refuse("the command is create, join <code> or leave"),
+        None if command == "accept" => return WatchPartyStep::InRoom(Request::AcceptMismatch),
+        None if command == "decline" => return WatchPartyStep::InRoom(Request::DeclineMismatch),
+        None if command == "watch" => return WatchPartyStep::Watch,
+        Some(_) | None => {
+            return WatchPartyStep::Refuse("the command is create, join <code>, leave, watch, accept or decline")
+        }
     };
     WatchPartyStep::Call { name: name.to_owned(), base: base.to_owned(), request }
 }
@@ -509,6 +516,18 @@ pub(crate) fn watch_party_trigger(party: &mut crate::app::watch_party::WatchPart
         WatchPartyStep::Refuse(why) => {
             let _ = std::fs::remove_file(plx_base::devtrig::path("owp"));
             plx_base::eventlog::log(&format!("watchparty: {command:?} refused: {why}"));
+        }
+        WatchPartyStep::InRoom(request) => {
+            let _ = std::fs::remove_file(plx_base::devtrig::path("owp"));
+            match party.call(now, request) {
+                Some(call) => plx_base::eventlog::log(&format!("watchparty: call {call}: {command}")),
+                None => plx_base::eventlog::log(&format!("watchparty: {command:?} refused: no room was started")),
+            }
+        }
+        WatchPartyStep::Watch => {
+            let _ = std::fs::remove_file(plx_base::devtrig::path("owp"));
+            party.want_watch();
+            plx_base::eventlog::log("watchparty: watch asked");
         }
         WatchPartyStep::Call { name, base, request } => {
             let _ = std::fs::remove_file(plx_base::devtrig::path("owp"));
@@ -1585,18 +1604,27 @@ mod tests {
     }
 
     #[test]
-    fn the_owp_trigger_reads_create_join_and_leave() {
+    fn the_owp_trigger_reads_every_command() {
         use plx_owp::party::Request;
         let base = Some("http://192.0.2.1:8080");
         let request = |command: &str| match super::watch_party_step(command, base, Some("Ann")) {
             super::WatchPartyStep::Call { request, .. } => Some(request),
-            super::WatchPartyStep::Wait | super::WatchPartyStep::Refuse(_) => None,
+            super::WatchPartyStep::Wait
+            | super::WatchPartyStep::Refuse(_)
+            | super::WatchPartyStep::InRoom(_)
+            | super::WatchPartyStep::Watch => None,
         };
         assert_eq!(request("create"), Some(Request::Create));
         assert_eq!(request("leave"), Some(Request::Leave));
         assert_eq!(request("join K7M-Q2X"), Some(Request::Join { code: "K7M-Q2X".to_owned(), create: false }));
         assert_eq!(request("join "), None);
         assert_eq!(request("end"), None);
+        let step = |command: &str| super::watch_party_step(command, base, Some("Ann"));
+        assert_eq!(step("accept"), super::WatchPartyStep::InRoom(Request::AcceptMismatch));
+        assert_eq!(step("decline"), super::WatchPartyStep::InRoom(Request::DeclineMismatch));
+        assert_eq!(step("watch"), super::WatchPartyStep::Watch);
+        assert!(matches!(step("watch now"), super::WatchPartyStep::Refuse(why) if why.contains("watch, accept or decline")));
+        assert!(matches!(super::watch_party_step("watch", None, Some("Ann")), super::WatchPartyStep::Refuse(_)), "only with a relay armed");
     }
 
     /// **One vocabulary for a rung, in both directions.** `plxnative-quality` and

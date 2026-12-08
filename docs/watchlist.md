@@ -117,7 +117,8 @@ would, unless it carries the owner's `PLX_WATCHLIST_LIVE_OWNER=1` prefix.
 A Watchlist row is a Discover guid. To play it, the app asks each Reachable server whether it holds
 that guid: `Client::find_by_guids(kind, guids)` issues one
 `GET /library/all?type=T&guid=a,b,c` per chunk of at most **40** guids per server per kind (`T` 1 for a
-movie, 2 for a show). Only the primary `plex://` guid matches (`imdb://` and `tmdb://` answer 0), the
+movie, 2 for a show). The server matches the primary guid by prefix, a legacy agent's included
+([pms-api.md](pms-api.md)), and `imdb://` and `tmdb://` answer 0; this lookup sends only `plex://` guids. The
 guids are percent-encoded individually and joined with a literal comma (a repeated `guid=` param keeps
 only the last), and a guid the server lacks is silently absent. An error is "could not ask" and is
 never read as "absent". See `docs/pms-api.md` for the request.

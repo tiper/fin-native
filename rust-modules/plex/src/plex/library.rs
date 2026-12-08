@@ -17,6 +17,15 @@ pub enum GuidKind {
     Show,
 }
 
+impl GuidKind {
+    pub(super) fn plex_type(self) -> i64 {
+        match self {
+            GuidKind::Movie => 1,
+            GuidKind::Show => 2,
+        }
+    }
+}
+
 /// One guid this server holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GuidMatch {
@@ -451,7 +460,7 @@ impl Client {
 /// The path of [`Client::metadata`] (`skip_refresh` false, the detail read) and of
 /// [`Client::metadata_background`] (`skip_refresh` true): one item with its chapters, markers and
 /// on-deck episode. `skipRefresh=1` is the only difference between the two.
-fn metadata_path(rating_key: &str, skip_refresh: bool) -> String {
+pub(super) fn metadata_path(rating_key: &str, skip_refresh: bool) -> String {
     QueryBuilder::new(format!("/library/metadata/{rating_key}"))
         .int("includeChapters", 1)
         .int("includeMarkers", 1)
@@ -494,17 +503,15 @@ fn guid_lookup_paths(kind: GuidKind, guids: &[String]) -> Vec<(String, Vec<Strin
             wanted.push(g);
         }
     }
-    let t = match kind {
-        GuidKind::Movie => 1,
-        GuidKind::Show => 2,
-    };
     wanted
         .chunks(GUIDS_PER_REQUEST)
-        .map(|chunk| {
-            let joined = chunk.iter().map(|g| urlenc_str(g)).collect::<Vec<_>>().join(",");
-            (format!("/library/all?type={t}&guid={joined}"), chunk.iter().map(|g| (*g).clone()).collect())
-        })
+        .map(|chunk| (guid_filter_path(kind, chunk), chunk.iter().map(|g| (*g).clone()).collect()))
         .collect()
+}
+
+pub(super) fn guid_filter_path<S: AsRef<str>>(kind: GuidKind, guids: &[S]) -> String {
+    let joined = guids.iter().map(|guid| urlenc_str(guid.as_ref())).collect::<Vec<_>>().join(",");
+    format!("/library/all?type={}&guid={joined}", kind.plex_type())
 }
 
 /// The path of a section's secondary directory, `filters` appended the way

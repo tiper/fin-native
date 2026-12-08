@@ -176,6 +176,7 @@ pub enum ForegroundEvent<Attempt = crate::route::RouteStartAttempt> {
     /// An app-switch suspend arrived while a flight was pending: drop it and park the session back
     /// where it was suspended.
     ParkFlight,
+    Rejoin { resume_ns: i64 },
     /// A DID foreground, a PLAY press or a supersession ([`ForegroundInput`]).
     Input(ForegroundInput),
     /// What preparing the resume answered: on the spot, or (as a landing) from its flight.
@@ -357,6 +358,19 @@ impl<Attempt: ForegroundIdentity> ForegroundLifecycle<Attempt> {
                 };
                 Handled::Yes
             }
+            ForegroundEvent::Rejoin { resume_ns } => match self.state {
+                ForegroundState::Suspended { id, .. } => {
+                    self.state = ForegroundState::Suspended { id, saved_ns: resume_ns.max(0), clock: ForegroundClock::Paused };
+                    Handled::Yes
+                }
+                ForegroundState::Idle
+                | ForegroundState::Claimed { .. }
+                | ForegroundState::Prepared { .. }
+                | ForegroundState::LoadPending { .. }
+                | ForegroundState::PreparePending { .. }
+                | ForegroundState::RecoveryPending { .. }
+                | ForegroundState::ClockPending { .. } => Handled::No,
+            },
             ForegroundEvent::ParkFlight => {
                 let (next, handled, effects) = Self::park_flight(self.state);
                 self.state = next;
@@ -2228,6 +2242,7 @@ mod foreground_resume_tests {
             Ev::Park { saved_ns: 777, viewer_paused: true },
             Ev::Park { saved_ns: 777, viewer_paused: false },
             Ev::ParkFlight,
+            Ev::Rejoin { resume_ns: REJOIN_NS },
             did,
             did_superseded,
             play,
@@ -2271,6 +2286,7 @@ mod foreground_resume_tests {
         };
         let join = |parts: Vec<Vec<Cell>>| -> Vec<Cell> { parts.into_iter().flatten().collect() };
 
+        const REJOIN_NS: i64 = 3_000_000_000;
         let suspended_paused = ForegroundState::Suspended { id: 1, saved_ns: NS, clock: paused };
         let suspended_playing = ForegroundState::Suspended { id: 1, saved_ns: NS, clock: playing };
         let claimed_prepare = ForegroundState::Claimed {
@@ -2445,6 +2461,7 @@ mod foreground_resume_tests {
                             vec![Fx::Prepare { id: 1, resume_ns: NS }],
                         ),
                         yes(did_superseded, suspended_paused, vec![]),
+                        yes(Ev::Rejoin { resume_ns: REJOIN_NS }, ForegroundState::Suspended { id: 1, saved_ns: REJOIN_NS, clock: paused }, vec![]),
                         yes(play, claimed_prepare, vec![Fx::Prepare { id: 1, resume_ns: NS }]),
                         yes(off_player, claimed_prepare, vec![Fx::Prepare { id: 1, resume_ns: NS }]),
                     ],
@@ -2471,6 +2488,7 @@ mod foreground_resume_tests {
                         vec![
                             yes(did, claimed, prepare.clone()),
                             yes(did_superseded, suspended_playing, vec![]),
+                            yes(Ev::Rejoin { resume_ns: REJOIN_NS }, ForegroundState::Suspended { id: 1, saved_ns: REJOIN_NS, clock: paused }, vec![]),
                             yes(play, claimed, prepare.clone()),
                             yes(off_player, claimed, prepare),
                         ],
@@ -2601,6 +2619,7 @@ mod foreground_resume_tests {
         let event_kind = |e: &Ev| match e {
             ForegroundEvent::Park { .. } => 0,
             ForegroundEvent::ParkFlight => 1,
+            ForegroundEvent::Rejoin { .. } => 8,
             ForegroundEvent::Input(_) => 2,
             ForegroundEvent::PrepareAnswered { .. } => 3,
             ForegroundEvent::LoadAnswered { .. } => 4,
@@ -2615,7 +2634,7 @@ mod foreground_resume_tests {
         let mut kinds: Vec<_> = events.iter().map(event_kind).collect();
         kinds.sort_unstable();
         kinds.dedup();
-        assert_eq!(kinds.len(), 8, "an event for every ForegroundEvent");
+        assert_eq!(kinds.len(), 9, "an event for every ForegroundEvent");
 
         for row in &rows {
             for (i, cell) in row.cells.iter().enumerate() {
@@ -2640,6 +2659,7 @@ mod foreground_resume_tests {
                         Handled::Yes,
                     ),
                     ForegroundEvent::ParkFlight
+                    | ForegroundEvent::Rejoin { .. }
                     | ForegroundEvent::Input(_)
                     | ForegroundEvent::PrepareAnswered { .. }
                     | ForegroundEvent::LoadAnswered { .. }
@@ -2659,5 +2679,30 @@ mod foreground_resume_tests {
                 assert_eq!(lifecycle.next_id, if parks { 2 } else { 1 }, "{label}: only a park takes an id");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod rejoin_tests {
+    use super::*;
+
+    #[test]
+    fn a_rejoin_resumes_at_the_room_position_paused_and_without_the_rewind() {
+        let mut lifecycle = ForegroundLifecycle::<u64> { state: ForegroundState::Idle, next_id: 1 };
+        let mut fx = Vec::new();
+        lifecycle.step(&ForegroundEvent::Park { saved_ns: 100_000_000_000, viewer_paused: false }, &mut fx);
+        assert_eq!(lifecycle.step(&ForegroundEvent::Rejoin { resume_ns: 300_000_000_000 }, &mut fx), Handled::Yes);
+        fx.clear();
+        lifecycle.step(&ForegroundEvent::Input(ForegroundInput::DidForeground), &mut fx);
+        assert!(
+            matches!(lifecycle.state, ForegroundState::Claimed {
+                claim: ForegroundClaim::Prepare { resume_ns: 300_000_000_000, clock: ForegroundClock::Paused, .. },
+                ..
+            }),
+            "{:?}",
+            lifecycle.state
+        );
+        assert!(fx.iter().any(|effect| matches!(effect, ForegroundEffect::Prepare { resume_ns: 300_000_000_000, .. })), "{fx:?}");
+        assert_eq!(fx.iter().filter(|effect| matches!(effect, ForegroundEffect::Prepare { .. })).count(), 1, "one reload");
     }
 }
