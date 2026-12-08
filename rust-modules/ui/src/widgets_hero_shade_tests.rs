@@ -278,6 +278,7 @@ fn home_hero_and_shelf_copy_read_over_white_artwork() {
     use crate::landing_hero::{home_rows, home_shade, shelf_fade, SHELF_TOP};
     let shelf = shelf_fade(SHELF_TOP, 1.0);
     let shade = home_shade(shelf, 1.0);
+    assert_eq!(shade.ink, theme::scrim_black(1.0), "Home's hero vignette uses pure black ink");
     let stack = home_rows(crate::hero_logo::band_h(crate::hero_logo::LogoRung::Hero),
         Some(crate::landing_hero::HOME_LABEL_H));
     let title_bottom = stack.title.y + stack.title.h;

@@ -127,10 +127,10 @@ pub fn shelf_fade(tiles_top: f32, hero_a: f32) -> WashRamp {
 /// layers when the hero slides. The field stays put while title and controls move across it.
 ///
 /// The field is the screen-space vignette ([`SideShade::Vignette`]): the panel darkened toward its
-/// foot and around a radial vignette centred up the hero, the look this branch ships. Its bottom
-/// fade covers the shelf captions (the reason the ramp existed) and its gains are `hero_a`'s, so the
-/// shade fades with the hero continuously. `shelf` still names the ink.
-pub fn home_shade(shelf: WashRamp, hero_a: f32) -> crate::widgets::WashScrim {
+/// foot and around a radial vignette centred up the hero, in pure black ([`theme::scrim_black`]).
+/// Its bottom fade covers the shelf captions (the reason the ramp existed) and its gains are
+/// `hero_a`'s, so the shade fades with the hero continuously.
+pub fn home_shade(_shelf: WashRamp, hero_a: f32) -> crate::widgets::WashScrim {
     use plx_gfx::gfx::scrim::{EdgeShade, GroundShade};
     let k = hero_a.clamp(0.0, 1.0);
     let field = if k > 0.0 {
@@ -138,15 +138,16 @@ pub fn home_shade(shelf: WashRamp, hero_a: f32) -> crate::widgets::WashScrim {
     } else {
         GroundShade::NONE
     };
-    crate::widgets::WashScrim { ink: shelf.ink, field }
+    crate::widgets::WashScrim { ink: theme::scrim_black(1.0), field }
 }
 
 /// Detail's continuous edge shade. At rest (`logo_progress == 0`) it shares Home's screen-space
-/// vignette (`SideShade::Vignette`) so bright artwork stays luminous; as `logo_progress` rises into
-/// a trailer preview it stays in the same vignette field — fading the radial term out, expanding
-/// and curving the bottom fade up to `DETAIL_PREVIEW_FOOT_Y[0]`, and compositing the full-width top
-/// fade behind the compact logo — so there is no discontinuity at any `t` and full-trailer mode
-/// fades smoothly to `GroundShade::NONE`.
+/// vignette (`SideShade::Vignette`) in pure black ([`theme::scrim_black`]) so bright artwork stays
+/// luminous; as `logo_progress` rises into a trailer preview it stays in the same vignette field —
+/// fading the radial term out, expanding and curving the bottom fade up to
+/// `DETAIL_PREVIEW_FOOT_Y[0]`, and compositing the full-width top fade behind the compact logo —
+/// so there is no discontinuity at any `t` and full-trailer mode fades smoothly to
+/// `GroundShade::NONE`.
 pub fn detail_shade(visible: f32, preview_field: f32, preview_base: f32, logo_progress: f32) -> crate::widgets::WashScrim {
     use plx_gfx::gfx::scrim::{EdgeShade, GroundShade, VIGNETTE_BOTTOM_GAIN, VIGNETTE_BOTTOM_TOP, VIGNETTE_RADIAL_GAIN};
     let t = logo_progress.clamp(0.0, 1.0);
@@ -172,7 +173,7 @@ pub fn detail_shade(visible: f32, preview_field: f32, preview_base: f32, logo_pr
     } else {
         GroundShade::NONE
     };
-    crate::widgets::WashScrim { ink: theme::scrim(1.0), field }
+    crate::widgets::WashScrim { ink: theme::scrim_black(1.0), field }
 }
 
 /// **A hero's premise: the first sentence of its summary** (Home's fallback line when identity and progress do not apply).

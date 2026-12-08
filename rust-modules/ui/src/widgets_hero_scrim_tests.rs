@@ -61,6 +61,7 @@ fn the_hero_text_reads_over_bright_artwork() {
     );
     let det_col_r = MARGIN_X + crate::detail_layout::HERO_TEXT_W;
     let shade = crate::landing_hero::detail_shade(1.0, 1.0, 1.0, 0.0);
+    assert_eq!(shade.ink, theme::scrim_black(1.0), "Detail's hero vignette uses pure black ink");
 
     // Airy upper-right clear zone: the radial vignette opens around (0.667 * SCR_W, 0).
     assert_eq!(
