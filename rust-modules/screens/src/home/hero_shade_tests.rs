@@ -68,27 +68,26 @@ fn the_shelf_fade_starts_at_the_first_shelfs_live_tile_top() {
 
 
 #[test]
-fn the_home_shade_is_anchored_to_the_edges_and_joins_without_a_dark_band() {
+fn the_home_shade_is_the_bottom_fade_and_radial_vignette() {
     let shelf = shelf_fade(SHELF_TOP, 1.0);
     let shade = home_shade(shelf, 1.0);
-    assert_eq!(shade.alpha(96.0, 0.0), 0.0);
-    assert_eq!(shade.alpha(96.0, 600.0), theme::shade::HOME_SIDE_A);
-    assert!(shade.alpha(600.0, 600.0) > 0.0);
-    assert_eq!(shade.alpha(SCR_W, 600.0), 0.0);
-    for y in 1..=1080 {
-        let y = y as f32;
-        assert!(shade.alpha(96.0, y) >= shade.alpha(96.0, y - 1.0) - 1e-6);
-        assert!((shade.alpha(SCR_W, y) - shelf.alpha(y)).abs() < 1e-6);
+    // The bottom fade darkens the panel's foot, where the shelf captions stand …
+    let caption = shade.alpha(0.0, 1012.0);
+    assert!(caption > 0.6, "the caption line's shade is {caption}");
+    // … the radial vignette darkens the hero's left, and the two are one field.
+    let left = shade.alpha(96.0, 600.0);
+    assert!(left > 0.5, "the copy's left edge is {left}");
+    assert!(shade.alpha(SCR_W, 600.0) < left, "…and it falls away to the right");
+    // The centre of the radial's dead zone (up and just right of the middle) is bare art.
+    assert_eq!(shade.alpha(SCR_W * 0.667, 0.0), 0.0);
+    // It is the hero's: a fainter hero is a fainter field wherever the field stands.
+    let half = home_shade(shelf_fade(SHELF_TOP, 0.5), 0.5);
+    for (x, y) in [(96.0, 600.0), (0.0, 1012.0), (SCR_W * 0.5, 1000.0)] {
+        assert!(half.alpha(x, y) < shade.alpha(x, y), "({x},{y}) does not fade with the hero");
     }
-    assert_eq!(shade.alpha(96.0, 1050.0), shade.alpha(SCR_W, 1050.0));
     assert_eq!(home_shade(shelf_fade(SHELF_TOP, 0.0), 0.0).alpha(96.0, 600.0), 0.0);
 }
 
-/// **The pager is part of the page it belongs to and rides that page's slide.** (Owner, v0.10.0 rc1:
-/// "page indicator still above the page — I wanted it to be in the page and scroll with the page
-/// instead of jumping".) Both pages of a flip are drawn at their own slide offset, hero content and
-/// action row alike; the dots and chevron were drawn once, untranslated, so they stayed fixed while
-/// the page slid under them and then jumped to the next hero's row.
 #[test]
 fn the_pager_slides_with_the_page_it_belongs_to() {
     let _guard = plx_base::testlock::serial();

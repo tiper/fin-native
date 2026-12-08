@@ -72,12 +72,12 @@ pub(super) fn srgb_lin(c: f32) -> f32 {
 /// The contrast ratio an ink gets over `art` (a flat encoded grey standing in for a backdrop)
 /// once a scrim of total alpha `a` is composited over it. The panel is plain 888 with no sRGB
 /// framebuffer anywhere in the tree, so token values ARE sRGB codes and GL's blend is a
-/// straight lerp in that space: `c = art·(1−a) + SCRIM_INK·a`.
+/// straight lerp in that space: `c = art·(1−a) + SCRIM_INK·a`, then `fg = c·(1−ink.a) + ink·ink.a`
+/// so translucent inks (`theme::hero::INK_*`) are graded as drawn rather than as opaque RGB.
 pub(super) fn contrast_over_art(ink: [f32; 4], art: f32, a: f32) -> f32 {
-    let comp: Vec<f32> = (0..3)
-        .map(|i| art * (1.0 - a) + theme::SCRIM_INK[i] * a)
-        .collect();
-    let l1 = 0.2126 * srgb_lin(ink[0]) + 0.7152 * srgb_lin(ink[1]) + 0.0722 * srgb_lin(ink[2]);
+    let comp = [0, 1, 2].map(|i| art * (1.0 - a) + theme::SCRIM_INK[i] * a);
+    let fg = [0, 1, 2].map(|i| comp[i] * (1.0 - ink[3]) + ink[i] * ink[3]);
+    let l1 = 0.2126 * srgb_lin(fg[0]) + 0.7152 * srgb_lin(fg[1]) + 0.0722 * srgb_lin(fg[2]);
     let l2 =
         0.2126 * srgb_lin(comp[0]) + 0.7152 * srgb_lin(comp[1]) + 0.0722 * srgb_lin(comp[2]);
     (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)

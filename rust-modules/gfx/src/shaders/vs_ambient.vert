@@ -55,10 +55,35 @@ uniform vec2 u_inka;
 #ifdef PLX_SCRIM_EDGE
 // An edge field packs its side shade, three shelf stops, a soft join and a top fade; `scrim::SideShade`
 // and `scrim::EdgeShade::at` are the same arithmetic. The side is a box (u_sc[0] = horizontal and
-// vertical easing) or, when u_sc[4].z is 1, an ellipse about the corner u_sc[4].xy (u_sc[0] =
-// 1/reach semi-axes and min(reach)/feather).
+// vertical easing), or, when u_sc[4].z is 1, an ellipse about the corner u_sc[4].xy (u_sc[0] =
+// 1/reach semi-axes and min(reach)/feather). When u_sc[4].z is 2 the whole field is the hero's
+// bottom fade and radial vignette, packed by `scrim::SideShade::Vignette`: u_sc[0] = (screen.w,
+// screen.h, the bottom fade's reach, its gain), u_sc[1] = (radial centre.xy, its reach, its gain),
+// u_sc[2] = (the radial smoothstep's two edges, the field's vertical origin, the bottom curve mix
+// from linear to quartic), u_sc[3] = (the top fade's mix from and to, its smoothstep's two edges),
+// u_sc[4] = (optional top-band start, end, 2.0, peak). The vertical origin is subtracted before
+// the screen fraction, so a translated draw's field lands where the authored one does. The
+// arithmetic is `EdgeShade::at`'s, term for term.
 uniform vec4 u_sc[5];
 float scrim_alpha(vec2 px) {
+  if (u_sc[4].z > 1.5) {
+    vec4 frame = u_sc[0];
+    vec2 scr = max(frame.xy, vec2(1.0));
+    float v = clamp((px.y - u_sc[2].z) / scr.y, 0.0, 1.0);
+    float bottom_t = clamp((1.0 - v) / frame.z, 0.0, 1.0);
+    float bt2 = bottom_t * bottom_t;
+    float bottom = (1.0 - mix(bottom_t, bt2 * bt2, u_sc[2].w)) * frame.w;
+    vec4 radial_p = u_sc[1];
+    float r_norm = length(px - radial_p.xy) / radial_p.z;
+    float top = mix(u_sc[3].x, u_sc[3].y, smoothstep(u_sc[3].z, u_sc[3].w, v));
+    float radial = smoothstep(u_sc[2].x, u_sc[2].y, r_norm) * radial_p.w * top;
+    float vig = 1.0 - (1.0 - bottom) * (1.0 - radial);
+    if (u_sc[4].w > 0.0) {
+      float tf = u_sc[4].w * (1.0 - smoothstep(u_sc[4].x, u_sc[4].y, px.y));
+      vig = 1.0 - (1.0 - vig) * (1.0 - tf);
+    }
+    return clamp(vig, 0.0, 1.0);
+  }
   vec4 edge = u_sc[0];
   vec4 shelf = u_sc[1];
   vec4 ink = u_sc[2];

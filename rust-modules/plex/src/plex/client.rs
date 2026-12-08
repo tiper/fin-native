@@ -53,6 +53,14 @@ pub(super) enum JsonStatusOutcome {
     Transport,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PostGrantOutcome {
+    Status(i32),
+    Cancelled,
+    PreSendRefused,
+    Transport,
+}
+
 /// Immutable after construction (apart from the token + its generation, both interior-mutable).
 /// Cheap to share by `&ref` across threads (poster workers, the timeline reporter, the detail
 /// loader all read it). Its address is an [`Origin`] — see the field, and `origin.rs` for why a
@@ -271,7 +279,7 @@ pub fn decode_ip(c: u8) -> Option<IpVersion> {
 
 /// The device facts of the playback identity. Shared with the plex.tv transport — see
 /// [`identity`](super::identity) for why these stopped being literals in this file.
-use super::identity::{device_name, DEVICE, MODEL, PROVIDES};
+use super::identity::{device_name, provides, DEVICE, MODEL};
 
 impl Client {
     #[cfg(any(test, feature = "test-support"))]
@@ -408,7 +416,7 @@ impl Client {
             q = q.str(name, value);
         }
         q.str("X-Plex-Model", MODEL)
-            .str("X-Plex-Provides", PROVIDES)
+            .str("X-Plex-Provides", provides())
     }
 
     /// Swap the `X-Plex-Token` at runtime (Plex Home profile switch — same server, new per-user
@@ -440,7 +448,8 @@ impl Client {
     fn write_token_locked(&self, token: &str) {
         if let Ok(mut g) = self.token.write() {
             if g.is_empty() != token.is_empty() {
-                self.grant_epoch.store(next_gen(), Relaxed);
+                self.grant_epoch
+                    .store(next_gen(), std::sync::atomic::Ordering::Release);
             }
             *g = token.to_owned();
             self.token_gen.store(next_gen(), Relaxed);
@@ -504,7 +513,8 @@ impl Client {
         let revoked = match self.token.write() {
             Ok(mut g) if !g.is_empty() && g.as_str() != token => {
                 g.clear();
-                self.grant_epoch.store(next_gen(), Relaxed);
+                self.grant_epoch
+                    .store(next_gen(), std::sync::atomic::Ordering::Release);
                 self.token_gen.store(next_gen(), Relaxed);
                 true
             }
@@ -515,7 +525,7 @@ impl Client {
     /// The identity epoch of this server's credential — see the field. Unchanged by a live-to-live
     /// retoken; moved by every revocation and by the admission that follows one.
     pub fn grant_epoch(&self) -> u32 {
-        self.grant_epoch.load(Relaxed)
+        self.grant_epoch.load(std::sync::atomic::Ordering::Acquire)
     }
     /// Token generation for THIS server — moved by [`Client::set_token`]; caches keyed on paths
     /// that embed the token compare this to know when to flush. Signature unchanged from the
@@ -981,6 +991,75 @@ impl Client {
         self.body_2xx(path_no_token, Method::Post, &[]).is_some()
     }
 
+    #[track_caller]
+    pub(super) fn post_body(&self, path_no_token: &str, headers: &[&str], body: &[u8]) -> Option<i32> {
+        if !self.may_send() {
+            return None;
+        }
+        let owned = self.pms_headers(headers);
+        let headers: Vec<&str> = owned.iter().map(String::as_str).collect();
+        http::post_body(
+            &self.origin,
+            &self.with_token(path_no_token),
+            &headers,
+            body,
+            self.resolve_pin.as_ref(),
+        )
+        .map(|reply| reply.status)
+    }
+
+    /// Cancellable `POST` with an explicit body that atomically snapshots a non-empty token (and
+    /// verifies `expected_grant` when `Some`) under the token read lock before dialing.
+    #[track_caller]
+    pub(super) fn post_body_cancellable_for_grant(
+        &self,
+        path_no_token: &str,
+        headers: &[&str],
+        body: &[u8],
+        expected_grant: Option<u32>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> PostGrantOutcome {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return PostGrantOutcome::Cancelled;
+        }
+        if !self.may_send() {
+            return PostGrantOutcome::PreSendRefused;
+        }
+        let path = match expected_grant {
+            Some(expected) => match self.with_token_for_grant(path_no_token, expected) {
+                Some(p) => p,
+                None => return PostGrantOutcome::PreSendRefused,
+            },
+            None => match self.with_nonempty_token(path_no_token) {
+                Some(p) => p,
+                None => return PostGrantOutcome::PreSendRefused,
+            },
+        };
+        let owned = self.pms_headers(headers);
+        let headers: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let still_valid = || {
+            !self.data_io_disabled.load(Relaxed)
+                && expected_grant.map_or_else(
+                    || self.has_token(),
+                    |expected| self.has_token() && self.grant_epoch() == expected,
+                )
+        };
+        match http::post_body_cancellable_if(
+            &self.origin,
+            &path,
+            &headers,
+            body,
+            self.resolve_pin.as_ref(),
+            cancel,
+            &still_valid,
+        ) {
+            http::PostIfOutcome::Response(reply) => PostGrantOutcome::Status(reply.status),
+            http::PostIfOutcome::PreSendRefused => PostGrantOutcome::PreSendRefused,
+            http::PostIfOutcome::Cancelled => PostGrantOutcome::Cancelled,
+            http::PostIfOutcome::Transport => PostGrantOutcome::Transport,
+        }
+    }
+
     pub(super) fn post_accepting_json(&self, path_no_token: &str) -> Option<Vec<u8>> {
         self.body_2xx(path_no_token, Method::Post, &[ACCEPT_JSON])
     }
@@ -1007,6 +1086,27 @@ impl Client {
             let sep = if path.contains('?') { '&' } else { '?' };
             format!("{path}{sep}X-Plex-Token=")
         })
+    }
+
+    /// Atomically snapshot a non-empty token only if `grant_epoch` still equals `expected_grant`.
+    pub(super) fn with_token_for_grant(&self, path_no_token: &str, expected_grant: u32) -> Option<String> {
+        let sep = if path_no_token.contains('?') { '&' } else { '?' };
+        let tok = self.token.read().ok()?;
+        if tok.is_empty()
+            || self.grant_epoch.load(std::sync::atomic::Ordering::Acquire) != expected_grant
+        {
+            return None;
+        }
+        Some(format!("{path_no_token}{sep}X-Plex-Token={tok}"))
+    }
+
+    pub(super) fn with_nonempty_token(&self, path_no_token: &str) -> Option<String> {
+        let sep = if path_no_token.contains('?') { '&' } else { '?' };
+        let tok = self.token.read().ok()?;
+        if tok.is_empty() {
+            return None;
+        }
+        Some(format!("{path_no_token}{sep}X-Plex-Token={tok}"))
     }
 
     fn with_token_at(&self, path: &str, expected: Option<super::ClientKey>) -> Option<String> {
@@ -1558,6 +1658,75 @@ mod tests {
                 "",
                 "token must be wiped once both request_token_wipe_on_release and hold finish"
             );
+        }
+    }
+
+    #[test]
+    fn playback_identity_tracks_provides_and_pms_headers_omit_it() {
+        let _serial = plx_base::testlock::serial();
+        let client = a_client("m-prov", "tok-prov");
+
+        let _on = super::super::identity::ProvidesGuard::set(true);
+        let q_on = client.playback_identity(QueryBuilder::new("/:/timeline")).build();
+        assert!(q_on.contains("X-Plex-Provides=client%2Cplayer%2Cpubsub-player"), "{q_on}");
+
+        let _off = super::super::identity::ProvidesGuard::set(false);
+        let q_off = client.playback_identity(QueryBuilder::new("/:/timeline")).build();
+        assert!(q_off.contains("X-Plex-Provides=client"), "{q_off}");
+        assert!(!q_off.contains("pubsub-player"), "{q_off}");
+
+        let hdrs = client.pms_headers(&["Accept: application/xml"]);
+        assert!(
+            !hdrs.iter().any(|h| h.to_ascii_lowercase().starts_with("x-plex-provides:")),
+            "pms_headers must never carry X-Plex-Provides: {hdrs:?}"
+        );
+    }
+
+    #[test]
+    fn has_token_reflects_non_empty_token_and_post_body_sends_payload_with_token() {
+        let client_empty = a_client("m-tok", "");
+        assert!(!client_empty.has_token());
+        let client_tok = a_client("m-tok-nonempty", "tok-body");
+        assert!(client_tok.has_token());
+
+        #[cfg(feature = "devtriggers")]
+        {
+            use std::io::{Read, Write};
+            let srv = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = srv.local_addr().unwrap().port();
+            let client = Client::new(
+                ServerId::from_raw(9),
+                "m-post",
+                Origin::http("127.0.0.1", port as i32),
+                "tok-body",
+                "cid-9",
+            );
+            assert!(client.has_token());
+
+            let xml = b"<Response code=\"200\" status=\"OK\"/>";
+            let expected_len = xml.len();
+            let server = std::thread::spawn(move || {
+                let (mut sock, _) = plx_base::testnet::accept_client(&srv, plx_base::testnet::CLIENT_WAIT);
+                let mut head = Vec::new();
+                let mut b = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    assert_eq!(sock.read(&mut b).unwrap(), 1);
+                    head.push(b[0]);
+                }
+                let mut body = vec![0u8; expected_len];
+                sock.read_exact(&mut body).unwrap();
+                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                (String::from_utf8_lossy(&head).into_owned(), body)
+            });
+            let status = client.post_body(
+                "/player/proxy/response?commandID=7",
+                &["Content-Type: text/xml; charset=utf-8"],
+                xml,
+            );
+            assert_eq!(status, Some(200));
+            let (head, rx_body) = server.join().unwrap();
+            assert!(head.contains("POST /player/proxy/response?commandID=7&X-Plex-Token=tok-body HTTP/1.1\r\n"), "{head}");
+            assert_eq!(rx_body, xml);
         }
     }
 }

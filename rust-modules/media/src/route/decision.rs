@@ -581,6 +581,8 @@ pub struct PlaybackSession {
     pq_id: String,
     pq_item_id: String,
     pq_version: i64,
+    /// Target queue identity while a queue-item switch (`skipTo`, Next/Prev, Up Next) resolves.
+    pending_queue: Option<super::queue_navigation::PendingQueueIdentity>,
     /// The item's OWN codecs, as the file has them — captured once per playback and never
     /// overwritten by `apply_decision_codecs`, which replaces `stream_*` with the transcode OUTPUT.
     ///
@@ -2165,6 +2167,7 @@ impl PlaybackSession {
         pq_id: String::new(),
         pq_item_id: String::new(),
         pq_version: 0,
+        pending_queue: None,
         src_vcodec: String::new(),
         src_acodec: String::new(),
         src_fps: 0.0,
@@ -2291,6 +2294,7 @@ impl PlaybackSession {
             pq_id,
             pq_item_id,
             pq_version,
+            pending_queue,
             src_vcodec,
             src_acodec,
             src_fps,
@@ -2394,6 +2398,7 @@ impl PlaybackSession {
             pq_id: pq_id.clone(),
             pq_item_id: pq_item_id.clone(),
             pq_version: *pq_version,
+            pending_queue: pending_queue.clone(),
             src_vcodec: src_vcodec.clone(),
             src_acodec: src_acodec.clone(),
             src_fps: *src_fps,
@@ -8133,6 +8138,33 @@ pub fn external_player_readout(ps: &PlaybackSession) -> ExternalPlayerReadout {
                 } else {
                     format!("/library/metadata/{rk}")
                 };
+                let same_item = (ps.cur_sid, ps.cur_rk.as_str()) == (req.sid, req.rk.as_str());
+                let adopted_matches_current = req
+                    .adopted_play_queue
+                    .filter(|&id| id > 0)
+                    .is_none_or(|id| ps.pq_id.parse::<i64>().ok() == Some(id));
+                let (pq_id, pq_item_id, pq_version, has_prev, has_next) =
+                    if let Some(pq) = ps.pending_queue.as_ref() {
+                        (
+                            pq.id.clone(),
+                            pq.item_id.clone(),
+                            pq.version,
+                            pq.has_prev,
+                            pq.has_next,
+                        )
+                    } else if same_item && !ps.pq_id.is_empty() && adopted_matches_current {
+                        (
+                            ps.pq_id.clone(),
+                            ps.pq_item_id.clone(),
+                            ps.pq_version,
+                            false,
+                            false,
+                        )
+                    } else if let Some(id) = req.adopted_play_queue.filter(|&id| id > 0) {
+                        (id.to_string(), String::new(), 0, false, false)
+                    } else {
+                        (String::new(), String::new(), 0, false, false)
+                    };
                 return ExternalPlayerReadout {
                     state,
                     continuing: true,
@@ -8143,17 +8175,13 @@ pub fn external_player_readout(ps: &PlaybackSession) -> ExternalPlayerReadout {
                     time_ms: ps.requested_resume_ns.max(0) / 1_000_000,
                     duration_ms: 0,
                     first_frame_shown: false,
-                    pq_id: req
-                        .adopted_play_queue
-                        .filter(|&id| id > 0)
-                        .map(|id| id.to_string())
-                        .unwrap_or_default(),
-                    pq_item_id: String::new(),
-                    pq_version: 0,
+                    pq_id,
+                    pq_item_id,
+                    pq_version,
                     audio_stream_id: 0,
                     subtitle_stream_id: 0,
-                    has_prev: false,
-                    has_next: false,
+                    has_prev,
+                    has_next,
                     live: req.live.is_some(),
                     rate_permille: 1000,
                 };
@@ -12365,6 +12393,9 @@ fn request_play_with_queue(
         // same reason and because a fresh `Vec` also hands their strings back to the allocator.
         s.up_next = None;
         s.queue = Vec::new();
+        s.pending_queue = queue
+            .as_ref()
+            .map(super::queue_navigation::QueueContinuation::pending_identity);
         // …and the PREVIOUS item's refusal, for the same reason and one more: `player::state()`
         // derives `Error` from it, so a verdict left standing would put the failure read-out over
         // the item now being resolved. `play_pending()` outranks it for this frame either way, but
@@ -13426,6 +13457,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             pq_id: plan.pq_id,
             pq_item_id: plan.pq_item_id,
             pq_version: plan.pq_version,
+            pending_queue: None,
             src_vcodec,
             src_acodec,
             src_fps,
