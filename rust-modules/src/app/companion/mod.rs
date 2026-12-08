@@ -8,7 +8,8 @@ pub(crate) use machine::{CompanionEffect, CompanionEvent, CompanionMachine, Play
 pub(crate) use machine::State;
 
 pub(crate) use wire::{
-    find_http_head_end, is_allowed_origin, parse_content_length, preferred_http_port,
-    CompanionIdentity, HttpResponse, LanIp, MirrorCommand, NavAction, PlayMediaCommand,
-    TextCommand, TimelineState, TransientServerSpec, MAX_GDM_PACKET_BYTES, MAX_HTTP_HEAD_BYTES,
+    extract_pubsub_envelope, find_http_head_end, is_allowed_origin, parse_content_length,
+    preferred_http_port, CompanionIdentity, HttpResponse, LanIp, MirrorCommand, NavAction,
+    PlayMediaCommand, TextCommand, TimelineState, TransientServerSpec, MAX_GDM_PACKET_BYTES,
+    MAX_HTTP_HEAD_BYTES,
 };

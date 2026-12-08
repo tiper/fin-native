@@ -7668,8 +7668,9 @@ fn a_settled_backdrop_is_named_by_everything_it_draws() {
     // the dive and the hero's own fade
     differs("the dive", name(&settled_backdrop(), &env_at(0.1)));
     differs("the hero's fade alone", name(&settled_backdrop(), &Env { hero_a: 0.5, ..env }));
-    // the shade over it: where the shelf stands (the ramp rides the first shelf's live top) and how
-    // far the hero has faded, both by value
+    // the shade over it: how far the hero has faded, by value. Home's shade is a whole screen-space
+    // vignette field (`SideShade::Vignette`), so it has no shelf, top fade or side of its own to
+    // place: the shelf ramp names its ink alone, and its two gains are `hero_a`'s.
     let b = settled_backdrop();
     let shaded = |tiles_top: f32, hero_a: f32| {
         b.ground_key(&env, None, Some(home_shade(shelf_fade(tiles_top, hero_a), hero_a)), true)
@@ -7677,8 +7678,22 @@ fn a_settled_backdrop_is_named_by_everything_it_draws() {
     let shade = shaded(SHELF_TOP, 1.0);
     differs("a shade", shade);
     assert_eq!(shaded(SHELF_TOP, 1.0), shade, "the same shade, the same name");
-    differs("a shade whose shelf stands elsewhere", shaded(SHELF_TOP + 40.0, 1.0));
+    assert_eq!(
+        shaded(SHELF_TOP + 40.0, 1.0),
+        shade,
+        "Home's field covers the panel wherever the shelf stands, so moving the shelf under it is the same picture"
+    );
     differs("a fainter shade", shaded(SHELF_TOP, 0.5));
+    // A joined field — a side shade with a shelf ramp, Detail's (`detail_shade`) — DOES name the
+    // shelf's geometry along with every other part of it: those are its uniforms.
+    let joined = |logo_progress: f32| {
+        let shade = plx_ui::landing_hero::detail_shade(1.0, 1.0, 1.0, logo_progress);
+        b.ground_key(&env, None, Some(shade), true)
+    };
+    let field = joined(0.5);
+    differs("a joined shade", field);
+    assert_eq!(joined(0.5), field, "the same field, the same name");
+    differs("a joined shade whose ramp and side have moved", joined(1.0));
 }
 
 /// **A backdrop that is moving has no name**, so it is drawn live and fills nothing: a name that moved
@@ -7805,6 +7820,45 @@ fn art_that_arrives_at_the_draw_is_not_named_until_it_has_dissolved_in() {
         s.backdrop.ground_key(&env, s.slide_offsets(), s.backdrop_shade(&env), s.dive_rests()),
         None,
         "art that has just arrived is still to dissolve in: that frame is drawn live"
+    );
+}
+
+/// **Home's backdrop vignette fades in with the art's reveal spring instead of snapping on.**
+/// When `tex` is bound with `art` still at 0.0, `backdrop_shade` returns `None`; at mid-reveal it
+/// scales proportionally (taking the max of incoming and outgoing layers) up to full strength.
+#[test]
+fn home_backdrop_shade_fades_in_with_art_reveal() {
+    let mut s = HomeScreen::new(EntryId(1), InstanceId(1));
+    let env = s.env(0.0);
+    s.backdrop.tex = (42, 16.0, 9.0);
+    s.backdrop.outgoing_tex = (0, 0.0, 0.0);
+
+    s.backdrop.art = Spring::at(0.0);
+    assert!(
+        s.backdrop_shade(&env).is_none(),
+        "unrevealed art must not flash a full-strength vignette"
+    );
+
+    s.backdrop.art = Spring::at(0.5);
+    let mid = s.backdrop_shade(&env).expect("mid-reveal art carries a partial vignette");
+    s.backdrop.art = Spring::at(1.0);
+    let full = s.backdrop_shade(&env).expect("settled art carries the full vignette");
+    assert!(
+        mid.alpha(96.0, 600.0) > 0.0 && mid.alpha(96.0, 600.0) < full.alpha(96.0, 600.0),
+        "vignette should scale with art reveal ({} vs {})",
+        mid.alpha(96.0, 600.0),
+        full.alpha(96.0, 600.0)
+    );
+
+    // During a hero crossfade, the outgoing layer keeps the vignette alive proportionally.
+    s.backdrop.art = Spring::at(0.0);
+    s.backdrop.outgoing_tex = (7, 16.0, 9.0);
+    s.backdrop.outgoing_art = Spring::at(0.6);
+    let outgoing = s.backdrop_shade(&env).expect("outgoing layer keeps the vignette proportional");
+    assert!(
+        outgoing.alpha(96.0, 600.0) > mid.alpha(96.0, 600.0)
+            && outgoing.alpha(96.0, 600.0) < full.alpha(96.0, 600.0),
+        "outgoing reveal 0.6 sits between 0.5 and 1.0"
     );
 }
 

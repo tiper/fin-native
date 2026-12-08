@@ -84,37 +84,50 @@ for leg in $LEGS; do
   printf '     t=%-4s %s\n' "${leg%%:*}s" "$(resolve_leg "${leg#*:}")"
 done
 
-# Keep the proxy files and simulator token in one private directory per run.
-_tmp="${TMPDIR:-/tmp}"
-_tmp="${_tmp%/}"
-DIR="$(mktemp -d "$_tmp/abr-sim.XXXXXX")" || exit 1
-LOG="$DIR/plxnative-events.log"
-MODEFILE="$DIR/netcond.mode"
-PROXY_LOG="$DIR/netcond.log"
-NETCOND_PID=""
-SIM_PID=""
-
 # **A bare `wait` here HANGS the whole matrix**, and it did: the simulator is an SDL application
 # and under `nohup` there is no controlling terminal, so a plain TERM does not always end it — the
 # scenario then sat in `wait` forever with its legs already applied and its verdict never printed,
 # which reads exactly like a slow run. Escalate instead: TERM, a bounded grace, then KILL, and
 # never block on a process that has already been sent both.
+DIR=""
+SIM_PID=""
+NETCOND_PID=""
 cleanup() {
+  local status=0
+  if [ -n "$DIR" ]; then
+    rm -f -- "$DIR/plxnative-token" || status=1
+  fi
   if [ -n "$SIM_PID" ]; then kill "$SIM_PID" 2>/dev/null || true; fi
   if [ -n "$NETCOND_PID" ]; then kill "$NETCOND_PID" 2>/dev/null || true; fi
   local waited=0
   while [ -n "$SIM_PID" ] && [ $waited -lt 20 ] && kill -0 "$SIM_PID" 2>/dev/null; do
     sleep 0.25; waited=$((waited+1))
   done
-  if [ -n "$SIM_PID" ]; then kill -9 "$SIM_PID" 2>/dev/null || true; fi
-  if [ -n "$NETCOND_PID" ]; then kill -9 "$NETCOND_PID" 2>/dev/null || true; fi
-  if [ -n "$SIM_PID" ]; then wait "$SIM_PID" 2>/dev/null || true; fi
-  if [ -n "$NETCOND_PID" ]; then wait "$NETCOND_PID" 2>/dev/null || true; fi
-  rm -f "$DIR/plxnative-token"
+  if [ -n "$SIM_PID" ]; then
+    kill -9 "$SIM_PID" 2>/dev/null || true
+    wait "$SIM_PID" 2>/dev/null || true
+    SIM_PID=""
+  fi
+  if [ -n "$NETCOND_PID" ]; then
+    kill -9 "$NETCOND_PID" 2>/dev/null || true
+    wait "$NETCOND_PID" 2>/dev/null || true
+    NETCOND_PID=""
+  fi
+  return "$status"
 }
-trap cleanup EXIT
+trap 'cleanup || exit 1' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# The simulator and its triggers run under the same user as this script; keep the proxy files
+# and simulator token in one private directory per run even under permissive caller umasks.
+umask 077
+_tmp="${TMPDIR:-/tmp}"
+_tmp="${_tmp%/}"
+DIR="$(mktemp -d "$_tmp/abr-sim.XXXXXX")" || exit 1
+LOG="$DIR/plxnative-events.log"
+MODEFILE="$DIR/netcond.mode"
+PROXY_LOG="$DIR/netcond.log"
 
 # ---- netcond, on loopback -----------------------------------------------------
 python3 -u tools/netcond.py --bind 127.0.0.1 --listen "$PROXY_PORT" \
@@ -125,7 +138,7 @@ sleep 1
 kill -0 "$NETCOND_PID" 2>/dev/null || { echo "netcond died:"; tail -5 "$PROXY_LOG"; exit 1; }
 
 # ---- the instance root --------------------------------------------------------
-(umask 077; printf '%s' "$TOKEN" > "$DIR/plxnative-token")
+printf '%s' "$TOKEN" > "$DIR/plxnative-token" || exit 1
 : > "$DIR/plxnative-clocksink"   # accept AUs, discard them, advance a real-time clock
 : > "$DIR/plxnative-noidle"      # the present gate would otherwise stall a settled screen
 : > "$DIR/plxnative-detailplay"  # press Play once the detail page has landed
@@ -165,7 +178,7 @@ for leg in $(echo "$LEGS" | tr ' ' '\n' | sort -t: -k1 -n); do
 done
 
 while [ $(( $(date +%s) - START )) -lt "$RUN_SECS" ] && kill -0 "$SIM_PID" 2>/dev/null; do sleep 2; done
-cleanup
+cleanup || exit 1
 
 # ---- what the controller did --------------------------------------------------
 echo

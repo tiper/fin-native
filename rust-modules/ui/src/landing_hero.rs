@@ -5,7 +5,6 @@ use super::hstack::Item;
 use super::vstack::{Anchor, VSpan, VStack};
 use super::widgets::{WashRamp, HERO_BASE_SCRIM_Y0};
 use super::{consts::SCR_H, theme, Rect};
-use plx_gfx::gfx::scrim::SideShade;
 
 pub const COL_W: f32 = theme::hero::TEXT_W;
 pub const KNEE_Y: f32 = theme::hero::SCRIM_MID_Y;
@@ -126,43 +125,55 @@ pub fn shelf_fade(tiles_top: f32, hero_a: f32) -> WashRamp {
 
 /// Home's fixed left shade and live shelf ramp use a single ink field, across both carousel art
 /// layers when the hero slides. The field stays put while title and controls move across it.
-pub fn home_shade(shelf: WashRamp, hero_a: f32) -> crate::widgets::WashScrim {
-    let k = hero_a.clamp(0.0, 1.0);
-    let side = SideShade::Box { horizontal: theme::shade::HOME_SIDE_X, vertical: theme::shade::HOME_SIDE_Y };
-    edge_wash(shelf, side, None, theme::shade::HOME_SIDE_A * k, k)
-}
-
-/// Detail's continuous edge shade. During the logo's move the left fade gives way to a shallow
-/// full-width top fade, and the bottom ramp moves down to the remaining copy.
-pub fn detail_shade(visible: f32, preview_field: f32, preview_base: f32, logo_progress: f32) -> crate::widgets::WashScrim {
-    let base = (visible * preview_base).clamp(0.0, 1.0);
-    let field = (visible * preview_field).clamp(0.0, PREVIEW_FIELD);
-    let [top, knee, mid, foot] = base_scrim_ramp(base);
-    let t = logo_progress.clamp(0.0, 1.0);
-    let lerp = |from, to| from + (to - from) * t;
-    let [preview_top, preview_knee] = theme::shade::DETAIL_PREVIEW_FOOT_Y;
-    let (top, knee) = (lerp(top, preview_top), lerp(knee, preview_knee));
-    let ramp = WashRamp { ink: theme::scrim(1.0), stops: [(top, 0.0), (knee, mid), (SCR_H, foot)] };
-    let rise = theme::shade::DETAIL_PREVIEW_RISE * t;
-    let top_peak = theme::shade::DETAIL_PREVIEW_TOP_A * field * t;
-    let top_fade = (top_peak > 0.0).then_some((theme::shade::DETAIL_PREVIEW_TOP_Y, top_peak));
-    let [reach_x, reach_y] = theme::shade::DETAIL_SIDE_REACH;
-    let side = SideShade::ellipse([0.0, SCR_H], [reach_x, reach_y + rise], theme::shade::DETAIL_SIDE_FEATHER);
-    edge_wash(ramp, side, top_fade,
-        theme::shade::DETAIL_SIDE_A * field * (1.0 - t), base.max(field.min(1.0)))
-}
-
-/// Both heroes' field: the `side` shade at `peak` joined with `ramp` (`gfx::scrim::EdgeShade`).
-fn edge_wash(ramp: WashRamp, side: SideShade, top: Option<([f32; 2], f32)>,
-    peak: f32, strength: f32) -> crate::widgets::WashScrim {
+///
+/// The field is the screen-space vignette ([`SideShade::Vignette`]): the panel darkened toward its
+/// foot and around a radial vignette centred up the hero, in pure black ([`theme::scrim_black`]).
+/// Its bottom fade covers the shelf captions (the reason the ramp existed) and its gains are
+/// `hero_a`'s, so the shade fades with the hero continuously.
+pub fn home_shade(_shelf: WashRamp, hero_a: f32) -> crate::widgets::WashScrim {
     use plx_gfx::gfx::scrim::{EdgeShade, GroundShade};
-    let field = if strength > 0.0 {
-        GroundShade::from_edge(EdgeShade::new(side, top, ramp.stops,
-            peak, theme::shade::EDGE_JOIN * strength))
+    let k = hero_a.clamp(0.0, 1.0);
+    let field = if k > 0.0 {
+        GroundShade::from_edge(EdgeShade::vignette([crate::consts::SCR_W, SCR_H], k))
     } else {
         GroundShade::NONE
     };
-    crate::widgets::WashScrim { ink: ramp.ink, field }
+    crate::widgets::WashScrim { ink: theme::scrim_black(1.0), field }
+}
+
+/// Detail's continuous edge shade. At rest (`logo_progress == 0`) it shares Home's screen-space
+/// vignette (`SideShade::Vignette`) in pure black ([`theme::scrim_black`]) so bright artwork stays
+/// luminous; as `logo_progress` rises into a trailer preview it stays in the same vignette field —
+/// fading the radial term out, expanding and curving the bottom fade up to
+/// `DETAIL_PREVIEW_FOOT_Y[0]`, and compositing the full-width top fade behind the compact logo —
+/// so there is no discontinuity at any `t` and full-trailer mode fades smoothly to
+/// `GroundShade::NONE`.
+pub fn detail_shade(visible: f32, preview_field: f32, preview_base: f32, logo_progress: f32) -> crate::widgets::WashScrim {
+    use plx_gfx::gfx::scrim::{EdgeShade, GroundShade, VIGNETTE_BOTTOM_GAIN, VIGNETTE_BOTTOM_TOP, VIGNETTE_RADIAL_GAIN};
+    let t = logo_progress.clamp(0.0, 1.0);
+    let base = (visible * preview_base).clamp(0.0, 1.0);
+    let field = (visible * preview_field).clamp(0.0, PREVIEW_FIELD);
+    let strength = base.max(field.min(1.0));
+    let field = if strength > 0.0 {
+        let preview_bottom_top = (1.0 - theme::shade::DETAIL_PREVIEW_FOOT_Y[0] / SCR_H).clamp(0.0, 1.0);
+        let bottom_top = VIGNETTE_BOTTOM_TOP + (preview_bottom_top - VIGNETTE_BOTTOM_TOP) * t;
+        let bottom_peak = VIGNETTE_BOTTOM_GAIN + (theme::hero::SCRIM_FOOT_A - VIGNETTE_BOTTOM_GAIN) * t;
+        let bottom_gain = bottom_peak * base.max(field.min(1.0) * (1.0 - t));
+        let radial_gain = VIGNETTE_RADIAL_GAIN * strength * (1.0 - t);
+        let top_peak = theme::shade::DETAIL_PREVIEW_TOP_A * field * t;
+        let top_fade = (top_peak > 0.0).then_some((theme::shade::DETAIL_PREVIEW_TOP_Y, top_peak));
+        GroundShade::from_edge(EdgeShade::vignette_custom(
+            [crate::consts::SCR_W, SCR_H],
+            bottom_top,
+            bottom_gain,
+            t,
+            radial_gain,
+            top_fade,
+        ))
+    } else {
+        GroundShade::NONE
+    };
+    crate::widgets::WashScrim { ink: theme::scrim_black(1.0), field }
 }
 
 /// **A hero's premise: the first sentence of its summary** (Home's fallback line when identity and progress do not apply).

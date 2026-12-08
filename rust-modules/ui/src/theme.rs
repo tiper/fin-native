@@ -237,6 +237,11 @@ pub mod layout {
 
 /// Full-bleed hero treatment shared by Home and Detail (1920×1080 proposal).
 pub mod hero {
+    pub const INK_PRIMARY: [f32; 4] = super::WHITE;
+    pub const INK_READING: [f32; 4] = super::with_a(super::WHITE, 0.80);
+    pub const INK_READING_SECONDARY: [f32; 4] = super::with_a(super::WHITE, 0.65);
+    pub const INK_SECONDARY: [f32; 4] = super::with_a(super::WHITE, 0.70);
+    pub const INK_TERTIARY: [f32; 4] = super::with_a(super::WHITE, 0.50);
     /// Both full-bleed heroes use the same reading column in the proposal.
     pub const TEXT_W: f32 = 943.0;
     /// Edition, kind, genres and content rating on the Detail hero: regular 24 px, as in the PDF.
@@ -303,10 +308,10 @@ pub mod shade {
     /// Inactive pagination dots still need contrast against the art.
     pub const PAGER_IDLE_A: f32 = 0.50;
 
-    /// Home starts feathering inside the copy column and keeps its right edge legible. Home's side
-    /// is still the box (`gfx::scrim::SideShade::Box`): its copy runs to x = 1039 and its right edge
-    /// must be clear above the shelf, and no ellipse with Detail's soft feather and a top-left no
-    /// higher than this box's holds the title's floor in that 880 px.
+    /// Home's side shade before it moved to the screen-space vignette
+    /// (`gfx::scrim::SideShade::Vignette`): the box that feathered inside the copy column and kept
+    /// its right edge clear above the shelf. Kept as the record of the box the vignette replaced (and
+    /// what `theme::shade::HOME_SIDE_A` still names for the shade's own comparisons).
     pub const HOME_SIDE_X: [f32; 2] = [850.0, 1650.0];
     /// Where the edge shade begins and reaches full strength down the screen.
     pub const HOME_SIDE_Y: [f32; 2] = [110.0, 405.0];

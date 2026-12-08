@@ -12,7 +12,7 @@ pub(crate) const GDM_SERVER_PORT: u16 = 32414;
 
 pub(crate) const COMPANION_BASE_PORT: u16 = 32500;
 pub(crate) const PROTOCOL_NAME: &str = "plex";
-pub(crate) const PROTOCOL_VERSION: &str = "1";
+pub(crate) const PROTOCOL_VERSION: &str = "3";
 pub(crate) const PROTOCOL_CAPABILITIES: &str = "timeline,playback,navigation,mirror,playqueues";
 pub(crate) const DEVICE_CLASS: &str = "tv";
 
@@ -677,7 +677,7 @@ pub(crate) enum CompanionEndpoint {
         filter_type: Option<String>,
     },
     TimelineSubscribe {
-        port: u16,
+        port: Option<u16>,
     },
     TimelineUnsubscribe,
     Playback(PlaybackWireCmd),
@@ -903,18 +903,24 @@ pub(crate) fn decode_endpoint(
         }
         "/player/timeline/subscribe" => {
             if let Some(proto) = param_last(params, "protocol") {
-                if !proto.trim().eq_ignore_ascii_case("http") {
+                let p = proto.trim();
+                if !p.eq_ignore_ascii_case("http") && !p.eq_ignore_ascii_case("ServerProxy") {
                     return Err(WireError::InvalidParam);
                 }
             }
-            let port_str = param_last(params, "port").ok_or(WireError::InvalidParam)?;
-            let port = port_str
-                .trim()
-                .parse::<u16>()
-                .map_err(|_| WireError::InvalidParam)?;
-            if port < 1024 {
-                return Err(WireError::InvalidParam);
-            }
+            let port = match param_last(params, "port") {
+                Some(raw) if !raw.trim().is_empty() => {
+                    let parsed = raw
+                        .trim()
+                        .parse::<u16>()
+                        .map_err(|_| WireError::InvalidParam)?;
+                    if parsed < 1024 {
+                        return Err(WireError::InvalidParam);
+                    }
+                    Some(parsed)
+                }
+                Some(_) | None => None,
+            };
             Ok(Some(CompanionEndpoint::TimelineSubscribe { port }))
         }
         "/player/timeline/unsubscribe" => Ok(Some(CompanionEndpoint::TimelineUnsubscribe)),
@@ -1396,11 +1402,22 @@ fn format_video_timeline_element(t: &TimelineState) -> String {
         if duration_ms > 0 {
             out.push_str(&format!(" seekRange=\"0-{duration_ms}\""));
         }
+        out.push_str(" providerIdentifier=\"com.plexapp.plugins.library\" itemType=\"video\"");
         if !t.rk.is_empty() {
             out.push_str(&format!(" ratingKey=\"{}\"", xml_escape(&t.rk)));
         }
         if !t.key.is_empty() {
             out.push_str(&format!(" key=\"{}\"", xml_escape(&t.key)));
+        }
+        let container_key = if !t.pq_id.is_empty() {
+            Some(format!("/playQueues/{}", t.pq_id))
+        } else if !t.key.is_empty() {
+            Some(t.key.clone())
+        } else {
+            None
+        };
+        if let Some(container_key) = container_key {
+            out.push_str(&format!(" containerKey=\"{}\"", xml_escape(&container_key)));
         }
         if !t.machine_id.is_empty() {
             out.push_str(&format!(
@@ -1420,6 +1437,7 @@ fn format_video_timeline_element(t: &TimelineState) -> String {
         if t.pq_version > 0 {
             out.push_str(&format!(" playQueueVersion=\"{}\"", t.pq_version));
         }
+        out.push_str(" mediaIndex=\"0\" partIndex=\"0\"");
         if t.audio_stream_id > 0 {
             out.push_str(&format!(" audioStreamID=\"{}\"", t.audio_stream_id));
         }
@@ -1524,6 +1542,13 @@ fn decode_xml_entities(s: &str) -> Result<String, WireError> {
     Ok(out)
 }
 
+fn is_valid_xml_attr_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+}
+
 fn parse_xml_attributes(mut input: &str) -> Result<Vec<(String, String)>, WireError> {
     let mut attrs = Vec::new();
     loop {
@@ -1533,11 +1558,7 @@ fn parse_xml_attributes(mut input: &str) -> Result<Vec<(String, String)>, WireEr
         }
         let eq = input.find('=').ok_or(WireError::Malformed)?;
         let name = input[..eq].trim();
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
-        {
+        if !is_valid_xml_attr_name(name) {
             return Err(WireError::Malformed);
         }
         let after_eq = input[eq + 1..].trim_start();
@@ -1609,6 +1630,40 @@ fn next_xml_tag(mut rest: &str) -> Result<Option<(&str, &str)>, WireError> {
         }
         let end = gt.ok_or(WireError::Malformed)?;
         return Ok(Some((&after_lt[..end], &after_lt[end + 1..])));
+    }
+}
+
+fn normalize_proxy_attr_param(key: &str) -> String {
+    let Some(rest) = key.strip_prefix("query") else {
+        return key.to_owned();
+    };
+    if rest.is_empty() {
+        return key.to_owned();
+    }
+    match rest.to_ascii_lowercase().as_str() {
+        "playqueueid" => "playQueueID".to_owned(),
+        "playqueueitemid" => "playQueueItemID".to_owned(),
+        "ratingkey" => "ratingKey".to_owned(),
+        "containerkey" => "containerKey".to_owned(),
+        "machineidentifier" => "machineIdentifier".to_owned(),
+        "audiostreamid" => "audioStreamID".to_owned(),
+        "subtitlestreamid" => "subtitleStreamID".to_owned(),
+        "includemetadata" => "includeMetadata".to_owned(),
+        "mediaindex" => "mediaIndex".to_owned(),
+        "provideridentifier" => "providerIdentifier".to_owned(),
+        "commandid" => "commandID".to_owned(),
+        _ => {
+            let mut chars = rest.chars();
+            match chars.next() {
+                Some(first) if first.is_ascii() => {
+                    let mut out = String::with_capacity(rest.len());
+                    out.push(first.to_ascii_lowercase());
+                    out.push_str(chars.as_str());
+                    out
+                }
+                _ => rest.to_owned(),
+            }
+        }
     }
 }
 
@@ -1741,7 +1796,8 @@ pub(crate) fn parse_proxy_envelope(xml: &[u8]) -> Result<Vec<ProxyCommandWire>, 
                 }
             }
             if let Some(q) = extra_query {
-                for pair in parse_query(&q)? {
+                let q = q.strip_prefix('?').unwrap_or(&q);
+                for pair in parse_query(q)? {
                     if params.len() >= MAX_QUERY_PARAMS {
                         return Err(WireError::TooLarge);
                     }
@@ -1756,6 +1812,7 @@ pub(crate) fn parse_proxy_envelope(xml: &[u8]) -> Result<Vec<ProxyCommandWire>, 
                         | "path"
                         | "command"
                         | "query"
+                        | "deviceName"
                         | "X-Plex-Client-Identifier"
                         | "clientIdentifier"
                         | "sourceClientIdentifier"
@@ -1766,7 +1823,7 @@ pub(crate) fn parse_proxy_envelope(xml: &[u8]) -> Result<Vec<ProxyCommandWire>, 
                     if params.len() >= MAX_QUERY_PARAMS {
                         return Err(WireError::TooLarge);
                     }
-                    params.push((k, v));
+                    params.push((normalize_proxy_attr_param(&k), v));
                 }
             }
 
@@ -1782,6 +1839,163 @@ pub(crate) fn parse_proxy_envelope(xml: &[u8]) -> Result<Vec<ProxyCommandWire>, 
     }
 
     Ok(commands)
+}
+
+fn push_json_command_maps<'a>(
+    val: &'a serde_json::Value,
+    out: &mut Vec<&'a serde_json::Map<String, serde_json::Value>>,
+) {
+    match val {
+        serde_json::Value::Object(map) => {
+            if out.len() < MAX_PROXY_COMMANDS {
+                out.push(map);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if out.len() >= MAX_PROXY_COMMANDS {
+                    break;
+                }
+                if let serde_json::Value::Object(map) = item {
+                    out.push(map);
+                }
+            }
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
+    }
+}
+
+fn collect_companion_notification_maps<'a>(
+    val: &'a serde_json::Value,
+    out: &mut Vec<&'a serde_json::Map<String, serde_json::Value>>,
+) {
+    match val {
+        serde_json::Value::Object(map) => {
+            if let Some(nested) = map.get("Command") {
+                push_json_command_maps(nested, out);
+            } else if out.len() < MAX_PROXY_COMMANDS {
+                out.push(map);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if out.len() >= MAX_PROXY_COMMANDS {
+                    break;
+                }
+                if let serde_json::Value::Object(map) = item {
+                    if let Some(nested) = map.get("Command") {
+                        push_json_command_maps(nested, out);
+                    } else {
+                        out.push(map);
+                    }
+                }
+            }
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
+    }
+}
+
+fn parse_non_neg_json_i64(val: Option<&serde_json::Value>) -> i64 {
+    match val {
+        Some(serde_json::Value::Number(n)) => n
+            .as_i64()
+            .filter(|&v| v >= 0)
+            .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()))
+            .unwrap_or(0),
+        Some(serde_json::Value::String(s)) => s
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|&v| v >= 0)
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
+pub(crate) fn extract_pubsub_envelope(raw: &str) -> Option<Vec<u8>> {
+    let trimmed = raw.trim_matches(|c: char| c.is_ascii_whitespace());
+    if trimmed.is_empty() || trimmed == "hello" {
+        return None;
+    }
+    if trimmed.starts_with('<') {
+        return (trimmed.len() <= MAX_HTTP_BODY_BYTES).then(|| trimmed.as_bytes().to_vec());
+    }
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let root = val
+        .get("NotificationContainer")
+        .and_then(|v| v.as_object())
+        .or_else(|| val.as_object())?;
+    if root.get("type").and_then(|v| v.as_str()) != Some("companion") {
+        return None;
+    }
+    for key in ["xml", "payload", "command", "data"] {
+        if let Some(s) = root.get(key).and_then(|v| v.as_str()) {
+            let xml = s.trim_matches(|c: char| c.is_ascii_whitespace());
+            if xml.starts_with('<') {
+                return (xml.len() <= MAX_HTTP_BODY_BYTES).then(|| xml.as_bytes().to_vec());
+            }
+        }
+    }
+
+    let mut cmd_maps = Vec::new();
+    if let Some(cmd_val) = root.get("Command") {
+        push_json_command_maps(cmd_val, &mut cmd_maps);
+    }
+    if let Some(notif_val) = root.get("CompanionNotification") {
+        collect_companion_notification_maps(notif_val, &mut cmd_maps);
+    }
+    if cmd_maps.is_empty() {
+        return None;
+    }
+
+    let container_cmd_id = parse_non_neg_json_i64(root.get("commandID"));
+    let mut xml = format!("<MediaContainer commandID=\"{container_cmd_id}\">");
+    for map in cmd_maps {
+        xml.push_str("<Command");
+        for (k, v) in map {
+            if !is_valid_xml_attr_name(k) {
+                continue;
+            }
+            match v {
+                serde_json::Value::String(s) => {
+                    xml.push(' ');
+                    xml.push_str(k);
+                    xml.push_str("=\"");
+                    xml.push_str(&xml_escape(s));
+                    xml.push('"');
+                }
+                serde_json::Value::Number(n) => {
+                    xml.push(' ');
+                    xml.push_str(k);
+                    xml.push_str("=\"");
+                    xml.push_str(&n.to_string());
+                    xml.push('"');
+                }
+                serde_json::Value::Bool(b) => {
+                    xml.push(' ');
+                    xml.push_str(k);
+                    xml.push_str("=\"");
+                    xml.push(if *b { '1' } else { '0' });
+                    xml.push('"');
+                }
+                serde_json::Value::Null
+                | serde_json::Value::Array(_)
+                | serde_json::Value::Object(_) => {}
+            }
+        }
+        xml.push_str("/>");
+    }
+    xml.push_str("</MediaContainer>");
+    (xml.len() <= MAX_HTTP_BODY_BYTES).then(|| xml.into_bytes())
 }
 
 #[cfg(test)]
@@ -1844,7 +2058,7 @@ mod tests {
             assert!(s.contains("Version: 0.10.0\r\n"));
             assert!(s.contains("Product: PlxNative\r\n"));
             assert!(s.contains("Protocol: plex\r\n"));
-            assert!(s.contains("Protocol-Version: 1\r\n"));
+            assert!(s.contains("Protocol-Version: 3\r\n"));
             assert!(s.contains(
                 "Protocol-Capabilities: timeline,playback,navigation,mirror,playqueues\r\n"
             ));
@@ -2117,12 +2331,26 @@ mod tests {
             &parse_query("protocol=http&port=80").unwrap(),
         )
         .is_err());
-        assert!(decode_endpoint(
-            Method::Get,
-            "/player/timeline/subscribe",
-            &parse_query("protocol=http").unwrap(),
-        )
-        .is_err());
+        assert_eq!(
+            decode_endpoint(
+                Method::Get,
+                "/player/timeline/subscribe",
+                &parse_query("protocol=http").unwrap(),
+            )
+            .unwrap()
+            .unwrap(),
+            CompanionEndpoint::TimelineSubscribe { port: None }
+        );
+        assert_eq!(
+            decode_endpoint(
+                Method::Get,
+                "/player/timeline/subscribe",
+                &parse_query("protocol=ServerProxy").unwrap(),
+            )
+            .unwrap()
+            .unwrap(),
+            CompanionEndpoint::TimelineSubscribe { port: None }
+        );
         assert_eq!(
             decode_endpoint(
                 Method::Get,
@@ -2131,7 +2359,7 @@ mod tests {
             )
             .unwrap()
             .unwrap(),
-            CompanionEndpoint::TimelineSubscribe { port: 32400 }
+            CompanionEndpoint::TimelineSubscribe { port: Some(32400) }
         );
 
         assert_eq!(
@@ -2253,6 +2481,11 @@ mod tests {
         assert!(xml_stopped.contains("state=\"stopped\""));
         assert!(xml_stopped.contains("continuing=\"1\""));
         assert!(!xml_stopped.contains("volume"));
+        assert!(!xml_stopped.contains("containerKey="));
+        assert!(!xml_stopped.contains("providerIdentifier="));
+        assert!(!xml_stopped.contains("itemType="));
+        assert!(!xml_stopped.contains("mediaIndex="));
+        assert!(!xml_stopped.contains("partIndex="));
 
         t.state = TimelinePlaybackState::Playing;
         t.machine_id = "srv-1".to_owned();
@@ -2270,6 +2503,11 @@ mod tests {
 
         let xml_video = format_timeline_xml(8, &t, Some("video"), false);
         assert!(xml_video.contains("location=\"fullScreenVideo\""));
+        assert!(xml_video.contains("providerIdentifier=\"com.plexapp.plugins.library\""));
+        assert!(xml_video.contains("itemType=\"video\""));
+        assert!(xml_video.contains("containerKey=\"/playQueues/88\""));
+        assert!(xml_video.contains("mediaIndex=\"0\""));
+        assert!(xml_video.contains("partIndex=\"0\""));
         assert!(xml_video.contains("playQueueID=\"88\""));
         assert!(xml_video.contains("playQueueItemID=\"99\""));
         assert!(xml_video.contains("playQueueVersion=\"3\""));
@@ -2278,6 +2516,11 @@ mod tests {
         assert!(xml_video.contains("controllable=\"playPause,stop,seekTo,stepBack,stepForward,skipPrevious,skipNext,skipTo,audioStream,subtitleStream\""));
         assert!(!xml_video.contains("volume"));
         assert!(!xml_video.contains("type=\"music\""));
+
+        let mut t_no_pq = t.clone();
+        t_no_pq.pq_id.clear();
+        let xml_no_pq = format_timeline_xml(8, &t_no_pq, Some("video"), false);
+        assert!(xml_no_pq.contains("containerKey=\"/library/metadata/101\""), "{xml_no_pq}");
 
         let xml_music = format_timeline_xml(8, &t, Some("music"), false);
         assert!(xml_music.contains("type=\"music\""));
@@ -2564,7 +2807,7 @@ mod tests {
             )
             .unwrap()
             .unwrap(),
-            CompanionEndpoint::TimelineSubscribe { port: 1024 }
+            CompanionEndpoint::TimelineSubscribe { port: Some(1024) }
         );
         assert_eq!(
             decode_endpoint(
@@ -2574,7 +2817,7 @@ mod tests {
             )
             .unwrap()
             .unwrap(),
-            CompanionEndpoint::TimelineSubscribe { port: 65535 }
+            CompanionEndpoint::TimelineSubscribe { port: Some(65535) }
         );
         assert!(decode_endpoint(
             Method::Get,
@@ -2691,5 +2934,166 @@ mod tests {
             parse_proxy_envelope(br#"<MediaContainer><![CDATA[<Command"#),
             Err(WireError::Malformed)
         );
+    }
+
+    #[test]
+    fn parse_proxy_envelope_handles_pms_command_id_without_id_attr() {
+        let pms_xml = br#"<MediaContainer><Command commandID="42" path="/player/timeline/poll" query="wait=1&amp;commandID=7" clientIdentifier="ctrl-1"/></MediaContainer>"#;
+        let cmds = parse_proxy_envelope(pms_xml).unwrap();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].proxy_id, None);
+        assert_eq!(cmds[0].command_id, 42);
+        assert_eq!(cmds[0].client_id.as_deref(), Some("ctrl-1"));
+        assert_eq!(cmds[0].path, "/player/timeline/poll");
+        assert_eq!(
+            cmds[0].params,
+            vec![
+                ("wait".to_owned(), "1".to_owned()),
+                ("commandID".to_owned(), "7".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_proxy_envelope_normalizes_pms_query_attrs_and_proxy_subscribe() {
+        let res_xml = format_resources_xml(&CompanionIdentity {
+            client_id: "tv-1".to_owned(),
+            device_name: "TV".to_owned(),
+            product: "Plyn".to_owned(),
+            version: "0.11.0".to_owned(),
+            platform: "webOS".to_owned(),
+            platform_version: "4.10.2".to_owned(),
+            http_port: 32501,
+        });
+        assert!(res_xml.contains("protocolVersion=\"3\""), "{res_xml}");
+
+        let pms_play_xml = br#"<MediaContainer><Command path="/player/playback/playMedia" commandID="42" clientIdentifier="ctrl" deviceName="Plex Web" queryKey="/library/metadata/99" queryOffset="15000" queryContainerKey="/playQueues/7?own=1" queryPlayqueueid="7" queryMachineIdentifier="m-1" queryProtocol="https" queryAddress="127-0-0-1.abc.plex.direct" queryPort="32400" queryToken="transient-tok" queryType="video" queryCommandID="9"/></MediaContainer>"#;
+        let cmds = parse_proxy_envelope(pms_play_xml).unwrap();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].command_id, 42);
+        assert_eq!(cmds[0].client_id.as_deref(), Some("ctrl"));
+        assert!(!cmds[0].params.iter().any(|(k, _)| k == "deviceName"));
+        let decoded = decode_endpoint(Method::Get, &cmds[0].path, &cmds[0].params)
+            .unwrap()
+            .unwrap();
+        let CompanionEndpoint::Playback(PlaybackWireCmd::PlayMedia(pm)) = decoded else {
+            panic!("unexpected endpoint: {decoded:?}");
+        };
+        assert_eq!(pm.rk, "99");
+        assert_eq!(pm.offset_ns, Some(15_000 * 1_000_000));
+        assert_eq!(pm.play_queue_id, Some(7));
+        assert_eq!(pm.machine_id.as_deref(), Some("m-1"));
+        let tr = pm.transient.expect("transient server spec");
+        assert_eq!(tr.machine_id, "m-1");
+        assert_eq!(tr.token, "transient-tok");
+        assert_eq!(tr.origin.authority(), "127-0-0-1.abc.plex.direct:32400");
+        assert_eq!(parse_command_id(&cmds[0].params), Some(9));
+
+        let pms_sub_xml = br#"<MediaContainer><Command path="/player/timeline/subscribe" commandID="5" clientIdentifier="ServerProxy" deviceName="Home" queryProtocol="ServerProxy"/></MediaContainer>"#;
+        let sub_cmds = parse_proxy_envelope(pms_sub_xml).unwrap();
+        assert_eq!(sub_cmds.len(), 1);
+        assert_eq!(sub_cmds[0].command_id, 5);
+        assert_eq!(
+            decode_endpoint(Method::Get, &sub_cmds[0].path, &sub_cmds[0].params)
+                .unwrap()
+                .unwrap(),
+            CompanionEndpoint::TimelineSubscribe { port: None }
+        );
+    }
+
+    #[test]
+    fn extract_pubsub_envelope_handles_keepalive_xml_and_json_shapes() {
+        // Keepalive / empty / garbage ignored
+        assert_eq!(extract_pubsub_envelope(""), None);
+        assert_eq!(extract_pubsub_envelope(" \r\n\t "), None);
+        assert_eq!(extract_pubsub_envelope("hello"), None);
+        assert_eq!(extract_pubsub_envelope("  hello \n"), None);
+        assert_eq!(extract_pubsub_envelope("not-xml-or-json"), None);
+
+        // Raw XML accepted up to MAX_HTTP_BODY_BYTES and rejected above
+        let raw_xml = r#"  <MediaContainer commandID="3"><Command clientIdentifier="c1" path="/player/playback/play"/></MediaContainer>  "#;
+        let bytes = extract_pubsub_envelope(raw_xml).unwrap();
+        let cmds = parse_proxy_envelope(&bytes).unwrap();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].command_id, 3);
+        assert_eq!(cmds[0].path, "/player/playback/play");
+
+        let oversized_xml = format!(
+            "<MediaContainer><Command clientIdentifier=\"c1\" path=\"/player/application/setText\" text=\"{}\"/></MediaContainer>",
+            "a".repeat(MAX_HTTP_BODY_BYTES)
+        );
+        assert_eq!(extract_pubsub_envelope(&oversized_xml), None);
+
+        // Non-companion > 64 KiB JSON frames ignored without error
+        let huge_playing = format!(
+            "{{\"NotificationContainer\":{{\"type\":\"playing\",\"PlaySessionStateNotification\":[{{\"title\":\"{}\"}}]}}}}",
+            "x".repeat(MAX_HTTP_BODY_BYTES + 1024)
+        );
+        assert!(huge_playing.len() > MAX_HTTP_BODY_BYTES);
+        assert_eq!(extract_pubsub_envelope(&huge_playing), None);
+        assert_eq!(
+            extract_pubsub_envelope(r#"{"NotificationContainer":{"type":"timeline","TimelineEntry":[]}}"#),
+            None
+        );
+
+        // NotificationContainer with XML string fields ("xml", "payload", "command", "data")
+        for field in ["xml", "payload", "command", "data"] {
+            let json = format!(
+                "{{\"NotificationContainer\":{{\"type\":\"companion\",\"{field}\":\" <MediaContainer commandID=\\\"8\\\"><Command clientIdentifier=\\\"c1\\\" type=\\\"playback\\\" command=\\\"pause\\\"/></MediaContainer> \"}}}}"
+            );
+            let extracted = extract_pubsub_envelope(&json).unwrap();
+            let parsed = parse_proxy_envelope(&extracted).unwrap();
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed[0].command_id, 8);
+            assert_eq!(parsed[0].path, "/player/playback/pause");
+        }
+
+        // Direct attribute-carrying CompanionNotification + primitives only + XML escaping
+        let direct = r#"{
+            "NotificationContainer": {
+                "type": "companion",
+                "commandID": 11,
+                "CompanionNotification": {
+                    "clientIdentifier": "ctrl-direct",
+                    "path": "/player/application/setText",
+                    "text": "A & \"B\" <C>",
+                    "paused": false,
+                    "wait": true,
+                    "offset": 1500,
+                    "ignoredNull": null,
+                    "ignoredObj": {"a": 1},
+                    "ignoredArr": [1, 2],
+                    "bad key!": "dropped"
+                }
+            }
+        }"#;
+        let direct_bytes = extract_pubsub_envelope(direct).unwrap();
+        let direct_cmds = parse_proxy_envelope(&direct_bytes).unwrap();
+        assert_eq!(direct_cmds.len(), 1);
+        assert_eq!(direct_cmds[0].command_id, 11);
+        assert_eq!(direct_cmds[0].client_id.as_deref(), Some("ctrl-direct"));
+        assert_eq!(direct_cmds[0].path, "/player/application/setText");
+        assert!(direct_cmds[0].params.contains(&("text".to_owned(), "A & \"B\" <C>".to_owned())));
+        assert!(direct_cmds[0].params.contains(&("paused".to_owned(), "0".to_owned())));
+        assert!(direct_cmds[0].params.contains(&("wait".to_owned(), "1".to_owned())));
+        assert!(direct_cmds[0].params.contains(&("offset".to_owned(), "1500".to_owned())));
+        assert!(!direct_cmds[0].params.iter().any(|(k, _)| k.starts_with("ignored") || k.contains('!')));
+
+        // Root-level type == "companion" with nested CompanionNotification -> Command arrays, capped at MAX_PROXY_COMMANDS
+        let mut arr = Vec::new();
+        for i in 0..=MAX_PROXY_COMMANDS + 3 {
+            arr.push(format!(
+                "{{\"Command\":{{\"clientIdentifier\":\"c{i}\",\"commandID\":{i},\"type\":\"playback\",\"command\":\"play\"}}}}"
+            ));
+        }
+        let capped_json = format!(
+            "{{\"type\":\"companion\",\"CompanionNotification\":[{}]}}",
+            arr.join(",")
+        );
+        let capped_bytes = extract_pubsub_envelope(&capped_json).unwrap();
+        let capped_cmds = parse_proxy_envelope(&capped_bytes).unwrap();
+        assert_eq!(capped_cmds.len(), MAX_PROXY_COMMANDS);
+        assert_eq!(capped_cmds[0].command_id, 0);
+        assert_eq!(capped_cmds[MAX_PROXY_COMMANDS - 1].command_id, (MAX_PROXY_COMMANDS - 1) as i64);
     }
 }

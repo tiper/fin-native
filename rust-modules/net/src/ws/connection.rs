@@ -108,6 +108,13 @@ impl<M: FnMut() -> [u8; 4]> Connection<M> {
         self.send_data(Opcode::Binary, data)
     }
 
+    pub(super) fn ping(&mut self, data: &[u8]) -> bool {
+        if data.len() > CONTROL_PAYLOAD {
+            return false;
+        }
+        self.send_data(Opcode::Ping, data)
+    }
+
     pub fn close(&mut self, code: u16, reason: &str) -> bool {
         if !close_code_allowed(code) || 2 + reason.len() > CONTROL_PAYLOAD {
             return false;
