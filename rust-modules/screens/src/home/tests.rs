@@ -7690,9 +7690,9 @@ fn a_settled_backdrop_is_named_by_everything_it_draws() {
         let shade = plx_ui::landing_hero::detail_shade(1.0, 1.0, 1.0, logo_progress);
         b.ground_key(&env, None, Some(shade), true)
     };
-    let field = joined(0.0);
+    let field = joined(0.5);
     differs("a joined shade", field);
-    assert_eq!(joined(0.0), field, "the same field, the same name");
+    assert_eq!(joined(0.5), field, "the same field, the same name");
     differs("a joined shade whose ramp and side have moved", joined(1.0));
 }
 
@@ -7820,6 +7820,45 @@ fn art_that_arrives_at_the_draw_is_not_named_until_it_has_dissolved_in() {
         s.backdrop.ground_key(&env, s.slide_offsets(), s.backdrop_shade(&env), s.dive_rests()),
         None,
         "art that has just arrived is still to dissolve in: that frame is drawn live"
+    );
+}
+
+/// **Home's backdrop vignette fades in with the art's reveal spring instead of snapping on.**
+/// When `tex` is bound with `art` still at 0.0, `backdrop_shade` returns `None`; at mid-reveal it
+/// scales proportionally (taking the max of incoming and outgoing layers) up to full strength.
+#[test]
+fn home_backdrop_shade_fades_in_with_art_reveal() {
+    let mut s = HomeScreen::new(EntryId(1), InstanceId(1));
+    let env = s.env(0.0);
+    s.backdrop.tex = (42, 16.0, 9.0);
+    s.backdrop.outgoing_tex = (0, 0.0, 0.0);
+
+    s.backdrop.art = Spring::at(0.0);
+    assert!(
+        s.backdrop_shade(&env).is_none(),
+        "unrevealed art must not flash a full-strength vignette"
+    );
+
+    s.backdrop.art = Spring::at(0.5);
+    let mid = s.backdrop_shade(&env).expect("mid-reveal art carries a partial vignette");
+    s.backdrop.art = Spring::at(1.0);
+    let full = s.backdrop_shade(&env).expect("settled art carries the full vignette");
+    assert!(
+        mid.alpha(96.0, 600.0) > 0.0 && mid.alpha(96.0, 600.0) < full.alpha(96.0, 600.0),
+        "vignette should scale with art reveal ({} vs {})",
+        mid.alpha(96.0, 600.0),
+        full.alpha(96.0, 600.0)
+    );
+
+    // During a hero crossfade, the outgoing layer keeps the vignette alive proportionally.
+    s.backdrop.art = Spring::at(0.0);
+    s.backdrop.outgoing_tex = (7, 16.0, 9.0);
+    s.backdrop.outgoing_art = Spring::at(0.6);
+    let outgoing = s.backdrop_shade(&env).expect("outgoing layer keeps the vignette proportional");
+    assert!(
+        outgoing.alpha(96.0, 600.0) > mid.alpha(96.0, 600.0)
+            && outgoing.alpha(96.0, 600.0) < full.alpha(96.0, 600.0),
+        "outgoing reveal 0.6 sits between 0.5 and 1.0"
     );
 }
 

@@ -57,17 +57,16 @@ pub const VIGNETTE_MODE: f32 = 2.0;
 /// same numbers and the same arithmetic): the bottom fade's reach up from the panel's foot, the two
 /// gains (the brightness knobs), the radial centre as a fraction of the screen's width, the radial
 /// reach as a fraction of the screen's longer side, and the two smoothstep ranges. The radial range
-/// starts at the centre on purpose: Home's copy can run the full width of its 943 px reading
-/// column, where the replaced box held 0.59, so the vignette has to reach a legible strength out
-/// there rather than feathering away at 0.3.
-const VIGNETTE_BOTTOM_TOP: f32 = 0.25;
-const VIGNETTE_BOTTOM_GAIN: f32 = 0.55;
-const VIGNETTE_RADIAL_GAIN: f32 = 0.80;
+/// opens at 0.30 around `(0.667 * screen.x, 0)` so bright upper-right artwork stays clear while the
+/// left copy column and bottom strip still carry legible shade.
+pub const VIGNETTE_BOTTOM_TOP: f32 = 0.25;
+pub const VIGNETTE_BOTTOM_GAIN: f32 = 0.55;
+pub const VIGNETTE_RADIAL_GAIN: f32 = 0.80;
 const VIGNETTE_CENTER_X: f32 = 0.667;
 const VIGNETTE_RADIUS: f32 = 0.85;
 const VIGNETTE_TOP_RISE: [f32; 2] = [0.0, 0.6];
 const VIGNETTE_TOP_MIX: [f32; 2] = [0.5, 1.0];
-const VIGNETTE_RADIAL_RANGE: [f32; 2] = [0.0, 0.62];
+const VIGNETTE_RADIAL_RANGE: [f32; 2] = [0.30, 0.95];
 
 /// Pixels [`ShadeBlock::reaches`] errs on the reaching side of a block's support. The shader reads
 /// `feather` as the reciprocal it was handed (one rounding) and computes the distance in `f32` at
@@ -199,10 +198,19 @@ pub enum SideShade {
     /// ([`vignette`](Self::vignette) sets them from one strength, and
     /// [`scaled`](Self::scaled) fades them).
     ///
-    /// **It ignores an [`EdgeShade`]'s shelf, top fade, peak and join**: the formula above is the
-    /// whole field, and its own gains are what a fade scales. That is why it is a mode of its own
-    /// rather than a fourth term of the joined field.
-    Vignette { screen: [f32; 2], center: [f32; 2], radius: f32, bottom_gain: f32, radial_gain: f32, origin_y: f32 },
+    /// **It ignores an [`EdgeShade`]'s shelf, peak and join**, and optionally composites its `top`
+    /// fade (`1 - (1 - vig) * (1 - tf)`) so Detail can blend smoothly from the rest vignette into
+    /// its trailer-preview top band without switching field modes.
+    Vignette {
+        screen: [f32; 2],
+        center: [f32; 2],
+        radius: f32,
+        bottom_top: f32,
+        bottom_gain: f32,
+        bottom_curve: f32,
+        radial_gain: f32,
+        origin_y: f32,
+    },
 }
 
 impl SideShade {
@@ -210,13 +218,27 @@ impl SideShade {
     /// two gains at their shape values times it.
     pub fn vignette(screen: [f32; 2], strength: f32) -> Self {
         let k = strength.clamp(0.0, 1.0);
+        Self::vignette_custom(screen, VIGNETTE_BOTTOM_TOP, VIGNETTE_BOTTOM_GAIN * k, 0.0, VIGNETTE_RADIAL_GAIN * k)
+    }
+
+    /// **The vignette with explicit bottom reach, gains and curve mix** (`bottom_curve` in `0..=1`
+    /// blends the bottom fade from linear at rest to quartic during Detail's trailer preview).
+    pub fn vignette_custom(
+        screen: [f32; 2],
+        bottom_top: f32,
+        bottom_gain: f32,
+        bottom_curve: f32,
+        radial_gain: f32,
+    ) -> Self {
         let scr = [screen[0].max(1.0), screen[1].max(1.0)];
         SideShade::Vignette {
             screen: scr,
             center: [scr[0] * VIGNETTE_CENTER_X, 0.0],
             radius: VIGNETTE_RADIUS * scr[0].max(scr[1]),
-            bottom_gain: VIGNETTE_BOTTOM_GAIN * k,
-            radial_gain: VIGNETTE_RADIAL_GAIN * k,
+            bottom_top: bottom_top.max(1e-4),
+            bottom_gain: bottom_gain.clamp(0.0, 1.0),
+            bottom_curve: bottom_curve.clamp(0.0, 1.0),
+            radial_gain: radial_gain.clamp(0.0, 1.0),
             origin_y: 0.0,
         }
     }
@@ -244,10 +266,12 @@ impl SideShade {
                 smooth(((1.0 - d) * self.band()).clamp(0.0, 1.0))
             }
             // `vs_ambient.vert`'s vignette branch, term for term.
-            SideShade::Vignette { screen, center, radius, bottom_gain, radial_gain, origin_y } => {
+            SideShade::Vignette { screen, center, radius, bottom_top, bottom_gain, bottom_curve, radial_gain, origin_y } => {
                 let v = ((y - origin_y) / screen[1]).clamp(0.0, 1.0);
-                let bottom_t = ((1.0 - v) / VIGNETTE_BOTTOM_TOP).clamp(0.0, 1.0);
-                let bottom = (1.0 - bottom_t) * bottom_gain;
+                let bottom_t = ((1.0 - v) / bottom_top).clamp(0.0, 1.0);
+                let bt2 = bottom_t * bottom_t;
+                let shaped = bottom_t + (bt2 * bt2 - bottom_t) * bottom_curve;
+                let bottom = (1.0 - shaped) * bottom_gain;
                 let (dx, dy) = (x - center[0], y - center[1]);
                 let r = (dx * dx + dy * dy).sqrt() / radius;
                 let top = VIGNETTE_TOP_MIX[0]
@@ -284,11 +308,13 @@ impl SideShade {
     /// (their strength is [`EdgeShade`]'s `peak`).
     fn scaled(self, k: f32) -> Self {
         match self {
-            SideShade::Vignette { screen, center, radius, bottom_gain, radial_gain, origin_y } => SideShade::Vignette {
+            SideShade::Vignette { screen, center, radius, bottom_top, bottom_gain, bottom_curve, radial_gain, origin_y } => SideShade::Vignette {
                 screen,
                 center,
                 radius,
+                bottom_top,
                 bottom_gain: bottom_gain * k,
+                bottom_curve,
                 radial_gain: radial_gain * k,
                 origin_y,
             },
@@ -307,11 +333,13 @@ impl SideShade {
                 reach: reach.map(|a| a * s),
                 feather: feather * s,
             },
-            SideShade::Vignette { screen, center, radius, bottom_gain, radial_gain, origin_y } => SideShade::Vignette {
+            SideShade::Vignette { screen, center, radius, bottom_top, bottom_gain, bottom_curve, radial_gain, origin_y } => SideShade::Vignette {
                 screen: screen.map(|a| a * s),
                 center: [center[0] * s + ox, center[1] * s + oy],
                 radius: radius * s,
+                bottom_top,
                 bottom_gain,
+                bottom_curve,
                 radial_gain,
                 origin_y: origin_y * s + oy,
             },
@@ -358,13 +386,38 @@ impl EdgeShade {
         Self { side: SideShade::vignette(screen, strength), top: None, shelf: [(0.0, 0.0); 3], peak: 0.0, join: 0.0 }
     }
 
-    fn at(self, x: f32, y: f32) -> f32 {
-        // The vignette IS the field: no shelf, no top fade, no peak to join.
-        if matches!(self.side, SideShade::Vignette { .. }) {
-            return self.side.at(x, y);
+    /// **A screen-space vignette with custom bottom reach/gains/curve and an optional top fade**,
+    /// used by Detail to transition continuously from the rest vignette into its trailer preview.
+    pub fn vignette_custom(
+        screen: [f32; 2],
+        bottom_top: f32,
+        bottom_gain: f32,
+        bottom_curve: f32,
+        radial_gain: f32,
+        top: Option<([f32; 2], f32)>,
+    ) -> Self {
+        Self {
+            side: SideShade::vignette_custom(screen, bottom_top, bottom_gain, bottom_curve, radial_gain),
+            top,
+            shelf: [(0.0, 0.0); 3],
+            peak: 0.0,
+            join: 0.0,
         }
+    }
+
+    fn at(self, x: f32, y: f32) -> f32 {
         let progress = |v: f32, lo: f32, hi: f32| ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
         let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+        if matches!(self.side, SideShade::Vignette { .. }) {
+            let vig = self.side.at(x, y);
+            return match self.top {
+                Some(([start, end], peak)) if peak > 0.0 => {
+                    let tf = peak * (1.0 - smooth(progress(y, start, end)));
+                    (1.0 - (1.0 - vig) * (1.0 - tf)).clamp(0.0, 1.0)
+                }
+                _ => vig,
+            };
+        }
         let side = self.peak * self.side.at(x, y);
         let upper = side + self.top.map_or(0.0, |([start, end], peak)| {
             peak * (1.0 - smooth(progress(y, start, end)))
@@ -565,9 +618,11 @@ impl GroundShade {
     pub fn reaches(&self, rect: [f32; 4]) -> bool {
         if let Some(edge) = self.edge {
             if let SideShade::Vignette { bottom_gain, radial_gain, .. } = edge.side {
-                // The panel-wide field: it can be above 0 anywhere its gains are, and a shade faded
-                // to nothing is not reached anywhere.
-                return bottom_gain > 0.0 || radial_gain > 0.0;
+                // The panel-wide field: it can be above 0 anywhere its gains or top fade are, and
+                // a shade faded to nothing is not reached anywhere.
+                return bottom_gain > 0.0
+                    || radial_gain > 0.0
+                    || edge.top.is_some_and(|([_, end], peak)| peak > 0.0 && rect[1] < end);
             }
             let [x, y, _, h] = rect;
             return y + h > edge.shelf[0].0
@@ -620,12 +675,13 @@ impl GroundShade {
     pub fn uniforms(&self) -> [[f32; 4]; VEC4S] {
         let mut u = [[0.0; 4]; VEC4S];
         if let Some(edge) = self.edge {
-            if let SideShade::Vignette { screen, center, radius, bottom_gain, radial_gain, origin_y } = edge.side {
-                u[0] = [screen[0], screen[1], VIGNETTE_BOTTOM_TOP, bottom_gain];
+            if let SideShade::Vignette { screen, center, radius, bottom_top, bottom_gain, bottom_curve, radial_gain, origin_y } = edge.side {
+                let (top_start, top_end, top_peak) = edge.top.map_or((0.0, 0.0, 0.0), |([s, e], p)| (s, e, p));
+                u[0] = [screen[0], screen[1], bottom_top, bottom_gain];
                 u[1] = [center[0], center[1], radius, radial_gain];
-                u[2] = [VIGNETTE_RADIAL_RANGE[0], VIGNETTE_RADIAL_RANGE[1], origin_y, 0.0];
+                u[2] = [VIGNETTE_RADIAL_RANGE[0], VIGNETTE_RADIAL_RANGE[1], origin_y, bottom_curve];
                 u[3] = [VIGNETTE_TOP_MIX[0], VIGNETTE_TOP_MIX[1], VIGNETTE_TOP_RISE[0], VIGNETTE_TOP_RISE[1]];
-                u[4] = [0.0, 0.0, VIGNETTE_MODE, 0.0];
+                u[4] = [top_start, top_end, VIGNETTE_MODE, top_peak];
                 return u;
             }
             let [(top, a), (mid, b), (foot, c)] = edge.shelf;
