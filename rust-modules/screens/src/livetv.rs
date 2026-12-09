@@ -28,7 +28,7 @@
 //!
 //! **Browse** is the scope's third page: a grid of programmes (one card per programme, the airing on now and each later
 //! one the store has read) under the row, narrowed by the one filter the row's last stop opens (On now, Just started, Ending
-//! soon, Later today). The rules and the decisions behind them are `browse.rs`'s; the filter's menu is `filter_menu.rs`'s.
+//! soon, Later today; where the server keeps favourite channels, the Favourites switch is one more stop after it). The rules and the decisions behind them are `browse.rs`'s; the filter's menu is `filter_menu.rs`'s.
 //! Browse and its filter are one value ([`Scope::Browse`]), a card's element is its programme's ([`Idents`]) and a filter
 //! that shows nothing is its own mode ([`Mode::BrowseNone`]), so no state can say two things at once.
 //!
@@ -88,7 +88,8 @@ const STATUS_GROUP: GroupId = GroupId(3);
 const CHANNELS_GROUP: GroupId = GroupId(4);
 const GUIDE_GROUP: GroupId = GroupId(5);
 const BROWSE_GROUP: GroupId = GroupId(6);
-/// The scope row's three stops: What's on, the Guide, Browse; and Browse's filter control, the row's last stop, which
+/// The scope row's three stops: What's on, the Guide, Browse; and Browse's filter control, the row's last stop (a Favourites
+/// switch follows it where the server keeps favourite channels), which
 /// is on the row only while Browse shows.
 const WHATS_ON_ELEM: u32 = 2;
 const GUIDE_ELEM: u32 = 3;
@@ -692,7 +693,7 @@ impl Page {
             .or_else(|| (n + 1 == self.head_stops() && self.favourites.is_some()).then_some(FAVOURITES_ELEM))
     }
 
-    /// Is Browse showing? Its scope row carries the filter control as its last stop. The row rides the page here as on every
+    /// Is Browse showing? Its scope row carries the filter control as its last stop (before any Favourites switch). The row rides the page here as on every
     /// page (the Library's: it scrolls away with the grid and the top chrome tucks through the one `Handoff`).
     fn browsing(&self) -> bool {
         self.mode.browse_set().is_some()
