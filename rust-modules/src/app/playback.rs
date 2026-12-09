@@ -116,6 +116,11 @@ pub(crate) fn apply_more_action(ps: &mut plx_media::route::PlaybackSession, pa: 
         plx_appkit::more_menu::Action::SetQuality(q) => {
             apply_quality(ps, pa, bridge, q, present);
         }
+        plx_appkit::more_menu::Action::SetSpeed(r) if bridge.watch_party_takes_presses() => {
+            if super::watch_party_player::applies_rate(ps, r) {
+                bridge.watch_party_route(super::clock::now(), super::watch_party::Press::Rate { permille: r });
+            }
+        }
         // A URI speed pick re-resolves the same source for a Feed-capable executor. The common
         // route request owns its new bounded episode; missing clock or pause evidence refuses
         // the edit before replacing anything. Feed keeps its in-place rate-reload path.
@@ -1245,13 +1250,25 @@ pub(crate) fn player_requests(
             }
             // The fall-through a surface cannot perform (`screens::player::overlay`'s module doc):
             // the same toggle the bare transport reaches, with the panel left untouched.
-            PlayerReq::Transport(play) => { apply_transport(&mut player.session, pa, play, now, pages); }
+            PlayerReq::Transport(play) => {
+                if !route_transport(&player.session, pa, bridge, now, pages, play) {
+                    apply_transport(&mut player.session, pa, play, now, pages);
+                }
+            }
             PlayerReq::Tune { sid, dvr, channel, title } => tune_live_channel(
                 player, pa, repause_at, plx_screens::registry::PlayIntent::Live { sid, dvr, channel, title }, pages, bridge),
-            PlayerReq::SeekTo(ns) => apply_seek_to(&mut player.session, pa, ns),
+            PlayerReq::SeekTo(ns) => {
+                if !bridge.watch_party_route(now, super::watch_party::Press::Seek { position_ns: ns }) {
+                    apply_seek_to(&mut player.session, pa, ns);
+                }
+            }
             // …and its twin, which does NOT resume: the scrub bar is how a paused film is moved.
             // The pump keeps the pause across it (see `commit_seek`).
-            PlayerReq::CommitSeek(ns) => commit_seek(&mut player.session, pa, ns),
+            PlayerReq::CommitSeek(ns) => {
+                if !bridge.watch_party_route(now, super::watch_party::Press::Seek { position_ns: ns }) {
+                    commit_seek(&mut player.session, pa, ns);
+                }
+            }
             PlayerReq::More(action) => apply_more_action(&mut player.session, pa, bridge, action, &mut pages.present),
             PlayerReq::CommitTrack(commit) => {
                 commit_track(&mut player.session, pa, bridge.metadata_mut(), commit);
@@ -1612,7 +1629,7 @@ pub(crate) fn play_up_next(
     pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
     bridge: &mut super::bridge::Bridge,
 ) -> bool {
-    if plx_media::player::server_stop_applies(ps) {
+    if plx_media::player::server_stop_applies(ps) || !room_allows_queue(bridge.watch_party_seat()) {
         return false;
     }
     // clone off the `&'static` store BEFORE anything can replace it (see `Countdown::take`)
@@ -1852,6 +1869,7 @@ pub(crate) fn perform_hud_command(
             super::bridge::send_player_message(pages,
                 plx_screens::registry::AppMsg::PlayerHudCommand { command, now });
         }
+        HudCommand::Previous | HudCommand::Next if !room_allows_queue(bridge.watch_party_seat()) => return,
         HudCommand::Previous => {
             queue_transport::step(&mut player.session, pa, QueueStep::Previous, pages, bridge);
             return;
@@ -1873,7 +1891,11 @@ pub(crate) fn perform_hud_command(
         // A section is the player page's own state: the performer addresses the page with the toggle, and the
         // page opens or closes it under the package's policy and seats its own focus.
         HudCommand::ToggleSection(section) => super::bridge::toggle_player_section(pages, section),
-        HudCommand::FromBeginning => from_beginning(&mut player.session, pa),
+        HudCommand::FromBeginning => {
+            if !bridge.watch_party_route(now, super::watch_party::Press::Seek { position_ns: 0 }) {
+                from_beginning(&mut player.session, pa);
+            }
+        }
         HudCommand::GoToDetail => {
             if let Some(rk) = plx_appkit::info_panel::detail_rk(bridge.metadata_view()).map(str::to_owned) {
                 go_to_detail(player, pa, repause_at, refresh_hubs, &rk, pages, bridge);
@@ -1883,6 +1905,44 @@ pub(crate) fn perform_hud_command(
     }
     super::bridge::send_player_message(pages,
         plx_screens::registry::AppMsg::PlayerExtendHud { now, duration_ms: HUD_LINGER_MS });
+}
+
+fn room_allows_queue(seat: super::watch_party::Seat) -> bool {
+    !matches!(seat, super::watch_party::Seat::Guest { .. })
+}
+
+fn room_allows_skip(seat: super::watch_party::Seat) -> bool {
+    !matches!(seat, super::watch_party::Seat::Guest { can_control: false })
+}
+
+fn transport_press(play: Option<bool>, viewer_paused: bool) -> super::watch_party::Press {
+    if super::lifecycle::transport_target(play, viewer_paused) {
+        super::watch_party::Press::Pause
+    } else {
+        super::watch_party::Press::Play
+    }
+}
+
+fn route_transport(
+    ps: &plx_media::route::PlaybackSession,
+    pa: &plx_media::player::adapter::PlayerAdapter,
+    bridge: &mut super::bridge::Bridge,
+    now: u32,
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    play: Option<bool>,
+) -> bool {
+    let routed = bridge.watch_party_route(now, transport_press(play, super::lifecycle::viewer_paused_for(ps, pa)));
+    if routed {
+        super::bridge::send_player_message(pages,
+            plx_screens::registry::AppMsg::PlayerExtendHud { now, duration_ms: HUD_LINGER_MS });
+    }
+    routed
+}
+
+pub(crate) fn room_takes_transport(app: &mut super::App, play: Option<bool>) -> bool {
+    super::bridge::player(&app.pages).is_some()
+        && route_transport(&app.player.session, &app.adapters.player, &mut app.runtime.bridge(&mut app.bridge),
+            app.last_input, &mut app.pages, play)
 }
 
 /// Perform a [`PlayerReq::Transport`](plx_screens::registry::PlayerReq::Transport): the play/pause toggle (or a one-way PLAY or PAUSE), then keep the
@@ -2565,7 +2625,7 @@ fn perform_skip_prompt(player: &mut plx_media::player::machine::Player,
     pr: plx_appkit::skip_pill::Prompt, refresh_hubs: &mut bool,
     pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>, bridge: &mut super::bridge::Bridge) -> bool {
     use plx_appkit::skip_pill::SkipAction;
-    if plx_media::player::server_stop_applies(&player.session) {
+    if plx_media::player::server_stop_applies(&player.session) || !room_allows_skip(bridge.watch_party_seat()) {
         return false;
     }
     bridge.metadata_run(plx_data::stores::metadata::MetadataCmd::MarkSkipped(pr.marker));
@@ -2582,8 +2642,10 @@ fn perform_skip_prompt(player: &mut plx_media::player::machine::Player,
                     // Retire the segment FIRST: the seek lands on the preceding keyframe, which
                     // is usually still inside it, so without this the button comes straight back
                     // (see `metadata::mark_skipped`).
-                    request_seek(&mut player.session, pa, ns);
-                    resume_if_paused(&mut player.session, pa);
+                    if !bridge.watch_party_route(super::clock::now(), super::watch_party::Press::Seek { position_ns: ns }) {
+                        request_seek(&mut player.session, pa, ns);
+                        resume_if_paused(&mut player.session, pa);
+                    }
                     false
                 }
                 // a `final` credits segment: skipping it IS finishing the item
@@ -2595,6 +2657,10 @@ fn perform_skip_prompt(player: &mut plx_media::player::machine::Player,
             }
 
 }
+
+#[cfg(all(test, feature = "sim", feature = "play-feed"))]
+#[path = "watch_party_routing_tests.rs"]
+mod watch_party_routing_tests;
 
 #[cfg(test)]
 mod uri_subtitle_off_tests {

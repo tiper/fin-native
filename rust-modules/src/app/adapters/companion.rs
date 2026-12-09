@@ -758,6 +758,14 @@ impl CompanionOwner {
     }
 
     #[cfg(test)]
+    pub(crate) fn wait_pubsub_opened_for_test(&self, timeout: Duration) -> bool {
+        let Resources::Live(live) = &self.resources else {
+            return false;
+        };
+        live.wait_pubsub_opened_for_test(timeout)
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_fail_remote_spawns_for_test(&mut self, fail: bool) {
         if let Resources::Live(live) = &mut self.resources {
             live.fail_remote_spawns = fail;
@@ -1646,6 +1654,8 @@ struct RemoteWorkerHandle {
     healthy: Arc<AtomicBool>,
     #[cfg(test)]
     exited: Arc<(Mutex<bool>, Condvar)>,
+    #[cfg(test)]
+    opened: Option<Arc<(Mutex<bool>, Condvar)>>,
 }
 
 impl RemoteWorkerHandle {
@@ -1936,6 +1946,27 @@ impl LiveNet {
         *guard
     }
 
+    #[cfg(test)]
+    fn wait_pubsub_opened_for_test(&self, timeout: Duration) -> bool {
+        let Some(ref w) = self.pubsub else {
+            return false;
+        };
+        let Some(ref opened) = w.opened else {
+            return false;
+        };
+        let (lock, cvar) = &**opened;
+        let Ok(guard) = lock.lock() else {
+            return false;
+        };
+        if *guard {
+            return true;
+        }
+        let (guard, _) = cvar
+            .wait_timeout_while(guard, timeout, |done| !*done)
+            .unwrap_or_else(|e| e.into_inner());
+        *guard
+    }
+
     fn sync_proxy_worker(
         &mut self,
         target_sid: Option<plx_plex::plex::ServerId>,
@@ -2015,6 +2046,8 @@ impl LiveNet {
                 healthy,
                 #[cfg(test)]
                 exited,
+                #[cfg(test)]
+                opened: None,
             });
         }
         closed
@@ -2046,6 +2079,8 @@ impl LiveNet {
         let exited_flag = Arc::new(AtomicBool::new(false));
         #[cfg(test)]
         let exited = Arc::new((Mutex::new(false), Condvar::new()));
+        #[cfg(test)]
+        let opened = Arc::new((Mutex::new(false), Condvar::new()));
 
         let cancel_w = Arc::clone(&cancel);
         let wake_w = Arc::clone(&wake_gate);
@@ -2053,6 +2088,8 @@ impl LiveNet {
         let exited_flag_w = Arc::clone(&exited_flag);
         #[cfg(test)]
         let exited_w = Arc::clone(&exited);
+        #[cfg(test)]
+        let opened_w = Arc::clone(&opened);
         let pubsub_tx = self.pubsub_tx.clone();
         let arrival_order = Arc::clone(&self.arrival_order);
         let generation = self.generation;
@@ -2075,6 +2112,8 @@ impl LiveNet {
                 outbox_w,
                 pubsub_tx,
                 arrival_order,
+                #[cfg(test)]
+                opened_w,
             );
         });
         if spawned {
@@ -2087,6 +2126,8 @@ impl LiveNet {
                 healthy: Arc::new(AtomicBool::new(true)),
                 #[cfg(test)]
                 exited,
+                #[cfg(test)]
+                opened: Some(opened),
             });
         }
     }
@@ -4263,6 +4304,7 @@ fn run_pubsub_worker(
     outbox_slot: Arc<Mutex<Option<plx_net::ws::Outbox>>>,
     pubsub_tx: SyncSender<(u64, Arrival)>,
     arrival_order: Arc<Mutex<ArrivalOrderState>>,
+    #[cfg(test)] opened_signal: Arc<(Mutex<bool>, Condvar)>,
 ) {
     let mut backoff_ms: u64 = PUBSUB_BACKOFF_BASE_MS;
     let mut overflow_logged = false;
@@ -4311,6 +4353,14 @@ fn run_pubsub_worker(
             &mut |event| match event {
                 plx_net::ws::Event::Opened => {
                     opened = true;
+                    #[cfg(test)]
+                    {
+                        let (lock, cvar) = &*opened_signal;
+                        if let Ok(mut guard) = lock.lock() {
+                            *guard = true;
+                            cvar.notify_all();
+                        }
+                    }
                     plx_base::eventlog::log("companion: pubsub connected");
                 }
                 plx_net::ws::Event::Text(text) => {

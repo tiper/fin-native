@@ -1134,6 +1134,8 @@ mod uri_boot_tests {
         let source = rig.app.player.session.source_selection();
         assert!(plx_media::route::source_decodable(&rig.app.player.session));
         assert!(plx_media::player::speed_offer(&rig.app.player.session).contains(&1500));
+        assert!(!crate::app::watch_party_player::applies_rate(&rig.app.player.session, 1500),
+            "a room speed needs Feed: URI offers it only by re-resolving");
         crate::app::playback::apply_more_action(&mut rig.app.player.session,
             &mut rig.app.adapters.player, &mut rig.app.runtime.bridge(&mut rig.app.bridge),
             plx_appkit::more_menu::Action::SetSpeed(1500), &mut rig.app.pages.present);

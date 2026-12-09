@@ -2154,6 +2154,10 @@ fn suite10_remote_control_off_sends_proxy_disconnected_and_wakes_pubsub_immediat
     ws_connected_rx
         .recv_timeout(Duration::from_secs(3))
         .expect("ws connected");
+    assert!(
+        rig.owner.wait_pubsub_opened_for_test(Duration::from_secs(3)),
+        "PubSub client finishes WebSocket handshake once connected"
+    );
     // Give Session::drive a moment to park in wait(...) with 30s keepalive / 65s idle.
     std::thread::sleep(Duration::from_millis(30));
 
@@ -2422,6 +2426,10 @@ fn suite12_production_pubsub_stops_when_last_owned_pms_becomes_ineligible() {
         ws_connected_rx
             .recv_timeout(Duration::from_secs(3))
             .expect("PubSub connects once owned PMS is eligible");
+        assert!(
+            rig.owner.wait_pubsub_opened_for_test(Duration::from_secs(3)),
+            "PubSub client finishes WebSocket handshake once connected"
+        );
 
         // 3. Last owned PMS loses ownership -> PubSub stops cleanly with 1001.
         plx_plex::plex::describe_server(

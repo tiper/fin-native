@@ -80,6 +80,9 @@ pub(crate) mod deeplink;
 pub(crate) mod reread;
 pub(crate) mod theme_music;
 pub(crate) mod watch_party;
+pub(crate) mod watch_party_media;
+pub(crate) mod watch_party_player;
+pub(crate) mod watch_party_tracker;
 pub(crate) mod run;
 mod finnative; // FinNative's loop and bridge differences, one call at each site
 use self::boot::*;
