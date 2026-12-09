@@ -269,7 +269,7 @@ impl JfBackend {
         if epg != livetv::SOURCE {
             return None;
         }
-        self.client()?.live_channels()
+        self.client()?.live_lineup()
     }
 
     fn remember_name(&self, base: &str, name: &str) {
@@ -951,10 +951,20 @@ impl Backend for Shared {
         Some(hubs(vec![translate::hub("similar", msg::browse_jf_more_like_this(), "", items)]))
     }
     fn favorite_mark(&self, rating_key: &str) -> Option<bool> {
+        let rating_key = livetv::channel_item(rating_key);
         Some(self.0.installed().is_some_and(|c| favorites::state(c.user_id(), rating_key)))
+    }
+    fn live_favourites_only(&self) -> Option<bool> {
+        self.0.installed().map(|c| c.live_favourites_only())
+    }
+    fn set_live_favourites_only(&self, only: bool) {
+        if let Some(c) = self.0.installed() {
+            c.set_live_favourites_only(only);
+        }
     }
     fn set_favorite_mark(&self, rating_key: &str, favourite: bool) {
         let Some(c) = self.0.installed() else { return };
+        let rating_key = livetv::channel_item(rating_key);
         let shared = self.0.clone();
         favorites::set(c.user_id(), rating_key, favourite, move |rk, fav| shared.client().is_some_and(|c| c.set_favorite(rk, fav)));
     }

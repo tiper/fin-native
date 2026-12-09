@@ -4,6 +4,7 @@ use super::*;
 use crate::jellyfin::livetv;
 use plx_plex::plex::livetv::{LivePlay, LiveSession};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How long one read of the channel list answers the questions of a single discovery.
 const RECENT_CHANNELS: Duration = Duration::from_secs(5);
@@ -14,6 +15,8 @@ pub(super) struct LiveTv {
     channels: Recent<Arc<Vec<BaseItemDto>>, ()>,
     /// Channels tuned and not yet closed: the playlist path each stream (by its id) is read from.
     parts: Mutex<HashMap<String, String>>,
+    /// Is the lineup narrowed to the user's favourite channels ([`JfClient::set_live_favourites_only`])?
+    favourites_only: AtomicBool,
 }
 
 impl JfClient {
@@ -25,10 +28,32 @@ impl JfClient {
             .channels
             .get(RECENT_CHANNELS, || {
                 self.get::<QueryResult<BaseItemDto>>(&livetv::channels_path(self.user_id()))
-                    .map(|r| Arc::new(r.items))
+                    .map(|r| {
+                        livetv::note_favourites(self.user_id(), &r.items);
+                        Arc::new(r.items)
+                    })
                     .ok_or(())
             })
             .ok()
+    }
+
+    /// The channels the lineup offers: every channel, or only the user's favourites while
+    /// [`Self::set_live_favourites_only`] holds that. `None` when the server could not be asked.
+    pub fn live_lineup(&self) -> Option<Arc<Vec<BaseItemDto>>> {
+        let all = self.live_channels()?;
+        if !self.live.favourites_only.load(Ordering::Relaxed) {
+            return Some(all);
+        }
+        Some(Arc::new(livetv::favourites(self.user_id(), &all)))
+    }
+
+    /// Narrow the lineup to the favourite channels (or widen it again).
+    pub fn set_live_favourites_only(&self, only: bool) {
+        self.live.favourites_only.store(only, Ordering::Relaxed);
+    }
+
+    pub fn live_favourites_only(&self) -> bool {
+        self.live.favourites_only.load(Ordering::Relaxed)
     }
 
     /// The guide's programmes from the window `now` falls in to `until` (unix seconds) on every channel
