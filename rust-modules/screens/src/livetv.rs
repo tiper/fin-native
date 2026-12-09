@@ -1060,7 +1060,6 @@ impl<H: LiveTvLike> StackPage<H> for Page {
         let (order, row) = match k { Sec::Recent => (&self.recent, Row::Plates), Sec::Now => (&self.airings, Row::Now), Sec::Channels => (&self.rest, Row::Plates), _ => return None };
         self.mode.has(k).then(|| Source::Shelf(Cards { view: H::livetv(cx), order, row, wall: H::wall(cx) }))
     }
-    fn card_has_menu(&self, cx: &Cx<'_, H>, _k: Sec, elem: &u32) -> bool { plate(cx, *elem).is_some_and(|tile| plx_plex::plex::favorite_mark(&tile.rk).is_some()) }
     fn caption_policy(&self, _cx: &Cx<'_, H>, k: Sec) -> Option<plx_ui::caption_policy::CaptionPolicy> {
         matches!(k, Sec::Recent | Sec::Now | Sec::Channels | Sec::Browse).then(captions::live_tv_policy)
     }
