@@ -1,4 +1,4 @@
-//! FinNative's favourite toggle on the Detail hero, pinned here so the upstream hero tests
+//! FinNative's favourite toggle and *Add to Playlist* on the Detail hero, pinned here so the upstream hero tests
 //! (`tests.rs`, `no_driver_tests.rs`) keep PlxNative's own tables. The one thing those files still carry
 //! is the `favorite: None` field of a `HeroSet` literal, which the compiler requires.
 
@@ -53,7 +53,9 @@ fn a_row_with_the_favourite_toggle_keeps_the_no_driver_rules() {
                     if !stops.no_playback {
                         assert_eq!(default, Some(hero::HeroCtl::Play), "{set:?} {stops:?}: with a driver Play stays the default");
                     }
-                    if stops.no_playback && !(set.go_show || set.restart || set.version || set.tracks || set.alt || set.play_trailer) {
+                    if stops.no_playback && !(set.go_show || set.restart || set.version || set.tracks || set.alt || set.play_trailer)
+                        && set.favorite.is_none()
+                    {
                         assert_eq!(default, None, "{set:?}: a row of writes only has no default stop of its own");
                     }
                 }
@@ -71,6 +73,7 @@ fn a_row_with_the_favourite_toggle_keeps_the_no_driver_rules() {
 // The two faces, named once so the pins below read the same whichever way hero.rs spells them.
 const FAV: hero::HeroCtl = hero::HeroCtl::Fin(finnative_hero::FinCtl::Favorite);
 const UNFAV: hero::HeroCtl = hero::HeroCtl::Fin(finnative_hero::FinCtl::Unfavorite);
+const ADD: hero::HeroCtl = hero::HeroCtl::Fin(finnative_hero::FinCtl::AddToPlaylist);
 
 fn is_fav(c: hero::HeroCtl) -> bool {
     c == FAV || c == UNFAV
@@ -101,10 +104,11 @@ fn the_toggle_is_the_action_after_the_watch_toggle_in_the_face_of_its_state() {
             assert!(!with[..n].iter().any(|c| is_fav(*c)), "{set:?}");
             continue;
         };
-        assert_eq!(n, m + 1, "{set:?}");
+        assert_eq!(n, m + 2, "{set:?}");
         let watch = without[..m].iter().position(|c| c.is_watch()).unwrap();
         let mut expected = without[..m].to_vec();
         expected.insert(watch + 1, if on { UNFAV } else { FAV });
+        expected.insert(watch + 2, ADD);
         assert_eq!(&with[..n], &expected[..], "{set:?}");
     }
 }
@@ -141,7 +145,8 @@ fn each_face_is_its_own_hero_identity() {
         hero::ELEM_AUDIO_SUBTITLES, failed::RETRY_ELEM,
     ];
     assert_ne!(FAV.elem(), UNFAV.elem());
-    for ctl in [FAV, UNFAV] {
+    assert!(![FAV.elem(), UNFAV.elem()].contains(&ADD.elem()));
+    for ctl in [FAV, UNFAV, ADD] {
         let e = ctl.elem();
         assert!(e < hero::HERO_ELEM_RANGE_END);
         assert!(!upstream.contains(&e), "{ctl:?} shares elem {e} with an upstream control");
@@ -169,4 +174,86 @@ fn a_flipped_favourite_carries_the_focus_to_its_other_face() {
     for ctl in [hero::HeroCtl::Play, hero::HeroCtl::MarkWatched, hero::HeroCtl::MarkUnwatched, hero::HeroCtl::Restart] {
         assert_eq!(finnative_hero::carried(fav, ctl), None, "{ctl:?} is upstream's to carry");
     }
+}
+
+/// *Add to Playlist* opens the list and writes nothing itself, so the page may seat on it; it acts on the
+/// page's own item (its id carries the subject, `tests/test_finnative_a11y.py`), has its own words and
+/// reads back from its accessibility word.
+#[test]
+fn add_to_playlist_names_its_item_writes_nothing_itself_and_has_its_own_words() {
+    let d = Detail { rk: "item".into(), ..Default::default() };
+    assert!(!ADD.writes_account(), "the write is the picker's, a further press");
+    assert!(!ADD.starts_playback());
+    assert_eq!(hero_control_subject(ADD, &d, None), Some("item"));
+    assert_eq!(ADD.a11y_name(), "add_to_playlist");
+    assert_eq!(hero::HeroCtl::of_a11y_name("add_to_playlist"), Some(ADD));
+    assert!(hero::face(ADD).is_some());
+    assert_eq!(hero::disc_verb(ADD, false), None);
+    assert_eq!(finnative_hero::carried(hero::HeroSet { favorite: Some(true), ..Default::default() }, ADD), None);
+}
+
+/// Wherever the server keeps favourites the control stands in the row as a round button, or under ….
+#[test]
+fn add_to_playlist_is_a_round_button_or_an_overflow_row() {
+    let cw = hero::HeroWidths { pill: 200.0, alt: 300.0, disc: [hero::CD; hero::DISCS] };
+    for set in every_set() {
+        let (all, n) = hero::actions(set);
+        assert_eq!(all[..n].contains(&ADD), set.favorite.is_some(), "{set:?}");
+        if set.favorite.is_none() {
+            continue;
+        }
+        let (moved, k) = hero::overflow_ctls(set);
+        match hero::index_of(set, ADD) {
+            Some(i) => {
+                assert_eq!(hero::hero_btn_rect_at(set, i, 0.0, cw).w, hero::CD, "{set:?}");
+                assert!(!moved[..k].contains(&ADD), "{set:?}");
+            }
+            None => assert!(moved[..k].contains(&ADD), "{set:?}: in the row or under …"),
+        }
+    }
+}
+
+/// A press asks the application for the playlists' picker with the item menu's own action, growing out
+/// of the `…` button it was pressed from under; with neither a drawn control nor a menu it asks nothing.
+#[test]
+fn add_to_playlist_asks_for_the_picker_from_where_it_was_pressed() {
+    use plx_machine::machine::{Effects, InstanceId, MachineId};
+    let store = super::tests::test_store;
+    let _guard = plx_base::testlock::serial();
+    let d = Detail { sid: ServerId::UNSET, rk: "item".into(), kind: "movie".into(), ..Default::default() };
+    plx_data::metadata::set_current_for_test(store().state_mut(), Some(d));
+    let mut screen = super::tests::bare_held(ServerId::UNSET, "item");
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let cx = Cx::<super::tests::TestHost> {
+        views: crate::registry::caption_fixture(),
+        tick: Default::default(),
+        measure: &measure,
+        press: Default::default(),
+        modal: Default::default(),
+        page_image: Default::default(),
+        hold_hint: Default::default(),
+        focus: Default::default(),
+        owner: plx_machine::machine::InputOwner::Entry(EntryId(7)),
+    };
+    let press = |screen: &mut DetailScreen, menu_anchor| {
+        let mut effects = Vec::new();
+        let mut present = plx_machine::present::Present::new();
+        {
+            let mut fx = Effects::new(&mut effects, MachineId::Instance(InstanceId(1)), &mut present);
+            screen.press_fin(finnative_hero::FinCtl::AddToPlaylist, menu_anchor, &cx, &mut fx, store().view());
+        }
+        effects
+            .into_iter()
+            .filter_map(|e| match e.fx {
+                Fx::App(AppFx::ItemMenu(req)) => Some(req.act),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let acts = press(&mut screen, Some([1, 2, 3, 4]));
+    let want = crate::registry::ItemMenuAction::fin_add_to_playlist("item", [1, 2, 3, 4], (EntryId(7), hero::ELEM_MORE));
+    assert_eq!(acts, vec![want]);
+    // no favourites on this test server: the control is in no row, and with no menu there is no anchor
+    assert!(press(&mut screen, None).is_empty());
+    plx_data::metadata::set_current_for_test(store().state_mut(), None);
 }

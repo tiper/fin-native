@@ -313,7 +313,7 @@ pub fn actions(set: HeroSet) -> ([HeroCtl; MAX_ACTIONS], usize) {
     };
     push(HeroCtl::Watchlist, set.watchlist);
     push(if set.mark == PosterMark::Watched { HeroCtl::MarkUnwatched } else { HeroCtl::MarkWatched }, true);
-    if let Some(c) = super::finnative_hero::action(set) { push(c, true); }
+    for c in super::finnative_hero::actions(set) { push(c, true); }
     push(HeroCtl::GoToShow, set.go_show);
     push(HeroCtl::Restart, set.restart);
     push(HeroCtl::Version, set.version);

@@ -4972,7 +4972,7 @@ impl DetailScreen {
         // by-id press, a stale click) does nothing.
         if ctl.starts_playback() && !H::screen_inputs(cx).can_play() { return; }
         match ctl {
-            hero::HeroCtl::Fin(c) => finnative_hero::press(c, self.detail(meta)),
+            hero::HeroCtl::Fin(c) => self.press_fin(c, menu_anchor, cx, fx, meta),
             hero::HeroCtl::Play => {
                 self.play_hero(false, None, fx, meta);
             }

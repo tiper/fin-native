@@ -205,5 +205,120 @@
   "browse.jf.playlists": {
     "value": "Playlists",
     "description": "FinNative Home shelf title: the user's Jellyfin playlists"
+  },
+  "browse.jf.playlist_add": {
+    "value": "Add to Playlist",
+    "description": "FinNative item menu row and detail-page control: adds this movie, show, season or episode to one of the user's Jellyfin playlists (opens the list of playlists)"
+  },
+  "browse.jf.playlist_edit": {
+    "value": "Edit Playlist",
+    "description": "FinNative item menu row on a playlist card: opens the page that renames, reorders, removes entries from or deletes the playlist"
+  },
+  "browse.jf.playlist_new": {
+    "value": "New Playlist…",
+    "description": "FinNative Add to Playlist menu, first row: makes a new playlist (opens a page to name it)"
+  },
+  "browse.jf.playlist_new_title": {
+    "value": "New Playlist",
+    "description": "FinNative: title of the page that names a new playlist"
+  },
+  "browse.jf.playlist_new_copy": {
+    "value": "Name the new playlist. What you chose will be its first entry.",
+    "description": "FinNative: the sentence under the New Playlist page's title"
+  },
+  "browse.jf.playlist_rename": {
+    "value": "Rename…",
+    "description": "FinNative Edit Playlist page, first row: opens a page to rename the playlist"
+  },
+  "browse.jf.playlist_rename_title": {
+    "value": "Rename Playlist",
+    "description": "FinNative: title of the page that renames a playlist"
+  },
+  "browse.jf.playlist_rename_copy": {
+    "value": "Type the playlist’s new name.",
+    "description": "FinNative: the sentence under the Rename Playlist page's title"
+  },
+  "browse.jf.playlist_loading": {
+    "value": "Loading…",
+    "description": "FinNative: a disabled row shown while the user's playlists or a playlist's entries are being read from the server"
+  },
+  "browse.jf.playlist_load_failed": {
+    "value": "Couldn’t Load Playlists",
+    "description": "FinNative Add to Playlist menu: a disabled row shown when the server did not answer with the user's playlists"
+  },
+  "browse.jf.playlist_adding": {
+    "value": "Adding…",
+    "description": "FinNative Add to Playlist menu: a playlist row's value while the item is being added to it"
+  },
+  "browse.jf.playlist_add_failed": {
+    "value": "Couldn’t Add",
+    "description": "FinNative Add to Playlist menu: a playlist row's value when the server refused to add the item to it"
+  },
+  "browse.jf.playlist_name": {
+    "value": "Name",
+    "description": "FinNative: the label of the playlist name field"
+  },
+  "browse.jf.playlist_create": {
+    "value": "Create",
+    "description": "FinNative New Playlist page: the button that creates the playlist"
+  },
+  "browse.jf.playlist_save": {
+    "value": "Save",
+    "description": "FinNative Rename Playlist page: the button that saves the new name"
+  },
+  "browse.jf.playlist_need_name": {
+    "value": "Enter a name for the playlist.",
+    "description": "FinNative playlist name page: shown when Create or Save is pressed with no name"
+  },
+  "browse.jf.playlist_saving": {
+    "value": "Saving…",
+    "description": "FinNative playlist name page: shown while the server creates or renames the playlist"
+  },
+  "browse.jf.playlist_save_failed": {
+    "value": "The server didn’t save the playlist. Try again.",
+    "description": "FinNative playlist name page: shown when the server did not create or rename the playlist"
+  },
+  "browse.jf.playlist_delete": {
+    "value": "Delete Playlist",
+    "description": "FinNative Edit Playlist page, last row: deletes the playlist from the server (asks once more first)"
+  },
+  "browse.jf.playlist_delete_confirm": {
+    "value": "Press OK again to delete this playlist from the server. Any other key keeps it.",
+    "description": "FinNative Edit Playlist page: the sentence shown after the first OK on Delete Playlist; a second OK deletes it"
+  },
+  "browse.jf.playlist_deleting": {
+    "value": "Deleting…",
+    "description": "FinNative Edit Playlist page: the Delete Playlist row's value while the server deletes it"
+  },
+  "browse.jf.playlist_move": {
+    "value": "Move",
+    "description": "FinNative Edit Playlist page: menu row on an entry that picks it up to move it with Up and Down"
+  },
+  "browse.jf.playlist_remove": {
+    "value": "Remove from Playlist",
+    "description": "FinNative Edit Playlist page: menu row on an entry that takes it out of the playlist"
+  },
+  "browse.jf.playlist_edit_copy": {
+    "value": "Choose an entry to move it or to remove it from the playlist.",
+    "description": "FinNative Edit Playlist page: the sentence under the playlist's name"
+  },
+  "browse.jf.playlist_moving": {
+    "value": "Press Up or Down to move {title}, then OK to put it down. Back puts it back.",
+    "description": "FinNative Edit Playlist page: the sentence while an entry is picked up; {title} is the entry's title",
+    "args": {
+      "title": "str"
+    }
+  },
+  "browse.jf.playlist_edit_failed": {
+    "value": "The server didn’t accept that change, so the playlist is as it was.",
+    "description": "FinNative Edit Playlist page: shown when the server refused a change; the page shows the server's playlist again"
+  },
+  "browse.jf.playlist_empty": {
+    "value": "This playlist has no entries.",
+    "description": "FinNative Edit Playlist page: shown in place of the entries when the playlist has none"
+  },
+  "browse.jf.playlist_entries_failed": {
+    "value": "The playlist’s entries couldn’t be loaded.",
+    "description": "FinNative Edit Playlist page: shown when the server did not answer with the playlist's entries"
   }
 }

@@ -79,17 +79,63 @@ pub(crate) fn plex_companion() -> bool {
     !plx_plex::plex::alt_installed()
 }
 
-/// A favourite the server just took or dropped (`run.rs`'s `playback_tick`): Home's Favorites
-/// shelf is the server's listing, so it is re-read rather than edited
-/// (`plx_plex::plex::take_favorite_landed`).
+/// A favourite the server just took or dropped, or a playlist edit it took (`run.rs`'s
+/// `playback_tick`): Home's Favorites and Playlists shelves are the server's listings, so they are
+/// re-read rather than edited (`plx_plex::plex::take_favorite_landed`, `Playlists::take_changed`). Both
+/// are taken every call, so one landing never waits behind the other.
 pub(crate) fn refetch_after_favourite(app: &mut super::App) {
-    if plx_plex::plex::take_favorite_landed() {
+    let favourite = plx_plex::plex::take_favorite_landed();
+    let playlist = plx_plex::plex::playlists().is_some_and(|p| p.take_changed());
+    if favourite || playlist {
         super::bridge::execute_endpoint_outcomes(
             &mut app.pages,
             app.runtime.bridge(&mut app.bridge).hubs_run(plx_data::stores::hubs::HubsCmd::RefetchHubs).endpoints,
         );
-        plx_base::eventlog::log("home: hubs refresh queued after a favourite changed");
+        plx_base::eventlog::log(if favourite {
+            "home: hubs refresh queued after a favourite changed"
+        } else {
+            "home: hubs refresh queued after a playlist changed"
+        });
     }
+}
+
+/// **FinNative's item-menu actions** (`input.rs`'s `apply_item_action`, its one `Action::Fin` arm): the
+/// favourite write, the playlists' picker (presented as a compact surface over the page, once) and the
+/// *Edit Playlist* page (pushed).
+pub(crate) fn item_action(fin: plx_screens::item_menu::finnative::FinAction, pages: &mut Dispatcher<AppHost>) {
+    use plx_screens::item_menu::finnative::FinAction;
+    use plx_screens::playlists::{At, EditArg, FinArg, PickerArg};
+    if let Some((rk, on)) = fin.favorite_write() {
+        plx_plex::plex::set_favorite_mark(rk, on);
+        return;
+    }
+    match fin {
+        FinAction::AddToPlaylist { rk, at: Some(at) } => {
+            let at = At { anchor: at.anchor, host: at.host, focus: at.focus, hero: at.hero };
+            open_picker(pages, PickerArg { rk, at });
+        }
+        // a row that was never committed through its menu has nothing to grow out of
+        FinAction::AddToPlaylist { at: None, .. } => {
+            plx_base::eventlog::log("playlists: Add to Playlist with no opener — not opened");
+        }
+        FinAction::EditPlaylist { rk, title } => {
+            super::bridge::nav_push(pages, AppArg::Fin(FinArg::Edit(EditArg { playlist: rk, title })));
+        }
+        FinAction::Favorite(_) | FinAction::Unfavorite(_) => {}
+    }
+}
+
+/// Present the *Add to Playlist* picker, compact, unless one is already up (a second press while the
+/// first is opening would stack two).
+fn open_picker(d: &mut Dispatcher<AppHost>, arg: plx_screens::playlists::PickerArg) {
+    use plx_screens::playlists::FinArg;
+    use plx_ui::containers::modal::{Phase, Style};
+    let up = d.nav.modals.surfaces.iter().any(|s| matches!(s.entry.arg, AppArg::Fin(FinArg::AddTo(_))) && s.phase != Phase::Hidden);
+    if up {
+        return;
+    }
+    d.nav.next_style = Style::Compact;
+    d.request(plx_machine::machine::MachineId::Nav, plx_machine::machine::NavOp::Present(AppArg::Fin(FinArg::AddTo(arg))));
 }
 
 /// The account sheet's *Sign out* (`run.rs`'s `execute_loop_command`). Signing out ends the
