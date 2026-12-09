@@ -45,5 +45,6 @@
   "browse.jf.starring": "Con {name}",
   "browse.delete.leaf": "Elimina l'elemento e tutte le versioni dei file dal server Jellyfin. Questa operazione non può essere annullata.",
   "browse.delete.season": "Elimina tutti gli episodi e le versioni dei file di questa stagione dal server Jellyfin. Questa operazione non può essere annullata.",
-  "browse.delete.show": "Elimina tutte le stagioni, gli episodi e le versioni dei file di questa serie dal server Jellyfin. Questa operazione non può essere annullata."
+  "browse.delete.show": "Elimina tutte le stagioni, gli episodi e le versioni dei file di questa serie dal server Jellyfin. Questa operazione non può essere annullata.",
+  "browse.jf.playlists": "Playlist"
 }

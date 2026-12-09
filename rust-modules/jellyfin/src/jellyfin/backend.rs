@@ -10,6 +10,7 @@
 
 use super::auth::ClientIdentity;
 use super::favorites;
+use super::playlists;
 use super::client::{window, CurlTransport, JfClient, LibraryPage, PlayState, PlaybackReport, Session as SignedIn, HOME_SHELF_SIZE};
 use super::live;
 use super::livetv;
@@ -117,6 +118,24 @@ fn refresh_user_off_thread(saved: Arc<plx_plex::plex::session::Session>) {
 
 /// What `plx_plex` holds: the shared backend behind an `Arc`, so sign-in can still reach it.
 struct Shared(Arc<JfBackend>);
+
+/// The server the playlists store reads and edits through.
+struct PlaylistServer(Arc<JfBackend>);
+
+impl playlists::Server for PlaylistServer {
+    fn user(&self) -> Option<String> {
+        self.0.installed().map(|c| c.user_id().to_string())
+    }
+    fn list(&self) -> Option<Vec<plx_plex::plex::Playlist>> {
+        self.0.client()?.playlists()
+    }
+    fn entries(&self, playlist: &str) -> Option<Vec<plx_plex::plex::PlaylistEntry>> {
+        self.0.client()?.playlist_entries(playlist)
+    }
+    fn apply(&self, edit: &plx_plex::plex::PlaylistEdit) -> bool {
+        self.0.client().is_some_and(|c| c.edit_playlist(edit))
+    }
+}
 
 impl JfBackend {
     /// Use `client` (signed in) for every call from now on, or `None` after sign-out.
@@ -591,7 +610,7 @@ pub fn display_address(base: &str) -> String {
     }
 }
 
-/// Shelf keys: [`translate::SHELF_KEY_PREFIX`] then `deck`, `resume`, `nextup`, `favorites`, or the
+/// Shelf keys: [`translate::SHELF_KEY_PREFIX`] then `deck`, `resume`, `nextup`, `favorites`, `playlists`, or the
 /// per-library `latest/{section}`, `resume/{section}`, `nextup/{section}` and `favorites/{section}`;
 /// or an item's own children key (`/jf/items/{id}/children`).
 #[derive(Debug, PartialEq, Eq)]
@@ -601,6 +620,7 @@ pub enum HubKey<'a> {
     Resume,
     NextUp,
     Favorites,
+    Playlists,
     ResumeIn(i64),
     NextUpIn(i64),
     FavoritesIn(i64),
@@ -619,6 +639,7 @@ pub fn hub_key(key: &str) -> Option<HubKey<'_>> {
         ["resume"] => Some(HubKey::Resume),
         ["nextup"] => Some(HubKey::NextUp),
         ["favorites"] => Some(HubKey::Favorites),
+        ["playlists"] => Some(HubKey::Playlists),
         ["resume", k] => k.parse().ok().map(HubKey::ResumeIn),
         ["nextup", k] => k.parse().ok().map(HubKey::NextUpIn),
         ["favorites", k] => k.parse().ok().map(HubKey::FavoritesIn),
@@ -788,6 +809,7 @@ impl Backend for Shared {
             HubKey::Deck => self.continue_watching_page(start, size),
             HubKey::NextUp => c.next_up(start, size),
             HubKey::Favorites => c.favorites(start, size),
+            HubKey::Playlists => c.playlist_shelf(start, size),
             HubKey::ResumeIn(k) => c.continue_watching_in(k, start, size),
             HubKey::NextUpIn(k) => c.next_up_in(k, start, size),
             HubKey::FavoritesIn(k) => c.favorites_in(k, start, size),
@@ -960,6 +982,10 @@ impl Backend for Shared {
     }
     fn take_favorite_landed(&self) -> bool {
         favorites::take_landed()
+    }
+    fn playlists(&self) -> Option<&'static dyn plx_plex::plex::Playlists> {
+        static STORE: OnceLock<playlists::Store<PlaylistServer>> = OnceLock::new();
+        Some(STORE.get_or_init(|| playlists::Store::new(PlaylistServer(self.0.clone()))))
     }
     fn take_remote_keys(&self) -> Vec<String> {
         super::remote::take_keys()

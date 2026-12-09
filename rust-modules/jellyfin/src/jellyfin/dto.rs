@@ -238,6 +238,9 @@ pub struct BaseItemDto {
     /// how the pictures of that width are laid out. Only asked for by `paths::item_trickplay`.
     #[serde(deserialize_with = "nul")]
     pub trickplay: std::collections::HashMap<String, std::collections::HashMap<String, TrickplayInfoDto>>,
+    /// A playlist entry's own id, which tells two entries of the same item apart (a playlist's
+    /// listing only).
+    pub playlist_item_id: Option<String>,
     /// Live TV only: the channel's number (`"101"`), a programme's channel and start, and the
     /// programme a channel airs now.
     pub channel_number: Option<String>,

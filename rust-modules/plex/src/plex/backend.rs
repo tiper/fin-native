@@ -256,6 +256,12 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    // ---- playlists ([`crate::plex::playlists`]) ----
+    /// The signed-in user's playlists; `None` for a server whose playlists the app does not edit.
+    fn playlists(&self) -> Option<&'static dyn crate::plex::Playlists> {
+        None
+    }
+
     // ---- media deletion ([`crate::plex::DeleteResult`]) ----
     /// May the signed-in user delete media from this server, as the server says now? `Some(None)`
     /// when it did not answer (what was known stays); `None` is asked of the server's own root, as

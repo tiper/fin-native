@@ -201,5 +201,9 @@
   "browse.delete.show": {
     "value": "This deletes every season, episode and file version in this show from your Jellyfin server. This cannot be undone.",
     "description": "Media deletion confirmation or result; deletion removes server files."
+  },
+  "browse.jf.playlists": {
+    "value": "Playlists",
+    "description": "FinNative Home shelf title: the user's Jellyfin playlists"
   }
 }

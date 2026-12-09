@@ -45,5 +45,6 @@
   "browse.jf.starring": "Con {name}",
   "browse.delete.leaf": "Elimina del servidor Jellyfin el elemento y todas sus versiones. Esta acción no se puede deshacer.",
   "browse.delete.season": "Elimina del servidor Jellyfin todos los episodios y versiones de esta temporada. Esta acción no se puede deshacer.",
-  "browse.delete.show": "Elimina del servidor Jellyfin todas las temporadas, episodios y versiones de esta serie. Esta acción no se puede deshacer."
+  "browse.delete.show": "Elimina del servidor Jellyfin todas las temporadas, episodios y versiones de esta serie. Esta acción no se puede deshacer.",
+  "browse.jf.playlists": "Listas de reproducción"
 }

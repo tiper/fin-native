@@ -45,5 +45,6 @@
   "browse.jf.starring": "Występuje: {name}",
   "browse.delete.leaf": "Usuwa element i wszystkie wersje jego plików z serwera Jellyfin. Tej czynności nie można cofnąć.",
   "browse.delete.season": "Usuwa wszystkie odcinki i wersje plików tego sezonu z serwera Jellyfin. Tej czynności nie można cofnąć.",
-  "browse.delete.show": "Usuwa wszystkie sezony, odcinki i wersje plików tego serialu z serwera Jellyfin. Tej czynności nie można cofnąć."
+  "browse.delete.show": "Usuwa wszystkie sezony, odcinki i wersje plików tego serialu z serwera Jellyfin. Tej czynności nie można cofnąć.",
+  "browse.jf.playlists": "Playlisty"
 }

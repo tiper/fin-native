@@ -7,6 +7,10 @@
 #[path = "backend.rs"]
 pub mod backend;
 
+#[path = "alt_playlists.rs"]
+mod playlists;
+pub use playlists::*;
+
 /// Hand a `Client` method's call to the installed backend: `alt!(b => b.sections());` at the top of
 /// `Client::sections` returns the backend's answer when one is installed. Without the
 /// `alt-backend` feature it expands to nothing.

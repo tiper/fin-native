@@ -211,9 +211,13 @@ impl JfClient {
         at.checked_sub(1).map(|before| rows.swap_remove(before))
     }
 
-    /// A show's seasons or a season's episodes (`Client::children_paged`). A season's episodes are
+    /// A show's seasons, a season's episodes, or a collection's or playlist's members
+    /// (`Client::children_paged`). A season's episodes are
     /// asked for under its show (`parent_rating_key`), because Jellyfin lists episodes by series.
     pub fn children(&self, parent: &Metadata, start: i64, size: i64) -> Option<MediaContainer> {
+        if crate::jellyfin::playlists::known(&parent.rating_key) {
+            return self.playlist_page(&parent.rating_key, start, size);
+        }
         let page: QueryResult<BaseItemDto> = match parent.kind.as_str() {
             "show" => self.get(&paths::seasons(self.user_id(), &parent.rating_key))?,
             "season" => self.get(&paths::episodes(

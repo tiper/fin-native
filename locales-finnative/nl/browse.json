@@ -45,5 +45,6 @@
   "browse.jf.starring": "Met {name}",
   "browse.delete.leaf": "Verwijdert het item en alle bestandsversies van je Jellyfin-server. Dit kan niet ongedaan worden gemaakt.",
   "browse.delete.season": "Verwijdert alle afleveringen en bestandsversies van dit seizoen van je Jellyfin-server. Dit kan niet ongedaan worden gemaakt.",
-  "browse.delete.show": "Verwijdert alle seizoenen, afleveringen en bestandsversies van deze serie van je Jellyfin-server. Dit kan niet ongedaan worden gemaakt."
+  "browse.delete.show": "Verwijdert alle seizoenen, afleveringen en bestandsversies van deze serie van je Jellyfin-server. Dit kan niet ongedaan worden gemaakt.",
+  "browse.jf.playlists": "Afspeellijsten"
 }

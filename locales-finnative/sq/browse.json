@@ -45,5 +45,6 @@
   "browse.login.instructions": "Në telefon ose kompjuter, hap Jellyfin, shko te Quick Connect në cilësimet e përdoruesit dhe fut këtë kod. Mund ta skanosh edhe kodin për të hapur atë faqe.",
   "browse.delete.leaf": "Kjo fshin elementin dhe të gjitha versionet e skedarëve të tij nga serveri yt Jellyfin. Kjo nuk mund të zhbëhet.",
   "browse.delete.season": "Kjo fshin çdo episod dhe version skedari në këtë sezon nga serveri yt Jellyfin. Kjo nuk mund të zhbëhet.",
-  "browse.delete.show": "Kjo fshin çdo sezon, episod dhe version skedari në këtë serial nga serveri yt Jellyfin. Kjo nuk mund të zhbëhet."
+  "browse.delete.show": "Kjo fshin çdo sezon, episod dhe version skedari në këtë serial nga serveri yt Jellyfin. Kjo nuk mund të zhbëhet.",
+  "browse.jf.playlists": "Listat e luajtjes"
 }

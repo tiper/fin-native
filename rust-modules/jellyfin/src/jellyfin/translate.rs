@@ -65,11 +65,15 @@ pub fn kind_of(jf_type: &str) -> Option<&'static str> {
         "Series" => "show",
         "Season" => "season",
         "Episode" => "episode",
-        "BoxSet" => "collection",
+        // A playlist browses as a collection does: its card opens the Collection page.
+        "BoxSet" | "Playlist" => "collection",
         "Trailer" | "Video" | "MusicVideo" => "clip",
         _ => return None,
     })
 }
+
+/// The `collectionSort` a playlist states: its owner's own order (the Collection page's "Custom").
+const PLAYLIST_ORDER: i64 = 2;
 
 /// The library type the app keys its screens on, from a view's `CollectionType`.
 pub fn section_kind(collection_type: Option<&str>) -> &'static str {
@@ -273,6 +277,12 @@ pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
             }
         }
         _ => {}
+    }
+
+    if i.kind == "Playlist" {
+        // Its members are listed in the order the user gave them (`super::playlists`).
+        super::playlists::note(&id);
+        m.collection_sort = Some(PLAYLIST_ORDER);
     }
 
     if matches!(kind, "show" | "season") {

@@ -141,7 +141,7 @@ impl JfClient {
         Some(translate::container_of(&items, &self.ctx(Some(&guid))))
     }
 
-    /// The home screen's shelves (`Client::home_hubs`): Favorites, then Recently Added for each movie and TV library, in the order the user arranged their views
+    /// The home screen's shelves (`Client::home_hubs`): Favorites, then Recently Added for each movie and TV library, then Playlists, in the order the user arranged their views
     /// (`OrderedViews`), without the libraries they excluded from Latest (`LatestItemsExcludes`) and,
     /// if they hide watched content (`HidePlayedInLatest`), without what they've watched. A shelf that comes back
     /// empty is left out; one whose request fails is left out too, so one slow library doesn't
@@ -154,13 +154,20 @@ impl JfClient {
     /// (`Client::continue_watching`) and drops a hub list's copy of it, so asking for it twice would
     /// only crowd the server while Home waits.
     pub fn home_hubs(&self) -> Option<MediaContainer> {
-        let (recent, favorites) = both(|| self.recently_added_shelves(), || self.favorites(0, HOME_SHELF_SIZE));
-        let (recent, favorites) = (recent?, favorites.flatten());
+        let (recent, own) = both(
+            || self.recently_added_shelves(),
+            || both(|| self.favorites(0, HOME_SHELF_SIZE), || self.playlist_shelf(0, HOME_SHELF_SIZE)),
+        );
+        let recent = recent?;
+        let (favorites, playlists) = own.map_or((None, None), |(f, p)| (f, p.flatten()));
         let mut hubs: Vec<Hub> = Vec::new();
         if let Some(c) = favorites {
             hubs.push(translate::hub("home.favorites", msg::browse_jf_favorites(), &translate::shelf_key("favorites"), c));
         }
         hubs.extend(recent);
+        if let Some(c) = playlists {
+            hubs.push(translate::hub("home.jf.playlists", msg::browse_jf_playlists(), &translate::shelf_key("playlists"), c));
+        }
         Some(translate::hubs(hubs))
     }
 

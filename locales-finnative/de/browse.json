@@ -45,5 +45,6 @@
   "browse.jf.starring": "Mit {name}",
   "browse.delete.leaf": "Löscht das Element und alle Dateiversionen vom Jellyfin-Server. Dies kann nicht rückgängig gemacht werden.",
   "browse.delete.season": "Löscht alle Episoden und Dateiversionen dieser Staffel vom Jellyfin-Server. Dies kann nicht rückgängig gemacht werden.",
-  "browse.delete.show": "Löscht alle Staffeln, Episoden und Dateiversionen dieser Serie vom Jellyfin-Server. Dies kann nicht rückgängig gemacht werden."
+  "browse.delete.show": "Löscht alle Staffeln, Episoden und Dateiversionen dieser Serie vom Jellyfin-Server. Dies kann nicht rückgängig gemacht werden.",
+  "browse.jf.playlists": "Playlists"
 }

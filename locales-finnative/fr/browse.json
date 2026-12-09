@@ -45,5 +45,6 @@
   "browse.jf.starring": "Avec {name}",
   "browse.delete.leaf": "Supprime l'élément et toutes ses versions du serveur Jellyfin. Cette action est irréversible.",
   "browse.delete.season": "Supprime tous les épisodes et toutes les versions de cette saison du serveur Jellyfin. Cette action est irréversible.",
-  "browse.delete.show": "Supprime toutes les saisons, tous les épisodes et toutes les versions de cette série du serveur Jellyfin. Cette action est irréversible."
+  "browse.delete.show": "Supprime toutes les saisons, tous les épisodes et toutes les versions de cette série du serveur Jellyfin. Cette action est irréversible.",
+  "browse.jf.playlists": "Playlists"
 }

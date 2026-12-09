@@ -42,6 +42,7 @@ pub mod live;
 pub mod livetv;
 pub mod paths;
 pub mod playback_info;
+pub mod playlists;
 pub mod qrpng;
 pub mod remote;
 pub mod time;
