@@ -33,7 +33,8 @@ use plx_ui::form::{Activation, Form, FormId, FormSection, FormTable, RowKey, Row
 use plx_ui::frame::Budget;
 use plx_ui::icons::Icon;
 use plx_ui::route_screen::{RouteGround, RouteLayout};
-use plx_ui::screen::{DrawFrame, RenderStrategy, Screen};
+use plx_ui::a11y::{A11y, A11yPath};
+use plx_ui::screen::{At, Dir, DrawFrame, Focusable, GroupSpec, Placed, RenderStrategy, Screen, Step};
 use plx_ui::table::{Row, RowMove};
 use plx_ui::table_screen::{Header, TableScreen};
 use plx_ui::{Painter, Rect};
@@ -94,6 +95,8 @@ fn key_of(keys: &Keys, id: &EditId) -> RowKey {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Shown {
     pub(super) entry: String,
+    /// The item the entry is: what a press that moves or removes it names ([`super::naming`]).
+    pub(super) rk: String,
     pub(super) title: String,
     pub(super) detail: String,
 }
@@ -109,7 +112,7 @@ impl Shown {
             _ if item.year > 0 => item.year.to_string(),
             _ => String::new(),
         };
-        Self { entry: e.entry.clone(), title: item.title.clone(), detail }
+        Self { entry: e.entry.clone(), rk: item.rating_key.clone(), title: item.title.clone(), detail }
     }
 }
 
@@ -633,7 +636,56 @@ impl<H: PlaylistHost> Machine<H> for EditScreen {
     }
 }
 
-plx_ui::focusable_via_view!(EditScreen, H: [PlaylistHost], view);
+impl EditScreen {
+    /// **What a press of `id` writes about**, when it writes: an entry (OK on the one held puts it down, a
+    /// `PlaylistEdit::Move`) and *Remove* (the entry opened) name the entry's item, *Delete Playlist* the
+    /// playlist; every other row writes nothing and names nothing.
+    fn subject(&self, id: &EditId) -> Option<&str> {
+        let item = |entry: &str| self.shown.iter().find(|row| row.entry == entry).map(|row| row.rk.as_str());
+        match (id, &self.mode) {
+            (EditId::Entry(entry), _) | (EditId::Remove, Mode::Choosing(entry)) => item(entry),
+            (EditId::Delete, _) => Some(self.arg.playlist.as_str()),
+            _ => None,
+        }
+    }
+}
+
+/// The table page's focus, by delegation to the view (`focusable_via_view!`'s shape), except that a row
+/// that writes names what it writes about ([`EditScreen::subject`]).
+impl<H: PlaylistHost> Focusable<H> for EditScreen {
+    fn groups(&self, cx: &Cx<'_, H>, out: &mut Vec<GroupSpec>) {
+        Focusable::<H>::groups(&self.view::<H>(), cx, out)
+    }
+    fn group_of(&self, key: &u32, cx: &Cx<'_, H>) -> Option<GroupId> {
+        Focusable::<H>::group_of(&self.view::<H>(), key, cx)
+    }
+    fn neighbour(&self, key: FocusKey<u32>, dir: Dir, cx: &Cx<'_, H>) -> Step<u32> {
+        Focusable::<H>::neighbour(&self.view::<H>(), key, dir, cx)
+    }
+    fn place(&self, key: &u32, cx: &Cx<'_, H>, at: At) -> Option<Placed> {
+        Focusable::<H>::place(&self.view::<H>(), key, cx, at)
+    }
+    fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, H>) -> FocusKey<u32> {
+        Focusable::<H>::reconcile(&self.view::<H>(), want, cx)
+    }
+    fn seat(&self, g: GroupId, from: Placed, cx: &Cx<'_, H>) -> FocusKey<u32> {
+        Focusable::<H>::seat(&self.view::<H>(), g, from, cx)
+    }
+    fn a11y(&self, key: &u32, cx: &Cx<'_, H>) -> Option<A11y<'_>> {
+        let a = Focusable::<H>::a11y(&self.view::<H>(), key, cx).map(A11y::into_owned)?;
+        let id = self.form.index_of_key(RowKey(*key)).and_then(|i| self.form.id_at(i));
+        Some(match id.and_then(|id| self.subject(id)) {
+            Some(rk) => super::naming(a, rk),
+            None => a,
+        })
+    }
+    fn a11y_elems(&self, g: GroupId, cx: &Cx<'_, H>, out: &mut Vec<u32>) {
+        Focusable::<H>::a11y_elems(&self.view::<H>(), g, cx, out)
+    }
+    fn a11y_find(&self, path: &A11yPath, cx: &Cx<'_, H>) -> Option<u32> {
+        Focusable::<H>::a11y_find(&self.view::<H>(), path, cx)
+    }
+}
 
 impl<H: PlaylistHost> Screen<H> for EditScreen {
     fn name(&self) -> &'static str {

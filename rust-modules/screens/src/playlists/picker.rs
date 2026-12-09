@@ -259,11 +259,16 @@ impl<H: PlaylistHost> Focusable<H> for PickerScreen {
     fn seat(&self, _: GroupId, _: Placed, _: &Cx<'_, H>) -> FocusKey<u32> {
         self.menu.seat(self.entry)
     }
-    /// `new`, `status` and `row.<n>` (a playlist, by its ordinal among the rows), the shared table rule.
+    /// `new`, `status` and `row.<n>` (a playlist, by its ordinal among the rows), the shared table rule. OK on a
+    /// playlist adds the item to it, so its row names the item ([`super::naming`]).
     fn a11y(&self, elem: &u32, _: &Cx<'_, H>) -> Option<A11y<'_>> {
         let form = self.menu.form();
         let slot = form.index_of_key(RowKey(*elem))?;
-        plx_ui::geom::table_a11y(&form.table, Some(form), slot)
+        let row = plx_ui::geom::table_a11y(&form.table, Some(form), slot)?;
+        Some(match form.id_at(slot) {
+            Some(PickId::List(_)) => super::naming(row, &self.arg.rk),
+            _ => row,
+        })
     }
     fn a11y_elems(&self, g: GroupId, _: &Cx<'_, H>, out: &mut Vec<u32>) {
         if g == GROUP {

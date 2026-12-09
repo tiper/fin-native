@@ -5255,7 +5255,7 @@ pub(crate) fn hero_control_subject<'a>(
 ) -> Option<&'a str> {
     use hero::HeroCtl;
     match ctl {
-        HeroCtl::Fin(_) => Some(d.rk.as_str()),
+        HeroCtl::Fin(c) => c.writes_account().then_some(d.rk.as_str()),
         HeroCtl::Play | HeroCtl::Restart => Some(if d.is_show { d.play_rk() } else { selected.map_or(d.play_rk(), |m| m.rk.as_str()) }),
         HeroCtl::MarkWatched | HeroCtl::MarkUnwatched => Some(d.resume_episode().map_or(d.rk.as_str(), |ep| ep.rk.as_str())),
         HeroCtl::Watchlist | HeroCtl::Trailer => Some(d.rk.as_str()),

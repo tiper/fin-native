@@ -21,6 +21,7 @@
 
 use plx_machine::machine::{Canon, EntryId, FocusKey, Host, LogicalState};
 use plx_plex::plex::{EditState, EditTicket, Playlists};
+use plx_ui::a11y::A11y;
 use plx_ui::form::RowKey;
 use plx_ui::screen::Screen;
 
@@ -58,6 +59,16 @@ fn settled(src: Source, ticket: EditTicket) -> Option<bool> {
         EditState::Done => Some(true),
         EditState::Failed => Some(false),
     }
+}
+
+/// **A control that writes names what it writes about.** The picker's playlist rows (the item added), the
+/// name page's button (the playlist renamed, or the item a new playlist is made with) and the Edit page's
+/// entries, *Remove* and *Delete Playlist* (the entry's item, the playlist) each send a `PlaylistEdit`, so
+/// their projection carries that key as its subject and a press by id must name it (`playlist_add.row.*`,
+/// `playlist_name.submit`, `playlist_edit.row.*|remove|delete`: `SUBJECT_BEARING_FINNATIVE` in
+/// `tools/a11y.py`). The one place a playlist screen sets a subject.
+fn naming<'a>(a: A11y<'a>, rk: &str) -> A11y<'a> {
+    if rk.is_empty() { a } else { a.with_subject(rk.to_owned()) }
 }
 
 /// The first focus key of a listed row (a playlist in the picker, an entry on the Edit page): clear of

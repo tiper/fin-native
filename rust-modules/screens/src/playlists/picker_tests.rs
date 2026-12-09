@@ -184,3 +184,16 @@ fn no_backend_lists_nothing_and_adds_nothing() {
     drive(&mut s, ScreenEvent::Mount);
     assert_eq!(rows(&s), vec![PickId::New, PickId::Status]);
 }
+
+/// OK on a playlist adds the item, so its row names the item (`playlist_add.row.*` is pressed by name,
+/// `tests/test_finnative_a11y.py`); *New Playlist…* writes nothing and names nothing.
+#[test]
+fn a_playlist_row_names_the_item_it_adds_and_new_names_nothing() {
+    let s = picker(fake());
+    let c = cx();
+    let row = Focusable::<Fixture>::a11y(&s, &key_of(&s, &PickId::List("p2".into())), &c).expect("a projection");
+    assert_eq!(row.path.to_string(), "row.2", "named rows count in the ordinal");
+    assert_eq!(row.subject.as_deref(), Some("42"));
+    let new = Focusable::<Fixture>::a11y(&s, &key_of(&s, &PickId::New), &c).expect("a projection");
+    assert_eq!(new.subject, None);
+}

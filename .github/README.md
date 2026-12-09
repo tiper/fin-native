@@ -46,12 +46,13 @@ draws the same interface as the television but plays no video, so there is no pl
 - **The parts of watching you expect:** resume where you stopped, the next episode, Skip Intro and
   Skip Credits where the server knows them, scrub thumbnails, your audio and subtitle preferences,
   subtitle search through the server, and favourites. Watch progress is kept by your server.
+- **Playlists** open like collections, in their own order; Home has a Playlists shelf, and you add
+  to and edit them from the hold menu and a title's page.
 - **HDR10 and Dolby Vision** are named beside the resolution on a film's page and on Home.
 
 ## What doesn't work yet
 
 - **Music and photos** aren't supported.
-- **Playlists.** They are listed but can't be opened yet; collections work.
 - **Controlling the TV from the Jellyfin phone app.** The TV doesn't show up there as a player.
 - **Items that need server transcoding** fail with "Playback failed" when your server can't or
   isn't allowed to transcode. That is the server's limit, not a FinNative bug.

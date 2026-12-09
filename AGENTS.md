@@ -36,13 +36,16 @@ guidance and still applies, with the differences below; where they disagree, thi
   person's Plex account" below says of Plex. A FinNative build writes to the server when it plays
   (`/Sessions/Playing`, `/Progress`, `/Stopped`: the resume point, and played at the end), marks
   played or unplayed (`/UserPlayedItems`), removes from Continue Watching (which resets the play
-  state), toggles a favourite (`/UserFavoriteItems`) and downloads a subtitle through the server's
-  providers (a file the server stores with the item). A session does any of these only on items the
-  maintainer named in that session, never by walking Home and pressing OK on whatever is
-  focused, and it reports what it changed so the maintainer can put it back.
+  state), toggles a favourite (`/UserFavoriteItems`), downloads a subtitle through the server's
+  providers (a file the server stores with the item) and edits playlists: creates one, adds to it,
+  renames it, reorders or removes its entries (`/Playlists…`) and deletes one (`DELETE /Items/{id}`).
+  A session does any of these only on items the maintainer named in that session, never by walking
+  Home and pressing OK on whatever is focused, and it reports what it changed so the maintainer can
+  put it back. A deleted playlist cannot be put back, so a session never deletes one the maintainer
+  did not name.
 - **Fork tests live in fork files.** Where an upstream test or list names PlxNative's controls,
-  FinNative's additions sit beside it, not in it: the favourite toggle's subject-bearing ids are
-  `SUBJECT_BEARING_FINNATIVE` in `tools/a11y.py` (and the second case line of
+  FinNative's additions sit beside it, not in it: the favourite toggle's and the playlist screens'
+  subject-bearing ids are `SUBJECT_BEARING_FINNATIVE` in `tools/a11y.py` (and the second case line of
   `a11y_subject_bearing` in `tools/tv-session.sh`), so read "`SUBJECT_BEARING`, the one list" in
   the guides below as both lists. Its hero tests are `detail/finnative_hero_tests.rs`, its
   preference rows `session/prefs_tests/finnative_tests.rs`, its a11y checks

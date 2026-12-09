@@ -90,7 +90,9 @@ pub trait Playlists: Send + Sync {
     fn entries(&self, playlist: &str) -> Read<Arc<[PlaylistEntry]>>;
     /// Read `playlist`'s entries again.
     fn refresh_entries(&self, playlist: &str);
-    /// Start `edit` on a worker. The lists it changes are read again once the server answers.
+    /// Start `edit` on a worker. Once the server takes it, the lists it changed are marked stale (still
+    /// shown) and the next ask reads them again: the landing starts no read itself (the first ask and a
+    /// refresh do).
     fn edit(&self, edit: PlaylistEdit) -> EditTicket;
     /// Where `ticket`'s edit stands. A ticket this run never issued reads `Failed`.
     fn edit_state(&self, ticket: EditTicket) -> EditState;

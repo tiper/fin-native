@@ -335,7 +335,8 @@ impl<H: PlaylistHost> Focusable<H> for NameScreen {
     fn seat(&self, _: GroupId, _: Placed, _: &Cx<'_, H>) -> FocusKey<u32> {
         self.key(FIELD)
     }
-    /// `field` (the name) and `submit` (*Create* / *Save*).
+    /// `field` (the name) and `submit` (*Create* / *Save*). The button writes, so it names what it writes
+    /// about ([`super::naming`]): the playlist a rename renames, or the item a new playlist is made with.
     fn a11y(&self, elem: &u32, _: &Cx<'_, H>) -> Option<A11y<'_>> {
         let (word, role, label) = match *elem {
             FIELD => ("field", Role::Field, msg::browse_jf_playlist_name_c()),
@@ -343,9 +344,17 @@ impl<H: PlaylistHost> Focusable<H> for NameScreen {
             _ => return None,
         };
         let a = A11y::new(A11yPath::new().name(word), role);
-        Some(match label.to_str() {
+        let a = match label.to_str() {
             Ok(text) => a.with_label(text),
             Err(_) => a,
+        };
+        Some(if *elem != SUBMIT {
+            a
+        } else {
+            match &self.arg {
+                NameArg::Create { items } => super::naming(a, items.first().map_or("", String::as_str)),
+                NameArg::Rename { playlist, .. } => super::naming(a, playlist),
+            }
         })
     }
     fn a11y_elems(&self, g: GroupId, _: &Cx<'_, H>, out: &mut Vec<u32>) {

@@ -176,15 +176,15 @@ fn a_flipped_favourite_carries_the_focus_to_its_other_face() {
     }
 }
 
-/// *Add to Playlist* opens the list and writes nothing itself, so the page may seat on it; it acts on the
-/// page's own item (its id carries the subject, `tests/test_finnative_a11y.py`), has its own words and
-/// reads back from its accessibility word.
+/// *Add to Playlist* opens the list and writes nothing itself, so the page may seat on it and its id carries
+/// no subject (only a write is pressed by name, `tests/test_finnative_a11y.py`: the picker's rows name the
+/// item); it has its own words and reads back from its accessibility word.
 #[test]
-fn add_to_playlist_names_its_item_writes_nothing_itself_and_has_its_own_words() {
+fn add_to_playlist_writes_nothing_itself_names_no_subject_and_has_its_own_words() {
     let d = Detail { rk: "item".into(), ..Default::default() };
     assert!(!ADD.writes_account(), "the write is the picker's, a further press");
     assert!(!ADD.starts_playback());
-    assert_eq!(hero_control_subject(ADD, &d, None), Some("item"));
+    assert_eq!(hero_control_subject(ADD, &d, None), None, "the page fixes what it opens the list for");
     assert_eq!(ADD.a11y_name(), "add_to_playlist");
     assert_eq!(hero::HeroCtl::of_a11y_name("add_to_playlist"), Some(ADD));
     assert!(hero::face(ADD).is_some());

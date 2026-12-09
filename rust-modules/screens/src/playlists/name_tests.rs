@@ -145,3 +145,16 @@ fn the_logical_state_holds_the_names_length_not_the_name() {
     LogicalState::probe(&s, &mut probe);
     assert!(!probe.contains("Secret"));
 }
+
+/// The button writes, so it names what it writes about (`playlist_name.submit` is pressed by name,
+/// `tests/test_finnative_a11y.py`): the item a new playlist is made with, the playlist a rename renames.
+/// The field writes nothing and names nothing.
+#[test]
+fn the_button_names_the_item_created_with_or_the_playlist_renamed() {
+    let f = Fake::leak(&[], &[]);
+    let c = cx();
+    let subject = |s: &NameScreen, elem| Focusable::<Fixture>::a11y(s, &elem, &c).expect("a projection").subject.map(|s| s.into_owned());
+    assert_eq!(subject(&create(f), SUBMIT).as_deref(), Some("42"));
+    assert_eq!(subject(&rename(f), SUBMIT).as_deref(), Some("p1"));
+    assert_eq!(subject(&create(f), FIELD), None);
+}

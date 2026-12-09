@@ -1,8 +1,9 @@
 //! **Playlists**: what the app's `plx_plex::plex::playlists` answers for a Jellyfin server.
 //!
 //! The frame thread asks for the user's playlists and a playlist's entries as often as it draws, and
-//! gets what is held ([`Read`]); the first ask, a [`Playlists::refresh`] and every edit that lands
-//! start a read on a worker. An edit runs on a worker too and is followed by its ticket
+//! gets what is held ([`Read`]); the first ask and a [`Playlists::refresh`] start a read on a worker. An
+//! edit that lands starts none: it marks what it changed stale (still shown), and the next ask reads it
+//! again. An edit runs on a worker too and is followed by its ticket
 //! ([`EditState`]). Everything held is one user's: a sign-in of another user starts over.
 //!
 //! [`note`] records which items are playlists as listings pass through [`super::translate`], so the

@@ -283,8 +283,8 @@ fn the_rows_are_named_and_conform() {
 #[test]
 fn fit_report() {
     let rows = vec![
-        Shown { entry: "e1".into(), title: "Alien".into(), detail: "1979".into() },
-        Shown { entry: "e2".into(), title: "Brazil".into(), detail: "1985".into() },
+        Shown { entry: "e1".into(), rk: "i1".into(), title: "Alien".into(), detail: "1979".into() },
+        Shown { entry: "e2".into(), rk: "i2".into(), title: "Brazil".into(), detail: "1985".into() },
     ];
     let mut out = Vec::new();
     for language in plx_os::i18n::SHIPPED {
@@ -303,4 +303,22 @@ fn form_for_test(rows: &[Shown], open: Option<&str>) -> Form<EditId, EditId, App
     keys.note(rows.iter().map(|row| row.entry.as_str()));
     let mode = open.map_or(Mode::Idle, |e| Mode::Choosing(e.into()));
     edit_form(&arg, "Mix", &Read::Ready(rows.to_vec()), rows, &mode, &keys, false)
+}
+
+/// The rows that write name what they write about (`playlist_edit.row.*|remove|delete` are pressed by name,
+/// `tests/test_finnative_a11y.py`): an entry (OK on the held one puts it down) and *Remove* its item, *Delete
+/// Playlist* the playlist. *Rename…* and *Move* only open a page or pick the entry up, and name nothing.
+#[test]
+fn the_rows_that_write_name_what_they_write_about() {
+    let mut s = page(fake());
+    let c = cx();
+    let subject = |s: &EditScreen, id: &EditId| {
+        Focusable::<Fixture>::a11y(s, &elem_of(s, id), &c).expect("a projection").subject.map(|s| s.into_owned())
+    };
+    assert_eq!(subject(&s, &entry("e2")).as_deref(), Some("rke2"));
+    assert_eq!(subject(&s, &EditId::Delete).as_deref(), Some("9"));
+    assert_eq!(subject(&s, &EditId::Rename), None);
+    ok(&mut s, &entry("e2"));
+    assert_eq!(subject(&s, &EditId::Remove).as_deref(), Some("rke2"));
+    assert_eq!(subject(&s, &EditId::Move), None);
 }

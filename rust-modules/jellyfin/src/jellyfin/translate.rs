@@ -286,6 +286,11 @@ pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
         // The row says it is a playlist (`plx_plex::plex::is_playlist_row`): a shelf keeps its card where
         // it leaves other collections out. The Collection page counts an unknown subtype as "items".
         m.subtype = "playlist".to_string();
+        // A Home shelf drops a row with no thumb (`plx_data::pms::shelf_card`), so a playlist the server has
+        // drawn no picture for yet asks for its own Primary image anyway, untagged.
+        if m.thumb.is_empty() {
+            m.thumb = paths::image(&id, ImageKind::Primary, None, 0, 0);
+        }
     }
 
     if matches!(kind, "show" | "season") {
@@ -907,6 +912,21 @@ mod tests {
         assert_eq!(subtype(r#"{"Id":"a2","Type":"Video","ExtraType":"Trailer"}"#), ("trailer".into(), 1));
         assert_eq!(subtype(r#"{"Id":"a3","Type":"Video","ExtraType":"BehindTheScenes"}"#), ("behindTheScenes".into(), 0));
         assert_eq!(subtype(r#"{"Id":"a4","Type":"Video","ExtraType":"Unknown"}"#), (String::new(), 0));
+    }
+
+    /// A playlist with no Primary image tag still has a thumb, its own untagged Primary image, so a Home shelf
+    /// keeps its card (`plx_data::pms::shelf_card` drops a row with none); a tagged one keeps its tag, and
+    /// another collection with no image keeps none (its tile wears the collection mark instead).
+    #[test]
+    fn a_playlist_with_no_image_still_has_a_thumb() {
+        let ctx = Ctx { sections: &SectionIds::default(), section_guid: None, user_id: "" };
+        let read = |json: &str| metadata(&parse(json), &ctx).unwrap();
+        let bare = read(r#"{"Id":"AB-12","Type":"Playlist","Name":"Mix"}"#);
+        assert_eq!((bare.kind.as_str(), bare.subtype.as_str()), ("collection", "playlist"));
+        assert_eq!(bare.thumb, "/Items/ab12/Images/Primary?quality=90");
+        let drawn = read(r#"{"Id":"cd34","Type":"Playlist","Name":"Mix","ImageTags":{"Primary":"t1"}}"#);
+        assert_eq!(drawn.thumb, "/Items/cd34/Images/Primary?quality=90&tag=t1");
+        assert_eq!(read(r#"{"Id":"ef56","Type":"BoxSet","Name":"Set"}"#).thumb, "");
     }
 
     #[test]

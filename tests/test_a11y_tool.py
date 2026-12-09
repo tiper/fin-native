@@ -550,7 +550,7 @@ class SubjectBearing(unittest.TestCase):
             "ui/src/dispatch/snapshot.rs": (1, "its own #[cfg(test)] fixture"),
             "ui/src/fixture.rs": (1, "FixtureHost, test-only"),
         }
-        expected = {**production, **not_a_production_site}
+        expected = {**production, **not_a_production_site, **a11y.WITH_SUBJECT_SITES_FINNATIVE}
         self.assertEqual(calls, {path: n for path, (n, _) in expected.items()})
         # every production site is spelled in the list: one glob of SUBJECT_BEARING per id shape it presses
         # the Home hero is three explicit ids, not a glob: `home.hero.action` (the failure read-out's retry) acts on
