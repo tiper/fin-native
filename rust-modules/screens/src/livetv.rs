@@ -752,8 +752,8 @@ impl Page {
                 right.push(HeaderItem { a11y: Some("filter"), ..HeaderItem::sort_control(msg::browse_library_filter(), filter_label(filter)) });
             }
             if let Some(on) = self.favourites {
-                let state = if on { msg::widgets_toggle_on() } else { msg::widgets_toggle_off() };
-                right.push(HeaderItem { a11y: Some("favourites"), ..HeaderItem::sort_control(msg::browse_jf_favorites(), state) });
+                let glyph = if on { plx_ui::icons::Icon::HeartFill } else { plx_ui::icons::Icon::Heart };
+                right.push(HeaderItem { label: msg::browse_jf_favorites().to_owned(), glyph: Some(glyph), selected_plate: on, focusable: true, a11y: Some("favourites"), ..Default::default() });
             }
             let page = PageHeader::new(PageHeaderSpec { left, right, ..Default::default() }, &[], measure);
             let layout = page.layout(SCR_W, measure);
