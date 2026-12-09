@@ -13,8 +13,7 @@
 //! | Up, Down, Left, Right | raise the banner, nothing else |
 //! | OK | toggle play/pause and raise the banner |
 //! | BACK, STOP | leave: a single press at every phase (the debounce, buffering, playing) |
-//! | 0 | the channel before this one, once the session has had another; else number entry |
-//! | 1-9 | open number entry (`channel_entry_panel`, `PlayerReq::OpenChannelEntry`); a pending zap is dropped |
+//! | 0-9 | open number entry (`channel_entry_panel`, `PlayerReq::OpenChannelEntry`); a pending zap is dropped |
 //! | everything else | where it was: play/pause, EXIT |
 use super::*;
 use plx_data::livetv::Channel;
@@ -78,10 +77,6 @@ impl PlayerScreen {
         if let Some(digit) = consts::pin_digit(sym, wcode) {
             if fresh {
                 self.live.cancel_zap();
-                if digit == b'0' && self.live.recall(&Self::observed(ps, lineup, now)) {
-                    fx.invalidate(plx_machine::present::Provenance::Input);
-                    return Some(Handled::Yes);
-                }
                 let playing = playing(ps, lineup).map(|c| (c.sid, c.dvr.clone(), c.channel.clone()));
                 Self::ask(fx, PlayerReq::OpenChannelEntry { first: digit - b'0', playing });
                 fx.invalidate(plx_machine::present::Provenance::Input);

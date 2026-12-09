@@ -453,21 +453,3 @@ fn an_empty_lineup_steps_nowhere() {
     assert_eq!(down(&ps, &mut page, 0, WCODE_CH_UP_REMOTE, 1_000), (Handled::Yes, Vec::new()));
     assert!(page.live.zap.is_idle());
 }
-
-/// **0 returns to the channel before this one** once the session has had another, through the same zap path as a pick
-/// from number entry; before that it is a digit like any other.
-#[test]
-fn zero_returns_to_the_previous_channel_and_otherwise_opens_number_entry() {
-    let _g = plx_base::testlock::serial();
-    let (mut ps, mut page) = live(101, PlaybackState::Playing);
-    frames(&ps, &mut page, 0, 64);
-    let (_, reqs) = down(&ps, &mut page, 48, 0, 1_000);
-    assert_eq!(reqs, vec![open_entry(101, 0)], "no other channel yet: number entry");
-    plx_media::route::mark_live_channel_for_test(&mut ps, ch(103));
-    frames(&ps, &mut page, 1_100, 1_200);
-    let (handled, reqs) = down(&ps, &mut page, 48, 0, 1_300);
-    assert_eq!((handled, reqs), (Handled::Yes, Vec::new()), "0 asks for nothing by itself");
-    assert_eq!(shown(&ps, &page).as_deref(), Some("101"), "the banner follows the channel before");
-    let (_, reqs) = until_asked(&ps, &mut page, 1_316);
-    assert_eq!(reqs, vec![tune_of(101)]);
-}

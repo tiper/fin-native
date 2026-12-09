@@ -219,9 +219,6 @@ pub struct Live {
     pub zap: Zap,
     pub art: Art,
     pub banner: Banner,
-    /// The channel the session was last seen on, and the one before it: what 0 returns to ([`Self::recall`]).
-    on: Option<Channel>,
-    previous: Option<Channel>,
 }
 
 impl Live {
@@ -232,14 +229,6 @@ impl Live {
             self.art.step(ArtEvent::Zapping, o.now);
             self.reveal(o.now);
         }
-    }
-
-    /// 0: go back to the channel that was on before this one, as a pick from number entry would. `false` when the
-    /// session has had only one channel (or the lineup has lost the other), and the key is left to number entry.
-    pub fn recall(&mut self, o: &Observed<'_>) -> bool {
-        let Some(target) = self.previous.as_ref().and_then(|p| o.lineup.iter().find(|c| same(c, p))) else { return false };
-        self.jump(target, o);
-        true
     }
 
     /// BACK / STOP: the viewer is leaving, so no tune may follow the Exit the same frame the debounce would have closed.
@@ -281,9 +270,6 @@ impl Live {
     pub fn tick(&mut self, o: &Observed<'_>) -> ZapEffect {
         if self.banner == Banner::Entering {
             self.reveal(o.now);
-        }
-        if let Some(playing) = o.playing.filter(|p| !self.on.as_ref().is_some_and(|on| same(on, p))) {
-            self.previous = self.on.replace(playing.clone());
         }
         self.zap.step(ZapEvent::Session { playing: o.playing, framed: !o.no_frame });
         let was_covering = self.art == Art::Covering;
