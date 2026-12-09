@@ -70,3 +70,12 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
 - The side reader's look-back (`side_reader.rs`) is a ceiling that shrinks once `on_cue_span` has measured the
   track; a reader begun mid-play starts where the live remux began in the film (`remux_start_ns`), and an
   anchored restart's keyframe is raw too (`FeedRaw::conversion_keyframe_ns`).
+
+## Live TV favourite channels
+
+The lineup is read with the user's favourite marks (`livetv::channels_path`, noted by `livetv::note_favourites`), and
+`JfClient::live_lineup` narrows it to them while the app's `set_live_favourites_only` hook holds that (`live_favourites_switch`
+answers without a read, so the frame thread may ask). A lineup with no favourite is whole, and the switch reads off again.
+On the Live TV page (`screens/src/livetv.rs`) the Favourites heart is a stop after Browse's filter, so Browse's filter is not
+always the scope row's last stop there. A hold on a channel plate opens a menu of the favourite row alone
+(`item_menu/finnative.rs`, `channel_form`); a channel's rating key is `livetv:jf:<id>` (`livetv::channel_item`).

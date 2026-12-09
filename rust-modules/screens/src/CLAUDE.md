@@ -444,7 +444,7 @@ The scope row's third stop (`Scope::Browse(Filter)`), a grid of programmes under
 **The filter is the scope's own**: the scope carries it, so the filter exists exactly while Browse shows and no other scope can hold one
 that disagrees with the set on show; the filter control's menu (`livetv/filter_menu.rs`, `AppArg::LiveTvFilter`, canon tag 17, page id 34,
 namespace `livetv_filter`, opened as `ContentPanel::LiveTvFilter`) REPORTS a pick (`AppMsg::LiveTvFilterPicked`) and the page changes the
-filter on that message alone (`LiveTvScreen::pick_filter`), rebuilding the set at once. The control is the row's stop after the scopes (the Favourites heart switch follows it where the server keeps favourites), drawn as the Library's sort
+filter on that message alone (`LiveTvScreen::pick_filter`), rebuilding the set at once. The control is the row's last stop, drawn as the Library's sort
 control (`HeaderItem::sort_control`), with "3 of 16" (the Library's own `library_header.filtered_of`) before it while a filter narrows what is on.
 **A card is a programme**, not a channel: `browse::shown` lists one per programme of a channel's guide row (`Channel::airings`, in channel then
 start order; one that has aired is no card under any filter), and what a programme IS right now is `browse::stand` (the clock and its own times, never where the read put it). The rules:

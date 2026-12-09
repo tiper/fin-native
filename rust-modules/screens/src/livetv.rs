@@ -27,7 +27,7 @@
 //! number entry as on What's on; BACK from the player returns to the left channel's row (`Enter::Restored`).
 //!
 //! **Browse** is the scope's third page: a grid of programmes (one card per programme, the airing on now and each later
-//! one the store has read) under the row, narrowed by the one filter the row's filter stop opens (On now, Just started, Ending
+//! one the store has read) under the row, narrowed by the one filter the row's last stop opens (On now, Just started, Ending
 //! soon, Later today). The rules and the decisions behind them are `browse.rs`'s; the filter's menu is `filter_menu.rs`'s.
 //! Browse and its filter are one value ([`Scope::Browse`]), a card's element is its programme's ([`Idents`]) and a filter
 //! that shows nothing is its own mode ([`Mode::BrowseNone`]), so no state can say two things at once.
@@ -88,7 +88,7 @@ const STATUS_GROUP: GroupId = GroupId(3);
 const CHANNELS_GROUP: GroupId = GroupId(4);
 const GUIDE_GROUP: GroupId = GroupId(5);
 const BROWSE_GROUP: GroupId = GroupId(6);
-/// The scope row's three stops: What's on, the Guide, Browse; and Browse's filter control, the stop after them (then the Favourites switch, where the server keeps favourites), which
+/// The scope row's three stops: What's on, the Guide, Browse; and Browse's filter control, the row's last stop, which
 /// is on the row only while Browse shows.
 const WHATS_ON_ELEM: u32 = 2;
 const GUIDE_ELEM: u32 = 3;
@@ -681,23 +681,18 @@ impl Page {
         }
     }
 
-    /// How many stops the scope row has: the scopes, then their [`Page::controls`].
+    /// How many stops the scope row has: the scopes, and Browse's filter control after them while it shows.
     fn head_stops(&self) -> usize {
-        Scope::ALL.len() + self.controls().count()
-    }
-
-    /// The scope row's controls after the scopes, left to right: Browse's filter while it shows, then the Favourites
-    /// switch where the server keeps favourites.
-    fn controls(&self) -> impl Iterator<Item = u32> {
-        [self.browsing().then_some(FILTER_ELEM), self.favourites.map(|_| FAVOURITES_ELEM)].into_iter().flatten()
+        Scope::ALL.len() + usize::from(self.browsing()) + usize::from(self.favourites.is_some())
     }
 
     /// The `n`-th stop of the scope row, left to right.
     fn head_elem(&self, n: usize) -> Option<u32> {
-        Scope::ALL.get(n).map(|scope| scope.elem()).or_else(|| self.controls().nth(n - Scope::ALL.len()))
+        Scope::ALL.get(n).map(|scope| scope.elem()).or_else(|| (n == Scope::ALL.len() && self.browsing()).then_some(FILTER_ELEM))
+            .or_else(|| (n + 1 == self.head_stops() && self.favourites.is_some()).then_some(FAVOURITES_ELEM))
     }
 
-    /// Is Browse showing? Its scope row carries the filter control as a stop after the scopes. The row rides the page here as on every
+    /// Is Browse showing? Its scope row carries the filter control as its last stop. The row rides the page here as on every
     /// page (the Library's: it scrolls away with the grid and the top chrome tucks through the one `Handoff`).
     fn browsing(&self) -> bool {
         self.mode.browse_set().is_some()
@@ -732,7 +727,8 @@ impl Page {
         // one row per locale, scope (and filter), whether the filter control stands on it and its read-out: the chosen scope wears the selected plate
         let key = {
             let mut hash = std::collections::hash_map::DefaultHasher::new();
-            (std::ptr::from_ref(plx_os::i18n::current()) as usize, self.scope.code(), self.browsing(), &readout, self.favourites).hash(&mut hash);
+            (std::ptr::from_ref(plx_os::i18n::current()) as usize, self.scope.code(), self.browsing(), &readout).hash(&mut hash);
+            self.favourites.hash(&mut hash);
             hash.finish()
         };
         self.header_rows.get_replacing(key, || {
@@ -743,7 +739,7 @@ impl Page {
                 item(Scope::Guide, msg::browse_livetv_guide()),
                 item(Scope::Browse(Filter::OnNow), msg::browse_livetv_browse()),
             ];
-            // Browse's filter is the stop after the scopes, drawn as the Library's sort control, with the count before it
+            // Browse's filter is the row's last stop, drawn as the Library's sort control, with the count before it
             let mut right = Vec::new();
             if let Some(filter) = self.scope.filter().filter(|_| self.browsing()) {
                 if let Some(readout) = readout {
@@ -751,18 +747,19 @@ impl Page {
                 }
                 right.push(HeaderItem { a11y: Some("filter"), ..HeaderItem::sort_control(msg::browse_library_filter(), filter_label(filter)) });
             }
+            let favourites_slot = self.favourites.map(|_| right.len());
             if let Some(on) = self.favourites {
                 let glyph = if on { plx_ui::icons::Icon::HeartFill } else { plx_ui::icons::Icon::Heart };
                 right.push(HeaderItem { label: msg::browse_jf_favorites().to_owned(), glyph: Some(glyph), selected_plate: on, focusable: true, a11y: Some("favourites"), ..Default::default() });
             }
             let page = PageHeader::new(PageHeaderSpec { left, right, ..Default::default() }, &[], measure);
             let layout = page.layout(SCR_W, measure);
-            // the n-th laid-out left item is the n-th scope; the focusable right items are the controls, in order
-            let mut controls = self.controls();
+            // the n-th laid-out left item is the n-th scope; the one focusable right item is the filter
             let stops = layout.items.iter().enumerate()
                 .filter_map(|(index, rect)| match rect.slot {
                     plx_ui::page_header::Slot::Left(n) => Scope::ALL.get(n).map(|scope| (scope.elem(), index)),
-                    plx_ui::page_header::Slot::Right(_) if rect.focusable => controls.next().map(|elem| (elem, index)),
+                    plx_ui::page_header::Slot::Right(n) if rect.focusable && Some(n) == favourites_slot => Some((FAVOURITES_ELEM, index)),
+                    plx_ui::page_header::Slot::Right(_) if rect.focusable => Some((FILTER_ELEM, index)),
                     _ => None,
                 })
                 .collect();
