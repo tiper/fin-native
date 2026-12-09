@@ -145,6 +145,7 @@ pub(crate) struct Scenarios {
     /// `/tmp/plxnative-play=<rk>` between its ASYNC request and the landing it plays from:
     /// `(server, ratingKey, the frame clock at which the wait gives up)`. See [`play_arm`].
     pub(crate) play_await: Option<(plx_plex::plex::ServerId, String, u32)>,
+    pub(crate) play_resume_ns: Option<i64>,
     pub(crate) menu_tried: bool,
     pub(crate) menupick_tried: bool,
     /// dev: the row `/tmp/plxnative-menupick` still owes the track menu, as its RAW second field
@@ -1607,12 +1608,26 @@ fn play_arm(app: &mut App, fr: &mut Frame) -> bool {
     true
 }
 
+#[cfg(feature = "devtriggers")]
+fn watch_party_watch_arm(app: &mut App, fr: &mut Frame) {
+    let Some((machine, rk, resume_ns)) = app.runtime.bridge(&mut app.bridge).watch_party_take_watch(fr.now) else { return };
+    let Some(sid) = plx_plex::plex::id_of_machine(&machine) else {
+        plx_base::eventlog::log("watchparty: watch refused: the chosen copy's server is not in this profile");
+        return;
+    };
+    app.runtime.bridge(&mut app.bridge).metadata_run(plx_data::stores::metadata::MetadataCmd::RequestDetail { sid, rk: rk.clone() });
+    app.scenarios.play_await = Some((sid, rk, fr.now.wrapping_add(12_000)));
+    app.scenarios.play_resume_ns = resume_ns;
+    plx_base::eventlog::log(&format!("watchparty: watch opens the chosen copy{}", if resume_ns.is_some() { " at the room position" } else { "" }));
+}
+
 /// The landing half of [`play_arm`], run every frame while a request is outstanding.
 fn play_await_tick(app: &mut App, fr: &mut Frame) {
     use plx_screens::player::input::HUD_LINGER_MS;
     let Some((sid, rk, deadline)) = app.scenarios.play_await.clone() else { return };
     if matches!(app.route(), AppArg::Player) {
         app.scenarios.play_await = None;
+        app.scenarios.play_resume_ns = None;
         return;
     }
     let leaf = app.runtime.metadata_view().current()
@@ -1633,6 +1648,7 @@ fn play_await_tick(app: &mut App, fr: &mut Frame) {
         let expired = fr.now.wrapping_sub(deadline) < u32::MAX / 2;
         if settled || expired {
             app.scenarios.play_await = None;
+            app.scenarios.play_resume_ns = None;
             #[cfg(feature = "devtriggers")]
             plx_base::eventlog::log(&format!(
                 "plxnative-play: rk={rk} server={} — no detail landed ({})",
@@ -1651,7 +1667,7 @@ fn play_await_tick(app: &mut App, fr: &mut Frame) {
     #[cfg(feature = "devtriggers")]
     plx_base::eventlog::log(&format!("plxnative-play: rk={rk} server={} start", sid.raw()));
     if plx_media::route::request_play(&mut app.player.session, app.runtime.metadata_mut(), crate::app::playback::start_caps(), sid, &rk, &part, &vc, &ac, &title, "", None, "") {
-        let resume = plx_data::metadata::resume_ns(resume_ms, dur_ms);
+        let resume = app.scenarios.play_resume_ns.take().unwrap_or_else(|| plx_data::metadata::resume_ns(resume_ms, dur_ms));
         crate::app::playback::start_playback(&mut app.player.session,
             &mut app.adapters.player,
             resume,
@@ -2306,6 +2322,8 @@ pub(crate) unsafe fn each_frame(app: &mut App, fr: &mut Frame) -> bool {
     #[cfg(feature = "devtriggers")]
     phcount::tick(fr.now);
     autoplay_arm(app, fr);
+    #[cfg(feature = "devtriggers")]
+    watch_party_watch_arm(app, fr);
     grid_library_search_heroidx_arm(app, fr);
     settings_boot_arm(app, fr);
     press_arm(app, fr);

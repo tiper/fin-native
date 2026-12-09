@@ -265,6 +265,13 @@ impl PartyState {
         let offset = self.relay_offset_ms?;
         Some(timeline.at(duration_ms, now_ms + offset).position_ms)
     }
+
+    pub fn room_running(&self, now_ms: i64) -> bool {
+        match (self.timeline, self.relay_offset_ms) {
+            (Some((timeline, duration_ms)), Some(offset)) => timeline.at(duration_ms, now_ms + offset).running,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

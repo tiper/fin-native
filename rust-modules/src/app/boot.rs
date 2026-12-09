@@ -1661,6 +1661,7 @@ pub(crate) unsafe fn construct(
             content_boot: None,
             play_tried,
             play_await: None,
+            play_resume_ns: None,
             menu_tried,
             menupick_tried,
             menupick_target,

@@ -61,7 +61,8 @@ attached. The reads ride on every input, so a step or a status always sees the p
 | `Event(..)` | Tell the app (SDK.md §15). |
 | `Draw` | Draw a random number and send `Drawn`. |
 
-`state()` is the published state after the last input, and `room_position_ms(now)` the room's position.
+`state()` is the published state after the last input, `room_position_ms(now)` the room's position, and
+`room_running(now)` whether its timeline is running.
 `state().room` and an `Action`'s `room` hold only the room fields of SDK.md §16.6, with each participant and
 its match cut the same way: no `type`, `media`, `action` or unknown member.
 
@@ -142,16 +143,16 @@ thread per connection running `plx_net::ws`, one per list fetch running `plx_net
 - A relay's `wss://` is verified against the device store, and retried once against `pkg/le-roots.pem` when the
   store lacks the issuer, as a `*.plex.direct` request is (`connect_only::open`): the public relays chain to an
   ISRG root an older device store may not carry. The list fetch to `openwatch.party` uses the device store only.
-- `Command`, `Resolve` and `Probe` cannot occur yet: no player is attached and the party runs with
-  `resolver: false`. If one did, it is answered as failed, never left waiting: `Command` and `Resolve` with an
-  error, `Probe` with no duration.
+- The party runs with a resolver (`app/watch_party_media.rs`), and a player attaches when one is on screen
+  (`app/watch_party_player.rs`). The sections below say how.
 
 Until the interface lands, a developer build reaches it through two triggers. `/tmp/plxnative-owprelay` holds a
-relay base, such as `http://192.168.1.5:8080`, and `/tmp/plxnative-owp` one command: `create`, `join <code>` or
-`leave`. The command runs once a profile is seated, then its file is removed; without `owprelay` it is refused,
+relay base, such as `http://192.168.1.5:8080`, and `/tmp/plxnative-owp` one command: `create`, `join <code>`,
+`leave`, `watch`, `accept` or `decline`. The command runs once a profile is seated, then its file is removed; without `owprelay` it is refused,
 so a developer build never reaches the public relays. `create` and `join` start a new party with the current
-relay base and profile, so they get `already_in_room` until the last room has closed; `leave` goes to the
-current party and starts none. The log carries `watchparty:` lines for every outcome, event and state. A local
+relay base and profile, so they get `already_in_room` until the last room has closed; `leave`, `accept` and
+`decline` go to the current party and start none. `watch` opens the party's chosen copy through the
+`plxnative-play` path, at the room position when the room clock is known. The log carries `watchparty:` lines for every outcome, event and state. A local
 relay for a television on the LAN:
 
 ```sh
@@ -162,13 +163,91 @@ docker run --rm -p 8080:8080 ghcr.io/edde746/owp-relay@sha256:bd6fa02210a04c82ab
 A second participant is OWP's `owp-peer` (`conformance/peer/` in that repository, Node 22.18 or later):
 `node conformance/peer/owp-peer.js --relay http://<host>:8080 --name Bob join <code> stay`.
 
-The SDK.md §17 scenarios that need no player run against such a relay as ignored tests in
-`app/watch_party_scenarios_tests.rs`: `OWP_RELAY=http://127.0.0.1:<port>` for 1 and 3, and for 4 also
-`OWP_PROXY` and `OWP_PROXY_CONTROL`, a `tools/netloss-proxy.py` in front of the same relay.
+The SDK.md §17 scenarios run against such a relay as ignored tests in `app/watch_party_scenarios_tests.rs`:
+`OWP_RELAY=http://127.0.0.1:<port>` for 1, 2 and 3, and for 4 also `OWP_PROXY` and `OWP_PROXY_CONTROL`, a
+`tools/netloss-proxy.py` in front of the same relay. Scenarios 1, 3 and 4 need no player; scenario 2 gives both
+runtimes a fixture library (`WatchPartyAdapter::live_with_shelf`) and a player that follows commands at once.
+
+## The resolver
+
+`Resolve` runs off the frame against a `ClientKeys` snapshot taken on the frame, as *Also available* does:
+
+1. `app.plezy`, when its server is one this profile reaches, with its shared version first (SDK.md §9.7).
+2. `plx_plex`'s `find_title_copies` on every server of the profile: the `plex://` guid and the legacy agent
+   prefixes the IDs imply, then `/hubs/search` by title verified by ID, then the folded title with a year at
+   most one apart; an episode through every copy of its show, by season and episode number.
+3. Each playable version is a candidate, referenced `machine:ratingKey:mediaId`, with its length, total size
+   and one-part file name. A candidate without a length asks for a probe, which reads the item again.
+
+No candidate while a server did not answer is an error, not "absent". IDs from a received descriptor are
+checked (`CatalogIds::from_untrusted`) before they reach a request.
+
+## The host's descriptor
+
+As host, each file the player opens in a room is read off the frame (`describe_playing`, the item and its
+show with `includeGuids=1`) and shared with `setMedia` at the player's position. The next file in the same
+player (auto-advance, Up Next, Previous, Next) gets a new `setMedia`; leaving the player sends `clearMedia`;
+a file that fails to open only detaches. A guest made host keeps the room's media: its attached copy becomes
+the shared file, a file on screen at that moment is not shared, and the next file it opens is. `app.plezy` is
+read, never written.
+
+## The player
+
+`WatchParty::pump_with` reads the player each iteration (`LivePlayer`, from the session, the adapter and
+whether the player page is up):
+
+- It attaches when the file on screen is the copy of `state.choice`, or the host's shared file, and detaches
+  when that file closes or the room ends; the end of the room also forgets the shared file. Live TV,
+  previews and music never attach.
+- A room command runs through the player's own doors (the transport pause, `request_seek`,
+  `set_play_rate`), never through the keys. `CommandTracker` answers `CommandDone` when the reads confirm it,
+  or after 10 s (`COMMAND_LIMIT_MS`, as Plezy's `landingTimeout`): a seek and a speed change are full
+  reloads, 1.6 to 2.3 s on a webOS 7 set. Until a reload shows its picture the reads say no first frame is
+  shown, so the SDK reports the player loading, not buffering, and the room does not stall for a reload
+  (SDK.md §16: `firstFrameShown` may stay false while the app's start-up work runs). A stall with the
+  picture up is still buffering.
+- A seek is timed from the command to the reads that confirm it. A seek the SDK runs while the room's
+  timeline is running, once the viewer's offset no longer holds this player before its file's start, aims
+  ahead by the last landing time at the room's speed, less the SDK's 250 ms seek lead, and never past the
+  end margin: the room moves on while this player reloads. The viewer's own seek, known by its position
+  also when it waits behind another command, and any seek while the room is paused or waiting, lands where
+  it was asked, since the room waits there (SPEC.md §7.8). A seek closed by the 10 s limit or by a detach
+  is not a landing time.
+- The player attaches without rate control (`canSetRate` false), so the SDK follows drift by seeking alone,
+  past 1 s (SDK.md §11.2), and never nudges the speed: a speed change here is a reload, and the playback offers
+  only the 0.25 steps of `PLAY_RATES`. The runtime sets the room's speed on the player itself when it changes,
+  never while a command runs, rounded to the nearest one the playback offers; one that rounds to the current
+  speed changes nothing. While the room plays, the speed reload goes straight to the room's position, led
+  by the last speed reload's own landing time, so the change costs one reload. Speed reloads are timed
+  apart from seeks: one restarts the stream, and on a webOS 7 set it took about 2.6 s where a seek of the
+  same playback took 0.6 s. Until one is timed, the seek's time leads it. A viewer's speed
+  pick reaches the room only when this playback offers that speed on the Feed backend; otherwise it changes
+  nothing.
+- With a player attached, the viewer's PLAY, PAUSE, scrub, chapters, Skip Intro and speed ask the room
+  (`WatchParty::route`); a refusal leaves the player as it is.
+
+## A guest's rules
+
+A guest's auto-advance, Up Next and Previous/Next are off. Skip Intro and AutoSkip seek through the room only
+when the guest may control it, and are off otherwise.
+
+## Background, return and profile
+
+Going to the background detaches the player, and nothing attaches again while the app is away. On the return,
+when a player was attached, `ForegroundLifecycle` gets `Rejoin` with the room position plus the viewer's
+offset: the parked session resumes there, paused, with no five-second rewind and no second reload. A profile
+switch, a sign-out, a sign-in and the erasure of local data leave the room; a server switch does not.
+
+## What the log says
+
+The resolver's, the probe's and the descriptor's `watchparty:` lines carry the request ID, counts, the route
+(`via app.plezy`, `via guid`, `via title`) and how many servers did not answer, never a title, an ID, a file
+name or a reference. A test checks it.
 
 ## Registration
 
 `Party` is registered in `ci/machines.ini`, with three child machines: `Link` (one connection), `Lane` (one
 adapter's commands) and `Matching` (the resolve, probe and cancellation lifecycle of SDK.md §9). `Party`
-decides when matching starts and applies its result to the player. `Relays` is registered on its own. Each
-machine's `transition` does every write.
+decides when matching starts and applies its result to the player. `Relays` is registered on its own.
+`CommandTracker` (`app/watch_party_tracker.rs`) is registered for the application's one room command in
+flight per player. Each machine's `transition` does every write.
