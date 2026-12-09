@@ -104,16 +104,16 @@ pub(crate) fn refetch_after_favourite(app: &mut super::App) {
 /// *Edit Playlist* page (pushed).
 pub(crate) fn item_action(fin: plx_screens::item_menu::finnative::FinAction, pages: &mut Dispatcher<AppHost>) {
     use plx_screens::item_menu::finnative::FinAction;
-    use plx_screens::playlists::{At, EditArg, FinArg, PickerArg};
-    if let Some((rk, on)) = fin.favorite_write() {
-        plx_plex::plex::set_favorite_mark(rk, on);
-        return;
-    }
+    use plx_screens::playlists::{EditArg, FinArg, PickerArg};
     match fin {
-        FinAction::AddToPlaylist { rk, at: Some(at) } => {
-            let at = At { anchor: at.anchor, host: at.host, focus: at.focus, hero: at.hero };
-            open_picker(pages, PickerArg { rk, at });
-        }
+        FinAction::Favorite(rk) => plx_plex::plex::set_favorite_mark(&rk, true),
+        FinAction::Unfavorite(rk) => plx_plex::plex::set_favorite_mark(&rk, false),
+        // a second press while the first picker is opening would stack two: it is presented once
+        FinAction::AddToPlaylist { rk, at: Some(at) } => super::bridge::present_once(
+            pages,
+            AppArg::Fin(FinArg::AddTo(PickerArg { rk, at })),
+            plx_ui::containers::modal::Style::Compact,
+        ),
         // a row that was never committed through its menu has nothing to grow out of
         FinAction::AddToPlaylist { at: None, .. } => {
             plx_base::eventlog::log("playlists: Add to Playlist with no opener — not opened");
@@ -121,21 +121,7 @@ pub(crate) fn item_action(fin: plx_screens::item_menu::finnative::FinAction, pag
         FinAction::EditPlaylist { rk, title } => {
             super::bridge::nav_push(pages, AppArg::Fin(FinArg::Edit(EditArg { playlist: rk, title })));
         }
-        FinAction::Favorite(_) | FinAction::Unfavorite(_) => {}
     }
-}
-
-/// Present the *Add to Playlist* picker, compact, unless one is already up (a second press while the
-/// first is opening would stack two).
-fn open_picker(d: &mut Dispatcher<AppHost>, arg: plx_screens::playlists::PickerArg) {
-    use plx_screens::playlists::FinArg;
-    use plx_ui::containers::modal::{Phase, Style};
-    let up = d.nav.modals.surfaces.iter().any(|s| matches!(s.entry.arg, AppArg::Fin(FinArg::AddTo(_))) && s.phase != Phase::Hidden);
-    if up {
-        return;
-    }
-    d.nav.next_style = Style::Compact;
-    d.request(plx_machine::machine::MachineId::Nav, plx_machine::machine::NavOp::Present(AppArg::Fin(FinArg::AddTo(arg))));
 }
 
 /// The account sheet's *Sign out* (`run.rs`'s `execute_loop_command`). Signing out ends the

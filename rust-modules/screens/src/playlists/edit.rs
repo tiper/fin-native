@@ -19,6 +19,7 @@
 //! is in flight at a time.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use plx_machine::machine::{
     Canon, Cx, Delivery, Edge, Effects, Enter, EntryId, FocusKey, FocusTarget, Fx, GroupId, Handled, InputEvent,
@@ -26,7 +27,7 @@ use plx_machine::machine::{
 };
 use plx_machine::present::Provenance;
 use plx_os::i18n::msg;
-use plx_plex::plex::{EditState, EditTicket, PlaylistEdit, PlaylistEntry, Read};
+use plx_plex::plex::{EditTicket, PlaylistEdit, PlaylistEntry, Read};
 use plx_ui::follow_copy::FollowCopy;
 use plx_ui::form::{Activation, Form, FormId, FormSection, FormTable, RowKey, RowKind};
 use plx_ui::frame::Budget;
@@ -37,7 +38,7 @@ use plx_ui::table::{Row, RowMove};
 use plx_ui::table_screen::{Header, TableScreen};
 use plx_ui::{Painter, Rect};
 
-use super::{EditArg, FinArg, NameArg, PlaylistHost, Source, EDIT_WORD};
+use super::{settled, EditArg, FinArg, Keys, NameArg, PlaylistHost, Source, EDIT_WORD, LIST_KEY_BASE};
 use crate::registry::AppArg;
 
 const GROUP: GroupId = GroupId(0);
@@ -55,9 +56,6 @@ pub enum EditId {
     Delete,
 }
 
-/// The first key of an entry row: clear of the fixed rows'.
-const ENTRY_KEY_BASE: u32 = 100;
-
 impl FormId for EditId {
     /// The fixed rows' keys; an entry's is assigned by [`Keys`] (`item_keyed`), so it follows the entry.
     fn key(&self) -> RowKey {
@@ -67,7 +65,7 @@ impl FormId for EditId {
             EditId::Remove => RowKey(3),
             EditId::Delete => RowKey(4),
             EditId::Status => RowKey(5),
-            EditId::Entry(_) => RowKey(ENTRY_KEY_BASE),
+            EditId::Entry(_) => RowKey(LIST_KEY_BASE),
         }
     }
     fn a11y(&self) -> Option<&'static str> {
@@ -83,25 +81,11 @@ impl FormId for EditId {
     }
 }
 
-/// **An entry's focus key, first seen first served**, so a move or a re-read moves no key.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Keys(Vec<String>);
-
-impl Keys {
-    fn note<'a>(&mut self, entries: impl Iterator<Item = &'a str>) {
-        for entry in entries {
-            if !self.0.iter().any(|seen| seen == entry) {
-                self.0.push(entry.to_owned());
-            }
-        }
-    }
-    fn key_of(&self, id: &EditId) -> RowKey {
-        match id {
-            EditId::Entry(entry) => {
-                RowKey(ENTRY_KEY_BASE + self.0.iter().position(|seen| seen == entry).unwrap_or(0) as u32)
-            }
-            _ => id.key(),
-        }
+/// `id`'s focus key: an entry's follows the entry ([`Keys`]), the fixed rows' are their own.
+fn key_of(keys: &Keys, id: &EditId) -> RowKey {
+    match id {
+        EditId::Entry(entry) => keys.key_of(entry),
+        _ => id.key(),
     }
 }
 
@@ -129,24 +113,6 @@ impl Shown {
     }
 }
 
-/// The entries as the server last answered.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Answer {
-    Loading,
-    Failed,
-    Ready(Vec<Shown>),
-}
-
-impl Answer {
-    fn read(src: Source, playlist: &str) -> Self {
-        match src.map(|p| p.entries(playlist)) {
-            Some(Read::Ready(list)) => Answer::Ready(list.iter().map(Shown::of).collect()),
-            Some(Read::Loading) => Answer::Loading,
-            Some(Read::Failed) | None => Answer::Failed,
-        }
-    }
-}
-
 /// **What the page is doing**: the one lifecycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -169,7 +135,7 @@ enum Pending {
 
 /// The page's rows: *Rename…*, the entries (an opened one with its two rows under it), *Delete Playlist*.
 fn edit_form(
-    arg: &EditArg, title: &str, answer: &Answer, shown: &[Shown], mode: &Mode, keys: &Keys, busy: bool,
+    arg: &EditArg, title: &str, answer: &Read<Vec<Shown>>, shown: &[Shown], mode: &Mode, keys: &Keys, busy: bool,
 ) -> Form<EditId, EditId, AppArg> {
     let rename = FinArg::Name(NameArg::Rename { playlist: arg.playlist.clone(), title: title.to_owned() });
     let head = FormSection::new("").item(
@@ -179,15 +145,14 @@ fn edit_form(
         Row::new(msg::browse_jf_playlist_rename()),
     );
     let mut entries = FormSection::new("");
-    match answer {
-        Answer::Loading if shown.is_empty() => {
-            // placeholder-exempt: builds the row only; counted where drawn (EditScreen::draw, WorkingReadout)
-            entries = entries.item(EditId::Status, RowKind::Button, EditId::Status, Row::new(msg::browse_jf_playlist_loading())).disabled(true);
-        }
-        Answer::Failed if shown.is_empty() => {
-            entries = entries.item(EditId::Status, RowKind::Button, EditId::Status, Row::new(msg::browse_jf_playlist_entries_failed())).disabled(true);
-        }
-        _ => {}
+    let status = match answer {
+        // placeholder-exempt: builds the row only; counted where drawn (EditScreen::draw, WorkingReadout)
+        Read::Loading if shown.is_empty() => Some(msg::browse_jf_playlist_loading()),
+        Read::Failed if shown.is_empty() => Some(msg::browse_jf_playlist_entries_failed()),
+        _ => None,
+    };
+    if let Some(status) = status {
+        entries = entries.item(EditId::Status, RowKind::Button, EditId::Status, Row::new(status)).disabled(true);
     }
     let n = shown.len();
     for (at, row) in shown.iter().enumerate() {
@@ -198,7 +163,7 @@ fn edit_form(
             _ => RowMove::Off,
         };
         let id = EditId::Entry(row.entry.clone());
-        let key = keys.key_of(&id);
+        let key = key_of(keys, &id);
         let mut label = Row::new(&row.title).server_label().moving(moving);
         if !row.detail.is_empty() {
             label = label.value(&row.detail).server_value();
@@ -229,7 +194,9 @@ pub struct EditScreen {
     src: Source,
     /// The heading: the card's title until the list says another (a rename landed).
     title: String,
-    answer: Answer,
+    answer: Read<Vec<Shown>>,
+    /// The store's entries `answer` was made from: a frame that finds the same ones rebuilds nothing.
+    read: Option<Arc<[PlaylistEntry]>>,
     /// The rows the page shows: the server's, or ahead of it while an edit is with it.
     shown: Vec<Shown>,
     mode: Mode,
@@ -248,11 +215,33 @@ fn ids(rows: &[Shown]) -> Vec<String> {
     rows.iter().map(|row| row.entry.clone()).collect()
 }
 
+/// The entries as the store holds them now, as the page shows them; `None` when they are the very ones
+/// `read` holds (the store answered nothing new, so there is nothing to rebuild).
+fn reread(src: Source, playlist: &str, read: &mut Option<Arc<[PlaylistEntry]>>) -> Option<Read<Vec<Shown>>> {
+    match src.map_or(Read::Failed, |p| p.entries(playlist)) {
+        Read::Ready(list) if read.as_ref().is_some_and(|held| Arc::ptr_eq(held, &list)) => None,
+        Read::Ready(list) => {
+            let rows = list.iter().map(Shown::of).collect();
+            *read = Some(list);
+            Some(Read::Ready(rows))
+        }
+        Read::Loading => {
+            *read = None;
+            Some(Read::Loading)
+        }
+        Read::Failed => {
+            *read = None;
+            Some(Read::Failed)
+        }
+    }
+}
+
 impl EditScreen {
     pub fn new(entry: EntryId, arg: EditArg, src: Source) -> Self {
-        let answer = Answer::read(src, &arg.playlist);
+        let mut read = None;
+        let answer = reread(src, &arg.playlist, &mut read).unwrap_or(Read::Loading);
         let shown = match &answer {
-            Answer::Ready(rows) => rows.clone(),
+            Read::Ready(rows) => rows.clone(),
             _ => Vec::new(),
         };
         let mut keys = Keys::default();
@@ -264,6 +253,7 @@ impl EditScreen {
             src,
             title,
             answer,
+            read,
             shown,
             mode: Mode::Idle,
             pending: None,
@@ -303,9 +293,9 @@ impl EditScreen {
         }
         match &self.answer {
             // placeholder-exempt: builds the sentence only; counted where drawn (EditScreen::draw, WorkingReadout)
-            Answer::Loading if self.shown.is_empty() => msg::browse_jf_playlist_loading().to_string(),
-            Answer::Failed if self.shown.is_empty() => msg::browse_jf_playlist_entries_failed().to_string(),
-            Answer::Ready(_) if self.shown.is_empty() => msg::browse_jf_playlist_empty().to_string(),
+            Read::Loading if self.shown.is_empty() => msg::browse_jf_playlist_loading().to_string(),
+            Read::Failed if self.shown.is_empty() => msg::browse_jf_playlist_entries_failed().to_string(),
+            Read::Ready(_) if self.shown.is_empty() => msg::browse_jf_playlist_empty().to_string(),
             _ => msg::browse_jf_playlist_edit_copy().to_string(),
         }
     }
@@ -329,7 +319,7 @@ impl EditScreen {
     }
 
     fn key_of(&self, id: &EditId) -> FocusKey<u32> {
-        FocusKey { entry: self.entry, elem: self.keys.key_of(id).0 }
+        FocusKey { entry: self.entry, elem: key_of(&self.keys, id).0 }
     }
 
     /// Hand focus to `id`'s row (a row that just appeared, or the entry its rows folded back into).
@@ -355,7 +345,7 @@ impl EditScreen {
         self.pending = Some(match before {
             Some(before) => {
                 self.awaiting = Some(match &self.answer {
-                    Answer::Ready(rows) => ids(rows),
+                    Read::Ready(rows) => ids(rows),
                     _ => ids(&before),
                 });
                 Pending::Rows { ticket, before }
@@ -537,48 +527,40 @@ impl EditScreen {
                 }
             }
         }
-        match self.pending.clone() {
-            Some(Pending::Rows { ticket, before }) => match src.edit_state(ticket) {
-                EditState::Pending => {}
-                EditState::Done => {
-                    self.pending = None;
-                    src.refresh_entries(&self.arg.playlist);
-                    changed = true;
-                }
-                EditState::Failed => {
-                    self.pending = None;
+        let ticket = match &self.pending {
+            Some(Pending::Rows { ticket, .. } | Pending::Delete(ticket)) => Some(*ticket),
+            None => None,
+        };
+        if let Some(took) = ticket.and_then(|ticket| settled(self.src, ticket)) {
+            changed = true;
+            match (self.pending.take(), took) {
+                (Some(Pending::Rows { .. }), true) => src.refresh_entries(&self.arg.playlist),
+                (Some(Pending::Rows { before, .. }), false) => {
                     self.awaiting = None;
                     self.failed = true;
                     if !matches!(self.mode, Mode::Moving { .. }) {
                         self.shown = before;
                         self.mode = Mode::Idle;
                     }
-                    changed = true;
                 }
-            },
-            Some(Pending::Delete(ticket)) => match src.edit_state(ticket) {
-                EditState::Pending => {}
-                EditState::Done => {
-                    self.pending = None;
+                (Some(Pending::Delete(_)), true) => {
                     fx.push(Fx::Nav(NavOp::Pop));
                     return true;
                 }
-                EditState::Failed => {
-                    self.pending = None;
-                    self.failed = true;
-                    changed = true;
-                }
-            },
-            None => {}
+                (Some(Pending::Delete(_)), false) => self.failed = true,
+                (None, _) => {}
+            }
         }
-        let answer = Answer::read(self.src, &self.arg.playlist);
-        if answer != self.answer {
-            self.answer = answer;
-            changed = true;
+        if let Some(answer) = reread(self.src, &self.arg.playlist, &mut self.read) {
+            if answer != self.answer {
+                self.answer = answer;
+                changed = true;
+            }
         }
         // the rows follow the server's, unless an entry is held or open, or an edit's rows wait for a new answer
-        if let Answer::Ready(rows) = &self.answer {
-            let new_answer = self.awaiting.as_ref().is_none_or(|was| *was != ids(rows));
+        if let Read::Ready(rows) = &self.answer {
+            let new_answer =
+                self.awaiting.as_ref().is_none_or(|was| !was.iter().eq(rows.iter().map(|row| &row.entry)));
             if new_answer && self.pending.is_none() {
                 self.awaiting = None;
             }
@@ -610,33 +592,6 @@ impl EditScreen {
         )
         .keyed(&self.form)
         .uncommitted(matches!(self.mode, Mode::Moving { .. }))
-    }
-
-    /// The rows' ids, in order (the tests read the page by them).
-    #[cfg(test)]
-    pub(super) fn rows(&self) -> Vec<EditId> {
-        (0..self.form.table.n_rows() as usize).filter_map(|i| self.form.id_at(i).cloned()).collect()
-    }
-
-    #[cfg(test)]
-    pub(super) fn mode(&self) -> &Mode {
-        &self.mode
-    }
-
-    #[cfg(test)]
-    pub(super) fn shown(&self) -> &[Shown] {
-        &self.shown
-    }
-
-    #[cfg(test)]
-    pub(super) fn title(&self) -> &str {
-        &self.title
-    }
-
-    /// The focus key of `id`'s row.
-    #[cfg(test)]
-    pub(super) fn elem(&self, id: &EditId) -> u32 {
-        self.keys.key_of(id).0
     }
 }
 
@@ -694,7 +649,7 @@ impl<H: PlaylistHost> Screen<H> for EditScreen {
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, H>) {
         // a page of the page stack stands on its own ground (the Settings sheet is not under it)
         self.ground.draw_default(Painter::root());
-        if self.answer == Answer::Loading && self.shown.is_empty() {
+        if self.answer == Read::Loading && self.shown.is_empty() {
             plx_ui::placeholder::note(f.painter, plx_ui::placeholder::Reason::WorkingReadout, EDIT_WORD);
         }
         let mut v = self.view::<H>();

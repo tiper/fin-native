@@ -2,6 +2,7 @@
 //! request to landing or refusal, and the keyboard's coming and going.
 
 use super::*;
+use plx_plex::plex::EditState;
 use crate::playlists::fake::{cx, drive, key, key_sym, tick, Fake, Fixture, ENTRY};
 use plx_machine::machine::{InputEvent, Source as InputSource, Tick};
 

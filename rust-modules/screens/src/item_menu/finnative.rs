@@ -10,7 +10,7 @@
 //! stood beside. A new FinNative row belongs here, not there.
 
 use super::{Action, Form, ItemRow, MenuPage};
-use crate::registry::ItemMenuArg;
+use crate::registry::{ItemMenuArg, PlaylistAt as At};
 use plx_data::pms::PmsMovie;
 use plx_machine::machine::{EntryId, FocusKey};
 use plx_ui::form::{FormSection, RowKey, RowKind};
@@ -29,22 +29,10 @@ pub enum FinAction {
     /// the server keeps playlists (`plx_plex::plex::playlists`). `at` is what the list grows out of:
     /// the card the menu stood beside ([`anchored`] fills it in at the commit) or the Detail hero's
     /// control ([`Action::fin_add_to_playlist`]); `None` only on a row not yet committed.
-    AddToPlaylist { rk: String, at: Option<Opener> },
+    AddToPlaylist { rk: String, at: Option<At> },
     /// open this playlist's Edit Playlist page (rename, reorder, remove entries, delete); `title` is
     /// the card's, the page's heading until the server's list answers
     EditPlaylist { rk: String, title: String },
-}
-
-/// **Where the playlist picker grows from**: the drawn rect of what opened it (bit-preserving, as every
-/// panel argument carries it), the page and the element that opener is (the page leaves it out of its
-/// pass and the opener lift draws it), and whether it is a Detail hero control (the glass then grows out
-/// of the control, `plx_ui::detail_layout::hero_host`) or a card (the glass stands beside it).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Opener {
-    pub anchor: [u32; 4],
-    pub host: EntryId,
-    pub focus: Option<FocusKey<u32>>,
-    pub hero: bool,
 }
 
 impl FinAction {
@@ -53,16 +41,6 @@ impl FinAction {
         match self {
             FinAction::Favorite(rk) | FinAction::Unfavorite(rk) => rk,
             FinAction::AddToPlaylist { rk, .. } | FinAction::EditPlaylist { rk, .. } => rk,
-        }
-    }
-
-    /// The favourite write this action performs, if it is one of the two that do: the item and the
-    /// mark it sets (`plx_plex::plex::set_favorite_mark`, called by the app's `finnative::item_action`).
-    pub fn favorite_write(&self) -> Option<(&str, bool)> {
-        match self {
-            FinAction::Favorite(rk) => Some((rk, true)),
-            FinAction::Unfavorite(rk) => Some((rk, false)),
-            FinAction::AddToPlaylist { .. } | FinAction::EditPlaylist { .. } => None,
         }
     }
 
@@ -86,7 +64,7 @@ impl Action {
         let (host, elem) = opener;
         Action::Fin(FinAction::AddToPlaylist {
             rk: rk.to_owned(),
-            at: Some(Opener { anchor, host, focus: Some(FocusKey { entry: host, elem }), hero: true }),
+            at: Some(At { anchor, host, focus: Some(FocusKey { entry: host, elem }), hero: true }),
         })
     }
 }
@@ -122,21 +100,11 @@ impl FinRow {
     }
 }
 
-/// **FinNative's rows of a card menu**, after the state rows: the favourite mark, then *Add to Playlist*
-/// (the one call in `item_menu::build_card`).
+/// **FinNative's rows of a card menu**, after the state rows: the favourite mark ([`favorite_row`]), then
+/// *Add to Playlist* ([`playlist_row`]) (the one call in `item_menu::build_card`).
 pub(super) fn rows(sec: FormSection<ItemRow, Action, MenuPage>, m: &PmsMovie) -> FormSection<ItemRow, Action, MenuPage> {
-    rows_with(sec, m, plx_plex::plex::favorite_mark(&m.rk), plx_plex::plex::playlists().is_some())
-}
-
-/// [`rows`] over what the server says: `marked`, the item's favourite mark (`None`: no favourites), and
-/// `playlists`, whether the server keeps playlists.
-pub(super) fn rows_with(
-    sec: FormSection<ItemRow, Action, MenuPage>,
-    m: &PmsMovie,
-    marked: Option<bool>,
-    playlists: bool,
-) -> FormSection<ItemRow, Action, MenuPage> {
-    playlist_row(favorite_row(sec, m, marked), m, playlists)
+    let sec = favorite_row(sec, m, plx_plex::plex::favorite_mark(&m.rk));
+    playlist_row(sec, m, plx_plex::plex::playlists().is_some())
 }
 
 /// *Add to Playlist* on a movie, show, season or episode, where the server keeps playlists. A show or a
@@ -161,22 +129,20 @@ pub fn is_playlist_card(m: &PmsMovie) -> bool {
     m.kind == plx_data::pms::KIND_COLLECTION && plx_plex::plex::is_playlist(&m.rk)
 }
 
-/// **A playlist card's menu**: *Edit Playlist*, alone. `None` for every other card, whose menu is
-/// upstream's (`item_menu::build_card` asks this first).
+/// **A playlist card's menu** ([`edit_menu`]). `None` for every other card, whose menu is upstream's
+/// (`item_menu::build_card` asks this first).
 pub(super) fn playlist_menu(m: &PmsMovie) -> Option<Form<ItemRow, Action, MenuPage>> {
-    playlist_menu_with(m, is_playlist_card(m))
+    (is_playlist_card(m) && !m.rk.is_empty()).then(|| edit_menu(m))
 }
 
-/// [`playlist_menu`] over whether the card is a playlist.
-pub(super) fn playlist_menu_with(m: &PmsMovie, playlist: bool) -> Option<Form<ItemRow, Action, MenuPage>> {
-    (playlist && !m.rk.is_empty()).then(|| {
-        Form::new().section(FormSection::new("").item(
-            ItemRow::Fin(FinRow::EditPlaylist),
-            RowKind::Button,
-            Action::Fin(FinAction::EditPlaylist { rk: m.rk.clone(), title: m.title.clone() }),
-            Row::new(plx_os::i18n::msg::browse_jf_playlist_edit()).licon(Icon::Sort),
-        ))
-    })
+/// A playlist card's menu: *Edit Playlist*, alone, carrying the card's title.
+pub(super) fn edit_menu(m: &PmsMovie) -> Form<ItemRow, Action, MenuPage> {
+    Form::new().section(FormSection::new("").item(
+        ItemRow::Fin(FinRow::EditPlaylist),
+        RowKind::Button,
+        Action::Fin(FinAction::EditPlaylist { rk: m.rk.clone(), title: m.title.clone() }),
+        Row::new(plx_os::i18n::msg::browse_jf_playlist_edit()).licon(Icon::Sort),
+    ))
 }
 
 /// **The commit's one FinNative step** (`ItemMenuScreen::commit`): *Add to Playlist* learns what it grows
@@ -186,7 +152,7 @@ pub(super) fn anchored(act: Action, arg: &ItemMenuArg) -> Action {
     match act {
         Action::Fin(FinAction::AddToPlaylist { rk, at: None }) => Action::Fin(FinAction::AddToPlaylist {
             rk,
-            at: Some(Opener { anchor: arg.anchor, host: arg.host, focus: arg.focus, hero: false }),
+            at: Some(At { anchor: arg.anchor, host: arg.host, focus: arg.focus, hero: false }),
         }),
         other => other,
     }

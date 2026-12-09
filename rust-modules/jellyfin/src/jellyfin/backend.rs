@@ -123,8 +123,9 @@ struct Shared(Arc<JfBackend>);
 struct PlaylistServer(Arc<JfBackend>);
 
 impl playlists::Server for PlaylistServer {
-    fn user(&self) -> Option<String> {
-        self.0.installed().map(|c| c.user_id().to_string())
+    fn user<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        let client = self.0.installed();
+        f(client.as_deref().map_or("", JfClient::user_id))
     }
     fn list(&self) -> Option<Vec<plx_plex::plex::Playlist>> {
         self.0.client()?.playlists()

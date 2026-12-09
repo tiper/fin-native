@@ -13,7 +13,7 @@
 use std::sync::Arc;
 
 /// A list the backend reads from the server: not answered yet, its rows, or no answer.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Read<T> {
     Loading,
     Ready(T),
@@ -115,8 +115,23 @@ pub fn is_playlist(rk: &str) -> bool {
     playlists().is_some_and(|p| p.is_playlist(rk))
 }
 
-/// Whether a shelf lists cards of `kind` that Plex shelves leave out: a playlist's card (a
-/// `collection`) where the backend keeps playlists, so Home's Playlists shelf is drawn.
-pub fn shelf_lists(kind: &str) -> bool {
-    kind == "collection" && playlists().is_some()
+/// Whether `row` is one of the user's playlists, as the row itself says (a `collection` whose `subtype`
+/// is `playlist`, which only an alternative backend writes): a shelf keeps its card where Plex shelves
+/// leave collections out, so Home's Playlists shelf is drawn. Pure: it reads nothing but the row.
+pub fn is_playlist_row(row: &crate::plex::Metadata) -> bool {
+    row.kind == "collection" && row.subtype == "playlist"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_playlist_row_is_a_collection_that_says_it_is_a_playlist() {
+        let row = |kind: &str, subtype: &str| crate::plex::Metadata { kind: kind.into(), subtype: subtype.into(), ..Default::default() };
+        assert!(is_playlist_row(&row("collection", "playlist")));
+        assert!(!is_playlist_row(&row("collection", "")), "another collection");
+        assert!(!is_playlist_row(&row("collection", "movie")));
+        assert!(!is_playlist_row(&row("movie", "playlist")));
+    }
 }

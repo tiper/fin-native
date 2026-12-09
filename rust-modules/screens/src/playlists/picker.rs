@@ -17,7 +17,7 @@ use plx_machine::machine::{
     Canon, Cx, Effects, EntryId, FocusKey, Fx, GroupId, Handled, LogicalState, Machine, NavOp, ScreenEvent,
 };
 use plx_machine::present::Provenance;
-use plx_plex::plex::{EditState, EditTicket, Playlist, PlaylistEdit, Read};
+use plx_plex::plex::{EditTicket, Playlist, PlaylistEdit, Read};
 use plx_ui::a11y::{A11y, A11yPath};
 use plx_ui::form::{Form, FormId, FormSection, RowKey, RowKind};
 use plx_ui::icons::Icon;
@@ -25,7 +25,7 @@ use plx_ui::menu::{Class, Event, Host, Menu, Out, Page};
 use plx_ui::screen::{At, Dir, Focusable, GroupSpec, Placed, RenderStrategy, Screen, Step};
 use plx_ui::table::Row;
 
-use super::{FinArg, NameArg, PickerArg, PlaylistHost, Source};
+use super::{settled, FinArg, Keys, NameArg, PickerArg, PlaylistHost, Source, LIST_KEY_BASE};
 use crate::registry::AppArg;
 
 /// The picker's heartbeat word (`overlay=`) and accessibility namespace.
@@ -40,9 +40,6 @@ pub enum PickId {
     Status,
     List(String),
 }
-
-/// The first key of a playlist row: clear of the two fixed rows'.
-const LIST_KEY_BASE: u32 = 100;
 
 impl FormId for PickId {
     /// The fixed rows' keys; a playlist's is assigned by [`Keys`] (`item_keyed`), so it follows the playlist.
@@ -63,45 +60,15 @@ impl FormId for PickId {
     }
 }
 
-/// **A playlist's focus key, first seen first served**, so a re-read that reorders the list moves no key.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Keys(Vec<String>);
-
-impl Keys {
-    pub(super) fn note<'a>(&mut self, rks: impl Iterator<Item = &'a str>) {
-        for rk in rks {
-            if !self.0.iter().any(|seen| seen == rk) {
-                self.0.push(rk.to_owned());
-            }
-        }
-    }
-    pub(super) fn key_of(&self, rk: &str) -> RowKey {
-        RowKey(LIST_KEY_BASE + self.0.iter().position(|seen| seen == rk).unwrap_or(0) as u32)
-    }
-}
-
-/// The user's playlists as the picker last read them.
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum Listed {
-    Loading,
-    Failed,
-    Ready(Arc<[Playlist]>),
-}
-
-impl Listed {
-    pub(super) fn read(src: Source) -> Self {
-        match src.map(|p| p.list()) {
-            Some(Read::Loading) => Listed::Loading,
-            Some(Read::Ready(list)) => Listed::Ready(list),
-            Some(Read::Failed) | None => Listed::Failed,
-        }
-    }
+/// The user's playlists as the picker last read them (`None`: the server keeps none, so the read failed).
+pub(super) fn listed(src: Source) -> Read<Arc<[Playlist]>> {
+    src.map_or(Read::Failed, |p| p.list())
 }
 
 /// What the picker shows: the list, the add in flight and the playlist the last add was refused by.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PickerState {
-    pub(super) listed: Listed,
+    pub(super) listed: Read<Arc<[Playlist]>>,
     pub(super) adding: Option<(String, EditTicket)>,
     pub(super) failed: Option<String>,
     pub(super) keys: Keys,
@@ -117,16 +84,17 @@ pub(super) fn picker_form(state: &PickerState) -> Form<PickId, PickId, Infallibl
         Row::new(msg::browse_jf_playlist_new()).licon(Icon::Collection),
     );
     match &state.listed {
-        Listed::Loading => {
+        Read::Loading | Read::Failed => {
             // placeholder-exempt: a busy row of a compact action menu while the list is read, beside the
             // menu's one real row (New Playlist…), not a stand-in for page content
-            sec = sec.separator().item(PickId::Status, RowKind::Button, PickId::Status, Row::new(msg::browse_jf_playlist_loading())).disabled(true);
+            let status = if matches!(state.listed, Read::Loading) {
+                msg::browse_jf_playlist_loading()
+            } else {
+                msg::browse_jf_playlist_load_failed()
+            };
+            sec = sec.separator().item(PickId::Status, RowKind::Button, PickId::Status, Row::new(status)).disabled(true);
         }
-        Listed::Failed => {
-            sec = sec.separator().item(PickId::Status, RowKind::Button, PickId::Status, Row::new(msg::browse_jf_playlist_load_failed())).disabled(true);
-        }
-        Listed::Ready(list) if list.is_empty() => {}
-        Listed::Ready(list) => {
+        Read::Ready(list) if !list.is_empty() => {
             sec = sec.separator();
             for playlist in list.iter() {
                 let value = match (&state.adding, &state.failed) {
@@ -139,6 +107,7 @@ pub(super) fn picker_form(state: &PickerState) -> Form<PickId, PickId, Infallibl
                 sec = sec.item_keyed(id.clone(), key, RowKind::Button, id, Row::new(&playlist.title).value(value));
             }
         }
+        Read::Ready(_) => {}
     }
     Form::new().section(sec)
 }
@@ -168,18 +137,13 @@ impl PickerScreen {
         } else {
             Host::BesideGlass { anchor: arg.at.anchor }
         };
-        let mut state = PickerState { listed: Listed::read(src), adding: None, failed: None, keys: Keys::default() };
-        if let Listed::Ready(list) = &state.listed {
+        let mut state = PickerState { listed: listed(src), adding: None, failed: None, keys: Keys::default() };
+        if let Read::Ready(list) = &state.listed {
             state.keys.note(list.iter().map(|p| p.rk.as_str()));
         }
         let mut menu = Menu::new(host, Class::Action, crate::registry::BAND);
         menu.step(Event::ReplaceRoot { slide: None }, &mut root(&state));
         Self { entry, arg, src, state, menu }
-    }
-
-    /// The panel's table and cursor.
-    pub fn form(&self) -> &plx_ui::form::FormTable<PickId, PickId, Infallible> {
-        self.menu.form()
     }
 
     fn dismiss<H: PlaylistHost>(&self, fx: &mut Effects<'_, H>) {
@@ -194,28 +158,22 @@ impl PickerScreen {
     /// **One frame's reading of the backend**: the list (rebuilt when its answer changed) and the add in
     /// flight (the picker closes once it landed; a refusal says so on its row).
     fn poll<H: PlaylistHost>(&mut self, fx: &mut Effects<'_, H>) {
-        let listed = Listed::read(self.src);
+        let listed = listed(self.src);
         let mut changed = listed != self.state.listed;
         if changed {
-            if let Listed::Ready(list) = &listed {
+            if let Read::Ready(list) = &listed {
                 self.state.keys.note(list.iter().map(|p| p.rk.as_str()));
             }
             self.state.listed = listed;
         }
-        if let (Some((rk, ticket)), Some(src)) = (self.state.adding.clone(), self.src) {
-            match src.edit_state(ticket) {
-                EditState::Pending => {}
-                EditState::Done => {
-                    self.state.adding = None;
-                    self.dismiss(fx);
-                    return;
-                }
-                EditState::Failed => {
-                    self.state.adding = None;
-                    self.state.failed = Some(rk);
-                    changed = true;
-                }
+        if let Some(took) = self.state.adding.as_ref().and_then(|(_, ticket)| settled(self.src, *ticket)) {
+            let Some((rk, _)) = self.state.adding.take() else { return };
+            if took {
+                self.dismiss(fx);
+                return;
             }
+            self.state.failed = Some(rk);
+            changed = true;
         }
         if changed {
             self.rebuild();
@@ -352,9 +310,9 @@ impl LogicalState for PickerScreen {
         FinArg::AddTo(self.arg.clone()).write(c);
         c.u32(self.menu.form().selected_key().map_or(0, |key| key.0));
         c.u32(match &self.state.listed {
-            Listed::Loading => u32::MAX,
-            Listed::Failed => u32::MAX - 1,
-            Listed::Ready(list) => list.len() as u32,
+            Read::Loading => u32::MAX,
+            Read::Failed => u32::MAX - 1,
+            Read::Ready(list) => list.len() as u32,
         });
         for rk in [self.state.adding.as_ref().map(|(rk, _)| rk), self.state.failed.as_ref()] {
             match rk {

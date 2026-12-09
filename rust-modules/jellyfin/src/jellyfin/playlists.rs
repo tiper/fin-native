@@ -9,8 +9,7 @@
 //! Collection page lists a playlist's members through its own endpoint, in its own order, and the
 //! item menu knows a playlist's card.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use plx_plex::plex::{EditState, EditTicket, Playlist, PlaylistEdit, PlaylistEntry, Playlists, Read};
@@ -21,6 +20,8 @@ use super::bounded::Bounded;
 const KEPT_IDS: usize = 1024;
 /// Edit tickets kept, oldest forgotten first: a page follows its latest edit only.
 const KEPT_EDITS: usize = 64;
+/// Playlists whose entries are kept, oldest forgotten first: the Edit page reads one at a time.
+const KEPT_ENTRIES: usize = 16;
 
 static IDS: LazyLock<Mutex<Bounded<String, ()>>> = LazyLock::new(|| Mutex::new(Bounded::new(KEPT_IDS)));
 
@@ -38,33 +39,35 @@ pub fn known(rating_key: &str) -> bool {
 
 /// What the store asks of the server. Each call but [`Server::user`] blocks and runs on a worker.
 pub trait Server: Send + Sync + 'static {
-    /// The signed-in user, without a request (`None`: nobody is). FRAME THREAD.
-    fn user(&self) -> Option<String>;
+    /// `f` of the signed-in user's id (`""`: nobody is), lent without a request or a copy. FRAME THREAD.
+    fn user<R>(&self, f: impl FnOnce(&str) -> R) -> R;
     fn list(&self) -> Option<Vec<Playlist>>;
     fn entries(&self, playlist: &str) -> Option<Vec<PlaylistEntry>>;
     /// Perform `edit`; `true` when the server took it.
     fn apply(&self, edit: &PlaylistEdit) -> bool;
 }
 
-/// One list the store reads: what is held, and whether a read is out for it.
+/// One list the store reads: what is held, whether a read is out for it, and whether what is held is
+/// older than an edit that landed (it is still shown, and read again on the next ask).
 struct Slot<T> {
     read: Read<T>,
     reading: bool,
+    stale: bool,
 }
 
 impl<T: Clone> Slot<T> {
     const fn new() -> Self {
-        Slot { read: Read::Loading, reading: false }
+        Slot { read: Read::Loading, reading: false, stale: false }
     }
-    /// What is held; `true` when a read must start (nothing held and none out).
-    fn ask(&mut self) -> (Read<T>, bool) {
-        let start = matches!(self.read, Read::Loading) && !self.reading;
-        self.reading |= start;
+    /// What is held, and `true` when a read must start: nothing is held yet, what is held is stale, or
+    /// `again` (a refresh) asks for one; never while one is out. What is held stays until it answers.
+    fn ask(&mut self, again: bool) -> (Read<T>, bool) {
+        let start = (again || self.stale || matches!(self.read, Read::Loading)) && !self.reading;
+        if start {
+            self.reading = true;
+            self.stale = false;
+        }
         (self.read.clone(), start)
-    }
-    /// Start a read unless one is out; what is held stays until it answers.
-    fn again(&mut self) -> bool {
-        !std::mem::replace(&mut self.reading, true)
     }
     fn answered(&mut self, rows: Option<T>) {
         self.reading = false;
@@ -76,14 +79,23 @@ struct State {
     /// Whose lists these are.
     user: String,
     list: Option<Slot<Arc<[Playlist]>>>,
-    entries: HashMap<String, Slot<Arc<[PlaylistEntry]>>>,
+    entries: Bounded<String, Slot<Arc<[PlaylistEntry]>>>,
     edits: Bounded<u32, EditState>,
     next: u32,
+    /// An edit landed since [`Playlists::take_changed`] last asked.
+    changed: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { user: String::new(), list: None, entries: HashMap::new(), edits: Bounded::new(KEPT_EDITS), next: 0 }
+        State {
+            user: String::new(),
+            list: None,
+            entries: Bounded::new(KEPT_ENTRIES),
+            edits: Bounded::new(KEPT_EDITS),
+            next: 0,
+            changed: false,
+        }
     }
 }
 
@@ -91,42 +103,73 @@ impl Default for State {
 pub struct Store<S: Server> {
     server: Arc<S>,
     state: Arc<Mutex<State>>,
-    changed: Arc<AtomicBool>,
 }
 
 impl<S: Server> Store<S> {
     pub fn new(server: S) -> Self {
-        Store { server: Arc::new(server), state: Arc::default(), changed: Arc::default() }
+        Store { server: Arc::new(server), state: Arc::default() }
     }
 
     /// The state, emptied first when the signed-in user is no longer the one it holds.
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
-        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let user = self.server.user().unwrap_or_default();
-        if st.user != user {
-            let next = st.next;
-            *st = State { user, next, ..State::default() };
-        }
-        st
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let st = &mut *guard;
+        self.server.user(|user| {
+            if st.user != user {
+                let (next, changed) = (st.next, st.changed);
+                *st = State { user: user.to_owned(), next, changed, ..State::default() };
+            }
+        });
+        guard
     }
 
-    /// Run `f` on a worker; its answer lands in the state if the same user is still signed in.
-    fn read<T: Send + 'static>(
+    /// Run `f` on a worker and `land` its answer in the state, then wake the frame. `false` when no
+    /// worker could start (nothing runs).
+    fn spawn<T: Send + 'static>(
         &self,
         what: &'static str,
-        user: String,
         f: impl FnOnce(&S) -> T + Send + 'static,
         land: impl FnOnce(&mut State, T) + Send + 'static,
-    ) {
+    ) -> bool {
         let (server, state) = (self.server.clone(), self.state.clone());
-        let spawned = plx_base::task::spawn_off_frame(what, move |_| {
+        plx_base::task::spawn_off_frame(what, move |_| {
             let answer = f(&server);
-            let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
-            if st.user == user {
-                land(&mut st, answer);
-            }
-            drop(st);
+            land(&mut state.lock().unwrap_or_else(|p| p.into_inner()), answer);
             plx_machine::present::wake_from_worker();
+        })
+    }
+
+    /// **Every ask's one body** (`list`, `refresh`, `entries`, `refresh_entries`): ask the state's `slot`
+    /// (`again`: a refresh) and, when it calls for a read, `start` it for the signed-in user. What is
+    /// held is answered at once.
+    fn ask<T: Clone>(
+        &self,
+        again: bool,
+        slot: impl FnOnce(&mut State) -> &mut Slot<T>,
+        start: impl FnOnce(&Self, String),
+    ) -> Read<T> {
+        let mut st = self.state();
+        let (held, go) = slot(&mut st).ask(again);
+        if go {
+            let user = st.user.clone();
+            drop(st);
+            start(self, user);
+        }
+        held
+    }
+
+    /// Read `f` on a worker; its answer lands in the state's `slot` if `user` is still signed in.
+    fn read<T: Clone + Send + 'static>(
+        &self,
+        user: String,
+        what: &'static str,
+        f: impl FnOnce(&S) -> Option<T> + Send + 'static,
+        slot: impl FnOnce(&mut State) -> &mut Slot<T> + Send + 'static,
+    ) {
+        let spawned = self.spawn(what, f, move |st, rows| {
+            if st.user == user {
+                slot(st).answered(rows);
+            }
         });
         if !spawned {
             plx_base::eventlog::log("jellyfin: playlists not read (no thread)");
@@ -134,61 +177,35 @@ impl<S: Server> Store<S> {
     }
 
     fn read_list(&self, user: String) {
-        self.read("playlists", user, |s| s.list().map(Arc::from), |st, rows| {
-            st.list.get_or_insert_with(Slot::new).answered(rows);
-        });
+        self.read(user, "playlists", |s| s.list().map(Arc::from), |st| st.list.get_or_insert_with(Slot::new));
     }
 
     fn read_entries(&self, user: String, playlist: &str) {
-        let id = playlist.to_string();
-        self.read("playlist-items", user, {
-            let id = id.clone();
-            move |s| s.entries(&id).map(Arc::from)
-        }, move |st, rows| {
-            st.entries.entry(id).or_insert_with(Slot::new).answered(rows);
-        });
+        let (id, key) = (playlist.to_owned(), playlist.to_owned());
+        self.read(
+            user,
+            "playlist-items",
+            move |s| s.entries(&id).map(Arc::from),
+            move |st| st.entries.get_or_insert_with(key.as_str(), Slot::new),
+        );
     }
 }
 
 impl<S: Server> Playlists for Store<S> {
     fn list(&self) -> Read<Arc<[Playlist]>> {
-        let mut st = self.state();
-        let (read, start) = st.list.get_or_insert_with(Slot::new).ask();
-        if start {
-            let user = st.user.clone();
-            drop(st);
-            self.read_list(user);
-        }
-        read
+        self.ask(false, |st| st.list.get_or_insert_with(Slot::new), |s, user| s.read_list(user))
     }
 
     fn refresh(&self) {
-        let mut st = self.state();
-        if st.list.get_or_insert_with(Slot::new).again() {
-            let user = st.user.clone();
-            drop(st);
-            self.read_list(user);
-        }
+        self.ask(true, |st| st.list.get_or_insert_with(Slot::new), |s, user| s.read_list(user));
     }
 
     fn entries(&self, playlist: &str) -> Read<Arc<[PlaylistEntry]>> {
-        let mut st = self.state();
-        let (read, start) = st.entries.entry(playlist.to_string()).or_insert_with(Slot::new).ask();
-        if start {
-            let user = st.user.clone();
-            drop(st);
-            self.read_entries(user, playlist);
-        }
-        read
+        self.ask(false, |st| st.entries.get_or_insert_with(playlist, Slot::new), |s, user| s.read_entries(user, playlist))
     }
 
     fn refresh_entries(&self, playlist: &str) {
-        let mut st = self.state();
-        if st.entries.entry(playlist.to_string()).or_insert_with(Slot::new).again() {
-            let user = st.user.clone();
-            drop(st);
-            self.read_entries(user, playlist);
-        }
+        self.ask(true, |st| st.entries.get_or_insert_with(playlist, Slot::new), |s, user| s.read_entries(user, playlist));
     }
 
     fn edit(&self, edit: PlaylistEdit) -> EditTicket {
@@ -198,23 +215,21 @@ impl<S: Server> Playlists for Store<S> {
         st.edits.insert(ticket, EditState::Pending);
         let user = st.user.clone();
         drop(st);
-        let changed = self.changed.clone();
-        let (server, state) = (self.server.clone(), self.state.clone());
-        let spawned = plx_base::task::spawn_off_frame("playlist-edit", move |_| {
-            let ok = server.apply(&edit);
-            let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let spawned = self.spawn("playlist-edit", move |server| (server.apply(&edit), edit), move |st, (ok, edit)| {
             st.edits.insert(ticket, if ok { EditState::Done } else { EditState::Failed });
-            // What the edit changed is read again on the next ask; a deleted playlist's entries are
-            // not (there is nothing left to read).
+            st.changed |= ok;
+            // What the edit changed stays shown and is read again on the next ask; a deleted playlist's
+            // entries are not (there is nothing left to read).
             if st.user == user {
-                st.list = None;
+                if let Some(list) = st.list.as_mut() {
+                    list.stale = true;
+                }
                 if let (Some(p), false) = (edit.playlist(), matches!(edit, PlaylistEdit::Delete { .. })) {
-                    st.entries.remove(p);
+                    if let Some(entries) = st.entries.get_mut(p) {
+                        entries.stale = true;
+                    }
                 }
             }
-            drop(st);
-            changed.fetch_or(ok, Ordering::AcqRel);
-            plx_machine::present::wake_from_worker();
         });
         if !spawned {
             self.state.lock().unwrap_or_else(|p| p.into_inner()).edits.insert(ticket, EditState::Failed);
@@ -231,7 +246,7 @@ impl<S: Server> Playlists for Store<S> {
     }
 
     fn take_changed(&self) -> bool {
-        self.changed.swap(false, Ordering::AcqRel)
+        std::mem::take(&mut self.state().changed)
     }
 }
 

@@ -20,7 +20,8 @@
 //! are pushed and popped on the page stack by the screens themselves (`Fx::Nav`), which is all a push is.
 
 use plx_machine::machine::{Canon, EntryId, FocusKey, Host, LogicalState};
-use plx_plex::plex::Playlists;
+use plx_plex::plex::{EditState, EditTicket, Playlists};
+use plx_ui::form::RowKey;
 use plx_ui::screen::Screen;
 
 use crate::registry::{AppArg, AppLike, ProbeKind};
@@ -36,16 +37,49 @@ impl<H: AppLike + Host<Arg = AppArg>> PlaylistHost for H {}
 /// The backend's playlists as a screen holds them (`None`: the server keeps none, every read fails).
 pub type Source = Option<&'static dyn Playlists>;
 
-/// **Where the picker grows from** (the app fills it from `FinAction::AddToPlaylist`'s opener): the drawn
-/// rect of the card or the hero control (bit-preserving, as every panel argument carries one), the page
-/// and the element that opener is (the page leaves it out of its pass; the opener lift draws it), and
-/// whether it is a Detail hero control (the glass grows out of it) or a card (the glass stands beside it).
+/// **Where the picker grows from** (`FinAction::AddToPlaylist`'s opener, which the item menu's commit or the
+/// Detail hero's control fills in): the drawn rect of the card or the hero control (bit-preserving, as every
+/// panel argument carries one), the page and the element that opener is (the page leaves it out of its pass;
+/// the opener lift draws it), and whether it is a Detail hero control (the glass grows out of it,
+/// `plx_ui::detail_layout::hero_host`) or a card (the glass stands beside it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct At {
     pub anchor: [u32; 4],
     pub host: EntryId,
     pub focus: Option<FocusKey<u32>>,
     pub hero: bool,
+}
+
+/// Where `ticket`'s edit stands, as a screen follows it: `None` while the server has not answered,
+/// `Some(true)` once it took the edit, `Some(false)` when it refused (or there is no backend to ask).
+fn settled(src: Source, ticket: EditTicket) -> Option<bool> {
+    match src.map_or(EditState::Failed, |p| p.edit_state(ticket)) {
+        EditState::Pending => None,
+        EditState::Done => Some(true),
+        EditState::Failed => Some(false),
+    }
+}
+
+/// The first focus key of a listed row (a playlist in the picker, an entry on the Edit page): clear of
+/// the fixed rows'.
+const LIST_KEY_BASE: u32 = 100;
+
+/// **A listed row's focus key, first seen first served**, so a re-read that reorders the list, or a
+/// move, moves no key.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Keys(Vec<String>);
+
+impl Keys {
+    fn note<'a>(&mut self, ids: impl Iterator<Item = &'a str>) {
+        for id in ids {
+            if !self.0.iter().any(|seen| seen == id) {
+                self.0.push(id.to_owned());
+            }
+        }
+    }
+    fn key_of(&self, id: &str) -> RowKey {
+        RowKey(LIST_KEY_BASE + self.0.iter().position(|seen| seen == id).unwrap_or(0) as u32)
+    }
 }
 
 /// *Add to Playlist*: the item (`rk`) and where the list grows from.
@@ -154,11 +188,7 @@ impl LogicalState for FinArg {
 
 /// **The registry's mount arm**: each screen with the backend's playlists.
 pub fn mount<H: PlaylistHost>(entry: EntryId, arg: &FinArg) -> Box<dyn Screen<H>> {
-    mount_with(entry, arg, plx_plex::plex::playlists())
-}
-
-/// [`mount`] over a given [`Source`] (a test's fake).
-pub fn mount_with<H: PlaylistHost>(entry: EntryId, arg: &FinArg, src: Source) -> Box<dyn Screen<H>> {
+    let src = plx_plex::plex::playlists();
     match arg {
         FinArg::AddTo(arg) => Box::new(picker::PickerScreen::new(entry, arg.clone(), src)),
         FinArg::Name(arg) => Box::new(name::NameScreen::new(entry, arg.clone(), src)),

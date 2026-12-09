@@ -18,7 +18,7 @@ use plx_machine::machine::{
 };
 use plx_machine::present::Provenance;
 use plx_os::i18n::msg;
-use plx_plex::plex::{EditState, EditTicket, PlaylistEdit};
+use plx_plex::plex::{EditTicket, PlaylistEdit};
 use plx_ui::a11y::{A11y, A11yPath, Role, Seg};
 use plx_ui::frame::Budget;
 use plx_ui::route_screen::{RouteGround, RouteLayout};
@@ -31,7 +31,7 @@ use plx_ui::text_field::{TextField, FIELD_H};
 use plx_ui::widgets::Button;
 use plx_ui::{theme, Env, Painter, Rect, View};
 
-use super::{FinArg, NameArg, PlaylistHost, Source, NAME_WORD};
+use super::{settled, FinArg, NameArg, PlaylistHost, Source, NAME_WORD};
 
 /// The name field and the button under it, in walk order.
 pub const FIELD: u32 = 1;
@@ -196,18 +196,13 @@ impl NameScreen {
 
     /// One frame's reading of the edit in flight.
     fn poll<H: PlaylistHost>(&mut self, fx: &mut Effects<'_, H>) {
-        let (Some(ticket), Some(src)) = (self.pending, self.src) else { return };
-        match src.edit_state(ticket) {
-            EditState::Pending => {}
-            EditState::Done => {
-                self.pending = None;
-                fx.push(Fx::Nav(NavOp::Pop));
-            }
-            EditState::Failed => {
-                self.pending = None;
-                self.said = Said::Failed;
-                fx.invalidate(Provenance::Input);
-            }
+        let Some(took) = self.pending.and_then(|ticket| settled(self.src, ticket)) else { return };
+        self.pending = None;
+        if took {
+            fx.push(Fx::Nav(NavOp::Pop));
+        } else {
+            self.said = Said::Failed;
+            fx.invalidate(Provenance::Input);
         }
     }
 

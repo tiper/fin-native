@@ -55,12 +55,10 @@ fn the_favourite_row_states_its_press_and_names_the_item() {
 fn the_favourite_actions_write_their_own_mark_on_their_item() {
     let add = Action::Fin(FinAction::Favorite("42".into()));
     let remove = Action::Fin(FinAction::Unfavorite("42".into()));
-    for (a, on) in [(&add, true), (&remove, false)] {
+    for a in [&add, &remove] {
         assert!(a.has_subject(), "{a:?} names what it acts on");
         assert_eq!(a.rk(), "42");
         assert_eq!(a.watch_write(), None, "{a:?} is no watch-state write");
-        let Action::Fin(fin) = a else { unreachable!() };
-        assert_eq!(fin.favorite_write(), Some(("42", on)));
     }
 }
 
@@ -103,7 +101,7 @@ fn the_favourite_rows_keep_their_keys_and_names_clear_of_upstreams() {
 fn fork_rows(kind: i32, marked: Option<bool>, playlists: bool) -> Vec<ItemRow> {
     let m = PmsMovie { rk: "42".into(), kind, ..Default::default() };
     let mut t = FormTable::<ItemRow, Action, MenuPage>::with_class(crate::registry::BAND, Class::Action);
-    t.set(Form::new().section(rows_with(FormSection::new(""), &m, marked, playlists)), None);
+    t.set(Form::new().section(playlist_row(favorite_row(FormSection::new(""), &m, marked), &m, playlists)), None);
     (0..t.table.n_rows() as usize).filter_map(|i| t.id_at(i).copied()).collect()
 }
 
@@ -131,7 +129,7 @@ fn add_to_playlist_follows_the_favourite_row_where_the_server_keeps_playlists() 
 #[test]
 fn a_playlist_card_menu_is_edit_playlist_alone() {
     let m = PmsMovie { rk: "77".into(), kind: plx_data::pms::KIND_COLLECTION, title: "Mix".into(), ..Default::default() };
-    let form = playlist_menu_with(&m, true).expect("a playlist card has its menu");
+    let form = edit_menu(&m);
     let mut t = FormTable::<ItemRow, Action, MenuPage>::with_class(crate::registry::BAND, Class::Action);
     t.set(form, None);
     assert_eq!(t.table.n_rows(), 1);
@@ -140,9 +138,9 @@ fn a_playlist_card_menu_is_edit_playlist_alone() {
         t.binding_at(0).map(|b| b.action.clone()),
         Some(Action::Fin(FinAction::EditPlaylist { rk: "77".into(), title: "Mix".into() }))
     );
-    assert!(playlist_menu_with(&m, false).is_none(), "another collection's card");
+    assert!(playlist_menu(&m).is_none(), "a collection no listing named a playlist (Plex: none is)");
     let unkeyed = PmsMovie { rk: String::new(), ..m };
-    assert!(playlist_menu_with(&unkeyed, true).is_none());
+    assert!(playlist_menu(&unkeyed).is_none());
     assert!(!is_playlist_card(&PmsMovie { rk: "77".into(), kind: 0, ..Default::default() }));
 }
 
@@ -163,7 +161,7 @@ fn the_commit_anchors_add_to_playlist_on_the_menus_card() {
         watchlist: None,
     };
     let act = anchored(Action::Fin(FinAction::AddToPlaylist { rk: "42".into(), at: None }), &arg);
-    let want = Opener { anchor: [1, 2, 3, 4], host: EntryId(5), focus: Some(FocusKey { entry: EntryId(5), elem: 9 }), hero: false };
+    let want = At { anchor: [1, 2, 3, 4], host: EntryId(5), focus: Some(FocusKey { entry: EntryId(5), elem: 9 }), hero: false };
     assert_eq!(act, Action::Fin(FinAction::AddToPlaylist { rk: "42".into(), at: Some(want) }));
     let fav = Action::Fin(FinAction::Favorite("42".into()));
     assert_eq!(anchored(fav.clone(), &arg), fav);
@@ -174,14 +172,13 @@ fn the_commit_anchors_add_to_playlist_on_the_menus_card() {
     assert_eq!(at.focus, Some(FocusKey { entry: EntryId(2), elem: 30 }));
 }
 
-/// The playlist actions name their item, write no favourite, and keep their recorded tags (19, 20).
+/// The playlist actions name their item and keep their recorded tags (19, 20).
 #[test]
-fn the_playlist_actions_keep_their_tags_and_write_no_favourite() {
+fn the_playlist_actions_keep_their_tags() {
     for (a, tag) in [
         (FinAction::AddToPlaylist { rk: "42".into(), at: None }, 19),
         (FinAction::EditPlaylist { rk: "42".into(), title: "Mix".into() }, 20),
     ] {
-        assert_eq!(a.favorite_write(), None);
         let a = Action::Fin(a);
         assert!(a.has_subject());
         let mut got = Canon::new();

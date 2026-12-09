@@ -283,6 +283,9 @@ pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
         // Its members are listed in the order the user gave them (`super::playlists`).
         super::playlists::note(&id);
         m.collection_sort = Some(PLAYLIST_ORDER);
+        // The row says it is a playlist (`plx_plex::plex::is_playlist_row`): a shelf keeps its card where
+        // it leaves other collections out. The Collection page counts an unknown subtype as "items".
+        m.subtype = "playlist".to_string();
     }
 
     if matches!(kind, "show" | "season") {

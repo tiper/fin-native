@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// A server whose answers the test sets, and which records every edit it is asked to perform.
@@ -12,8 +13,8 @@ struct Fake {
 }
 
 impl Server for Arc<Fake> {
-    fn user(&self) -> Option<String> {
-        self.user.lock().unwrap().clone()
+    fn user<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        f(self.user.lock().unwrap().as_deref().unwrap_or(""))
     }
     fn list(&self) -> Option<Vec<Playlist>> {
         *self.reads.lock().unwrap() += 1;
@@ -93,6 +94,7 @@ fn an_edit_is_followed_by_its_ticket_and_owes_the_lists_a_read() {
     settle(|| (store.edit_state(t) != EditState::Pending).then_some(()));
     assert_eq!(store.edit_state(t), EditState::Done);
     assert!(store.take_changed() && !store.take_changed(), "Home owes one refetch");
+    settle(|| matches!(store.list(), Read::Ready(rows) if rows.len() == 2).then_some(()));
     assert_eq!(ready(&store), ["a", "n"], "the list is read again");
     assert_eq!(f.edits.lock().unwrap().len(), 1);
 }
@@ -123,4 +125,25 @@ fn a_noted_playlist_is_known_and_an_item_shown_twice_is_added_once() {
     assert!(known("pl-known") && !known("pl-never"));
     let items: Vec<String> = ["a", "b", "a"].map(String::from).to_vec();
     assert_eq!(distinct(&items), ["a", "b"]);
+}
+
+#[test]
+fn an_edit_keeps_the_held_rows_shown_while_they_are_read_again() {
+    let (f, store) = fake(vec![vec![playlist("a")], vec![playlist("a"), playlist("n")]]);
+    assert_eq!(ready(&store), ["a"]);
+    let t = store.edit(PlaylistEdit::Rename { playlist: "a".into(), title: "B".into() });
+    settle(|| (store.edit_state(t) != EditState::Pending).then_some(()));
+    assert!(matches!(store.list(), Read::Ready(rows) if rows.len() == 1), "the held rows stay while the read runs");
+    settle(|| matches!(store.list(), Read::Ready(rows) if rows.len() == 2).then_some(()));
+    assert_eq!(*f.reads.lock().unwrap(), 2, "one read after the edit, not one per ask");
+}
+
+#[test]
+fn the_entries_of_many_playlists_are_bounded() {
+    let (_f, store) = fake(Vec::new());
+    for i in 0..KEPT_ENTRIES * 3 {
+        let _ = store.entries(&format!("p{i}"));
+    }
+    let st = store.state.lock().unwrap();
+    assert!(st.entries.len() <= KEPT_ENTRIES * 2);
 }

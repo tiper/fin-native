@@ -266,6 +266,8 @@ pub use crate::item_menu::has_actions as item_has_menu;
 pub use crate::item_menu::Action as ItemMenuAction;
 /// Re-exported so a screen's test host names its init through the registry.
 pub use crate::family::NoInit;
+/// FinNative: where the playlist picker grows from, for the item menu that commits it.
+pub use crate::playlists::At as PlaylistAt;
 /// **The Library header's names row as a picture** (the `sibling` gate admits only `crate::registry`):
 /// Settings > Library order draws it through the one assembly the real Library header runs, with the
 /// same controls, visit slot and name fit, so the preview folds where the header does.

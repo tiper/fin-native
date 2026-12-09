@@ -166,7 +166,11 @@ impl JfClient {
         }
         hubs.extend(recent);
         if let Some(c) = playlists {
-            hubs.push(translate::hub("home.jf.playlists", msg::browse_jf_playlists(), &translate::shelf_key("playlists"), c));
+            // "mixed", so the home projection keeps the shelf as it keeps any mixed hub; its rows say
+            // they are playlists themselves (`translate::metadata`).
+            let mut hub = translate::hub("home.jf.playlists", msg::browse_jf_playlists(), &translate::shelf_key("playlists"), c);
+            hub.kind = "mixed".to_string();
+            hubs.push(hub);
         }
         Some(translate::hubs(hubs))
     }

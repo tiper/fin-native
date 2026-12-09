@@ -2,6 +2,7 @@
 //! opening, an add from request to landing or refusal, and *New Playlist…*.
 
 use super::*;
+use plx_plex::plex::EditState;
 use crate::playlists::fake::{cx, drive, tick, Answer, Fake, Fixture, ENTRY};
 use crate::playlists::At as Opener;
 use plx_machine::machine::{Fx, NavOp, ScreenEvent};
@@ -24,12 +25,12 @@ fn picker(fake: &'static Fake) -> PickerScreen {
 
 /// The rows' ids in order (the separator has none).
 fn rows(s: &PickerScreen) -> Vec<PickId> {
-    let form = s.form();
+    let form = s.menu.form();
     (0..form.table.n_rows() as usize).filter_map(|i| form.id_at(i).cloned()).collect()
 }
 
 fn row_of<'a>(s: &'a PickerScreen, id: &PickId) -> &'a Row {
-    let form = s.form();
+    let form = s.menu.form();
     let i = form.index_of(id).expect("the row");
     form.table.sections.iter().flat_map(|sec| sec.rows.iter()).nth(i).expect("a row of the table")
 }
@@ -40,7 +41,7 @@ fn value_of(s: &PickerScreen, rk: &str) -> String {
 }
 
 fn key_of(s: &PickerScreen, id: &PickId) -> u32 {
-    let form = s.form();
+    let form = s.menu.form();
     form.key_at(form.index_of(id).expect("a row")).expect("a key").0
 }
 
@@ -61,7 +62,7 @@ fn the_rows_are_new_then_the_playlists_with_their_counts() {
     assert_eq!(rows(&s), vec![PickId::New, PickId::List("p1".into()), PickId::List("p2".into())]);
     assert_eq!(value_of(&s, "p1"), "3");
     assert_eq!(value_of(&s, "p2"), "12");
-    assert_eq!(s.form().selected_id(), Some(&PickId::New), "the picker opens on New Playlist…");
+    assert_eq!(s.menu.form().selected_id(), Some(&PickId::New), "the picker opens on New Playlist…");
 }
 
 #[test]
