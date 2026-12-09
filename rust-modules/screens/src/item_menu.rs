@@ -430,6 +430,9 @@ fn build_card(
     watchlist_guid: Option<&str>,
     face: Option<&watchlist::Face>,
 ) -> ItemForm {
+    if m.kind == plx_data::livetv::KIND_LIVE_CHANNEL {
+        return finnative::channel_form(m, plx_plex::plex::favorite_mark(&m.rk));
+    }
     let leaf = m.kind == 0 || m.kind == 3;
     let opens_details = from_deck && !deck_press.press_plays();
     let mut sec = FormSection::new(""); // no header: the card behind the panel IS the title

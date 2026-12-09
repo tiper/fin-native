@@ -2071,7 +2071,7 @@ impl Bridge<'_> {
         // ordinary card row, which is exactly what `MenuHost::Related` existed to say. Only a
         // content page's route: Home, Library and Search cards open their menus through their own
         // requests, which carry the `from_deck` / `from_home` bits this arm would drop.
-        if !matches!(e.arg, AppArg::Content(_)) { return None; }
+        if !matches!(e.arg, AppArg::Content(_) | AppArg::LiveTv) { return None; }
         let card = real.focused_card(&cx, ret.focus, Some(At::Drawn))?;
         let item = card.item.downcast_ref::<plx_data::pms::PmsMovie>().filter(|m| plx_screens::item_menu::has_actions(m))?;
         let mut arg = card_menu_arg(item, false, false, entry, ret.focus, card.rect);

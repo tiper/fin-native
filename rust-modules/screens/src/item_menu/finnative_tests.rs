@@ -97,3 +97,17 @@ fn the_favourite_rows_keep_their_keys_and_names_clear_of_upstreams() {
         }
     }
 }
+
+/// A Live TV channel's menu is its favourite row alone: no watch state, page or versions to offer.
+#[test]
+fn a_channel_menu_is_the_favourite_row_alone() {
+    let m = PmsMovie { rk: "livetv:jf:ab12".into(), kind: plx_data::livetv::KIND_LIVE_CHANNEL, ..Default::default() };
+    let rows = |marked| {
+        let mut t = FormTable::<ItemRow, Action, MenuPage>::with_class(crate::registry::BAND, Class::Action);
+        t.set(super::channel_form(&m, marked), None);
+        (0..t.table.n_rows() as usize).filter_map(|i| Some(t.binding_at(i)?.action.clone())).collect::<Vec<_>>()
+    };
+    assert_eq!(rows(Some(false)), [Action::Fin(FinAction::Favorite("livetv:jf:ab12".into()))]);
+    assert_eq!(rows(Some(true)), [Action::Fin(FinAction::Unfavorite("livetv:jf:ab12".into()))]);
+    assert!(rows(None).is_empty(), "a server that keeps no favourites offers none");
+}

@@ -1486,7 +1486,9 @@ fn the_live_lineup_narrows_to_favourite_channels() {
         {"Id":"c1","Name":"One","ChannelNumber":"1","UserData":{"IsFavorite":false}},
         {"Id":"c2","Name":"Two","ChannelNumber":"2","UserData":{"IsFavorite":true}}]}"#;
     let (c, fake) = signed_in(vec![("/LiveTv/Channels", 200, body)]);
+    assert_eq!(c.live_favourites_switch(), None, "no switch before a lineup has been read, and no read to offer one");
     assert_eq!(c.live_lineup().unwrap().len(), 2);
+    assert_eq!(c.live_favourites_switch(), Some(false));
     c.set_live_favourites_only(true);
     let only = c.live_lineup().unwrap();
     assert_eq!(only.iter().map(|ch| ch.id.as_str()).collect::<Vec<_>>(), ["c2"]);

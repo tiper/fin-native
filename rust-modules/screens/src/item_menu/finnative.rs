@@ -81,7 +81,7 @@ pub(super) fn favorite_row(
     m: &PmsMovie,
     marked: Option<bool>,
 ) -> FormSection<ItemRow, Action, MenuPage> {
-    match marked.filter(|_| matches!(m.kind, 0 | 1 | 3)) {
+    match marked.filter(|_| matches!(m.kind, 0 | 1 | 3 | plx_data::livetv::KIND_LIVE_CHANNEL)) {
         Some(true) => sec.item(
             ItemRow::Fin(FinRow::Unfavorite),
             RowKind::Button,
@@ -101,3 +101,9 @@ pub(super) fn favorite_row(
 #[cfg(test)]
 #[path = "finnative_tests.rs"]
 mod tests;
+
+/// A Live TV channel's menu: the favourite mark is its one row (a channel has no watch state, page or
+/// versions of its own).
+pub(super) fn channel_form(m: &PmsMovie, marked: Option<bool>) -> plx_ui::form::Form<ItemRow, Action, MenuPage> {
+    plx_ui::form::Form::new().section(favorite_row(FormSection::new(""), m, marked))
+}

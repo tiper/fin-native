@@ -59,6 +59,13 @@ impl JfClient {
         self.live.favourites_only.load(Ordering::Relaxed)
     }
 
+    /// The switch's state, once a lineup with channels has been read; `None` before, and for a server with none.
+    /// Reads nothing from the server, so the frame thread may ask it.
+    pub fn live_favourites_switch(&self) -> Option<bool> {
+        let read = self.live.channels.within(Duration::MAX);
+        read.is_some_and(|r| r.is_ok_and(|all| !all.is_empty())).then(|| self.live_favourites_only())
+    }
+
     /// The guide's programmes from the window `now` falls in to `until` (unix seconds) on every channel
     /// ([`livetv::programs_path`]). `None` when the server could not be asked.
     pub fn live_programs(&self, now: i64, until: i64) -> Option<Vec<BaseItemDto>> {
