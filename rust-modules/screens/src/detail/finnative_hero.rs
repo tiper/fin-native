@@ -87,12 +87,12 @@ pub fn action(set: HeroSet) -> Option<HeroCtl> {
     set.favorite.map(|on| HeroCtl::Fin(if on { FinCtl::Unfavorite } else { FinCtl::Favorite }))
 }
 
-/// **FinNative's actions, in their place in [`super::hero::actions`]**: right after the watch toggle, the
-/// favourite toggle ([`action`]) and then *Add to Playlist*. Both stand where the server keeps favourites
-/// (`HeroSet::favorite`): a Jellyfin server, which keeps playlists too, on a movie, show or episode. No new
-/// `HeroSet` field carries the second, so upstream's `HeroSet` literals stay as they are.
-pub fn actions(set: HeroSet) -> impl Iterator<Item = HeroCtl> {
-    action(set).into_iter().chain(set.favorite.map(|_| HeroCtl::Fin(FinCtl::AddToPlaylist)))
+/// *Add to Playlist*, the last of [`super::hero::actions`] (a new action goes at the end, so it is the
+/// first to move under …). It stands where the server keeps favourites (`HeroSet::favorite`): a Jellyfin
+/// server, which keeps playlists too, on a movie, show or episode. No new `HeroSet` field carries it, so
+/// upstream's `HeroSet` literals stay as they are.
+pub fn last_action(set: HeroSet) -> Option<HeroCtl> {
+    set.favorite.map(|_| HeroCtl::Fin(FinCtl::AddToPlaylist))
 }
 
 /// The page's `HeroSet::favorite`: a movie, show or episode, where the server keeps favourites.

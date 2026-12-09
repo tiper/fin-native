@@ -118,6 +118,8 @@ pub struct ItemsQuery<'a> {
     pub person_ids: Option<&'a str>,
     /// Items in this genre (a `/Genres` row's id).
     pub genre_ids: Option<&'a str>,
+    /// `Video`, `Audio`, ... comma-separated: a playlist's is what it holds.
+    pub media_types: Option<&'a str>,
     pub fields: Option<&'a str>,
 }
 
@@ -312,6 +314,9 @@ pub fn items(user_id: &str, q: &ItemsQuery<'_>) -> String {
     if let Some(v) = q.genre_ids {
         add("genreIds", v);
     }
+    if let Some(v) = q.media_types {
+        add("mediaTypes", v);
+    }
     add("fields", q.fields.unwrap_or(LIST_FIELDS));
     p.push_str(&format!("&startIndex={}&enableTotalRecordCount=true", q.start_index.max(0)));
     if q.count_only {
@@ -460,12 +465,14 @@ pub fn item_delete(item_id: &str) -> String {
     format!("/Items/{}", enc(item_id))
 }
 
-/// The user's playlists, by name, each with its entry count, from `start`; `limit` 0 is all.
+/// The user's video playlists, by name, each with its entry count, from `start`; `limit` 0 is all.
 pub fn playlists(user_id: &str, start: i64, limit: i64) -> String {
     items(
         user_id,
         &ItemsQuery {
             include_item_types: Some("Playlist"),
+            // the app plays no music, so a music playlist is not one of its
+            media_types: Some("Video"),
             recursive: true,
             sort_by: Some(SortBy::Title),
             start_index: start,

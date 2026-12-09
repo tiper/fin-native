@@ -93,8 +93,9 @@ fn every_set() -> impl Iterator<Item = hero::HeroSet> {
 }
 
 /// The toggle is one more action, right after the watch toggle, wearing the face its press would undo:
-/// the outlined heart while the item is not a favourite, the filled one once it is. Absent where the
-/// server keeps no favourites, and every other action keeps upstream's order around it.
+/// the outlined heart while the item is not a favourite, the filled one once it is; *Add to Playlist*
+/// comes last. Both are absent where the server keeps no favourites, and every other action keeps
+/// upstream's order around them.
 #[test]
 fn the_toggle_is_the_action_after_the_watch_toggle_in_the_face_of_its_state() {
     for set in every_set() {
@@ -108,7 +109,7 @@ fn the_toggle_is_the_action_after_the_watch_toggle_in_the_face_of_its_state() {
         let watch = without[..m].iter().position(|c| c.is_watch()).unwrap();
         let mut expected = without[..m].to_vec();
         expected.insert(watch + 1, if on { UNFAV } else { FAV });
-        expected.insert(watch + 2, ADD);
+        expected.push(ADD);
         assert_eq!(&with[..n], &expected[..], "{set:?}");
     }
 }

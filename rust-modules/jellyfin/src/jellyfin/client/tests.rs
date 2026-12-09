@@ -216,6 +216,8 @@ fn home_has_a_favorites_shelf_before_the_libraries() {
     assert_eq!(home.hub[2].kind, "mixed", "the shelf is kept as any mixed hub is");
     assert!(home.hub[0].more, "30 favourites: the shelf offers the rest");
     let log = fake.log.lock().unwrap();
+    let playlists = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.contains("includeItemTypes=Playlist")).expect("playlists asked for");
+    assert!(playlists.contains("mediaTypes=Video"), "music playlists are left out: {playlists}");
     let asked = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.starts_with("/Items?") && p.contains("filters=")).expect("favourites asked for");
     assert!(asked.contains("filters=IsFavorite"), "{asked}");
     assert!(asked.contains("includeItemTypes=Movie%2CSeries%2CEpisode") || asked.contains("includeItemTypes=Movie,Series,Episode"), "{asked}");
