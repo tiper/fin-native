@@ -178,7 +178,7 @@ Nothing. A release build compiles out the whole `/tmp` trigger surface, the remo
 
 ## Scope
 
-Movies and TV shows from the Jellyfin server you sign in to. No music, no photos, no live TV, no DVR, and playlists can't be opened yet.
+Movies and TV shows from the Jellyfin server you sign in to. No music, no photos, no live TV, no DVR.
 
 ## The bundled FFmpeg
 

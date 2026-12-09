@@ -24,6 +24,13 @@ pub const LIST_FIELDS: &str =
 pub const GRID_FIELDS: &str =
     "PrimaryImageAspectRatio,DateCreated,ChildCount,RecursiveItemCount,Genres,Width,Height,MediaStreams";
 
+/// The fields a playlist row asks for: its card and how many entries it holds.
+pub const PLAYLIST_FIELDS: &str = "PrimaryImageAspectRatio,DateCreated,ChildCount";
+
+/// The fields a playlist entry on the Edit page asks for: it draws a title line and nothing else, so
+/// no streams or genres are read.
+pub const ENTRY_FIELDS: &str = "PrimaryImageAspectRatio";
+
 /// The fields a season row asks for: a season has no genres and no streams of its own.
 pub const SEASON_FIELDS: &str = "PrimaryImageAspectRatio,DateCreated,ChildCount,RecursiveItemCount,Overview";
 
@@ -111,6 +118,8 @@ pub struct ItemsQuery<'a> {
     pub person_ids: Option<&'a str>,
     /// Items in this genre (a `/Genres` row's id).
     pub genre_ids: Option<&'a str>,
+    /// `Video`, `Audio`, ... comma-separated: a playlist's is what it holds.
+    pub media_types: Option<&'a str>,
     pub fields: Option<&'a str>,
 }
 
@@ -305,6 +314,9 @@ pub fn items(user_id: &str, q: &ItemsQuery<'_>) -> String {
     if let Some(v) = q.genre_ids {
         add("genreIds", v);
     }
+    if let Some(v) = q.media_types {
+        add("mediaTypes", v);
+    }
     add("fields", q.fields.unwrap_or(LIST_FIELDS));
     p.push_str(&format!("&startIndex={}&enableTotalRecordCount=true", q.start_index.max(0)));
     if q.count_only {
@@ -451,6 +463,62 @@ pub fn favorite_legacy(user_id: &str, item_id: &str) -> String {
 /// `DELETE` removes the item, its children and their files from the server.
 pub fn item_delete(item_id: &str) -> String {
     format!("/Items/{}", enc(item_id))
+}
+
+/// The user's video playlists, by name, each with its entry count, from `start`; `limit` 0 is all.
+pub fn playlists(user_id: &str, start: i64, limit: i64) -> String {
+    items(
+        user_id,
+        &ItemsQuery {
+            include_item_types: Some("Playlist"),
+            // the app plays no music, so a music playlist is not one of its
+            media_types: Some("Video"),
+            recursive: true,
+            sort_by: Some(SortBy::Title),
+            start_index: start,
+            limit,
+            fields: Some(PLAYLIST_FIELDS),
+            ..Default::default()
+        },
+    )
+}
+
+/// A playlist's entries in its order, each with its `PlaylistItemId` and `fields`, from `start`;
+/// `limit` 0 is all of them.
+pub fn playlist_items(user_id: &str, playlist_id: &str, fields: &str, start: i64, limit: i64) -> String {
+    let p = format!("/Playlists/{}/Items?userId={}&fields={}&startIndex={}", enc(playlist_id), enc(user_id), enc(fields), start.max(0));
+    if limit > 0 { format!("{p}&limit={limit}") } else { p }
+}
+
+/// `POST` appends `ids` (comma-separated item ids) to the playlist.
+pub fn playlist_add(user_id: &str, playlist_id: &str, ids: &str) -> String {
+    format!("/Playlists/{}/Items?ids={}&userId={}", enc(playlist_id), enc(ids), enc(user_id))
+}
+
+/// `DELETE` removes the entries `entry_ids` (`PlaylistItemId`s, comma-separated).
+pub fn playlist_remove(playlist_id: &str, entry_ids: &str) -> String {
+    format!("/Playlists/{}/Items?entryIds={}", enc(playlist_id), enc(entry_ids))
+}
+
+/// `POST` moves one entry (its `PlaylistItemId`) to position `to`.
+pub fn playlist_move(playlist_id: &str, entry_id: &str, to: usize) -> String {
+    format!("/Playlists/{}/Items/{}/Move/{to}", enc(playlist_id), enc(entry_id))
+}
+
+/// `POST`, body [`playlist_create_body`]: a new playlist. Answers its id.
+pub const PLAYLIST_CREATE: &str = "/Playlists";
+
+pub fn playlist_create_body(user_id: &str, name: &str, ids: &[&str]) -> String {
+    serde_json::json!({ "Name": name, "Ids": ids, "UserId": user_id }).to_string()
+}
+
+/// `POST`, body [`playlist_rename_body`]: change what the playlist is called.
+pub fn playlist_update(playlist_id: &str) -> String {
+    format!("/Playlists/{}", enc(playlist_id))
+}
+
+pub fn playlist_rename_body(name: &str) -> String {
+    serde_json::json!({ "Name": name }).to_string()
 }
 
 /// `POST` marks watched, `DELETE` marks unwatched.

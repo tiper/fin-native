@@ -60,6 +60,10 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
 - Deep links accept GUID keys, not only digits; the player window title is `FinNative`; the per-profile player settings are
   one more than upstream's ten (`audio_conversion`).
 - Settings > Playback lists Convert audio after Direct play (`settings_nav_structure_tests.rs`).
+- The item menu (`screens/src/item_menu.rs`) does not refuse a playlist card: `has_actions` admits it
+  (`finnative::is_playlist_card`) and `build_card` answers its Edit Playlist menu first, so a hold opens that
+  menu, not the Collection page; Home's shelves carry playlist cards (`plx_plex::plex::is_playlist_row` in
+  `data/src/pms.rs`'s `shelf_card`).
 - Composite rating keys (`plex/src/plex/artwork.rs`) accept lowercase hexadecimal, since a Jellyfin id is a GUID.
 - The server-unreachable text reads "Can't reach your server" (overlay), not "your Plex server".
 - Search arrival raises the keyboard (`search_owned_tests.rs`), so its first probe reads `editing=1`.

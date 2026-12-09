@@ -2357,7 +2357,7 @@ fn project(
 /// the row for want of a title made an untitled season vanish from "Recently Added Seasons" and
 /// reappear the moment it was titled.
 pub(crate) fn shelf_card(it: &plx_plex::plex::Metadata, sid: ServerId) -> Option<PmsMovie> {
-    if !listable(&it.kind) { return None; }
+    if !listable(&it.kind) && !plx_plex::plex::is_playlist_row(it) { return None; }
     let m = parse_item(it, sid);
     (!m.thumb.is_empty()).then_some(m)
 }

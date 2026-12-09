@@ -318,6 +318,7 @@ pub fn actions(set: HeroSet) -> ([HeroCtl; MAX_ACTIONS], usize) {
     push(HeroCtl::Restart, set.restart);
     push(HeroCtl::Version, set.version);
     push(HeroCtl::AudioSubtitles, set.tracks);
+    if let Some(c) = super::finnative_hero::last_action(set) { push(c, true); }
     (v, n)
 }
 

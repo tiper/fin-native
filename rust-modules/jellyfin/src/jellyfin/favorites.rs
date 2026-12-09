@@ -88,18 +88,19 @@ pub fn heard(user: &str, rating_key: &str, favourite: bool) -> bool {
     true
 }
 
-/// Home's rows are out of date for a reason the server just named and the viewer should see at
-/// once: a favourite made elsewhere ([`heard`]), or this user's Home settings edited
-/// (`UserUpdated`: the order of the libraries, the ones left out of Recently Added, whether
-/// played items show there). The app re-reads Home as it does after a favourite of its own.
+/// Home's rows are out of date for a reason the viewer should see at once: a favourite made
+/// elsewhere ([`heard`]), a playlist edit the server took (the Playlists shelf), or this user's Home
+/// settings edited (`UserUpdated`: the order of the libraries, the ones left out of Recently Added,
+/// whether played items show there). The app re-reads Home as it does after a favourite of its own.
 pub fn owe_home() {
     LANDED.store(true, Ordering::Release);
     plx_machine::present::wake_from_worker();
 }
 
-/// Has a favourite write landed since the last call? FRAME THREAD: the app refetches Home's hubs
-/// when it has, which is what puts the item on (or takes it off) the Favorites shelf; a mark is
-/// in no listing the app already holds, so nothing short of the server's own answer can.
+/// Has a favourite write (or any other [`owe_home`]) landed since the last call? FRAME THREAD: the app
+/// refetches Home's hubs when it has, which is what puts the item on (or takes it off) the Favorites
+/// shelf; a mark is in no listing the app already holds, so nothing short of the server's own answer
+/// can.
 pub fn take_landed() -> bool {
     LANDED.swap(false, Ordering::AcqRel)
 }

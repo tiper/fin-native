@@ -251,9 +251,16 @@ pub trait Backend: Send + Sync {
     /// Make `rating_key` a favourite, or not: the mark flips at once, the server is told off the
     /// frame thread, and a refusal flips it back.
     fn set_favorite_mark(&self, rating_key: &str, favourite: bool) {}
-    /// Has a favourite write landed since the last call? FRAME THREAD.
+    /// Has a favourite or playlist write (or anything else that leaves Home out of date) landed since
+    /// the last call? FRAME THREAD.
     fn take_favorite_landed(&self) -> bool {
         false
+    }
+
+    // ---- playlists ([`crate::plex::playlists`]) ----
+    /// The signed-in user's playlists; `None` for a server whose playlists the app does not edit.
+    fn playlists(&self) -> Option<&'static dyn crate::plex::Playlists> {
+        None
     }
 
     // ---- media deletion ([`crate::plex::DeleteResult`]) ----

@@ -4916,7 +4916,7 @@ pub(crate) fn open_failed_versions(ps: &plx_media::route::PlaybackSession, meta:
 /// PARKED for this frame's commit (a surface mounts at the commit, once a frame, so two requests in one frame cannot
 /// see each other in the tree). A later request for a parked surface is folded into it ([`AppArg::absorb`]: number
 /// entry's later keys), not presented again.
-fn present_once(d: &mut Dispatcher<AppHost>, arg: AppArg, style: Style) {
+pub(crate) fn present_once(d: &mut Dispatcher<AppHost>, arg: AppArg, style: Style) {
     let id = plx_ui::screen::ScreenArg::id(&arg);
     if surface_up(d, move |up| plx_ui::screen::ScreenArg::id(up) == id) {
         return;

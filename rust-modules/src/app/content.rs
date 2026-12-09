@@ -109,7 +109,8 @@ pub(crate) fn execute_resource_command(
             let Some(entry) = app.pages.nav.entry_of_instance(instance) else { return AppCommandOutcome::RetiredSender };
             let closing_menu = app.pages.nav.modals.surfaces.iter().any(|surface|
                 surface.entry.id == entry && surface.phase == plx_ui::containers::modal::Phase::Closing);
-            if app.pages.nav.input_owner() != Some(InputOwner::Entry(entry)) && !closing_menu {
+            // `holds_input`: the page a closing hero … menu handed a row to (`AppMsg::HeroCtl`)
+            if app.pages.nav.input_owner() != Some(InputOwner::Entry(entry)) && !closing_menu && !holds_input(app.pages, entry) {
                 return AppCommandOutcome::Refused;
             }
             if matches!(
