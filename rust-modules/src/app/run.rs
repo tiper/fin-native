@@ -435,7 +435,8 @@ fn clock_and_press(app: &mut App, fr: &mut Frame) {
             app.reread.resume();
         }
     }
-    app.runtime.bridge(&mut app.bridge).watch_party_pump(fr.now);
+    let in_player = super::bridge::player(&app.pages).is_some();
+    app.runtime.bridge(&mut app.bridge).watch_party_pump(fr.now, &mut app.player.session, &mut app.adapters.player, in_player);
     if app.boot_initial.is_some() && app.prev == 0 {
         plx_base::eventlog::log(&format!("bootstrap: first-loop tree={:016x} now={}", app.pages.state_hash(), fr.now));
     }
@@ -1338,6 +1339,7 @@ unsafe fn host_background(app: &mut App, fr: &mut Frame, edge: Lifecycle, playin
     // launch's. The second edge (`DID`) finds an empty visit and emits nothing; the return to
     // the foreground starts a fresh visit of the same screen.
     end_route_visit(app, false);
+    app.runtime.bridge(&mut app.bridge).watch_party_background(clock::now());
     app.instr.set_suspended(true);
     log(&format!(
         "LIFECYCLE: background (playing={})",
@@ -1483,6 +1485,9 @@ unsafe fn host_foreground(app: &mut App, edge: Lifecycle, playing: bool,
         app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
         // A decoder-release park is claimed by this edge like any other park.
         app.decoder_parked = false;
+        if let Some(resume_ns) = app.runtime.bridge(&mut app.bridge).watch_party_foreground(clock::now()) {
+            let _ = app.player.lifecycle.step(&ForegroundEvent::Rejoin { resume_ns }, &mut Vec::new());
+        }
         let activation = did_foreground_with_link(app);
         if matches!(activation, ForegroundActivation::Launched) {
             finish_foreground_launch(app);
@@ -1763,6 +1768,9 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
         // `a_mounted_player_page_owns_input_so_the_ladder_never_sees_ok`), so `tree_owns_key`
         // above took the key; the row's press is the engine's, `PlayerScreen::row_pressed`.
         // The arm stays, empty, so OK keeps its place in front of the arms below.
+    } else if matches!(key, Key::Pause | Key::Play | Key::PlayPause)
+        && super::playback::room_takes_transport(app, match key { Key::Play => Some(true), Key::Pause => Some(false), _ => None })
+    {
     } else if matches!(key, Key::Pause) {
         key_pause(&mut app.player.session, &mut app.adapters.player, app.last_input, &mut app.pages);
     } else if matches!(key, Key::Play) {
@@ -3434,6 +3442,7 @@ pub(super) fn request_local_erasure(rec: &mut super::recorder::Recplay,
     }
     let failed = super::finish_recording(rec, bridge.landgate());
     bridge.recording_retired_for_erasure(failed);
+    bridge.watch_party_leave(clock::now());
     delete_all_local_data_and_sign_out(pages);
     true
 }
@@ -3517,6 +3526,7 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
             // whole of mounting the owned screen it lands on — see
             // `enter_profiles_from_onboard`'s doc.
             plx_screens::registry::LoopReq::AccountChangeProfile => {
+                bridge.watch_party_leave(clock::now());
                 resources.theme_music.stop_immediate();
                 super::bridge::execute_session_command(pages,
                     plx_session::auth::SessionCmd::StartSwitch(plx_session::auth::Picker::ChangeProfile));
@@ -3526,11 +3536,13 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
                 super::bridge::switch_profile(pages);
             }
             plx_screens::registry::LoopReq::AccountSignIn => {
+                bridge.watch_party_leave(clock::now());
                 resources.theme_music.stop_immediate();
                 super::bridge::execute_session_command(pages, plx_session::auth::SessionCmd::StartLogin);
                 super::bridge::nav_root(pages, AppArg::Login);
             }
             plx_screens::registry::LoopReq::AccountSignOut => {
+                bridge.watch_party_leave(clock::now());
                 resources.theme_music.stop_immediate();
                 super::finnative::sign_out(pages);
             }
@@ -5032,6 +5044,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 content_boot: Default::default(),
                 play_tried: Default::default(),
                 play_await: Default::default(),
+                play_resume_ns: None,
                 menu_tried: Default::default(),
                 menupick_tried: Default::default(),
                 menupick_target: Default::default(),
@@ -9413,6 +9426,9 @@ pub(in crate::app) mod lifecycle_regression_tests {
 
     include!("run_uri_boot_tests.rs");
     include!("run_livetv_tests.rs");
+    mod watch_party_player_rig {
+        include!("watch_party_player_rig_tests.rs");
+    }
 
     // ---- track memory: what the viewer picked on one episode is what the next episode plays -----
 

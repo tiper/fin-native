@@ -79,9 +79,10 @@ pub(crate) fn plex_companion() -> bool {
     !plx_plex::plex::alt_installed()
 }
 
-/// A favourite the server just took or dropped (`run.rs`'s `playback_tick`): Home's Favorites
-/// shelf is the server's listing, so it is re-read rather than edited, and so is the Live TV lineup
-/// while it is narrowed to the favourite channels (`plx_plex::plex::take_favorite_landed`).
+/// A favourite or a playlist edit the server just took (`run.rs`'s `playback_tick`): Home's
+/// Favorites and Playlists shelves are the server's listings, so they are re-read rather than edited, and
+/// so is the Live TV lineup while it is narrowed to the favourite channels
+/// (`plx_plex::plex::take_favorite_landed`).
 pub(crate) fn refetch_after_favourite(app: &mut super::App) {
     if plx_plex::plex::take_favorite_landed() {
         super::bridge::execute_endpoint_outcomes(
@@ -91,7 +92,32 @@ pub(crate) fn refetch_after_favourite(app: &mut super::App) {
         if plx_plex::plex::live_favourites_only() == Some(true) {
             app.runtime.bridge(&mut app.bridge).livetv_run(plx_data::livetv::LiveTvCmd::Reset);
         }
-        plx_base::eventlog::log("home: hubs refresh queued after a favourite changed");
+        plx_base::eventlog::log("home: hubs refresh queued after a favourite or playlist changed");
+    }
+}
+
+/// **FinNative's item-menu actions** (`input.rs`'s `apply_item_action`, its one `Action::Fin` arm): the
+/// favourite write, the playlists' picker (presented as a compact surface over the page, once) and the
+/// *Edit Playlist* page (pushed).
+pub(crate) fn item_action(fin: plx_screens::item_menu::finnative::FinAction, pages: &mut Dispatcher<AppHost>) {
+    use plx_screens::item_menu::finnative::FinAction;
+    use plx_screens::playlists::{EditArg, FinArg, PickerArg};
+    match fin {
+        FinAction::Favorite(rk) => plx_plex::plex::set_favorite_mark(&rk, true),
+        FinAction::Unfavorite(rk) => plx_plex::plex::set_favorite_mark(&rk, false),
+        // a second press while the first picker is opening would stack two: it is presented once
+        FinAction::AddToPlaylist { rk, at: Some(at) } => super::bridge::present_once(
+            pages,
+            AppArg::Fin(FinArg::AddTo(PickerArg { rk, at })),
+            plx_ui::containers::modal::Style::Compact,
+        ),
+        // a row that was never committed through its menu has nothing to grow out of
+        FinAction::AddToPlaylist { at: None, .. } => {
+            plx_base::eventlog::log("playlists: Add to Playlist with no opener — not opened");
+        }
+        FinAction::EditPlaylist { rk, title } => {
+            super::bridge::nav_push(pages, AppArg::Fin(FinArg::Edit(EditArg { playlist: rk, title })));
+        }
     }
 }
 

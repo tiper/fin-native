@@ -492,9 +492,20 @@ Discover guid to a server's own ratingKey; `docs/watchlist.md`.)
   `guid` is listed; a guid the server does not hold is silently absent, there is no error row.
   Repeated `guid=a&guid=b` keeps only the last. The separator is a literal `,`; each guid is
   percent-encoded on its own first.
-- **Only the primary `plex://` guid matches.** `plex://movie/<24 hex>` and `plex://show/<24 hex>`.
-  `imdb://`, `tmdb://` and `tvdb://` (which the items carry in `Guid[]` with `includeGuids=1`) answer
-  size 0, so a title with no `plex://` guid cannot be looked up this way.
+- **Only the primary guid matches, by prefix.** `plex://movie/<24 hex>` and `plex://show/<24 hex>` match,
+  and so does a legacy agent's own guid (`com.plexapp.agents.thetvdb://<id>?lang=it`), even cut short:
+  measured 2026-12-04 on PMS 1.43.6, `…thetvdb://<id>` without `?lang=` and the same ID less its last digit
+  both answered the show. A lookup by a legacy prefix therefore ends it in `?` (`…thetvdb://<id>?` matched the
+  one show and the shorter ID nothing), and checks every row by ID. `imdb://`, `tmdb://` and `tvdb://` (which
+  the items carry in `Guid[]` with `includeGuids=1`) answer size 0.
+- **`Guid[]` on lookup rows.** With `includeGuids=1`, `/library/all?type=N&guid=…` rows carry `Guid[]` and
+  `Media[]`, except a legacy agent's, which carry no `Guid[]`, and `/hubs/search` rows carry `Guid[]` in the
+  movie, show and episode hubs (measured 2026-12-04, PMS 1.43.6). A legacy agent's show answers `Guid[]` on
+  `/library/metadata/{rk}?includeGuids=1`; its episodes do not, and their guid names the show
+  (`…thetvdb://<show>/<season>/<episode>?lang=it`).
+- **One episode of one show.** `/library/all?type=4&show.id=<show rk>&season.index=S&episode.index=E` answers
+  that episode alone, with `Guid[]` and `Media[]` under `includeGuids=1` (measured the same day). The Watch
+  Party resolver finds an episode on each copy of its show this way.
 - **An episode's `grandparentGuid` is the show's catalog id.** Measured 2026-10-21 on the local PMS: it
   is `plex://show/<24 hex>` even for an episode whose own `guid` is `local://N`, and it is the global
   agent id, the same on every server using the Plex agent. Continue Watching groups on it

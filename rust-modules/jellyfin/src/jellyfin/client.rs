@@ -621,6 +621,7 @@ mod browse;
 mod items;
 mod livetv;
 mod playback;
+mod playlists;
 mod signin;
 mod theme;
 

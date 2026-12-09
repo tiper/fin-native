@@ -39,6 +39,33 @@ impl<K: Hash + Eq, V> Bounded<K, V> {
         self.recent.get(key).or_else(|| self.older.get(key))
     }
 
+    pub fn get_mut<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+    {
+        match self.recent.get_mut(key) {
+            Some(held) => Some(held),
+            None => self.older.get_mut(key),
+        }
+    }
+
+    /// `key`'s value, made recent, or `make()`'s, inserted. The key is copied only when it is not held
+    /// in the recent half (a value found in the older half moves with its own key).
+    pub fn get_or_insert_with<Q>(&mut self, key: &Q, make: impl FnOnce() -> V) -> &mut V
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ToOwned<Owned = K> + ?Sized,
+    {
+        if !self.recent.contains_key(key) {
+            let (key, value) = self.older.remove_entry(key).unwrap_or_else(|| (key.to_owned(), make()));
+            if self.recent.len() >= self.keep {
+                self.older = std::mem::take(&mut self.recent);
+            }
+            return self.recent.entry(key).or_insert(value);
+        }
+        self.recent.get_mut(key).expect("held in the recent half, as just checked")
+    }
+
     /// Set `key` to `value` only while it still holds `expected`; whether it did.
     pub fn replace_if(&mut self, key: &K, expected: &V, value: V) -> bool
     where

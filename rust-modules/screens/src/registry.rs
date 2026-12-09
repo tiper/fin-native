@@ -266,6 +266,8 @@ pub use crate::item_menu::has_actions as item_has_menu;
 pub use crate::item_menu::Action as ItemMenuAction;
 /// Re-exported so a screen's test host names its init through the registry.
 pub use crate::family::NoInit;
+/// FinNative: where the playlist picker grows from, for the item menu that commits it.
+pub use crate::playlists::At as PlaylistAt;
 /// **The Library header's names row as a picture** (the `sibling` gate admits only `crate::registry`):
 /// Settings > Library order draws it through the one assembly the real Library header runs, with the
 /// same controls, visit slot and name fit, so the preview folds where the header does.
@@ -2568,6 +2570,8 @@ pub enum AppArg {
     /// The first-run consent question, rooted at this stage byte (0 for every real opening;
     /// `screens::consent`'s `STAGE_PRODUCT` for `/tmp/plxnative-consent=product`).
     FirstRunConsent(u8),
+    /// FinNative's own screens (`screens::playlists`), every one behind this variant.
+    Fin(crate::playlists::FinArg),
 }
 
 /// Data-only frame probe policy. A new ordinary screen selects `Generic` here; it does not
@@ -2604,6 +2608,7 @@ impl AppArg {
             | Self::AccountMenu | Self::WatchlistMenu(_) | Self::ItemMenu(_)
             | Self::PlayerOverlay(_) | Self::AltSources(_) | Self::VersionsPanel(_)
             | Self::PreplayPanel(_) | Self::ChannelEntry(_) | Self::LiveTvFilter(_) | Self::TracksPanel(_) | Self::AboutPanel | Self::PersonBio | Self::CollectionAbout => ("", Surface),
+            Self::Fin(arg) => arg.probe(),
         };
         RouteProbe { word, kind }
     }
@@ -2708,6 +2713,7 @@ impl LogicalState for AppArg {
             Self::Content(arg) => { c.u32(1); arg.write(c); }
             Self::Settings(page) => { c.u32(2); page.write(c); }
             Self::FirstRunConsent(stage) => { c.u32(3).u8(*stage); }
+            Self::Fin(arg) => { c.u32(crate::playlists::CANON_TAG); arg.write(c); }
         }
     }
     fn probe(&self, out: &mut String) { out.push_str("app_arg"); }
@@ -2744,6 +2750,7 @@ impl plx_ui::screen::ScreenArg for AppArg {
             | AppArg::TracksPanel(_)
             | AppArg::AboutPanel
             | AppArg::PersonBio
+            | AppArg::Fin(_)
             | AppArg::CollectionAbout => Chrome::None,
         }
     }
@@ -2792,6 +2799,7 @@ impl plx_ui::screen::ScreenArg for AppArg {
             // consent question, whichever page each happens to have been rooted at.
             AppArg::Settings(_) => 12,
             AppArg::FirstRunConsent(_) => 13,
+            AppArg::Fin(arg) => arg.screen_id(),
             AppArg::Content(ContentArg::Detail { .. }) => page_id::DETAIL.0,
             AppArg::Content(ContentArg::Person { .. }) => page_id::PERSON.0,
             AppArg::Content(ContentArg::Filmography { .. }) => 14,
@@ -3075,6 +3083,7 @@ where
                 Family::FirstRunConsent,
                 SettingsPage::ConsentStage(*stage),
             )),
+            AppArg::Fin(arg) => crate::playlists::mount(entry, arg),
         }
     }
 }
@@ -3189,6 +3198,7 @@ pub fn every_surface_arg() -> Vec<AppArg> {
             | AppArg::CollectionAbout
             | AppArg::PlayerOverlay(_)
             | AppArg::Settings(_)
+            | AppArg::Fin(_)
             | AppArg::FirstRunConsent(_) => {}
             // The eight PAGE variants. Named rather than swept into a `_`, so the exhaustiveness
             // above is real and a new SURFACE variant cannot land in a catch-all.
@@ -3945,13 +3955,14 @@ mod a11y_coverage_tests {
                 SettingsPage::HudPreview(_) => Covered("Settings::HudPreview", crate::hud_settings::tests::hud_preview_conforms),
             },
             AppArg::FirstRunConsent(_) => Covered("FirstRunConsent", crate::settings::root_navigation_tests::first_run_consent_conforms),
+            AppArg::Fin(arg) => { let (name, run) = crate::playlists::conformance(arg); Covered(name, run) }
         }
     }
 
     /// How many leaf arms the table has: the length of the census `every_arm()` builds, one entry per leaf arm of
     /// [`coverage`]. A new arm fails [`coverage`] to compile, and then this to pass until the census
     /// below holds it too.
-    const ARMS: usize = 54;
+    const ARMS: usize = 54 + 3;
 
     /// **A value of every leaf arm** the table names: the registry's own page and surface censuses, plus
     /// the arms those leave out (Filmography and every Settings page).
@@ -3992,6 +4003,7 @@ mod a11y_coverage_tests {
             .map(AppArg::Settings),
         );
         arms.push(AppArg::FirstRunConsent(0));
+        arms.extend(crate::playlists::every_arg().into_iter().map(AppArg::Fin));
         arms
     }
 

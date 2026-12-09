@@ -3848,12 +3848,47 @@ impl Bridge<'_> {
         }
     }
 
-    pub(crate) fn watch_party_pump(&mut self, now: u32) {
+    pub(crate) fn watch_party_pump(
+        &mut self,
+        now: u32,
+        session: &mut plx_media::route::PlaybackSession,
+        adapter: &mut plx_media::player::adapter::PlayerAdapter,
+        in_player: bool,
+    ) {
         #[cfg(feature = "devtriggers")]
         crate::dev::watch_party_trigger(self.watch_party, now);
-        self.watch_party.pump(now);
+        self.watch_party.pump_with(now, &mut super::watch_party_player::LivePlayer { session, adapter, in_player });
         #[cfg(feature = "devtriggers")]
         crate::dev::watch_party_log(self.watch_party);
+    }
+
+    pub(crate) fn watch_party_background(&mut self, now: u32) {
+        self.watch_party.background(now);
+    }
+
+    pub(crate) fn watch_party_foreground(&mut self, now: u32) -> Option<i64> {
+        self.watch_party.foreground(now)
+    }
+
+    #[cfg(feature = "devtriggers")]
+    pub(crate) fn watch_party_take_watch(&mut self, now: u32) -> Option<(String, String, Option<i64>)> {
+        self.watch_party.take_watch(now)
+    }
+
+    pub(crate) fn watch_party_leave(&mut self, now: u32) {
+        self.watch_party.leave(now);
+    }
+
+    pub(crate) fn watch_party_seat(&self) -> super::watch_party::Seat {
+        self.watch_party.seat()
+    }
+
+    pub(crate) fn watch_party_takes_presses(&self) -> bool {
+        self.watch_party.takes_presses()
+    }
+
+    pub(crate) fn watch_party_route(&mut self, now: u32, press: super::watch_party::Press) -> bool {
+        self.watch_party.route(now, press)
     }
 
     pub(crate) fn watch_party_leave_for_exit(&mut self) {
@@ -4881,7 +4916,7 @@ pub(crate) fn open_failed_versions(ps: &plx_media::route::PlaybackSession, meta:
 /// PARKED for this frame's commit (a surface mounts at the commit, once a frame, so two requests in one frame cannot
 /// see each other in the tree). A later request for a parked surface is folded into it ([`AppArg::absorb`]: number
 /// entry's later keys), not presented again.
-fn present_once(d: &mut Dispatcher<AppHost>, arg: AppArg, style: Style) {
+pub(crate) fn present_once(d: &mut Dispatcher<AppHost>, arg: AppArg, style: Style) {
     let id = plx_ui::screen::ScreenArg::id(&arg);
     if surface_up(d, move |up| plx_ui::screen::ScreenArg::id(up) == id) {
         return;

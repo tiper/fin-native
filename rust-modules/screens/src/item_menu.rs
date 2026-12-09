@@ -273,7 +273,7 @@ pub const SHAPE: &str =
 /// Is `m` an item the menu has anything to offer? A leaf or a show/season — i.e. everything the
 /// home shelves carry. Kept as a predicate so the caller can decline to present an empty panel.
 pub fn has_actions(m: &PmsMovie) -> bool {
-    m.kind != plx_data::pms::KIND_COLLECTION && !m.rk.is_empty()
+    (m.kind != plx_data::pms::KIND_COLLECTION || finnative::is_playlist_card(m)) && !m.rk.is_empty()
 }
 
 /// A menu row's identity: which of the seven rows it is. Hand-assigned keys, never a position —
@@ -433,6 +433,7 @@ fn build_card(
     if m.kind == plx_data::livetv::KIND_LIVE_CHANNEL {
         return finnative::channel_form(m, plx_plex::plex::favorite_mark(&m.rk));
     }
+    if let Some(form) = finnative::playlist_menu(m) { return form; }
     let leaf = m.kind == 0 || m.kind == 3;
     let opens_details = from_deck && !deck_press.press_plays();
     let mut sec = FormSection::new(""); // no header: the card behind the panel IS the title
@@ -511,7 +512,7 @@ fn build_card(
         &m.title,
     );
 
-    sec = finnative::favorite_row(sec, m, plx_plex::plex::favorite_mark(&m.rk));
+    sec = finnative::rows(sec, m);
 
     // ---- and, only on a Continue Watching card, the row that takes it off the deck ----
     // Gated on the SHELF, not on the item: the action is meaningless anywhere else (nothing to
@@ -1140,6 +1141,7 @@ impl ItemMenuScreen {
         // Every arm of the dispatch turns an rk into a blocking fetch, a scrobble or a play; an
         // empty one would fetch nothing and land on a blank page. `build` already refuses to offer
         // such a row — this is the belt to that braces, since the rows are data-driven off hub rows.
+        let act = finnative::anchored(act, &self.arg);
         self.dismiss(fx);
         if act.has_subject() {
             fx.push(Fx::App(AppFx::ItemMenu(ItemMenuReq {

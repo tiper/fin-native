@@ -1,5 +1,8 @@
 use plx_net::net::{self, Tls};
 use plx_net::ws::{self, Dial, End, Event, Outbox};
+use crate::app::watch_party_media::{self as copies, Resolution};
+use crate::app::watch_party_player::PlayingFile;
+use plx_owp::json::Json;
 use plx_owp::party::NetEvent;
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -16,6 +19,9 @@ pub(crate) const RELAY_SILENCE: Duration = Duration::from_secs(60);
 pub(crate) enum Arrival {
     Net { key: Key, event: NetEvent },
     Got { key: Key, body: Option<String> },
+    Resolved { key: Key, resolution: Resolution },
+    Probed { key: Key, duration_ms: Option<i64> },
+    Described { key: Key, described: Option<(Json, String)> },
 }
 
 pub(crate) fn ending(end: &End, opened: bool) -> Option<NetEvent> {
@@ -43,16 +49,19 @@ struct Conn {
     cancel: Arc<AtomicBool>,
 }
 
+type Shelf = std::sync::Arc<dyn copies::Library + Send + Sync>;
+
 struct Live {
     sender: Sender<Arrival>,
     receiver: Receiver<Arrival>,
     conns: BTreeMap<Key, Conn>,
+    shelf: Option<Shelf>,
 }
 
 impl Live {
     fn new() -> Live {
         let (sender, receiver) = mpsc::channel();
-        Live { sender, receiver, conns: BTreeMap::new() }
+        Live { sender, receiver, conns: BTreeMap::new(), shelf: None }
     }
 
     fn open(&mut self, key: Key, url: String) {
@@ -121,6 +130,54 @@ impl Live {
         }
     }
 
+    fn library(&self) -> Shelf {
+        self.shelf.clone().unwrap_or_else(|| std::sync::Arc::new(copies::Servers::now()))
+    }
+
+    fn resolve(&mut self, key: Key, media: Json) {
+        let servers = self.library();
+        let sender = self.sender.clone();
+        let started = plx_base::task::spawn_off_frame("watch-party-resolve", move |_off| {
+            let resolution = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| copies::resolve(&media, &*servers)))
+                .unwrap_or_else(|_| Resolution::failed("the resolver failed"));
+            let _ = sender.send(Arrival::Resolved { key, resolution });
+            plx_machine::present::wake_from_worker();
+        });
+        if !started {
+            let _ = self.sender.send(Arrival::Resolved { key, resolution: Resolution::failed("the resolver could not start") });
+        }
+    }
+
+    fn probe(&mut self, key: Key, candidate: String) {
+        let servers = self.library();
+        let sender = self.sender.clone();
+        let started = plx_base::task::spawn_off_frame("watch-party-probe", move |_off| {
+            let duration_ms =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| copies::probe(&candidate, &*servers))).unwrap_or(None);
+            let _ = sender.send(Arrival::Probed { key, duration_ms });
+            plx_machine::present::wake_from_worker();
+        });
+        if !started {
+            let _ = self.sender.send(Arrival::Probed { key, duration_ms: None });
+        }
+    }
+
+    fn describe(&mut self, key: Key, file: PlayingFile, duration_ms: Option<i64>) {
+        let servers = self.library();
+        let sender = self.sender.clone();
+        let started = plx_base::task::spawn_off_frame("watch-party-describe", move |_off| {
+            let described = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                copies::describe_playing(&file.machine, &file.rating_key, file.part_id, duration_ms, &*servers)
+            }))
+            .unwrap_or(None);
+            let _ = sender.send(Arrival::Described { key, described });
+            plx_machine::present::wake_from_worker();
+        });
+        if !started {
+            let _ = self.sender.send(Arrival::Described { key, described: None });
+        }
+    }
+
     fn poll(&mut self) -> Option<Arrival> {
         let arrival = match self.receiver.try_recv() {
             Ok(arrival) => arrival,
@@ -146,6 +203,9 @@ pub(crate) struct Fixture {
     pub sent: Vec<(Key, String)>,
     pub closed: Vec<(Key, u16)>,
     pub fetched: Vec<(Key, String)>,
+    pub resolves: Vec<(Key, Json)>,
+    pub probes: Vec<(Key, String)>,
+    pub describes: Vec<(Key, PlayingFile)>,
     pub draws: std::collections::VecDeque<f64>,
     pub drawn: usize,
     pub arrivals: std::collections::VecDeque<Arrival>,
@@ -171,6 +231,13 @@ pub(crate) struct WatchPartyAdapter {
 }
 
 impl WatchPartyAdapter {
+    #[cfg(test)]
+    pub(crate) fn live_with_shelf(shelf: Shelf) -> Self {
+        let mut live = Live::new();
+        live.shelf = Some(shelf);
+        Self { resources: Resources::Live(live) }
+    }
+
     pub(crate) fn live() -> Self {
         Self { resources: Resources::Live(Live::new()) }
     }
@@ -220,6 +287,30 @@ impl WatchPartyAdapter {
             Resources::Live(live) => live.get(key, url),
             #[cfg(test)]
             Resources::Fixture(fixture) => fixture.fetched.push((key, url)),
+        }
+    }
+
+    pub(crate) fn resolve(&mut self, key: Key, media: Json) {
+        match &mut self.resources {
+            Resources::Live(live) => live.resolve(key, media),
+            #[cfg(test)]
+            Resources::Fixture(fixture) => fixture.resolves.push((key, media)),
+        }
+    }
+
+    pub(crate) fn probe(&mut self, key: Key, candidate: String) {
+        match &mut self.resources {
+            Resources::Live(live) => live.probe(key, candidate),
+            #[cfg(test)]
+            Resources::Fixture(fixture) => fixture.probes.push((key, candidate)),
+        }
+    }
+
+    pub(crate) fn describe(&mut self, key: Key, file: PlayingFile, duration_ms: Option<i64>) {
+        match &mut self.resources {
+            Resources::Live(live) => live.describe(key, file, duration_ms),
+            #[cfg(test)]
+            Resources::Fixture(fixture) => fixture.describes.push((key, file)),
         }
     }
 

@@ -1,4 +1,5 @@
 use super::*;
+use plx_plex::plex::PlaylistEdit;
 
 /// Canned answers by path prefix, recording every request.
 pub(crate) struct Fake {
@@ -186,11 +187,13 @@ fn home_has_one_recent_shelf_per_video_library_and_leaves_the_deck_to_its_own_re
     );
 }
 
-/// The user's favourites are a Home shelf of their own, before the libraries.
+/// The user's favourites are a Home shelf of their own, before the libraries; their playlists one
+/// after them.
 #[test]
 fn home_has_a_favorites_shelf_before_the_libraries() {
     let (c, fake) = signed_in(vec![
         ("/UserViews", 200, VIEWS),
+        ("/Items?userId=u1&includeItemTypes=Playlist", 200, r#"{"Items":[{"Id":"p1","Name":"Road trip","Type":"Playlist","ChildCount":3}],"TotalRecordCount":1}"#),
         ("/UserItems/Resume", 200, r#"{"Items":[]}"#),
         ("/Shows/NextUp", 200, r#"{"Items":[{"Id":"e1","Name":"Ep","Type":"Episode"}]}"#),
         ("/Items?userId=u1", 200, r#"{"Items":[{"Id":"m9","Name":"Loved","Type":"Movie","UserData":{"IsFavorite":true}}],"TotalRecordCount":30}"#),
@@ -204,11 +207,18 @@ fn home_has_a_favorites_shelf_before_the_libraries() {
         [
             ("home.favorites", "Favorites", "/hubs/jf/favorites"),
             ("home.movies.recent", "Recently Added in Movies", "/hubs/jf/latest/1"),
+            ("home.jf.playlists", "Playlists", "/hubs/jf/playlists"),
         ]
     );
+    let playlist = &home.hub[2].metadata[0];
+    assert_eq!((playlist.kind.as_str(), playlist.collection_sort), ("collection", Some(2)), "a playlist opens as a collection, in its own order");
+    assert!(plx_plex::plex::is_playlist_row(playlist), "the row says it is a playlist, so Home's shelf keeps it");
+    assert_eq!(home.hub[2].kind, "mixed", "the shelf is kept as any mixed hub is");
     assert!(home.hub[0].more, "30 favourites: the shelf offers the rest");
     let log = fake.log.lock().unwrap();
-    let asked = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.starts_with("/Items?")).expect("favourites asked for");
+    let playlists = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.contains("includeItemTypes=Playlist")).expect("playlists asked for");
+    assert!(playlists.contains("mediaTypes=Video"), "music playlists are left out: {playlists}");
+    let asked = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.starts_with("/Items?") && p.contains("filters=")).expect("favourites asked for");
     assert!(asked.contains("filters=IsFavorite"), "{asked}");
     assert!(asked.contains("includeItemTypes=Movie%2CSeries%2CEpisode") || asked.contains("includeItemTypes=Movie,Series,Episode"), "{asked}");
     assert!(asked.contains("recursive=true"), "{asked}");
@@ -309,12 +319,13 @@ fn home_shelf_titles_follow_the_ui_language() {
     let _pt = plx_os::i18n::language_on_this_thread_for_test(plx_os::i18n::Preference::Pt);
     let (c, _) = signed_in(vec![
         ("/UserViews", 200, VIEWS),
+        ("/Items?userId=u1&includeItemTypes=Playlist", 200, r#"{"Items":[{"Id":"p1","Name":"Road trip","Type":"Playlist","ChildCount":3}],"TotalRecordCount":1}"#),
         ("/Items?userId=u1", 200, r#"{"Items":[{"Id":"m9","Name":"Loved","Type":"Movie","UserData":{"IsFavorite":true}}]}"#),
         ("/Items/Latest?userId=u1&parentId=libm", 200, r#"[{"Id":"m2","Name":"New Film","Type":"Movie"}]"#),
         ("/Items/Latest?userId=u1&parentId=libt", 500, ""),
     ]);
     let titles: Vec<_> = c.home_hubs().unwrap().hub.into_iter().map(|h| h.title).collect();
-    assert_eq!(titles, ["Favoritos", "Adicionados recentemente em Movies"]);
+    assert_eq!(titles, ["Favoritos", "Adicionados recentemente em Movies", "Listas de reprodução"]);
 }
 
 #[test]
@@ -1500,4 +1511,57 @@ fn the_live_lineup_narrows_to_favourite_channels() {
     c.set_live_favourites_only(true);
     assert_eq!(c.live_lineup().unwrap().len(), 1, "no favourites: the switch never empties the lineup");
     assert!(!c.live_favourites_only(), "and it reads off again");
+}
+
+/// A playlist's members are listed by the playlist's own endpoint, in its order, and each entry
+/// carries the id that tells two copies of one item apart.
+#[test]
+fn a_playlist_lists_its_entries_in_its_own_order() {
+    let (c, fake) = signed_in(vec![(
+        "/Playlists/pl7/Items",
+        200,
+        r#"{"Items":[{"Id":"m2","Name":"Second","Type":"Movie","PlaylistItemId":"e1"},
+                     {"Id":"m1","Name":"First","Type":"Movie","PlaylistItemId":"e2"},
+                     {"Id":"m2","Name":"Second","Type":"Movie","PlaylistItemId":"e3"}],"TotalRecordCount":3}"#,
+    )]);
+    let parent = Metadata { rating_key: "pl7".into(), kind: "collection".into(), subtype: "playlist".into(), ..Default::default() };
+    let page = c.children(&parent, 0, 50).unwrap();
+    let titles: Vec<_> = page.metadata.iter().map(|m| m.title.as_str()).collect();
+    assert_eq!(titles, ["Second", "First", "Second"]);
+    let entries = c.playlist_entries("pl7").unwrap();
+    let ids: Vec<_> = entries.iter().map(|e| (e.entry.as_str(), e.item.rating_key.as_str())).collect();
+    assert_eq!(ids, [("e1", "m2"), ("e2", "m1"), ("e3", "m2")]);
+    let log = fake.log.lock().unwrap();
+    assert!(log[0].0.starts_with("/Playlists/pl7/Items?userId=u1") && log[0].0.contains("&limit=50"), "{}", log[0].0);
+    assert!(!log[1].0.contains("limit=") && !log[1].0.contains("MediaStreams"), "the edit page reads every entry, lightly: {}", log[1].0);
+}
+
+/// Each edit is the server's one call for it.
+#[test]
+fn each_playlist_edit_is_one_call() {
+    let (c, fake) = signed_in(vec![("/Playlists", 200, r#"{"Id":"NEW-1"}"#), ("/Items/", 204, "")]);
+    let s = String::from;
+    for edit in [
+        PlaylistEdit::Create { title: s("Road trip"), items: vec![s("m1"), s("m1"), s("m2")] },
+        PlaylistEdit::Add { playlist: s("p1"), items: vec![s("m3")] },
+        PlaylistEdit::Rename { playlist: s("p1"), title: s("Trip") },
+        PlaylistEdit::Move { playlist: s("p1"), entry: s("e4"), to: 0 },
+        PlaylistEdit::Remove { playlist: s("p1"), entry: s("e4") },
+        PlaylistEdit::Delete { playlist: s("p1") },
+    ] {
+        assert!(c.edit_playlist(&edit), "{edit:?}");
+    }
+    let log = fake.log.lock().unwrap();
+    let calls: Vec<_> = log.iter().map(|(p, v, b, _)| (*v, p.as_str(), b.as_deref())).collect();
+    assert_eq!(
+        calls,
+        [
+            (Verb::Post, "/Playlists", Some(r#"{"Ids":["m1","m2"],"Name":"Road trip","UserId":"u1"}"#)),
+            (Verb::Post, "/Playlists/p1/Items?ids=m3&userId=u1", None),
+            (Verb::Post, "/Playlists/p1", Some(r#"{"Name":"Trip"}"#)),
+            (Verb::Post, "/Playlists/p1/Items/e4/Move/0", None),
+            (Verb::Delete, "/Playlists/p1/Items?entryIds=e4", None),
+            (Verb::Delete, "/Items/p1", None),
+        ]
+    );
 }

@@ -1244,9 +1244,8 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
     // The empty-rk guard the head of this function used to carry is the SURFACE's now
     // (`ItemMenuScreen::activate`): a row with no target never becomes a request at all.
     match act {
-        // FinNative's favourite mark: flipped at once, written on a worker, flipped back if the
-        // server refuses (`plx_plex::plex::set_favorite_mark`).
-        Action::Fin(fin) => { let (rk, on) = fin.favorite_write(); plx_plex::plex::set_favorite_mark(rk, on) }
+        // FinNative's rows: the favourite mark, the playlists' picker and the Edit Playlist page.
+        Action::Fin(fin) => super::finnative::item_action(fin, pages),
         Action::GoToItem(rk) => {
             let _ = from_home; // see the note below `apply_item_action`
             super::bridge::open_detail(pages, bridge, sid, &rk, None, None);
