@@ -27,7 +27,7 @@
 //! number entry as on What's on; BACK from the player returns to the left channel's row (`Enter::Restored`).
 //!
 //! **Browse** is the scope's third page: a grid of programmes (one card per programme, the airing on now and each later
-//! one the store has read) under the row, narrowed by the one filter the row's last stop opens (On now, Just started, Ending
+//! one the store has read) under the row, narrowed by the one filter the row's filter stop opens (On now, Just started, Ending
 //! soon, Later today). The rules and the decisions behind them are `browse.rs`'s; the filter's menu is `filter_menu.rs`'s.
 //! Browse and its filter are one value ([`Scope::Browse`]), a card's element is its programme's ([`Idents`]) and a filter
 //! that shows nothing is its own mode ([`Mode::BrowseNone`]), so no state can say two things at once.
@@ -88,7 +88,7 @@ const STATUS_GROUP: GroupId = GroupId(3);
 const CHANNELS_GROUP: GroupId = GroupId(4);
 const GUIDE_GROUP: GroupId = GroupId(5);
 const BROWSE_GROUP: GroupId = GroupId(6);
-/// The scope row's three stops: What's on, the Guide, Browse; and Browse's filter control, the row's last stop, which
+/// The scope row's three stops: What's on, the Guide, Browse; and Browse's filter control, the stop after them (then the Favourites switch, where the server keeps favourites), which
 /// is on the row only while Browse shows.
 const WHATS_ON_ELEM: u32 = 2;
 const GUIDE_ELEM: u32 = 3;
@@ -681,7 +681,7 @@ impl Page {
         }
     }
 
-    /// How many stops the scope row has: the scopes, and Browse's filter control after them while it shows.
+    /// How many stops the scope row has: the scopes, then their [`Page::controls`].
     fn head_stops(&self) -> usize {
         Scope::ALL.len() + self.controls().count()
     }
@@ -697,7 +697,7 @@ impl Page {
         Scope::ALL.get(n).map(|scope| scope.elem()).or_else(|| self.controls().nth(n - Scope::ALL.len()))
     }
 
-    /// Is Browse showing? Its scope row carries the filter control as its last stop. The row rides the page here as on every
+    /// Is Browse showing? Its scope row carries the filter control as a stop after the scopes. The row rides the page here as on every
     /// page (the Library's: it scrolls away with the grid and the top chrome tucks through the one `Handoff`).
     fn browsing(&self) -> bool {
         self.mode.browse_set().is_some()
@@ -743,7 +743,7 @@ impl Page {
                 item(Scope::Guide, msg::browse_livetv_guide()),
                 item(Scope::Browse(Filter::OnNow), msg::browse_livetv_browse()),
             ];
-            // Browse's filter is the row's last stop, drawn as the Library's sort control, with the count before it
+            // Browse's filter is the stop after the scopes, drawn as the Library's sort control, with the count before it
             let mut right = Vec::new();
             if let Some(filter) = self.scope.filter().filter(|_| self.browsing()) {
                 if let Some(readout) = readout {

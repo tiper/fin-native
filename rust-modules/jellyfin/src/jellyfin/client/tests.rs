@@ -1499,4 +1499,5 @@ fn the_live_lineup_narrows_to_favourite_channels() {
     let (c, _) = signed_in(vec![("/LiveTv/Channels", 200, r#"{"Items":[{"Id":"c1","Name":"One","UserData":{"IsFavorite":false}}]}"#)]);
     c.set_live_favourites_only(true);
     assert_eq!(c.live_lineup().unwrap().len(), 1, "no favourites: the switch never empties the lineup");
+    assert!(!c.live_favourites_only(), "and it reads off again");
 }

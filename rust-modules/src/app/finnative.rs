@@ -80,14 +80,17 @@ pub(crate) fn plex_companion() -> bool {
 }
 
 /// A favourite the server just took or dropped (`run.rs`'s `playback_tick`): Home's Favorites
-/// shelf is the server's listing, so it is re-read rather than edited
-/// (`plx_plex::plex::take_favorite_landed`).
+/// shelf is the server's listing, so it is re-read rather than edited, and so is the Live TV lineup
+/// while it is narrowed to the favourite channels (`plx_plex::plex::take_favorite_landed`).
 pub(crate) fn refetch_after_favourite(app: &mut super::App) {
     if plx_plex::plex::take_favorite_landed() {
         super::bridge::execute_endpoint_outcomes(
             &mut app.pages,
             app.runtime.bridge(&mut app.bridge).hubs_run(plx_data::stores::hubs::HubsCmd::RefetchHubs).endpoints,
         );
+        if plx_plex::plex::live_favourites_only() == Some(true) {
+            app.runtime.bridge(&mut app.bridge).livetv_run(plx_data::livetv::LiveTvCmd::Reset);
+        }
         plx_base::eventlog::log("home: hubs refresh queued after a favourite changed");
     }
 }

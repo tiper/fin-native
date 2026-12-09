@@ -38,15 +38,19 @@ impl JfClient {
     }
 
     /// The channels the lineup offers: every channel, or only the user's favourites while
-    /// [`Self::set_live_favourites_only`] holds that and the user has any (a lineup is never emptied
-    /// by the switch). `None` when the server could not be asked.
+    /// [`Self::set_live_favourites_only`] holds that and the user has any: with none the lineup is whole and the
+    /// switch is off again, so the lineup is never emptied by it. `None` when the server could not be asked.
     pub fn live_lineup(&self) -> Option<Arc<Vec<BaseItemDto>>> {
         let all = self.live_channels()?;
         if !self.live_favourites_only() {
             return Some(all);
         }
         let favourites = livetv::favourites(self.user_id(), &all);
-        Some(if favourites.is_empty() { all } else { Arc::new(favourites) })
+        if favourites.is_empty() {
+            self.set_live_favourites_only(false);
+            return Some(all);
+        }
+        Some(Arc::new(favourites))
     }
 
     /// Narrow the lineup to the favourite channels (or widen it again).
