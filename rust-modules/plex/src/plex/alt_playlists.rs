@@ -20,6 +20,17 @@ pub enum Read<T> {
     Failed,
 }
 
+impl<T> Read<T> {
+    /// The same answer, its rows made into `f`'s.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Read<U> {
+        match self {
+            Read::Loading => Read::Loading,
+            Read::Ready(rows) => Read::Ready(f(rows)),
+            Read::Failed => Read::Failed,
+        }
+    }
+}
+
 /// One of the user's playlists.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Playlist {
@@ -96,11 +107,6 @@ pub trait Playlists: Send + Sync {
     fn edit(&self, edit: PlaylistEdit) -> EditTicket;
     /// Where `ticket`'s edit stands. A ticket this run never issued reads `Failed`.
     fn edit_state(&self, ticket: EditTicket) -> EditState;
-    /// Whether `rk` names one of the user's playlists, as listings have shown it.
-    fn is_playlist(&self, rk: &str) -> bool;
-    /// Has an edit landed since the last call? FRAME THREAD: Home then reads its Playlists shelf
-    /// again.
-    fn take_changed(&self) -> bool;
 }
 
 /// The installed backend's playlists, or `None` where the server keeps none the app can edit (Plex).
@@ -110,11 +116,6 @@ pub fn playlists() -> Option<&'static dyn Playlists> {
         return b.playlists();
     }
     None
-}
-
-/// Whether `rk` is one of the user's playlists. `false` on Plex.
-pub fn is_playlist(rk: &str) -> bool {
-    playlists().is_some_and(|p| p.is_playlist(rk))
 }
 
 /// Whether `row` is one of the user's playlists, as the row itself says (a `collection` whose `subtype`

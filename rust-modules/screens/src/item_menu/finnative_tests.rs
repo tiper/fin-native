@@ -138,8 +138,10 @@ fn a_playlist_card_menu_is_edit_playlist_alone() {
         t.binding_at(0).map(|b| b.action.clone()),
         Some(Action::Fin(FinAction::EditPlaylist { rk: "77".into(), title: "Mix".into() }))
     );
-    assert!(playlist_menu(&m).is_none(), "a collection no listing named a playlist (Plex: none is)");
-    let unkeyed = PmsMovie { rk: String::new(), ..m };
+    assert!(playlist_menu(&m).is_none(), "a collection that does not say it is a playlist (Plex: none does)");
+    let playlist = PmsMovie { subtype: Some("playlist".into()), ..m };
+    assert!(playlist_menu(&playlist).is_some());
+    let unkeyed = PmsMovie { rk: String::new(), ..playlist };
     assert!(playlist_menu(&unkeyed).is_none());
     assert!(!is_playlist_card(&PmsMovie { rk: "77".into(), kind: 0, ..Default::default() }));
 }

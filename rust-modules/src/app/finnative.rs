@@ -79,23 +79,16 @@ pub(crate) fn plex_companion() -> bool {
     !plx_plex::plex::alt_installed()
 }
 
-/// A favourite the server just took or dropped, or a playlist edit it took (`run.rs`'s
-/// `playback_tick`): Home's Favorites and Playlists shelves are the server's listings, so they are
-/// re-read rather than edited (`plx_plex::plex::take_favorite_landed`, `Playlists::take_changed`). Both
-/// are taken every call, so one landing never waits behind the other.
+/// A favourite or a playlist edit the server just took (`run.rs`'s `playback_tick`): Home's
+/// Favorites and Playlists shelves are the server's listings, so they are re-read rather than edited
+/// (`plx_plex::plex::take_favorite_landed`).
 pub(crate) fn refetch_after_favourite(app: &mut super::App) {
-    let favourite = plx_plex::plex::take_favorite_landed();
-    let playlist = plx_plex::plex::playlists().is_some_and(|p| p.take_changed());
-    if favourite || playlist {
+    if plx_plex::plex::take_favorite_landed() {
         super::bridge::execute_endpoint_outcomes(
             &mut app.pages,
             app.runtime.bridge(&mut app.bridge).hubs_run(plx_data::stores::hubs::HubsCmd::RefetchHubs).endpoints,
         );
-        plx_base::eventlog::log(if favourite {
-            "home: hubs refresh queued after a favourite changed"
-        } else {
-            "home: hubs refresh queued after a playlist changed"
-        });
+        plx_base::eventlog::log("home: hubs refresh queued after a favourite or playlist changed");
     }
 }
 

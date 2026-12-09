@@ -27,6 +27,10 @@ pub const GRID_FIELDS: &str =
 /// The fields a playlist row asks for: its card and how many entries it holds.
 pub const PLAYLIST_FIELDS: &str = "PrimaryImageAspectRatio,DateCreated,ChildCount";
 
+/// The fields a playlist entry on the Edit page asks for: it draws a title line and nothing else, so
+/// no streams or genres are read.
+pub const ENTRY_FIELDS: &str = "PrimaryImageAspectRatio";
+
 /// The fields a season row asks for: a season has no genres and no streams of its own.
 pub const SEASON_FIELDS: &str = "PrimaryImageAspectRatio,DateCreated,ChildCount,RecursiveItemCount,Overview";
 
@@ -472,15 +476,11 @@ pub fn playlists(user_id: &str, start: i64, limit: i64) -> String {
     )
 }
 
-/// A playlist's entries in its order, each with its `PlaylistItemId`, from `start`; `limit` 0 is
-/// all of them.
-pub fn playlist_items(user_id: &str, playlist_id: &str, start: i64, limit: i64) -> String {
-    let mut p = format!("/Playlists/{}/Items?userId={}&fields={}", enc(playlist_id), enc(user_id), enc(GRID_FIELDS));
-    p.push_str(&format!("&startIndex={}", start.max(0)));
-    if limit > 0 {
-        p.push_str(&format!("&limit={limit}"));
-    }
-    p
+/// A playlist's entries in its order, each with its `PlaylistItemId` and `fields`, from `start`;
+/// `limit` 0 is all of them.
+pub fn playlist_items(user_id: &str, playlist_id: &str, fields: &str, start: i64, limit: i64) -> String {
+    let p = format!("/Playlists/{}/Items?userId={}&fields={}&startIndex={}", enc(playlist_id), enc(user_id), enc(fields), start.max(0));
+    if limit > 0 { format!("{p}&limit={limit}") } else { p }
 }
 
 /// `POST` appends `ids` (comma-separated item ids) to the playlist.
@@ -499,9 +499,7 @@ pub fn playlist_move(playlist_id: &str, entry_id: &str, to: usize) -> String {
 }
 
 /// `POST`, body [`playlist_create_body`]: a new playlist. Answers its id.
-pub fn playlist_create() -> String {
-    "/Playlists".into()
-}
+pub const PLAYLIST_CREATE: &str = "/Playlists";
 
 pub fn playlist_create_body(user_id: &str, name: &str, ids: &[&str]) -> String {
     serde_json::json!({ "Name": name, "Ids": ids, "UserId": user_id }).to_string()

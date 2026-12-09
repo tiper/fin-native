@@ -116,12 +116,6 @@ impl Playlists for Fake {
     fn edit_state(&self, ticket: EditTicket) -> EditState {
         self.with(|i| i.states.get(ticket.0 as usize).copied().unwrap_or(EditState::Failed))
     }
-    fn is_playlist(&self, rk: &str) -> bool {
-        self.with(|i| i.playlists.iter().any(|p| p.rk == rk))
-    }
-    fn take_changed(&self) -> bool {
-        false
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

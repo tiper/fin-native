@@ -93,20 +93,18 @@ fn an_edit_is_followed_by_its_ticket_and_owes_the_lists_a_read() {
     let t = store.edit(PlaylistEdit::Create { title: "N".into(), items: vec!["m".into(), "m".into()] });
     settle(|| (store.edit_state(t) != EditState::Pending).then_some(()));
     assert_eq!(store.edit_state(t), EditState::Done);
-    assert!(store.take_changed() && !store.take_changed(), "Home owes one refetch");
     settle(|| matches!(store.list(), Read::Ready(rows) if rows.len() == 2).then_some(()));
     assert_eq!(ready(&store), ["a", "n"], "the list is read again");
     assert_eq!(f.edits.lock().unwrap().len(), 1);
 }
 
 #[test]
-fn a_refused_edit_fails_and_owes_home_nothing() {
+fn a_refused_edit_fails() {
     let (f, store) = fake(Vec::new());
     f.refuse.store(true, Ordering::Relaxed);
     let t = store.edit(PlaylistEdit::Delete { playlist: "a".into() });
     settle(|| (store.edit_state(t) != EditState::Pending).then_some(()));
     assert_eq!(store.edit_state(t), EditState::Failed);
-    assert!(!store.take_changed());
     assert_eq!(store.edit_state(EditTicket(9999)), EditState::Failed, "a ticket never issued");
 }
 
@@ -120,9 +118,7 @@ fn another_user_signing_in_starts_over() {
 }
 
 #[test]
-fn a_noted_playlist_is_known_and_an_item_shown_twice_is_added_once() {
-    note("pl-known");
-    assert!(known("pl-known") && !known("pl-never"));
+fn an_item_shown_twice_is_added_once() {
     let items: Vec<String> = ["a", "b", "a"].map(String::from).to_vec();
     assert_eq!(distinct(&items), ["a", "b"]);
 }

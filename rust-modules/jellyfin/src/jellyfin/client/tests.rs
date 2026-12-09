@@ -212,7 +212,6 @@ fn home_has_a_favorites_shelf_before_the_libraries() {
     );
     let playlist = &home.hub[2].metadata[0];
     assert_eq!((playlist.kind.as_str(), playlist.collection_sort), ("collection", Some(2)), "a playlist opens as a collection, in its own order");
-    assert!(crate::jellyfin::playlists::known("p1"));
     assert!(plx_plex::plex::is_playlist_row(playlist), "the row says it is a playlist, so Home's shelf keeps it");
     assert_eq!(home.hub[2].kind, "mixed", "the shelf is kept as any mixed hub is");
     assert!(home.hub[0].more, "30 favourites: the shelf offers the rest");
@@ -1500,8 +1499,7 @@ fn a_playlist_lists_its_entries_in_its_own_order() {
                      {"Id":"m1","Name":"First","Type":"Movie","PlaylistItemId":"e2"},
                      {"Id":"m2","Name":"Second","Type":"Movie","PlaylistItemId":"e3"}],"TotalRecordCount":3}"#,
     )]);
-    crate::jellyfin::playlists::note("pl7");
-    let parent = Metadata { rating_key: "pl7".into(), kind: "collection".into(), ..Default::default() };
+    let parent = Metadata { rating_key: "pl7".into(), kind: "collection".into(), subtype: "playlist".into(), ..Default::default() };
     let page = c.children(&parent, 0, 50).unwrap();
     let titles: Vec<_> = page.metadata.iter().map(|m| m.title.as_str()).collect();
     assert_eq!(titles, ["Second", "First", "Second"]);
@@ -1510,7 +1508,7 @@ fn a_playlist_lists_its_entries_in_its_own_order() {
     assert_eq!(ids, [("e1", "m2"), ("e2", "m1"), ("e3", "m2")]);
     let log = fake.log.lock().unwrap();
     assert!(log[0].0.starts_with("/Playlists/pl7/Items?userId=u1") && log[0].0.contains("&limit=50"), "{}", log[0].0);
-    assert!(!log[1].0.contains("limit="), "the edit page reads every entry: {}", log[1].0);
+    assert!(!log[1].0.contains("limit=") && !log[1].0.contains("MediaStreams"), "the edit page reads every entry, lightly: {}", log[1].0);
 }
 
 /// Each edit is the server's one call for it.
@@ -1528,7 +1526,6 @@ fn each_playlist_edit_is_one_call() {
     ] {
         assert!(c.edit_playlist(&edit), "{edit:?}");
     }
-    assert!(crate::jellyfin::playlists::known("new1"), "a created playlist is known before any listing shows it");
     let log = fake.log.lock().unwrap();
     let calls: Vec<_> = log.iter().map(|(p, v, b, _)| (*v, p.as_str(), b.as_deref())).collect();
     assert_eq!(

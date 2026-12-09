@@ -119,10 +119,9 @@ fn refresh_user_off_thread(saved: Arc<plx_plex::plex::session::Session>) {
 /// What `plx_plex` holds: the shared backend behind an `Arc`, so sign-in can still reach it.
 struct Shared(Arc<JfBackend>);
 
-/// The server the playlists store reads and edits through.
-struct PlaylistServer(Arc<JfBackend>);
-
-impl playlists::Server for PlaylistServer {
+/// The server the playlists store reads and edits through. An edit it takes owes Home a re-read
+/// (its Playlists shelf is the server's listing), as a favourite does.
+impl playlists::Server for Shared {
     fn user<R>(&self, f: impl FnOnce(&str) -> R) -> R {
         let client = self.0.installed();
         f(client.as_deref().map_or("", JfClient::user_id))
@@ -134,7 +133,11 @@ impl playlists::Server for PlaylistServer {
         self.0.client()?.playlist_entries(playlist)
     }
     fn apply(&self, edit: &plx_plex::plex::PlaylistEdit) -> bool {
-        self.0.client().is_some_and(|c| c.edit_playlist(edit))
+        let took = self.0.client().is_some_and(|c| c.edit_playlist(edit));
+        if took {
+            favorites::owe_home();
+        }
+        took
     }
 }
 
@@ -985,8 +988,8 @@ impl Backend for Shared {
         favorites::take_landed()
     }
     fn playlists(&self) -> Option<&'static dyn plx_plex::plex::Playlists> {
-        static STORE: OnceLock<playlists::Store<PlaylistServer>> = OnceLock::new();
-        Some(STORE.get_or_init(|| playlists::Store::new(PlaylistServer(self.0.clone()))))
+        static STORE: OnceLock<playlists::Store<Shared>> = OnceLock::new();
+        Some(STORE.get_or_init(|| playlists::Store::new(Shared(self.0.clone()))))
     }
     fn take_remote_keys(&self) -> Vec<String> {
         super::remote::take_keys()

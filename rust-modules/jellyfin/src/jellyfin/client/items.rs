@@ -215,7 +215,7 @@ impl JfClient {
     /// (`Client::children_paged`). A season's episodes are
     /// asked for under its show (`parent_rating_key`), because Jellyfin lists episodes by series.
     pub fn children(&self, parent: &Metadata, start: i64, size: i64) -> Option<MediaContainer> {
-        if crate::jellyfin::playlists::known(&parent.rating_key) {
+        if plx_plex::plex::is_playlist_row(parent) {
             return self.playlist_page(&parent.rating_key, start, size);
         }
         let page: QueryResult<BaseItemDto> = match parent.kind.as_str() {

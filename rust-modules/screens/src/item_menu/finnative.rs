@@ -123,10 +123,11 @@ pub(super) fn playlist_row(
     )
 }
 
-/// Is `m` one of the user's playlists (a collection card the server's playlists listing named)? Its
-/// hold opens a menu ([`playlist_menu`]) where any other collection's opens the page (`has_actions`).
+/// Is `m` one of the user's playlists (a collection card whose subtype says so,
+/// `plx_plex::plex::is_playlist_row`)? Its hold opens a menu ([`playlist_menu`]) where any other
+/// collection's opens the page (`has_actions`).
 pub fn is_playlist_card(m: &PmsMovie) -> bool {
-    m.kind == plx_data::pms::KIND_COLLECTION && plx_plex::plex::is_playlist(&m.rk)
+    m.kind == plx_data::pms::KIND_COLLECTION && m.subtype.as_deref() == Some("playlist")
 }
 
 /// **A playlist card's menu** ([`edit_menu`]). `None` for every other card, whose menu is upstream's

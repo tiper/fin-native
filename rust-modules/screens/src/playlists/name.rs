@@ -132,13 +132,16 @@ impl NameScreen {
         let total = FIELD_H + theme::space::MD + layout.action.h;
         let x = layout.content.x;
         let top = (layout.content.cy() - total * 0.5).max(layout.content.y);
-        let widest = [msg::browse_jf_playlist_create_c(), msg::browse_jf_playlist_save_c(), msg::browse_jf_playlist_saving_c()]
-            .into_iter()
-            .map(|label| Button::pill_w_measured(label, theme::size::BODY, false, None, measure))
-            .fold(0.0_f32, f32::max);
         match elem {
             FIELD => Some(Rect::new(x, top, w, FIELD_H)),
-            SUBMIT => Some(Rect::new(x, top + FIELD_H + theme::space::MD, widest, layout.action.h)),
+            SUBMIT => {
+                // as wide as its widest label, so it does not resize between Create, Save and Saving
+                let widest = [msg::browse_jf_playlist_create_c(), msg::browse_jf_playlist_save_c(), msg::browse_jf_playlist_saving_c()]
+                    .into_iter()
+                    .map(|label| Button::pill_w_measured(label, theme::size::BODY, false, None, measure))
+                    .fold(0.0_f32, f32::max);
+                Some(Rect::new(x, top + FIELD_H + theme::space::MD, widest, layout.action.h))
+            }
             _ => None,
         }
     }
@@ -179,18 +182,14 @@ impl NameScreen {
             return;
         }
         self.set_editing(false, fx);
-        let Some(edit) = self.edit_for() else {
-            self.said = Said::NeedName;
-            fx.invalidate(Provenance::Input);
-            return;
+        self.said = match (self.edit_for(), self.src) {
+            (None, _) => Said::NeedName,
+            (Some(_), None) => Said::Failed,
+            (Some(edit), Some(src)) => {
+                self.pending = Some(src.edit(edit));
+                Said::Nothing
+            }
         };
-        let Some(src) = self.src else {
-            self.said = Said::Failed;
-            fx.invalidate(Provenance::Input);
-            return;
-        };
-        self.pending = Some(src.edit(edit));
-        self.said = Said::Nothing;
         fx.invalidate(Provenance::Input);
     }
 

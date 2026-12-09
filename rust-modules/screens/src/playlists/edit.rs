@@ -136,6 +136,14 @@ enum Pending {
     Delete(EditTicket),
 }
 
+impl Pending {
+    fn ticket(&self) -> EditTicket {
+        match self {
+            Pending::Rows { ticket, .. } | Pending::Delete(ticket) => *ticket,
+        }
+    }
+}
+
 /// The page's rows: *Rename…*, the entries (an opened one with its two rows under it), *Delete Playlist*.
 fn edit_form(
     arg: &EditArg, title: &str, answer: &Read<Vec<Shown>>, shown: &[Shown], mode: &Mode, keys: &Keys, busy: bool,
@@ -172,7 +180,7 @@ fn edit_form(
             label = label.value(&row.detail).server_value();
         }
         entries = entries.item_keyed(id.clone(), key, RowKind::Button, id, label).disabled(busy && !matches!(mode, Mode::Moving { .. }));
-        if *mode == Mode::Choosing(row.entry.clone()) {
+        if matches!(mode, Mode::Choosing(open) if *open == row.entry) {
             entries = entries
                 .item(EditId::Move, RowKind::Button, EditId::Move, Row::new(msg::browse_jf_playlist_move()).licon(Icon::Sort))
                 .disabled(n < 2)
@@ -221,22 +229,18 @@ fn ids(rows: &[Shown]) -> Vec<String> {
 /// The entries as the store holds them now, as the page shows them; `None` when they are the very ones
 /// `read` holds (the store answered nothing new, so there is nothing to rebuild).
 fn reread(src: Source, playlist: &str, read: &mut Option<Arc<[PlaylistEntry]>>) -> Option<Read<Vec<Shown>>> {
-    match src.map_or(Read::Failed, |p| p.entries(playlist)) {
-        Read::Ready(list) if read.as_ref().is_some_and(|held| Arc::ptr_eq(held, &list)) => None,
-        Read::Ready(list) => {
-            let rows = list.iter().map(Shown::of).collect();
-            *read = Some(list);
-            Some(Read::Ready(rows))
-        }
-        Read::Loading => {
-            *read = None;
-            Some(Read::Loading)
-        }
-        Read::Failed => {
-            *read = None;
-            Some(Read::Failed)
+    let now = src.map_or(Read::Failed, |p| p.entries(playlist));
+    let list = match &now {
+        Read::Ready(list) => Some(list),
+        _ => None,
+    };
+    if let (Some(list), Some(held)) = (list, read.as_ref()) {
+        if Arc::ptr_eq(held, list) {
+            return None;
         }
     }
+    *read = list.cloned();
+    Some(now.map(|list| list.iter().map(Shown::of).collect()))
 }
 
 impl EditScreen {
@@ -337,11 +341,12 @@ impl EditScreen {
         self.rebuild();
     }
 
-    /// Send `edit`, remembering what to put back.
-    fn send(&mut self, edit: PlaylistEdit, before: Option<Vec<Shown>>) -> bool {
+    /// Send `edit`, remembering what to put back (`before`: the rows it changed; `None`: a delete). With
+    /// no backend nothing is sent and `before` comes back.
+    fn send(&mut self, edit: PlaylistEdit, before: Option<Vec<Shown>>) -> Result<(), Option<Vec<Shown>>> {
         let Some(src) = self.src else {
             self.failed = true;
-            return false;
+            return Err(before);
         };
         let ticket = src.edit(edit);
         self.failed = false;
@@ -355,7 +360,7 @@ impl EditScreen {
             }
             None => Pending::Delete(ticket),
         });
-        true
+        Ok(())
     }
 
     /// OK (or a click) on a row, by what the page is doing.
@@ -377,7 +382,7 @@ impl EditScreen {
         };
         match (self.mode.clone(), action) {
             (Mode::ConfirmDelete, EditId::Delete) => {
-                if self.send(PlaylistEdit::Delete { playlist: self.arg.playlist.clone() }, None) {
+                if self.send(PlaylistEdit::Delete { playlist: self.arg.playlist.clone() }, None).is_ok() {
                     self.mode = Mode::Idle;
                 }
                 self.rebuild();
@@ -405,7 +410,7 @@ impl EditScreen {
     fn remove<H: PlaylistHost>(&mut self, entry: String, fx: &mut Effects<'_, H>) {
         let Some(at) = self.shown.iter().position(|row| row.entry == entry) else { return };
         let before = self.shown.clone();
-        if !self.send(PlaylistEdit::Remove { playlist: self.arg.playlist.clone(), entry }, Some(before)) {
+        if self.send(PlaylistEdit::Remove { playlist: self.arg.playlist.clone(), entry }, Some(before)).is_err() {
             self.set_mode(Mode::Idle);
             return;
         }
@@ -424,7 +429,7 @@ impl EditScreen {
         match (from, to) {
             (Some(from), Some(to)) if from != to => {
                 let edit = PlaylistEdit::Move { playlist: self.arg.playlist.clone(), entry: lifted.clone(), to };
-                if !self.send(edit, Some(before.clone())) {
+                if let Err(Some(before)) = self.send(edit, Some(before)) {
                     self.shown = before;
                 }
             }
@@ -491,10 +496,10 @@ impl EditScreen {
     /// another part of the page) puts it back.
     fn focus_moved(&mut self, elem: u32) {
         let key = RowKey(elem);
-        if self.form.index_of_key(key).is_some() && !self.form.lands_on(key) {
+        let on_table = self.form.index_of_key(key);
+        if on_table.is_some() && !self.form.lands_on(key) {
             return;
         }
-        let on_table = self.form.index_of_key(key);
         self.form.note_engine_key(on_table.map(|_| key));
         match on_table {
             Some(i) => {
@@ -505,9 +510,9 @@ impl EditScreen {
         }
         let at = on_table.and_then(|i| self.form.id_at(i)).cloned();
         match (&self.mode, at) {
-            (Mode::Moving { lifted, .. }, at) if at != Some(EditId::Entry(lifted.clone())) => self.restore_held(),
+            (Mode::Moving { lifted, .. }, at) if !matches!(&at, Some(EditId::Entry(e)) if e == lifted) => self.restore_held(),
             (Mode::Choosing(open), at)
-                if !matches!(&at, Some(EditId::Move | EditId::Remove)) && at != Some(EditId::Entry(open.clone())) =>
+                if !matches!(&at, Some(EditId::Move | EditId::Remove)) && !matches!(&at, Some(EditId::Entry(e)) if e == open) =>
             {
                 self.set_mode(Mode::Idle)
             }
@@ -530,11 +535,7 @@ impl EditScreen {
                 }
             }
         }
-        let ticket = match &self.pending {
-            Some(Pending::Rows { ticket, .. } | Pending::Delete(ticket)) => Some(*ticket),
-            None => None,
-        };
-        if let Some(took) = ticket.and_then(|ticket| settled(self.src, ticket)) {
+        if let Some(took) = self.pending.as_ref().and_then(|p| settled(self.src, p.ticket())) {
             changed = true;
             match (self.pending.take(), took) {
                 (Some(Pending::Rows { .. }), true) => src.refresh_entries(&self.arg.playlist),

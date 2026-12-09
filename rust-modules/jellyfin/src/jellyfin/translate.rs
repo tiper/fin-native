@@ -280,11 +280,11 @@ pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
     }
 
     if i.kind == "Playlist" {
-        // Its members are listed in the order the user gave them (`super::playlists`).
-        super::playlists::note(&id);
+        // Its members are listed in the order the user gave them (`Client::children`).
         m.collection_sort = Some(PLAYLIST_ORDER);
         // The row says it is a playlist (`plx_plex::plex::is_playlist_row`): a shelf keeps its card where
-        // it leaves other collections out. The Collection page counts an unknown subtype as "items".
+        // it leaves other collections out, the item menu knows its card, and its members are read
+        // through its own endpoint. The Collection page counts an unknown subtype as "items".
         m.subtype = "playlist".to_string();
         // A Home shelf drops a row with no thumb (`plx_data::pms::shelf_card`), so a playlist the server has
         // drawn no picture for yet asks for its own Primary image anyway, untagged.

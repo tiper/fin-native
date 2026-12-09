@@ -74,6 +74,16 @@ pub(super) struct PickerState {
     pub(super) keys: Keys,
 }
 
+impl PickerState {
+    /// Hold `listed`, giving each playlist it names a focus key that lasts.
+    fn list(&mut self, listed: Read<Arc<[Playlist]>>) {
+        if let Read::Ready(list) = &listed {
+            self.keys.note(list.iter().map(|p| p.rk.as_str()));
+        }
+        self.listed = listed;
+    }
+}
+
 /// **The picker's rows**, a pure function of what it shows.
 pub(super) fn picker_form(state: &PickerState) -> Form<PickId, PickId, Infallible> {
     use plx_os::i18n::msg;
@@ -137,10 +147,8 @@ impl PickerScreen {
         } else {
             Host::BesideGlass { anchor: arg.at.anchor }
         };
-        let mut state = PickerState { listed: listed(src), adding: None, failed: None, keys: Keys::default() };
-        if let Read::Ready(list) = &state.listed {
-            state.keys.note(list.iter().map(|p| p.rk.as_str()));
-        }
+        let mut state = PickerState { listed: Read::Loading, adding: None, failed: None, keys: Keys::default() };
+        state.list(listed(src));
         let mut menu = Menu::new(host, Class::Action, crate::registry::BAND);
         menu.step(Event::ReplaceRoot { slide: None }, &mut root(&state));
         Self { entry, arg, src, state, menu }
@@ -161,18 +169,15 @@ impl PickerScreen {
         let listed = listed(self.src);
         let mut changed = listed != self.state.listed;
         if changed {
-            if let Read::Ready(list) = &listed {
-                self.state.keys.note(list.iter().map(|p| p.rk.as_str()));
-            }
-            self.state.listed = listed;
+            self.state.list(listed);
         }
         if let Some(took) = self.state.adding.as_ref().and_then(|(_, ticket)| settled(self.src, *ticket)) {
-            let Some((rk, _)) = self.state.adding.take() else { return };
+            let rk = self.state.adding.take().map(|(rk, _)| rk);
             if took {
                 self.dismiss(fx);
                 return;
             }
-            self.state.failed = Some(rk);
+            self.state.failed = rk;
             changed = true;
         }
         if changed {

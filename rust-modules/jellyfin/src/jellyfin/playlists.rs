@@ -5,38 +5,18 @@
 //! edit that lands starts none: it marks what it changed stale (still shown), and the next ask reads it
 //! again. An edit runs on a worker too and is followed by its ticket
 //! ([`EditState`]). Everything held is one user's: a sign-in of another user starts over.
-//!
-//! [`note`] records which items are playlists as listings pass through [`super::translate`], so the
-//! Collection page lists a playlist's members through its own endpoint, in its own order, and the
-//! item menu knows a playlist's card.
 
 use std::collections::HashSet;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 
 use plx_plex::plex::{EditState, EditTicket, Playlist, PlaylistEdit, PlaylistEntry, Playlists, Read};
 
 use super::bounded::Bounded;
 
-/// Playlist ids kept (up to twice as many are held), oldest forgotten first.
-const KEPT_IDS: usize = 1024;
 /// Edit tickets kept, oldest forgotten first: a page follows its latest edit only.
 const KEPT_EDITS: usize = 64;
 /// Playlists whose entries are kept, oldest forgotten first: the Edit page reads one at a time.
 const KEPT_ENTRIES: usize = 16;
-
-static IDS: LazyLock<Mutex<Bounded<String, ()>>> = LazyLock::new(|| Mutex::new(Bounded::new(KEPT_IDS)));
-
-/// Record that `rating_key` is a playlist.
-pub fn note(rating_key: &str) {
-    if !rating_key.is_empty() {
-        IDS.lock().unwrap_or_else(|p| p.into_inner()).insert(rating_key.to_string(), ());
-    }
-}
-
-/// Whether listings have shown `rating_key` to be a playlist.
-pub fn known(rating_key: &str) -> bool {
-    IDS.lock().unwrap_or_else(|p| p.into_inner()).get(rating_key).is_some()
-}
 
 /// What the store asks of the server. Each call but [`Server::user`] blocks and runs on a worker.
 pub trait Server: Send + Sync + 'static {
@@ -44,7 +24,7 @@ pub trait Server: Send + Sync + 'static {
     fn user<R>(&self, f: impl FnOnce(&str) -> R) -> R;
     fn list(&self) -> Option<Vec<Playlist>>;
     fn entries(&self, playlist: &str) -> Option<Vec<PlaylistEntry>>;
-    /// Perform `edit`; `true` when the server took it.
+    /// Perform `edit`; `true` when the server took it (Home then owes a re-read of its Playlists shelf).
     fn apply(&self, edit: &PlaylistEdit) -> bool;
 }
 
@@ -83,8 +63,6 @@ struct State {
     entries: Bounded<String, Slot<Arc<[PlaylistEntry]>>>,
     edits: Bounded<u32, EditState>,
     next: u32,
-    /// An edit landed since [`Playlists::take_changed`] last asked.
-    changed: bool,
 }
 
 impl Default for State {
@@ -95,8 +73,13 @@ impl Default for State {
             entries: Bounded::new(KEPT_ENTRIES),
             edits: Bounded::new(KEPT_EDITS),
             next: 0,
-            changed: false,
         }
+    }
+}
+
+impl State {
+    fn list(&mut self) -> &mut Slot<Arc<[Playlist]>> {
+        self.list.get_or_insert_with(Slot::new)
     }
 }
 
@@ -117,8 +100,7 @@ impl<S: Server> Store<S> {
         let st = &mut *guard;
         self.server.user(|user| {
             if st.user != user {
-                let (next, changed) = (st.next, st.changed);
-                *st = State { user: user.to_owned(), next, changed, ..State::default() };
+                *st = State { user: user.to_owned(), next: st.next, ..State::default() };
             }
         });
         guard
@@ -177,36 +159,40 @@ impl<S: Server> Store<S> {
         }
     }
 
-    fn read_list(&self, user: String) {
-        self.read(user, "playlists", |s| s.list().map(Arc::from), |st| st.list.get_or_insert_with(Slot::new));
+    /// The user's playlists (`again`: a refresh).
+    fn ask_list(&self, again: bool) -> Read<Arc<[Playlist]>> {
+        self.ask(again, State::list, |s, user| s.read(user, "playlists", |s| s.list().map(Arc::from), State::list))
     }
 
-    fn read_entries(&self, user: String, playlist: &str) {
-        let (id, key) = (playlist.to_owned(), playlist.to_owned());
-        self.read(
-            user,
-            "playlist-items",
-            move |s| s.entries(&id).map(Arc::from),
-            move |st| st.entries.get_or_insert_with(key.as_str(), Slot::new),
-        );
+    /// `playlist`'s entries (`again`: a refresh).
+    fn ask_entries(&self, playlist: &str, again: bool) -> Read<Arc<[PlaylistEntry]>> {
+        self.ask(again, |st| st.entries.get_or_insert_with(playlist, Slot::new), |s, user| {
+            let (id, key) = (playlist.to_owned(), playlist.to_owned());
+            s.read(
+                user,
+                "playlist-items",
+                move |s| s.entries(&id).map(Arc::from),
+                move |st| st.entries.get_or_insert_with(key.as_str(), Slot::new),
+            );
+        })
     }
 }
 
 impl<S: Server> Playlists for Store<S> {
     fn list(&self) -> Read<Arc<[Playlist]>> {
-        self.ask(false, |st| st.list.get_or_insert_with(Slot::new), |s, user| s.read_list(user))
+        self.ask_list(false)
     }
 
     fn refresh(&self) {
-        self.ask(true, |st| st.list.get_or_insert_with(Slot::new), |s, user| s.read_list(user));
+        self.ask_list(true);
     }
 
     fn entries(&self, playlist: &str) -> Read<Arc<[PlaylistEntry]>> {
-        self.ask(false, |st| st.entries.get_or_insert_with(playlist, Slot::new), |s, user| s.read_entries(user, playlist))
+        self.ask_entries(playlist, false)
     }
 
     fn refresh_entries(&self, playlist: &str) {
-        self.ask(true, |st| st.entries.get_or_insert_with(playlist, Slot::new), |s, user| s.read_entries(user, playlist));
+        self.ask_entries(playlist, true);
     }
 
     fn edit(&self, edit: PlaylistEdit) -> EditTicket {
@@ -218,17 +204,15 @@ impl<S: Server> Playlists for Store<S> {
         drop(st);
         let spawned = self.spawn("playlist-edit", move |server| (server.apply(&edit), edit), move |st, (ok, edit)| {
             st.edits.insert(ticket, if ok { EditState::Done } else { EditState::Failed });
-            st.changed |= ok;
-            // What the edit changed stays shown and is read again on the next ask; a deleted playlist's
-            // entries are not (there is nothing left to read).
+            // What the edit changed stays shown and is read again on the next ask: the list's names and
+            // counts (a move changes neither) and the playlist's entries (a deleted one has none left).
             if st.user == user {
-                if let Some(list) = st.list.as_mut() {
+                if let Some(list) = st.list.as_mut().filter(|_| !matches!(edit, PlaylistEdit::Move { .. })) {
                     list.stale = true;
                 }
-                if let (Some(p), false) = (edit.playlist(), matches!(edit, PlaylistEdit::Delete { .. })) {
-                    if let Some(entries) = st.entries.get_mut(p) {
-                        entries.stale = true;
-                    }
+                let kept = edit.playlist().filter(|_| !matches!(edit, PlaylistEdit::Delete { .. }));
+                if let Some(entries) = kept.and_then(|p| st.entries.get_mut(p)) {
+                    entries.stale = true;
                 }
             }
         });
@@ -240,14 +224,6 @@ impl<S: Server> Playlists for Store<S> {
 
     fn edit_state(&self, ticket: EditTicket) -> EditState {
         self.state().edits.get(&ticket.0).copied().unwrap_or(EditState::Failed)
-    }
-
-    fn is_playlist(&self, rk: &str) -> bool {
-        known(rk)
-    }
-
-    fn take_changed(&self) -> bool {
-        std::mem::take(&mut self.state().changed)
     }
 }
 
