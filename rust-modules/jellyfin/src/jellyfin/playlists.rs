@@ -204,10 +204,11 @@ impl<S: Server> Playlists for Store<S> {
             let ok = server.apply(&edit);
             let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
             st.edits.insert(ticket, if ok { EditState::Done } else { EditState::Failed });
-            // What the edit changed is read again on the next ask; a deleted playlist is forgotten.
+            // What the edit changed is read again on the next ask; a deleted playlist's entries are
+            // not (there is nothing left to read).
             if st.user == user {
                 st.list = None;
-                if let Some(p) = edit.playlist() {
+                if let (Some(p), false) = (edit.playlist(), matches!(edit, PlaylistEdit::Delete { .. })) {
                     st.entries.remove(p);
                 }
             }

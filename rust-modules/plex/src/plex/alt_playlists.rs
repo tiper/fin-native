@@ -114,3 +114,9 @@ pub fn playlists() -> Option<&'static dyn Playlists> {
 pub fn is_playlist(rk: &str) -> bool {
     playlists().is_some_and(|p| p.is_playlist(rk))
 }
+
+/// Whether a shelf lists cards of `kind` that Plex shelves leave out: a playlist's card (a
+/// `collection`) where the backend keeps playlists, so Home's Playlists shelf is drawn.
+pub fn shelf_lists(kind: &str) -> bool {
+    kind == "collection" && playlists().is_some()
+}
