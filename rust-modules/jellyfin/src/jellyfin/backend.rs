@@ -955,7 +955,8 @@ impl Backend for Shared {
         Some(self.0.installed().is_some_and(|c| favorites::state(c.user_id(), rating_key)))
     }
     fn live_favourites_only(&self) -> Option<bool> {
-        self.0.installed().map(|c| c.live_favourites_only())
+        let c = self.0.installed()?;
+        c.live_channels().is_some_and(|all| !all.is_empty()).then(|| c.live_favourites_only())
     }
     fn set_live_favourites_only(&self, only: bool) {
         if let Some(c) = self.0.installed() {
