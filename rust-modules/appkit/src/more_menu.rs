@@ -262,7 +262,7 @@ fn room_fits(folded: usize) -> bool {
 const ROOM_ROW_H: f32 = 60.0;
 
 /// The root's height with Quality, Speed, Stats for nerds and Send diagnostics and no folded row.
-const ROOT_BASE_H: f32 = 344.0;
+const ROOT_BASE_H: f32 = 322.0;
 /// One folded row: a compact table row.
 const FOLDED_ROW_H: f32 = 60.0;
 /// The gap the folded section adds between Speed and Options.
@@ -2102,9 +2102,9 @@ mod classic_placement_tests {
         assert_eq!(
             settled(),
             [
-                ("root", [1824.0, 764.0, 470.0, 284.0]),
-                ("quality page", [1824.0, 764.0, 440.0, 536.0]),
-                ("quality entry", [1824.0, 764.0, 440.0, 536.0]),
+                ("root", [1824.0, 764.0, 470.0, 262.0]),
+                ("quality page", [1824.0, 764.0, 440.0, 502.0]),
+                ("quality entry", [1824.0, 764.0, 440.0, 502.0]),
             ],
         );
     }
@@ -2406,7 +2406,7 @@ mod folded_tests {
             roomed.set_or_open(root_form(&ps, &rows, false, plx_media::route::Quality::Auto, plx_media::player::RATE_NORMAL, &plx_media::player::PLAY_RATES, &folded, Some("3 in room")), None);
             let keys: Vec<u32> = (0..roomed.table.n_rows() as usize).filter_map(|i| roomed.key_at(i).map(|k| k.0)).collect();
             let watch = keys.iter().position(|k| *k == MoreRow::Act(Action::OpenWatchParty).key().0);
-            assert_eq!(room_fits(n), n <= 2, "{n}: the row takes no room a package's verdict counts on");
+            assert_eq!(room_fits(n), n <= 3, "{n}: the row takes no room a package's verdict counts on");
             if room_fits(n) {
                 assert_eq!(roomed.table.measured_height(), formula + ROOM_ROW_H, "{n} folded rows and Watch Party");
                 assert!(roomed.table.measured_height() <= need_h(n), "{n}");

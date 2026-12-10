@@ -438,7 +438,8 @@ pub(super) const INVALID: &[super::lint::testing::InvalidCase] = &[
         pointer: "/layout/block/1/cells/0/segment/items/0",
         base: Base::Minimal,
         edits: &[
-            (r#""inset": "MD","#, r#""inset": 237,"#),
+            (r#""inset": "MD","#, r#""inset": 247,"#),
+	    (r#""gap_before": "SM","#, r#""gap_before": 0,"#),
             (r#""segment": { "id": "right", "items": ["#, r#""segment": { "id": "right", "gap": 1000, "items": ["#),
             (
                 r#"{ "id": "more", "command": "open_more", "widget": "disc", "size": 52 }"#,
@@ -584,9 +585,9 @@ mod tests {
     fn a_folded_root_asks_for_the_room_its_rows_need() {
         assert_eq!(more_menu::need_h(0), more_menu::NEED_H, "no folded row: the tallest page decides, as before");
         assert_eq!(more_menu::need_h(3), more_menu::NEED_H, "three rows still fit the 600 the Quality page asks");
-        assert_eq!(more_menu::need_h(4), 608.0);
-        assert_eq!(more_menu::need_h(5), 668.0);
-        assert_eq!(more_menu::need_h(7), 788.0);
+        assert_eq!(more_menu::need_h(4), 600.0);
+        assert_eq!(more_menu::need_h(5), 646.0);
+        assert_eq!(more_menu::need_h(7), 766.0);
         let text = super::super::lint::testing::apply(Base::Minimal, INVALID[3].edits);
         with_cx(&text, |cx| {
             assert_eq!(cx.compiled.folds().len(), 5, "the package folds five commands");

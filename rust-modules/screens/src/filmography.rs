@@ -90,7 +90,7 @@ fn credit_row(c: &Credit, server_name: Option<String>) -> TRow {
 
 fn table_frame(measure: &dyn Measure) -> Rect {
     let l = route_layout(measure);
-    let top = l.sectioned_table().y + STRIP_BAND - plx_ui::table::TOP_PAD;
+    let top = l.sectioned_table().y + STRIP_BAND - 20.0;
     Rect::new(
         l.content.x,
         top,
