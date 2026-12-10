@@ -260,7 +260,7 @@ impl JfBackend {
 
     /// The signed-in client and the plan for a transcode of `spec`'s item on this device. When the server already gave its verdict for this item and the
     /// viewer chose no quality ceiling, its encode choices are the plan's, and its own stream is
-    /// used whenever the plan describes exactly what that stream carries.
+    /// used only when the plan describes exactly what that stream carries ([`transcode::server_url`]).
     fn transcode_plan(&self, spec: &TranscodeSpec<'_>) -> Option<(Arc<JfClient>, transcode::Plan)> {
         let c = self.client()?;
         let item = transcode::library_item(spec)?;
@@ -279,11 +279,7 @@ impl JfBackend {
             ..copy_device(spec.caps, &video_copy, &audio_ok)
         };
         let mut p = transcode::plan(m, spec, &dev)?;
-        if let Some(v) = server {
-            if p.copy_video == !v.video_encode && p.copy_audio == !v.audio_encode {
-                p.server_url = v.url.map(|u| transcode::server_stream(&u, p.burn_subtitle));
-            }
-        }
+        p.server_url = server.and_then(|v| transcode::server_url(&p, &v));
         Some((c, p))
     }
 

@@ -32,7 +32,7 @@ URL), as a real server does; without it the answer is 401.
 
 Playback: `/Items/{id}/PlaybackInfo` answers a direct play by default. `--transcode-reasons R1,R2`
 answers every item with `SupportsDirectPlay: false` and a `TranscodingUrl` naming those
-`TranscodeReasons` (commas escaped as `%2C`, as the real server writes them), which is how the verdict path (`playback_info::verdict`) is reached. `--media
+`TranscodeReasons` (commas escaped as `%2C`, as the real server writes them, and the `audioStreamIndex` the request named), which is how the verdict path (`playback_info::verdict`) is reached. `--media
 FILE` serves that one file, with byte ranges, for every `/Videos/{id}/stream*` request; without it
 the stream answers 404 (the desktop simulator plays no video). Progress the app reports
 (`/Sessions/Playing/Progress`, `/Stopped`) moves the item's resume point, so Continue Watching and
@@ -484,7 +484,7 @@ class MockJellyfin:
         if sub == "images":
             return 200, "image/png", png(self.colour(item_id))
         if sub == "playbackinfo":
-            return js(self.playback_info(item_id))
+            return js(self.playback_info(item_id, first(q, "audioStreamIndex")))
         if sub == "similar":
             item = lib.items[item_id]
             same = [lib.view(i["Id"]) for i in lib.items.values()
@@ -714,7 +714,7 @@ class MockJellyfin:
                 d["PlaybackPositionTicks"] = ticks
         return 204, "text/plain", b""
 
-    def playback_info(self, item_id: str) -> dict:
+    def playback_info(self, item_id: str, audio_index: str = "") -> dict:
         lib = self.lib
         item = lib.items[item_id]
         session = lib.w._hex(f"play:{item_id}:{self.requests}", 32)
@@ -728,7 +728,8 @@ class MockJellyfin:
                       "Protocol": "File"})
             if not direct:
                 s["TranscodingUrl"] = (f"/videos/{item_id}/master.m3u8?MediaSourceId={s['Id']}&PlaySessionId={session}"
-                                       f"&VideoCodec=h264&AudioCodec=aac&TranscodeReasons={self.transcode_reasons.replace(',', '%2C')}")
+                                       f"&VideoCodec=h264&AudioCodec=aac&TranscodeReasons={self.transcode_reasons.replace(',', '%2C')}"
+                                       + (f"&AudioStreamIndex={audio_index}" if audio_index else ""))
                 s["TranscodingSubProtocol"] = "hls"
                 s["TranscodingContainer"] = "ts"
         return {"MediaSources": sources, "PlaySessionId": session}

@@ -15,8 +15,8 @@
 //! Jellyfin's HLS is not offered: the player's segmented route is built for Plex's playlist shape
 //! and credential, so a request for it is refused and the player keeps to the progressive stream.
 
-use super::paths::{append_param, without_param, Transcode};
-use super::playback_info::Encoders;
+use super::paths::{append_param, query_value, without_param, Transcode};
+use super::playback_info::{Encoders, Verdict};
 use super::time::ms_to_ticks;
 use plx_plex::plex::{Ceiling, Media, MediaContainer, Metadata, Stream, TranscodeDelivery, TranscodeOffset, TranscodeSource, TranscodeSpec};
 
@@ -52,8 +52,7 @@ pub struct Plan {
     pub ceiling: Option<Ceiling>,
     pub start_ticks: i64,
     pub decision: MediaContainer,
-    /// The server's own stream for this plan ([`super::playback_info::Verdict::url`]), when its
-    /// copy and encode choices are the ones this plan describes.
+    /// The server's own stream for this plan ([`server_url`]).
     pub server_url: Option<String>,
 }
 
@@ -232,6 +231,16 @@ pub fn server_stream(url: &str, burn_subtitle: Option<i64>) -> String {
         append_param(&mut url, "SubtitleMethod", "Encode");
     }
     url
+}
+
+/// The server's own stream for `plan`, when it describes exactly what that stream carries: the same
+/// copy and encode choices and the same audio track. The server negotiated its URL for the track
+/// chosen when playback began, so after an audio switch the plan needs a stream of its own.
+pub fn server_url(plan: &Plan, verdict: &Verdict) -> Option<String> {
+    let same_choices = plan.copy_video == !verdict.video_encode && plan.copy_audio == !verdict.audio_encode;
+    let url = verdict.url.as_deref()?;
+    let same_audio = query_value(url, "AudioStreamIndex").and_then(|v| v.parse().ok()) == plan.audio_index;
+    (same_choices && same_audio).then(|| server_stream(url, plan.burn_subtitle))
 }
 
 /// The position of the audio track to carry: the one asked for, else the selected one, else the
@@ -447,6 +456,27 @@ mod tests {
         let mut s = spec(false, None);
         s.subtitle_stream_id = stream_id(0);
         assert_eq!(plan(item("h264", &[("aac", 2)]), &s, &device()).unwrap().burn_subtitle, Some(0));
+    }
+
+    #[test]
+    fn the_servers_stream_is_kept_only_for_the_track_it_was_negotiated_for() {
+        let verdict = |url: &str| Verdict {
+            direct_play: false,
+            url: Some(url.into()),
+            video_encode: false,
+            audio_encode: true,
+            encoders: Encoders::ALL,
+            reasons: vec![],
+        };
+        let planned = |audio: i64| {
+            let mut s = spec(false, None);
+            s.audio_stream_id = stream_id(audio);
+            plan(item("h264", &[("dts", 6), ("ac3", 2)]), &s, &device()).unwrap()
+        };
+        let url = "/v/stream.mkv?MediaSourceId=s&AudioStreamIndex=1";
+        assert!(server_url(&planned(1), &verdict(url)).is_some(), "the track it was negotiated for");
+        assert_eq!(server_url(&planned(2), &verdict(url)), None, "an audio switch");
+        assert_eq!(server_url(&planned(1), &verdict("/v/stream.mkv?MediaSourceId=s")), None, "a stream that names no track");
     }
 
     #[test]
