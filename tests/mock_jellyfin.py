@@ -62,6 +62,7 @@ TICKS = 10_000_000  # Jellyfin's ticks per second
 EPOCH = 1_767_225_600  # 2026-01-01T00:00:00Z: every generated date is an offset from it
 QUICK_CONNECT_CODE = "123456"
 SERVER_VERSION = "10.10.7"
+DISCOVERY_PORT = 7359  # fixed by the protocol: only `--discovery` binds it, never a test
 
 
 def iso(unix: int) -> str:
@@ -819,7 +820,7 @@ def handler_for(mock: MockJellyfin):
 def answer_discovery(mock: MockJellyfin, address: str) -> None:
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind(("0.0.0.0", 7359))
+    sock.bind(("0.0.0.0", DISCOVERY_PORT))
     reply = json.dumps({"Address": address, "Id": mock.server_id, "Name": mock.server_name,
                         "EndpointAddress": None}).encode()
     while True:
