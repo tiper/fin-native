@@ -229,8 +229,6 @@ that is welcome. If you do the same:
 
 ## Acknowledgements
 
-Error monitoring for Płyń is sponsored by [Sentry](https://sentry.io/for/good/).
-
 <a href="https://sentry.io/for/good/">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sentry-wordmark-light.svg">
