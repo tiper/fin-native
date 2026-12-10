@@ -416,11 +416,29 @@ fn profile_codec_name(codec: &str) -> &str {
     }
 }
 
+/// Does a plex.tv avatar URL already carry a size (`s` or `size`)?
+fn avatar_names_a_size(source: &str) -> bool {
+    source.split_once('?').is_some_and(|(_, query)| {
+        query.split('&').any(|pair| matches!(pair.split_once('=').map_or(pair, |(k, _)| k), "s" | "size"))
+    })
+}
+
 impl Client {
     /// GET /photo/:/transcode?width&height&minSize=1&url=…[&format=png]&X-Plex-Token — returns
     /// the built PATH (the sole path-returning method): posters uses it as the LRU key AND the
     /// http_get path. `src_path` is the raw thumb/art path; encoding is centralized in enc().
     pub fn image_transcode_path(&self, src_path: &str, w: i64, h: i64, png: bool) -> String {
+        // A profile with no picture gets plex.tv's generated letter avatar, which is 80x80 unless
+        // the request names a size (`s`), and the photo transcoder never upscales: the 80 px
+        // letter reached a 220 px circle and the panel stretched it. Ask for the box.
+        let sized;
+        let src_path = if plx_os::imgcache::is_avatar(src_path) && !avatar_names_a_size(src_path) {
+            let sep = if src_path.contains('?') { '&' } else { '?' };
+            sized = format!("{src_path}{sep}s={}", w.max(h));
+            &sized
+        } else {
+            src_path
+        };
         let mut q = QueryBuilder::new("/photo/:/transcode")
             .int("width", w)
             .int("height", h)
@@ -816,6 +834,21 @@ mod tests {
             "tok",
             "cid",
         )
+    }
+
+    /// plex.tv draws a pictureless profile's letter avatar at 80x80 unless told a size, and the
+    /// photo transcoder never upscales, so the avatar's own URL has to carry the box.
+    #[test]
+    fn a_plex_avatar_is_requested_at_the_size_it_is_drawn() {
+        let c = a_client();
+        let stamped = c.image_transcode_path("https://plex.tv/users/abc/avatar?c=1", 300, 300, false);
+        assert!(stamped.contains("avatar%3Fc%3D1%26s%3D300"), "{stamped}");
+        let bare = c.image_transcode_path("https://plex.tv/users/abc/avatar", 220, 440, false);
+        assert!(bare.contains("avatar%3Fs%3D440"), "{bare}");
+        let sized = c.image_transcode_path("https://plex.tv/users/abc/avatar?s=96", 300, 300, false);
+        assert!(sized.contains("avatar%3Fs%3D96") && !sized.contains("s%3D300"), "{sized}");
+        let poster = c.image_transcode_path("/library/metadata/1/thumb/2", 300, 300, false);
+        assert!(!poster.contains("s%3D"), "{poster}");
     }
 
     /// The caps every fixture spec carries: the assumed panel, which is what the process-wide
