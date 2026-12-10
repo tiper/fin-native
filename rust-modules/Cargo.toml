@@ -297,8 +297,8 @@ plx_jellyfin = { path = "jellyfin" }
 # above; its build script links SDL2 into a host test binary only.
 plx_shell_sdl = { path = "shell-sdl" }
 plx_owp = { path = "owp" }
-# safe pure-Rust JPEG/PNG/WebP decoders — replaces vendored stb_image.h (~8k lines C)
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# safe pure-Rust JPEG/PNG decoders — replaces vendored stb_image.h (~8k lines C)
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # raw socket/libc FFI for the stream module (correct constants + struct layouts)
 libc = "0.2"
 # XXH3-64 of every written frame of the demo-video dump (`src/dev/framedump.rs`, the `frames.tsv`
