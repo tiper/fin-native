@@ -54,7 +54,9 @@ pub fn roster_refresh_fixture(profile_uuid: &str,
         tier: Some(plx_plex::plex::probe::Location::Local), ..Default::default()
     };
     let user = UserRef { uuid: profile_uuid.into(), title: "Seated profile".into(),
-        token: "profile-server-token".into(), ..Default::default() };
+        token: "profile-server-token".into(),
+        plex_tv_token: (profile_uuid == "u-owner").then(|| "seated-account-token".into()),
+        ..Default::default() };
     let mut persisted = PersistedSession {
         client_id: "synthetic-client".into(), account_token: "account-token".into(),
         server: super::super::server_ref(&source), user: user.clone(),
@@ -266,12 +268,8 @@ pub fn member_account_on_admin_seat() -> (SessionMachine, plx_plex::plex::Server
     (owner, sid, members_view)
 }
 
-/// The session half of the review finding on the Refresh commit
-/// (`a_refresh_under_another_accounts_token_does_not_keep_the_seated_profiles_art`, which
-/// lives in `app/session_roster_art_tests.rs` beside the poster it grades): `admin` is not
-/// "the account holder". The terminal reconcile of [`member_account_on_admin_seat`] installs
-/// the member's grants over the admin's live tokens. Returns the admin server's slot and the
-/// plan that reconcile commits. The caller holds [`plx_base::testlock::serial`].
+/// A legacy admin seat without a profile credential can only publish probe results from the
+/// member account's roster. The caller holds [`plx_base::testlock::serial`].
 pub fn refresh_under_another_accounts_token() -> (plx_plex::plex::ServerId, CommitPlan) {
     let (mut owner, sid, members_view) = member_account_on_admin_seat();
     let req = owner.allocate(SessionOp::ServerRoster, None).unwrap();
@@ -290,7 +288,9 @@ pub fn refresh_under_another_accounts_token() -> (plx_plex::plex::ServerId, Comm
                 outcome: super::super::ServerRosterOutcome::Reconcile {
                     resources, found: vec![members_view.clone()],
                     admitted_machine_id: members_view.machine_id.clone(), household: vec![1, 2],
-                    settled: Vec::new(),
+                    settled: vec![super::super::settled_probe_for_test(&members_view.machine_id,
+                        plx_plex::plex::probe::Outcome::Reachable, members_view.tier,
+                        Some(members_view.address.clone()))],
                 },
             }))),
     };
@@ -303,16 +303,11 @@ pub fn refresh_under_another_accounts_token() -> (plx_plex::plex::ServerId, Comm
         | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
         | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
         | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
-    }).expect("the changed roster commits");
+    }).expect("the probe commits");
     (sid, plan)
 }
 
-/// The session half of the same gap one observation earlier
-/// (`an_activation_under_another_accounts_token_does_not_keep_the_seated_profiles_art`, which
-/// lives in `app/session_roster_art_tests.rs` beside the poster it grades): the roster worker's
-/// `Activate` progress for the admin's server, carrying the member's grant, re-tokens the
-/// admin's live slot in place. Returns that slot and the plan the activation commits. The
-/// caller holds [`plx_base::testlock::serial`].
+/// An activation carrying a member account's grant cannot change a legacy admin seat.
 pub fn activation_under_another_accounts_token() -> (plx_plex::plex::ServerId, CommitPlan) {
     let (mut owner, sid, members_view) = member_account_on_admin_seat();
     let req = owner.allocate(SessionOp::ServerRoster, None).unwrap();

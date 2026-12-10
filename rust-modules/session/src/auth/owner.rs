@@ -232,9 +232,8 @@ pub enum RosterCommit {
     Merge,
     /// The seated profile's roster re-read from plex.tv (the admin's boot reconcile): install in
     /// place and retire only what it no longer lists (`plex::finish_roster_refresh`). With
-    /// `same_identity` — the seated profile is provably the account holder whose token listed the
-    /// roster (`auth::seated_is_account_holder`) — no live token is revoked, so a server whose
-    /// grant merely rotated keeps its resident art. Without it, each live token the roster would
+    /// `same_identity` the roster was fetched for the seated profile. No live token is revoked,
+    /// so a server whose grant rotated keeps its resident art. Without it, each live token the roster would
     /// REPLACE is revoked first (`plex::revoke_before_foreign_retoken`): another account's grant
     /// never inherits what the seated identity claimed.
     Refresh { same_identity: bool },
@@ -4339,12 +4338,8 @@ let (req,): (u32,) = (req,);
             Observation::Login(_) => break 'apply_resource_observation false,
             Observation::Registry(progress) => {
                 if pending.key.op == SessionOp::ServerRoster
-                    && !self.common.persisted.active_profile_is_admin() {
-                    // This operation fetched `/resources` with the ACCOUNT token. Its Activate
-                    // and Install observations therefore carry the account holder's grants, not
-                    // the seated profile's. The identity/epoch checks above prove which request
-                    // this is; the profile predicate decides whether its credentials may cross
-                    // the owner's commit boundary. Settled is credential-free and remains useful.
+                    && super::roster_refresh_credential(&self.common.persisted).is_none() {
+                    // A probe-only refresh cannot install any of the sign-in account's grants.
                     if let super::RegistryProgress::Settled { probe, .. } = progress {
                         plan.registry.push(RegistryPlan::Probe(probe.clone()));
                     }
@@ -4359,13 +4354,7 @@ let (req,): (u32,) = (req,);
                                 port: i64::from(candidate.origin.port()), tier: Some(candidate.location),
                                 extensions: Default::default(),
                             }, ipv6: candidate.ipv6,
-                            // A roster refresh lists `/resources` with the ACCOUNT token; the seated
-                            // profile is admin (gate above) but not necessarily that account. Only
-                            // a server both call OWNED proves them one identity. Every other
-                            // operation's grants are the identity it is establishing.
-                            same_identity: pending.key.op != SessionOp::ServerRoster
-                                || super::seated_is_account_holder(&self.common.persisted,
-                                    candidate.owned.then_some(candidate.machine_id.as_str())),
+                            same_identity: true,
                         },
                         super::RegistryProgress::Settled { probe, .. } => RegistryPlan::Probe(probe.clone()),
                         super::RegistryProgress::Install { sources, primary, .. } =>
@@ -4461,7 +4450,7 @@ let (req,): (u32,) = (req,);
                 super::ServerRosterOutcome::Reconcile {
                     resources, found, admitted_machine_id, household, settled,
                 } => {
-                    if !self.common.persisted.active_profile_is_admin() {
+                    if super::roster_refresh_credential(&self.common.persisted).is_none() {
                         if settled.is_empty() {
                             {
 let (req,): (u32,) = (req,);
@@ -4508,17 +4497,11 @@ let (req,): (u32,) = (req,);
                             let primary = Some(sources.iter()
                                 .position(|source| source.machine_id == *admitted_machine_id)
                                 .expect("the admitted primary is part of the reconciled roster"));
-                            // The seated identity is unchanged — only admins reach this arm, and
-                            // the answer was fetched with this very account's token — so this is
-                            // a REFRESH, never a switch: a rotated grant for the same user must
-                            // not revoke every live client (owner trace 2026-09-30).
-                            let same_identity = super::seated_is_account_holder(
-                                &self.common.persisted,
-                                resources.iter().filter(|r| r.is_server() && r.owned)
-                                    .map(|r| r.client_identifier.as_str()));
+                            // The worker fetched these grants for the seated profile. A rotated
+                            // grant must not revoke that profile's live clients.
                             plan.registry = vec![RegistryPlan::Install {
                                 sources: sources.clone(), primary,
-                                commit: RosterCommit::Refresh { same_identity },
+                                commit: RosterCommit::Refresh { same_identity: true },
                             }];
                             plan.registry.extend(settled.iter().cloned().map(RegistryPlan::Probe));
                         }
@@ -7171,7 +7154,7 @@ mod tests {
         (activate_plan, reconcile_plan)
     }
 
-    fn assert_non_admin_roster_refresh_is_probe_only(mut owner: SessionMachine) {
+    fn assert_unverified_roster_refresh_is_probe_only(mut owner: SessionMachine) {
         let before = CredentialPatch::of(&owner.common.persisted);
         let (activate, reconcile) = land_account_roster_refresh(&mut owner);
         assert!(activate.credentials.is_none());
@@ -7194,9 +7177,22 @@ mod tests {
     }
 
     #[test]
+    fn seated_admin_without_profile_credential_rejects_member_account_grants() {
+        let _g = plx_base::testlock::serial();
+        let owner = roster_refresh_fixture("u-admin", vec![
+            plx_plex::plex::session::HomeUserRef { id: 1, uuid: "u-admin".into(),
+                title: "Admin".into(), admin: true, ..Default::default() },
+            plx_plex::plex::session::HomeUserRef { id: 2, uuid: "u-member".into(),
+                title: "Member".into(), ..Default::default() },
+        ]);
+        assert!(owner.common.persisted.active_profile_is_admin());
+        assert_unverified_roster_refresh_is_probe_only(owner);
+    }
+
+    #[test]
     fn seated_managed_profile_roster_refresh_keeps_profile_credentials_and_publishes_probes() {
         let _g = plx_base::testlock::serial();
-        assert_non_admin_roster_refresh_is_probe_only(roster_refresh_fixture("u-managed", vec![
+        assert_unverified_roster_refresh_is_probe_only(roster_refresh_fixture("u-managed", vec![
             plx_plex::plex::session::HomeUserRef { id: 2, uuid: "u-managed".into(),
                 title: "Managed".into(), admin: false, ..Default::default() },
         ]));
@@ -7205,7 +7201,7 @@ mod tests {
     #[test]
     fn seated_home_member_roster_refresh_keeps_profile_credentials_and_publishes_probes() {
         let _g = plx_base::testlock::serial();
-        assert_non_admin_roster_refresh_is_probe_only(roster_refresh_fixture("u-member", vec![
+        assert_unverified_roster_refresh_is_probe_only(roster_refresh_fixture("u-member", vec![
             plx_plex::plex::session::HomeUserRef { id: 3, uuid: "u-member".into(),
                 title: "Home member".into(), protected: true, admin: false, ..Default::default() },
         ]));
@@ -7342,7 +7338,7 @@ mod tests {
     #[test]
     fn unknown_roster_profile_refresh_keeps_profile_credentials_and_publishes_probes() {
         let _g = plx_base::testlock::serial();
-        assert_non_admin_roster_refresh_is_probe_only(roster_refresh_fixture("u-unknown", vec![
+        assert_unverified_roster_refresh_is_probe_only(roster_refresh_fixture("u-unknown", vec![
             plx_plex::plex::session::HomeUserRef { id: 1, uuid: "u-owner".into(),
                 title: "Owner".into(), admin: true, ..Default::default() },
         ]));
@@ -7365,10 +7361,13 @@ mod tests {
     #[test]
     fn seated_admin_profile_roster_refresh_accepts_refreshed_tokens() {
         let _g = plx_base::testlock::serial();
-        assert_admin_roster_refresh_accepts_credentials(roster_refresh_fixture("u-owner", vec![
+        let owner = roster_refresh_fixture("u-owner", vec![
             plx_plex::plex::session::HomeUserRef { id: 1, uuid: "u-owner".into(),
                 title: "Owner".into(), admin: true, ..Default::default() },
-        ]));
+        ]);
+        assert_eq!(super::super::roster_refresh_credential(&owner.common.persisted),
+            Some("seated-account-token"), "use the profile credential rather than the sign-in token");
+        assert_admin_roster_refresh_accepts_credentials(owner);
     }
 
     #[test]
@@ -7439,10 +7438,7 @@ mod tests {
         }).expect("refresh installs an admitted roster");
         assert_eq!(install.1.and_then(|index| install.0.get(index))
             .map(|source| source.machine_id.as_str()), Some("preferred-machine"));
-        // A refresh, not a switch. Whether it is the SAME identity is not this test's question: here
-        // the holder's answer does not call the seated profile's owned server its own, so it is
-        // unproven (`seated_is_account_holder`) and the executor revokes before re-tokening.
-        assert!(matches!(install.2, RosterCommit::Refresh { .. }), "an admin refresh is not a profile switch");
+        assert_eq!(*install.2, RosterCommit::Refresh { same_identity: true });
     }
 
     #[test]

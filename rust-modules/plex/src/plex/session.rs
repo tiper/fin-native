@@ -2533,8 +2533,10 @@ pub struct UserRef {
     pub thumb: String,
     /// Per-(profile, server) PMS credential. Never send this to plex.tv.
     pub token: String,
-    /// The switched profile's plex.tv credential. Old, damaged, or empty values simply disable
-    /// optional account-service reads until the next successful online switch.
+    /// The switched profile's plex.tv credential. Old, damaged, or empty values disable optional
+    /// account-service reads and — for a selected admin seat, which never falls back to
+    /// [`Session::account_token`] — downgrade background server-roster refreshes to reachability
+    /// probes only until the next successful online switch.
     #[serde(default, deserialize_with = "de_soft_nonempty_string", skip_serializing_if = "Option::is_none")]
     pub plex_tv_token: Option<String>,
     #[serde(flatten, default, skip_serializing_if = "OpaqueExtensions::is_empty")]
@@ -2913,20 +2915,20 @@ impl Session {
         }
     }
 
-    /// **Is the profile currently watching the one [`Session::account_token`] belongs to?**
+    /// **Does the currently watching profile have the Plex Home `admin` role (or was no Home
+    /// profile ever selected)?**
     ///
-    /// That token is the account OWNER's (the Plex Home admin's). It is written once, by the QR
-    /// sign-in, and a profile switch never replaces it. The switched user's plex.tv credential is
-    /// retained separately on [`UserRef::plex_tv_token`]. Anything asked of plex.tv with the
-    /// session account token is answered ABOUT THE OWNER: every `accessToken` that comes back is the owner's
-    /// per-(user, server) grant, and a restricted profile's answer would have been a shorter list.
-    /// A caller that installs those tokens while somebody else is watching has swapped identities
-    /// under them, which is why this exists as a gate rather than as a display fact.
+    /// This checks Home admin status only; it does **not** prove [`Session::account_token`]
+    /// belongs to the seated profile. `account_token` belongs to whichever plex.tv account signed
+    /// in — which may be a non-managed Plex Home member who later switched to the admin tile —
+    /// and a profile switch never replaces it. Callers choosing a plex.tv credential for a
+    /// selected seat therefore read [`UserRef::plex_tv_token`] (`auth::roster_refresh_credential`)
+    /// rather than treating this predicate as proof of account-holder identity.
     ///
-    /// `true` for the owner with or without Plex Home; `false` for a managed profile — **and false
-    /// when the roster cannot say.** "We cannot prove this is the owner" and "this is the owner"
-    /// must not be one value on a question whose wrong answer is another identity's credentials:
-    /// `home_users` is empty for "never fetched" as well as for "no Plex Home"
+    /// `true` for an unselected single-user session or a seated admin; `false` for a non-admin
+    /// profile — **and false when the roster cannot say.** "We cannot prove this is an admin" and
+    /// "this is an admin" must not be one value on a question whose wrong answer opens admin-only
+    /// mutations: `home_users` is empty for "never fetched" as well as for "no Plex Home"
     /// (see [`Session::account`]), so the two are only told apart by a uuid actually being set.
     pub fn active_profile_is_admin(&self) -> bool {
         if self.user.uuid.is_empty() {

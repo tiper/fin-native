@@ -396,11 +396,11 @@ fn a_corrupt_search_term_costs_that_term_and_not_the_session() {
     assert!(s.recent_searches.is_empty());
 }
 
-/// **Whose token is `account_token`, and is that who is watching?** It is the account OWNER's,
-/// written once by the QR sign-in and never replaced by a profile switch — so a roster refresh
-/// made with it answers about the owner, and installing those per-server tokens while a managed
-/// profile is signed in swaps identities under them. For a RESTRICTED profile it also re-adds
-/// the shares `auth::retoken` had correctly made tokenless, which is a re-grant and not a refresh.
+/// Grades [`Session::active_profile_is_admin`]: Home admin status and fail-closed refusal when the
+/// seated uuid is unknown or the roster is empty. A selected admin seat no longer refreshes its
+/// server roster with `account_token` (it requires [`UserRef::plex_tv_token`], leaving
+/// `account_token` fallback for an unselected seat alone), while this predicate still scopes
+/// roster mutation to admin seats.
 #[test]
 fn only_the_account_owners_own_profile_may_refresh_the_roster_with_the_account_token() {
     let home = |uuid: &str| Session {

@@ -321,6 +321,8 @@ mod tests {
 
     fn stored_admin() -> Session {
         let mut session = stored();
+        // Model a profile seated online with its own account-service credential.
+        session.user.plex_tv_token = Some("synthetic-seated-account".into());
         session.home_users = vec![session::HomeUserRef {
             uuid: session.user.uuid.clone(),
             title: session.user.title.clone(),
