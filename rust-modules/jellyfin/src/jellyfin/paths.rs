@@ -718,6 +718,13 @@ pub fn query_value<'a>(url: &'a str, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v)
 }
 
+/// The comma-separated list in `key`'s value. The server may escape the commas (`%2C`).
+pub fn query_list(url: &str, key: &str) -> Vec<String> {
+    query_value(url, key)
+        .map(|v| v.replace("%2C", ",").replace("%2c", ",").split(',').map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 /// Append `key=value` to `path`'s query, starting one when it has none.
 pub fn append_param(path: &mut String, key: &str, value: &str) {
     path.push(if path.contains('?') { '&' } else { '?' });

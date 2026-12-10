@@ -214,11 +214,7 @@ pub fn verdict(r: &Response, media_source_id: Option<&str>, encoders: Encoders) 
         .and_then(|id| r.media_sources.iter().find(|s| s.id.eq_ignore_ascii_case(id)))
         .or_else(|| r.media_sources.first())?;
     let url = s.transcoding_url.clone().filter(|u| !u.is_empty());
-    let reasons: Vec<String> = url
-        .as_deref()
-        .and_then(|u| super::paths::query_value(u, "TranscodeReasons"))
-        .map(|v| v.split(',').map(str::to_string).collect())
-        .unwrap_or_default();
+    let reasons = url.as_deref().map(|u| super::paths::query_list(u, "TranscodeReasons")).unwrap_or_default();
     let has = |set: &[&str]| reasons.iter().any(|r| set.contains(&r.as_str()));
     Some(Verdict {
         direct_play: s.supports_direct_play,
@@ -383,6 +379,17 @@ mod tests {
         let c = verdict(&r, None, Encoders::ALL).unwrap();
         assert!(!c.direct_play && !c.video_encode && !c.audio_encode, "a remux copies both");
         assert_eq!(c.reasons, ["ContainerNotSupported"], "the server's reasons are kept for the log");
+    }
+
+    /// Jellyfin writes the list's commas as `%2C` when it escapes the URL; read as one name it
+    /// matched no reason, so a picture or sound re-encode went unnoticed.
+    #[test]
+    fn reasons_the_server_escaped_are_still_read() {
+        let r: Response = serde_json::from_str(r#"{"MediaSources":[{"Id":"e","SupportsDirectPlay":false,
+            "TranscodingUrl":"/videos/x/stream.mkv?TranscodeReasons=VideoCodecNotSupported%2CAudioCodecNotSupported"}]}"#).unwrap();
+        let v = verdict(&r, None, Encoders::ALL).unwrap();
+        assert_eq!(v.reasons, ["VideoCodecNotSupported", "AudioCodecNotSupported"]);
+        assert!(v.video_encode && v.audio_encode);
     }
 
     /// The C1's AV1 failure: the server named a video reason, but the user may not transcode video,
