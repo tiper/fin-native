@@ -32,7 +32,7 @@ URL), as a real server does; without it the answer is 401.
 
 Playback: `/Items/{id}/PlaybackInfo` answers a direct play by default. `--transcode-reasons R1,R2`
 answers every item with `SupportsDirectPlay: false` and a `TranscodingUrl` naming those
-`TranscodeReasons`, which is how the verdict path (`playback_info::verdict`) is reached. `--media
+`TranscodeReasons` (commas escaped as `%2C`, as the real server writes them), which is how the verdict path (`playback_info::verdict`) is reached. `--media
 FILE` serves that one file, with byte ranges, for every `/Videos/{id}/stream*` request; without it
 the stream answers 404 (the desktop simulator plays no video). Progress the app reports
 (`/Sessions/Playing/Progress`, `/Stopped`) moves the item's resume point, so Continue Watching and
@@ -728,7 +728,7 @@ class MockJellyfin:
                       "Protocol": "File"})
             if not direct:
                 s["TranscodingUrl"] = (f"/videos/{item_id}/master.m3u8?MediaSourceId={s['Id']}&PlaySessionId={session}"
-                                       f"&VideoCodec=h264&AudioCodec=aac&TranscodeReasons={self.transcode_reasons}")
+                                       f"&VideoCodec=h264&AudioCodec=aac&TranscodeReasons={self.transcode_reasons.replace(',', '%2C')}")
                 s["TranscodingSubProtocol"] = "hls"
                 s["TranscodingContainer"] = "ts"
         return {"MediaSources": sources, "PlaySessionId": session}
