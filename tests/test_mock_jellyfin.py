@@ -194,7 +194,7 @@ class Playback(unittest.TestCase):
         m = MockJellyfin(transcode_reasons="AudioCodecNotSupported,ContainerBitrateExceedsLimit")
         conv = json.loads(call(m, "POST", f"/Items/{self.movie(m)}/PlaybackInfo", {})[2])["MediaSources"][0]
         self.assertFalse(conv["SupportsDirectPlay"])
-        self.assertIn("TranscodeReasons=AudioCodecNotSupported,ContainerBitrateExceedsLimit", conv["TranscodingUrl"])
+        self.assertIn("TranscodeReasons=AudioCodecNotSupported%2CContainerBitrateExceedsLimit", conv["TranscodingUrl"])
 
     def test_media_is_served_whole_and_by_range(self):
         with tempfile.NamedTemporaryFile(suffix=".mkv") as f:
