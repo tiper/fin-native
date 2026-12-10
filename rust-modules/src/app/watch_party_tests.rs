@@ -285,7 +285,7 @@ mod room_player {
         )
     }
 
-    fn guest_with_choice(party: &mut WatchParty, tick: u32) {
+    fn guest_finding(party: &mut WatchParty, tick: u32, duration_ms: i64) {
         party.call(tick, Request::Join { code: "K7MQ2X".to_owned(), create: false }).expect("a started party takes calls");
         let (key, url) = fixture(party).opened.last().expect("join opens a connection").clone();
         fixture(party).arrive(Arrival::Net { key, event: NetEvent::Opened });
@@ -293,10 +293,14 @@ mod room_player {
         fixture(party).arrive(Arrival::Net { key, event: NetEvent::Text(joined_guest_text(&code_on(&url), 1_000_000)) });
         party.pump(tick);
         let (search, _) = fixture(party).resolves.last().expect("a room with media is resolved").clone();
-        let candidate = Candidate { id: CHOSEN.to_owned(), reference: CHOSEN.to_owned(), duration_ms: Some(888_000), ..Candidate::default() };
+        let candidate = Candidate { id: CHOSEN.to_owned(), reference: CHOSEN.to_owned(), duration_ms: Some(duration_ms), ..Candidate::default() };
         let resolution = Resolution { answer: Ok(vec![candidate]), via: Some(Via::Guid), unanswered: 0 };
         fixture(party).arrive(Arrival::Resolved { key: search, resolution });
         party.pump(tick);
+    }
+
+    fn guest_with_choice(party: &mut WatchParty, tick: u32) {
+        guest_finding(party, tick, 888_000);
         let choice = party.state().and_then(|state| state.choice.as_ref()).map(|choice| choice.reference.clone());
         assert_eq!(choice.as_deref(), Some(CHOSEN));
     }
@@ -451,6 +455,65 @@ mod room_player {
         assert_eq!(fixture(&mut elsewhere).describes.len(), 1, "the next file it opens is");
     }
 
+    fn closed(party: &mut WatchParty, reason: &str) {
+        let (key, _) = fixture(party).opened.last().expect("joined").clone();
+        let closed = format!(r#"{{"type":"closed","reason":"{reason}"}}"#);
+        fixture(party).arrive(Arrival::Net { key, event: NetEvent::Text(closed) });
+    }
+
+    #[test]
+    fn a_room_that_ends_while_away_is_gone_until_the_next_request() {
+        let mut party = rig(Some(BASE));
+        guest_with_choice(&mut party, 1000);
+        let mut player = FakePlayer::on("m1", "11");
+        party.pump_with(1100, &mut player);
+        assert!(party.attached.is_some());
+        assert!(party.view(1100).attached);
+        party.background(1200);
+        closed(&mut party, "ended");
+        party.pump_with(1300, &mut player);
+        party.drain_feed();
+        party.foreground(1400);
+        party.pump_with(1400, &mut player);
+        party.drain_feed();
+        let view = party.view(1400);
+        assert!(view.gone && !view.attached, "{view:?}");
+        party.ask(1500, plx_appkit::watch_party::Asked::Leave, Request::Leave);
+        assert!(!party.view(1500).gone, "a request answers it");
+    }
+
+    #[test]
+    fn a_room_that_ends_after_the_return_is_not_gone() {
+        let mut party = rig(Some(BASE));
+        guest_with_choice(&mut party, 1000);
+        let mut player = FakePlayer::on("m1", "11");
+        party.pump_with(1100, &mut player);
+        party.background(1200);
+        party.foreground(1300);
+        party.pump_with(1400, &mut player);
+        party.drain_feed();
+        assert!(party.attached.is_some(), "the parked session attaches again");
+        closed(&mut party, "ended");
+        party.pump_with(1500, &mut player);
+        party.drain_feed();
+        assert!(!party.view(1500).gone);
+    }
+
+    #[test]
+    fn a_new_host_is_a_line_and_the_first_one_is_not() {
+        use plx_appkit::watch_party::LineKind;
+        let mut party = rig(Some(BASE));
+        guest_with_choice(&mut party, 1000);
+        let mut player = FakePlayer::on("m1", "11");
+        party.pump_with(1100, &mut player);
+        party.drain_feed();
+        assert_eq!(party.view(1100).line, None, "Ben hosted from the start");
+        promote(&mut party, 1200, &mut player);
+        party.drain_feed();
+        let line = party.view(1200).line.expect("a line");
+        assert_eq!((line.kind, line.by.as_deref()), (LineKind::Host { you: true }, Some("Ann")));
+    }
+
     #[test]
     fn a_file_left_unshared_is_shared_once_it_is_opened_again() {
         let mut party = rig(Some(BASE));
@@ -525,16 +588,24 @@ mod room_player {
     }
 
     #[test]
-    fn watch_asks_once_for_the_chosen_copy() {
+    fn the_launch_is_the_chosen_copy_and_its_version_at_the_room_position() {
         let mut party = rig(Some(BASE));
         guest_with_choice(&mut party, 1000);
-        assert_eq!(party.take_watch(1100), None, "nothing was asked");
-        party.want_watch();
-        assert_eq!(party.take_watch(1100), Some(("m1".to_owned(), "11".to_owned(), None)), "the room clock is not known yet");
-        assert_eq!(party.take_watch(1200), None, "once");
+        let launch = Launch { machine: "m1".to_owned(), rating_key: "11".to_owned(), version: 101, resume_ns: None };
+        assert_eq!(party.launch(1100), Some(launch.clone()), "the room clock is not known yet");
+        assert_eq!(party.launch(1200), Some(launch), "asked again, the same copy");
+        assert_eq!(party.view(1200).chosen_key.as_deref(), Some("11"), "the view names the copy a press would play");
         let mut alone = rig(Some(BASE));
-        alone.want_watch();
-        assert_eq!(alone.take_watch(1100), None, "no room, no choice");
+        assert_eq!(alone.launch(1100), None, "no room, no choice");
+        assert_eq!(alone.view(1100).chosen_key, None);
+    }
+
+    #[test]
+    fn a_copy_of_another_length_is_named_while_it_is_offered() {
+        let mut party = rig(Some(BASE));
+        guest_finding(&mut party, 1000, 868_000);
+        assert!(party.state().is_some_and(|state| state.choice.is_none() && state.mismatch.is_some()), "offered, not chosen");
+        assert_eq!(party.view(1000).chosen_key.as_deref(), Some("11"), "Play anyway would play this copy");
     }
 
     #[test]
@@ -897,6 +968,18 @@ mod room_presses {
         let mut free = rig(Some(BASE));
         assert!(!free.route(1000, Press::Pause));
         assert!(free.take_outcomes().is_empty());
+    }
+
+    #[test]
+    fn a_guest_s_refused_press_is_the_line_that_only_the_host_controls() {
+        use plx_appkit::watch_party::LineKind;
+        let mut guest = WatchParty::guest_for_test("host");
+        guest.drain_feed();
+        assert_eq!(guest.view(1000).line, None);
+        assert!(guest.route(1000, Press::Pause));
+        guest.drain_feed();
+        assert_eq!(guest.view(1000).line.map(|line| line.kind), Some(LineKind::Forbidden));
+        assert_eq!(guest.view(1000).failure, None, "the page keeps its own failures");
     }
 
     #[test]

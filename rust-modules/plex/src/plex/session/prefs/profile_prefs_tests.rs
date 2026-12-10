@@ -71,6 +71,7 @@ fn the_record_has_one_field_for_each_setting_with_a_legacy_fallback() {
         hud_selection: Some("com.example.hud".into()),
         // A capability plex.tv granted, not a setting: it has no row and no legacy fallback, so it stays absent here.
         marker_grants: None,
+        watch_party_notice: None,
         // Per-profile server catalog hint: capability/structure seed, not a setting with a legacy fallback.
         server_catalog: Vec::new(),
     };
@@ -696,6 +697,34 @@ fn a_garbage_marker_grants_value_reads_as_never_answered() {
     let record: ProfilePrefs = serde_json::from_str(r#"{"marker_grants":"yes","subtitle_size":"large"}"#).unwrap();
     assert_eq!(record.marker_grants, None);
     assert_eq!(record.subtitle_size, Some(SubtitleSize::Large));
+}
+
+#[test]
+fn the_watch_party_notice_is_kept_per_profile_and_only_a_newer_version_rewrites_it() {
+    let mut records = Vec::new();
+    assert!(!put_own_watch_party_notice(&mut records, "kid", "", 1), "an empty stamp can be read back by nothing");
+    assert!(put_own_watch_party_notice(&mut records, "kid", "acct", 1));
+    assert!(!put_own_watch_party_notice(&mut records, "kid", "acct", 1), "the same version is not a change");
+    assert_eq!(own_prefs(&records, "kid", "acct").and_then(|p| p.watch_party_notice), Some(1));
+    assert_eq!(own_prefs(&records, "", "acct").and_then(|p| p.watch_party_notice), None, "the owner has not read it");
+    assert!(put_own_watch_party_notice(&mut records, "kid", "acct", 2));
+    assert!(!put_own_watch_party_notice(&mut records, "kid", "acct", 1), "an older notice never lowers the answer");
+    assert_eq!(own_prefs(&records, "kid", "acct").and_then(|p| p.watch_party_notice), Some(2));
+    assert!(put_own_watch_party_notice(&mut records, "kid", "next", 2));
+    assert!(records.iter().all(|r| r.account == "next"), "a sign-in under another account prunes the earlier records");
+}
+
+#[test]
+fn a_record_without_the_notice_or_with_garbage_reads_as_never_answered() {
+    let older: ProfilePrefs = serde_json::from_str(r#"{"subtitle_size":"large"}"#).unwrap();
+    assert_eq!(older.watch_party_notice, None);
+    let garbage: ProfilePrefs = serde_json::from_str(r#"{"watch_party_notice":"yes","subtitle_size":"large"}"#).unwrap();
+    assert_eq!(garbage.watch_party_notice, None);
+    assert_eq!(garbage.subtitle_size, Some(SubtitleSize::Large));
+    let kept: ProfilePrefs = serde_json::from_str(r#"{"watch_party_notice":1}"#).unwrap();
+    assert_eq!(kept.watch_party_notice, Some(1));
+    assert!(!kept.is_empty());
+    assert_eq!(serde_json::to_string(&ProfilePrefs::default()).unwrap(), "{}", "an unanswered notice writes nothing");
 }
 
 // ---- the per-profile cached server catalog (Frame-0 structure & Live TV presence seed) --------

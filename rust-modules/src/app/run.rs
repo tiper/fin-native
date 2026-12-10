@@ -3555,6 +3555,9 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
             plx_screens::registry::LoopReq::OpenSettings(page) => {
                 super::bridge::open_settings_at(pages, page);
             }
+            plx_screens::registry::LoopReq::WatchWithRoom => {
+                super::watch_party_ui::watch_with_room(pages, bridge, resources, super::clock::now());
+            }
             // `ps` is threaded rather than read from a global (lane D's lab gate: `player::diag`
             // has taken a `&PlaybackSession` since phase 9, and `lab::request_upload` with it).
             plx_screens::registry::LoopReq::AccountSendDiagnostics => {

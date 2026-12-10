@@ -58,7 +58,7 @@ fn draw_in(compiled: &Compiled, row: &mut HudMotion, store: &plx_data::stores::m
     let model = HudModel { duration_ns: 600_000_000_000, playpos_ns: 90_000_000_000, ..HudModel::default() };
     let frame = Frame { press: Default::default(),
         entry: EntryId(0), ps: &ps, model: &model, up: &up, slot, busy: Busy::None, focus: GROUP_SCRUB, btn: 0, tab: 0,
-        open, now: 1_000, transport, measure: &FM, meta: store.view(),
+        open, now: 1_000, transport, measure: &FM, meta: store.view(), room_line: None,
     };
     census(|| assert!(with_df(|df| draw(compiled, &frame, df, row, Painter::root())), "the package has a state for the frame"))
 }
@@ -70,7 +70,7 @@ fn walk_in(compiled: &Compiled, state: &CompiledState, row: &mut HudMotion, stor
     let model = HudModel { duration_ns: 600_000_000_000, playpos_ns: 90_000_000_000, ..HudModel::default() };
     let frame = Frame { press: Default::default(),
         entry: EntryId(0), ps: &ps, model: &model, up: &up, slot: NONE, busy: Busy::None, focus: GROUP_SCRUB, btn: 0, tab: 0,
-        open, now: 1_000, transport, measure: &FM, meta: store.view(),
+        open, now: 1_000, transport, measure: &FM, meta: store.view(), room_line: None,
     };
     census(|| with_df(|df| draw_state(compiled, state, &frame, df, row, Painter::root())))
 }

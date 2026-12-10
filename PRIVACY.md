@@ -1,6 +1,6 @@
 # Płyń Privacy Policy
 
-Applies to Płyń (formerly PlxNative) 0.6.0. Last updated 9 November 2026.
+Applies to Płyń (formerly PlxNative) 0.6.0. Last updated 7 December 2026.
 
 ## Who is responsible for Płyń data
 
@@ -33,6 +33,28 @@ To browse and play media, update watch progress and use server features, Płyń 
 directly with the Plex Media Servers you select. Those requests are handled by the selected server
 and its operator. Płyń’s developer does not receive them.
 
+## Watch Party
+
+Watch Party lets people in different places watch the same title together, each playing their own
+copy. It runs on [Open Watch Party](https://openwatch.party), an open protocol, and on its public
+relays, which are operated under the [Open Watch Party privacy
+notice](https://openwatch.party/privacy). Płyń connects to them only after it has shown its notice
+on this television and you chose Continue.
+
+To create a room, Płyń connects to every public relay listed at
+<https://openwatch.party/relays.json> at once, so each briefly sees this television’s IP address;
+joining a room connects only to the relay that holds it. That relay receives the name the others
+see you by, which is your Plex profile’s name cut to 32 characters, the app’s name and version, and
+your state in the room: whether you host, whether you are connected, your player state, whether
+your copy matches the room’s and by how much its length differs, and your playback offset. When you
+host, it also receives a description of what you play: its kind, title and year, its catalogue
+identifiers, for an episode its series, season and number, its length, and the size and file name
+of your copy. Everyone in the room receives the same, but not your IP address, which the relay
+keeps in memory only. Anyone with the room code can join until the host locks the room.
+
+Płyń’s developer receives none of it, and the room code, names and titles are never written to the
+event log.
+
 ## Data stored on this television
 
 Płyń has a developer-only input/frame recorder used to reproduce and test bugs. It is not
@@ -61,6 +83,7 @@ answer only, for the Plex account that gave it: the permission itself is never s
 when a fresh check of the server no longer reaches the same address, at a sign-in or sign-out, at
 a profile switch unless the new profile reaches that server at the same address, or when the app
 returns from the background).
+It also keeps, for each profile, whether it has accepted the Watch Party notice.
 It keeps no bookmark of its own for where you stopped watching: playback position is held by your
 Plex Media Server. The Settings screen can sign out and remove Płyń data from this television.
 
@@ -72,6 +95,8 @@ because those choices were made by the person who signed in and say nothing abou
 in next: the next sign-in is asked afresh. Switching between the profiles of one Plex account is
 not a sign-out and keeps all of it, including the server access token(s) and PIN check cached for
 a profile you are not currently using, so that profile can be switched to again with no internet.
+The answer to the Watch Party notice is kept with the profile’s own settings, so switching
+profiles keeps it and signing out removes it.
 A queued report is deleted once sent, or at the moment you switch
 its category off or sign out. The event log and the error-output log are emptied every time the app launches, the crash log is
 kept until the television restarts (the television clears its temporary storage then), and the storage

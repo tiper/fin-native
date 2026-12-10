@@ -145,6 +145,7 @@ pub enum Icon {
     PlayStart,
     /// An X — "remove this" (the item menu's Remove from Continue Watching row).
     Close,
+    Star,
     /// A horizontal ellipsis — "more options". The player transport's third control disc, which
     /// opens the overflow popover (`appkit/more_menu.rs`). Overflow, so it sits at the END of the row.
     More,
@@ -350,6 +351,7 @@ fn src(id: Icon) -> &'static str {
         Icon::Next => include_str!("../../../assets/icons/next.svg"),
         Icon::PlayStart => include_str!("../../../assets/icons/play-start.svg"),
         Icon::Close => include_str!("../../../assets/icons/close.svg"),
+        Icon::Star => include_str!("../../../assets/icons/star.svg"),
         Icon::Trash => include_str!("../../../assets/icons/trash.svg"),
         Icon::More => include_str!("../../../assets/icons/more.svg"),
         Icon::Search => include_str!("../../../assets/icons/search.svg"),

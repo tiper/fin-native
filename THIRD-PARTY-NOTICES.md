@@ -651,8 +651,8 @@ outside `lib/`, so a new assembly or native library needs an entry in this secti
 [edde746/openwatchparty](https://github.com/edde746/openwatchparty) at revision `d8c3c2abc753`.
 Licence: **Apache-2.0** (`licenses/Apache-2.0.txt`; the repository's own copy is
 `rust-modules/owp/fixtures/LICENSE`). It is compiled into `plx_owp` (`EMBEDDED_PUBLIC_LIST`): a watch
-party starts from it until its first refresh (SDK.md §3.1). Until the interface lands only a developer
-build starts a watch party, so a release `plxnative` may leave the list out. The rest of
+party starts from it until its first refresh (SDK.md §3.1). A release `plxnative` starts a watch party on
+the public relays once the viewer has accepted the privacy notice, so the list is installed with it. The rest of
 `rust-modules/owp/fixtures/` is test data and is not installed (section 6).
 
 ---

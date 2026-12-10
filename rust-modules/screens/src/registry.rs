@@ -76,6 +76,7 @@ pub enum AppFx {
     /// The Watchlist page's and its Sort & Filter menu's requests (plan §2.4 W45): everything the
     /// page asks of the app that has no existing effect spelling.
     Watchlist(crate::watchlist::page::WatchlistOut),
+    WatchParty(plx_appkit::watch_party::WatchPartyReq),
     Catalog(crate::catalog::CatalogOut),
     /// Player-route commands requiring the MainThread capability, route or navigation stack.
     /// The app runner executes each at its FIFO head, outside the screen's machine step.
@@ -129,6 +130,7 @@ pub enum ExternalAppFx {
     Library(LibraryReq),
     Search(SearchReq),
     Watchlist(crate::watchlist::page::WatchlistOut),
+    WatchParty(plx_appkit::watch_party::WatchPartyReq),
     Catalog(crate::catalog::CatalogOut),
     Player(PlayerReq),
     ItemMenu(ItemMenuReq),
@@ -156,6 +158,7 @@ impl plx_machine::machine::AppEffect for AppFx {
             Self::Library(v) => External(ExternalAppFx::Library(v)),
             Self::Search(v) => External(ExternalAppFx::Search(v)),
             Self::Watchlist(v) => External(ExternalAppFx::Watchlist(v)),
+            Self::WatchParty(v) => External(ExternalAppFx::WatchParty(v)),
             Self::Catalog(v) => External(ExternalAppFx::Catalog(v)),
             Self::Player(v) => External(ExternalAppFx::Player(v)),
             Self::ItemMenu(v) => External(ExternalAppFx::ItemMenu(v)),
@@ -361,6 +364,7 @@ pub enum PlayerReq {
     /// and the panel stays up. `true` = the key was PLAY, `false` = PAUSE; a PLAYPAUSE toggle is
     /// neither and is carried as `None`.
     Transport(Option<bool>),
+    AskRoom(plx_appkit::watch_party::RoomAsk),
     /// **Tune this Live TV channel** (Live TV PR4): the live player's zap, asked once the debounce has closed on
     /// the channel the presses landed on (`player::zap`). The app retires the playing stream and starts the
     /// channel's, so one run of presses opens one Plex session. Named by identity (server, DVR, key), never by a
@@ -1925,6 +1929,7 @@ pub enum AppMsg {
     PlayerToggleHud { now: u32, duration_ms: u32 },
     PlayerStart { now: u32, hud_ms: u32 },
     PlayerPinHud { now: u32, duration_ms: u32, tab: Option<i32> },
+    PlayerAskRoom(plx_appkit::watch_party::RoomAsk),
     PlayerSlot { slot: plx_appkit::player_hud::ControlSlot, primary: bool },
     /// **Seat the Live TV page on the channel the player left** (Live TV PR4), delivered to the page the player was
     /// launched from, which is covered while the player is up. The page keeps it and seats the channel's card when it
@@ -1997,6 +2002,7 @@ pub enum LoopReq {
     /// software, and LG requires the privacy notice to be readable in the app rather than only on
     /// the store listing.
     OpenSettings(SettingsPage),
+    WatchWithRoom,
     /// Lab builds only, and it changes no route: the tester stays where they were and the toast
     /// says what happened.
     AccountSendDiagnostics,
@@ -2063,6 +2069,8 @@ pub mod word {
     pub const HUD_DETAIL: &str = "hud-detail";
     pub const HUD_ABOUT: &str = "hud-about";
     pub const HUD_PREVIEW: &str = "hud-preview";
+    pub const WATCH_PARTY: &str = "watch-party";
+    pub const WATCH_PARTY_JOIN: &str = "watch-party-join";
     pub const CONSENT: &str = "consent";
     pub const ONBOARD: &str = "onboard";
     /// The QR sign-in (`screens::login::LoginScreen`). Same spelling as `app::words::route_word`'s
@@ -2629,7 +2637,7 @@ impl AppArg {
 }
 
 pub const ARG_SHAPE: &str = "AppArg{Login,Profiles,Onboard,Home,Library,LibraryCollections{section:u32},LibraryRecommended{section:u32},Search,Watchlist,LiveTv,Player,Content:{Detail{sid:u32,rk:str},Person{sid:u32,key:str,guid:str,name:str,thumb:str},Filmography{sid:u32,key:str},Collection{sid:u32,rk:str,sec:i64,tag:i64,name:str},Catalog{hex:str}},Settings:SettingsPage{Root,Playback,AudioSubtitles,Favourites,LibraryFavourites,Privacy,Legal,About,Document(u8),Preview(u8),ConsentStage(u8),Language,Contribute},FirstRunConsent(u8),LibraryMenu{host:u32,target:{epoch:u32,sid:u32,section:u64},kind:u32,anchor:[u32;4]},\
-     PlayerOverlay{Tracks(tab:i32),Info,Chapters,More(page:u8)},\
+     PlayerOverlay{Tracks(tab:i32),Info,Chapters,More(page:u8),WatchParty},\
      AltSources{host:u32,sid:u32,rk:str,anchor:[u32;4]},\
      VersionsPanel{host:u32,sid:u32,rk:str,anchor:[u32;4],opener:Option<{entry:u32,elem:u32}>},\
      PreplayPanel{host:u32,sid:u32,rk:str,anchor:[u32;4],opener:Option<{entry:u32,elem:u32}>,source:{Page,Failed{part_id:u64}}},\
@@ -3512,7 +3520,7 @@ pub const SCREEN_SHAPES: &[&str] = &[
 // canon tag 16), and the hero overflow's argument carries the page's item for its Delete row
 // (`HeroOverflow{rows:len,delete:Option<…>}`). Previous pin: 0x0c73_d7b2_0b49_1548.
 // Re-record incompatible replay anchors.
-const SCREEN_SHAPES_PIN: u64 = 0x22dd_4185_44a1_1e06;
+const SCREEN_SHAPES_PIN: u64 = 0x4987_1f2b_9eb5_3126;
 
 #[cfg(test)]
 mod arg_tests {
@@ -3943,6 +3951,8 @@ mod a11y_coverage_tests {
                 SettingsPage::HudDetail(_) => Covered("Settings::HudDetail", crate::hud_settings::tests::hud_detail_conforms),
                 SettingsPage::HudAbout(_) => Covered("Settings::HudAbout", crate::hud_settings::tests::hud_about_conforms),
                 SettingsPage::HudPreview(_) => Covered("Settings::HudPreview", crate::hud_settings::tests::hud_preview_conforms),
+                SettingsPage::WatchParty => Covered("Settings::WatchParty", || surface(SettingsPage::WatchParty)),
+                SettingsPage::WatchPartyJoin => Covered("Settings::WatchPartyJoin", || surface(SettingsPage::WatchPartyJoin)),
             },
             AppArg::FirstRunConsent(_) => Covered("FirstRunConsent", crate::settings::root_navigation_tests::first_run_consent_conforms),
         }
@@ -3951,7 +3961,7 @@ mod a11y_coverage_tests {
     /// How many leaf arms the table has: the length of the census `every_arm()` builds, one entry per leaf arm of
     /// [`coverage`]. A new arm fails [`coverage`] to compile, and then this to pass until the census
     /// below holds it too.
-    const ARMS: usize = 54;
+    const ARMS: usize = 56;
 
     /// **A value of every leaf arm** the table names: the registry's own page and surface censuses, plus
     /// the arms those leave out (Filmography and every Settings page).
@@ -3988,6 +3998,8 @@ mod a11y_coverage_tests {
                 SettingsPage::HudDetail(sha),
                 SettingsPage::HudAbout(sha),
                 SettingsPage::HudPreview(sha),
+                SettingsPage::WatchParty,
+                SettingsPage::WatchPartyJoin,
             ]
             .map(AppArg::Settings),
         );

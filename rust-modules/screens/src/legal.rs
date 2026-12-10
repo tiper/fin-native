@@ -94,6 +94,8 @@ static PRIVACY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| [
     plx_os::i18n::msg::settings_legal_privacy_plex_link(),
     plx_os::i18n::msg::settings_legal_privacy_servers(),
     plx_os::i18n::msg::settings_legal_privacy_servers_body(),
+    plx_os::i18n::msg::settings_legal_privacy_watch_party(),
+    plx_os::i18n::msg::settings_legal_privacy_watch_party_body(),
     plx_os::i18n::msg::settings_legal_privacy_local(),
     plx_os::i18n::msg::settings_legal_privacy_local_body(),
     plx_os::i18n::msg::settings_legal_privacy_plaintext_body(),
@@ -602,6 +604,24 @@ mod tests {
     };
     use plx_machine::present::Present;
     use plx_ui::screen::{Activate, By, EdgeRule, Focusable, Hover, Stop};
+
+    #[test]
+    fn the_policy_says_what_the_watch_party_relays_receive_in_every_language() {
+        use plx_os::i18n::{LocaleContext, SHIPPED};
+        let policy = privacy_policy();
+        let servers = policy.find(plx_os::i18n::msg::settings_legal_privacy_servers_body()).expect("the servers section");
+        let party = policy.find(plx_os::i18n::msg::settings_legal_privacy_watch_party_body()).expect("the Watch Party section");
+        assert!(servers < party, "the relays follow the servers, the other services the app talks to");
+        for preference in SHIPPED {
+            let locale = LocaleContext::resolve(preference, None, None, None, None);
+            let body = plx_os::i18n::msg::settings_legal_privacy_watch_party_body_in(&locale);
+            for kept in ["Open Watch Party", "openwatch.party/privacy", "IP", "32", "Plex"] {
+                assert!(body.contains(kept), "{preference:?} drops {kept:?}");
+            }
+            let stored = plx_os::i18n::msg::settings_legal_privacy_local_body_in(&locale);
+            assert!(stored.contains("Watch Party"), "{preference:?} does not say the notice answer is kept");
+        }
+    }
 
     #[test]
     fn contribution_manual_address_is_the_complete_qr_destination() {

@@ -1155,7 +1155,7 @@ selftest_key_doors_in() {  # $1 = scratch file
     "cmd_press player.control.5" "cmd_press player.section.0" "cmd_press player.failure.try_again"
     "cmd_press player.failure.play_automatically" "cmd_press more.fold.next" "cmd_press more.fold.from_beginning"
     "cmd_press more.rung.auto" "cmd_press menu.audio.0" "cmd_press menu.sub.1" "cmd_press menu.off"
-    "cmd_press menu.forced" "cmd_press menu.hit.2"
+    "cmd_press menu.forced" "cmd_press menu.hit.2" "cmd_press watch-party.watch" "cmd_press player.room.play_anyway"
   )
   local door
   for door in "${refused[@]}"; do
@@ -1259,7 +1259,8 @@ nav.home"; do
              player.control.next player.control.previous player.control.next_episode player.control.from_beginning \
              player.control.skip player.control.5 player.section.0 player.section.1 player.failure.try_again \
              player.failure.play_automatically more.fold.previous more.fold.next more.fold.from_beginning more.rung.auto \
-             more.rung.p720 menu.audio.0 menu.sub.1 menu.off menu.forced menu.hit.2; do
+             more.rung.p720 menu.audio.0 menu.sub.1 menu.off menu.forced menu.hit.2 watch-party.watch \
+             player.room.play_anyway; do
     if a11y_token press "$aid" >/dev/null 2>&1; then bad "a press of $aid without --rk was accepted"; return 1; fi
     [ "$(a11y_token press "$aid" 4321)" = "press:$aid@4321" ] || { bad "press of $aid with --rk was not sent as press:<id>@<rk>"; return 1; }
     [ "$(a11y_token focus "$aid")" = "focus:$aid" ] || { bad "focus of $aid was refused"; return 1; }
@@ -1521,7 +1522,7 @@ a11y_subject_ok() {  # $1 = a ratingKey / subject
 # so `press` cannot name them and refuses them (a Watchlist title no server holds: the safe side).
 a11y_subject_bearing() {  # $1 = a full accessibility id
   case "$1" in
-    *.card.*|detail.episodes.*|detail.season.*|filmography.row.*|livetv.guide.*|catalog.primary|home.hero.play|home.hero.info|home.hero.watchlist|detail.hero.play|detail.hero.restart|detail.hero.trailer|detail.hero.mark_watched|detail.hero.mark_unwatched|detail.hero.watchlist|itemmenu.*|versions.row.*|player.control.previous|player.control.next|player.control.next_episode|player.control.from_beginning|player.control.skip|player.control.[0-9]*|player.section.*|player.failure.try_again|player.failure.play_automatically|more.fold.previous|more.fold.next|more.fold.from_beginning|more.rung.*|menu.audio.*|menu.sub.*|menu.off|menu.forced|menu.hit.*) return 0 ;;
+    *.card.*|detail.episodes.*|detail.season.*|filmography.row.*|livetv.guide.*|catalog.primary|home.hero.play|home.hero.info|home.hero.watchlist|detail.hero.play|detail.hero.restart|detail.hero.trailer|detail.hero.mark_watched|detail.hero.mark_unwatched|detail.hero.watchlist|itemmenu.*|versions.row.*|player.control.previous|player.control.next|player.control.next_episode|player.control.from_beginning|player.control.skip|player.control.[0-9]*|player.section.*|player.failure.try_again|player.failure.play_automatically|more.fold.previous|more.fold.next|more.fold.from_beginning|more.rung.*|menu.audio.*|menu.sub.*|menu.off|menu.forced|menu.hit.*|watch-party.watch|player.room.play_anyway) return 0 ;;
   esac
   return 1
 }

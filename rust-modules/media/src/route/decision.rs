@@ -7917,6 +7917,10 @@ pub fn seed_queue_for_test(ps: &mut PlaybackSession, cur_rk: &str, rows: Vec<plx
     ps.queue = rows;
     ps.up_next = up_next.map(std::sync::Arc::new);
 }
+#[cfg(any(test, feature = "test-support"))]
+pub fn seed_kind_for_test(ps: &mut PlaybackSession, kind: &str) {
+    ps.cur_kind = kind.to_owned();
+}
 /// Test-only: record the request a Try again repeats ([`retry_rk`]) without a plan having landed, as a play that is
 /// asked for and fails before `apply_plan` leaves the session. Does not touch `cur_rk`.
 #[cfg(any(test, feature = "test-support"))]

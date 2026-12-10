@@ -145,7 +145,7 @@ fn info_frame(compiled: &Compiled, focus: GroupId, btn: i32) -> Census {
     for _ in 0..30 { row.section_pop.step(Some(0), 0.016_667); }
     let frame = Frame { press: Default::default(), entry: EntryId(0), ps: &ps, model: &model, up: &up,
         slot: ControlSlot::Discs(Controls::NONE), busy: Busy::None, focus, btn, tab: 0,
-        open: crate::hud_format::compile::OPEN_INFO, now: 1_000, transport: true, measure: &FM, meta: store.view() };
+        open: crate::hud_format::compile::OPEN_INFO, now: 1_000, transport: true, measure: &FM, meta: store.view(), room_line: None };
     census(|| with_df(|df| assert!(draw(compiled, &frame, df, &mut row, Painter::root()))))
 }
 
@@ -189,20 +189,48 @@ fn actions_measure_the_same_parameterised_label_they_paint() {
 }
 
 fn episode_frame(compiled: &Compiled, open: u8) -> Census {
+    titled_frame(compiled, open, true, None)
+}
+
+fn titled_frame(compiled: &Compiled, open: u8, episode: bool, room_line: Option<&str>) -> Census {
     let mut store = plx_data::stores::metadata::MetadataStore::default();
     store.run(plx_data::stores::metadata::MetadataCmd::SetNowPlaying(Some(plx_data::metadata::NowPlaying {
-        is_episode: true, is_real_episode: true, is_movie: false, title: "A long show title that must wrap onto more than one line".into(),
+        is_episode: episode, is_real_episode: episode, is_movie: !episode, title: "A long show title that must wrap onto more than one line".into(),
         ep_title: "An episode with a long name".into(), season: 1, index: 2, summary: String::new(), year: 2001,
         dur_ms: 600_000, rating: String::new(), thumb: String::new(), detail_rk: "1".into(),
     })));
     let ps = plx_media::route::PlaybackSession::IDLE;
-    let model = HudModel { is_episode: true, duration_ns: 600_000_000_000, playpos_ns: 90_000_000_000, ..HudModel::default() };
+    let model = HudModel { is_episode: episode, duration_ns: 600_000_000_000, playpos_ns: 90_000_000_000, ..HudModel::default() };
     let up = Countdown::default();
     let mut row = HudMotion::new();
     if open != 0 { row.set_section_appear_for_test(Section::Info, 1.0); }
     let frame = Frame { press: Default::default(), entry: EntryId(0), ps: &ps, model: &model, up: &up, slot: ControlSlot::Discs(Controls::NONE), busy: Busy::None,
-        focus: GROUP_SCRUB, btn: 0, tab: 0, open, now: 1_000, transport: true, measure: &FM, meta: store.view() };
+        focus: GROUP_SCRUB, btn: 0, tab: 0, open, now: 1_000, transport: true, measure: &FM, meta: store.view(), room_line };
     census(|| with_df(|df| assert!(draw(compiled, &frame, df, &mut row, Painter::root()))))
+}
+
+#[test]
+fn a_room_line_takes_the_kicker_and_leaves_the_title_where_it_was() {
+    let _serial = plx_base::testlock::serial();
+    let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let compiled = load(REFERENCE);
+    let line = "Anna paused";
+    let caption = |census: &Census| census.1.iter().find(|r| r.size == theme::size::CAPTION && r.at.x == 136.0).map(|r| r.at.w);
+    let title = |census: &Census| census.1.iter().filter(|r| r.size == theme::size::TITLE).map(|r| (r.at, r.text.clone())).collect::<Vec<_>>();
+    for episode in [true, false] {
+        let plain = titled_frame(&compiled, 0, episode, None);
+        let roomed = titled_frame(&compiled, 0, episode, Some(line));
+        let want = line.len() as f32 * theme::size::CAPTION as f32 * 0.5;
+        assert_eq!(caption(&roomed), Some(want), "episode={episode}: the kicker says the room's line: {:?}", roomed.1);
+        assert_ne!(caption(&plain), Some(want), "episode={episode}");
+        assert_eq!(title(&roomed), title(&plain), "episode={episode}: the title stays put");
+    }
+    let standalone = REFERENCE.replace(r#"          { "text": { "bind": "title.main", "size": "TITLE", "ink": "TEXT_PRIMARY", "bold": true, "max_lines": 1, "w": "fill" } }
+"#, "");
+    assert_ne!(standalone, REFERENCE);
+    let standalone = standalone.replacen("\"w\": \"fill\" } },\n        ]", "\"w\": \"fill\" } }\n        ]", 1);
+    let drew = titled_frame(&load(&standalone), 0, true, Some(line));
+    assert!(drew.1.iter().any(|r| r.text == line), "a kicker of its own says the room's line too: {:?}", drew.1);
 }
 
 #[test]
@@ -327,7 +355,7 @@ fn chapter_frame_content(compiled: &Compiled, focused: bool, name: &str, episode
     row.set_section_appear_for_test(Section::Chapters, 1.0);
     let frame = Frame { press: Default::default(), entry: EntryId(0), ps: &ps, model: &model, up: &up,
         slot: ControlSlot::Discs(Controls::NONE), busy: Busy::None, focus: GROUP_STRIP,
-        btn: 0, tab: 0, open: OPEN_CHAPTERS, now: 1_000, transport: true, measure: &FM, meta: store.view() };
+        btn: 0, tab: 0, open: OPEN_CHAPTERS, now: 1_000, transport: true, measure: &FM, meta: store.view(), room_line: None };
     let focus = FocusRead { current: focused.then_some(plx_machine::machine::FocusKey {
         entry: EntryId(0), elem: crate::player_hud::state::ELEM_CHAPTER_BASE }), ..FocusRead::default() };
     census(|| with_df_focus(focus, |df| assert!(draw(compiled, &frame, df, &mut row, Painter::root()))))

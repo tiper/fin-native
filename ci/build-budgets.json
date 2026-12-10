@@ -6,10 +6,10 @@
       "what": "Size in bytes of the STRIPPED ARM plxnative binary that `make ipk FLAVOR=debug` stages into the package (ipkroot/data/usr/palm/applications/<appid>/plxnative), as the CI cross-build job builds it: `make ipk FLAVOR=debug` with RELEASE unset, so the Makefile's dev feature set (both playback backends plus devtools, devtriggers and threadcheck), the fat-LTO `release` cargo profile (CI selects it by itself) and a stripped binary. The shipped RELEASE=1 binary is built with the shipping feature set (no devtools, devtriggers or threadcheck) and is smaller; this is the number CI can measure on every PR.",
       "unit": "bytes",
       "mode": "fail",
-      "limit": 21850000,
-      "measured": 21755552,
-      "measured_on": "2026-12-08",
-      "headroom": "0.4% (raised from 21,750,000 to 21,850,000 on 2026-12-08 for PR #1696 / Watch Party Plex side: the room descriptor resolver (app.plezy hint, find_title_copies guid and hub search, length probes), the player adapter with the CommandTracker machine, the host's setMedia descriptor and the routing of room commands through the player; measured is PR #1696's stripped debug IPK plxnative at ac1c11430 merged with main 56da60dc3, 21,755,552 bytes, +114,688 bytes vs main's 21,640,864 at 56da60dc3; RELEASE=1 shipping binary omits devtriggers/devtools/threadcheck)"
+      "limit": 22150000,
+      "measured": 22070944,
+      "measured_on": "2026-12-09",
+      "headroom": "0.4% (raised from 21,850,000 to 22,150,000 on 2026-12-08 for the Watch Party interface, PR 3 of #1090: the Watch Party page and its Join page with the code boxes, the account menu row, the player's room panel and its row in the … menu, the room line in the HUD, the player's room questions, the one-time privacy notice and their strings in 14 languages; measured is the stripped debug IPK plxnative of feat/owp-ui at d6d274795, with main e6768f827 merged, from the fork's CI run 48194052633, 22,070,944 bytes, +315,392 bytes vs main's 21,755,552 at e6768f827 (PR #1696's measure of the same tree); before that, 0.4% (raised from 21,750,000 to 21,850,000 on 2026-12-08 for PR #1696 / Watch Party Plex side: the room descriptor resolver (app.plezy hint, find_title_copies guid and hub search, length probes), the player adapter with the CommandTracker machine, the host's setMedia descriptor and the routing of room commands through the player; measured is PR #1696's stripped debug IPK plxnative at ac1c11430 merged with main 56da60dc3, 21,755,552 bytes, +114,688 bytes vs main's 21,640,864 at 56da60dc3; RELEASE=1 shipping binary omits devtriggers/devtools/threadcheck)"
     },
     "packages_default": {
       "what": "Third-party (registry/git) packages the app crate compiles for armv7-unknown-linux-gnueabi with its DEFAULT features: normal + build dependencies, dev-dependencies excluded, workspace members excluded.",

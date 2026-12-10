@@ -40,7 +40,7 @@ pub struct ScreenInputs {
     pub session: Arc<Session>,
     pub settled: bool,
     pub visible_generation: u64,
-    /// Advances only when the host publishes different screen-visible facts.
+    /// Advances only when the host publishes different screen-visible facts, except `watch_party`, which pages read each tick.
     pub revision: u64,
     pub profile: Arc<CurrentProfile>,
     pub current_server: ServerId,
@@ -56,6 +56,7 @@ pub struct ScreenInputs {
     /// that never publishes the set (a cold or controlled one) keeps today's `FEED`, so nothing a
     /// screen draws changes unless a live host says no driver is composed.
     pub backends: plx_media::route::BackendSet,
+    pub watch_party: Arc<plx_appkit::watch_party::PartyView>,
 }
 impl Default for ScreenInputs {
     fn default() -> Self {
@@ -63,7 +64,8 @@ impl Default for ScreenInputs {
             profile: Arc::new(CurrentProfile { user: None, generation: 0, stamp: String::new() }),
             current_server: ServerId::UNSET, servers: Default::default(), deletable: Default::default(), grants: Arc::new(GrantInputs::default()),
             grant_generation: 0, resolution_offered: false, backends: plx_media::route::BackendSet::FEED, runtime_policy: RuntimePolicy::default(), preferences: None,
-            install_language: Default::default(), running_language: Default::default(), player_presentation: Default::default() }
+            install_language: Default::default(), running_language: Default::default(), player_presentation: Default::default(),
+            watch_party: Default::default() }
     }
 }
 /// **Did a setting a page draws from move since the page last held it?** Settings changes a
@@ -145,7 +147,7 @@ pub(crate) fn capture_fixture() -> ScreenInputs {
         current_server: plx_plex::plex::current_server(), servers: Arc::new(servers), deletable: Default::default(), grant_generation: grant::revision(),
         resolution_offered: plx_os::tv::device::ui_resolution_offered(), runtime_policy: RuntimePolicy::default(),
         install_language: plx_os::i18n::saved_preference(), running_language: plx_os::i18n::current().preference(), player_presentation: Default::default(),
-        backends: plx_media::route::BackendSet::FEED,
+        backends: plx_media::route::BackendSet::FEED, watch_party: Default::default(),
         preferences: crate::registry::captions::TEST_UNDER_POSTERS.with(|cell| cell.get()).map(|setting|
             session::ProfilePrefs { under_posters: Some(setting), ..Default::default() }) }
 }
@@ -172,4 +174,18 @@ pub(crate) fn no_driver_fixture() -> &'static ScreenInputs {
 #[cfg(test)]
 pub(crate) fn publication_fixture() -> &'static ScreenInputs {
     Box::leak(Box::new(capture_fixture()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_room_event_is_not_a_fact_the_settings_pages_rebuild_on() {
+        let quiet = ScreenInputs::default();
+        let party = plx_appkit::watch_party::PartyView { code: "K7M-Q2X".to_owned(), ..Default::default() };
+        let room = ScreenInputs { watch_party: Arc::new(party), ..ScreenInputs::default() };
+        assert_eq!(quiet.session_key(), room.session_key());
+        assert!(quiet.same_facts(&room), "Preferences and the pickers rebuild, and snap their scroll, on same_facts");
+    }
 }

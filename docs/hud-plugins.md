@@ -372,7 +372,8 @@ Other subsystems the plan touches
   names, the synopsis) may set `w` and `max_lines`. The kicker mixes the two ("S2, E3 · " is the app's,
   the episode title the server's): only the server tail elides, and lint checks that the app prefix fits,
   as `Section::accessory_app_prefix` does for tables. The facts run drops whole chips tail first (classic's
-  `ChipRow`, F23), so it never elides either.
+  `ChipRow`, F23), so it never elides either. In a Watch Party room the kicker carries the room's line for a
+  while instead (`docs/owp-session.md`, "The interface").
 - D11. **The chapter strip is a `cards::Shelf`.** Rule 4 names the Shelf for strips of tiles (F25), and
   what the strip needs (pop, scroll to keep focus visible, cull, stops, placement) is exactly the Shelf's
   contract. Its private scroll and pop (F24) go. Consequences, all visible in classic's chapters state and
@@ -1023,6 +1024,8 @@ opener, through ONE shared placer.
   the old cap, which the More menu's tallest page (about 600) is not. A More root that lists folded rows is
   taller than that page from the fourth row on (the root's own height is 344 px, plus 24 and 60 a row; `more_menu::need_h(folded)` is that or 600, whichever is taller), so
   its `need_h` grows with the fold count and M2 asks the placer at every count the package can reach.
+  The Watch Party row (60) is listed only while the root still fits in `need_h(folded)`, so it never moves
+  the verdict: it gives way from the third folded row on.
 - Motion and scrim stay app-owned and unchanged. Both menus keep `OpenStyle::Appear` (switching to `Morph`
   would be a visible change, and these panels stand over the video plane, not on glass); the container's
   appear spring (`K_APPEAR`, `popover.rs:84`) and `PanelMotion`'s resize springs are untouched; the rise now

@@ -473,7 +473,6 @@ pub(crate) enum WatchPartyStep {
     Refuse(&'static str),
     Call { name: String, base: String, request: plx_owp::party::Request },
     InRoom(plx_owp::party::Request),
-    Watch,
 }
 
 #[cfg(any(test, feature = "devtriggers"))]
@@ -481,7 +480,7 @@ pub(crate) fn watch_party_step(command: &str, relay: Option<&str>, name: Option<
     use plx_owp::party::Request;
     let Some(name) = name.filter(|name| !name.is_empty()) else { return WatchPartyStep::Wait };
     let Some(base) = relay.filter(|base| !base.is_empty()) else {
-        return WatchPartyStep::Refuse("it needs /tmp/plxnative-owprelay: rooms stay off the public relays until the privacy text ships");
+        return WatchPartyStep::Refuse("it needs /tmp/plxnative-owprelay: a developer build never reaches the public relays");
     };
     let request = match command.split_once(' ') {
         Some(("join", code)) if !code.trim().is_empty() => Request::Join { code: code.trim().to_owned(), create: false },
@@ -489,9 +488,8 @@ pub(crate) fn watch_party_step(command: &str, relay: Option<&str>, name: Option<
         None if command == "leave" => Request::Leave,
         None if command == "accept" => return WatchPartyStep::InRoom(Request::AcceptMismatch),
         None if command == "decline" => return WatchPartyStep::InRoom(Request::DeclineMismatch),
-        None if command == "watch" => return WatchPartyStep::Watch,
         Some(_) | None => {
-            return WatchPartyStep::Refuse("the command is create, join <code>, leave, watch, accept or decline")
+            return WatchPartyStep::Refuse("the command is create, join <code>, leave, accept or decline")
         }
     };
     WatchPartyStep::Call { name: name.to_owned(), base: base.to_owned(), request }
@@ -509,77 +507,32 @@ pub(crate) fn watch_party_trigger(party: &mut crate::app::watch_party::WatchPart
     }
     LOOKED.store(now, Ordering::Relaxed);
     let Some(command) = plx_base::devtrig::read("owp") else { return };
+    let verb = command.split_whitespace().next().unwrap_or_default().to_owned();
     let relay = plx_base::devtrig::read("owprelay");
     let name = plx_plex::plex::session::peek_settled().map(|session| session.user.title.clone());
     match watch_party_step(&command, relay.as_deref(), name.as_deref()) {
         WatchPartyStep::Wait => {}
         WatchPartyStep::Refuse(why) => {
             let _ = std::fs::remove_file(plx_base::devtrig::path("owp"));
-            plx_base::eventlog::log(&format!("watchparty: {command:?} refused: {why}"));
+            plx_base::eventlog::log(&format!("watchparty: {verb:?} refused: {why}"));
         }
         WatchPartyStep::InRoom(request) => {
             let _ = std::fs::remove_file(plx_base::devtrig::path("owp"));
             match party.call(now, request) {
-                Some(call) => plx_base::eventlog::log(&format!("watchparty: call {call}: {command}")),
-                None => plx_base::eventlog::log(&format!("watchparty: {command:?} refused: no room was started")),
+                Some(call) => plx_base::eventlog::log(&format!("watchparty: call {call}: {verb}")),
+                None => plx_base::eventlog::log(&format!("watchparty: {verb:?} refused: no room was started")),
             }
-        }
-        WatchPartyStep::Watch => {
-            let _ = std::fs::remove_file(plx_base::devtrig::path("owp"));
-            party.want_watch();
-            plx_base::eventlog::log("watchparty: watch asked");
         }
         WatchPartyStep::Call { name, base, request } => {
             let _ = std::fs::remove_file(plx_base::devtrig::path("owp"));
             match party.from_trigger(now, &name, &base, request) {
-                Ok(Some(call)) => plx_base::eventlog::log(&format!("watchparty: call {call}: {command}")),
-                Ok(None) => plx_base::eventlog::log(&format!("watchparty: {command:?} refused: no room was started")),
+                Ok(Some(call)) => plx_base::eventlog::log(&format!("watchparty: call {call}: {verb}")),
+                Ok(None) => plx_base::eventlog::log(&format!("watchparty: {verb:?} refused: no room was started")),
                 Err(error) => {
                     plx_base::eventlog::log(&format!("watchparty: cannot start: {} ({})", error.code, error.message));
                 }
             }
         }
-    }
-}
-
-#[cfg(feature = "devtriggers")]
-pub(crate) fn watch_party_log(party: &mut crate::app::watch_party::WatchParty) {
-    use plx_owp::party::{Outcome, PartyEvent};
-    let outcomes = party.take_outcomes();
-    let events = party.take_events();
-    for (call, outcome) in &outcomes {
-        let said = match outcome {
-            Outcome::Done => "done".to_owned(),
-            Outcome::Code(code) => format!("room {code}"),
-            Outcome::Answer(answer) => format!("answer {answer}"),
-            Outcome::Failed(error) => format!("failed: {} ({})", error.code, error.message),
-        };
-        plx_base::eventlog::log(&format!("watchparty: call {call} {said}"));
-    }
-    for event in &events {
-        let said = match event {
-            PartyEvent::Action { kind, by_me, .. } => format!("action {kind}{}", if *by_me { " (mine)" } else { "" }),
-            PartyEvent::ParticipantJoined { .. } => "a participant joined".to_owned(),
-            PartyEvent::ParticipantLeft { .. } => "a participant left".to_owned(),
-            PartyEvent::Error { error } => format!("error {}", error.code),
-            PartyEvent::ResolveFailed { .. } => "resolve failed".to_owned(),
-            PartyEvent::PlayBlocked { .. } => "play blocked".to_owned(),
-            PartyEvent::Ended { reason, error } => {
-                format!("ended: {}{}", reason.name(), error.as_ref().map(|error| format!(" ({})", error.code)).unwrap_or_default())
-            }
-        };
-        plx_base::eventlog::log(&format!("watchparty: {said}"));
-    }
-    if outcomes.is_empty() && events.is_empty() {
-        return;
-    }
-    if let Some(state) = party.state() {
-        plx_base::eventlog::log(&format!(
-            "watchparty: {} host={} control={}",
-            state.connection.name(),
-            state.is_host,
-            state.can_control
-        ));
     }
 }
 
@@ -1611,8 +1564,7 @@ mod tests {
             super::WatchPartyStep::Call { request, .. } => Some(request),
             super::WatchPartyStep::Wait
             | super::WatchPartyStep::Refuse(_)
-            | super::WatchPartyStep::InRoom(_)
-            | super::WatchPartyStep::Watch => None,
+            | super::WatchPartyStep::InRoom(_) => None,
         };
         assert_eq!(request("create"), Some(Request::Create));
         assert_eq!(request("leave"), Some(Request::Leave));
@@ -1622,9 +1574,7 @@ mod tests {
         let step = |command: &str| super::watch_party_step(command, base, Some("Ann"));
         assert_eq!(step("accept"), super::WatchPartyStep::InRoom(Request::AcceptMismatch));
         assert_eq!(step("decline"), super::WatchPartyStep::InRoom(Request::DeclineMismatch));
-        assert_eq!(step("watch"), super::WatchPartyStep::Watch);
-        assert!(matches!(step("watch now"), super::WatchPartyStep::Refuse(why) if why.contains("watch, accept or decline")));
-        assert!(matches!(super::watch_party_step("watch", None, Some("Ann")), super::WatchPartyStep::Refuse(_)), "only with a relay armed");
+        assert!(matches!(step("watch"), super::WatchPartyStep::Refuse(why) if why.contains("leave, accept or decline")), "the page watches now");
     }
 
     /// **One vocabulary for a rung, in both directions.** `plxnative-quality` and
