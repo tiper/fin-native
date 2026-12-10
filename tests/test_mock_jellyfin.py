@@ -1,0 +1,232 @@
+"""The synthetic Jellyfin server (`tests/mock_jellyfin.py`): the token it demands, the same answers
+for the same seed, no string outside the closed alphabet, the paging and play state the app reads,
+and byte ranges on `--media`. Direct `handle()` calls, no sockets; the client's own reading of these
+answers over HTTP is `plx_jellyfin`'s `client::mock_server_tests`.
+
+-I drops the script's directory from sys.path, so the module adds it below.
+Run: python3 -I tests/test_mock_jellyfin.py
+"""
+import json
+import pathlib
+import re
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from mock_jellyfin import TICKS, MockJellyfin  # noqa: E402
+
+WORD = re.compile(r"^s[0-9a-f]{8}$")
+ID = re.compile(r"^[0-9a-f]{32}$")
+# Strings the protocol itself spells, which the closed alphabet does not cover.
+FREE_KEYS = {"Type", "CollectionType", "Codec", "Profile", "Language", "ChannelLayout", "VideoRangeType",
+             "DisplayTitle", "Container", "OfficialRating", "ChannelNumber",
+             "PremiereDate", "DateCreated", "MediaType", "StartDate", "EndDate", "LastPlayedDate", "Protocol"}
+
+
+def call(mock, method, url, body=None, token=True):
+    headers = {"Authorization": f'MediaBrowser Client="t", Token="{mock.token}"'} if token else {}
+    raw = json.dumps(body).encode() if body is not None else b""
+    answer = mock.handle(method, url, headers, raw)
+    return answer
+
+
+def get(mock, url):
+    status, ctype, data = call(mock, "GET", url)[:3]
+    assert status == 200, (url, status, data)
+    return json.loads(data)
+
+
+def strings(value, key=""):
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from strings(v, k)
+    elif isinstance(value, list):
+        for v in value:
+            yield from strings(v, key)
+    elif isinstance(value, str):
+        yield key, value
+
+
+class Auth(unittest.TestCase):
+    def setUp(self):
+        self.m = MockJellyfin()
+
+    def test_the_public_description_needs_no_token_and_the_library_does(self):
+        self.assertEqual(call(self.m, "GET", "/System/Info/Public", token=False)[0], 200)
+        self.assertEqual(call(self.m, "GET", "/UserViews?userId=x", token=False)[0], 401)
+        self.assertEqual(call(self.m, "GET", "/UserViews?userId=x")[0], 200)
+        self.assertEqual(call(self.m, "GET", f"/UserViews?api_key={self.m.token}", token=False)[0], 200)
+
+    def test_only_the_configured_password_signs_in(self):
+        ok = call(self.m, "POST", "/Users/AuthenticateByName", {"Username": "mock", "Pw": "mock"}, token=False)
+        bad = call(self.m, "POST", "/Users/AuthenticateByName", {"Username": "mock", "Pw": "nope"}, token=False)
+        self.assertEqual((ok[0], bad[0]), (200, 401))
+        self.assertEqual(json.loads(ok[2])["AccessToken"], self.m.token)
+
+    def test_quick_connect_is_approved_after_the_set_number_of_polls(self):
+        m = MockJellyfin(quick_connect_polls=3)
+        secret = json.loads(call(m, "POST", "/QuickConnect/Initiate", token=False)[2])["Secret"]
+        polls = [json.loads(call(m, "GET", f"/QuickConnect/Connect?secret={secret}", token=False)[2])["Authenticated"]
+                 for _ in range(3)]
+        self.assertEqual(polls, [False, False, True])
+        self.assertEqual(call(m, "POST", "/Users/AuthenticateWithQuickConnect", {"Secret": secret}, token=False)[0], 200)
+
+
+class Determinism(unittest.TestCase):
+    PATHS = ["/UserViews", "/Items?recursive=true&includeItemTypes=Movie,Series&sortBy=SortName",
+             "/Persons?searchTerm=", "/Genres"]
+
+    def test_one_seed_answers_byte_for_byte_and_another_does_not(self):
+        a, b, c = MockJellyfin(seed=7), MockJellyfin(seed=7), MockJellyfin(seed=8)
+        for p in self.PATHS:
+            self.assertEqual(call(a, "GET", p)[2], call(b, "GET", p)[2], p)
+        self.assertNotEqual(call(a, "GET", self.PATHS[1])[2], call(c, "GET", self.PATHS[1])[2])
+
+    def test_every_free_text_string_is_in_the_closed_alphabet(self):
+        m = MockJellyfin()
+        everything = get(m, "/Items?recursive=true")["Items"] + get(m, "/UserViews")["Items"]
+        everything += get(m, "/LiveTv/Channels")["Items"]
+        everything += get(m, "/Items?recursive=true&includeItemTypes=Playlist")["Items"]
+        for key, value in strings(everything):
+            if key in FREE_KEYS or key.endswith("Id") or key.endswith("Ids") or key.endswith("Tag") or key.endswith("Tags"):
+                continue
+            if key in ("Primary", "Logo"):  # image tags, keyed by image kind
+                continue
+            for word in value.split(" "):  # an overview is several words
+                self.assertRegex(word, WORD, f"{key}={value!r}")
+
+    def test_ids_have_jellyfins_shape(self):
+        m = MockJellyfin()
+        for item in get(m, "/Items?recursive=true")["Items"]:
+            self.assertRegex(item["Id"], ID)
+
+
+class Library(unittest.TestCase):
+    def setUp(self):
+        self.m = MockJellyfin()
+        views = get(self.m, "/UserViews")["Items"]
+        self.movies = next(v["Id"] for v in views if v["CollectionType"] == "movies")
+        self.shows = next(v["Id"] for v in views if v["CollectionType"] == "tvshows")
+
+    def test_a_grid_pages_with_a_total(self):
+        url = f"/Items?parentId={self.movies}&includeItemTypes=Movie&recursive=true&sortBy=SortName&startIndex=10&limit=5"
+        page = get(self.m, url)
+        self.assertEqual((len(page["Items"]), page["TotalRecordCount"], page["StartIndex"]), (2, 12, 10))
+        count = get(self.m, url.replace("limit=5", "limit=0"))
+        self.assertEqual((count["Items"], count["TotalRecordCount"]), ([], 12))
+
+    def test_a_show_has_seasons_and_episodes_in_order(self):
+        series = get(self.m, f"/Items?parentId={self.shows}&includeItemTypes=Series")["Items"][0]
+        seasons = get(self.m, f"/Shows/{series['Id']}/Seasons")["Items"]
+        self.assertEqual([s["IndexNumber"] for s in seasons], [1, 2])
+        eps = get(self.m, f"/Shows/{series['Id']}/Episodes?seasonId={seasons[1]['Id']}")["Items"]
+        self.assertEqual([(e["ParentIndexNumber"], e["IndexNumber"]) for e in eps], [(2, 1), (2, 2), (2, 3), (2, 4)])
+        around = get(self.m, f"/Shows/{series['Id']}/Episodes?adjacentTo={eps[1]['Id']}")["Items"]
+        self.assertEqual([e["Id"] for e in around], [e["Id"] for e in eps[:3]])
+
+    def test_a_reported_position_continues_and_finishing_an_episode_offers_the_next(self):
+        series = get(self.m, f"/Items?parentId={self.shows}&includeItemTypes=Series")["Items"][0]
+        eps = get(self.m, f"/Shows/{series['Id']}/Episodes")["Items"]
+        call(self.m, "POST", "/Sessions/Playing/Stopped", {"ItemId": eps[0]["Id"], "PositionTicks": 60 * TICKS})
+        resume = get(self.m, "/UserItems/Resume?includeItemTypes=Movie,Episode")["Items"]
+        self.assertEqual([i["Id"] for i in resume], [eps[0]["Id"]])
+        self.assertEqual(resume[0]["UserData"]["PlaybackPositionTicks"], 60 * TICKS)
+        call(self.m, "POST", "/Sessions/Playing/Stopped", {"ItemId": eps[0]["Id"], "PositionTicks": eps[0]["RunTimeTicks"]})
+        self.assertEqual(get(self.m, "/UserItems/Resume")["Items"], [])
+        self.assertEqual([i["Id"] for i in get(self.m, "/Shows/NextUp")["Items"]], [eps[1]["Id"]])
+
+    def test_marking_a_series_played_marks_every_episode(self):
+        series = get(self.m, f"/Items?parentId={self.shows}&includeItemTypes=Series")["Items"][0]
+        call(self.m, "POST", f"/UserPlayedItems/{series['Id']}")
+        eps = get(self.m, f"/Shows/{series['Id']}/Episodes")["Items"]
+        self.assertTrue(all(e["UserData"]["Played"] for e in eps))
+        self.assertEqual(get(self.m, f"/Items/{series['Id']}")["UserData"]["UnplayedItemCount"], 0)
+
+    def test_a_favourite_is_filterable(self):
+        movie = get(self.m, f"/Items?parentId={self.movies}&includeItemTypes=Movie&recursive=true")["Items"][3]
+        call(self.m, "POST", f"/UserFavoriteItems/{movie['Id']}")
+        favs = get(self.m, "/Items?recursive=true&filters=IsFavorite&includeItemTypes=Movie")["Items"]
+        self.assertEqual([f["Id"] for f in favs], [movie["Id"]])
+
+    def test_a_playlist_keeps_its_order_through_add_move_and_remove(self):
+        films = [f["Id"] for f in get(self.m, f"/Items?parentId={self.movies}&includeItemTypes=Movie&recursive=true")["Items"][:3]]
+        made = call(self.m, "POST", "/Playlists", {"Name": "s0000aaaa", "Ids": films[:2], "UserId": "u"})
+        playlist = json.loads(made[2])["Id"]
+        self.assertEqual(call(self.m, "POST", f"/Playlists/{playlist}/Items?ids={films[2]}")[0], 204)
+        entries = get(self.m, f"/Playlists/{playlist}/Items")["Items"]
+        self.assertEqual([e["Id"] for e in entries], films)
+        call(self.m, "POST", f"/Playlists/{playlist}/Items/{entries[2]['PlaylistItemId']}/Move/0")
+        call(self.m, "DELETE", f"/Playlists/{playlist}/Items?entryIds={entries[0]['PlaylistItemId']}")
+        self.assertEqual([e["Id"] for e in get(self.m, f"/Playlists/{playlist}/Items")["Items"]], [films[2], films[1]])
+        listed = get(self.m, "/Items?recursive=true&includeItemTypes=Playlist")["Items"]
+        self.assertEqual(next(p["ChildCount"] for p in listed if p["Id"] == playlist), 2)
+
+    def test_a_series_added_to_a_playlist_adds_its_episodes(self):
+        series = get(self.m, f"/Items?parentId={self.shows}&includeItemTypes=Series")["Items"][0]
+        playlist = json.loads(call(self.m, "POST", "/Playlists", {"Name": "s0000aaaa", "Ids": [series["Id"]]})[2])["Id"]
+        eps = [e["Id"] for e in get(self.m, f"/Shows/{series['Id']}/Episodes")["Items"]]
+        self.assertEqual([e["Id"] for e in get(self.m, f"/Playlists/{playlist}/Items")["Items"]], eps)
+
+    def test_deleting_a_series_takes_its_episodes_and_their_playlist_entries(self):
+        series = get(self.m, f"/Items?parentId={self.shows}&includeItemTypes=Series")["Items"][0]
+        eps = get(self.m, f"/Shows/{series['Id']}/Episodes")["Items"]
+        playlist = json.loads(call(self.m, "POST", "/Playlists", {"Name": "s0000aaaa", "Ids": [eps[0]["Id"]]})[2])["Id"]
+        self.assertEqual(call(self.m, "DELETE", f"/Items/{series['Id']}")[0], 204)
+        self.assertEqual(call(self.m, "GET", f"/Items/{eps[0]['Id']}")[0], 404)
+        self.assertEqual(get(self.m, f"/Playlists/{playlist}/Items")["Items"], [])
+
+    def test_an_image_is_a_png(self):
+        movie = get(self.m, f"/Items?parentId={self.movies}&includeItemTypes=Movie&recursive=true")["Items"][0]
+        status, ctype, data = call(self.m, "GET", f"/Items/{movie['Id']}/Images/Primary?quality=90", token=False)[:3]
+        self.assertEqual((status, ctype, data[:8]), (200, "image/png", b"\x89PNG\r\n\x1a\n"))
+
+
+class Playback(unittest.TestCase):
+    def movie(self, m):
+        return get(m, "/Items?includeItemTypes=Movie&recursive=true&limit=1")["Items"][0]["Id"]
+
+    def test_a_direct_play_by_default_and_the_named_reasons_with_a_flag(self):
+        m = MockJellyfin()
+        direct = json.loads(call(m, "POST", f"/Items/{self.movie(m)}/PlaybackInfo", {})[2])["MediaSources"][0]
+        self.assertTrue(direct["SupportsDirectPlay"])
+        self.assertNotIn("TranscodingUrl", direct)
+        m = MockJellyfin(transcode_reasons="AudioCodecNotSupported,ContainerBitrateExceedsLimit")
+        conv = json.loads(call(m, "POST", f"/Items/{self.movie(m)}/PlaybackInfo", {})[2])["MediaSources"][0]
+        self.assertFalse(conv["SupportsDirectPlay"])
+        self.assertIn("TranscodeReasons=AudioCodecNotSupported,ContainerBitrateExceedsLimit", conv["TranscodingUrl"])
+
+    def test_media_is_served_whole_and_by_range(self):
+        with tempfile.NamedTemporaryFile(suffix=".mkv") as f:
+            f.write(bytes(range(256)) * 4)
+            f.flush()
+            m = MockJellyfin(media=f.name)
+            item = self.movie(m)
+            whole = m.handle("GET", f"/Videos/{item}/stream.mkv?static=true&api_key={m.token}")
+            self.assertEqual((whole[0], len(whole[2])), (200, 1024))
+            part = m.handle("GET", f"/Videos/{item}/stream.mkv?api_key={m.token}", {"Range": "bytes=256-511"})
+            self.assertEqual((part[0], part[2], part[3]["Content-Range"]), (206, bytes(range(256)), "bytes 256-511/1024"))
+            tail = m.handle("GET", f"/Videos/{item}/stream.mkv?api_key={m.token}", {"Range": "bytes=-16"})
+            self.assertEqual(tail[2], bytes(range(240, 256)))
+            past = m.handle("GET", f"/Videos/{item}/stream.mkv?api_key={m.token}", {"Range": "bytes=5000-"})
+            self.assertEqual(past[0], 416)
+
+    def test_without_media_a_stream_is_404(self):
+        m = MockJellyfin()
+        self.assertEqual(m.handle("GET", f"/Videos/{self.movie(m)}/stream.mkv?api_key={m.token}")[0], 404)
+
+
+class LiveTv(unittest.TestCase):
+    def test_the_guide_fills_the_window_on_a_half_hour_grid(self):
+        m = MockJellyfin()
+        progs = get(m, "/LiveTv/Programs?minEndDate=2026-11-29T10:10:00Z&maxStartDate=2026-11-29T12:00:00Z")["Items"]
+        starts = sorted({p["StartDate"][:16] for p in progs})
+        self.assertEqual(starts, ["2026-11-29T10:00", "2026-11-29T10:30", "2026-11-29T11:00", "2026-11-29T11:30"])
+        self.assertEqual(len(progs), 4 * 3)
+        channels = get(m, "/LiveTv/Channels")["Items"]
+        self.assertTrue(all(c["CurrentProgram"]["ChannelId"] == c["Id"] for c in channels))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -19,6 +19,8 @@ on:
       - 'rust-modules/rust-toolchain.toml'
       - '.github/actions/**'
       - '.github/workflows/jellyfin.yml'
+      # `client::mock_server_tests` starts the mock and reads it over HTTP
+      - 'tests/mock_jellyfin.py'
   pull_request:
     paths:
       - 'rust-modules/jellyfin/**'
@@ -31,6 +33,8 @@ on:
       - 'rust-modules/rust-toolchain.toml'
       - '.github/actions/**'
       - '.github/workflows/jellyfin.yml'
+      # `client::mock_server_tests` starts the mock and reads it over HTTP
+      - 'tests/mock_jellyfin.py'
 
 permissions:
   contents: read
