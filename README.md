@@ -239,6 +239,8 @@ Error monitoring for Płyń is sponsored by [Sentry](https://sentry.io/for/good/
   </picture>
 </a>
 
+[![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
+
 ## Licence
 
 [GPL-3.0-or-later](LICENSE), © 2026 Gleb Linnik; `rust-modules/owp/` is Apache-2.0 ([`LICENSING.md`](LICENSING.md)). The Płyń / PlxNative names and brand artwork are excluded — see
