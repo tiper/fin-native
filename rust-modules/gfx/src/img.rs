@@ -229,3 +229,6 @@ pub fn img_upload_rgba(px: *const c_uchar, w: c_int, h: c_int) -> c_uint {
     }
     crate::gfx::upload_rgba(0, w, h, px)
 }
+
+#[cfg(test)]
+mod finnative_tests;
