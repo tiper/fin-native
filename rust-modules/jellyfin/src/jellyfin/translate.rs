@@ -737,6 +737,13 @@ pub fn stream_index(id: i64) -> Option<i64> {
     (id > 0).then(|| id - 1)
 }
 
+/// The subtitle index to tell the server for a subtitle stream id: the stream's own, or `-1`
+/// (Jellyfin's "none") for 0, which the player reports when no subtitle is shown. Left out, the
+/// server would fall back to the user's default subtitle choice.
+pub fn subtitle_index(id: i64) -> i64 {
+    stream_index(id).unwrap_or(-1)
+}
+
 /// One stream, or `None` for kinds the player has no use for (cover art, data, lyrics).
 fn stream(item_id: &str, src: &MediaSourceInfo, m: &MediaStream) -> Option<Stream> {
     let stream_type = match m.kind.as_str() {
@@ -1099,6 +1106,7 @@ mod tests {
         assert_eq!(streams.iter().map(|s| (s.index, s.id)).collect::<Vec<_>>(), [(0, 1), (1, 2)]);
         assert_eq!(streams.iter().map(|s| stream_index(s.id)).collect::<Vec<_>>(), [Some(0), Some(1)]);
         assert_eq!(stream_index(0), None);
+        assert_eq!((subtitle_index(0), subtitle_index(4)), (-1, 3));
     }
 
     #[test]
