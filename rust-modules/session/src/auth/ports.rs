@@ -770,7 +770,7 @@ pub fn profile_switch_worker_with_io(
     let user = UserRef {
         id: user.id,
         uuid: seated_uuid(&user, &tile),
-        title: user.title,
+        title: seated_title(&user, &tile),
         thumb: tile.thumb,
         token: primary.token.clone(),
         plex_tv_token,

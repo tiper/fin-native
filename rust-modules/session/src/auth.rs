@@ -3772,6 +3772,20 @@ fn seated_uuid(u: &plx_plex::plex::account::SwitchedUser, tile: &UserTile) -> St
     }
 }
 
+/// The name a seated profile is shown under: the ROSTER's, the same string the who's-watching
+/// tile the person just picked was drawn with. The `/switch` response's own `title` is taken only
+/// when the roster has none. plex.tv's `/switch` body carries the title HTML-escaped (a profile
+/// named `A&B` comes back as `A&amp;B`) while `/api/v2/home/users` carries it plain, so seating
+/// the response's title put `A&amp;B` on the top bar's profile chip right after a picker that
+/// said `A&B`.
+fn seated_title(u: &plx_plex::plex::account::SwitchedUser, tile: &UserTile) -> String {
+    if tile.title.is_empty() {
+        u.title.clone()
+    } else {
+        tile.title.clone()
+    }
+}
+
 /// What a profile pick resolves to with plex.tv out of reach — decided from the stored session
 /// alone, so it can be graded on the host.
 pub enum OfflineSwitch {
@@ -3809,6 +3823,11 @@ fn offline_activation(stored: &Session, tile: &UserTile, pin: Option<&str>) -> O
     next.server = cached.server.clone();
     next.sources = cached.sources.clone();
     next.user = cached.user.clone();
+    // The roster names the profile here too: a record an earlier build cached from the `/switch`
+    // response can still hold the HTML-escaped title ([`seated_title`]).
+    if !tile.title.is_empty() {
+        next.user.title = tile.title.clone();
+    }
     OfflineSwitch::Seat(Box::new(next))
 }
 
