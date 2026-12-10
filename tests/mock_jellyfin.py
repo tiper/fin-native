@@ -12,13 +12,14 @@ data, so the simulator can be pointed at it and a run against it can be recorded
 Like `mock_pms.py`, every string a real server would fill with a title, a name, a summary or a
 genre is drawn from one CLOSED ALPHABET, `s` + eight lowercase hex digits (`s3fa90c12`), plus the
 protocol's own constants (`Movie`, `h264`, `tvshows`, ...). Ids are 32 lowercase hex digits, the
-form Jellyfin sends. The library comes from `--seed` and never from the clock; only the Live TV
-guide follows the clock, on a fixed half-hour grid.
+form Jellyfin sends. The generated library comes from `--seed`; the Live TV guide (on a fixed
+half-hour grid) and the `LastPlayedDate` a play or a mark writes follow the clock.
 
 What it is NOT: a Jellyfin emulator. It answers the paths `rust-modules/jellyfin/src/jellyfin/
 paths.rs` and `livetv.rs` build, with the fields `dto.rs` and `playback_info.rs` read. An unknown
-GET gets an empty `QueryResult` and an unknown write a 204, each with a line on stderr naming the
-path, so extending it is one branch.
+path, top-level or under `/Items/{id}` or `/Playlists/{id}`, gets an empty `QueryResult` (GET) or a
+204 (a write) and a line on stderr naming it, so extending it is one branch. `/Sessions/...` and
+`/Videos/...` answer as play reports and streams without that line.
 
 Signing in:
 - Password: `--username` / `--password` (default `mock` / `mock`, test values for this mock only).
@@ -218,14 +219,14 @@ class Library:
         playlist = self._add({"Id": self.w._hex(f"playlist:{len(self.playlists)}", 32), "Name": name, "Type": "Playlist",
                               "MediaType": "Video", "ParentId": "", "ImageTags": {}})
         self.playlists[playlist["Id"]] = []
-        self.append_entries(playlist["Id"], [i for i in ids if i in self.items])
+        self.append_entries(playlist["Id"], ids)
         return playlist
 
     def append_entries(self, playlist_id: str, ids: list[str]) -> None:
         entries = self.playlists[playlist_id]
         # a show or a season adds its episodes, as the server does
-        ids = [leaf for i in ids for leaf in ([i] if self.items[i]["Type"] in ("Movie", "Episode")
-                                              else [e["Id"] for e in self.leaves(i)])]
+        ids = [leaf for i in ids if i in self.items
+               for leaf in ([i] if self.items[i]["Type"] in ("Movie", "Episode") else [e["Id"] for e in self.leaves(i)])]
         entries.extend((self.w._hex(f"entry:{playlist_id}:{len(entries) + n}:{i}", 32), i) for n, i in enumerate(ids))
 
     def remove(self, item_id: str) -> None:
@@ -284,6 +285,14 @@ def page(items: list[dict], start: int, limit: int | None) -> dict:
     return {"Items": chunk, "TotalRecordCount": total, "StartIndex": start}
 
 
+def js(value, status: int = 200) -> tuple[int, str, bytes]:
+    return status, "application/json", json.dumps(value, separators=(",", ":")).encode()
+
+
+def none() -> tuple[int, str, bytes]:
+    return 204, "text/plain", b""
+
+
 def first(q: dict, key: str, default: str = "") -> str:
     """A query value, matched without regard to case as ASP.NET does."""
     for k, v in q.items():
@@ -314,7 +323,7 @@ class MockJellyfin:
         self.media = media
         self.display_prefs: dict = {"Id": "finnative", "Client": "finnative", "CustomPrefs": {}}
         self.lock = threading.Lock()
-        self.log: list[tuple[str, str]] = []
+        self.requests = 0
 
     # ---- entry point ----
 
@@ -326,7 +335,7 @@ class MockJellyfin:
         path = urllib.parse.unquote(parts.path)
         q = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
         with self.lock:
-            self.log.append((method, url))
+            self.requests += 1
             if not self.public(method, path) and not self.authorized(headers, q):
                 return 401, "text/plain", b"mock_jellyfin: no token"
             try:
@@ -355,12 +364,6 @@ class MockJellyfin:
         seg = [s for s in path.split("/") if s]
         low = [s.lower() for s in seg]
         get = method == "GET"
-
-        def js(value, status=200):
-            return status, "application/json", json.dumps(value, separators=(",", ":")).encode()
-
-        def none():
-            return 204, "text/plain", b""
 
         # -- the server and signing in --
         if low == ["system", "info", "public"]:
@@ -434,19 +437,18 @@ class MockJellyfin:
         if len(low) == 2 and low[0] == "mediasegments":
             return js(self.segments(seg[1]))
         if low[:1] == ["playlists"]:
-            return self.playlist_route(method, seg, low, q, payload, js, none)
+            return self.playlist_route(method, seg, low, q, payload)
         if low[:1] == ["items"] and len(seg) >= 2:
-            return self.item_route(method, seg, low, q, payload, js, none, headers)
+            return self.item_route(method, seg, low, q, payload, headers)
 
         # -- marking --
         if len(low) == 2 and low[0] == "userplayeditems" and seg[1] in lib.items:
             return js(self.mark_played(seg[1], method == "POST"))
-        if len(low) == 2 and low[0] == "userfavoriteitems" and seg[1] in lib.items:
-            lib.data(seg[1])["IsFavorite"] = method == "POST"
-            return js(lib.data(seg[1]))
-        if len(low) == 4 and low[0] == "users" and low[2] == "favoriteitems" and seg[3] in lib.items:
-            lib.data(seg[3])["IsFavorite"] = method == "POST"
-            return js(lib.data(seg[3]))
+        fav = (seg[1] if len(low) == 2 and low[0] == "userfavoriteitems"
+               else seg[3] if len(low) == 4 and low[0] == "users" and low[2] == "favoriteitems" else None)
+        if fav in lib.items:
+            lib.data(fav)["IsFavorite"] = method == "POST"
+            return js(lib.data(fav))
         if len(low) == 3 and low[0] == "useritems" and low[2] == "userdata" and seg[1] in lib.items:
             if not get:
                 lib.data(seg[1]).update({k: v for k, v in payload.items() if k in lib.data(seg[1])})
@@ -464,10 +466,9 @@ class MockJellyfin:
         if low == ["livetv", "programs"]:
             return js(self.live_programs(q))
 
-        print(f"mock_jellyfin: unhandled {method} {path}", file=sys.stderr)
-        return js(page([], 0, None)) if get else none()
+        return self.unhandled(method, seg)
 
-    def item_route(self, method, seg, low, q, payload, js, none, headers):
+    def item_route(self, method, seg, low, q, payload, headers):
         lib = self.lib
         item_id = seg[1]
         if item_id not in lib.items:
@@ -491,9 +492,9 @@ class MockJellyfin:
             return js([])
         if sub == "remotesearch":
             return js([]) if method == "GET" else none()
-        return js(page([], 0, None)) if method == "GET" else none()
+        return self.unhandled(method, seg)
 
-    def playlist_route(self, method, seg, low, q, payload, js, none):
+    def playlist_route(self, method, seg, low, q, payload):
         """`/Playlists`: create one, rename it, list, add, move and remove its entries."""
         lib = self.lib
         if len(low) == 1 and method == "POST":
@@ -509,7 +510,7 @@ class MockJellyfin:
             limit = first(q, "limit")
             return js(page(views, int(first(q, "startIndex", "0") or 0), int(limit) if limit else None))
         if low[2:] == ["items"] and method == "POST":
-            lib.append_entries(playlist, [i for i in first(q, "ids").split(",") if i in lib.items])
+            lib.append_entries(playlist, first(q, "ids").split(","))
             return none()
         if low[2:] == ["items"] and method == "DELETE":
             gone = set(first(q, "entryIds").split(","))
@@ -521,6 +522,11 @@ class MockJellyfin:
                 return 404, "text/plain", b"mock_jellyfin: no such entry"
             entries.insert(min(int(seg[5]), len(entries) - 1), entries.pop(at))
             return none()
+        return self.unhandled(method, seg)
+
+    @staticmethod
+    def unhandled(method: str, seg: list[str]) -> tuple[int, str, bytes]:
+        print(f"mock_jellyfin: unhandled {method} /{'/'.join(seg)}", file=sys.stderr)
         return js(page([], 0, None)) if method == "GET" else none()
 
     # ---- answers ----
@@ -709,7 +715,7 @@ class MockJellyfin:
     def playback_info(self, item_id: str) -> dict:
         lib = self.lib
         item = lib.items[item_id]
-        session = lib.w._hex(f"play:{item_id}:{len(self.log)}", 32)
+        session = lib.w._hex(f"play:{item_id}:{self.requests}", 32)
         sources = [dict(s) for s in item.get("MediaSources", [])]
         if item["Type"] == "TvChannel":
             sources = [{"Id": lib.w.id(item_id + ":live"), "Container": "ts", "MediaStreams": streams(lib.w, item_id),
@@ -740,8 +746,8 @@ class MockJellyfin:
         if rng.startswith("bytes="):
             lo, _, hi = rng[6:].partition("-")
             start = int(lo) if lo else max(size - int(hi or 0), 0)
-            end = int(hi) if hi and lo else size - 1
-        if start >= size:
+            end = min(int(hi), size - 1) if hi and lo else size - 1
+        if start >= size or start > end:
             return 416, "text/plain", b"", {"Content-Range": f"bytes */{size}"}
         with open(self.media, "rb") as f:
             f.seek(start)

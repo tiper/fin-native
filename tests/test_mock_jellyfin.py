@@ -28,8 +28,7 @@ FREE_KEYS = {"Type", "CollectionType", "Codec", "Profile", "Language", "ChannelL
 def call(mock, method, url, body=None, token=True):
     headers = {"Authorization": f'MediaBrowser Client="t", Token="{mock.token}"'} if token else {}
     raw = json.dumps(body).encode() if body is not None else b""
-    answer = mock.handle(method, url, headers, raw)
-    return answer
+    return mock.handle(method, url, headers, raw)
 
 
 def get(mock, url):
@@ -211,6 +210,9 @@ class Playback(unittest.TestCase):
             self.assertEqual(tail[2], bytes(range(240, 256)))
             past = m.handle("GET", f"/Videos/{item}/stream.mkv?api_key={m.token}", {"Range": "bytes=5000-"})
             self.assertEqual(past[0], 416)
+            over = m.handle("GET", f"/Videos/{item}/stream.mkv?api_key={m.token}", {"Range": "bytes=1000-99999"})
+            self.assertEqual((over[0], len(over[2]), over[3]["Content-Range"], over[3]["Content-Length"]),
+                             (206, 24, "bytes 1000-1023/1024", "24"))
 
     def test_without_media_a_stream_is_404(self):
         m = MockJellyfin()

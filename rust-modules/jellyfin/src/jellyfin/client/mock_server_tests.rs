@@ -39,15 +39,19 @@ fn mock(args: &[&str]) -> Option<Mock> {
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn();
-    let Ok(mut child) = child else {
+    let Ok(child) = child else {
         eprintln!("mock_server_tests: no python3, skipped");
         return None;
     };
+    // Owned from here, so a mock that fails to start is stopped too.
+    let mut m = Mock { child, base: String::new() };
     let mut line = String::new();
-    BufReader::new(child.stdout.take()?).read_line(&mut line).ok()?;
+    let stdout = m.child.stdout.take().expect("the mock's stdout");
+    BufReader::new(stdout).read_line(&mut line).expect("the mock's banner");
     // "mock_jellyfin: <name> at http://127.0.0.1:<port> (user mock)"
-    let base = line.split(" at ").nth(1)?.split(' ').next()?.trim_start_matches("http://").to_string();
-    Some(Mock { child, base })
+    let base = line.split(" at ").nth(1).and_then(|s| s.split(' ').next());
+    m.base = base.unwrap_or_else(|| panic!("the mock did not start: {line:?}")).trim_start_matches("http://").to_string();
+    Some(m)
 }
 
 struct Http;
@@ -64,13 +68,7 @@ impl Transport for Http {
 }
 
 fn client(m: &Mock) -> JfClient {
-    let id = ClientIdentity {
-        client: "FinNative".into(),
-        device: "Simulator".into(),
-        device_id: "mock-device".into(),
-        version: "0.0.0".into(),
-    };
-    JfClient::new(&format!("http://{}", m.base), id, Box::new(Http))
+    JfClient::new(&format!("http://{}", m.base), crate::jellyfin::backend::identity("mock-device"), Box::new(Http))
 }
 
 fn signed_in(m: &Mock) -> JfClient {
@@ -82,6 +80,11 @@ fn signed_in(m: &Mock) -> JfClient {
 fn section(c: &JfClient, kind: &str) -> i64 {
     let libs = c.libraries().expect("the libraries list");
     libs.directory.iter().find(|d| d.kind == kind).and_then(|d| d.key.parse().ok()).expect(kind)
+}
+
+/// The first `n` films of the movie library, by title.
+fn films(c: &JfClient, n: i64) -> Vec<Metadata> {
+    c.library_items(section(c, "movie"), &grid("Movie", 0, n)).unwrap().metadata
 }
 
 fn grid(item_types: &str, start: i64, size: i64) -> LibraryPage<'_> {
@@ -151,8 +154,7 @@ fn libraries_grids_and_home_read_the_servers_answers() {
 fn an_items_page_carries_its_streams_and_people() {
     let Some(m) = mock(&[]) else { return };
     let c = signed_in(&m);
-    let movies = section(&c, "movie");
-    let rk = c.library_items(movies, &grid("Movie", 0, 1)).unwrap().metadata[0].rating_key.clone();
+    let rk = films(&c, 1)[0].rating_key.clone();
     let item = c.metadata(&rk).unwrap();
     let part = &item.media[0].part[0];
     let kinds: Vec<_> = part.stream.iter().map(|s| s.stream_type).collect();
@@ -165,9 +167,8 @@ fn an_items_page_carries_its_streams_and_people() {
 fn a_play_reported_stopped_part_way_is_continued_and_one_played_out_is_marked() {
     let Some(m) = mock(&[]) else { return };
     let c = signed_in(&m);
-    let movies = section(&c, "movie");
-    let grid_page = c.library_items(movies, &grid("Movie", 0, 2)).unwrap();
-    let (half, whole) = (&grid_page.metadata[0], &grid_page.metadata[1]);
+    let pair = films(&c, 2);
+    let (half, whole) = (&pair[0], &pair[1]);
 
     let verdict = c.playback_info(&half.rating_key, None, None, None, &serde_json::json!({})).unwrap();
     assert!(verdict.direct_play && verdict.url.is_none(), "{verdict:?}");
@@ -196,8 +197,7 @@ fn a_play_reported_stopped_part_way_is_continued_and_one_played_out_is_marked() 
 fn a_server_that_must_convert_says_why() {
     let Some(m) = mock(&["--transcode-reasons", "AudioCodecNotSupported"]) else { return };
     let c = signed_in(&m);
-    let movies = section(&c, "movie");
-    let rk = c.library_items(movies, &grid("Movie", 0, 1)).unwrap().metadata[0].rating_key.clone();
+    let rk = films(&c, 1)[0].rating_key.clone();
     let v = c.playback_info(&rk, None, None, None, &serde_json::json!({})).unwrap();
     assert!(!v.direct_play && v.audio_encode && !v.video_encode, "{v:?}");
     assert_eq!(v.reasons, ["AudioCodecNotSupported"]);
@@ -207,10 +207,9 @@ fn a_server_that_must_convert_says_why() {
 fn a_playlist_is_made_filled_reordered_renamed_and_deleted() {
     let Some(m) = mock(&[]) else { return };
     let c = signed_in(&m);
-    let seeded = c.playlists().unwrap();
-    assert_eq!(seeded.len(), 1, "the mock seeds one playlist");
-    let films = c.library_items(section(&c, "movie"), &grid("Movie", 0, 3)).unwrap().metadata;
-    let rk = |n: usize| films[n].rating_key.clone();
+    let seeded = c.playlists().unwrap().len();
+    let three = films(&c, 3);
+    let rk = |n: usize| three[n].rating_key.clone();
 
     assert!(c.edit_playlist(&PlaylistEdit::Create { title: "s0000aaaa".into(), items: vec![rk(0), rk(1)] }));
     let made = c.playlists().unwrap().into_iter().find(|p| p.title == "s0000aaaa").expect("the new playlist");
@@ -231,18 +230,17 @@ fn a_playlist_is_made_filled_reordered_renamed_and_deleted() {
     assert!(c.edit_playlist(&PlaylistEdit::Rename { playlist: playlist.clone(), title: "s0000bbbb".into() }));
     assert!(c.playlists().unwrap().iter().any(|p| p.rk == playlist && p.title == "s0000bbbb"));
     assert!(c.edit_playlist(&PlaylistEdit::Delete { playlist: playlist.clone() }));
-    assert_eq!(c.playlists().unwrap().len(), 1, "only the seeded playlist is left");
+    assert_eq!(c.playlists().unwrap().len(), seeded, "only the seeded playlists are left");
 }
 
 #[test]
 fn a_deleted_film_leaves_the_library() {
     let Some(m) = mock(&[]) else { return };
     let c = signed_in(&m);
-    let movies = section(&c, "movie");
-    let before = c.library_items(movies, &grid("Movie", 0, 100)).unwrap().metadata;
+    let before = films(&c, 100);
     let doomed = before[0].rating_key.clone();
     assert_eq!(c.delete_media(&doomed, &mut || true), DeleteResult::Deleted);
-    let after = c.library_items(movies, &grid("Movie", 0, 100)).unwrap().metadata;
+    let after = films(&c, 100);
     assert_eq!(after.len(), before.len() - 1);
     assert!(after.iter().all(|f| f.rating_key != doomed));
     assert_eq!(c.delete_media(&doomed, &mut || true), DeleteResult::Missing);

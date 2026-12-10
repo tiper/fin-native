@@ -199,7 +199,7 @@ python3 tests/test_replay_fixtures.py
 # The accessibility-id harness tool (tools/a11y.py): token grammar, state-file wait, id matching.
 python3 tests/test_a11y_tool.py
 python3 tests/test_finnative_a11y.py
-python3 -I tests/test_mock_jellyfin.py
+python3 tests/test_mock_jellyfin.py
 python3 tools/prune-gh-caches.py --selftest
 # The demo library and the screenshot scene manifest (make screenshots). Offline: the cases
 # that serve the catalog skip, and say so, where the derived artwork cache is absent.
