@@ -1,0 +1,247 @@
+//! The client against `tests/mock_jellyfin.py` over real HTTP: the requests `paths` builds reach a
+//! server that answers them, and what it answers in Jellyfin's own shapes parses into the model.
+//! The canned-answer tests in `tests.rs` prove the client's logic; these prove the wire between it
+//! and a server, which the canned answers cannot.
+//!
+//! The transport sends through `plx_net` directly, without `CurlTransport`'s credential gate: the
+//! mock listens on plaintext loopback, which the gate refuses without a grant, and the gate has its
+//! own tests. Without `python3` on the PATH, or without libcurl, the tests note it and pass.
+
+use super::*;
+use crate::jellyfin::paths::SortBy;
+use plx_plex::plex::{DeleteResult, PlaylistEdit, PlaylistEntry};
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Stdio};
+
+/// A running mock, stopped when dropped.
+struct Mock {
+    child: Child,
+    base: String,
+}
+
+impl Drop for Mock {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn mock(args: &[&str]) -> Option<Mock> {
+    // libcurl is loaded at run time; the app does this at boot.
+    if !plx_net::net::global_init() {
+        eprintln!("mock_server_tests: no libcurl, skipped");
+        return None;
+    }
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/mock_jellyfin.py");
+    let child = Command::new("python3")
+        .args(["-I", script, "--port", "0"])
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn();
+    let Ok(child) = child else {
+        eprintln!("mock_server_tests: no python3, skipped");
+        return None;
+    };
+    // Owned from here, so a mock that fails to start is stopped too.
+    let mut m = Mock { child, base: String::new() };
+    let mut line = String::new();
+    let stdout = m.child.stdout.take().expect("the mock's stdout");
+    BufReader::new(stdout).read_line(&mut line).expect("the mock's banner");
+    // "mock_jellyfin: <name> at http://127.0.0.1:<port> (user mock)"
+    let base = line.split(" at ").nth(1).and_then(|s| s.split(' ').next());
+    m.base = base.unwrap_or_else(|| panic!("the mock did not start: {line:?}")).trim_start_matches("http://").to_string();
+    Some(m)
+}
+
+struct Http;
+
+impl Transport for Http {
+    fn send(&self, url: &str, verb: Verb, headers: &[String], body: Option<&[u8]>) -> Option<Answer> {
+        let mut headers = headers.to_vec();
+        if body.is_some() {
+            headers.push("Content-Type: application/json".into());
+        }
+        let r = plx_net::net::request(url, &headers, verb.as_str(), body, plx_net::net::API, false, None, None)?;
+        Some(Answer { status: r.status, body: r.body })
+    }
+}
+
+fn client(m: &Mock) -> JfClient {
+    JfClient::new(&format!("http://{}", m.base), crate::jellyfin::backend::identity("mock-device"), Box::new(Http))
+}
+
+fn signed_in(m: &Mock) -> JfClient {
+    let mut c = client(m);
+    c.sign_in("mock", "mock").expect("the mock's own user signs in");
+    c
+}
+
+fn section(c: &JfClient, kind: &str) -> i64 {
+    let libs = c.libraries().expect("the libraries list");
+    libs.directory.iter().find(|d| d.kind == kind).and_then(|d| d.key.parse().ok()).expect(kind)
+}
+
+/// The first `n` films of the movie library, by title.
+fn films(c: &JfClient, n: i64) -> Vec<Metadata> {
+    c.library_items(section(c, "movie"), &grid("Movie", 0, n)).unwrap().metadata
+}
+
+fn grid(item_types: &str, start: i64, size: i64) -> LibraryPage<'_> {
+    LibraryPage {
+        item_types,
+        sort_by: SortBy::Title,
+        descending: false,
+        unwatched_only: false,
+        starts_with: None,
+        genre_id: None,
+        start,
+        size,
+    }
+}
+
+#[test]
+fn the_mock_is_a_jellyfin_server_and_signs_in_with_a_password_only() {
+    let Some(m) = mock(&[]) else { return };
+    let mut c = client(&m);
+    let info = c.probe().expect("the public description");
+    assert!(!info.id.is_empty() && info.server_name.starts_with('s'), "{info:?}");
+    assert_eq!(c.sign_in("mock", "wrong"), Err(SignInError::Rejected));
+    let s = c.sign_in("mock", "mock").unwrap();
+    assert_eq!(s.user_name, "mock");
+    assert_eq!(s.server_id, crate::jellyfin::ids::normalize(&info.id));
+}
+
+#[test]
+fn quick_connect_completes_once_the_code_is_approved() {
+    let Some(m) = mock(&["--quick-connect-polls", "2"]) else { return };
+    let mut c = client(&m);
+    let start = c.quick_connect_start().unwrap();
+    assert_eq!(start.code, "123456");
+    assert_eq!(c.quick_connect_poll(&start.secret), Ok(None), "not approved on the first poll");
+    assert!(c.quick_connect_poll(&start.secret).unwrap().is_some(), "approved on the second");
+}
+
+#[test]
+fn libraries_grids_and_home_read_the_servers_answers() {
+    let Some(m) = mock(&[]) else { return };
+    let c = signed_in(&m);
+    let movies = section(&c, "movie");
+    let shows = section(&c, "show");
+
+    let first = c.library_items(movies, &grid("Movie", 0, 5)).unwrap();
+    assert_eq!((first.metadata.len(), first.total_size), (5, 12));
+    let rest = c.library_items(movies, &grid("Movie", 5, 40)).unwrap();
+    assert_eq!(rest.metadata.len(), 7);
+    let titles: Vec<_> = first.metadata.iter().chain(&rest.metadata).map(|m| m.title.clone()).collect();
+    let mut sorted = titles.clone();
+    sorted.sort();
+    assert_eq!(titles, sorted, "sorted by title across pages");
+
+    let series = c.library_items(shows, &grid("Series", 0, 40)).unwrap();
+    assert_eq!(series.metadata.len(), 3);
+    let seasons = c.children(&series.metadata[0], 0, 40).unwrap();
+    assert_eq!(seasons.metadata.len(), 2);
+    let episodes = c.children(&seasons.metadata[0], 0, 40).unwrap();
+    assert_eq!(episodes.metadata.len(), 4);
+    assert!(episodes.metadata.iter().all(|e| e.kind == "episode"), "{:?}", episodes.metadata[0].kind);
+
+    let home = c.home_hubs().unwrap();
+    assert!(home.hub.iter().any(|h| !h.metadata.is_empty()), "Home has a recently-added shelf");
+}
+
+#[test]
+fn an_items_page_carries_its_streams_and_people() {
+    let Some(m) = mock(&[]) else { return };
+    let c = signed_in(&m);
+    let rk = films(&c, 1)[0].rating_key.clone();
+    let item = c.metadata(&rk).unwrap();
+    let part = &item.media[0].part[0];
+    let kinds: Vec<_> = part.stream.iter().map(|s| s.stream_type).collect();
+    assert_eq!(kinds, [1, 2, 2, 3, 3], "one video, two audio, two subtitle streams");
+    assert!(!item.role.is_empty(), "the cast");
+    assert!(item.duration > 0);
+}
+
+#[test]
+fn a_play_reported_stopped_part_way_is_continued_and_one_played_out_is_marked() {
+    let Some(m) = mock(&[]) else { return };
+    let c = signed_in(&m);
+    let pair = films(&c, 2);
+    let (half, whole) = (&pair[0], &pair[1]);
+
+    let verdict = c.playback_info(&half.rating_key, None, None, None, &serde_json::json!({})).unwrap();
+    assert!(verdict.direct_play && verdict.url.is_none(), "{verdict:?}");
+
+    let report = |item: &Metadata, position_ms| {
+        c.report(&PlaybackReport {
+            item_id: &item.rating_key,
+            play_session_id: "ps1",
+            state: PlayState::Stopped,
+            position_ms,
+            audio_index: Some(1),
+            subtitle_index: Some(-1),
+        })
+    };
+    assert!(report(half, 600_000));
+    assert!(report(whole, whole.duration));
+
+    let deck = c.continue_watching(0, 10).unwrap();
+    let ids: Vec<_> = deck.metadata.iter().map(|m| m.rating_key.as_str()).collect();
+    assert_eq!(ids, [half.rating_key.as_str()], "only the half-watched film continues");
+    assert_eq!(deck.metadata[0].view_offset, 600_000);
+    assert!(c.metadata(&whole.rating_key).unwrap().view_count > 0, "the one played out is played");
+}
+
+#[test]
+fn a_server_that_must_convert_says_why() {
+    let Some(m) = mock(&["--transcode-reasons", "AudioCodecNotSupported"]) else { return };
+    let c = signed_in(&m);
+    let rk = films(&c, 1)[0].rating_key.clone();
+    let v = c.playback_info(&rk, None, None, None, &serde_json::json!({})).unwrap();
+    assert!(!v.direct_play && v.audio_encode && !v.video_encode, "{v:?}");
+    assert_eq!(v.reasons, ["AudioCodecNotSupported"]);
+}
+
+#[test]
+fn a_playlist_is_made_filled_reordered_renamed_and_deleted() {
+    let Some(m) = mock(&[]) else { return };
+    let c = signed_in(&m);
+    let seeded = c.playlists().unwrap().len();
+    let three = films(&c, 3);
+    let rk = |n: usize| three[n].rating_key.clone();
+
+    assert!(c.edit_playlist(&PlaylistEdit::Create { title: "s0000aaaa".into(), items: vec![rk(0), rk(1)] }));
+    let made = c.playlists().unwrap().into_iter().find(|p| p.title == "s0000aaaa").expect("the new playlist");
+    assert_eq!(made.count, 2);
+    let playlist = made.rk.clone();
+    assert!(c.edit_playlist(&PlaylistEdit::Add { playlist: playlist.clone(), items: vec![rk(2)] }));
+    let entries = c.playlist_entries(&playlist).unwrap();
+    let order = |entries: &[PlaylistEntry]| entries.iter().map(|e| e.item.rating_key.clone()).collect::<Vec<_>>();
+    assert_eq!(order(&entries), [rk(0), rk(1), rk(2)]);
+
+    let last = PlaylistEdit::Move { playlist: playlist.clone(), entry: entries[2].entry.clone(), to: 0 };
+    assert!(c.edit_playlist(&last));
+    let entries = c.playlist_entries(&playlist).unwrap();
+    assert_eq!(order(&entries), [rk(2), rk(0), rk(1)]);
+    assert!(c.edit_playlist(&PlaylistEdit::Remove { playlist: playlist.clone(), entry: entries[1].entry.clone() }));
+    assert_eq!(order(&c.playlist_entries(&playlist).unwrap()), [rk(2), rk(1)]);
+
+    assert!(c.edit_playlist(&PlaylistEdit::Rename { playlist: playlist.clone(), title: "s0000bbbb".into() }));
+    assert!(c.playlists().unwrap().iter().any(|p| p.rk == playlist && p.title == "s0000bbbb"));
+    assert!(c.edit_playlist(&PlaylistEdit::Delete { playlist: playlist.clone() }));
+    assert_eq!(c.playlists().unwrap().len(), seeded, "only the seeded playlists are left");
+}
+
+#[test]
+fn a_deleted_film_leaves_the_library() {
+    let Some(m) = mock(&[]) else { return };
+    let c = signed_in(&m);
+    let before = films(&c, 100);
+    let doomed = before[0].rating_key.clone();
+    assert_eq!(c.delete_media(&doomed, &mut || true), DeleteResult::Deleted);
+    let after = films(&c, 100);
+    assert_eq!(after.len(), before.len() - 1);
+    assert!(after.iter().all(|f| f.rating_key != doomed));
+    assert_eq!(c.delete_media(&doomed, &mut || true), DeleteResult::Missing);
+}

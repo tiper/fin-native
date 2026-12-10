@@ -18,9 +18,13 @@ guidance and still applies, with the differences below; where they disagree, thi
 - **Read "Plex" below as "the server" when the work is FinNative's.** The Plex-only machinery is
   still Plex-only: `tests/mock_pms.py`, `tools/mock-guest.py`, `./tests/run.py --server`, and
   `tools/tv-session.sh`'s `--guest`, `--mock` and `--mock-plextv` drive a Plex server and plex.tv.
-  There is no Jellyfin mock and no Jellyfin harness suite: the Jellyfin layer is proven by its own
-  unit tests (`cargo test --lib -p plx_jellyfin`, which `make check` does NOT run; CI runs it in a
-  workflow of its own, `jellyfin.yml`) and on the television against the development server.
+  The Jellyfin layer is proven by its own unit tests (`cargo test --lib -p plx_jellyfin`, which
+  `make check` does NOT run; CI runs it in a workflow of its own, `jellyfin.yml`), by
+  `tests/mock_jellyfin.py`, a synthetic Jellyfin server those tests read over HTTP
+  (`client::mock_server_tests`) and the simulator can sign in to (`python3 -I
+  tests/mock_jellyfin.py --discovery`: the sign-in lists it and its Quick Connect code approves
+  itself; the password is `mock` / `mock`), and on the television against the development server.
+  There is no Jellyfin harness suite.
 - **Jellyfin sign-in.** A FinNative build signs in with Quick Connect (a code approved from another
   Jellyfin client) or with a server address, a username and a password; servers on the network are
   found by Jellyfin's discovery. The sign-in is saved on the set under the install's own records,
