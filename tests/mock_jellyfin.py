@@ -45,6 +45,7 @@ Then sign in from the simulator at http://127.0.0.1:8096 as mock / mock.
 from __future__ import annotations
 
 import argparse
+import calendar
 import hashlib
 import json
 import os
@@ -69,7 +70,7 @@ def iso(unix: int) -> str:
 
 def iso_to_unix(stamp: str) -> int:
     try:
-        return int(time.mktime(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone)
+        return calendar.timegm(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S"))
     except ValueError:
         return 0
 
