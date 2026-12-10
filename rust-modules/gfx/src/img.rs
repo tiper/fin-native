@@ -2,7 +2,7 @@
 //! Runs on the poster worker threads (decode) + the GL/main thread (upload).
 //!
 //! **What the panic guard actually covers.** The `catch_unwind` below turns a decoder *panic* — a
-//! bounds or arithmetic failure inside the pure-Rust image decoders on a truncated or malformed
+//! bounds or arithmetic failure inside the pure-Rust JPEG/PNG decoders on a truncated or malformed
 //! file — into a NULL return, so a bad poster is a missing tile instead of a dead app, and so no
 //! unwind reaches the C caller. It does **not** make decoding "never crash the app", which is what
 //! this doc used to claim flatly: Rust's allocation-failure path is `handle_alloc_error`, which
