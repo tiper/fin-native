@@ -66,11 +66,23 @@ pub struct Device<'a> {
     pub audio_target: &'a str,
 }
 
-/// What "Convert audio: on the TV" converts (`devcaps::TV_CONVERTED_AUDIO_CODECS`), as Jellyfin
-/// names it: it spells PCM by sample layout, and its direct-play match is by exact name. DTS is
-/// left out: the set's own list already offers it, and the app converts a DTS track only after the
-/// set refuses it, which this profile cannot express.
-pub const CONVERTED_AUDIO: &str = "truehd,flac,alac,opus,vorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_bluray,pcm_dvd";
+/// Jellyfin's spellings of the PCM the app converts: it names PCM by sample layout, and its
+/// direct-play match is by exact name.
+const PCM_LAYOUTS: &str = "pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_bluray,pcm_dvd";
+
+/// What "Convert audio: on the TV" converts, as Jellyfin names it: exactly
+/// `devcaps::TV_CONVERTED_AUDIO_CODECS`, with `pcm` spelled out ([`PCM_LAYOUTS`]), so a codec the
+/// app learns to convert reaches the server's profile without a second edit.
+pub fn converted_audio() -> &'static str {
+    static LIST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        plx_os::devcaps::TV_CONVERTED_AUDIO_CODECS
+            .split(',')
+            .map(|c| if c == "pcm" { PCM_LAYOUTS } else { c })
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+    &LIST
+}
 
 /// The audio codecs a server may be asked to encode to.
 const TRANSCODE_AUDIO: [&str; 4] = ["aac", "ac3", "eac3", "dts"];
@@ -248,23 +260,43 @@ mod tests {
     /// profile, which the server encodes to, stays the device's own.
     #[test]
     fn converted_audio_is_offered_for_direct_play_only() {
-        let p = device_profile(&Device { converted_audio: CONVERTED_AUDIO, ..device() });
-        assert_eq!(p["DirectPlayProfiles"][0]["AudioCodec"], format!("aac,ac3,eac3,{CONVERTED_AUDIO}"));
+        let converted = converted_audio();
+        let p = device_profile(&Device { converted_audio: converted, ..device() });
+        assert_eq!(p["DirectPlayProfiles"][0]["AudioCodec"], format!("aac,ac3,eac3,{converted}"));
         assert_eq!(p["TranscodingProfiles"][0]["AudioCodec"], "aac,ac3,eac3");
-        for codec in CONVERTED_AUDIO.split(',') {
+        for codec in converted.split(',') {
             assert!(plx_os::devcaps::tv_convertible(codec), "{codec} is one the app converts");
         }
+    }
+
+    /// Every codec the app converts is offered, so the two lists cannot drift apart.
+    #[test]
+    fn the_converted_list_covers_what_the_app_converts() {
+        let offered: Vec<&str> = converted_audio().split(',').collect();
+        for codec in plx_os::devcaps::TV_CONVERTED_AUDIO_CODECS.split(',').filter(|c| *c != "pcm") {
+            assert!(offered.contains(&codec), "{codec} is converted by the app but not offered");
+        }
+        assert!(offered.contains(&"pcm_s24le") && !offered.contains(&"pcm"));
+    }
+
+    /// A set whose table lists DTS gets it once, in the TV's own place: converting changes nothing for it.
+    #[test]
+    fn a_set_that_lists_dts_offers_it_once() {
+        let d = Device { audio: "aac,ac3,eac3,dts", converted_audio: converted_audio(), ..device() };
+        let listed = device_profile(&d)["DirectPlayProfiles"][0]["AudioCodec"].as_str().unwrap().to_string();
+        assert!(listed.starts_with("aac,ac3,eac3,dts,"), "{listed}");
+        assert_eq!(listed.split(',').filter(|c| *c == "dts").count(), 1, "{listed}");
     }
 
     /// A TV that decodes FLAC, Opus and Vorbis itself lists them once for direct play, and the server
     /// is still never asked to encode to them.
     #[test]
     fn audio_the_tv_decodes_itself_is_direct_play_and_never_a_transcode_target() {
-        let d = Device { audio: "aac,ac3,eac3,flac,opus,vorbis", converted_audio: CONVERTED_AUDIO, ..device() };
+        let d = Device { audio: "aac,ac3,eac3,flac,opus,vorbis", converted_audio: converted_audio(), ..device() };
         let p = device_profile(&d);
         assert_eq!(
             p["DirectPlayProfiles"][0]["AudioCodec"],
-            "aac,ac3,eac3,flac,opus,vorbis,truehd,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_bluray,pcm_dvd"
+            "aac,ac3,eac3,flac,opus,vorbis,truehd,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_bluray,pcm_dvd,dts"
         );
         assert_eq!(p["TranscodingProfiles"][0]["AudioCodec"], "aac,ac3,eac3");
         let p = device_profile(&Device { audio: "aac,ac3,eac3,flac,opus,vorbis", ..device() });
