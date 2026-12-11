@@ -1,3 +1,16 @@
 {
-  "watch_party.gone_body": "Kamer {code} is beëindigd terwijl FinNative op de achtergrond stond."
+  "watch_party.gone_body": "Kamer {code} is beëindigd terwijl FinNative op de achtergrond stond.",
+  "watch_party.copy": "Maak een kamer voor wat je hierna kijkt. Iedereen die is aangemeld op je Jellyfin-server kan meedoen.",
+  "watch_party.fact_relay": "Server",
+  "watch_party.role_guest": "Lid",
+  "watch_party.join_copy": "Kies een kamer op je Jellyfin-server om samen te kijken met wie erin zit.",
+  "watch_party.refused_not_found": "Die kamer staat niet meer op de server. Mogelijk is de kamer gesloten.",
+  "watch_party.refused_unreachable": "De server is niet bereikbaar. Controleer de verbinding en probeer het opnieuw.",
+  "watch_party.room_copy_guest": "Iedereen in de kamer kiest wat er wordt gekeken en bedient het afspelen.",
+  "watch_party.jf.rooms_loading": "Kamers zoeken…",
+  "watch_party.jf.rooms_failed": "Kamers konden niet worden gelezen",
+  "watch_party.jf.rooms_empty": "Nog geen kamers op de server",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Kamer",
+  "watch_party.here_nothing_guest": "Speel een titel af en de kamer kijkt met je mee."
 }

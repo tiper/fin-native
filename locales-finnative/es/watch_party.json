@@ -1,3 +1,16 @@
 {
-  "watch_party.gone_body": "La sala {code} terminó mientras FinNative estaba en segundo plano."
+  "watch_party.gone_body": "La sala {code} terminó mientras FinNative estaba en segundo plano.",
+  "watch_party.copy": "Crea una sala para lo próximo que veas. Cualquiera que haya iniciado sesión en tu servidor Jellyfin puede unirse.",
+  "watch_party.fact_relay": "Servidor",
+  "watch_party.role_guest": "Miembro",
+  "watch_party.join_copy": "Elige una sala de tu servidor Jellyfin para ver junto a quienes están en ella.",
+  "watch_party.refused_not_found": "Esa sala ya no está en el servidor. Puede que haya terminado.",
+  "watch_party.refused_unreachable": "No se puede llegar al servidor. Comprueba la conexión e inténtalo de nuevo.",
+  "watch_party.room_copy_guest": "Todos en la sala eligen lo que se ve y controlan la reproducción.",
+  "watch_party.jf.rooms_loading": "Buscando salas…",
+  "watch_party.jf.rooms_failed": "No se pudieron leer las salas",
+  "watch_party.jf.rooms_empty": "Aún no hay salas en el servidor",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Sala",
+  "watch_party.here_nothing_guest": "Reproduce un título y la sala lo verá contigo."
 }

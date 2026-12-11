@@ -245,3 +245,19 @@ fn a_deleted_film_leaves_the_library() {
     assert!(after.iter().all(|f| f.rating_key != doomed));
     assert_eq!(c.delete_media(&doomed, &mut || true), DeleteResult::Missing);
 }
+
+#[test]
+fn a_watch_party_room_is_listed_joined_and_left_on_the_server() {
+    use crate::jellyfin::syncplay::{self, Answer as Said, Request};
+    let Some(m) = mock(&["--syncplay-room", "s0000cafe"]) else { return };
+    let c = signed_in(&m);
+    let Said::Groups(Some(groups)) = syncplay::send_by(&c, &Request::List) else { panic!("no list") };
+    let [room] = groups.as_slice() else { panic!("one seeded room: {groups:?}") };
+    assert_eq!((room.name.as_str(), room.people.len()), ("s0000cafe", 1));
+    assert_eq!(syncplay::send_by(&c, &Request::Join { group: room.id.clone() }), Said::Done(Some(204)));
+    let Said::Groups(Some(groups)) = syncplay::send_by(&c, &Request::List) else { panic!("no list") };
+    assert_eq!(groups[0].people.len(), 2, "the app is in the room");
+    let Said::Time(Some(ms)) = syncplay::send_by(&c, &Request::Time) else { panic!("no server time") };
+    assert!(ms > 1_700_000_000_000, "{ms}");
+    assert_eq!(syncplay::send_by(&c, &Request::Leave), Said::Done(Some(204)));
+}

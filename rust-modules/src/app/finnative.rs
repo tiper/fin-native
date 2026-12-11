@@ -12,6 +12,8 @@ use plx_ui::dispatch::Dispatcher;
 use super::bridge::AppHost;
 
 mod scrub_thumbs;
+pub(crate) mod syncplay;
+mod syncplay_io;
 
 /// Install FinNative's seams (`boot.rs`'s `install_plex_seams`): the Jellyfin backend, which
 /// answers every hooked `Client` call, and the HUD's scrubbing pictures. The backend is not
@@ -144,5 +146,24 @@ pub(crate) fn live_account(account: &mut plx_plex::plex::session::Account, thumb
     if let Some((name, avatar)) = plx_plex::plex::signed_in_user() {
         account.name = Some(name);
         *thumb = avatar;
+    }
+}
+
+/// Watch Party's requests while it runs on SyncPlay (`watch_party_ui.rs`'s
+/// `execute_watch_party_request`): `true` when the group took the request, so the relay's path does
+/// not run. A new group is named after the seated profile.
+pub(crate) fn syncplay_request(bridge: &mut super::bridge::Bridge<'_>, request: &plx_appkit::watch_party::WatchPartyReq, now: u32) -> bool {
+    let name = bridge.seated_profile_title().and_then(super::watch_party_ui::party_name);
+    let Some(group) = bridge.watch_party.group.as_mut() else { return false };
+    group.request(now, request.clone(), name);
+    true
+}
+
+/// The group's new title opens by itself (`run.rs`'s `clock_and_press`, after the Watch Party's
+/// pump), through the Watch row's own request, once per title.
+pub(crate) fn syncplay_launch(app: &mut super::App) {
+    if app.runtime.watch_party.driver.group.as_mut().is_some_and(syncplay::SyncPlay::take_launch) {
+        use plx_machine::machine::{Fx, MachineId};
+        app.pages.emit(MachineId::Nav, Fx::App(plx_screens::registry::AppFx::Loop(plx_screens::registry::LoopReq::WatchWithRoom)));
     }
 }

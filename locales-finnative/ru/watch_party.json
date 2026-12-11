@@ -1,3 +1,16 @@
 {
-  "watch_party.gone_body": "Комната {code} завершилась, пока FinNative был в фоне."
+  "watch_party.gone_body": "Комната {code} завершилась, пока FinNative был в фоне.",
+  "watch_party.copy": "Создайте комнату для того, что будете смотреть дальше. Войти в неё может любой, кто вошёл на ваш сервер Jellyfin.",
+  "watch_party.fact_relay": "Сервер",
+  "watch_party.role_guest": "Участник",
+  "watch_party.join_copy": "Выберите комнату на вашем сервере Jellyfin, чтобы смотреть вместе с теми, кто в ней.",
+  "watch_party.refused_not_found": "Этой комнаты больше нет на сервере. Возможно, она уже закрыта.",
+  "watch_party.refused_unreachable": "Сервер недоступен. Проверьте подключение и повторите попытку.",
+  "watch_party.room_copy_guest": "Все в комнате выбирают, что смотреть, и управляют воспроизведением.",
+  "watch_party.jf.rooms_loading": "Поиск комнат…",
+  "watch_party.jf.rooms_failed": "Не удалось загрузить комнаты",
+  "watch_party.jf.rooms_empty": "На сервере пока нет комнат",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Комната",
+  "watch_party.here_nothing_guest": "Включите что-нибудь, и комната будет смотреть вместе с вами."
 }

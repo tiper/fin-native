@@ -1,3 +1,16 @@
 {
-  "watch_party.gone_body": "A(z) {code} szoba megszűnt, amíg a FinNative a háttérben volt."
+  "watch_party.gone_body": "A(z) {code} szoba megszűnt, amíg a FinNative a háttérben volt.",
+  "watch_party.copy": "Hozzon létre szobát ahhoz, amit legközelebb néz. Bárki csatlakozhat, aki be van jelentkezve az Ön Jellyfin-kiszolgálójára.",
+  "watch_party.fact_relay": "Kiszolgáló",
+  "watch_party.role_guest": "Tag",
+  "watch_party.join_copy": "Válasszon szobát a Jellyfin-kiszolgálóján, hogy együtt nézze a benne lévőkkel.",
+  "watch_party.refused_not_found": "Ez a szoba már nincs a kiszolgálón. Lehet, hogy már véget ért.",
+  "watch_party.refused_unreachable": "A kiszolgáló nem érhető el. Ellenőrizze a kapcsolatot, és próbálja újra.",
+  "watch_party.room_copy_guest": "A szobában mindenki választhat, mit néznek, és vezérelheti a lejátszást.",
+  "watch_party.jf.rooms_loading": "Szobák keresése…",
+  "watch_party.jf.rooms_failed": "A szobák nem olvashatók be",
+  "watch_party.jf.rooms_empty": "Még nincs szoba a kiszolgálón",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Szoba",
+  "watch_party.here_nothing_guest": "Indítson el egy címet, és a szoba önnel együtt nézi."
 }

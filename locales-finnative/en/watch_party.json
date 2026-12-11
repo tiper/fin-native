@@ -5,5 +5,57 @@
     "args": {
       "code": "str"
     }
+  },
+  "watch_party.copy": {
+    "value": "Start a room for what you watch next. Anyone signed in to your Jellyfin server can join it.",
+    "description": "The Watch Party page's sentence under its title, outside a room, in FinNative: rooms are the Jellyfin server's (SyncPlay). Keep Jellyfin unchanged."
+  },
+  "watch_party.fact_relay": {
+    "value": "Server",
+    "description": "A label on the Watch Party page outside a room, drawn in capitals, in FinNative: what rooms run on. Its value is Jellyfin SyncPlay."
+  },
+  "watch_party.role_guest": {
+    "value": "Member",
+    "description": "The value of the Role label in FinNative, where a room has no host: the viewer is one of its members."
+  },
+  "watch_party.join_copy": {
+    "value": "Pick a room on your Jellyfin server to watch along with the people in it.",
+    "description": "The sentence under the Join room page's title in FinNative, which lists the rooms on the Jellyfin server instead of asking for a code. Keep Jellyfin unchanged."
+  },
+  "watch_party.refused_not_found": {
+    "value": "That room is gone from the server. It may have ended.",
+    "description": "Shown in FinNative when the room chosen is no longer on the Jellyfin server."
+  },
+  "watch_party.refused_unreachable": {
+    "value": "The server can't be reached. Check the connection, then try again.",
+    "description": "Shown in FinNative when the Jellyfin server could not be reached to create or join a room."
+  },
+  "watch_party.room_copy_guest": {
+    "value": "Everyone in the room chooses what it watches and controls playback.",
+    "description": "The Watch Party page's sentence in a room, in FinNative: a Jellyfin SyncPlay room has no host; everyone chooses and controls."
+  },
+  "watch_party.jf.rooms_loading": {
+    "value": "Looking for rooms…",
+    "description": "A disabled row on the Join room page while the Jellyfin server's rooms are being read."
+  },
+  "watch_party.jf.rooms_failed": {
+    "value": "Rooms couldn't be read",
+    "description": "A disabled row on the Join room page when the Jellyfin server did not answer with its rooms."
+  },
+  "watch_party.jf.rooms_empty": {
+    "value": "No rooms on the server yet",
+    "description": "A disabled row on the Join room page when the Jellyfin server has no rooms."
+  },
+  "watch_party.relay_public": {
+    "value": "Jellyfin SyncPlay",
+    "description": "The value of the Server label in FinNative: rooms run on the Jellyfin server's SyncPlay. Jellyfin SyncPlay is a name; keep it unchanged."
+  },
+  "watch_party.code_section": {
+    "value": "Room",
+    "description": "The label over a room's name on the Watch Party page, drawn in capitals, in FinNative: the room's name stands where a code would. The same word as watch_party.room_section."
+  },
+  "watch_party.here_nothing_guest": {
+    "value": "Play a title and the room watches it with you.",
+    "description": "The Now playing row in a room that plays nothing yet, in FinNative, where anyone in the room starts a title: the same sentence as watch_party.here_nothing_host."
   }
 }

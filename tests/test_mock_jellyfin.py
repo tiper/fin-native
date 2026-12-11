@@ -230,5 +230,85 @@ class LiveTv(unittest.TestCase):
         self.assertTrue(all(c["CurrentProgram"]["ChannelId"] == c["Id"] for c in channels))
 
 
+class SyncPlay(unittest.TestCase):
+    def setUp(self):
+        self.m = MockJellyfin(syncplay_room="sroom")
+        self.sp = self.m.syncplay
+
+    def heard(self):
+        out = [(msg["MessageType"], msg["Data"].get("Type") or msg["Data"].get("Command")) for msg in self.sp.sent]
+        self.sp.sent.clear()
+        return out
+
+    def post(self, action, body=None):
+        self.assertEqual(call(self.m, "POST", f"/SyncPlay/{action}", body or {})[0], 204)
+
+    def test_the_seeded_room_is_listed_with_the_partner_in_it(self):
+        (room,) = get(self.m, "/SyncPlay/List")
+        self.assertEqual((room["GroupName"], room["Participants"], room["State"]), ("sroom", [self.sp.partner], "Idle"))
+
+    def test_a_title_started_for_the_group_waits_for_the_app_then_plays_at_a_moment_ahead(self):
+        (room,) = get(self.m, "/SyncPlay/List")
+        self.post("Join", {"GroupId": room["GroupId"]})
+        self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "GroupJoined"), ("SyncPlayGroupUpdate", "StateUpdate")])
+        movie = next(i for i, v in self.m.lib.items.items() if v["Type"] == "Movie")
+        self.post("SetNewQueue", {"PlayingQueue": [movie], "PlayingItemPosition": 0, "StartPositionTicks": 60 * TICKS})
+        self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "StateUpdate"), ("SyncPlayGroupUpdate", "PlayQueue")])
+        self.post("Ready", {"PositionTicks": 60 * TICKS, "IsPlaying": False})
+        unpause = self.sp.sent[-1]["Data"]
+        self.assertEqual((unpause["Command"], unpause["PositionTicks"]), ("Unpause", 60 * TICKS))
+        self.post("Pause")
+        self.assertEqual(self.heard()[-1], ("SyncPlayCommand", "Pause"))
+        self.post("Seek", {"PositionTicks": 90 * TICKS})
+        self.assertEqual(self.heard(), [("SyncPlayCommand", "Seek"), ("SyncPlayGroupUpdate", "StateUpdate")])
+        self.post("Ready", {})
+        self.assertEqual(self.heard()[-1], ("SyncPlayCommand", "Pause"), "a seek while paused rests paused")
+        self.post("Leave")
+        self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "GroupLeft")])
+        self.assertEqual(get(self.m, "/SyncPlay/List")[0]["Participants"], [self.sp.partner])
+
+    def test_the_partner_acts_in_the_apps_group_and_a_gone_group_says_so(self):
+        self.assertEqual(call(self.m, "POST", "/_mock/syncplay?do=pause", token=False)[0], 409)
+        self.post("New", {"GroupName": "mine"})
+        self.assertEqual(json.loads(call(self.m, "POST", "/_mock/syncplay?do=play&ms=5000", token=False)[2])["State"], "Waiting")
+        self.heard()
+        self.post("Join", {"GroupId": "0" * 32})
+        self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "GroupDoesNotExist")])
+
+    def test_the_socket_carries_the_pushes_and_answers_keepalive(self):
+        import base64
+        import os
+        import socket
+        import threading
+        from http.server import ThreadingHTTPServer
+
+        from mock_jellyfin import handler_for
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler_for(self.m))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        sock = socket.create_connection(server.server_address, timeout=5)
+        self.addCleanup(sock.close)
+        key = base64.b64encode(os.urandom(16)).decode()
+        sock.sendall(f"GET /socket?api_key={self.m.token}&deviceId=t HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n"
+                     f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+        f = sock.makefile("rb")
+        self.assertIn(b"101", f.readline())
+        while f.readline() not in (b"\r\n", b""):
+            pass
+
+        def message():
+            b0, n = f.read(2)
+            if n == 126:
+                n = int.from_bytes(f.read(2), "big")
+            return json.loads(f.read(n))
+
+        self.assertEqual(message()["MessageType"], "ForceKeepAlive")
+        body, mask = json.dumps({"MessageType": "KeepAlive"}).encode(), b"\x01\x02\x03\x04"
+        sock.sendall(bytes([0x81, 0x80 | len(body)]) + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(body)))
+        self.assertEqual(message()["MessageType"], "KeepAlive")
+        call(self.m, "POST", "/SyncPlay/New", {"GroupName": "mine"})
+        self.assertEqual(message()["Data"]["Type"], "GroupJoined")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,3 +1,16 @@
 {
-  "watch_party.gone_body": "Der Raum {code} wurde beendet, während FinNative im Hintergrund war."
+  "watch_party.gone_body": "Der Raum {code} wurde beendet, während FinNative im Hintergrund war.",
+  "watch_party.copy": "Erstelle einen Raum für das, was du als Nächstes schaust. Wer bei deinem Jellyfin-Server angemeldet ist, kann beitreten.",
+  "watch_party.fact_relay": "Server",
+  "watch_party.role_guest": "Mitglied",
+  "watch_party.join_copy": "Wähle einen Raum auf deinem Jellyfin-Server, um gemeinsam mit den Leuten darin zu schauen.",
+  "watch_party.refused_not_found": "Diesen Raum gibt es auf dem Server nicht mehr. Möglicherweise wurde er beendet.",
+  "watch_party.refused_unreachable": "Der Server ist nicht erreichbar. Prüfe die Verbindung und versuche es erneut.",
+  "watch_party.room_copy_guest": "Alle im Raum wählen, was geschaut wird, und steuern die Wiedergabe.",
+  "watch_party.jf.rooms_loading": "Räume werden gesucht…",
+  "watch_party.jf.rooms_failed": "Räume konnten nicht gelesen werden",
+  "watch_party.jf.rooms_empty": "Noch keine Räume auf dem Server",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Raum",
+  "watch_party.here_nothing_guest": "Spiele einen Titel ab, und der Raum schaut ihn mit dir."
 }

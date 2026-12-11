@@ -1,3 +1,16 @@
 {
-  "watch_party.gone_body": "Le salon {code} a été fermé pendant que FinNative était en arrière-plan."
+  "watch_party.gone_body": "Le salon {code} a été fermé pendant que FinNative était en arrière-plan.",
+  "watch_party.copy": "Créez un salon pour ce que vous regarderez ensuite. Toute personne connectée à votre serveur Jellyfin peut le rejoindre.",
+  "watch_party.fact_relay": "Serveur",
+  "watch_party.role_guest": "Membre",
+  "watch_party.join_copy": "Choisissez un salon de votre serveur Jellyfin pour regarder avec les personnes qui s’y trouvent.",
+  "watch_party.refused_not_found": "Ce salon n’existe plus sur le serveur. Il a peut-être été fermé.",
+  "watch_party.refused_unreachable": "Le serveur est injoignable. Vérifiez la connexion, puis réessayez.",
+  "watch_party.room_copy_guest": "Tout le monde dans le salon choisit ce qu’il regarde et contrôle la lecture.",
+  "watch_party.jf.rooms_loading": "Recherche des salons…",
+  "watch_party.jf.rooms_failed": "Impossible de lire les salons",
+  "watch_party.jf.rooms_empty": "Aucun salon sur le serveur",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Salon",
+  "watch_party.here_nothing_guest": "Lancez un titre et le salon le regardera avec vous."
 }

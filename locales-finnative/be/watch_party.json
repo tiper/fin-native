@@ -1,3 +1,16 @@
 {
-  "watch_party.gone_body": "Пакой {code} завяршыўся, пакуль FinNative быў у фоне."
+  "watch_party.gone_body": "Пакой {code} завяршыўся, пакуль FinNative быў у фоне.",
+  "watch_party.copy": "Стварыце пакой для таго, што будзеце глядзець далей. Увайсці ў яго можа кожны, хто ўвайшоў на ваш сервер Jellyfin.",
+  "watch_party.fact_relay": "Сервер",
+  "watch_party.role_guest": "Удзельнік",
+  "watch_party.join_copy": "Выберыце пакой на вашым серверы Jellyfin, каб глядзець разам з тымі, хто ў ім.",
+  "watch_party.refused_not_found": "Гэтага пакоя больш няма на серверы. Магчыма, ён ужо закрыты.",
+  "watch_party.refused_unreachable": "Сервер недаступны. Праверце падключэнне і паўтарыце спробу.",
+  "watch_party.room_copy_guest": "Усе ў пакоі выбіраюць, што глядзець, і кіруюць прайграваннем.",
+  "watch_party.jf.rooms_loading": "Пошук пакояў…",
+  "watch_party.jf.rooms_failed": "Не ўдалося загрузіць пакоі",
+  "watch_party.jf.rooms_empty": "На серверы пакуль няма пакояў",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Пакой",
+  "watch_party.here_nothing_guest": "Уключыце што-небудзь, і пакой будзе глядзець разам з вамі."
 }

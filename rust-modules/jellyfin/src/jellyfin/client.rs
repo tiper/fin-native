@@ -431,6 +431,11 @@ impl JfClient {
         self.transport.send(&format!("{}{path}", self.base), verb, &headers, body.map(str::as_bytes))
     }
 
+    /// One request the crate's own modules build (SyncPlay's): `path` under the base, signed in.
+    pub(crate) fn request(&self, verb: Verb, path: &str, body: Option<&str>) -> Option<Answer> {
+        self.send(verb, path, body)
+    }
+
     /// [`Self::send`] for a file the server may build first ([`Transport::send_file`]).
     fn send_file(&self, path: &str) -> Option<Answer> {
         self.transport.send_file(&format!("{}{path}", self.base), &self.headers())

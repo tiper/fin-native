@@ -1,3 +1,16 @@
 {
-  "watch_party.gone_body": "Dhoma {code} u mbyll ndërsa FinNative ishte në sfond."
+  "watch_party.gone_body": "Dhoma {code} u mbyll ndërsa FinNative ishte në sfond.",
+  "watch_party.copy": "Krijo një dhomë për atë që do të shikosh më pas. Kushdo që ka hyrë në serverin tënd Jellyfin mund të hyjë në të.",
+  "watch_party.fact_relay": "Serveri",
+  "watch_party.role_guest": "Anëtar",
+  "watch_party.join_copy": "Zgjidh një dhomë në serverin tënd Jellyfin për të shikuar bashkë me ata që janë brenda.",
+  "watch_party.refused_not_found": "Ajo dhomë nuk është më në server. Mund të ketë përfunduar.",
+  "watch_party.refused_unreachable": "Serveri nuk arrihet. Kontrollo lidhjen dhe provo përsëri.",
+  "watch_party.room_copy_guest": "Të gjithë në dhomë zgjedhin çfarë shikohet dhe kontrollojnë luajtjen.",
+  "watch_party.jf.rooms_loading": "Po kërkohen dhomat…",
+  "watch_party.jf.rooms_failed": "Dhomat nuk u lexuan",
+  "watch_party.jf.rooms_empty": "Ende nuk ka dhoma në server",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Dhoma",
+  "watch_party.here_nothing_guest": "Luaj një titull dhe dhoma do ta shikojë me ty."
 }

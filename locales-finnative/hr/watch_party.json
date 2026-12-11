@@ -1,3 +1,16 @@
 {
-  "watch_party.gone_body": "Soba {code} završila je dok je FinNative bio u pozadini."
+  "watch_party.gone_body": "Soba {code} završila je dok je FinNative bio u pozadini.",
+  "watch_party.copy": "Napravite sobu za ono što ćete sljedeće gledati. Svatko tko je prijavljen na vaš Jellyfin poslužitelj može joj se pridružiti.",
+  "watch_party.fact_relay": "Poslužitelj",
+  "watch_party.role_guest": "Član",
+  "watch_party.join_copy": "Odaberite sobu na svojem Jellyfin poslužitelju da gledate zajedno s onima u njoj.",
+  "watch_party.refused_not_found": "Te sobe više nema na poslužitelju. Možda je završila.",
+  "watch_party.refused_unreachable": "Poslužitelj nije dostupan. Provjerite vezu i pokušajte ponovno.",
+  "watch_party.room_copy_guest": "Svi u sobi biraju što se gleda i upravljaju reprodukcijom.",
+  "watch_party.jf.rooms_loading": "Traženje soba…",
+  "watch_party.jf.rooms_failed": "Sobe se nisu mogle učitati",
+  "watch_party.jf.rooms_empty": "Na poslužitelju još nema soba",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Soba",
+  "watch_party.here_nothing_guest": "Pokrenite naslov i soba će ga gledati s vama."
 }

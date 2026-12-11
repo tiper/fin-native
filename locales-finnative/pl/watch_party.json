@@ -1,3 +1,16 @@
 {
-  "watch_party.gone_body": "Pokój {code} zakończył się, gdy FinNative działał w tle."
+  "watch_party.gone_body": "Pokój {code} zakończył się, gdy FinNative działał w tle.",
+  "watch_party.copy": "Utwórz pokój dla tego, co obejrzysz następnie. Każdy zalogowany na Twoim serwerze Jellyfin może do niego dołączyć.",
+  "watch_party.fact_relay": "Serwer",
+  "watch_party.role_guest": "Uczestnik",
+  "watch_party.join_copy": "Wybierz pokój na swoim serwerze Jellyfin, aby oglądać razem z osobami, które w nim są.",
+  "watch_party.refused_not_found": "Tego pokoju nie ma już na serwerze. Mógł już zostać zamknięty.",
+  "watch_party.refused_unreachable": "Nie można połączyć się z serwerem. Sprawdź połączenie i spróbuj ponownie.",
+  "watch_party.room_copy_guest": "Wszyscy w pokoju wybierają, co oglądać, i sterują odtwarzaniem.",
+  "watch_party.jf.rooms_loading": "Szukanie pokojów…",
+  "watch_party.jf.rooms_failed": "Nie udało się wczytać pokojów",
+  "watch_party.jf.rooms_empty": "Na serwerze nie ma jeszcze pokojów",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Pokój",
+  "watch_party.here_nothing_guest": "Odtwórz tytuł, a pokój obejrzy go razem z Tobą."
 }
