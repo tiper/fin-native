@@ -3,8 +3,9 @@
 //!
 //! Each item says which upstream site calls it. Nothing here starts work of its own: every
 //! function runs on the call site's thread, inside the step that called it, exactly as the code
-//! did when it sat at that site. The exception is [`scrub_thumbs`], the HUD's scrubbing pictures,
-//! which starts its own worker as the art cache's source does.
+//! did when it sat at that site. The exceptions are [`scrub_thumbs`], the HUD's scrubbing pictures,
+//! which starts its own worker as the art cache's source does, and `syncplay_io`, which runs Watch
+//! Party's SyncPlay requests and item lookups on workers and returns them as addressed `Arrival`s.
 
 use plx_screens::registry::AppArg;
 use plx_ui::dispatch::Dispatcher;

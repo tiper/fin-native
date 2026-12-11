@@ -25,6 +25,7 @@ use super::super::watch_party::{Launch, Monotonic, Press, Seat};
 use super::super::watch_party_player::{PlayerPort, PlayingFile};
 use super::super::watch_party_tracker::{CommandTracker, TrackerEvent};
 pub(crate) use super::syncplay_io::{Arrival, Described, Io};
+use plx_appkit::watch_party::finnative::{Room, Rooms};
 use plx_appkit::watch_party::{Asked, Failure, Here, LineKind, PartyView, Person, Phase, Refusal, RoomClock, RoomLine, WatchPartyReq};
 use plx_jellyfin::jellyfin::syncplay::{Answer, Command, Entry, Heard, Order, Report, Request, Update};
 use plx_owp::clock::{ClockEvent, ClockSync};
@@ -56,6 +57,7 @@ struct Joined {
 enum Pending {
     Ask(Asked),
     Time { sent_ms: i64 },
+    Rooms,
     Other,
 }
 
@@ -95,6 +97,7 @@ pub(crate) struct SyncPlay {
     stalled_ms: Option<i64>,
     ignoring: Option<bool>,
     launching: Launching,
+    rooms: Rooms,
 }
 
 const IDLE: Timeline = Timeline { phase: Course::Idle, position_ms: 0, at_ms: 0, rate: 1.0 };
@@ -127,6 +130,7 @@ impl SyncPlay {
             stalled_ms: None,
             ignoring: None,
             launching: Launching::Idle,
+            rooms: Rooms::Loading,
         }
     }
 
@@ -151,6 +155,14 @@ impl SyncPlay {
                 self.open(asked, name.unwrap_or_default(), Request::Join { group: code });
             }
             WatchPartyReq::Leave | WatchPartyReq::End => self.leave(tick),
+            WatchPartyReq::ListRooms => {
+                if self.rooms == Rooms::Failed {
+                    self.rooms = Rooms::Loading;
+                }
+                if !self.pending.values().any(|pending| matches!(pending, Pending::Rooms)) {
+                    self.send(Request::List, Pending::Rooms);
+                }
+            }
             WatchPartyReq::EveryoneControls(_)
             | WatchPartyReq::Lock(_)
             | WatchPartyReq::MakeHost { .. }
@@ -285,7 +297,7 @@ impl SyncPlay {
             (None, Some(_)) => Phase::Connecting,
             (None, None) => Phase::Outside,
         };
-        let mut view = PartyView { phase, failure: self.failure, ..PartyView::default() };
+        let mut view = PartyView { phase, failure: self.failure, rooms: self.rooms.clone(), ..PartyView::default() };
         let Some(group) = &self.group else { return view };
         view.code = group.name.clone();
         view.everyone_controls = true;
@@ -346,6 +358,10 @@ impl SyncPlay {
         if self.group.as_ref().is_none_or(|group| group.id != command.group) {
             return;
         }
+        // A command for an entry the queue has moved past (sent before the new queue reached here).
+        if !command.entry.is_empty() && self.entry.as_ref().is_some_and(|entry| entry.entry != command.entry) {
+            return;
+        }
         let position_ms = command.position_ms.unwrap_or(self.timeline.position_ms);
         let was = self.timeline.phase;
         let (phase, line) = match command.order {
@@ -366,6 +382,12 @@ impl SyncPlay {
 
     fn update(&mut self, update: Update) {
         match update {
+            Update::Joined(_) if self.group.is_none() && self.asking.is_none() => {
+                // The server took a create or join after this side gave up on it: out again, so
+                // the television is never in a room the page said it could not reach.
+                plx_base::eventlog::log("syncplay: a group joined after the ask was given up; leaving it");
+                self.send(Request::Leave, Pending::Other);
+            }
             Update::Joined(group) => {
                 plx_base::eventlog::log(&format!("syncplay: in a group of {}", group.people.len()));
                 self.part();
@@ -466,6 +488,14 @@ impl SyncPlay {
                 if self.asking.is_some_and(|(asking, _)| asking == asked) {
                     self.refuse(asked, refusal);
                 }
+            }
+            Some(Pending::Rooms) => {
+                self.rooms = match answer {
+                    Answer::Groups(Some(groups)) => Rooms::Ready(
+                        groups.iter().map(|g| Room { id: g.id.clone(), name: g.name.clone(), people: g.people.len() }).collect(),
+                    ),
+                    Answer::Groups(None) | Answer::Done(_) | Answer::Time(_) => Rooms::Failed,
+                };
             }
             Some(Pending::Other) if !answer.took() => plx_base::eventlog::log(&format!("syncplay: request {id} refused: {answer:?}")),
             Some(Pending::Ask(_) | Pending::Other) | None => {}

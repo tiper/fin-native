@@ -1,7 +1,8 @@
 use super::*;
 use crate::app::watch_party_player::Observed;
 use crate::app::watch_party_tracker::{Expect, Progress};
-use plx_jellyfin::jellyfin::syncplay::{Group, Queue, State};
+use plx_appkit::watch_party::finnative::{Room, Rooms};
+use plx_jellyfin::jellyfin::syncplay::{Command, Group, Order, Queue, State};
 use plx_owp::party::{HostError, Reads};
 
 const SERVER_AHEAD_MS: i64 = 5_000_000;
@@ -307,4 +308,56 @@ fn a_stop_from_the_group_pauses_the_player() {
     command(&mut sp, Order::Stop, 1200, 60_000);
     sp.pump(1300, &mut player);
     assert_eq!(player.ran, [PlayerAction::Pause]);
+}
+
+#[test]
+fn the_rooms_are_read_once_at_a_time_and_published_on_the_view() {
+    let mut player = FakePlayer::default();
+    let mut sp = fresh();
+    sp.request(1000, WatchPartyReq::ListRooms, None);
+    sp.request(1000, WatchPartyReq::ListRooms, None);
+    assert_eq!(sent(&mut sp), [Request::List], "one read in flight");
+    assert_eq!(sp.view(1000).rooms, Rooms::Loading);
+    sp.io().arrivals.push_back(Arrival::Answer(1, Answer::Groups(Some(vec![group()]))));
+    sp.pump(1100, &mut player);
+    assert_eq!(sp.view(1100).rooms, Rooms::Ready(vec![Room { id: "g1".into(), name: "Ana".into(), people: 2 }]));
+    sp.request(1200, WatchPartyReq::ListRooms, None);
+    sp.io().arrivals.push_back(Arrival::Answer(2, Answer::Groups(None)));
+    sp.pump(1300, &mut player);
+    assert_eq!(sp.view(1300).rooms, Rooms::Failed);
+    sp.request(1400, WatchPartyReq::ListRooms, None);
+    assert_eq!(sp.view(1400).rooms, Rooms::Loading, "a failed read says Loading while it is tried again");
+}
+
+#[test]
+fn a_command_for_an_entry_the_queue_moved_past_is_dropped() {
+    let mut player = FakePlayer { item: Some(ITEM), position_ms: 60_000, paused: true, ..Default::default() };
+    let mut sp = in_group(1000, &mut player);
+    queue(&mut sp, ITEM, "e2", 60_000);
+    sp.pump(1100, &mut player);
+    sp.pump(1200, &mut player);
+    let before = sp.view(1200).clock;
+    sp.io().heard.push_back(Heard::Command(Command {
+        group: "g1".into(),
+        entry: "e1".into(),
+        order: Order::Seek,
+        when_ms: 1200 + SERVER_AHEAD_MS,
+        position_ms: Some(5_000),
+    }));
+    sp.pump(1300, &mut player);
+    assert_eq!(sp.view(1300).clock.map(|c| c.position_ms), before.map(|c| c.position_ms));
+}
+
+#[test]
+fn a_group_the_server_joined_after_the_ask_was_given_up_is_left() {
+    let mut player = FakePlayer::default();
+    let mut sp = fresh();
+    sp.request(1000, WatchPartyReq::Join { code: "g1".into() }, Some("Ana".into()));
+    sp.pump(1000 + ANSWER_MS as u32 + 1, &mut player);
+    assert_eq!(sp.view(1000 + ANSWER_MS as u32 + 1).failure.map(|f| f.refusal), Some(Refusal::Unreachable));
+    sp.io().sent.clear();
+    hear(&mut sp, Update::Joined(group()));
+    sp.pump(20_000, &mut player);
+    assert_eq!(sent(&mut sp), [Request::Leave]);
+    assert_eq!(sp.view(20_000).phase, Phase::Outside);
 }

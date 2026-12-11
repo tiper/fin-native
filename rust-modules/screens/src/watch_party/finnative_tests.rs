@@ -1,20 +1,21 @@
 use super::*;
 use plx_appkit::watch_party::Refusal;
-use plx_jellyfin::jellyfin::syncplay::State;
+use plx_machine::machine::Enter;
 use plx_machine::machine::{FocusRead, InstanceId, MachineId, PressRead, Stamped, Tick};
 use plx_machine::present::Present;
 use plx_ui::fixture::FixtureMeasure;
 
-fn movie_night() -> Group {
-    Group { id: "g1".into(), name: "Movie night".into(), state: State::Paused, people: vec!["ana".into(), "rui".into()] }
+fn movie_night() -> Room {
+    Room { id: "g1".into(), name: "Movie night".into(), people: 2 }
 }
 
-fn two_rooms(_again: bool) -> Listing {
-    Listing::Ready(vec![movie_night(), Group { id: "g2".into(), name: "Kids".into(), state: State::Idle, people: vec!["mia".into()] }])
+fn two_rooms() -> Rooms {
+    Rooms::Ready(vec![movie_night(), Room { id: "g2".into(), name: "Kids".into(), people: 1 }])
 }
 
-fn no_rooms(_again: bool) -> Listing {
-    Listing::Ready(Vec::new())
+/// The view outside a room, with the server's rooms read.
+fn listed() -> PartyView {
+    PartyView { rooms: two_rooms(), ..PartyView::default() }
 }
 
 fn cx_of(view: PartyView) -> Cx<'static, InnerHost> {
@@ -48,6 +49,10 @@ fn tick(page: &mut RoomsPage, view: PartyView) -> Vec<Stamped<InnerHost>> {
     step(page, ScreenEvent::Tick(Tick { ms: 16, dt_us: 16_000 }), view)
 }
 
+fn asks_for_rooms(out: &[Stamped<InnerHost>]) -> usize {
+    out.iter().filter(|stamped| matches!(stamped.fx, Fx::App(AppFx::WatchParty(WatchPartyReq::ListRooms)))).count()
+}
+
 fn joins(out: &[Stamped<InnerHost>]) -> Vec<String> {
     out.iter()
         .filter_map(|stamped| match &stamped.fx {
@@ -69,26 +74,36 @@ fn rows(form: Form<RoomRow, String, SettingsPage>) -> Vec<(RoomRow, String)> {
 
 #[test]
 fn each_room_is_a_row_that_joins_it_by_its_id() {
-    let listed = rows(rooms_form(&two_rooms(false), None));
-    assert_eq!(listed, [(RoomRow::Room(0), "g1".to_owned()), (RoomRow::Room(1), "g2".to_owned())]);
+    assert_eq!(rows(rooms_form(&two_rooms(), None)), [(RoomRow::Room(0), "g1".to_owned()), (RoomRow::Room(1), "g2".to_owned())]);
 }
 
 #[test]
 fn a_list_not_read_yet_failed_or_empty_says_so_on_a_row_that_does_nothing() {
-    for listing in [Listing::Loading, Listing::Failed, Listing::Ready(Vec::new())] {
-        assert_eq!(rows(rooms_form(&listing, None)), [(RoomRow::Status, String::new())], "{listing:?}");
+    for rooms in [Rooms::Loading, Rooms::Failed, Rooms::Ready(Vec::new())] {
+        assert_eq!(rows(rooms_form(&rooms, None)), [(RoomRow::Status, String::new())], "{rooms:?}");
     }
-    let mut page = RoomsPage::new(EntryId(0), no_rooms);
+    let mut page = RoomsPage::new(EntryId(0));
     let out = step(&mut page, ScreenEvent::Activate(RoomRow::Status.key().0), PartyView::default());
     assert!(joins(&out).is_empty());
 }
 
 #[test]
+fn the_page_asks_for_the_rooms_once_when_it_opens_and_draws_what_the_view_holds() {
+    let mut page = RoomsPage::new(EntryId(0));
+    let enter = || ScreenEvent::Enter(Enter::Restored);
+    assert_eq!(asks_for_rooms(&step(&mut page, enter(), PartyView::default())), 1);
+    assert_eq!(asks_for_rooms(&step(&mut page, enter(), PartyView::default())), 0);
+    tick(&mut page, listed());
+    assert_eq!(page.state.rooms, 2);
+}
+
+#[test]
 fn ok_on_a_room_asks_to_join_it_and_the_page_goes_back_once_in_the_room() {
-    let mut page = RoomsPage::new(EntryId(0), two_rooms);
-    let out = step(&mut page, ScreenEvent::Activate(RoomRow::Room(0).key().0), PartyView::default());
+    let mut page = RoomsPage::new(EntryId(0));
+    tick(&mut page, listed());
+    let out = step(&mut page, ScreenEvent::Activate(RoomRow::Room(0).key().0), listed());
     assert_eq!(joins(&out), ["g1"]);
-    let connecting = PartyView { phase: Phase::Connecting, ..PartyView::default() };
+    let connecting = PartyView { phase: Phase::Connecting, ..listed() };
     assert_eq!(pops(&tick(&mut page, connecting.clone())), 0);
     assert_eq!(page.message(), Some(msg::watch_party_joining()));
     let out = step(&mut page, ScreenEvent::Activate(RoomRow::Room(1).key().0), connecting);
@@ -100,9 +115,10 @@ fn ok_on_a_room_asks_to_join_it_and_the_page_goes_back_once_in_the_room() {
 
 #[test]
 fn a_refused_join_says_why_under_the_list_and_another_room_can_be_chosen() {
-    let mut page = RoomsPage::new(EntryId(0), two_rooms);
-    step(&mut page, ScreenEvent::Activate(RoomRow::Room(0).key().0), PartyView::default());
-    let refused = PartyView { failure: Some(Failure { asked: Asked::Join, refusal: Refusal::NotFound }), ..PartyView::default() };
+    let mut page = RoomsPage::new(EntryId(0));
+    tick(&mut page, listed());
+    step(&mut page, ScreenEvent::Activate(RoomRow::Room(0).key().0), listed());
+    let refused = PartyView { failure: Some(Failure { asked: Asked::Join, refusal: Refusal::NotFound }), ..listed() };
     tick(&mut page, refused.clone());
     assert_eq!(page.message(), Some(msg::watch_party_refused_not_found()));
     assert_eq!(page.said, Some(msg::watch_party_refused_not_found()), "the note is on the page");
@@ -114,11 +130,11 @@ fn a_refused_join_says_why_under_the_list_and_another_room_can_be_chosen() {
 fn every_row_fits_its_column_in_every_language() {
     use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
     let frame_w = RouteLayout::screen().sectioned_table().w;
-    let crowded = Group { people: (0..12).map(|n| format!("user{n}")).collect(), ..movie_night() };
+    let crowded = Room { people: 12, ..movie_night() };
     let mut out = Vec::new();
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);
-        let listings = [Listing::Loading, Listing::Failed, Listing::Ready(Vec::new()), Listing::Ready(vec![crowded.clone()])];
+        let listings = [Rooms::Loading, Rooms::Failed, Rooms::Ready(Vec::new()), Rooms::Ready(vec![crowded.clone()])];
         let said = [None, Some(msg::watch_party_joining()), Some(msg::watch_party_refused_not_found()), Some(msg::watch_party_refused_unreachable())];
         for (listing, said) in listings.iter().zip(said) {
             let mut form = FormTable::page(BAND);

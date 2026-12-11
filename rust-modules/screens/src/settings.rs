@@ -511,7 +511,7 @@ fn mount_page(
         SettingsPage::Diagnostics => Box::new(diagnostics::DiagnosticsPage::new(entry)),
         SettingsPage::WatchParty => Box::new(super::watch_party::PartyPage::new(entry, cx.views.inputs)),
         #[cfg(feature = "finnative")]
-        SettingsPage::WatchPartyJoin => Box::new(super::watch_party::finnative::RoomsPage::new(entry, plx_jellyfin::jellyfin::syncplay::groups)),
+        SettingsPage::WatchPartyJoin => Box::new(super::watch_party::finnative::RoomsPage::new(entry)),
         #[cfg(not(feature = "finnative"))]
         SettingsPage::WatchPartyJoin => Box::new(super::watch_party::JoinPage::new(entry)),
         page @ (SettingsPage::HudGallery | SettingsPage::HudDetail(..) | SettingsPage::HudAbout(..) | SettingsPage::HudPreview(..)) =>

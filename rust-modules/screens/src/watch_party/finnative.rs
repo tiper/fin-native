@@ -1,12 +1,13 @@
-//! FinNative: **Join room** lists the server's SyncPlay groups instead of asking for a code. The list is
-//! read again each time the page opens (the last one read stands until the new answer lands); OK on a
-//! room asks to join it by its id, the page says *Joining…* or the refusal under the list, and goes back
-//! to Watch Party once the room is joined, as the code page does.
+//! FinNative: **Join room** lists the server's SyncPlay groups instead of asking for a code. The page
+//! asks for the list each time it opens (`WatchPartyReq::ListRooms`) and draws what the view
+//! publishes (`PartyView::rooms`: the last list stands until the new answer lands); OK on a room asks
+//! to join it by its id, the page says *Joining…* or the refusal under the list, and goes back to
+//! Watch Party once the room is joined, as the code page does.
 
 use std::borrow::Cow;
 
+use plx_appkit::watch_party::finnative::{Room, Rooms};
 use plx_appkit::watch_party::{Asked, Failure, PartyView, Phase, WatchPartyReq};
-use plx_jellyfin::jellyfin::syncplay::{Group, Listing};
 use plx_machine::machine::{
     Canon, Cx, Effects, EntryId, FocusKey, Fx, GroupId, Handled, LogicalState, Machine, NavOp,
 };
@@ -25,9 +26,6 @@ use plx_ui::Rect;
 
 use super::super::family::{form_focus, InnerHost, SettingsPage};
 use super::super::registry::{word, AppFx, BAND};
-
-/// Where the list comes from: the server's, or a test's.
-pub(crate) type Source = fn(again: bool) -> Listing;
 
 const ROOM_KEYS: u32 = 100;
 
@@ -54,21 +52,21 @@ impl FormId for RoomRow {
 }
 
 /// The page's rows, a pure function of the list and what the page says under it.
-pub(crate) fn rooms_form(listing: &Listing, said: Option<&str>) -> Form<RoomRow, String, SettingsPage> {
+pub(crate) fn rooms_form(rooms: &Rooms, said: Option<&str>) -> Form<RoomRow, String, SettingsPage> {
     let mut section = FormSection::new(msg::watch_party_room_section());
-    let status = match listing {
+    let status = match rooms {
         // placeholder-exempt: a disabled row saying the list is being read, not a stand-in for its rows
-        Listing::Loading => Some(msg::watch_party_jf_rooms_loading()),
-        Listing::Failed => Some(msg::watch_party_jf_rooms_failed()),
-        Listing::Ready(groups) if groups.is_empty() => Some(msg::watch_party_jf_rooms_empty()),
-        Listing::Ready(_) => None,
+        Rooms::Loading => Some(msg::watch_party_jf_rooms_loading()),
+        Rooms::Failed => Some(msg::watch_party_jf_rooms_failed()),
+        Rooms::Ready(listed) if listed.is_empty() => Some(msg::watch_party_jf_rooms_empty()),
+        Rooms::Ready(_) => None,
     };
     if let Some(status) = status {
         section = section.item(RoomRow::Status, RowKind::Button, String::new(), Row::new(status)).disabled(true);
     }
-    if let Listing::Ready(groups) = listing {
-        for (index, Group { id, name, people, .. }) in groups.iter().enumerate() {
-            let row = Row::new(name).server_label().value(msg::watch_party_people(people.len() as i64));
+    if let Rooms::Ready(listed) = rooms {
+        for (index, Room { id, name, people }) in listed.iter().enumerate() {
+            let row = Row::new(name).server_label().value(msg::watch_party_people(*people as i64));
             section = section.item(RoomRow::Room(index as u32), RowKind::Button, id.clone(), row);
         }
     }
@@ -96,9 +94,9 @@ impl LogicalState for RoomsState {
 
 pub struct RoomsPage {
     entry: EntryId,
-    source: Source,
     form: FormTable<RoomRow, String, SettingsPage>,
-    listing: Listing,
+    asked: bool,
+    rooms: Rooms,
     said: Option<&'static str>,
     sent: bool,
     shown: Option<Failure>,
@@ -107,13 +105,12 @@ pub struct RoomsPage {
 }
 
 impl RoomsPage {
-    pub fn new(entry: EntryId, source: Source) -> Self {
-        let listing = source(true);
+    pub fn new(entry: EntryId) -> Self {
+        let rooms = Rooms::Loading;
         let mut form = FormTable::page(BAND);
-        form.set(rooms_form(&listing, None), None);
+        form.set(rooms_form(&rooms, None), None);
         form.table.list_focused = true;
-        let state = RoomsState { rooms: rooms_in(&listing), ..RoomsState::default() };
-        Self { entry, source, form, listing, said: None, sent: false, shown: None, left: false, state }
+        Self { entry, form, asked: false, rooms, said: None, sent: false, shown: None, left: false, state: RoomsState::default() }
     }
 
     fn view(&self) -> TableScreen<'_> {
@@ -146,14 +143,17 @@ impl RoomsPage {
         self.shown.map(|failure| super::join_refusal(failure.refusal))
     }
 
-    fn refresh(&mut self, listing: Listing, said: Option<&'static str>) -> bool {
-        if listing == self.listing && said == self.said {
+    fn refresh(&mut self, rooms: &Rooms, said: Option<&'static str>) -> bool {
+        if *rooms == self.rooms && said == self.said {
             return false;
         }
         let held = self.form.selected_id().copied();
-        self.form.set(rooms_form(&listing, said), held.as_ref());
-        self.state.rooms = rooms_in(&listing);
-        self.listing = listing;
+        self.form.set(rooms_form(rooms, said), held.as_ref());
+        self.state.rooms = match rooms {
+            Rooms::Ready(listed) => listed.len() as u32,
+            Rooms::Loading | Rooms::Failed => 0,
+        };
+        self.rooms = rooms.clone();
         self.said = said;
         true
     }
@@ -168,21 +168,19 @@ impl RoomsPage {
     }
 }
 
-fn rooms_in(listing: &Listing) -> u32 {
-    match listing {
-        Listing::Ready(groups) => groups.len() as u32,
-        Listing::Loading | Listing::Failed => 0,
-    }
-}
-
 impl Machine<InnerHost> for RoomsPage {
     type Ev = ScreenEvent<InnerHost>;
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, InnerHost>, fx: &mut Effects<'_, InnerHost>) -> Handled {
         match ev {
+            ScreenEvent::Enter(_) if !self.asked => {
+                self.asked = true;
+                fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::ListRooms)));
+                Handled::No
+            }
             ScreenEvent::Tick(t) => {
                 let view = cx.views.inputs.watch_party.clone();
                 self.landed(&view, fx);
-                if self.refresh((self.source)(false), self.message()) {
+                if self.refresh(&view.rooms, self.message()) {
                     fx.invalidate(plx_machine::present::Provenance::Input);
                 }
                 self.form.table.update(t.dt(), RouteLayout::screen().sectioned_table().h);

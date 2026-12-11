@@ -206,40 +206,6 @@ pub fn take() -> Vec<Heard> {
     std::mem::take(&mut *HEARD.lock().unwrap_or_else(|p| p.into_inner())).into()
 }
 
-/// The groups the Watch Party's join page lists, as last read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Listing {
-    Loading,
-    Failed,
-    Ready(Vec<Group>),
-}
-
-static LISTING: Mutex<(Listing, bool)> = Mutex::new((Listing::Loading, false));
-
-/// The groups as last read; `again` starts a read on a worker (never two at once), and what is held
-/// stays until it answers. FRAME THREAD.
-pub fn groups(again: bool) -> Listing {
-    let mut held = LISTING.lock().unwrap_or_else(|p| p.into_inner());
-    if !again || held.1 {
-        return held.0.clone();
-    }
-    held.1 = true;
-    drop(held);
-    let started = plx_base::task::spawn_off_frame("syncplay-list", |_| {
-        let read = match send(&Request::List) {
-            Answer::Groups(Some(groups)) => Listing::Ready(groups),
-            _ => Listing::Failed,
-        };
-        *LISTING.lock().unwrap_or_else(|p| p.into_inner()) = (read, false);
-        plx_machine::present::wake_from_worker();
-    });
-    let mut held = LISTING.lock().unwrap_or_else(|p| p.into_inner());
-    if !started {
-        *held = (Listing::Failed, false);
-    }
-    held.0.clone()
-}
-
 /// Where this member's player is, for `Buffering` and `Ready`: at `when_ms` (server time) it was at
 /// `position_ms` of `entry`, playing or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
