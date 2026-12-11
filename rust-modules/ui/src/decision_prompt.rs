@@ -25,14 +25,22 @@ impl DecisionPrompt {
     }
     pub fn open(&mut self, question: &'static CStr, body: &'static str) {
         self.alert.set_tone(Tone::Neutral);
+        self.alert.set_last_is_note(false);
         self.alert.open_with_body(question, body);
     }
     /// [`open`](Self::open) with a body of several paragraphs, each wrapped on its own: a question whose answer needs
     /// facts the host only knows when it asks (the name of the package, where it came from).
     pub fn open_paragraphs(&mut self, question: &'static CStr, paragraphs: Vec<Cow<'static, str>>) {
         self.alert.set_tone(Tone::Neutral);
+        self.alert.set_last_is_note(false);
         self.alert.open_card(question, paragraphs, Answers::Two);
     }
+    pub fn open_noted(&mut self, question: &'static CStr, paragraphs: Vec<Cow<'static, str>>) {
+        self.alert.set_tone(Tone::Neutral);
+        self.alert.set_last_is_note(true);
+        self.alert.open_card(question, paragraphs, Answers::Two);
+    }
+    pub fn noted(&self) -> bool { self.alert.last_is_note() }
     /// The paragraphs the card holds, as last opened.
     #[cfg(any(test, feature = "test-support"))]
     pub fn body_for_test(&self) -> &[Cow<'static, str>] { self.alert.body_for_test() }
@@ -177,5 +185,23 @@ impl DecisionPrompt {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_noted_open_draws_its_last_paragraph_as_a_note() {
+        let mut prompt = DecisionPrompt::new(GroupId(9), 1, 2, c"No", c"Yes");
+        let paragraphs = || vec![Cow::Borrowed("Body"), Cow::Borrowed("Note")];
+        prompt.open_noted(c"Question", paragraphs());
+        assert!(prompt.noted());
+        prompt.open_paragraphs(c"Question", paragraphs());
+        assert!(!prompt.noted(), "a later open of the same prompt is plain");
+        prompt.open_noted(c"Question", paragraphs());
+        prompt.open(c"Question", "Body");
+        assert!(!prompt.noted());
     }
 }

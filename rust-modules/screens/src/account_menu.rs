@@ -12,7 +12,7 @@
 //! Two things stay here that a reader may expect to find elsewhere, and both are deliberate:
 //!
 //! **The rows are a function of the account state, and that state is the persisted session** —
-//! `Session::account`, read at mount and refreshed when the visible session changes. It used to be
+//! `Session::account`, read at mount and refreshed when the visible session or the room's count changes. It used to be
 //! `session::current().is_some()`, which is a *sentinel*, not a fact: the single-user (no Plex
 //! Home) path leaves the active profile an empty `UserRef`, so every surface deciding on its
 //! emptiness told a signed-in owner they were signed out. `peek`, not `load`: a menu opening must
@@ -50,6 +50,7 @@ pub enum Action {
     /// FinNative: sign another user in beside the saved ones ([`plx_plex::plex::can_add_users`]).
     AddUser,
     ChangeProfile,
+    WatchParty,
     SignIn,
     SignOut,
     /// **Settings** — the reachable owner of Home sources, Privacy, Legal notices and About
@@ -73,18 +74,20 @@ pub enum Action {
 impl FormId for Action {
     fn key(&self) -> RowKey {
         RowKey(match self {
-            Action::AddUser => 6,
+            Action::AddUser => 7,
             Action::ChangeProfile => 1,
             Action::SignIn => 2,
             Action::SignOut => 3,
             Action::Settings => 4,
             Action::SendDiagnostics => 5,
+            Action::WatchParty => 6,
         })
     }
     fn a11y(&self) -> Option<&'static str> {
         Some(match self {
             Action::AddUser => "add_user",
             Action::ChangeProfile => "change_profile",
+            Action::WatchParty => "watch_party",
             Action::SignIn => "sign_in",
             Action::SignOut => "sign_out",
             Action::Settings => "settings",
@@ -117,9 +120,25 @@ struct AccountInputs {
     /// The lab-only *Send diagnostics* row ([`plx_os::labcfg::menu_row_enabled`], compile-time `false`
     /// outside lab builds).
     lab: bool,
+    party: Option<Option<usize>>,
     /// FinNative's *Add user* ([`plx_plex::plex::can_add_users`]).
     add_user: bool,
 }
+
+fn request_of(act: Action) -> LoopReq {
+    match act {
+        // FinNative: a sign-in keeps the saved session; the owner lays the new user beside it.
+        Action::AddUser => LoopReq::AccountSignIn,
+        Action::ChangeProfile => LoopReq::AccountChangeProfile,
+        Action::WatchParty => LoopReq::OpenSettings(crate::registry::SettingsPage::WatchParty),
+        Action::SignIn => LoopReq::AccountSignIn,
+        Action::SignOut => LoopReq::AccountSignOut,
+        Action::Settings => LoopReq::OpenSettings(crate::registry::SettingsPage::Root),
+        Action::SendDiagnostics => LoopReq::AccountSendDiagnostics,
+    }
+}
+
+pub(crate) use plx_appkit::watch_party::party_row;
 
 impl AccountInputs {
     /// Signed out, the only truthful action is signing in; offering "Change profile" there
@@ -137,6 +156,7 @@ impl AccountInputs {
             signed_in: acc.signed_in,
             can_switch: acc.can_switch && !switch_refused,
             lab: plx_os::labcfg::menu_row_enabled(),
+            party: None,
             add_user: acc.signed_in && plx_plex::plex::can_add_users(),
         }
     }
@@ -176,6 +196,7 @@ fn label(a: Action) -> &'static str {
     match a {
         Action::AddUser => plx_os::i18n::msg::settings_account_add_user(),
         Action::ChangeProfile => plx_os::i18n::msg::settings_account_change_profile(),
+        Action::WatchParty => plx_os::i18n::msg::watch_party_title(),
         Action::SignIn => plx_os::i18n::msg::settings_account_sign_in(),
         Action::SignOut => plx_os::i18n::msg::settings_account_sign_out(),
         Action::Settings => plx_os::i18n::msg::settings_account_settings(),
@@ -207,12 +228,17 @@ fn account_form(inputs: &AccountInputs) -> (String, Form<Action, Action, Infalli
     // one Down from where the menu opens and never beside the row a stray press would mean.
     let rows = [
         (Action::ChangeProfile, signed_in && inputs.can_switch),
+        (Action::WatchParty, signed_in && inputs.party.is_some()),
         (Action::SignIn, !signed_in),
         (Action::Settings, true),
         (Action::SendDiagnostics, inputs.lab),
     ];
     for (action, offered) in rows {
-        sec = sec.item_if(offered, action, RowKind::Button, action, action_row(action));
+        let row = match (action, inputs.party) {
+            (Action::WatchParty, Some(Some(count))) => action_row(action).value(plx_os::i18n::msg::watch_party_people(count as i64)),
+            _ => action_row(action),
+        };
+        sec = sec.item_if(offered, action, RowKind::Button, action, row);
     }
     // FinNative's *Add user* follows them, and leads to the sign-in (`tests/finnative_tests.rs`).
     sec = sec.item_if(inputs.add_user, Action::AddUser, RowKind::Button, Action::AddUser, Row::new(label(Action::AddUser)).chevron(true));
@@ -229,7 +255,7 @@ fn account_form(inputs: &AccountInputs) -> (String, Form<Action, Action, Infalli
 /// anyone out.
 fn action_row(a: Action) -> Row {
     Row::new(label(a))
-        .chevron(matches!(a, Action::ChangeProfile | Action::SignIn | Action::Settings))
+        .chevron(matches!(a, Action::ChangeProfile | Action::WatchParty | Action::SignIn | Action::Settings))
         .destructive(matches!(a, Action::SignOut))
 }
 
@@ -275,6 +301,7 @@ pub struct AccountMenuScreen {
     /// The Session's published switch verdict the rows were built on
     /// ([`plx_session::auth::owner::SessionSnapshot::switch_refused`]) — a change rebuilds them.
     switch_refused: bool,
+    party: Option<Option<usize>>,
     built: bool,
 }
 
@@ -287,6 +314,7 @@ impl AccountMenuScreen {
             built: false,
             session_watch: Default::default(),
             switch_refused: false,
+            party: None,
         }
     }
 
@@ -299,7 +327,8 @@ impl AccountMenuScreen {
         self.built = true;
         let acc = sess.account(inputs.profile.user.as_ref());
         self.switch_refused = switch_refused;
-        let (header, form) = account_form(&AccountInputs::of(&acc, switch_refused));
+        let account = AccountInputs { party: party_row(&inputs.watch_party), ..AccountInputs::of(&acc, switch_refused) };
+        let (header, form) = account_form(&account);
         self.header = header;
         // the first build installs the root, as the Watchlist's options do
         let mut form = Some(form);
@@ -321,16 +350,7 @@ impl AccountMenuScreen {
                 // another surface (whose `Style` is the application's to choose, not a screen's), and one
                 // reaches `crate::lab`. None of them is expressible as a `Fx::Nav`, which is why they are
                 // requests rather than effects a screen performs itself (§2.1, §14).
-                let req = match act {
-                    // FinNative: a sign-in keeps the saved session; the owner lays the new user beside it.
-                    Action::AddUser => LoopReq::AccountSignIn,
-                    Action::ChangeProfile => LoopReq::AccountChangeProfile,
-                    Action::SignIn => LoopReq::AccountSignIn,
-                    Action::SignOut => LoopReq::AccountSignOut,
-                    Action::Settings => LoopReq::OpenSettings(crate::registry::SettingsPage::Root),
-                    Action::SendDiagnostics => LoopReq::AccountSendDiagnostics,
-                };
-                fx.push(Fx::App(AppFx::Loop(req)));
+                fx.push(Fx::App(AppFx::Loop(request_of(act))));
                 fx.push(Fx::Nav(NavOp::Dismiss(self.entry)));
             }
             Out::Dismiss => fx.push(Fx::Nav(NavOp::Dismiss(self.entry))),
@@ -368,8 +388,10 @@ impl<H: AuthLike> Machine<H> for AccountMenuScreen {
         let inputs = H::screen_inputs(cx);
         if matches!(ev, ScreenEvent::Tick(_)) {
             // a visible session landing, or a switch verdict, rebuilds the rows under the open menu
-            if self.session_watch != Some(inputs.session_key()) || switch_refused != self.switch_refused {
+            let party = party_row(&inputs.watch_party);
+            if self.session_watch != Some(inputs.session_key()) || switch_refused != self.switch_refused || party != self.party {
                 self.session_watch = Some(inputs.session_key());
+                self.party = party;
                 self.built = false;
             }
             if !self.built {
@@ -507,6 +529,36 @@ pub(crate) mod tests {
         (0..menu.menu.form().table.n_rows() as usize).filter_map(|i| menu.menu.form().id_at(i).copied()).collect()
     }
 
+    #[test]
+    fn watch_party_follows_change_profile_when_offered_and_says_the_room_s_count() {
+        use plx_appkit::watch_party::{PartyView, Person, Phase};
+        let s = local(Session { account_token: "acct".into(), ..Default::default() });
+        let acc = s.account(None);
+        let with = |party: Option<Option<usize>>| AccountInputs { party, ..AccountInputs::of(&acc, false) };
+        let rows = ids(account_form(&with(Some(None))).1);
+        let at = rows.iter().position(|row| *row == Action::WatchParty).expect("offered");
+        assert_eq!(rows.get(at + 1), Some(&Action::Settings), "before Settings");
+        if at > 0 {
+            assert_eq!(rows[at - 1], Action::ChangeProfile, "after Change profile");
+        }
+        assert!(!ids(account_form(&with(None)).1).contains(&Action::WatchParty));
+        let signed_out = Session::default().account(None);
+        let out = AccountInputs { party: Some(None), ..AccountInputs::of(&signed_out, false) };
+        assert!(!ids(account_form(&out).1).contains(&Action::WatchParty), "never signed out");
+        let mut t = FormTable::<Action, Action, Infallible>::new(crate::registry::BAND);
+        t.set(account_form(&with(Some(Some(3)))).1, None);
+        let values: Vec<String> = t.table.sections.iter().flat_map(|sec| sec.rows.iter()).filter_map(|row| row.value.clone()).collect();
+        assert_eq!(values, [plx_os::i18n::msg::watch_party_people(3)]);
+        let person = |name: &str| Person { peer: name.to_owned(), name: name.to_owned(), you: false, host: false, status: None };
+        let outside = PartyView::default();
+        assert_eq!(party_row(&outside), None, "not offered and not in a room");
+        assert_eq!(party_row(&PartyView { offered: true, ..outside.clone() }), Some(None));
+        let room = PartyView { phase: Phase::Room, people: vec![person("Ann"), person("Ben")], ..outside };
+        assert_eq!(party_row(&room), Some(Some(2)), "a room keeps its row even when offering went away");
+        assert_eq!(request_of(Action::WatchParty), LoopReq::OpenSettings(crate::registry::SettingsPage::WatchParty));
+        assert_eq!(request_of(Action::Settings), LoopReq::OpenSettings(crate::registry::SettingsPage::Root));
+    }
+
     /// N4: the account menu is a compact menu hanging off a chip, the same object as the card menu
     /// and the Library / Watchlist Sort & Filter menus, so it darkens the page by their ONE weight
     /// (it read 28% beside their 20% under the SHEET role, which is for a surface that takes a
@@ -616,6 +668,48 @@ impl AuthLike for MenuHost {
         let mut present = plx_machine::present::Present::new();
         let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
         menu.step(&ev, &cx, &mut fx);
+    }
+
+    fn tick_with(menu: &mut AccountMenuScreen, read: &plx_session::auth::owner::SessionSnapshot, inputs: &'static crate::registry::ScreenInputs) {
+        use plx_machine::machine::{InputOwner, MachineId, Tick};
+        let cx = Cx::<MenuHost> {
+            views: (read.read(), inputs),
+            tick: Tick::default(), measure: &plx_ui::fixture::FixtureMeasure,
+            press: Default::default(), focus: Default::default(),
+            modal: Default::default(), page_image: Default::default(), hold_hint: Default::default(),
+            owner: InputOwner::Entry(EntryId(0)),
+        };
+        let mut out = Vec::new();
+        let mut present = plx_machine::present::Present::new();
+        let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
+        menu.step(&ScreenEvent::Tick(Tick::default()), &cx, &mut fx);
+    }
+
+    #[test]
+    fn the_room_s_count_moves_the_open_menu_without_a_session_landing() {
+        use plx_appkit::watch_party::{PartyView, Person, Phase};
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("account-menu-party");
+        plx_plex::plex::session::save(&local(Session { client_id: "synthetic-client".into(),
+            account_token: "synthetic-token".into(), ..Default::default() }));
+        let person = |name: &str| Person { peer: name.to_owned(), name: name.to_owned(), you: false, host: false, status: None };
+        let in_room = |names: &[&str]| -> &'static crate::registry::ScreenInputs {
+            let mut inputs = crate::registry::publication_fixture().clone();
+            inputs.watch_party = std::sync::Arc::new(PartyView { phase: Phase::Room, people: names.iter().map(|n| person(n)).collect(), ..PartyView::default() });
+            Box::leak(Box::new(inputs))
+        };
+        let count = |menu: &AccountMenuScreen| -> Vec<String> {
+            menu.menu.form().table.sections.iter().flat_map(|sec| sec.rows.iter()).filter_map(|row| row.value.clone()).collect()
+        };
+        let read = published(false);
+        let mut menu = AccountMenuScreen::new(EntryId(0));
+        let two = in_room(&["Ann", "Ben"]);
+        let three = in_room(&["Ann", "Ben", "Cy"]);
+        assert_eq!(two.session_key(), three.session_key(), "the same session");
+        tick_with(&mut menu, &read, two);
+        assert_eq!(count(&menu), [plx_os::i18n::msg::watch_party_people(2)]);
+        tick_with(&mut menu, &read, three);
+        assert_eq!(count(&menu), [plx_os::i18n::msg::watch_party_people(3)], "Cy came in while the menu was open");
     }
 
     /// The glass this frame: the panel ground (a `rect_rimmed`, tag 8, on a host with no frozen
@@ -1144,7 +1238,7 @@ impl AuthLike for MenuHost {
                 // the two account states between them offer every row the menu can (the lab-only
                 // diagnostics row included), so every label is judged
                 let (_, form) = account_form(&AccountInputs {
-                    name: name.map(str::to_string), signed_in, can_switch: true, lab: true,
+                    name: name.map(str::to_string), signed_in, can_switch: true, lab: true, party: Some(Some(32)),
                     add_user: signed_in,
                 });
                 let mut form_table = FormTable::<Action, Action, Infallible>::with_class(crate::registry::BAND, Class::Action);

@@ -1366,6 +1366,8 @@ pub(crate) fn settings_boot_page(target: &str) -> Option<plx_screens::family::Se
         // root → Under posters → the details picker of one kind (`SettingsPage::boot_trail`)
         "under-posters-movie" => SettingsPage::UnderPostersDetails(PosterKind::Movie),
         "under-posters-show" => SettingsPage::UnderPostersDetails(PosterKind::Show),
+        "watch-party" => SettingsPage::WatchParty,
+        "watch-party-join" => SettingsPage::WatchPartyJoin,
         _ => return None,
     })
 }
@@ -1606,19 +1608,6 @@ fn play_arm(app: &mut App, fr: &mut Frame) -> bool {
     }
     play_await_tick(app, fr);
     true
-}
-
-#[cfg(feature = "devtriggers")]
-fn watch_party_watch_arm(app: &mut App, fr: &mut Frame) {
-    let Some((machine, rk, resume_ns)) = app.runtime.bridge(&mut app.bridge).watch_party_take_watch(fr.now) else { return };
-    let Some(sid) = plx_plex::plex::id_of_machine(&machine) else {
-        plx_base::eventlog::log("watchparty: watch refused: the chosen copy's server is not in this profile");
-        return;
-    };
-    app.runtime.bridge(&mut app.bridge).metadata_run(plx_data::stores::metadata::MetadataCmd::RequestDetail { sid, rk: rk.clone() });
-    app.scenarios.play_await = Some((sid, rk, fr.now.wrapping_add(12_000)));
-    app.scenarios.play_resume_ns = resume_ns;
-    plx_base::eventlog::log(&format!("watchparty: watch opens the chosen copy{}", if resume_ns.is_some() { " at the room position" } else { "" }));
 }
 
 /// The landing half of [`play_arm`], run every frame while a request is outstanding.
@@ -2322,8 +2311,6 @@ pub(crate) unsafe fn each_frame(app: &mut App, fr: &mut Frame) -> bool {
     #[cfg(feature = "devtriggers")]
     phcount::tick(fr.now);
     autoplay_arm(app, fr);
-    #[cfg(feature = "devtriggers")]
-    watch_party_watch_arm(app, fr);
     grid_library_search_heroidx_arm(app, fr);
     settings_boot_arm(app, fr);
     press_arm(app, fr);

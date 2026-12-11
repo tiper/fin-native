@@ -30,6 +30,7 @@ pub const GAP: f32 = 30.0;
 /// — it grades the composed rects, not this literal, so a future audit is free to move this
 /// number again without rewriting the test.
 pub const MARGIN_X: f32 = 96.0;
+pub const KEYBOARD_H: f32 = 324.0;
 /// **The safe area's TOP/BOTTOM keep-out — 5% of [`SCR_H`].** [`MARGIN_X`]'s missing twin: until
 /// 2026-08-23 the vertical bound was simply unstated, so nothing in the tree bounded it and nothing
 /// could check it. It bit in four places — the shared top bar sat at y=44, the detail page's pinned

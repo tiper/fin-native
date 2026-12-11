@@ -11,6 +11,8 @@ use plx_session::auth::owner::scenarios::{
 };
 use plx_session::auth::owner::{RegistryPlan, RosterCommit};
 
+const STORED_GRANT: &str = "profile-server-token";
+
 /// **Blink C** (owner trace, 2026-09-30, who's-watching picker path): a SECOND `plex: 2
 /// server(s) revoked — profile changed` 4-6 s after Home was drawn, with the picked profile
 /// still seated — every poster `HIDDEN cause=grant_epoch`, every hub refetched. The switch's
@@ -62,12 +64,9 @@ fn an_admin_boot_refresh_of_the_seated_profile_keeps_resident_art() {
     plx_plex::plex::reset_servers_for_test();
 }
 
-/// Review finding on the Refresh commit: `admin` is not "the account holder". The terminal
-/// reconcile of the member account's roster installs the member's grants over the admin's
-/// live tokens; nothing proves the two are one identity, so the art claimed under the admin
-/// must not survive into the member-token session.
+/// Without a profile credential the member account's roster can report probes only.
 #[test]
-fn a_refresh_under_another_accounts_token_does_not_keep_the_seated_profiles_art() {
+fn a_refresh_under_another_accounts_token_keeps_the_seated_profiles_grant_and_art() {
     let _g = plx_base::testlock::serial();
     let (sid, plan) = refresh_under_another_accounts_token();
     let kept = crate::app::adapters::poster::resident_art_survives_for_test(sid, || {
@@ -75,15 +74,18 @@ fn a_refresh_under_another_accounts_token_does_not_keep_the_seated_profiles_art(
             assert!(plx_session::auth::execute_session_registry(p, "synthetic-client"));
         }
     });
-    assert!(!kept, "another account's grants were installed as a same-identity refresh");
+    assert!(plan.credentials.is_none());
+    assert!(kept, "the rejected grant must leave the seated profile's art alone");
+    let client = plx_plex::plex::client_for(sid).unwrap();
+    assert!(client.image_transcode_path("/t", 2, 2, false)
+        .ends_with(&format!("X-Plex-Token={STORED_GRANT}")));
     plx_plex::plex::grant::reset_for_test();
     plx_plex::plex::reset_servers_for_test();
 }
 
-/// The same gap one observation earlier: the roster worker's `Activate` progress for the
-/// admin's server, carrying the member's grant, re-tokens the admin's live slot in place.
+/// Streaming activation cannot replace the seated profile's grant either.
 #[test]
-fn an_activation_under_another_accounts_token_does_not_keep_the_seated_profiles_art() {
+fn an_activation_under_another_accounts_token_keeps_the_seated_profiles_grant_and_art() {
     let _g = plx_base::testlock::serial();
     let (sid, plan) = activation_under_another_accounts_token();
     let kept = crate::app::adapters::poster::resident_art_survives_for_test(sid, || {
@@ -91,7 +93,11 @@ fn an_activation_under_another_accounts_token_does_not_keep_the_seated_profiles_
             assert!(plx_session::auth::execute_session_registry(p, "synthetic-client"));
         }
     });
-    assert!(!kept, "another account's grant was activated as a same-identity retoken");
+    assert!(plan.credentials.is_none());
+    assert!(kept, "the rejected grant must leave the seated profile's art alone");
+    let client = plx_plex::plex::client_for(sid).unwrap();
+    assert!(client.image_transcode_path("/t", 2, 2, false)
+        .ends_with(&format!("X-Plex-Token={STORED_GRANT}")));
     plx_plex::plex::grant::reset_for_test();
     plx_plex::plex::reset_servers_for_test();
 }

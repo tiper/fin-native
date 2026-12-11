@@ -539,8 +539,10 @@ class SubjectBearing(unittest.TestCase):
             "screens/src/home/mod.rs": (1, "home.hero.play|info|watchlist (not the failure read-out's action)"),
             "screens/src/item_menu.rs": (1, "itemmenu.<row>, itemmenu.version.<n> (not a Catalog menu's rows)"),
             "screens/src/versions_panel.rs": (1, "versions.row.<n>: the Play Version panel's rows (OK plays)"),
-            "screens/src/player/mod.rs": (3, "player.control.<word|i> (control_subject), player.section.<i>, "
-                                             "player.failure.try_again|play_automatically"),
+            "screens/src/player/mod.rs": (4, "player.control.<word|i> (control_subject), player.section.<i>, "
+                                             "player.failure.try_again|play_automatically, "
+                                             "player.room.play_anyway (the room's copy of another length)"),
+            "screens/src/watch_party.rs": (1, "watch-party.watch: Watch with the room plays the room's chosen copy"),
             "screens/src/player/overlay.rs": (2, "more.fold.previous|next|from_beginning (the More menu's folded rows), "
                                                  "more.rung.<name> (the quality rungs re-resolve the title); "
                                                  "menu.audio|sub|off|forced|hit (the Tracks menu's writes)"),
@@ -563,9 +565,9 @@ class SubjectBearing(unittest.TestCase):
                      "player.control.from_beginning", "player.control.skip", "player.control.[0-9]*",
                      "player.section.*", "player.failure.try_again", "player.failure.play_automatically",
                      "more.fold.previous", "more.fold.next", "more.fold.from_beginning", "more.rung.*", "menu.audio.*", "menu.sub.*", "menu.off",
-                     "menu.forced", "menu.hit.*"):
+                     "menu.forced", "menu.hit.*", "watch-party.watch", "player.room.play_anyway"):
             self.assertIn(glob, a11y.SUBJECT_BEARING)
-        self.assertEqual(len(a11y.SUBJECT_BEARING), 35)
+        self.assertEqual(len(a11y.SUBJECT_BEARING), 37)
         self.assertNotIn("menu.*", a11y.SUBJECT_BEARING)
         self.assertNotIn("home.hero.*", a11y.SUBJECT_BEARING)
         self.assertNotIn("detail.hero.*", a11y.SUBJECT_BEARING)
@@ -590,7 +592,7 @@ class SubjectBearing(unittest.TestCase):
         r"PlayerReq::(?:Command|StandIn|Recover|More|CommitTrack)\b|SubSearchCmd::Download\b|"
         r"Write::(?:Watched|Unwatched|RemoveFromDeck)\b|"
         r"ItemMenuAction::" + ITEM_MENU_ACTIONS + r"\b|"
-        r"WatchlistAdd\b|WatchlistRemove\b|AppFx::Catalog\b|PlayIntent::\w+)")
+        r"WatchlistAdd\b|WatchlistRemove\b|AppFx::Catalog\b|PlayIntent::\w+|LoopReq::WatchWithRoom\b)")
 
     @classmethod
     def acting_hits(cls, source):
@@ -619,7 +621,8 @@ class SubjectBearing(unittest.TestCase):
         "screens/src/registry.rs": ("itemmenu.*",),   # Filmography's add-only menu opens from a captured catalog ID.
         "screens/src/library/recommended.rs": ("*.card.*",),
         "screens/src/livetv.rs": ("*.card.*",),
-        "screens/src/player/mod.rs": PLAYER_WORDS,
+        "screens/src/player/mod.rs": PLAYER_WORDS + ("player.room.play_anyway",),
+        "screens/src/watch_party.rs": ("watch-party.watch",),
         "screens/src/player/overlay.rs": ("more.fold.previous", "more.fold.next", "more.fold.from_beginning",
                                           "more.rung.*", "menu.audio.*", "menu.sub.*", "menu.off", "menu.forced",
                                           "menu.hit.*"),

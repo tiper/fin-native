@@ -43,6 +43,8 @@ impl SideReaderJobPort for MediaSideReaderJob {
     fn clear_bitmaps(&self) {
         super::SHARED.sub_bitmaps.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+
+    fn subtitle_delay_ns(&self) -> i64 { super::subtitle_offset_ns() }
 }
 
 /// The subtitle ordinal `plxnative-subside` asks to draw, or `None` when the trigger is absent or

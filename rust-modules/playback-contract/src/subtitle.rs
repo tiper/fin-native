@@ -185,6 +185,9 @@ pub trait SideReaderJobPort: Sync {
     fn request_subtitle(&self, ordinal: i32);
     /// Clear the bitmap cue store the reader filled.
     fn clear_bitmaps(&self);
+    /// How much later than authored the viewer shows subtitles, signed (an advance is negative): a
+    /// read that brings back the cue on screen reaches back that much further for a delay.
+    fn subtitle_delay_ns(&self) -> i64 { 0 }
 }
 
 /// The half-width of the keyframe scan around the start offset, both directions.

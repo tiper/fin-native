@@ -1025,9 +1025,12 @@ Then, per cache:
   behaviour so the follow-up has a red test waiting for it.
 - **A session file written by an earlier build** has the raw handle already persisted in
   `SourceRef::shared_by`. It is corrected the first time the roster is re-derived — a sign-in, a
-  `refresh_roster` (every boot, for the account owner) or any profile switch that is not the
-  no-network "same profile" fast path — because `refreshed_sources` now *assigns* the credit rather
-  than merging it, and `describe` now publishes that assignment. There is no offline migration for
+  `refresh_roster` on boot (for an unselected single-user session whose `user.uuid` is empty, or a
+  seated admin whose record already carries `UserRef::plex_tv_token`; a legacy Plex Home session
+  written before `UserRef::plex_tv_token` existed runs probe-only on boot and is repaired by a
+  sign-in or an online profile switch) or any profile switch that is not the no-network "same
+  profile" fast path — because `refreshed_sources` now *assigns* the credit rather than merging it,
+  and `describe` now publishes that assignment. There is no offline migration for
   a file that old, and there cannot be a good one: the evidence that would grade a stored entry
   (`ownerId`, `home`) was not written down at the time, and nothing offline can reconstruct it.
   **New records do carry it** — `SourceRef` and `CandidateActivation` persist all three fields,

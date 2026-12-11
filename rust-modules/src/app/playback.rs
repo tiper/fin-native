@@ -141,7 +141,7 @@ pub(crate) fn apply_more_action(ps: &mut plx_media::route::PlaybackSession, pa: 
         plx_appkit::more_menu::Action::SendDiagnostics => crate::lab::request_upload("menu", ps, pa),
         // A folded row is a HUD command, and the overlay asks for it as `PlayerReq::Command` (the one performer,
         // `perform_hud_command`), never as `PlayerReq::More`.
-        plx_appkit::more_menu::Action::Hud(_) | plx_appkit::more_menu::Action::None => {}
+        plx_appkit::more_menu::Action::Hud(_) | plx_appkit::more_menu::Action::None | plx_appkit::more_menu::Action::OpenWatchParty => {}
     }
 }
 
@@ -667,7 +667,7 @@ pub(crate) fn request_loaded_hero(
     ps: &mut plx_media::route::PlaybackSession,
     meta: &mut plx_data::stores::metadata::MetadataStore,
 ) -> Option<i64> {
-    request_loaded_hero_with(ps, meta, None, None)
+    request_loaded_hero_with(ps, meta, None, None, None)
 }
 
 /// Resolve the currently loaded `Detail` item for playback, with optional adopted `play_queue_id`
@@ -677,6 +677,7 @@ pub(crate) fn request_loaded_hero_with(
     meta: &mut plx_data::stores::metadata::MetadataStore,
     play_queue_id: Option<i64>,
     offset_ns: Option<i64>,
+    version: Option<plx_plex::plex::MediaId>,
 ) -> Option<i64> {
     let d = meta.view().current()?.clone();
     let prior_cur = plx_media::route::cur_sid(ps);
@@ -684,7 +685,7 @@ pub(crate) fn request_loaded_hero_with(
     let new_sid = plx_media::route::item_sid(d.sid);
     let (started, default_resume) = if d.kind == "show" || !d.seasons.is_empty() {
         let ep = d.play_episode()?;
-        let started = request_episode_with(ps, meta, &d, ep, None, play_queue_id);
+        let started = request_episode_with(ps, meta, &d, ep, version, play_queue_id);
         (started, plx_data::metadata::resume_ns(ep.resume_ms, ep.dur_ms))
     } else {
         let started = if let Some(pq_id) = play_queue_id.filter(|&id| id > 0) {
@@ -714,7 +715,7 @@ pub(crate) fn request_loaded_hero_with(
                 &d.acodec,
                 &d.title,
                 "",
-                None,
+                version,
                 d.episodes_show_rk(),
             )
         };
@@ -1247,6 +1248,9 @@ pub(crate) fn player_requests(
             PlayerReq::ExtendHud(ms) => {
                 super::bridge::send_player_message(pages,
                     plx_screens::registry::AppMsg::PlayerExtendHud { now, duration_ms: ms });
+            }
+            PlayerReq::AskRoom(ask) => {
+                super::bridge::send_player_message(pages, plx_screens::registry::AppMsg::PlayerAskRoom(ask));
             }
             // The fall-through a surface cannot perform (`screens::player::overlay`'s module doc):
             // the same toggle the bare transport reaches, with the panel left untouched.
@@ -2782,35 +2786,35 @@ mod request_loaded_hero_with_tests {
 
         // Movie with saved viewOffset = 60s (10% of 600s).
         setup_detail(&mut meta, movie_detail(sid, "10", 60_000, 600_000));
-        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0), None), Some(0));
         cancel_and_join(&mut ps);
 
         assert_eq!(
-            request_loaded_hero_with(&mut ps, &mut meta, None, Some(123_000_000_000)),
+            request_loaded_hero_with(&mut ps, &mut meta, None, Some(123_000_000_000), None),
             Some(123_000_000_000)
         );
         cancel_and_join(&mut ps);
 
         assert_eq!(
-            request_loaded_hero_with(&mut ps, &mut meta, None, None),
+            request_loaded_hero_with(&mut ps, &mut meta, None, None, None),
             Some(60_000_000_000)
         );
         cancel_and_join(&mut ps);
 
         // Show with episode viewOffset = 90s.
         setup_detail(&mut meta, show_detail(sid, "20", 90_000, 1_800_000));
-        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0), None), Some(0));
         cancel_and_join(&mut ps);
 
         assert_eq!(
-            request_loaded_hero_with(&mut ps, &mut meta, None, None),
+            request_loaded_hero_with(&mut ps, &mut meta, None, None, None),
             Some(90_000_000_000)
         );
         cancel_and_join(&mut ps);
 
         // No current detail returns None.
         plx_data::metadata::set_current_for_test(meta.state_mut(), None);
-        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), None);
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0), None), None);
         plx_plex::plex::reset_servers_for_test();
     }
 
@@ -2828,7 +2832,7 @@ mod request_loaded_hero_with_tests {
         let mut ps = plx_media::route::PlaybackSession::default();
         setup_detail(&mut meta, movie_detail(sid, "10", 60_000, 600_000));
 
-        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, Some(777), Some(0)), Some(0));
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, Some(777), Some(0), None), Some(0));
         assert!(plx_media::route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5)));
         plx_media::route::cancel_play(&mut ps);
         let seen = RECORDED_PATHS.lock().unwrap().clone();
@@ -2859,13 +2863,13 @@ mod request_loaded_hero_with_tests {
         let mut meta = plx_data::stores::metadata::MetadataStore::default();
         let mut ps = plx_media::route::PlaybackSession::default();
         setup_detail(&mut meta, movie_detail(ephem1, "10", 0, 600_000));
-        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0), None), Some(0));
         assert_eq!(plx_media::route::request_sid(&ps), Some(ephem1));
         assert!(plx_plex::plex::is_ephemeral_server(ephem1));
 
         // Replacing ephem1 with ephem2 retires ephem1 while keeping ephem2 live.
         setup_detail(&mut meta, movie_detail(ephem2, "11", 0, 600_000));
-        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+        assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0), None), Some(0));
         assert!(plx_media::route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5)));
         assert!(!plx_plex::plex::is_ephemeral_server(ephem1), "replaced ephemeral slot must retire");
         assert!(plx_plex::plex::is_ephemeral_server(ephem2), "incoming ephemeral slot stays live");
@@ -2938,7 +2942,7 @@ mod request_loaded_hero_with_tests {
                 );
             let mut meta = plx_data::stores::metadata::MetadataStore::default();
             setup_detail(&mut meta, movie_detail(ephem, "101", 0, 600_000));
-            assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+            assert_eq!(request_loaded_hero_with(&mut ps, &mut meta, None, Some(0), None), Some(0));
 
             let deadline = Instant::now() + Duration::from_secs(5);
             while plx_media::route::pump_play(&mut ps, &mut meta).is_none() {

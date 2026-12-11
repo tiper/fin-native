@@ -155,8 +155,7 @@ const PAD_DOT: f32 = 18.0; // entry-dot diameter
 const PAD_DOT_GAP: f32 = (PAD_TITLE_GRID - PAD_DOT) * 0.5;
 /// The air between neighbouring PIN entry dots.
 const PIN_DOT_GAP: f32 = 34.0;
-const PIN_ERR_S: f32 = 1.4; // wrong-PIN red-flash duration (s)
-const PIN_ERR_HALF_S: f32 = 0.175; // …and one half-cycle of it, so the window is four full blinks
+use plx_ui::error_flash::{lit as pin_flash, FLASH_S as PIN_ERR_S};
 
 /// Keypad layout: 4 rows × 3 cols. `b'D'` = delete (bottom-right, where every phone dial pad puts
 /// it); `None` = the one empty, unfocusable cell. Ported verbatim from `ui/profiles.rs::KEYS`.
@@ -344,12 +343,6 @@ impl Pad {
     }
 }
 
-/// Which half of the wrong-PIN flash cycle the pad is in — `None` once the flash is over, `Some(true)`
-/// on a lit half. Pure, ported verbatim from `ui/profiles.rs`: phased off ELAPSED time (not the
-/// remainder) so a rejected PIN is red on the very frame it is rejected, at any duration.
-fn pin_flash(error_s: f32) -> Option<bool> {
-    (error_s > 0.0).then(|| (((PIN_ERR_S - error_s) / PIN_ERR_HALF_S) as i32) % 2 == 0)
-}
 
 /// Avatar-row geometry: (first tile's left x before scroll, per-tile stride). Centred when the
 /// roster fits, else left-aligned so `CardRow` can scroll it. No `Measure` needed — every input is
@@ -888,12 +881,7 @@ impl ProfilesScreen {
     /// has no `plx_machine::idle` gate to report to; the dispatcher's own `Present` is fed exclusively
     /// through `Effects`/`fx.note`.
     fn step_pin_flash<H: AppLike>(pad: &mut Pad, dt: f32, fx: &mut Effects<'_, H>) {
-        if pad.error_s <= 0.0 {
-            return;
-        }
-        let was = pin_flash(pad.error_s);
-        pad.error_s = (pad.error_s - dt).max(0.0);
-        if pin_flash(pad.error_s) != was {
+        if plx_ui::error_flash::step(&mut pad.error_s, dt) {
             fx.invalidate(Provenance::Input);
         }
     }
@@ -1358,7 +1346,7 @@ impl ProfilesScreen {
                 let i = span.i;
                 let filled = i < self.pad.entry.len();
                 let col = match flash {
-                    Some(lit) => theme::with_a(theme::DANGER, if lit { 1.0 } else { 0.16 }),
+                    Some(lit) => plx_ui::error_flash::danger(lit),
                     None => theme::with_a(theme::TEXT_PRIMARY, if filled { 1.0 } else { 0.28 }),
                 };
                 p.rect(

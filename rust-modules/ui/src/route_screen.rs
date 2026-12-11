@@ -1184,6 +1184,18 @@ impl RouteLayout {
         Rect::new(self.narrative.x, top, self.narrative.w, (self.narrative.y + self.narrative.h - top).max(0.0))
     }
 
+    pub fn picture_under_copy(self, has_crumb: bool, title: &str, sentences: &[String], measure: &dyn Measure) -> Rect {
+        let lines = sentences
+            .iter()
+            .map(|sentence| Self::copy_view(sentence, theme::TEXT_READING).with_measure(measure).line_count(self.narrative.w))
+            .max()
+            .unwrap_or(1)
+            .clamp(1, crate::follow_copy::FOLLOW_LINES);
+        let copy = self.narrative_copy_frame(has_crumb, title, self.action.y, measure);
+        let top = copy.y + lines as f32 * (COPY_SIZE as f32 + theme::space::XS) + theme::space::MD;
+        Rect::new(self.narrative.x, top, self.narrative.w, (self.narrative.y + self.narrative.h - top).max(0.0))
+    }
+
     fn draw_crumb(self, p: Painter, top: f32, back_to: &str, measure: &dyn Measure) {
         draw_back_crumb(p, Rect::new(self.narrative.x, top, self.narrative.w, CRUMB_BAND), back_to, measure);
     }
@@ -2115,6 +2127,23 @@ mod tests {
         let title_h = l.title_view("Settings").line_h();
         let lines = crate::follow_copy::FOLLOW_LINES as f32 * (theme::size::LABEL as f32 + theme::space::XS);
         assert!(l.narrative_flow(false, title_h).copy_top + lines <= slot.y, "five lines end above the slot");
+    }
+
+    #[test]
+    fn a_picture_under_the_copy_hangs_md_under_its_longest_sentence() {
+        let l = RouteLayout::screen();
+        let m = crate::fixture::FixtureMeasure;
+        let copy = l.narrative_copy_frame(true, "Settings", l.action.y, &m);
+        let pitch = COPY_SIZE as f32 + theme::space::XS;
+        let floor = l.narrative.y + l.narrative.h;
+        let short = l.picture_under_copy(true, "Settings", &["One line.".to_owned()], &m);
+        assert_eq!((short.x, short.y, short.w), (l.narrative.x, copy.y + pitch + theme::space::MD, l.narrative.w));
+        assert!((short.y + short.h - floor).abs() < 0.01, "the slot still ends on the safe area's floor");
+        let long = "word ".repeat(80);
+        let capped = l.picture_under_copy(true, "Settings", &["One line.".to_owned(), long], &m);
+        let five = crate::follow_copy::FOLLOW_LINES as f32 * pitch;
+        assert_eq!(capped.y, copy.y + five + theme::space::MD, "the longest sentence sets the band, at most five lines");
+        assert_eq!(l.picture_under_copy(true, "Settings", &[], &m).y, short.y, "no sentence keeps one line");
     }
 
     // ---- the held-narrative push (Settings v2 motion) ------------------------------------------

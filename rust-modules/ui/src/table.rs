@@ -466,7 +466,7 @@ pub fn row_mut_in(sections: &mut [Section], gi: usize) -> Option<&mut Row> {
 /// A [`Row::separator`]'s row height. The hairline sits on its centre line, so this IS the gap
 /// between the two groups it divides — a gap between stacked blocks comes from a `space` rung, so
 /// it is the rung, not a hand-tuned number.
-const SEP_H: f32 = theme::space::MD;
+const SEP_H: f32 = theme::space::SM;
 /// The list's own vertical padding — air above the first row, air below the last.
 /// [`TableView::update`] subtracts it from the frame height it is given, so a caller never derives
 /// this number itself. It USED to be something every popover screen subtracted by hand
@@ -564,12 +564,12 @@ pub fn caps_band_h() -> f32 {
 
 /// Extra air between a page title band and the hairline under it (owner, 2026-10-01: "a bigger gap
 /// under the title"): the title sits on its own, then the divider, then the rows.
-const TITLE_GAP: f32 = 12.0;
+const TITLE_GAP: f32 = 0.0;
 /// The list's own air above its first row. `pub` because a panel that stacks something ABOVE the
 /// list (the Sources panel's level band) has to subtract it to put the SEAM on the space scale —
 /// otherwise the two paddings add and the gap lands between rungs.
-pub const TOP_PAD: f32 = 20.0;
-pub const BOT_PAD: f32 = 20.0;
+pub const TOP_PAD: f32 = 9.0;
+pub const BOT_PAD: f32 = 9.0;
 /// Distance from a table frame's top edge to the cap-top of its first section label.
 ///
 /// Route screens use this to align that label with the narrative title in the neighbouring
@@ -601,7 +601,7 @@ pub const LEAD_W: f32 = 72.0;
 /// The lineup face's pill corner radius (a list of channel rows, not a menu of actions).
 const LINEUP_PILL_RAD: f32 = 12.0;
 /// Focused-row pill corner radius. `pub` for the [`ROW_H`] caller shape.
-pub const PILL_RAD: f32 = 18.0;
+pub const PILL_RAD: f32 = 16.0;
 /// Pill inset from the row's top/bottom. `pub` for the [`ROW_H`] caller shape.
 pub const PILL_INSET: f32 = 3.0;
 const PANEL_BG: [f32; 4] = theme::SURFACE_PANEL; // opaque panel colour — fade masks + badge knockout
@@ -2068,11 +2068,11 @@ impl TableView {
                 if sy + HDR_H > vis_top && sy < vis_bot {
                     let p = p.alpha(
                         bottom_alpha(sy + HDR_H - HDR_INK_PAD, HDR_INK_PAD)
-                            * Self::top_edge_alpha(sy + HEADER_CAP_INSET, vis_top),
+                            * Self::top_edge_alpha(sy + HEADER_CAP_INSET + 4.0, vis_top),
                     );
                     let hsz = theme::size::CAPTION;
                     let (cap_top, baseline) = plx_gfx::text::text_cap_band(hsz, 0);
-                    let band =Rect::new(content_x, sy + HEADER_CAP_INSET, (text_right - content_x).max(0.0), baseline - cap_top);
+                    let band =Rect::new(content_x, sy + HEADER_CAP_INSET + 4.0, (text_right - content_x).max(0.0), baseline - cap_top);
                     if let Some((title, x0)) = self.title_run(measure) {
                         let glyph = CString::new(TITLE_BACK_GLYPH).unwrap_or_default();
                         Label::new(glyph.as_ptr(), hsz, self.header_ink).v(VAlign::CapTop).draw(p, band);
@@ -3156,8 +3156,8 @@ mod tests {
         t.set_title(Some("Style".into()));
         let r = t.title_rect(frame).expect("band");
         assert_eq!((r.x, r.y, r.h), (frame.x + SIDE, frame.y + TOP_PAD, HDR_H));
-        t.scroll.jump(10.0);
-        assert_eq!(t.title_rect(frame).map(|r| r.y), Some(frame.y + TOP_PAD - 10.0));
+        t.scroll.jump(4.0);
+        assert_eq!(t.title_rect(frame).map(|r| r.y), Some(frame.y + TOP_PAD - 4.0));
         t.scroll.jump(HDR_H + 50.0);
         assert_eq!(t.title_rect(frame), None, "scrolled out of the viewport");
         // the dim is the section's alone: title and its hairline keep the page's painter

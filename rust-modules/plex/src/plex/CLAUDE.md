@@ -535,8 +535,9 @@ a dead source is **absent** from Home and states itself in its own library secti
   top-level key (`Setting::get`, a garbage own value included), else the default. The top-level keys
   are never copied and never written by a pick (`persist_profile_pref`, for a `Copy` `Setting`,
   `persist_profile_hud`, for the HUD package id string, `persist_profile_grants`, for the last
-  plex.tv marker grant capability, and `persist_profile_server_catalog`, for the Frame-0 server
-  catalog hint cache, share `persist_profile_with`; they refuse without a seat, across a tenure or
+  plex.tv marker grant capability, `persist_profile_server_catalog`, for the Frame-0 server
+  catalog hint cache, and `persist_profile_watch_party_notice`, for the Watch Party notice version the profile
+  accepted, share `persist_profile_with`; they refuse without a seat, across a tenure or
   credential change and with an empty stamp, and prune records of other accounts). A same-owner re-sign-in keeps the records; an older build's token
   stamp is adopted once while that token is still the session's. A known different owner drops the
   list at that re-sign-in. An unnamed roster leaves it. `profile_prefs` is account-bound (`ACCOUNT_BOUND_PREFERENCES`, so

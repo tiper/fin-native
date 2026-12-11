@@ -137,6 +137,7 @@ answer only, for the Plex account that gave it: the permission itself is never s
 when a fresh check of the server no longer reaches the same address, at a sign-in or sign-out, at
 a profile switch unless the new profile reaches that server at the same address, or when the app
 returns from the background).
+It also keeps, for each profile, whether it has accepted the Watch Party notice.
 It keeps no bookmark of its own for where you stopped watching: playback position is held by your
 Plex Media Server. The Settings screen can sign out and remove PlxNative data from this television.
 
@@ -148,6 +149,8 @@ because those choices were made by the person who signed in and say nothing abou
 in next: the next sign-in is asked afresh. Switching between the profiles of one Plex account is
 not a sign-out and keeps all of it, including the server access token(s) and PIN check cached for
 a profile you are not currently using, so that profile can be switched to again with no internet.
+The answer to the Watch Party notice is kept with the profile’s own settings, so switching
+profiles keeps it and signing out removes it.
 A queued report is deleted once sent, or at the moment you switch
 its category off or sign out. The event log and the error-output log are emptied every time the app launches, the crash log is
 kept until the television restarts (the television clears its temporary storage then), and the storage

@@ -1,0 +1,469 @@
+{
+  "watch_party.title": {
+    "value": "Watch Party",
+    "description": "Title of the Watch Party page, opened from the account menu: people in different places watch the same title together. Watch Party is the feature's name."
+  },
+  "watch_party.copy": {
+    "value": "Start a room for what you watch next. Anyone on an Open Watch Party app joins it with its code.",
+    "description": "The Watch Party page's sentence under its title, outside a room. Open Watch Party is the name of the protocol other apps use."
+  },
+  "watch_party.fact_name": {
+    "value": "Display name",
+    "description": "A label on the Watch Party page outside a room, drawn in capitals: the name the others in a room see. Its value is the profile's name."
+  },
+  "watch_party.fact_relay": {
+    "value": "Relay",
+    "description": "A label on the Watch Party page outside a room, drawn in capitals: which relays rooms use."
+  },
+  "watch_party.relay_public": {
+    "value": "Open Watch Party (public)",
+    "description": "The value of the Relay label: rooms use the public Open Watch Party relays. Open Watch Party is the protocol's name."
+  },
+  "watch_party.fact_role": {
+    "value": "Role",
+    "description": "A label under a room's code, drawn in capitals: whether the viewer hosts the room."
+  },
+  "watch_party.role_host": {
+    "value": "Host",
+    "description": "The value of the Role label when the viewer hosts the room."
+  },
+  "watch_party.role_guest": {
+    "value": "Guest",
+    "description": "The value of the Role label when someone else hosts the room."
+  },
+  "watch_party.fact_status": {
+    "value": "Status",
+    "description": "A label under a room's code, drawn in capitals: the room's connection."
+  },
+  "watch_party.connected": {
+    "value": "Connected",
+    "description": "The value of the Status label while the room's connection is up."
+  },
+  "watch_party.reconnecting": {
+    "value": "Reconnecting…",
+    "description": "The value of the Status label while the room's connection is being restored, and the line under the player's room panel head then."
+  },
+  "watch_party.room_section": {
+    "value": "Room",
+    "description": "Heading of the Watch Party page's rows (Create room, Join room, Leave room)."
+  },
+  "watch_party.create": {
+    "value": "Create room",
+    "description": "A row on the Watch Party page: start a new room and get its code."
+  },
+  "watch_party.join": {
+    "value": "Join room",
+    "description": "A row on the Watch Party page: enter a room's code to join it."
+  },
+  "watch_party.leave": {
+    "value": "Leave room",
+    "description": "A row on the Watch Party page while in a room: leave it; the room goes on for the others."
+  },
+  "watch_party.connecting": {
+    "value": "Connecting to the room…",
+    "description": "The Watch Party page's sentence while a room is being created or joined."
+  },
+  "watch_party.refused_relay_full": {
+    "value": "Every relay is full right now. Try again later.",
+    "description": "The Watch Party page's sentence after Create room failed because every relay holds its maximum of rooms. A relay is a server that keeps the people in a room in step."
+  },
+  "watch_party.refused_unreachable": {
+    "value": "The relays can't be reached. Check the connection, then try again.",
+    "description": "Shown when no Watch Party relay could be reached to create or join a room."
+  },
+  "watch_party.refused_create": {
+    "value": "The room couldn't be created. Try again.",
+    "description": "The Watch Party page's sentence after Create room failed for another reason."
+  },
+  "watch_party.notice_title": {
+    "value": "Before your first room",
+    "description": "Title of the one-time privacy notice shown before the first Watch Party room of a profile."
+  },
+  "watch_party.notice_body": {
+    "value": "Watch Party runs on the public Open Watch Party relays. The relay sees your IP address, kept in memory only, your name, your state in the room and what the room is watching.",
+    "description": "The privacy notice's first paragraph. Keep its meaning exactly: a privacy disclosure."
+  },
+  "watch_party.seen_as": {
+    "value": "People in the room see you as {name}.",
+    "description": "The privacy notice's second paragraph. {name} is the name of the profile in use.",
+    "args": {
+      "name": "str"
+    }
+  },
+  "watch_party.notice_link": {
+    "value": "Privacy notice: openwatch.party/privacy",
+    "description": "The privacy notice's last line: where to read the relays' own privacy notice. Keep openwatch.party/privacy unchanged."
+  },
+  "watch_party.join_title": {
+    "value": "Join room",
+    "description": "Title of the page where a room's code is typed."
+  },
+  "watch_party.join_copy": {
+    "value": "Type the 6-character code from the host. Number keys on the remote type digits, and the sixth character joins.",
+    "description": "The Join room page's sentence under its title. The TV's keyboard is up; the room is joined as soon as the sixth character is typed."
+  },
+  "watch_party.code_section": {
+    "value": "Room code",
+    "description": "Heading over the six boxes of a room's code on the Join room page, and the boxes' name for accessibility."
+  },
+  "watch_party.joining": {
+    "value": "Joining…",
+    "description": "Under the code boxes while the room is being joined."
+  },
+  "watch_party.refused_not_found": {
+    "value": "No room has that code. It may have ended.",
+    "description": "Under the code boxes when no room has the code typed."
+  },
+  "watch_party.refused_full": {
+    "value": "That room is full.",
+    "description": "Under the code boxes when the room holds its maximum of people."
+  },
+  "watch_party.refused_locked": {
+    "value": "The host has locked that room.",
+    "description": "Under the code boxes when the room's host has locked it to new people."
+  },
+  "watch_party.refused_invalid": {
+    "value": "That isn't a room code. Check it and type it again.",
+    "description": "Under the code boxes when the six characters typed are not a valid room code."
+  },
+  "watch_party.refused_join": {
+    "value": "The room couldn't be joined. Try again.",
+    "description": "Under the code boxes when joining failed for another reason."
+  },
+  "watch_party.people": {
+    "value": {
+      "one": "{count} in room",
+      "other": "{count} in room"
+    },
+    "args": {
+      "count": "i64"
+    },
+    "description": "The value of the Watch Party row in the account menu and the player's … menu while in a room: how many people are in it, the viewer included."
+  },
+  "watch_party.now_playing_section": {
+    "value": "Now playing",
+    "description": "Heading of the Watch Party page's rows about what the room is watching."
+  },
+  "watch_party.people_section": {
+    "value": "People · {count}",
+    "description": "Heading of the list of people in the room, with how many there are.",
+    "args": {
+      "count": "i64"
+    }
+  },
+  "watch_party.play_anyway": {
+    "value": "Play anyway",
+    "description": "The answer that plays the viewer's copy although its length differs from the room's, in the question on the Watch Party page and in the player."
+  },
+  "watch_party.dont_play": {
+    "value": "Don't play",
+    "description": "The answer that does not play the copy of a different length, in the same question."
+  },
+  "watch_party.search_again": {
+    "value": "Search again",
+    "description": "The end of the Now playing card's second line when no copy was found: OK on the card looks again in the viewer's libraries."
+  },
+  "watch_party.you": {
+    "value": "{name} (you)",
+    "description": "A person's row in the room for the viewer themself. {name} is their name.",
+    "args": {
+      "name": "str"
+    }
+  },
+  "watch_party.status_playing": {
+    "value": "Playing",
+    "description": "A person's state in the room: their copy is open and in step."
+  },
+  "watch_party.status_joining": {
+    "value": "Joining…",
+    "description": "A person's state in the room: they are connecting."
+  },
+  "watch_party.status_choosing": {
+    "value": "Choosing",
+    "description": "A person's state in the room: they are finding or choosing their copy."
+  },
+  "watch_party.status_not_watching": {
+    "value": "Not watching",
+    "description": "A person's state in the room: in the room but not playing."
+  },
+  "watch_party.everyone_controls": {
+    "value": "Let everyone control",
+    "description": "A switch for the host: everyone in the room may play, pause and seek."
+  },
+  "watch_party.lock": {
+    "value": "Lock room",
+    "description": "A switch for the host: nobody new can join the room."
+  },
+  "watch_party.end": {
+    "value": "End room",
+    "description": "A row for the host: end the room for everyone."
+  },
+  "watch_party.here_watching": {
+    "value": "Playing here, with the room",
+    "description": "A part of the second line of the Now playing card on the Watch Party page, between the title's year and the room's position: the viewer's copy is playing in step. No final full stop."
+  },
+  "watch_party.here_ready": {
+    "value": "Your copy is ready",
+    "description": "A part of the second line of the Now playing card on the Watch Party page, between the title's year and the room's position: the viewer's copy is found and not open yet; OK on the card opens it where the room is. No final full stop."
+  },
+  "watch_party.here_looking": {
+    "value": "Looking for your copy…",
+    "description": "Under the room's title while the viewer's libraries are searched."
+  },
+  "watch_party.here_shorter": {
+    "value": "Your copy is {delta} shorter",
+    "description": "A part of the second line of the Now playing card on the Watch Party page, between the title's year and the room's position: the closest copy is shorter. {delta} is a length like 2:14. No final full stop.",
+    "args": {
+      "delta": "str"
+    }
+  },
+  "watch_party.here_longer": {
+    "value": "Your copy is {delta} longer",
+    "description": "A part of the second line of the Now playing card on the Watch Party page, between the title's year and the room's position: the closest copy is longer. {delta} is a length like 2:14. No final full stop.",
+    "args": {
+      "delta": "str"
+    }
+  },
+  "watch_party.mismatch_sentence": {
+    "value": "Your copy's length differs from the room's video. It may be another cut or version.",
+    "description": "The Watch Party page's sentence when the viewer's closest copy has another length than the room's video."
+  },
+  "watch_party.here_no_copy": {
+    "value": "No copy turned up in your libraries",
+    "description": "A part of the second line of the Now playing card on the Watch Party page, between the title's year and the room's position: no copy was found; watch_party.search_again follows it. No final full stop."
+  },
+  "watch_party.here_nothing_host": {
+    "value": "Play a title and the room watches it with you.",
+    "description": "The Now playing line for the host while the room has nothing."
+  },
+  "watch_party.here_nothing_guest": {
+    "value": "The host hasn't chosen anything yet.",
+    "description": "The Now playing line for a guest while the room has nothing."
+  },
+  "watch_party.room_copy_host": {
+    "value": "You choose what the room watches. Everyone follows your playback.",
+    "description": "The Watch Party page's sentence for the host in a room."
+  },
+  "watch_party.room_copy_guest": {
+    "value": "The host chooses what the room watches.",
+    "description": "The Watch Party page's sentence for a guest in a room."
+  },
+  "watch_party.make_host_sentence": {
+    "value": "{name} becomes the host and controls playback for everyone. OK asks first.",
+    "description": "The page's sentence while the host's focus is on another person. {name} is that person.",
+    "args": {
+      "name": "str"
+    }
+  },
+  "watch_party.make_host_question": {
+    "value": "Change the host?",
+    "description": "Title of the question before making another person the host."
+  },
+  "watch_party.make_host_body": {
+    "value": "{name} becomes the host and controls playback for everyone.",
+    "description": "The question's text. {name} is the person who would become the host.",
+    "args": {
+      "name": "str"
+    }
+  },
+  "watch_party.make_host_confirm": {
+    "value": "Make host",
+    "description": "The question's button that makes the person the host."
+  },
+  "watch_party.leave_sentence": {
+    "value": "You leave the room. It goes on for the others.",
+    "description": "The page's sentence while focus is on Leave room."
+  },
+  "watch_party.end_sentence": {
+    "value": "The room ends for everyone in it.",
+    "description": "The page's sentence while focus is on End room."
+  },
+  "watch_party.control_sentence": {
+    "value": "When it's on, everyone in the room can play, pause and seek.",
+    "description": "The page's sentence while focus is on Let everyone control."
+  },
+  "watch_party.lock_sentence": {
+    "value": "When it's on, nobody new can join the room.",
+    "description": "The page's sentence while focus is on Lock room."
+  },
+  "watch_party.watch_sentence": {
+    "value": "Opens your copy where the room is.",
+    "description": "The page's sentence while focus is on Watch with the room."
+  },
+  "watch_party.line_play": {
+    "value": "{name} pressed play",
+    "description": "A line in the player while in a room: another person pressed play. {name} is that person.",
+    "args": {
+      "name": "str"
+    }
+  },
+  "watch_party.line_play_room": {
+    "value": "Playback started",
+    "description": "A line in the player while in a room: playback started by itself."
+  },
+  "watch_party.line_pause": {
+    "value": "{name} paused",
+    "description": "A line in the player: another person paused.",
+    "args": {
+      "name": "str"
+    }
+  },
+  "watch_party.line_pause_room": {
+    "value": "Playback paused",
+    "description": "A line in the player: playback paused by itself."
+  },
+  "watch_party.line_seek": {
+    "value": "{name} jumped to {position}",
+    "description": "A line in the player: another person moved playback. {position} is like 12:34.",
+    "args": {
+      "name": "str",
+      "position": "str"
+    }
+  },
+  "watch_party.line_seek_room": {
+    "value": "Jumped to {position}",
+    "description": "A line in the player: playback moved. {position} is like 12:34.",
+    "args": {
+      "position": "str"
+    }
+  },
+  "watch_party.line_rate": {
+    "value": "{name} set the speed to {speed}",
+    "description": "A line in the player: another person changed the speed. {speed} is like 1.5×.",
+    "args": {
+      "name": "str",
+      "speed": "str"
+    }
+  },
+  "watch_party.line_rate_room": {
+    "value": "Speed set to {speed}",
+    "description": "A line in the player: the speed changed. {speed} is like 1.5×.",
+    "args": {
+      "speed": "str"
+    }
+  },
+  "watch_party.line_media": {
+    "value": "{name} started {title}",
+    "description": "A line in the player: another person started a title. {title} is its name.",
+    "args": {
+      "name": "str",
+      "title": "str"
+    }
+  },
+  "watch_party.line_media_room": {
+    "value": "Now playing {title}",
+    "description": "A line in the player: the room started a title.",
+    "args": {
+      "title": "str"
+    }
+  },
+  "watch_party.line_host": {
+    "value": "{name} is now the host",
+    "description": "A line in the player: another person became the host.",
+    "args": {
+      "name": "str"
+    }
+  },
+  "watch_party.line_host_you": {
+    "value": "You are now the host",
+    "description": "A line in the player: the viewer became the host."
+  },
+  "watch_party.line_forbidden": {
+    "value": "Only the host can control playback",
+    "description": "A line in the player when a guest's press is refused because only the host controls playback."
+  },
+  "watch_party.line_waiting": {
+    "value": "Waiting for {name}…",
+    "description": "A line in the player while the room waits for a person to catch up, beside the busy mark.",
+    "args": {
+      "name": "str"
+    }
+  },
+  "watch_party.stop_title": {
+    "value": "Stop for everyone?",
+    "description": "Title of the question when the host presses Back in the player while others watch with them."
+  },
+  "watch_party.stop_body": {
+    "value": "You're the host. Leaving playback stops {title} for everyone in the room.",
+    "description": "Body of that question. {title} is the name of what is playing.",
+    "args": {
+      "title": "str"
+    }
+  },
+  "watch_party.stop_body_untitled": {
+    "value": "You're the host. Leaving playback stops it for everyone in the room.",
+    "description": "Body of that question when the title is not known."
+  },
+  "watch_party.stop_note": {
+    "value": "To leave it playing, make someone else the host first.",
+    "description": "The question's last line, a hint in a quieter ink."
+  },
+  "watch_party.stop_keep": {
+    "value": "Keep watching",
+    "description": "The answer that stays in the player."
+  },
+  "watch_party.stop_leave": {
+    "value": "Leave",
+    "description": "The answer that leaves the player and stops playback for the room."
+  },
+  "watch_party.mismatch_title": {
+    "value": "Your copy is a different length",
+    "description": "Title of the question in the player when the viewer's closest copy of the room's title has another length."
+  },
+  "watch_party.mismatch_shorter": {
+    "value": "Your closest copy is {delta} shorter than the room's video. It may be another cut or version.",
+    "description": "Body of that question. {delta} is a length like 2:14.",
+    "args": {
+      "delta": "str"
+    }
+  },
+  "watch_party.mismatch_longer": {
+    "value": "Your closest copy is {delta} longer than the room's video. It may be another cut or version.",
+    "description": "Body of that question. {delta} is a length like 2:14.",
+    "args": {
+      "delta": "str"
+    }
+  },
+  "watch_party.ended_title": {
+    "value": "The host ended the room",
+    "description": "Title of the notice in the player when the host ended the Watch Party."
+  },
+  "watch_party.ended_body": {
+    "value": "{name} ended the Watch Party. Playback is paused at {position}.",
+    "description": "Body of that notice. {name} is the host, {position} a time like 7:26.",
+    "args": {
+      "name": "str",
+      "position": "str"
+    }
+  },
+  "watch_party.ended_body_room": {
+    "value": "The Watch Party ended. Playback is paused at {position}.",
+    "description": "Body of that notice when the host's name is not known. {position} is a time like 7:26.",
+    "args": {
+      "position": "str"
+    }
+  },
+  "watch_party.ended_ok": {
+    "value": "OK",
+    "description": "The notice's one answer."
+  },
+  "watch_party.gone_title": {
+    "value": "The room is gone",
+    "description": "Title of the question in the player when the room ended while the app was in the background."
+  },
+  "watch_party.gone_body": {
+    "value": "Room {code} ended while Plyn was in the background.",
+    "description": "Body of that question. {code} is the room code, like K7M-Q2X.",
+    "args": {
+      "code": "str"
+    }
+  },
+  "watch_party.gone_note": {
+    "value": "Rejoin opens a room with the same code, so the others can find you again.",
+    "description": "The question's last line, in a quieter ink."
+  },
+  "watch_party.rejoin": {
+    "value": "Rejoin",
+    "description": "The answer that opens a room with the same code again."
+  }
+}
