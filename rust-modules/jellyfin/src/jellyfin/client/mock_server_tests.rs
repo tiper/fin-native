@@ -204,6 +204,37 @@ fn a_server_that_must_convert_says_why() {
 }
 
 #[test]
+fn a_verdict_is_for_the_audio_track_it_was_read_for() {
+    use crate::jellyfin::{playback_info::Encoders, transcode, translate::stream_id};
+    use plx_plex::plex::{AudioEnhancements, EncodeContract, TranscodeDelivery, TranscodeOffset, TranscodeSource, TranscodeSpec};
+    let Some(m) = mock(&["--transcode-reasons", "AudioCodecNotSupported"]) else { return };
+    let c = signed_in(&m);
+    let film = films(&c, 1).remove(0);
+    let verdict = c.playback_info(&film.rating_key, None, Some(1), None, &serde_json::json!({})).unwrap();
+    assert!(verdict.url.as_deref().is_some_and(|u| u.contains("AudioStreamIndex=1")), "{verdict:?}");
+    let caps = plx_os::devcaps::Caps::assumed();
+    let no_audio = |_: &str, _: i64, _: i64| false;
+    let dev = transcode::Device { video_copy: &["h264"], audio_target: "ac3", audio_ok: &no_audio, force_video_encode: false, force_audio_encode: true, encoders: Encoders::ALL };
+    let planned = |audio: i64| {
+        let spec = TranscodeSpec {
+            caps: &caps,
+            source: TranscodeSource::Library(&film.rating_key),
+            session: "s1",
+            encoder_session: "s1",
+            contract: EncodeContract { remux: false, delivery: TranscodeDelivery::ProgressiveMkv, no_video_copy: false, ceiling: None, audio: AudioEnhancements::NONE },
+            media_index: 0,
+            audio_stream_id: audio,
+            subtitle_stream_id: 0,
+            client_subtitles: false,
+            offset: TranscodeOffset::Fresh,
+        };
+        transcode::plan(films(&c, 1).remove(0), &spec, &dev).unwrap()
+    };
+    assert!(verdict.is_for_audio(planned(stream_id(1)).audio_index), "the track it was read for");
+    assert!(!verdict.is_for_audio(planned(stream_id(2)).audio_index), "the other track");
+}
+
+#[test]
 fn a_playlist_is_made_filled_reordered_renamed_and_deleted() {
     let Some(m) = mock(&[]) else { return };
     let c = signed_in(&m);

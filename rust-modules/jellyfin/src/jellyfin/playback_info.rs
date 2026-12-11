@@ -220,6 +220,22 @@ impl Encoders {
     pub const ALL: Encoders = Encoders { video: true, audio: true };
 }
 
+impl Verdict {
+    /// Was this verdict read for the audio track `audio_index`? Its stream names the track the server
+    /// negotiated it for (the one chosen when playback began), so after an audio switch it says
+    /// nothing about the new one.
+    pub fn is_for_audio(&self, audio_index: Option<i64>) -> bool {
+        let named = self.url.as_deref().and_then(|u| super::paths::query_value(u, "AudioStreamIndex"));
+        named.and_then(|v| v.parse().ok()) == audio_index
+    }
+
+    /// What the server will re-encode, (picture, sound), for a request carrying `audio_index`: the
+    /// picture's verdict holds for every track, the sound's only for the track it was read for.
+    pub fn encodes_for_audio(&self, audio_index: Option<i64>) -> (bool, bool) {
+        (self.video_encode, self.audio_encode && self.is_for_audio(audio_index))
+    }
+}
+
 /// The verdict for the source `media_source_id`, else the first one.
 pub fn verdict(r: &Response, media_source_id: Option<&str>, encoders: Encoders) -> Option<Verdict> {
     let s = media_source_id
@@ -242,6 +258,19 @@ pub fn verdict(r: &Response, media_source_id: Option<&str>, encoders: Encoders) 
 mod tests {
     use super::*;
     use crate::jellyfin::paths::with_param;
+
+    #[test]
+    fn a_verdict_is_for_the_audio_track_its_stream_names() {
+        let verdict = |url: &str| Verdict { direct_play: false, url: Some(url.into()), video_encode: false, audio_encode: true, encoders: Encoders::ALL, reasons: vec![] };
+        let v = verdict("/v/stream.mkv?MediaSourceId=s&AudioStreamIndex=1");
+        assert!(v.is_for_audio(Some(1)));
+        assert!(!v.is_for_audio(Some(2)), "an audio switch");
+        assert!(!v.is_for_audio(None));
+        assert!(!verdict("/v/stream.mkv?MediaSourceId=s").is_for_audio(Some(1)), "a stream that names no track");
+        let both = Verdict { video_encode: true, ..v };
+        assert_eq!(both.encodes_for_audio(Some(1)), (true, true));
+        assert_eq!(both.encodes_for_audio(Some(2)), (true, false), "the picture's verdict outlives an audio switch");
+    }
 
     fn device() -> Device<'static> {
         Device {
