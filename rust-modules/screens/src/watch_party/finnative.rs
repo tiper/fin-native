@@ -1,5 +1,5 @@
 //! FinNative: **Join room** lists the server's SyncPlay groups instead of asking for a code. The page
-//! asks for the list each time it opens (`WatchPartyReq::ListRooms`) and draws what the view
+//! asks for the list each time it opens (`WatchPartyReq::SearchAgain`) and draws what the view
 //! publishes (`PartyView::rooms`: the last list stands until the new answer lands); OK on a room asks
 //! to join it by its id, the page says *Joining…* or the refusal under the list, and goes back to
 //! Watch Party once the room is joined, as the code page does.
@@ -8,18 +8,12 @@ use std::borrow::Cow;
 
 use plx_appkit::watch_party::finnative::{Room, Rooms};
 use plx_appkit::watch_party::{Asked, Failure, PartyView, Phase, WatchPartyReq};
-use plx_machine::machine::{
-    Canon, Cx, Effects, EntryId, FocusKey, Fx, GroupId, Handled, LogicalState, Machine, NavOp,
-};
+use plx_machine::machine::{Canon, Cx, Effects, EntryId, Fx, GroupId, Handled, LogicalState, Machine, NavOp};
 use plx_os::i18n::msg;
-use plx_ui::a11y::{A11y, A11yPath};
 use plx_ui::form::{Activation, Form, FormId, FormSection, FormTable, RowKey, RowKind};
 use plx_ui::frame::Budget;
 use plx_ui::route_screen::RouteLayout;
-use plx_ui::screen::{
-    At, Dir, DrawFrame, FocusSource, Focusable, GroupSpec, HitSource, Part, Placed, RenderStrategy, Screen, ScreenEvent,
-    Step,
-};
+use plx_ui::screen::{DrawFrame, FocusSource, HitSource, Part, RenderStrategy, Screen, ScreenEvent};
 use plx_ui::table::Row;
 use plx_ui::table_screen::{Header, TableScreen};
 use plx_ui::Rect;
@@ -76,46 +70,46 @@ pub(crate) fn rooms_form(rooms: &Rooms, said: Option<&str>) -> Form<RoomRow, Str
     Form::new().section(section)
 }
 
-#[derive(Default)]
-struct RoomsState {
-    sel: u32,
-    rooms: u32,
-    joining: bool,
-}
-
-impl LogicalState for RoomsState {
-    fn write(&self, w: &mut Canon) {
-        w.u32(self.sel).u32(self.rooms).bool(self.joining);
-    }
-    fn probe(&self, out: &mut String) {
-        out.push_str(&format!("watch-party-rooms sel={} rooms={} joining={}", self.sel, self.rooms, self.joining));
-    }
-}
-
 pub struct RoomsPage {
     entry: EntryId,
     form: FormTable<RoomRow, String, SettingsPage>,
     asked: bool,
-    rooms: Rooms,
-    said: Option<&'static str>,
+    /// The list and the note the form was last built from.
+    drawn: (Rooms, Option<&'static str>),
     sent: bool,
     shown: Option<Failure>,
+    joining: bool,
     left: bool,
-    state: RoomsState,
+    sel: u32,
+}
+
+impl LogicalState for RoomsPage {
+    fn write(&self, w: &mut Canon) {
+        w.u32(self.sel).u32(self.rooms()).bool(self.joining);
+    }
+    fn probe(&self, out: &mut String) {
+        out.push_str(&format!("watch-party-rooms sel={} rooms={} joining={}", self.sel, self.rooms(), self.joining));
+    }
 }
 
 impl RoomsPage {
     pub fn new(entry: EntryId) -> Self {
-        let rooms = Rooms::Loading;
         let mut form = FormTable::page(BAND);
-        form.set(rooms_form(&rooms, None), None);
+        form.set(rooms_form(&Rooms::Loading, None), None);
         form.table.list_focused = true;
-        Self { entry, form, asked: false, rooms, said: None, sent: false, shown: None, left: false, state: RoomsState::default() }
+        Self { entry, form, asked: false, drawn: (Rooms::Loading, None), sent: false, shown: None, joining: false, left: false, sel: 0 }
     }
 
     fn view(&self) -> TableScreen<'_> {
         let header = Header::new(RouteLayout::screen(), Some(msg::watch_party_title()), msg::watch_party_join_title(), msg::watch_party_join_copy());
         TableScreen::new(header, &self.form.table, GroupId(0), self.entry).keyed(&self.form)
+    }
+
+    fn rooms(&self) -> u32 {
+        match &self.drawn.0 {
+            Rooms::Ready(listed) => listed.len() as u32,
+            Rooms::Loading | Rooms::Failed => 0,
+        }
     }
 
     /// Goes back once the room is joined, and keeps what the page says in step with the join.
@@ -133,34 +127,29 @@ impl RoomsPage {
             self.sent = false;
         }
         self.shown = failure;
-        self.state.joining = self.sent && view.phase == Phase::Connecting;
+        self.joining = self.sent && view.phase == Phase::Connecting;
     }
 
     fn message(&self) -> Option<&'static str> {
-        if self.state.joining {
+        if self.joining {
             return Some(msg::watch_party_joining());
         }
         self.shown.map(|failure| super::join_refusal(failure.refusal))
     }
 
     fn refresh(&mut self, rooms: &Rooms, said: Option<&'static str>) -> bool {
-        if *rooms == self.rooms && said == self.said {
+        if (rooms, said) == (&self.drawn.0, self.drawn.1) {
             return false;
         }
         let held = self.form.selected_id().copied();
         self.form.set(rooms_form(rooms, said), held.as_ref());
-        self.state.rooms = match rooms {
-            Rooms::Ready(listed) => listed.len() as u32,
-            Rooms::Loading | Rooms::Failed => 0,
-        };
-        self.rooms = rooms.clone();
-        self.said = said;
+        self.drawn = (rooms.clone(), said);
         true
     }
 
     fn join(&mut self, key: u32, fx: &mut Effects<'_, InnerHost>) {
         let Some(index) = self.form.index_of_key(RowKey(key)) else { return };
-        if let Some(Activation::Action(group)) = self.form.activate(index).filter(|_| !self.state.joining) {
+        if let Some(Activation::Action(group)) = self.form.activate(index).filter(|_| !self.joining) {
             self.sent = true;
             self.shown = None;
             fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Join { code: group })));
@@ -174,7 +163,7 @@ impl Machine<InnerHost> for RoomsPage {
         match ev {
             ScreenEvent::Enter(_) if !self.asked => {
                 self.asked = true;
-                fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::ListRooms)));
+                fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::SearchAgain)));
                 Handled::No
             }
             ScreenEvent::Tick(t) => {
@@ -188,7 +177,7 @@ impl Machine<InnerHost> for RoomsPage {
             }
             ScreenEvent::FocusMoved { to, .. } => {
                 form_focus(&mut self.form, to.elem);
-                self.state.sel = self.form.selected_key().map_or(0, |key| key.0);
+                self.sel = self.form.selected_key().map_or(0, |key| key.0);
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => {
@@ -200,42 +189,14 @@ impl Machine<InnerHost> for RoomsPage {
     }
 }
 
-impl Focusable<InnerHost> for RoomsPage {
-    fn groups(&self, cx: &Cx<'_, InnerHost>, out: &mut Vec<GroupSpec>) {
-        Focusable::<InnerHost>::groups(&self.view(), cx, out)
-    }
-    fn group_of(&self, key: &u32, cx: &Cx<'_, InnerHost>) -> Option<GroupId> {
-        Focusable::<InnerHost>::group_of(&self.view(), key, cx)
-    }
-    fn neighbour(&self, key: FocusKey<u32>, dir: Dir, cx: &Cx<'_, InnerHost>) -> Step<u32> {
-        Focusable::<InnerHost>::neighbour(&self.view(), key, dir, cx)
-    }
-    fn place(&self, key: &u32, cx: &Cx<'_, InnerHost>, at: At) -> Option<Placed> {
-        Focusable::<InnerHost>::place(&self.view(), key, cx, at)
-    }
-    fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, InnerHost>) -> FocusKey<u32> {
-        Focusable::<InnerHost>::reconcile(&self.view(), want, cx)
-    }
-    fn seat(&self, g: GroupId, from: Placed, cx: &Cx<'_, InnerHost>) -> FocusKey<u32> {
-        Focusable::<InnerHost>::seat(&self.view(), g, from, cx)
-    }
-    fn a11y(&self, key: &u32, cx: &Cx<'_, InnerHost>) -> Option<A11y<'_>> {
-        Focusable::<InnerHost>::a11y(&self.view(), key, cx).map(A11y::into_owned)
-    }
-    fn a11y_elems(&self, g: GroupId, cx: &Cx<'_, InnerHost>, out: &mut Vec<u32>) {
-        Focusable::<InnerHost>::a11y_elems(&self.view(), g, cx, out)
-    }
-    fn a11y_find(&self, path: &A11yPath, cx: &Cx<'_, InnerHost>) -> Option<u32> {
-        Focusable::<InnerHost>::a11y_find(&self.view(), path, cx)
-    }
-}
+plx_ui::focusable_via_view!(RoomsPage, InnerHost, view);
 
 impl Screen<InnerHost> for RoomsPage {
     fn name(&self) -> &'static str {
         word::WATCH_PARTY_JOIN
     }
     fn state(&self) -> &dyn LogicalState {
-        &self.state
+        self
     }
     fn crumb(&self, _cx: &Cx<'_, InnerHost>) -> Option<Cow<'_, str>> {
         Some(Cow::Borrowed(msg::watch_party_title()))

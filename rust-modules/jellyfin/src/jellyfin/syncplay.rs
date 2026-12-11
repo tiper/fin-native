@@ -49,7 +49,8 @@ pub enum Order {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     pub group: String,
-    pub entry: String,
+    /// The queue entry it is for, when it names one.
+    pub entry: Option<String>,
     pub order: Order,
     pub when_ms: i64,
     pub position_ms: Option<i64>,
@@ -74,15 +75,16 @@ pub struct Entry {
 pub enum Update {
     /// This client is in `Group` now (after `New` or `Join`).
     Joined(Group),
-    /// This client is out of the group.
-    Left,
+    /// This client is out of the group with this id.
+    Left(String),
     UserJoined(String),
     UserLeft(String),
     Queue(Queue),
-    /// A request named a group this client is not in, or one that is gone.
+    /// A request reached the server while this client was in no group.
     NotInGroup,
+    /// A join named a group that does not exist.
     Gone,
-    /// This user may not play what the group plays.
+    /// A join named a group whose queue this user may not play.
     Denied,
 }
 
@@ -112,7 +114,7 @@ fn command(data: &serde_json::Value) -> Option<Command> {
     };
     Some(Command {
         group: data["GroupId"].as_str()?.to_owned(),
-        entry: normalize(data["PlaylistItemId"].as_str().unwrap_or("")),
+        entry: data["PlaylistItemId"].as_str().map(normalize).filter(|entry| !entry.is_empty()),
         order,
         when_ms: iso_to_unix_ms(data["When"].as_str()?)?,
         position_ms: data["PositionTicks"].as_i64().map(|ticks| ticks_to_ms(Some(ticks))),
@@ -124,7 +126,7 @@ fn update(update: &serde_json::Value) -> Option<Update> {
     let name = || data.as_str().map(str::to_owned);
     Some(match update["Type"].as_str()? {
         "GroupJoined" => Update::Joined(group(data)?),
-        "GroupLeft" => Update::Left,
+        "GroupLeft" => Update::Left(update["GroupId"].as_str()?.to_owned()),
         "UserJoined" => Update::UserJoined(name()?),
         "UserLeft" => Update::UserLeft(name()?),
         "PlayQueue" => Update::Queue(queue(data)),
@@ -165,6 +167,7 @@ pub fn hear(heard: Heard) {
     }
     queue.push_back(heard);
     WAITING.store(true, Ordering::Release);
+    plx_machine::present::wake_from_worker();
 }
 
 /// Every message heard since the last call, oldest first. FRAME THREAD; one atomic swap when there

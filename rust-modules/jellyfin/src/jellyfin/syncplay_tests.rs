@@ -14,15 +14,15 @@ fn a_command_reads_its_order_moment_and_position() {
         heard,
         Heard::Command(Command {
             group: "6d1e-g".into(),
-            entry: "abcd".into(),
+            entry: Some("abcd".into()),
             order: Order::Unpause,
             when_ms: iso_to_unix_ms("2026-12-11T09:00:00.250Z").unwrap(),
             position_ms: Some(60_000),
         })
     );
-    let stop = json(r#"{"GroupId":"g","PlaylistItemId":"e","When":"2026-12-11T09:00:00Z","Command":"Stop"}"#);
+    let stop = json(r#"{"GroupId":"g","PlaylistItemId":"","When":"2026-12-11T09:00:00Z","Command":"Stop"}"#);
     let Some(Heard::Command(stop)) = read("SyncPlayCommand", &stop) else { panic!("a stop") };
-    assert_eq!((stop.order, stop.position_ms), (Order::Stop, None));
+    assert_eq!((stop.order, stop.position_ms, stop.entry), (Order::Stop, None, None), "an empty entry names none");
     assert_eq!(read("SyncPlayCommand", &json(r#"{"GroupId":"g","When":"x","Command":"Pause"}"#)), None, "no moment, no command");
     assert_eq!(read("SyncPlayCommand", &json(r#"{"GroupId":"g","When":"2026-12-11T09:00:00Z","Command":"Dance"}"#)), None);
 }
@@ -37,7 +37,7 @@ fn group_updates_read_as_the_changes_they_are() {
         update(r#"{"GroupId":"g1","Type":"GroupJoined","Data":{"GroupId":"g1","GroupName":"Ana","State":"Paused","Participants":["Ana","Ben"],"LastUpdatedAt":"2026-12-11T09:00:00Z"}}"#),
         Update::Joined(Group { id: "g1".into(), name: "Ana".into(), people: vec!["Ana".into(), "Ben".into()] })
     );
-    assert_eq!(update(r#"{"GroupId":"g1","Type":"GroupLeft","Data":"g1"}"#), Update::Left);
+    assert_eq!(update(r#"{"GroupId":"g1","Type":"GroupLeft","Data":"g1"}"#), Update::Left("g1".into()));
     assert_eq!(update(r#"{"GroupId":"g1","Type":"UserLeft","Data":"Ben"}"#), Update::UserLeft("Ben".into()));
     assert_eq!(read("SyncPlayGroupUpdate", &json(r#"{"GroupId":"g1","Type":"StateUpdate","Data":{"State":"Waiting","Reason":"Seek"}}"#)), None);
     assert_eq!(update(r#"{"GroupId":"g1","Type":"GroupDoesNotExist","Data":""}"#), Update::Gone);
@@ -96,8 +96,8 @@ fn answers_read_the_list_and_the_servers_clock() {
 #[test]
 fn heard_messages_wait_for_the_frame_in_order() {
     take();
-    hear(Heard::Update(Update::Left));
+    hear(Heard::Update(Update::Left("g1".into())));
     hear(Heard::Update(Update::NotInGroup));
-    assert_eq!(take(), [Heard::Update(Update::Left), Heard::Update(Update::NotInGroup)]);
+    assert_eq!(take(), [Heard::Update(Update::Left("g1".into())), Heard::Update(Update::NotInGroup)]);
     assert_eq!(take(), []);
 }

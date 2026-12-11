@@ -1,6 +1,6 @@
 # FinNative Privacy Policy
 
-Applies to FinNative builds made from this repository. Last updated 19 October 2026. The same
+Applies to FinNative builds made from this repository. Last updated 11 December 2026. The same
 policy is in the app, under Settings → Legal → Privacy policy.
 
 ## Who is responsible for FinNative data

@@ -127,14 +127,13 @@ pub enum WatchPartyReq {
     SearchAgain,
     AcceptNotice,
     Rejoin { code: String },
-    ListRooms,
 }
 
 impl WatchPartyReq {
     pub fn asked(&self) -> Asked {
         match self {
             WatchPartyReq::Create => Asked::Create,
-            WatchPartyReq::Join { .. } | WatchPartyReq::Rejoin { .. } | WatchPartyReq::ListRooms => Asked::Join,
+            WatchPartyReq::Join { .. } | WatchPartyReq::Rejoin { .. } => Asked::Join,
             WatchPartyReq::Leave => Asked::Leave,
             WatchPartyReq::End => Asked::End,
             WatchPartyReq::EveryoneControls(_) => Asked::Control,

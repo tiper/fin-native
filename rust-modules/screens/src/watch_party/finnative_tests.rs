@@ -10,7 +10,7 @@ fn movie_night() -> Room {
 }
 
 fn two_rooms() -> Rooms {
-    Rooms::Ready(vec![movie_night(), Room { id: "g2".into(), name: "Kids".into(), people: 1 }])
+    Rooms::Ready(vec![movie_night(), Room { id: "g2".into(), name: "Kids".into(), people: 1 }].into())
 }
 
 /// The view outside a room, with the server's rooms read.
@@ -50,7 +50,7 @@ fn tick(page: &mut RoomsPage, view: PartyView) -> Vec<Stamped<InnerHost>> {
 }
 
 fn asks_for_rooms(out: &[Stamped<InnerHost>]) -> usize {
-    out.iter().filter(|stamped| matches!(stamped.fx, Fx::App(AppFx::WatchParty(WatchPartyReq::ListRooms)))).count()
+    out.iter().filter(|stamped| matches!(stamped.fx, Fx::App(AppFx::WatchParty(WatchPartyReq::SearchAgain)))).count()
 }
 
 fn joins(out: &[Stamped<InnerHost>]) -> Vec<String> {
@@ -79,7 +79,7 @@ fn each_room_is_a_row_that_joins_it_by_its_id() {
 
 #[test]
 fn a_list_not_read_yet_failed_or_empty_says_so_on_a_row_that_does_nothing() {
-    for rooms in [Rooms::Loading, Rooms::Failed, Rooms::Ready(Vec::new())] {
+    for rooms in [Rooms::Loading, Rooms::Failed, Rooms::Ready(Vec::new().into())] {
         assert_eq!(rows(rooms_form(&rooms, None)), [(RoomRow::Status, String::new())], "{rooms:?}");
     }
     let mut page = RoomsPage::new(EntryId(0));
@@ -94,7 +94,7 @@ fn the_page_asks_for_the_rooms_once_when_it_opens_and_draws_what_the_view_holds(
     assert_eq!(asks_for_rooms(&step(&mut page, enter(), PartyView::default())), 1);
     assert_eq!(asks_for_rooms(&step(&mut page, enter(), PartyView::default())), 0);
     tick(&mut page, listed());
-    assert_eq!(page.state.rooms, 2);
+    assert_eq!(page.rooms(), 2);
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn a_refused_join_says_why_under_the_list_and_another_room_can_be_chosen() {
     let refused = PartyView { failure: Some(Failure { asked: Asked::Join, refusal: Refusal::NotFound }), ..listed() };
     tick(&mut page, refused.clone());
     assert_eq!(page.message(), Some(msg::watch_party_refused_not_found()));
-    assert_eq!(page.said, Some(msg::watch_party_refused_not_found()), "the note is on the page");
+    assert_eq!(page.drawn.1, Some(msg::watch_party_refused_not_found()), "the note is on the page");
     let out = step(&mut page, ScreenEvent::Activate(RoomRow::Room(1).key().0), refused);
     assert_eq!(joins(&out), ["g2"]);
 }
@@ -134,7 +134,7 @@ fn every_row_fits_its_column_in_every_language() {
     let mut out = Vec::new();
     for language in SHIPPED {
         let _guard = language_on_this_thread_for_test(language);
-        let listings = [Rooms::Loading, Rooms::Failed, Rooms::Ready(Vec::new()), Rooms::Ready(vec![crowded.clone()])];
+        let listings = [Rooms::Loading, Rooms::Failed, Rooms::Ready(Vec::new().into()), Rooms::Ready(vec![crowded.clone()].into())];
         let said = [None, Some(msg::watch_party_joining()), Some(msg::watch_party_refused_not_found()), Some(msg::watch_party_refused_unreachable())];
         for (listing, said) in listings.iter().zip(said) {
             let mut form = FormTable::page(BAND);
