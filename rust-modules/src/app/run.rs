@@ -11221,7 +11221,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
     /// Deliver the end of the stream to a rig's session, once its engine has stopped changing under
     /// the test. The rig's media URL answers with JSON, so every rig engine's source open fails and
     /// the pump flies a recovery (`land_recovery_flight`: a worker round trip to the fixture, then
-    /// `reload_transcode`, which resets the session: it steps `ReadoutEvent::SessionReset`, which
+    /// the reload of the landed route (`reload_at` for a direct play, `reload_transcode` for a server
+    /// session), whose teardown resets the session: it steps `ReadoutEvent::SessionReset`, which
     /// clears the readout's `ended` and puts its state back to `Idle`) before the engine settles on
     /// `Error`. That landing is a worker's, so the frame it lands in is timing: an end delivered
     /// while the flight is still out is cleared by the reload in the very frame that would have
