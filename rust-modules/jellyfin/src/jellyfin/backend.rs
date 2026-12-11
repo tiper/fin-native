@@ -489,6 +489,12 @@ fn this_device(caps: &plx_os::devcaps::Caps) -> playback_info::Device<'_> {
         rows: vec![("vp9", caps.vp9_row.0, caps.vp9_row.1), ("av1", caps.av1_row.0, caps.av1_row.1)],
         vp9_bit_depth: caps.vp9_bit_depth,
         audio: &caps.audio,
+        audio_channels: caps.audio_channels.iter()
+            // Jellyfin names PCM by sample layout (`pcm_s16le`), never the table's `pcm`: a bound on
+            // that name matches no track.
+            .filter(|(codec, _)| caps.audio_has(codec) && *codec != "pcm")
+            .map(|(codec, &limit)| (codec.as_str(), plx_os::devcaps::profile_audio_channels(codec, limit)))
+            .collect(),
         converted_audio: if plx_os::devcaps::tv_audio_conversion() { playback_info::converted_audio() } else { "" },
         audio_target: audio_encode_target(caps),
     }
@@ -1213,6 +1219,18 @@ impl Backend for Shared {
 mod tests {
     use super::*;
     use crate::jellyfin::client::deck_of;
+
+    /// The profile states the table's own ceilings for the codecs the set decodes, except a DTS row that holds the core: the app is
+    /// fed the core of any DTS-HD, so the server may send every DTS width (#1537).
+    #[test]
+    fn the_profile_bounds_follow_the_table_and_widen_dts_to_its_core() {
+        let caps = plx_os::devcaps::Caps {
+            audio: "ac3,dts,opus,pcm".into(),
+            audio_channels: [("dts".into(), 6), ("flac".into(), 2), ("opus".into(), 2), ("pcm".into(), 2)].into(),
+            ..plx_os::devcaps::Caps::assumed()
+        };
+        assert_eq!(this_device(&caps).audio_channels, [("dts", 8), ("opus", 2)], "flac is not decoded, and Jellyfin has no `pcm`: no bound");
+    }
 
     /// Skip markers are not behind a subscription here: Plex asks plex.tv, Jellyfin grants both.
     #[test]
