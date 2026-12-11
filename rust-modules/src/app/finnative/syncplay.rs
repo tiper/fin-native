@@ -261,6 +261,11 @@ impl SyncPlay {
         self.stalled_ms = None;
         self.ignoring = None;
         self.launching = Launching::Idle;
+        self.detach();
+    }
+
+    /// Let go of the player, if one was attached; the tracker's command for it ends with it.
+    fn detach(&mut self) {
         if self.attached.take().is_some() {
             self.tracker.step(TrackerEvent::Detached, &mut Vec::new());
         }
@@ -420,7 +425,6 @@ impl SyncPlay {
                 }
                 self.part();
             }
-            Update::State(_) => {}
             Update::Denied => plx_base::eventlog::log("syncplay: this user may not play the group's item"),
         }
     }
@@ -548,11 +552,7 @@ impl SyncPlay {
                 self.launching = Launching::Idle;
             }
             Some(_) => {}
-            None => {
-                if self.attached.take().is_some() {
-                    self.tracker.step(TrackerEvent::Detached, &mut Vec::new());
-                }
-            }
+            None => self.detach(),
         }
         if matches!(self.launching, Launching::Opened { since_ms, .. } if self.now_ms - since_ms >= LAUNCH_MS) {
             plx_base::eventlog::log("syncplay: the launch never showed the item");

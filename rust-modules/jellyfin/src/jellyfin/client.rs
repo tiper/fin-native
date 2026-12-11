@@ -423,17 +423,12 @@ impl JfClient {
         self.session.as_ref().map_or("", |s| s.user_id.as_str())
     }
 
-    fn send(&self, verb: Verb, path: &str, body: Option<&str>) -> Option<Answer> {
+    pub(crate) fn send(&self, verb: Verb, path: &str, body: Option<&str>) -> Option<Answer> {
         let mut headers = self.headers();
         if body.is_some() {
             headers.push("Content-Type: application/json".to_string());
         }
         self.transport.send(&format!("{}{path}", self.base), verb, &headers, body.map(str::as_bytes))
-    }
-
-    /// One request the crate's own modules build (SyncPlay's): `path` under the base, signed in.
-    pub(crate) fn request(&self, verb: Verb, path: &str, body: Option<&str>) -> Option<Answer> {
-        self.send(verb, path, body)
     }
 
     /// [`Self::send`] for a file the server may build first ([`Transport::send_file`]).

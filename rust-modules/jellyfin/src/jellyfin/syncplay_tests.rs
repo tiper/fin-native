@@ -35,11 +35,11 @@ fn group_updates_read_as_the_changes_they_are() {
     };
     assert_eq!(
         update(r#"{"GroupId":"g1","Type":"GroupJoined","Data":{"GroupId":"g1","GroupName":"Ana","State":"Paused","Participants":["Ana","Ben"],"LastUpdatedAt":"2026-12-11T09:00:00Z"}}"#),
-        Update::Joined(Group { id: "g1".into(), name: "Ana".into(), state: State::Paused, people: vec!["Ana".into(), "Ben".into()] })
+        Update::Joined(Group { id: "g1".into(), name: "Ana".into(), people: vec!["Ana".into(), "Ben".into()] })
     );
     assert_eq!(update(r#"{"GroupId":"g1","Type":"GroupLeft","Data":"g1"}"#), Update::Left);
     assert_eq!(update(r#"{"GroupId":"g1","Type":"UserLeft","Data":"Ben"}"#), Update::UserLeft("Ben".into()));
-    assert_eq!(update(r#"{"GroupId":"g1","Type":"StateUpdate","Data":{"State":"Waiting","Reason":"Seek"}}"#), Update::State(State::Waiting));
+    assert_eq!(read("SyncPlayGroupUpdate", &json(r#"{"GroupId":"g1","Type":"StateUpdate","Data":{"State":"Waiting","Reason":"Seek"}}"#)), None);
     assert_eq!(update(r#"{"GroupId":"g1","Type":"GroupDoesNotExist","Data":""}"#), Update::Gone);
     assert_eq!(update(r#"{"GroupId":"g1","Type":"NotInGroup","Data":""}"#), Update::NotInGroup);
     assert_eq!(update(r#"{"GroupId":"g1","Type":"LibraryAccessDenied","Data":""}"#), Update::Denied);
@@ -53,7 +53,7 @@ fn a_play_queue_names_the_entry_everyone_plays_and_where() {
         "PlayingItemIndex":1,"StartPositionTicks":12340000,"IsPlaying":true,"ShuffleMode":"Sorted","RepeatMode":"RepeatNone"}}"#;
     let Some(Heard::Update(Update::Queue(queue))) = read("SyncPlayGroupUpdate", &json(text)) else { panic!("a queue") };
     assert_eq!(queue.playing, Some(Entry { item: "22222222000000000000000000000000".into(), entry: "e2".into() }));
-    assert_eq!((queue.start_ms, queue.resumes), (1234, true));
+    assert_eq!(queue.start_ms, 1234);
     let empty = r#"{"GroupId":"g1","Type":"PlayQueue","Data":{"Playlist":[],"PlayingItemIndex":-1,"StartPositionTicks":0,"IsPlaying":false}}"#;
     let Some(Heard::Update(Update::Queue(queue))) = read("SyncPlayGroupUpdate", &json(empty)) else { panic!("a queue") };
     assert_eq!(queue.playing, None);

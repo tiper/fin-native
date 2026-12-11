@@ -6,7 +6,7 @@
 //!
 //! * `SyncPlayCommand` orders a member's player: unpause at a moment, pause, seek, stop. A moment
 //!   is the server's UTC clock, which a member keeps in step with `GET /GetUtcTime`.
-//! * `SyncPlayGroupUpdate` says what changed in the group: who joined or left, its state, and its
+//! * `SyncPlayGroupUpdate` says what changed in the group: who joined or left, and its
 //!   play queue (the item everyone plays and where it starts).
 //!
 //! The socket thread parses each message ([`read`]) and queues it ([`hear`]); the frame takes them
@@ -31,19 +31,8 @@ static WAITING: AtomicBool = AtomicBool::new(false);
 pub struct Group {
     pub id: String,
     pub name: String,
-    pub state: State,
     /// The members' user names.
     pub people: Vec<String>,
-}
-
-/// What a group is doing (`GroupStateType`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum State {
-    Idle,
-    /// Waiting for every member to be ready (after a new item, a seek, or a member buffering).
-    Waiting,
-    Paused,
-    Playing,
 }
 
 /// A command's order (`SendCommandType`).
@@ -71,8 +60,6 @@ pub struct Command {
 pub struct Queue {
     pub playing: Option<Entry>,
     pub start_ms: i64,
-    /// Whether the group plays once everyone is ready.
-    pub resumes: bool,
 }
 
 /// One entry of the queue: the item (a rating key) and the entry's own id, new for every queueing.
@@ -91,7 +78,6 @@ pub enum Update {
     Left,
     UserJoined(String),
     UserLeft(String),
-    State(State),
     Queue(Queue),
     /// A request named a group this client is not in, or one that is gone.
     NotInGroup,
@@ -141,21 +127,10 @@ fn update(update: &serde_json::Value) -> Option<Update> {
         "GroupLeft" => Update::Left,
         "UserJoined" => Update::UserJoined(name()?),
         "UserLeft" => Update::UserLeft(name()?),
-        "StateUpdate" => Update::State(state(data["State"].as_str()?)?),
         "PlayQueue" => Update::Queue(queue(data)),
         "NotInGroup" => Update::NotInGroup,
         "GroupDoesNotExist" => Update::Gone,
         "LibraryAccessDenied" => Update::Denied,
-        _ => return None,
-    })
-}
-
-fn state(name: &str) -> Option<State> {
-    Some(match name {
-        "Idle" => State::Idle,
-        "Waiting" => State::Waiting,
-        "Paused" => State::Paused,
-        "Playing" => State::Playing,
         _ => return None,
     })
 }
@@ -165,7 +140,6 @@ fn group(data: &serde_json::Value) -> Option<Group> {
     Some(Group {
         id: data["GroupId"].as_str()?.to_owned(),
         name: data["GroupName"].as_str().unwrap_or("").to_owned(),
-        state: data["State"].as_str().and_then(state).unwrap_or(State::Idle),
         people: data["Participants"]
             .as_array()
             .map(|names| names.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect())
@@ -180,11 +154,7 @@ fn queue(data: &serde_json::Value) -> Queue {
         let id = normalize(entry["PlaylistItemId"].as_str()?);
         (!item.is_empty()).then_some(Entry { item, entry: id })
     });
-    Queue {
-        playing,
-        start_ms: ticks_to_ms(data["StartPositionTicks"].as_i64()),
-        resumes: data["IsPlaying"].as_bool().unwrap_or(false),
-    }
+    Queue { playing, start_ms: ticks_to_ms(data["StartPositionTicks"].as_i64()) }
 }
 
 /// Queue a message for the frame. SOCKET THREAD.
@@ -302,7 +272,7 @@ pub enum Answer {
 
 /// The answer `status` and `body` make to `request`.
 pub fn answer(request: &Request, status: Option<u16>, body: &[u8]) -> Answer {
-    let ok = status.is_some_and(|s| (200..300).contains(&s));
+    let ok = took(status);
     let json = || serde_json::from_slice::<serde_json::Value>(body).ok().filter(|_| ok);
     match request {
         Request::List => Answer::Groups(json().and_then(|v| v.as_array().map(|groups| groups.iter().filter_map(group).collect()))),
@@ -320,11 +290,15 @@ impl Answer {
     /// Whether the server took the request.
     pub fn took(&self) -> bool {
         match self {
-            Answer::Done(status) => status.is_some_and(|s| (200..300).contains(&s)),
+            Answer::Done(status) => took(*status),
             Answer::Groups(groups) => groups.is_some(),
             Answer::Time(time) => time.is_some(),
         }
     }
+}
+
+fn took(status: Option<u16>) -> bool {
+    status.is_some_and(|s| (200..300).contains(&s))
 }
 
 /// Run `request` against the signed-in server. Blocks: call it on a worker.
@@ -338,7 +312,7 @@ pub fn send(request: &Request) -> Answer {
 /// Run `request` through `client`. Blocks.
 pub(crate) fn send_by(client: &super::client::JfClient, request: &Request) -> Answer {
     let (verb, path) = request.verb_path();
-    let reply = client.request(verb, &path, request.body().as_deref());
+    let reply = client.send(verb, &path, request.body().as_deref());
     answer(request, reply.as_ref().map(|r| r.status), reply.as_ref().map_or(&[], |r| &r.body))
 }
 

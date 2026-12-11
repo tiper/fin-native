@@ -2,7 +2,7 @@ use super::*;
 use crate::app::watch_party_player::Observed;
 use crate::app::watch_party_tracker::{Expect, Progress};
 use plx_appkit::watch_party::finnative::{Room, Rooms};
-use plx_jellyfin::jellyfin::syncplay::{Command, Group, Order, Queue, State};
+use plx_jellyfin::jellyfin::syncplay::{Command, Group, Order, Queue};
 use plx_owp::party::{HostError, Reads};
 
 const SERVER_AHEAD_MS: i64 = 5_000_000;
@@ -79,7 +79,7 @@ fn hear(sp: &mut SyncPlay, update: Update) {
 }
 
 fn group() -> Group {
-    Group { id: "g1".into(), name: "Ana".into(), state: State::Idle, people: vec!["Ana".into(), "Ben".into()] }
+    Group { id: "g1".into(), name: "Ana".into(), people: vec!["Ana".into(), "Ben".into()] }
 }
 
 /// Ana in group g1 at `tick`, the server's clock read once (it runs [`SERVER_AHEAD_MS`] ahead).
@@ -101,7 +101,7 @@ fn answer_time(sp: &mut SyncPlay, tick: u32, player: &mut FakePlayer) {
 
 fn queue(sp: &mut SyncPlay, item: &str, entry: &str, start_ms: i64) {
     let playing = Some(Entry { item: item.into(), entry: entry.into() });
-    hear(sp, Update::Queue(Queue { playing, start_ms, resumes: true }));
+    hear(sp, Update::Queue(Queue { playing, start_ms }));
 }
 
 fn described(sp: &mut SyncPlay, item: &str) {
