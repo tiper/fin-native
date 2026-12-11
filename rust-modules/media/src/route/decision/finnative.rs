@@ -146,14 +146,21 @@ pub(super) fn embedded_in_stream(ps: &PlaybackSession) -> bool {
 /// Ask the demuxer for the track the remux carries: its only subtitle, which is its track 0 whatever
 /// the track's place in the file. Run wherever the selection lands (a plan, a pick).
 pub(super) fn request_carried_track(ps: &PlaybackSession) {
-    if ps.cur_sub_sid != 0
+    if let Some(track) = carried_track(ps, carries_pick(ps.cur_sub_sidecar)) {
+        crate::player::request_subtitle(track);
+    }
+}
+
+/// The demuxer track the live remux carries the selected subtitle as, if it does (`carries_pick`
+/// is [`carries_pick`] for the selection, passed in so the rule is decidable from values alone).
+fn carried_track(ps: &PlaybackSession, carries_pick: bool) -> Option<i32> {
+    (ps.cur_sub_sid != 0
         && ps.cur_sub_client_drawable
         && ps.cur_sub_ordinal >= 0
         && is_transcoding(ps)
-        && carries(ps, ps.cur_sub_sidecar)
-    {
-        crate::player::request_subtitle(0);
-    }
+        && carries_pick
+        && !side_reader_admitted(ps))
+    .then_some(0)
 }
 
 // ---- Why the side reader is not reading -------------------------------------------------------
@@ -214,6 +221,28 @@ pub(super) fn side_reader_refusal(ps: &PlaybackSession) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A live conversion carries the selected embedded track as its only subtitle, track 0, whatever
+    /// the track's place in the file: a pick, a landing and a route change (an audio switch out of
+    /// direct play) all ask for it through `request_carried_track`.
+    #[test]
+    fn a_conversion_carries_the_selected_track_as_track_zero() {
+        let mut ps = PlaybackSession::IDLE;
+        ps.cur_sub_sid = 7;
+        ps.cur_sub_client_drawable = true;
+        ps.cur_sub_ordinal = 22;
+        ps.tsession = "encoder".into();
+        assert_eq!(carried_track(&ps, true), Some(0));
+        assert_eq!(carried_track(&ps, false), None, "a server that cannot carry it");
+        ps.tsession.clear();
+        assert_eq!(carried_track(&ps, true), None, "direct play reads the file's own track");
+        ps.tsession = "encoder".into();
+        ps.cur_sub_ordinal = -1;
+        assert_eq!(carried_track(&ps, true), None, "a sidecar is drawn from its file");
+        ps.cur_sub_ordinal = 22;
+        ps.cur_sub_sid = 0;
+        assert_eq!(carried_track(&ps, true), None, "nothing selected");
+    }
     use std::sync::Arc;
     use super::super::test_support::{apply_plan, fresh_registry, HD};
 

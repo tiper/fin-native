@@ -6584,6 +6584,7 @@ pub(super) fn install_auto_hls_outcome(
         let mut projection = route_projection(ps);
         installed.apply_to_projection(&mut projection);
         install_route_projection(ps, &projection);
+        finnative::request_carried_track(ps);
     }
     // The route now plays the HLS recipe, not the Original's: a later reload, and a failed
     // Original trial's rollback, must name the recipe the viewer is actually watching.
@@ -14352,6 +14353,8 @@ pub(super) fn install_retranscode_outcome(ps: &mut PlaybackSession, applied: &Ap
     let mut projection = route_projection(ps);
     apply_retranscode_outcome_to_projection(&mut projection, applied);
     install_route_projection(ps, &projection);
+    // An audio switch out of direct play lands a remux that carries the drawn track as track 0.
+    finnative::request_carried_track(ps);
     let s = &*ps;
     // Logged HERE, where the outcome actually becomes the session's, and not in the worker: a
     // landing that goes stale before the drain must not print "enhancement: applied" for a route
