@@ -109,12 +109,61 @@ pub(super) fn seek_offset(target_ns: i64, keeps_file_time: bool) -> plx_plex::pl
     }
 }
 
+// ---- A subtitle the conversion carries ------------------------------------------------------------
+//
+// A server that can (`plx_plex::plex::conversion_carries_subtitles`) muxes the picture or ASS track
+// the app draws into the remux itself, so where the side reader is not admitted the track is drawn
+// from the stream's own subtitle packets instead of the server burning it in. The stream holds that
+// one track, so it is the demuxer's track 0.
+
+/// Can the conversion carry this pick: a track of the file (not a sidecar) with a server that can?
+pub(super) fn carries_pick(sidecar: bool) -> bool {
+    !sidecar && plx_plex::plex::conversion_carries_subtitles()
+}
+
+/// Does the conversion carry a pick the side reader is not admitted to draw? An admitted reader
+/// keeps the track it always drew.
+fn carries(ps: &PlaybackSession, sidecar: bool) -> bool {
+    carries_pick(sidecar) && !side_reader_admitted(ps)
+}
+
+/// Does a pick of `stream_id` rebuild the remux to carry it? Not for the track the stream already
+/// carries.
+pub(super) fn embeds_pick(ps: &PlaybackSession, stream_id: i64, sidecar: bool) -> bool {
+    stream_id != ps.cur_sub_sid && carries(ps, sidecar)
+}
+
+/// Does the live remux carry the selected track, which the app reads from the stream?
+pub(super) fn embedded_in_stream(ps: &PlaybackSession) -> bool {
+    ps.cur_sub_sid != 0
+        && ps.cur_sub_client_drawable
+        && ps.cur_sub_ordinal >= 0
+        && is_transcoding(ps)
+        && live_family(ps) == RouteFamily::Remux
+        && carries(ps, ps.cur_sub_sidecar)
+}
+
+/// Ask the demuxer for the track the remux carries: its only subtitle, which is its track 0 whatever
+/// the track's place in the file. Run wherever the selection lands (a plan, a pick).
+pub(super) fn request_carried_track(ps: &PlaybackSession) {
+    if ps.cur_sub_sid != 0
+        && ps.cur_sub_client_drawable
+        && ps.cur_sub_ordinal >= 0
+        && is_transcoding(ps)
+        && carries(ps, ps.cur_sub_sidecar)
+    {
+        crate::player::request_subtitle(0);
+    }
+}
+
 // ---- Why the side reader is not reading -------------------------------------------------------
 
 /// Say why the side reader does not read the selected embedded subtitle over this remux, if it
 /// does not ([`side_reader_refusal`]).
 pub(super) fn log_side_reader_refusal(ps: &PlaybackSession) {
-    if let Some(why) = side_reader_refusal(ps) {
+    if embedded_in_stream(ps) {
+        crate::player::log("subside: not needed (the remux carries the track)");
+    } else if let Some(why) = side_reader_refusal(ps) {
         crate::player::log(&format!("subside: reader not admitted ({why})"));
     }
 }

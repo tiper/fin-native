@@ -58,6 +58,10 @@ pub struct Device<'a> {
     pub vp9_bit_depth: u32,
     /// Audio codecs the device decodes, comma-separated.
     pub audio: &'a str,
+    /// The widest layout the device takes of each audio codec it decodes, in the server's names
+    /// (`Caps::audio_channels`, held to the codecs in [`Device::audio`]); a codec with no entry has
+    /// no bound.
+    pub audio_channels: Vec<(&'a str, u32)>,
     /// Audio codecs the app converts to AC3 itself ("Convert audio: on the TV"), in the server's
     /// names, or empty while that is off. Offered for direct play only: the server never has to
     /// encode to them.
@@ -66,11 +70,23 @@ pub struct Device<'a> {
     pub audio_target: &'a str,
 }
 
-/// What "Convert audio: on the TV" converts (`devcaps::TV_CONVERTED_AUDIO_CODECS`), as Jellyfin
-/// names it: it spells PCM by sample layout, and its direct-play match is by exact name. DTS is
-/// left out: the set's own list already offers it, and the app converts a DTS track only after the
-/// set refuses it, which this profile cannot express.
-pub const CONVERTED_AUDIO: &str = "truehd,flac,alac,opus,vorbis,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_bluray,pcm_dvd";
+/// Jellyfin's spellings of the PCM the app converts: it names PCM by sample layout, and its
+/// direct-play match is by exact name.
+const PCM_LAYOUTS: &str = "pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_bluray,pcm_dvd";
+
+/// What "Convert audio: on the TV" converts, as Jellyfin names it: exactly
+/// `devcaps::TV_CONVERTED_AUDIO_CODECS`, with `pcm` spelled out ([`PCM_LAYOUTS`]), so a codec the
+/// app learns to convert reaches the server's profile without a second edit.
+pub fn converted_audio() -> &'static str {
+    static LIST: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        plx_os::devcaps::TV_CONVERTED_AUDIO_CODECS
+            .split(',')
+            .map(|c| if c == "pcm" { PCM_LAYOUTS } else { c })
+            .collect::<Vec<_>>()
+            .join(",")
+    });
+    &LIST
+}
 
 /// The audio codecs a server may be asked to encode to.
 const TRANSCODE_AUDIO: [&str; 4] = ["aac", "ac3", "eac3", "dts"];
@@ -86,7 +102,7 @@ pub fn device_profile(d: &Device<'_>) -> Value {
         .collect();
     // What the TV decodes, then what the app converts for it, each codec once.
     let mut direct_audio = d.audio.to_string();
-    for codec in d.converted_audio.split(',').filter(|c| !c.is_empty() && !d.audio.split(',').any(|a| a == *c)) {
+    for codec in d.converted_audio.split(',').filter(|c| !c.is_empty() && !lists(d.audio, c)) {
         direct_audio.push(',');
         direct_audio.push_str(codec);
     }
@@ -115,9 +131,15 @@ pub fn device_profile(d: &Device<'_>) -> Value {
     })
 }
 
+/// Is `codec` in the comma-separated `list`?
+fn lists(list: &str, codec: &str) -> bool {
+    list.split(',').any(|c| c == codec)
+}
+
 /// The frame bound for every codec, then a codec-scoped profile for each listed codec whose row is
-/// strictly tighter (never roomier than the shared bound), and VP9's bit depth where it is below
-/// 10, the depth the shared profile otherwise leaves open.
+/// strictly tighter (never roomier than the shared bound), VP9's bit depth where it is below
+/// 10, the depth the shared profile otherwise leaves open, and the channel ceiling of each audio
+/// codec the TV takes itself.
 fn codec_profiles(d: &Device<'_>) -> Vec<Value> {
     let le = |property: &str, value: u32| {
         json!({"Condition": "LessThanEqual", "Property": property, "Value": value.to_string(), "IsRequired": false})
@@ -140,6 +162,12 @@ fn codec_profiles(d: &Device<'_>) -> Vec<Value> {
         }
         if !conditions.is_empty() {
             out.push(json!({"Type": "Video", "Codec": codec, "Conditions": conditions}));
+        }
+    }
+    // A codec the app converts is offered at any width: the app, not the TV, decodes it.
+    for &(codec, channels) in &d.audio_channels {
+        if channels > 0 && !lists(d.converted_audio, codec) {
+            out.push(json!({"Type": "VideoAudio", "Codec": codec, "Conditions": [le("AudioChannels", channels)]}));
         }
     }
     out
@@ -208,6 +236,22 @@ impl Encoders {
     pub const ALL: Encoders = Encoders { video: true, audio: true };
 }
 
+impl Verdict {
+    /// Was this verdict read for the audio track `audio_index`? Its stream names the track the server
+    /// negotiated it for (the one chosen when playback began), so after an audio switch it says
+    /// nothing about the new one.
+    pub fn is_for_audio(&self, audio_index: Option<i64>) -> bool {
+        let named = self.url.as_deref().and_then(|u| super::paths::query_value(u, "AudioStreamIndex"));
+        named.and_then(|v| v.parse().ok()) == audio_index
+    }
+
+    /// What the server will re-encode, (picture, sound), for a request carrying `audio_index`: the
+    /// picture's verdict holds for every track, the sound's only for the track it was read for.
+    pub fn encodes_for_audio(&self, audio_index: Option<i64>) -> (bool, bool) {
+        (self.video_encode, self.audio_encode && self.is_for_audio(audio_index))
+    }
+}
+
 /// The verdict for the source `media_source_id`, else the first one.
 pub fn verdict(r: &Response, media_source_id: Option<&str>, encoders: Encoders) -> Option<Verdict> {
     let s = media_source_id
@@ -231,6 +275,19 @@ mod tests {
     use super::*;
     use crate::jellyfin::paths::with_param;
 
+    #[test]
+    fn a_verdict_is_for_the_audio_track_its_stream_names() {
+        let verdict = |url: &str| Verdict { direct_play: false, url: Some(url.into()), video_encode: false, audio_encode: true, encoders: Encoders::ALL, reasons: vec![] };
+        let v = verdict("/v/stream.mkv?MediaSourceId=s&AudioStreamIndex=1");
+        assert!(v.is_for_audio(Some(1)));
+        assert!(!v.is_for_audio(Some(2)), "an audio switch");
+        assert!(!v.is_for_audio(None));
+        assert!(!verdict("/v/stream.mkv?MediaSourceId=s").is_for_audio(Some(1)), "a stream that names no track");
+        let both = Verdict { video_encode: true, ..v };
+        assert_eq!(both.encodes_for_audio(Some(1)), (true, true));
+        assert_eq!(both.encodes_for_audio(Some(2)), (true, false), "the picture's verdict outlives an audio switch");
+    }
+
     fn device() -> Device<'static> {
         Device {
             video: vec!["h264", "hevc"],
@@ -239,6 +296,7 @@ mod tests {
             rows: vec![],
             vp9_bit_depth: 8,
             audio: "aac,ac3,eac3",
+            audio_channels: vec![],
             converted_audio: "",
             audio_target: "aac",
         }
@@ -248,27 +306,72 @@ mod tests {
     /// profile, which the server encodes to, stays the device's own.
     #[test]
     fn converted_audio_is_offered_for_direct_play_only() {
-        let p = device_profile(&Device { converted_audio: CONVERTED_AUDIO, ..device() });
-        assert_eq!(p["DirectPlayProfiles"][0]["AudioCodec"], format!("aac,ac3,eac3,{CONVERTED_AUDIO}"));
+        let converted = converted_audio();
+        let p = device_profile(&Device { converted_audio: converted, ..device() });
+        assert_eq!(p["DirectPlayProfiles"][0]["AudioCodec"], format!("aac,ac3,eac3,{converted}"));
         assert_eq!(p["TranscodingProfiles"][0]["AudioCodec"], "aac,ac3,eac3");
-        for codec in CONVERTED_AUDIO.split(',') {
+        for codec in converted.split(',') {
             assert!(plx_os::devcaps::tv_convertible(codec), "{codec} is one the app converts");
         }
+    }
+
+    /// Every codec the app converts is offered, so the two lists cannot drift apart.
+    #[test]
+    fn the_converted_list_covers_what_the_app_converts() {
+        let offered: Vec<&str> = converted_audio().split(',').collect();
+        for codec in plx_os::devcaps::TV_CONVERTED_AUDIO_CODECS.split(',').filter(|c| *c != "pcm") {
+            assert!(offered.contains(&codec), "{codec} is converted by the app but not offered");
+        }
+        assert!(offered.contains(&"pcm_s24le") && !offered.contains(&"pcm"));
+    }
+
+    /// A set whose table lists DTS gets it once, in the TV's own place: converting changes nothing for it.
+    #[test]
+    fn a_set_that_lists_dts_offers_it_once() {
+        let d = Device { audio: "aac,ac3,eac3,dts", converted_audio: converted_audio(), ..device() };
+        let listed = device_profile(&d)["DirectPlayProfiles"][0]["AudioCodec"].as_str().unwrap().to_string();
+        assert!(listed.starts_with("aac,ac3,eac3,dts,"), "{listed}");
+        assert_eq!(listed.split(',').filter(|c| *c == "dts").count(), 1, "{listed}");
     }
 
     /// A TV that decodes FLAC, Opus and Vorbis itself lists them once for direct play, and the server
     /// is still never asked to encode to them.
     #[test]
     fn audio_the_tv_decodes_itself_is_direct_play_and_never_a_transcode_target() {
-        let d = Device { audio: "aac,ac3,eac3,flac,opus,vorbis", converted_audio: CONVERTED_AUDIO, ..device() };
+        let d = Device { audio: "aac,ac3,eac3,flac,opus,vorbis", converted_audio: converted_audio(), ..device() };
         let p = device_profile(&d);
         assert_eq!(
             p["DirectPlayProfiles"][0]["AudioCodec"],
-            "aac,ac3,eac3,flac,opus,vorbis,truehd,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_bluray,pcm_dvd"
+            "aac,ac3,eac3,flac,opus,vorbis,truehd,alac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,pcm_bluray,pcm_dvd,dts"
         );
         assert_eq!(p["TranscodingProfiles"][0]["AudioCodec"], "aac,ac3,eac3");
         let p = device_profile(&Device { audio: "aac,ac3,eac3,flac,opus,vorbis", ..device() });
         assert_eq!(p["DirectPlayProfiles"][0]["AudioCodec"], "aac,ac3,eac3,flac,opus,vorbis");
+    }
+
+    /// The widest layout a codec the TV decodes may carry is part of the profile, so the server
+    /// encodes a track wider than the set takes (Opus 5.1 on a set that takes stereo Opus) instead
+    /// of answering direct play for a file the player then refuses. A codec the app converts itself
+    /// has no bound: the app takes it at any width.
+    #[test]
+    fn a_codecs_channel_ceiling_is_a_video_audio_profile() {
+        let bounds = |d: &Device<'_>| -> Vec<(String, String)> {
+            device_profile(d)["CodecProfiles"].as_array().unwrap().iter()
+                .filter(|p| p["Type"] == "VideoAudio")
+                .map(|p| (p["Codec"].as_str().unwrap().into(), p["Conditions"][0]["Value"].as_str().unwrap().into()))
+                .collect()
+        };
+        let d = Device {
+            audio: "aac,ac3,eac3,dts,opus",
+            audio_channels: vec![("aac", 6), ("dts", 2), ("opus", 2)],
+            ..device()
+        };
+        assert_eq!(bounds(&d), [("aac".into(), "6".into()), ("dts".into(), "2".into()), ("opus".into(), "2".into())]);
+        let profile = device_profile(&d);
+        let aac = profile["CodecProfiles"].as_array().unwrap().iter().find(|p| p["Codec"] == "aac").unwrap();
+        assert_eq!(aac["Conditions"][0], json!({"Condition": "LessThanEqual", "Property": "AudioChannels", "Value": "6", "IsRequired": false}));
+        let converted = Device { converted_audio: converted_audio(), ..d };
+        assert_eq!(bounds(&converted), [("aac".into(), "6".into())], "opus and dts convert on the TV at any width");
     }
 
     #[test]

@@ -15,8 +15,8 @@
 //! Jellyfin's HLS is not offered: the player's segmented route is built for Plex's playlist shape
 //! and credential, so a request for it is refused and the player keeps to the progressive stream.
 
-use super::paths::{append_param, without_param, Transcode};
-use super::playback_info::Encoders;
+use super::paths::{append_param, without_param, SubtitleDelivery, Transcode};
+use super::playback_info::{Encoders, Verdict};
 use super::time::ms_to_ticks;
 use plx_plex::plex::{Ceiling, Media, MediaContainer, Metadata, Stream, TranscodeDelivery, TranscodeOffset, TranscodeSource, TranscodeSpec};
 
@@ -48,12 +48,11 @@ pub struct Plan {
     pub copy_video: bool,
     pub copy_audio: bool,
     pub audio_index: Option<i64>,
-    pub burn_subtitle: Option<i64>,
+    pub subtitle: Option<SubtitleDelivery>,
     pub ceiling: Option<Ceiling>,
     pub start_ticks: i64,
     pub decision: MediaContainer,
-    /// The server's own stream for this plan ([`super::playback_info::Verdict::url`]), when its
-    /// copy and encode choices are the ones this plan describes.
+    /// The server's own stream for this plan ([`server_url`]).
     pub server_url: Option<String>,
 }
 
@@ -69,7 +68,7 @@ impl Plan {
             copy_video: self.copy_video,
             copy_audio: self.copy_audio,
             audio_index: self.audio_index,
-            burn_subtitle: self.burn_subtitle,
+            subtitle: self.subtitle,
             max_bitrate: self.ceiling.map(|c| c.max_kbps.saturating_mul(1000)),
             max_width: self.ceiling.map(|c| c.max_w),
             max_height: self.ceiling.map(|c| c.max_h),
@@ -134,6 +133,7 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
     let part = media.part.first_mut()?;
     let media_source_id = media_source_of(&part.key)?.to_string();
     let streams = std::mem::take(&mut part.stream);
+    let embed = embedded_track(&streams, spec.embedded_subtitle_stream_id);
     let mut video = None;
     let mut audio = None;
     let audio_at = pick_audio(&streams, spec.audio_stream_id);
@@ -172,6 +172,7 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
     let audio_index = audio.as_ref().map(|a| a.index);
 
     let burn = super::translate::stream_index(spec.subtitle_stream_id).filter(|_| !spec.client_subtitles);
+    let subtitle = burn.map(SubtitleDelivery::Burn).or(embed.map(SubtitleDelivery::Embed));
     let start_ticks = match spec.offset {
         TranscodeOffset::Fresh => 0,
         TranscodeOffset::AtMicros(us) => ms_to_ticks(us / 1000),
@@ -195,7 +196,7 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
         copy_video,
         copy_audio,
         audio_index,
-        burn_subtitle: burn,
+        subtitle,
         // A ceiling makes Jellyfin re-encode a source above it, so a copied stream carries none.
         ceiling: if copy_video { None } else { c.ceiling },
         start_ticks,
@@ -222,16 +223,39 @@ pub fn plays_as_is(media: &Media, dev: &Device<'_>, raster_bound: &dyn Fn(&str) 
             .is_none_or(|n| { let a = &part.stream[n]; (dev.audio_ok)(&a.codec, a.channels, a.sampling_rate) })
 }
 
-/// The server's own stream (`Verdict::url`) with its subtitle replaced by a burn of `burn_subtitle`,
-/// or none: the server names no burn for a profile that draws text subtitles, and a re-encode shows
-/// only the server's burn (#49).
-pub fn server_stream(url: &str, burn_subtitle: Option<i64>) -> String {
+/// The server's own stream (`Verdict::url`) with its subtitle replaced by `subtitle`, or none: the
+/// server names no subtitle for a profile that draws text subtitles, and a re-encode shows only the
+/// server's burn (#49).
+pub fn server_stream(url: &str, subtitle: Option<SubtitleDelivery>) -> String {
     let mut url = without_param(&without_param(url, "SubtitleMethod"), "SubtitleStreamIndex");
-    if let Some(index) = burn_subtitle {
-        append_param(&mut url, "SubtitleStreamIndex", &index.to_string());
-        append_param(&mut url, "SubtitleMethod", "Encode");
+    if let Some(s) = subtitle {
+        append_param(&mut url, "SubtitleStreamIndex", &s.index().to_string());
+        append_param(&mut url, "SubtitleMethod", s.method());
     }
     url
+}
+
+/// The server's own stream for `plan`, when it describes exactly what that stream carries: the same
+/// copy and encode choices.
+pub fn server_url(plan: &Plan, verdict: &Verdict) -> Option<String> {
+    let same_choices = plan.copy_video == !verdict.video_encode && plan.copy_audio == !verdict.audio_encode;
+    let url = verdict.url.as_deref().filter(|_| same_choices)?;
+    Some(server_stream(url, plan.subtitle))
+}
+
+/// The Jellyfin stream index of the audio track a plan for `spec` carries from `m`, which a plan
+/// answers itself ([`Plan::audio_index`]); a verdict read for another track does not apply to it.
+pub fn carried_audio(m: &Metadata, spec: &TranscodeSpec<'_>) -> Option<i64> {
+    let streams = &m.media.get(spec.media_index)?.part.first()?.stream;
+    pick_audio(streams, spec.audio_stream_id).map(|n| streams[n].index)
+}
+
+/// The index of the subtitle a remux carries for the app to draw: the track asked for (`id`), when
+/// it is one of the file's own and no extracted file stands in for it
+/// ([`super::translate::key_extracted_subtitles`]).
+fn embedded_track(streams: &[Stream], id: i64) -> Option<i64> {
+    let track = streams.iter().find(|s| id != 0 && s.id == id && s.stream_type == 3)?;
+    track.key.is_empty().then_some(track.index)
 }
 
 /// The position of the audio track to carry: the one asked for, else the selected one, else the
@@ -312,6 +336,7 @@ mod tests {
             audio_stream_id: 0,
             subtitle_stream_id: 0,
             client_subtitles: false,
+            embedded_subtitle_stream_id: 0,
             offset: TranscodeOffset::Fresh,
         }
     }
@@ -430,11 +455,33 @@ mod tests {
         let p = plan(item("h264", &[("aac", 2), ("dts", 6)]), &s, &device()).unwrap();
         assert_eq!(p.audio_index, Some(2));
         assert!(!p.copy_audio);
-        assert_eq!(p.burn_subtitle, Some(9));
+        assert_eq!(p.subtitle, Some(SubtitleDelivery::Burn(9)));
         assert_eq!(p.start_ticks, 90 * 10_000_000);
         s.client_subtitles = true;
         s.subtitle_stream_id = 0;
-        assert_eq!(plan(item("h264", &[("aac", 2)]), &s, &device()).unwrap().burn_subtitle, None);
+        assert_eq!(plan(item("h264", &[("aac", 2)]), &s, &device()).unwrap().subtitle, None);
+    }
+
+    /// A remux carries the track the app draws as a stream of its own, unless an extracted file
+    /// stands in for it.
+    #[test]
+    fn a_remux_carries_the_track_the_app_draws_and_nothing_a_file_stands_in_for() {
+        let mut s = spec(true, None);
+        s.client_subtitles = true;
+        s.embedded_subtitle_stream_id = stream_id(9);
+        let embed = |m: Metadata, s: &TranscodeSpec<'_>| plan(m, s, &device()).unwrap();
+        let p = embed(item("h264", &[("aac", 2)]), &s);
+        assert_eq!(p.subtitle, Some(SubtitleDelivery::Embed(9)));
+        assert!(super::super::paths::transcode(&p.request("abc", "s1"), "t").contains("&subtitleStreamIndex=9&subtitleMethod=Embed"));
+        let mut m = item("h264", &[("aac", 2)]);
+        let t = m.media[0].part[0].stream.iter_mut().find(|t| t.stream_type == 3).unwrap();
+        t.key = "/Items/abc/Subtitles/9/0/Stream.srt".into();
+        assert_eq!(embed(m, &s).subtitle, None, "the extracted file stands in for it");
+        let mut m = item("h264", &[("aac", 2)]);
+        m.media[0].part[0].stream.iter_mut().find(|t| t.stream_type == 3).unwrap().codec = "srt".into();
+        assert_eq!(embed(m, &s).subtitle, Some(SubtitleDelivery::Embed(9)), "a text track of a file that plays as it is");
+        s.embedded_subtitle_stream_id = 0;
+        assert_eq!(embed(item("h264", &[("aac", 2)]), &s).subtitle, None, "no track asked for");
     }
 
     /// Stream 0 is asked for like any other: the audio of an audio-only file, a subtitle a remux
@@ -446,15 +493,26 @@ mod tests {
         assert_eq!(pick_audio(&streams, 0), Some(1), "no choice is the selected track");
         let mut s = spec(false, None);
         s.subtitle_stream_id = stream_id(0);
-        assert_eq!(plan(item("h264", &[("aac", 2)]), &s, &device()).unwrap().burn_subtitle, Some(0));
+        assert_eq!(plan(item("h264", &[("aac", 2)]), &s, &device()).unwrap().subtitle, Some(SubtitleDelivery::Burn(0)));
+    }
+
+    #[test]
+    fn the_carried_audio_is_the_one_the_plan_carries() {
+        let m = || item("h264", &[("dts", 6), ("ac3", 2)]);
+        for asked in [0, stream_id(1), stream_id(2)] {
+            let mut s = spec(false, None);
+            s.audio_stream_id = asked;
+            assert_eq!(carried_audio(&m(), &s), plan(m(), &s, &device()).unwrap().audio_index, "asked {asked}");
+        }
+        assert_ne!(carried_audio(&m(), &{ let mut s = spec(false, None); s.audio_stream_id = stream_id(2); s }), Some(1));
     }
 
     #[test]
     fn the_servers_stream_burns_the_planned_subtitle_and_nothing_else() {
         let url = "/v/stream.mkv?MediaSourceId=s&SubtitleStreamIndex=3&SubtitleMethod=Embed&TranscodeReasons=VideoBitrateNotSupported";
-        assert_eq!(server_stream(url, Some(5)),
+        assert_eq!(server_stream(url, Some(SubtitleDelivery::Burn(5))),
                    "/v/stream.mkv?MediaSourceId=s&TranscodeReasons=VideoBitrateNotSupported&SubtitleStreamIndex=5&SubtitleMethod=Encode");
-        assert_eq!(server_stream("/v/stream.mkv?MediaSourceId=s", Some(2)),
+        assert_eq!(server_stream("/v/stream.mkv?MediaSourceId=s", Some(SubtitleDelivery::Burn(2))),
                    "/v/stream.mkv?MediaSourceId=s&SubtitleStreamIndex=2&SubtitleMethod=Encode");
         assert_eq!(server_stream(url, None), "/v/stream.mkv?MediaSourceId=s&TranscodeReasons=VideoBitrateNotSupported");
     }

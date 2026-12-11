@@ -204,6 +204,11 @@ pub trait Backend: Send + Sync {
     fn conversion_keeps_file_time(&self) -> bool {
         false
     }
+    /// Whether a conversion can carry the subtitle the app draws as a stream of its own
+    /// (`TranscodeSpec::embedded_subtitle_stream_id`), which PMS cannot.
+    fn conversion_carries_subtitles(&self) -> bool {
+        false
+    }
     /// Stop the encoder for `session` (`Client::transcode_stop` and `transcode_stop_physical`).
     fn transcode_stop(&self, session: &str) -> bool {
         false

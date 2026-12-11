@@ -814,9 +814,7 @@ fn stream(item_id: &str, src: &MediaSourceInfo, m: &MediaStream) -> Option<Strea
 /// extraction reads the whole file once). ASS stays in the container, where its fonts are; a
 /// picture subtitle has no text to extract.
 pub fn key_extracted_subtitles(m: &mut Metadata, plays: impl Fn(&Media) -> bool) {
-    let extractable = |s: &Stream| {
-        s.stream_type == 3 && s.key.is_empty() && matches!(s.codec.as_str(), "srt" | "vtt" | "mov_text")
-    };
+    let extractable = |s: &Stream| s.stream_type == 3 && s.key.is_empty() && matches!(s.codec.as_str(), "srt" | "vtt" | "mov_text");
     let item = normalize(&m.rating_key);
     for media in m.media.iter_mut() {
         if !media.part.iter().any(|p| p.stream.iter().any(extractable)) || plays(media) {

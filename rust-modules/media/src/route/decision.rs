@@ -13539,6 +13539,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             plan.sub_sid
         ));
         crate::player::request_subtitle(ord);
+        finnative::request_carried_track(ps);
         log_side_reader_refusal(ps);
     }
     // A retry or a remembered per-item correction carried its subtitle offset through the reset
@@ -13925,7 +13926,7 @@ fn side_subs_allowed_for(ps: &PlaybackSession, sid: i64, drawable: bool, sidecar
         && drawable
         && !ps.side_subs_refused
         && original_remux_shape(ps)
-        && (sidecar || side_reader_admitted(ps))
+        && (sidecar || side_reader_admitted(ps) || finnative::carries_pick(sidecar))
 }
 
 /// **May the app draw the selected subtitle over a remux** instead of the server burning it?
@@ -14680,6 +14681,7 @@ pub fn side_reader_target(ps: &PlaybackSession) -> Option<SideReaderTarget> {
     } else if !ps.cur_sub_sidecar
         && ps.cur_sub_ordinal >= 0
         && subtitle_presenter(ps) == SubtitlePresenter::ClientOverRemux
+        && !finnative::embedded_in_stream(ps)
     {
         ps.cur_sub_ordinal
     } else if sidecar_over_remux(ps) && side_reader_admitted(ps) {
@@ -15824,6 +15826,8 @@ fn commit_subtitle_selection_inner(
         && live_family(ps) == RouteFamily::Remux
         && (stream_id == 0
             || side_subs_allowed_for(ps, stream_id, client_renderable, sub_idx < 0));
+    // A track the remux has to carry is a new stream, not a change in place.
+    let in_place = in_place && !finnative::embeds_pick(ps, stream_id, sub_idx < 0);
     // Burned subtitles are part of the server/decoder contract, so revoke old worker evidence
     // before changing them. A direct-play subtitle is client-rendered and needs no reload; fencing
     // there would kill the valid Original watchdog while leaving the physical route untouched.
@@ -15885,6 +15889,7 @@ fn commit_subtitle_selection_inner(
     ps.cur_sub_sidecar = stream_id != 0 && sub_idx < 0;
     ps.cur_sub_client_drawable = stream_id != 0 && client_renderable;
     ps.cur_sub_ordinal = if stream_id != 0 { sub_idx } else { -1 };
+    finnative::request_carried_track(ps);
     if !transcoding || in_place {
         // This is an immediate client-rendered change: unlike a burn/audio rebuild it is already
         // part of the applied stream contract. Publish projection + reporter tracks as one reducer

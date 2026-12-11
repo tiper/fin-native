@@ -260,30 +260,30 @@ impl JfBackend {
 
     /// The signed-in client and the plan for a transcode of `spec`'s item on this device. When the server already gave its verdict for this item and the
     /// viewer chose no quality ceiling, its encode choices are the plan's, and its own stream is
-    /// used whenever the plan describes exactly what that stream carries.
+    /// used only when the plan describes exactly what that stream carries ([`transcode::server_url`]).
+    /// The verdict was read for one audio track: its sound half and its stream serve only that track,
+    /// so after an audio switch the plan decides the sound itself and builds its own request.
     fn transcode_plan(&self, spec: &TranscodeSpec<'_>) -> Option<(Arc<JfClient>, transcode::Plan)> {
         let c = self.client()?;
         let item = transcode::library_item(spec)?;
         let m = c.metadata_recent(item)?;
         let held = self.verdict_for(item);
         let encoders = held.as_ref().map_or(playback_info::Encoders::ALL, |v| v.encoders);
+        let audio = transcode::carried_audio(&m, spec);
         let server = held.filter(|v| !v.direct_play && spec.contract.ceiling.is_none());
+        let (video_encode, audio_encode) = server.as_ref().map_or((false, false), |v| v.encodes_for_audio(audio));
         let video_copy = plx_plex::plex::direct_play_video_codecs(spec.caps);
         // A server session's copy may reach the TV's own player whole: judged as a session, never
         // by the direct-play ask, which admits a DTS-HD wider than the row for its core (#1537).
         let audio_ok = |codec: &str, channels: i64, rate: i64| plx_plex::plex::is_session_audio_track_with(spec.caps, codec, channels, rate);
         let dev = transcode::Device {
-            force_video_encode: server.as_ref().is_some_and(|v| v.video_encode),
-            force_audio_encode: server.as_ref().is_some_and(|v| v.audio_encode),
+            force_video_encode: video_encode,
+            force_audio_encode: audio_encode,
             encoders,
             ..copy_device(spec.caps, &video_copy, &audio_ok)
         };
         let mut p = transcode::plan(m, spec, &dev)?;
-        if let Some(v) = server {
-            if p.copy_video == !v.video_encode && p.copy_audio == !v.audio_encode {
-                p.server_url = v.url.map(|u| transcode::server_stream(&u, p.burn_subtitle));
-            }
-        }
+        p.server_url = server.filter(|v| v.is_for_audio(audio)).and_then(|v| transcode::server_url(&p, &v));
         Some((c, p))
     }
 
@@ -489,7 +489,13 @@ fn this_device(caps: &plx_os::devcaps::Caps) -> playback_info::Device<'_> {
         rows: vec![("vp9", caps.vp9_row.0, caps.vp9_row.1), ("av1", caps.av1_row.0, caps.av1_row.1)],
         vp9_bit_depth: caps.vp9_bit_depth,
         audio: &caps.audio,
-        converted_audio: if plx_os::devcaps::tv_audio_conversion() { playback_info::CONVERTED_AUDIO } else { "" },
+        audio_channels: caps.audio_channels.iter()
+            // Jellyfin names PCM by sample layout (`pcm_s16le`), never the table's `pcm`: a bound on
+            // that name matches no track.
+            .filter(|(codec, _)| caps.audio_has(codec) && *codec != "pcm")
+            .map(|(codec, &limit)| (codec.as_str(), plx_os::devcaps::profile_audio_channels(codec, limit)))
+            .collect(),
+        converted_audio: if plx_os::devcaps::tv_audio_conversion() { playback_info::converted_audio() } else { "" },
         audio_target: audio_encode_target(caps),
     }
 }
@@ -1135,6 +1141,9 @@ impl Backend for Shared {
     fn conversion_keeps_file_time(&self) -> bool {
         playback_info::COPY_TIMESTAMPS
     }
+    fn conversion_carries_subtitles(&self) -> bool {
+        true
+    }
     fn transcode_start_url(&self, spec: &TranscodeSpec<'_>) -> Option<StreamUrl> {
         let (c, p) = self.0.transcode_plan(spec)?;
         let url = match &p.server_url {
@@ -1213,6 +1222,18 @@ impl Backend for Shared {
 mod tests {
     use super::*;
     use crate::jellyfin::client::deck_of;
+
+    /// The profile states the table's own ceilings for the codecs the set decodes, except a DTS row that holds the core: the app is
+    /// fed the core of any DTS-HD, so the server may send every DTS width (#1537).
+    #[test]
+    fn the_profile_bounds_follow_the_table_and_widen_dts_to_its_core() {
+        let caps = plx_os::devcaps::Caps {
+            audio: "ac3,dts,opus,pcm".into(),
+            audio_channels: [("dts".into(), 6), ("flac".into(), 2), ("opus".into(), 2), ("pcm".into(), 2)].into(),
+            ..plx_os::devcaps::Caps::assumed()
+        };
+        assert_eq!(this_device(&caps).audio_channels, [("dts", 8), ("opus", 2)], "flac is not decoded, and Jellyfin has no `pcm`: no bound");
+    }
 
     /// Skip markers are not behind a subscription here: Plex asks plex.tv, Jellyfin grants both.
     #[test]

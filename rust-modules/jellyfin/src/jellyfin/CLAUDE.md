@@ -66,6 +66,10 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   profiles until two of its users are saved (`can_switch_profiles`).
 - Picture subtitles: `on_cue_span` reports how long an image set stayed up, and a server whose conversion
   keeps the file's timestamps anchors on its first keyframe (`anchored_disp_base`, `conversion_keeps_file_time`).
+- Embedded subtitles (`transcode.rs`, `route/decision/finnative.rs`): a remux of a file whose embedded track
+  the side reader is not admitted to read carries that one track (`SubtitleMethod=Embed`, from
+  `TranscodeSpec::embedded_subtitle_stream_id`), and the player draws it from the stream as its track 0
+  instead of the server burning it in. A pick of another such track rebuilds the remux.
 - Deep links accept GUID keys, not only digits; the player window title is `FinNative`; the per-profile player settings are
   one more than upstream's ten (`audio_conversion`).
 - Settings > Playback lists Convert audio after Direct play (`settings_nav_structure_tests.rs`).

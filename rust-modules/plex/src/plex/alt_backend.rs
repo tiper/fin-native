@@ -66,6 +66,17 @@ pub fn conversion_keeps_file_time() -> bool {
     false
 }
 
+/// Whether a conversion carries the subtitle the app draws as a stream of its own, so the app reads
+/// it from the stream instead of a second read of the file
+/// ([`backend::Backend::conversion_carries_subtitles`]). Cheap: no request.
+pub fn conversion_carries_subtitles() -> bool {
+    #[cfg(feature = "alt-backend")]
+    if let Some(b) = backend::active() {
+        return b.conversion_carries_subtitles();
+    }
+    false
+}
+
 /// The signed-in user's name and avatar path from an alternative backend, for the account chip
 /// when no Plex Home profile is active; `None` on Plex. Cheap: no request.
 pub fn signed_in_user() -> Option<(String, String)> {

@@ -635,6 +635,15 @@ fn land_recovery_flight(
     match landing.verdict {
         crate::route::RecoveryVerdict::Install => {
             let _ = drive_open_recovery(ps, super::recovery::RecoveryEvent::FlightLanded { lanes: landing.lanes }, "");
+            // A direct play (the same file, its audio now converted on the TV) has to be sought at
+            // the offset; only a server session restarts there itself.
+            if !crate::route::is_transcoding(ps) {
+                let _ = settle_reload(
+                    super::engine::reload_at(ps, pa, landing.offset_ns),
+                    "recovery after failed source open", ps,
+                );
+                return;
+            }
             let _ = settle_reload(
                 super::engine::reload_transcode(ps, pa, landing.offset_ns),
                 "recovery after failed source open", ps,
@@ -4275,7 +4284,7 @@ mod flight_tests {
     }
 
     /// [`declare_dts`] on a rig whose playback has a report attempt (a Play's generation).
-    fn dts_rig(rig: Rig) -> Rig {
+    pub(super) fn dts_rig(rig: Rig) -> Rig {
         let mut rig = rig;
         rig.flight.begin_attempt(&rig.ps);
         declare_dts(&mut rig);
@@ -4284,7 +4293,7 @@ mod flight_tests {
 
     /// The pipeline's `type=18 num=601` (Resource Allocation Error) after the Load returned, through
     /// the callback the firmware calls: the same entry `inject_refuse601` publishes on.
-    fn pipeline_refuses_601(rig: &mut Rig) {
+    pub(super) fn pipeline_refuses_601(rig: &mut Rig) {
         let epoch = engine_epoch(rig).expect("the rig's Engine");
         plx_play_feed::sf_event::sf_on_event(epoch, 18, 601, std::ptr::null());
     }
@@ -5510,6 +5519,20 @@ mod native_seek_pump_tests {
 
     pub(super) fn reloads() -> Vec<i64> {
         super::super::engine::RELOAD_AT_LOG.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// A recovery that lands on the SAME direct play (the TV now converts the refused audio) must
+    /// seek the file at the offset: only a server session restarts at 0 there.
+    #[test]
+    fn a_recovery_landing_on_a_direct_play_seeks_the_file() {
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new(None);
+        super::land_recovery_flight(
+            &mut rig.ps,
+            &mut rig.pa,
+            crate::route::RecoveryLanding { offset_ns: TARGET_NS, verdict: crate::route::RecoveryVerdict::Install, lanes: None },
+        );
+        assert_eq!(reloads(), vec![TARGET_NS], "the direct play is reloaded with its open armed at the offset");
     }
 
     #[test]
@@ -6783,6 +6806,10 @@ mod held_prime_play_tests;
 #[cfg(test)]
 #[path = "progressive_rebuffer_pump_tests.rs"]
 mod progressive_rebuffer_pump_tests;
+
+#[cfg(test)]
+#[path = "finnative_recovery_tests.rs"]
+mod finnative_recovery_tests;
 
 /// **A film whose audio outlasts its video ends on the host sink too (#865).** The pipeline stops
 /// its clock at the last video frame, so the playhead never comes within [`EOS_TAIL_NS`](crate::player::readout::EOS_TAIL_NS) of the
