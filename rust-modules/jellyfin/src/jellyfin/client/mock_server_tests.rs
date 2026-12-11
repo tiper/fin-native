@@ -204,7 +204,7 @@ fn a_server_that_must_convert_says_why() {
 }
 
 #[test]
-fn the_servers_stream_follows_an_audio_switch() {
+fn a_verdict_is_for_the_audio_track_it_was_read_for() {
     use crate::jellyfin::{playback_info::Encoders, transcode, translate::stream_id};
     use plx_plex::plex::{AudioEnhancements, EncodeContract, TranscodeDelivery, TranscodeOffset, TranscodeSource, TranscodeSpec};
     let Some(m) = mock(&["--transcode-reasons", "AudioCodecNotSupported"]) else { return };
@@ -230,8 +230,8 @@ fn the_servers_stream_follows_an_audio_switch() {
         };
         transcode::plan(films(&c, 1).remove(0), &spec, &dev).unwrap()
     };
-    assert!(transcode::server_url(&planned(stream_id(1)), &verdict).is_some(), "the track it was read for");
-    assert_eq!(transcode::server_url(&planned(stream_id(2)), &verdict), None, "the other track");
+    assert!(verdict.is_for_audio(planned(stream_id(1)).audio_index), "the track it was read for");
+    assert!(!verdict.is_for_audio(planned(stream_id(2)).audio_index), "the other track");
 }
 
 #[test]
