@@ -940,9 +940,7 @@ class SyncPlay:
             elif self.holding_joins:
                 self.held_join = group["id"]
             else:
-                self.leave()
-                group["members"].append(self.me)
-                self.enter(group)
+                self.admit(group)
         elif action == "leave":
             self.leave()
         elif action == "setignorewait":
@@ -956,11 +954,22 @@ class SyncPlay:
             self.act(group, action, payload)
         return none()
 
+    def admit(self, group: dict) -> None:
+        """This client into `group`, out of any other."""
+        self.leave()
+        group["members"].append(self.me)
+        self.enter(group)
+
+    @staticmethod
+    def resuming(group: dict) -> bool:
+        """Whether `group` plays on once nobody holds it."""
+        return group["state"] == "Playing" or (group["state"] == "Waiting" and group["resume"])
+
     def enter(self, group: dict) -> None:
         self.joined = group["id"]
         self.update(group, "GroupJoined", self.info(group))
         if group["queue"]:
-            group["resume"] = group["state"] == "Playing" or (group["state"] == "Waiting" and group["resume"])
+            group["resume"] = self.resuming(group)
             self.queue_update(group, "NewPlaylist")
             self.hold(group, group["resume"], "Join")
         else:
@@ -994,7 +1003,7 @@ class SyncPlay:
             self.go_on(group)
         elif action == "seek":
             group["position"], group["at"] = int(payload.get("PositionTicks") or 0), time.time()
-            resume = group["state"] == "Playing" or (group["state"] == "Waiting" and group["resume"])
+            resume = self.resuming(group)
             self.command(group, "Seek", time.time())
             self.hold(group, resume, "Seek")
         elif action == "buffering" and group["state"] == "Playing":
@@ -1033,9 +1042,7 @@ class SyncPlay:
             self.holding_joins, held, self.held_join = False, self.groups.get(self.held_join or ""), None
             if held is None:
                 return js({"error": "no join held"}, 409)
-            self.leave()
-            held["members"].append(self.me)
-            self.enter(held)
+            self.admit(held)
             return js(self.info(held))
         group = self.groups.get(self.joined or "")
         if group is None:

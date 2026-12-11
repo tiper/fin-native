@@ -129,7 +129,7 @@ impl Rig {
 
     fn described(&mut self, item: &str) {
         let media = RoomMedia { title: "Sintel".into(), year: Some(2010), episode: None, duration_ms: Some(888_000) };
-        self.m().described(item.into(), Some(Described { media, machine: "srv".into(), version: 7 }));
+        self.m().described(0, item.into(), Some(Described { media, machine: "srv".into(), version: 7 }));
     }
 
     /// Answer the last clock read at `now_ms`.
@@ -238,7 +238,7 @@ fn not_in_a_group_before_a_join_is_taken_is_an_earlier_requests_answer() {
 #[test]
 fn a_late_leave_from_the_group_left_before_does_not_end_the_next() {
     let mut rig = in_group(1000, FakePlayer::default());
-    rig.m().leave(1100);
+    rig.m().leave();
     rig.request(1200, WatchPartyReq::Join { code: "g2".into() });
     rig.hear(1300, Update::Left("g1".into()));
     rig.hear(1400, Update::Joined(Group { id: "g2".into(), ..group() }));
@@ -335,12 +335,12 @@ fn a_run_of_seeks_is_one_line() {
 #[test]
 fn presses_in_the_player_are_the_groups_requests() {
     let mut rig = in_group(1000, FakePlayer { item: Some(ITEM), position_ms: 60_000, paused: true, ..FakePlayer::default() });
-    assert!(!rig.m().route(1000, Press::Pause), "nothing the group plays is open");
+    assert!(!rig.m().route(Press::Pause), "nothing the group plays is open");
     rig.queue(1100, ITEM, "e1", 60_000);
     rig.frame(1100);
     rig.sent.clear();
     for press in [Press::Pause, Press::Play, Press::Seek { position_ns: 90_000_000_000 }, Press::Rate { permille: 1500 }] {
-        assert!(rig.m().route(1200, press), "{press:?} is the group's (speed is swallowed)");
+        assert!(rig.m().route(press), "{press:?} is the group's (speed is swallowed)");
     }
     rig.run();
     assert_eq!(rig.sent(), [Request::Pause, Request::Unpause, Request::Seek { position_ms: 90_000 }]);
@@ -417,11 +417,27 @@ fn leaving_the_player_lets_the_group_go_on_and_leaving_the_room_tells_the_server
     rig.frame(1400);
     assert_eq!(rig.sent(), [Request::IgnoreWait(true)]);
     assert_eq!(rig.view(1400).here, Here::Away, "the Watch row opens it again");
-    assert!(rig.m().leave(1500).is_some());
+    assert!(rig.m().leave().is_some());
     rig.run();
     assert_eq!(rig.sent(), [Request::Leave]);
     assert_eq!((rig.view(1500).phase, rig.m().seat()), (Phase::Outside, Seat::Alone));
-    assert_eq!(rig.m().leave(1600), None, "nothing to leave");
+    assert_eq!(rig.m().leave(), None, "nothing to leave");
+}
+
+#[test]
+fn the_background_lets_the_group_go_on_at_once_and_the_return_resumes_where_the_group_is() {
+    let mut rig = watching(FakePlayer { item: Some(ITEM), position_ms: 60_000, paused: true, ..FakePlayer::default() });
+    rig.m().background();
+    rig.run();
+    assert_eq!(rig.sent(), [Request::IgnoreWait(true)], "said before a frame that may never come");
+    rig.frame(1500);
+    assert_eq!(rig.sent(), [], "the player stays out of the group while the app is away");
+    assert_eq!(rig.m().foreground(1600), Some(60_000_000_000), "the group waits at a minute in");
+    assert_eq!(rig.m().foreground(1700), None, "once");
+    rig.frame(1800);
+    let sent = rig.sent();
+    assert_eq!(sent[0], Request::IgnoreWait(false), "back in the group");
+    assert!(matches!(&sent[1..], [Request::Ready(report)] if report.position_ms == 60_000), "and ready where it waits: {sent:?}");
 }
 
 #[test]

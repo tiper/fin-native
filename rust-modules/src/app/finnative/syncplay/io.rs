@@ -21,16 +21,19 @@ pub(crate) struct Described {
 }
 
 impl Described {
+    /// What the page shows of `m`, as a relay room shows it (`watch_party_media::describe`, whose
+    /// relay checks a server's group does not need): a year for a movie, show and numbers for an
+    /// episode.
     pub(crate) fn of(machine: String, m: &plx_plex::plex::Metadata) -> Described {
         let episode = (m.kind == "episode").then(|| Episode {
             show: m.grandparent_title.clone(),
-            season: m.parent_index,
+            season: m.parent_index.filter(|season| *season >= 0),
             episode: Some(m.index).filter(|i| *i > 0),
         });
         Described {
             media: RoomMedia {
                 title: m.title.clone(),
-                year: Some(m.year).filter(|y| *y > 0),
+                year: Some(m.year).filter(|y| *y > 0 && m.kind == "movie"),
                 episode,
                 duration_ms: Some(m.duration).filter(|ms| *ms > 0),
             },

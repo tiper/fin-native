@@ -45,6 +45,15 @@ narrowed attempt (`route::audio_converts_on_tv`), `route::dispatch_refusal_on_tv
 Load declares AC3 for the demuxer's conversion (`ff_audio::converts_load` reads the attempt too,
 through `PhysicalOpen::audio_converts_on_tv`).
 
+## Watch Party (`src/app/watch_party.rs`)
+
+On a Jellyfin server, Watch Party is the server's SyncPlay group (`src/app/finnative/syncplay.rs`),
+not an Open Watch Party relay room: `WatchParty`'s calls go to it, and its log lines read
+`syncplay:`. So the guides' relay recipes do not apply here: the page's Create room and Join room
+need no `owprelay` trigger and reach the signed-in server, debug build included, and the `owp`
+trigger starts a relay party the app never pumps. Test against `tests/mock_jellyfin.py
+--syncplay-room` and its `/_mock/syncplay` script, never against the development server's rooms.
+
 ## Where upstream's comments run behind FinNative
 
 Upstream's comments are kept word for word, so a few describe PlxNative's behaviour where FinNative differs:

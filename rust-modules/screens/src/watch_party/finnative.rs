@@ -77,21 +77,21 @@ pub struct RoomsPage {
     entry: EntryId,
     form: FormTable<RoomRow, String, SettingsPage>,
     asked: bool,
-    /// The list and the note the form was last built from.
-    drawn: (Rooms, Option<&'static str>),
+    /// The list the form was last built from, and its note.
+    listed: Rooms,
+    note: Option<&'static str>,
     sent: bool,
     shown: Option<Failure>,
     joining: bool,
     left: bool,
-    sel: u32,
 }
 
 impl LogicalState for RoomsPage {
     fn write(&self, w: &mut Canon) {
-        w.u32(self.sel).u32(self.rooms()).bool(self.joining);
+        w.u32(self.sel()).u32(self.rooms()).bool(self.joining);
     }
     fn probe(&self, out: &mut String) {
-        out.push_str(&format!("watch-party-rooms sel={} rooms={} joining={}", self.sel, self.rooms(), self.joining));
+        out.push_str(&format!("watch-party-rooms sel={} rooms={} joining={}", self.sel(), self.rooms(), self.joining));
     }
 }
 
@@ -100,7 +100,7 @@ impl RoomsPage {
         let mut form = FormTable::page(BAND);
         form.set(rooms_form(&Rooms::Loading, None), None);
         form.table.list_focused = true;
-        Self { entry, form, asked: false, drawn: (Rooms::Loading, None), sent: false, shown: None, joining: false, left: false, sel: 0 }
+        Self { entry, form, asked: false, listed: Rooms::Loading, note: None, sent: false, shown: None, joining: false, left: false }
     }
 
     fn view(&self) -> TableScreen<'_> {
@@ -108,8 +108,12 @@ impl RoomsPage {
         TableScreen::new(header, &self.form.table, GroupId(0), self.entry).keyed(&self.form)
     }
 
+    fn sel(&self) -> u32 {
+        self.form.selected_key().map_or(0, |key| key.0)
+    }
+
     fn rooms(&self) -> u32 {
-        match &self.drawn.0 {
+        match &self.listed {
             Rooms::Ready(listed) => listed.len() as u32,
             Rooms::Loading | Rooms::Failed => 0,
         }
@@ -141,19 +145,19 @@ impl RoomsPage {
     }
 
     fn refresh(&mut self, rooms: &Rooms, said: Option<&'static str>) -> bool {
-        if (rooms, said) == (&self.drawn.0, self.drawn.1) {
+        if (rooms, said) == (&self.listed, self.note) {
             return false;
         }
         let held = self.form.selected_id().copied();
         self.form.set(rooms_form(rooms, said), held.as_ref());
-        self.drawn = (rooms.clone(), said);
+        (self.listed, self.note) = (rooms.clone(), said);
         true
     }
 
     /// The room a row joins, which a press of it by id names (`watch-party-join.row.*`,
     /// `SUBJECT_BEARING_FINNATIVE` in `tools/a11y.py`): joining opens the title the room plays.
     fn room_of(&self, key: u32) -> Option<&str> {
-        let Rooms::Ready(listed) = &self.drawn.0 else { return None };
+        let Rooms::Ready(listed) = &self.listed else { return None };
         listed.get(key.checked_sub(ROOM_KEYS)? as usize).map(|room| room.id.as_str())
     }
 
@@ -190,7 +194,6 @@ impl Machine<InnerHost> for RoomsPage {
             }
             ScreenEvent::FocusMoved { to, .. } => {
                 form_focus(&mut self.form, to.elem);
-                self.sel = self.form.selected_key().map_or(0, |key| key.0);
                 Handled::Yes
             }
             ScreenEvent::Activate(key) => {

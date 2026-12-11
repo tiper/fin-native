@@ -65,21 +65,30 @@ impl SyncPlay {
     }
 
     /// A transport press in the player: `true` when the group took it.
-    pub(crate) fn route(&mut self, tick: u32, press: Press) -> bool {
-        let taken = self.machine.route(self.clock.at(tick), press);
+    pub(crate) fn route(&mut self, _tick: u32, press: Press) -> bool {
+        let taken = self.machine.route(press);
         self.send();
         taken
     }
 
-    pub(crate) fn leave(&mut self, tick: u32) {
-        self.machine.leave(self.clock.at(tick));
+    pub(crate) fn leave(&mut self, _tick: u32) {
+        self.machine.leave();
         self.send();
+    }
+
+    pub(crate) fn background(&mut self) {
+        self.machine.background();
+        self.send();
+    }
+
+    pub(crate) fn foreground(&mut self, tick: u32) -> Option<i64> {
+        self.machine.foreground(self.clock.at(tick))
     }
 
     /// The leave at exit, waiting a moment for the server to take it.
     pub(crate) fn leave_for_exit(&mut self, now: impl Fn() -> u32, pause: impl Fn()) {
         let began = now();
-        let Some(id) = self.machine.leave(self.clock.at(began)) else { return };
+        let Some(id) = self.machine.leave() else { return };
         self.send();
         while now().wrapping_sub(began) < EXIT_WAIT_MS {
             if self.io.arrivals().iter().any(|arrival| matches!(arrival, Arrival::Answer(done, _) if *done == id)) {
@@ -117,7 +126,7 @@ impl SyncPlay {
         for arrival in self.io.arrivals() {
             match arrival {
                 Arrival::Answer(id, answer) => self.machine.answered(now_ms, id, answer),
-                Arrival::Described(item, described) => self.machine.described(item, described),
+                Arrival::Described(item, described) => self.machine.described(now_ms, item, described),
             }
         }
         let file = if self.machine.in_group() { player.file() } else { None };

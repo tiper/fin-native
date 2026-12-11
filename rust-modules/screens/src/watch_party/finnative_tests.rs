@@ -121,7 +121,7 @@ fn a_refused_join_says_why_under_the_list_and_another_room_can_be_chosen() {
     let refused = PartyView { failure: Some(Failure { asked: Asked::Join, refusal: Refusal::NotFound }), ..listed() };
     tick(&mut page, refused.clone());
     assert_eq!(page.message(), Some(msg::watch_party_refused_not_found()));
-    assert_eq!(page.drawn.1, Some(msg::watch_party_refused_not_found()), "the note is on the page");
+    assert_eq!(page.note, Some(msg::watch_party_refused_not_found()), "the note is on the page");
     let out = step(&mut page, ScreenEvent::Activate(RoomRow::Room(1).key().0), refused);
     assert_eq!(joins(&out), ["g2"]);
 }

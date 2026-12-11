@@ -361,6 +361,7 @@ impl WatchParty {
     }
 
     pub(crate) fn background(&mut self, tick: u32) {
+        if let Some(group) = &mut self.group { return group.background(); }
         self.suspended = true;
         self.rejoin |= self.attached.is_some();
         self.away_in_room |= self.attached.is_some();
@@ -368,6 +369,7 @@ impl WatchParty {
     }
 
     pub(crate) fn foreground(&mut self, tick: u32) -> Option<i64> {
+        if let Some(group) = &mut self.group { return group.foreground(tick); }
         self.suspended = false;
         if !std::mem::take(&mut self.rejoin) {
             return None;

@@ -10,15 +10,16 @@ use plx_appkit::watch_party::finnative::{Room, Rooms};
 use plx_appkit::watch_party::{
     Asked, Failure, Here, LineKind, PartyView, Person, Phase, Refusal, RoomClock, RoomLine, WatchPartyReq, LINE_MS,
 };
-use plx_jellyfin::jellyfin::syncplay::{Answer, Command, Entry, Group, Heard, Order, Report, Request, Update};
+use plx_jellyfin::jellyfin::syncplay::{Answer, Command, Entry, Group, Heard, Order, Queue, Report, Request, Update};
 use plx_owp::clock::{ClockEvent, ClockSync, PongOutcome};
 use plx_owp::party::{HostError, PlayerAction, Reads};
 use plx_owp::reconcile::{self, Action, StepInput};
-use plx_owp::timeline::{Phase as Course, Timeline};
+use plx_owp::timeline::{Phase as Course, Position, Timeline};
 
 /// How long a create or join waits for the server to say this client is in the group.
 pub(crate) const ANSWER_MS: i64 = 10_000;
-/// The first clock reads, a second apart; then one every [`SYNC_EVERY_MS`].
+/// The first clock reads, a second apart; then one every [`SYNC_EVERY_MS`]. Fewer and further
+/// apart than a relay's pings: each read is an HTTP request to the server, not a socket frame.
 const SYNC_BURST: u32 = 4;
 const SYNC_BURST_MS: i64 = 1000;
 const SYNC_EVERY_MS: i64 = 30_000;
@@ -107,6 +108,8 @@ struct InGroup {
     /// The item the player showed at the last frame; `None` before the first frame in the group.
     shown: Option<Option<String>>,
     attached: bool,
+    /// The player was in the group when the app went to the background.
+    rejoin: bool,
     tracker: CommandTracker,
     commands: u64,
     seeked_ms: Option<i64>,
@@ -119,7 +122,6 @@ struct InGroup {
 
 #[derive(Default)]
 pub(crate) struct Machine {
-    now_ms: i64,
     /// The profile's name, as the group lists this member.
     me: String,
     stage: Stage,
@@ -127,6 +129,8 @@ pub(crate) struct Machine {
     rooms: Rooms,
     /// The room list's read in flight.
     listing: Option<u64>,
+    /// The app is in the background: no player joins the group until it is back.
+    away: bool,
     out: Out,
 }
 
@@ -150,21 +154,20 @@ impl Machine {
 
     /// A request from the Watch Party pages; `name` is the profile's, for a new group.
     pub(crate) fn request(&mut self, now_ms: i64, request: WatchPartyReq, name: Option<String>) {
-        self.now_ms = now_ms;
         let asked = request.asked();
         match request {
             WatchPartyReq::Create | WatchPartyReq::Join { .. } | WatchPartyReq::Rejoin { .. } if self.in_group() => {
                 self.refuse(asked, Refusal::Busy);
             }
             WatchPartyReq::Create => match name {
-                Some(name) => self.ask(asked, name.clone(), Request::Create { name }),
+                Some(name) => self.ask(now_ms, asked, name.clone(), Request::Create { name }),
                 None => self.refuse(asked, Refusal::Other),
             },
             WatchPartyReq::Join { code } | WatchPartyReq::Rejoin { code } => {
-                self.ask(asked, name.unwrap_or_default(), Request::Join { group: code });
+                self.ask(now_ms, asked, name.unwrap_or_default(), Request::Join { group: code });
             }
             WatchPartyReq::Leave | WatchPartyReq::End => {
-                self.leave(now_ms);
+                self.leave();
             }
             // On a server, "search again" reads its rooms again (the join page asks as it opens).
             WatchPartyReq::SearchAgain => self.list_rooms(),
@@ -181,11 +184,10 @@ impl Machine {
 
     /// A transport press in the player: the group's to decide. Speed is not the group's, and stays
     /// as it is.
-    pub(crate) fn route(&mut self, now_ms: i64, press: Press) -> bool {
+    pub(crate) fn route(&mut self, press: Press) -> bool {
         if !self.takes_presses() {
             return false;
         }
-        self.now_ms = now_ms;
         let request = match press {
             Press::Play => Request::Unpause,
             Press::Pause => Request::Pause,
@@ -200,8 +202,7 @@ impl Machine {
     }
 
     /// Out of the group, or of the ask on its way: `Some` names the request that tells the server.
-    pub(crate) fn leave(&mut self, now_ms: i64) -> Option<u64> {
-        self.now_ms = now_ms;
+    pub(crate) fn leave(&mut self) -> Option<u64> {
         if matches!(self.stage, Stage::Outside) {
             return None;
         }
@@ -224,11 +225,10 @@ impl Machine {
     /// The group's entry where the group is: what the Watch row and [`Self::take_launch`] open, in
     /// the item's first version (the driver applies the one the person chose).
     pub(crate) fn launch(&mut self, now_ms: i64) -> Option<Launch> {
-        self.now_ms = now_ms;
         let room = self.room_mut()?;
         let playing = room.playing.as_ref()?;
         let described = playing.described.as_ref()?;
-        let resume_ns = room.server_now(now_ms).map(|now| room.room_ms(now).max(0).saturating_mul(1_000_000));
+        let resume_ns = room.resume_ns(now_ms);
         let launch = Launch { machine: described.machine.clone(), rating_key: playing.entry.item.clone(), version: described.version, resume_ns };
         room.launching = Launching::Opened { item: launch.rating_key.clone(), since_ms: now_ms };
         Some(launch)
@@ -262,7 +262,7 @@ impl Machine {
             (Some(_), _) => Here::Away,
         };
         view.clock = room.server_now(now_ms).filter(|_| room.playing.is_some()).map(|now| {
-            let at = room.timeline.at(i64::MAX, now);
+            let at = room.at(now);
             RoomClock { position_ms: at.position_ms, running: at.running, rate: 1.0, at_tick: tick }
         });
         view.line = room.line.as_ref().map(|(line, _)| line.clone());
@@ -272,16 +272,14 @@ impl Machine {
 
     /// A message from the server's socket.
     pub(crate) fn hear(&mut self, now_ms: i64, heard: Heard) {
-        self.now_ms = now_ms;
         match heard {
-            Heard::Command(command) => self.command(command),
-            Heard::Update(update) => self.update(update),
+            Heard::Command(command) => self.command(now_ms, command),
+            Heard::Update(update) => self.update(now_ms, update),
         }
     }
 
     /// The answer to request `id`.
     pub(crate) fn answered(&mut self, now_ms: i64, id: u64, answer: Answer) {
-        self.now_ms = now_ms;
         if self.listing == Some(id) {
             self.listing = None;
             self.rooms = match answer {
@@ -313,8 +311,7 @@ impl Machine {
     }
 
     /// What `item` is, or `None` when it could not be read.
-    pub(crate) fn described(&mut self, item: String, described: Option<Described>) {
-        let now_ms = self.now_ms;
+    pub(crate) fn described(&mut self, now_ms: i64, item: String, described: Option<Described>) {
         let Some(room) = self.room_mut() else { return };
         let Some(playing) = room.playing.as_mut().filter(|playing| playing.entry.item == item) else { return };
         match described {
@@ -332,15 +329,14 @@ impl Machine {
     /// One frame: the ask's deadline, the clock, and the player (`None` when it shows nothing).
     /// `Some` is the move the player makes now; how it went comes back to [`Self::ran`].
     pub(crate) fn frame(&mut self, now_ms: i64, seen: Option<Seen<'_>>) -> Option<PlayerAction> {
-        self.now_ms = now_ms;
         if let Stage::Asking { asked, until_ms, .. } = self.stage {
             if now_ms >= until_ms {
                 self.refuse(asked, Refusal::Unreachable);
             }
         }
-        self.keep_time();
-        self.follow(seen.as_ref());
-        self.reconcile(&seen.filter(|_| self.takes_presses())?.observed)
+        self.keep_time(now_ms);
+        self.follow(now_ms, seen.as_ref());
+        self.reconcile(now_ms, &seen.filter(|_| self.takes_presses())?.observed)
     }
 
     /// How a move [`Self::frame`] returned went.
@@ -359,6 +355,25 @@ impl Machine {
         }
     }
 
+    /// The app goes to the background, where it may be closed: the group stops waiting for this
+    /// player at once rather than at a frame that may never come.
+    pub(crate) fn background(&mut self) {
+        self.away = true;
+        let Some((room, out)) = self.room_and_out() else { return };
+        room.rejoin = room.attached;
+        room.detach();
+        if room.ignoring.replace(true) != Some(true) {
+            out.send(Request::IgnoreWait(true));
+        }
+    }
+
+    /// Back from the background: where the player that was in the group resumes, once.
+    pub(crate) fn foreground(&mut self, now_ms: i64) -> Option<i64> {
+        self.away = false;
+        let room = self.room_mut()?;
+        std::mem::take(&mut room.rejoin).then(|| room.resume_ns(now_ms)).flatten()
+    }
+
     fn room(&self) -> Option<&InGroup> {
         match &self.stage {
             Stage::In(room) => Some(room),
@@ -367,10 +382,7 @@ impl Machine {
     }
 
     fn room_mut(&mut self) -> Option<&mut InGroup> {
-        match &mut self.stage {
-            Stage::In(room) => Some(room),
-            Stage::Outside | Stage::Asking { .. } => None,
-        }
+        self.room_and_out().map(|(room, _)| room)
     }
 
     fn room_and_out(&mut self) -> Option<(&mut InGroup, &mut Out)> {
@@ -390,11 +402,11 @@ impl Machine {
         }
     }
 
-    fn ask(&mut self, asked: Asked, me: String, request: Request) {
+    fn ask(&mut self, now_ms: i64, asked: Asked, me: String, request: Request) {
         self.me = me;
         self.failure = None;
         let id = self.out.send(request);
-        self.stage = Stage::Asking { asked, id, until_ms: self.now_ms + ANSWER_MS };
+        self.stage = Stage::Asking { asked, id, until_ms: now_ms + ANSWER_MS };
     }
 
     fn refuse(&mut self, asked: Asked, refusal: Refusal) {
@@ -405,8 +417,7 @@ impl Machine {
         self.failure = Some(Failure { asked, refusal });
     }
 
-    fn command(&mut self, command: Command) {
-        let now_ms = self.now_ms;
+    fn command(&mut self, now_ms: i64, command: Command) {
         let Some(room) = self.room_mut().filter(|room| room.group.id == command.group) else { return };
         // A command for an entry the queue has moved past (sent before the new queue reached here).
         let current = room.playing.as_ref().map(|playing| &playing.entry.entry);
@@ -431,7 +442,7 @@ impl Machine {
         }
     }
 
-    fn update(&mut self, update: Update) {
+    fn update(&mut self, now_ms: i64, update: Update) {
         match update {
             Update::Joined(group) if matches!(self.stage, Stage::Outside) => {
                 // The server took a create or join after this side gave up on it: out again, so
@@ -442,7 +453,7 @@ impl Machine {
             Update::Joined(group) => {
                 plx_base::eventlog::log(&format!("syncplay: in a group of {}", group.people.len()));
                 self.failure = None;
-                self.stage = Stage::In(Box::new(InGroup::new(group, self.now_ms)));
+                self.stage = Stage::In(Box::new(InGroup::new(group, now_ms)));
             }
             // A leave is one group's: a late one must not end the group joined since.
             Update::Left(id) => {
@@ -463,7 +474,7 @@ impl Machine {
                     }
                 }
             }
-            Update::Queue(queue) => self.queue(queue.playing, queue.start_ms),
+            Update::Queue(queue) => self.queue(now_ms, queue),
             // The server has this client in no group: the group is gone for it too. (Before a join
             // is taken it is the answer to an earlier request, and changes nothing.)
             Update::NotInGroup => {
@@ -488,8 +499,7 @@ impl Machine {
         }
     }
 
-    fn queue(&mut self, playing: Option<Entry>, start_ms: i64) {
-        let now_ms = self.now_ms;
+    fn queue(&mut self, now_ms: i64, Queue { playing, start_ms }: Queue) {
         let Some((room, out)) = self.room_and_out() else { return };
         if playing.as_ref() == room.playing.as_ref().map(|current| &current.entry) {
             return;
@@ -512,16 +522,15 @@ impl Machine {
     }
 
     /// Read the server's clock when it is due: a burst at first, then now and then.
-    fn keep_time(&mut self) {
-        let now_ms = self.now_ms;
+    fn keep_time(&mut self, now_ms: i64) {
         let Some((room, out)) = self.room_and_out().filter(|(room, _)| room.timing.is_none() && now_ms >= room.next_sync_ms) else { return };
         let id = out.send(Request::Time);
         room.timing = Some(id);
         room.sync.step(ClockEvent::PingSent { id: id as i64, at_ms: now_ms }, &mut Vec::new());
     }
 
-    fn follow(&mut self, seen: Option<&Seen<'_>>) {
-        let now_ms = self.now_ms;
+    fn follow(&mut self, now_ms: i64, seen: Option<&Seen<'_>>) {
+        let away = self.away;
         let Some((room, out)) = self.room_and_out() else { return };
         let item = seen.map(|seen| seen.item);
         let before = room.shown.as_ref().map(Option::as_deref);
@@ -538,16 +547,13 @@ impl Machine {
             room.launching = Launching::Opened { item: seen.item.to_owned(), since_ms: now_ms };
             out.send(Request::Play { item: seen.item.to_owned(), position_ms: seen.observed.reads.position_ms.max(0) });
         }
-        match (on_entry, room.attached) {
+        match (on_entry && !away, room.attached) {
             (true, false) => {
                 room.attached = true;
                 room.wait = Wait::Owed;
                 room.launching = Launching::Idle;
             }
-            (false, true) => {
-                room.attached = false;
-                room.tracker.step(TrackerEvent::Detached, &mut Vec::new());
-            }
+            (false, true) => room.detach(),
             (true, true) | (false, false) => {}
         }
         if matches!(room.launching, Launching::Opened { since_ms, .. } if now_ms - since_ms >= LAUNCH_MS) {
@@ -561,8 +567,7 @@ impl Machine {
     }
 
     /// Move the attached player onto the group's timeline, and tell the group when it can go on.
-    fn reconcile(&mut self, observed: &Observed) -> Option<PlayerAction> {
-        let now_ms = self.now_ms;
+    fn reconcile(&mut self, now_ms: i64, observed: &Observed) -> Option<PlayerAction> {
         let (room, out) = self.room_and_out()?;
         room.tracker.step(TrackerEvent::Observed { now_ms, progress: observed.progress }, &mut Vec::new());
         let server_now = room.server_now(now_ms)?;
@@ -595,6 +600,7 @@ impl InGroup {
             playing: None,
             shown: None,
             attached: false,
+            rejoin: false,
             tracker: CommandTracker::new(),
             commands: 0,
             seeked_ms: None,
@@ -610,8 +616,22 @@ impl InGroup {
     }
 
     /// Where the group's timeline is at `server_now`.
+    fn at(&self, server_now: i64) -> Position {
+        self.timeline.at(i64::MAX, server_now)
+    }
+
     fn room_ms(&self, server_now: i64) -> i64 {
-        self.timeline.at(i64::MAX, server_now).position_ms
+        self.at(server_now).position_ms
+    }
+
+    /// Where a player opened now starts, once the server's clock is known.
+    fn resume_ns(&self, now_ms: i64) -> Option<i64> {
+        self.server_now(now_ms).map(|now| self.room_ms(now).max(0).saturating_mul(1_000_000))
+    }
+
+    fn detach(&mut self) {
+        self.attached = false;
+        self.tracker.step(TrackerEvent::Detached, &mut Vec::new());
     }
 
     /// Take the clock read `id`'s answer; `Some` is the round trip to tell the server, once the

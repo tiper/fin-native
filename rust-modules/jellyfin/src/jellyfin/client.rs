@@ -423,7 +423,7 @@ impl JfClient {
         self.session.as_ref().map_or("", |s| s.user_id.as_str())
     }
 
-    pub(crate) fn send(&self, verb: Verb, path: &str, body: Option<&str>) -> Option<Answer> {
+    fn send(&self, verb: Verb, path: &str, body: Option<&str>) -> Option<Answer> {
         let mut headers = self.headers();
         if body.is_some() {
             headers.push("Content-Type: application/json".to_string());
@@ -623,6 +623,7 @@ mod livetv;
 mod playback;
 mod playlists;
 mod signin;
+mod syncplay;
 mod theme;
 
 #[cfg(test)]

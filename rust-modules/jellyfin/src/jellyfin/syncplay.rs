@@ -203,7 +203,7 @@ pub enum Request {
 }
 
 impl Request {
-    fn verb_path(&self) -> (Verb, String) {
+    pub(crate) fn verb_path(&self) -> (Verb, String) {
         let action = match self {
             Request::List => return (Verb::Get, super::paths::syncplay("List")),
             Request::Time => return (Verb::Get, super::paths::UTC_TIME.to_owned()),
@@ -295,16 +295,9 @@ fn took(status: Option<u16>) -> bool {
 /// Run `request` against the signed-in server. Blocks: call it on a worker.
 pub fn send(request: &Request) -> Answer {
     match super::backend::instance().and_then(|backend| backend.client()) {
-        Some(client) => send_by(&client, request),
+        Some(client) => client.syncplay(request),
         None => answer(request, None, &[]),
     }
-}
-
-/// Run `request` through `client`. Blocks.
-pub(crate) fn send_by(client: &super::client::JfClient, request: &Request) -> Answer {
-    let (verb, path) = request.verb_path();
-    let reply = client.send(verb, &path, request.body().as_deref());
-    answer(request, reply.as_ref().map(|r| r.status), reply.as_ref().map_or(&[], |r| &r.body))
 }
 
 #[cfg(test)]

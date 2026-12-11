@@ -131,8 +131,9 @@ pub fn act(command: Command) {
 }
 
 /// The keys pressed from another device since the last call, oldest first. FRAME THREAD; one
-/// atomic swap when there are none. The queue is `plx_os::tv::launch`'s, for keys. Keys still
-/// waiting when remote control went off are dropped.
+/// atomic swap when there are none. The queue is a [`super::mailbox::Mailbox`], as SyncPlay's
+/// messages are, so a key pushed here wakes the frame. Keys still waiting when remote control went
+/// off are dropped.
 pub fn take_keys() -> Vec<String> {
     let keys = KEYS.take();
     if ALLOWED.load(Ordering::Relaxed) { keys } else { Vec::new() }
