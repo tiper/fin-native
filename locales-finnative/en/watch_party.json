@@ -1,4 +1,8 @@
 {
+  "watch_party.title": {
+    "value": "SyncPlay",
+    "description": "Title of the SyncPlay page, opened from the account menu, in FinNative: people signed in to the same Jellyfin server watch the same title together. SyncPlay is the Jellyfin feature's name; keep it unchanged."
+  },
   "watch_party.gone_body": {
     "value": "Room {code} ended while FinNative was in the background.",
     "description": "Body of that question. {code} is the room code, like K7M-Q2X.",

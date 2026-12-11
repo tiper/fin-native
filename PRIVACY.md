@@ -17,9 +17,9 @@ device identifier, and reports what you play and how far you got, so the server 
 progress and list this television among its devices. Those requests are handled by the server and
 whoever runs it, under their own terms. FinNative's developer does not receive them.
 
-## Watch Party
+## SyncPlay
 
-Watch Party lets people signed in to the same Jellyfin server watch the same title together. It runs
+SyncPlay lets people signed in to the same Jellyfin server watch the same title together. It runs
 on that server's SyncPlay and on nothing else: FinNative connects to no relay or other service for
 it. While you are in a room, the server receives the room's name when you create it, the titles you
 start for the room, and your player's state: play, pause, seek, buffering and ready, each with the

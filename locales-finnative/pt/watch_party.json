@@ -1,4 +1,5 @@
 {
+  "watch_party.title": "SyncPlay",
   "watch_party.gone_body": "A sala {code} terminou enquanto o FinNative estava em segundo plano.",
   "watch_party.copy": "Crie uma sala para o que vai ver a seguir. Qualquer pessoa com sessão iniciada no seu servidor Jellyfin pode entrar nela.",
   "watch_party.fact_relay": "Servidor",
