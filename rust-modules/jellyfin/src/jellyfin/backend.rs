@@ -489,7 +489,7 @@ fn this_device(caps: &plx_os::devcaps::Caps) -> playback_info::Device<'_> {
         rows: vec![("vp9", caps.vp9_row.0, caps.vp9_row.1), ("av1", caps.av1_row.0, caps.av1_row.1)],
         vp9_bit_depth: caps.vp9_bit_depth,
         audio: &caps.audio,
-        converted_audio: if plx_os::devcaps::tv_audio_conversion() { playback_info::CONVERTED_AUDIO } else { "" },
+        converted_audio: if plx_os::devcaps::tv_audio_conversion() { playback_info::converted_audio() } else { "" },
         audio_target: audio_encode_target(caps),
     }
 }
