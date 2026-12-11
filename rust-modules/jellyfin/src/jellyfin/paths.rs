@@ -544,6 +544,30 @@ pub fn media_segments(item_id: &str) -> String {
     )
 }
 
+/// How the server delivers the chosen subtitle: drawn into the picture, or carried as a stream of
+/// its own that the app draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleDelivery {
+    Burn(i64),
+    Embed(i64),
+}
+
+impl SubtitleDelivery {
+    /// The source stream index of the subtitle.
+    pub fn index(self) -> i64 {
+        let (Self::Burn(i) | Self::Embed(i)) = self;
+        i
+    }
+
+    /// The server's name for the delivery (`SubtitleMethod`).
+    pub fn method(self) -> &'static str {
+        match self {
+            Self::Burn(_) => "Encode",
+            Self::Embed(_) => "Embed",
+        }
+    }
+}
+
 /// A transcode the server runs for this player: progressive Matroska, the shape the player already
 /// demuxes. The server copies a track whose codec is in its list when copying is allowed, and
 /// otherwise encodes it to the list's first codec.
@@ -560,8 +584,8 @@ pub struct Transcode<'a> {
     pub copy_audio: bool,
     /// The source stream indexes to carry (`None`: the server's default).
     pub audio_index: Option<i64>,
-    /// A subtitle to burn into the picture.
-    pub burn_subtitle: Option<i64>,
+    /// The subtitle the server delivers, burned into the picture or muxed into the stream.
+    pub subtitle: Option<SubtitleDelivery>,
     /// Bits per second, and the frame the picture may not exceed.
     pub max_bitrate: Option<i64>,
     pub max_width: Option<i64>,
@@ -587,8 +611,8 @@ pub fn transcode(t: &Transcode<'_>, token: &str) -> String {
     if let Some(i) = t.audio_index {
         p.push_str(&format!("&audioStreamIndex={i}"));
     }
-    if let Some(i) = t.burn_subtitle {
-        p.push_str(&format!("&subtitleStreamIndex={i}&subtitleMethod=Encode"));
+    if let Some(s) = t.subtitle {
+        p.push_str(&format!("&subtitleStreamIndex={}&subtitleMethod={}", s.index(), s.method()));
     }
     if let Some(b) = t.max_bitrate {
         p.push_str(&format!("&maxStreamingBitrate={b}&videoBitRate={b}"));

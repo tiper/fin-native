@@ -38,6 +38,12 @@ the stream answers 404 (the desktop simulator plays no video). Progress the app 
 (`/Sessions/Playing/Progress`, `/Stopped`) moves the item's resume point, so Continue Watching and
 Next Up follow what was played.
 
+Subtitles: `--subtitle-codecs pgssub,ass,subrip` sets the codecs of the subtitle streams every item
+lists (from index 3), and `--video-kbps` its bitrate (a Part above 30000 kbps is one the app's side
+reader is not admitted to read, so a conversion must carry the track). A stream request naming
+`SubtitleMethod=Embed` is answered from `--embedded-media`, a file name with `{index}` for the
+requested `SubtitleStreamIndex`: the remux the server would make, carrying that one track.
+
 Run: python3 -I tests/mock_jellyfin.py --port 8096
 Then sign in from the simulator at http://127.0.0.1:8096 as mock / mock.
 """
@@ -107,27 +113,35 @@ def png(rgb: tuple[int, int, int], width: int = 2, height: int = 3) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
-def streams(w: Words, label: str) -> list[dict]:
-    """One video, two audio and two subtitle streams, as the server describes an mkv."""
+SUBTITLES = ("subrip", "subrip")
+
+
+def streams(w: Words, label: str, subtitles: tuple[str, ...] = SUBTITLES, kbps: int = 8_000) -> list[dict]:
+    """One video, two audio and the given subtitle streams (the codecs, in order), as the server
+    describes an mkv."""
     return [
         {"Type": "Video", "Index": 0, "Codec": "h264", "Profile": "High", "Width": 1920, "Height": 1080,
-         "BitRate": 8_000_000, "BitDepth": 8, "AverageFrameRate": 23.976, "RealFrameRate": 23.976,
+         "BitRate": kbps * 1000, "BitDepth": 8, "AverageFrameRate": 23.976, "RealFrameRate": 23.976,
          "VideoRangeType": "SDR", "IsDefault": True, "DisplayTitle": "1080p H264 SDR"},
         {"Type": "Audio", "Index": 1, "Codec": "aac", "Language": "eng", "Channels": 6, "ChannelLayout": "5.1",
          "SampleRate": 48000, "BitRate": 384_000, "IsDefault": True, "DisplayTitle": "English - AAC - 5.1"},
         {"Type": "Audio", "Index": 2, "Codec": "ac3", "Language": "por", "Channels": 2, "ChannelLayout": "stereo",
          "SampleRate": 48000, "BitRate": 192_000, "Title": w.word(label + ":a2"), "DisplayTitle": "Portuguese - AC3 - Stereo"},
-        {"Type": "Subtitle", "Index": 3, "Codec": "subrip", "Language": "eng", "DisplayTitle": "English - SUBRIP"},
-        {"Type": "Subtitle", "Index": 4, "Codec": "subrip", "Language": "por", "IsForced": True,
-         "DisplayTitle": "Portuguese - SUBRIP - Forced"},
+    ] + [
+        {"Type": "Subtitle", "Index": 3 + n, "Codec": codec, "Language": "eng",
+         "DisplayTitle": f"English - {codec.upper()}"}
+        for n, codec in enumerate(subtitles)
     ]
 
 
 class Library:
     """The generated items, keyed by id, and the user's play state for them."""
 
-    def __init__(self, seed: int, movies: int = 12, series: int = 3, seasons: int = 2, episodes: int = 4) -> None:
+    def __init__(self, seed: int, movies: int = 12, series: int = 3, seasons: int = 2, episodes: int = 4,
+                 subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000) -> None:
         w = self.w = Words(seed)
+        self.subtitles = subtitles
+        self.video_kbps = video_kbps
         self.items: dict[str, dict] = {}
         self.order: list[str] = []
         self.user_data: dict[str, dict] = {}
@@ -204,14 +218,17 @@ class Library:
             "ProviderIds": {},
         }
 
+    def streams(self, label: str) -> list[dict]:
+        return streams(self.w, label, self.subtitles, self.video_kbps)
+
     def _video(self, label: str, kind: str, parent: str | dict, minutes: int, created: int, year: int) -> dict:
         item = self._common(label, kind, parent, created, year)
         runtime = minutes * 60 * TICKS
         item.update({
-            "RunTimeTicks": runtime, "Width": 1920, "Height": 1080, "MediaStreams": streams(self.w, label),
+            "RunTimeTicks": runtime, "Width": 1920, "Height": 1080, "MediaStreams": self.streams(label),
             "MediaSources": [{"Id": item["Id"], "Name": item["Name"], "Container": "mkv",
-                              "Size": minutes * 60 * 1_000_000, "Bitrate": 8_576_000,
-                              "MediaStreams": streams(self.w, label),
+                              "Size": minutes * 60 * 1_000_000, "Bitrate": (self.video_kbps + 576) * 1000,
+                              "MediaStreams": self.streams(label),
                               "DefaultAudioStreamIndex": 1, "DefaultSubtitleStreamIndex": -1}],
             "Chapters": [{"StartPositionTicks": i * runtime // 4, "Name": self.w.word(f"{label}:c{i}")} for i in range(4)],
         })
@@ -305,8 +322,10 @@ def first(q: dict, key: str, default: str = "") -> str:
 
 class MockJellyfin:
     def __init__(self, seed: int = 1, username: str = "mock", password: str = "mock",
-                 quick_connect_polls: int = 1, transcode_reasons: str = "", media: str | None = None) -> None:
-        self.lib = Library(seed)
+                 quick_connect_polls: int = 1, transcode_reasons: str = "", media: str | None = None,
+                 subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000,
+                 embedded_media: str | None = None) -> None:
+        self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps)
         w = self.lib.w
         self.server_id = w.id("server")
         self.server_name = w.word("server")
@@ -323,6 +342,7 @@ class MockJellyfin:
         self.quick_connect: dict[str, int] = {}
         self.transcode_reasons = transcode_reasons
         self.media = media
+        self.embedded_media = embedded_media
         self.display_prefs: dict = {"Id": "finnative", "Client": "finnative", "CustomPrefs": {}}
         self.lock = threading.Lock()
         self.requests = 0
@@ -458,7 +478,7 @@ class MockJellyfin:
 
         # -- playback --
         if low[:1] == ["videos"]:
-            return self.video(method, seg, low, headers)
+            return self.video(method, seg, low, headers, q)
         if low == ["livestreams", "close"]:
             return none()
 
@@ -720,30 +740,39 @@ class MockJellyfin:
         session = lib.w._hex(f"play:{item_id}:{self.requests}", 32)
         sources = [dict(s) for s in item.get("MediaSources", [])]
         if item["Type"] == "TvChannel":
-            sources = [{"Id": lib.w.id(item_id + ":live"), "Container": "ts", "MediaStreams": streams(lib.w, item_id),
+            sources = [{"Id": lib.w.id(item_id + ":live"), "Container": "ts", "MediaStreams": lib.streams(item_id),
                         "LiveStreamId": lib.w._hex(item_id + ":ls", 32), "IsInfiniteStream": True}]
         for s in sources:
             direct = not self.transcode_reasons
             s.update({"SupportsDirectPlay": direct, "SupportsDirectStream": direct, "SupportsTranscoding": True,
                       "Protocol": "File"})
             if not direct:
-                s["TranscodingUrl"] = (f"/videos/{item_id}/master.m3u8?MediaSourceId={s['Id']}&PlaySessionId={session}"
+                s["TranscodingUrl"] = (f"/videos/{item_id}/stream.mkv?MediaSourceId={s['Id']}&PlaySessionId={session}"
                                        f"&VideoCodec=h264&AudioCodec=aac&TranscodeReasons={self.transcode_reasons.replace(',', '%2C')}"
                                        + f"&AudioStreamIndex={audio_index or 1}")
-                s["TranscodingSubProtocol"] = "hls"
-                s["TranscodingContainer"] = "ts"
+                s["TranscodingSubProtocol"] = "http"
+                s["TranscodingContainer"] = "mkv"
         return {"MediaSources": sources, "PlaySessionId": session}
 
-    def video(self, method: str, seg: list[str], low: list[str], headers: dict[str, str]):
+    def stream_file(self, q: dict) -> str | None:
+        """The file a stream request is answered from: the remux carrying the subtitle the request
+        asks to embed (`--embedded-media`, `{index}` the stream index), else `--media`."""
+        index = first(q, "SubtitleStreamIndex")
+        if self.embedded_media and first(q, "SubtitleMethod").lower() == "embed" and index.isdigit():
+            return self.embedded_media.format(index=index)
+        return self.media
+
+    def video(self, method: str, seg: list[str], low: list[str], headers: dict[str, str], q: dict):
         if len(low) >= 3 and low[2] == "trickplay":
             return 404, "text/plain", b"mock_jellyfin: no trickplay"
         if len(low) >= 3 and low[2] == "subtitles" or (len(low) >= 4 and low[3] == "subtitles"):
             return 200, "text/plain", b"1\n00:00:01,000 --> 00:00:04,000\ns0badc0de\n"
         if low[1:2] == ["activeencodings"]:
             return 204, "text/plain", b""
-        if not self.media:
-            return 404, "text/plain", b"mock_jellyfin: no --media file"
-        size = os.path.getsize(self.media)
+        path = self.stream_file(q)
+        if not path or not os.path.isfile(path):
+            return 404, "text/plain", b"mock_jellyfin: no media file for this request"
+        size = os.path.getsize(path)
         start, end = 0, size - 1
         rng = headers.get("range", "")
         if rng.startswith("bytes="):
@@ -752,7 +781,7 @@ class MockJellyfin:
             end = min(int(hi), size - 1) if hi and lo else size - 1
         if start >= size or start > end:
             return 416, "text/plain", b"", {"Content-Range": f"bytes */{size}"}
-        with open(self.media, "rb") as f:
+        with open(path, "rb") as f:
             f.seek(start)
             data = f.read(end - start + 1) if method != "HEAD" else b""
         extra = {"Accept-Ranges": "bytes", "Content-Range": f"bytes {start}-{end}/{size}",
@@ -840,11 +869,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--quick-connect-polls", type=int, default=1)
     ap.add_argument("--transcode-reasons", default="")
     ap.add_argument("--media", help="a video file served for every stream request")
+    ap.add_argument("--subtitle-codecs", default=",".join(SUBTITLES),
+                    help="the codecs of the subtitle streams every item lists, in order (pgssub, dvdsub, ass, subrip)")
+    ap.add_argument("--video-kbps", type=int, default=8_000,
+                    help="the video bitrate every item lists; a Part above the side reader's cap (30000) is one it is not admitted to read")
+    ap.add_argument("--embedded-media", help="a file for a stream request that names SubtitleMethod=Embed; {index} is its SubtitleStreamIndex")
     ap.add_argument("--discovery", action="store_true", help="answer Jellyfin discovery on UDP 7359")
     a = ap.parse_args(argv)
     if a.media and not os.path.isfile(a.media):
         ap.error(f"--media {a.media}: no such file")
-    mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media)
+    mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media,
+                       tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media)
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:

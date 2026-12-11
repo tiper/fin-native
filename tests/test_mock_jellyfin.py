@@ -214,6 +214,24 @@ class Playback(unittest.TestCase):
             self.assertEqual((over[0], len(over[2]), over[3]["Content-Range"], over[3]["Content-Length"]),
                              (206, 24, "bytes 1000-1023/1024", "24"))
 
+    def test_a_stream_that_embeds_a_subtitle_is_the_remux_carrying_it(self):
+        with tempfile.NamedTemporaryFile(suffix=".mkv") as plain, tempfile.TemporaryDirectory() as d:
+            plain.write(b"p" * 8)
+            plain.flush()
+            with open(f"{d}/emb-5.mkv", "wb") as f:
+                f.write(b"e" * 16)
+            m = MockJellyfin(media=plain.name, subtitles=("pgssub", "ass", "subrip"), video_kbps=40_000,
+                             embedded_media=f"{d}/emb-{{index}}.mkv")
+            item = self.movie(m)
+            url = f"/Videos/{item}/stream.mkv?api_key={m.token}"
+            self.assertEqual(len(m.handle("GET", url)[2]), 8)
+            self.assertEqual(len(m.handle("GET", url + "&SubtitleStreamIndex=5&SubtitleMethod=Encode")[2]), 8)
+            self.assertEqual(len(m.handle("GET", url + "&subtitleStreamIndex=5&subtitleMethod=Embed")[2]), 16)
+            self.assertEqual(m.handle("GET", url + "&SubtitleStreamIndex=4&SubtitleMethod=Embed")[0], 404, "no remux for it")
+            streams = get(m, f"/Items/{item}")["MediaSources"][0]["MediaStreams"]
+            self.assertEqual([s["Codec"] for s in streams if s["Type"] == "Subtitle"], ["pgssub", "ass", "subrip"])
+            self.assertEqual(streams[0]["BitRate"], 40_000_000)
+
     def test_without_media_a_stream_is_404(self):
         m = MockJellyfin()
         self.assertEqual(m.handle("GET", f"/Videos/{self.movie(m)}/stream.mkv?api_key={m.token}")[0], 404)
