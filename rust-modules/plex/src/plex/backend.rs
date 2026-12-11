@@ -256,6 +256,12 @@ pub trait Backend: Send + Sync {
     /// Make `rating_key` a favourite, or not: the mark flips at once, the server is told off the
     /// frame thread, and a refusal flips it back.
     fn set_favorite_mark(&self, rating_key: &str, favourite: bool) {}
+    /// Whether the Live TV lineup is narrowed to the favourite channels; `None` for a server that keeps none.
+    fn live_favourites_only(&self) -> Option<bool> {
+        None
+    }
+    /// Narrow the Live TV lineup to the favourite channels, or widen it again.
+    fn set_live_favourites_only(&self, only: bool) {}
     /// Has a favourite or playlist write (or anything else that leaves Home out of date) landed since
     /// the last call? FRAME THREAD.
     fn take_favorite_landed(&self) -> bool {

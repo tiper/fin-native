@@ -130,10 +130,19 @@ pub fn is_playlist_card(m: &PmsMovie) -> bool {
     m.kind == plx_data::pms::KIND_COLLECTION && m.subtype.as_deref() == Some("playlist")
 }
 
-/// **A playlist card's menu** ([`edit_menu`]). `None` for every other card, whose menu is upstream's
-/// (`item_menu::build_card` asks this first).
+/// **A fork card's menu**: a playlist's ([`edit_menu`]) or a Live TV channel's ([`channel_form`]). `None` for every
+/// other card, whose menu is upstream's (`item_menu::build_card` asks this first).
 pub(super) fn playlist_menu(m: &PmsMovie) -> Option<Form<ItemRow, Action, MenuPage>> {
+    if m.kind == plx_data::livetv::KIND_LIVE_CHANNEL {
+        return Some(channel_form(m, plx_plex::plex::favorite_mark(&m.rk)));
+    }
     (is_playlist_card(m) && !m.rk.is_empty()).then(|| edit_menu(m))
+}
+
+/// A Live TV channel's menu: the favourite mark is its one row (a channel has no watch state, page or
+/// versions of its own).
+fn channel_form(m: &PmsMovie, marked: Option<bool>) -> Form<ItemRow, Action, MenuPage> {
+    Form::new().section(favorite_row(FormSection::new(""), m, marked))
 }
 
 /// A playlist card's menu: *Edit Playlist*, alone, carrying the card's title.
@@ -167,7 +176,7 @@ pub(super) fn favorite_row(
     m: &PmsMovie,
     marked: Option<bool>,
 ) -> FormSection<ItemRow, Action, MenuPage> {
-    match marked.filter(|_| matches!(m.kind, 0 | 1 | 3)) {
+    match marked.filter(|_| matches!(m.kind, 0 | 1 | 3 | plx_data::livetv::KIND_LIVE_CHANNEL)) {
         Some(true) => sec.item(
             ItemRow::Fin(FinRow::Unfavorite),
             RowKind::Button,

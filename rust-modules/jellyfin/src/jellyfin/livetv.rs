@@ -98,12 +98,32 @@ pub fn live_profile() -> Value {
     })
 }
 
-/// `GET`: the user's channels, each with the programme on now.
+/// `GET`: the user's channels, each with the programme on now and the user's favourite mark.
 pub fn channels_path(user_id: &str) -> String {
     format!(
-        "/LiveTv/Channels?userId={}&addCurrentProgram=true&enableUserData=false&enableImages=true&enableImageTypes=Primary&imageTypeLimit=1",
+        "/LiveTv/Channels?userId={}&addCurrentProgram=true&enableUserData=true&enableImages=true&enableImageTypes=Primary&imageTypeLimit=1",
         enc(user_id)
     )
+}
+
+/// The item a rating key names: a Live TV channel tile's key (`livetv:jf:<id>`) is that channel's item;
+/// any other key is its own.
+pub fn channel_item(rating_key: &str) -> &str {
+    rating_key.strip_prefix("livetv:").and_then(|r| r.strip_prefix(SOURCE)).and_then(|r| r.strip_prefix(':')).unwrap_or(rating_key)
+}
+
+/// Record each channel's favourite mark as the server stated it, where the menu reads it.
+pub fn note_favourites(user_id: &str, channels: &[BaseItemDto]) {
+    for c in channels {
+        if let Some(u) = &c.user_data {
+            super::favorites::note(user_id, &normalize(&c.id), u.is_favorite);
+        }
+    }
+}
+
+/// The channels of `all` that are the user's favourites, in lineup order.
+pub fn favourites(user_id: &str, all: &[BaseItemDto]) -> Vec<BaseItemDto> {
+    all.iter().filter(|c| super::favorites::state(user_id, &normalize(&c.id))).cloned().collect()
 }
 
 /// `GET`: the guide's programmes that have not ended before the Guide's window starts
@@ -236,5 +256,12 @@ mod tests {
         assert_eq!(p["TranscodingProfiles"][0]["Protocol"], "hls");
         assert_eq!(p["TranscodingProfiles"][0]["AudioCodec"], "aac");
         assert_eq!(p["DirectPlayProfiles"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_channel_tile_key_names_the_channel_item() {
+        assert_eq!(channel_item("livetv:jf:ab12"), "ab12");
+        assert_eq!(channel_item("ab12"), "ab12");
+        assert_eq!(channel_item("livetv:7:C101"), "livetv:7:C101", "another source's channel is not ours");
     }
 }

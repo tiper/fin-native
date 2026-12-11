@@ -2101,3 +2101,6 @@ fn the_header_row_is_drawn_where_its_control_is_placed_at_a_scroll() {
         assert!((y_now - y_top - (placed_now - placed_top)).abs() < 0.5, "{text:?} is drawn {} from where it stood, the control is placed {}", y_now - y_top, placed_now - placed_top);
     }
 }
+
+#[path = "livetv_finnative_tests.rs"]
+mod finnative;

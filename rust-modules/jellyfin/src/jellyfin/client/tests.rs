@@ -1490,6 +1490,29 @@ fn a_deck_longer_than_its_page_reports_a_further_page() {
     assert_eq!(totals(10), (10, 10));
 }
 
+/// The lineup narrows to the user's favourite channels on demand, from the one read the server answered.
+#[test]
+fn the_live_lineup_narrows_to_favourite_channels() {
+    let body = r#"{"Items":[
+        {"Id":"c1","Name":"One","ChannelNumber":"1","UserData":{"IsFavorite":false}},
+        {"Id":"c2","Name":"Two","ChannelNumber":"2","UserData":{"IsFavorite":true}}]}"#;
+    let (c, fake) = signed_in(vec![("/LiveTv/Channels", 200, body)]);
+    assert_eq!(c.live_favourites_switch(), None, "no switch before a lineup has been read, and no read to offer one");
+    assert_eq!(c.live_lineup().unwrap().len(), 2);
+    assert_eq!(c.live_favourites_switch(), Some(false));
+    c.set_live_favourites_only(true);
+    let only = c.live_lineup().unwrap();
+    assert_eq!(only.iter().map(|ch| ch.id.as_str()).collect::<Vec<_>>(), ["c2"]);
+    assert_eq!(c.live_channels().unwrap().len(), 2, "the whole lineup stays readable");
+    assert!(fake.log.lock().unwrap()[0].0.contains("enableUserData=true"));
+    c.set_live_favourites_only(false);
+    assert_eq!(c.live_lineup().unwrap().len(), 2);
+    let (c, _) = signed_in(vec![("/LiveTv/Channels", 200, r#"{"Items":[{"Id":"c1","Name":"One","UserData":{"IsFavorite":false}}]}"#)]);
+    c.set_live_favourites_only(true);
+    assert_eq!(c.live_lineup().unwrap().len(), 1, "no favourites: the switch never empties the lineup");
+    assert!(!c.live_favourites_only(), "and it reads off again");
+}
+
 /// A playlist's members are listed by the playlist's own endpoint, in its order, and each entry
 /// carries the id that tells two copies of one item apart.
 #[test]

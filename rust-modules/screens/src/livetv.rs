@@ -28,7 +28,7 @@
 //!
 //! **Browse** is the scope's third page: a grid of programmes (one card per programme, the airing on now and each later
 //! one the store has read) under the row, narrowed by the one filter the row's last stop opens (On now, Just started, Ending
-//! soon, Later today). The rules and the decisions behind them are `browse.rs`'s; the filter's menu is `filter_menu.rs`'s.
+//! soon, Later today; where the server keeps favourite channels, the Favourites switch is one more stop after it). The rules and the decisions behind them are `browse.rs`'s; the filter's menu is `filter_menu.rs`'s.
 //! Browse and its filter are one value ([`Scope::Browse`]), a card's element is its programme's ([`Idents`]) and a filter
 //! that shows nothing is its own mode ([`Mode::BrowseNone`]), so no state can say two things at once.
 //!
@@ -88,12 +88,15 @@ const STATUS_GROUP: GroupId = GroupId(3);
 const CHANNELS_GROUP: GroupId = GroupId(4);
 const GUIDE_GROUP: GroupId = GroupId(5);
 const BROWSE_GROUP: GroupId = GroupId(6);
-/// The scope row's three stops: What's on, the Guide, Browse; and Browse's filter control, the row's last stop, which
+/// The scope row's three stops: What's on, the Guide, Browse; and Browse's filter control, the row's last stop (a Favourites
+/// switch follows it where the server keeps favourite channels), which
 /// is on the row only while Browse shows.
 const WHATS_ON_ELEM: u32 = 2;
 const GUIDE_ELEM: u32 = 3;
 const BROWSE_ELEM: u32 = 4;
 const FILTER_ELEM: u32 = 5;
+/// The scope row's Favourites switch, where the server keeps favourite channels ([`Page::favourites`]).
+const FAVOURITES_ELEM: u32 = 6;
 /// The Guide board's first element: above every card (`FIRST_CARD_ELEM` + two a channel), below the bar's.
 const GUIDE_FIRST_ELEM: u32 = 0x0010_0000;
 /// Browse's first card element: above the Guide's cells, below the accessibility namespaces' floor
@@ -531,6 +534,9 @@ struct Page {
     header_swap: std::cell::RefCell<plx_ui::page_header::HeaderSwap>,
     /// The elements of Browse's cards ([`Idents`]).
     idents: Idents,
+    /// Whether the lineup is narrowed to the favourite channels; `None` where the server keeps none, and the scope row
+    /// has no switch. Read from the backend at each sync, and set at once by the switch's own press.
+    favourites: Option<bool>,
 }
 
 impl Page {
@@ -545,6 +551,7 @@ impl Page {
     /// Follow the store, the scope and the clock's `instant`: rebuild what the page shows when what it was made from moved.
     /// `true` when it did (the board, if any, is a new one).
     fn sync(&mut self, view: LiveTvView<'_>, instant: Option<i64>, offset: Option<i32>) -> bool {
+        self.favourites = plx_plex::plex::live_favourites_only();
         let guide = self.scope == Scope::Guide;
         let browse = self.scope.filter();
         // The Guide's window is held where the reader put it (it follows the clock until then); a frame with no clock
@@ -677,15 +684,16 @@ impl Page {
 
     /// How many stops the scope row has: the scopes, and Browse's filter control after them while it shows.
     fn head_stops(&self) -> usize {
-        Scope::ALL.len() + usize::from(self.browsing())
+        Scope::ALL.len() + usize::from(self.browsing()) + usize::from(self.favourites.is_some())
     }
 
     /// The `n`-th stop of the scope row, left to right.
     fn head_elem(&self, n: usize) -> Option<u32> {
         Scope::ALL.get(n).map(|scope| scope.elem()).or_else(|| (n == Scope::ALL.len() && self.browsing()).then_some(FILTER_ELEM))
+            .or_else(|| (n + 1 == self.head_stops() && self.favourites.is_some()).then_some(FAVOURITES_ELEM))
     }
 
-    /// Is Browse showing? Its scope row carries the filter control as its last stop. The row rides the page here as on every
+    /// Is Browse showing? Its scope row carries the filter control as its last stop (before any Favourites switch). The row rides the page here as on every
     /// page (the Library's: it scrolls away with the grid and the top chrome tucks through the one `Handoff`).
     fn browsing(&self) -> bool {
         self.mode.browse_set().is_some()
@@ -721,6 +729,7 @@ impl Page {
         let key = {
             let mut hash = std::collections::hash_map::DefaultHasher::new();
             (std::ptr::from_ref(plx_os::i18n::current()) as usize, self.scope.code(), self.browsing(), &readout).hash(&mut hash);
+            self.favourites.hash(&mut hash);
             hash.finish()
         };
         self.header_rows.get_replacing(key, || {
@@ -739,12 +748,18 @@ impl Page {
                 }
                 right.push(HeaderItem { a11y: Some("filter"), ..HeaderItem::sort_control(msg::browse_library_filter(), filter_label(filter)) });
             }
+            let favourites_slot = self.favourites.map(|_| right.len());
+            if let Some(on) = self.favourites {
+                let glyph = if on { plx_ui::icons::Icon::HeartFill } else { plx_ui::icons::Icon::Heart };
+                right.push(HeaderItem { label: msg::browse_jf_favorites().to_owned(), glyph: Some(glyph), selected_plate: on, focusable: true, a11y: Some("favourites"), ..Default::default() });
+            }
             let page = PageHeader::new(PageHeaderSpec { left, right, ..Default::default() }, &[], measure);
             let layout = page.layout(SCR_W, measure);
             // the n-th laid-out left item is the n-th scope; the one focusable right item is the filter
             let stops = layout.items.iter().enumerate()
                 .filter_map(|(index, rect)| match rect.slot {
                     plx_ui::page_header::Slot::Left(n) => Scope::ALL.get(n).map(|scope| (scope.elem(), index)),
+                    plx_ui::page_header::Slot::Right(n) if rect.focusable && Some(n) == favourites_slot => Some((FAVOURITES_ELEM, index)),
                     plx_ui::page_header::Slot::Right(_) if rect.focusable => Some((FILTER_ELEM, index)),
                     _ => None,
                 })
@@ -779,6 +794,13 @@ fn on_now_order(channels: &[Channel]) -> Vec<usize> {
     let mut order: Vec<usize> = channels.iter().enumerate().filter_map(|(i, c)| c.airings.on_air().is_some().then_some(i)).collect();
     order.sort_by_key(|&i| std::cmp::Reverse(channels[i].airings.begins_at()));
     order
+}
+
+/// The shelf tile of the channel plate `elem` names (an even card element; an odd one is a programme poster, and a
+/// Browse card or Guide cell is neither): what a hold on the plate opens a menu for.
+fn plate<'a, H: LiveTvLike>(cx: &Cx<'a, H>, elem: u32) -> Option<&'a plx_data::pms::PmsMovie> {
+    let index = elem.checked_sub(FIRST_CARD_ELEM).filter(|n| n % 2 == 0 && elem < GUIDE_FIRST_ELEM)? as usize / 2;
+    H::livetv(cx).tiles.get(index).map(|tile| &**tile)
 }
 
 /// Where a Recent channel stands in the lineup: a channel is its server, DVR and key, never its number.
@@ -1039,7 +1061,6 @@ impl<H: LiveTvLike> StackPage<H> for Page {
         let (order, row) = match k { Sec::Recent => (&self.recent, Row::Plates), Sec::Now => (&self.airings, Row::Now), Sec::Channels => (&self.rest, Row::Plates), _ => return None };
         self.mode.has(k).then(|| Source::Shelf(Cards { view: H::livetv(cx), order, row, wall: H::wall(cx) }))
     }
-    fn card_has_menu(&self, _cx: &Cx<'_, H>, _k: Sec, _elem: &u32) -> bool { false }
     fn caption_policy(&self, _cx: &Cx<'_, H>, k: Sec) -> Option<plx_ui::caption_policy::CaptionPolicy> {
         matches!(k, Sec::Recent | Sec::Now | Sec::Channels | Sec::Browse).then(captions::live_tv_policy)
     }
@@ -1232,6 +1253,7 @@ impl LiveTvScreen {
                 header_pop: plx_ui::widgets::CtlPop::new(),
                 handoff: plx_ui::scroll_chrome::Handoff::new(),
                 header_rows: SharedRow::new(),
+                favourites: None,
                 header_swap: std::cell::RefCell::new(plx_ui::page_header::HeaderSwap::new()),
                 idents: Idents::default(),
             },
@@ -1287,6 +1309,15 @@ impl LiveTvScreen {
                     let panel = ContentPanel::LiveTvFilter { chosen: filter, anchor, opener: (self.page.entry, FILTER_ELEM) };
                     fx.push(Fx::App(AppFx::Content(ContentReq::Panel(panel))));
                 }
+                fx.invalidate(Provenance::Input);
+            }
+            return true;
+        }
+        if elem == FAVOURITES_ELEM {
+            if let Some(only) = self.page.favourites.map(|on| !on) {
+                plx_plex::plex::set_live_favourites_only(only);
+                self.page.favourites = Some(only);
+                fx.push(Fx::App(AppFx::Store(StoreId::LiveTv, StoreCmd::LiveTv(LiveTvCmd::Reset))));
                 fx.invalidate(Provenance::Input);
             }
             return true;
@@ -1727,6 +1758,12 @@ impl<H: LiveTvLike> Machine<H> for LiveTvScreen {
                 }
                 Handled::Yes
             }
+            ScreenEvent::PressHold(_) => {
+                if matches!(card, Some(CardEvent::Hold(_))) {
+                    fx.push(Fx::App(AppFx::Content(ContentReq::ItemMenu)));
+                    Handled::Yes
+                } else { Handled::No }
+            }
             ScreenEvent::Input(InputEvent { kind: InputKind::Key { key: Key::Back, edge: Edge::Down, .. }, .. }) => {
                 self.back(cx, fx)
             }
@@ -1748,6 +1785,11 @@ impl<H: LiveTvLike> Screen<H> for LiveTvScreen {
     }
     fn opener_departing(&self, key: FocusKey<u32>) -> bool {
         self.stack.view(&self.page).opener_departing::<H>(key)
+    }
+    fn focused_card<'a>(&self, cx: &Cx<'a, H>, focus: Option<FocusKey<u32>>, at: Option<plx_ui::screen::At>) -> Option<plx_ui::screen::FocusedCard<'a>> {
+        let key = focus.filter(|key| key.entry == self.page.entry)?;
+        let placed = at.and_then(|at| Focusable::<H>::place(self, &key.elem, cx, at));
+        Some(plx_ui::screen::FocusedCard::new(plate(cx, key.elem)?, placed))
     }
     fn name(&self) -> &'static str {
         Self::WORD

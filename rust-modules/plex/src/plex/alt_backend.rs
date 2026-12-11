@@ -145,6 +145,19 @@ pub fn set_favorite_mark(rating_key: &str, favourite: bool) {
     let _ = (rating_key, favourite);
 }
 
+/// Is the Live TV lineup narrowed to the viewer's favourite channels? `None` when the server keeps no
+/// favourite channels, and Live TV offers no switch.
+pub fn live_favourites_only() -> Option<bool> {
+    crate::alt!(b => b.live_favourites_only());
+    None
+}
+
+/// Narrow the Live TV lineup to the favourite channels, or widen it again: the next lineup read answers it.
+pub fn set_live_favourites_only(only: bool) {
+    crate::alt!(b => b.set_live_favourites_only(only));
+    let _ = only;
+}
+
 /// Has Home been left out of date since the last call: a favourite or a playlist edit the server took,
 /// a favourite made elsewhere, or the user's Home settings edited? FRAME THREAD: the app then re-reads
 /// Home, whose Favorites and Playlists shelves are the server's own listings. A playlist edit owes it
