@@ -93,13 +93,17 @@ pub enum Heard {
     Update(Update),
 }
 
-/// The SyncPlay message in a socket message of type `kind`, if it is one.
+/// The SyncPlay message in a socket message of type `kind`, if it is one. Each one is logged by
+/// its type alone (no names or titles), and whether it was read.
 pub fn read(kind: &str, data: &serde_json::Value) -> Option<Heard> {
-    match kind {
-        "SyncPlayCommand" => command(data).map(Heard::Command),
-        "SyncPlayGroupUpdate" => update(data).map(Heard::Update),
-        _ => None,
-    }
+    let (heard, what) = match kind {
+        "SyncPlayCommand" => (command(data).map(Heard::Command), &data["Command"]),
+        "SyncPlayGroupUpdate" => (update(data).map(Heard::Update), &data["Type"]),
+        _ => return None,
+    };
+    let unread = if heard.is_some() { "" } else { " (not read)" };
+    plx_base::eventlog::log(&format!("syncplay: heard {}{unread}", what.as_str().unwrap_or("?")));
+    heard
 }
 
 fn command(data: &serde_json::Value) -> Option<Command> {

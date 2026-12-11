@@ -107,6 +107,7 @@ impl Messages {
         let changed: Vec<String> = match kind {
             "ForceKeepAlive" => {
                 let secs = data.as_u64().unwrap_or(60).max(10);
+                plx_base::eventlog::log(&format!("jellyfin: socket keep-alive every {} s", secs / 2));
                 return Read { keepalive: Some(Duration::from_secs(secs / 2)), ..ping };
             }
             "UserDataChanged" if mine("UserId") => data["UserDataList"]
@@ -274,7 +275,11 @@ pub fn open(off: &plx_base::task::OffFrame, target: &Target, cancel: &AtomicBool
 }
 
 fn keep_alive(outbox: &Outbox) -> bool {
-    outbox.text(r#"{"MessageType":"KeepAlive"}"#.to_owned())
+    let said = outbox.text(r#"{"MessageType":"KeepAlive"}"#.to_owned());
+    if !said {
+        plx_base::eventlog::log("jellyfin: socket keep-alive not sent: the connection is closed");
+    }
+    said
 }
 
 /// The transport's ending, as the feed names endings.
