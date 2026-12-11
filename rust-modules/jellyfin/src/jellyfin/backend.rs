@@ -266,27 +266,23 @@ impl JfBackend {
     fn transcode_plan(&self, spec: &TranscodeSpec<'_>) -> Option<(Arc<JfClient>, transcode::Plan)> {
         let c = self.client()?;
         let item = transcode::library_item(spec)?;
+        let m = c.metadata_recent(item)?;
         let held = self.verdict_for(item);
         let encoders = held.as_ref().map_or(playback_info::Encoders::ALL, |v| v.encoders);
-        let server = held.filter(|v| !v.direct_play && spec.contract.ceiling.is_none());
+        let audio = transcode::carried_audio(&m, spec);
+        let server = held.filter(|v| !v.direct_play && spec.contract.ceiling.is_none() && v.is_for_audio(audio));
         let video_copy = plx_plex::plex::direct_play_video_codecs(spec.caps);
         // A server session's copy may reach the TV's own player whole: judged as a session, never
         // by the direct-play ask, which admits a DTS-HD wider than the row for its core (#1537).
         let audio_ok = |codec: &str, channels: i64, rate: i64| plx_plex::plex::is_session_audio_track_with(spec.caps, codec, channels, rate);
-        let plan_with = |verdict: Option<&playback_info::Verdict>| {
-            let dev = transcode::Device {
-                force_video_encode: verdict.is_some_and(|v| v.video_encode),
-                force_audio_encode: verdict.is_some_and(|v| v.audio_encode),
-                encoders,
-                ..copy_device(spec.caps, &video_copy, &audio_ok)
-            };
-            transcode::plan(c.metadata_recent(item)?, spec, &dev)
+        let dev = transcode::Device {
+            force_video_encode: server.as_ref().is_some_and(|v| v.video_encode),
+            force_audio_encode: server.as_ref().is_some_and(|v| v.audio_encode),
+            encoders,
+            ..copy_device(spec.caps, &video_copy, &audio_ok)
         };
-        let (mut p, server) = match server.as_ref().and_then(|v| Some((plan_with(Some(v))?, v))) {
-            Some((p, v)) if v.is_for_audio(p.audio_index) => (p, Some(v)),
-            _ => (plan_with(None)?, None),
-        };
-        p.server_url = server.and_then(|v| transcode::server_url(&p, v));
+        let mut p = transcode::plan(m, spec, &dev)?;
+        p.server_url = server.and_then(|v| transcode::server_url(&p, &v));
         Some((c, p))
     }
 

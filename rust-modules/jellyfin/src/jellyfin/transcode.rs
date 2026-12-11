@@ -241,6 +241,13 @@ pub fn server_url(plan: &Plan, verdict: &Verdict) -> Option<String> {
     Some(server_stream(url, plan.burn_subtitle))
 }
 
+/// The Jellyfin stream index of the audio track a plan for `spec` carries from `m`, which a plan
+/// answers itself ([`Plan::audio_index`]); a verdict read for another track does not apply to it.
+pub fn carried_audio(m: &Metadata, spec: &TranscodeSpec<'_>) -> Option<i64> {
+    let streams = &m.media.get(spec.media_index)?.part.first()?.stream;
+    pick_audio(streams, spec.audio_stream_id).map(|n| streams[n].index)
+}
+
 /// The position of the audio track to carry: the one asked for, else the selected one, else the
 /// first.
 fn pick_audio(streams: &[Stream], asked: i64) -> Option<usize> {
@@ -454,6 +461,17 @@ mod tests {
         let mut s = spec(false, None);
         s.subtitle_stream_id = stream_id(0);
         assert_eq!(plan(item("h264", &[("aac", 2)]), &s, &device()).unwrap().burn_subtitle, Some(0));
+    }
+
+    #[test]
+    fn the_carried_audio_is_the_one_the_plan_carries() {
+        let m = || item("h264", &[("dts", 6), ("ac3", 2)]);
+        for asked in [0, stream_id(1), stream_id(2)] {
+            let mut s = spec(false, None);
+            s.audio_stream_id = asked;
+            assert_eq!(carried_audio(&m(), &s), plan(m(), &s, &device()).unwrap().audio_index, "asked {asked}");
+        }
+        assert_ne!(carried_audio(&m(), &{ let mut s = spec(false, None); s.audio_stream_id = stream_id(2); s }), Some(1));
     }
 
     #[test]
