@@ -4284,7 +4284,7 @@ mod flight_tests {
     }
 
     /// [`declare_dts`] on a rig whose playback has a report attempt (a Play's generation).
-    fn dts_rig(rig: Rig) -> Rig {
+    pub(super) fn dts_rig(rig: Rig) -> Rig {
         let mut rig = rig;
         rig.flight.begin_attempt(&rig.ps);
         declare_dts(&mut rig);
@@ -4293,7 +4293,7 @@ mod flight_tests {
 
     /// The pipeline's `type=18 num=601` (Resource Allocation Error) after the Load returned, through
     /// the callback the firmware calls: the same entry `inject_refuse601` publishes on.
-    fn pipeline_refuses_601(rig: &mut Rig) {
+    pub(super) fn pipeline_refuses_601(rig: &mut Rig) {
         let epoch = engine_epoch(rig).expect("the rig's Engine");
         plx_play_feed::sf_event::sf_on_event(epoch, 18, 601, std::ptr::null());
     }
@@ -6806,6 +6806,10 @@ mod held_prime_play_tests;
 #[cfg(test)]
 #[path = "progressive_rebuffer_pump_tests.rs"]
 mod progressive_rebuffer_pump_tests;
+
+#[cfg(test)]
+#[path = "finnative_recovery_tests.rs"]
+mod finnative_recovery_tests;
 
 /// **A film whose audio outlasts its video ends on the host sink too (#865).** The pipeline stops
 /// its clock at the last video frame, so the playhead never comes within [`EOS_TAIL_NS`](crate::player::readout::EOS_TAIL_NS) of the
