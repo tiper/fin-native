@@ -543,6 +543,9 @@ pub struct TrackCore {
     tab: c_int, // 0=Audio, 1=Subtitles
     active_audio: c_int, // index into the playing item's audio list
     active_sub: c_int, // -1 = Off, else index into the playing item's subs list
+    /// A pick the route has not reported yet: the live poll keeps showing `active_sub` and
+    /// `forced_only` until the session agrees, instead of redrawing the pre-pick check.
+    awaiting: bool,
     /// Forced only is the mode ([`plx_media::route::cur_sub_mode`]). `active_sub` is then the
     /// forced track it drew (or -1 when none matched) and is NOT what the root checks: the
     /// checkmark sits on the Forced only row alone ([`Self::checked_sub`]).
@@ -905,6 +908,7 @@ impl TrackCore {
         let (audio, sub) = Self::derive_active(ps, meta);
         self.active_audio = audio;
         self.active_sub = sub;
+        self.awaiting = false;
         self.forced_only = Self::derive_forced_only(ps);
         self.forced_lang = plx_media::route::forced_only_lang(ps).to_string();
         self.read_item_sidecars(meta);
@@ -1031,6 +1035,7 @@ impl TrackCore {
         let changed = plx_media::route::subtitle_pick_changed(self.active_sub, new_sub, self.forced_only);
         self.active_sub = new_sub;
         self.forced_only = false;
+        self.awaiting = true;
         // the client renderer takes the EMBEDDED-subtitle ordinal (what the demuxer
         // enumerates); an external pick has no demux ordinal — it is drawn by the sidecar
         // renderer on direct play, or burned
@@ -1104,6 +1109,7 @@ impl TrackCore {
             .to_string();
         self.active_sub = drawn.map_or(-1, |(i, ..)| i as c_int);
         self.forced_only = true;
+        self.awaiting = true;
         if changed {
             self.forced_lang = lang.clone();
             plx_telemetry::diag::event(plx_telemetry::diag::schema::DiagEvent::FeatureUsed {
@@ -1607,6 +1613,7 @@ impl TrackMenuState {
             tab,
             active_audio: 0,
             active_sub: -1,
+            awaiting: false,
             forced_only: false,
             forced_lang: String::new(),
             offset_ms: plx_media::player::subtitle_offset_ms(),
@@ -1727,6 +1734,9 @@ impl TrackMenuState {
     /// freshly built list instead of snapping to the active track, the same fix `refresh_audio` applies for the Audio
     /// tab's own poll.
     ///
+    /// A pick the route has not reported yet ([`TrackCore::awaiting`]) stands in for the session's
+    /// answer until the two agree, so the check never snaps back to the pre-pick row.
+    ///
     /// **It rebuilds on a [`SubSig`] change**, not on the two values it once compared: the subs
     /// list, the active index, the renderer kind, transcoding, and the enhancement route and
     /// subtitle effect. On the root that is a refresh in place. ON A SUB-PAGE the page is refreshed in
@@ -1735,8 +1745,9 @@ impl TrackMenuState {
     /// Style page never outlives the renderer or the lock its Size and Position rows were built for
     /// while a track list or enhancement change it does not read leaves it alone.
     fn poll_subtitle_state(&mut self, ps: &plx_media::route::PlaybackSession, meta: metadata::MetadataView<'_>) {
-        let live_sub = TrackCore::derive_active_sub(ps, meta);
-        let live_forced = TrackCore::derive_forced_only(ps);
+        let live = (TrackCore::derive_active_sub(ps, meta), TrackCore::derive_forced_only(ps));
+        self.awaiting &= live != (self.active_sub, self.forced_only);
+        let (live_sub, live_forced) = if self.awaiting { (self.active_sub, self.forced_only) } else { live };
         let live_lang = plx_media::route::forced_only_lang(ps);
         if self.forced_lang != live_lang {
             self.forced_lang = live_lang.to_string();
@@ -5227,6 +5238,30 @@ mod forced_only_tests {
         teardown(&ps);
     }
 
+    /// A pick the route has not reported yet keeps its check through the live poll (a pick that waits
+    /// on the server's answer, such as a burn), until the session agrees with it.
+    #[test]
+    fn the_live_poll_keeps_a_pick_until_the_session_reports_it() {
+        let _g = plx_base::testlock::serial();
+        let (mut menu, mut ps, store) = open(
+            SubMode::Track,
+            SubtitleEffect::Embedded,
+            vec![audio(10, "English", "eng")],
+            english_with_a_forced_track(),
+        );
+        assert_eq!(checked(&menu), [TrackRow::Sub(1)]);
+        ok_on(&mut menu, &store, TrackRow::Sub(0));
+        menu.poll_subtitle_state(&ps, store.view());
+        assert_eq!(checked(&menu), [TrackRow::Sub(0)], "the session still reports the old track");
+        plx_media::route::set_subtitle(&mut ps, 1);
+        menu.poll_subtitle_state(&ps, store.view());
+        assert!(!menu.awaiting, "the session caught up");
+        ok_on(&mut menu, &store, TrackRow::SubForcedOnly);
+        menu.poll_subtitle_state(&ps, store.view());
+        assert_eq!(checked(&menu), [TrackRow::SubForcedOnly], "a Forced only pick is held the same way");
+        teardown(&ps);
+    }
+
     /// **The row fits the panel in every shipped language WITH its read-out**, the longest case: the
     /// catalog words beside the longest language names a stream can carry (the read-out is bounded,
     /// so a long name or a region qualifier never clips the row's own words), at the shared menu cap
@@ -5359,6 +5394,7 @@ mod focus_tests {
             tab: 0,
             active_audio: 0,
             active_sub: -1,
+            awaiting: false,
             forced_only: false,
             forced_lang: String::new(),
             offset_ms: 0,
