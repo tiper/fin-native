@@ -1345,19 +1345,34 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // A worker may publish a more specific terminal code immediately before this generic Release
     // flag. Acquire is the matching hand-off; the failure derivation can then report the transaction cause
     // instead of racing it into the generic producer bucket.
+    // A remux whose side reader is up died with the reader. The burn rebuild is the answer
+    // for that failure; the ladder must not also fail the Engine while the rebuild is queued
+    // or in flight. Held across the `demux_failed` arm below, which a cold open (no frames yet)
+    // would otherwise take.
+    let mut burn_owns_transport = false;
     if ps.readout().raw().flags.demux_io_failed {
         if crate::route::preview_request(ps) {
             finish_preview_open_failure(ps, pa);
             return;
         }
-        let loading = ps.readout().raw().load.loading();
-        let run = recover_failed_open(ps, loading, source_refusal(ps), None, "");
-        if let OpenRecoveryRun::DecodeInApp { offset_ns } = run {
-            decode_in_app(ps, pa, offset_ns);
+        // A Range reopen of this server transcode failed. The reopen is a fresh GET of the
+        // same start URL, and PMS starts another transcoder for its `session` even when it
+        // answers the Range with 200. Stop that session before the failure is answered.
+        if ps.attempt_view().facts().transport_reopen_failed == Some(true) {
+            crate::route::stop_failed_reopen_session(ps);
         }
-        return;
+        if crate::route::adopt_remux_side_reader_transport_failure(ps) {
+            burn_owns_transport = true;
+        } else {
+            let loading = ps.readout().raw().load.loading();
+            let run = recover_failed_open(ps, loading, source_refusal(ps), None, "");
+            if let OpenRecoveryRun::DecodeInApp { offset_ns } = run {
+                decode_in_app(ps, pa, offset_ns);
+            }
+            return;
+        }
     }
-    if ps.readout().raw().flags.demux_failed && ps.readout().raw().frames == 0 {
+    if !burn_owns_transport && ps.readout().raw().flags.demux_failed && ps.readout().raw().frames == 0 {
         if crate::route::preview_request(ps) {
             finish_preview_open_failure(ps, pa);
             return;
@@ -2410,6 +2425,7 @@ mod flight_tests {
             crate::player::reset_session_for_test();
             FEED_TX.reset();
             plx_play_feed::native_audio::reset();
+            plx_play_feed::side_reader::set_active_for_test(false);
             crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
         }
     }
@@ -5346,6 +5362,301 @@ mod flight_tests {
         first_picture(&mut rig);
         assert_eq!(rig.ps.open_recovery().phase(), super::super::recovery::Phase::Playing);
         assert!(recorded_refusals().is_empty(), "nothing about the set's DTS decoder was proved: {:?}", recorded_refusals());
+    }
+
+    /// The playhead the rig's Engine is published at, and the offset a rebuild at that position
+    /// puts on the transcoder query (`60.000000` s).
+    const PLAYHEAD_OFFSET: &str = "offset=60.000000";
+
+    /// A remux drawing an embedded subtitle, with the side reader reported active.
+    fn remux_with_side_reader(delay_ms: u64) -> Rig {
+        let mut rig = Rig::new(delay_ms);
+        FlightRig::draw_embedded_subtitle(&mut rig.ps);
+        // The pick asks the feed to start a real reader. This test publishes the running bit
+        // itself; a reader thread would open the Part on the loopback server.
+        if rig.ps.readout().side_reader_want().is_some() {
+            rig.ps.step_readout(crate::player::readout::ReadoutEvent::SideReaderWantTaken);
+        }
+        plx_play_feed::side_reader::set_active_for_test(true);
+        rig.frame();
+        assert_eq!(
+            crate::route::subtitle_presenter(&rig.ps),
+            crate::route::SubtitlePresenter::ClientOverRemux,
+            "the embedded subtitle is drawn over the remux"
+        );
+        assert!(crate::player::route_fx::side_reader_active(&rig.ps), "the reader is up");
+        rig
+    }
+
+    /// The transport died the way a cut remux does: `demux_io_failed`, optionally after a range
+    /// reopen that did not recover.
+    fn cut_the_transport(reopen_failed: bool) {
+        FEED_SHARED.frames.store(10, Relaxed);
+        FEED_SHARED.seen_frame.store(true, Release);
+        FEED_SHARED.demux_io_failed.store(true, Release);
+        FEED_SHARED.dg_transport_reopen_failed.store(reopen_failed, Release);
+        if reopen_failed {
+            FEED_SHARED.dg_transport_rc.store(18, Release);
+        }
+    }
+
+    /// **A remux dies while the side reader is up: the server burns the subtitle at the same
+    /// position.** The reader is the only way an embedded subtitle is drawn over a remux. The
+    /// failure is not the ladder's read-out.
+    #[test]
+    fn a_remux_that_dies_with_the_side_reader_up_rebuilds_as_a_burn_at_the_same_position() {
+        let mut rig = remux_with_side_reader(40);
+        let epoch = engine_epoch(&mut rig);
+        let log = plx_base::eventlog::with_private_log(|| {
+            cut_the_transport(false);
+            rig.frame();
+            assert!(crate::route::flight_outstanding(), "the burn is a rebuild, not the failure read-out");
+            assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+            rig.frames_until("the burn's landing", |_| !crate::route::flight_outstanding());
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(log.contains("remux: the stream died while the side reader is reading the Part"), "{log}");
+        assert!(!log.contains("no rung left"), "{log}");
+        assert!(log.contains("reload_transcode: fresh Load at offset 60s"), "the burn reloads where the playhead was: {log}");
+        let decisions = rig.flight.decision_requests();
+        let burn = decisions.last().expect("the burn's decision");
+        assert!(burn.contains(PLAYHEAD_OFFSET), "{burn}");
+        assert!(burn.contains("subtitles=burn"), "{burn}");
+        assert!(burn.contains("subtitleStreamID=77"), "{burn}");
+        assert!(!crate::route::is_remux(&rig.ps), "the landed route re-encodes to burn");
+        assert!(
+            matches!(crate::route::subtitle_presenter(&rig.ps), crate::route::SubtitlePresenter::ServerBurn(_)),
+            "{:?}",
+            crate::route::subtitle_presenter(&rig.ps)
+        );
+        assert_ne!(engine_epoch(&mut rig), epoch, "the landing replaced the Engine");
+        assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+    }
+
+    /// **The same drop with no side reader is the failure read-out.** Nothing is rebuilt and the
+    /// encoder is not stopped: no range reopen started a second transcoder.
+    #[test]
+    fn a_remux_that_dies_without_the_side_reader_is_the_failure_read_out() {
+        let mut rig = Rig::new(40);
+        let epoch = engine_epoch(&mut rig);
+        let log = plx_base::eventlog::with_private_log(|| {
+            cut_the_transport(false);
+            rig.frame();
+            rig.frame();
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(log.contains("open recovery: no rung left"), "{log}");
+        assert!(!log.contains("the server burns the subtitle"), "{log}");
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "{log}");
+        let now = engine_epoch(&mut rig);
+        assert!(now.is_none() || now == epoch, "a refusal reloads nothing, it releases the failed Engine: {now:?}");
+        assert!(
+            !rig.flight.stopped().iter().any(|s| s == "rig-1"),
+            "no reopen, so the encoder is not stopped: {:?}",
+            rig.flight.stopped()
+        );
+    }
+
+    /// **A second death after the burn is the failure read-out.** The refusal stuck, the route is
+    /// no longer a remux, and the ladder is what answers.
+    #[test]
+    fn a_second_failure_after_the_burn_is_the_failure_read_out() {
+        let mut rig = remux_with_side_reader(40);
+        cut_the_transport(false);
+        rig.frame();
+        rig.frames_until("the burn's landing", |_| !crate::route::flight_outstanding());
+        assert!(!crate::route::is_remux(&rig.ps));
+        // The landing's Load returns on its own thread. Cutting the new stream before that
+        // return is the "loadCompleted while Load in flight" deferral, not the ladder.
+        pipeline_takes_the_load(&mut rig);
+        rig.frame();
+        let decisions = rig.flight.decisions();
+        let epoch = engine_epoch(&mut rig);
+        let log = plx_base::eventlog::with_private_log(|| {
+            FEED_SHARED.frames.store(4, Relaxed);
+            FEED_SHARED.seen_frame.store(true, Release);
+            FEED_SHARED.demux_io_failed.store(true, Release);
+            rig.frame();
+            rig.frame();
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(log.contains("open recovery: no rung left"), "{log}");
+        assert_eq!(log.matches("the server burns the subtitle from here").count(), 0, "{log}");
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "{log}");
+        assert_eq!(rig.flight.decisions(), decisions, "the second failure asks for no further rebuild");
+        let now = engine_epoch(&mut rig);
+        assert!(now.is_none() || now == epoch, "nothing is reloaded: {now:?}");
+    }
+
+    /// **A failed range reopen stops the encoder it restarted.** `start.mkv` answers the Range
+    /// with 200 and PMS starts a second transcoder on the same session; the stop is that
+    /// session's, and the failure read-out is unchanged when no side reader is up.
+    #[test]
+    fn a_failed_range_reopen_stops_the_transcode_session() {
+        let mut rig = Rig::new(40);
+        cut_the_transport(true);
+        rig.frame();
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+        rig.flight.wait_for("the failed reopen's stop", |f| f.stopped().iter().any(|s| s == "rig-1"));
+        let stops = rig.flight.stopped().into_iter().filter(|s| s == "rig-1").count();
+        assert_eq!(stops, 1, "the session is stopped once: {:?}", rig.flight.stopped());
+    }
+
+    /// How many live `/decision` lines asked the server to burn a subtitle.
+    fn burn_decisions(rig: &Rig) -> usize {
+        rig.flight.decision_requests().iter().filter(|r| r.contains("subtitles=burn")).count()
+    }
+
+    /// An unproven Original remux, with the embedded subtitle the side reader draws over it.
+    /// The trial's Load has not been claimed, so the reducer is still `OriginalTrial`.
+    fn unproven_remux_trial_with_side_reader(delay_ms: u64) -> Rig {
+        let mut rig = Rig::new(delay_ms);
+        FlightRig::arm_original_trial(&mut rig.ps, 60);
+        assert!(crate::route::is_remux(&rig.ps), "the unproven Original is still a remux");
+        assert!(crate::route::original_recovery_pending());
+        assert!(
+            crate::route::control_phase_label().contains("OriginalTrial"),
+            "{}",
+            crate::route::control_phase_label()
+        );
+        // The subtitle is drawn in place over that remux. Arming first keeps the trial a remux:
+        // a pick the candidate cannot show would have been prepared as a burn.
+        FlightRig::draw_embedded_subtitle(&mut rig.ps);
+        if rig.ps.readout().side_reader_want().is_some() {
+            rig.ps.step_readout(crate::player::readout::ReadoutEvent::SideReaderWantTaken);
+        }
+        plx_play_feed::side_reader::set_active_for_test(true);
+        rig.frame();
+        assert_eq!(
+            crate::route::subtitle_presenter(&rig.ps),
+            crate::route::SubtitlePresenter::ClientOverRemux,
+            "the embedded subtitle is drawn over the unproven remux"
+        );
+        assert!(crate::route::is_remux(&rig.ps));
+        assert!(crate::player::route_fx::side_reader_active(&rig.ps), "the reader is up");
+        assert!(crate::route::original_recovery_pending(), "the trial is still unproven");
+        assert!(
+            crate::route::control_phase_label().contains("OriginalTrial"),
+            "a frame must not confirm or claim the trial: {}",
+            crate::route::control_phase_label()
+        );
+        assert!(!crate::route::pending_user_route_intent(crate::route::UserRouteIntent::Retranscode));
+        rig
+    }
+
+    /// The trial's open dies. The rollback is taken; the burn is not asked for, and the trial
+    /// does not stay in `OriginalTrial` waiting for a picture that will not come.
+    fn assert_trial_death_rolls_back(rig: &mut Rig, log: &str) {
+        assert!(!log.contains("the stream died while the side reader"), "{log}");
+        assert!(!log.contains("the side reader failed"), "{log}");
+        assert!(log.contains("abr: Original recovery failed to open"), "{log}");
+        assert!(!log.contains("subtitles=burn"), "{log}");
+        assert_eq!(burn_decisions(rig), 0, "no burn decision: {:?}", rig.flight.decision_requests());
+        assert!(!crate::route::original_recovery_pending(), "the way back was taken");
+        assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "{log}");
+        assert!(
+            !crate::route::control_phase_label().contains("OriginalTrial"),
+            "the trial must not stay unproven: {}",
+            crate::route::control_phase_label()
+        );
+        assert!(!crate::route::flight_outstanding(), "the rollback landed");
+    }
+
+    /// **An Original trial dies while the side reader is still up: roll back, do not burn.**
+    /// The claim that would start the burn only runs in `Stable`. Queuing it here skips the
+    /// rollback and leaves the trial waiting for a picture.
+    #[test]
+    fn an_original_trial_that_dies_with_the_side_reader_up_rolls_back_instead_of_burning() {
+        let mut rig = unproven_remux_trial_with_side_reader(40);
+        let log = plx_base::eventlog::with_private_log(|| {
+            cut_the_transport(false);
+            rig.frame();
+            assert!(
+                crate::route::recovery_flight_outstanding(),
+                "the rollback's rebase is in flight, not a burn: {}",
+                crate::route::control_phase_label()
+            );
+            rig.frames_until("the rollback's landing", |_| !crate::route::flight_outstanding());
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert_trial_death_rolls_back(&mut rig, &log);
+    }
+
+    /// The same death before any picture: only `demux_io_failed`, `frames` still 0. Confirmation
+    /// needs a decoded frame, so this is the open that used to queue a burn and then wait forever.
+    #[test]
+    fn an_original_trial_that_dies_before_its_first_picture_rolls_back_instead_of_burning() {
+        let mut rig = unproven_remux_trial_with_side_reader(40);
+        let log = plx_base::eventlog::with_private_log(|| {
+            FEED_SHARED.frames.store(0, Relaxed);
+            FEED_SHARED.seen_frame.store(false, Release);
+            FEED_SHARED.demux_io_failed.store(true, Release);
+            rig.frame();
+            assert!(
+                crate::route::recovery_flight_outstanding(),
+                "the rollback's rebase is in flight, not a burn: {}",
+                crate::route::control_phase_label()
+            );
+            rig.frames_until("the rollback's landing", |_| !crate::route::flight_outstanding());
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert_trial_death_rolls_back(&mut rig, &log);
+    }
+
+    /// **Subtitles Off while the burn is in flight does not cancel it.** Off stops the side
+    /// reader, but `demux_io_failed` stays up on the stream that died. The next frame keeps
+    /// waiting for the rebuild that was already asked for. The server's answer is slow, so a
+    /// frame runs after the request is on the wire and before the landing.
+    #[test]
+    fn turning_subtitles_off_during_the_burn_keeps_waiting_for_the_rebuild() {
+        let mut rig = remux_with_side_reader(400);
+        let epoch = engine_epoch(&mut rig);
+        cut_the_transport(false);
+        rig.frame();
+        assert!(crate::route::flight_outstanding(), "the burn is in flight");
+        rig.flight.wait_for("the burn's request", |f| {
+            f.decision_requests().iter().filter(|r| r.contains("subtitles=burn")).count() == 1
+        });
+        crate::route::set_subtitle(&mut rig.ps, 0);
+        plx_play_feed::side_reader::set_active_for_test(false);
+        let log = plx_base::eventlog::with_private_log(|| {
+            rig.frame();
+            assert!(crate::route::flight_outstanding(), "Off must not end the burn that is already in flight");
+            assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+            rig.frames_until("the burn's landing", |_| !crate::route::flight_outstanding());
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(!log.contains("no rung left"), "{log}");
+        assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "{log}");
+        assert_eq!(burn_decisions(&rig), 1, "Off does not ask for a second burn: {:?}", rig.flight.decision_requests());
+        assert_ne!(engine_epoch(&mut rig), epoch, "the landing replaced the Engine");
+    }
+
+    /// The burn was refused after Off. The failure read-out appears once, and the dead stream
+    /// does not ask for another burn once the reader has stopped. The refusal is armed after the
+    /// request is logged and while the server is still inside its answer delay, so it is that
+    /// burn — not a later one — that comes back refused.
+    #[test]
+    fn turning_subtitles_off_when_the_burn_is_refused_fails_once() {
+        let mut rig = remux_with_side_reader(800);
+        cut_the_transport(false);
+        rig.frame();
+        assert!(crate::route::flight_outstanding(), "the burn is in flight");
+        rig.flight.wait_for("the burn's request", |f| {
+            f.decision_requests().iter().filter(|r| r.contains("subtitles=burn")).count() == 1
+        });
+        crate::route::set_subtitle(&mut rig.ps, 0);
+        plx_play_feed::side_reader::set_active_for_test(false);
+        rig.flight.refuse_decisions(1);
+        let log = plx_base::eventlog::with_private_log(|| {
+            rig.frames_until("the refusal's read-out", |r| {
+                crate::player::state(&r.ps) == crate::player::PlaybackState::Error
+            });
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert_eq!(log.matches("open recovery: no rung left").count(), 1, "the read-out is asked for once: {log}");
+        assert_eq!(burn_decisions(&rig), 1, "no second burn: {:?}", rig.flight.decision_requests());
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
     }
 }
 

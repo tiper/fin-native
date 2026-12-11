@@ -820,6 +820,9 @@ pub trait RangeReader {
     fn size(&self) -> i64;
     fn status(&self) -> c_int;
     fn body_failure(&self) -> Option<BodyFailure>;
+    /// A byte reopen of a failed transfer was not sent. Marks the failure the way a failed
+    /// [`seek`](Self::seek) does, without opening another request.
+    fn note_reopen_unsent(&mut self, to: i64);
     fn abort(&self);
 }
 
@@ -2140,11 +2143,21 @@ impl<A: UrlAuthorizer> CurlSource<A> {
         let Some(f) = self.failure.as_mut().filter(|_| self.heal_pending) else {
             return;
         };
+        if f.reopen_failed {
+            return;
+        }
         f.reopen_failed = true;
         plx_base::eventlog::log(&format!(
             "curlio: seek to {to} refused: {why} (reopen after body failure rc={})",
             f.rc
         ));
+    }
+
+    /// The byte reopen was not sent. An unsized transcode (`start.mkv`) answers a Range with 200
+    /// and starts another transcoder on the same session; refusing here keeps that GET off the
+    /// wire and still records the heal as failed, so the player stops the session.
+    pub fn note_reopen_unsent(&mut self, to: i64) {
+        self.note_reopen_refused(to, "an unsized transcode is not reopened at a byte");
     }
 
     /// Why the transfer died mid-body, while no reopen has answered it. `ff.rs` reads this when a
@@ -2532,6 +2545,7 @@ impl<A: UrlAuthorizer> RangeReader for CurlSource<A> {
     fn size(&self) -> i64 { CurlSource::<A>::size(self) }
     fn status(&self) -> c_int { CurlSource::<A>::status(self) }
     fn body_failure(&self) -> Option<BodyFailure> { CurlSource::<A>::body_failure(self) }
+    fn note_reopen_unsent(&mut self, to: i64) { CurlSource::<A>::note_reopen_unsent(self, to) }
     fn abort(&self) { CurlSource::<A>::abort(self) }
 }
 
