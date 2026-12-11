@@ -41,9 +41,14 @@ Next Up follow what was played.
 SyncPlay (Watch Party): `/SyncPlay/...` keeps groups, and `/socket` is a websocket that carries their
 `SyncPlayCommand` and `SyncPlayGroupUpdate` messages to the app. Every group holds one scripted
 partner, a member that is always ready, so a group waits only for the app. `--syncplay-room` seeds a
-room the partner is in; `POST /_mock/syncplay?do=pause|unpause|seek&ms=N|play&item=ID|room` (no
-token) makes the partner act in the app's group, or opens another room, as a second television would;
-`do=state` reads the app's group and its position.
+room the partner is in. `POST /_mock/syncplay?do=...` (no token) plays the rest of the world:
+`pause`, `unpause`, `seek&ms=N`, `play&item=ID&ms=N`, `stop`, `partner-join&name=X` and
+`partner-leave&name=X` act in the app's group, as a second television would; `room&name=X` opens
+another room (`&deny=1`: one whose title the app's user may not play; `&playing=1&ms=N`: one already
+playing a movie), `delete&group=ID` removes one, `fail-list&n=N` fails the next room lists,
+`hold-joins` then `late-join` answers a join only after the app gave up on it, and `forget` drops the
+app's membership without a word, as a server restart does; `state` reads the app's group and its
+position.
 
 Run: python3 -I tests/mock_jellyfin.py --port 8096
 Then sign in from the simulator at http://127.0.0.1:8096 as mock / mock.
@@ -832,6 +837,11 @@ class SyncPlay:
         self.sockets: list[queue.Queue] = []
         self.sent: list[dict] = []
         self.entries = 0
+        self.opened = 0                # rooms ever opened, so a new room's id is never a deleted one's
+        self.denied: set[str] = set()  # groups whose queue the app's user may not play
+        self.failing_lists = 0         # the next lists that fail with a 500
+        self.held_join: str | None = None  # a join taken but not yet answered on the socket
+        self.holding_joins = False
 
     # -- what the app hears --
 
@@ -872,7 +882,8 @@ class SyncPlay:
         return group["position"] + int(elapsed * TICKS)
 
     def open_room(self, name: str) -> dict:
-        gid = self.w.id(f"group{len(self.groups)}")
+        gid = self.w.id(f"group{self.opened}")
+        self.opened += 1
         group = {"id": gid, "name": name, "state": "Idle", "members": [self.partner], "queue": [],
                  "position": 0, "at": time.time(), "resume": False}
         self.groups[gid] = group
@@ -906,6 +917,9 @@ class SyncPlay:
 
     def route(self, method: str, action: str, payload: dict):
         if action == "list":
+            if self.failing_lists:
+                self.failing_lists -= 1
+                return js({"error": "mock_jellyfin: the list failed as scripted"}, 500)
             return js([self.info(g) for g in self.groups.values()])
         if method != "POST":
             return MockJellyfin.unhandled(method, ["SyncPlay", action])
@@ -920,7 +934,11 @@ class SyncPlay:
         elif action == "join":
             group = self.groups.get(payload.get("GroupId", ""))
             if group is None:
-                self.push("SyncPlayGroupUpdate", {"GroupId": payload.get("GroupId", ""), "Type": "GroupDoesNotExist", "Data": ""})
+                self.push("SyncPlayGroupUpdate", {"GroupId": "", "Type": "GroupDoesNotExist", "Data": ""})
+            elif group["id"] in self.denied:
+                self.update(group, "LibraryAccessDenied", "")
+            elif self.holding_joins:
+                self.held_join = group["id"]
             else:
                 self.leave()
                 group["members"].append(self.me)
@@ -993,10 +1011,50 @@ class SyncPlay:
     def script(self, q: dict, lib) -> tuple[int, str, bytes]:
         what = first(q, "do")
         if what == "room":
-            return js(self.info(self.open_room(first(q, "name") or self.w.word("room"))))
+            group = self.open_room(first(q, "name") or self.w.word("room"))
+            if first(q, "deny"):
+                self.denied.add(group["id"])
+            if first(q, "playing"):  # the partner already watches a movie in it, from ms=
+                self.entries += 1
+                movie = next(i for i, v in lib.items.items() if v["Type"] == "Movie")
+                group["queue"] = [(movie, self.w.id(f"entry{self.entries}.0"))]
+                group["position"], group["at"], group["state"] = int(first(q, "ms", "0")) * TICKS // 1000, time.time(), "Playing"
+            return js(self.info(group))
+        if what == "delete":
+            self.groups.pop(first(q, "group"), None)
+            return none()
+        if what == "fail-list":
+            self.failing_lists = int(first(q, "n", "1"))
+            return none()
+        if what == "hold-joins":  # joins are taken but not answered until do=late-join
+            self.holding_joins = True
+            return none()
+        if what == "late-join":
+            self.holding_joins, held, self.held_join = False, self.groups.get(self.held_join or ""), None
+            if held is None:
+                return js({"error": "no join held"}, 409)
+            self.leave()
+            held["members"].append(self.me)
+            self.enter(held)
+            return js(self.info(held))
         group = self.groups.get(self.joined or "")
         if group is None:
             return js({"error": "the app is in no group"}, 409)
+        if what == "forget":  # the server loses the app's membership (a restart), saying nothing
+            group["members"] = [m for m in group["members"] if m != self.me]
+            self.joined = None
+            return none()
+        if what in ("partner-join", "partner-leave"):
+            name = first(q, "name") or "Guest"
+            joining = what == "partner-join"
+            group["members"] = group["members"] + [name] if joining else [m for m in group["members"] if m != name]
+            self.update(group, "UserJoined" if joining else "UserLeft", name)
+            return js(self.info(group))
+        if what == "stop":
+            group["position"], group["at"] = self.ticks(group), time.time()
+            self.state(group, "Idle", "Stop")
+            self.command(group, "Stop", time.time())
+            return js(self.info(group))
         if what == "state":
             return js(dict(self.info(group), PositionMs=self.ticks(group) * 1000 // TICKS, Entry=self.entry(group)))
         payload = {}

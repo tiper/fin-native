@@ -211,8 +211,10 @@ fn a_refused_or_unanswered_join_says_why() {
     assert_eq!(rig.view(1100).phase, Phase::Outside);
 
     rig.request(2000, join());
+    rig.sent.clear();
     rig.hear(2100, Update::Gone);
     assert_eq!(refusal(&mut rig, 2100), Some(Refusal::NotFound));
+    assert_eq!(rig.sent(), [Request::List], "the list is read again without the room");
 
     rig.request(3000, join());
     rig.hear(3100, Update::Denied);

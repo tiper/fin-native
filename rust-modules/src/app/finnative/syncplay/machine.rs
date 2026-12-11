@@ -165,14 +165,7 @@ impl Machine {
                 self.leave(now_ms);
             }
             // On a server, "search again" reads its rooms again (the join page asks as it opens).
-            WatchPartyReq::SearchAgain => {
-                if self.rooms == Rooms::Failed {
-                    self.rooms = Rooms::Loading;
-                }
-                if self.listing.is_none() {
-                    self.listing = Some(self.send(Request::List));
-                }
-            }
+            WatchPartyReq::SearchAgain => self.list_rooms(),
             WatchPartyReq::EveryoneControls(_)
             | WatchPartyReq::Lock(_)
             | WatchPartyReq::MakeHost { .. }
@@ -210,6 +203,7 @@ impl Machine {
         if matches!(self.stage, Stage::Outside) {
             return None;
         }
+        plx_base::eventlog::log("syncplay: leaving the group");
         self.stage = Stage::Outside;
         Some(self.send(Request::Leave))
     }
@@ -390,6 +384,16 @@ impl Machine {
         self.requests
     }
 
+    /// Read the server's rooms; the last list stands meanwhile, and a failed one reads as loading.
+    fn list_rooms(&mut self) {
+        if self.rooms == Rooms::Failed {
+            self.rooms = Rooms::Loading;
+        }
+        if self.listing.is_none() {
+            self.listing = Some(self.send(Request::List));
+        }
+    }
+
     fn ask(&mut self, asked: Asked, me: String, request: Request) {
         self.me = me;
         self.failure = None;
@@ -472,7 +476,11 @@ impl Machine {
                     self.stage = Stage::Outside;
                 }
             }
-            Update::Gone => self.join_refused(Refusal::NotFound),
+            // The room is gone from the list too.
+            Update::Gone => {
+                self.join_refused(Refusal::NotFound);
+                self.list_rooms();
+            }
             Update::Denied => self.join_refused(Refusal::NotAllowed),
         }
     }

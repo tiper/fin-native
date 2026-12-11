@@ -283,6 +283,32 @@ class SyncPlay(unittest.TestCase):
         self.post("Join", {"GroupId": "0" * 32})
         self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "GroupDoesNotExist")])
 
+    def test_the_world_around_the_app_is_scripted(self):
+        script = lambda what: json.loads(call(self.m, "POST", f"/_mock/syncplay?do={what}", token=False)[2] or b"null")
+        denied = script("room&name=locked&deny=1")
+        self.post("Join", {"GroupId": denied["GroupId"]})
+        self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "LibraryAccessDenied")])
+        script(f"delete&group={denied['GroupId']}")
+        self.assertEqual([g["GroupName"] for g in get(self.m, "/SyncPlay/List")], ["sroom"])
+        script("fail-list&n=1")
+        self.assertEqual(call(self.m, "GET", "/SyncPlay/List")[0], 500)
+        self.assertEqual(call(self.m, "GET", "/SyncPlay/List")[0], 200, "one failure, as asked")
+        playing = script("room&name=busy&playing=1&ms=30000")
+        self.assertEqual(playing["State"], "Playing")
+        script("hold-joins")
+        self.post("Join", {"GroupId": playing["GroupId"]})
+        self.assertEqual(self.heard(), [], "taken, not answered")
+        script("late-join")
+        self.assertEqual(self.heard()[0], ("SyncPlayGroupUpdate", "GroupJoined"))
+        script("partner-join&name=Cy")
+        script("partner-leave&name=Cy")
+        script("stop")
+        self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "UserJoined"), ("SyncPlayGroupUpdate", "UserLeft"),
+                                        ("SyncPlayGroupUpdate", "StateUpdate"), ("SyncPlayCommand", "Stop")])
+        script("forget")
+        self.post("Pause")
+        self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "NotInGroup")], "a restarted server knows no group")
+
     def test_the_socket_carries_the_pushes_and_answers_keepalive(self):
         import base64
         import os
