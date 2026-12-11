@@ -253,7 +253,7 @@ class SyncPlay(unittest.TestCase):
         self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "GroupJoined"), ("SyncPlayGroupUpdate", "StateUpdate")])
         movie = next(i for i, v in self.m.lib.items.items() if v["Type"] == "Movie")
         self.post("SetNewQueue", {"PlayingQueue": [movie], "PlayingItemPosition": 0, "StartPositionTicks": 60 * TICKS})
-        self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "StateUpdate"), ("SyncPlayGroupUpdate", "PlayQueue")])
+        self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "PlayQueue"), ("SyncPlayGroupUpdate", "StateUpdate")])
         self.post("Ready", {"PositionTicks": 60 * TICKS, "IsPlaying": False})
         unpause = self.sp.sent[-1]["Data"]
         self.assertEqual((unpause["Command"], unpause["PositionTicks"]), ("Unpause", 60 * TICKS))
@@ -261,11 +261,19 @@ class SyncPlay(unittest.TestCase):
         self.assertEqual(self.heard()[-1], ("SyncPlayCommand", "Pause"))
         self.post("Seek", {"PositionTicks": 90 * TICKS})
         self.assertEqual(self.heard(), [("SyncPlayCommand", "Seek"), ("SyncPlayGroupUpdate", "StateUpdate")])
-        self.post("Ready", {})
+        self.post("Ready", {"PositionTicks": 89 * TICKS})
+        self.assertEqual(self.heard(), [("SyncPlayCommand", "Seek")], "a member a second off is sent to the mark again")
+        self.post("Ready", {"PositionTicks": 90 * TICKS})
         self.assertEqual(self.heard()[-1], ("SyncPlayCommand", "Pause"), "a seek while paused rests paused")
         self.post("Leave")
         self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "GroupLeft")])
         self.assertEqual(get(self.m, "/SyncPlay/List")[0]["Participants"], [self.sp.partner])
+
+    def test_a_group_does_not_wait_for_an_app_that_asked_it_not_to(self):
+        self.post("New", {"GroupName": "mine"})
+        self.post("SetIgnoreWait", {"IgnoreWait": True})
+        call(self.m, "POST", "/_mock/syncplay?do=play", token=False)
+        self.assertEqual(self.heard()[-1], ("SyncPlayCommand", "Unpause"))
 
     def test_the_partner_acts_in_the_apps_group_and_a_gone_group_says_so(self):
         self.assertEqual(call(self.m, "POST", "/_mock/syncplay?do=pause", token=False)[0], 409)

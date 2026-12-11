@@ -42,7 +42,8 @@ SyncPlay (Watch Party): `/SyncPlay/...` keeps groups, and `/socket` is a websock
 `SyncPlayCommand` and `SyncPlayGroupUpdate` messages to the app. Every group holds one scripted
 partner, a member that is always ready, so a group waits only for the app. `--syncplay-room` seeds a
 room the partner is in; `POST /_mock/syncplay?do=pause|unpause|seek&ms=N|play&item=ID|room` (no
-token) makes the partner act in the app's group, or opens another room, as a second television would.
+token) makes the partner act in the app's group, or opens another room, as a second television would;
+`do=state` reads the app's group and its position.
 
 Run: python3 -I tests/mock_jellyfin.py --port 8096
 Then sign in from the simulator at http://127.0.0.1:8096 as mock / mock.
@@ -722,6 +723,9 @@ class MockJellyfin:
             if played:
                 d["PlayCount"] += 1
                 d["LastPlayedDate"] = iso(int(time.time()))
+            if os.environ.get("MOCK_JELLYFIN_VERBOSE"):
+                print(f"mock_jellyfin: {'/'.join(low[1:])} {item_id} at {ticks * 1000 // TICKS} ms "
+                      f"(paused={payload.get('IsPaused')}) t={time.time():.3f}", file=sys.stderr)
         return lib.data(item_id)
 
     def session_report(self, low: list[str], payload: dict):
@@ -824,6 +828,7 @@ class SyncPlay:
         self.me, self.partner, self.w = me, partner, words
         self.groups: dict[str, dict] = {}
         self.joined: str | None = None
+        self.ignoring = False
         self.sockets: list[queue.Queue] = []
         self.sent: list[dict] = []
         self.entries = 0
@@ -880,9 +885,12 @@ class SyncPlay:
                                          "IsPlaying": group["resume"], "ShuffleMode": "Sorted", "RepeatMode": "RepeatNone"})
 
     def hold(self, group: dict, resume: bool, reason: str) -> None:
-        """The group waits for the app to load and say Ready; it plays on after if `resume`."""
+        """The group waits for the app to load and say Ready, unless the app asked it not to wait; it
+        plays on after if `resume`."""
         group["position"], group["at"], group["resume"] = self.ticks(group), time.time(), resume
         self.state(group, "Waiting", reason)
+        if self.ignoring:
+            self.go_on(group)
 
     def go_on(self, group: dict) -> None:
         """Every member is ready: the group plays, from a moment just ahead, or rests paused."""
@@ -901,6 +909,8 @@ class SyncPlay:
             return js([self.info(g) for g in self.groups.values()])
         if method != "POST":
             return MockJellyfin.unhandled(method, ["SyncPlay", action])
+        if os.environ.get("MOCK_JELLYFIN_VERBOSE"):
+            print(f"mock_jellyfin: SyncPlay/{action} {json.dumps(payload)} t={time.time():.3f}", file=sys.stderr)
         group = self.groups.get(self.joined or "")
         if action == "new":
             self.leave()
@@ -917,8 +927,12 @@ class SyncPlay:
                 self.enter(group)
         elif action == "leave":
             self.leave()
+        elif action == "setignorewait":
+            self.ignoring = bool(payload.get("IgnoreWait"))
+            if self.ignoring and group and group["state"] == "Waiting":
+                self.go_on(group)
         elif group is None:
-            if action not in ("ping", "setignorewait"):
+            if action != "ping":
                 self.push("SyncPlayGroupUpdate", {"GroupId": "", "Type": "NotInGroup", "Data": ""})
         else:
             self.act(group, action, payload)
@@ -928,8 +942,9 @@ class SyncPlay:
         self.joined = group["id"]
         self.update(group, "GroupJoined", self.info(group))
         if group["queue"]:
-            self.hold(group, group["state"] == "Playing" or (group["state"] == "Waiting" and group["resume"]), "Join")
+            group["resume"] = group["state"] == "Playing" or (group["state"] == "Waiting" and group["resume"])
             self.queue_update(group, "NewPlaylist")
+            self.hold(group, group["resume"], "Join")
         else:
             self.state(group, group["state"], "Join")
 
@@ -949,8 +964,9 @@ class SyncPlay:
             self.entries += 1
             group["queue"] = [(i, self.w.id(f"entry{self.entries}.{n}")) for n, i in enumerate(ids)]
             group["position"], group["at"] = int(payload.get("StartPositionTicks") or 0), time.time()
-            self.hold(group, True, "NewPlaylist")
+            group["resume"] = True
             self.queue_update(group, "NewPlaylist")
+            self.hold(group, True, "NewPlaylist")
         elif action == "pause" and group["state"] != "Paused":
             group["position"], group["at"] = self.ticks(group), time.time()
             self.state(group, "Paused", "Pause")
@@ -967,7 +983,10 @@ class SyncPlay:
             self.hold(group, True, "Buffer")
             self.command(group, "Pause", time.time())
         elif action == "ready" and group["state"] == "Waiting":
-            self.go_on(group)
+            if abs(int(payload.get("PositionTicks") or 0) - group["position"]) > TICKS // 2:
+                self.command(group, "Seek", time.time())  # off by more than the server allows: seek again
+            else:
+                self.go_on(group)
 
     # -- the partner, scripted from the outside --
 
@@ -978,6 +997,8 @@ class SyncPlay:
         group = self.groups.get(self.joined or "")
         if group is None:
             return js({"error": "the app is in no group"}, 409)
+        if what == "state":
+            return js(dict(self.info(group), PositionMs=self.ticks(group) * 1000 // TICKS, Entry=self.entry(group)))
         payload = {}
         if what == "seek":
             payload = {"PositionTicks": int(first(q, "ms", "0")) * TICKS // 1000}

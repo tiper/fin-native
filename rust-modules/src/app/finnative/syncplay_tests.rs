@@ -13,6 +13,8 @@ struct FakePlayer {
     position_ms: i64,
     paused: bool,
     buffering: bool,
+    /// How far before the mark a seek lands (the key frame before it).
+    lands_short_ms: i64,
     ran: Vec<PlayerAction>,
 }
 
@@ -47,7 +49,7 @@ impl PlayerPort for FakePlayer {
                 Expect::Paused
             }
             PlayerAction::Seek { position_ms } => {
-                self.position_ms = position_ms;
+                self.position_ms = position_ms - self.lands_short_ms;
                 Expect::Settled
             }
             PlayerAction::SetRate { .. } => return Err(HostError::new("no speed")),
@@ -187,6 +189,20 @@ fn the_player_waits_where_the_group_starts_then_says_it_is_ready() {
     let Some(Request::Ready(report)) = ready else { panic!("no Ready") };
     assert_eq!((report.position_ms, report.playing, report.entry.as_str()), (60_000, false, "e1"));
     assert_eq!(report.when_ms, 1400 + SERVER_AHEAD_MS);
+}
+
+#[test]
+fn a_seek_that_lands_on_the_key_frame_before_the_mark_is_ready_at_the_mark() {
+    let mut player = FakePlayer { item: Some(ITEM), position_ms: 5000, paused: true, lands_short_ms: 300, ..Default::default() };
+    let mut sp = in_group(1000, &mut player);
+    queue(&mut sp, ITEM, "e1", 60_000);
+    for tick in [1100, 1200, 1300, 1400] {
+        sp.pump(tick, &mut player);
+    }
+    assert_eq!(player.position_ms, 59_700);
+    let ready = sent(&mut sp).into_iter().find(|r| matches!(r, Request::Ready(_)));
+    let Some(Request::Ready(report)) = ready else { panic!("no Ready") };
+    assert_eq!(report.position_ms, 60_000, "the server would send the seek again for 300 ms");
 }
 
 #[test]

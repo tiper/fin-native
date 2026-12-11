@@ -575,8 +575,11 @@ impl SyncPlay {
         let report = Report { when_ms: server_now, position_ms: reads.position_ms.max(0), playing: !reads.paused, entry: entry.entry };
         if self.owed_ready {
             if idle && actions.is_empty() && !reads.buffering && self.timeline.phase != Course::Idle {
+                // In place by the reconcile's measure, which allows for where a seek can land (a key
+                // frame before the mark): say the group's position, or the server, which allows half a
+                // second, would send the same seek again and again.
                 self.owed_ready = false;
-                self.send(Request::Ready(report), Pending::Other);
+                self.send(Request::Ready(Report { position_ms: self.room_ms(server_now), ..report }), Pending::Other);
             }
             return;
         }
