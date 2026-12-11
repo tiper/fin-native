@@ -356,11 +356,12 @@ impl Machine {
     }
 
     /// The app goes to the background, where it may be closed: the group stops waiting for this
-    /// player at once rather than at a frame that may never come.
+    /// player at once rather than at a frame that may never come. Called on both edges of the
+    /// move, so the second keeps what the first saw.
     pub(crate) fn background(&mut self) {
         self.away = true;
         let Some((room, out)) = self.room_and_out() else { return };
-        room.rejoin = room.attached;
+        room.rejoin |= room.attached;
         room.detach();
         if room.ignoring.replace(true) != Some(true) {
             out.send(Request::IgnoreWait(true));
@@ -560,7 +561,7 @@ impl Machine {
             plx_base::eventlog::log("syncplay: the launch never showed the item");
             room.launching = Launching::Idle;
         }
-        let ignoring = !room.attached && room.launching == Launching::Idle;
+        let ignoring = away || (!room.attached && room.launching == Launching::Idle);
         if room.ignoring.replace(ignoring) != Some(ignoring) {
             out.send(Request::IgnoreWait(ignoring));
         }

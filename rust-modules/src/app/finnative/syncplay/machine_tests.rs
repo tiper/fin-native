@@ -428,8 +428,9 @@ fn leaving_the_player_lets_the_group_go_on_and_leaving_the_room_tells_the_server
 fn the_background_lets_the_group_go_on_at_once_and_the_return_resumes_where_the_group_is() {
     let mut rig = watching(FakePlayer { item: Some(ITEM), position_ms: 60_000, paused: true, ..FakePlayer::default() });
     rig.m().background();
+    rig.m().background();
     rig.run();
-    assert_eq!(rig.sent(), [Request::IgnoreWait(true)], "said before a frame that may never come");
+    assert_eq!(rig.sent(), [Request::IgnoreWait(true)], "said once, before a frame that may never come");
     rig.frame(1500);
     assert_eq!(rig.sent(), [], "the player stays out of the group while the app is away");
     assert_eq!(rig.m().foreground(1600), Some(60_000_000_000), "the group waits at a minute in");
@@ -438,6 +439,19 @@ fn the_background_lets_the_group_go_on_at_once_and_the_return_resumes_where_the_
     let sent = rig.sent();
     assert_eq!(sent[0], Request::IgnoreWait(false), "back in the group");
     assert!(matches!(&sent[1..], [Request::Ready(report)] if report.position_ms == 60_000), "and ready where it waits: {sent:?}");
+}
+
+#[test]
+fn a_launch_cut_short_by_the_background_does_not_hold_the_group() {
+    let mut rig = in_group(1000, FakePlayer::default());
+    rig.queue(1000, ITEM, "e1", 60_000);
+    rig.described(ITEM);
+    assert!(rig.m().launch(1100).is_some());
+    rig.frame(1100);
+    rig.sent.clear();
+    rig.m().background();
+    rig.frame(1200);
+    assert_eq!(rig.sent(), [Request::IgnoreWait(true)], "the group does not wait for a launch on a television that is away");
 }
 
 #[test]
