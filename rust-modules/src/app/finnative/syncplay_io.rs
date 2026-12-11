@@ -1,11 +1,12 @@
 //! The SyncPlay driver's IO ([`super::syncplay`]): its requests run on workers and come back as
-//! addressed [`Arrival`]s, the socket's messages come from `plx_jellyfin::jellyfin::syncplay`'s queue,
+//! addressed [`Arrival`]s (the group's own requests one at a time, in the order sent, so the server
+//! never reads a `Ready` before the `Buffering` it answers, or a `New` before the `Leave`), the socket's messages come from `plx_jellyfin::jellyfin::syncplay`'s queue,
 //! and a fixture stands in for both in tests.
 
 use plx_appkit::watch_party::{Episode, RoomMedia};
 use plx_jellyfin::jellyfin::syncplay::{self, Answer, Heard, Request};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// What the group's item is, for the Watch Party page and the launch that opens it.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,23 +57,25 @@ pub(crate) struct Fixture {
 }
 
 pub(crate) enum Io {
-    Live(Arc<Mutex<VecDeque<Arrival>>>),
+    Live(Live),
     #[cfg(test)]
     Fixture(Fixture),
 }
 
 impl Io {
     pub(crate) fn live() -> Io {
-        Io::Live(Arc::default())
+        Io::Live(Live::default())
     }
 
     /// Run `request` on a worker; its answer arrives as [`Arrival::Answer`] under `id`.
     pub(crate) fn send(&mut self, id: u64, request: Request) {
         match self {
-            Io::Live(arrivals) => {
+            // Reads change nothing on the server, so they need no turn.
+            Io::Live(live) if matches!(request, Request::List | Request::Time) => {
                 let unanswered = Arrival::Answer(id, syncplay::answer(&request, None, &[]));
-                Self::spawn(arrivals, "syncplay", unanswered, move || Arrival::Answer(id, syncplay::send(&request)));
+                live.spawn("syncplay-read", unanswered, move || Arrival::Answer(id, syncplay::send(&request)));
             }
+            Io::Live(live) => live.queue(id, request),
             #[cfg(test)]
             Io::Fixture(fixture) => fixture.sent.push((id, request)),
         }
@@ -81,10 +84,10 @@ impl Io {
     /// Read what `item` is on a worker; it arrives as [`Arrival::Described`].
     pub(crate) fn describe(&mut self, item: &str) {
         match self {
-            Io::Live(arrivals) => {
+            Io::Live(live) => {
                 let item = item.to_owned();
                 let unread = Arrival::Described(item.clone(), None);
-                Self::spawn(arrivals, "syncplay-describe", unread, move || {
+                live.spawn("syncplay-describe", unread, move || {
                     let client = plx_jellyfin::jellyfin::backend::instance().and_then(|backend| backend.client());
                     let described = client.and_then(|c| {
                         let machine = c.session()?.server_id.clone();
@@ -101,7 +104,7 @@ impl Io {
     /// Everything that came back since the last call, oldest first.
     pub(crate) fn arrivals(&mut self) -> Vec<Arrival> {
         match self {
-            Io::Live(arrivals) => std::mem::take(&mut *arrivals.lock().unwrap_or_else(|p| p.into_inner())).into(),
+            Io::Live(live) => std::mem::take(&mut *lock(&live.arrivals)).into(),
             #[cfg(test)]
             Io::Fixture(fixture) => fixture.arrivals.drain(..).collect(),
         }
@@ -123,18 +126,68 @@ impl Io {
             Io::Live(_) => panic!("a live SyncPlay IO has no fixture"),
         }
     }
+}
 
-    /// Run `work` on a worker and queue what it returns; `failed` arrives at once when no worker starts.
-    fn spawn(arrivals: &Arc<Mutex<VecDeque<Arrival>>>, what: &'static str, failed: Arrival, work: impl FnOnce() -> Arrival + Send + 'static) {
-        let queue = Arc::clone(arrivals);
-        let started = plx_base::task::spawn_off_frame(what, move |_| {
-            let arrival = work();
-            queue.lock().unwrap_or_else(|p| p.into_inner()).push_back(arrival);
-            plx_machine::present::wake_from_worker();
+/// The live side: what came back, and the group's requests waiting their turn.
+#[derive(Default)]
+pub(crate) struct Live {
+    arrivals: Arc<Mutex<VecDeque<Arrival>>>,
+    outbox: Arc<Mutex<Outbox>>,
+}
+
+#[derive(Default)]
+struct Outbox {
+    waiting: VecDeque<(u64, Request)>,
+    /// A worker is sending them; it ends when none is left.
+    sending: bool,
+}
+
+impl Live {
+    /// Send `request` after every request queued before it, on one worker for the lot.
+    fn queue(&self, id: u64, request: Request) {
+        let mut outbox = lock(&self.outbox);
+        outbox.waiting.push_back((id, request));
+        if std::mem::replace(&mut outbox.sending, true) {
+            return;
+        }
+        drop(outbox);
+        let (queued, arrivals) = (Arc::clone(&self.outbox), Arc::clone(&self.arrivals));
+        let started = plx_base::task::spawn_off_frame("syncplay", move |_| loop {
+            let next = {
+                let mut outbox = lock(&queued);
+                let next = outbox.waiting.pop_front();
+                outbox.sending = next.is_some();
+                next
+            };
+            let Some((id, request)) = next else { return };
+            let answer = syncplay::send(&request);
+            arrive(&arrivals, Arrival::Answer(id, answer));
         });
         if !started {
-            plx_base::eventlog::log(&format!("syncplay: no worker for {what}"));
-            arrivals.lock().unwrap_or_else(|p| p.into_inner()).push_back(failed);
+            plx_base::eventlog::log("syncplay: no worker for the group's requests");
+            let mut outbox = lock(&self.outbox);
+            outbox.sending = false;
+            for (id, request) in outbox.waiting.drain(..) {
+                lock(&self.arrivals).push_back(Arrival::Answer(id, syncplay::answer(&request, None, &[])));
+            }
         }
     }
+
+    /// Run `work` on a worker and queue what it returns; `failed` arrives at once when no worker starts.
+    fn spawn(&self, what: &'static str, failed: Arrival, work: impl FnOnce() -> Arrival + Send + 'static) {
+        let arrivals = Arc::clone(&self.arrivals);
+        if !plx_base::task::spawn_off_frame(what, move |_| arrive(&arrivals, work())) {
+            plx_base::eventlog::log(&format!("syncplay: no worker for {what}"));
+            lock(&self.arrivals).push_back(failed);
+        }
+    }
+}
+
+fn arrive(arrivals: &Mutex<VecDeque<Arrival>>, arrival: Arrival) {
+    lock(arrivals).push_back(arrival);
+    plx_machine::present::wake_from_worker();
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
