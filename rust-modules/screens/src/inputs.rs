@@ -56,6 +56,11 @@ pub struct ScreenInputs {
     /// that never publishes the set (a cold or controlled one) keeps today's `FEED`, so nothing a
     /// screen draws changes unless a live host says no driver is composed.
     pub backends: plx_media::route::BackendSet,
+    /// What the television's own subtitle face draws, as the app read it at boot
+    /// (`plx_media::player::text_style::system_face_letters`): what the subtitle style page and the
+    /// player's Style menu say of LG Display. `None` on a host, a controlled one and before the read, and
+    /// then nothing is said of that face.
+    pub system_face: Option<plx_media::player::text_style::Drawn>,
     pub watch_party: Arc<plx_appkit::watch_party::PartyView>,
 }
 impl Default for ScreenInputs {
@@ -65,7 +70,7 @@ impl Default for ScreenInputs {
             current_server: ServerId::UNSET, servers: Default::default(), deletable: Default::default(), grants: Arc::new(GrantInputs::default()),
             grant_generation: 0, resolution_offered: false, backends: plx_media::route::BackendSet::FEED, runtime_policy: RuntimePolicy::default(), preferences: None,
             install_language: Default::default(), running_language: Default::default(), player_presentation: Default::default(),
-            watch_party: Default::default() }
+            system_face: None, watch_party: Default::default() }
     }
 }
 /// **Did a setting a page draws from move since the page last held it?** Settings changes a
@@ -106,6 +111,7 @@ impl ScreenInputs {
             && self.deletable == other.deletable
             && self.resolution_offered == other.resolution_offered
             && self.backends == other.backends
+            && self.system_face == other.system_face
             && self.grant_generation == other.grant_generation
             && self.profile.generation == other.profile.generation
             && self.profile.stamp == other.profile.stamp
@@ -147,7 +153,7 @@ pub(crate) fn capture_fixture() -> ScreenInputs {
         current_server: plx_plex::plex::current_server(), servers: Arc::new(servers), deletable: Default::default(), grant_generation: grant::revision(),
         resolution_offered: plx_os::tv::device::ui_resolution_offered(), runtime_policy: RuntimePolicy::default(),
         install_language: plx_os::i18n::saved_preference(), running_language: plx_os::i18n::current().preference(), player_presentation: Default::default(),
-        backends: plx_media::route::BackendSet::FEED, watch_party: Default::default(),
+        backends: plx_media::route::BackendSet::FEED, system_face: None, watch_party: Default::default(),
         preferences: crate::registry::captions::TEST_UNDER_POSTERS.with(|cell| cell.get()).map(|setting|
             session::ProfilePrefs { under_posters: Some(setting), ..Default::default() }) }
 }

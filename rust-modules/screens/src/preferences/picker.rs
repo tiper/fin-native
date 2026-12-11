@@ -11,8 +11,9 @@
 //! loads one when there is none), asks the Direct Play *Forced* question before persisting it,
 //! submits through the same `AppFx::Preferences` paths, and pops on a DURABLE receipt. Choosing the
 //! checked option pops without a write (compared against the canonical current value, so a stored
-//! deprecated code is never rewritten by a pick that changed nothing) — except Size and Position,
-//! which publish their live value before the write lands: there the checked row must also match the
+//! deprecated code is never rewritten by a pick that changed nothing) — except an optimistic field (any
+//! `SettingsWrite::Optimistic` one: HDR overlay brightness and the subtitle style settings), which publishes its live
+//! value before the write lands: there the checked row must also match the
 //! STORED value of the seated profile (`session::stored_effective`: its own value, else the legacy
 //! install-wide key), so OK on it after a failed write retries instead of popping over an unsaved pick. A failed write keeps the
 //! page, shows the status and — for the account fields — a Retry row. BACK is held while an account
@@ -97,25 +98,26 @@ impl PickerPage {
     fn current(&self) -> Value {
         resolve_with_marker(self.state.field, self.state.quality, self.state.direct_play, self.txn.prefs(), self.marker_prefs, self.inputs.session.ui_resolution(), &self.inputs)
     }
-    /// Whether the STORED setting already is `value`, for the profile seated now. Only Size and
-    /// Position can differ from [`Self::current`]: they publish the live value before the write
-    /// lands, so after a failed write the checked row is live but not on disk, and OK on it must
+    /// Whether the STORED setting already is `value`, for the profile seated now. Only an optimistic field (any
+    /// `SettingsWrite::Optimistic` one: HDR overlay brightness and the subtitle style settings) can differ from
+    /// [`Self::current`]: it publishes the live value before the write lands, so after a failed write the checked row is live but not on disk, and OK on it must
     /// retry rather than pop. The stored value is the profile's own, else the frozen legacy key it
     /// falls back to; reading the legacy key alone would call a profile's own pick "not saved" and
     /// write it again on every OK.
     fn durable(&self, value: &Value) -> bool {
-        use plx_plex::plex::session::{stored_effective, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, HdrOverlayBrightnessPref};
+        use plx_plex::plex::session::{stored_effective, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, HdrOverlayBrightnessPref};
         let seat = self.inputs.profile.seat();
         let session = &self.inputs.session;
         match value {
             Value::SubtitleSize(v) => stored_effective::<SubtitleSizePref>(session, &seat) == *v,
             Value::SubtitlePosition(v) => stored_effective::<SubtitlePositionPref>(session, &seat) == *v,
             Value::SubtitleTone(v) => stored_effective::<SubtitleTonePref>(session, &seat) == *v,
+            Value::SubtitleFont(v) => stored_effective::<SubtitleFontPref>(session, &seat) == *v,
             Value::HdrOverlay(v) => stored_effective::<HdrOverlayBrightnessPref>(session, &seat) == *v,
             _ => true,
         }
     }
-    /// Position of the checked option right now. Size and Position publish their live value the
+    /// Position of the checked option right now. An optimistic field publishes its live value the
     /// moment a pick is made (before the write lands), so this can move without a receipt.
     fn checked_position(&self) -> u32 {
         let current = self.current();
@@ -197,7 +199,7 @@ impl PickerPage {
     }
     fn commit(&mut self, value: Value, fx: &mut Effects<'_, InnerHost>) {
         match value {
-            Value::IntroSkip(_, _) | Value::CreditsSkip(_, _) | Value::InstantDpadSeeking(_) | Value::RemoteControl(_) | Value::UriEngine(_) | Value::DolbyVision(_) | Value::DetailAutoplay(_) | Value::Quality(_) | Value::DirectPlay(_) | Value::NextEpisode(_) | Value::DeckPress(_) | Value::SkipInterval(_) | Value::UiResolution(_) | Value::SubtitleSize(_) | Value::SubtitlePosition(_) | Value::SubtitleTone(_) | Value::HdrOverlay(_) => self.txn.save_local(&mut self.state.io, value, fx),
+            Value::IntroSkip(_, _) | Value::CreditsSkip(_, _) | Value::InstantDpadSeeking(_) | Value::RemoteControl(_) | Value::UriEngine(_) | Value::DolbyVision(_) | Value::DetailAutoplay(_) | Value::Quality(_) | Value::DirectPlay(_) | Value::NextEpisode(_) | Value::DeckPress(_) | Value::SkipInterval(_) | Value::UiResolution(_) | Value::SubtitleSize(_) | Value::SubtitlePosition(_) | Value::SubtitleFont(_) | Value::SubtitleTone(_) | Value::HdrOverlay(_) => self.txn.save_local(&mut self.state.io, value, fx),
             value => {
                 let mut update = PreferenceUpdate::default();
                 match (self.state.field, value) {
@@ -288,7 +290,7 @@ impl Machine<InnerHost> for PickerPage {
                         } else if !had_rows && cx.focus.current.is_none() { self.focus(fx, GroupId(0)); }
                         fx.invalidate(plx_machine::present::Provenance::Landing(MachineId::Session));
                     }
-                    // an optimistic Size/Position pick published its value: move the checkmark now
+                    // an optimistic pick published its value: move the checkmark now
                     Landed::Nothing if !started && self.checked_position() != self.state.checked => {
                         self.rebuild(false);
                         fx.invalidate(plx_machine::present::Provenance::Landing(MachineId::Session));

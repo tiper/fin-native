@@ -687,9 +687,33 @@
     "value": "Direct Play",
     "description": "Settings, consent or sign-in UI: settings.playback.direct_play"
   },
-  "settings.playback.subtitle_size": {
-    "value": "Subtitle size",
-    "description": "Settings, consent or sign-in UI: the client-rendered subtitle caption's text size."
+  "settings.subtitle_style.font.inter": {
+    "value": "Inter (default)",
+    "description": "Subtitle font option (the Font row of the Subtitle style page and the player's Font picker): the app's own typeface, the default."
+  },
+  "settings.subtitle_style.font.lg_display": {
+    "value": "LG Display (the TV's own)",
+    "description": "The player's Subtitles > Style > Font picker: the television's own system typeface (LG Display), used from the set itself. The Subtitle style page's Font row shows settings.subtitle_style.font.lg_display.short instead."
+  },
+  "settings.subtitle_style.font.lg_display.short": {
+    "value": "LG Display (TV)",
+    "description": "A SHORT trailing value: the Font row of the Subtitle style page's list panel, between the step arrows, when the television's own typeface is chosen (the player's Font picker still uses the long settings.subtitle_style.font.lg_display). Keep the name LG Display as it is; the brackets say it is the TV's own font, as short as the language allows."
+  },
+  "settings.subtitle_style.font.arimo": {
+    "value": "Arimo (Arial style)",
+    "description": "Subtitle font option (the Font row of the Subtitle style page and the player's Font picker): the Arimo typeface, shaped like Arial (the classic subtitle look)."
+  },
+  "settings.subtitle_style.title": {
+    "value": "Subtitle style",
+    "description": "The Subtitle style page's title and the header of its list panel (drawn in capitals with a back mark): the one page where the position, size, font and color of text subtitles are set over sample pictures. Opened by the Style editor row in Settings and in the player's Subtitles > Style page."
+  },
+  "settings.subtitle_style.editor": {
+    "value": "Style editor",
+    "description": "The button that opens the Subtitle style page, where every caption setting is set over sample pictures (fine steps between the named sizes and positions, aspect-ratio previews): the last row of the player's Subtitles > Style page, and the one row of the Style group on Settings > Audio & subtitles. Short."
+  },
+  "settings.subtitle_style.copy": {
+    "value": "Position, size, font and color of text subtitles, set on one page over sample pictures of several aspect ratios. Picture and styled subtitles keep their own look, though a gray dims them too. Also under Style in the player's Subtitles menu.",
+    "description": "The sentence beside the Subtitle style row (Settings > Audio & Subtitles). 'Picture subtitles' are image-based ones (PGS, VobSub), 'styled' ones are scripts that set their own look (ASS/SSA). No jargon."
   },
   "settings.playback.subtitle_size.small": {
     "value": "Small",
@@ -711,10 +735,6 @@
     "value": "Huge",
     "description": "Subtitle size picker option: the largest client-rendered caption size."
   },
-  "settings.playback.subtitle_position": {
-    "value": "Subtitle position",
-    "description": "Settings, consent or sign-in UI: how high above the bottom edge the client-rendered subtitle caption sits."
-  },
   "settings.playback.subtitle_position.low": {
     "value": "Low",
     "description": "Subtitle position picker option: the caption sits near the bottom edge (the default)."
@@ -727,9 +747,41 @@
     "value": "High",
     "description": "Subtitle position picker option: the caption sits near the top of the safe area."
   },
-  "settings.playback.subtitle_color": {
-    "value": "Subtitle color",
-    "description": "Settings, consent or sign-in UI: the color of the client-rendered subtitle caption's text (white, yellow or a gray)."
+  "settings.subtitle_style.aspect": {
+    "value": "Aspect",
+    "description": "Subtitle style page: row name (one word if possible) in the Preview section for the sample picture's shape, its aspect ratio (16:9, 2.39:1, 4:3...). Left and Right show the next one."
+  },
+  "settings.subtitle_style.preview": {
+    "value": "Preview",
+    "description": "Subtitle style page: header of the panel's second section, which holds the controls that only change the sample picture (Scene, Aspect) and are never saved. One short word if possible."
+  },
+  "settings.subtitle_style.scene": {
+    "value": "Scene",
+    "description": "Subtitle style page: row name for the sample picture shown behind the sample subtitle (Auto, Day, Night, Dusk, Neutral). Left and Right show the next one."
+  },
+  "settings.subtitle_style.scene.auto": {
+    "value": "Auto",
+    "description": "Subtitle style page, Scene row, the default: the sample pictures shown in turn, each held a few seconds and then faded into the next (agrees with 'scene' where the language has gender)."
+  },
+  "settings.subtitle_style.scene.day": {
+    "value": "Day",
+    "description": "Subtitle style page, Scene row: a sample picture of a mountain lake on a bright sunny day."
+  },
+  "settings.subtitle_style.scene.night": {
+    "value": "Night",
+    "description": "Subtitle style page, Scene row: a sample picture of the same mountain lake at night, under a full moon."
+  },
+  "settings.subtitle_style.scene.dusk": {
+    "value": "Dusk",
+    "description": "Subtitle style page, Scene row: a sample picture of a sunset over a lake."
+  },
+  "settings.subtitle_style.scene.neutral": {
+    "value": "Neutral",
+    "description": "Subtitle style page, Scene row: a plain neutral background drawn by the app instead of a picture (agrees with 'scene' where the language has gender)."
+  },
+  "settings.subtitle_style.sample": {
+    "value": "This is how your subtitles will look.\nMove them to where they read best.",
+    "description": "The two-line sample subtitle drawn over the sample picture in the chosen position, size, font and color. Keep it two short lines (it is drawn at up to twice the normal subtitle size)."
   },
   "settings.playback.hdr_overlay": {
     "value": "HDR overlay brightness",
@@ -842,18 +894,6 @@
   "settings.playback.direct_play.copy": {
     "value": "Auto plays the original file when this television can; otherwise your Plex server converts it. Disabled always converts. Force skips every check: for troubleshooting only.",
     "description": "Explanation under the title of the Direct Play picker. Names its three modes in order: Auto, Disabled and Force (the picker's third option, 'Force Direct Play (advanced)'). While Force is on the Force note replaces it."
-  },
-  "settings.playback.subtitle_size.copy": {
-    "value": "How large subtitle text is. Picture and styled subtitles keep their own size. Also under Style in the player's Subtitles menu.",
-    "description": "Explanation under the title of the Subtitle size picker. Picture subtitles (PGS, VobSub) and styled (ASS/SSA) subtitles carry their own geometry, so the setting does not reach them; the same control is the Size row under Style on the Subtitles tab of the player's track menu."
-  },
-  "settings.playback.subtitle_position.copy": {
-    "value": "How high subtitles sit on the picture. Picture and styled subtitles keep their own position. Also under Style in the player's Subtitles menu.",
-    "description": "Explanation under the title of the Subtitle position picker. Picture subtitles (PGS, VobSub) and styled (ASS/SSA) subtitles carry their own geometry, so the setting does not reach them; the same control is the Position row under Style on the Subtitles tab of the player's track menu."
-  },
-  "settings.playback.subtitle_color.copy": {
-    "value": "The color of subtitle text. Styled subtitles keep their own colors, and white text in them follows the pick; picture subtitles never do. The grays dim every subtitle. Also under Color in the player's Subtitles menu.",
-    "description": "Explanation under the title of the Subtitle color picker. Styled (ASS/SSA) subtitles keep their own colors, but text they draw in plain white (the default ink) follows the chosen color; picture subtitles (PGS, VobSub) carry their own colors and a color choice such as yellow never reaches them; the gray choices dim every subtitle. The same control is the Color row on the Subtitles tab of the player's track menu."
   },
   "settings.playback.hdr_overlay.copy": {
     "value": "How bright the player's controls and subtitles are during HDR and Dolby Vision, when the TV draws them much brighter. Lower it if they dazzle. 100% leaves them as they are.",
@@ -1711,9 +1751,9 @@
     "value": "Subtitles",
     "description": "Header of the second group on the Audio & subtitles page: subtitles mode, language and forced subtitles. One word."
   },
-  "settings.audio.group_look": {
-    "value": "Look",
-    "description": "Header of the third group on the Audio & subtitles page: how subtitles look (size and position). One short word."
+  "settings.audio.group_style": {
+    "value": "Style",
+    "description": "Header of the third group on the Audio & subtitles page, over its one row, Style editor: how subtitles look. The same word as Style in the player's Subtitles menu. One short word."
   },
   "settings.playback.overridden_value": {
     "value": "Overridden",
@@ -1721,6 +1761,6 @@
   },
   "settings.audio.page_copy": {
     "value": "Audio and subtitle language preferences sync with your Plex account. Playback settings belong to each profile.",
-    "description": "Sentence beside the Audio & subtitles page when no row has a sentence of its own: the account preferences sync with Plex, the Look group belongs to each profile. Two sentences."
+    "description": "Sentence beside the Audio & subtitles page when no row has a sentence of its own: the account preferences sync with Plex, the Style group belongs to each profile. Two sentences."
   }
 }

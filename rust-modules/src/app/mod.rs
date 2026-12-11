@@ -456,6 +456,10 @@ fn pre_boot_diagnostics() -> plx_telemetry::telemetry::native::Guard {
     // (issue #22's bug class; docs/plex-pass-audit.md's closing section). Same contract as
     // above: one file read, cannot fail the boot, falls back to the profile that always shipped.
     plx_os::devcaps::probe();
+    // What the television's own subtitle face (LG Display) draws, from its file's cmap: it differs by
+    // model, firmware and region, so the Style menu's "shown in Noto" note is read, never assumed.
+    // A few ms, the cmap table only; a missing file says nothing and cannot fail the boot.
+    plx_media::player::text_style::read_system_face();
     // …and, in a LAB build only, the diagnostics bridge: read `lab.json` out of the app directory
     // and start the ring's clock. After the two probes above so its first log line can be read
     // beside the firmware and codec lines it will be uploaded with; a no-op at compile time in

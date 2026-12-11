@@ -36,3 +36,4 @@ pub mod svg; // runtime SVG rasterizer FFI (src/svg.c / nanosvg) — vector icon
 pub mod text;
 // Arabic and Hebrew: FriBidi + HarfBuzz runs through the bundled libass-plx's UI text facade
 mod rtl;
+pub mod caption_run; // a caption line in an arbitrary face (the subtitle style page's font preview)

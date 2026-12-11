@@ -97,6 +97,13 @@ UI_ENUMS = {
     'dolby_vision_mode': ('auto', 'off'),
     'deck_press': ('details', 'play'),
 }
+# The two caption settings a profile may also hold as a number: a size as the face's px and a position as
+# the px gap above the bottom edge (`SubtitleSize`/`SubtitlePosition`'s own serializers write a
+# preset's name, else the number). (low, high, step); tests/test_harness.py ties them to the Rust consts.
+UI_NUMBERS = {
+    'subtitle_size': (18, 72, 1),
+    'subtitle_position': (10, 420, 10),
+}
 LANGUAGE_ENUM = ('system', 'en', 'es', 'be', 'ca', 'fr', 'it', 'pt', 'de', 'hu', 'ru', 'pl', 'nl', 'hr', 'sq')
 POSTER_LADDER = ('year_length', 'genre', 'video', 'age_rating_score', 'none')
 POSTER_PARTS = {
@@ -170,9 +177,13 @@ def structural_enum_paths(doc):
             return False, set()
         base += ('ui_preferences',)
         for key, variants in UI_ENUMS.items():
-            if type(prefs[key]) is not str or prefs[key] not in variants:
+            value = prefs[key]
+            if type(value) is str and value in variants:
+                paths.add(base + (key,))
+                continue
+            low, high, step = UI_NUMBERS.get(key, (1, 0, 1))
+            if type(value) is not int or not low <= value <= high or value % step:
                 return False, set()
-            paths.add(base + (key,))
         poster = prefs['under_posters']
         required = {'title', 'details', 'show_details', 'detail_parts', 'show_detail_parts'}
         if not isinstance(poster, dict) or not required <= set(poster) or set(poster) - required - {'sort_value_off'}:

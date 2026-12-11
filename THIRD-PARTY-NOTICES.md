@@ -295,6 +295,21 @@ Their runs are shaped by the bundled ASS renderer's UI text surface (HarfBuzz, F
 FreeType, section 1.2), so Arabic, Persian, Urdu and Hebrew titles draw joined and in reading
 order instead of as empty boxes.
 
+**Subtitle font** — `subfont-arimo-bold.ttf`
+The face the subtitle Font choice offers besides Inter and the television's own LG Display (which is
+read from the set and not shipped): the upstream static Bold TrueType, shipped byte for byte
+(**unmodified**):
+
+- **Arimo Bold** — Copyright 2026 The Arimo Project Authors (https://github.com/googlefonts/arimo).
+  sha256 `d7a8b187cf8444d4cfee102e8eae9e3043682fd5106d5d33ed677fe268a0e2ba`.
+
+Licence: **SIL Open Font License 1.1**; the font's copyright statement and the licence text ship in
+this package as `OFL-subtitle-fonts.txt`. The copyright statement declares no **Reserved Font
+Name**, so the family name is retained.
+
+*Why it ships:* text subtitles are drawn in the face the viewer picks (`player::text_style`'s
+`FontFace`); letters a face lacks fall back to Inter and the Noto subtitle faces above.
+
 ### 2.4 Rust code statically linked into `plxnative`
 
 The application core is Rust. The Rust standard library (the pinned stable toolchain's

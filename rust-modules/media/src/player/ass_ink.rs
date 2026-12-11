@@ -18,7 +18,7 @@
 //! the colour it sweeps from, and one whose two are both white (the sweep invisible) stays one ink.
 //!
 //! [`takes_colour`] is the same test as a fact: does the header carry a style the pick would reach?
-//! The track classification publishes it so the Style page can say when the pick cannot show.
+//! The track classification publishes it so the Subtitles menu's Style page can say when the pick cannot show.
 //!
 //! The one place the result reaches libass is the track's source (`ass_source` for an embedded
 //! track, `sidecar` for a script): it holds the file's own bytes and the recoloured copy the renderer

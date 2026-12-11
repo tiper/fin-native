@@ -59,7 +59,8 @@ pub enum Origin {
 const INERT_A: f32 = 0.45;
 /// The weight of a focused [`RowMove::Pickable`] row's chevron pair: dim, "this row can move".
 const PICKABLE_A: f32 = 0.45;
-/// The weight of a chevron the row cannot move toward (the first row's up, the last row's down).
+/// The weight of a chevron the row cannot move toward (the first row's up, the last row's down), and of
+/// a stepper's chevron toward the end of its range ([`Steps`]).
 const MOVE_END_A: f32 = 0.25;
 /// A [`RowMove::Lifted`] row grows by this about its centre ...
 const LIFT_SCALE: f32 = 1.03;
@@ -116,6 +117,23 @@ impl RowMove {
             _ => None,
         }
     }
+}
+
+/// **A stepper row's two directions** ([`Row::stepper`]): whether LEFT (`back`) and RIGHT (`fwd`) can still
+/// move its value. A stepper says it is one with a chevron each side of its read-out (`‹ 40 px ›`), drawn
+/// only while the row is FOCUSED, the one toward the end of a range at [`MOVE_END_A`]; the room for both
+/// is reserved on every stepper row, focused or not, so a column of read-outs does not move when focus
+/// walks it. What a step does is the page's: `ui::form`'s `RowKind::Stepper` and `ui::menu`'s
+/// `Out::Stepped` carry it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Steps {
+    pub back: bool,
+    pub fwd: bool,
+}
+
+impl Steps {
+    /// A value that steps both ways (a list that wraps, or a range away from both ends).
+    pub const BOTH: Steps = Steps { back: true, fwd: true };
 }
 
 pub struct Row {
@@ -200,6 +218,9 @@ pub struct Row {
     /// way a channel's number leads its station on the lineup face ([`TableView::lineup`]). Only a table
     /// in that face reserves the column and draws it; every other table ignores it.
     pub lead: Option<String>,
+    /// A **stepper** ([`Steps`], [`Row::stepper`]): LEFT and RIGHT step the read-out, and the focused row
+    /// wears a chevron each side of it. `None` (every row that never asks) draws exactly as before.
+    pub stepper: Option<Steps>,
 }
 impl Row {
     pub fn new(label: impl Into<String>) -> Self {
@@ -226,7 +247,14 @@ impl Row {
             danger: false,
             note_lines: std::cell::Cell::new(1),
             lead: None,
+            stepper: None,
         }
+    }
+    /// Make this row a stepper ([`Row::stepper`]'s field): `back` / `fwd` say whether LEFT / RIGHT can still
+    /// move its value (`false` at a range's end, where that chevron is drawn quieter).
+    pub fn stepper(mut self, steps: Steps) -> Self {
+        self.stepper = Some(steps);
+        self
     }
     /// The row's leading number (see [`Row::lead`]'s field): `2010` before `PBS Nature`.
     pub fn lead(mut self, number: impl Into<String>) -> Self {
@@ -682,6 +710,16 @@ pub fn assert_no_fit_failures(out: &[String]) {
     assert!(out.is_empty(), "text the television would end in an ellipsis:\n  {}", out.join("\n  "));
 }
 const ACCESSORY_ICON_W: f32 = 26.0;
+/// The box of a stepper's chevron ([`Steps`]): the trailing accessory's own.
+const STEP_ICON_W: f32 = ACCESSORY_ICON_W;
+/// [`trailing_items`]' slots, in order: a stepper's back chevron, the read-out, its forward chevron, the
+/// badge run, the trailing icon.
+const TRAIL_N: usize = 5;
+const TRAIL_BACK: usize = 0;
+const TRAIL_VALUE: usize = 1;
+const TRAIL_FWD: usize = 2;
+const TRAIL_BADGES: usize = 3;
+const TRAIL_ICON: usize = 4;
 
 /// The horizontal space a lone trailing icon takes from the content edge: its INK width (per
 /// [`crate::icons::ink_x`]) plus [`ACCESSORY_GAP`]. The tests' yardstick for what [`trailing_items`]
@@ -692,8 +730,8 @@ fn ticon_slot_w(icon: crate::icons::Icon) -> f32 {
     (r - l) * ACCESSORY_ICON_W + ACCESSORY_GAP
 }
 
-/// **A row's trailing run, as ONE stack**: the read-out, then the badge run, then the trailing icon,
-/// [`ACCESSORY_GAP`] apart and anchored by the icon's INK at the content edge ([`Item::glyph`]: the
+/// **A row's trailing run, as ONE stack**: the read-out (between a stepper's two chevrons, [`Steps`]), then
+/// the badge run, then the trailing icon, [`ACCESSORY_GAP`] apart and anchored by the icon's INK at the content edge ([`Item::glyph`]: the
 /// icon is drawn so its ink, not its 26px box, ends on the edge a flush read-out ends on, whatever
 /// the glyph's own side bearing). `value_w` is the read-out's natural width, `None` for a row
 /// without one. The width the label may not use ([`trailing_reserved`]), where each run stands
@@ -702,9 +740,14 @@ fn ticon_slot_w(icon: crate::icons::Icon) -> f32 {
 ///
 /// A `board` table ([`TableView::page`]) stands the icon's BOX instead, the way the design
 /// system's flex row does, and [`trailing_stack`] spaces the runs by [`BOARD_TRAIL_GAP`].
-fn trailing_items(row: &Row, value_w: Option<f32>, measure: &dyn plx_machine::machine::Measure, board: bool) -> [Item; 3] {
+fn trailing_items(row: &Row, value_w: Option<f32>, measure: &dyn plx_machine::machine::Measure, board: bool) -> [Item; TRAIL_N] {
+    // a stepper's chevrons stand either side of the read-out, on every stepper row (drawn only on the
+    // focused one), so the read-outs of a column of steppers line up whichever row holds focus
+    let step = |icon| row.stepper.map_or(Item::absent(), |_| Item::glyph(icon, STEP_ICON_W));
     [
+        step(crate::icons::Icon::ChevronLeft),
         value_w.map_or(Item::absent(), Item::new),
+        step(crate::icons::Icon::Chevron),
         if row.badges.is_empty() { Item::absent() } else { Item::new(badge_run_w(&row.badges, measure)) },
         row.ticon.map_or(Item::absent(), |icon| {
             if board { Item::new(ACCESSORY_ICON_W) } else { Item::glyph(icon, ACCESSORY_ICON_W) }
@@ -713,13 +756,13 @@ fn trailing_items(row: &Row, value_w: Option<f32>, measure: &dyn plx_machine::ma
 }
 
 /// [`trailing_items`] anchored with its trailing edge at `right` (the content edge).
-fn trailing_stack(items: &[Item; 3], right: f32, board: bool) -> HStack<'_> {
+fn trailing_stack(items: &[Item; TRAIL_N], right: f32, board: bool) -> HStack<'_> {
     HStack::new(items, if board { BOARD_TRAIL_GAP } else { ACCESSORY_GAP }, Align::Trailing(right))
 }
 
 /// What a row reserves for its trailing run: the stack's width plus the [`ACCESSORY_GAP`] between
 /// the run and the label before it (0 for a row with no trailing run at all).
-fn trailing_reserved(items: &[Item; 3], board: bool) -> f32 {
+fn trailing_reserved(items: &[Item; TRAIL_N], board: bool) -> f32 {
     let width = trailing_stack(items, 0.0, board).width();
     if items.iter().any(|item| *item != Item::absent()) { width + ACCESSORY_GAP } else { 0.0 }
 }
@@ -2258,10 +2301,34 @@ impl TableView {
             // anchored by the icon's ink at `text_right`; each part below is drawn where it stands.
             // The read-out is flush right at its item's trailing edge (below), so its width moves
             // nothing the draw reads: a zero-wide item places the same edge, and costs no measure.
-            let trailing_run = trailing_items(row, row.readout().map(|_| 0.0), measure, self.board);
+            //
+            // The read-out is elided to its column first: a stepper's back chevron stands left of the
+            // read-out as DRAWN, so a stepper row places it at its drawn width (every other row's
+            // read-out is the stack's first run and a zero-wide item places the same edges).
+            let vsz = theme::size::LABEL;
+            let readout = row.readout().map(|v| {
+                let value_w = self.row_columns(row, frame.w, measure).value_w;
+                plx_gfx::text::elide_by(v, value_w, false, |t| measure.width_str(t, vsz, VALUE_BOLD != 0))
+            });
+            let drawn_w = |v: &str| if row.stepper.is_some() { measure.width_str(v, vsz, VALUE_BOLD != 0) } else { 0.0 };
+            let trailing_run = trailing_items(row, readout.as_deref().map(drawn_w), measure, self.board);
             let trailing_at = |i: usize| trailing_stack(&trailing_run, text_right, self.board).placed().find(|s| s.i == i);
+            // a stepper's chevrons, on the focused row only, the one toward a range's end quieter
+            if let (true, Some(steps)) = (focused, row.stepper) {
+                let ink = on_pill(row_value_ink(row, false), row_value_ink(row, true));
+                for (icon, can, slot) in [
+                    (crate::icons::Icon::ChevronLeft, steps.back, TRAIL_BACK),
+                    (crate::icons::Icon::Chevron, steps.fwd, TRAIL_FWD),
+                ] {
+                    if let Some(at) = trailing_at(slot) {
+                        let a = if can { 1.0 } else { MOVE_END_A };
+                        let cs = STEP_ICON_W;
+                        crate::icons::draw(p, icon, Rect::new(at.box_x, cyc - cs * 0.5, cs, cs), theme::with_a(ink, ink[3] * a));
+                    }
+                }
+            }
             // trailing accessory (SVG), its BOX at the stack's `box_x` so its ink ends on the edge
-            if let (Some(ti), Some(at)) = (row.ticon, trailing_at(2)) {
+            if let (Some(ti), Some(at)) = (row.ticon, trailing_at(TRAIL_ICON)) {
                 let cs = ACCESSORY_ICON_W;
                 crate::icons::draw(p, ti, Rect::new(at.box_x, cyc - cs * 0.5, cs, cs), base);
             }
@@ -2280,7 +2347,7 @@ impl TableView {
                 // one measuring pass: laid out from 0, the last chip's trailing edge IS the run's
                 // width, and each chip is then drawn at `start + its offset`
                 let laid: Vec<(&Badge, Span)> = badge_spans(&row.badges, 0.0, measure).collect();
-                let start = trailing_at(1).map_or(text_right, |s| s.x);
+                let start = trailing_at(TRAIL_BADGES).map_or(text_right, |s| s.x);
                 for (b, span) in laid {
                     // the shared chip leaf in this row's contextual colours: the row's own ink for
                     // the label, the design's keyline for the ring (the pill's near-black ink over
@@ -2300,19 +2367,14 @@ impl TableView {
             // an alpha of the pill's own ink rather than a grey, which would go muddy on it. That
             // step is the ink's ALONE — the run itself is bold (see [`VALUE_BOLD`], which all three
             // calls below take so the measure and the paint can never be two different faces).
-            if let Some(v) = row.readout() {
+            if let Some(v) = readout {
                 let ink = on_pill(row_value_ink(row, false), row_value_ink(row, true));
-                // the value gives way before the label (`row_columns`): elided to its column
-                let vsz = theme::size::LABEL;
-                let value_w = self.row_columns(row, frame.w, measure).value_w;
-                let v = plx_gfx::text::elide_by(v, value_w, false, |t| {
-                    measure.width_str(t, vsz, VALUE_BOLD != 0)
-                });
+                // the value gives way before the label (`row_columns`): elided to its column, above
                 if let Ok(vc) = std::ffi::CString::new(v) {
                     let vy = plx_gfx::text::text_vcenter_y(vsz, VALUE_BOLD, cyc);
                     p.text(
                         vc.as_ptr(),
-                        trailing_at(0).map_or(text_right, |s| s.x + s.w),
+                        trailing_at(TRAIL_VALUE).map_or(text_right, |s| s.x + s.w),
                         vy,
                         vsz,
                         ink,
@@ -3782,5 +3844,53 @@ mod tests {
             t.measured_width(m),
             t.fit_report(t.measured_width(m), m, fit::HEADROOM),
         );
+    }
+
+    /// **A stepper's chevrons stand either side of its read-out on the FOCUSED row only, and every stepper row
+    /// keeps their room**, so the read-outs of a column of steppers line up whichever row holds focus. A row at
+    /// a range's end still wears both (the one toward the end at [`MOVE_END_A`]).
+    #[test]
+    fn a_stepper_wears_its_chevrons_around_the_read_out_only_while_focused() {
+        use crate::icons::Icon;
+        let m = &crate::fixture::FixtureMeasure;
+        let frame = Rect::new(0.0, 0.0, 600.0, 400.0);
+        let table = |sel: i32, focused: bool| {
+            let mut t = TableView::new();
+            t.set_sections(
+                vec![Section::new("")
+                    .row(Row::new("Size").value("40 px").stepper(Steps::BOTH))
+                    .row(Row::new("Position").value("10 px").stepper(Steps { back: false, fwd: true }))
+                    .row(Row::new("Plain").value("Inter"))],
+                sel,
+                false,
+            );
+            t.list_focused = focused;
+            t
+        };
+        let icons = |t: &TableView| crate::draw_census::capture_icons(|| t.draw(crate::Painter::recording(), frame, m));
+        let runs = |t: &TableView| crate::draw_census::capture_runs(|| t.draw(crate::Painter::recording(), frame, m));
+        let chevrons = |t: &TableView| icons(t).into_iter().filter(|(i, _)| matches!(i, Icon::ChevronLeft | Icon::Chevron)).collect::<Vec<_>>();
+
+        assert!(chevrons(&table(0, false)).is_empty(), "no focus, no chevrons");
+        let on_size = chevrons(&table(0, true));
+        assert_eq!(on_size.len(), 2, "the focused stepper's pair, nothing on the others: {on_size:?}");
+        let value = runs(&table(0, true)).into_iter().find(|r| r.text == "40 px").expect("the read-out");
+        let (back, fwd) = (on_size[0].1, on_size[1].1);
+        assert_eq!((on_size[0].0, on_size[1].0), (Icon::ChevronLeft, Icon::Chevron));
+        assert!(back.x + back.w <= value.at.x - value.at.w + 0.5, "back stands left of the read-out: {back:?} {:?}", value.at);
+        assert!(fwd.x >= value.at.x - 0.5, "forward stands right of it: {fwd:?} {:?}", value.at);
+        assert!((back.y + back.h * 0.5 - (fwd.y + fwd.h * 0.5)).abs() < 0.5, "one line");
+
+        // the read-outs line up whichever stepper holds focus (the room is reserved on both)
+        let anchor = |t: &TableView, text: &str| runs(t).into_iter().find(|r| r.text == text).expect(text).at.x;
+        for t in [table(0, true), table(1, true), table(2, true), table(0, false)] {
+            assert!((anchor(&t, "40 px") - anchor(&t, "10 px")).abs() < 0.5, "stepper read-outs share one edge");
+        }
+        // a plain row's read-out stays flush right, past the stepper's forward chevron
+        let t = table(0, true);
+        assert!(anchor(&t, "Inter") > anchor(&t, "40 px"));
+
+        // at a range's end the pair is still drawn (the quiet one says where the end is)
+        assert_eq!(chevrons(&table(1, true)).len(), 2);
     }
 }

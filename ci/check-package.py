@@ -1692,6 +1692,13 @@ for f in ("pkg/appfont.ttf", "pkg/appfont-bold.ttf", "pkg/appfont-cjk.ttf", "pkg
           "pkg/appfont-arabic.ttf", "pkg/appfont-arabic-bold.ttf", "pkg/appfont-hebrew.ttf", "pkg/appfont-hebrew-bold.ttf"):
     fam = font_family(ROOT / f)
     check(fam in ALLOWED, f"{f} family={fam!r} is redistributable (allowed: {sorted(ALLOWED)})")
+# The subtitle Font choice's shipped face (SIL OFL 1.1, notices 2.3): the same gate, so a stand-in
+# under a subfont-*.ttf name cannot ship either.
+SUBTITLE_FONTS = {"pkg/subfont-arimo-bold.ttf": "Arimo"}
+for f, want in SUBTITLE_FONTS.items():
+    fam = font_family(ROOT / f)
+    check(fam == want, f"{f} family={fam!r} is the shipped {want!r}")
+check((ROOT / "pkg/OFL-subtitle-fonts.txt").exists(), "pkg/OFL-subtitle-fonts.txt present (the subtitle fonts' licence)")
 # The fallback face, checked for PRESENCE separately: the payload assertion below only runs when
 # an .ipk has been built, and this file is the difference between a Korean library rendering and
 # rendering as tofu. The floor is deliberately crude — a subsetted or truncated stand-in is caught
@@ -1821,6 +1828,9 @@ expected = {
     # `*.plex.direct` server whose certificate chains to a 2025 Let's Encrypt root is unreachable on
     # a 2020 firmware, silently — the fallback just never engages.
     "le-roots.pem",
+    # The subtitle Font choice's shipped face with its licence, and the Subtitle style page's sample
+    # scenes: without them Arimo silently draws as Inter and the page shows its plain ground.
+    "subfont-arimo-bold.ttf", "OFL-subtitle-fonts.txt", "subscene-day.jpg", "subscene-night.jpg", "subscene-dusk.jpg",
     "THIRD-PARTY-NOTICES.md", "LICENSE", "LICENSING.md", "TRADEMARKS.md", *NEEDED_LICENCES,
 }
 data_blob = None

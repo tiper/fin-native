@@ -907,6 +907,7 @@ impl PageSource<'_> {
                 kind: match kind {
                     RowKind::Nav(page) => RowKind::Nav(MenuPage::Tracks(page)),
                     RowKind::Toggle => RowKind::Toggle,
+                    RowKind::Stepper => RowKind::Stepper,
                     RowKind::Choice => RowKind::Choice,
                     RowKind::Button => RowKind::Button,
                 },
@@ -1063,7 +1064,7 @@ impl ItemMenuScreen {
     /// into its button), a pick acts.
     fn run<H: AppLike>(&mut self, out: Out<Action>, elem: Option<u32>, fx: &mut Effects<'_, H>) {
         match out {
-            Out::Stay | Out::Moved | Out::Edge => {}
+            Out::Stay | Out::Moved | Out::Edge | Out::Stepped(..) => {}
             Out::Dismiss => self.dismiss(fx),
             // Delete confirms inside this menu (`media_delete`), in any menu that offers it, the hero's … included.
             Out::Picked(Action::Delete(_)) => self.deletion.open(),

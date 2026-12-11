@@ -262,5 +262,8 @@
   "widgets.live.next_at": "Következik: {time}",
   "widgets.live.entry_none": "Nincs {number} csatorna",
   "widgets.live.entry_more": "+{count} további · ▲ ▼ a görgetéshez",
-  "widgets.live.playing": "Játszik"
+  "widgets.live.playing": "Játszik",
+  "widgets.tracks.style_font": "Betűtípus",
+  "widgets.tracks.style_font_fallback": "Nincs betűje ehhez: {language}, Noto pótolja",
+  "widgets.tracks.style_font_fallback_note": "Ebben a betűtípusban nincsenek betűk ehhez: {language}, ezért Noto betűtípussal jelennek meg."
 }

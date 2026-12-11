@@ -313,12 +313,14 @@ fn every_host_derives_exactly_one_ground_and_glass_never_stands_on_video() {
         Host::BesideGlass { anchor: anchor() },
         Host::Sheet { anchor: anchor() },
         Host::Video { anchor: anchor(), placement: crate::popover::Placement::PLAYER_MENU, shade: Shade::Sheet, need_h: None },
+        Host::Page,
     ];
     for host in hosts {
         let want = match host {
             Host::Grows { .. } | Host::BesideGlass { .. } => Surface::Glass,
             Host::Sheet { .. } => Surface::Sheet,
             Host::Video { .. } => Surface::Flat,
+            Host::Page => Surface::Page,
         };
         assert_eq!(menu(host, Class::Action).surface(), want, "the menu derives it from its host");
     }
@@ -865,4 +867,114 @@ fn open_page_stands_on_a_page_from_the_opener_the_host_names() {
     assert_eq!(at(&m), Some(Id::Other.key().0));
     assert!(!m.open_page(Pg::Two, Id::Other, &mut builder(true)), "a page that cannot be built is not stood on");
     assert_eq!(m.depth(), 0);
+}
+
+// ---- a panel standing in a page, and the stepper row ---------------------------------------------
+
+/// The root of a page's menu: a stepper, a second stepper that is disabled, a plain row, and a Nav row.
+fn page_root() -> Pgs {
+    Page::new(
+        Form::new().section(
+            FormSection::new("")
+                .item(Id::Leaf(0), RowKind::Stepper, "size", Row::new("Size").value("40 px"))
+                .item(Id::Leaf(1), RowKind::Stepper, "gone", Row::new("Gone").value("1")).disabled(true)
+                .item(Id::Other, RowKind::Button, "other", Row::new("Other"))
+                .item(Id::Go, RowKind::Nav(Pg::One), "go", Row::new("Go")),
+        ),
+        "Style",
+    )
+}
+
+fn page_builder(p: Option<Pg>) -> Option<Pgs> {
+    match p {
+        None => Some(page_root()),
+        Some(Pg::One) => Some(Page::new(leaves(2, false), "One")),
+        Some(Pg::Two) => None,
+    }
+}
+
+fn page_menu() -> Mn {
+    let mut m = Mn::new(Host::Page, Class::Picker, crate::table_screen::BAND_BASE);
+    m.step(Event::ReplaceRoot { slide: None }, &mut page_builder);
+    m
+}
+
+/// **A page's menu wears the page's title at its root, and its header is the page's BACK**: a click on it
+/// and BACK both ask to close (the host leaves the page). No other host's root has a header, and a click on
+/// where it would be does nothing.
+#[test]
+fn a_page_hosts_root_wears_its_title_and_its_header_leaves_the_page() {
+    let mut m = page_menu();
+    assert_eq!(m.header(), Some("Style"), "the root wears the page's title");
+    assert_eq!(m.surface(), Surface::Page);
+    assert_eq!(m.scrim().alpha, crate::screen::Scrim::NONE.alpha, "nothing dims the page the panel is about");
+    assert_eq!(m.step(Event::Ok(TITLE_KEY), &mut page_builder), Out::Dismiss, "a click on the header is BACK");
+    assert_eq!(m.step(Event::Back, &mut page_builder), Out::Dismiss);
+    // a pushed page pops back to the titled root
+    assert_eq!(m.step(Event::Ok(Id::Go.key().0), &mut page_builder), Out::Moved);
+    assert_eq!(m.header(), Some("One"));
+    assert_eq!(m.step(Event::Ok(TITLE_KEY), &mut page_builder), Out::Moved, "a pushed page's header pops it");
+    assert_eq!(m.header(), Some("Style"), "back on the root, the page's title is back");
+    // a refresh keeps it
+    m.step(Event::Refresh { keep: None }, &mut page_builder);
+    assert_eq!(m.header(), Some("Style"));
+    // no other host's root wears a title, even one it was handed
+    for host in [grows(), Host::Sheet { anchor: anchor() }] {
+        let mut m = Mn::new(host, Class::Picker, crate::table_screen::BAND_BASE);
+        m.step(Event::ReplaceRoot { slide: None }, &mut page_builder);
+        assert_eq!(m.header(), None, "{host:?}");
+        assert_eq!(m.step(Event::Ok(TITLE_KEY), &mut page_builder), Out::Stay, "{host:?}");
+    }
+}
+
+/// The page's panel stands at the top right of the safe frame, the shared corner placement.
+#[test]
+fn a_page_hosts_panel_stands_in_the_safe_frames_top_right_corner() {
+    let m = page_menu();
+    let r = m.panel_rect(&M);
+    let safe = crate::consts::SAFE;
+    assert_eq!((r.x + r.w, r.y), (safe.x + safe.w, safe.y), "{r:?}");
+    assert_eq!(r, crate::popover::corner_panel(r.w, r.h).rect);
+}
+
+/// **A stepper row is stepped by LEFT and RIGHT**: the menu answers the row's action and the direction, and
+/// the row stays focused; a disabled stepper and any other row answer nothing. A declared stepper wears both
+/// chevrons unless it says otherwise.
+#[test]
+fn a_stepper_row_answers_left_and_right_with_its_action_and_the_direction() {
+    let mut m = page_menu();
+    let size = Id::Leaf(0).key().0;
+    assert_eq!(m.step(Event::Step { key: size, by: -1 }, &mut page_builder), Out::Stepped("size", -1));
+    assert_eq!(m.step(Event::Step { key: size, by: 1 }, &mut page_builder), Out::Stepped("size", 1));
+    assert_eq!(at(&m), Some(size), "the cursor stays on the row it stepped");
+    assert_eq!(m.state().stack, Stack::Root);
+    assert_eq!(m.step(Event::Step { key: Id::Leaf(1).key().0, by: 1 }, &mut page_builder), Out::Stay, "a disabled stepper is inert");
+    assert_eq!(m.step(Event::Step { key: Id::Other.key().0, by: 1 }, &mut page_builder), Out::Stay, "not a stepper");
+    assert_eq!(m.step(Event::Ok(size), &mut page_builder), Out::Picked("size"), "OK on a stepper is the host's");
+    let row = m.form().table.sections[0].rows.first().expect("a row");
+    assert_eq!(row.stepper, Some(crate::table::Steps::BOTH), "a stepper declared bare steps both ways");
+}
+
+/// **The keys a stepper takes**: LEFT and RIGHT re-delivered at the group's edge, pressed or held (a held key
+/// walks the value), and never the key's release or another key; on a row that is not a stepper the menu's
+/// own reading of the key stands (`keyed`).
+#[test]
+fn left_and_right_step_a_focused_stepper_pressed_or_held() {
+    use plx_machine::machine::{Edge, InputKind, Key};
+    let m = page_menu();
+    let key = |key, edge, at_edge| InputKind::<u32>::Key { key, sym: 0, wcode: 0, edge, at_edge };
+    let size = Some(Id::Leaf(0).key().0);
+    let stepped = |ev: Option<Event<'static, Id>>| match ev {
+        Some(Event::Step { key, by }) => Some((key, by)),
+        _ => None,
+    };
+    let s = Id::Leaf(0).key().0;
+    assert_eq!(stepped(m.stepping(&key(Key::Left, Edge::Down, true), size)), Some((s, -1)));
+    assert_eq!(stepped(m.stepping(&key(Key::Right, Edge::Down, true), size)), Some((s, 1)));
+    assert_eq!(stepped(m.stepping(&key(Key::Right, Edge::Repeat, true), size)), Some((s, 1)), "a held key walks the value");
+    assert_eq!(stepped(m.stepping(&key(Key::Right, Edge::Up, true), size)), None, "the release steps nothing");
+    assert_eq!(stepped(m.stepping(&key(Key::Right, Edge::Down, false), size)), None, "only the re-delivery at the edge");
+    assert_eq!(stepped(m.stepping(&key(Key::Up, Edge::Down, true), size)), None);
+    assert_eq!(stepped(m.stepping(&key(Key::Right, Edge::Down, true), Some(Id::Other.key().0))), None, "not a stepper");
+    assert_eq!(stepped(m.stepping(&key(Key::Right, Edge::Down, true), None)), None, "no row focused");
 }

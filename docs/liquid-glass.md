@@ -344,7 +344,7 @@ source in the page layer rather than a member of the shared top band, flat fallb
 Library's scroll capsule (`ui::scroll_capsule`: the library's name, count and sort ("Films 1,284 · Date viewed") on the same standing container, `GlassRim::Standing` and `Material::UltraThin`, wearing the
 hold hint's fixed face; flat track fallback; drawn only while the chrome is tucked on a page whose header names two or more libraries;
 region-budgeted by `scroll_capsule::tests::a_long_names_capsule_stays_inside_the_glass_region_budget`), on
-`Glass::DYNAMIC_BACKDROP` (the one preset left). **Popovers and sheets over a UI page were not glass, until DS6 (menus are again, on frozen ground with no live blur chain: the body is a once-per-snapshot frost of the captured page; the field below is every sheet's ground and a menu's fallback)**:
+`Glass::DYNAMIC_BACKDROP` (the one preset left). **Popovers and sheets over a UI page were not glass, until DS6 (menus are again, on frozen ground with no live blur chain: the body is a once-per-snapshot frost of the captured page; the field below is every sheet's ground and a menu's fallback. The exception is a `menu::Host::Page` menu, the Subtitle style page's list: its ground, `widgets::Ground::Page`, samples the page live)**:
 Sort, Filter, Sources, the item menu, *Also available*, *Track information*, *About*, Account, the
 person biography and the decision alert all draw their ground through `widgets::panel_ground` over
 the latched underlay field — the surfaces reach it as `DrawFrame::underlay`, the decision alert

@@ -77,7 +77,7 @@ pub mod sub_charset; // legacy-encoding text subtitles (GBK, Big5, Shift_JIS, ..
 pub mod subside; // the media half of the side subtitle reader (the thread is `plx_play_feed::side_reader`; dev trigger `plxnative-subside`)
 pub(crate) mod subtitle_cue; // embedded/side-reader cue bridge; caption stores remain common. Gated: it calls `push/close_subtitle_bitmap_for_generation` and `ass_source::begin_inventory`, which exist only with the Feed
 pub mod text_ass; // text subtitles to ASS: dialect converter, synthesized header, sidecar scripts (pure)
-pub mod text_style; // the viewer's size/position picks as the numbers that converter and the screen's lift use (pure)
+pub mod text_style; // the viewer's size/position picks as the numbers that converter and the screen's lift use (pure but for the boot read of the TV face)
 mod timeline;
 pub mod transport;
 pub mod video_geometry;
@@ -2524,16 +2524,15 @@ pub fn deliver_subtitle_ink(ps: &mut crate::route::PlaybackSession) {
 /// of [`SHARED`] because it OUTLIVES a playback — it is a preference, not session state
 /// (the same reasoning as the quality cell in `route::prefs`) — and `reset_session` must not put a viewer back on white
 /// between two episodes. Restored by `route::restore_profile_rows` (at boot, and when the seat
-/// changes: the seated profile's own tone, else the install's older one); written by
-/// [`set_subtitle_tone`] through the one write door (`route::choose`), which saves it as the seated
-/// profile's own.
+/// changes: the seated profile's own tone, else the install's older one); written through the one
+/// write door (`route::choose`: the Subtitle style page's save, and [`set_subtitle_tone`]), which
+/// saves it as the seated profile's own.
 ///
 /// Seeded to white, which is what every build before the preference drew.
 pub(crate) static SUBTITLE_TONE: crate::route::LiveCell<plx_plex::plex::session::SubtitleTone> =
     crate::route::LiveCell::new("subtitle tone preference");
 
-/// The selected tone. Read once a frame by the two subtitle draws (`appkit::player_hud`) and by the
-/// track menu for its checkmark.
+/// The selected tone. Read once a frame by the two subtitle draws (`appkit::player_hud`).
 pub fn subtitle_tone() -> plx_plex::plex::session::SubtitleTone {
     SUBTITLE_TONE.get()
 }

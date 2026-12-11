@@ -270,5 +270,8 @@
   "widgets.live.next_at": "Дальше в {time}",
   "widgets.live.entry_none": "Нет канала {number}",
   "widgets.live.entry_more": "ещё +{count} · ▲ ▼ для прокрутки",
-  "widgets.live.playing": "Идёт"
+  "widgets.live.playing": "Идёт",
+  "widgets.tracks.style_font": "Шрифт",
+  "widgets.tracks.style_font_fallback": "Нет букв для {language}: показ в Noto",
+  "widgets.tracks.style_font_fallback_note": "В этом шрифте нет букв для {language}, поэтому они показываются шрифтом Noto."
 }

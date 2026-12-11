@@ -77,6 +77,7 @@ fn widen(kind: RowKind<Infallible>) -> RowKind<LibraryMenuKind> {
     match kind {
         RowKind::Nav(never) => match never {},
         RowKind::Toggle => RowKind::Toggle,
+        RowKind::Stepper => RowKind::Stepper,
         RowKind::Choice => RowKind::Choice,
         RowKind::Button => RowKind::Button,
     }
@@ -706,7 +707,7 @@ impl LibraryMenu {
                 fx.push(Fx::Nav(NavOp::Dismiss(self.entry)));
             }
             // a drill-in is the menu's own push (`RowKind::Nav`), never a pick
-            Out::Picked(Action::Genre) | Out::Stay | Out::Moved | Out::Edge => {}
+            Out::Picked(Action::Genre) | Out::Stay | Out::Moved | Out::Edge | Out::Stepped(..) => {}
             Out::Dismiss => fx.push(Fx::Nav(NavOp::Dismiss(self.entry))),
         }
     }

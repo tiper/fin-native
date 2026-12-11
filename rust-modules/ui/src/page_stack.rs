@@ -186,7 +186,7 @@ pub fn popover_a11y<Id: PartialEq + Clone, A: Clone, D: Clone, E: IndexElem>(
 ) -> Option<A11y<'static>> {
     let binding = form.binding_at(form.index_of_key(RowKey(key.index()?))?)?;
     let role = match binding.kind {
-        RowKind::Nav(_) | RowKind::Choice => Role::Row,
+        RowKind::Nav(_) | RowKind::Choice | RowKind::Stepper => Role::Row,
         RowKind::Toggle => Role::Toggle,
         RowKind::Button => Role::Button,
     };
