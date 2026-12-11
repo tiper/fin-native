@@ -1061,7 +1061,7 @@ impl Backend for Shared {
         let verdict = if forced {
             None
         } else {
-            c.playback_info(rating_key, source.as_deref(), translate::stream_index(audio), translate::stream_index(subtitle), &profile)
+            c.playback_info(rating_key, source.as_deref(), translate::stream_index(audio), Some(translate::subtitle_index(subtitle)), &profile)
         };
         if let Some(v) = &verdict {
             plx_base::eventlog::log(&format!(
@@ -1186,7 +1186,7 @@ impl Backend for Shared {
             },
             position_ms: r.time_ms,
             audio_index: translate::stream_index(r.audio_stream_id),
-            subtitle_index: translate::stream_index(r.subtitle_stream_id),
+            subtitle_index: Some(translate::subtitle_index(r.subtitle_stream_id)),
         })
     }
 
@@ -1490,6 +1490,39 @@ mod resume_tests {
         let log = server.log.lock().unwrap();
         let reports: Vec<_> = log.iter().map(|(path, ..)| path.as_str()).filter(|p| p.starts_with("/Sessions/")).collect();
         assert_eq!(reports, ["/Sessions/Playing", "/Sessions/Playing/Progress"]);
+    }
+
+    /// A playback that shows no subtitle tells the server so: left out, the server applies the
+    /// user's default subtitle choice to the session.
+    #[test]
+    fn a_playback_without_a_subtitle_reports_none() {
+        use super::super::client::tests::client;
+        use super::{Backend, JfBackend, Shared};
+        use plx_plex::plex::{TimelineReport, TimelineState};
+        use std::sync::Arc;
+        let (client, server) = client(vec![("/Sessions/", 204, "")]);
+        let backend = Arc::new(JfBackend::default());
+        backend.set_client(Some(client));
+        let report = |subtitle_stream_id| TimelineReport {
+            rating_key: "film",
+            state: TimelineState::Playing,
+            time_ms: 0,
+            duration_ms: 0,
+            session: "play1",
+            play_queue_id: "",
+            play_queue_item_id: "",
+            audio_stream_id: 2,
+            subtitle_stream_id,
+            continuing: false,
+        };
+        assert!(Shared(backend.clone()).timeline(&report(0)));
+        assert!(Shared(backend).timeline(&report(4)));
+        let log = server.log.lock().unwrap();
+        let subtitles: Vec<_> = log
+            .iter()
+            .map(|(_, _, body, _)| serde_json::from_str::<serde_json::Value>(body.as_deref().unwrap()).unwrap()["SubtitleStreamIndex"].clone())
+            .collect();
+        assert_eq!(subtitles, [-1, 3]);
     }
 }
 
