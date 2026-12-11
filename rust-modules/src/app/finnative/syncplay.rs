@@ -22,8 +22,8 @@
 //!   says. A member that is not watching says the group need not wait for it (`SetIgnoreWait`).
 //!
 //! The decisions are `machine::Machine`'s, which performs no IO; this driver feeds it the socket,
-//! the answers and the player, and runs what it asks for (`machine::GroupFx`) through `io::Io` and
-//! the player.
+//! the answers and the player, runs the requests and lookups it asks for (`machine::GroupFx`)
+//! through `io::Io`, and makes the player move a frame returns.
 
 mod io;
 mod machine;
@@ -47,7 +47,7 @@ impl SyncPlay {
     /// The engine Watch Party runs on while a Jellyfin backend is installed; `None` keeps upstream's.
     /// It asks at the app's construction, after the backend's seams are installed.
     pub(crate) fn when_offered() -> Option<Self> {
-        plx_plex::plex::alt_installed().then(|| Self { machine: Machine::new(), io: Io::default(), clock: Monotonic::default() })
+        plx_plex::plex::alt_installed().then(|| Self { machine: Machine::default(), io: Io::default(), clock: Monotonic::default() })
     }
 
     /// A request from the Watch Party pages; `name` is the profile's, for a new group.
@@ -122,30 +122,20 @@ impl SyncPlay {
         }
         let file = if self.machine.in_group() { player.file() } else { None };
         let seen = file.as_ref().map(|file| Seen { item: &file.rating_key, observed: player.observe() });
-        self.machine.frame(now_ms, seen);
-        for effect in self.machine.take_effects() {
-            match effect {
-                GroupFx::Player(action) => {
-                    let result = player.run(action);
-                    self.machine.ran(now_ms, action, result);
-                }
-                effect @ (GroupFx::Send { .. } | GroupFx::Describe(_)) => self.run(effect),
-            }
+        if let Some(action) = self.machine.frame(now_ms, seen) {
+            let result = player.run(action);
+            self.machine.ran(now_ms, action, result);
         }
+        self.send();
     }
 
-    /// Run the requests and lookups the machine asked for. Player moves come only from a frame.
+    /// Run the requests and lookups the machine asked for.
     fn send(&mut self) {
         for effect in self.machine.take_effects() {
-            self.run(effect);
-        }
-    }
-
-    fn run(&self, effect: GroupFx) {
-        match effect {
-            GroupFx::Send { id, request } => self.io.send(id, request),
-            GroupFx::Describe(item) => self.io.describe(&item),
-            GroupFx::Player(action) => plx_base::eventlog::log(&format!("syncplay: {action:?} outside a frame dropped")),
+            match effect {
+                GroupFx::Send { id, request } => self.io.send(id, request),
+                GroupFx::Describe(item) => self.io.describe(&item),
+            }
         }
     }
 }

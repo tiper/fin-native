@@ -144,3 +144,15 @@ fn every_row_fits_its_column_in_every_language() {
     }
     plx_ui::table::assert_no_fit_failures(&out);
 }
+
+#[test]
+fn a_room_row_names_its_room_so_a_press_by_id_must_too() {
+    let mut page = RoomsPage::new(EntryId(0));
+    tick(&mut page, listed());
+    let cx = cx_of(listed());
+    let subject = |key: u32| page.a11y(&key, &cx).and_then(|a| a.subject.map(|s| s.into_owned()));
+    assert_eq!(subject(RoomRow::Room(1).key().0), Some("g2".into()));
+    let mut empty = RoomsPage::new(EntryId(0));
+    tick(&mut empty, PartyView::default());
+    assert_eq!(empty.a11y(&RoomRow::Status.key().0, &cx_of(PartyView::default())).and_then(|a| a.subject), None, "the status row joins nothing");
+}

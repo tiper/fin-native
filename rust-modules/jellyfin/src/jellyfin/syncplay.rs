@@ -1,5 +1,6 @@
 //! **SyncPlay**: the server's watch-together groups, which FinNative's Watch Party runs on
-//! (`app/finnative/syncplay.rs` decides; this module speaks the server's language).
+//! (`app/finnative/syncplay/machine.rs` decides and `app/finnative/syncplay.rs` drives it; this
+//! module speaks the server's language).
 //!
 //! A group lives on the Jellyfin server. Its members ask for what they want (`POST /SyncPlay/...`,
 //! [`Request`]) and the server answers everyone over the session's socket ([`super::live`]):
@@ -15,16 +16,13 @@
 
 use super::client::Verb;
 use super::ids::normalize;
+use super::mailbox::Mailbox;
 use super::time::{iso_to_unix_ms, ms_to_ticks, ticks_to_ms, unix_ms_to_iso};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
 
 /// The most messages waiting for a frame; a stalled frame thread drops the oldest.
 const HEARD_MAX: usize = 64;
 
-static HEARD: Mutex<VecDeque<Heard>> = Mutex::new(VecDeque::new());
-static WAITING: AtomicBool = AtomicBool::new(false);
+static HEARD: Mailbox<Heard> = Mailbox::new(HEARD_MAX);
 
 /// A group on the server, as listed or joined.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,22 +159,12 @@ fn queue(data: &serde_json::Value) -> Queue {
 
 /// Queue a message for the frame. SOCKET THREAD.
 pub fn hear(heard: Heard) {
-    let mut queue = HEARD.lock().unwrap_or_else(|p| p.into_inner());
-    if queue.len() == HEARD_MAX {
-        queue.pop_front();
-    }
-    queue.push_back(heard);
-    WAITING.store(true, Ordering::Release);
-    plx_machine::present::wake_from_worker();
+    HEARD.push(heard);
 }
 
-/// Every message heard since the last call, oldest first. FRAME THREAD; one atomic swap when there
-/// are none.
+/// Every message heard since the last call, oldest first. FRAME THREAD.
 pub fn take() -> Vec<Heard> {
-    if !WAITING.swap(false, Ordering::Acquire) {
-        return Vec::new();
-    }
-    std::mem::take(&mut *HEARD.lock().unwrap_or_else(|p| p.into_inner())).into()
+    HEARD.take()
 }
 
 /// Where this member's player is, for `Buffering` and `Ready`: at `when_ms` (server time) it was at

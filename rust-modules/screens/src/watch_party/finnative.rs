@@ -8,12 +8,15 @@ use std::borrow::Cow;
 
 use plx_appkit::watch_party::finnative::{Room, Rooms};
 use plx_appkit::watch_party::{Asked, Failure, PartyView, Phase, WatchPartyReq};
-use plx_machine::machine::{Canon, Cx, Effects, EntryId, Fx, GroupId, Handled, LogicalState, Machine, NavOp};
+use plx_machine::machine::{Canon, Cx, Effects, EntryId, FocusKey, Fx, GroupId, Handled, LogicalState, Machine, NavOp};
 use plx_os::i18n::msg;
 use plx_ui::form::{Activation, Form, FormId, FormSection, FormTable, RowKey, RowKind};
 use plx_ui::frame::Budget;
 use plx_ui::route_screen::RouteLayout;
-use plx_ui::screen::{DrawFrame, FocusSource, HitSource, Part, RenderStrategy, Screen, ScreenEvent};
+use plx_ui::a11y::{A11y, A11yPath};
+use plx_ui::screen::{
+    At, Dir, DrawFrame, FocusSource, Focusable, GroupSpec, HitSource, Part, Placed, RenderStrategy, Screen, ScreenEvent, Step,
+};
 use plx_ui::table::Row;
 use plx_ui::table_screen::{Header, TableScreen};
 use plx_ui::Rect;
@@ -147,9 +150,19 @@ impl RoomsPage {
         true
     }
 
+    /// The room a row joins, which a press of it by id names (`watch-party-join.row.*`,
+    /// `SUBJECT_BEARING_FINNATIVE` in `tools/a11y.py`): joining opens the title the room plays.
+    fn room_of(&self, key: u32) -> Option<&str> {
+        let Rooms::Ready(listed) = &self.drawn.0 else { return None };
+        listed.get(key.checked_sub(ROOM_KEYS)? as usize).map(|room| room.id.as_str())
+    }
+
     fn join(&mut self, key: u32, fx: &mut Effects<'_, InnerHost>) {
+        if self.joining {
+            return;
+        }
         let Some(index) = self.form.index_of_key(RowKey(key)) else { return };
-        if let Some(Activation::Action(group)) = self.form.activate(index).filter(|_| !self.joining) {
+        if let Some(Activation::Action(group)) = self.form.activate(index) {
             self.sent = true;
             self.shown = None;
             fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::Join { code: group })));
@@ -189,7 +202,40 @@ impl Machine<InnerHost> for RoomsPage {
     }
 }
 
-plx_ui::focusable_via_view!(RoomsPage, InnerHost, view);
+impl Focusable<InnerHost> for RoomsPage {
+    fn groups(&self, cx: &Cx<'_, InnerHost>, out: &mut Vec<GroupSpec>) {
+        Focusable::<InnerHost>::groups(&self.view(), cx, out)
+    }
+    fn group_of(&self, key: &u32, cx: &Cx<'_, InnerHost>) -> Option<GroupId> {
+        Focusable::<InnerHost>::group_of(&self.view(), key, cx)
+    }
+    fn neighbour(&self, key: FocusKey<u32>, dir: Dir, cx: &Cx<'_, InnerHost>) -> Step<u32> {
+        Focusable::<InnerHost>::neighbour(&self.view(), key, dir, cx)
+    }
+    fn place(&self, key: &u32, cx: &Cx<'_, InnerHost>, at: At) -> Option<Placed> {
+        Focusable::<InnerHost>::place(&self.view(), key, cx, at)
+    }
+    fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, InnerHost>) -> FocusKey<u32> {
+        Focusable::<InnerHost>::reconcile(&self.view(), want, cx)
+    }
+    fn seat(&self, g: GroupId, from: Placed, cx: &Cx<'_, InnerHost>) -> FocusKey<u32> {
+        Focusable::<InnerHost>::seat(&self.view(), g, from, cx)
+    }
+    /// The table's, and a room row names its room ([`RoomsPage::room_of`]).
+    fn a11y(&self, key: &u32, cx: &Cx<'_, InnerHost>) -> Option<A11y<'_>> {
+        let a = Focusable::<InnerHost>::a11y(&self.view(), key, cx).map(A11y::into_owned)?;
+        Some(match self.room_of(*key) {
+            Some(room) => a.with_subject(room.to_owned()),
+            None => a,
+        })
+    }
+    fn a11y_elems(&self, g: GroupId, cx: &Cx<'_, InnerHost>, out: &mut Vec<u32>) {
+        Focusable::<InnerHost>::a11y_elems(&self.view(), g, cx, out)
+    }
+    fn a11y_find(&self, path: &A11yPath, cx: &Cx<'_, InnerHost>) -> Option<u32> {
+        Focusable::<InnerHost>::a11y_find(&self.view(), path, cx)
+    }
+}
 
 impl Screen<InnerHost> for RoomsPage {
     fn name(&self) -> &'static str {

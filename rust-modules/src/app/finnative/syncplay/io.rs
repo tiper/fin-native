@@ -5,9 +5,9 @@
 //! before the `Leave`; reads (the room list, the clock), which change nothing, go at once.
 
 use plx_appkit::watch_party::{Episode, RoomMedia};
+use plx_jellyfin::jellyfin::mailbox::Mailbox;
 use plx_jellyfin::jellyfin::syncplay::{self, Answer, Heard, Request};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// What the group's item is, for the Watch Party page and the launch that opens it.
@@ -51,15 +51,8 @@ pub(crate) enum Arrival {
 
 #[derive(Default)]
 pub(crate) struct Io {
-    arrivals: Arc<Arrivals>,
+    arrivals: Arc<Mailbox<Arrival>>,
     outbox: Arc<Mutex<Outbox>>,
-}
-
-#[derive(Default)]
-struct Arrivals {
-    queue: Mutex<VecDeque<Arrival>>,
-    /// Set with every push, so a frame with nothing back takes no lock.
-    waiting: AtomicBool,
 }
 
 #[derive(Default)]
@@ -96,10 +89,7 @@ impl Io {
 
     /// Everything that came back since the last call, oldest first.
     pub(crate) fn arrivals(&self) -> Vec<Arrival> {
-        if !self.arrivals.waiting.swap(false, Ordering::Acquire) {
-            return Vec::new();
-        }
-        lock(&self.arrivals.queue).drain(..).collect()
+        self.arrivals.take()
     }
 
     /// The group's socket messages since the last call, oldest first.
@@ -144,14 +134,6 @@ impl Io {
             plx_base::eventlog::log(&format!("syncplay: no worker for {what}"));
             self.arrivals.push(failed);
         }
-    }
-}
-
-impl Arrivals {
-    fn push(&self, arrival: Arrival) {
-        lock(&self.queue).push_back(arrival);
-        self.waiting.store(true, Ordering::Release);
-        plx_machine::present::wake_from_worker();
     }
 }
 

@@ -41,6 +41,7 @@ pub mod image_tags;
 pub mod languages;
 pub mod live;
 pub mod livetv;
+pub mod mailbox;
 pub mod paths;
 pub mod playback_info;
 pub mod playlists;

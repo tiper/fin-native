@@ -1,6 +1,6 @@
-//! The group as a machine: what the server says and what the player does go in, and every request,
-//! item lookup and player move comes out as an [`GroupFx`] the driver (`super::SyncPlay`) runs. It
-//! performs no IO and reads no clock: every input carries its moment.
+//! The group as a machine: what the server says and what the player does go in; every request and
+//! item lookup comes out as a [`GroupFx`] the driver (`super::SyncPlay`) runs, and a frame returns
+//! the player's move. It performs no IO and reads no clock: every input carries its moment.
 
 use super::io::Described;
 use crate::app::watch_party::{Launch, Press, Seat};
@@ -36,8 +36,21 @@ pub(crate) enum GroupFx {
     Send { id: u64, request: Request },
     /// Read what `item` is; it comes back to [`Machine::described`].
     Describe(String),
-    /// Move the player; how that went comes back to [`Machine::ran`].
-    Player(PlayerAction),
+}
+
+/// The effects waiting for the driver, and the last request's id.
+#[derive(Default)]
+struct Out {
+    requests: u64,
+    effects: Vec<GroupFx>,
+}
+
+impl Out {
+    fn send(&mut self, request: Request) -> u64 {
+        self.requests += 1;
+        self.effects.push(GroupFx::Send { id: self.requests, request });
+        self.requests
+    }
 }
 
 /// The player as one frame finds it: the item it shows, and how it plays.
@@ -46,7 +59,9 @@ pub(crate) struct Seen<'a> {
     pub observed: Observed,
 }
 
+#[derive(Default)]
 enum Stage {
+    #[default]
     Outside,
     /// A create or join is on its way; `id` is its request.
     Asking { asked: Asked, id: u64, until_ms: i64 },
@@ -102,9 +117,9 @@ struct InGroup {
     line: Option<(RoomLine, i64)>,
 }
 
+#[derive(Default)]
 pub(crate) struct Machine {
     now_ms: i64,
-    requests: u64,
     /// The profile's name, as the group lists this member.
     me: String,
     stage: Stage,
@@ -112,26 +127,13 @@ pub(crate) struct Machine {
     rooms: Rooms,
     /// The room list's read in flight.
     listing: Option<u64>,
-    effects: Vec<GroupFx>,
+    out: Out,
 }
 
 impl Machine {
-    pub(crate) fn new() -> Self {
-        Self {
-            now_ms: 0,
-            requests: 0,
-            me: String::new(),
-            stage: Stage::Outside,
-            failure: None,
-            rooms: Rooms::Loading,
-            listing: None,
-            effects: Vec::new(),
-        }
-    }
-
     /// What to run, in order. The driver takes them after every call.
     pub(crate) fn take_effects(&mut self) -> Vec<GroupFx> {
-        std::mem::take(&mut self.effects)
+        std::mem::take(&mut self.out.effects)
     }
 
     pub(crate) fn in_group(&self) -> bool {
@@ -193,7 +195,7 @@ impl Machine {
                 return true;
             }
         };
-        self.send(request);
+        self.out.send(request);
         true
     }
 
@@ -205,7 +207,7 @@ impl Machine {
         }
         plx_base::eventlog::log("syncplay: leaving the group");
         self.stage = Stage::Outside;
-        Some(self.send(Request::Leave))
+        Some(self.out.send(Request::Leave))
     }
 
     /// Whether the group's entry should open on its own now. Once per entry: leaving the player
@@ -301,15 +303,12 @@ impl Machine {
                 return;
             }
         }
-        let timed = self.room_mut().filter(|room| room.timing == Some(id)).map(|room| room.clock_read(id, &answer, now_ms));
-        match timed {
-            Some(ping) => {
-                if let Some(rtt_ms) = ping {
-                    self.send(Request::Ping { ms: rtt_ms });
-                }
+        if let Some((room, out)) = self.room_and_out().filter(|(room, _)| room.timing == Some(id)) {
+            if let Some(rtt_ms) = room.clock_read(id, &answer, now_ms) {
+                out.send(Request::Ping { ms: rtt_ms });
             }
-            None if !answer.took() => plx_base::eventlog::log(&format!("syncplay: request {id} refused: {answer:?}")),
-            None => {}
+        } else if !answer.took() {
+            plx_base::eventlog::log(&format!("syncplay: request {id} refused: {answer:?}"));
         }
     }
 
@@ -331,24 +330,20 @@ impl Machine {
     }
 
     /// One frame: the ask's deadline, the clock, and the player (`None` when it shows nothing).
-    pub(crate) fn frame(&mut self, now_ms: i64, seen: Option<Seen<'_>>) {
+    /// `Some` is the move the player makes now; how it went comes back to [`Self::ran`].
+    pub(crate) fn frame(&mut self, now_ms: i64, seen: Option<Seen<'_>>) -> Option<PlayerAction> {
         self.now_ms = now_ms;
         if let Stage::Asking { asked, until_ms, .. } = self.stage {
             if now_ms >= until_ms {
                 self.refuse(asked, Refusal::Unreachable);
             }
         }
-        if !self.in_group() {
-            return;
-        }
         self.keep_time();
         self.follow(seen.as_ref());
-        if let Some(seen) = seen.filter(|_| self.takes_presses()) {
-            self.reconcile(&seen.observed);
-        }
+        self.reconcile(&seen.filter(|_| self.takes_presses())?.observed)
     }
 
-    /// How a [`GroupFx::Player`] move went.
+    /// How a move [`Self::frame`] returned went.
     pub(crate) fn ran(&mut self, now_ms: i64, action: PlayerAction, result: Result<Option<Expect>, HostError>) {
         let Some(room) = self.room_mut() else { return };
         match result {
@@ -378,10 +373,11 @@ impl Machine {
         }
     }
 
-    fn send(&mut self, request: Request) -> u64 {
-        self.requests += 1;
-        self.effects.push(GroupFx::Send { id: self.requests, request });
-        self.requests
+    fn room_and_out(&mut self) -> Option<(&mut InGroup, &mut Out)> {
+        match &mut self.stage {
+            Stage::In(room) => Some((room, &mut self.out)),
+            Stage::Outside | Stage::Asking { .. } => None,
+        }
     }
 
     /// Read the server's rooms; the last list stands meanwhile, and a failed one reads as loading.
@@ -390,14 +386,14 @@ impl Machine {
             self.rooms = Rooms::Loading;
         }
         if self.listing.is_none() {
-            self.listing = Some(self.send(Request::List));
+            self.listing = Some(self.out.send(Request::List));
         }
     }
 
     fn ask(&mut self, asked: Asked, me: String, request: Request) {
         self.me = me;
         self.failure = None;
-        let id = self.send(request);
+        let id = self.out.send(request);
         self.stage = Stage::Asking { asked, id, until_ms: self.now_ms + ANSWER_MS };
     }
 
@@ -441,7 +437,7 @@ impl Machine {
                 // The server took a create or join after this side gave up on it: out again, so
                 // the television is never in a room the page said it could not reach.
                 plx_base::eventlog::log(&format!("syncplay: group {} joined after the ask was given up; leaving it", group.id));
-                self.send(Request::Leave);
+                self.out.send(Request::Leave);
             }
             Update::Joined(group) => {
                 plx_base::eventlog::log(&format!("syncplay: in a group of {}", group.people.len()));
@@ -494,7 +490,7 @@ impl Machine {
 
     fn queue(&mut self, playing: Option<Entry>, start_ms: i64) {
         let now_ms = self.now_ms;
-        let Some(room) = self.room_mut() else { return };
+        let Some((room, out)) = self.room_and_out() else { return };
         if playing.as_ref() == room.playing.as_ref().map(|current| &current.entry) {
             return;
         }
@@ -509,29 +505,24 @@ impl Machine {
             room.launching = Launching::Due;
         }
         let described = kept.and_then(|kept| kept.described);
-        let describe = described.is_none().then(|| entry.item.clone());
-        room.playing = Some(Playing { entry, described });
-        if let Some(item) = describe {
-            self.effects.push(GroupFx::Describe(item));
+        if described.is_none() {
+            out.effects.push(GroupFx::Describe(entry.item.clone()));
         }
+        room.playing = Some(Playing { entry, described });
     }
 
     /// Read the server's clock when it is due: a burst at first, then now and then.
     fn keep_time(&mut self) {
         let now_ms = self.now_ms;
-        if !self.room().is_some_and(|room| room.timing.is_none() && now_ms >= room.next_sync_ms) {
-            return;
-        }
-        let id = self.send(Request::Time);
-        if let Some(room) = self.room_mut() {
-            room.timing = Some(id);
-            room.sync.step(ClockEvent::PingSent { id: id as i64, at_ms: now_ms }, &mut Vec::new());
-        }
+        let Some((room, out)) = self.room_and_out().filter(|(room, _)| room.timing.is_none() && now_ms >= room.next_sync_ms) else { return };
+        let id = out.send(Request::Time);
+        room.timing = Some(id);
+        room.sync.step(ClockEvent::PingSent { id: id as i64, at_ms: now_ms }, &mut Vec::new());
     }
 
     fn follow(&mut self, seen: Option<&Seen<'_>>) {
         let now_ms = self.now_ms;
-        let Some(room) = self.room_mut() else { return };
+        let Some((room, out)) = self.room_and_out() else { return };
         let item = seen.map(|seen| seen.item);
         let before = room.shown.as_ref().map(Option::as_deref);
         let chose = before.is_some_and(|before| before != item) && item.is_some();
@@ -541,12 +532,11 @@ impl Machine {
         let group_item = room.playing.as_ref().map(|playing| playing.entry.item.as_str());
         let on_entry = item.is_some() && item == group_item;
         let opening = matches!(&room.launching, Launching::Opened { item: opened, .. } if Some(opened.as_str()) == item);
-        let mut requests = Vec::new();
         if let Some(seen) = seen.filter(|_| chose && !on_entry && !opening) {
             // The person started another title: the group plays it now.
             plx_base::eventlog::log(&format!("syncplay: {} chosen here; the group plays it", seen.item));
             room.launching = Launching::Opened { item: seen.item.to_owned(), since_ms: now_ms };
-            requests.push(Request::Play { item: seen.item.to_owned(), position_ms: seen.observed.reads.position_ms.max(0) });
+            out.send(Request::Play { item: seen.item.to_owned(), position_ms: seen.observed.reads.position_ms.max(0) });
         }
         match (on_entry, room.attached) {
             (true, false) => {
@@ -566,19 +556,16 @@ impl Machine {
         }
         let ignoring = !room.attached && room.launching == Launching::Idle;
         if room.ignoring.replace(ignoring) != Some(ignoring) {
-            requests.push(Request::IgnoreWait(ignoring));
-        }
-        for request in requests {
-            self.send(request);
+            out.send(Request::IgnoreWait(ignoring));
         }
     }
 
     /// Move the attached player onto the group's timeline, and tell the group when it can go on.
-    fn reconcile(&mut self, observed: &Observed) {
+    fn reconcile(&mut self, observed: &Observed) -> Option<PlayerAction> {
         let now_ms = self.now_ms;
-        let Some(room) = self.room_mut() else { return };
+        let (room, out) = self.room_and_out()?;
         room.tracker.step(TrackerEvent::Observed { now_ms, progress: observed.progress }, &mut Vec::new());
-        let Some(server_now) = room.server_now(now_ms) else { return };
+        let server_now = room.server_now(now_ms)?;
         let reads = &observed.reads;
         let idle = room.tracker.running().is_none();
         let actions = room.actions(reads, server_now, now_ms);
@@ -589,13 +576,10 @@ impl Machine {
             Action::SetRate { .. } => None,
         });
         let in_place = idle && actions.is_empty() && !reads.buffering;
-        let report = room.report(reads, server_now, now_ms, idle, in_place);
-        if let Some(action) = action {
-            self.effects.push(GroupFx::Player(action));
+        if let Some(report) = room.report(reads, server_now, now_ms, idle, in_place) {
+            out.send(report);
         }
-        if let Some(report) = report {
-            self.send(report);
-        }
+        action
     }
 }
 
@@ -696,15 +680,11 @@ impl InGroup {
             }
             Wait::Owed => None,
             Wait::Free | Wait::Stalled { .. } => {
-                let stalled = self.timeline.phase == Course::Playing && reads.buffering && idle;
-                let since_ms = match self.wait {
-                    _ if !stalled => {
-                        self.wait = Wait::Free;
-                        return None;
-                    }
-                    Wait::Stalled { since_ms } => since_ms,
-                    Wait::Free | Wait::Owed => now_ms,
-                };
+                if !(self.timeline.phase == Course::Playing && reads.buffering && idle) {
+                    self.wait = Wait::Free;
+                    return None;
+                }
+                let since_ms = if let Wait::Stalled { since_ms } = self.wait { since_ms } else { now_ms };
                 if now_ms - since_ms < STALL_MS {
                     self.wait = Wait::Stalled { since_ms };
                     return None;

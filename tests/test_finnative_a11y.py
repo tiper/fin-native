@@ -1,8 +1,8 @@
 """FinNative's additions to the accessibility-id guard, kept out of tests/test_a11y_tool.py so that file
 stays PlxNative's. Every FinNative control that writes to the server is subject-bearing, as the watched
 toggle is: the favourite toggle's two faces, the playlist picker's rows (Add), the name page's button
-(Create / Save), and the Edit Playlist page's entries (a held one is dropped there: a move), Remove and
-Delete. `a11y.SUBJECT_BEARING_FINNATIVE` lists them beside PlxNative's list, and tv-session.sh's
+(Create / Save), the Edit Playlist page's entries (a held one is dropped there: a move), Remove and
+Delete, and the Join room page's rooms (a join opens the title the room plays). `a11y.SUBJECT_BEARING_FINNATIVE` lists them beside PlxNative's list, and tv-session.sh's
 `a11y_subject_bearing` carries them on a second case line. Add to Playlist on the Detail hero only opens the
 picker, so it is pressed bare."""
 import importlib.util
@@ -19,12 +19,14 @@ _spec.loader.exec_module(a11y)
 FAVORITE_IDS = ("detail.hero.favorite", "detail.hero.unfavorite")
 PLAYLIST_IDS = ("playlist_add.row.*", "playlist_name.submit", "playlist_edit.row.*", "playlist_edit.remove",
                 "playlist_edit.delete")
-FINNATIVE_IDS = FAVORITE_IDS + PLAYLIST_IDS
+# a join opens the title the room plays, a watch-state write as Watch Party's Watch row is
+WATCH_PARTY_IDS = ("watch-party-join.row.*",)
+FINNATIVE_IDS = FAVORITE_IDS + PLAYLIST_IDS + WATCH_PARTY_IDS
 # a concrete id of each shape, and the ids beside them that write nothing and stay bare
 PRESSED = ("detail.hero.favorite", "detail.hero.unfavorite", "playlist_add.row.0", "playlist_name.submit",
-           "playlist_edit.row.2", "playlist_edit.remove", "playlist_edit.delete")
+           "playlist_edit.row.2", "playlist_edit.remove", "playlist_edit.delete", "watch-party-join.row.0")
 BARE = ("detail.hero.add_to_playlist", "playlist_add.new", "playlist_add.status", "playlist_name.field",
-        "playlist_edit.rename", "playlist_edit.move", "playlist_edit.status")
+        "playlist_edit.rename", "playlist_edit.move", "playlist_edit.status", "watch-party-join.status")
 
 
 class FinNativeSubjectBearing(unittest.TestCase):
@@ -50,7 +52,7 @@ class FinNativeSubjectBearing(unittest.TestCase):
         text = (ROOT / "tools" / "tv-session.sh").read_text()
         body = re.search(r"^a11y_subject_bearing\(\) \{.*?^  esac", text, re.S | re.M)
         self.assertIsNotNone(body, "tv-session.sh no longer has a11y_subject_bearing")
-        found = re.search(r"^\s*(detail\.hero\.favorite(?:\|[a-z_.*]+)*)\) return 0 ;;", body.group(0), re.M)
+        found = re.search(r"^\s*(detail\.hero\.favorite(?:\|[a-z_.*-]+)*)\) return 0 ;;", body.group(0), re.M)
         self.assertIsNotNone(found, "the FinNative controls' case line is gone from a11y_subject_bearing")
         self.assertEqual(tuple(found.group(1).split("|")), a11y.SUBJECT_BEARING_FINNATIVE)
 

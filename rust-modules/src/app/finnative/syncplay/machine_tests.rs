@@ -68,7 +68,7 @@ impl PlayerPort for FakePlayer {
 /// kept for the test to read, player moves run on the fake.
 #[derive(Default)]
 struct Rig {
-    m: Option<Machine>,
+    m: Machine,
     player: FakePlayer,
     sent: Vec<(u64, Request)>,
     looked_up: Vec<String>,
@@ -76,53 +76,51 @@ struct Rig {
 
 impl Rig {
     fn new(player: FakePlayer) -> Rig {
-        Rig { m: Some(Machine::new()), player, ..Rig::default() }
+        Rig { player, ..Rig::default() }
     }
 
     fn m(&mut self) -> &mut Machine {
-        self.m.as_mut().expect("a machine")
+        &mut self.m
     }
 
-    fn run(&mut self, now_ms: i64) {
-        for effect in self.m().take_effects() {
+    fn run(&mut self) {
+        for effect in self.m.take_effects() {
             match effect {
                 GroupFx::Send { id, request } => self.sent.push((id, request)),
                 GroupFx::Describe(item) => self.looked_up.push(item),
-                GroupFx::Player(action) => {
-                    let result = self.player.run(action);
-                    self.m().ran(now_ms, action, result);
-                }
             }
         }
     }
 
     fn frame(&mut self, now_ms: i64) {
-        let m = self.m.as_mut().expect("a machine");
-        let file = if m.in_group() { self.player.file() } else { None };
+        let file = if self.m.in_group() { self.player.file() } else { None };
         let seen = file.as_ref().map(|file| Seen { item: &file.rating_key, observed: self.player.observe() });
-        m.frame(now_ms, seen);
-        self.run(now_ms);
+        if let Some(action) = self.m.frame(now_ms, seen) {
+            let result = self.player.run(action);
+            self.m.ran(now_ms, action, result);
+        }
+        self.run();
     }
 
     fn request(&mut self, now_ms: i64, request: WatchPartyReq) {
         self.m().request(now_ms, request, Some("Ana".into()));
-        self.run(now_ms);
+        self.run();
     }
 
     fn hear(&mut self, now_ms: i64, update: Update) {
         self.m().hear(now_ms, Heard::Update(update));
-        self.run(now_ms);
+        self.run();
     }
 
     fn answer(&mut self, now_ms: i64, id: u64, answer: Answer) {
         self.m().answered(now_ms, id, answer);
-        self.run(now_ms);
+        self.run();
     }
 
     fn command(&mut self, now_ms: i64, order: Order, when_ms: i64, position_ms: i64) {
         let command = Command { group: "g1".into(), entry: Some("e1".into()), order, when_ms: when_ms + SERVER_AHEAD_MS, position_ms: Some(position_ms) };
         self.m().hear(now_ms, Heard::Command(command));
-        self.run(now_ms);
+        self.run();
     }
 
     fn queue(&mut self, now_ms: i64, item: &str, entry: &str, start_ms: i64) {
@@ -344,7 +342,7 @@ fn presses_in_the_player_are_the_groups_requests() {
     for press in [Press::Pause, Press::Play, Press::Seek { position_ns: 90_000_000_000 }, Press::Rate { permille: 1500 }] {
         assert!(rig.m().route(1200, press), "{press:?} is the group's (speed is swallowed)");
     }
-    rig.run(1200);
+    rig.run();
     assert_eq!(rig.sent(), [Request::Pause, Request::Unpause, Request::Seek { position_ms: 90_000 }]);
 }
 
@@ -420,7 +418,7 @@ fn leaving_the_player_lets_the_group_go_on_and_leaving_the_room_tells_the_server
     assert_eq!(rig.sent(), [Request::IgnoreWait(true)]);
     assert_eq!(rig.view(1400).here, Here::Away, "the Watch row opens it again");
     assert!(rig.m().leave(1500).is_some());
-    rig.run(1500);
+    rig.run();
     assert_eq!(rig.sent(), [Request::Leave]);
     assert_eq!((rig.view(1500).phase, rig.m().seat()), (Phase::Outside, Seat::Alone));
     assert_eq!(rig.m().leave(1600), None, "nothing to leave");
