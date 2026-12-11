@@ -58,6 +58,10 @@ pub struct Device<'a> {
     pub vp9_bit_depth: u32,
     /// Audio codecs the device decodes, comma-separated.
     pub audio: &'a str,
+    /// The widest layout the device takes of each audio codec it decodes, in the server's names
+    /// (`Caps::audio_channels`, held to the codecs in [`Device::audio`]); a codec with no entry has
+    /// no bound.
+    pub audio_channels: Vec<(&'a str, u32)>,
     /// Audio codecs the app converts to AC3 itself ("Convert audio: on the TV"), in the server's
     /// names, or empty while that is off. Offered for direct play only: the server never has to
     /// encode to them.
@@ -98,7 +102,7 @@ pub fn device_profile(d: &Device<'_>) -> Value {
         .collect();
     // What the TV decodes, then what the app converts for it, each codec once.
     let mut direct_audio = d.audio.to_string();
-    for codec in d.converted_audio.split(',').filter(|c| !c.is_empty() && !d.audio.split(',').any(|a| a == *c)) {
+    for codec in d.converted_audio.split(',').filter(|c| !c.is_empty() && !lists(d.audio, c)) {
         direct_audio.push(',');
         direct_audio.push_str(codec);
     }
@@ -127,9 +131,15 @@ pub fn device_profile(d: &Device<'_>) -> Value {
     })
 }
 
+/// Is `codec` in the comma-separated `list`?
+fn lists(list: &str, codec: &str) -> bool {
+    list.split(',').any(|c| c == codec)
+}
+
 /// The frame bound for every codec, then a codec-scoped profile for each listed codec whose row is
-/// strictly tighter (never roomier than the shared bound), and VP9's bit depth where it is below
-/// 10, the depth the shared profile otherwise leaves open.
+/// strictly tighter (never roomier than the shared bound), VP9's bit depth where it is below
+/// 10, the depth the shared profile otherwise leaves open, and the channel ceiling of each audio
+/// codec the TV takes itself.
 fn codec_profiles(d: &Device<'_>) -> Vec<Value> {
     let le = |property: &str, value: u32| {
         json!({"Condition": "LessThanEqual", "Property": property, "Value": value.to_string(), "IsRequired": false})
@@ -152,6 +162,12 @@ fn codec_profiles(d: &Device<'_>) -> Vec<Value> {
         }
         if !conditions.is_empty() {
             out.push(json!({"Type": "Video", "Codec": codec, "Conditions": conditions}));
+        }
+    }
+    // A codec the app converts is offered at any width: the app, not the TV, decodes it.
+    for &(codec, channels) in &d.audio_channels {
+        if channels > 0 && !lists(d.converted_audio, codec) {
+            out.push(json!({"Type": "VideoAudio", "Codec": codec, "Conditions": [le("AudioChannels", channels)]}));
         }
     }
     out
@@ -280,6 +296,7 @@ mod tests {
             rows: vec![],
             vp9_bit_depth: 8,
             audio: "aac,ac3,eac3",
+            audio_channels: vec![],
             converted_audio: "",
             audio_target: "aac",
         }
@@ -330,6 +347,31 @@ mod tests {
         assert_eq!(p["TranscodingProfiles"][0]["AudioCodec"], "aac,ac3,eac3");
         let p = device_profile(&Device { audio: "aac,ac3,eac3,flac,opus,vorbis", ..device() });
         assert_eq!(p["DirectPlayProfiles"][0]["AudioCodec"], "aac,ac3,eac3,flac,opus,vorbis");
+    }
+
+    /// The widest layout a codec the TV decodes may carry is part of the profile, so the server
+    /// encodes a track wider than the set takes (Opus 5.1 on a set that takes stereo Opus) instead
+    /// of answering direct play for a file the player then refuses. A codec the app converts itself
+    /// has no bound: the app takes it at any width.
+    #[test]
+    fn a_codecs_channel_ceiling_is_a_video_audio_profile() {
+        let bounds = |d: &Device<'_>| -> Vec<(String, String)> {
+            device_profile(d)["CodecProfiles"].as_array().unwrap().iter()
+                .filter(|p| p["Type"] == "VideoAudio")
+                .map(|p| (p["Codec"].as_str().unwrap().into(), p["Conditions"][0]["Value"].as_str().unwrap().into()))
+                .collect()
+        };
+        let d = Device {
+            audio: "aac,ac3,eac3,dts,opus",
+            audio_channels: vec![("aac", 6), ("dts", 2), ("opus", 2)],
+            ..device()
+        };
+        assert_eq!(bounds(&d), [("aac".into(), "6".into()), ("dts".into(), "2".into()), ("opus".into(), "2".into())]);
+        let profile = device_profile(&d);
+        let aac = profile["CodecProfiles"].as_array().unwrap().iter().find(|p| p["Codec"] == "aac").unwrap();
+        assert_eq!(aac["Conditions"][0], json!({"Condition": "LessThanEqual", "Property": "AudioChannels", "Value": "6", "IsRequired": false}));
+        let converted = Device { converted_audio: converted_audio(), ..d };
+        assert_eq!(bounds(&converted), [("aac".into(), "6".into())], "opus and dts convert on the TV at any width");
     }
 
     #[test]
