@@ -226,6 +226,7 @@ fn a_verdict_is_for_the_audio_track_it_was_read_for() {
             audio_stream_id: audio,
             subtitle_stream_id: 0,
             client_subtitles: false,
+            embedded_subtitle_stream_id: 0,
             offset: TranscodeOffset::Fresh,
         };
         transcode::plan(films(&c, 1).remove(0), &spec, &dev).unwrap()

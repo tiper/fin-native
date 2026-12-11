@@ -902,6 +902,7 @@ mod tests {
             audio_stream_id: 0,
             subtitle_stream_id: 0,
             client_subtitles: false,
+            embedded_subtitle_stream_id: 0,
             offset: crate::plex::TranscodeOffset::Fresh,
         }
     }

@@ -450,8 +450,10 @@ pub(super) fn transcode_spec<'a>(
     // says so (`client_subtitles`) so the server does not fall back to burning the part's own
     // selection. Every burn is a `remux: false` contract and keeps its id. (A cold start that
     // CARRIES a burn into a remux-shaped plan asks for it explicitly: [`transcode_spec_carrying_burn`].)
+    let embedded = if contract.remux { sub } else { 0 };
     let (sub, client_subtitles) = if contract.remux { (0, sub != 0) } else { (sub, false) };
     transcode_spec_carrying_burn(caps, rk, media_index, session, encoder_session, offset, aud, sub, client_subtitles, contract)
+        .carrying_subtitle(embedded)
 }
 
 /// [`transcode_spec`] without the remux rule: the subtitle id is sent as given. The cold start's
@@ -479,6 +481,7 @@ pub(super) fn transcode_spec_carrying_burn<'a>(
         audio_stream_id: aud,
         subtitle_stream_id: sub,
         client_subtitles,
+        embedded_subtitle_stream_id: 0,
         offset,
     }
 }

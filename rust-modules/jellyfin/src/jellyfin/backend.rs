@@ -1135,6 +1135,9 @@ impl Backend for Shared {
     fn conversion_keeps_file_time(&self) -> bool {
         playback_info::COPY_TIMESTAMPS
     }
+    fn conversion_carries_subtitles(&self) -> bool {
+        true
+    }
     fn transcode_start_url(&self, spec: &TranscodeSpec<'_>) -> Option<StreamUrl> {
         let (c, p) = self.0.transcode_plan(spec)?;
         let url = match &p.server_url {
