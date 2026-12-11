@@ -278,6 +278,10 @@ Alert titles, eyebrows and reading text use `theme::alert::TEXT_ALIGN`: the comm
 edge. Decision dialogs follow the same rule as the About, biography and track-information panels.
 Button labels and paired trailing values retain their own control/column alignment.
 
+A decision alert's body has one size, BODY. A note under it (a link, a way out) is set apart by ink
+alone: `DecisionAlert::set_last_is_note` draws the last paragraph in `TEXT_SECONDARY` at the same
+size, and `DecisionPrompt::open_noted` asks for it. It is opt-in; Watch Party's alerts take it.
+
 `RouteLayout::screen_for_title` measures translated titles; `screen_for_reading` allocates space
 for complete first-run consent disclosures and one row of concise answers. Exceptional overflow
 uses the event-time measured `DocumentReader` bounds while the answer retains visible focus.

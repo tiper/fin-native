@@ -37,8 +37,8 @@ fn add_user_leads_to_the_sign_in_and_keeps_its_key_and_name() {
         assert!(t.id_at(n - 2).is_none(), "lab={lab}: a separator, not Add user, sits above Sign out");
         assert_eq!(t.id_at(n - 3).copied(), Some(Action::AddUser), "lab={lab}: Add user closes the rows above it");
     }
-    assert_eq!((Action::AddUser.key().0, Action::AddUser.a11y()), (6, Some("add_user")));
-    for up in [Action::ChangeProfile, Action::SignIn, Action::SignOut, Action::Settings, Action::SendDiagnostics] {
+    assert_eq!((Action::AddUser.key().0, Action::AddUser.a11y()), (7, Some("add_user")));
+    for up in [Action::ChangeProfile, Action::WatchParty, Action::SignIn, Action::SignOut, Action::Settings, Action::SendDiagnostics] {
         assert_ne!(up.key(), Action::AddUser.key(), "{up:?} shares Add user's key");
         assert_ne!(up.a11y(), Action::AddUser.a11y(), "{up:?} shares Add user's name");
     }

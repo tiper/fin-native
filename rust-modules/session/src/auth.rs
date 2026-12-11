@@ -572,7 +572,7 @@ pub struct ServerRosterProgress {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum ServerRosterOutcome {
     Unreachable,
-    /// Nothing was found to REGISTER, but at least the probes themselves ran (R2/A5) — `settled`
+    /// No roster can be installed (no reachable server or no profile credential) — `settled`
     /// carries every one, empty only when there was truly nothing to probe (no server named at
     /// all). The owner commits these as registry-only [`RegistryPlan::Probe`]s: the roster itself
     /// is unchanged, so there is nothing to write to disk.
@@ -3322,27 +3322,8 @@ fn discover_and_store_with_resources_and_clock(ac: &AccountClient, client_id: &s
 /// Persists only when the roster actually CHANGED, because the session file is on flash and a
 /// rewrite per boot buys nothing.
 ///
-/// **Its credential-bearing result is committed for the account OWNER only, and that is a
-/// correctness gate rather than a policy.** The worker still probes on every stored boot so fresh,
-/// credential-free reachability facts survive; the session owner rejects Activate/Install and the
-/// Reconcile credential patch when [`Session::active_profile_is_admin`] is false.
-/// The one credential this can ask plex.tv with is [`Session::account_token`], which belongs to the
-/// admin and is never replaced by a Plex Home switch — so every `accessToken` in the answer is the
-/// ADMIN's per-(user, server) grant. Installing those while a managed profile is watching swaps the
-/// wrong identity's token into every registered `Client` in place (that swap is what the ~30 call
-/// sites holding a `&'static Client` are built to follow) and then persists it: browsing and
-/// scrobbling as the account owner from someone else's profile. For a RESTRICTED profile it is
-/// worse than wrong, it is a re-grant — [`retoken`] had already blanked and hidden the servers that
-/// profile was not given, and this puts them back.
-///
-/// Re-keying the answer for the active profile afterwards is not available: the switch keeps that
-/// user's account token as [`UserRef::plex_tv_token`] in protected storage for account-service
-/// reads such as the audio-language preference, but this function cannot make the live
-/// `/api/v2/resources` round trip that produces per-server tokens. It therefore does not use the
-/// stored credential to re-fetch or re-key the roster here. So the honest answer is to skip, and
-/// the cost is named: a share granted while a managed profile is signed in appears when someone
-/// next switches profile (the switch re-keys the whole roster from its own response) or signs in
-/// again.
+/// Only a refresh requested with the seated identity's own credential may replace grants.
+/// When that credential is unavailable, the worker returns reachability facts only.
 fn refreshed_sources(
     stored: &[SourceRef],
     reached: &[SourceRef],
@@ -3399,23 +3380,19 @@ fn refreshed_sources(
     out
 }
 
-/// **Is the SEATED profile provably the account holder** whose `account_token` listed the roster
-/// being applied? The roster refresh runs only for an admin seat, but "admin" is not "the account
-/// signed in": a non-managed Home member who signed in with their own plex.tv account and switched
-/// to the admin's tile has an admin seat and the MEMBER's account token, so every grant the
-/// refresh carries is the member's. No stored field names the account holder, so the proof is
-/// structural:
-///
-/// - no Plex Home selection was ever made (`user.uuid` empty): the seat IS the signed-in account;
-/// - or a server the holder's answer calls `owned` (`holder_owns`) is also `owned` in the seated
-///   profile's own roster — a Plex server has exactly one owning account, so the two are one.
-///
-/// Anything else is unproven, and the caller revokes a live token before replacing it.
-fn seated_is_account_holder<'a>(seated: &Session, holder_owns: impl IntoIterator<Item = &'a str>) -> bool {
-    seated.user.uuid.is_empty()
-        || holder_owns.into_iter().any(|machine| {
-            seated.sources.iter().any(|s| s.owned && s.machine_id == machine)
-        })
+/// Account-service credential authorized to refresh the seated profile's grants. Keep roster
+/// mutation scoped to admin seats. A Home admin may have been selected after signing in as
+/// another member, so only an unselected seat can fall back to the original sign-in token.
+fn roster_refresh_credential(seated: &Session) -> Option<&str> {
+    if !seated.active_profile_is_admin() {
+        return None;
+    }
+    let token = if seated.user.uuid.is_empty() {
+        Some(seated.account_token.as_str())
+    } else {
+        seated.user.plex_tv_token.as_deref()
+    };
+    token.filter(|token| !token.trim().is_empty())
 }
 
 fn same_sources(a: &[SourceRef], b: &[SourceRef]) -> bool {
@@ -3777,6 +3754,20 @@ fn seated_uuid(u: &plx_plex::plex::account::SwitchedUser, tile: &UserTile) -> St
     }
 }
 
+/// The name a seated profile is shown under: the ROSTER's, the same string the who's-watching
+/// tile the person just picked was drawn with. The `/switch` response's own `title` is taken only
+/// when the roster has none. plex.tv's `/switch` body carries the title HTML-escaped (a profile
+/// named `A&B` comes back as `A&amp;B`) while `/api/v2/home/users` carries it plain, so seating
+/// the response's title put `A&amp;B` on the top bar's profile chip right after a picker that
+/// said `A&B`.
+fn seated_title(u: &plx_plex::plex::account::SwitchedUser, tile: &UserTile) -> String {
+    if tile.title.is_empty() {
+        u.title.clone()
+    } else {
+        tile.title.clone()
+    }
+}
+
 /// What a profile pick resolves to with plex.tv out of reach — decided from the stored session
 /// alone, so it can be graded on the host.
 pub enum OfflineSwitch {
@@ -3814,6 +3805,11 @@ fn offline_activation(stored: &Session, tile: &UserTile, pin: Option<&str>) -> O
     next.server = cached.server.clone();
     next.sources = cached.sources.clone();
     next.user = cached.user.clone();
+    // The roster names the profile here too: a record an earlier build cached from the `/switch`
+    // response can still hold the HTML-escaped title ([`seated_title`]).
+    if !tile.title.is_empty() {
+        next.user.title = tile.title.clone();
+    }
     OfflineSwitch::Seat(Box::new(next))
 }
 

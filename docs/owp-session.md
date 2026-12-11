@@ -146,13 +146,14 @@ thread per connection running `plx_net::ws`, one per list fetch running `plx_net
 - The party runs with a resolver (`app/watch_party_media.rs`), and a player attaches when one is on screen
   (`app/watch_party_player.rs`). The sections below say how.
 
-Until the interface lands, a developer build reaches it through two triggers. `/tmp/plxnative-owprelay` holds a
+Besides the page, a developer build reaches it through two triggers. `/tmp/plxnative-owprelay` holds a
 relay base, such as `http://192.168.1.5:8080`, and `/tmp/plxnative-owp` one command: `create`, `join <code>`,
-`leave`, `watch`, `accept` or `decline`. The command runs once a profile is seated, then its file is removed; without `owprelay` it is refused,
+`leave`, `accept` or `decline`. The command runs once a profile is seated, then its file is removed; without `owprelay` it is refused,
 so a developer build never reaches the public relays. `create` and `join` start a new party with the current
 relay base and profile, so they get `already_in_room` until the last room has closed; `leave`, `accept` and
-`decline` go to the current party and start none. `watch` opens the party's chosen copy through the
-`plxnative-play` path, at the room position when the room clock is known. The log carries `watchparty:` lines for every outcome, event and state. A local
+`decline` go to the current party and start none. The page's Watch with the room
+(`LoopReq::WatchWithRoom`, `app/watch_party_ui.rs::watch_with_room`) opens the party's chosen copy, its version
+included (`MenuPlayAwait::with_version`), at the room position when the room clock is known. The log carries `watchparty:` lines for every outcome, event and state. A local
 relay for a television on the LAN:
 
 ```sh
@@ -235,14 +236,140 @@ when the guest may control it, and are off otherwise.
 
 Going to the background detaches the player, and nothing attaches again while the app is away. On the return,
 when a player was attached, `ForegroundLifecycle` gets `Rejoin` with the room position plus the viewer's
-offset: the parked session resumes there, paused, with no five-second rewind and no second reload. A profile
+offset: the parked session resumes there, paused, with no five-second rewind and no second reload. A room that
+ends while the app is away, or before the parked session attaches again, sets the view's `gone` until the next
+request. `WatchPartyReq::Rejoin` then joins the room's own code with `create`, so a room made again carries the
+code the others know. The view's `attached` says the room's playback is this player. A profile
 switch, a sign-out, a sign-in and the erasure of local data leave the room; a server switch does not.
+
+## The interface
+
+The screens never read a `PartyState`. `app/watch_party_view.rs` turns it into the typed view of
+`plx_appkit::watch_party`, the only code that reads the room JSON: the phase, the code as `K7M-Q2X`, the
+viewer's seat and the room's rules, the people in join order with a status each, the room's media, where the
+viewer stands with it (`Here`) and the room's clock. A status follows a participant's connection, match and
+player: not connected is Joining, no report yet or a search is Choosing, a match with an idle player is Not
+watching, any other match is Playing, and without media only Joining shows. The bridge publishes the view as
+`ScreenInputs::watch_party` after each pump, only when the view differs, and never moves the inputs' revision:
+that is the session key pages rebuild on, and a room would rebuild Settings at every event. The pages that show the
+room read the view each tick and damage when it moves (the account menu by its row's count). The clock
+is stored with the tick it was read at, and a later reading on the same course (same running and rate, within
+`CLOCK_SLACK_MS`) keeps the stored one, so a playing room does not republish every frame. An ended room keeps
+the code it had, for the message that names it.
+
+A screen asks with `AppFx::WatchParty(WatchPartyReq)`, an external effect the bridge runs at its FIFO head
+(`app/watch_party_ui.rs`). Create and Join start a party first, with the seated profile's name folded and cut to
+32 characters, on the relay `relay_for` picks: the `owprelay` trigger's base when it is set, else the public
+relays only in a build without `devtriggers` and once the privacy notice is accepted, else none. The other
+requests go to the party there is. Each call is remembered by what it asked (`Asked`), and the next failure of
+one, or a refusal before the call (no name, no relay, no party, a party still closing), is the view's
+`failure`, with the relay's code read into a `Refusal`, until the next request.
+
+The privacy notice is answered per profile. `WatchPartyReq::AcceptNotice` records `NOTICE_VERSION` (1) in the
+profile's `watch_party_notice` (`ProfilePrefs`, written like the marker grants through
+`persist_profile_watch_party_notice`, off the frame), and counts at once for that seat until the next profile
+publication (a sign-in, a switch or a sign-out: the profile's generation), even if the write is refused; after
+that only a write that has landed answers it. A stored
+version below `NOTICE_VERSION` asks again, so a new notice raises the number. The
+view carries `notice_due` and `name`, the name the others will see, for the notice and the page to say it. The
+answer is account-bound like the rest of `profile_prefs`: a profile switch keeps it, a sign-out drops it. The
+policy's section is `settings.legal.privacy.watch_party(_body)` and PRIVACY.md's "Watch Party".
+
+The page is a root of the Settings family, `SettingsPage::WatchParty` (`screens/src/watch_party.rs`), so
+`LoopReq::OpenSettings(SettingsPage::WatchParty)` presents it with the family's ground, stack and crumbs, and
+`settings=watch-party` boots it. Outside a room it offers Create room and Join room, both inert while a party
+connects, its sentence follows the view (connecting, a create refusal), and the picture slot lists Display name
+(the profile's, the name the others see) and Relay, "Open Watch Party (public)", as label and value lines with a
+hairline under each and none above the first (`watch_party/facts.rs`, `Facts::rules_at`, GLinnik21's mockups on #1711). The slot hangs `MD` under the longest sentence the
+page can show in its state and language (`sentences`, `Header::with_picture_under_copy`) rather than at y 440, so it
+sits under the copy and focus never moves it. Create or Join with `notice_due` first opens the notice (`DecisionPrompt`, Not now seated):
+Continue sends `AcceptNotice`, then the act. Join room pushes `SettingsPage::WatchPartyJoin`: the TV keyboard goes
+up once, every edit goes through `code_from` (a prediction replaces the word typed so far, as
+`TextBuffer::commit` does), the remote's number keys type digits, and the sixth letter sends `Join` once while
+the keyboard stays up. A failed join flashes the six boxes like a wrong PIN and says why under them; the next key
+starts over. The keyboard put down (Back, or webOS by itself) pops the page, since webOS 7.4 does not raise it a
+second time. A joined room pops it too.
+
+In a room the same page shows the room (`screens/src/watch_party/room.rs`). The picture slot holds the code block:
+the code at `DISPLAY`, then Role (Host or Guest) and Status, Connected behind the green dot (`PRESENCE_ON`) or
+Reconnecting… behind the amber one (`PRESENCE_WAIT`). Now playing is one row: the room's title, and under it the
+year, where the viewer stands and the room's position ("2010 · Your copy is ready · 7:56"). The row is its own
+action, its glyph saying which: a ready copy plays with the room (`watch-party.watch`), a copy of another length
+asks first on the page's decision card, [Don't play] [Play anyway] as in the player, where Play anyway opens the
+copy once the room has taken it, and no copy looks again
+("· Search again"); while the copy plays here, or is looked for, the row is inert. A copy of another length says
+why in the page's sentence, which a row's detail cannot hold in every language. People lists everyone in join
+order with a star in the host's icon column (`Icon::Star`, the page and the panel) and a status that stays put; a joining person takes no focus. The host's OK on another person
+asks first (`DecisionPrompt`, Cancel seated), then sends `MakeHost`. The host also has Let everyone control and
+Lock room, as switch rows of the table (GLinnik21's board 07 points them there), and End room, last, red and
+behind a cross; everyone has Leave room. The page opens on the way back (the Now playing row, when it has an
+action) when there is one; otherwise a guest's opens
+on Leave room and a host's on Let everyone control, never one Down from End room. The focus follows the way back
+when it appears under a focus the page placed, and a person who leaves hands the focus to the last person left.
+
+In the player, the room's latest line takes the HUD's `title.kicker` slot (`Frame::room_line`) for `LINE_MS`
+(4 s), then gives it back. On an episode it stands in for the season and episode line while the show's name stays
+the title, so nothing under it moves. The feed (`app/watch_party_feed.rs`) makes a line of another person's play,
+pause, seek, rate and media, of a new host ("You are now the host" for the viewer), and of a press of the viewer's
+own that the relay refused as `forbidden` ("Only the host can control playback"). The viewer's own presses, joins
+and leaves make none. A seek by the same person within `LINE_MS` of the last keeps its line and moves its
+position, so a held arrow does not restart it. Each line has a serial: the player raises the HUD for a new one as
+for a local press (`LineShown::follow`), and a line already there when the player opens is not news. While the room
+waits on someone, the slot says "Waiting for Anna…" once no line is up, and the HUD shows the transport spinner
+(`LineShown::busy`). A refused press is the HUD's alone: it neither sets nor clears the page's failure.
+
+The player asks the room's questions on its one decision card, the repair confirmation's (`player/room_ask.rs`),
+raised by `AskWatch`, which never asks on the first view it sees, and held back while a repair question is up.
+The host's Back or Stop, while others watch the room's playback with them (`PartyView::leaving_stops_others`),
+asks "Stop for everyone?" first: Keep watching is seated, Leave exits. A new mismatch asks Don't play or Play
+anyway; Play anyway accepts the copy and opens it as Watch with the room does once the view says it is chosen.
+The view says `Watching` only while the attached player plays the chosen copy (`here_of` compares the
+references), so a player still on the room's last media reads `Away`. Watch with the room over a player stops it
+(`exit_player`) and its wait outlasts the old player's exit (`MenuPlayAwait::outlasting_player`), within the same
+12 s ceiling. A
+guest watching with the room when the host ends it is paused and told where, with one OK. A room gone while away
+offers Not now or Rejoin. The decline is always on the left, and the hint under a question is its note. The kind
+of question is not in the player's canonical state, as the room's line is not: no recording has a room.
+
+The player's `…` menu lists Watch Party after Playback speed (`more_menu::Action::OpenWatchParty`), with the room's
+head count as its value, when the playback can be shared (`watch_party::shareable`: not Live TV, not a preview, a
+movie, an episode or a clip, the predicate the runtime attaches by) and the Account menu would offer the row
+(`account_menu::party_row`). The menu asks the room of its tallest shape (`need_h`), which a HUD package's M2
+verdict reads, so the row is listed only while the root still fits in it (`room_fits`): with three folded rows or
+more it gives way. OK on it closes the menu and opens the room's panel, `OverlayKind::WatchParty`
+(`player/room_panel.rs`): a `Style::PlayerPanel` card hung from the same anchor, which lets Play and Pause through
+as Tracks does. Outside a room it offers Create room. In a room it heads with Watch Party and the code as the
+head's accessory, with a note under the head, Reconnecting…, only while the room reconnects (the accessory is one
+ink and capped at 320 px, where a long language would cut the code); it lists the people (the host's OK on another
+person makes them host), and gives the host Let everyone control, Lock room and, under a rule, End room behind a
+cross, a guest Leave room. Create with the notice due, and Make host, close the panel and ask on the
+player's card (`PlayerReq::AskRoom`, delivered as `AppMsg::PlayerAskRoom`).
+
+The pieces the pages share with the rest of the app sit in `plx_ui`: `error_flash`, the wrong-PIN blink the
+profile pad already had (1.4 s, four lit halves, `DANGER` dimmed to 0.16 between them), now read by the pad and
+the room code alike; `code_boxes`, the six boxes of a room code in two threes around a dash, the caret's box
+rimmed white and every box red while the flash runs; `consts::KEYBOARD_H`, the band webOS's keyboard covers,
+which Search reads too; `theme::PRESENCE_ON`, the green of a connected room, and `theme::PRESENCE_WAIT`, the
+amber of one reconnecting; and the note of a
+`DecisionAlert`, its last paragraph in `TEXT_SECONDARY` at the body's size (`DecisionPrompt::open_noted`),
+which the privacy notice's link takes. A typed code goes through
+`plx_appkit::watch_party::code_from` after every edit: upper-cased, kept to the 31 letters of a code, cut to
+six. A test holds its letters to `plx_owp::code::CODE_ALPHABET`.
 
 ## What the log says
 
 The resolver's, the probe's and the descriptor's `watchparty:` lines carry the request ID, counts, the route
 (`via app.plezy`, `via guid`, `via title`) and how many servers did not answer, never a title, an ID, a file
 name or a reference. A test checks it.
+
+Each pump, `WatchParty::drain_feed` writes one line per outcome and event, then the connection state, in every
+build (`app/watch_party_feed.rs`). They never carry the room code, a name, a peer ID or a relay's message: a
+created or joined room is `room ok`, a failure its code alone. An action's kind and an error's code come from the
+network as free text, so each is logged only when it is a word the spec or the client knows (`LOGGED_KINDS`,
+`LOGGED_CODES`), and as `other` otherwise: a peer or a relay cannot write a name, a code or a line of its own
+into the log. The event log can travel with an opted-in crash
+report (PRIVACY.md), and the code is what lets anyone into the room. A test checks it. The `owp` trigger's own
+lines name only the command's verb.
 
 ## Registration
 

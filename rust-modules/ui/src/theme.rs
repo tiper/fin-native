@@ -1477,6 +1477,10 @@ pub const RATING_CERTIFIED: [f32; 4] = AMBER_300;
 /// deliberately NOT uniform: critics go red-for-good (a ripe tomato), audience goes green-for-good
 /// (a healthy crowd). Each mark is read against itself, not against its neighbour.
 pub const RATING_AUDIENCE: [f32; 4] = GREEN_400;
+/// The presence dot while a Watch Party room is connected.
+pub const PRESENCE_ON: [f32; 4] = GREEN_400;
+/// The presence dot while a Watch Party room is reconnecting.
+pub const PRESENCE_WAIT: [f32; 4] = AMBER_300;
 /// The **calyx** green — the tomato's leaf-and-stem, on a fresh or certified body. `#2fae5b`, and
 /// deliberately not [`RATING_AUDIENCE`]: they are two marks' greens that land close, and folding
 /// them would let an audience tweak silently restyle a leaf.

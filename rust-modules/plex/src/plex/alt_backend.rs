@@ -106,6 +106,12 @@ pub fn can_add_users() -> bool {
     alt_installed()
 }
 
+/// Whether Watch Party is offered. A party finds each member's copy by the title's catalogue ids
+/// through Plex's library search, which an alternative backend does not answer.
+pub fn watch_party_available() -> bool {
+    !alt_installed()
+}
+
 /// Whether the server can run the fixed-HLS transcode the Auto quality controller adapts with.
 /// Every Plex server can; an alternative backend cannot in the shape the player's HLS reader
 /// takes, and the route then keeps to progressive Matroska.

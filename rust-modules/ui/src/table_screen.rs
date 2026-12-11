@@ -79,6 +79,7 @@ pub struct Header<'a> {
     /// The one slot for a page's picture: a poster fan, the Under posters tiles, a HUD's preview
     /// ([`super::follow_copy::LandscapePicture`]).
     pub picture: Option<&'a dyn super::follow_copy::PictureSlot>,
+    pub picture_under: Option<&'a [String]>,
 }
 
 impl<'a> Header<'a> {
@@ -92,6 +93,7 @@ impl<'a> Header<'a> {
             pending_copy: None,
             follow: None,
             picture: None,
+            picture_under: None,
         }
     }
 
@@ -105,6 +107,19 @@ impl<'a> Header<'a> {
     pub fn with_picture(mut self, picture: &'a dyn super::follow_copy::PictureSlot) -> Self {
         self.picture = Some(picture);
         self
+    }
+
+    pub fn with_picture_under_copy(mut self, picture: &'a dyn super::follow_copy::PictureSlot, sentences: &'a [String]) -> Self {
+        self.picture = Some(picture);
+        self.picture_under = Some(sentences);
+        self
+    }
+
+    pub fn picture_slot(&self, measure: &dyn Measure) -> crate::Rect {
+        match self.picture_under {
+            Some(sentences) => self.layout.picture_under_copy(self.crumb.is_some(), self.title, sentences, measure),
+            None => self.layout.picture_slot(),
+        }
     }
 
     pub fn with_pending_copy(mut self, key: &'a str) -> Self {
@@ -129,7 +144,7 @@ impl<'a> Header<'a> {
             self.layout.draw_narrative_pending(p, self.crumb, self.title, self.copy, measure, self.pending_copy)
         };
         if let Some(picture) = self.picture {
-            picture.draw(p, self.layout.picture_slot(), measure);
+            picture.draw(p, self.picture_slot(measure), measure);
         }
         if let Some(hint) = &self.hint {
             // The copy's end, then the hint one MD under it: a two-item run from `copy_end`.

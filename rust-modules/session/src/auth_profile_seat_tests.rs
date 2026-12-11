@@ -26,6 +26,63 @@ fn a_seated_profile_is_recorded_under_the_roster_uuid() {
     );
 }
 
+/// The roster's title names the seated profile, whatever the `/switch` body says: plex.tv sends
+/// that body's `title` HTML-escaped, so a profile named `Ann & Bo` on the who's-watching
+/// tile turned into `Ann &amp; Bo` on the home screen's profile chip.
+#[test]
+fn a_seated_profile_is_named_by_the_roster_title() {
+    let picked = UserTile { uuid: "u-home".into(), title: "Ann & Bo".into(), ..Default::default() };
+    let u = plx_plex::plex::account::SwitchedUser {
+        title: "Ann &amp; Bo".into(),
+        ..Default::default()
+    };
+    assert_eq!(seated_title(&u, &picked), "Ann & Bo");
+    let unnamed = UserTile { title: String::new(), ..picked };
+    assert_eq!(seated_title(&u, &unnamed), "Ann &amp; Bo", "no roster title: the response's");
+}
+
+/// The whole online switch: the delta the chip reads and the record the next offline pick seats
+/// both carry the roster's plain title, never the response's escaped one.
+#[test]
+fn online_profile_switch_seats_the_roster_title_not_the_escaped_switch_title() {
+    let stored = cached_session(None);
+    let expected = SessionIdentity::of(&stored);
+    let tile = UserTile { uuid: "u-kid".into(), title: "Tom & Jerry".into(), ..Default::default() };
+    let mut io = OnlineSwitchIo {
+        seated: plx_plex::plex::account::SwitchedUser {
+            id: 0, uuid: "u-kid".into(), title: "Tom &amp; Jerry".into(),
+            auth_token: "fresh-kid-token".into(),
+        },
+        resource_token: "fresh-kid-token".into(),
+    };
+    let sink = CapturingSink::default();
+    profile_switch_worker_with_io(1, expected, stored, tile, None, false, &sink, &mut io);
+    let events = sink.0.into_inner();
+    let delta = events.iter().find_map(|event| match event {
+        AuthProgress::ProfileSwitch(ProfileSwitchProgress {
+            outcome: ProfileSwitchOutcomeProgress::Ready { delta, .. }, ..
+        }) => Some(delta),
+        _ => None,
+    }).expect("expected a Ready online-switch outcome");
+    assert_eq!(delta.user.title, "Tom & Jerry");
+    assert_eq!(delta.cache.as_ref().expect("online switch caches").user.title, "Tom & Jerry");
+}
+
+/// A record an earlier build cached with the escaped title is renamed by the roster when it is
+/// seated offline.
+#[test]
+fn an_offline_seat_takes_the_roster_title_over_a_stale_cached_one() {
+    let mut stored = cached_session(Some("4821"));
+    let mut record = stored.cached_profile("u-kid").cloned().expect("cached_session seeds u-kid");
+    record.user.title = "Tom &amp; Jerry".into();
+    stored.remember_profile(record);
+    let picked = UserTile { uuid: "u-kid".into(), title: "Tom & Jerry".into(), ..Default::default() };
+    match offline_activation(&stored, &picked, None) {
+        OfflineSwitch::Seat(next) => assert_eq!(next.user.title, "Tom & Jerry"),
+        _ => panic!("an unprotected cached profile seats without a network"),
+    }
+}
+
 /// The plaintext twin may answer first, but the store POLICY alone cannot make it live: under
 /// `HttpsOnly` only an https origin can carry a credential, while a developer build keeps its lab
 /// plaintext. A store build's one plaintext exception is a consented grant, and that is not this

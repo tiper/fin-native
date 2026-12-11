@@ -1,0 +1,9 @@
+{
+  "watch_party.gone_body": {
+    "value": "Room {code} ended while FinNative was in the background.",
+    "description": "Body of that question. {code} is the room code, like K7M-Q2X.",
+    "args": {
+      "code": "str"
+    }
+  }
+}

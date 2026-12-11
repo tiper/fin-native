@@ -158,6 +158,7 @@ fn all_auth_worker_bodies_are_observation_only() {
         "rediscovery_worker_with_output",
         "home_roster_worker_with_output",
         "server_roster_worker_with_output",
+        "server_roster_worker_with_io",
         "profile_switch_worker_with_output",
         "profile_switch_worker_with_io",
         "run_session_work",
@@ -194,4 +195,132 @@ fn roster_grading_tells_a_refused_identity_from_no_answer() {
     assert!(grade_roster(Err(Ok(200))).is_none(), "an unreadable 200 is no verdict");
     assert!(grade_roster(Err(Err(RequestFailure { cause: RequestError::TimedOut, status: None,
         body_limit: None, curl_rc: Some(28), verify: None }))).is_none());
+}
+
+struct RosterSink {
+    progress: Mutex<Vec<AuthProgress>>,
+    terminal: Mutex<Vec<AuthProgress>>,
+}
+
+impl RosterSink {
+    fn new() -> Self {
+        Self { progress: Mutex::new(Vec::new()), terminal: Mutex::new(Vec::new()) }
+    }
+}
+
+impl owner::ObservationSink for RosterSink {
+    fn live(&self) -> bool { true }
+    fn progress(&self, p: AuthProgress) -> bool {
+        self.progress.lock().unwrap().push(p);
+        true
+    }
+    fn terminal(&self, p: AuthProgress) -> bool {
+        self.terminal.lock().unwrap().push(p);
+        true
+    }
+}
+
+fn run_roster_worker_fixture(sess: Session) -> (Vec<(String, String)>, Vec<AuthProgress>, Vec<AuthProgress>) {
+    let expected = SessionIdentity::of(&sess);
+    let ask = PlaintextAsk::undecided();
+    let sink = RosterSink::new();
+    let mut seen_requests = Vec::new();
+    ports::server_roster_worker_with_io(
+        sess,
+        7,
+        expected,
+        Vec::new(),
+        &ask,
+        &sink,
+        |client_id, token, _remaining| {
+            seen_requests.push((client_id.to_owned(), token.to_owned()));
+            Ok(vec![a_share()])
+        },
+        |_resources, _household, _cid, _ask, activate, observe, _live| {
+            let plan = race_plan();
+            let origin = Origin::parse(&plan.candidates[0].url).unwrap();
+            activate(&plan, &plan.candidates[0], &origin);
+            observe(
+                &plan,
+                Verdict {
+                    outcome: Outcome::Reachable,
+                    tier: Some(probe::Location::Local),
+                    address: Some(plan.candidates[0].address.clone()),
+                    cause: None,
+                },
+            );
+            let source = SourceRef {
+                name: plan.name.clone(),
+                machine_id: plan.machine_id.clone(),
+                address: plan.candidates[0].address.clone(),
+                port: plan.candidates[0].port,
+                token: plan.token.clone(),
+                owned: plan.owned,
+                ..Default::default()
+            };
+            Resolution {
+                outcome: Resolved::Reached(vec![source]),
+                admitted_machine_id: Some(plan.machine_id),
+            }
+        },
+    );
+    let progress = sink.progress.into_inner().unwrap();
+    let terminal = sink.terminal.into_inner().unwrap();
+    (seen_requests, progress, terminal)
+}
+
+#[test]
+fn server_roster_worker_queries_resources_with_seated_admins_own_credential() {
+    let mut sess = signed_in_as("u-adult");
+    sess.account_token = "member-account-token".into();
+    sess.user.plex_tv_token = Some("seated-admin-token".into());
+
+    let (seen, progress, terminal) = run_roster_worker_fixture(sess);
+    assert_eq!(seen, vec![("cid".into(), "seated-admin-token".into())]);
+    assert!(
+        progress.iter().any(|p| matches!(p, AuthProgress::Registry(RegistryProgress::Activate { .. }))),
+        "an authorized seated admin refresh must emit Activate progress"
+    );
+    assert!(
+        matches!(
+            terminal.as_slice(),
+            [AuthProgress::ServerRoster(ServerRosterProgress {
+                outcome: ServerRosterOutcome::Reconcile { settled, .. }, ..
+            })] if settled.len() == 1
+        ),
+        "an authorized seated admin refresh must terminate with Reconcile"
+    );
+}
+
+#[test]
+fn server_roster_worker_without_profile_credential_suppresses_grants_and_keeps_probes() {
+    let mut legacy_admin = signed_in_as("u-adult");
+    legacy_admin.account_token = "member-account-token".into();
+    legacy_admin.user.plex_tv_token = None;
+
+    let mut managed_seat = signed_in_as("u-kid");
+    managed_seat.account_token = "member-account-token".into();
+    managed_seat.user.plex_tv_token = Some("kid-token".into());
+
+    for (label, sess) in [("legacy-admin-no-token", legacy_admin), ("managed-seat", managed_seat)] {
+        let (seen, progress, terminal) = run_roster_worker_fixture(sess);
+        assert_eq!(
+            seen,
+            vec![("cid".into(), "member-account-token".into())],
+            "{label}: fallback reachability probe should query with account_token"
+        );
+        assert!(
+            !progress.iter().any(|p| matches!(p, AuthProgress::Registry(RegistryProgress::Activate { .. }))),
+            "{label}: refresh without a profile grant credential must not emit Activate"
+        );
+        assert!(
+            matches!(
+                terminal.as_slice(),
+                [AuthProgress::ServerRoster(ServerRosterProgress {
+                    outcome: ServerRosterOutcome::NoReachable { settled }, ..
+                })] if settled.len() == 1
+            ),
+            "{label}: refresh without a profile grant credential must terminate with NoReachable carrying settled probes"
+        );
+    }
 }

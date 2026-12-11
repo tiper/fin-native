@@ -96,7 +96,7 @@ use plx_machine::machine::{
 
 /// The ONE corner radius of a menu, whatever its host or class (it was 28, 24, 20 and a per-screen
 /// constant; the Detail hosts all stood on 20, which is the value the Library's menus already have).
-pub const RADIUS: f32 = 20.0;
+pub const RADIUS: f32 = 28.0;
 
 /// **The size class of a glass**, fixed when the menu is built: an `Action` menu is a short list of
 /// one-line commands (BODY labels, the lightest dim); a `Picker` lists choices with sub-lines (the track

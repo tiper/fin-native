@@ -423,12 +423,47 @@ pub(super) fn discover_and_store_with_resources(ac: &AccountClient, client_id: &
 
 pub(super) fn server_roster_worker_with_output(sess: Session, epoch: u64, expected: SessionIdentity,
     household: Vec<i64>, ask: &PlaintextAsk, output: &dyn owner::ObservationSink) {
+    server_roster_worker_with_io(
+        sess,
+        epoch,
+        expected,
+        household,
+        ask,
+        output,
+        |client_id, token, remaining| {
+            let ac = AccountClient::new(client_id, Some(token));
+            ac.resources_with(account_timeouts(remaining))
+        },
+        resolve_roster_live_while,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn server_roster_worker_with_io(
+    sess: Session,
+    epoch: u64,
+    expected: SessionIdentity,
+    household: Vec<i64>,
+    ask: &PlaintextAsk,
+    output: &dyn owner::ObservationSink,
+    mut resources_call: impl FnMut(&str, &str, Duration) -> Result<Vec<Resource>, CallEvidence>,
+    resolve: impl FnOnce(
+        &[Resource],
+        &[i64],
+        &str,
+        &PlaintextAsk,
+        &mut dyn FnMut(&ProbePlan, &Candidate, &Origin),
+        &mut dyn FnMut(&ProbePlan, Verdict),
+        &dyn Fn() -> bool,
+    ) -> Resolution,
+) {
     plx_base::step::assert_io_allowed("session::server_roster_worker_with_output");
     if !output.live() { return; }
-    let ac = AccountClient::new(&sess.client_id, Some(&sess.account_token));
+    let profile_credential = roster_refresh_credential(&sess);
+    let token = profile_credential.unwrap_or(&sess.account_token);
     let mut clock = LiveRetryClock { output, started: clock_now() };
     let run = retry_account_call(BACKGROUND_ACCOUNT, &mut clock, |_, _, _| {},
-        |remaining| ac.resources_with(account_timeouts(remaining)));
+        |remaining| resources_call(&sess.client_id, token, remaining));
     let resources = match run.result {
         AccountCallEnd::Answer(resources) => resources,
         AccountCallEnd::Cancelled => return,
@@ -444,6 +479,8 @@ pub(super) fn server_roster_worker_with_output(sess: Session, epoch: u64, expect
         }
     };
     let mut activate = |plan: &ProbePlan, c: &Candidate, origin: &Origin| {
+        // An account-token fallback can probe reachability, but cannot publish grants.
+        if profile_credential.is_none() { return; }
         let credit = credit_for_machine(&resources, &plan.machine_id, &household);
         let evidence = evidence_for_machine(&resources, &plan.machine_id);
         output.progress(AuthProgress::Registry(RegistryProgress::Activate {
@@ -463,7 +500,7 @@ pub(super) fn server_roster_worker_with_output(sess: Session, epoch: u64, expect
     // screen off `RegistryProgress::Activate` while candidates settle, and keeps publishing both
     // — so there is nothing here for the extra progress arrival to reach before the terminal
     // commit does the same work. `settled` alone, folded into the terminal outcome, is authoritative.
-    let resolution = resolve_roster_live_while(
+    let resolution = resolve(
         &resources,
         &household,
         &sess.client_id,
@@ -475,9 +512,9 @@ pub(super) fn server_roster_worker_with_output(sess: Session, epoch: u64, expect
         &|| output.live(),
     );
     let found = match resolution.outcome {
-        Resolved::Reached(found) => found,
+        Resolved::Reached(found) if profile_credential.is_some() => found,
         _ => {
-            // R2/A5: a background refresh that found nothing to REGISTER may still have PROBED
+            // A refresh without a grant it can install may still have PROBED
             // something worth recording — carry it rather than throwing `settled` away, so the
             // owner can commit it as a registry-only `RegistryPlan::Probe` (`owner.rs`).
             output.terminal(AuthProgress::ServerRoster(ServerRosterProgress {
@@ -770,7 +807,7 @@ pub fn profile_switch_worker_with_io(
     let user = UserRef {
         id: user.id,
         uuid: seated_uuid(&user, &tile),
-        title: user.title,
+        title: seated_title(&user, &tile),
         thumb: tile.thumb,
         token: primary.token.clone(),
         plex_tv_token,

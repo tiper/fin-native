@@ -1195,7 +1195,7 @@ mod tests {
                 ..Default::default()
             }),
         );
-        assert_eq!(crate::app::playback::request_loaded_hero_with(&mut ps, &mut meta, None, Some(0)), Some(0));
+        assert_eq!(crate::app::playback::request_loaded_hero_with(&mut ps, &mut meta, None, Some(0), None), Some(0));
         let deadline = Instant::now() + Duration::from_secs(5);
         while plx_media::route::pump_play(&mut ps, &mut meta).is_none() {
             assert!(Instant::now() < deadline, "resolve timed out");

@@ -6,7 +6,7 @@ pub(crate) mod link;
 mod machine;
 mod matcher;
 mod relays;
-mod view;
+pub mod view;
 
 pub use lane::PlayerAction;
 pub use machine::Party;

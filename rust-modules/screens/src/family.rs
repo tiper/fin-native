@@ -74,6 +74,8 @@ pub enum SettingsPage {
     HudDetail(plx_data::hudpacks::Sha),
     HudAbout(plx_data::hudpacks::Sha),
     HudPreview(plx_data::hudpacks::Sha),
+    WatchParty,
+    WatchPartyJoin,
 }
 
 /// Which preference a [`SettingsPage::Picker`] edits. The parent page (`Playback` for the local ones,
@@ -151,7 +153,9 @@ impl SettingsPage {
             | SettingsPage::PlayerHud
             | SettingsPage::HudGallery
             | SettingsPage::HudDetail(_)
-            | SettingsPage::HudAbout(_) => true,
+            | SettingsPage::HudAbout(_)
+            | SettingsPage::WatchParty
+            | SettingsPage::WatchPartyJoin => true,
             SettingsPage::HudPreview(_) | SettingsPage::ConsentStage(_) => false,
         }
     }
@@ -168,6 +172,7 @@ impl SettingsPage {
             SettingsPage::Picker(kind) => vec![SettingsPage::Root, kind.parent(), self],
             SettingsPage::PlayerHud => vec![SettingsPage::Root, SettingsPage::Playback, self],
             SettingsPage::UnderPostersDetails(_) => vec![SettingsPage::Root, SettingsPage::UnderPosters, self],
+            SettingsPage::WatchPartyJoin => vec![SettingsPage::WatchParty, self],
             page => vec![page],
         }
     }
@@ -214,6 +219,8 @@ impl ScreenArg for SettingsPage {
             SettingsPage::HudAbout(..) => 119,
             SettingsPage::HudPreview(..) => 120,
             SettingsPage::Diagnostics => 121,
+            SettingsPage::WatchParty => 123,
+            SettingsPage::WatchPartyJoin => 124,
         })
     }
     fn title(&self) -> Option<&str> {
@@ -260,6 +267,8 @@ impl LogicalState for SettingsPage {
             | SettingsPage::PlayerHud
             | SettingsPage::HudGallery
             | SettingsPage::Diagnostics
+            | SettingsPage::WatchParty
+            | SettingsPage::WatchPartyJoin
             | SettingsPage::About => 0,
             SettingsPage::Document(i) | SettingsPage::Preview(i) | SettingsPage::ConsentStage(i) => *i,
             SettingsPage::Picker(kind) => *kind as u8,
@@ -292,6 +301,8 @@ impl LogicalState for SettingsPage {
             SettingsPage::HudAbout(..) => "hud-about",
             SettingsPage::HudPreview(..) => "hud-preview",
             SettingsPage::Diagnostics => "diagnostics",
+            SettingsPage::WatchParty => "watch-party",
+            SettingsPage::WatchPartyJoin => "watch-party-join",
         });
         if let SettingsPage::Document(i) | SettingsPage::Preview(i) | SettingsPage::ConsentStage(i) = self {
             out.push_str(&format!("[{i}]"));

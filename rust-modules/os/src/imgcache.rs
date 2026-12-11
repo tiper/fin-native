@@ -179,7 +179,9 @@ fn is_preview_frame(source: &str) -> bool {
     )
 }
 
-fn is_avatar(source: &str) -> bool {
+/// Is `source` a plex.tv account avatar (`https://plex.tv/users/<id>/avatar`)? The cache keys
+/// those without their `c` stamp; the Plex client asks plex.tv for them at the size it will draw.
+pub fn is_avatar(source: &str) -> bool {
     let Some(rest) = source
         .strip_prefix("https://plex.tv/")
         .or_else(|| source.strip_prefix("http://plex.tv/"))

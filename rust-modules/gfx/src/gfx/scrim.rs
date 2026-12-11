@@ -60,7 +60,7 @@ pub const VIGNETTE_MODE: f32 = 2.0;
 /// opens at 0.30 around `(0.667 * screen.x, 0)` so bright upper-right artwork stays clear while the
 /// left copy column and bottom strip still carry legible shade.
 pub const VIGNETTE_BOTTOM_TOP: f32 = 0.25;
-pub const VIGNETTE_BOTTOM_GAIN: f32 = 0.55;
+pub const VIGNETTE_BOTTOM_GAIN: f32 = 0.57;
 pub const VIGNETTE_RADIAL_GAIN: f32 = 0.80;
 const VIGNETTE_CENTER_X: f32 = 0.667;
 const VIGNETTE_RADIUS: f32 = 0.85;

@@ -344,7 +344,7 @@ fn the_width_floor_the_radius_and_the_dim_are_derived() {
     for host in [grows(), Host::BesideGlass { anchor: anchor() }, Host::Sheet { anchor: anchor() }] {
         assert_eq!(menu(host, Class::Action).form().table.min_panel_w, crate::table::MENU_MIN_W);
     }
-    assert_eq!(RADIUS, 20.0);
+    assert_eq!(RADIUS, 28.0);
     let dim = |host, class| menu(host, class).scrim().alpha;
     assert_eq!(dim(Host::BesideGlass { anchor: anchor() }, Class::Action), crate::theme::underlay::DIM_COMPACT);
     assert_eq!(dim(Host::Sheet { anchor: anchor() }, Class::Picker), crate::theme::underlay::DIM_PANEL);

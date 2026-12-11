@@ -199,7 +199,8 @@ unpaired surrogate escapes visible to the checks, the message codec, the checks 
 relay list, descriptors and room snapshots, the clock sync, the room timeline, the reconciliation step, the matching ranking and walk, and
 the watch party session (`party`, whose host contract is [owp-session.md](owp-session.md)), each run against the vendored conformance vectors in `rust-modules/owp/fixtures/`. The WebSocket under it is `plx_net::ws`. Only
 `[app]` uses it: the Watch Party runtime (`app/watch_party.rs` and its adapter, [owp-session.md](owp-session.md)),
-and the interface will see a typed view-model, so neither `appkit` nor `screens` names it. `ci/check-deps.sh` reads the whole crate for the same IO and clock
+and the interface sees the typed view-model `plx_appkit::watch_party` that `app/watch_party_view.rs` builds and
+`ScreenInputs::watch_party` carries, so neither `appkit` nor `screens` names it. `ci/check-deps.sh` reads the whole crate for the same IO and clock
 gates as every other layer, and as machine code.
 
 `shell_sdl` is a twentieth layer, declared the same way. Its crate is `plx_shell_sdl` (`rust-modules/shell-sdl/`);
