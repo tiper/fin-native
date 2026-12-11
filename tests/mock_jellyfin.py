@@ -135,7 +135,8 @@ def png(rgb: tuple[int, int, int], width: int = 2, height: int = 3) -> bytes:
 SUBTITLES = ("subrip", "subrip")
 
 
-def streams(w: Words, label: str, subtitles: tuple[str, ...] = SUBTITLES, kbps: int = 8_000) -> list[dict]:
+def streams(w: Words, label: str, subtitles: tuple[str, ...] = SUBTITLES, kbps: int = 8_000,
+            audio2: str = "ac3") -> list[dict]:
     """One video, two audio and the given subtitle streams (the codecs, in order), as the server
     describes an mkv."""
     return [
@@ -144,8 +145,9 @@ def streams(w: Words, label: str, subtitles: tuple[str, ...] = SUBTITLES, kbps: 
          "VideoRangeType": "SDR", "IsDefault": True, "DisplayTitle": "1080p H264 SDR"},
         {"Type": "Audio", "Index": 1, "Codec": "aac", "Language": "eng", "Channels": 6, "ChannelLayout": "5.1",
          "SampleRate": 48000, "BitRate": 384_000, "IsDefault": True, "DisplayTitle": "English - AAC - 5.1"},
-        {"Type": "Audio", "Index": 2, "Codec": "ac3", "Language": "por", "Channels": 2, "ChannelLayout": "stereo",
-         "SampleRate": 48000, "BitRate": 192_000, "Title": w.word(label + ":a2"), "DisplayTitle": "Portuguese - AC3 - Stereo"},
+        {"Type": "Audio", "Index": 2, "Codec": audio2, "Language": "por", "Channels": 2, "ChannelLayout": "stereo",
+         "SampleRate": 48000, "BitRate": 192_000, "Title": w.word(label + ":a2"),
+         "DisplayTitle": f"Portuguese - {audio2.upper()} - Stereo"},
     ] + [
         {"Type": "Subtitle", "Index": 3 + n, "Codec": codec, "Language": "eng",
          "DisplayTitle": f"English - {codec.upper()}"}
@@ -157,8 +159,9 @@ class Library:
     """The generated items, keyed by id, and the user's play state for them."""
 
     def __init__(self, seed: int, movies: int = 12, series: int = 3, seasons: int = 2, episodes: int = 4,
-                 subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000) -> None:
+                 subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000, audio2: str = "ac3") -> None:
         w = self.w = Words(seed)
+        self.audio2 = audio2
         self.subtitles = subtitles
         self.video_kbps = video_kbps
         self.items: dict[str, dict] = {}
@@ -238,7 +241,7 @@ class Library:
         }
 
     def streams(self, label: str) -> list[dict]:
-        return streams(self.w, label, self.subtitles, self.video_kbps)
+        return streams(self.w, label, self.subtitles, self.video_kbps, self.audio2)
 
     def _video(self, label: str, kind: str, parent: str | dict, minutes: int, created: int, year: int) -> dict:
         item = self._common(label, kind, parent, created, year)
@@ -343,8 +346,8 @@ class MockJellyfin:
     def __init__(self, seed: int = 1, username: str = "mock", password: str = "mock",
                  quick_connect_polls: int = 1, transcode_reasons: str = "", media: str | None = None,
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000,
-                 embedded_media: str | None = None, syncplay_room: str = "") -> None:
-        self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps)
+                 embedded_media: str | None = None, audio2: str = "ac3", syncplay_room: str = "") -> None:
+        self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2)
         w = self.lib.w
         self.server_id = w.id("server")
         self.server_name = w.word("server")
@@ -1230,6 +1233,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="the codecs of the subtitle streams every item lists, in order (pgssub, dvdsub, ass, subrip)")
     ap.add_argument("--video-kbps", type=int, default=8_000,
                     help="the video bitrate every item lists; a Part above the side reader's cap (30000) is one it is not admitted to read")
+    ap.add_argument("--audio2-codec", default="ac3",
+                    help="the codec of every item's second audio track (truehd: a track the TV cannot play, so picking it converts)")
     ap.add_argument("--embedded-media", help="a file for a stream request that names SubtitleMethod=Embed; {index} is its SubtitleStreamIndex")
     ap.add_argument("--discovery", action="store_true", help="answer Jellyfin discovery on UDP 7359")
     ap.add_argument("--syncplay-room", default="", help="a SyncPlay room the scripted partner is in, by name")
@@ -1237,7 +1242,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.media and not os.path.isfile(a.media):
         ap.error(f"--media {a.media}: no such file")
     mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media,
-                       tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.syncplay_room)
+                       tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room)
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:
