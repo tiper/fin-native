@@ -432,13 +432,29 @@ fn the_background_lets_the_group_go_on_at_once_and_the_return_resumes_where_the_
     rig.run();
     assert_eq!(rig.sent(), [Request::IgnoreWait(true)], "said once, before a frame that may never come");
     rig.frame(1500);
-    assert_eq!(rig.sent(), [], "the player stays out of the group while the app is away");
-    assert_eq!(rig.m().foreground(1600), Some(60_000_000_000), "the group waits at a minute in");
-    assert_eq!(rig.m().foreground(1700), None, "once");
-    rig.frame(1800);
+    rig.frame(120_000);
+    assert_eq!(rig.sent(), [], "the player stays out of the group, and the clock unread, while the app is away");
+    assert_eq!(rig.m().foreground(121_000), Some(60_000_000_000), "the group waits at a minute in");
+    rig.run();
+    assert_eq!(rig.sent(), [Request::Join { group: "g1".into() }], "the server took the away session out of the group");
+    assert_eq!(rig.m().foreground(121_100), None, "once");
+    rig.run();
+    assert_eq!(rig.sent(), [], "and joined once, though both edges of the return come");
+    rig.hear(121_200, Update::Joined(Group { people: vec!["Ana".into()], ..group() }));
+    assert_eq!(rig.view(121_200).people.len(), 1, "the same room, with its members now");
+    rig.frame(121_300);
     let sent = rig.sent();
-    assert_eq!(sent[0], Request::IgnoreWait(false), "back in the group");
-    assert!(matches!(&sent[1..], [Request::Ready(report)] if report.position_ms == 60_000), "and ready where it waits: {sent:?}");
+    assert!(sent.contains(&Request::IgnoreWait(false)), "back in the group: {sent:?}");
+    assert!(sent.iter().any(|r| matches!(r, Request::Ready(report) if report.position_ms == 60_000)), "and ready where it waits: {sent:?}");
+}
+
+#[test]
+fn a_group_that_ended_while_the_app_was_away_puts_it_out_on_the_return() {
+    let mut rig = in_group(1000, FakePlayer::default());
+    rig.m().background();
+    rig.m().foreground(2000);
+    rig.hear(2100, Update::Gone);
+    assert_eq!(rig.view(2100).phase, Phase::Outside);
 }
 
 #[test]

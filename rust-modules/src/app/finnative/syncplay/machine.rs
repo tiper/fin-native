@@ -369,9 +369,18 @@ impl Machine {
     }
 
     /// Back from the background: where the player that was in the group resumes, once.
+    ///
+    /// The server feed's socket closes in the background, and the server ends a session whose
+    /// socket closes, which takes it out of its group. Joining the same group again restores the
+    /// membership (the server answers with the group as it is now), and what this side last told
+    /// it about waiting is told again.
     pub(crate) fn foreground(&mut self, now_ms: i64) -> Option<i64> {
-        self.away = false;
-        let room = self.room_mut()?;
+        let returning = std::mem::take(&mut self.away);
+        let (room, out) = self.room_and_out()?;
+        if returning {
+            out.send(Request::Join { group: room.group.id.clone() });
+            room.ignoring = None;
+        }
         std::mem::take(&mut room.rejoin).then(|| room.resume_ns(now_ms)).flatten()
     }
 
@@ -451,6 +460,13 @@ impl Machine {
                 plx_base::eventlog::log(&format!("syncplay: group {} joined after the ask was given up; leaving it", group.id));
                 self.out.send(Request::Leave);
             }
+            // The same group again, after the background: the room goes on, with its members now.
+            Update::Joined(group) if self.room().is_some_and(|room| room.group.id == group.id) => {
+                plx_base::eventlog::log(&format!("syncplay: back in the group of {}", group.people.len()));
+                if let Some(room) = self.room_mut() {
+                    room.group = group;
+                }
+            }
             Update::Joined(group) => {
                 plx_base::eventlog::log(&format!("syncplay: in a group of {}", group.people.len()));
                 self.failure = None;
@@ -486,6 +502,11 @@ impl Machine {
             }
             // The room is gone from the list too.
             Update::Gone => {
+                // The group ended while this side was away from it, and the join back found nothing.
+                if self.in_group() {
+                    plx_base::eventlog::log("syncplay: the group is gone");
+                    self.stage = Stage::Outside;
+                }
                 self.join_refused(Refusal::NotFound);
                 self.list_rooms();
             }
@@ -524,6 +545,9 @@ impl Machine {
 
     /// Read the server's clock when it is due: a burst at first, then now and then.
     fn keep_time(&mut self, now_ms: i64) {
+        if self.away {
+            return;
+        }
         let Some((room, out)) = self.room_and_out().filter(|(room, _)| room.timing.is_none() && now_ms >= room.next_sync_ms) else { return };
         let id = out.send(Request::Time);
         room.timing = Some(id);
