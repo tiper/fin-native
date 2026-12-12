@@ -442,10 +442,10 @@ class HostToolTests(unittest.TestCase):
             self.assertIn(step, macos)
 
 
-def cache_steps(job):
-    """Every `actions/cache` step of a simulators.yml job: {"path": [...], "key": str}."""
+def cache_steps(job, workflow="simulators.yml"):
+    """Every `actions/cache` step of a workflow job: {"path": [...], "key": str}."""
     found = []
-    for step in re.split(r"(?m)^      - ", job_body("simulators.yml", job))[1:]:
+    for step in re.split(r"(?m)^      - ", job_body(workflow, job))[1:]:
         if "uses: actions/cache@" not in step:
             continue
         lines = step.splitlines()
@@ -461,10 +461,10 @@ def cache_steps(job):
     return found
 
 
-def cache_of(job, path):
+def cache_of(job, path, workflow="simulators.yml"):
     """The one cache step of `job` that stores `path`."""
-    hits = [c for c in cache_steps(job) if path in c["path"]]
-    assert len(hits) == 1, f"{job}: {len(hits)} cache steps store {path}"
+    hits = [c for c in cache_steps(job, workflow) if path in c["path"]]
+    assert len(hits) == 1, f"{workflow}:{job}: {len(hits)} cache steps store {path}"
     return hits[0]
 
 
@@ -600,6 +600,59 @@ class HostLibraryCaches(unittest.TestCase):
         self.assertIn("make check-ass", job_body("simulators.yml", "macos-host-tests"))
         self.assertIn("make sim-macos", job_body("simulators.yml", "macos"))
         self.assertIn("make sim-linux", job_body("simulators.yml", "linux"))
+
+
+class ArmLibraryCaches(unittest.TestCase):
+    """The ARM cross-build jobs share one FFmpeg work-tree cache and one libass static-stack cache.
+
+    `ci.yml` (`cross-build`), `build-package.yml` (`build`, when `caches: true`), and
+    `tizen-package.yml` (`package`, `armv7`) all invoke `ci/build-libass.py` for ARMv7; `ci.yml`
+    and `build-package.yml` also invoke `ci/build-ffmpeg.sh`. Keeping their cache paths and keys
+    identical lets `tizen-package.yml` and any `build-package.yml` caller opting into `caches: true`
+    reuse the warm entries populated by `ci.yml`, and ensures `build-package.yml` does not revert
+    to caching `vendor/ffmpeg-prefix` (which mtime-invalidates on every fresh checkout).
+    """
+
+    FFMPEG_JOBS = (("ci.yml", "cross-build"), ("build-package.yml", "build"))
+    LIBASS_JOBS = (("ci.yml", "cross-build"), ("build-package.yml", "build"), ("tizen-package.yml", "package"))
+    FFMPEG_WORK = "~/.cache/plxnative/ffmpeg"
+    LIBASS_PREFIX = "vendor/libass-prefix"
+    NDK_ACTION = ".github/actions/webos-ndk/action.yml"
+
+    def test_no_arm_cache_stores_an_ffmpeg_prefix_make_would_judge_by_mtime(self):
+        for wf, job in self.FFMPEG_JOBS:
+            for cache in cache_steps(job, wf):
+                for path in cache["path"]:
+                    self.assertNotIn("ffmpeg-prefix", path, f"{wf}:{job}")
+                    self.assertNotIn("ffmpeg-build", path, f"{wf}:{job}")
+
+    def test_arm_ffmpeg_caches_cover_every_input_with_distinct_release_key(self):
+        sh = (ROOT / "ci/build-ffmpeg.sh").read_text()
+        inherited = set(re.findall(r'"\$ROOT/(ci/[\w.-]+)"', re.search(r"INHERITED=.*", sh).group(0)))
+        expected = {"ci/build-ffmpeg.sh", "ci/deps.py", "ci/dependencies.json",
+                    "ci/stage-link-evidence.py", self.NDK_ACTION, *inherited}
+        keys = {}
+        for wf, job in self.FFMPEG_JOBS:
+            key = cache_of(job, self.FFMPEG_WORK, wf)["key"]
+            self.assertEqual(hashed(key), expected, f"{wf}:{job}")
+            self.assertIn("runner.os", key, f"{wf}:{job}")
+            self.assertIn("runner.arch", key, f"{wf}:{job}")
+            keys[wf] = key
+        # ci.yml builds dev FFmpeg (no RELEASE=1) while build-package.yml sets RELEASE=1, which
+        # changes ci/build-ffmpeg.sh's configure flags and $KEY; sharing one key would collide.
+        self.assertNotEqual(keys["ci.yml"], keys["build-package.yml"],
+                            "dev and RELEASE=1 FFmpeg caches must not share one key")
+
+    def test_arm_libass_caches_share_one_key_covering_every_input(self):
+        expected = set(makefile_list("LIBASS_INPUTS")) | {self.NDK_ACTION}
+        keys = set()
+        for wf, job in self.LIBASS_JOBS:
+            key = cache_of(job, self.LIBASS_PREFIX, wf)["key"]
+            self.assertEqual(hashed(key), expected, f"{wf}:{job}")
+            self.assertIn("runner.os", key, f"{wf}:{job}")
+            self.assertIn("runner.arch", key, f"{wf}:{job}")
+            keys.add(key)
+        self.assertEqual(len(keys), 1, "ARM libass jobs must share one cache entry")
 
 
 class DependabotNotices(unittest.TestCase):

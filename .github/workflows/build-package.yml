@@ -78,11 +78,10 @@ on:
         default: true
       caches:
         description: >
-          Enable the Rust incremental cache, the vendored-FFmpeg cache and the pinned-downloads
+          Enable the Rust incremental cache, the vendored-FFmpeg and libass caches, and the pinned-downloads
           cache (vendor/downloads: the FFmpeg, Sentry Native, libass and nanosvg archives). Release deliberately
-          builds uncached (a release must be reproducible from a clean checkout); nightly also
-          builds uncached today (it runs once a day, so the turnaround benefit is smaller). The
-          flag stays for a caller that wants the trade.
+          builds uncached (a release must be reproducible from a clean checkout); nightly and RC also
+          build uncached today. The flag stays for a caller that wants the trade.
         type: boolean
         default: false
       fwcompat:
@@ -206,12 +205,24 @@ jobs:
         uses: ./.github/actions/webos-ndk
 
       - if: inputs.caches
+        name: Cache the bundled FFmpeg
+        # Same work-tree cache layout as ci.yml's cross-build job, with a distinct `ffmpeg-release-`
+        # key because this job sets `RELEASE=1` (which changes `ci/build-ffmpeg.sh`'s configure
+        # flags and `$KEY` — sharing ci.yml's dev key would hit a dev tree and miss `$KEY`).
+        # Nightly, RC and release deliberately pass `caches: false` for reproducibility.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            vendor/ffmpeg-prefix
-            vendor/ffmpeg-build
-          key: ffmpeg-${{ runner.arch }}-${{ hashFiles('ci/build-ffmpeg.sh', 'ci/deps.py', 'ci/dependencies.json') }}
+          path: ~/.cache/plxnative/ffmpeg
+          key: ffmpeg-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-ffmpeg.sh', 'ci/deps.py', 'ci/dependencies.json', 'ci/arm-cc.py', 'ci/check-link-evidence.py', 'ci/stage-link-evidence.py', '.github/actions/webos-ndk/action.yml') }}
+
+      - if: inputs.caches
+        name: Cache the bundled libass stack
+        # Same content-stamped static stack cache and key as ci.yml's cross-build job, for
+        # callers that opt into `caches: true`.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/libass-prefix
+          key: arm-libass-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-libass.sh', 'ci/build-libass.py', 'ci/dependencies.json', 'ci/deps.py', 'ci/arm-cc.py', 'ci/check-link-evidence.py', 'ci/stage-link-evidence.py', 'ci/patches/libass-0001-grow-font-faces.patch', '.github/actions/webos-ndk/action.yml', 'src/ass.c', 'src/ass_text.c', 'src/ass_fonts.c', 'src/ass_internal.h', 'src/ass_composite.h', 'include/ass.h') }}
 
       - name: Build + package
         # No src/config.local.h exists in a clean checkout, so src/app.h's __has_include falls back

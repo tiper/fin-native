@@ -579,6 +579,16 @@ jobs:
           path: ~/.cache/plxnative/ffmpeg
           key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-ffmpeg.sh', 'ci/deps.py', 'ci/dependencies.json', 'ci/arm-cc.py', 'ci/check-link-evidence.py', 'ci/stage-link-evidence.py', '.github/actions/webos-ndk/action.yml') }}
 
+      - name: Cache the bundled libass stack
+        # `ci/build-libass.py` stamps `vendor/libass-prefix/.dependencies-key` with a content hash
+        # of the pinned stack, patches, NDK compiler/linker/sysroot, and scripts. A hit skips the
+        # FreeType/FriBidi/HarfBuzz/libunibreak/libass CMake+Autotools build (~2.5 min of 4-core
+        # contention during the Rust cross-build) and only relinks the small `src/ass*.c` facade.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/libass-prefix
+          key: arm-libass-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-libass.sh', 'ci/build-libass.py', 'ci/dependencies.json', 'ci/deps.py', 'ci/arm-cc.py', 'ci/check-link-evidence.py', 'ci/stage-link-evidence.py', 'ci/patches/libass-0001-grow-font-faces.patch', '.github/actions/webos-ndk/action.yml', 'src/ass.c', 'src/ass_text.c', 'src/ass_fonts.c', 'src/ass_internal.h', 'src/ass_composite.h', 'include/ass.h') }}
+
       - name: Build
         run: make WEBOS_SDK='${{ steps.ndk.outputs.sdk-dir }}' -j"$(nproc)"
 
