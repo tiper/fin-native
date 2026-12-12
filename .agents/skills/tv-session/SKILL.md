@@ -64,7 +64,11 @@ arms `plxnative-plextv`, opens the reverse ssh tunnel that makes that loopback a
 set, and the mock's server arrives OWNED through the app's normal sign-in, so server-updates
 (owned-only) can be checked without a real account. `down` closes the tunnel (`.tv-plextv.pid`).
 The stored session it leaves on the install is mock-only; clear `state/` under the debug runtime
-root when done.
+root when done. Before sending any key against a mock, verify both `pms: server 0
+version=1.41.0.0000-synthetic` and explicit mock sign-in (`token: using … (test identity)` or
+`login: server installed`) in the log — a mock `plex.tv` stand-in alone does not prove PMS is
+mocked (`--guest --mock` registers its server undescribed with `owned` false, whereas
+`--mock-plextv` signs in as `login: server installed`).
 
 **Watchlist writes.** The same `--mock-plextv` boot arms `plxnative-discover`, so a Watchlist
 add/remove on the set goes to the mock, and so do a person page's biography and filmography reads
@@ -318,7 +322,9 @@ refused as `unloaded` (`a11y: refused press <id> unloaded`), and you press again
 real account the `ratingKey` you name must be one you read from the log (the boot rule: never `ok` a title you have not read). `state` is the
 structured readback: it sends a random nonce and reads `plxnative-a11y.json` until the nonce comes
 back, so a stale file never passes for the answer. Walks stay for tests whose subject is travel
-(fps walks, focus fingerprints, `hold`, timed keys). These need a debug (`devtriggers`) build;
+(fps walks, focus fingerprints, `hold`, timed keys). Always run `state` first because dot-paths
+(e.g., `nav.tab.6`) are non-guessable, and confirm `"route":...` in `state` before the next step.
+These need a debug (`devtriggers`) build;
 a release build answers none of them.
 
 **Some exceptions are deliberate and read LIVE**: `plxnative-failtest` (so a read-out variant
@@ -491,6 +497,15 @@ the TV is signed in as whatever the automation chose.
   letting ssh return kills the subscriber: the old instance keeps running, so every check
   downstream passes while you are testing yesterday's build. The driver holds the session
   and then asserts the **pid changed**.
+- **`make deploy` leaves a backgrounded app running on `(deleted)`.** If the app was backgrounded,
+  `make deploy` replaces the binary on disk while the old PID stays alive on `.../plxnative (deleted)`,
+  so a manual tile launch runs the old build. Verify with `fuser $(make -s print-appdir FLAVOR=…)/plxnative`
+  and `ls -l /proc/<pid>/exe`, and kill `(deleted)` PIDs when idle.
+- **Stored-session (`--no-token`) and idle checks.** Always pass `--server <slot>` on direct item
+  boots under `--no-token`, verify install/profile settings with a zero-key boot first, and never
+  press setting-changing keys without explicit owner approval. Before driving, check `fg`:
+  `com.webos.app.livetv` is the idle fallback, while another foreground app or unexpected/unmuted
+  volume means stop and ask unless already directed.
 - **Do not run the harness and a live session at once — two installs are not two
   televisions.** `tests/run.py` glob-clears triggers and kills the app per case; a
   concurrent session produces bogus failures that look like real regressions. The flavour

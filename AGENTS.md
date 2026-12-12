@@ -16,13 +16,13 @@ the macOS simulator are valuable, but they cannot prove every device behavior.
 - `docs/agent-reference.md` is the detailed architecture, build, portability, and verification
   reference. Read the relevant section before changing a subsystem; do not load the whole file
   when a narrower section is enough.
-- Before playback work, read `rust-modules/media/src/player/CLAUDE.md`.
-- Before Plex data-layer work, read `rust-modules/plex/src/plex/CLAUDE.md` and `docs/pms-api.md`.
+- Before playback work, read `rust-modules/media/src/player/AGENTS.md`.
+- Before Plex data-layer work, read `rust-modules/plex/src/plex/AGENTS.md` and `docs/pms-api.md`.
 - Before adding or changing a `data/` store, read `rust-modules/data/src/AGENTS.md` (the store, runner and
   Bridge split, and the Sans-IO recipe for it).
-- Before UI work, read `rust-modules/ui/src/CLAUDE.md` and use the shared theme, layout, and widget
+- Before UI work, read `rust-modules/ui/src/AGENTS.md` and use the shared theme, layout, and widget
   systems instead of adding screen-local visual primitives. Before touching a screen, also read
-  `rust-modules/screens/src/CLAUDE.md`; the restructure's design record is
+  `rust-modules/screens/src/AGENTS.md`; the restructure's design record is
   `docs/ui-restructure-spec-v4.md`, which `rust-modules/ui/src/lib.rs` cites by section number.
 - Repository skills live in `.agents/skills/`. Use the matching skill whenever its description
   fits the task; the TV, simulator, FFI, release, and verification workflows have non-obvious
@@ -38,7 +38,8 @@ the macOS simulator are valuable, but they cannot prove every device behavior.
   never in a screen. PR #843's library redesign routed the Up key by hand, so Up from the
   Recommended page's breadcrumb could not reach the top navigation, and its new header pills had
   no transitions, while the shared `FocusEngine` and the nav pill's animated `TabStrip` already
-  existed. `rust-modules/ui/src/CLAUDE.md` (rule 4) names the ready-made ones for UI work.
+  existed. `rust-modules/ui/src/AGENTS.md` (rule 4) names the ready-made ones for UI work.
+  Fix reported bugs in the shared mechanism and migrate every consumer, not only one call site.
 - **Trunk-based development, and `main` takes SQUASH merges only.** Work happens on short-lived
   branches or worktrees cut from `main`. Commit as often as is useful on a branch — there is no
   limit on how many commits a branch carries and no need to tidy them. When the work is verified it
@@ -77,6 +78,8 @@ the macOS simulator are valuable, but they cannot prove every device behavior.
   Before writing or changing a machine's code (a store, a screen, the session owner, the player
   lifecycle or a route planner), read `docs/sans-io-guide.md`: it says what counts as IO and how each
   move is done. A ledger line is never the fix; if a step seems to need IO, stop and say why.
+  Route cross-cutting state changes as typed events on the owning machine, and model multi-flag/`Option`
+  flows as `ci/machines.ini` machines with data in state variants.
 - **Landing a PR, and re-basing a stacked one after the PR below it squashes, go through
   `tools/pr-land.py`** (gate, wait, merge, restack; the `land-pr` skill has the commands, exit codes,
   the four-merge restack and the head-oid race). It grants no merge authority: an owner's
@@ -84,6 +87,7 @@ the macOS simulator are valuable, but they cannot prove every device behavior.
   write to `.../pulls/N/merge` and a GraphQL `mergePullRequest` written on the command line or in a
   heredoc (not one read from a query file); the owner's own manual merge takes the
   `PLX_MERGE_BYPASS=1` prefix.
+- Link existing issues in PR bodies with `Closes #N`/`Fixes #N` (never bare `Refs #N` or dummy issues).
 - Preserve unrelated user changes and generated artifacts. Never clean or reset a dirty tree to
   make a task easier.
 - This repository is public. Never publish values from gitignored private files such as `.tv-host`,
@@ -122,7 +126,16 @@ the macOS simulator are valuable, but they cannot prove every device behavior.
   long time before it starts building.
 - Two `make check` traps: `ci/check-deps.sh`'s libm lint reads any `.log(` call as `f64::ln`, so
   don't name a method `log`; every new `MAX_*` / `*_MAX_*` constant needs a classification in
-  `ci/list-caps.ini`.
+  `ci/list-caps.ini`. Never cap user-reachable content (episodes, shelves, tabs, history); bound
+  memory/per-frame work via windowing or paging.
+- **Certificate-pinned files (`ci/proofs/*.json`):** make no byte change (even comments) to
+  `*/Cargo.toml`, `Cargo.lock`, `.cargo/*`, or pinned sources (e.g. `*/src/lib.rs`,
+  `storage/src/main.rs`, `os/src/i18n/mod.rs`, `os/build.rs`, `machine/src/machine.rs`; JSON keys
+  are relative to `rust-modules/`) without re-sealing; run
+  `python3 ci/test_readonly_generated.py && python3 ci/test_readonly_dependencies.py`.
+- **V13 replay anchors:** when an intended UI change or `SCREEN_SHAPES_PIN` move causes the two live
+  anchors (`v13-owned-input-content`, `13-by-id-filmography`) to diverge/refuse, re-record them
+  in the same PR with attribution and run `make check-replay` (pre-V13 fixtures stay untouched).
 - While iterating on one crate, `make test-crate C=plx_ui [T=filter] [DEPS=1]` builds and runs only
   that crate's lib tests in `make test-fast`'s incremental tree. It is a loop, not a gate.
 - `make test-crate` does NOT enable `sim`: tests under `#[cfg(all(test, feature = "sim"))]`
@@ -235,7 +248,7 @@ the macOS simulator are valuable, but they cannot prove every device behavior.
   Play/Resume row, so hold-then-OK plays too. That press is how two separate sessions started
   real playback on the owner's account. Seeding, scrobbling, unscrobbling, marking watched and
   "Remove from Deck" are all writes to a household's actual viewing record — the managed and Guest profiles
-  are real users too. When screenshot or demo work needs particular content, mock the server.
+  are real users too. For tests, fps scenes, screenshots, or demos, prefer `tests/mock_pms.py` over a real server.
   So is the plex.tv Watchlist: a debug build refuses every add/remove unless the mock's discover
   stand-in is armed or `plxnative-watchlist-live` exists in the install's runtime root. **Never
   create that file unless the owner asks for it in that same session** — with it, a debug build

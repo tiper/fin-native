@@ -33,6 +33,8 @@ starts.
 ```bash
 tools/tv-lock.sh status                             # who has it, and is anybody on it unlocked
 make                                               # build FIRST — never under the lease
+# Preflight host-side inputs BEFORE acquiring: src/config.local.h, tests/manifest.local.json,
+# scene `mock` block, `--filter` target, and `ARM_PROFILE` (inspect guarded scripts via `grep`).
 tools/tv-lock.sh acquire --ttl 30 --why "verify HUD change"  # take it (add --wait 540 to queue)
   … ONE run: make deploy, tools/tv-session.sh up, keys, shots / ./tests/run.py --filter … …
 tools/tv-session.sh down                            # hand the APP back (interactive boot)

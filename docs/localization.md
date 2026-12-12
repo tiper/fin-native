@@ -52,7 +52,7 @@ message with the ones its grammar wants (the Library rail's decade is "2020s" in
 `plurals` entry in `locales/languages.json` declares, no more: Belarusian, Russian and Polish `one`, `few`, `many`, and
 `other`; Spanish, Catalan, French, Italian and Portuguese `one`, `many`, and `other`; English, German, Hungarian, Dutch and Albanian `one` and `other`; Croatian `one`, `few`, and `other`.
 
-Use readable, natural wording. Belarusian switch labels use `Укл.` and `Выкл.`, Russian `Вкл.` and `Выкл.`. Preserve the meaning of consent and privacy disclosures exactly.
+Use readable, natural wording. Belarusian switch labels use `Укл.` and `Выкл.`, Russian `Вкл.` and `Выкл.`. For Belarusian (`locales/be/`), match established catalogue terms first and verify new or uncertain words against `https://verbum.by/` and `https://www.skarnik.by/` rather than guessing. Preserve the meaning of consent and privacy disclosures exactly.
 Third-party license texts stay verbatim. Screenshots of the affected screen help reviewers assess
 context and wrapping; do not include tokens, private server addresses or personal media data.
 
