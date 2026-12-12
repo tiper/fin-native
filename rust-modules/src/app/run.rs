@@ -4098,7 +4098,8 @@ pub(crate) unsafe fn draw(app: &mut App, fr: &mut Frame) -> (i32, i32, i32, i32)
                         // Skipped rather than drawn while one of the player's own panels is
                         // up — `More` carries this very panel's own toggle, and the panel's
                         // content routinely spans wide enough to reach any of their bottom-right
-                        // rects. See `bridge::player_diagnostics_visible` (issue #163).
+                        // rects — or any surface stands over the player (the Subtitle style
+                        // page). See `bridge::player_diagnostics_visible` (issue #163).
                         if super::bridge::player_diagnostics_visible(pages) {
                             diagnostics.draw();
                         }
@@ -7629,7 +7630,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             (plx_media::route::subtitle_size(), plx_media::route::subtitle_position(), plx_media::player::subtitle_tone());
         plx_media::player::swap_state_for_test(&mut app.player.session, plx_media::player::PlaybackState::Buffering);
         plx_media::route::restore_subtitle_size(SubtitleSize::Large);
-        plx_media::route::restore_subtitle_position(SubtitlePosition::High);
+        plx_media::route::restore_subtitle_position(SubtitlePosition::HIGH);
         plx_media::player::restore_subtitle_tone(SubtitleTone::Charcoal);
         let (tx, shared) = (&plx_media::player::TX, &plx_media::player::SHARED);
         let before = (tx.scrub_ns.load(Relaxed), shared.desired_sub_idx.load(Relaxed));
@@ -7675,7 +7676,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(model.sub_sel, 3, "desired_sub_idx()");
         assert_eq!(model.bitmap_key, None, "no image cue is stored, so none is active");
         assert_eq!(model.sub_size, SubtitleSize::Large, "subtitle_size()");
-        assert_eq!(model.sub_position, SubtitlePosition::High, "subtitle_position()");
+        assert_eq!(model.sub_position, SubtitlePosition::HIGH, "subtitle_position()");
         assert_eq!(model.sub_tone, SubtitleTone::Charcoal, "subtitle_tone()");
         assert!((model.bitmap_by_key)(1).is_none(), "the lookup is the media function, over an empty store");
     }

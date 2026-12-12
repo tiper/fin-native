@@ -682,7 +682,8 @@ full-screen sheet. All three are modal while open: they take every key, and BACK
   statistics, plus **Send diagnostics** when that row is enabled. LEFT/RIGHT are deliberately
   swallowed here: it is one column.
 
-The player's Subtitles menu has a **Style** page (size, position and color; `docs/player-submenus.md`):
+The player's Subtitles menu has a **Style** page (size, position, color and font, and a Style editor row
+that opens Settings' Subtitle style page; `docs/player-submenus.md`):
 a color the active subtitle cannot take (a picture subtitle, or a styled script with no white text) is
 shown dimmed with its reason, never as a checked choice that does nothing. Those are the app's own
 settings: its client-rendered subtitles do not read the television's own subtitle settings — stated

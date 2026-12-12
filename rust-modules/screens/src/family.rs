@@ -74,6 +74,10 @@ pub enum SettingsPage {
     HudDetail(plx_data::hudpacks::Sha),
     HudAbout(plx_data::hudpacks::Sha),
     HudPreview(plx_data::hudpacks::Sha),
+    /// Settings > Audio & Subtitles > Subtitle style (and the player's Subtitles > Style): the one
+    /// full-screen page where every caption look is set, over sample pictures of several aspect ratios
+    /// (`preferences::subtitle_style`).
+    SubtitleStyle,
     WatchParty,
     WatchPartyJoin,
 }
@@ -83,35 +87,35 @@ pub enum SettingsPage {
 /// the NAME of the field lives here because the parent pushes it through this vocabulary rather
 /// than through the module that implements it (the module doc's rule).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// The discriminants are explicit because the replay canon writes them (`SettingsPage::Picker`'s
+/// `*kind as u8`): 2, 3 and 4 were the retired Subtitle size, position and color pickers (all three
+/// are set on [`SettingsPage::SubtitleStyle`] now), and removing them renumbers nothing else.
 pub enum PickerKind {
-    Quality,
+    Quality = 0,
     DirectPlay,
-    AudioConversion,
-    SubtitleSize,
-    SubtitlePosition,
-    /// The caption colour (`SubtitleTone`): white, yellow or a gray. Next to Size and Position.
-    SubtitleColor,
-    HdrOverlay,
-    NextEpisode,
-    SkipInterval,
-    DeckPress,
-    AudioLanguage,
-    SubtitleMode,
-    SubtitleLanguage,
-    ForcedSubtitles,
+    /// FinNative's Convert audio picker: a number of its own, clear of upstream's.
+    AudioConversion = 200,
+    HdrOverlay = 5,
+    NextEpisode = 6,
+    SkipInterval = 7,
+    DeckPress = 8,
+    AudioLanguage = 9,
+    SubtitleMode = 10,
+    SubtitleLanguage = 11,
+    ForcedSubtitles = 12,
     /// Settings > System > Interface resolution (install-wide; pushed from the Settings root).
-    UiResolution,
-    DetailAutoplay,
+    UiResolution = 13,
+    DetailAutoplay = 14,
     /// Optional immediate D-pad jumps.
-    InstantDpadSeeking,
+    InstantDpadSeeking = 15,
     /// The viewer's opt-in to the URI engine (Standard / Experimental).
-    UriEngine,
+    UriEngine = 16,
     /// Manual Dolby Vision override (Auto / Off).
-    DolbyVision,
-    IntroSkip,
-    CreditsSkip,
+    DolbyVision = 17,
+    IntroSkip = 18,
+    CreditsSkip = 19,
     /// Whether Plex Companion remote-control listeners and remote commands are enabled.
-    RemoteControl,
+    RemoteControl = 20,
 }
 
 impl SettingsPage {
@@ -126,9 +130,10 @@ impl SettingsPage {
     /// (`Header`/`BandPart`) or the list (`TablePart`, `DocumentPart`) of a `TableScreen` /
     /// `DocumentScreen`, or is painted through `DrawFrame::narrative_painter` / `list_painter`
     /// itself, because a page that paints anything else with `f.painter` would not travel with the
-    /// push. Every Settings page does except two: the Player HUD's full-screen preview
-    /// ([`SettingsPage::HudPreview`]) is no two-column page (its scene fills the screen and its own
-    /// controls are drawn over it), and the first-run consent stage is not a Settings page at all
+    /// push. Every Settings page does except three: the Player HUD's full-screen preview
+    /// ([`SettingsPage::HudPreview`]) and the Subtitle style page ([`SettingsPage::SubtitleStyle`]) are
+    /// no two-column pages (their scene fills the screen and their own controls are drawn over it), and
+    /// the first-run consent stage is not a Settings page at all
     /// (its own family never pushes a [`PushFrame`](plx_ui::route_screen::PushFrame)).
     pub fn holds_narrative(self) -> bool {
         // exhaustive on purpose: a new page must choose
@@ -156,7 +161,7 @@ impl SettingsPage {
             | SettingsPage::HudAbout(_)
             | SettingsPage::WatchParty
             | SettingsPage::WatchPartyJoin => true,
-            SettingsPage::HudPreview(_) | SettingsPage::ConsentStage(_) => false,
+            SettingsPage::HudPreview(_) | SettingsPage::SubtitleStyle | SettingsPage::ConsentStage(_) => false,
         }
     }
 
@@ -165,13 +170,15 @@ impl SettingsPage {
     /// `under-posters-movie` / `-show` details picker), the stack an interactive visit
     /// builds. `RouteSurface::new` issues one request per page and the inner stack keeps only the newest request, so
     /// what stands is the LAST page alone and BACK from it dismisses the surface instead of popping to its parent
-    /// (seen for the Player HUD page and two pickers). Every other page is booted as the surface's root.
+    /// (seen for the Player HUD page and two pickers). The Subtitle style page stands alone the same way, which the
+    /// player's Style relies on: its BACK returns to the player. Every other page is booted as the surface's root.
     pub fn boot_trail(self) -> Vec<SettingsPage> {
         match self {
             SettingsPage::Picker(kind) if kind.parent() == SettingsPage::Root => vec![SettingsPage::Root, self],
             SettingsPage::Picker(kind) => vec![SettingsPage::Root, kind.parent(), self],
             SettingsPage::PlayerHud => vec![SettingsPage::Root, SettingsPage::Playback, self],
             SettingsPage::UnderPostersDetails(_) => vec![SettingsPage::Root, SettingsPage::UnderPosters, self],
+            SettingsPage::SubtitleStyle => vec![SettingsPage::Root, SettingsPage::AudioSubtitles, self],
             SettingsPage::WatchPartyJoin => vec![SettingsPage::WatchParty, self],
             page => vec![page],
         }
@@ -184,7 +191,7 @@ impl PickerKind {
         match self {
             PickerKind::AudioConversion => SettingsPage::Playback, // FinNative
             PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
-            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::SubtitleColor => SettingsPage::AudioSubtitles,
+            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles => SettingsPage::AudioSubtitles,
             PickerKind::UiResolution | PickerKind::DetailAutoplay => SettingsPage::Root,
         }
     }
@@ -218,6 +225,7 @@ impl ScreenArg for SettingsPage {
             SettingsPage::HudDetail(..) => 118,
             SettingsPage::HudAbout(..) => 119,
             SettingsPage::HudPreview(..) => 120,
+            SettingsPage::SubtitleStyle => 125,
             SettingsPage::Diagnostics => 121,
             SettingsPage::WatchParty => 123,
             SettingsPage::WatchPartyJoin => 124,
@@ -267,6 +275,7 @@ impl LogicalState for SettingsPage {
             | SettingsPage::PlayerHud
             | SettingsPage::HudGallery
             | SettingsPage::Diagnostics
+            | SettingsPage::SubtitleStyle
             | SettingsPage::WatchParty
             | SettingsPage::WatchPartyJoin
             | SettingsPage::About => 0,
@@ -300,6 +309,7 @@ impl LogicalState for SettingsPage {
             SettingsPage::HudDetail(..) => "hud-detail",
             SettingsPage::HudAbout(..) => "hud-about",
             SettingsPage::HudPreview(..) => "hud-preview",
+            SettingsPage::SubtitleStyle => "subtitle-style",
             SettingsPage::Diagnostics => "diagnostics",
             SettingsPage::WatchParty => "watch-party",
             SettingsPage::WatchPartyJoin => "watch-party-join",
@@ -498,6 +508,9 @@ mod tests {
             SettingsPage::HudDetail(plx_data::hudpacks::Sha::of(b"test")),
             SettingsPage::HudAbout(plx_data::hudpacks::Sha::of(b"test")),
             SettingsPage::HudPreview(plx_data::hudpacks::Sha::of(b"test")),
+            SettingsPage::SubtitleStyle,
+            SettingsPage::WatchParty,
+            SettingsPage::WatchPartyJoin,
         ];
         let mut ids: Vec<u32> = pages.iter().map(|p| plx_ui::screen::ScreenArg::id(p).0).collect();
         ids.sort_unstable();

@@ -20,7 +20,7 @@
 //! operation-count test in `form_tests.rs` pins the bound.
 //!
 //! Three more things a declared row carries for pages that drill in: a [`RowKind::Nav`] row gets the drill-in chevron when it is
-//! built; a [`RowKind::Choice`] row declared with [`FormSection::choice`] derives its checkmark from
+//! built (and a [`RowKind::Stepper`] its two stepper chevrons); a [`RowKind::Choice`] row declared with [`FormSection::choice`] derives its checkmark from
 //! a current-value predicate instead of a hand-set flag; and an item can be
 //! [`FormSection::disabled`] — the shared DISABLED state ([`Row::disabled`]: soft, a ghost focus pill), still focusable (the viewer can land on it and read why),
 //! and never activated by [`FormTable::activate`], so OK and RIGHT cannot act on it and no caller
@@ -77,6 +77,11 @@ pub enum RowKind<Dest> {
     Toggle,
     Choice,
     Button,
+    /// **A stepper**: LEFT and RIGHT step the row's value one way or the other, pressed or held
+    /// (`ui::menu` answers them with `Out::Stepped`), and OK is the page's own ([`Activation::Action`]).
+    /// The row wears the stepper's chevrons ([`crate::table::Steps`]); a row declared without them is
+    /// given both, as a Nav row is given its chevron.
+    Stepper,
 }
 
 /// What [`FormTable::activate`] asks the caller to do.
@@ -164,8 +169,9 @@ impl<Id, A, Dest> FormSection<Id, A, Dest> {
     ) -> Self {
         // a drill-in row always reads as one: the chevron comes from the kind, never a second call
         // (an explicit trailing icon the caller chose stays)
-        let row = match (&kind, row.ticon) {
-            (RowKind::Nav(_), None) => row.chevron(true),
+        let row = match (&kind, row.ticon, row.stepper) {
+            (RowKind::Nav(_), None, _) => row.chevron(true),
+            (RowKind::Stepper, _, None) => row.stepper(crate::table::Steps::BOTH),
             _ => row,
         };
         self.push(Slot::Item(

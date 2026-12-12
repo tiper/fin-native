@@ -115,17 +115,90 @@ fn caption_geometry_for_block(
     block_h: f32,
 ) -> (f32, f32, f32) {
     let scale = size_scale(size);
-    let rise = if hud_up { HudBand::clear_rise(band.rise_for(position), band.rest_limit(position), block_h) } else { 0.0 };
-    let baseline = (if hud_up { band.ceil_y } else { SUB_BASE_Y }) - position_lift(position) - rise;
-    let floor = if hud_up { band.ceil_y } else { CAPTION_FLOOR_Y };
+    // With the HUD up a pick below Low lifts to the same limit Low does (`HudBand::rest_limit`).
+    let baseline = if hud_up {
+        let rest = band.rest_limit(position);
+        rest - HudBand::clear_rise(band.rise_for(position), rest, block_h)
+    } else {
+        SUB_BASE_Y - position_lift(position)
+    };
+    // ...and with the HUD down may reach under the screen margin, down to its own baseline
+    let floor = if hud_up { band.ceil_y } else { CAPTION_FLOOR_Y.max(baseline) };
     (scale, baseline, floor)
 }
 
+/// A sample plain-text caption as the player places one with the transport down: `text` (wrapped as a
+/// cue is) in the viewer's `size`, `tone` and `font`, the bottom of its last line box `position`'s gap
+/// above the bottom edge. Settings' subtitle style page draws it over its sample pictures through
+/// `p`, so it fades with the page. Unlike [`draw_subtitle_message`] it is never shrunk towards the
+/// screen's margin: a synthesized text track (libass) is not either, at any gap.
+///
+/// A face other than Inter is drawn through the text facade (`plx_gfx::caption_run`) from the very file
+/// the subtitles use, at the em that gives Inter Bold's cap height at this size (the libass style's own
+/// rule, `text_style::font_size_for`), on Inter's baseline. A face whose file is missing (LG Display off
+/// the television) draws Inter, as the subtitles then do, and so does a sample holding a letter the face
+/// does not map (`caption_run` reads its cmap), where libass would fall back to Inter for that letter. A recording
+/// walk (the Settings push's prewarm, `Screen::draw_warm`) submits nothing, so it does no face work: it records Inter's
+/// lines, the text it warms.
+pub fn draw_caption_sample(
+    p: Painter,
+    text: &str,
+    size: plx_plex::plex::session::SubtitleSize,
+    position: plx_plex::plex::session::SubtitlePosition,
+    tone: plx_plex::plex::session::SubtitleTone,
+    font: plx_plex::plex::session::SubtitleFont,
+    measure: &dyn Measure,
+) {
+    let scale = size_scale(size);
+    let lines = caption_wrap(text, scale, measure);
+    if lines.is_empty() {
+        return;
+    }
+    let baseline = SUB_BASE_Y - position_lift(position);
+    let lay = caption_layout(lines.len(), scale, baseline, SCR_H);
+    let ink = subtitle_ink_for(tone);
+    if let Some(path) = sample_face_file(font).filter(|_| !p.is_recording()) {
+        let face = plx_media::player::text_style::FontFace::of(font);
+        let px = (lay.face as f64 * plx_media::player::text_style::INTER_CAP_EM / face.cap_em).round() as i32;
+        let runs: Option<Vec<plx_gfx::caption_run::CaptionRun>> =
+            lines.iter().map(|line| plx_gfx::caption_run::caption_run(&path, px, line)).collect();
+        if let Some(runs) = runs {
+            let outline = theme::scrim_black(0.85);
+            for (i, run) in runs.iter().enumerate() {
+                let base = lay.line_top(i) + CAPTION_TEXT_INSET
+                    + (plx_media::player::text_style::INTER_BOLD_HHEA_ASCENT_EM * lay.face as f32).ceil();
+                let r = Rect::new(((SCR_W - run.w as f32) * 0.5).round(), base - run.ascent as f32, run.w as f32, run.h as f32);
+                // dark outline (4 offsets) then the caption in its tone, as the Inter draw does
+                for (dx, dy) in [(-2.0f32, 0.0f32), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0)] {
+                    p.tex_premultiplied(run.tex, Rect::new(r.x + dx, r.y + dy, r.w, r.h), outline);
+                }
+                p.tex_premultiplied(run.tex, r, ink);
+            }
+            return;
+        }
+    }
+    draw_caption_lines(p, &lines, &lay, ink);
+}
+
+/// The face file a subtitle font draws from, for the subtitle style preview; `None` for Inter, which the
+/// app's own text renderer draws.
+fn sample_face_file(font: plx_plex::plex::session::SubtitleFont) -> Option<std::path::PathBuf> {
+    use plx_media::player::text_style::{FaceFiles, FontFace};
+    match FontFace::of(font).files {
+        FaceFiles::Builtin => None,
+        FaceFiles::Bundled(files) => files.first().map(|file| plx_base::paths::in_app_dir(file)),
+        FaceFiles::System(path) => Some(std::path::PathBuf::from(path)),
+    }
+}
+
 fn draw_caption_block(lines: &[String], lay: &CaptionLayout, model: &HudModel) {
+    // white unless the viewer picked another tone (Settings, track menu)
+    draw_caption_lines(Painter::root(), lines, lay, subtitle_ink(model));
+}
+
+fn draw_caption_lines(p: Painter, lines: &[String], lay: &CaptionLayout, ink: [f32; 4]) {
     let cx = SCR_W * 0.5;
-    let ink = subtitle_ink(model); // white unless the viewer picked another tone (Settings, track menu)
     let outline = theme::scrim_black(0.85);
-    let p = Painter::root();
     for (i, ln) in lines.iter().enumerate() {
         let top = lay.line_top(i);
         if let Ok(cs) = CString::new(ln.as_str()) {
@@ -216,12 +289,17 @@ fn caption_layout(lines: usize, scale: f32, baseline: f32, floor: f32) -> Captio
 }
 
 /// **The highest `controls_top_y` a HUD may report**: the top at which a caption block of
-/// [`CAPTION_ANCHOR_LINES`] lines at the largest `SubtitleSize` and the highest `SubtitlePosition`
+/// [`CAPTION_ANCHOR_LINES`] lines at the largest NAMED `SubtitleSize` (Huge, 180 %) and the highest `SubtitlePosition`
 /// still fits between [`SAFE`]'s top and the baseline [`caption_geometry_for`] lifts it to. A band
 /// whose row top is above it would push that block off the safe area. Computed from the shared
 /// `size_scale`, `position_lift` and `caption_layout`, so it follows them, and rounded UP to a whole
 /// pixel so the bound is never optimistic. A plain fn on purpose: a lazy static would be a new
 /// global. Not a `MAX_*` constant, so `ci/list-caps.ini` has nothing to classify.
+///
+/// A size the style page sets above Huge (to `SubtitleSize::MAX_PX`, 72 px) is not what this bound
+/// promises: under a band at the bound such a block is held on the screen by the layout's own fit and
+/// the lift's clamp, not inside `SAFE` (`a_size_above_huge_stays_on_screen_at_the_bound`). Raising the
+/// bound to it would fail every HUD package whose control row sits between the two tops.
 pub fn min_controls_top_y() -> f32 {
     use plx_plex::plex::session::{SubtitlePosition, SubtitleSize};
     let scale = SubtitleSize::LADDER.iter().map(|&s| size_scale(s)).fold(0.0, f32::max);
@@ -316,7 +394,7 @@ fn hud_lift<I: Iterator<Item = Rect>>(rects: I, hud_up: bool, band: HudBand) -> 
 /// The rise of the limit an image caption stands under: the band's ceiling is the Low Position's, so it is
 /// Low's rise.
 fn image_rise(band: HudBand) -> f32 {
-    band.rise_for(plx_plex::plex::session::SubtitlePosition::Low)
+    band.rise_for(plx_plex::plex::session::SubtitlePosition::LOW)
 }
 
 /// Does this rect reach below the band's limit (its ceiling, less the section's rise)? Only such rects

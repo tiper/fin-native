@@ -266,5 +266,8 @@
   "widgets.live.next_at": "A continuació, a les {time}",
   "widgets.live.entry_none": "Cap canal {number}",
   "widgets.live.entry_more": "+{count} més · ▲ ▼ per desplaçar",
-  "widgets.live.playing": "Reproduint"
+  "widgets.live.playing": "Reproduint",
+  "widgets.tracks.style_font": "Tipus de lletra",
+  "widgets.tracks.style_font_fallback": "Sense lletres de {language}: es mostra en Noto",
+  "widgets.tracks.style_font_fallback_note": "Aquest tipus de lletra no té caràcters de {language}; es mostren en Noto."
 }

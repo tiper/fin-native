@@ -266,5 +266,8 @@
   "widgets.live.next_at": "Dopo, alle {time}",
   "widgets.live.entry_none": "Nessun canale {number}",
   "widgets.live.entry_more": "+{count} altri · ▲ ▼ per scorrere",
-  "widgets.live.playing": "In riproduzione"
+  "widgets.live.playing": "In riproduzione",
+  "widgets.tracks.style_font": "Carattere",
+  "widgets.tracks.style_font_fallback": "Nessuna lettera per {language}: mostrato in Noto",
+  "widgets.tracks.style_font_fallback_note": "Questo carattere non ha lettere per {language}: sono mostrate in Noto."
 }

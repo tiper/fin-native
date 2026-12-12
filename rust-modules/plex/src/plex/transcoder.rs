@@ -69,6 +69,10 @@ pub fn is_dp_subtitle(codec: &str) -> bool {
     DP_SUBTITLE_CODECS.split(',').any(|c| c == codec)
 }
 
+/// Tells PMS (whose built-in `Generic.xml` carries no `<Settings>`) that this client selects
+/// non-first audio and embedded subtitle streams natively during direct play (#1663).
+const DIRECT_PLAY_STREAM_SELECTION: &str = "add-settings(DirectPlayStreamSelection=true)";
+
 // ---- the relay policy: what the LINK to a server allows a plan to ask for -------------------
 
 /// What the connection tier a server is reached over lets a playback plan ask for. Both fields
@@ -362,6 +366,7 @@ fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, dts_f
     format!(
         "add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec={dp_video}\
          &audioCodec={dp_audio}&subtitleCodec={DP_SUBTITLE_CODECS})\
+         +{DIRECT_PLAY_STREAM_SELECTION}\
          +add-limitation(scope=videoCodec&scopeName=*&type=upperBound&name=video.width&value={w}&replace=true)\
          +add-limitation(scope=videoCodec&scopeName=*&type=upperBound&name=video.height&value={h}&replace=true)\
          +add-limitation(scope=videoCodec&scopeName=*&type=upperBound&name=video.bitDepth&value=10&replace=true)\
@@ -406,7 +411,9 @@ fn forced_direct_profile_for(caps: &plx_os::devcaps::Caps) -> String {
         .map(profile_codec_name)
         .collect::<Vec<_>>()
         .join(",");
-    finnative::widened(format!("add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec={video}&audioCodec={audio}&subtitleCodec={DP_SUBTITLE_CODECS})"))
+    finnative::widened(format!(
+        "add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec={video}&audioCodec={audio}&subtitleCodec={DP_SUBTITLE_CODECS})+{DIRECT_PLAY_STREAM_SELECTION}"
+    ))
 }
 
 /// The spelling PMS reads for an audio codec in a profile: the direct-play list, the transcode
@@ -606,8 +613,11 @@ impl Client {
     }
 
     /// Strict Original override: advertise the software feed formats without device limits.
-    /// No transcode target or direct-stream alternative is offered. The caller must still reject
-    /// any verdict other than directplay; a server refusal is not permission to transcode.
+    /// No transcode target or direct-stream alternative is offered. The caller must still never
+    /// transcode, admitting direct play only when `Part.decision == "directplay"` or when
+    /// `generalDecisionCode == 2000` with `directPlayDecisionCode == 1000` and
+    /// `transcodeDecisionCode == 4005` (no conversion profile); any other verdict or server refusal
+    /// must be rejected.
     pub fn mde_decision_forced(
         &self,
         rating_key: &str,
@@ -1874,6 +1884,7 @@ mod tests {
             super::profile_for(&Caps::assumed()),
             "add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec=h264,hevc\
              &audioCodec=aac,ac3,eac3&subtitleCodec=srt,subrip,ass,ssa,mov_text,movtext,webvtt,text,pgs,hdmv_pgs_subtitle,vobsub,dvd,dvd_subtitle,dvdsub,dvb_subtitle,dvbsub)\
+             +add-settings(DirectPlayStreamSelection=true)\
              +add-limitation(scope=videoCodec&scopeName=*&type=upperBound&name=video.width&value=3840&replace=true)\
              +add-limitation(scope=videoCodec&scopeName=*&type=upperBound&name=video.height&value=2176&replace=true)\
              +add-limitation(scope=videoCodec&scopeName=*&type=upperBound&name=video.bitDepth&value=10&replace=true)\
@@ -1994,7 +2005,7 @@ mod tests {
         assert_eq!(
             super::forced_direct_profile_for(&Caps::assumed()),
             format!(
-                "add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec=h264,hevc&audioCodec={}&subtitleCodec={})",
+                "add-direct-play-profile(type=videoProfile&container=mkv,mp4&videoCodec=h264,hevc&audioCodec={}&subtitleCodec={})+add-settings(DirectPlayStreamSelection=true)",
                 "aac,ac3,eac3",
                 super::DP_SUBTITLE_CODECS,
             )
@@ -2218,6 +2229,22 @@ mod tests {
             assert_eq!(with_none, bare);
             assert!(!with_none.contains("boostDialog"), "{with_none}");
             assert!(!with_none.contains("normalizeLoudness"), "{with_none}");
+        }
+    }
+
+    /// Both normal and forced profiles must advertise `DirectPlayStreamSelection=true` because
+    /// PMS's built-in `Generic` profile has no `<Settings>` and otherwise refuses Direct Play
+    /// on non-first audio or embedded subtitle streams (#1663).
+    #[test]
+    fn both_profiles_advertise_direct_play_stream_selection() {
+        let auto = super::profile_for(&Caps::assumed());
+        let forced = super::forced_direct_profile_for(&Caps::assumed());
+        let hls = super::profile_for_delivery(
+            &Caps::assumed(),
+            super::TranscodeDelivery::FixedHls { seconds_per_segment: 4 },
+        );
+        for p in [auto, forced, hls] {
+            assert!(p.contains("+add-settings(DirectPlayStreamSelection=true)"), "{p}");
         }
     }
 }

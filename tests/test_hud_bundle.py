@@ -92,5 +92,32 @@ class Corpus(unittest.TestCase):
             hud_bundle.prepare_authoring(Path(temporary),[],Path('/native'),{}, {'protocol':1})
 
 
+class RuntimeAssets(unittest.TestCase):
+    def test_pkg_runtime_assets_include_subtitle_font_and_scenes_but_not_webos_or_private_files(self):
+        for included in (
+            "pkg/appfont.ttf",
+            "pkg/subfont-arimo-bold.ttf",
+            "pkg/OFL.txt",
+            "pkg/OFL-subtitle-fonts.txt",
+            "pkg/subscene-day.jpg",
+            "pkg/subscene-night.jpg",
+            "pkg/subscene-dusk.jpg",
+            "pkg/le-roots.pem",
+            "pkg/fonts/subs/manifest.json",
+            "pkg/fonts/subs/NotoSansThai-Bold.ttf",
+        ):
+            self.assertTrue(hud_bundle.include_pkg_file(included), included)
+        for excluded in (
+            "pkg/appinfo.json",
+            "pkg/icon.png",
+            "pkg/splash.png",
+            "pkg/lab.json",
+            "pkg/auth.json",
+            "pkg/telemetry.local.json",
+            "README.md",
+        ):
+            self.assertFalse(hud_bundle.include_pkg_file(excluded), excluded)
+
+
 if __name__ == "__main__":
     unittest.main()

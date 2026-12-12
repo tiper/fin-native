@@ -18,7 +18,7 @@
       "limit": 95,
       "measured": 95,
       "measured_on": "2026-12-11",
-      "headroom": "0 (exact measured graph, including the reviewed STORE ZIP reader/writer and the verify-only ed25519-compact)"
+      "headroom": "0 (raised from 93 to 95 at the 2026-12-11 upstream merge: FinNative's WebP artwork decoding adds image-webp and quick-error)"
     },
     "packages_no_default_features": {
       "what": "The same count with the shipping feature set: the Makefile's `RELEASE=1` flags (--no-default-features plus the playback backends, asked of `make print-playback-config`), which is what every shipped binary is built with.",
@@ -27,7 +27,7 @@
       "limit": 95,
       "measured": 95,
       "measured_on": "2026-12-11",
-      "headroom": "0 (exact measured graph, including the reviewed STORE ZIP reader/writer and the verify-only ed25519-compact)"
+      "headroom": "0 (raised from 93 to 95 at the 2026-12-11 upstream merge: FinNative's WebP artwork decoding adds image-webp and quick-error)"
     },
     "duplicate_versions_default": {
       "what": "Crate names present in more than one version in the NORMAL-edge graph for the default feature set (the set `cargo tree -d --edges normal --target armv7-unknown-linux-gnueabi` prints).",

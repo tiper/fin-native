@@ -188,7 +188,7 @@ impl PickerScreen {
 
     fn run<H: PlaylistHost>(&mut self, out: Out<PickId>, fx: &mut Effects<'_, H>) {
         match out {
-            Out::Stay | Out::Moved | Out::Edge => {}
+            Out::Stay | Out::Moved | Out::Edge | Out::Stepped(..) => {}
             Out::Dismiss => self.dismiss(fx),
             Out::Picked(PickId::New) => {
                 self.dismiss(fx);
