@@ -1,3 +1,34 @@
 {
-  "watch_party.gone_body": "Пакой {code} завяршыўся, пакуль FinNative быў у фоне."
+  "watch_party.title": "SyncPlay",
+  "watch_party.gone_body": "Пакой {code} завяршыўся, пакуль FinNative быў у фоне.",
+  "watch_party.copy": "Стварыце групу для таго, што будзеце глядзець далей. Увайсці ў яе можа кожны, хто ўвайшоў на ваш сервер Jellyfin.",
+  "watch_party.fact_relay": "Сервер",
+  "watch_party.role_guest": "Удзельнік",
+  "watch_party.join_copy": "Выберыце групу на вашым серверы Jellyfin, каб глядзець разам з тымі, хто ў ёй.",
+  "watch_party.refused_not_found": "Гэтай групы больш няма на серверы. Магчыма, яна ўжо закрыта.",
+  "watch_party.refused_unreachable": "Сервер недаступны. Праверце падключэнне і паўтарыце спробу.",
+  "watch_party.room_copy_guest": "Усе ў групе выбіраюць, што глядзець, і кіруюць прайграваннем.",
+  "watch_party.jf.rooms_loading": "Пошук груп…",
+  "watch_party.jf.rooms_failed": "Не ўдалося загрузіць групы",
+  "watch_party.jf.rooms_empty": "На серверы пакуль няма груп",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Група",
+  "watch_party.here_nothing_guest": "Уключыце што-небудзь, і група будзе глядзець разам з вамі.",
+  "watch_party.room_section": "Група",
+  "watch_party.create": "Стварыць групу",
+  "watch_party.join": "Увайсці ў групу",
+  "watch_party.leave": "Пакінуць групу",
+  "watch_party.connecting": "Падключэнне да групы…",
+  "watch_party.refused_create": "Не ўдалося стварыць групу. Паўтарыце спробу.",
+  "watch_party.join_title": "Увайсці ў групу",
+  "watch_party.refused_join": "Не ўдалося ўвайсці ў групу. Паўтарыце спробу.",
+  "watch_party.here_watching": "Ідзе тут, разам з групай",
+  "watch_party.leave_sentence": "Вы выходзіце з групы. Для астатніх яна працягваецца.",
+  "watch_party.watch_sentence": "Адкрывае вашу копію там, дзе зараз група.",
+  "watch_party.people": {
+    "one": "{count} у групе",
+    "few": "{count} у групе",
+    "many": "{count} у групе",
+    "other": "{count} у групе"
+  }
 }

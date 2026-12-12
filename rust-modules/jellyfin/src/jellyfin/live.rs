@@ -20,6 +20,8 @@
 //!   adds nothing to the feed.
 //! * `Play`, `Playstate` and `GeneralCommand` are another client driving this one
 //!   ([`super::remote`]): they add nothing to the feed.
+//! * `SyncPlayCommand` and `SyncPlayGroupUpdate` are the Watch Party group this client is in
+//!   ([`super::syncplay`]), queued for the frame: they add nothing to the feed.
 //! * `ForceKeepAlive` sets how often this client says `KeepAlive`, which the server needs to keep
 //!   the connection; every message, the server's `KeepAlive` answers included, is a ping.
 //!
@@ -29,6 +31,7 @@
 
 use super::ids::normalize;
 use super::remote::{self, Command};
+use super::syncplay;
 use plx_net::net::connect_only::OpenError;
 use plx_net::ws::{self, Dial, End, Event, Fault, HandshakeFault, Outbox, Refusal};
 use plx_plex::plex::notify::{LibraryEntry, LibraryKind, LibraryState, Notification, NotifyEnd, PlaySession, PlayState};
@@ -80,11 +83,13 @@ pub struct Read {
     pub user_updated: bool,
     /// Another client's command to this one (`Play`, `Playstate`, `GeneralCommand`).
     pub command: Option<Command>,
+    /// The Watch Party group's command or news (`SyncPlayCommand`, `SyncPlayGroupUpdate`).
+    pub syncplay: Option<syncplay::Heard>,
 }
 
 impl Read {
     fn of(notification: Notification) -> Self {
-        Read { notification, keepalive: None, user_updated: false, command: None }
+        Read { notification, keepalive: None, user_updated: false, command: None, syncplay: None }
     }
 }
 
@@ -102,6 +107,7 @@ impl Messages {
         let changed: Vec<String> = match kind {
             "ForceKeepAlive" => {
                 let secs = data.as_u64().unwrap_or(60).max(10);
+                plx_base::eventlog::log(&format!("jellyfin: socket keep-alive every {} s", secs / 2));
                 return Read { keepalive: Some(Duration::from_secs(secs / 2)), ..ping };
             }
             "UserDataChanged" if mine("UserId") => data["UserDataList"]
@@ -121,6 +127,7 @@ impl Messages {
                 .unwrap_or_default(),
             "LibraryChanged" => return library(data),
             "Play" | "Playstate" | "GeneralCommand" => return Read { command: remote::read(kind, data), ..ping },
+            "SyncPlayCommand" | "SyncPlayGroupUpdate" => return Read { syncplay: syncplay::read(kind, data), ..ping },
             "UserUpdated" if mine("Id") => {
                 return Read { user_updated: true, ..ping };
             }
@@ -252,6 +259,9 @@ pub fn open(off: &plx_base::task::OffFrame, target: &Target, cancel: &AtomicBool
             if let Some(command) = read.command {
                 remote::act(command);
             }
+            if let Some(heard) = read.syncplay {
+                syncplay::hear(heard);
+            }
             if read.user_updated {
                 // The name and avatar, and the Home settings the next read of Home takes.
                 super::backend::refresh_signed_in_user();
@@ -265,7 +275,11 @@ pub fn open(off: &plx_base::task::OffFrame, target: &Target, cancel: &AtomicBool
 }
 
 fn keep_alive(outbox: &Outbox) -> bool {
-    outbox.text(r#"{"MessageType":"KeepAlive"}"#.to_owned())
+    let said = outbox.text(r#"{"MessageType":"KeepAlive"}"#.to_owned());
+    if !said {
+        plx_base::eventlog::log("jellyfin: socket keep-alive not sent: the connection is closed");
+    }
+    said
 }
 
 /// The transport's ending, as the feed names endings.
@@ -310,6 +324,15 @@ mod tests {
     }
 
     #[test]
+    fn a_watch_party_message_is_read_for_the_group_and_is_a_ping_to_the_feed() {
+        let mut m = Messages::new("u");
+        let r = m.read(r#"{"MessageType":"SyncPlayGroupUpdate","Data":{"GroupId":"g1","Type":"UserJoined","Data":"Ben"}}"#);
+        assert_eq!(r.notification, Notification::Ping);
+        assert_eq!(r.syncplay, Some(syncplay::Heard::Update(syncplay::Update::UserJoined("Ben".into()))));
+        assert_eq!(m.read(r#"{"MessageType":"UserDataChanged","Data":{}}"#).syncplay, None);
+    }
+
+    #[test]
     fn library_changes_report_the_items_added_and_removed() {
         let mut m = Messages::new("u");
         let r = m.read(r#"{"MessageType":"LibraryChanged","Data":{"ItemsAdded":["A1","a2"],"ItemsRemoved":["r1"],"ItemsUpdated":["x"]}}"#);
@@ -337,7 +360,7 @@ mod tests {
         assert!(r.user_updated && r.notification == Notification::Ping);
         assert!(!m.read(r#"{"MessageType":"UserUpdated","Data":{"Id":"other"}}"#).user_updated);
         for other in [r#"{"MessageType":"KeepAlive"}"#, r#"{"MessageType":"Play","Data":{}}"#, "not json"] {
-            assert_eq!(m.read(other), Read { notification: Notification::Ping, keepalive: None, user_updated: false, command: None });
+            assert_eq!(m.read(other), Read::of(Notification::Ping));
         }
         let r = m.read(r#"{"MessageType":"Playstate","Data":{"Command":"Pause"}}"#);
         assert_eq!((r.notification, r.command), (Notification::Ping, Some(Command::Key("pause".into()))));

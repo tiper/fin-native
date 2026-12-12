@@ -200,12 +200,13 @@ SUBJECT_BEARING = ("*.card.*", "detail.episodes.*", "detail.season.*", "filmogra
 # calls SUBJECT_BEARING the one list, read both: `subject_bearing` matches either.
 SUBJECT_BEARING_FINNATIVE = ("detail.hero.favorite", "detail.hero.unfavorite", "playlist_add.row.*",
                              "playlist_name.submit", "playlist_edit.row.*", "playlist_edit.remove",
-                             "playlist_edit.delete")
+                             "playlist_edit.delete", "watch-party-join.row.*")
 # FinNative's production `A11y::with_subject` call sites, beside upstream's table in tests/test_a11y_tool.py (which
 # adds these to its count): file -> (calls in it, what it presses). tests/test_finnative_a11y.py holds them.
 WITH_SUBJECT_SITES_FINNATIVE = {
     "screens/src/playlists/mod.rs": (1, "playlists::naming: playlist_add.row.<i>, playlist_name.submit, "
                                         "playlist_edit.row.<i>|remove|delete (one helper)"),
+    "screens/src/watch_party/finnative.rs": (1, "the Join room page's rows: watch-party-join.row.<i>, the room"),
 }
 
 

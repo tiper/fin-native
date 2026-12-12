@@ -437,6 +437,7 @@ fn clock_and_press(app: &mut App, fr: &mut Frame) {
     }
     let in_player = super::bridge::player(&app.pages).is_some();
     app.runtime.bridge(&mut app.bridge).watch_party_pump(fr.now, &mut app.player.session, &mut app.adapters.player, in_player);
+    super::finnative::syncplay_launch(app);
     if app.boot_initial.is_some() && app.prev == 0 {
         plx_base::eventlog::log(&format!("bootstrap: first-loop tree={:016x} now={}", app.pages.state_hash(), fr.now));
     }

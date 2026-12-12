@@ -71,6 +71,7 @@ fn relay_trigger() -> Option<String> {
 
 impl Bridge<'_> {
     pub(crate) fn execute_watch_party_request(&mut self, request: WatchPartyReq, now: u32) {
+        if super::finnative::syncplay_request(self, &request, now) { return; }
         let asked = request.asked();
         let request = match step_of(request) {
             Step::Room(request) => return self.watch_party.ask(now, asked, request),

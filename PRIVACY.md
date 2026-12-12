@@ -1,6 +1,6 @@
 # FinNative Privacy Policy
 
-Applies to FinNative builds made from this repository. Last updated 19 October 2026. The same
+Applies to FinNative builds made from this repository. Last updated 11 December 2026. The same
 policy is in the app, under Settings → Legal → Privacy policy.
 
 ## Who is responsible for FinNative data
@@ -16,6 +16,16 @@ network. It tells that server this app's name and version, the device name “LG
 device identifier, and reports what you play and how far you got, so the server can keep your
 progress and list this television among its devices. Those requests are handled by the server and
 whoever runs it, under their own terms. FinNative's developer does not receive them.
+
+## SyncPlay
+
+SyncPlay lets people signed in to the same Jellyfin server watch the same title together. It runs
+on that server's SyncPlay and on nothing else: FinNative connects to no relay or other service for
+it. While you are in a group, the server receives the group's name when you create it, the titles
+you start for the group, and your player's state: play, pause, seek, buffering and ready, each with
+the playback position and the time it happened. Everyone in the group sees your Jellyfin user name,
+the group's name and what it plays. Those requests are handled by the server and whoever runs it, under
+their own terms. FinNative's developer receives none of it.
 
 ## Data stored on this television
 

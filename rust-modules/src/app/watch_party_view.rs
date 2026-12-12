@@ -134,6 +134,7 @@ pub(crate) fn view_of(state: &PartyState, now_ms: i64, tick: u32, playing: Optio
         line: None,
         attached: playing.is_some(),
         gone: false,
+        rooms: Default::default(),
     }
 }
 

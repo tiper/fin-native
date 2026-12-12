@@ -1,3 +1,32 @@
 {
-  "watch_party.gone_body": "Dhoma {code} u mbyll ndërsa FinNative ishte në sfond."
+  "watch_party.title": "SyncPlay",
+  "watch_party.gone_body": "Dhoma {code} u mbyll ndërsa FinNative ishte në sfond.",
+  "watch_party.copy": "Krijo një grup për atë që do të shikosh më pas. Kushdo që ka hyrë në serverin tënd Jellyfin mund të hyjë në të.",
+  "watch_party.fact_relay": "Serveri",
+  "watch_party.role_guest": "Anëtar",
+  "watch_party.join_copy": "Zgjidh një grup në serverin tënd Jellyfin për të shikuar bashkë me ata që janë në të.",
+  "watch_party.refused_not_found": "Ai grup nuk është më në server. Mund të ketë përfunduar.",
+  "watch_party.refused_unreachable": "Serveri nuk arrihet. Kontrollo lidhjen dhe provo përsëri.",
+  "watch_party.room_copy_guest": "Të gjithë në grup zgjedhin çfarë shikohet dhe kontrollojnë luajtjen.",
+  "watch_party.jf.rooms_loading": "Po kërkohen grupet…",
+  "watch_party.jf.rooms_failed": "Grupet nuk u lexuan",
+  "watch_party.jf.rooms_empty": "Ende nuk ka grupe në server",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Grupi",
+  "watch_party.here_nothing_guest": "Luaj një titull dhe grupi do ta shikojë me ty.",
+  "watch_party.room_section": "Grupi",
+  "watch_party.create": "Krijo grup",
+  "watch_party.join": "Hyr në grup",
+  "watch_party.leave": "Dil nga grupi",
+  "watch_party.connecting": "Po lidhet me grupin…",
+  "watch_party.refused_create": "Grupi nuk u krijua dot. Provo përsëri.",
+  "watch_party.join_title": "Hyr në grup",
+  "watch_party.refused_join": "Hyrja në grup nuk u arrit. Provo përsëri.",
+  "watch_party.here_watching": "Po luhet këtu, me grupin",
+  "watch_party.leave_sentence": "Del nga grupi. Për të tjerët vazhdon.",
+  "watch_party.watch_sentence": "Hap kopjen tënde aty ku është grupi.",
+  "watch_party.people": {
+    "one": "{count} në grup",
+    "other": "{count} në grup"
+  }
 }

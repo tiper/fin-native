@@ -38,6 +38,24 @@ the stream answers 404 (the desktop simulator plays no video). Progress the app 
 (`/Sessions/Playing/Progress`, `/Stopped`) moves the item's resume point, so Continue Watching and
 Next Up follow what was played.
 
+SyncPlay (Watch Party): `/SyncPlay/...` keeps groups, and `/socket` is a websocket that carries their
+`SyncPlayCommand` and `SyncPlayGroupUpdate` messages to the app. Every group holds one scripted
+partner, a member that is always ready, so a group waits only for the app. `--syncplay-room` seeds a
+room the partner is in. `POST /_mock/syncplay?do=...` (no token) plays the rest of the world:
+`pause`, `unpause`, `seek&ms=N`, `play&item=ID&ms=N`, `stop`, `partner-join&name=X` and
+`partner-leave&name=X` act in the app's group, as a second television would; `room&name=X` opens
+another room (`&deny=1`: one whose title the app's user may not play; `&playing=1&ms=N`: one already
+playing a movie), `delete&group=ID` removes one, `fail-list&n=N` fails the next room lists,
+`hold-joins` then `late-join` answers a join only after the app gave up on it, and `forget` drops the
+app's membership without a word, as a server restart does; `state` reads the app's group, its
+position, and whether the group's messages reach the app's socket (`Heard`).
+
+Sessions: a real server files each request under the session named by its `Authorization` header's
+`Client` and `DeviceId`, and where the header leaves one out (and on the socket, which carries only
+the token) under the one recorded with the token at sign-in. SyncPlay answers go to the session that
+asked, so they reach the socket only when the two agree. `--token-device ID` records the sign-in
+under another `DeviceId`, as a token from an older install of the app is.
+
 Subtitles: `--subtitle-codecs pgssub,ass,subrip` sets the codecs of the subtitle streams every item
 lists (from index 3), and `--video-kbps` its bitrate (a Part above 30000 kbps is one the app's side
 reader is not admitted to read, so a conversion must carry the track). A stream request naming
@@ -54,7 +72,10 @@ import argparse
 import calendar
 import hashlib
 import json
+import base64
 import os
+import queue
+import re
 import socket
 import struct
 import sys
@@ -67,12 +88,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TICKS = 10_000_000  # Jellyfin's ticks per second
 EPOCH = 1_767_225_600  # 2026-01-01T00:00:00Z: every generated date is an offset from it
 QUICK_CONNECT_CODE = "123456"
+AUTH_PARAM = re.compile(r'(\w+)="([^"]*)"')  # one `Name="value"` of an Authorization header
 SERVER_VERSION = "10.10.7"
 DISCOVERY_PORT = 7359  # fixed by the protocol: only `--discovery` binds it, never a test
 
 
 def iso(unix: int) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S.0000000Z", time.gmtime(unix))
+
+
+def iso_ms(t: float) -> str:
+    whole = int(t)
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(whole)) + f".{int((t - whole) * 1000):03d}Z"
 
 
 def iso_to_unix(stamp: str) -> int:
@@ -327,7 +354,8 @@ class MockJellyfin:
     def __init__(self, seed: int = 1, username: str = "mock", password: str = "mock",
                  quick_connect_polls: int = 1, transcode_reasons: str = "", media: str | None = None,
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000,
-                 embedded_media: str | None = None, audio2: str = "ac3") -> None:
+                 embedded_media: str | None = None, audio2: str = "ac3", syncplay_room: str = "",
+                 token_device: str = "") -> None:
         self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2)
         w = self.lib.w
         self.server_id = w.id("server")
@@ -341,6 +369,8 @@ class MockJellyfin:
                                 "EnableAudioPlaybackTranscoding": True, "EnableContentDeletion": True}}
         self.password = password
         self.token = w._hex("token", 32)
+        self.token_device = token_device
+        self.signed_in_as: dict[str, str] | None = None  # the token's Client and DeviceId, from its sign-in
         self.quick_connect_polls = quick_connect_polls
         self.quick_connect: dict[str, int] = {}
         self.transcode_reasons = transcode_reasons
@@ -349,6 +379,9 @@ class MockJellyfin:
         self.display_prefs: dict = {"Id": "finnative", "Client": "finnative", "CustomPrefs": {}}
         self.lock = threading.Lock()
         self.requests = 0
+        self.syncplay = SyncPlay(self.user["Name"], w.word("partner"), w)
+        if syncplay_room:
+            self.syncplay.open_room(syncplay_room)
 
     # ---- entry point ----
 
@@ -372,7 +405,7 @@ class MockJellyfin:
     @staticmethod
     def public(method: str, path: str) -> bool:
         lower = path.lower()
-        return (lower in ("/system/info/public", "/users/authenticatebyname", "/quickconnect/initiate",
+        return (lower in ("/system/info/public", "/_mock/syncplay", "/users/authenticatebyname", "/quickconnect/initiate",
                           "/quickconnect/connect", "/users/authenticatewithquickconnect", "/quickconnect/enabled")
                 or "/images/" in lower)
 
@@ -381,6 +414,18 @@ class MockJellyfin:
         token = headers.get("x-emby-token", "") or headers.get("x-mediabrowser-token", "")
         return (f'Token="{self.token}"' in auth or token == self.token
                 or first(q, "api_key") == self.token or first(q, "ApiKey") == self.token)
+
+    def session(self, headers: dict[str, str]) -> dict[str, str]:
+        """The Client and DeviceId a request is filed under: its header's, each one it leaves out the
+        token's."""
+        said = dict(AUTH_PARAM.findall(headers.get("authorization", "") + headers.get("x-emby-authorization", "")))
+        return {k: said.get(k) or (self.signed_in_as or {}).get(k, "") for k in ("Client", "DeviceId")}
+
+    def signed_in(self, headers: dict[str, str]) -> dict:
+        self.signed_in_as = self.session(headers)
+        if self.token_device:
+            self.signed_in_as["DeviceId"] = self.token_device
+        return self.auth_result()
 
     # ---- routing ----
 
@@ -396,7 +441,7 @@ class MockJellyfin:
                        "ProductName": "Jellyfin Server", "LocalAddress": "", "StartupWizardCompleted": True})
         if low == ["users", "authenticatebyname"]:
             if payload.get("Username") == self.user["Name"] and payload.get("Pw") == self.password:
-                return js(self.auth_result())
+                return js(self.signed_in(headers))
             return js({"error": "Invalid username or password"}, 401)
         if low == ["quickconnect", "enabled"]:
             return js(True)
@@ -415,7 +460,7 @@ class MockJellyfin:
         if low == ["users", "authenticatewithquickconnect"]:
             secret = payload.get("Secret", "")
             if self.quick_connect.get(secret, 0) >= self.quick_connect_polls:
-                return js(self.auth_result())
+                return js(self.signed_in(headers))
             return js({"error": "Quick Connect not authorized"}, 401)
         if low == ["users", "me"] or (len(low) == 2 and low[0] == "users" and seg[1] == self.user["Id"]):
             return js(self.user)
@@ -427,7 +472,15 @@ class MockJellyfin:
         if low and low[0] == "sessions":
             return self.session_report(low, payload)
         if low == ["socket"]:
-            return 404, "text/plain", b"mock_jellyfin: no socket"
+            return 400, "text/plain", b"mock_jellyfin: the socket is a websocket upgrade"
+        if low == ["getutctime"]:
+            now = iso_ms(time.time())
+            return js({"RequestReceptionTime": now, "ResponseTransmissionTime": now})
+        if low[:1] == ["syncplay"] and len(low) == 2:
+            self.syncplay.astray = self.signed_in_as is not None and self.session(headers) != self.signed_in_as
+            return self.syncplay.route(method, low[1], payload)
+        if low == ["_mock", "syncplay"]:
+            return self.syncplay.script(q, lib)
 
         # -- home --
         if low == ["userviews"]:
@@ -721,6 +774,9 @@ class MockJellyfin:
             if played:
                 d["PlayCount"] += 1
                 d["LastPlayedDate"] = iso(int(time.time()))
+            if os.environ.get("MOCK_JELLYFIN_VERBOSE"):
+                print(f"mock_jellyfin: {'/'.join(low[1:])} {item_id} at {ticks * 1000 // TICKS} ms "
+                      f"(paused={payload.get('IsPaused')}) t={time.time():.3f}", file=sys.stderr)
         return lib.data(item_id)
 
     def session_report(self, low: list[str], payload: dict):
@@ -819,13 +875,340 @@ class MockJellyfin:
         return {"Items": out, "TotalRecordCount": len(out), "StartIndex": 0}
 
 
+# ---- SyncPlay ----
+
+class SyncPlay:
+    """The server's SyncPlay groups as the app sees them: the app's own member, `me`, and in every group
+    one scripted partner who is always ready. A group's position is `ticks` at `at` (server seconds),
+    moving while it plays. What the server would push lands in `outbox`, which every open socket
+    drains; `sent` keeps every message for a test to read."""
+
+    UNPAUSE_LEAD = 0.5  # the server's least lead before an unpause's moment, in seconds
+
+    def __init__(self, me: str, partner: str, words) -> None:
+        self.me, self.partner, self.w = me, partner, words
+        self.groups: dict[str, dict] = {}
+        self.joined: str | None = None
+        self.ignoring = False
+        self.sockets: list[queue.Queue] = []
+        self.sent: list[dict] = []
+        self.entries = 0
+        self.opened = 0                # rooms ever opened, so a new room's id is never a deleted one's
+        self.denied: set[str] = set()  # groups whose queue the app's user may not play
+        self.failing_lists = 0         # the next lists that fail with a 500
+        self.held_join: str | None = None  # a join taken but not yet answered on the socket
+        self.holding_joins = False
+        self.astray = False  # the app's requests are filed under a session other than its socket's
+
+    # -- what the app hears --
+
+    def push(self, kind: str, data) -> None:
+        message = {"MessageType": kind, "MessageId": self.w._hex(f"msg{len(self.sent)}", 32), "Data": data}
+        self.sent.append(message)
+        for outbox in [] if self.astray else self.sockets:
+            outbox.put(json.dumps(message))
+
+    def update(self, group: dict, kind: str, data) -> None:
+        self.push("SyncPlayGroupUpdate", {"GroupId": group["id"], "Type": kind, "Data": data})
+
+    def command(self, group: dict, order: str, when: float) -> None:
+        self.push("SyncPlayCommand", {"GroupId": group["id"], "PlaylistItemId": self.entry(group), "When": iso_ms(when),
+                                      "PositionTicks": self.ticks(group, when), "Command": order,
+                                      "EmittedAt": iso_ms(time.time())})
+
+    def state(self, group: dict, state: str, reason: str) -> None:
+        group["state"] = state
+        if self.joined == group["id"]:
+            self.update(group, "StateUpdate", {"State": state, "Reason": reason})
+
+    # -- a group --
+
+    @staticmethod
+    def info(group: dict) -> dict:
+        return {"GroupId": group["id"], "GroupName": group["name"], "State": group["state"],
+                "Participants": list(group["members"]), "LastUpdatedAt": iso_ms(time.time())}
+
+    @staticmethod
+    def entry(group: dict) -> str:
+        return group["queue"][0][1] if group["queue"] else ""
+
+    @staticmethod
+    def ticks(group: dict, when: float | None = None) -> int:
+        moving = group["state"] == "Playing"
+        elapsed = max(0.0, (time.time() if when is None else when) - group["at"]) if moving else 0.0
+        return group["position"] + int(elapsed * TICKS)
+
+    def open_room(self, name: str) -> dict:
+        gid = self.w.id(f"group{self.opened}")
+        self.opened += 1
+        group = {"id": gid, "name": name, "state": "Idle", "members": [self.partner], "queue": [],
+                 "position": 0, "at": time.time(), "resume": False}
+        self.groups[gid] = group
+        return group
+
+    def queue_update(self, group: dict, reason: str) -> None:
+        playlist = [{"ItemId": item, "PlaylistItemId": entry} for item, entry in group["queue"]]
+        self.update(group, "PlayQueue", {"Reason": reason, "LastUpdate": iso_ms(time.time()), "Playlist": playlist,
+                                         "PlayingItemIndex": 0, "StartPositionTicks": self.ticks(group),
+                                         "IsPlaying": group["resume"], "ShuffleMode": "Sorted", "RepeatMode": "RepeatNone"})
+
+    def hold(self, group: dict, resume: bool, reason: str) -> None:
+        """The group waits for the app to load and say Ready, unless the app asked it not to wait; it
+        plays on after if `resume`."""
+        group["position"], group["at"], group["resume"] = self.ticks(group), time.time(), resume
+        self.state(group, "Waiting", reason)
+        if self.ignoring:
+            self.go_on(group)
+
+    def go_on(self, group: dict) -> None:
+        """Every member is ready: the group plays, from a moment just ahead, or rests paused."""
+        if group["resume"]:
+            group["at"] = time.time() + self.UNPAUSE_LEAD
+            self.state(group, "Playing", "Unpause")
+            self.command(group, "Unpause", group["at"])
+        else:
+            self.state(group, "Paused", "Pause")
+            self.command(group, "Pause", time.time())
+
+    # -- the app's requests --
+
+    def route(self, method: str, action: str, payload: dict):
+        if action == "list":
+            if self.failing_lists:
+                self.failing_lists -= 1
+                return js({"error": "mock_jellyfin: the list failed as scripted"}, 500)
+            return js([self.info(g) for g in self.groups.values()])
+        if method != "POST":
+            return MockJellyfin.unhandled(method, ["SyncPlay", action])
+        if os.environ.get("MOCK_JELLYFIN_VERBOSE"):
+            print(f"mock_jellyfin: SyncPlay/{action} {json.dumps(payload)} t={time.time():.3f}", file=sys.stderr)
+        group = self.groups.get(self.joined or "")
+        if action == "new":
+            self.leave()
+            group = self.open_room(payload.get("GroupName") or self.me)
+            group["members"] = [self.me]
+            self.enter(group)
+        elif action == "join":
+            group = self.groups.get(payload.get("GroupId", ""))
+            if group is None:
+                self.push("SyncPlayGroupUpdate", {"GroupId": "", "Type": "GroupDoesNotExist", "Data": ""})
+            elif group["id"] in self.denied:
+                self.update(group, "LibraryAccessDenied", "")
+            elif self.holding_joins:
+                self.held_join = group["id"]
+            else:
+                self.admit(group)
+        elif action == "leave":
+            self.leave()
+        elif action == "setignorewait":
+            self.ignoring = bool(payload.get("IgnoreWait"))
+            if self.ignoring and group and group["state"] == "Waiting":
+                self.go_on(group)
+        elif group is None:
+            if action != "ping":
+                self.push("SyncPlayGroupUpdate", {"GroupId": "", "Type": "NotInGroup", "Data": ""})
+        else:
+            self.act(group, action, payload)
+        return none()
+
+    def admit(self, group: dict) -> None:
+        """This client into `group`, out of any other."""
+        self.leave()
+        group["members"].append(self.me)
+        self.enter(group)
+
+    @staticmethod
+    def resuming(group: dict) -> bool:
+        """Whether `group` plays on once nobody holds it."""
+        return group["state"] == "Playing" or (group["state"] == "Waiting" and group["resume"])
+
+    def enter(self, group: dict) -> None:
+        self.joined = group["id"]
+        self.update(group, "GroupJoined", self.info(group))
+        if group["queue"]:
+            group["resume"] = self.resuming(group)
+            self.queue_update(group, "NewPlaylist")
+            self.hold(group, group["resume"], "Join")
+        else:
+            self.state(group, group["state"], "Join")
+
+    def leave(self) -> None:
+        group = self.groups.get(self.joined or "")
+        if group is None:
+            return
+        group["members"] = [m for m in group["members"] if m != self.me]
+        self.update(group, "GroupLeft", group["id"])
+        self.joined = None
+        if not group["members"]:
+            del self.groups[group["id"]]
+
+    def act(self, group: dict, action: str, payload: dict) -> None:
+        if action == "setnewqueue":
+            ids = payload.get("PlayingQueue") or []
+            self.entries += 1
+            group["queue"] = [(i, self.w.id(f"entry{self.entries}.{n}")) for n, i in enumerate(ids)]
+            group["position"], group["at"] = int(payload.get("StartPositionTicks") or 0), time.time()
+            group["resume"] = True
+            self.queue_update(group, "NewPlaylist")
+            self.hold(group, True, "NewPlaylist")
+        elif action == "pause" and group["state"] != "Paused":
+            group["position"], group["at"] = self.ticks(group), time.time()
+            self.state(group, "Paused", "Pause")
+            self.command(group, "Pause", time.time())
+        elif action == "unpause" and group["queue"] and group["state"] != "Playing":
+            group["resume"] = True
+            self.go_on(group)
+        elif action == "seek":
+            group["position"], group["at"] = int(payload.get("PositionTicks") or 0), time.time()
+            resume = self.resuming(group)
+            self.command(group, "Seek", time.time())
+            self.hold(group, resume, "Seek")
+        elif action == "buffering" and group["state"] == "Playing":
+            self.hold(group, True, "Buffer")
+            self.command(group, "Pause", time.time())
+        elif action == "ready" and group["state"] == "Waiting":
+            if abs(int(payload.get("PositionTicks") or 0) - group["position"]) > TICKS // 2:
+                self.command(group, "Seek", time.time())  # off by more than the server allows: seek again
+            else:
+                self.go_on(group)
+
+    # -- the partner, scripted from the outside --
+
+    def script(self, q: dict, lib) -> tuple[int, str, bytes]:
+        what = first(q, "do")
+        if what == "room":
+            group = self.open_room(first(q, "name") or self.w.word("room"))
+            if first(q, "deny"):
+                self.denied.add(group["id"])
+            if first(q, "playing"):  # the partner already watches a movie in it, from ms=
+                self.entries += 1
+                movie = next(i for i, v in lib.items.items() if v["Type"] == "Movie")
+                group["queue"] = [(movie, self.w.id(f"entry{self.entries}.0"))]
+                group["position"], group["at"], group["state"] = int(first(q, "ms", "0")) * TICKS // 1000, time.time(), "Playing"
+            return js(self.info(group))
+        if what == "delete":
+            self.groups.pop(first(q, "group"), None)
+            return none()
+        if what == "fail-list":
+            self.failing_lists = int(first(q, "n", "1"))
+            return none()
+        if what == "hold-joins":  # joins are taken but not answered until do=late-join
+            self.holding_joins = True
+            return none()
+        if what == "late-join":
+            self.holding_joins, held, self.held_join = False, self.groups.get(self.held_join or ""), None
+            if held is None:
+                return js({"error": "no join held"}, 409)
+            self.admit(held)
+            return js(self.info(held))
+        group = self.groups.get(self.joined or "")
+        if group is None:
+            return js({"error": "the app is in no group"}, 409)
+        if what == "forget":  # the server loses the app's membership (a restart), saying nothing
+            group["members"] = [m for m in group["members"] if m != self.me]
+            self.joined = None
+            return none()
+        if what in ("partner-join", "partner-leave"):
+            name = first(q, "name") or "Guest"
+            joining = what == "partner-join"
+            group["members"] = group["members"] + [name] if joining else [m for m in group["members"] if m != name]
+            self.update(group, "UserJoined" if joining else "UserLeft", name)
+            return js(self.info(group))
+        if what == "stop":
+            group["position"], group["at"] = self.ticks(group), time.time()
+            self.state(group, "Idle", "Stop")
+            self.command(group, "Stop", time.time())
+            return js(self.info(group))
+        if what == "state":
+            return js(dict(self.info(group), PositionMs=self.ticks(group) * 1000 // TICKS, Entry=self.entry(group),
+                           Heard=not self.astray))
+        payload = {}
+        if what == "seek":
+            payload = {"PositionTicks": int(first(q, "ms", "0")) * TICKS // 1000}
+        elif what == "play":
+            item = first(q, "item") or next(i for i, v in lib.items.items() if v["Type"] == "Movie")
+            payload = {"PlayingQueue": [item], "StartPositionTicks": int(first(q, "ms", "0")) * TICKS // 1000}
+            what = "setnewqueue"
+        elif what not in ("pause", "unpause"):
+            return js({"error": f"unknown do={what}"}, 400)
+        self.act(group, what, payload)
+        return js(self.info(group))
+
+
 # ---- serving ----
+
+def websocket(handler, mock: MockJellyfin) -> None:
+    """`/socket`: the upgrade, then KeepAlive answered and SyncPlay pushes written until it closes."""
+    accept = base64.b64encode(hashlib.sha1((handler.headers.get("Sec-WebSocket-Key", "") +
+                                            "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+    handler.send_response(101)
+    handler.send_header("Upgrade", "websocket")
+    handler.send_header("Connection", "Upgrade")
+    handler.send_header("Sec-WebSocket-Accept", accept)
+    handler.end_headers()
+    handler.close_connection = True
+    out: queue.Queue = queue.Queue()
+    with mock.lock:
+        mock.syncplay.sockets.append(out)
+    out.put(json.dumps({"MessageType": "ForceKeepAlive", "Data": 60}))
+    done = threading.Event()
+
+    def frame(text: str) -> bytes:
+        data = text.encode()
+        n = len(data)
+        head = bytes([0x81, n]) if n < 126 else bytes([0x81, 126]) + struct.pack(">H", n) if n < 65536 \
+            else bytes([0x81, 127]) + struct.pack(">Q", n)
+        return head + data
+
+    def read() -> None:
+        rfile = handler.rfile
+        try:
+            while not done.is_set():
+                b0, b1 = rfile.read(2)
+                n = b1 & 0x7F
+                if n == 126:
+                    n = struct.unpack(">H", rfile.read(2))[0]
+                elif n == 127:
+                    n = struct.unpack(">Q", rfile.read(8))[0]
+                mask = rfile.read(4) if b1 & 0x80 else b"\0\0\0\0"
+                data = bytes(c ^ mask[i % 4] for i, c in enumerate(rfile.read(n)))
+                if b0 & 0x0F == 8:
+                    break
+                if b0 & 0x0F == 1 and json.loads(data or b"{}").get("MessageType") == "KeepAlive":
+                    out.put(json.dumps({"MessageType": "KeepAlive"}))
+        except (ValueError, OSError):
+            pass
+        done.set()
+
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        while not done.is_set():
+            try:
+                text = out.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            handler.wfile.write(frame(text))
+            handler.wfile.flush()
+    except OSError:
+        pass
+    finally:
+        done.set()
+        with mock.lock:
+            mock.syncplay.sockets.remove(out)
+
+
 
 def handler_for(mock: MockJellyfin):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def _serve(self) -> None:
+            if self.headers.get("Upgrade", "").lower() == "websocket":
+                parts = urllib.parse.urlsplit(self.path)
+                if parts.path.lower() == "/socket" and mock.authorized(
+                        {k.lower(): v for k, v in self.headers.items()}, urllib.parse.parse_qs(parts.query)):
+                    websocket(self, mock)
+                    return
             n = int(self.headers.get("Content-Length") or 0)
             body = self.rfile.read(n) if n else b""
             answer = mock.handle(self.command, self.path, dict(self.headers.items()), body)
@@ -880,11 +1263,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="the codec of every item's second audio track (truehd: a track the TV cannot play, so picking it converts)")
     ap.add_argument("--embedded-media", help="a file for a stream request that names SubtitleMethod=Embed; {index} is its SubtitleStreamIndex")
     ap.add_argument("--discovery", action="store_true", help="answer Jellyfin discovery on UDP 7359")
+    ap.add_argument("--syncplay-room", default="", help="a SyncPlay room the scripted partner is in, by name")
+    ap.add_argument("--token-device", default="", help="the DeviceId the sign-in is recorded under, as an older install's")
     a = ap.parse_args(argv)
     if a.media and not os.path.isfile(a.media):
         ap.error(f"--media {a.media}: no such file")
     mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media,
-                       tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec)
+                       tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room,
+                       a.token_device)
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:

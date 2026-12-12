@@ -511,6 +511,9 @@ fn mount_page(
         SettingsPage::PlayerHud => Box::new(super::hud_settings::HudPage::new(entry)),
         SettingsPage::Diagnostics => Box::new(diagnostics::DiagnosticsPage::new(entry)),
         SettingsPage::WatchParty => Box::new(super::watch_party::PartyPage::new(entry, cx.views.inputs)),
+        #[cfg(feature = "finnative")]
+        SettingsPage::WatchPartyJoin => Box::new(super::watch_party::finnative::RoomsPage::new(entry)),
+        #[cfg(not(feature = "finnative"))]
         SettingsPage::WatchPartyJoin => Box::new(super::watch_party::JoinPage::new(entry)),
         page @ (SettingsPage::HudGallery | SettingsPage::HudDetail(..) | SettingsPage::HudAbout(..) | SettingsPage::HudPreview(..)) =>
             Box::new(super::hud_settings::HudPage::at(entry, page)),

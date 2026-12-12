@@ -1,3 +1,33 @@
 {
-  "watch_party.gone_body": "La sala {code} terminó mientras FinNative estaba en segundo plano."
+  "watch_party.title": "SyncPlay",
+  "watch_party.gone_body": "La sala {code} terminó mientras FinNative estaba en segundo plano.",
+  "watch_party.copy": "Crea un grupo para lo próximo que veas. Cualquiera que haya iniciado sesión en tu servidor Jellyfin puede unirse.",
+  "watch_party.fact_relay": "Servidor",
+  "watch_party.role_guest": "Miembro",
+  "watch_party.join_copy": "Elige un grupo de tu servidor Jellyfin para ver junto a quienes están en él.",
+  "watch_party.refused_not_found": "Ese grupo ya no está en el servidor. Puede que haya terminado.",
+  "watch_party.refused_unreachable": "No se puede llegar al servidor. Comprueba la conexión e inténtalo de nuevo.",
+  "watch_party.room_copy_guest": "Todos en el grupo eligen lo que se ve y controlan la reproducción.",
+  "watch_party.jf.rooms_loading": "Buscando grupos…",
+  "watch_party.jf.rooms_failed": "No se pudieron leer los grupos",
+  "watch_party.jf.rooms_empty": "Aún no hay grupos en el servidor",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Grupo",
+  "watch_party.here_nothing_guest": "Reproduce un título y el grupo lo verá contigo.",
+  "watch_party.room_section": "Grupo",
+  "watch_party.create": "Crear grupo",
+  "watch_party.join": "Unirse a un grupo",
+  "watch_party.leave": "Salir del grupo",
+  "watch_party.connecting": "Conectando con el grupo…",
+  "watch_party.refused_create": "No se pudo crear el grupo. Inténtalo de nuevo.",
+  "watch_party.join_title": "Unirse a un grupo",
+  "watch_party.refused_join": "No se pudo entrar en el grupo. Inténtalo de nuevo.",
+  "watch_party.here_watching": "Reproduciéndose aquí, con el grupo",
+  "watch_party.leave_sentence": "Sales del grupo. Sigue para los demás.",
+  "watch_party.watch_sentence": "Abre tu copia donde está el grupo.",
+  "watch_party.people": {
+    "one": "{count} en el grupo",
+    "many": "{count} en el grupo",
+    "other": "{count} en el grupo"
+  }
 }
