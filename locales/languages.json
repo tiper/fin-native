@@ -12,5 +12,6 @@
   {"tag": "pl", "native_name": "Polski",      "region": "pl-PL", "script": "Latn", "plurals": ["one", "few", "many", "other"], "row": 11},
   {"tag": "nl", "native_name": "Nederlands", "region": "nl-NL", "script": "Latn", "plurals": ["one", "other"],                "row": 12},
   {"tag": "hr", "native_name": "Hrvatski", "region": "hr-HR", "script": "Latn", "plurals": ["one", "few", "other"],           "row": 13},
-  {"tag": "sq", "native_name": "Shqip",      "region": "sq-AL", "script": "Latn", "plurals": ["one", "other"],                "row": 14}
+  {"tag": "sq", "native_name": "Shqip",      "region": "sq-AL", "script": "Latn", "plurals": ["one", "other"],                "row": 14},
+  {"tag": "zh", "native_name": "简体中文",   "region": "zh-CN", "script": "Hans", "plurals": ["other"],                       "excluded_regions": ["TW", "HK", "MO"], "row": 15}
 ]

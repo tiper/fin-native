@@ -1386,7 +1386,7 @@ impl Measure for BareMeasure {
 /// module's, so the impl lives here, beside [`ShippedMeasure`]'s.
 impl Measure for plx_base::fontcov::advances::WholePixelMeasure {
     fn width(&self, s: &CStr, sz: i32, bold: bool) -> f32 {
-        self.face(bold).width(&s.to_string_lossy(), sz)
+        self.text_width(&s.to_string_lossy(), sz, bold)
     }
     fn cap_h(&self, sz: i32) -> f32 {
         sz as f32 * plx_base::fontcov::advances::CAP_HEIGHT
@@ -1402,7 +1402,7 @@ impl Measure for plx_base::fontcov::advances::WholePixelMeasure {
 #[cfg(any(test, feature = "test-support"))]
 impl Measure for plx_base::fontcov::advances::ShippedMeasure {
     fn width(&self, s: &CStr, sz: i32, bold: bool) -> f32 {
-        plx_base::fontcov::advances::shipped(bold).width(&s.to_string_lossy(), sz)
+        plx_base::fontcov::advances::shipped_width(&s.to_string_lossy(), sz, bold)
     }
     fn cap_h(&self, sz: i32) -> f32 {
         sz as f32 * plx_base::fontcov::advances::CAP_HEIGHT

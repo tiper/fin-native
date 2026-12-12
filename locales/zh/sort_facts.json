@@ -1,0 +1,15 @@
+{
+  "sort_facts.title": "标题",
+  "sort_facts.date_added": "添加日期",
+  "sort_facts.release_date": "上映日期",
+  "sort_facts.rating": "评分",
+  "sort_facts.audience_rating": "观众评分",
+  "sort_facts.last_viewed": "观看日期",
+  "sort_facts.random": "随机",
+  "sort_facts.a_to_z": "A–Z",
+  "sort_facts.z_to_a": "Z–A",
+  "sort_facts.oldest_first": "最早优先",
+  "sort_facts.newest_first": "最新优先",
+  "sort_facts.lowest_first": "最低优先",
+  "sort_facts.highest_first": "最高优先"
+}

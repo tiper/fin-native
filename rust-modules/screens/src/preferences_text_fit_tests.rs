@@ -221,6 +221,7 @@ fn the_subtitle_mode_readouts_are_pinned_in_every_language() {
         ("ca", "Àudio en un altre idioma"),
         ("hr", "Kada zvuk nije na jeziku titlova"),
         ("sq", "Audio në gjuhë tjetër"),
+        ("zh", "音频非字幕语言时"),
     ];
     for (tag, _) in WANT {
         assert!(SHIPPED.iter().any(|p| p.tag() == *tag), "{tag} is pinned but no longer shipped");
@@ -321,7 +322,8 @@ fn the_playback_page_names_its_profile_or_asks_for_one_in_every_language() {
         // line is a full sentence, and the Force note follows it in the same paragraph.
         let force_note = plx_os::i18n::msg::settings_playback_force_note();
         let profile_line = named_forced.strip_suffix(force_note).unwrap_or(&named_forced).trim_end();
-        assert!(!named_forced.contains('\n') && profile_line.ends_with('.'), "{tag}: {named_forced:?}");
+        // The sentence keeps its OWN full stop: Chinese writes U+3002, not U+002E.
+        assert!(!named_forced.contains('\n') && (profile_line.ends_with('.') || profile_line.ends_with('。')), "{tag}: {named_forced:?}");
         let unseated_forced = copy_text(Subject::Page(Kind::Playback), "", DirectPlayMode::Forced, &Whose::Nobody).into_owned();
         assert_eq!(unseated_forced, unseated, "{tag}");
     }

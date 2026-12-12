@@ -187,7 +187,7 @@ fn pseudo(s: &str) -> String {
     out
 }
 /// The scripts the text renderer can shape. Widening this list is renderer work, not data.
-const SCRIPTS: [&str; 2] = ["Latn", "Cyrl"];
+const SCRIPTS: [&str; 3] = ["Latn", "Cyrl", "Hans"];
 const CATEGORIES: [&str; 6] = ["zero", "one", "two", "few", "many", "other"];
 const RESERVED_TAGS: [&str; 3] = ["system", "qps", "und"];
 const GUIDE: &str = "docs/localization.md#adding-a-language";

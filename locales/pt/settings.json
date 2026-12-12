@@ -217,7 +217,7 @@
   "settings.audio.no_preference": "Sem preferência",
   "settings.audio.not_set": "Não definido",
   "settings.playback.overridden": "Reprodução direta forçada: qualidade original.",
-  "settings.audio.selection_off": "Seleção automática desligada. Escolher um idioma ativa-a.",
+  "settings.audio.selection_off": "Seleção automática inativa. Escolher um idioma ativa-a.",
   "settings.audio.retry": "Tentar novamente",
   "settings.audio.retry_detail": "Repetir o pedido à conta.",
   "settings.audio.sign_in_again": "Volte a iniciar sessão neste perfil Plex para editar as preferências da conta.",

@@ -35,6 +35,7 @@ LONG_TITLES = {
     "nl": "Het buitengewoon lange hoofdstuk waarin de laatste draak over de bevroren bergen terugkeert",
     "hr": "Izuzetno dugačko poglavlje u kojem se posljednji zmaj vraća preko zaleđenih planina",
     "sq": "Kapitulli jashtëzakonisht i gjatë në të cilin dragoi i fundit kthehet përmes maleve të ngrira",
+    "zh": "在这异常漫长的一章中，最后一条龙穿越冰封的群山归来",
 }
 
 

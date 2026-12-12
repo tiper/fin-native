@@ -996,7 +996,7 @@
     "description": "Sub-line under the Default Quality row while Force Direct Play is on. One line, no wrap (about 580px at most in Belarusian): keep it short and say the same thing in every language."
   },
   "settings.audio.selection_off": {
-    "value": "Automatic selection is off. Choosing a language enables it.",
+    "value": "Automatic selection is off. Pick a language to enable it.",
     "description": "Sub-line under the Audio Language row when Plex's automatic audio selection is off. One line, no wrap (about 670px at most): keep it short and say the same thing in every language."
   },
   "settings.audio.retry": {
