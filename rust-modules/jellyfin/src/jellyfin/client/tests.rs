@@ -1300,7 +1300,8 @@ fn the_socket_address_carries_the_scheme_the_base_path_and_the_token() {
     assert_eq!(tls.socket_url("t").as_deref(), Some("wss://media.example:443/jellyfin/socket?ApiKey=t&deviceId=dev%201"));
 }
 
-/// The client says what it can do as the signed-in device, which lists it as a cast target.
+/// The client says what it can do as the signed-in device, which lists it as a cast target: the
+/// device the token was signed in under, which is the one the socket is filed under too.
 #[test]
 fn capabilities_are_posted_as_this_device() {
     let _serial = plx_base::testlock::serial();
@@ -1311,7 +1312,7 @@ fn capabilities_are_posted_as_this_device() {
     let (path, verb, body, headers) = log.last().unwrap();
     assert_eq!((path.as_str(), *verb), ("/Sessions/Capabilities/Full", Verb::Post));
     assert!(body.as_deref().is_some_and(|b| b.contains(r#""SupportsMediaControl":true"#)));
-    assert!(headers.iter().any(|h| h.contains("DeviceId=\"dev1\"") && h.contains("Token=\"tok\"")));
+    assert!(headers.iter().any(|h| h.contains("Token=\"tok\"") && !h.contains("DeviceId")));
 }
 
 /// A movie library's suggestion rows are titled by why the server suggests them; a row with no

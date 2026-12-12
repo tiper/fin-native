@@ -293,3 +293,18 @@ fn a_watch_party_room_is_listed_joined_and_left_on_the_server() {
     assert!(ms > 1_700_000_000_000, "{ms}");
     assert_eq!(c.syncplay(&Request::Leave), Said::Done(Some(204)));
 }
+
+/// A token signed in by an older install is recorded under another device. The socket carries only
+/// the token, so the server files it under that device; the group's messages reach it only if the
+/// requests are filed there too, which they are when they leave the device to the token.
+#[test]
+fn a_group_joined_with_a_token_from_an_older_install_is_heard_on_the_socket() {
+    use crate::jellyfin::syncplay::{Answer as Said, Request};
+    let Some(m) = mock(&["--syncplay-room", "s0000cafe", "--token-device", "older-install"]) else { return };
+    let c = signed_in(&m);
+    let Said::Groups(Some(groups)) = c.syncplay(&Request::List) else { panic!("no list") };
+    assert_eq!(c.syncplay(&Request::Join { group: groups[0].id.clone() }), Said::Done(Some(204)));
+    let state = Http.send(&format!("http://{}/_mock/syncplay?do=state", m.base), Verb::Post, &[], None).expect("the mock answers");
+    let state: serde_json::Value = serde_json::from_slice(&state.body).expect("json");
+    assert_eq!(state["Heard"], true, "the join is filed under the socket's session: {state}");
+}

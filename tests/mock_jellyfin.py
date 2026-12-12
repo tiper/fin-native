@@ -47,8 +47,14 @@ room the partner is in. `POST /_mock/syncplay?do=...` (no token) plays the rest 
 another room (`&deny=1`: one whose title the app's user may not play; `&playing=1&ms=N`: one already
 playing a movie), `delete&group=ID` removes one, `fail-list&n=N` fails the next room lists,
 `hold-joins` then `late-join` answers a join only after the app gave up on it, and `forget` drops the
-app's membership without a word, as a server restart does; `state` reads the app's group and its
-position.
+app's membership without a word, as a server restart does; `state` reads the app's group, its
+position, and whether the group's messages reach the app's socket (`Heard`).
+
+Sessions: a real server files each request under the session named by its `Authorization` header's
+`Client` and `DeviceId`, and where the header leaves one out (and on the socket, which carries only
+the token) under the one recorded with the token at sign-in. SyncPlay answers go to the session that
+asked, so they reach the socket only when the two agree. `--token-device ID` records the sign-in
+under another `DeviceId`, as a token from an older install of the app is.
 
 Subtitles: `--subtitle-codecs pgssub,ass,subrip` sets the codecs of the subtitle streams every item
 lists (from index 3), and `--video-kbps` its bitrate (a Part above 30000 kbps is one the app's side
@@ -69,6 +75,7 @@ import json
 import base64
 import os
 import queue
+import re
 import socket
 import struct
 import sys
@@ -81,6 +88,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 TICKS = 10_000_000  # Jellyfin's ticks per second
 EPOCH = 1_767_225_600  # 2026-01-01T00:00:00Z: every generated date is an offset from it
 QUICK_CONNECT_CODE = "123456"
+AUTH_PARAM = re.compile(r'(\w+)="([^"]*)"')  # one `Name="value"` of an Authorization header
 SERVER_VERSION = "10.10.7"
 DISCOVERY_PORT = 7359  # fixed by the protocol: only `--discovery` binds it, never a test
 
@@ -346,7 +354,8 @@ class MockJellyfin:
     def __init__(self, seed: int = 1, username: str = "mock", password: str = "mock",
                  quick_connect_polls: int = 1, transcode_reasons: str = "", media: str | None = None,
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000,
-                 embedded_media: str | None = None, audio2: str = "ac3", syncplay_room: str = "") -> None:
+                 embedded_media: str | None = None, audio2: str = "ac3", syncplay_room: str = "",
+                 token_device: str = "") -> None:
         self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2)
         w = self.lib.w
         self.server_id = w.id("server")
@@ -360,6 +369,8 @@ class MockJellyfin:
                                 "EnableAudioPlaybackTranscoding": True, "EnableContentDeletion": True}}
         self.password = password
         self.token = w._hex("token", 32)
+        self.token_device = token_device
+        self.signed_in_as: dict[str, str] | None = None  # the token's Client and DeviceId, from its sign-in
         self.quick_connect_polls = quick_connect_polls
         self.quick_connect: dict[str, int] = {}
         self.transcode_reasons = transcode_reasons
@@ -404,6 +415,18 @@ class MockJellyfin:
         return (f'Token="{self.token}"' in auth or token == self.token
                 or first(q, "api_key") == self.token or first(q, "ApiKey") == self.token)
 
+    def session(self, headers: dict[str, str]) -> dict[str, str]:
+        """The Client and DeviceId a request is filed under: its header's, each one it leaves out the
+        token's."""
+        said = dict(AUTH_PARAM.findall(headers.get("authorization", "") + headers.get("x-emby-authorization", "")))
+        return {k: said.get(k) or (self.signed_in_as or {}).get(k, "") for k in ("Client", "DeviceId")}
+
+    def signed_in(self, headers: dict[str, str]) -> dict:
+        self.signed_in_as = self.session(headers)
+        if self.token_device:
+            self.signed_in_as["DeviceId"] = self.token_device
+        return self.auth_result()
+
     # ---- routing ----
 
     def route(self, method, path, q, payload, headers):
@@ -418,7 +441,7 @@ class MockJellyfin:
                        "ProductName": "Jellyfin Server", "LocalAddress": "", "StartupWizardCompleted": True})
         if low == ["users", "authenticatebyname"]:
             if payload.get("Username") == self.user["Name"] and payload.get("Pw") == self.password:
-                return js(self.auth_result())
+                return js(self.signed_in(headers))
             return js({"error": "Invalid username or password"}, 401)
         if low == ["quickconnect", "enabled"]:
             return js(True)
@@ -437,7 +460,7 @@ class MockJellyfin:
         if low == ["users", "authenticatewithquickconnect"]:
             secret = payload.get("Secret", "")
             if self.quick_connect.get(secret, 0) >= self.quick_connect_polls:
-                return js(self.auth_result())
+                return js(self.signed_in(headers))
             return js({"error": "Quick Connect not authorized"}, 401)
         if low == ["users", "me"] or (len(low) == 2 and low[0] == "users" and seg[1] == self.user["Id"]):
             return js(self.user)
@@ -454,6 +477,7 @@ class MockJellyfin:
             now = iso_ms(time.time())
             return js({"RequestReceptionTime": now, "ResponseTransmissionTime": now})
         if low[:1] == ["syncplay"] and len(low) == 2:
+            self.syncplay.astray = self.signed_in_as is not None and self.session(headers) != self.signed_in_as
             return self.syncplay.route(method, low[1], payload)
         if low == ["_mock", "syncplay"]:
             return self.syncplay.script(q, lib)
@@ -874,13 +898,14 @@ class SyncPlay:
         self.failing_lists = 0         # the next lists that fail with a 500
         self.held_join: str | None = None  # a join taken but not yet answered on the socket
         self.holding_joins = False
+        self.astray = False  # the app's requests are filed under a session other than its socket's
 
     # -- what the app hears --
 
     def push(self, kind: str, data) -> None:
         message = {"MessageType": kind, "MessageId": self.w._hex(f"msg{len(self.sent)}", 32), "Data": data}
         self.sent.append(message)
-        for outbox in self.sockets:
+        for outbox in [] if self.astray else self.sockets:
             outbox.put(json.dumps(message))
 
     def update(self, group: dict, kind: str, data) -> None:
@@ -1095,7 +1120,8 @@ class SyncPlay:
             self.command(group, "Stop", time.time())
             return js(self.info(group))
         if what == "state":
-            return js(dict(self.info(group), PositionMs=self.ticks(group) * 1000 // TICKS, Entry=self.entry(group)))
+            return js(dict(self.info(group), PositionMs=self.ticks(group) * 1000 // TICKS, Entry=self.entry(group),
+                           Heard=not self.astray))
         payload = {}
         if what == "seek":
             payload = {"PositionTicks": int(first(q, "ms", "0")) * TICKS // 1000}
@@ -1238,11 +1264,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--embedded-media", help="a file for a stream request that names SubtitleMethod=Embed; {index} is its SubtitleStreamIndex")
     ap.add_argument("--discovery", action="store_true", help="answer Jellyfin discovery on UDP 7359")
     ap.add_argument("--syncplay-room", default="", help="a SyncPlay room the scripted partner is in, by name")
+    ap.add_argument("--token-device", default="", help="the DeviceId the sign-in is recorded under, as an older install's")
     a = ap.parse_args(argv)
     if a.media and not os.path.isfile(a.media):
         ap.error(f"--media {a.media}: no such file")
     mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media,
-                       tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room)
+                       tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room,
+                       a.token_device)
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:

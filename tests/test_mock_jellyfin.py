@@ -327,6 +327,24 @@ class SyncPlay(unittest.TestCase):
         self.post("Pause")
         self.assertEqual(self.heard(), [("SyncPlayGroupUpdate", "NotInGroup")], "a restarted server knows no group")
 
+    def test_an_answer_reaches_the_socket_only_from_the_session_the_token_was_signed_in_under(self):
+        import queue
+        m = MockJellyfin(syncplay_room="sroom", token_device="older-install")
+        (room,) = get(m, "/SyncPlay/List")
+        socket = queue.Queue()
+        m.syncplay.sockets.append(socket)
+        identity = 'MediaBrowser Client="FinNative", Device="TV", DeviceId="install", Version="1"'
+        sign_in = json.dumps({"Username": "mock", "Pw": "mock"}).encode()
+        self.assertEqual(m.handle("POST", "/Users/AuthenticateByName", {"Authorization": identity}, sign_in)[0], 200)
+
+        def join(header):
+            m.handle("POST", "/SyncPlay/Join", {"Authorization": f'{header}, Token="{m.token}"'},
+                     json.dumps({"GroupId": room["GroupId"]}).encode())
+            return [json.loads(socket.get_nowait())["Data"]["Type"] for _ in range(socket.qsize())]
+
+        self.assertEqual(join(identity), [], "the header names another device than the token's: another session")
+        self.assertIn("GroupJoined", join('MediaBrowser Device="TV", Version="1"'), "the token's own session")
+
     def test_the_socket_carries_the_pushes_and_answers_keepalive(self):
         import base64
         import os
