@@ -1,19 +1,22 @@
 //! The `Authorization` header Jellyfin expects on every request.
 //!
 //! ```text
-//! Authorization: MediaBrowser Client="FinNative", Device="LG webOS TV", DeviceId="…", Version="0.1.0", Token="…"
+//! Authorization: MediaBrowser Client="FinNative", Device="LG webOS TV", DeviceId="…", Version="0.1.0"
+//! Authorization: MediaBrowser Device="LG webOS TV", Version="0.1.0", Token="…"
 //! ```
 //!
-//! `Client`, `Device` and `DeviceId` are how the server lists this client under Dashboard → Devices
-//! and Activity, and `DeviceId` is what ties a Quick Connect request and a playback session to this
-//! install, so it must stay the same across launches. `Token` is absent until a user signs in.
+//! The first goes out until a user signs in: `Client`, `Device` and `DeviceId` are how the server
+//! lists this client under Dashboard → Devices and Activity, and `DeviceId` ties a Quick Connect
+//! request and the token it yields to this install, so it must stay the same across launches.
 //!
-//! Signed in, the header leaves `Client` and `DeviceId` out, and the server takes them from what it
-//! recorded with the token at sign-in. The server files each request under the session of its
-//! `Client` and `DeviceId`, and the socket, which carries only the token, under the recorded ones:
-//! a token from an older install or app name would otherwise split the two, and what the server
-//! pushes about a request (a SyncPlay group joined, a remote command) would go to a session with no
-//! socket.
+//! The second goes out signed in. It leaves `Client` and `DeviceId` to the server, which takes them
+//! from what it recorded with the token at sign-in. The server files each request under the
+//! session of its `Client` and `DeviceId`, and the socket, which carries only the token, under the
+//! recorded ones: naming them here would split the two for a token from an older install or app
+//! name, and what the server pushes about a request (a SyncPlay group joined, a remote command)
+//! would go to a session with no socket. Never add them back. The client-built stream address and
+//! the stop of its conversion still name this install's `DeviceId` in their query: the server
+//! matches the one to the other by it, not by the session.
 
 /// The identity this install presents to a server.
 #[derive(Clone, Debug, PartialEq, Eq)]
