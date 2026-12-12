@@ -253,6 +253,15 @@ def verify_self_contained(macos: Path, frameworks: Path, resources: Path):
     print(f"    {len(list(frameworks.iterdir()))} bundled libraries, no external paths")
 
 
+BUNDLE_PKG_FILES = (
+    "appfont.ttf", "appfont-bold.ttf", "appfont-cjk.ttf", "appfont-emoji.ttf",
+    "appfont-arabic.ttf", "appfont-arabic-bold.ttf", "appfont-hebrew.ttf", "appfont-hebrew-bold.ttf",
+    "OFL.txt", "subfont-arimo-bold.ttf", "OFL-subtitle-fonts.txt",
+    "subscene-day.jpg", "subscene-night.jpg", "subscene-dusk.jpg",
+    "le-roots.pem", "libass-plx.0.dylib",
+)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(REPO / "pkg"))
@@ -281,11 +290,9 @@ def main():
     shutil.copy2(binary, macos / "Plyn")
     (macos / "Plyn").chmod(0o755)
 
-    # paths::app_dir resolves Contents/Resources: both fonts and the dynamically
+    # paths::app_dir resolves Contents/Resources: both fonts, bundled assets and the dynamically
     # loaded native subtitle renderer must be placed there.
-    for f in ("appfont.ttf", "appfont-bold.ttf", "appfont-cjk.ttf", "appfont-emoji.ttf",
-              "appfont-arabic.ttf", "appfont-arabic-bold.ttf", "appfont-hebrew.ttf", "appfont-hebrew-bold.ttf",
-              "OFL.txt", "le-roots.pem", "libass-plx.0.dylib"):
+    for f in BUNDLE_PKG_FILES:
         shutil.copy2(REPO / "pkg" / f, res / f)
     # The subtitle faces (tools/cut-noto-subs.py): paths::app_dir/fonts/subs, read by player::ass::fonts.
     shutil.copytree(REPO / "pkg" / "fonts" / "subs", res / "fonts" / "subs")

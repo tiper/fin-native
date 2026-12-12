@@ -625,7 +625,8 @@ outside `lib/`, so a new assembly or native library needs an entry in this secti
 - **2.1 Pinned C source (nanosvg): applies as written.** `svg.o` is linked into `libplx.so`.
 - **2.2 Icon artwork: applies as written.** The icons are compiled into the library (`include_str!`).
 - **2.3 Fonts: applies as written.** Inter (`res/appfont.ttf`, `res/appfont-bold.ttf`), the Noto CJK, Emoji, Arabic and Hebrew faces
-  (`res/appfont-*.ttf`), the Noto Sans script faces and their manifest (`res/fonts/subs/`) and `res/OFL.txt` are staged.
+  (`res/appfont-*.ttf`), Arimo (`res/subfont-arimo-bold.ttf`), the Noto Sans script faces and their manifest (`res/fonts/subs/`),
+  `res/OFL.txt`, and `res/OFL-subtitle-fonts.txt` are staged.
 - **2.4 Rust code: applies as written.** The same crates, built for `x86_64-unknown-linux-gnu`.
 - **2.5 Compiler runtime fragments: does not apply.** The startup objects named there are the webOS NDK's and `src/compat/getauxval.c` is built for
   32-bit ARM Linux only. This library is linked by the build host's own compiler; GCC's startup objects, if that compiler is GCC, are under the
@@ -651,7 +652,7 @@ outside `lib/`, so a new assembly or native library needs an entry in this secti
   The `.tpk` ships the same `licenses/*.txt` set under `res/licenses/` (and `LICENSE`, `LICENSING.md`, `TRADEMARKS.md` beside them rather than at a
   package root); the texts this package's contents need are `Zlib.txt` and `FreeType.txt` (this section and 1.2), `libass-ISC.txt`,
   `HarfBuzz-Old-MIT.txt` and `libunibreak-Zlib.txt` (1.2), `MIT.txt`, `Apache-2.0.txt`, `LLVM-exception.txt`, `Unicode-3.0.txt`, `ICU4X.txt`,
-  `libm.txt` and `qrcodegen.txt` (2.2, 2.4, 2.9), `LGPL-2.1.txt` (1.2's FriBidi, 1.3), and `res/OFL.txt` (2.3). `verify_tpk` refuses a package without
+  `libm.txt` and `qrcodegen.txt` (2.2, 2.4, 2.9), `LGPL-2.1.txt` (1.2's FriBidi, 1.3), `res/OFL.txt`, and `res/OFL-subtitle-fonts.txt` (2.3). `verify_tpk` refuses a package without
   the 1.2 texts.
 - **6 Deliberately not listed: applies as written.** libjpeg-turbo (looked up in the application directory by the dev capture, and not staged),
   jsmpeg and the Open Watch Party test data are not in the `.tpk` either (nothing of them is staged or linked).

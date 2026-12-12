@@ -167,7 +167,7 @@ mkdir -p "$target" "$assets"
 build_simulator() {
     cd "$repo"
     make sim-wsl SIM_TDIR="$target"
-    for file in appfont.ttf appfont-bold.ttf appfont-cjk.ttf appfont-emoji.ttf appfont-arabic.ttf appfont-arabic-bold.ttf appfont-hebrew.ttf appfont-hebrew-bold.ttf OFL.txt le-roots.pem libass-plx-host.so.0; do
+    for file in appfont.ttf appfont-bold.ttf appfont-cjk.ttf appfont-emoji.ttf appfont-arabic.ttf appfont-arabic-bold.ttf appfont-hebrew.ttf appfont-hebrew-bold.ttf OFL.txt subfont-arimo-bold.ttf OFL-subtitle-fonts.txt subscene-day.jpg subscene-night.jpg subscene-dusk.jpg le-roots.pem libass-plx-host.so.0; do
         staged="$assets/$file.$$.new"
         install -m 0644 "$repo/pkg/$file" "$staged"
         mv -f "$staged" "$assets/$file"

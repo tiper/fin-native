@@ -75,6 +75,11 @@ PAYLOAD = (
     ("pkg/appfont-hebrew.ttf", "res/appfont-hebrew.ttf"),
     ("pkg/appfont-hebrew-bold.ttf", "res/appfont-hebrew-bold.ttf"),
     ("pkg/OFL.txt", "res/OFL.txt"),
+    ("pkg/subfont-arimo-bold.ttf", "res/subfont-arimo-bold.ttf"),
+    ("pkg/OFL-subtitle-fonts.txt", "res/OFL-subtitle-fonts.txt"),
+    ("pkg/subscene-day.jpg", "res/subscene-day.jpg"),
+    ("pkg/subscene-night.jpg", "res/subscene-night.jpg"),
+    ("pkg/subscene-dusk.jpg", "res/subscene-dusk.jpg"),
     ("pkg/dev/largeIcon.png", f"shared/res/{PACKAGE_ID}.png"),
     # The packet-player probe's clips (tools/make-esprobe-clips.py; rust-modules/platform-tizen/src/esprobe/): synthetic test patterns and
     # tones, read from `res/esprobe/` (docs/tizen.md, "The packet player").
