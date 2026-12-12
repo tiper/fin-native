@@ -10945,10 +10945,24 @@ fn mde_response(mc: Option<plx_plex::plex::MediaContainer>, forced: bool) -> Opt
         });
         return None;
     };
-    mde_verdict(&mc)
+    mde_verdict(&mc, forced)
 }
 
-fn mde_verdict(mc: &plx_plex::plex::MediaContainer) -> Option<MdeVerdict> {
+fn mde_verdict(mc: &plx_plex::plex::MediaContainer, forced: bool) -> Option<MdeVerdict> {
+    if forced
+        && mc.general_decision_code == Some(DECISION_UNPLAYABLE)
+        && mc.direct_play_decision_code == Some(DECISION_DIRECT_PLAY_OK)
+        && mc.transcode_decision_code == Some(DECISION_NO_CONVERSION_PROFILE)
+    {
+        crate::player::log(&format!(
+            "decision: forced direct play admitted despite general=2000 (dp=1000 mde={:?} transcode=4005)",
+            mc.mde_decision_code,
+        ));
+        return Some(MdeVerdict {
+            original: true,
+            video_forbids_copy: false,
+        });
+    }
     if let Some(reason) = refusal(mc) {
         crate::player::log(&format!(
             "decision: REFUSED general={:?} dp={:?} mde={:?} transcode={:?} — dp=\"{}\" reason=\"{reason}\"",
