@@ -1434,7 +1434,7 @@ fn a_two_line_cue_at_huge_stays_two_lines_at_full_size() {
 fn caption_lines_stay_inside_the_wrap_width() {
     use plx_plex::plex::session::SubtitleSize;
     let widths: Vec<f32> = SubtitleSize::LADDER.iter().map(|&s| wrap_width(size_scale(s))).collect();
-    assert_eq!(widths, [760.0 * 0.78, 760.0, 950.0, 1140.0, 1368.0]);
+    assert_eq!(widths, [760.0 * (28.0 / 36.0), 760.0, 950.0, 1140.0, 760.0 * (65.0 / 36.0)]);
     assert!(widths.iter().all(|&w| w <= 1440.0), "{widths:?}");
     assert_eq!(wrap_width(10.0), 1440.0, "any size is capped at 75% of 1920");
     let measure = |s: &str| s.chars().count() as f32 * 10.0;
@@ -1445,7 +1445,7 @@ fn caption_lines_stay_inside_the_wrap_width() {
 
 /// `text_style::today_baseline`/`today_layout` are a port of `caption_geometry_for`/`caption_layout`
 /// with hard-coded constants (the synthesized ASS header is built from them); this pins that the
-/// port and the code it replaces cannot drift: 3 positions x 5 sizes x HUD up/down, 1-3 lines.
+/// port and the code it replaces cannot drift: every position x 5 sizes x HUD up/down, 1-3 lines.
 #[test]
 fn text_style_baseline_ties_to_caption_geometry_and_layout() {
     use plx_media::player::text_style::{today_baseline, today_layout};
@@ -1469,7 +1469,7 @@ fn text_style_baseline_ties_to_caption_geometry_and_layout() {
                 }
             }
         }
-        assert_eq!(n, 30);
+        assert_eq!(n, SubtitlePosition::RUNGS * 10);
     }
 }
 
@@ -1513,6 +1513,23 @@ fn image_sub_lift_follows_the_band() {
     assert!(close(hud_lift([above].into_iter(), true, band), 770.0 - band.ceil_y));
 }
 
+/// **A size above Huge is held on the screen at the bound**, not inside `SAFE`: the style page reaches
+/// `SubtitleSize::MAX_PX` (72 px, twice Medium), which `min_controls_top_y` deliberately does not promise (it follows the
+/// named sizes, so a HUD package's bound does not move with the style page's range). The bespoke draw's
+/// block top and the bitmap lift's top both stay at or below the screen's top edge.
+#[test]
+fn a_size_above_huge_stays_on_screen_at_the_bound() {
+    use plx_plex::plex::session::{SubtitlePosition, SubtitleSize};
+    let band = HudBand::from_controls_top(min_controls_top_y());
+    let (size, position) = (SubtitleSize::from_px(SubtitleSize::MAX_PX), SubtitlePosition::HIGH);
+    let (scale, baseline, floor) = caption_geometry_for(size, position, true, band);
+    assert!(caption_layout(CAPTION_ANCHOR_LINES, scale, baseline, floor).top >= 0.0, "the drawn block is on the screen");
+    let height = CAPTION_ANCHOR_LINES as f32 * CAPTION_LINE_PITCH * size_scale(size);
+    let bottom = SUB_BASE_Y - position_lift(position);
+    let block = Rect::new(300.0, bottom - height, 1320.0, height);
+    assert!(block.y - hud_lift([block].into_iter(), true, band) >= 0.0, "the lifted bitmap is on the screen");
+}
+
 /// **`min_controls_top_y`**: the highest row top for which the largest block (three lines at the
 /// largest size, the highest position) is still inside `SAFE`. The number is computed, not
 /// estimated: 54 (SAFE top) + 3 x 48 x 1.8 (block) + 320 (position) + 12 (clearance) = 645.2, up
@@ -1524,7 +1541,7 @@ fn min_controls_top_y_is_where_the_largest_block_just_fits() {
     let bound = min_controls_top_y();
     assert_eq!(bound, 646.0);
     assert!(bound <= HudBand::CLASSIC.controls_top_y, "classic's own row passes");
-    let (size, position) = (SubtitleSize::Huge, SubtitlePosition::High);
+    let (size, position) = (SubtitleSize::Huge, SubtitlePosition::HIGH);
     let top_of_block = |band: HudBand| {
         let (scale, baseline, floor) = caption_geometry_for(size, position, true, band);
         caption_layout(CAPTION_ANCHOR_LINES, scale, baseline, floor).top
@@ -1924,7 +1941,7 @@ mod caption_rise_pins {
     use std::sync::Arc;
     use super::command::Section;
 
-    const LOW: usize = 0;
+    const LOW: usize = Pos::LOW.index() as usize;
 
     fn top_of(c: &Compiled, open: u8) -> Option<f32> {
         geometry(c, open, ControlSlot::Discs(Controls::NONE), true, false).open_top()
@@ -1977,7 +1994,7 @@ mod caption_rise_pins {
             caption_geometry_for(SubtitleSize::Medium, p, true, self.band()).1
         }
         fn limits(&self) -> [f32; 3] {
-            [Pos::Low, Pos::Middle, Pos::High].map(|p| self.limit(p))
+            [Pos::LOW, Pos::MIDDLE, Pos::HIGH].map(|p| self.limit(p))
         }
     }
 
@@ -2036,8 +2053,8 @@ mod caption_rise_pins {
         assert!(close(1035.0 - lift, 656.0), "the lifted bottom stands on Info's limit: {lift}");
         assert_eq!(hud_lift([dialogue].into_iter(), false, rig.band()), 0.0, "the HUD down moves nothing");
         assert_eq!(
-            caption_geometry_for(SubtitleSize::Medium, Pos::Low, false, rig.band()),
-            caption_geometry_for(SubtitleSize::Medium, Pos::Low, false, HudBand::CLASSIC)
+            caption_geometry_for(SubtitleSize::Medium, Pos::LOW, false, rig.band()),
+            caption_geometry_for(SubtitleSize::Medium, Pos::LOW, false, HudBand::CLASSIC)
         );
     }
 
@@ -2046,7 +2063,7 @@ mod caption_rise_pins {
     fn the_references_rows_come_from_its_compiled_block() {
         let mut rig = reference();
         let band = rig.c.band();
-        let p = [Pos::Low, Pos::Middle, Pos::High].map(|p| band.rest_limit(p));
+        let p = [Pos::LOW, Pos::MIDDLE, Pos::HIGH].map(|p| band.rest_limit(p));
         same(rig.limits(), p, "HUD up, nothing open");
         for (open, top) in [(OPEN_CHAPTERS, 542.8), (OPEN_INFO, 572.2), (OPEN_CHAPTERS | OPEN_INFO, 377.8)] {
             let mut rig = reference();
@@ -2081,21 +2098,21 @@ mod caption_rise_pins {
         same(rig.limits(), [656.0, 620.0, 460.0], "Chapters -> Info rises 16 px");
 
         let mut rig = reference();
-        let p = [Pos::Low, Pos::Middle, Pos::High].map(|p| rig.c.band().rest_limit(p));
+        let p = [Pos::LOW, Pos::MIDDLE, Pos::HIGH].map(|p| rig.c.band().rest_limit(p));
         rig.open(OPEN_INFO);
         rig.settle();
         let info = rig.limits();
         rig.open(OPEN_INFO | OPEN_CHAPTERS);
         rig.settle();
         let both = rig.limits();
-        assert!(both[LOW] < info[LOW], "a second section lifts it: {info:?} -> {both:?}");
+        assert!(both[0] < info[0], "a second section lifts it: {info:?} -> {both:?}");
         rig.close(OPEN_INFO, Section::Chapters);
         rig.settle();
         same(rig.limits(), both, "closing one of two holds it");
         rig.close(0, Section::Info);
         rig.settle();
         same(rig.limits(), p, "the last close returns to P");
-        assert_eq!(rig.m.caption_rise(), [0.0; 3], "and exactly at rest");
+        assert_eq!(rig.m.caption_rise(), [0.0; Pos::RUNGS], "and exactly at rest");
     }
 
     /// Opening with a taller section first, then a shorter one: the shorter does not lower it.
@@ -2116,7 +2133,7 @@ mod caption_rise_pins {
         let mut rig = classic();
         for _ in 0..120 {
             rig.frame();
-            assert_eq!(rig.m.caption_rise(), [0.0; 3]);
+            assert_eq!(rig.m.caption_rise(), [0.0; Pos::RUNGS]);
             assert_eq!(rig.limits(), [780.0, 620.0, 460.0]);
         }
     }
@@ -2130,15 +2147,15 @@ mod caption_rise_pins {
         let block_h = CAPTION_ANCHOR_LINES as f32 * CAPTION_LINE_PITCH * scale;
         // a section 880 px tall: its limit would leave the block 700 px above the top of the screen
         let band = HudBand::CLASSIC.with_rise(HudBand::CLASSIC.rise_to_clear(200.0));
-        let (_, baseline, floor) = caption_geometry_for_block(size, Pos::Low, true, band, block_h);
+        let (_, baseline, floor) = caption_geometry_for_block(size, Pos::LOW, true, band, block_h);
         assert!(close(baseline, SAFE.y + block_h), "the block stops under the safe top: {baseline}");
         let lay = caption_layout(CAPTION_ANCHOR_LINES, scale, baseline, floor);
         assert!(close(lay.top, SAFE.y), "top {}", lay.top);
         assert!(baseline > 200.0, "it overlaps the section instead (captions draw above it)");
-        let rest = caption_layout(CAPTION_ANCHOR_LINES, scale, caption_geometry_for(size, Pos::Low, true, HudBand::CLASSIC).1, floor);
+        let rest = caption_layout(CAPTION_ANCHOR_LINES, scale, caption_geometry_for(size, Pos::LOW, true, HudBand::CLASSIC).1, floor);
         assert_eq!((lay.face, lay.pitch), (rest.face, rest.pitch), "size never gives way");
         // a block that fits is not clamped
-        let (_, free, _) = caption_geometry_for_block(SubtitleSize::Medium, Pos::Low, true, HudBand::CLASSIC.with_rise(HudBand::CLASSIC.rise_to_clear(668.0)), 144.0);
+        let (_, free, _) = caption_geometry_for_block(SubtitleSize::Medium, Pos::LOW, true, HudBand::CLASSIC.with_rise(HudBand::CLASSIC.rise_to_clear(668.0)), 144.0);
         assert!(close(free, 656.0), "{free}");
     }
 
@@ -2174,10 +2191,10 @@ mod caption_rise_pins {
         }
         let rise = rig.m.caption_rise()[LOW];
         assert!(rise > 0.0 && rise < 124.0, "mid-travel: {rise}");
-        let now = rig.limit(Pos::Low);
+        let now = rig.limit(Pos::LOW);
         assert!(close(now, 780.0 - rise));
         for lines in 1..=CAPTION_ANCHOR_LINES {
-            let (scale, baseline, floor) = caption_geometry_for_block(SubtitleSize::Medium, Pos::Low, true, rig.band(), anchored_height(lines, 1.0));
+            let (scale, baseline, floor) = caption_geometry_for_block(SubtitleSize::Medium, Pos::LOW, true, rig.band(), anchored_height(lines, 1.0));
             let lay = caption_layout(lines, scale, baseline, floor);
             assert!(close(lay.top + lines as f32 * lay.pitch, now), "{lines} lines end at the limit's current y");
         }
@@ -2301,4 +2318,19 @@ mod caption_rise_pins {
             assert_eq!(last, 0.0);
         }
     }
+}
+
+/// **The prewarm walk does no face work** (PR #1650 review). Pushing the Subtitle style page runs its draw with a
+/// recording painter (`Screen::draw_warm`), which submits nothing, so a face other than Inter is not read, shaped
+/// or uploaded for it: the walk records the sample's text as Inter's lines, the text it warms.
+#[test]
+fn a_recording_walk_asks_no_line_of_a_subtitle_face() {
+    use plx_plex::plex::session::{SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
+    let before = plx_gfx::caption_run::asked();
+    let runs = plx_ui::draw_census::capture_runs(|| {
+        super::draw_caption_sample(plx_ui::Painter::recording(), "This is how subtitles look", SubtitleSize::Medium,
+            SubtitlePosition::LOW, SubtitleTone::White, SubtitleFont::Arimo, &plx_ui::fixture::FixtureMeasure)
+    });
+    assert_eq!(plx_gfx::caption_run::asked(), before, "no line is asked of the face");
+    assert!(runs.iter().any(|r| r.text.contains("subtitles")), "the walk records the sample's text: {runs:?}");
 }

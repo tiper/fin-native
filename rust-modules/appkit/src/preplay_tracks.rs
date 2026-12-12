@@ -197,6 +197,7 @@ fn pick_row(id: &TrackRow) -> Option<PickRow> {
         | TrackRow::SubForcedOnly
         | TrackRow::Timing
         | TrackRow::Style
+        | TrackRow::StyleEditor
         | TrackRow::OpenField(_)
         | TrackRow::Choice(..)
         | TrackRow::OpenSearch
@@ -227,6 +228,7 @@ fn adapt(page: TrackPageOf) -> Page<PickRow, (), PickPage> {
         kind: match kind {
             RowKind::Nav(page) => RowKind::Nav(pick_page(page)),
             RowKind::Toggle => RowKind::Toggle,
+            RowKind::Stepper => RowKind::Stepper,
             RowKind::Choice => RowKind::Choice,
             RowKind::Button => RowKind::Button,
         },

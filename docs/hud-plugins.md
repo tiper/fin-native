@@ -916,7 +916,8 @@ profile retains the original measurement provenance. The TV's compile remains th
   may overlap the Up Next still and caption above them, as the fixed 780 allows today. Neither name matches the
   `MAX_*` pattern of `ci/list-caps.ini`.
 - Bound: `controls_top_y >= MIN_CONTROLS_TOP_Y`, the highest top for which a caption block of
-  `CAPTION_ANCHOR_LINES` lines at the largest `SubtitleSize` and the highest `SubtitlePosition` still fits
+  `CAPTION_ANCHOR_LINES` lines at the largest named `SubtitleSize` (Huge, 180 %; a larger size set on the Subtitle
+  style page, up to 200 %, is held on the screen by the layout's fit, not inside `SAFE`) and the highest `SubtitlePosition` still fits
   between `SAFE`'s top and the lifted baseline, computed by a plain fn over `player_hud::caption_layout`
   (`:246`, made `pub(crate)`), `size_scale` and `position_lift`, pinned by a unit test; not a lazy static
   (a new global, F31). Rough arithmetic from F28 (UNVERIFIED until the fn computes it): a three-line Huge
@@ -935,7 +936,8 @@ profile retains the original measurement provenance. The TV's compile remains th
 ### Captions clear of an open section (PR17)
 
 While any player section is open, a caption's bottom limit is `min(P, S - 12)`. P is the HUD-up limit the code
-gives the viewer's Position (`band.ceil_y - position_lift`: Low 780, Middle 620, High 460 on classic; an image
+gives the viewer's Position (`band.ceil_y - position_lift`, never below the ceiling, so a gap below Low stands on Low's:
+Low 780, Middle 620, High 460 on classic; an image
 caption has no Position, so its P is the ceiling, Low's) and S is the resting top of everything the HUD has open,
 which the compile reports as the open block's height (`HudGeometry::open_height`, `S = 1080 - height`: the top
 of the highest band of the state, the same rule the scrim's `block_top` uses). The two never add: a Position that
@@ -952,7 +954,8 @@ its own compile, and its band is its own too (ceiling 757.2, so P is 757.2 / 597
 gives 530.8 / 530.8 / 437.2, Info S 572.2 gives 560.2 / 560.2 / 437.2, both S 377.8 give 365.8 at every Position.
 (The designer's estimates, 640 / 600 / 480, were for a band at 780 and a block without the lifted title.)
 
-- **The rise.** `HudBand` carries `rise: [f32; 3]`, `P - limit` per Position (Low, Middle, High), so every reader
+- **The rise.** `HudBand` carries `rise: [f32; SubtitlePosition::RUNGS]`, `P - limit` per rung of the Position ladder
+  (10 to 420 px in 10 px steps; a rung below Low takes Low's limit), so every reader
   takes the limit as `P - rise` and a band whose rise is zero leaves its arithmetic exactly as it was
   (`caption_geometry_for`, `hud_lift`, `today_baseline`, the libass `lift_dys`). `rise_to_clear(S)` is
   `max(0, P - (S - 12))` per Position. A Position that already clears the block takes no rise: Position gives way
@@ -1017,7 +1020,7 @@ opener, through ONE shared placer.
 - The gap. `theme::layout::PLAYER_MENU_GAP = 28.0`, named (it is 792 - 764 today, F20, and `PANEL_GAP` is
   24), replaces `PLAYER_MENU_BOTTOM`; classic's bottom edge stays 764.
 - The need. `need_h` is the tallest page the menu can show with app-owned rows (More: the Quality page with
-  Auto, about 600 px per `more_menu.rs:592-602`; Tracks: its tallest Style page), measured in every shipped
+  Auto, about 600 px per `more_menu.rs:592-602`; Tracks: its tallest app-owned page), measured in every shipped
   language; a server-length list (audio and subtitle tracks) may exceed it and scrolls. Classic's room above
   its row is 764 - 54 = 710. The track menu's cap moves from `bottom - 60` (704) to the room (710), and
   More's from `bottom * 0.86` (657) to 710: settled classic frames change only when a list is taller than

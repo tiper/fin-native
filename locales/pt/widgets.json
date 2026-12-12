@@ -266,5 +266,8 @@
   "widgets.live.next_at": "A seguir, às {time}",
   "widgets.live.entry_none": "Nenhum canal {number}",
   "widgets.live.entry_more": "+{count} mais · ▲ ▼ para rolar",
-  "widgets.live.playing": "A reproduzir"
+  "widgets.live.playing": "A reproduzir",
+  "widgets.tracks.style_font": "Tipo de letra",
+  "widgets.tracks.style_font_fallback": "Sem letras para {language}: apresentado em Noto",
+  "widgets.tracks.style_font_fallback_note": "Este tipo de letra não tem letras para {language}, que são apresentadas em Noto."
 }

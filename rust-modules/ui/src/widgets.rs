@@ -147,6 +147,14 @@ pub enum Ground {
     /// Everything else that stands on a panel (alerts, About, Tracks, the person bio, the decision
     /// alert): the pre-DS6 ground, the latched underlay field under the frost. Never glass.
     Sheet,
+    /// A panel standing IN a page whose own picture is under it (`ui::menu`'s `Host::Page`: Settings > Subtitle
+    /// style's list beside the sample frame the page draws). There is no host snapshot to freeze, the page IS
+    /// the ground, so it is LIVE glass over the page (`Glass::DYNAMIC_BACKDROP` from the page's own draw, the
+    /// hold hint's path) wearing the panel material's frost (`page_glass_face`). The picture
+    /// under it changes only when the viewer steps a value, so its source is re-taken once a step and costs
+    /// nothing at rest; the rows drawn over it are above it in the walk and never re-source it. With the walk
+    /// refusing glass (no live blur) it is the flat sheet. Only `ui::menu` names it.
+    Page,
 }
 
 /// **A popover panel's GROUND — the page under it, carried into it, WHERE it is.**
@@ -180,7 +188,8 @@ pub enum Ground {
 /// body's fallback, and the host snapshot for its rim) and reads no framebuffer either. Everything described above is the ground of [`Ground::Sheet`]
 /// (alerts, About, Tracks, the person bio, the decision alert) and the FALLBACK ground of a menu
 /// with nothing frozen to stand on. The chrome (the top bar's track, the profile chip's capsule,
-/// the hold hint) is the only live-blur user.
+/// the hold hint) is the only live-blur user, with one panel beside it: [`Ground::Page`], a
+/// list standing in a page over the page's own picture (Settings > Subtitle style), where nothing frozen exists to stand on.
 pub fn panel_ground(
     p: Painter,
     r: Rect,
@@ -209,6 +218,27 @@ pub fn panel_ground_shadowed(
     // fallback when there is nothing frozen to stand on. A sheet never takes this branch.
     if ground == Ground::Menu
         && crate::profile::phase("panel.glass", || crate::popover_glass::draw_shadowed(p, r, settled, radius, field, shadow, morph))
+    {
+        return;
+    }
+    // A page's panel: live glass over the page it stands in, BOTH halves of the panel material (its wider
+    // sample and its frost, `theme::Material`): the live blur has no ceiling the way a menu's frozen frost has
+    // (`theme::FROST_BODY_CEILING`), so the frost the inks are graded against over a white ground is the face.
+    // Only the tint rides the painter's cascade, so the face fades with the page's dip by hand, as the hold
+    // hint's does.
+    if ground == Ground::Page
+        && crate::profile::phase("panel.glass", || {
+            Glass::DYNAMIC_BACKDROP.backdrop(
+                p,
+                r,
+                0.0,
+                radius,
+                [1.0, 1.0, 1.0, 1.0],
+                plx_gfx::gfx::GlassRim::Standing,
+                chip_face(page_glass_face(), p.opacity()),
+                panel_material(),
+            )
+        })
     {
         return;
     }
@@ -258,6 +288,14 @@ fn panel_tint_sweep() -> Option<f32> {
 /// and `/tmp/plxnative-panelfrost=<a>` still overrides the density alone for a finer sweep.
 fn panel_material() -> theme::Material {
     material_sweep().unwrap_or(theme::PANEL_MATERIAL)
+}
+
+/// The face of a [`Ground::Page`] panel's live glass: the frosted sheet's gradient at the panel material's
+/// frost ([`panel_frost`], the pair `underlay_tests` grades the inks against over a white and a black ground)
+/// with the menu glass's rim and lit edge.
+fn page_glass_face() -> plx_gfx::gfx::GlassFace {
+    let (scrim_top, scrim_bot) = panel_frost();
+    plx_gfx::gfx::GlassFace { scrim_top, scrim_bot, ..crate::popover_glass::FROST_FACE }
 }
 
 fn panel_frost() -> ([f32; 4], [f32; 4]) {
@@ -398,6 +436,12 @@ impl Art<'_> {
         Art::Thumb { sid: crate::tex::CONTENT_SOURCE, key: url, res: (1920, 1080) }
     }
 
+    /// A picture shipped in the app's own install directory, named by its full key
+    /// ([`crate::tex::BUNDLED_PREFIX`] and the filename). Resolved by the shared image cache from disk.
+    pub fn bundled(key: &str) -> Art<'_> {
+        Art::Thumb { sid: crate::tex::CONTENT_SOURCE, key, res: (1920, 1080) }
+    }
+
     fn motion_identity_for(&self, resolved: Option<(u16, &str)>) -> Option<crate::card_motion::Identity> {
         use std::hash::{Hash, Hasher};
         let (owner, sid, key, kind) = match self {
@@ -417,8 +461,8 @@ impl Art<'_> {
     }
 }
 
-/// A display-only cycle of equivalent, content-addressed PNGs. The owner supplies the frames
-/// and Tick time; image requests still use the shared card source. Holds are quiet, hidden
+/// A display-only cycle of equivalent pictures: content-addressed PNGs, or pictures shipped in the app (an
+/// [`Art::bundled`] key names the same art). The owner supplies the frames and Tick time; image requests still use the shared card source. Holds are quiet, hidden
 /// owners pause, and a slow next image never replaces the current picture with a skeleton.
 #[derive(Default)]
 pub struct ArtCycle {

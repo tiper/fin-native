@@ -262,5 +262,8 @@
   "widgets.live.next_at": "Në vijim në {time}",
   "widgets.live.entry_none": "Nuk ka kanal {number}",
   "widgets.live.entry_more": "+{count} të tjerë · ▲ ▼ për të lëvizur",
-  "widgets.live.playing": "Po luhet"
+  "widgets.live.playing": "Po luhet",
+  "widgets.tracks.style_font": "Shkronja",
+  "widgets.tracks.style_font_fallback": "Pa shkronja për {language}, shfaqet me Noto",
+  "widgets.tracks.style_font_fallback_note": "Ky font nuk ka shkronja për {language}, prandaj shfaqen me Noto."
 }

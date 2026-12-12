@@ -495,12 +495,13 @@ presentation in a design pass.
    and tile `…` menus, Select Version, Audio & Subtitles, Also available, and the player's Tracks and More menus, a
    flat card over the video plane) build a `Menu<P, Id, A>` from a
    `Host` (grows out of its control / glass beside a card / a sheet under its opener / a card over the
-   video plane: the legal combinations are the enum, so a morph with no opener or glass over the video is
-   not a value) and a `Class` (Action: BODY rows, the lightest dim; Picker: HEADLINE rows, the panel dim).
+   video plane / a panel standing IN a page over the page's own picture, `Host::Page`: the corner of the safe
+   frame, no dim, live glass, the page's title on its root: the legal combinations are the enum, so a morph
+   with no opener or glass over the video is not a value) and a `Class` (Action: BODY rows, the lightest dim; Picker: HEADLINE rows, the panel dim).
    The stack, the card's resize and the page slide, the placement, the width rule, the 20 px radius, the
    ground, the stop registration, the pointer hold and the dim are the menu's, never a host's. A row that
    opens a page is a `RowKind::Nav`: OK and RIGHT push it, BACK and LEFT pop it (LEFT at the root, and RIGHT
-   on a row that opens no page, answer `Out::Edge`, the host's own key: the player's tab switch), and every pushed page wears the header with the back mark (there is no way to have none). The
+   on a row that opens no page, answer `Out::Edge`, the host's own key: the player's tab switch), and every pushed page wears the header with the back mark (there is no way to have none; a `Host::Page` root wears it too, and its back mark, like BACK there, leaves the page: `Out::Dismiss`). A row whose value is stepped in place is a `RowKind::Stepper` (`Row::stepper`, `table::Steps`): LEFT and RIGHT, pressed or held, answer `Out::Stepped(action, ±1)` (`Menu::stepping`, ahead of `keyed`), OK is its action, and the focused row wears `‹ value ›`, a chevron toward a range's end at `MOVE_END_A`; never a screen's own Left/Right handling or chevrons. The
    host maps keys with `menu::keyed`, feeds `Event`s to `Menu::step`, and acts on the `Out` it answers. Nothing builds a menu
    beside `Menu`: see rule 4 of the component rules above, and the `menudoors` gate.
 
@@ -710,7 +711,14 @@ tried first. None of it is reconstructable from the code without repeating the m
   neighbour in the shared chrome layer joins the band instead, and only overlapping drawn rects
   split it (`backdrop::surface_with`). Sequencing a chrome-layer neighbour buys nothing.
 
-- **A MENU is glass on the frozen ground (DS6); nothing else is glass.** The scope is
+- **A MENU is glass on the frozen ground (DS6); nothing else is glass, but one panel is LIVE glass.** That
+  panel is a `menu::Host::Page` (`Ground::Page`, the Subtitle style page's list): it stands IN its page, not over
+  a frozen host, and has no dim, so its ground is `panel_ground`'s live `Glass::DYNAMIC_BACKDROP.backdrop` over
+  the page's own picture in the menu frost face (asked for in PR #1650's review), the flat sheet when the backdrop
+  declines. The engine re-takes its source only on a frame whose draws under it changed (a step moves the sample
+  subtitle, a scene or ratio change the picture); its cost on the television has not been measured yet. Only
+  `widgets.rs` and `menu.rs` name `Ground::Page` (`widgets_glass_budget_tests`). The rest of this rule is about
+  the frozen ground. The scope is
   MENUS ONLY (owner decision, wave 2 review): Sort & Filter, the account menu, the item hold menu,
   the Library menu (the player's "…" menu stands over the video plane and keeps its own ground), and
   Live TV's number entry (owner, 2026-11-27: glass while on the GUI). A `Ground::Menu` is glass only where a
