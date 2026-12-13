@@ -304,6 +304,11 @@ impl Machine {
             self.listing = None;
             self.rooms = match answer {
                 Answer::Groups(Some(groups)) => {
+                    if let Some(room) = self.room_mut() {
+                        if let Some(listed) = groups.iter().find(|g| g.id == room.group.id) {
+                            room.group.people.clone_from(&listed.people);
+                        }
+                    }
                     Rooms::Ready(groups.into_iter().map(|g| Room { people: g.people.len(), id: g.id, name: g.name }).collect())
                 }
                 Answer::Groups(None) | Answer::Done(_) | Answer::Time(_) => Rooms::Failed,
@@ -501,16 +506,12 @@ impl Machine {
                     self.stage = Stage::Outside;
                 }
             }
-            Update::UserJoined(name) => {
-                if let Some(room) = self.room_mut() {
-                    room.group.people.push(name);
-                }
-            }
-            Update::UserLeft(name) => {
-                if let Some(people) = self.room_mut().map(|room| &mut room.group.people) {
-                    if let Some(at) = people.iter().position(|person| *person == name) {
-                        people.remove(at);
-                    }
+            // The server lists a group's people by user name, once each, and says who joined or
+            // left by name too: one person on two televisions leaving one is still in the group.
+            // So the list is read again rather than kept here.
+            Update::UserJoined(_) | Update::UserLeft(_) => {
+                if self.in_group() {
+                    self.list_rooms();
                 }
             }
             Update::Queue(queue) => self.queue(now_ms, queue),

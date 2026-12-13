@@ -608,3 +608,13 @@ fn a_seek_cut_short_by_a_new_title_measures_nothing() {
     }
     assert!(rig.player.ran.contains(&PlayerAction::Seek { position_ms: 0 }), "3 s off the new title's start is corrected: {:?}", rig.player.ran);
 }
+
+#[test]
+fn who_is_in_the_group_is_read_from_the_server_when_someone_joins_or_leaves() {
+    let mut rig = in_group(1000, FakePlayer::default());
+    rig.hear(1100, Update::UserJoined("Ana".into()));
+    let [(id, Request::List)] = rig.sent.as_slice() else { panic!("one read: {:?}", rig.sent) };
+    let id = *id;
+    rig.answer(1200, id, Answer::Groups(Some(vec![group()])));
+    assert_eq!(rig.view(1200).people.len(), 2, "Ana on a second television is still one person");
+}
