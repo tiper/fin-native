@@ -23,7 +23,7 @@ use plx_ui::table_screen::{Header, TableScreen};
 use plx_ui::Rect;
 
 use super::super::family::{form_focus, InnerHost, SettingsPage};
-use super::super::registry::{word, AppFx, BAND};
+use super::super::registry::{word, AppFx, RepeatGate, BAND};
 
 const ROOM_KEYS: u32 = 100;
 
@@ -80,8 +80,8 @@ const RELIST_MS: u32 = 5_000;
 pub struct RoomsPage {
     entry: EntryId,
     form: FormTable<RoomRow, String, SettingsPage>,
-    /// The frame time the list was last asked for.
-    asked_ms: Option<u32>,
+    /// When the list was last asked for.
+    asking: RepeatGate,
     /// The list the form was last built from, and its note.
     listed: Rooms,
     note: Option<&'static str>,
@@ -105,7 +105,7 @@ impl RoomsPage {
         let mut form = FormTable::page(BAND);
         form.set(rooms_form(&Rooms::Loading, None), None);
         form.table.list_focused = true;
-        Self { entry, form, asked_ms: None, listed: Rooms::Loading, note: None, sent: false, shown: None, joining: false, left: false }
+        Self { entry, form, asking: RepeatGate::IDLE, listed: Rooms::Loading, note: None, sent: false, shown: None, joining: false, left: false }
     }
 
     fn view(&self) -> TableScreen<'_> {
@@ -186,8 +186,7 @@ impl Machine<InnerHost> for RoomsPage {
             ScreenEvent::Tick(t) => {
                 let view = cx.views.inputs.watch_party.clone();
                 self.landed(&view, fx);
-                if !self.left && !self.joining && self.asked_ms.is_none_or(|at| t.ms.wrapping_sub(at) >= RELIST_MS) {
-                    self.asked_ms = Some(t.ms);
+                if !self.left && !self.joining && self.asking.ready_every(t.ms, RELIST_MS) {
                     fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::SearchAgain)));
                 }
                 if self.refresh(&view.rooms, self.message()) {

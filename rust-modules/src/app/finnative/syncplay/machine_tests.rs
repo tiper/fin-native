@@ -496,7 +496,7 @@ fn the_rooms_are_read_one_at_a_time_and_published_on_the_view() {
     rig.answer(1300, 2, Answer::Groups(None));
     assert_eq!(rig.view(1300).rooms, Rooms::Failed);
     rig.request(1400, WatchPartyReq::SearchAgain);
-    assert_eq!(rig.view(1400).rooms, Rooms::Loading, "a failed read says Loading while it is tried again");
+    assert_eq!(rig.view(1400).rooms, Rooms::Failed, "a failed read still says so while it is tried again");
 }
 
 #[test]

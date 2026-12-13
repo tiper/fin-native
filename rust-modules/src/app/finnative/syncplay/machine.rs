@@ -411,11 +411,9 @@ impl Machine {
         }
     }
 
-    /// Read the server's rooms; the last list stands meanwhile, and a failed one reads as loading.
+    /// Read the server's rooms; the last answer stands meanwhile, a failure too (the open page asks
+    /// again every few seconds, and would otherwise flick between failed and loading).
     fn list_rooms(&mut self) {
-        if self.rooms == Rooms::Failed {
-            self.rooms = Rooms::Loading;
-        }
         if self.listing.is_none() {
             self.listing = Some(self.out.send(Request::List));
         }
