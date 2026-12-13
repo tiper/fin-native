@@ -16,6 +16,7 @@ pub use uri_offer::{QualifiedUriOffer, UriRecoveryNotice, UriSourceRecipe};
 mod decision;
 mod link_probe;
 mod queue_navigation;
+mod resolve_mailbox;
 pub use queue_navigation::{
     queue_neighbor, queue_neighbors, queue_row_by_id_or_rk, QueueContinuation, QueueStep,
 };

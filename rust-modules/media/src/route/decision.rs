@@ -19,7 +19,7 @@ use plx_plex::plex::ServerId;
 use plx_plex::plex::session::QualityPref;
 use plx_data::pms::PmsMovie;
 use std::os::raw::c_char;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 use super::flight::*;
 use super::plan::*;
@@ -5499,7 +5499,11 @@ impl HlsAbrControl {
         }
         if refusal(&decision).is_some() {
             request_encoder_cleanup(self.sid, &encoder_session);
-            return Err(PrimeRefusal::Rung);
+            return Err(if decision.general_decision_code == Some(DECISION_STREAM_LIMIT) {
+                PrimeRefusal::Control
+            } else {
+                PrimeRefusal::Rung
+            });
         }
         Ok(PrimedHls {
             url: client.transcode_start_url(&spec).to_url(),
@@ -6474,7 +6478,9 @@ pub(super) fn run_auto_hls(
         },
         AutoHlsRoute::Encode { inputs, contract } => {
             puts.note(select_streams_for_encode(off, inputs));
-            request_retranscode(off, inputs, *contract).map_or(AutoHlsOutcome::Refused, AutoHlsOutcome::Prepared)
+            request_retranscode(off, inputs, *contract)
+                .ok()
+                .map_or(AutoHlsOutcome::Refused, AutoHlsOutcome::Prepared)
         }
     }
 }
@@ -10913,8 +10919,14 @@ pub(super) struct MdeVerdict {
     pub(super) video_forbids_copy: bool,
 }
 
-/// Ask PMS whether `rk` should direct-play (`original`) or go through start.mkv. None when the
-/// server returns no usable Media decision: the caller must not Original (PMS 1.43 503s a Part
+pub(super) enum MdeOutcome {
+    Verdict(MdeVerdict),
+    Refused { reason: String, codes: DecisionCodes },
+    Unusable,
+}
+
+/// Ask PMS whether `rk` should direct-play (`original`) or go through start.mkv. `Unusable` when
+/// the server returns no usable Media decision: the caller must not Original (PMS 1.43 503s a Part
 /// without a registered decision) but may still remux or re-encode via a separate
 /// `transcode_decision`. Registers the session as a side effect.
 ///
@@ -10928,14 +10940,14 @@ pub(super) fn server_decision(
     session: &str,
     audio_stream_id: i64,
     subtitle_stream_id: i64,
-) -> Option<MdeVerdict> {
+) -> MdeOutcome {
     mde_response(
         c.mde_decision(rk, media_index, session, audio_stream_id, subtitle_stream_id, caps),
         false,
     )
 }
 
-fn mde_response(mc: Option<plx_plex::plex::MediaContainer>, forced: bool) -> Option<MdeVerdict> {
+fn mde_response(mc: Option<plx_plex::plex::MediaContainer>, forced: bool) -> MdeOutcome {
     let Some(mc) = mc else {
         // failed fetch OR unparseable (XML/truncated) body — no Original Part
         crate::player::log(if forced {
@@ -10943,12 +10955,12 @@ fn mde_response(mc: Option<plx_plex::plex::MediaContainer>, forced: bool) -> Opt
         } else {
             "decision: no/unparseable response -> no Original"
         });
-        return None;
+        return MdeOutcome::Unusable;
     };
     mde_verdict(&mc, forced)
 }
 
-fn mde_verdict(mc: &plx_plex::plex::MediaContainer, forced: bool) -> Option<MdeVerdict> {
+fn mde_verdict(mc: &plx_plex::plex::MediaContainer, forced: bool) -> MdeOutcome {
     if forced
         && mc.general_decision_code == Some(DECISION_UNPLAYABLE)
         && mc.direct_play_decision_code == Some(DECISION_DIRECT_PLAY_OK)
@@ -10958,7 +10970,7 @@ fn mde_verdict(mc: &plx_plex::plex::MediaContainer, forced: bool) -> Option<MdeV
             "decision: forced direct play admitted despite general=2000 (dp=1000 mde={:?} transcode=4005)",
             mc.mde_decision_code,
         ));
-        return Some(MdeVerdict {
+        return MdeOutcome::Verdict(MdeVerdict {
             original: true,
             video_forbids_copy: false,
         });
@@ -10972,7 +10984,10 @@ fn mde_verdict(mc: &plx_plex::plex::MediaContainer, forced: bool) -> Option<MdeV
             mc.transcode_decision_code,
             mc.direct_play_decision_text.trim(),
         ));
-        return None;
+        return MdeOutcome::Refused {
+            reason,
+            codes: DecisionCodes::of(mc),
+        };
     }
     // Part.decision is the Original-vs-not verdict (Media/container carry none). Video copy
     // is the VIDEO stream's own decision — Part=transcode + video=copy is a remux.
@@ -10992,7 +11007,7 @@ fn mde_verdict(mc: &plx_plex::plex::MediaContainer, forced: bool) -> Option<MdeV
                 mc.general_decision_text.trim(),
                 mc.transcode_decision_text.trim(),
             ));
-            return None;
+            return MdeOutcome::Unusable;
         }
     };
     let original = part.decision == "directplay";
@@ -11026,7 +11041,7 @@ fn mde_verdict(mc: &plx_plex::plex::MediaContainer, forced: bool) -> Option<MdeV
             mc.direct_play_decision_text.trim(),
         ));
     }
-    Some(MdeVerdict {
+    MdeOutcome::Verdict(MdeVerdict {
         original,
         video_forbids_copy,
     })
@@ -11035,7 +11050,7 @@ fn mde_verdict(mc: &plx_plex::plex::MediaContainer, forced: bool) -> Option<MdeV
 pub(super) fn forced_server_decision(
     c: &plx_plex::plex::Client, caps: &plx_os::devcaps::Caps, rk: &str, media_index: usize, session: &str,
     audio: i64, sub: i64,
-) -> Option<MdeVerdict> {
+) -> MdeOutcome {
     mde_response(c.mde_decision_forced(rk, media_index, session, audio, sub, caps), true)
 }
 
@@ -11640,8 +11655,33 @@ pub fn playback_preview_with_capability_for_test(
     playback_preview_with_capability(d, Some(capability), &[]).map(|(preview, _)| preview)
 }
 
-static PLAY_GEN: AtomicU32 = AtomicU32::new(0);
-static PLAY_BUSY: AtomicBool = AtomicBool::new(false);
+static PLAY_MAILBOX: std::sync::OnceLock<Mutex<super::resolve_mailbox::ResolveMailbox>> =
+    std::sync::OnceLock::new();
+
+fn play_mailbox() -> &'static Mutex<super::resolve_mailbox::ResolveMailbox> {
+    PLAY_MAILBOX.get_or_init(|| Mutex::new(super::resolve_mailbox::ResolveMailbox::new()))
+}
+
+fn step_mailbox(
+    ev: super::resolve_mailbox::MailboxInput,
+) -> Vec<super::resolve_mailbox::MailboxFx> {
+    let mut guard = play_mailbox().lock().unwrap_or_else(|e| e.into_inner());
+    guard.step(ev)
+}
+
+fn is_current_resolve_gen(gen: u32) -> bool {
+    play_mailbox()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_current_gen(gen)
+}
+
+fn is_stream_limit_refusal(plan: &Plan) -> bool {
+    matches!(
+        &plan.verdict,
+        Some(PlayVerdict::Server(_, codes)) if codes.general == Some(super::plan::DECISION_STREAM_LIMIT)
+    )
+}
 
 /// Resolve workers and live-session retirement workers that have not finished yet.
 ///
@@ -11670,12 +11710,12 @@ impl ResolveWorker {
     fn wait_for_previous(&self, gen: u32, limit: std::time::Duration) -> bool {
         let end = std::time::Instant::now() + limit;
         while RESOLVE_WORKERS.load(Ordering::SeqCst) > 1 {
-            if PLAY_GEN.load(Ordering::SeqCst) != gen || std::time::Instant::now() >= end {
+            if !is_current_resolve_gen(gen) || std::time::Instant::now() >= end {
                 return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        PLAY_GEN.load(Ordering::SeqCst) == gen
+        is_current_resolve_gen(gen)
     }
 }
 
@@ -11699,20 +11739,6 @@ pub fn wait_resolve_workers_for_test(limit: std::time::Duration) -> bool {
     true
 }
 
-struct PlayLanding {
-    gen: u32,
-    trace_generation: u32,
-    /// Desired route contract captured before ResolveEnv was projected on the main thread.
-    contract_revision: u64,
-    candidate_purpose: CandidatePurpose,
-    plan: Plan,
-    rk: String,
-}
-static PLAY_SLOT: Mutex<Option<PlayLanding>> = Mutex::new(None);
-/// Resume intents are tagged with the resolve generation that owns them.  A BACK/cancel or a
-/// later Play can therefore never donate an old movie's position to the next landing.
-static PLAY_RESUME: Mutex<Option<(u32, i64)>> = Mutex::new(None);
-
 fn retire_plan_resources(resources: AbandonedPlanResources) {
     let current = plx_plex::plex::client_for(resources.sid);
     let Some(client) = current.or(resources.client) else {
@@ -11728,8 +11754,9 @@ fn retire_plan_resources(resources: AbandonedPlanResources) {
             .token_hold
             .unwrap_or_else(|| client.hold_token_for_teardown()),
     };
-    // Transfer live retirement into the resolve fence before the abandoning worker can exit.
-    let worker = resources.live.as_ref().map(|_| ResolveWorker::enter());
+    // Transfer retirement into the resolve fence before the abandoning worker or teardown caller
+    // exits so a waiting viewer Play sees both preview and live retirements settle.
+    let worker = ResolveWorker::enter();
     // Thread creation failure is rarer than cancellation and must not turn into a permanent
     // server allocation, so a refused worker stops them inline. The normal path keeps this
     // network work off the main thread.
@@ -11775,12 +11802,18 @@ pub fn playback_trace_generation() -> u32 {
 /// rebuild after the plan landed ([`resume_flight_outstanding`], when this is already false): ask
 /// `player::state()`, not this, whether a start is still owed.
 pub fn play_pending() -> bool {
-    PLAY_BUSY.load(Ordering::SeqCst)
+    play_mailbox()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .busy()
 }
 
 /// Current resolve generation counter; bumped on every new resolve and [`cancel_play`].
 pub fn resolve_gen() -> u32 {
-    PLAY_GEN.load(Ordering::SeqCst)
+    play_mailbox()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .current_gen()
 }
 
 /// True only while a resolve is still in flight before any playback URL or physical attempt has
@@ -11788,6 +11821,131 @@ pub fn resolve_gen() -> u32 {
 /// title.
 pub fn is_resolving_unstarted(ps: &PlaybackSession) -> bool {
     play_pending() && !has_url(ps) && ps.attempt_view().attempt().is_none()
+}
+
+/// True while a resolve is in flight for a hero preview (as opposed to viewer-initiated playback).
+pub(crate) fn is_resolving_preview(ps: &PlaybackSession) -> bool {
+    play_pending() && ps.request.as_ref().is_some_and(|r| r.preview)
+}
+
+/// Arm the resolve fence because a live hero preview engine has begun asynchronous teardown.
+pub(crate) fn note_preview_stopping() {
+    let _ = step_mailbox(super::resolve_mailbox::MailboxInput::NotePreviewStopping);
+}
+
+/// Cancel an unlanded hero preview resolve before its landing can install.
+pub(crate) fn cancel_preview_resolve(ps: &mut PlaybackSession) {
+    if is_resolving_preview(ps) {
+        cancel_play(ps);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn set_resolving_for_test(busy: bool) {
+    let fx = if busy {
+        step_mailbox(super::resolve_mailbox::MailboxInput::BeginResolve {
+            is_preview: false,
+            resume_ns: None,
+        })
+    } else {
+        step_mailbox(super::resolve_mailbox::MailboxInput::Cancel)
+    };
+    for item in fx {
+        if let super::resolve_mailbox::MailboxFx::RetirePlan(plan) = item {
+            retire_abandoned_plan(plan);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn seed_play_landing_for_test(
+    trace_generation: u32,
+    contract_revision: u64,
+    candidate_purpose: CandidatePurpose,
+    plan: Plan,
+    rk: String,
+) -> u32 {
+    let begin_fx = step_mailbox(super::resolve_mailbox::MailboxInput::BeginResolve {
+        is_preview: false,
+        resume_ns: None,
+    });
+    let mut gen = 0;
+    for item in begin_fx {
+        match item {
+            super::resolve_mailbox::MailboxFx::RetirePlan(old) => retire_abandoned_plan(old),
+            super::resolve_mailbox::MailboxFx::Accepted { gen: g, .. } => gen = g,
+            super::resolve_mailbox::MailboxFx::DeliverLanding { .. }
+            | super::resolve_mailbox::MailboxFx::ResumeArmed(_) => {}
+        }
+    }
+    let publish_fx = step_mailbox(super::resolve_mailbox::MailboxInput::Publish {
+        landing: super::resolve_mailbox::PlayLanding {
+            gen,
+            trace_generation,
+            contract_revision,
+            candidate_purpose,
+            plan,
+            rk,
+        },
+    });
+    for item in publish_fx {
+        if let super::resolve_mailbox::MailboxFx::RetirePlan(old) = item {
+            retire_abandoned_plan(old);
+        }
+    }
+    gen
+}
+
+#[cfg(test)]
+pub(super) fn publish_stale_landing_for_test(
+    stale_gen: u32,
+    trace_generation: u32,
+    contract_revision: u64,
+    candidate_purpose: CandidatePurpose,
+    plan: Plan,
+    rk: String,
+) {
+    let publish_fx = step_mailbox(super::resolve_mailbox::MailboxInput::Publish {
+        landing: super::resolve_mailbox::PlayLanding {
+            gen: stale_gen,
+            trace_generation,
+            contract_revision,
+            candidate_purpose,
+            plan,
+            rk,
+        },
+    });
+    for item in publish_fx {
+        if let super::resolve_mailbox::MailboxFx::RetirePlan(old) = item {
+            retire_abandoned_plan(old);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn take_landing_for_test() -> Option<super::resolve_mailbox::PlayLanding> {
+    for item in step_mailbox(super::resolve_mailbox::MailboxInput::TakeLanding) {
+        if let super::resolve_mailbox::MailboxFx::DeliverLanding { landing, .. } = item {
+            return Some(landing);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+pub(super) fn has_pending_play_resume_for_test() -> bool {
+    play_mailbox()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .has_resume()
+}
+
+#[cfg(test)]
+pub(super) fn with_play_landing_mut_for_test<R>(
+    f: impl FnOnce(Option<&mut super::resolve_mailbox::PlayLanding>) -> R,
+) -> R {
+    let mut guard = play_mailbox().lock().unwrap_or_else(|e| e.into_inner());
+    f(guard.peek_landing_mut())
 }
 
 /// This session is a hero preview. The route backstop must not steal it onto the player.
@@ -11831,13 +11989,14 @@ pub fn preview_request(ps: &PlaybackSession) -> bool {
 /// position one call later than the former knows the generation.  Tagging here closes that seam:
 /// a cancelled or superseded landing cannot consume a bare process-global resume value.
 pub fn arm_play_resume(ps: &mut PlaybackSession, resume_ns: i64) -> bool {
-    if resume_ns <= 0 || !play_pending() {
-        return false;
+    let fx = step_mailbox(super::resolve_mailbox::MailboxInput::ArmResume { resume_ns });
+    let armed = fx.into_iter().any(|item| {
+        matches!(item, super::resolve_mailbox::MailboxFx::ResumeArmed(true))
+    });
+    if armed {
+        { let s = &mut *ps; s.requested_resume_ns = resume_ns };
     }
-    let gen = PLAY_GEN.load(Ordering::SeqCst);
-    *PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner()) = Some((gen, resume_ns));
-    { let s = &mut *ps; s.requested_resume_ns = resume_ns };
-    true
+    armed
 }
 
 /// The server an item on a browsing surface came from. MAIN THREAD.
@@ -12472,11 +12631,32 @@ fn request_play_with_queue(
                         OfferId::FEED_ORIGINAL)));
     }
     env.queue_continuation = queue;
-    let gen = PLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    if let Some(resume_ns) = retry.map(|r| r.resume_ns).filter(|ns| *ns > 0) {
-        *PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner()) = Some((gen, resume_ns));
+    let is_preview = request.preview;
+    let initial_resume_ns = if is_preview {
+        None
+    } else {
+        retry.map(|r| r.resume_ns).filter(|ns| *ns > 0)
+    };
+    let begin_fx = step_mailbox(super::resolve_mailbox::MailboxInput::BeginResolve {
+        is_preview,
+        resume_ns: initial_resume_ns,
+    });
+    let mut gen = 0;
+    let mut wait_preview = false;
+    for item in begin_fx {
+        match item {
+            super::resolve_mailbox::MailboxFx::RetirePlan(plan) => retire_abandoned_plan(plan),
+            super::resolve_mailbox::MailboxFx::Accepted {
+                gen: accepted_gen,
+                wait_preview: accepted_wait,
+            } => {
+                gen = accepted_gen;
+                wait_preview = accepted_wait;
+            }
+            super::resolve_mailbox::MailboxFx::DeliverLanding { .. }
+            | super::resolve_mailbox::MailboxFx::ResumeArmed(_) => {}
+        }
     }
-    PLAY_BUSY.store(true, Ordering::SeqCst);
     let (rk, part, vc, ac) = (request.rk, request.part, request.vcodec, request.acodec);
     let worker = ResolveWorker::enter();
     let spawned = plx_base::task::spawn_off_frame("resolve", move |off| {
@@ -12484,8 +12664,13 @@ fn request_play_with_queue(
         let live_ready = env.live.is_none()
             || _worker.wait_for_previous(gen, std::time::Duration::from_secs(30));
         if !live_ready {
-            if PLAY_GEN.load(Ordering::SeqCst) != gen { return; }
+            if !is_current_resolve_gen(gen) { return; }
             crate::player::log("livetv: previous resolve or retirement timed out; refusing to tune");
+        }
+        if env.live.is_none() && wait_preview {
+            // Proactively let a halting/retiring hero preview finish its `/stop` / `/close`
+            // before opening the viewer's playback `/decision` (bounded so a stalled server cannot hang).
+            let _ = _worker.wait_for_previous(gen, std::time::Duration::from_secs(5));
         }
         if drain_previous {
             // The old attempt's `state=stopped` and transcode `/stop` were intentionally moved off
@@ -12494,16 +12679,35 @@ fn request_play_with_queue(
             drain_scrobble();
         }
         // catch_unwind OUTSIDE the mailbox write, like `metadata::finish_season_job`: a panicking
-        // resolve must still land (as !ok) or PLAY_BUSY latches and the screen wedges on a spinner
-        // forever.
-        let plan = std::panic::catch_unwind(|| {
-            if !live_ready || (env.live.is_some() && PLAY_GEN.load(Ordering::SeqCst) != gen) {
+        // resolve must still land (as !ok) or ResolveMailbox latches and the screen wedges on a
+        // spinner forever.
+        let mut plan = std::panic::catch_unwind(|| {
+            if !live_ready || !is_current_resolve_gen(gen) {
                 return Plan { direct_play_mode: env.direct_play_mode, ..Default::default() };
             }
             build_stream(off, &rk, &part, &vc, &ac, &env)
         })
             .unwrap_or_else(|_| Plan { direct_play_mode: env.direct_play_mode, ..Default::default() });
-        let landing = PlayLanding {
+        if env.live.is_none()
+            && !is_preview
+            && is_current_resolve_gen(gen)
+            && is_stream_limit_refusal(&plan)
+        {
+            // Reactive 1-shot recovery for `generalDecisionCode == 2007`: retire any partial
+            // identities created by this failed probe, let in-flight retirement and async
+            // `scrobble_stop` finish closing their previous session/encoder on PMS, then retry once.
+            retire_abandoned_plan(plan);
+            let _ = _worker.wait_for_previous(gen, std::time::Duration::from_secs(5));
+            drain_scrobble();
+            plan = std::panic::catch_unwind(|| {
+                if !is_current_resolve_gen(gen) {
+                    return Plan { direct_play_mode: env.direct_play_mode, ..Default::default() };
+                }
+                build_stream(off, &rk, &part, &vc, &ac, &env)
+            })
+                .unwrap_or_else(|_| Plan { direct_play_mode: env.direct_play_mode, ..Default::default() });
+        }
+        let landing = super::resolve_mailbox::PlayLanding {
             gen,
             trace_generation,
             contract_revision,
@@ -12511,34 +12715,18 @@ fn request_play_with_queue(
             plan,
             rk,
         };
-        let abandoned = {
-            let mut slot = PLAY_SLOT.lock().unwrap_or_else(|e| e.into_inner());
-            if gen != PLAY_GEN.load(Ordering::SeqCst) {
-                // Cancellation/supersession happened before publication. There may be no player
-                // screen left to pump this landing later, so the worker owns its cleanup now.
-                Some(landing.plan)
-            } else if slot.as_ref().map(|old| old.gen < gen).unwrap_or(true) {
-                // MONOTONE: a newer resolve replaces an older unconsumed landing, and takes over
-                // the mailbox only after taking responsibility for that plan's server objects.
-                slot.replace(landing).map(|old| old.plan)
-            } else {
-                // An even newer unconsumed landing already owns the slot.
-                Some(landing.plan)
+        let publish_fx = step_mailbox(super::resolve_mailbox::MailboxInput::Publish { landing });
+        for item in publish_fx {
+            if let super::resolve_mailbox::MailboxFx::RetirePlan(plan) = item {
+                retire_abandoned_plan(plan);
             }
-        };
-        if let Some(plan) = abandoned {
-            retire_abandoned_plan(plan);
         }
     });
     if !spawned {
         // there is no worker, so nothing will ever land: releasing this is what keeps the screen
         // from wedging on a spinner that can never resolve
-        PLAY_BUSY.store(false, Ordering::SeqCst);
+        let _ = step_mailbox(super::resolve_mailbox::MailboxInput::SpawnFailed { gen });
         { let s = &mut *ps; s.resolve_failed = true };
-        let mut resume = PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner());
-        if resume.as_ref().is_some_and(|(owner, _)| *owner == gen) {
-            *resume = None;
-        }
         settle_failed_resolve_spawn(ps);
     }
     spawned
@@ -12975,18 +13163,17 @@ pub fn item_sid(sid: ServerId) -> ServerId {
 
 /// Supersede an in-flight resolve (BACK during a load). The landing is dropped by generation.
 pub fn cancel_play(ps: &mut PlaybackSession) {
-    PLAY_GEN.fetch_add(1, Ordering::SeqCst);
-    PLAY_BUSY.store(false, Ordering::SeqCst);
-    let abandoned = PLAY_SLOT.lock().unwrap_or_else(|e| e.into_inner()).take();
-    *PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let cancel_fx = step_mailbox(super::resolve_mailbox::MailboxInput::Cancel);
     // …and the refusal, because this is the statement that the withdrawn RESOLVE is over. Do not
     // clear the playback trace here: background suspend calls this to prevent a late plan landing,
     // then resumes the same playback without a new `requested`; only the true exit ritual ends the
     // attempt and clears it.
     clear_play_verdict(ps);
     cancel_playback_request(ps, has_url(ps));
-    if let Some(landing) = abandoned {
-        retire_abandoned_plan(landing.plan);
+    for item in cancel_fx {
+        if let super::resolve_mailbox::MailboxFx::RetirePlan(plan) = item {
+            retire_abandoned_plan(plan);
+        }
     }
 }
 
@@ -13011,33 +13198,28 @@ pub struct ResolvedStart {
 
 /// MAIN THREAD, once a frame. A stale landing and its source authorization are dropped together.
 pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore) -> Option<ResolvedStart> {
-    let taken = PLAY_SLOT.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let Some(PlayLanding {
-        gen,
-        trace_generation,
-        contract_revision,
-        candidate_purpose,
-        plan,
-        rk,
-    }) = taken
+    let mut taken = None;
+    for item in step_mailbox(super::resolve_mailbox::MailboxInput::TakeLanding) {
+        if let super::resolve_mailbox::MailboxFx::DeliverLanding { landing, resume_ns } = item {
+            taken = Some((landing, resume_ns));
+        }
+    }
+    let Some((
+        super::resolve_mailbox::PlayLanding {
+            gen: _gen,
+            trace_generation,
+            contract_revision,
+            candidate_purpose,
+            plan,
+            rk,
+        },
+        resume_ns,
+    )) = taken
     else {
         return None;
     };
     let mut plan = plan;
-    if gen != PLAY_GEN.load(Ordering::SeqCst) {
-        let mut resume = PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner());
-        if resume.as_ref().is_some_and(|(owner, _)| *owner == gen) {
-            *resume = None;
-        }
-        retire_abandoned_plan(plan);
-        return None; // superseded while in flight
-    }
     if contract_revision != desired_contract_revision() {
-        PLAY_BUSY.store(false, Ordering::SeqCst);
-        let resume_ns = {
-            let mut resume = PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner());
-            take_resume_for(&mut resume, gen)
-        };
         let request = ps.request.clone();
         let retry = current_retry_context(ps, resume_ns);
         retire_abandoned_plan(plan);
@@ -13062,7 +13244,6 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
         }
         return None;
     }
-    PLAY_BUSY.store(false, Ordering::SeqCst);
     let uri_known = plan.uri_original.take();
     let uri_pms_known = plan.uri_pms.take();
     let prepared_uri_offer_id = if uri_known.is_some() {
@@ -13094,10 +13275,6 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
         // session must not also install the encoder as an active stop owner.
         plan.tsession.clear();
     }
-    let resume_ns = {
-        let mut resume = PLAY_RESUME.lock().unwrap_or_else(|e| e.into_inner());
-        take_resume_for(&mut resume, gen)
-    };
     // A preview's trace_generation is the placeholder 0 (request_play_inner never asked
     // report::requested() for a real one), so it must not overwrite the funnel's active
     // generation here — doing so would misattribute whatever telemetry a genuinely active,
@@ -13729,7 +13906,7 @@ fn retranscode_for(ps: &mut PlaybackSession, expected: &WorkerTicket, offset_sec
             stop_encoder_session(applied.client, applied.superseded);
             Some(applied.url)
         }
-        RetranscodeWorkerOutcome::Refused => None,
+        RetranscodeWorkerOutcome::Refused(_) => None,
     }
 }
 
@@ -14034,10 +14211,17 @@ pub(super) struct AppliedRetranscode {
     pub(super) superseded: String,
 }
 
+/// Why a `/decision` retranscode claim was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RetranscodeRefusal {
+    StreamLimit,
+    Other,
+}
+
 /// What one `/decision` attempt produced.
 pub(super) enum RetranscodeWorkerOutcome {
     Applied(AppliedRetranscode),
-    Refused,
+    Refused(RetranscodeRefusal),
 }
 
 /// The audio codec a codec-preserving remux is GUESSED to deliver when its `/decision` cannot be
@@ -14126,9 +14310,9 @@ pub(super) fn request_retranscode(
     off: &plx_base::task::OffFrame,
     inputs: &RetranscodeClaimInputs,
     contract: plx_plex::plex::EncodeContract,
-) -> Option<PreparedEncode> {
+) -> Result<PreparedEncode, RetranscodeRefusal> {
     if !is_worker_ticket_current(&inputs.expected) {
-        return None;
+        return Err(RetranscodeRefusal::Other);
     }
     let plx_plex::plex::EncodeContract { audio, .. } = contract;
     let (fallback_vcodec, fallback_acodec) = retranscode_fallback_codecs(inputs, &contract);
@@ -14171,14 +14355,14 @@ pub(super) fn request_retranscode(
     };
     let Some(decision) = inputs.client.transcode_decision(off, &sp) else {
         retire_own_session(&qsess);
-        return None;
+        return Err(RetranscodeRefusal::Other);
     };
     // A live toggle the server refuses (or silently ignores — audio `copy` despite the params)
     // is a rejected action: the current stream is retained and the menu shows what plays.
     if enhancement_fallback(Some(&decision), audio) == Fallback::Retry {
         note_enhancement_refused("; current stream retained", audio);
         retire_own_session(&qsess);
-        return None;
+        return Err(RetranscodeRefusal::Other);
     }
     if let Some(reason) = refusal(&decision) {
         crate::player::log(&format!(
@@ -14190,7 +14374,13 @@ pub(super) fn request_retranscode(
             },
         ));
         retire_own_session(&qsess);
-        return None;
+        return Err(
+            if decision.general_decision_code == Some(DECISION_STREAM_LIMIT) {
+                RetranscodeRefusal::StreamLimit
+            } else {
+                RetranscodeRefusal::Other
+            },
+        );
     }
     let output_codecs = decision_codecs(&decision).unwrap_or((fallback_vcodec, fallback_acodec));
     let (dovi, dv_decision) = copied_video_dv(
@@ -14199,7 +14389,7 @@ pub(super) fn request_retranscode(
         inputs.src_dovi,
         inputs.src_dv_decision,
     );
-    Some(PreparedEncode {
+    Ok(PreparedEncode {
         url: inputs.client.transcode_start_url(&sp).to_url(),
         vcodec: output_codecs.0,
         acodec: output_codecs.1,
@@ -14275,14 +14465,15 @@ pub(super) fn try_retranscode(
     inputs: &RetranscodeClaimInputs,
     contract: plx_plex::plex::EncodeContract,
 ) -> RetranscodeWorkerOutcome {
-    let Some(prepared) = request_retranscode(off, inputs, contract) else {
-        return RetranscodeWorkerOutcome::Refused;
+    let prepared = match request_retranscode(off, inputs, contract) {
+        Ok(prepared) => prepared,
+        Err(why) => return RetranscodeWorkerOutcome::Refused(why),
     };
     match commit_retranscode(inputs, prepared) {
         Ok(applied) => RetranscodeWorkerOutcome::Applied(applied),
         Err(refused) => {
             let _ = inputs.client.transcode_stop(&refused.qsess);
-            RetranscodeWorkerOutcome::Refused
+            RetranscodeWorkerOutcome::Refused(RetranscodeRefusal::Other)
         }
     }
 }
@@ -16437,6 +16628,10 @@ mod refused_start_tests;
 mod write_back_tests;
 
 #[cfg(test)]
+#[path = "decision_stream_limit_tests.rs"]
+mod stream_limit_tests;
+
+#[cfg(test)]
 mod companion_coderabbit_tests {
     use super::*;
 
@@ -16485,7 +16680,7 @@ mod companion_coderabbit_tests {
     #[test]
     fn is_resolving_unstarted_false_when_url_or_active_attempt_present() {
         let _serial = plx_base::testlock::serial();
-        PLAY_BUSY.store(true, Ordering::SeqCst);
+        set_resolving_for_test(true);
 
         let mut ps = PlaybackSession::IDLE;
         assert!(is_resolving_unstarted(&ps));
@@ -16500,7 +16695,7 @@ mod companion_coderabbit_tests {
         );
         assert!(!is_resolving_unstarted(&ps));
 
-        PLAY_BUSY.store(false, Ordering::SeqCst);
+        set_resolving_for_test(false);
         let before = resolve_gen();
         cancel_play(&mut ps);
         assert!(resolve_gen() > before);

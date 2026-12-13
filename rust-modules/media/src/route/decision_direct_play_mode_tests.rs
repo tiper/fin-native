@@ -346,7 +346,7 @@ fn mde_verdict_logs_direct_play_refusal_on_transcode_part() {
         let logged = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
         (verdict, logged)
     });
-    let Some(v) = verdict else { panic!("expected Some(MdeVerdict)") };
+    let MdeOutcome::Verdict(v) = verdict else { panic!("expected MdeOutcome::Verdict, got something else") };
     assert!(!v.original && !v.video_forbids_copy);
     assert!(logged.contains("decision: part=transcode video=copy general=Some(1001) mde=None -> REMUX"), "{logged}");
     assert!(
@@ -385,7 +385,7 @@ fn force_decision_admits_dp_ok_when_only_conversion_encoders_are_missing() {
     let mc = serde_json::from_slice::<plx_plex::plex::Envelope>(DP_OK_NO_ENCODERS)
         .expect("parse")
         .media_container;
-    assert!(mde_verdict(&mc, false).is_none(), "Auto mode must still refuse general=2000");
+    assert!(matches!(mde_verdict(&mc, false), MdeOutcome::Refused { .. }), "Auto mode must still refuse general=2000");
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn force_decision_still_refuses_non_1000_dp_or_other_transcode_codes() {
         br#"{"MediaContainer":{"generalDecisionCode":2000,"directPlayDecisionCode":1000,"transcodeDecisionCode":4005}}"#.as_slice(),
     ];
     for body in admitted {
-        let v = mde_verdict(&mc(body), true).expect("admitted");
+        let MdeOutcome::Verdict(v) = mde_verdict(&mc(body), true) else { panic!("admitted") };
         assert!(v.original && !v.video_forbids_copy);
     }
     let refused = [
@@ -411,6 +411,6 @@ fn force_decision_still_refuses_non_1000_dp_or_other_transcode_codes() {
         br#"{"MediaContainer":{"generalDecisionCode":2007,"directPlayDecisionCode":1000,"transcodeDecisionCode":4005}}"#.as_slice(),
     ];
     for body in refused {
-        assert!(mde_verdict(&mc(body), true).is_none());
+        assert!(matches!(mde_verdict(&mc(body), true), MdeOutcome::Refused { .. }));
     }
 }

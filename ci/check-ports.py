@@ -16,7 +16,8 @@ SCOPES = ('rust-modules/data/src', 'rust-modules/session/src', 'rust-modules/ui/
           'rust-modules/machine/src', 'rust-modules/appkit/src', 'rust-modules/screens/src',
           'rust-modules/src/app', 'rust-modules/plex/src/plex/session.rs',
           'rust-modules/media/src/route/backend_policy.rs', 'rust-modules/media/src/route/plan.rs',
-          'rust-modules/media/src/route/plan_memory.rs', 'rust-modules/media/src/player/lifecycle.rs')
+          'rust-modules/media/src/route/plan_memory.rs', 'rust-modules/media/src/route/resolve_mailbox.rs',
+          'rust-modules/media/src/player/lifecycle.rs', 'rust-modules/media/src/player/preview_machine.rs')
 WALL = re.compile(r'(?:Instant|SystemTime)::(?:now|elapsed)|\.elapsed\(')
 def wall_sites(tokens):
     alias = any(tokens[i] in ('Instant', 'SystemTime') and tokens[i + 1:i + 2] == ['as'] for i in range(len(tokens) - 1))
