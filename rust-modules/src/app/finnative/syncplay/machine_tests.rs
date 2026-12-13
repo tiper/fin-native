@@ -534,18 +534,19 @@ fn the_round_trip_is_told_once_the_first_clock_reads_are_in() {
 }
 
 #[test]
-fn a_title_opened_into_a_playing_group_waits_paused_for_its_first_frame_then_plays() {
+fn a_title_opened_for_the_group_is_left_to_start_until_its_first_frame() {
+    // On the set, a Pause before the first Play makes the start a paused one that never primes.
     let mut rig = in_group(1000, FakePlayer { item: Some(ITEM), position_ms: 60_000, no_frame: true, ..FakePlayer::default() });
     rig.queue(1000, ITEM, "e1", 60_000);
-    rig.command(1000, Order::Unpause, 1000, 60_000);
+    rig.command(1000, Order::Pause, 1000, 60_000);
     rig.frame(1100);
     rig.frame(1200);
-    assert_eq!(rig.player.ran, [PlayerAction::Pause], "held paused while it has no picture");
+    assert_eq!(rig.player.ran, [], "no move while it has no picture, though the group is paused");
     assert_eq!(rig.reported(), None, "and not ready");
     rig.player.no_frame = false;
     rig.frame(1300);
     rig.frame(1400);
-    assert!(rig.player.ran.contains(&PlayerAction::Play), "the group plays, so the player does once its frame shows: {:?}", rig.player.ran);
+    assert_eq!(rig.player.ran, [PlayerAction::Pause], "the group is paused, so the player is once its frame shows");
 }
 
 #[test]

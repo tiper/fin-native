@@ -30,8 +30,8 @@ pub(crate) const STALL_MS: i64 = 1000;
 /// The furthest before its mark a seek is taken to land: a key frame gap, never a stream's whole
 /// stretch without one.
 const WIDEST_KEY_FRAME_GAP_MS: i64 = 10_000;
-/// How long a player that opened for the group is held paused for its first frame: a backend that
-/// never says it showed one (the URI engine) must not hold the group for ever.
+/// How long a player that opened for the group is left to start on its own before its first frame:
+/// a backend that never says it showed one (the URI engine) must not hold the group for ever.
 const FRAME_WAIT_MS: i64 = 10_000;
 
 const IDLE: Timeline = Timeline { phase: Course::Idle, position_ms: 0, at_ms: 0, rate: 1.0 };
@@ -114,7 +114,7 @@ struct InGroup {
     /// The item the player showed at the last frame; `None` before the first frame in the group.
     shown: Option<Option<String>>,
     attached: bool,
-    /// Since when the attached player has been held paused for its first frame.
+    /// Since when the attached player has been left to start on its own, until its first frame.
     framing: Option<i64>,
     /// The player's position at the last frame, which a seek's landing must move off.
     seen_ms: i64,
@@ -598,6 +598,7 @@ impl Machine {
         }
         match (on_entry && !away, room.attached) {
             (true, false) => {
+                plx_base::eventlog::log("syncplay: the player shows the group's title");
                 room.attached = true;
                 room.framing = Some(now_ms);
                 room.seeking = None;
@@ -625,14 +626,14 @@ impl Machine {
         let server_now = room.server_now(now_ms)?;
         let reads = &observed.reads;
         let idle = room.tracker.running().is_none();
-        // On the set, a title opened playing at a moment of the group's never primed its lanes,
-        // so it never started; opened paused, the paused open shows its frame and primes. So the
-        // player stays paused until its first frame, and only then follows the group or says it
-        // is ready. Once: a seek or a stall later hides the frame for a while, and is the
-        // reconcile's.
+        // A title just opened is its player's own until its first frame: a Pause before the first
+        // Play only turns the start into a paused one, which on the set never primes its lanes and
+        // never shows a frame. So the player starts as it was opened, and only then follows the
+        // group or says it is ready. Once: a seek or a stall later hides the frame for a while,
+        // and is the reconcile's.
         if let Some(since_ms) = room.framing {
             if !reads.first_frame_shown && now_ms - since_ms < FRAME_WAIT_MS {
-                return (idle && !reads.paused).then_some(PlayerAction::Pause);
+                return None;
             }
             room.framing = None;
         }
@@ -711,6 +712,7 @@ impl InGroup {
     }
 
     fn detach(&mut self) {
+        plx_base::eventlog::log("syncplay: the player left the group's title");
         self.attached = false;
         self.seeking = None;
         self.tracker.step(TrackerEvent::Detached, &mut Vec::new());
