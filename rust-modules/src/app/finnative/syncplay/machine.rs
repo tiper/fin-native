@@ -30,6 +30,9 @@ pub(crate) const STALL_MS: i64 = 1000;
 /// The furthest before its mark a seek is taken to land: a key frame gap, never a stream's whole
 /// stretch without one.
 const LANDING_GAP_LIMIT_MS: i64 = 10_000;
+/// How long a player that opened for the group is held paused for its first frame: a backend that
+/// never says it showed one (the URI engine) must not hold the group for ever.
+const FRAME_WAIT_MS: i64 = 10_000;
 
 const IDLE: Timeline = Timeline { phase: Course::Idle, position_ms: 0, at_ms: 0, rate: 1.0 };
 
@@ -111,16 +114,18 @@ struct InGroup {
     /// The item the player showed at the last frame; `None` before the first frame in the group.
     shown: Option<Option<String>>,
     attached: bool,
-    /// The attached player has shown its first frame.
-    framed: bool,
+    /// Since when the attached player has been held paused for its first frame.
+    framing: Option<i64>,
+    /// The player's position at the last frame, which a seek's landing must move off.
+    seen_ms: i64,
     /// The player was in the group when the app went to the background.
     rejoin: bool,
     tracker: CommandTracker,
     commands: u64,
     seeked_ms: Option<i64>,
-    /// The mark of the seek in flight, to measure where it lands.
-    seeking_to: Option<i64>,
-    /// How far before its mark a seek has landed here: the player starts at the key frame before
+    /// The seek in flight, to measure where it lands: its mark, and the position it left.
+    seeking: Option<(i64, i64)>,
+    /// How far before its mark a seek has landed in the attached player: it starts at the key frame before
     /// it, so a gap that size is where a seek can take it, not a drift to correct (chasing it
     /// seeks again and again, each seek throwing away what was buffered).
     lands_short_ms: i64,
@@ -240,10 +245,7 @@ impl Machine {
         let playing = room.playing.as_ref()?;
         let described = playing.described.as_ref()?;
         let resume_ns = room.resume_ns(now_ms);
-        // A group nobody watched for hours still runs its clock on the server: past the title's
-        // end there is nothing to open.
-        let end_ns = described.media.duration_ms.map(|ms| ms.saturating_mul(1_000_000));
-        if resume_ns.zip(end_ns).is_some_and(|(at, end)| at >= end) {
+        if room.past_the_end(resume_ns) {
             plx_base::eventlog::log("syncplay: the group's moment is past the title's end; not opened");
             return None;
         }
@@ -366,7 +368,7 @@ impl Machine {
                 room.tracker.step(TrackerEvent::Started { cmd: room.commands, expect, now_ms }, &mut Vec::new());
                 if let PlayerAction::Seek { position_ms } = action {
                     room.seeked_ms = Some(now_ms);
-                    room.seeking_to = Some(position_ms);
+                    room.seeking = Some((position_ms, room.seen_ms));
                 }
             }
             Ok(None) => {}
@@ -400,7 +402,8 @@ impl Machine {
             out.send(Request::Join { group: room.group.id.clone() });
             room.ignoring = None;
         }
-        std::mem::take(&mut room.rejoin).then(|| room.resume_ns(now_ms)).flatten()
+        let resume_ns = std::mem::take(&mut room.rejoin).then(|| room.resume_ns(now_ms)).flatten();
+        resume_ns.filter(|_| !room.past_the_end(resume_ns))
     }
 
     fn room(&self) -> Option<&InGroup> {
@@ -550,6 +553,7 @@ impl Machine {
         room.timeline = Timeline { phase: Course::Waiting, position_ms: start_ms, at_ms: room.server_now(now_ms).unwrap_or(0), rate: 1.0 };
         room.wait = Wait::Owed;
         room.launching = Launching::Idle;
+        room.seeking = None;
         let Some(entry) = playing else { return };
         plx_base::eventlog::log(&format!("syncplay: the group plays {} from {start_ms} ms", entry.item));
         if room.shown.as_ref().and_then(Option::as_deref) != Some(entry.item.as_str()) {
@@ -594,7 +598,9 @@ impl Machine {
         match (on_entry && !away, room.attached) {
             (true, false) => {
                 room.attached = true;
-                room.framed = false;
+                room.framing = Some(now_ms);
+                room.seeking = None;
+                room.lands_short_ms = 0;
                 room.wait = Wait::Owed;
                 room.launching = Launching::Idle;
             }
@@ -623,17 +629,18 @@ impl Machine {
         // player stays paused until its first frame, and only then follows the group or says it
         // is ready. Once: a seek or a stall later hides the frame for a while, and is the
         // reconcile's.
-        if !room.framed {
-            if !reads.first_frame_shown {
+        if let Some(since_ms) = room.framing {
+            if !reads.first_frame_shown && now_ms - since_ms < FRAME_WAIT_MS {
                 return (idle && !reads.paused).then_some(PlayerAction::Pause);
             }
-            room.framed = true;
+            room.framing = None;
         }
-        if let Some(mark) = room.seeking_to.filter(|_| idle && !reads.buffering) {
-            room.seeking_to = None;
+        let landed = |&(_, left): &(i64, i64)| idle && !reads.buffering && reads.position_ms != left;
+        if let Some((mark, _)) = room.seeking.take_if(|seek| landed(seek)) {
             let short = (mark - reads.position_ms).clamp(0, LANDING_GAP_LIMIT_MS);
             room.lands_short_ms = room.lands_short_ms.max(short);
         }
+        room.seen_ms = reads.position_ms;
         let actions = room.actions(reads, server_now, now_ms);
         let action = actions.first().filter(|_| idle).and_then(|action| match *action {
             Action::Play => Some(PlayerAction::Play),
@@ -661,12 +668,13 @@ impl InGroup {
             playing: None,
             shown: None,
             attached: false,
-            framed: false,
+            framing: None,
+            seen_ms: 0,
             rejoin: false,
             tracker: CommandTracker::new(),
             commands: 0,
             seeked_ms: None,
-            seeking_to: None,
+            seeking: None,
             lands_short_ms: 0,
             wait: Wait::Free,
             ignoring: None,
@@ -693,8 +701,17 @@ impl InGroup {
         self.server_now(now_ms).map(|now| self.room_ms(now).max(0).saturating_mul(1_000_000))
     }
 
+    /// A group nobody watched for hours still runs its clock on the server: past the title's end
+    /// there is nothing to open.
+    fn past_the_end(&self, at_ns: Option<i64>) -> bool {
+        let described = self.playing.as_ref().and_then(|playing| playing.described.as_ref());
+        let end_ns = described.and_then(|described| described.media.duration_ms).map(|ms| ms.saturating_mul(1_000_000));
+        at_ns.zip(end_ns).is_some_and(|(at, end)| at >= end)
+    }
+
     fn detach(&mut self) {
         self.attached = false;
+        self.seeking = None;
         self.tracker.step(TrackerEvent::Detached, &mut Vec::new());
     }
 

@@ -577,3 +577,34 @@ fn a_group_whose_clock_ran_past_the_titles_end_opens_nothing() {
     rig.described(ITEM);
     assert_eq!(rig.m().launch(1100), None, "Sintel is 888 s long");
 }
+
+#[test]
+fn a_player_that_never_says_it_showed_a_frame_holds_the_group_only_a_while() {
+    let mut rig = in_group(1000, FakePlayer { item: Some(ITEM), position_ms: 60_000, no_frame: true, ..FakePlayer::default() });
+    rig.queue(1000, ITEM, "e1", 60_000);
+    rig.frame(1100);
+    rig.sent.clear();
+    rig.frame(1100 + FRAME_WAIT_MS);
+    rig.frame(1200 + FRAME_WAIT_MS);
+    assert!(rig.sent().iter().any(|r| matches!(r, Request::Ready(_))), "ready where it waits after the hold");
+}
+
+#[test]
+fn a_seek_cut_short_by_a_new_title_measures_nothing() {
+    let mut rig = in_group(1000, FakePlayer { item: Some(ITEM), position_ms: 5000, paused: true, ..FakePlayer::default() });
+    rig.queue(1000, ITEM, "e1", 1_800_000);
+    rig.frame(1100);
+    rig.frame(1200);
+    assert!(rig.player.ran.contains(&PlayerAction::Seek { position_ms: 1_800_000 }));
+    rig.queue(1300, "bbbb2222", "e2", 0);
+    rig.player.item = Some("bbbb2222");
+    rig.player.position_ms = 0;
+    rig.frame(1400);
+    rig.frame(1500);
+    rig.player.position_ms = 3000;
+    rig.player.ran.clear();
+    for now_ms in (1600..=4000).step_by(100) {
+        rig.frame(now_ms);
+    }
+    assert!(rig.player.ran.contains(&PlayerAction::Seek { position_ms: 0 }), "3 s off the new title's start is corrected: {:?}", rig.player.ran);
+}
