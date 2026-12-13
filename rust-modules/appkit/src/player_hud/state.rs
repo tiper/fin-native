@@ -245,11 +245,11 @@ pub fn slot_with_preferences(ps: &plx_media::route::PlaybackSession, meta: plx_d
     let has_next = plx_media::route::up_next(ps).is_some();
     let mode = plx_media::route::next_episode_mode();
     // The data layer does not read the player: the playhead is sampled here, once, and handed in.
-    let head = plx_data::metadata::Playhead {
-        playing: plx_media::player::is_playing(ps),
-        pos_ns: plx_media::player::observed_position_ns(ps).unwrap_or(0),
-        dur_ns: plx_media::player::observed_duration_ns(ps).unwrap_or(0),
-    };
+    let head = plx_data::metadata::Playhead::observed(
+        plx_media::player::is_playing(ps),
+        plx_media::player::observed_position_ns(ps),
+        plx_media::player::observed_duration_ns(ps),
+    );
     // Server marker first; the synthesized tail only exists where credits DETECTION does not
     // (a Plex Pass server feature) — see `metadata::synthesized_tail_marker` — and only to feed
     // the Up Next countdown, so it is not even computed in the other modes.
