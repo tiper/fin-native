@@ -29,7 +29,7 @@ pub(crate) const LAUNCH_MS: i64 = 30_000;
 pub(crate) const STALL_MS: i64 = 1000;
 /// The furthest before its mark a seek is taken to land: a key frame gap, never a stream's whole
 /// stretch without one.
-const LANDING_GAP_LIMIT_MS: i64 = 10_000;
+const WIDEST_KEY_FRAME_GAP_MS: i64 = 10_000;
 /// How long a player that opened for the group is held paused for its first frame: a backend that
 /// never says it showed one (the URI engine) must not hold the group for ever.
 const FRAME_WAIT_MS: i64 = 10_000;
@@ -637,7 +637,7 @@ impl Machine {
         }
         let landed = |&(_, left): &(i64, i64)| idle && !reads.buffering && reads.position_ms != left;
         if let Some((mark, _)) = room.seeking.take_if(|seek| landed(seek)) {
-            let short = (mark - reads.position_ms).clamp(0, LANDING_GAP_LIMIT_MS);
+            let short = (mark - reads.position_ms).clamp(0, WIDEST_KEY_FRAME_GAP_MS);
             room.lands_short_ms = room.lands_short_ms.max(short);
         }
         room.seen_ms = reads.position_ms;
