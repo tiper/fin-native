@@ -324,6 +324,11 @@ const FS_BLUR: &CStr = glsl!("shaders/fs_blur.frag");
 const FS_GLASS: &CStr = glsl_dithered!("shaders/fs_glass.frag");
 /// [`FS_GLASS`] behind `PLX_FROST`: the glass a menu's frosted body is drawn with ([`GLASS_FROST`]).
 const FS_GLASS_FROST: &CStr = glsl_dithered_frost!("shaders/fs_glass.frag");
+/// Lean settled-frost glass composite (`GLASS_FROST_SETTLED`): `FS_GLASS_FROST` without morph join,
+/// 5-tap deep blur, wash delta, clear face or specular `pow`, avoiding Midgard register spilling.
+const FS_GLASS_SETTLED: &CStr = glsl_dithered!("shaders/fs_glass_settled.frag");
+/// Plain texture + affine gloss for a split focused card's interior (`FOCUS_INTERIOR`), on `VS_FOCUS`.
+const FS_TEX_GLOSS: &CStr = glsl!("shaders/fs_tex_gloss.frag");
 /// The frost's BODY BAKE ([`FrostBake`]): the retained blur dimmed and capped once, at 1/8 resolution.
 const FS_FROST_BAKE: &CStr = glsl!("shaders/fs_frost_bake.frag");
 const FS_FLAT: &CStr = glsl!("shaders/fs_flat.frag");
@@ -1196,6 +1201,9 @@ static mut STILL_IMAGE: Option<(c_uint, ImageUniforms, c_int, c_int)> = None;
 /// Optional FOCUSED-card specialization ([`VS_FOCUS`]/[`FS_FOCUS`]) — [`IPROG`] remains the
 /// fallback (the plain look, same as before this program existed) if this fails to link.
 static mut FOCUS_IMAGE: Option<(c_uint, ImageUniforms)> = None;
+/// Optional lean interior program for a split focused card ([`VS_FOCUS`]/[`FS_TEX_GLOSS`]):
+/// runs only `texture2D * u_tint` + affine `v_gloss` mix without `FS_FOCUS`'s SDF/rim/shadow registers.
+static mut FOCUS_INTERIOR: Option<(c_uint, ImageUniforms)> = None;
 /// What the plain texture program reads per draw: the quad ([`VS_IMG`]'s `u_trect`), the source
 /// window it samples (`u_uvrect`) and the tint (`fs_tex.frag`'s `u_tint`). Its screen size and
 /// sampler unit are set once at link time, like every image program's. Nothing else: no card
@@ -3210,6 +3218,18 @@ pub fn init_image() -> Result<(), GfxFault> {
         if std::ptr::addr_of!(FOCUS_IMAGE).read().is_none() {
             log("focus image prog unavailable — focused cards keep the plain look");
         }
+        FOCUS_INTERIOR = link_optional_program(VS_FOCUS.as_ptr(), FS_TEX_GLOSS.as_ptr()).map(|program| {
+            let loc = |name: &CStr| glGetUniformLocation(program, name.as_ptr());
+            let uniforms = ImageUniforms {
+                rect: loc(c"u_trect"), tint: loc(c"u_tint"), uvrect: loc(c"u_uvrect"),
+                card: loc(c"u_card"), rimw: -1, rimcol: -1,
+                shinv: -1, shcol: -1, focus: loc(c"u_focus"),
+            };
+            use_prog(program);
+            glUniform2f(loc(c"u_tscreen"), SCR_W, SCR_H);
+            glUniform1i(loc(c"u_tex"), 0);
+            (program, uniforms)
+        });
 
         INSET_IMAGE = link_optional_program(VS_FOCUS.as_ptr(), FS_INSET.as_ptr()).map(|program| {
             let loc = |name: &CStr| glGetUniformLocation(program, name.as_ptr());
@@ -3927,6 +3947,7 @@ fn draw_tex_core_in(
             glUniform4f(loc.rect, qx, qy, qw, qh);
         }
         glBindTexture(GL_TEXTURE_2D, tex);
+        let mut focus_split = false;
         let boxes = match card {
             CardCut::None => None,
             CardCut::Whole(path) => {
@@ -3934,7 +3955,28 @@ fn draw_tex_core_in(
                 if card_whole_refused(path, masked_part) {
                     return;
                 }
-                None
+                if path == CardPath::Focus
+                    && card_split()
+                    && radius >= 0.5
+                    && std::ptr::addr_of!(FOCUS_IMAGE).read().is_some_and(|(fp, _)| fp == program)
+                    && std::ptr::addr_of!(FOCUS_INTERIOR).read().is_some()
+                {
+                    let card_rect = [
+                        qx + qw * 0.5 - chw,
+                        qy + qh * 0.5 - dy - chh,
+                        2.0 * chw,
+                        2.0 * chh,
+                    ];
+                    match card_boxes([qx, qy, qw, qh], card_rect, radius.max(12.0), rimw) {
+                        Ok(b) => {
+                            focus_split = true;
+                            Some(b)
+                        }
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                }
             }
             CardCut::Pieces(rect) => match card_boxes([qx, qy, qw, qh], rect, radius, rimw) {
                 Ok(boxes) => {
@@ -3951,7 +3993,11 @@ fn draw_tex_core_in(
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4, straighten::Extent::Quad(quad));
             return;
         };
-        let plan = card_plan(&boxes, LIVE_SCISSOR, masked_part);
+        let plan = if focus_split {
+            card_plan(&boxes, LIVE_SCISSOR, |_| false)
+        } else {
+            card_plan(&boxes, LIVE_SCISSOR, masked_part)
+        };
         // A card wholly outside the clip the caller holds, or whose every piece a `drawmask` leg
         // refuses, shades nothing: leave the scissor alone.
         if plan.pieces.iter().all(Option::is_none) {
@@ -3968,9 +4014,21 @@ fn draw_tex_core_in(
             // The UNMASKED plain program, never the clip's variant: the ring is on the image program,
             // which has no clip slot, and a card is masked wholly or bounded by its scissor wholly.
             if piece.interior {
-                match interior_plain_program(plain_unmasked, image.is_some()) {
-                    Some((program, loc)) => bind_plain_image(program, loc, tint, uv, quad),
-                    None => glUniform4fv(loc.card, 1, image_card_geometry(chw, chh, 0.0).as_ptr()),
+                if focus_split {
+                    if let Some((fprog, floc)) = std::ptr::addr_of!(FOCUS_INTERIOR).read() {
+                        use_prog(fprog);
+                        glUniform4fv(floc.tint, 1, tint);
+                        glUniform4f(floc.uvrect, uv[0], uv[1], uv[2], uv[3]);
+                        glUniform4fv(floc.card, 1, image_card_geometry(chw, chh, radius).as_ptr());
+                        let uf = image_focus_geometry(focus, chw, chh, dy);
+                        glUniform3f(floc.focus, uf[0], uf[1], uf[2]);
+                        glUniform4f(floc.rect, qx, qy, qw, qh);
+                    }
+                } else {
+                    match interior_plain_program(plain_unmasked, image.is_some()) {
+                        Some((program, loc)) => bind_plain_image(program, loc, tint, uv, quad),
+                        None => glUniform4fv(loc.card, 1, image_card_geometry(chw, chh, 0.0).as_ptr()),
+                    }
                 }
             }
             let b = piece.scissor;
@@ -6410,6 +6468,9 @@ static mut GLASS_UNIFORMS: GlassUniforms = GlassUniforms::NONE;
 /// refused it) leaves every glass surface on [`GPROG`], and [`glass_frost_linked`] tells the frost's
 /// owner not to build a frost nobody can draw.
 static mut GLASS_FROST: Option<(c_uint, GlassUniforms, FrostBake)> = None;
+/// Lean settled-frost glass program ([`FS_GLASS_SETTLED`]), bound by `draw_glass_frozen` when a
+/// frosted menu is at rest (no morph join, no clear face, no specular lobe).
+static mut GLASS_FROST_SETTLED: Option<(c_uint, GlassUniforms)> = None;
 
 /// **The frost's body bake program** (`fs_frost_bake.frag` on [`VS_IMG`], the blur chain's own vertex
 /// half) and its locations, linked with [`GLASS_FROST`]'s variant and part of the same optional unit: a
@@ -6792,6 +6853,11 @@ fn blur_lazy_init() -> bool {
             let u = GlassUniforms::of(program);
             u.init(program);
             Some((program, u, bake))
+        });
+        GLASS_FROST_SETTLED = link_optional_program(VS_IMG_DITHERED.as_ptr(), FS_GLASS_SETTLED.as_ptr()).map(|program| {
+            let u = GlassUniforms::of(program);
+            u.init(program);
+            (program, u)
         });
         if !glass_frost_linked() {
             log("glass frost prog unavailable — menus keep the field ground and the heavier face");
@@ -9114,8 +9180,22 @@ pub fn draw_glass_frozen(
         // draw WITH a frost takes the frost variant of the glass program (the one that draws the
         // baked body as it is); every other glass draw keeps the plain program, and a driver that
         // refused the variant leaves a frost nobody can draw, so it falls back to the field here too.
-        let (gu, framed) =
-            glass_program(frost.tex != 0 && frost.rect[2] > 0.0 && frost.rect[3] > 0.0);
+        let want_frost = frost.tex != 0 && frost.rect[2] > 0.0 && frost.rect[3] > 0.0;
+        let (bevel, lens, spec) = rim.params();
+        let settled_frost = want_frost
+            && morph.merge.is_none()
+            && morph.clear <= 0.0
+            && spec[3] <= 0.0;
+        let (gu, framed) = if settled_frost {
+            if let Some((prog, u)) = std::ptr::addr_of!(GLASS_FROST_SETTLED).read() {
+                use_prog(prog);
+                (u, true)
+            } else {
+                glass_program(want_frost)
+            }
+        } else {
+            glass_program(want_frost)
+        };
         let body = if framed { frost.tex } else { ground };
         // A frost body is the BAKED texel (`FrameCache::frost_bake_owed`): its dim and its ceiling are in
         // it, and the variant's composite carries neither. The dim set below is for the SHARP source
@@ -9166,7 +9246,6 @@ pub fn draw_glass_frozen(
         glUniform1f(gu.rimclear, rim.rimclear());
         // The field is already the softest picture of the page there is: no deep cross.
         glUniform2f(gu.deep, 0.0, 0.0);
-        let (bevel, lens, spec) = rim.params();
         glUniform1f(gu.bevel, bevel);
         glUniform1f(gu.lens, lens);
         glUniform4fv(gu.spec, 1, spec.as_ptr());
@@ -10939,6 +11018,7 @@ mod tests {
             ("fs_field_panel.frag", FS_FIELD_PANEL),
             ("fs_glass.frag", FS_GLASS),
             ("fs_glass.frag (frost)", FS_GLASS_FROST),
+            ("fs_glass_settled.frag", FS_GLASS_SETTLED),
             ("fs_art_wash.frag", FS_ART_WASH),
         ] {
             let code = shader_code(src);
@@ -13316,7 +13396,7 @@ mod tests {
         assert!(prod.contains("log(\"glass frost prog unavailable"), "a refusal logs one line");
         assert!(prod.contains("let u = GlassUniforms::of(program);"), "the variant looks its own locations up");
         assert!(
-            body("pub fn draw_glass_frozen(").contains("glass_program(frost.tex != 0 && frost.rect[2] > 0.0 && frost.rect[3] > 0.0)"),
+            body("pub fn draw_glass_frozen(").contains("let want_frost = frost.tex != 0 && frost.rect[2] > 0.0 && frost.rect[3] > 0.0;"),
             "a frozen glass asks for the variant only when it has a frost"
         );
         assert!(body("pub fn draw_blur_backdrop(").contains("glass_program(false)"), "the live glass never does");
@@ -13324,6 +13404,44 @@ mod tests {
         assert!(prod.contains("!self.off && !self.fbo_off && !self.frost_off && glass_frost_linked()"), "no variant, no frost owed");
         assert!(prod.contains("|| !blur_lazy_init() || !glass_frost_linked()"), "and none built");
         assert!(!prod.contains("static mut GL_"), "the glass's locations are GlassUniforms, not a static per uniform");
+    }
+
+    #[test]
+    fn the_settled_frost_glass_carries_no_morph_deep_wash_clear_or_spec() {
+        let code = shader_code(FS_GLASS_SETTLED);
+        for forbidden in [
+            "u_boff",
+            "u_mrg",
+            "u_mrg_rk",
+            "u_mrg_tint",
+            "u_deep",
+            "u_wash_on",
+            "u_clear",
+            "u_spec",
+            "pow(",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "fs_glass_settled.frag must omit `{forbidden}` to avoid Midgard register spilling"
+            );
+        }
+        assert!(code.contains("plx_dither("), "settled frost keeps the shared output dither");
+    }
+
+    #[test]
+    fn the_focus_interior_program_matches_the_focus_shaders_gloss_exit() {
+        let gloss = shader_code(FS_TEX_GLOSS);
+        let focus = preprocess(FS_IMG.to_str().unwrap(), &["PLX_FOCUS"]);
+        const GLOSS_EXPR: &str =
+            "tex = mix(tex, vec3(1.0), clamp(1.0 - v_gloss / 0.34, 0.0, 1.0) * 0.14 * u_focus.x);";
+        assert!(focus.contains(GLOSS_EXPR), "fs_img.frag PLX_FOCUS gloss expression moved");
+        assert!(gloss.contains(GLOSS_EXPR), "fs_tex_gloss.frag must match PLX_FOCUS's gloss expression");
+        for forbidden in ["u_card", "u_rimw", "u_rimcol", "u_shinv", "u_shcol", "sdBox", "length("] {
+            assert!(
+                !gloss.contains(forbidden),
+                "fs_tex_gloss.frag must not carry `{forbidden}`"
+            );
+        }
     }
 
     /// Under a live rounded clip a flat or ramp rect is the rect program's SDF fill (its flat fast
@@ -14489,7 +14607,7 @@ mod fault_tests {
             .expect("the end of blur_lazy_init")
             .0;
         assert!(!body.contains(concat!("link_", "program(")), "a required program linked from the frame");
-        assert_eq!(body.matches(concat!("link_optional_", "program(")).count(), 3,
-            "the blur, the glass and the frost programs are all optional");
+        assert_eq!(body.matches(concat!("link_optional_", "program(")).count(), 4,
+            "the blur, the glass, the frost and the settled-frost programs are all optional");
     }
 }
