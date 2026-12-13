@@ -68,8 +68,18 @@ pub enum Command {
     Key(String),
 }
 
-/// The command in a socket message of type `kind`, if it is one this client takes.
+/// The command in a socket message of type `kind`, if it is one this client takes. One it does not
+/// take is logged by name, so what a controlling client sends that nothing answers can be read.
 pub fn read(kind: &str, data: &serde_json::Value) -> Option<Command> {
+    let command = parse(kind, data);
+    if command.is_none() {
+        let name = ["Command", "Name", "PlayCommand"].iter().find_map(|k| data[*k].as_str()).unwrap_or("?");
+        plx_base::eventlog::log(&format!("jellyfin: remote {kind} {name} not taken"));
+    }
+    command
+}
+
+fn parse(kind: &str, data: &serde_json::Value) -> Option<Command> {
     let key = |k: &str| Some(Command::Key(k.to_owned()));
     match kind {
         "Play" if data["PlayCommand"].as_str().unwrap_or("PlayNow") == "PlayNow" => {
