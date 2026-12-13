@@ -12,6 +12,8 @@ struct FakePlayer {
     position_ms: i64,
     paused: bool,
     buffering: bool,
+    /// Whether the player has not shown its first frame yet.
+    no_frame: bool,
     /// How far before the mark a seek lands (the key frame before it).
     lands_short_ms: i64,
     ran: Vec<PlayerAction>,
@@ -29,7 +31,7 @@ impl PlayerPort for FakePlayer {
                 paused: self.paused,
                 buffering: self.buffering,
                 duration_ms: Some(3_600_000),
-                first_frame_shown: true,
+                first_frame_shown: !self.no_frame,
                 seek_accuracy_ms: 0,
             },
             progress: crate::app::watch_party_tracker::Progress { settled: !self.buffering, paused: self.paused, rate_permille: None },
@@ -529,4 +531,49 @@ fn the_round_trip_is_told_once_the_first_clock_reads_are_in() {
     assert_eq!(pings, 1);
     rig.frame(1000 + SYNC_BURST as i64 * SYNC_BURST_MS);
     assert!(!rig.sent().contains(&Request::Time), "then one read every {SYNC_EVERY_MS} ms");
+}
+
+#[test]
+fn a_title_opened_into_a_playing_group_waits_paused_for_its_first_frame_then_plays() {
+    let mut rig = in_group(1000, FakePlayer { item: Some(ITEM), position_ms: 60_000, no_frame: true, ..FakePlayer::default() });
+    rig.queue(1000, ITEM, "e1", 60_000);
+    rig.command(1000, Order::Unpause, 1000, 60_000);
+    rig.frame(1100);
+    rig.frame(1200);
+    assert_eq!(rig.player.ran, [PlayerAction::Pause], "held paused while it has no picture");
+    assert_eq!(rig.reported(), None, "and not ready");
+    rig.player.no_frame = false;
+    rig.frame(1300);
+    rig.frame(1400);
+    assert!(rig.player.ran.contains(&PlayerAction::Play), "the group plays, so the player does once its frame shows: {:?}", rig.player.ran);
+}
+
+#[test]
+fn a_seek_that_lands_a_key_frame_gap_short_is_not_chased() {
+    let mut rig = in_group(1000, FakePlayer { item: Some(ITEM), position_ms: 5000, paused: true, lands_short_ms: 4300, ..FakePlayer::default() });
+    rig.queue(1000, ITEM, "e1", 60_000);
+    for now_ms in (1100..=20_000).step_by(100) {
+        rig.frame(now_ms);
+    }
+    let seeks = rig.player.ran.iter().filter(|a| matches!(a, PlayerAction::Seek { .. })).count();
+    assert_eq!(seeks, 1, "paused, one seek to the mark: {:?}", rig.player.ran);
+    assert!(rig.sent().iter().any(|r| matches!(r, Request::Ready(_))), "and ready where it landed");
+    rig.command(20_000, Order::Unpause, 20_000, 60_000);
+    for now_ms in (20_100..=40_000).step_by(100) {
+        rig.frame(now_ms);
+        if !rig.player.paused {
+            rig.player.position_ms += 100;
+        }
+    }
+    let seeks = rig.player.ran.iter().filter(|a| matches!(a, PlayerAction::Seek { .. })).count();
+    assert!(seeks <= 2, "playing a key frame gap behind, no seek every cooldown either: {:?}", rig.player.ran);
+}
+
+#[test]
+fn a_group_whose_clock_ran_past_the_titles_end_opens_nothing() {
+    let mut rig = in_group(1000, FakePlayer::default());
+    rig.queue(1000, ITEM, "e1", 900_000);
+    rig.command(1000, Order::Unpause, 1000, 900_000);
+    rig.described(ITEM);
+    assert_eq!(rig.m().launch(1100), None, "Sintel is 888 s long");
 }

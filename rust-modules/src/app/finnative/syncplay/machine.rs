@@ -27,6 +27,9 @@ const SYNC_EVERY_MS: i64 = 30_000;
 pub(crate) const LAUNCH_MS: i64 = 30_000;
 /// A stall of the player's own this long while the group plays makes the group wait.
 pub(crate) const STALL_MS: i64 = 1000;
+/// The furthest before its mark a seek is taken to land: a key frame gap, never a stream's whole
+/// stretch without one.
+const LANDING_GAP_LIMIT_MS: i64 = 10_000;
 
 const IDLE: Timeline = Timeline { phase: Course::Idle, position_ms: 0, at_ms: 0, rate: 1.0 };
 
@@ -108,11 +111,19 @@ struct InGroup {
     /// The item the player showed at the last frame; `None` before the first frame in the group.
     shown: Option<Option<String>>,
     attached: bool,
+    /// The attached player has shown its first frame.
+    framed: bool,
     /// The player was in the group when the app went to the background.
     rejoin: bool,
     tracker: CommandTracker,
     commands: u64,
     seeked_ms: Option<i64>,
+    /// The mark of the seek in flight, to measure where it lands.
+    seeking_to: Option<i64>,
+    /// How far before its mark a seek has landed here: the player starts at the key frame before
+    /// it, so a gap that size is where a seek can take it, not a drift to correct (chasing it
+    /// seeks again and again, each seek throwing away what was buffered).
+    lands_short_ms: i64,
     wait: Wait,
     ignoring: Option<bool>,
     launching: Launching,
@@ -229,6 +240,13 @@ impl Machine {
         let playing = room.playing.as_ref()?;
         let described = playing.described.as_ref()?;
         let resume_ns = room.resume_ns(now_ms);
+        // A group nobody watched for hours still runs its clock on the server: past the title's
+        // end there is nothing to open.
+        let end_ns = described.media.duration_ms.map(|ms| ms.saturating_mul(1_000_000));
+        if resume_ns.zip(end_ns).is_some_and(|(at, end)| at >= end) {
+            plx_base::eventlog::log("syncplay: the group's moment is past the title's end; not opened");
+            return None;
+        }
         let launch = Launch { machine: described.machine.clone(), rating_key: playing.entry.item.clone(), version: described.version, resume_ns };
         room.launching = Launching::Opened { item: launch.rating_key.clone(), since_ms: now_ms };
         Some(launch)
@@ -346,8 +364,9 @@ impl Machine {
             Ok(Some(expect)) => {
                 room.commands += 1;
                 room.tracker.step(TrackerEvent::Started { cmd: room.commands, expect, now_ms }, &mut Vec::new());
-                if matches!(action, PlayerAction::Seek { .. }) {
+                if let PlayerAction::Seek { position_ms } = action {
                     room.seeked_ms = Some(now_ms);
+                    room.seeking_to = Some(position_ms);
                 }
             }
             Ok(None) => {}
@@ -575,6 +594,7 @@ impl Machine {
         match (on_entry && !away, room.attached) {
             (true, false) => {
                 room.attached = true;
+                room.framed = false;
                 room.wait = Wait::Owed;
                 room.launching = Launching::Idle;
             }
@@ -598,6 +618,22 @@ impl Machine {
         let server_now = room.server_now(now_ms)?;
         let reads = &observed.reads;
         let idle = room.tracker.running().is_none();
+        // On the set, a title opened playing at a moment of the group's never primed its lanes,
+        // so it never started; opened paused, the paused open shows its frame and primes. So the
+        // player stays paused until its first frame, and only then follows the group or says it
+        // is ready. Once: a seek or a stall later hides the frame for a while, and is the
+        // reconcile's.
+        if !room.framed {
+            if !reads.first_frame_shown {
+                return (idle && !reads.paused).then_some(PlayerAction::Pause);
+            }
+            room.framed = true;
+        }
+        if let Some(mark) = room.seeking_to.filter(|_| idle && !reads.buffering) {
+            room.seeking_to = None;
+            let short = (mark - reads.position_ms).clamp(0, LANDING_GAP_LIMIT_MS);
+            room.lands_short_ms = room.lands_short_ms.max(short);
+        }
         let actions = room.actions(reads, server_now, now_ms);
         let action = actions.first().filter(|_| idle).and_then(|action| match *action {
             Action::Play => Some(PlayerAction::Play),
@@ -625,10 +661,13 @@ impl InGroup {
             playing: None,
             shown: None,
             attached: false,
+            framed: false,
             rejoin: false,
             tracker: CommandTracker::new(),
             commands: 0,
             seeked_ms: None,
+            seeking_to: None,
+            lands_short_ms: 0,
             wait: Wait::Free,
             ignoring: None,
             launching: Launching::Idle,
@@ -703,7 +742,7 @@ impl InGroup {
                 duration_ms: reads.duration_ms,
                 can_set_rate: false,
                 applied_rate: 1.0,
-                seek_accuracy_ms: reads.seek_accuracy_ms,
+                seek_accuracy_ms: reads.seek_accuracy_ms.max(self.lands_short_ms),
             },
             nudging: false,
             since_seek_ms: self.seeked_ms.map(|at| now_ms - at),
