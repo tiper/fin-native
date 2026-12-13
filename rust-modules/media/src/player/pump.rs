@@ -2718,6 +2718,24 @@ mod flight_tests {
         assert_paused_reload_primes_a_first_frame(&mut rig);
     }
 
+    pub(super) fn cold_start_rig(delay_ms: u64,
+        start: fn(&mut crate::route::PlaybackSession, Duration) -> FlightRig) -> Rig {
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        let flight = start(&mut ps, Duration::from_millis(delay_ms));
+        crate::player::reset_session_for_test();
+        FEED_TX.reset();
+        super::super::claim_hold::clear();
+        plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
+        plx_play_feed::ffi_host::force_clocksink_for_test(true);
+        let ticket = crate::route::begin_route_start().expect("the landed plan's start transaction");
+        assert!(crate::route::prepare_route_start(ticket));
+        let mut pa = super::super::adapter::PlayerAdapter::new_probed(unsafe { MainThread::assume() });
+        let started = super::super::route_start::start_playback_tracked(&mut ps, &mut pa);
+        assert!(matches!(started, super::super::route_start::BufferfeedStartOutcome::Launched(_)),
+            "PRECONDITION: the first play launched ({started:?})");
+        Rig { ps, pa, flight, now: 1_000 }
+    }
+
     /// A rig whose route is a live fixed-rung HLS transcode under an applied Auto contract.
     pub(super) fn hls_rig(delay_ms: u64) -> Rig {
         let mut ps = crate::route::PlaybackSession::IDLE;
@@ -7048,6 +7066,9 @@ mod dv_start_pump_tests;
 #[cfg(test)]
 #[path = "held_prime_play_tests.rs"]
 mod held_prime_play_tests;
+#[cfg(test)]
+#[path = "startup_pause_tests.rs"]
+mod startup_pause_tests;
 
 #[cfg(test)]
 #[path = "progressive_rebuffer_pump_tests.rs"]

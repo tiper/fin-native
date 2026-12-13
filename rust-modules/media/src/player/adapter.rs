@@ -847,6 +847,18 @@ impl PlayerAdapter {
         self.backend.viewer_paused(backend, attempt)
     }
 
+    pub(super) fn hold_feed_startup_for_viewer_pause(&mut self) -> bool {
+        let snapshot = self.backend.snapshot();
+        let (Some(BackendKind::Feed), Some(attempt)) = (snapshot.backend, snapshot.attempt) else {
+            return false;
+        };
+        if self.backend.startup_viewer_paused(BackendKind::Feed, attempt) != Some(true) {
+            return false;
+        }
+        self.feed_command(plx_playback_contract::feed::FeedCommand::ViewerHoldsStartup);
+        true
+    }
+
     /// Route a viewer transport change through the active common attempt. An absent attempt
     /// leaves legacy no-engine transport handling to the caller.
     pub fn backend_transport_control(&mut self, ps: &mut crate::route::PlaybackSession,

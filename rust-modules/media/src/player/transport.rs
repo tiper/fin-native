@@ -94,6 +94,9 @@ pub fn set_transport_paused(
         return true;
     }
     if let Some(accepted) = pa.backend_transport_control(ps, value) {
+        if accepted && value && pa.hold_feed_startup_for_viewer_pause() {
+            return crate::player::pause(ps, pa);
+        }
         return accepted;
     }
     if !feed { return false; }

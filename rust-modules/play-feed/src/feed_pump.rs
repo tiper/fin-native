@@ -626,6 +626,12 @@ pub fn dv_stand_down(feed: &mut FeedResources) {
     }
 }
 
+pub fn viewer_holds_startup(feed: &mut FeedResources) {
+    if let Some(eng) = feed.engine() {
+        eng.startup_user_held = true;
+    }
+}
+
 /// The native audio watchdog ([`crate::native_stall`]): the pipeline took the Load and a few
 /// access units of a watched native track (surround Opus or native DTS), then stopped
 /// accepting with both our queues full, feeding open, and no picture. True when it fired, with the
