@@ -1164,6 +1164,11 @@ unsafe fn ingress_token(app: &mut App, fr: &mut Frame, token: &str) -> bool {
         drain_sdl(app, fr);
         return super::api::handle(app, fr, spec);
     }
+    if let Some(command) = super::finnative::remote_playback(token) {
+        drain_sdl(app, fr);
+        execute_companion_effects(app, fr, vec![super::companion::CompanionEffect::Playback(command)]);
+        return true;
+    }
     // Keys and clicks use SDL's existing synthesis while coexistence lasts. Consume those
     // before a following direct text token, rather than moving all text ahead of all keys.
     let drained = super::bridge::search_owns_input(&app.pages);

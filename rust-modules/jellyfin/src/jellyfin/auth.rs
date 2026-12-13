@@ -12,11 +12,11 @@
 //! The second goes out signed in. It leaves `Client` and `DeviceId` to the server, which takes them
 //! from what it recorded with the token at sign-in. The server files each request under the
 //! session of its `Client` and `DeviceId`, and the socket, which carries only the token, under the
-//! recorded ones: naming them here would split the two for a token from an older install or app
-//! name, and what the server pushes about a request (a SyncPlay group joined, a remote command)
-//! would go to a session with no socket. Never add them back. The client-built stream address and
-//! the stop of its conversion still name this install's `DeviceId` in their query: the server
-//! matches the one to the other by it, not by the session.
+//! recorded ones. Naming them here would split the two for a token from an older install or app
+//! name: the playback state this client reports would be filed under a session no controlling
+//! client sends its commands to, and a server push about a request would go to a session with no
+//! socket. Never add them back. The client-built stream address and the stop of its conversion
+//! still name this install's `DeviceId` in their query.
 
 /// The identity this install presents to a server.
 #[derive(Clone, Debug, PartialEq, Eq)]

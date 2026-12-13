@@ -74,6 +74,24 @@ pub(crate) fn remote_keys(toks: &mut Vec<String>) {
     toks.extend(plx_plex::plex::take_remote_keys());
 }
 
+/// What another device's remote asks that no key does (`run.rs`'s `ingress_token`): the tokens
+/// `seek:<ms>`, `next`, `prev`, `audio:<stream id>` and `sub:<stream id>` (`plx_jellyfin::remote`),
+/// as the Companion's playback commands, which the Companion's own executor performs with its
+/// guards (a seated player, never a live channel) and the same seek, queue steps and track commit.
+pub(crate) fn remote_playback(token: &str) -> Option<super::companion::PlaybackCommand> {
+    use super::companion::PlaybackCommand::{SeekTo, SetStreams, SkipNext, SkipPrevious};
+    let (kind, arg) = token.split_once(':').unwrap_or((token, ""));
+    let id = || arg.parse().ok();
+    Some(match kind {
+        "seek" => SeekTo { offset_ms: id()? },
+        "next" => SkipNext,
+        "prev" => SkipPrevious,
+        "audio" => SetStreams { audio_stream_id: Some(id()?), subtitle_stream_id: None },
+        "sub" => SetStreams { audio_stream_id: None, subtitle_stream_id: Some(id()?) },
+        _ => return None,
+    })
+}
+
 /// Whether the Plex Companion may run (`run.rs`'s `companion_policy`). It speaks for a Plex
 /// server, so a server behind another backend has none; that backend's own remote follows the
 /// same setting (`remote_keys`).
@@ -165,5 +183,23 @@ pub(crate) fn syncplay_launch(app: &mut super::App) {
     if app.runtime.watch_party.driver.group.as_mut().is_some_and(syncplay::SyncPlay::take_launch) {
         use plx_machine::machine::{Fx, MachineId};
         app.pages.emit(MachineId::Nav, Fx::App(plx_screens::registry::AppFx::Loop(plx_screens::registry::LoopReq::WatchWithRoom)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::companion::PlaybackCommand::{SeekTo, SetStreams, SkipNext, SkipPrevious};
+    use super::remote_playback;
+
+    #[test]
+    fn a_remote_asks_in_the_companions_playback_commands() {
+        assert_eq!(remote_playback("seek:90000"), Some(SeekTo { offset_ms: 90_000 }));
+        assert_eq!(remote_playback("next"), Some(SkipNext));
+        assert_eq!(remote_playback("prev"), Some(SkipPrevious));
+        assert_eq!(remote_playback("audio:4"), Some(SetStreams { audio_stream_id: Some(4), subtitle_stream_id: None }));
+        assert_eq!(remote_playback("sub:0"), Some(SetStreams { audio_stream_id: None, subtitle_stream_id: Some(0) }));
+        for not in ["seek:x", "audio:", "pause", "ok", "txt:next"] {
+            assert_eq!(remote_playback(not), None, "{not}");
+        }
     }
 }
