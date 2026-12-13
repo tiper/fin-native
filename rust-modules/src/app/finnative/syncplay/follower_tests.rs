@@ -197,8 +197,8 @@ fn a_slow_open_is_never_paused_before_its_first_frame() {
         if p.now_ms < 15_000 {
             p.first_frame_ms = None;
         }
-        let idle = p.now_ms >= p.busy_until_ms;
-        if let Step::Move(action) = f.step(g.phase, g.at(p.now_ms), &p.reads(), idle, p.now_ms) {
+        // The command tracker is idle through an open: no move of the group's is in flight.
+        if let Step::Move(action) = f.step(g.phase, g.at(p.now_ms), &p.reads(), true, p.now_ms) {
             moves_before_frame += usize::from(p.first_frame_ms.is_none());
             p.run(action);
             f.ran(p.now_ms, action, true);
@@ -220,4 +220,17 @@ fn every_seek_of_a_paused_group_puts_the_player_there() {
         let off = p.position_ms - mark;
         assert!((-READY_WITHIN_MS..=AHEAD_ALLOWED_MS).contains(&off), "seek to {mark}: landed {off} ms off, {:?}", p.moves);
     }
+}
+
+#[test]
+fn a_start_from_behind_learns_only_the_players_own_lag() {
+    let mut f = Follower::opened(0);
+    f.opened_ms = None;
+    let mut p = SetPlayer::opened_playing_at(59_600);
+    p.first_frame_ms = Some(0);
+    p.busy_until_ms = 0;
+    p.paused = true;
+    let g = GroupClock { phase: Course::Playing, position_ms: 60_000, at_ms: 0 };
+    run(&mut f, &mut p, &g, 4_000);
+    assert!((f.start_lag_ms - START_TAKES_MS).abs() <= 200, "learnt {} ms", f.start_lag_ms);
 }
