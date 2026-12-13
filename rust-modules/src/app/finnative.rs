@@ -72,44 +72,22 @@ pub(crate) fn remote_keys(toks: &mut Vec<String>) {
     toks.extend(plx_plex::plex::take_remote_keys());
 }
 
-/// What another device's remote asks that no key does (`run.rs`'s `ingress_token`): `seek:<ms>`,
-/// `next`, `prev`, `audio:<stream id>` and `sub:<stream id>` (`plx_jellyfin::remote`). Each goes
-/// where the player's own control does: the scrubber's seek, the HUD's queue steps and the track
-/// menu's commit, and only on the player: anywhere else they are dropped (a Next there would play
-/// the last queue's neighbour). `true` when `token` is one, whether or not it was acted on.
-pub(crate) fn remote_command(app: &mut super::App, fr: &super::run::Frame, token: &str) -> bool {
-    use plx_appkit::player_hud::command::HudCommand;
+/// What another device's remote asks that no key does (`run.rs`'s `ingress_token`): the tokens
+/// `seek:<ms>`, `next`, `prev`, `audio:<stream id>` and `sub:<stream id>` (`plx_jellyfin::remote`),
+/// as the Companion's playback commands, which the Companion's own executor performs with its
+/// guards (a seated player, never a live channel) and the same seek, queue steps and track commit.
+pub(crate) fn remote_playback(token: &str) -> Option<super::companion::PlaybackCommand> {
+    use super::companion::PlaybackCommand::{SeekTo, SetStreams, SkipNext, SkipPrevious};
     let (kind, arg) = token.split_once(':').unwrap_or((token, ""));
-    if !matches!(kind, "seek" | "next" | "prev" | "audio" | "sub") {
-        return false;
-    }
-    if !matches!(app.route(), AppArg::Player) {
-        return true;
-    }
-    match kind {
-        "seek" => {
-            if let Some(ns) = arg.parse::<i64>().ok().and_then(|ms| ms.checked_mul(1_000_000)) {
-                super::playback::commit_seek(&mut app.player.session, &mut app.adapters.player, ns);
-            }
-        }
-        "next" | "prev" => super::playback::perform_hud_command(
-            if kind == "next" { HudCommand::Next } else { HudCommand::Previous },
-            &mut app.player,
-            &mut app.adapters.player,
-            &mut app.repause_at,
-            fr.now,
-            &mut app.refresh_hubs,
-            &mut app.pages,
-            &mut app.runtime.bridge(&mut app.bridge),
-        ),
-        "audio" | "sub" => {
-            if let Ok(sid) = arg.parse() {
-                let _ = super::api::select_track(app, sid, kind == "audio");
-            }
-        }
-        _ => {}
-    }
-    true
+    let id = || arg.parse().ok();
+    Some(match kind {
+        "seek" => SeekTo { offset_ms: id()? },
+        "next" => SkipNext,
+        "prev" => SkipPrevious,
+        "audio" => SetStreams { audio_stream_id: Some(id()?), subtitle_stream_id: None },
+        "sub" => SetStreams { audio_stream_id: None, subtitle_stream_id: Some(id()?) },
+        _ => return None,
+    })
 }
 
 /// Whether the Plex Companion may run (`run.rs`'s `companion_policy`). It speaks for a Plex
@@ -184,5 +162,23 @@ pub(crate) fn live_account(account: &mut plx_plex::plex::session::Account, thumb
     if let Some((name, avatar)) = plx_plex::plex::signed_in_user() {
         account.name = Some(name);
         *thumb = avatar;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::companion::PlaybackCommand::{SeekTo, SetStreams, SkipNext, SkipPrevious};
+    use super::remote_playback;
+
+    #[test]
+    fn a_remote_asks_in_the_companions_playback_commands() {
+        assert_eq!(remote_playback("seek:90000"), Some(SeekTo { offset_ms: 90_000 }));
+        assert_eq!(remote_playback("next"), Some(SkipNext));
+        assert_eq!(remote_playback("prev"), Some(SkipPrevious));
+        assert_eq!(remote_playback("audio:4"), Some(SetStreams { audio_stream_id: Some(4), subtitle_stream_id: None }));
+        assert_eq!(remote_playback("sub:0"), Some(SetStreams { audio_stream_id: None, subtitle_stream_id: Some(0) }));
+        for not in ["seek:x", "audio:", "pause", "ok", "txt:next"] {
+            assert_eq!(remote_playback(not), None, "{not}");
+        }
     }
 }

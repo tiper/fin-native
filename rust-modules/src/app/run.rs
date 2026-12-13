@@ -1163,7 +1163,9 @@ unsafe fn ingress_token(app: &mut App, fr: &mut Frame, token: &str) -> bool {
         drain_sdl(app, fr);
         return super::api::handle(app, fr, spec);
     }
-    if super::finnative::remote_command(app, fr, token) {
+    if let Some(command) = super::finnative::remote_playback(token) {
+        drain_sdl(app, fr);
+        execute_companion_effects(app, fr, vec![super::companion::CompanionEffect::Playback(command)]);
         return true;
     }
     // Keys and clicks use SDL's existing synthesis while coexistence lasts. Consume those

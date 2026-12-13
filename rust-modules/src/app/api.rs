@@ -515,7 +515,7 @@ pub(crate) unsafe fn handle(
         },
         "audio" | "sub" => arg
             .parse()
-            .is_ok_and(|sid| select_track(app, sid, kind == "audio").is_ok()),
+            .is_ok_and(|sid| handle_track(app, sid, kind == "audio").is_ok()),
         "quality" => handle_quality(app, arg).is_ok(),
         "profile" => handle_profile(app, fr, arg),
         _ => false,
@@ -627,7 +627,7 @@ pub(crate) unsafe fn execute_request(
         }
         Verb::Audio { sid } | Verb::Sub { sid } => {
             let audio = matches!(req.verb, Verb::Audio { .. });
-            let result = select_track(app, sid, audio);
+            let result = handle_track(app, sid, audio);
             answer(
                 app,
                 match result {
@@ -846,7 +846,7 @@ fn handle_stop_with(
 /// stream id and commit it through the media layer's own selection functions (the bare
 /// `_selection` commits the ladder uses: no viewer memo is remembered, which is right
 /// for an agent).
-pub(crate) fn select_track(app: &mut super::App, sid: i64, audio: bool) -> Result<(), socket::ApiError> {
+fn handle_track(app: &mut super::App, sid: i64, audio: bool) -> Result<(), socket::ApiError> {
     let bridge = app.runtime.bridge(&mut app.bridge);
     let views = bridge.views();
     let Some(item) = views.metadata.playing() else {
