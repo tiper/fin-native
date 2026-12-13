@@ -1207,10 +1207,8 @@ pub(crate) fn player_requests(
                     pages.present.note_in_scope(plx_machine::present::Scope::Page, plx_machine::present::PresentEvent::Damage(plx_machine::present::Provenance::Landing(plx_machine::machine::MachineId::Session)));
                 }
                 let prefs = bridge.marker_preferences();
-                let active = bridge.metadata_view().active_marker(plx_data::metadata::Playhead {
-                    playing: true,
-                    pos_ns: plx_media::player::observed_position_ns(&player.session).unwrap_or(0),
-                    dur_ns: plx_media::player::observed_duration_ns(&player.session).unwrap_or(0) });
+                let active = bridge.metadata_view().active_marker(plx_data::metadata::Playhead::observed(
+                    true, plx_media::player::observed_position_ns(&player.session), plx_media::player::observed_duration_ns(&player.session)));
                 let ended = plx_media::player::ended(&player.session) == Some(true);
                 let identity_current = prefs.scope == id.scope
                     && id.playback == plx_media::route::playback_trace_generation()

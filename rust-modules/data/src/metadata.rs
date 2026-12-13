@@ -191,6 +191,15 @@ impl<'a> MetadataView<'a> {
     }
 }
 
+impl Playhead {
+    /// The playhead from the player's observations. A position the player has not reported yet is
+    /// UNKNOWN, not zero: a resumed episode reports Playing before its first position, and reading
+    /// that as 0 offered the intro it had already been resumed past.
+    pub fn observed(playing: bool, pos_ns: Option<i64>, dur_ns: Option<i64>) -> Self {
+        Self { playing: playing && pos_ns.is_some(), pos_ns: pos_ns.unwrap_or(0), dur_ns: dur_ns.unwrap_or(0) }
+    }
+}
+
 /// The playhead facts [`MetadataView::active_marker`] and [`MetadataView::synthesized_tail_marker`]
 /// window the skip-segment and Up Next offers against. The data layer does not read the player: the
 /// caller samples `player::is_playing(ps)`, `player::playpos_ns()` and `player::duration_ns()` once
@@ -6766,6 +6775,19 @@ mod marker_tests {
             Some(MarkerKind::Credits),
             "BACK dismissed the intro segment, not every offer in the episode"
         );
+    }
+
+    /// A resumed episode is Playing before the player has reported a position; that gap must not
+    /// read as position 0 and offer the intro the viewer has been resumed past.
+    #[test]
+    fn an_unreported_position_offers_no_marker() {
+        let adapter = MetadataAdapter::default();
+        let mut state = MetadataState::default();
+        let intro = Marker { kind: MarkerKind::Intro, start_ms: 0, end_ms: 90_000, final_seg: false };
+        state.playing = Some(PlayingItem { markers: vec![intro], ..PlayingItem::with_subs(Vec::new()) });
+        let v = view(&state, &adapter);
+        assert!(v.active_marker(Playhead::observed(true, None, Some(1_600_000_000_000))).is_none());
+        assert_eq!(v.active_marker(Playhead::observed(true, Some(0), None)), Some(intro), "a reported 0 is still the intro");
     }
 }
 
