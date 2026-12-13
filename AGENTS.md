@@ -46,7 +46,10 @@ guidance and still applies, with the differences below; where they disagree, thi
   A session does any of these only on items the maintainer named in that session, never by walking
   Home and pressing OK on whatever is focused, and it reports what it changed so the maintainer can
   put it back. A deleted playlist cannot be put back, so a session never deletes one the maintainer
-  did not name.
+  did not name. Watch Party runs on the server's SyncPlay (`/SyncPlay/…`), and it writes to other
+  people too: a title started in a room plays on every member's television and moves their resume
+  points. A session never creates or joins a room on the development server unless the maintainer
+  named that room in the session; `tests/mock_jellyfin.py --syncplay-room` stands in for it.
 - **Fork tests live in fork files.** Where an upstream test or list names PlxNative's controls,
   FinNative's additions sit beside it, not in it: the favourite toggle's and the playlist screens'
   subject-bearing ids are `SUBJECT_BEARING_FINNATIVE` in `tools/a11y.py` (and the second case line of

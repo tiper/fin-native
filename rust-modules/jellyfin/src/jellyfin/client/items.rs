@@ -284,15 +284,16 @@ impl JfClient {
 
     /// The socket's address: `ws` for a plain server and `wss` for a TLS one, `/socket` under the
     /// server's base path, signed in by the token in the query, spelled `ApiKey` as on the stream addresses (a current server refuses the older `api_key`).
+    /// It names no device: the server files it under the one recorded with the token, as it does
+    /// the signed-in requests ([`super::super::auth`]).
     pub(super) fn socket_url(&self, token: &str) -> Option<String> {
         let origin = plx_plex::plex::Origin::parse(&self.base)?;
         Some(format!(
-            "{}://{}{}/socket?ApiKey={}&deviceId={}",
+            "{}://{}{}/socket?ApiKey={}",
             if origin.is_tls() { "wss" } else { "ws" },
             origin.authority(),
             base_path(&self.base),
             plx_plex::plex::urlenc_str(token),
-            plx_plex::plex::urlenc_str(&self.identity.device_id),
         ))
     }
 

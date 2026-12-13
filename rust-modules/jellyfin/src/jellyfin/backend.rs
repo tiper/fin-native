@@ -1144,6 +1144,10 @@ impl Backend for Shared {
     fn conversion_carries_subtitles(&self) -> bool {
         true
     }
+    /// SyncPlay keeps a group's members in step on the server.
+    fn runs_watch_party(&self) -> bool {
+        true
+    }
     fn transcode_start_url(&self, spec: &TranscodeSpec<'_>) -> Option<StreamUrl> {
         let (c, p) = self.0.transcode_plan(spec)?;
         let url = match &p.server_url {

@@ -120,6 +120,10 @@ pub fn can_add_users() -> bool {
 /// Whether Watch Party is offered. A party finds each member's copy by the title's catalogue ids
 /// through Plex's library search, which an alternative backend does not answer.
 pub fn watch_party_available() -> bool {
+    #[cfg(feature = "alt-backend")]
+    if let Some(b) = backend::active() {
+        return b.runs_watch_party();
+    }
     !alt_installed()
 }
 

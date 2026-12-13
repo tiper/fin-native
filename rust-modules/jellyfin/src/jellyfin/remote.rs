@@ -17,8 +17,8 @@
 //! command that still arrives is dropped here.
 
 use super::ids::normalize;
+use super::mailbox::Mailbox;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
 
 /// What this client tells the server it does (`POST /Sessions/Capabilities/Full`) while remote
 /// control is on. `SupportsMediaControl` is what lists it as a cast target and lets the server send
@@ -30,8 +30,7 @@ const UNCONTROLLABLE: &str = r#"{"PlayableMediaTypes":["Video"],"SupportedComman
 /// The most keys waiting for a frame; a stalled frame thread drops the oldest.
 const KEYS_MAX: usize = 32;
 
-static KEYS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static WAITING: AtomicBool = AtomicBool::new(false);
+static KEYS: Mailbox<String> = Mailbox::new(KEYS_MAX);
 /// The Remote control setting, as the app last passed it ([`allow`]).
 static ALLOWED: AtomicBool = AtomicBool::new(true);
 /// What the server was last told ([`tell`]), so a change is told again ([`retell`]).
@@ -127,25 +126,16 @@ pub fn act(command: Command) {
     plx_base::eventlog::log(&format!("jellyfin: remote {}", describe(&command)));
     match command {
         Command::Play(id) => plx_os::tv::launch::offer(&play_link(&id)),
-        Command::Key(token) => {
-            let mut keys = KEYS.lock().unwrap_or_else(|p| p.into_inner());
-            if keys.len() == KEYS_MAX {
-                keys.remove(0);
-            }
-            keys.push(token);
-            WAITING.store(true, Ordering::Release);
-        }
+        Command::Key(token) => KEYS.push(token),
     }
 }
 
 /// The keys pressed from another device since the last call, oldest first. FRAME THREAD; one
-/// atomic swap when there are none. The queue is `plx_os::tv::launch`'s, for keys. Keys still
-/// waiting when remote control went off are dropped.
+/// atomic swap when there are none. The queue is a [`super::mailbox::Mailbox`], as SyncPlay's
+/// messages are, so a key pushed here wakes the frame. Keys still waiting when remote control went
+/// off are dropped.
 pub fn take_keys() -> Vec<String> {
-    if !WAITING.swap(false, Ordering::Acquire) {
-        return Vec::new();
-    }
-    let keys = std::mem::take(&mut *KEYS.lock().unwrap_or_else(|p| p.into_inner()));
+    let keys = KEYS.take();
     if ALLOWED.load(Ordering::Relaxed) { keys } else { Vec::new() }
 }
 

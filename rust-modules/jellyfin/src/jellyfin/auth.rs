@@ -1,12 +1,22 @@
 //! The `Authorization` header Jellyfin expects on every request.
 //!
 //! ```text
-//! Authorization: MediaBrowser Client="FinNative", Device="LG webOS TV", DeviceId="…", Version="0.1.0", Token="…"
+//! Authorization: MediaBrowser Client="FinNative", Device="LG webOS TV", DeviceId="…", Version="0.1.0"
+//! Authorization: MediaBrowser Device="LG webOS TV", Version="0.1.0", Token="…"
 //! ```
 //!
-//! `Client`, `Device` and `DeviceId` are how the server lists this client under Dashboard → Devices
-//! and Activity, and `DeviceId` is what ties a Quick Connect request and a playback session to this
-//! install, so it must stay the same across launches. `Token` is absent until a user signs in.
+//! The first goes out until a user signs in: `Client`, `Device` and `DeviceId` are how the server
+//! lists this client under Dashboard → Devices and Activity, and `DeviceId` ties a Quick Connect
+//! request and the token it yields to this install, so it must stay the same across launches.
+//!
+//! The second goes out signed in. It leaves `Client` and `DeviceId` to the server, which takes them
+//! from what it recorded with the token at sign-in. The server files each request under the
+//! session of its `Client` and `DeviceId`, and the socket, which carries only the token, under the
+//! recorded ones: naming them here would split the two for a token from an older install or app
+//! name, and what the server pushes about a request (a SyncPlay group joined, a remote command)
+//! would go to a session with no socket. Never add them back. The client-built stream address and
+//! the stop of its conversion still name this install's `DeviceId` in their query: the server
+//! matches the one to the other by it, not by the session.
 
 /// The identity this install presents to a server.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,19 +28,18 @@ pub struct ClientIdentity {
 }
 
 impl ClientIdentity {
-    /// The header value, with `token` when signed in.
+    /// The header value: this install's identity, or, with `token`, the token and the device's name
+    /// and version (the server keeps the rest from the token's sign-in).
     pub fn header(&self, token: Option<&str>) -> String {
-        let mut h = format!(
-            "MediaBrowser Client=\"{}\", Device=\"{}\", DeviceId=\"{}\", Version=\"{}\"",
-            quote(&self.client),
-            quote(&self.device),
-            quote(&self.device_id),
-            quote(&self.version),
-        );
-        if let Some(t) = token.filter(|t| !t.is_empty()) {
-            h.push_str(&format!(", Token=\"{}\"", quote(t)));
+        let (device, version) = (quote(&self.device), quote(&self.version));
+        match token.filter(|t| !t.is_empty()) {
+            Some(t) => format!("MediaBrowser Device=\"{device}\", Version=\"{version}\", Token=\"{}\"", quote(t)),
+            None => format!(
+                "MediaBrowser Client=\"{}\", Device=\"{device}\", DeviceId=\"{}\", Version=\"{version}\"",
+                quote(&self.client),
+                quote(&self.device_id),
+            ),
         }
-        h
     }
 }
 
@@ -66,8 +75,8 @@ mod tests {
             id().header(None),
             r#"MediaBrowser Client="FinNative", Device="LG webOS TV", DeviceId="abc123", Version="0.1.0""#
         );
-        assert!(id().header(Some("tok")).ends_with(r#", Token="tok""#));
-        assert!(!id().header(Some("")).contains("Token"), "an empty token is no token");
+        assert_eq!(id().header(Some("tok")), r#"MediaBrowser Device="LG webOS TV", Version="0.1.0", Token="tok""#);
+        assert_eq!(id().header(Some("")), id().header(None), "an empty token is no token");
     }
 
     #[test]

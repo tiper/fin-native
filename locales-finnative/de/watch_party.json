@@ -1,3 +1,32 @@
 {
-  "watch_party.gone_body": "Der Raum {code} wurde beendet, während FinNative im Hintergrund war."
+  "watch_party.title": "SyncPlay",
+  "watch_party.gone_body": "Der Raum {code} wurde beendet, während FinNative im Hintergrund war.",
+  "watch_party.copy": "Erstelle eine Gruppe für das, was du als Nächstes schaust. Wer bei deinem Jellyfin-Server angemeldet ist, kann beitreten.",
+  "watch_party.fact_relay": "Server",
+  "watch_party.role_guest": "Mitglied",
+  "watch_party.join_copy": "Wähle eine Gruppe auf deinem Jellyfin-Server, um gemeinsam mit den Leuten darin zu schauen.",
+  "watch_party.refused_not_found": "Diese Gruppe gibt es auf dem Server nicht mehr. Möglicherweise wurde sie beendet.",
+  "watch_party.refused_unreachable": "Der Server ist nicht erreichbar. Prüfe die Verbindung und versuche es erneut.",
+  "watch_party.room_copy_guest": "Alle in der Gruppe wählen, was geschaut wird, und steuern die Wiedergabe.",
+  "watch_party.jf.rooms_loading": "Gruppen werden gesucht…",
+  "watch_party.jf.rooms_failed": "Gruppen konnten nicht gelesen werden",
+  "watch_party.jf.rooms_empty": "Noch keine Gruppen auf dem Server",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Gruppe",
+  "watch_party.here_nothing_guest": "Spiele einen Titel ab, und die Gruppe schaut ihn mit dir.",
+  "watch_party.room_section": "Gruppe",
+  "watch_party.create": "Gruppe erstellen",
+  "watch_party.join": "Gruppe beitreten",
+  "watch_party.leave": "Gruppe verlassen",
+  "watch_party.connecting": "Verbindung zur Gruppe …",
+  "watch_party.refused_create": "Die Gruppe konnte nicht erstellt werden. Versuche es erneut.",
+  "watch_party.join_title": "Gruppe beitreten",
+  "watch_party.refused_join": "Der Gruppe konnte nicht beigetreten werden. Versuche es erneut.",
+  "watch_party.here_watching": "Läuft hier, mit der Gruppe",
+  "watch_party.leave_sentence": "Du verlässt die Gruppe. Für die anderen geht sie weiter.",
+  "watch_party.watch_sentence": "Öffnet deine Kopie dort, wo die Gruppe ist.",
+  "watch_party.people": {
+    "one": "{count} in der Gruppe",
+    "other": "{count} in der Gruppe"
+  }
 }

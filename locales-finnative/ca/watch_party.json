@@ -1,3 +1,33 @@
 {
-  "watch_party.gone_body": "La sala {code} ha acabat mentre FinNative era en segon pla."
+  "watch_party.title": "SyncPlay",
+  "watch_party.gone_body": "La sala {code} ha acabat mentre FinNative era en segon pla.",
+  "watch_party.copy": "Crea un grup per al que miraràs a continuació. Qualsevol persona que hagi iniciat sessió al teu servidor Jellyfin s'hi pot unir.",
+  "watch_party.fact_relay": "Servidor",
+  "watch_party.role_guest": "Membre",
+  "watch_party.join_copy": "Tria un grup del teu servidor Jellyfin per mirar juntament amb qui hi és.",
+  "watch_party.refused_not_found": "Aquest grup ja no és al servidor. Potser ja s'ha acabat.",
+  "watch_party.refused_unreachable": "No es pot arribar al servidor. Comprova la connexió i torna-ho a provar.",
+  "watch_party.room_copy_guest": "Tothom al grup tria què es mira i controla la reproducció.",
+  "watch_party.jf.rooms_loading": "S'estan cercant grups…",
+  "watch_party.jf.rooms_failed": "No s'han pogut llegir els grups",
+  "watch_party.jf.rooms_empty": "Encara no hi ha grups al servidor",
+  "watch_party.relay_public": "Jellyfin SyncPlay",
+  "watch_party.code_section": "Grup",
+  "watch_party.here_nothing_guest": "Reprodueix un títol i el grup el mirarà amb tu.",
+  "watch_party.room_section": "Grup",
+  "watch_party.create": "Crea un grup",
+  "watch_party.join": "Uneix-te a un grup",
+  "watch_party.leave": "Surt del grup",
+  "watch_party.connecting": "S'està connectant al grup…",
+  "watch_party.refused_create": "No s'ha pogut crear el grup. Torna-ho a provar.",
+  "watch_party.join_title": "Uneix-te a un grup",
+  "watch_party.refused_join": "No t'has pogut unir al grup. Torna-ho a provar.",
+  "watch_party.here_watching": "Es reprodueix aquí, amb el grup",
+  "watch_party.leave_sentence": "Surts del grup. Continua per als altres.",
+  "watch_party.watch_sentence": "Obre la teva còpia on és el grup.",
+  "watch_party.people": {
+    "one": "{count} al grup",
+    "many": "{count} al grup",
+    "other": "{count} al grup"
+  }
 }

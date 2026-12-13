@@ -120,6 +120,7 @@ pub(crate) struct WatchParty {
     pressed: VecDeque<(u64, i64)>,
     room_rate_refused: Option<f64>,
     feed: super::watch_party_feed::PartyFeed,
+    pub(crate) group: Option<super::finnative::syncplay::SyncPlay>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +170,7 @@ impl WatchParty {
             pressed: VecDeque::new(),
             room_rate_refused: None,
             feed: super::watch_party_feed::PartyFeed::default(),
+            group: super::finnative::syncplay::SyncPlay::when_offered(),
         }
     }
 
@@ -234,6 +236,7 @@ impl WatchParty {
     }
 
     pub(crate) fn view(&mut self, tick: u32) -> plx_appkit::watch_party::PartyView {
+        if let Some(group) = &mut self.group { return group.view(tick); }
         let now_ms = self.clock.at(tick);
         let playing = self.attached.as_ref().map(|attached| attached.reference.clone());
         let mut view = self
@@ -322,6 +325,7 @@ impl WatchParty {
     }
 
     pub(crate) fn seat(&self) -> Seat {
+        if let Some(group) = &self.group { return group.seat(); }
         let Some(state) = self.party.as_ref().map(Party::state).filter(|state| state.room.is_some()) else {
             return Seat::Alone;
         };
@@ -357,6 +361,7 @@ impl WatchParty {
     }
 
     pub(crate) fn background(&mut self, tick: u32) {
+        if let Some(group) = &mut self.group { return group.background(); }
         self.suspended = true;
         self.rejoin |= self.attached.is_some();
         self.away_in_room |= self.attached.is_some();
@@ -364,6 +369,7 @@ impl WatchParty {
     }
 
     pub(crate) fn foreground(&mut self, tick: u32) -> Option<i64> {
+        if let Some(group) = &mut self.group { return group.foreground(tick); }
         self.suspended = false;
         if !std::mem::take(&mut self.rejoin) {
             return None;
@@ -375,6 +381,7 @@ impl WatchParty {
     }
 
     pub(crate) fn launch(&mut self, tick: u32) -> Option<Launch> {
+        if let Some(group) = &mut self.group { return group.launch(tick); }
         let now_ms = self.clock.at(tick);
         let state = self.party.as_ref()?.state();
         let (machine, rating_key, version) = copies::parse_reference(&state.choice.as_ref()?.reference)?;
@@ -385,12 +392,14 @@ impl WatchParty {
     }
 
     pub(crate) fn leave(&mut self, tick: u32) {
+        if let Some(group) = &mut self.group { return group.leave(tick); }
         if self.started() {
             self.call(tick, Request::Leave);
         }
     }
 
     pub(crate) fn route(&mut self, tick: u32, press: Press) -> bool {
+        if let Some(group) = &mut self.group { return group.route(tick, press); }
         if !self.takes_presses() {
             return false;
         }
@@ -411,6 +420,7 @@ impl WatchParty {
     }
 
     pub(crate) fn takes_presses(&self) -> bool {
+        if let Some(group) = &self.group { return group.takes_presses(); }
         self.attached.is_some() && self.seat() != Seat::Alone
     }
 
@@ -427,6 +437,7 @@ impl WatchParty {
     }
 
     pub(crate) fn leave_for_exit(&mut self, now: impl Fn() -> u32, pause: impl Fn()) {
+        if let Some(group) = &mut self.group { return group.leave_for_exit(now, pause); }
         if !self.started() {
             return;
         }
@@ -452,6 +463,7 @@ impl WatchParty {
     }
 
     pub(crate) fn pump_with(&mut self, tick: u32, player: &mut impl PlayerPort) {
+        if let Some(group) = &mut self.group { return group.pump(tick, player); }
         if self.party.is_none() {
             return;
         }
