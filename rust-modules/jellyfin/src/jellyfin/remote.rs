@@ -12,7 +12,7 @@
 //!   remote FIFO's alphabet, which the app takes from [`take_keys`] each frame. A seek to a
 //!   position, the next and previous item and a track change (`SetAudioStreamIndex`,
 //!   `SetSubtitleStreamIndex`) have no key: they are the tokens `seek:<ms>`, `next`, `prev`,
-//!   `audio:<id>` and `sub:<id>`, which `app::finnative::remote_command` performs.
+//!   `audio:<id>` and `sub:<id>`, which `app::finnative::remote_playback` performs.
 //!
 //! Settings > Playback > Remote control decides whether any of it happens ([`allow`]). Off, the
 //! server is told this client takes no commands, which drops it from every cast list, and a
