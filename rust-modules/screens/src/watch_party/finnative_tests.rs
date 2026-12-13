@@ -1,6 +1,5 @@
 use super::*;
 use plx_appkit::watch_party::Refusal;
-use plx_machine::machine::Enter;
 use plx_machine::machine::{FocusRead, InstanceId, MachineId, PressRead, Stamped, Tick};
 use plx_machine::present::Present;
 use plx_ui::fixture::FixtureMeasure;
@@ -88,13 +87,14 @@ fn a_list_not_read_yet_failed_or_empty_says_so_on_a_row_that_does_nothing() {
 }
 
 #[test]
-fn the_page_asks_for_the_rooms_once_when_it_opens_and_draws_what_the_view_holds() {
+fn the_page_asks_for_the_rooms_when_it_opens_and_again_while_it_stays_open() {
     let mut page = RoomsPage::new(EntryId(0));
-    let enter = || ScreenEvent::Enter(Enter::Restored);
-    assert_eq!(asks_for_rooms(&step(&mut page, enter(), PartyView::default())), 1);
-    assert_eq!(asks_for_rooms(&step(&mut page, enter(), PartyView::default())), 0);
-    tick(&mut page, listed());
-    assert_eq!(page.rooms(), 2);
+    let at = |ms| ScreenEvent::Tick(Tick { ms, dt_us: 16_000 });
+    assert_eq!(asks_for_rooms(&step(&mut page, at(1000), PartyView::default())), 1, "on its first frame");
+    assert_eq!(asks_for_rooms(&step(&mut page, at(1016), listed())), 0);
+    assert_eq!(page.rooms(), 2, "draws what the view holds");
+    assert_eq!(asks_for_rooms(&step(&mut page, at(1000 + RELIST_MS - 16), listed())), 0);
+    assert_eq!(asks_for_rooms(&step(&mut page, at(1000 + RELIST_MS), listed())), 1, "a group made elsewhere shows up");
 }
 
 #[test]

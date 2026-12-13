@@ -1,5 +1,6 @@
 //! FinNative: **Join room** lists the server's SyncPlay groups instead of asking for a code. The page
-//! asks for the list each time it opens (`WatchPartyReq::SearchAgain`) and draws what the view
+//! asks for the list when it opens and every [`RELIST_MS`] while it stays open, since the server tells
+//! nobody outside a group that one was made or ended (`WatchPartyReq::SearchAgain`), and draws what the view
 //! publishes (`PartyView::rooms`: the last list stands until the new answer lands); OK on a room asks
 //! to join it by its id, the page says *Joining…* or the refusal under the list, and goes back to
 //! Watch Party once the room is joined, as the code page does.
@@ -73,10 +74,14 @@ pub(crate) fn rooms_form(rooms: &Rooms, said: Option<&str>) -> Form<RoomRow, Str
     Form::new().section(section)
 }
 
+/// How often an open page reads the server's groups again.
+const RELIST_MS: u32 = 5_000;
+
 pub struct RoomsPage {
     entry: EntryId,
     form: FormTable<RoomRow, String, SettingsPage>,
-    asked: bool,
+    /// The frame time the list was last asked for.
+    asked_ms: Option<u32>,
     /// The list the form was last built from, and its note.
     listed: Rooms,
     note: Option<&'static str>,
@@ -100,7 +105,7 @@ impl RoomsPage {
         let mut form = FormTable::page(BAND);
         form.set(rooms_form(&Rooms::Loading, None), None);
         form.table.list_focused = true;
-        Self { entry, form, asked: false, listed: Rooms::Loading, note: None, sent: false, shown: None, joining: false, left: false }
+        Self { entry, form, asked_ms: None, listed: Rooms::Loading, note: None, sent: false, shown: None, joining: false, left: false }
     }
 
     fn view(&self) -> TableScreen<'_> {
@@ -178,14 +183,13 @@ impl Machine<InnerHost> for RoomsPage {
     type Ev = ScreenEvent<InnerHost>;
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, InnerHost>, fx: &mut Effects<'_, InnerHost>) -> Handled {
         match ev {
-            ScreenEvent::Enter(_) if !self.asked => {
-                self.asked = true;
-                fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::SearchAgain)));
-                Handled::No
-            }
             ScreenEvent::Tick(t) => {
                 let view = cx.views.inputs.watch_party.clone();
                 self.landed(&view, fx);
+                if !self.left && !self.joining && self.asked_ms.is_none_or(|at| t.ms.wrapping_sub(at) >= RELIST_MS) {
+                    self.asked_ms = Some(t.ms);
+                    fx.push(Fx::App(AppFx::WatchParty(WatchPartyReq::SearchAgain)));
+                }
                 if self.refresh(&view.rooms, self.message()) {
                     fx.invalidate(plx_machine::present::Provenance::Input);
                 }
