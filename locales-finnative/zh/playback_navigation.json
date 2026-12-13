@@ -1,0 +1,4 @@
+{
+  "settings.playback.dolby_vision.copy": "自动会在电视支持时使用 Dolby Vision。关闭则改为播放 HDR10 层。没有 HDR10 层的文件会由你的 Jellyfin 服务器转码，可能无法播放。",
+  "settings.playback.remote_control.copy": "允许你服务器上的 Jellyfin 应用发现此电视并控制播放。关闭后会禁用发现和远程命令。"
+}

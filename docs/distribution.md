@@ -1908,8 +1908,12 @@ Three decisions in that file are deliberate and each has a gate behind it in `ci
   sentence is a **trademark disclaimer** (*"not affiliated with Plex"*), so it is graded against
   the English rather than rewritten — and the mark itself stays Latin `Plex` in every locale, which
   is asserted, because a transliteration would both weaken the disclaimer and misuse the mark.
-  Chinese is absent for a related reason: `zh` alone does not say Hans or Hant, and guessing a
-  script for a legal sentence is worse than shipping English.
+  Chinese is the one locale whose script is a decision: it is registered as Simplified Chinese
+  (`script: Hans`, formatting `zh-CN`) and its launcher description is Simplified, because the
+  tree ships only bare-language folders. The app's UI excludes TW, HK and MO, whose written form
+  is Traditional, and keeps English there; launcher metadata follows webOS's own matching, so a
+  Traditional-script television that falls back to bare `zh` can still see the Simplified
+  description. That is the bare-folder limitation stated below, not a second translation.
 
 **Only plain language folders are used.** LG says a locale "consists of Language, Script, and
 Country/Region information (e.g., ko-KR, mn-Cy-MN)", and the example tree on that page is an image

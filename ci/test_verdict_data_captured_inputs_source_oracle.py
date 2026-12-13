@@ -24,7 +24,9 @@ def adversarial(count):
     return "#[cfg(test)]#[" + "]#[" * count + "\nfn live() { " + READ + "; }"
 
 
-def probe(count, timeout=2):
+def probe(count, timeout=10):
+    # 10 s still fails any quadratic/exponential backtracking on count=80000 while leaving
+    # headroom for a 3-vCPU macOS runner running `make check`'s three branches in parallel.
     start = time.perf_counter()
     try:
         result = subprocess.run(

@@ -71,7 +71,8 @@
     "PR1366: PressRead identity/live/active and owned-present sibling/test modules; canonical machine child and doc-only u32 newtype producer unchanged",
     "PR1385: Canon byte-feed loops inlined (impl Canon and canon_tests only, FNV-1a byte stream unchanged); newtype macro and its ten u32 invocations unchanged",
     "UI FIFO on PR1385: AppCommandId(u64), AppCommandOutcome and generic AppCommand<F,R> appended after unchanged doc-only newtype producer and its ten u32 invocations; none certified as generated declarations",
-    "Owned runtime: HoldHintRead/Event, ModalRead, PageImageRead, Cx/Fx projections, AppEffect partition and PresentationAuthority/Receipt added outside the unchanged doc-only newtype macro and ten u32 invocations; Arc-bearing receipts and effect contracts are not certified; canonical include namespace unchanged"
+    "Owned runtime: HoldHintRead/Event, ModalRead, PageImageRead, Cx/Fx projections, AppEffect partition and PresentationAuthority/Receipt added outside the unchanged doc-only newtype macro and ten u32 invocations; Arc-bearing receipts and effect contracts are not certified; canonical include namespace unchanged",
+    "Simplified Chinese: catalog rows and month-name tables, plus the HUD measure's CJK fallback; generated enum template and include namespace unchanged"
   ],
   "schema": "plx.readonly.generated-unit-enums.v1",
   "sources": {
@@ -88,11 +89,12 @@
       "b2794fd0febbbd98febfb45e12fedadcbb58900b02674af7f665bd15adea458d",
       "ff378a339f0b4934a4934ab25aa4965a51a27f38d053fe19c1abb382b690ee45",
       "1fafb56dcc9f423d7c00fd989a3f11bd21022d64d62d8f71f70e3eb97f6b4975",
-      "8f46da48c81057c28aa19524d80a585e5aa136bcdd841a1a5359a9f576bbf7b5"
+      "8f46da48c81057c28aa19524d80a585e5aa136bcdd841a1a5359a9f576bbf7b5",
+      "ee11bfb26be1bfbfb431f3c399964f8988a1abd8910dc25e5e9867051d4e800c"
     ],
     "os/Cargo.toml": "5277cc70ba105d97dbea8bdbeac04a3f56674b7cf80419c49bf0d7e0f1874624",
     "os/build.rs": "7e1e3e5ed60ea3433200bb943123aaeb2c892b81bc671ec0d1501ac6e3043af3",
-    "os/build_support/catalog.rs": "d74e08efbe4077a028e2fca204123963ac3dac0ed33335139be53b343c20b185",
+    "os/build_support/catalog.rs": "8ffde754083411ca7e4fe644f576e263645c5baa7aca8c2eb3f67502dd0bbb64",
     "os/src/i18n/mod.rs": [
       "40a13d07a43c772b10587e510a69502684abfa1f582ce355b22fd935a8c46f45",
       "867bb41013e0016d186e699698c762685325aa02f01ebe92d39797c0a41a37e1",
@@ -101,7 +103,8 @@
       "3a51ceeb41a6027d177b205a5c66ac7c4b039291cc216a6ebb4a171afff25b83",
       "9cfedcf1aa68bc126966a701a2616e4c3e63c96a1bbc2558db0969b29325a52a",
       "e2bf6873ecd8f95814780d6aadded307565d2be6b158d458fb9f240df9e2e5f7",
-      "177ead608b3388372f061fdcbff1ded08760e563abf3d8e325b7c7fae18d787d"
+      "bfc9f05064533a745820ef658179be513a3f9366097fbbe3034f2aec9a76c31e",
+      "f4140ac31947a775ea386ee42ee74625cbbff517cec57915b8b55d60034d5d6a"
     ],
     "os/src/lib.rs": "4f043004cd90fd9a4c4167b140869b558d60e98b8714f283dd394df2291bcb51"
   },
