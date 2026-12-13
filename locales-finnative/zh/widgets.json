@@ -1,0 +1,15 @@
+{
+  "widgets.reason.jail_help": "修复需要电视已获取 root 权限并可使用 Homebrew Channel。请访问 github.com/tiper/fin-native/blob/main/docs/native-video-sandbox.md 获取帮助。",
+  "widgets.repair.question": "修复 FinNative 的沙箱？",
+  "widgets.repair.body": "使用 Homebrew Channel 的 root 权限，将 FinNative 的沙箱更新为 LG 原生配置。这需要电视已获取 root 权限。完成后请关闭并重新打开 FinNative。",
+  "widgets.repair.reopen": "播放视频前请关闭并重新打开 FinNative。",
+  "widgets.repair.start_failed": "无法启动修复。请关闭并重新打开 FinNative 后重试。",
+  "widgets.tracks.enh_note_burn": "字幕会保留。你的服务器需要重新处理视频以保留字幕，画面可能会稍微柔和一些。",
+  "widgets.tracks.enh_reason_not_analyzed": "此视频尚未就绪。你的服务器需要先分析它的音频。",
+  "widgets.tracks.enh_reason_refused": "你的服务器无法为此视频开启此功能。",
+  "widgets.menu.quality_converted_note": "你的服务器正在转换此视频。",
+  "widgets.tracks.enh_reason_converting": "服务器转换此视频时不可用。",
+  "widgets.tracks.enh_reason_not_copyable": "你的服务器目前无法将其添加到此视频。",
+  "widgets.failure.no_backend": "播放失败 — 此电视无法在 FinNative 中播放此文件",
+  "widgets.reason.no_backend": "FinNative 暂时无法在此电视上播放此文件"
+}

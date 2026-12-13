@@ -270,5 +270,8 @@
   "widgets.live.next_at": "Następnie o {time}",
   "widgets.live.entry_none": "Brak kanału {number}",
   "widgets.live.entry_more": "+{count} więcej · ▲ ▼ aby przewijać",
-  "widgets.live.playing": "Odtwarzany"
+  "widgets.live.playing": "Odtwarzany",
+  "widgets.tracks.style_font": "Czcionka",
+  "widgets.tracks.style_font_fallback": "Brak liter dla {language}, wyświetlane w Noto",
+  "widgets.tracks.style_font_fallback_note": "Ta czcionka nie ma liter dla {language}, więc są wyświetlane w Noto."
 }

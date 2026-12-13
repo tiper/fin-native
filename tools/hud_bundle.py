@@ -58,6 +58,15 @@ def tracked():
     return subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")[:-1]
 
 
+def include_pkg_file(name: str) -> bool:
+    """Tracked pkg/ runtime assets copied into the pinned simulator bundle (PLXNATIVE_APP_DIR)."""
+    if not name.startswith("pkg/"):
+        return False
+    return (name.endswith(".ttf")
+            or (name.startswith("pkg/subscene-") and "/" not in name[4:] and name.endswith(".jpg"))
+            or name in {"pkg/OFL.txt", "pkg/OFL-subtitle-fonts.txt", "pkg/le-roots.pem",
+                        "pkg/fonts/subs/manifest.json"})
+
 
 def prepare_authoring(stage, inputs, binary, env, info):
     """Bind both native schemas and a document-aware source/archive fixture corpus."""
@@ -175,7 +184,7 @@ def pack(binary: Path, destination: Path):
             if (name in {"LICENSE", "LICENSING.md", "THIRD-PARTY-NOTICES.md", "docs/screenshots/CREDITS.md", "tools/screenshots.py", "tools/demo_library.py",
                          "tools/hud_preview.py", "tools/hud_package.py", "tests/mock_pms.py", "tests/link_conditioner.py"}
                 or name.startswith(("tests/demo_library/", "licenses/"))
-                or name.startswith("pkg/") and (name.endswith(".ttf") or name in {"pkg/OFL.txt", "pkg/le-roots.pem", "pkg/fonts/subs/manifest.json"})):
+                or include_pkg_file(name)):
                 copy(ROOT / name, stage / name)
         ffmpeg = list((ROOT / "vendor/ffmpeg-prefix-host/lib").glob("lib*-plx.so.[0-9]*"))
         ffmpeg = {p.name: p for p in ffmpeg if re.fullmatch(r"lib.+-plx\.so\.\d+", p.name)}

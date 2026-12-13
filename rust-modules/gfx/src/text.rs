@@ -127,12 +127,14 @@ pub fn app_font_path(bold: bool) -> std::path::PathBuf {
     std::path::PathBuf::from(std::ffi::OsStr::from_bytes(app_font(bold).to_bytes()))
 }
 
-/// **The HUD price model, read from its two faces**: the whole-pixel advances of the font files `regular` and
-/// `bold` name (the paths [`app_font_path`] returns, `appfont.ttf` and `appfont-bold.ttf`), as the one
-/// [`WholePixelMeasure`](plx_base::fontcov::advances::WholePixelMeasure) every side of the HUD lint prices with.
-/// Blocking file IO and two parses of faces of ~400 KB each, so a frame never calls it: `hud_cli` reads the model
-/// for the command line, and the player-HUD driver reads it once, on the storage worker. The error is the first
-/// face that failed, as `path: reason`.
+/// **The HUD price model, read from the faces the renderer uses**: the whole-pixel advances of the
+/// font files `regular` and `bold` name (the paths [`app_font_path`] returns, `appfont.ttf` and
+/// `appfont-bold.ttf`), with the bundled CJK face behind them for a character Inter has no glyph
+/// for, as the one [`WholePixelMeasure`](plx_base::fontcov::advances::WholePixelMeasure) every side
+/// of the HUD lint prices with. A host with no bundled CJK face simply measures the base faces'
+/// own advances. Blocking file IO and three parses, so a frame never calls it: `hud_cli` reads the
+/// model for the command line, and the player-HUD driver reads it once, on the storage worker. The
+/// error is the first base face that failed, as `path: reason`.
 pub fn read_price_model(
     regular: &std::path::Path,
     bold: &std::path::Path,
@@ -142,7 +144,12 @@ pub fn read_price_model(
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Face::parse(&bytes).ok_or_else(|| format!("{}: unreadable metrics tables", path.display()))
     };
-    Ok(WholePixelMeasure::new(face(regular)?, face(bold)?))
+    // The renderer draws a Han character from the bundled CJK face, not from Inter's .notdef box,
+    // so pricing it any other way would understate a Chinese HUD's cost by about half.
+    let cjk = std::fs::read(plx_base::paths::in_app_dir(CJK_FONT))
+        .ok()
+        .and_then(|bytes| Face::parse(&bytes));
+    Ok(WholePixelMeasure::new(face(regular)?, face(bold)?).with_cjk(cjk))
 }
 
 const VS_TEXT: &CStr = crate::gfx::glsl!("shaders/vs_text.vert");

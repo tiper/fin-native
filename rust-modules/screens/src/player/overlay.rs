@@ -336,7 +336,7 @@ impl PlayerOverlayScreen {
             OverlayKind::Tracks { tab } => Panel::Tracks(plx_base::diag::spans::span("tmnew", || {
                 plx_appkit::track_menu::TrackMenuState::new_with_preferences(ps, meta, tab, subtitle_yours_langs(ps, meta), offer_search,
                                     inputs.preference::<plx_plex::plex::session::SubtitleSizePref>(), inputs.preference::<plx_plex::plex::session::SubtitlePositionPref>(),
-                                    anchor)
+                                    inputs.preference::<plx_plex::plex::session::SubtitleFontPref>(), inputs.system_face, anchor)
             })),
             // A quality entry is the ordinary menu under Force Direct Play, which offers no
             // Quality section so there is no rung to land on, and so is a Speed entry when the
@@ -477,7 +477,7 @@ impl PlayerOverlayScreen {
             Panel::Tracks(p) => match p.commit_sub_track(i, meta) {
                 TrackOk::Commit { commit, .. } => Some(commit),
                 TrackOk::Dismiss | TrackOk::OpenTiming | TrackOk::Inert | TrackOk::Navigated
-                | TrackOk::Search(_) | TrackOk::Edge => None,
+                | TrackOk::Search(_) | TrackOk::Edge | TrackOk::OpenStyle => None,
             },
             _ => None,
         }
@@ -503,7 +503,7 @@ impl PlayerOverlayScreen {
             return match p.step(ps, meta, Event::Ok(key.0)) {
                 TrackOk::Commit { commit, .. } => Some(commit),
                 TrackOk::Dismiss | TrackOk::OpenTiming | TrackOk::Inert | TrackOk::Navigated
-                | TrackOk::Search(_) | TrackOk::Edge => None,
+                | TrackOk::Search(_) | TrackOk::Edge | TrackOk::OpenStyle => None,
             };
         }
         None
@@ -568,6 +568,17 @@ impl PlayerOverlayScreen {
                     )));
                     self.moved(fx);
                 }
+                TrackOk::OpenStyle => {
+                    // Style: close the panel, pause (the page covers the picture and the viewer resumes on
+                    // their return), and ask for Settings' subtitle style page. It stands alone on the
+                    // Settings surface, so its BACK lands back on the player.
+                    self.dismiss(fx);
+                    Self::ask(fx, PlayerReq::Transport(Some(false)));
+                    fx.push(Fx::App(AppFx::Loop(crate::registry::LoopReq::OpenSettings(
+                        crate::registry::SettingsPage::SubtitleStyle,
+                    ))));
+                    self.closing(fx);
+                }
                 TrackOk::OpenTiming => {
                     // The Tracks→Timing hand-off (plan §4): dismiss THIS entry and ask for a fresh
                     // `Timing` overlay. `open_player_overlay` sees a different slot
@@ -609,7 +620,7 @@ impl PlayerOverlayScreen {
                     self.closing(fx);
                 }
                 // a disabled row: nothing happens and the menu stays up
-                Out::Stay | Out::Edge => {}
+                Out::Stay | Out::Edge | Out::Stepped(..) => {}
             },
             Panel::Room(p) => match p.step(Event::Ok(elem)) {
                 Out::Picked(act) => match super::room_panel::press_of(act, p.view()) {
@@ -629,7 +640,8 @@ impl PlayerOverlayScreen {
                     self.dismiss(fx);
                     self.closing(fx);
                 }
-                Out::Stay | Out::Edge => {}
+                // the room panel has no stepper row
+                Out::Stay | Out::Edge | Out::Stepped(..) => {}
             },
             // Unreachable in practice: Timing publishes no focus group and no `ElemKind::Bare`
             // row (`Focusable::groups` answers empty, `key()` returns `Handled::Yes` for every

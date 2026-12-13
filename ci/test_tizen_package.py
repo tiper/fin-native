@@ -285,7 +285,8 @@ class Staging(unittest.TestCase):
             so, ass = built(Path(tmp))
             host = package.stage(root, so, ass, None, None)
             self.assertEqual((host / "res/libass-plx-host.so.0").read_bytes(), ELF)
-            for name in ("appfont-cjk.ttf", "appfont-arabic.ttf", "appfont-arabic-bold.ttf", "appfont-hebrew.ttf", "appfont-hebrew-bold.ttf"):
+            for name in ("appfont-cjk.ttf", "appfont-arabic.ttf", "appfont-arabic-bold.ttf", "appfont-hebrew.ttf", "appfont-hebrew-bold.ttf",
+                         "subfont-arimo-bold.ttf", "OFL-subtitle-fonts.txt", "subscene-day.jpg", "subscene-night.jpg", "subscene-dusk.jpg"):
                 self.assertTrue((host / "res" / name).is_file(), name)
             self.assertEqual((host / "res/fonts/subs/NotoSansThai-Bold.ttf").read_bytes(), b"thai")
             self.assertTrue((host / "res/fonts/subs/manifest.json").is_file())
@@ -419,7 +420,9 @@ class PackageCheck(unittest.TestCase):
                 package.verify_tpk(tpk, so, self.ass, None, None)
 
     def test_the_renderer_fonts_and_licences_are_required(self):
-        for gone in ("res/appfont-cjk.ttf", "res/appfont-arabic.ttf", "res/fonts/subs/manifest.json", "res/licenses/libass-ISC.txt",
+        for gone in ("res/appfont-cjk.ttf", "res/appfont-arabic.ttf", "res/subfont-arimo-bold.ttf", "res/OFL-subtitle-fonts.txt",
+                     "res/subscene-day.jpg", "res/subscene-night.jpg", "res/subscene-dusk.jpg",
+                     "res/fonts/subs/manifest.json", "res/licenses/libass-ISC.txt",
                      "res/licenses/HarfBuzz-Old-MIT.txt", "res/licenses/libunibreak-Zlib.txt", "res/licenses/LGPL-2.1.txt"):
             self.assertIn(gone, package.REQUIRED_IN_TPK)
             with tempfile.TemporaryDirectory() as tmp:

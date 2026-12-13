@@ -115,8 +115,8 @@ pub(super) fn settle_version(
 /// Remember the viewer's subtitle sync-timing correction for the CURRENTLY PLAYING item, so the
 /// next resume of this exact file starts from where they left it (`remembered_subtitle_offset`'s
 /// own doc). It goes through the memory door ([`remember`]): the mirror takes it now, on this
-/// thread, and the file write is queued on the storage worker like every other in-player
-/// preference edit (`player::set_subtitle_tone`) — the live atomic
+/// thread, and the file write is queued on the storage worker like every other preference edit
+/// through the write door (`route::choose`) — the live atomic
 /// ([`crate::player::set_subtitle_offset`]) is already applied by the time this queues, so a slow
 /// or lost write costs only a restart's worth of memory, never this resume.
 pub fn persist_subtitle_offset(ps: &PlaybackSession, offset_ms: i64) {

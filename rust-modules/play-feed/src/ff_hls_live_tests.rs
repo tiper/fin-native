@@ -32,6 +32,7 @@ impl RangeReader for Playlists {
     fn status(&self) -> c_int { 200 }
     fn body_complete(&self) -> bool { self.body.is_empty() }
     fn body_failure(&self) -> Option<range_io::BodyFailure> { None }
+    fn note_reopen_unsent(&mut self, _: i64) {}
     fn body_receipt(&mut self) -> plx_net::stream::BodyReceipt {
         plx_net::stream::BodyReceipt { ahead: self.body.len() as i64, finished: true, stepped: false }
     }

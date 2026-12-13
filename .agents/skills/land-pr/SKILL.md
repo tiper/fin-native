@@ -47,6 +47,10 @@ is judged by `PLX_REVIEW_GATE`: `observe` (the default) stays green and says in 
 `enforce` would refuse; `enforce` refuses it (exit 3); `off` says nothing. Never record a review that
 did not run on that commit.
 
+Review once (`ONE round`): minor findings become follow-ups rather than a second review pass.
+For PRs that address existing issues, verify `gh pr view N --json closingIssuesReferences` is
+non-empty before merging.
+
 ## Exit codes
 
 | code | meaning | what to do |
@@ -63,8 +67,12 @@ did not run on that commit.
 `wait` and `merge` can poll for 45 minutes. Run them with Bash `run_in_background` and let the exit
 notification bring you back; do not poll the output, do not `sleep`, and do not hold other work on it.
 Never chain `gh pr merge` after a watcher (`gh pr checks --watch && gh pr merge`), and never read
-`gh run list` as success: it has said "completed success" while checks were still running. The only
-evidence is the script's own exit code 0.
+`gh run list` as success: it has said "completed success" while checks were still running. Poll
+`gh pr checks <n> --json state` until no check is pending; treat brief `UNKNOWN` `mergeStateStatus`
+(~10 s after an earlier PR merges) as unsettled, judge stacked pushes by the latest run per
+workflow at the head SHA (`gh run list --commit <sha>`), and if a macOS job is `CANCELLED` after
+~15 min with an empty `runner_name` and no steps (hosted runner starvation), run
+`gh run rerun <run> --failed` and re-run `pr-land`. The only evidence is the script's own exit code 0.
 
 ## The squash message
 

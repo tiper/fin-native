@@ -1792,7 +1792,7 @@ mod tests {
         let Content::Embedded { events, .. } = &after.content else { panic!() };
         assert_eq!(events.len(), 1, "the held events are untouched");
         // a size or position pick is not this track's business, and a grey is a draw-time tint
-        let large = TextStyle { size: SubtitleSize::Large, position: SubtitlePosition::High, ..yellow };
+        let large = TextStyle { size: SubtitleSize::Large, position: SubtitlePosition::HIGH, ..yellow };
         assert!(Arc::ptr_eq(&after, &s.selected_styled(0, large).unwrap()));
         // a cue arriving later is held under the recoloured header, and white puts the file's own back
         s.push(g, 0, event("again", 3000), 0);
@@ -1884,8 +1884,8 @@ mod tests {
     #[test]
     fn a_restyle_bumps_the_revision_once_and_keeps_the_events_and_the_identity() {
         use plx_plex::plex::session::{SubtitlePosition, SubtitleSize};
-        let small = TextStyle { size: SubtitleSize::Small, position: SubtitlePosition::Low, ..TextStyle::default() };
-        let large = TextStyle { size: SubtitleSize::Large, position: SubtitlePosition::Low, ..TextStyle::default() };
+        let small = TextStyle { size: SubtitleSize::Small, position: SubtitlePosition::LOW, ..TextStyle::default() };
+        let large = TextStyle { size: SubtitleSize::Large, position: SubtitlePosition::LOW, ..TextStyle::default() };
         let mut s = Store::default();
         let g = s.begin_styled("f", vec![(0, TrackHeader::Text(TextDialect::Srt))], vec![], small);
         s.push_text(g, 0, 1000, 2000, "cue", 0);
@@ -1914,8 +1914,8 @@ mod tests {
     #[test]
     fn a_reopen_after_a_pick_change_builds_the_header_for_the_new_picks_without_a_second_bump() {
         use plx_plex::plex::session::{SubtitlePosition, SubtitleSize};
-        let small = TextStyle { size: SubtitleSize::Small, position: SubtitlePosition::Low, ..TextStyle::default() };
-        let large = TextStyle { size: SubtitleSize::Large, position: SubtitlePosition::High, ..TextStyle::default() };
+        let small = TextStyle { size: SubtitleSize::Small, position: SubtitlePosition::LOW, ..TextStyle::default() };
+        let large = TextStyle { size: SubtitleSize::Large, position: SubtitlePosition::HIGH, ..TextStyle::default() };
         let mut s = Store::default();
         let g = s.begin_styled("f", vec![(0, TrackHeader::Text(TextDialect::Srt))], vec![], small);
         s.push_text(g, 0, 1000, 2000, "cue", 0);
@@ -1931,8 +1931,8 @@ mod tests {
     #[test]
     fn a_text_track_is_restyled_only_when_it_is_asked_for() {
         use plx_plex::plex::session::{SubtitlePosition, SubtitleSize};
-        let small = TextStyle { size: SubtitleSize::Small, position: SubtitlePosition::Low, ..TextStyle::default() };
-        let large = TextStyle { size: SubtitleSize::Large, position: SubtitlePosition::Low, ..TextStyle::default() };
+        let small = TextStyle { size: SubtitleSize::Small, position: SubtitlePosition::LOW, ..TextStyle::default() };
+        let large = TextStyle { size: SubtitleSize::Large, position: SubtitlePosition::LOW, ..TextStyle::default() };
         let mut s = Store::default();
         s.begin_styled(
             "f",

@@ -816,6 +816,15 @@ class ReplayFixtures(unittest.TestCase):
                     changed = copy.deepcopy(header)
                     changed['init']['data']['ui_preferences'][key] = variant
                     check(changed, 0)
+            # Size and position may also be numbers inside their domains (a profile's own pick).
+            for key, (low, high, step) in tool['UI_NUMBERS'].items():
+                for number, expected in ((low, 0), (low + step, 0), (high, 0), (low - step, 1), (high + step, 1), (str(low), 1)):
+                    changed = copy.deepcopy(header)
+                    changed['init']['data']['ui_preferences'][key] = number
+                    check(changed, expected)
+            changed = copy.deepcopy(header)
+            changed['init']['data']['ui_preferences']['subtitle_position'] = 105
+            check(changed, 1)
             for key in ('install_language', 'running_language'):
                 for language in tool['LANGUAGE_ENUM']:
                     changed = copy.deepcopy(header)
@@ -838,6 +847,9 @@ class ReplayFixtures(unittest.TestCase):
             check(changed, 0)
             for key in prefs:
                 for invalid in ('PrivateCredentialSentinel', 'unknown', 'ORIGINAL', None, True, 42, [], {}):
+                    low, high, step = tool['UI_NUMBERS'].get(key, (1, 0, 1))
+                    if type(invalid) is int and low <= invalid <= high and invalid % step == 0:
+                        continue  # a number in the setting's own domain (42 px is a size) is admitted above
                     changed = copy.deepcopy(header)
                     changed['init']['data']['ui_preferences'][key] = invalid
                     check(changed, 1)
@@ -872,14 +884,22 @@ class ReplayFixtures(unittest.TestCase):
         session = (root / 'rust-modules/plex/src/plex/session.rs').read_text()
         options = (root / 'rust-modules/plex/src/plex/session/playback_options.rs').read_text()
         # Read only the reviewed fieldless enum declarations: no soft-parse aliases or labels.
-        types = dict(playback_quality='PlaybackQuality', subtitle_tone='SubtitleTone', subtitle_size='SubtitleSize',
-                     subtitle_position='SubtitlePosition', hdr_overlay_brightness='HdrOverlayBrightness',
+        types = dict(playback_quality='PlaybackQuality', subtitle_tone='SubtitleTone', hdr_overlay_brightness='HdrOverlayBrightness',
                      next_episode_mode='NextEpisodeMode', skip_interval='SkipInterval', deck_press='DeckPress',
                      instant_dpad_seeking='InstantDpadSeeking', uri_engine='UriEngine', dolby_vision_mode='DolbyVisionMode')
         for key, name in types.items():
             source = options if key in ('instant_dpad_seeking', 'uri_engine', 'dolby_vision_mode') else session
             body = re.search(r'pub enum ' + name + r' \{(.*?)\n\}', source, re.S).group(1)
             self.assertEqual(tuple(re.findall(r'#\[serde\(rename = "([^"]+)"\)\]', body)), tool['UI_ENUMS'][key])
+        # Size and position are numbers with named presets: the names are the deserializer's own list,
+        # the numeric domain its consts.
+        for key, name, low, high, step in (('subtitle_size', 'SubtitleSize', 'MIN_PX', 'MAX_PX', None),
+                                           ('subtitle_position', 'SubtitlePosition', 'MIN_PX', 'MAX_PX', 'STEP_PX')):
+            de = re.search(r"impl<'de> Deserialize<'de> for " + name + r" \{.*?unknown_variant\(&name, &\[(.*?)\]\)", session, re.S).group(1)
+            self.assertEqual(tuple(re.findall(r'"([^"]+)"', de)), tool['UI_ENUMS'][key])
+            impl = re.search(r'impl ' + name + r' \{(.*?)\n\}', session, re.S).group(1)
+            const = lambda c: int(re.search(r'pub const ' + c + r': u16 = (\d+);', impl).group(1))
+            self.assertEqual(tool['UI_NUMBERS'][key], (const(low), const(high), const(step) if step else 1))
         direct = re.search(r'pub enum DirectPlayMode \{(.*?)\n\}', session, re.S).group(1)
         self.assertEqual(tuple(v.lower() for v in re.findall(r'^    (\w+),', direct, re.M)), tool['UI_ENUMS']['direct_play_mode'])
         ladder = re.search(r'pub enum UnderPostersLadder \{(.*?)\n\}', session, re.S).group(1)
@@ -10069,6 +10089,21 @@ impl PersonOwnerGateFixture {
         self.assertIn(base + "direct.rs::read::session::screen_input_revision", out)
         self.assertIn(base + "bare.rs::read::screen_input_revision", out)
         self.assertIn(base + "glob.rs::read::screen_input_revision", out)
+        self.assertIn(base + "alias.rs:1", out)
+
+    @_grades("globals")
+    def test_globals_ledger_sees_the_television_face_reader(self):
+        """The television face's boot reading is a process-global: a machine takes it from `ScreenInputs`."""
+        r = self._plant_many({
+            "_check_deps_tv_face_direct.rs": "fn read() { plx_media::player::text_style::system_face_letters(); }\n",
+            "_check_deps_tv_face_bare.rs": "use plx_media::player::text_style::system_face_letters;\nfn read() { system_face_letters(); }\n",
+            "_check_deps_tv_face_alias.rs": "use plx_media::player::text_style::system_face_letters as hidden;\nfn read() { hidden(); }\n",
+        }, "screens")
+        out = r.stdout + r.stderr
+        self.assertNotEqual(r.returncode, 0, out)
+        base = "rust-modules/screens/src/_check_deps_tv_face_"
+        self.assertIn(base + "direct.rs::read::", out)
+        self.assertIn(base + "bare.rs::read::system_face_letters", out)
         self.assertIn(base + "alias.rs:1", out)
 
     @_grades("globals")

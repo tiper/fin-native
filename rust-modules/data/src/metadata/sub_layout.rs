@@ -124,7 +124,8 @@ pub enum SubRow {
     /// the grouping the buckets use — "fre" and "fra" are one).
     OtherLanguages { languages: usize },
     Timing,
-    /// The drill-in to the caption Style pages (Size, Position, Color).
+    /// The Style row: opens the Style pickers (size, position, color and font) and the Style editor row,
+    /// which opens the subtitle style page.
     Style,
 }
 

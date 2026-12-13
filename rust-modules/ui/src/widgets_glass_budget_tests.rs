@@ -319,7 +319,9 @@ fn live_glass_carries_no_private_source_policy() {
 /// the library's scroll capsule (`scroll_capsule.rs`: the same standing container over the page
 /// the chrome tucked away from, budgeted by
 /// `scroll_capsule::tests::a_long_names_capsule_stays_inside_the_glass_region_budget`),
-/// plus the frame mechanism and the dev load dial.
+/// the panel of a menu standing IN a page over the page's own picture (`Ground::Page`, drawn by
+/// `panel_ground` in `widgets.rs` and named by `ui::menu` alone, for its `Host::Page`: Settings > Subtitle
+/// style), plus the frame mechanism and the dev load dial.
 ///
 /// A source grep, because the failure it guards is a call that COMPILES: `Glass` and
 /// `Painter::backdrop_blur` stay reachable for the chrome, so a panel that reached for them again
@@ -431,4 +433,16 @@ fn no_popover_panel_uses_the_blur_path_and_every_one_stands_on_the_field() {
             "{rel} stands on `ui::menu`: the ground is the menu's, derived from its host"
         );
     }
+    // The live page ground is `ui::menu`'s to derive (its `Host::Page`) and `panel_ground`'s to draw: no screen
+    // and no other panel names it, so live glass cannot spread to a panel by a ground argument.
+    let page_ground: Vec<String> = files
+        .iter()
+        .map(|f| f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
+        .filter(|rel| !["ui/src/widgets.rs", "ui/src/menu.rs", "ui/src/widgets_glass_budget_tests.rs"].contains(&rel.as_str()))
+        .filter(|rel| {
+            let src = std::fs::read_to_string(root.join(rel)).expect("read source");
+            src.lines().any(|l| !l.trim_start().starts_with("//") && l.contains("Ground::Page"))
+        })
+        .collect();
+    assert!(page_ground.is_empty(), "`Ground::Page` is `ui::menu`'s alone (its `Host::Page`): {page_ground:?}");
 }

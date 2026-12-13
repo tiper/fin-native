@@ -196,6 +196,13 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Acquire)
 }
 
+/// Test-only: publish the reader's running bit without a thread. The pump samples [`active`]
+/// into the session; a transport-failure test sets it for the frame it is grading.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_active_for_test(on: bool) {
+    ACTIVE.store(on, Ordering::Release);
+}
+
 /// How many times the reader gave up (every reopen failed, or the Part has no such track, or it
 /// could not start) that no stop has voided; `0` when none stands. A counter, not a level: the
 /// player's readout holds how many it has taken (`FeedRaw::side_failures`), so a failure is reported

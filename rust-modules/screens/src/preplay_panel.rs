@@ -150,7 +150,7 @@ impl PreplayPanelScreen {
     /// picker and committed (a drill-in is a page the menu pushed). The row is the event's own (`Glued::elem`).
     fn run<H: AppLike<Memory = PageMemory>>(&mut self, out: Out<()>, elem: Option<u32>, fx: &mut Effects<'_, H>) {
         match out {
-            Out::Stay | Out::Moved | Out::Edge => {}
+            Out::Stay | Out::Moved | Out::Edge | Out::Stepped(..) => {}
             Out::Dismiss => self.dismiss(fx),
             Out::Picked(()) => {
                 if let Some(sel) = elem.and_then(|key| self.picker.pick(key)) {

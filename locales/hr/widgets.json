@@ -266,5 +266,8 @@
   "widgets.live.next_at": "Sljedeće u {time}",
   "widgets.live.entry_none": "Nema kanala {number}",
   "widgets.live.entry_more": "još +{count} · ▲ ▼ za pomicanje",
-  "widgets.live.playing": "Reproducira se"
+  "widgets.live.playing": "Reproducira se",
+  "widgets.tracks.style_font": "Font",
+  "widgets.tracks.style_font_fallback": "Nema slova za {language}, prikaz u fontu Noto",
+  "widgets.tracks.style_font_fallback_note": "Ovaj font nema slova za {language}, pa se prikazuju fontom Noto."
 }

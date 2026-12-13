@@ -24,11 +24,11 @@
   },
   "widgets.menu.quality_converted": {
     "value": "Converted",
-    "description": "Second part of the player More menu's Quality row value ('Original \u00b7 Converted'): Original is picked but the video playing is not the original file because the server is converting the picture. A short value, never a sentence; the picked choice stays checked."
+    "description": "Second part of the player More menu's Quality row value ('Original · Converted'): Original is picked but the video playing is not the original file because the server is converting the picture. A short value, never a sentence; the picked choice stays checked."
   },
   "widgets.menu.quality_converted_note": {
     "value": "Your Plex server is converting this video.",
-    "description": "One-line sub-label under the checked entry of the player's Quality page when the Quality row reports a conversion the viewer did not pick by name ('Original \u00b7 Converted', 'Auto \u00b7 720p'). Always the same neutral sentence; it names no cause."
+    "description": "One-line sub-label under the checked entry of the player's Quality page when the Quality row reports a conversion the viewer did not pick by name ('Original · Converted', 'Auto · 720p'). Always the same neutral sentence; it names no cause."
   },
   "widgets.menu.speed": {
     "value": "Playback speed",
@@ -720,7 +720,7 @@
   },
   "widgets.tracks.enh_reason_converting": {
     "value": "Not available while your Plex server converts this video.",
-    "description": "One-line reason under the DISABLED (dim) Boost dialog / Normalize loudness rows whenever the Quality row reads 'Original \u00b7 Converted' (Original picked, the server converting the video). Same fact as that row."
+    "description": "One-line reason under the DISABLED (dim) Boost dialog / Normalize loudness rows whenever the Quality row reads 'Original · Converted' (Original picked, the server converting the video). Same fact as that row."
   },
   "widgets.tracks.enh_reason_forced": {
     "value": "Not available while Force Direct Play is on. Set Direct Play to Auto in Settings to use it.",
@@ -748,27 +748,45 @@
   },
   "widgets.tracks.style": {
     "value": "Style",
-    "description": "Subtitles tab of the player's track selector. The drill-in row that opens the caption style pages (Size, Position, Color), and the title of that page."
+    "description": "Subtitles tab of the player's track selector: the row that opens the Style page (quick pickers for size, position, color and font, and the Style editor row)."
   },
   "widgets.tracks.style_size": {
     "value": "Size",
-    "description": "Style page of the player's subtitle menu. Row label and page title for the caption size; its value reads out the chosen size (Small, Medium, Large, Extra Large, Huge)."
+    "description": "Subtitle style page (Settings > Audio & Subtitles) and the player's Subtitles > Style page: the row label for the caption size. The style page reads it out in pixels (\"44 px\"); the player's Size picker lists the named sizes (Small to Huge), and a size set between them in pixels."
+  },
+  "widgets.tracks.style_font": {
+    "value": "Font",
+    "description": "Subtitle style page (Settings > Audio & Subtitles) and the player's Subtitles > Style page: the row label for the typeface of text subtitles."
+  },
+  "widgets.tracks.style_font_fallback": {
+    "value": "No {language} letters, shown in Noto",
+    "description": "Player > Subtitles > Style > Font: the sub-line under a font on the Font picker's rows when that font has no letters for the playing subtitle's language, so those letters are drawn in the bundled Noto fonts and picking the font changes nothing for them. {language} is the subtitle's language as the track list names it (e.g. \"Arabic\"). Settings' Subtitle style page shows it under the Font value for the account's preferred subtitle language. Short: one line.",
+    "args": {
+      "language": "str"
+    }
+  },
+  "widgets.tracks.style_font_fallback_note": {
+    "value": "This font has no {language} letters, so they are shown in Noto.",
+    "description": "Player > Subtitles > Style page: a quiet note under the Size / Position / Color / Font rows, wrapped to as many lines as it needs, when the chosen font has no letters for the playing subtitle's language, so those letters are drawn in the bundled Noto fonts. \"This font\" is the Font row just above it. {language} is the subtitle's language as the track list names it (e.g. \"Arabic\").",
+    "args": {
+      "language": "str"
+    }
   },
   "widgets.tracks.style_position": {
     "value": "Position",
-    "description": "Style page of the player's subtitle menu. Row label and page title for where the caption sits on screen; its value reads out the chosen height (Low, Middle, High)."
+    "description": "Subtitle style page (Settings > Audio & Subtitles) and the player's Subtitles > Style page: the row label for how high the caption sits, read out in pixels above the screen's bottom edge."
   },
   "widgets.tracks.style_image_note": {
     "value": "Image subtitles keep their look; gray only dims.",
-    "description": "Note under the Style rows when the subtitle on screen is a picture (PGS, VobSub): the Size and Position rows are dimmed because the picture carries its own geometry, and a color choice such as yellow does not reach it (only the gray choices dim it). No jargon."
+    "description": "Note under the rows of the player's Subtitles > Style page when the subtitle on screen is a picture (PGS, VobSub): the position, size and font set on the style page do not reach it because the picture carries its own, and a color such as yellow does not either (only the gray choices dim it). No jargon."
   },
   "widgets.tracks.style_styled_note": {
     "value": "Styled subtitles keep their look; white follows the color.",
-    "description": "Note under the Style rows when the subtitle on screen is a styled script (ASS/SSA) that positions, sizes and colors its own text and draws some of it in plain white (its default ink): the Size and Position rows are dimmed, the plain-white text follows the chosen color and every other color in the script is kept. No jargon."
+    "description": "Note under the rows of the player's Subtitles > Style page when the subtitle on screen is a styled script (ASS/SSA) that positions, sizes and colors its own text and draws some of it in plain white (its default ink): the position, size and font set on the style page do not reach it, the plain-white text follows the chosen color and every other color in the script is kept. No jargon."
   },
   "widgets.tracks.style_fixed_note": {
     "value": "This subtitle sets its own colors; gray only dims.",
-    "description": "Note under the Style rows, and under the Color choices, when the subtitle on screen is a styled script (ASS/SSA) that sets all of its own colors and draws none of its text in plain white: the Size and Position rows are dimmed and the color choices such as yellow are dimmed too, because the chosen color cannot reach it; only the gray choices still dim it. No jargon."
+    "description": "Note under the rows of the player's Subtitles > Style page when the subtitle on screen is a styled script (ASS/SSA) that sets all of its own colors and draws none of its text in plain white: neither the style page's position, size and font nor a color such as yellow reach it; only the gray choices still dim it. No jargon."
   },
   "widgets.tracks.timing": {
     "value": "Timing",
@@ -784,7 +802,7 @@
   },
   "widgets.tracks.tone_yellow": {
     "value": "Yellow",
-    "description": "Subtitle color option (Settings picker and the Color section of the player's Subtitles menu): bright yellow text, chosen for readability. Sits beside White and the grays."
+    "description": "Subtitle color option (the Color row of the Subtitle style page and the Color picker of the player's Style page): bright yellow text, chosen for readability. Sits beside White and the grays."
   },
   "widgets.tracks.tone_silver": {
     "value": "Silver",
@@ -1186,7 +1204,7 @@
     }
   },
   "widgets.live.entry_more": {
-    "value": "+{count} more \u00b7 \u25b2 \u25bc to scroll",
+    "value": "+{count} more · ▲ ▼ to scroll",
     "description": "Number entry on Live TV: the line under the list of five matches when more match. {count} is how many more there are; the arrows are the Up and Down keys. A MICRO caption: keep it short.",
     "args": {
       "count": "str"

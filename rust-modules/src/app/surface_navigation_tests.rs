@@ -512,6 +512,32 @@ fn player_diagnostics_hide_behind_an_open_hud_section() {
     assert!(player_diagnostics_visible(&d), "closed: the panel draws again once the fade has settled");
 }
 
+/// **The Stats panel stays off the Subtitle style page opened over the player** (PR #1650 review). The player's
+/// Style editor row pauses and presents Settings' Subtitle style page as an opaque surface over the player route; once
+/// the Tracks panel has faded the page is the whole screen, and the player branch's `diagnostics.draw()` painted on
+/// top of it. Any surface up over the player holds the panel back.
+#[test]
+fn player_diagnostics_hide_behind_the_subtitle_style_page() {
+    let _g = plx_base::testlock::serial();
+    let mut d = Dispatcher::<AppHost>::new();
+    let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+    let mut rig = owner.bridge();
+    let mut t = 0u32;
+    let mut next = |d: &mut Dispatcher<AppHost>| {
+        t += 1;
+        frame(d, &mut rig, AppArg::Player, tick(t * 16), vec![])
+    };
+    next(&mut d);
+    assert!(player_diagnostics_visible(&d), "nothing is open yet");
+    open_settings_at(&mut d, plx_screens::family::SettingsPage::SubtitleStyle);
+    for _ in 0..200 {
+        next(&mut d);
+    }
+    assert!(surface_up(&d, is_settings), "premise: the Subtitle style page stands over the player");
+    assert!(!player_overlay_up(&d) && !player_section_up(&d), "premise: no player panel is up");
+    assert!(!player_diagnostics_visible(&d), "the page covers the player: the panel does not draw over it");
+}
+
 /// Phase 5b: the Settings surface is PRESENTED on the tree, owns input from its first frame,
 /// names the heartbeat word of its top page, walks its own stack on BACK (root → Legal →
 /// back → root) and only then lets the container dismiss it — with the app's page untouched.

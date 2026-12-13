@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Negative controls exercise finished archives, not only generator branches."""
-import io
 import gzip
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -604,6 +605,79 @@ class RepositoryTreeScan(unittest.TestCase):
         vendored = {name.split('/')[1] for name in PUBLIC_SAMPLE_FILES if name.startswith('cargo-vendor/')}
         self.assertIn('ed25519-compact', vendored)
         self.assertEqual(sorted(vendored - pinned), [])
+
+    def test_every_packaged_and_tracked_pkg_input_is_bundled(self):
+        """Every tracked non-generated packaging input reaches the GPL source tarball.
+
+        PR #1650 added files to `pkg/` and `Makefile` (`APP_FILES`) without adding them to
+        `ci/source_bundle.py::PKG_FILES`. Only nightly/RC/release runs rebuild from the source
+        tarball, so the omission broke nightly reconstruction after merge.
+        """
+        from source_bundle import PKG_FILES, allowed, tracked_sources
+        root = Path(__file__).resolve().parents[1]
+        tracked = set(filter(None, subprocess.check_output(['git', '-C', str(root), 'ls-files', '-z']).decode().split('\0')))
+        bundled = {name for name, *_ in tracked_sources(root)}
+
+        def make_print(target, flavor=None):
+            cmd = ['make', '-s', target, 'LAB=']
+            if flavor is not None:
+                cmd.append(f'FLAVOR={flavor}')
+            return subprocess.check_output(cmd, cwd=root, text=True).split()
+
+        flavors = subprocess.check_output(
+            [sys.executable, str(root / 'ci/flavor.py'), '--list'],
+            cwd=root, text=True,
+        ).split()
+        self.assertTrue(flavors)
+
+        sentry_handler = set(make_print('print-sentry-handler'))
+        ffmpeg_staged = set(make_print('print-ffmpeg-staged'))
+
+        missing_tracked = []
+        missing_bundled = []
+
+        def check_paths(origin, paths):
+            for path in paths:
+                if path not in tracked:
+                    missing_tracked.append(f'{origin}: {path}')
+                if path not in bundled:
+                    missing_bundled.append(f'{origin}: {path}')
+
+        for flavor in flavors:
+            generated = {'pkg/plxnative', 'pkg/libass-plx.so.0', *sentry_handler, *ffmpeg_staged}
+            if flavor != 'stable':
+                generated.add(f'pkg/.flavor/{flavor}/appinfo.json')
+            app_files = [p for p in make_print('print-app-files', flavor) if p not in generated]
+            check_paths(f'APP_FILES ({flavor})', app_files)
+
+        check_paths('SUBS_FONT_FILES', make_print('print-subs-font-files'))
+
+        spec = importlib.util.spec_from_file_location('_source_bundle_tizen_pkg', root / 'tizen/package.py')
+        tizen_pkg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tizen_pkg)
+        tizen_inputs = [src for src, _dst in tizen_pkg.PAYLOAD] + [
+            'pkg/nightly/largeIcon.png',
+            tizen_pkg.NOTICES_FILE,
+            *tizen_pkg.LICENSE_DOCS,
+        ]
+        check_paths('tizen/package.py', tizen_inputs)
+
+        self.assertEqual(missing_tracked, [], 'packaged inputs must be git-tracked')
+        self.assertEqual(
+            missing_bundled, [],
+            'packaged inputs omitted from GPL source tarball (update PKG_FILES in ci/source_bundle.py)',
+        )
+
+        for path in sorted(tracked):
+            if path.startswith('pkg/'):
+                self.assertTrue(allowed(path), f'tracked {path} excluded by ci/source_bundle.py::allowed()')
+                self.assertIn(path, bundled, f'tracked {path} missing from tracked_sources()')
+
+        stale_pkg_files = sorted(name for name in PKG_FILES if f'pkg/{name}' not in tracked)
+        self.assertEqual(
+            stale_pkg_files, [],
+            'ci/source_bundle.py PKG_FILES names files that are not git-tracked under pkg/',
+        )
 
 
 if __name__ == '__main__':

@@ -72,22 +72,15 @@ highp vec3 pillArc(highp vec2 q){
   highp vec2 bc = vec2(0.0, u_pill1.w);
   highp vec2 ec = vec2(u_pill2.x, 0.0);
   highp vec2 fc = u_pill2.yz;
-  if (normalize(q - bc).x <= normalize(fc - bc).x) return vec3(bc, u_pill1.x);
+  highp vec2 qb = q - bc;
+  highp vec2 fb = fc - bc;
+  if (qb.x * inversesqrt(dot(qb, qb)) <= fb.x * inversesqrt(dot(fb, fb))) return vec3(bc, u_pill1.x);
   // the blend CONTAINS the end circle and touches it from the inside, so the contact sits on the
   // far side of it and the tangency direction points AWAY from the blend's centre
-  if (normalize(q - ec).x >= normalize(ec - fc).x) return vec3(ec, u_pill1.z);
+  highp vec2 qe = q - ec;
+  highp vec2 ef = ec - fc;
+  if (qe.x * inversesqrt(dot(qe, qe)) >= ef.x * inversesqrt(dot(ef, ef))) return vec3(ec, u_pill1.z);
   return vec3(fc, u_pill1.y);
-}
-highp float sdPill(highp vec2 p){
-  highp vec2 q = vec2(abs(p.x), -abs(p.y));
-  highp vec3 a = pillArc(q);
-  return length(q - a.xy) - a.z;
-}
-highp vec2 pillNormal(highp vec2 p){
-  highp vec2 q = vec2(abs(p.x), -abs(p.y));
-  highp vec3 a = pillArc(q);
-  highp vec2 n = normalize(q - a.xy + vec2(1e-5));
-  return vec2(p.x < 0.0 ? -n.x : n.x, p.y > 0.0 ? -n.y : n.y);
 }
 highp float sdBox(highp vec2 p, highp vec2 b, highp float r){
   highp vec2 q = abs(p) - b + vec2(r);
@@ -151,7 +144,18 @@ void main(){
   }
   highp float rad = (p.x > 0.0) ? u_radR : u_radius;
   bool pill = u_pill2.w > 0.5;
-  float d = pill ? sdPill(p) : sdBox(p, hsz, rad);
+  float d;
+  highp vec2 pill_dv = vec2(0.0);
+  highp float pill_len = 0.0;
+  if (pill) {
+    highp vec2 pq = vec2(abs(p.x), -abs(p.y));
+    highp vec3 arc = pillArc(pq);
+    pill_dv = pq - arc.xy;
+    pill_len = length(pill_dv);
+    d = pill_len - arc.z;
+  } else {
+    d = sdBox(p, hsz, rad);
+  }
   vec4 fill = mix(u_colTop, u_colBot, vy);
   float aFill = 1.0 - smoothstep(-1.0, 1.0, d);
   // COVERAGE GOES IN THE ALPHA AND NOWHERE ELSE. This blends with straight alpha
@@ -178,24 +182,25 @@ void main(){
   // the line lands at, over any fill. Opaque callers are bit-identical: a == 1.
   float rimShape = smoothstep(-u_rimw - 0.75, -u_rimw + 0.75, d) * (1.0 - smoothstep(-0.5, 0.5, d));
   float rim = rimShape * u_rimcol.a;
-  if (u_rimtop > 0.001) {
-    // +y is DOWN here (v_uv runs top to bottom), so the top edge's normal is (0,-1) and this is 1
-    // there, 0 at the widest point of either cap, and 0 across the whole bottom. Continuous by
-    // construction: the extra weight dies out along the arc instead of being cut off on it.
-    highp vec2 nrm = pill ? pillNormal(p) : sdBoxNormal(p, hsz, rad);
-    rim += rimShape * u_rimtop * max(-nrm.y, 0.0);
-  }
-  // …and the glow, which is the same light one step further in: a falloff from the edge INWARD,
-  // weighted by the surface normal so each side dies out where the face turns away — the reason the
-  // rim's own top boost is built that way, and for the same reason (a hard cut lands mid-arc and
-  // reads as the outline breaking off). It lives ON the face, so it is scaled by the fill's own
-  // coverage rather than by the rim's shape.
+  bool want_top = u_rimtop > 0.001;
+  bool want_glow = u_glow.y > 0.001 || u_glow.w > 0.001;
   float glow = 0.0;
-  if (u_glow.y > 0.001 || u_glow.w > 0.001) {
-    highp vec2 gn = pill ? pillNormal(p) : sdBoxNormal(p, hsz, rad);
-    highp float inw = max(-d, 0.0);
-    glow = ((1.0 - smoothstep(0.0, max(u_glow.x, 0.001), inw)) * u_glow.y * max(-gn.y, 0.0)
-          + (1.0 - smoothstep(0.0, max(u_glow.z, 0.001), inw)) * u_glow.w * max(gn.y, 0.0)) * aFill;
+  if (want_top || want_glow) {
+    highp vec2 nrm;
+    if (pill) {
+      highp vec2 pn = (pill_dv + vec2(1e-5)) / max(pill_len, 1e-5);
+      nrm = vec2(p.x < 0.0 ? -pn.x : pn.x, p.y > 0.0 ? -pn.y : pn.y);
+    } else {
+      nrm = sdBoxNormal(p, hsz, rad);
+    }
+    if (want_top) {
+      rim += rimShape * u_rimtop * max(-nrm.y, 0.0);
+    }
+    if (want_glow) {
+      highp float inw = max(-d, 0.0);
+      glow = ((1.0 - smoothstep(0.0, max(u_glow.x, 0.001), inw)) * u_glow.y * max(-nrm.y, 0.0)
+            + (1.0 - smoothstep(0.0, max(u_glow.z, 0.001), inw)) * u_glow.w * max(nrm.y, 0.0)) * aFill;
+    }
   }
   a = max(a, max(rim, glow));
   rgb += u_rimcol.rgb * ((rim + glow) / max(a, 1.0 / 512.0));

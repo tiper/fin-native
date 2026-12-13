@@ -1,0 +1,19 @@
+{
+  "library_order.title": "媒体库顺序",
+  "library_order.value_server": "服务器顺序",
+  "library_order.value_first": "{title} 居首",
+  "library_order.row_detail": "选择你收藏的媒体库在首页和媒体库顶部的排列顺序。",
+  "library_order.reset": "重置顺序",
+  "library_order.state_idle": "按 OK 将 {title} 上移或下移。首页和{kind}页面顶部会按此顺序显示你收藏的媒体库。",
+  "library_order.state_reset": "将你收藏的媒体库恢复为你服务器列出的顺序。",
+  "library_order.state_moving": "正在移动 {title}。上、下键移动，OK 放在此处，返回键放回原处。",
+  "library_order.state_unnamed": "{title} 暂时无法移动：其服务器尚未连接完成。",
+  "library_order.state_dropped": "{title} 现在在首页为{home}，在{kind}页面顶部为{header}。",
+  "library_order.state_confirm": "再按一次 OK，即可将你收藏的媒体库恢复为你服务器列出的顺序。按其他任何键将保留你的顺序。",
+  "library_order.state_reset_done": "你收藏的媒体库已恢复为你服务器列出的顺序。",
+  "library_order.state_unsaved": "无法保存此顺序；它将在 Plyn 重启前有效。",
+  "library_order.preview_caption": "{kind} · 媒体库顶部",
+  "library_order.preview_more": "放不下的媒体库会收进 … 中。",
+  "library_order.state_idle_livetv": "按 OK 将 {title} 上移或下移。首页会按此顺序显示你的最近频道。",
+  "library_order.state_dropped_livetv": "{title} 现在在首页为{home}。"
+}

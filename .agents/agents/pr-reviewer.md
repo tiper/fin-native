@@ -53,7 +53,11 @@ last two bullets); it is the source; this list only indexes it. Cite a rule by i
   and key routing, motion, glass, scrolling, captions, menus, data fetching) find the shared
   mechanism, check the diff used it, and name its path in the finding.
 - **"Logic never performs IO."** A machine that starts a worker, reads a process-global registry
-  or forks on `cfg(test)`. The ledgers under `ci/allow/` only shrink; a new line is a finding.
+  or forks on `cfg(test)`. The ledgers under `ci/allow/` only shrink; a new line is a finding. Also
+  flag external helpers poking machine state instead of typed events, and multi-flag/`Option` retry
+  flows that belong in `ci/machines.ini`.
+- **UI & scope guardrails.** Flag unrequested visible UI elements (labels, captions, hints, glyphs
+  not requested or in design materials) and new hard caps on user-reachable content.
 - **"New module references only point down"** (`ci/module-layers.ini`); only the webOS port names
   webOS. A new line in `ci/allow/layers.txt` is a finding.
 - **"Trunk-based development, and `main` takes SQUASH merges only."** The PR is shaped for one
@@ -80,9 +84,9 @@ not reported. The table adds to the rubric above; it never replaces reading the 
 
 ## Module guides: open only the one the diff touches
 
-`rust-modules/ui/src/CLAUDE.md` (its rule 4 names the ready-made mechanisms),
-`rust-modules/screens/src/CLAUDE.md` (a screen), `rust-modules/media/src/player/CLAUDE.md`
-(playback), `rust-modules/plex/src/plex/CLAUDE.md` with `docs/pms-api.md` (Plex data layer),
+`rust-modules/ui/src/AGENTS.md` (its rule 4 names the ready-made mechanisms),
+`rust-modules/screens/src/AGENTS.md` (a screen), `rust-modules/media/src/player/AGENTS.md`
+(playback), `rust-modules/plex/src/plex/AGENTS.md` with `docs/pms-api.md` (Plex data layer),
 `rust-modules/data/src/AGENTS.md` (a `data/` store) and `docs/sans-io-guide.md` (any machine's step).
 Anything else: one named section of `docs/agent-reference.md`, never the whole file.
 

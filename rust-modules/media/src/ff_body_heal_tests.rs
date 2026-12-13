@@ -374,3 +374,92 @@ fn an_unsized_body_whose_cut_the_drain_saw_is_not_reopened() {
     });
     assert_eq!(srv.heads().len(), 1, "no reopen: {:?}", srv.heads());
 }
+
+/// libavformat heals a failed read by calling `seek_cb` itself. On a plain-HTTP progressive
+/// transcode that call must not leave the process: the body has no length, it has already
+/// failed, and the Range GET would start a second transcoder.
+#[test]
+fn a_libavformat_seek_after_an_unsized_socket_body_died_is_not_sent() {
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start(SHORT_HEAD, false, false);
+    let log = plx_base::eventlog::with_private_log(|| {
+        with_sized_source(srv.port, -1, |op| {
+            drain_until_failed(op);
+            assert_eq!(seek_cb(op, 4, SEEK_SET), -1, "the seek is refused before any request");
+            let failed = unsafe { (*(op as *mut AvioState)).io_failed };
+            assert!(failed, "the failure stays published");
+        });
+        std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+    });
+    assert_eq!(srv.heads().len(), 1, "no second GET: {:?}", srv.heads());
+    assert!(
+        log.contains("ff: seek_cb reopen refused: unsized body already failed"),
+        "{log}"
+    );
+}
+
+/// The same seek before the body has failed is still a request. The refusal is the failure,
+/// not the missing length on its own.
+#[test]
+fn an_unsized_socket_seek_before_any_failure_still_reaches_the_server() {
+    let _serial = plx_base::testlock::serial();
+    let srv = ShortBody::start(UNSIZED_HEAD, false, false);
+    with_sized_source(srv.port, -1, |op| {
+        assert_eq!(seek_cb(op, 2, SEEK_SET), 2, "a live unsized body is still seekable");
+        let failed = unsafe { (*(op as *mut AvioState)).io_failed };
+        assert!(!failed);
+    });
+    let heads = srv.heads();
+    assert!(heads.len() >= 2, "the seek is sent: {heads:?}");
+    assert!(heads[1].contains("Range: bytes=2-"), "{heads:?}");
+}
+
+/// The curl twin: an unsized source whose body already failed refuses `seek_cb`, records the
+/// unsent reopen, and does not GET again.
+#[test]
+fn a_libavformat_seek_after_an_unsized_curl_body_died_is_not_sent() {
+    let Some(_gate) = super::test_support::curl_gate() else {
+        eprintln!("SKIP: libcurl multi is not available on this host");
+        return;
+    };
+    let srv = ShortBody::start(UNSIZED_HEAD, false, false);
+    let url = format!("http://127.0.0.1:{}/library/parts/1/start.mkv", srv.port);
+    let mut cs = crate::curlio::CurlSource::open(&url, 0).expect("the unsized open");
+    assert!(cs.size() <= 0, "the body is unsized: {}", cs.size());
+    let size = cs.size();
+    cs.fail_body_for_test(18);
+    assert!(cs.body_failure().is_some(), "the body failure is visible before the seek");
+    let mut aq = plx_play_feed::aq::aq_new(1 << 20);
+    let mut state = AvioState {
+        observer: super::test_support::demux_observer(),
+        src: Src::Curl(cs),
+        range: crate::curlio::range_factory(),
+        credential_gate: crate::curlio::CREDENTIAL_GATE,
+        aq: &mut *aq,
+        off: 4,
+        size,
+        io_failed: true,
+        body_active_us: 0,
+        body_bytes: 0,
+        first_byte_at: None,
+        reserve_deadline: ReserveDeadlineState::new(None, false, super::test_support::demux_observer()),
+        transport_watchdog: None,
+        acquisition: None,
+        bounce: Vec::new(),
+        bounce_pos: 0,
+        parked_at_end: false,
+        body_silence: super::test_support::fixture_body_silence(),
+        heal: HealBudget::default(),
+    };
+    let op = &mut state as *mut AvioState as *mut c_void;
+    assert_eq!(seek_cb(op, 4, SEEK_SET), -1, "the seek is refused before any request");
+    match &state.src {
+        Src::Curl(cs) => {
+            let failure = cs.body_failure().expect("the failure is still recorded");
+            assert!(failure.reopen_failed, "note_reopen_unsent marks the heal failed");
+        }
+        _ => panic!("the source stayed curl"),
+    }
+    assert_eq!(srv.heads().len(), 1, "no second GET: {:?}", srv.heads());
+    plx_play_feed::aq::aq_destroy(&mut *aq);
+}

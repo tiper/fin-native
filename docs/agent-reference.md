@@ -202,7 +202,8 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   Python/shell/C gate, including `tests/test_harness.py`; it never invokes cargo and modifies no
   source or build input; only Python bytecode caches may appear). Each branch's output is held and printed whole in that order, so the log
   never interleaves; a failing branch is printed first and stops the other. `make check-cargo` and
-  `make check-python` run one half alone. `check-cargo` is itself the serial union of
+  `make check-python` run one half alone (`ci/*.py` gates require Python 3.11+ for `tomllib`, so on
+  macOS ensure Homebrew Python is ahead of `/usr/bin/python3` in `PATH`). `check-cargo` is itself the serial union of
   `check-cargo-lint` (clippy + the lab-diagnostics type-check), `check-cargo-unit-default` and
   `check-cargo-unit-hostsim`. `check-python` is likewise two branches run side by side,
   `check-python-harness` (`tests/test_harness.py` alone, ~65-85 s) and `check-python-rest` (every
@@ -438,7 +439,8 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
     `[dev-dependencies]` entry switches on. A fourth, the line count of `rust-modules/src` and every
     layer crate's `src`, only warns. Each entry records the value it was set
     from, the date and its declared headroom. **To raise a budget deliberately, edit
-    the json in the same PR, update `measured`/`measured_on`, and justify the growth in the PR body**;
+    the json in the same PR, update `measured`/`measured_on`, and justify the growth in the PR body**
+    (raise per PR only to CI-measured + ~4–8 KB headroom; don't squeeze unrelated code);
     the failing message says the same. Run it locally with
     `python3 ci/check-build-budgets.py --graph --src rust-modules/src` plus one `--src` per layer crate,
     as `ci.yml` spells it (add `--binary <path>` to grade a stripped binary); `ci/test_build_budgets.py` covers pass, fail, warn and the json schema.
@@ -1220,7 +1222,7 @@ never moved. The old caption path is gone (`CaptionPlan`, `draw_subtitles`, the 
 store, `active_subtitle*`): do not look for a second text renderer. Image subtitles
 (PGS/VobSub) keep their bitmap path. The one text the sidecar still draws itself is its failure notice
 (`sidecar::notice()`), drawn by the player screen with `appkit::player_hud::draw_subtitle_message`.
-Fonts are bundled Inter plus per-script Noto Bold faces; because libass runs with no font provider, a
+Fonts are bundled Inter plus per-script Noto Bold faces (and the viewer's Subtitle style font pick, `ass/fonts.rs`); because libass runs with no font provider, a
 missing or unloadable libass removes every text subtitle and the screen draws the libass fault message
 (`ass::Fault::message`, via `AssSubtitles::error`) instead; the sidecar's own failure notice
 (`sidecar::notice()`) is only for a sidecar that fetched or converted to nothing.
@@ -2203,7 +2205,9 @@ can mean sixteen of the shapes that installation happens to own. Resolution happ
 writes `rk` back for the resolvable ones, so everything downstream still reads `case["rk"]`; a
 skipped case has NO `rk` at all and is partitioned out in `main()` before anything subscripts it.
 `tests/test_harness.py` (in `make check`) pins that partition, because the maintainer's own overlay
-resolves every key and so never enters the path. The full on-device suite is `./tests/run.py`
+resolves every key and so never enters the path. On macOS, invoke `/usr/bin/python3 tests/run.py`
+(not Homebrew Python, which the Application Firewall silently drops, causing `served 0 bodies` in
+synthetic pipeline runs). The full on-device suite is `./tests/run.py`
 (count it with `--list --server`, never from here; `--fps` for the perf gates), and `make test` = `deploy` + `run`.
 
 **Tier 2 is TWO SUITES on one television, and since 2026-08-22 the DEFAULT IS THE SYNTHETIC ONE.**

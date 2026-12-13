@@ -291,13 +291,14 @@ fn lift_dys(
         dys.fill(-1.0);
     }
     let Some(top) = moving_top(regions, dys) else { return };
-    // the moving group rises by the band's fixed lift and, while a section is open, by the rise that
-    // clears it, unless the group's own top would then cross the safe area (it overlaps the section
-    // instead, at its own size). The one shared delta is the same for every region that moves.
+    // the moving group rises by the band's lift for the Position (the fixed lift, plus how far a pick
+    // below Low sits under Low, so it ends at Low's limit) and, while a section is open, by the rise
+    // that clears it, unless the group's own top would then cross the safe area (it overlaps the
+    // section instead, at its own size). The one shared delta is the same for every region that moves.
     let position = style.position;
     let height = (moving_bottom(regions, dys).unwrap_or(top) - top) as f32;
     let rise = HudBand::clear_rise(band.rise_for(position), band.rest_limit(position), height);
-    let lift = (band.lift + rise).min(top.max(0) as f32);
+    let lift = (band.lift_for(position) + rise).min(top.max(0) as f32);
     for dy in dys.iter_mut().filter(|d| **d != 0.0) {
         *dy = -lift;
     }
@@ -438,14 +439,18 @@ mod tests {
                 let plain = line_at(style, 0);
                 let deep = line_at(style, 12);
                 let dys = dys_of(ass::Origin::Text(style), true, &[plain, deep], BOTTOM);
-                assert_eq!(dys, [-200.0, -200.0], "{position:?} {size:?}");
+                // 200 px from Low up; a pick below Low rises further, to Low's lifted line.
+                let lift = HudBand::CLASSIC.lift_for(position);
+                assert_eq!(dys, [-lift, -lift], "{position:?} {size:?}");
+                assert_eq!(lift, 200.0 + (100.0 - position.gap_px() as f32).max(0.0));
                 assert_eq!(HudBand::CLASSIC.lift, 200.0);
             }
         }
     }
 
-    /// A band that is not classic's lifts a bottom block by ITS lift: exactly the band's
-    /// difference more than classic's, at every position and size.
+    /// A band that is not classic's lifts a bottom block by ITS lift (plus, for a pick below Low, the
+    /// distance to Low's line): exactly the band's difference more than classic's, at every position
+    /// and size.
     #[test]
     fn bottom_cues_rise_exactly_the_bands_lift_for_a_non_classic_band() {
         let band = HudBand::from_controls_top(700.0);
@@ -456,7 +461,8 @@ mod tests {
                 let regions = [line_at(style, 0), line_at(style, 12)];
                 let classic = dys_in(HudBand::CLASSIC, text(style), true, &regions, BOTTOM);
                 let moved = dys_in(band, text(style), true, &regions, BOTTOM);
-                assert_eq!(moved, [-band.lift, -band.lift], "{position:?} {size:?}");
+                let lift = band.lift_for(position);
+                assert_eq!(moved, [-lift, -lift], "{position:?} {size:?}");
                 assert_eq!(classic[0] - moved[0], shift, "{position:?} {size:?}");
             }
         }
@@ -465,7 +471,7 @@ mod tests {
     /// The largest block at the highest position, three lines, as libass places it, lifted by the
     /// band's `lift`: where its top starts and where it ends up.
     fn lifted_libass_top(band: HudBand) -> (f32, f32) {
-        let style = style(SubtitleSize::Huge, SubtitlePosition::High);
+        let style = style(SubtitleSize::Huge, SubtitlePosition::HIGH);
         let pitch = text_style::CAPTION_LINE_PITCH * style.scale();
         let height = text_style::CAPTION_ANCHOR_LINES as f32 * pitch;
         let top = text_style::bottom_anchor_y(style.position) - height;
@@ -504,7 +510,11 @@ mod tests {
         ];
         for (top, limits) in table {
             let band = HudBand::CLASSIC.with_rise(HudBand::CLASSIC.rise_to_clear(top));
-            for (position, limit) in SubtitlePosition::LADDER.into_iter().zip(limits) {
+            // the three named rungs, and a pick below Low, which stands on Low's limit
+            let named = [SubtitlePosition::LOW, SubtitlePosition::MIDDLE, SubtitlePosition::HIGH];
+            let below = [SubtitlePosition::LADDER[0], SubtitlePosition::from_gap_px(50)];
+            let rows = named.into_iter().zip(limits).chain(below.into_iter().map(|p| (p, limits[0])));
+            for (position, limit) in rows {
                 for size in SubtitleSize::LADDER {
                     let style = style(size, position);
                     let (y, h) = line_at(style, 0);
@@ -522,7 +532,7 @@ mod tests {
     /// One delta for every region that moves, a region above the limit staying, with a section open.
     #[test]
     fn the_section_rise_is_one_delta_for_the_group_that_moves() {
-        let style = style(SubtitleSize::Medium, SubtitlePosition::Low);
+        let style = style(SubtitleSize::Medium, SubtitlePosition::LOW);
         let band = HudBand::CLASSIC.with_rise(HudBand::CLASSIC.rise_to_clear(668.0));
         let (y, h) = line_at(style, 0);
         let regions = [(y - h, h), (y, h), (100, 48)];
@@ -533,7 +543,7 @@ mod tests {
     /// Where the lifted block's top would cross the safe area the rise stops: the block overlaps the section.
     #[test]
     fn the_section_rise_stops_where_the_block_would_leave_the_safe_area() {
-        let style = style(SubtitleSize::Huge, SubtitlePosition::Low);
+        let style = style(SubtitleSize::Huge, SubtitlePosition::LOW);
         let pitch = text_style::CAPTION_LINE_PITCH * style.scale();
         let height = text_style::CAPTION_ANCHOR_LINES as f32 * pitch;
         let top = text_style::bottom_anchor_y(style.position) - height;
@@ -566,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_four_line_block_moves_as_one() {
-        let style = style(SubtitleSize::ExtraLarge, SubtitlePosition::High);
+        let style = style(SubtitleSize::ExtraLarge, SubtitlePosition::HIGH);
         let pitch = 72;
         let bottom = text_style::bottom_anchor_y(style.position) as i32;
         let region = (bottom - 4 * pitch, 4 * pitch);
@@ -593,7 +603,7 @@ mod tests {
                 let bottom_cue = line_at(style, 12);
                 assert_eq!(
                     dys_of(text(style), true, &[top_cue, bottom_cue], TOP_AND_BOTTOM),
-                    [0.0, -200.0],
+                    [0.0, -HudBand::CLASSIC.lift_for(position)],
                     "{position:?} {size:?}"
                 );
             }
@@ -618,7 +628,7 @@ mod tests {
 
     #[test]
     fn a_four_line_block_as_separate_regions_moves_together_beside_a_top_cue() {
-        let style = style(SubtitleSize::ExtraLarge, SubtitlePosition::High);
+        let style = style(SubtitleSize::ExtraLarge, SubtitlePosition::HIGH);
         let pitch = (text_style::CAPTION_LINE_PITCH * style.scale()) as i32;
         let bottom = text_style::bottom_anchor_y(style.position) as i32;
         let mut regions = vec![(100, 48)];
@@ -642,7 +652,7 @@ mod tests {
                     &[(100, 48), (450, 48), line_at(style, 12)],
                     UNKNOWN_ALIGNS,
                 );
-                assert_eq!(dys, [0.0, 0.0, -200.0], "{position:?} {size:?}");
+                assert_eq!(dys, [0.0, 0.0, -HudBand::CLASSIC.lift_for(position)], "{position:?} {size:?}");
             }
         }
     }

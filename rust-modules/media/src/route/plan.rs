@@ -487,7 +487,7 @@ pub(super) fn transcode_spec_carrying_burn<'a>(
 }
 
 
-pub use plx_plex::plex::session::{PlaybackQuality as Quality, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, SkipInterval, SubtitleSize, SubtitlePosition, SubtitleTone};
+pub use plx_plex::plex::session::{PlaybackQuality as Quality, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, SkipInterval, SubtitleFont, SubtitleSize, SubtitlePosition, SubtitleTone};
 
 
 /// The ladder IN ORDER, best first. The ONE place row order lives, so the picker's index mapping
@@ -1169,10 +1169,16 @@ pub(super) fn copied_video_dv(
     }
 }
 
-/// `generalDecisionCode` 2000 — "Neither direct play nor conversion is available." The server has
-/// adjudicated the whole request and can serve NEITHER lane; there is nothing left for the client
-/// to try, which is what makes it a stop rather than another fallback.
+/// `generalDecisionCode` 2000 — "Neither direct play nor conversion is available." Normally a stop
+/// rather than another fallback (`refusal` treats it as terminal), except in Force Direct Play
+/// when `directPlayDecisionCode == 1000` and `transcodeDecisionCode == 4005` (`mde_verdict` admits
+/// direct play because conversion failed only for lack of a transcode target).
 pub(super) const DECISION_UNPLAYABLE: i64 = 2000;
+/// `directPlayDecisionCode` 1000 — "Direct play OK."
+pub(super) const DECISION_DIRECT_PLAY_OK: i64 = 1000;
+/// `transcodeDecisionCode` 4005 — no conversion profile/encoders found in the client profile
+/// (expected when `forced_direct_profile_for` deliberately omits `add-transcode-target`).
+pub(super) const DECISION_NO_CONVERSION_PROFILE: i64 = 4005;
 
 
 /// The two verdict NUMBERS of a `/decision` body — `generalDecisionCode` and `transcodeDecisionCode`

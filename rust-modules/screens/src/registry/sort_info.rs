@@ -321,13 +321,21 @@ mod tests {
     /// declared category but `other` at least once. `other` is exempt because some languages reach it
     /// with fractions alone (Belarusian, Russian and Polish whole numbers are one, few or many), and a
     /// catalogue entry always carries it anyway. One rule for every plural system (one/other,
-    /// one/many/other where `many` is the millions, one/few/many/other, one/few/other, one/two/few/other),
-    /// never a guess that one category implies another (#1463).
+    /// one/many/other where `many` is the millions, one/few/many/other, one/few/other, one/two/few/other,
+    /// and `other` alone for a language with no cardinal distinction, Chinese), never a guess that
+    /// one category implies another (#1463).
     fn assert_counts_meet_every_declared_category(language: &str, categories: &std::collections::BTreeSet<String>,
         declared: &[&str]) {
         let reached: std::collections::BTreeSet<String> = categories.iter().map(|c| c.to_lowercase()).collect();
         let declared: std::collections::BTreeSet<String> = declared.iter().map(|c| c.to_string()).collect();
-        assert!(reached.len() >= 2, "{language}: the counts are all one category: {reached:?}");
+        // A language whose whole cardinal system is `other` (Chinese) reaches exactly that one
+        // category; every other system must show at least two, or one rule is being applied to all
+        // of them and a pinned form would go unnoticed.
+        if declared.len() == 1 && declared.contains("other") {
+            assert_eq!(reached.len(), 1, "{language}: only `other` is declared, but the counts reached {reached:?}");
+        } else {
+            assert!(reached.len() >= 2, "{language}: the counts are all one category: {reached:?}");
+        }
         let undeclared: Vec<_> = reached.difference(&declared).collect();
         assert!(undeclared.is_empty(), "{language}: the counts reach undeclared categories {undeclared:?}");
         let unreached: Vec<_> = declared.iter().filter(|c| *c != "other" && !reached.contains(*c)).collect();
@@ -341,6 +349,21 @@ mod tests {
         assert_counts_meet_every_declared_category("hr", &set(&["One", "Few", "Other"]), &["one", "few", "other"]);
         assert_counts_meet_every_declared_category("sl", &set(&["One", "Two", "Few", "Other"]), &["one", "two", "few", "other"]);
         assert_counts_meet_every_declared_category("ru", &set(&["One", "Few", "Many"]), &["one", "few", "many", "other"]);
+    }
+
+    /// Chinese declares `other` alone: one reached category is the correct answer there, and a
+    /// second one would mean the locale's rule is not Chinese's.
+    #[test]
+    fn a_language_with_only_other_meets_the_rule() {
+        let set = |cs: &[&str]| cs.iter().map(|c| c.to_string()).collect::<std::collections::BTreeSet<_>>();
+        assert_counts_meet_every_declared_category("zh", &set(&["Other"]), &["other"]);
+    }
+
+    #[test]
+    #[should_panic(expected = "only `other` is declared")]
+    fn a_second_category_where_only_other_is_declared_fails() {
+        let set: std::collections::BTreeSet<String> = ["One", "Other"].iter().map(|c| c.to_string()).collect();
+        assert_counts_meet_every_declared_category("zh", &set, &["other"]);
     }
 
     #[test]

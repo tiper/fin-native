@@ -587,7 +587,8 @@ fn number(x: f64) -> String {
 /// line so events can be appended.
 pub fn header(style: &TextStyle) -> String {
     let scale = style.scale();
-    let fs = number(text_style::font_size(scale));
+    let face = text_style::FontFace::of(style.font);
+    let fs = number(text_style::font_size_for(scale, style.font));
     let margin = text_style::side_margin(scale);
     let mut h = String::from(
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 1\n\
@@ -598,9 +599,11 @@ pub fn header(style: &TextStyle) -> String {
     );
     for (align, margin_v) in style_margins(style) {
         h.push_str(&format!(
-            "Style: {name},{STYLE_FONT},{fs},{primary},{primary},&H26000000,&HFF000000,\
-             0,0,0,0,100,100,0,0,1,2,0,{align},{margin},{margin},{margin_v},-1\n",
+            "Style: {name},{family},{fs},{primary},{primary},&H26000000,&HFF000000,\
+             {bold},0,0,0,100,100,0,0,1,2,0,{align},{margin},{margin},{margin_v},-1\n",
             name = style_name(align),
+            family = face.family,
+            bold = if face.bold { -1 } else { 0 },
             primary = text_style::primary_colour(style.tone),
         ));
     }

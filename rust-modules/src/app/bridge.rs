@@ -1867,6 +1867,7 @@ impl Bridge<'_> {
             playback_quality: Some(plx_media::route::quality()),
             subtitle_size: Some(plx_media::route::subtitle_size()),
             subtitle_position: Some(plx_media::route::subtitle_position()),
+            subtitle_font: Some(plx_media::route::subtitle_font()),
             direct_play_mode: Some(plx_media::route::direct_play_mode()),
             subtitle_tone: Some(plx_media::player::subtitle_tone()),
             hdr_overlay_brightness: Some(plx_media::route::hdr_overlay_brightness()),
@@ -1894,6 +1895,7 @@ impl Bridge<'_> {
         } else { Vec::new() };
         if *next.deletable != deletable { next.deletable = std::sync::Arc::new(deletable); }
         next.resolution_offered = plx_os::tv::device::ui_resolution_offered();
+        next.system_face = plx_media::player::text_style::system_face_letters();
         if self.retained.screen_grant_key != Some(key) {
             let session = &grant_session;
             let mut grants = plx_screens::inputs::GrantInputs { offers: grant::offers(),
@@ -5063,9 +5065,11 @@ pub(crate) fn player_section_up(d: &Dispatcher<AppHost>) -> bool {
 /// sits UNDER that route's own popovers (the account/item menu carries the same toggle there) —
 /// this is the player route catching up to a rule the rest of the app already keeps, now that one
 /// of its own panels carries a control too. Info and Chapters were surfaces when this rule was made and
-/// are sections now; the rule did not change, only where it reads them.
+/// are sections now; the rule did not change, only where it reads them. Nor while any other surface stands over the
+/// player: the Style editor row presents Settings' full-screen Subtitle style page there, and once the Tracks panel
+/// has faded nothing else held the panel back from painting over that page.
 pub(crate) fn player_diagnostics_visible(d: &Dispatcher<AppHost>) -> bool {
-    !player_overlay_up(d) && !player_section_up(d)
+    !player_overlay_up(d) && !player_section_up(d) && !d.surface_up()
 }
 
 /// Dismiss every player panel — the exit ritual's half of `close_player_overlays`.

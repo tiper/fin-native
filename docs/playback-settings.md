@@ -2,14 +2,38 @@
 
 Settings has **Video & playback** and **Audio & subtitles** pages. **Video & playback** holds
 Video (quality, Direct Play, Dolby Vision, Playback engine), Player (skip interval, D-pad seeking, HDR overlay,
-intro and credits skip, Player HUD) and Up next (next episode, Continue Watching). Subtitle size,
-position and color live in the Look group of **Audio & subtitles**: this app's own settings, kept per profile
-and never sent to the account. **Subtitle color** is White (the default, the look of every earlier
-build), Yellow (a bright yellow for readability) or one of five grays that only dim the caption
-for HDR; it is the same pick as the Color section of the player's Subtitles menu. A color
+intro and credits skip, Player HUD) and Up next (next episode, Continue Watching). Subtitle position,
+size, font and color live in the Style group of **Audio & subtitles**, on one **Subtitle style** page (its row there
+is **Style editor**, the name the player's menu gives it too): this app's own settings, kept per profile and
+never sent to the account. The page (also opened by the Style editor row of the player's Subtitles > Style menu,
+which pauses the playback first; that menu's own Size, Position, Color and Font pickers are the quick way,
+`docs/player-submenus.md`) fills the screen with a
+sample picture and draws a two-line sample subtitle over it exactly as the player draws a plain-text cue. At
+the top right stands a list panel, the shared menu (`ui::menu::Host::Page`): frosted live glass over the
+page's own picture, under the header `‹ SUBTITLE STYLE` (its back mark, like BACK, leaves the page). Its
+rows are steppers (`RowKind::Stepper`): **Position**, **Size**, **Font** and **Color**, then a **Preview**
+section with **Scene** (Auto, the default, shows the three bundled 1920x1080 pictures, Day, Night and Dusk,
+in turn through the shared `widgets::ArtCycle`, each held and then crossfaded into the next as the HUD preview
+cycles; or one of them held; or Neutral, a plain ground drawn in code, `theme::SUBTITLE_SAMPLE_GROUND`) and **Aspect** (16:9, 1.85:1, 2.00:1, 2.39:1, 4:3, the
+picture letterboxed or pillarboxed to it), which only change the picture and are never saved. Up and Down
+move between the rows; Left and Right step the focused row's value (a held key walks it), and OK steps a
+list (Font, Color, Scene, Aspect) forward; the sample follows at once. The focused row wears a `‹` and a `›`
+around its value, the one toward the end of a range dimmed.
+**Position** is the gap between the caption's last line and the screen's bottom edge, 10 to 420 px in
+10 px steps (the named Low, Middle and High are 100, 260 and 420); **Size** is the caption's px size,
+18 to 72 px in 2 px steps (the named Small to Huge are 28, 36, 45, 54 and 65 px); **Font** is Inter (the
+default), the television's own LG Display, or Arimo, a free font shipped with the app
+(`THIRD-PARTY-NOTICES.md` 2.3). A font that lacks the letters of the account's subtitle language says so
+in a note under the Font row ("No Arabic letters, shown in Noto"): the player draws those letters in the
+bundled Noto faces (`docs/ass-subtitles.md`). What LG Display draws is read from the set's own font file at
+boot, so a set sold with other letters in it is judged by its own file; when the file cannot be read nothing
+is said. A change to the four settings is saved as it is made (the page has no save button; BACK leaves), and a write that
+fails says so in a note under the four settings until the next one lands. **Subtitle color** is White (the
+default, the look of every earlier build), Yellow (a bright yellow for readability) or one of five grays
+that only dim the caption for HDR. A color
 (yellow) is the default color of text subtitles (SubRip, WebVTT and the other text codecs), so a
 cue's own inline colors still win (except an explicit white `<font color="#ffffff">`, which many SubRip files
-wrap every cue in: that is the file's default ink spelled out, so the pick still applies); styled ASS/SSA scripts keep their own colors, except that text in a style whose color is pure white (the default ink) follows the pick (signs drawn in white too), and picture subtitles (PGS, VobSub) never take a color, only a gray dims them. This row has no subtitle on screen to judge, so it offers every color; the player's Subtitles menu, which knows the active track, shows the colors that track cannot take dimmed with the reason (the stored pick stays). The dark outline stays under every color. These settings are saved on this television, **per profile**: each
+wrap every cue in: that is the file's default ink spelled out, so the pick still applies); styled ASS/SSA scripts keep their own colors, except that text in a style whose color is pure white (the default ink) follows the pick (signs drawn in white too), and picture subtitles (PGS, VobSub) never take a color, only a gray dims them. The style page has no subtitle on screen to judge, so it offers every color; the player's Subtitles menu, which knows the active track, says on its Style page and dims in its Color picker what that track does not take (the stored pick stays). The dark outline stays under every color. These settings are saved on this television, **per profile**: each
 Plex Home profile keeps its own picks, and a profile that has not chosen yet starts from the value
 the television held before profiles had their own. The page follows a profile switch (Settings itself closes on one). Each row states its own
 explanation beside the table; the page's fallback sentence ("Playback settings for Maya.", naming

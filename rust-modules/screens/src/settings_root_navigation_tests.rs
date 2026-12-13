@@ -1110,6 +1110,19 @@ pub(crate) fn first_run_consent_conforms() -> plx_ui::a11y::Namespaces {
 /// One page of the Settings family mounted as its surface mounts it (`RouteSurface` rooted at `page`,
 /// the Mount event delivered) and run through the id conformance; the namespace is the page's own.
 /// The coverage table calls this for every `SettingsPage` arm.
+/// **The player's Style opens the Subtitle style page as its surface's only page.** The request names
+/// `SettingsPage::SubtitleStyle`, whose boot trail is root → Audio & Subtitles → the page, and the inner
+/// stack keeps only the newest request (`SettingsPage::boot_trail`): the page stands alone, so its save or
+/// BACK closes the surface and returns to the paused player instead of to the Audio & Subtitles page.
+#[test]
+fn the_subtitle_style_page_stands_alone_on_its_surface() {
+    let _g = plx_base::testlock::serial();
+    let _sess = scratch_session("subtitle-style-alone");
+    let mut s = RouteSurface::new(EntryId(0), InstanceId(0), Family::Settings, SettingsPage::SubtitleStyle);
+    step(&mut s, ScreenEvent::Mount, None);
+    assert_eq!(s.inner.depth(), 1, "one page on the surface: a pop dismisses it");
+}
+
 pub(crate) fn settings_page_conforms(page: SettingsPage) -> plx_ui::a11y::Namespaces {
     let _g = plx_base::testlock::serial();
     let _sess = scratch_session("a11y-pages");

@@ -13,7 +13,7 @@ import re
 from readonly_dependencies import _local_sha, _sha, _json, _manifest_paths, _configs, _workspace_hashes, WORKSPACE_HASHING
 
 CERTIFICATE_PATH = Path(__file__).with_name('proofs') / 'platform-generated-enums.json'
-CERTIFICATE_SHA256 = 'dcc2fdbf3ae74f965e2c837350f47e27d02bbb1a5004a2315e6d786a9499887e'
+CERTIFICATE_SHA256 = '946ec723503f2a45f45b83220cf382592a5211731e24150877cb276f24654ac9'
 SOURCES = ['os/Cargo.toml', 'os/src/lib.rs', 'os/src/i18n/mod.rs',
            'os/build.rs', 'os/build_support/catalog.rs', 'build_support/install_identities.rs',
            'machine/src/lib.rs', 'machine/src/machine.rs']
@@ -28,7 +28,8 @@ MACHINE_SOURCES = ['571415d64a9885248f852b402153feedd4660acbe03606e4796c59659726
                    'b2794fd0febbbd98febfb45e12fedadcbb58900b02674af7f665bd15adea458d',
                    'ff378a339f0b4934a4934ab25aa4965a51a27f38d053fe19c1abb382b690ee45',
                    '1fafb56dcc9f423d7c00fd989a3f11bd21022d64d62d8f71f70e3eb97f6b4975',
-                   '8f46da48c81057c28aa19524d80a585e5aa136bcdd841a1a5359a9f576bbf7b5']
+                   '8f46da48c81057c28aa19524d80a585e5aa136bcdd841a1a5359a9f576bbf7b5',
+                   'ee11bfb26be1bfbfb431f3c399964f8988a1abd8910dc25e5e9867051d4e800c']
 MACHINE_LIB_SOURCES = ['105afdbb05fb762e6752cef260b6d928b1d828993350aaa71651f96cee0c3188',
                        'c35d39ae620b5607e7035222ab1023799adaf091d6a4f737a847dd70b26c1b36']
 
@@ -40,8 +41,9 @@ I18N_SOURCES = ['40a13d07a43c772b10587e510a69502684abfa1f582ce355b22fd935a8c46f4
                 '3a51ceeb41a6027d177b205a5c66ac7c4b039291cc216a6ebb4a171afff25b83',
                 '9cfedcf1aa68bc126966a701a2616e4c3e63c96a1bbc2558db0969b29325a52a',
                 'e2bf6873ecd8f95814780d6aadded307565d2be6b158d458fb9f240df9e2e5f7',
+                'bfc9f05064533a745820ef658179be513a3f9366097fbbe3034f2aec9a76c31e',
                 # FinNative: only CONTRIBUTE_URL names the fork.
-                '177ead608b3388372f061fdcbff1ded08760e563abf3d8e325b7c7fae18d787d']
+                'f4140ac31947a775ea386ee42ee74625cbbff517cec57915b8b55d60034d5d6a']
 
 def source_hashes(root):
     sources = {p: _local_sha((root / p).read_bytes()) for p in SOURCES}
@@ -80,7 +82,8 @@ def produce_certificate(root):
                        'PR1366: PressRead identity/live/active and owned-present sibling/test modules; canonical machine child and doc-only u32 newtype producer unchanged',
                        'PR1385: Canon byte-feed loops inlined (impl Canon and canon_tests only, FNV-1a byte stream unchanged); newtype macro and its ten u32 invocations unchanged',
                        'UI FIFO on PR1385: AppCommandId(u64), AppCommandOutcome and generic AppCommand<F,R> appended after unchanged doc-only newtype producer and its ten u32 invocations; none certified as generated declarations',
-                       'Owned runtime: HoldHintRead/Event, ModalRead, PageImageRead, Cx/Fx projections, AppEffect partition and PresentationAuthority/Receipt added outside the unchanged doc-only newtype macro and ten u32 invocations; Arc-bearing receipts and effect contracts are not certified; canonical include namespace unchanged'],
+                       'Owned runtime: HoldHintRead/Event, ModalRead, PageImageRead, Cx/Fx projections, AppEffect partition and PresentationAuthority/Receipt added outside the unchanged doc-only newtype macro and ten u32 invocations; Arc-bearing receipts and effect contracts are not certified; canonical include namespace unchanged',
+                       'Simplified Chinese: catalog rows and month-name tables, plus the HUD measure\'s CJK fallback; generated enum template and include namespace unchanged'],
             'assumptions': __doc__.splitlines()}
 
 
@@ -113,7 +116,7 @@ def language_variants(text):
             raise ValueError('native name')
         if not isinstance(item['region'], str) or not re.fullmatch(re.escape(tag) + '-[A-Z]{2}', item['region']):
             raise ValueError('region')
-        if item['script'] not in ('Latn', 'Cyrl'): raise ValueError('script')
+        if item['script'] not in ('Latn', 'Cyrl', 'Hans'): raise ValueError('script')
         plurals = item['plurals']
         if not isinstance(plurals, list) or any(not isinstance(p, str) for p in plurals) or len(set(plurals)) != len(plurals) or 'other' not in plurals or set(plurals) - {'zero', 'one', 'two', 'few', 'many', 'other'}:
             raise ValueError('plurals')

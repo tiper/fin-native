@@ -9,6 +9,7 @@ use std::os::raw::{c_char, c_void};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use plx_plex::plex::session::SubtitleFont;
 
 mod mailbox;
 use mailbox::{Job, Mailbox, Rendered};
@@ -86,7 +87,7 @@ impl Origin {
     fn renderer_settings(self) -> Option<(f64, bool)> {
         match self {
             Origin::Authored => None,
-            Origin::Text(style) => Some((super::text_style::line_spacing(style.scale()), true)),
+            Origin::Text(style) => Some((super::text_style::line_spacing_for(style.scale(), style.font), true)),
         }
     }
 }
@@ -861,7 +862,7 @@ impl Engine {
             if let Some(index) = super::ass_script::ScriptIndex::parse(bytes) {
                 if index.windowed() {
                     let window = index.window(now_ms);
-                    windowed = Some(Native::open_named(fonts, bytes, &window.text, 1)?);
+                    windowed = Some(Native::open_named(fonts, bytes, &window.text, 1, chosen_font(source))?);
                     self.script = Some(Scripted { index, window: Some((window.lo_ms, window.hi_ms)) });
                 } else {
                     self.script = Some(Scripted { index, window: None });
@@ -898,15 +899,18 @@ impl Engine {
         })
     }
 
-    /// The viewer changed the text size or position: `source` is the synthesized track for the new
-    /// picks, of the same fonts. Swap the track in place on the held renderer (every opened face
-    /// stays), put the held events back, and set the line spacing the new size needs.
+    /// The viewer changed the text size, position or font: `source` is the synthesized track for the
+    /// new picks. Hand the renderer a newly picked face, swap the track in place on it (every opened
+    /// face stays), put the held events back, and set the line spacing the new size needs.
     fn restyle(&mut self, source: &Source, now_ms: i64) -> Result<(), Fault> {
         let Some(native) = self.native.as_mut() else {
             return self.open(source, now_ms);
         };
         // The new header may name a face the held renderer was not handed; the ones it holds stay.
         native.seed(source_fonts(source), track_text(source));
+        if let Some(font) = chosen_font(source) {
+            native.choose(font);
+        }
         match &source.content {
             Content::Embedded { header, .. } => {
                 native.replace_track(header, 0)?;
@@ -955,7 +959,7 @@ impl Engine {
         match self.native.as_mut() {
             Some(native) => native.replace_track(&window.text, 1),
             None => {
-                self.native = Some(Native::open_named(fonts, bytes, &window.text, 1)?);
+                self.native = Some(Native::open_named(fonts, bytes, &window.text, 1, chosen_font(source))?);
                 Ok(())
             }
         }
@@ -1306,6 +1310,8 @@ struct Native {
     /// The attached fonts libass was handed by reference. Never read: it holds the buffers alive
     /// until after `plx_ass_destroy`.
     shared: Vec<Arc<[u8]>>,
+    /// The typeface picks whose faces this renderer was handed ([`Native::choose`]).
+    chosen: Vec<SubtitleFont>,
 }
 
 #[cfg(test)]
@@ -1313,6 +1319,14 @@ thread_local! {
     /// Renderers created on this thread: the cost D12's reuse exists to avoid (a library, a
     /// renderer and every face re-read). Per thread because the native tests run in parallel.
     static OPEN_DATA_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The typeface pick a text track's header names; an authored track names its own fonts.
+fn chosen_font(source: &Source) -> Option<SubtitleFont> {
+    match source.origin {
+        Origin::Text(style) => Some(style.font),
+        Origin::Authored => None,
+    }
 }
 
 fn source_fonts(source: &Source) -> &[Font] {
@@ -1343,24 +1357,24 @@ impl Native {
     fn open(source: &Source) -> Result<Self, Fault> {
         match &source.content {
             Content::Embedded { header, .. } => {
-                let mut native = Self::open_data(source_fonts(source), header, 0)?;
+                let mut native = Self::open_data(source_fonts(source), header, 0, chosen_font(source))?;
                 native.append(source, 0)?;
                 Ok(native)
             }
-            Content::Script { bytes, .. } => Self::open_data(source_fonts(source), bytes, 1),
+            Content::Script { bytes, .. } => Self::open_data(source_fonts(source), bytes, 1, chosen_font(source)),
         }
     }
 
     /// A renderer holding `fonts` and the track `data` reads as: a script (`script` 1) or a codec
     /// private header (0). The track's own text names the fonts to hand libass.
-    fn open_data(fonts: &[Font], data: &[u8], script: i32) -> Result<Self, Fault> {
-        Self::open_named(fonts, data, data, script)
+    fn open_data(fonts: &[Font], data: &[u8], script: i32, font: Option<SubtitleFont>) -> Result<Self, Fault> {
+        Self::open_named(fonts, data, data, script, font)
     }
 
     /// [`Native::open_data`] for a track `data` that is only a part of the text which names the
     /// fonts: one window of a long sidecar script, whose whole text is `named`, so a face a line
     /// outside the first window asks for is held before the window slides to it.
-    fn open_named(fonts: &[Font], named: &[u8], data: &[u8], script: i32) -> Result<Self, Fault> {
+    fn open_named(fonts: &[Font], named: &[u8], data: &[u8], script: i32, font: Option<SubtitleFont>) -> Result<Self, Fault> {
         #[cfg(test)]
         OPEN_DATA_CALLS.with(|c| c.set(c.get() + 1));
         static LOADED: OnceLock<bool> = OnceLock::new();
@@ -1384,6 +1398,7 @@ impl Native {
             given_bytes: 0,
             bundled_bytes: 0,
             shared: Vec::new(),
+            chosen: Vec::new(),
         };
         native.configure()?;
         // Inter, Inter Bold, then the per-script Noto faces (`fonts.rs`: the order is load-bearing,
@@ -1402,6 +1417,11 @@ impl Native {
         // shows, in the default face.
         let wanted = native.selection.seed(named);
         native.admit(fonts, &wanted);
+        // The viewer's typeface, before the track that names it: libass caches its fallback for a
+        // family it meets before the face.
+        if let Some(font) = font {
+            native.choose(font);
+        }
         if unsafe { plx_ass_load(native.ptr, data.as_ptr(), data.len(), script) } < 0 {
             return Err(Fault::Unreadable);
         }
@@ -1491,6 +1511,21 @@ impl Native {
     #[cfg(test)]
     fn stats(&self) -> NativeStats {
         self.try_stats().expect("plx_ass_stats refused a live context")
+    }
+
+    /// Hand libass the faces of the viewer's typeface pick (`fonts::choice`), once per renderer: by
+    /// reference, from the process-wide copy. A pick with no faces (Inter, or a file the set lacks)
+    /// adds nothing, and the style's family falls back to "Inter".
+    fn choose(&mut self, font: SubtitleFont) {
+        if self.chosen.contains(&font) {
+            return;
+        }
+        self.chosen.push(font);
+        for (name, bytes) in fonts::choice(asset_dir(), font) {
+            if self.font_shared(&name, &bytes).is_err() {
+                plx_base::eventlog::log(&format!("ass: subtitle font {font:?} face refused by the renderer"));
+            }
+        }
     }
 
     /// Hand libass a font it copies: for bytes this renderer owns, the bundled faces it reads from

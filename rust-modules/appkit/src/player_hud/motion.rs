@@ -300,13 +300,13 @@ impl HudMotion {
 
     /// The rise the captions are drawn at this frame, per Position: [`HudBand::with_rise`](plx_media::player::text_style::HudBand::with_rise)
     /// carries it to every caption reader.
-    pub fn caption_rise(&self) -> [f32; 3] {
+    pub fn caption_rise(&self) -> [f32; plx_plex::plex::session::SubtitlePosition::RUNGS] {
         self.caption.presented()
     }
 
     /// Where the captions' rise is headed.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn caption_rise_target(&self) -> [f32; 3] {
+    pub fn caption_rise_target(&self) -> [f32; plx_plex::plex::session::SubtitlePosition::RUNGS] {
         self.caption.target()
     }
 
