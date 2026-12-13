@@ -72,6 +72,46 @@ pub(crate) fn remote_keys(toks: &mut Vec<String>) {
     toks.extend(plx_plex::plex::take_remote_keys());
 }
 
+/// What another device's remote asks that no key does (`run.rs`'s `ingress_token`): `seek:<ms>`,
+/// `next`, `prev`, `audio:<stream id>` and `sub:<stream id>` (`plx_jellyfin::remote`). Each goes
+/// where the player's own control does: the scrubber's seek, the HUD's queue steps and the track
+/// menu's commit, and only on the player: anywhere else they are dropped (a Next there would play
+/// the last queue's neighbour). `true` when `token` is one, whether or not it was acted on.
+pub(crate) fn remote_command(app: &mut super::App, fr: &super::run::Frame, token: &str) -> bool {
+    use plx_appkit::player_hud::command::HudCommand;
+    let (kind, arg) = token.split_once(':').unwrap_or((token, ""));
+    if !matches!(kind, "seek" | "next" | "prev" | "audio" | "sub") {
+        return false;
+    }
+    if !matches!(app.route(), AppArg::Player) {
+        return true;
+    }
+    match kind {
+        "seek" => {
+            if let Some(ns) = arg.parse::<i64>().ok().and_then(|ms| ms.checked_mul(1_000_000)) {
+                super::playback::commit_seek(&mut app.player.session, &mut app.adapters.player, ns);
+            }
+        }
+        "next" | "prev" => super::playback::perform_hud_command(
+            if kind == "next" { HudCommand::Next } else { HudCommand::Previous },
+            &mut app.player,
+            &mut app.adapters.player,
+            &mut app.repause_at,
+            fr.now,
+            &mut app.refresh_hubs,
+            &mut app.pages,
+            &mut app.runtime.bridge(&mut app.bridge),
+        ),
+        "audio" | "sub" => {
+            if let Ok(sid) = arg.parse() {
+                let _ = super::api::select_track(app, sid, kind == "audio");
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
 /// Whether the Plex Companion may run (`run.rs`'s `companion_policy`). It speaks for a Plex
 /// server, so a server behind another backend has none; that backend's own remote follows the
 /// same setting (`remote_keys`).
