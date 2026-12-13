@@ -184,3 +184,40 @@ fn a_refused_move_is_not_tried_again_every_frame() {
     }
     assert_eq!(tries, 2, "once, and again after the back-off");
 }
+
+#[test]
+fn a_slow_open_is_never_paused_before_its_first_frame() {
+    let mut f = Follower::opened(0);
+    let mut p = SetPlayer::opened_playing_at(60_000);
+    p.busy_until_ms = 15_000;
+    let g = GroupClock { phase: Course::Waiting, position_ms: 60_000, at_ms: 0 };
+    let mut moves_before_frame = 0;
+    for _ in 0..200 {
+        p.tick();
+        if p.now_ms < 15_000 {
+            p.first_frame_ms = None;
+        }
+        let idle = p.now_ms >= p.busy_until_ms;
+        if let Step::Move(action) = f.step(g.phase, g.at(p.now_ms), &p.reads(), idle, p.now_ms) {
+            moves_before_frame += usize::from(p.first_frame_ms.is_none());
+            p.run(action);
+            f.ran(p.now_ms, action, true);
+        }
+    }
+    assert_eq!(moves_before_frame, 0, "{:?}", p.moves);
+    assert!(!p.stranded);
+}
+
+#[test]
+fn every_seek_of_a_paused_group_puts_the_player_there() {
+    let mut f = Follower::opened(0);
+    let mut p = SetPlayer::opened_playing_at(60_000);
+    let mut g = GroupClock { phase: Course::Paused, position_ms: 60_000, at_ms: 0 };
+    run(&mut f, &mut p, &g, 4_000);
+    for mark in [120_000, 180_000, 240_000, 300_000] {
+        g = GroupClock { phase: Course::Waiting, position_ms: mark, at_ms: p.now_ms };
+        run(&mut f, &mut p, &g, 5_000);
+        let off = p.position_ms - mark;
+        assert!((-READY_WITHIN_MS..=AHEAD_ALLOWED_MS).contains(&off), "seek to {mark}: landed {off} ms off, {:?}", p.moves);
+    }
+}

@@ -591,11 +591,9 @@ impl Machine {
                 if room.timeline.phase == Course::Playing {
                     // Opened into a playing group: the group waits for it, as for any member that
                     // loads, where the server pauses it now.
-                    if let (Some(server_now), Some(playing)) = (room.server_now(now_ms), &room.playing) {
+                    if let Some(server_now) = room.server_now(now_ms).filter(|_| room.playing.is_some()) {
                         let position_ms = room.room_ms(server_now);
-                        room.timeline = Timeline { phase: Course::Waiting, position_ms, at_ms: server_now, rate: 1.0 };
-                        let report = Report { when_ms: server_now, position_ms, playing: false, entry: playing.entry.entry.clone() };
-                        out.send(Request::Buffering(report));
+                        out.send(room.wait_at(position_ms, server_now, false));
                     }
                 }
             }
@@ -721,18 +719,18 @@ impl InGroup {
     /// What the group hears of this player: `Ready` once it is in place after a wait, `Buffering`
     /// when it is lost behind the playing group, or after a stall of its own while the group plays.
     fn report(&mut self, step: Step, reads: &Reads, target_ms: i64, server_now: i64, now_ms: i64, idle: bool) -> Option<Request> {
-        let entry = self.playing.as_ref()?.entry.entry.clone();
+        self.playing.as_ref()?;
         match (step, self.wait) {
             // In place by the follower's measure, which allows for where a seek can land and for a
             // player put ahead to wait: say the group's position, or the server, which allows half a
             // second, would send the same seek again and again.
             (Step::InPlace, Wait::Owed) if self.timeline.phase != Course::Idle => {
                 self.wait = Wait::Free;
-                Some(Request::Ready(Report { when_ms: server_now, position_ms: target_ms, playing: false, entry }))
+                Some(Request::Ready(Report { when_ms: server_now, position_ms: target_ms, playing: false, entry: self.entry() }))
             }
             (Step::Lost, _) => {
                 plx_base::eventlog::log("syncplay: behind the group; the group waits for this player");
-                Some(self.wait_at(target_ms, server_now, !reads.paused, entry))
+                Some(self.wait_at(target_ms, server_now, !reads.paused))
             }
             (_, Wait::Owed) => None,
             (_, Wait::Free | Wait::Stalled { .. }) => {
@@ -745,17 +743,22 @@ impl InGroup {
                     self.wait = Wait::Stalled { since_ms };
                     return None;
                 }
-                Some(self.wait_at(reads.position_ms.max(0), server_now, !reads.paused, entry))
+                Some(self.wait_at(reads.position_ms.max(0), server_now, !reads.paused))
             }
         }
     }
 
     /// The `Buffering` that makes the group wait for this player at `position_ms`: the server pauses
     /// the others there, and the timeline here waits there too.
-    fn wait_at(&mut self, position_ms: i64, server_now: i64, playing: bool, entry: String) -> Request {
+    fn wait_at(&mut self, position_ms: i64, server_now: i64, playing: bool) -> Request {
         self.timeline = Timeline { phase: Course::Waiting, position_ms, at_ms: server_now, rate: 1.0 };
         self.wait = Wait::Owed;
-        Request::Buffering(Report { when_ms: server_now, position_ms, playing, entry })
+        Request::Buffering(Report { when_ms: server_now, position_ms, playing, entry: self.entry() })
+    }
+
+    /// The group's entry, as a report names it.
+    fn entry(&self) -> String {
+        self.playing.as_ref().map(|playing| playing.entry.entry.clone()).unwrap_or_default()
     }
 }
 

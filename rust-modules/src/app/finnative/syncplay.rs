@@ -14,12 +14,13 @@
 //!   while in a group becomes the group's (`SetNewQueue`).
 //! * **Presses are requests.** Play, pause and seek in the player go to the server
 //!   ([`SyncPlay::route`]) and come back to every member as commands with a moment on the server's
-//!   clock. The commands make the room's timeline; upstream's reconciler (`plx_owp::reconcile`)
-//!   moves the player onto it, one command at a time (`watch_party_tracker`). The server's clock is
-//!   read with `GetUtcTime` (`plx_owp::clock`).
-//! * **Ready and buffering.** After a new entry, a seek, or a stall of the player's own, the
-//!   group waits for every member: this one says `Ready` once its player sits where the timeline
-//!   says. A member that is not watching says the group need not wait for it (`SetIgnoreWait`).
+//!   clock. The commands make the room's timeline; `follower` puts the player on it while the
+//!   group waits and leaves it alone while it plays, one command at a time (`watch_party_tracker`):
+//!   upstream's relay reconciler is not used, because every seek, pause or speed change restarts
+//!   the set's player. The server's clock is read with `GetUtcTime` (`plx_owp::clock`).
+//! * **Ready and buffering.** After a new entry, a seek, a stall of the player's own, a title
+//!   opened into a playing group, or a player fallen behind it, the group waits for every member:
+//!   this one says `Ready` once its player sits where the timeline says. A member that is not watching says the group need not wait for it (`SetIgnoreWait`).
 //!
 //! The decisions are `machine::Machine`'s, which performs no IO; this driver feeds it the socket,
 //! the answers and the player, runs the requests and lookups it asks for (`machine::GroupFx`)

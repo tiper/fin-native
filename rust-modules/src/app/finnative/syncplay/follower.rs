@@ -53,16 +53,17 @@ pub(super) struct Follower {
     /// When the last accepted move was made.
     moved_ms: i64,
     backoff_until_ms: i64,
-    /// Seeks made while the group waits, this wait.
+    /// Seeks made toward the current wait's position, and that position.
     seeks: u32,
+    waiting_at: Option<i64>,
     /// The mark of the seek in flight.
     seeking: Option<i64>,
     /// How far before its mark a seek lands in this title (the key frame before it).
     lands_short_ms: i64,
     /// How long the player takes from a play to its picture moving.
     start_lag_ms: i64,
-    /// A start to measure: when its play was made.
-    started_ms: Option<i64>,
+    /// A start to measure: how far ahead of the group the player was when its play was made.
+    started_off_ms: Option<i64>,
     /// How far behind the group the player was taken as ready, which is not drift to correct.
     behind_ms: i64,
 }
@@ -74,10 +75,11 @@ impl Follower {
             moved_ms: i64::MIN / 2,
             backoff_until_ms: i64::MIN,
             seeks: 0,
+            waiting_at: None,
             seeking: None,
             lands_short_ms: 0,
             start_lag_ms: 0,
-            started_ms: None,
+            started_off_ms: None,
             behind_ms: 0,
         }
     }
@@ -86,8 +88,10 @@ impl Follower {
     pub(super) fn step(&mut self, phase: Course, target_ms: i64, reads: &Reads, idle: bool, now_ms: i64) -> Step {
         if let Some(since_ms) = self.opened_ms {
             // A Pause before the first Play only turns the start into a paused one, which on the set
-            // never primes its lanes and never shows a frame: the player starts as it was opened.
-            if !reads.first_frame_shown && now_ms - since_ms < FRAME_WAIT_MS {
+            // never primes its lanes and never shows a frame: the player starts as it was opened. A
+            // player that never says it showed a frame (the URI engine) is let go once it is past
+            // loading, a slow open never.
+            if !reads.first_frame_shown && (reads.buffering || now_ms - since_ms < FRAME_WAIT_MS) {
                 return Step::Hold;
             }
             self.opened_ms = None;
@@ -97,7 +101,8 @@ impl Follower {
         }
         self.landing(reads);
         match phase {
-            Course::Idle => self.paused_here(reads),
+            Course::Idle if reads.paused => Step::Hold,
+            Course::Idle => Step::Move(PlayerAction::Pause),
             Course::Waiting | Course::Paused => self.placed(target_ms, reads),
             Course::Playing => self.playing(target_ms, reads, now_ms),
         }
@@ -112,13 +117,12 @@ impl Follower {
     pub(super) fn ran(&mut self, now_ms: i64, action: PlayerAction, taken: bool) {
         if !taken {
             self.backoff_until_ms = now_ms + BACKOFF_MS;
+            self.started_off_ms = None;
             return;
         }
         self.moved_ms = now_ms;
-        match action {
-            PlayerAction::Seek { position_ms } => self.seeking = Some(position_ms),
-            PlayerAction::Play => self.started_ms = Some(now_ms),
-            PlayerAction::Pause | PlayerAction::SetRate { .. } => {}
+        if let PlayerAction::Seek { position_ms } = action {
+            self.seeking = Some(position_ms);
         }
     }
 
@@ -133,13 +137,13 @@ impl Follower {
         }
     }
 
-    fn paused_here(&mut self, reads: &Reads) -> Step {
-        if reads.paused { Step::Hold } else { Step::Move(PlayerAction::Pause) }
-    }
-
     /// The group waits or is paused: the player paused at its moment, or ahead of it.
     fn placed(&mut self, target_ms: i64, reads: &Reads) -> Step {
-        self.started_ms = None;
+        self.started_off_ms = None;
+        if self.waiting_at.replace(target_ms) != Some(target_ms) {
+            // A new wait: a seek, a pause or a stall somewhere else.
+            self.seeks = 0;
+        }
         if !reads.paused {
             return Step::Move(PlayerAction::Pause);
         }
@@ -152,12 +156,12 @@ impl Follower {
             return Step::InPlace;
         }
         self.seeks += 1;
-        Step::Move(PlayerAction::Seek { position_ms: target_ms + self.lands_short_ms })
+        Step::Move(PlayerAction::Seek { position_ms: target_ms + self.lands_short_ms.max(reads.seek_accuracy_ms) })
     }
 
     /// The group plays: start when it reaches the player's frame, and correct only real drift.
     fn playing(&mut self, target_ms: i64, reads: &Reads, now_ms: i64) -> Step {
-        self.seeks = 0;
+        self.waiting_at = None;
         let off_ms = reads.position_ms - target_ms;
         if off_ms > AHEAD_ALLOWED_MS {
             // Further ahead than a wait on its frame: put in place while the group waits.
@@ -165,14 +169,19 @@ impl Follower {
         }
         if reads.paused {
             // Ahead, the group reaches this frame later; the play goes early by the player's start.
-            return if off_ms > self.start_lag_ms { Step::Hold } else { Step::Move(PlayerAction::Play) };
+            if off_ms > self.start_lag_ms {
+                return Step::Hold;
+            }
+            self.started_off_ms = Some(off_ms);
+            return Step::Move(PlayerAction::Play);
         }
         if reads.buffering || now_ms - self.moved_ms < SETTLE_MS {
             return Step::Hold;
         }
-        if self.started_ms.take().is_some() {
-            // The first settled read after a play: how late the picture moved is the next start's lead.
-            self.start_lag_ms = (self.start_lag_ms - off_ms).clamp(0, WIDEST_GAP_MS);
+        if let Some(at_play_ms) = self.started_off_ms.take() {
+            // The first settled read after a play: what the player lost on the group since is how
+            // late its picture moved, the next start's lead.
+            self.start_lag_ms = (at_play_ms - off_ms).clamp(0, WIDEST_GAP_MS);
         }
         if off_ms > DRIFT_MS {
             Step::Move(PlayerAction::Pause)
