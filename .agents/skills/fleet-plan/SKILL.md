@@ -330,6 +330,10 @@ cannot be reached once they are running — a hazard you meant to mention is a h
    `git status --short`.
 6. You cannot be reached mid-run. If this prompt is wrong or blocked, stop and report it; do not
    improvise around it.
+7. PARALLEL HYGIENE. Kill only processes you started by PID (or `TaskStop`); never `pkill -f` or
+   `killall` on a shared tool name (`pgrep -f` can also self-match its waiter shell). Write PR
+   bodies and logs under a lane-specific subdirectory (never shared filenames), check the PR number
+   before `gh pr edit`, and redirect long builds/gates to a log to poll progress by artifact.
 ```
 
 ## If two lanes collide anyway

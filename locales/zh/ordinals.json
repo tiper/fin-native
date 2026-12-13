@@ -1,0 +1,13 @@
+{
+  "ordinal.first": "第一位",
+  "ordinal.second": "第二位",
+  "ordinal.third": "第三位",
+  "ordinal.fourth": "第四位",
+  "ordinal.fifth": "第五位",
+  "ordinal.sixth": "第六位",
+  "ordinal.seventh": "第七位",
+  "ordinal.eighth": "第八位",
+  "ordinal.ninth": "第九位",
+  "ordinal.tenth": "第十位",
+  "ordinal.other": "第 {n} 位"
+}

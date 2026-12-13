@@ -1,5 +1,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
+pub mod finnative;
+
 pub const CLOCK_SLACK_MS: i64 = 250;
 pub const LINE_MS: i64 = 4000;
 pub const CODE_LETTERS: &str = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -206,6 +208,7 @@ pub struct PartyView {
     pub line: Option<RoomLine>,
     pub attached: bool,
     pub gone: bool,
+    pub rooms: finnative::Rooms,
 }
 
 pub fn speed_text(permille: i64) -> String {

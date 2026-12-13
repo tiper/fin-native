@@ -271,14 +271,18 @@ fn settings_replies_are_typed_and_refusals_do_not_look_like_success() {
     assert!(normalize("POSIX").is_none());
 }
 #[test]
-fn all_catalog_glyphs_exist_in_both_shipped_text_faces() {
+fn all_catalog_glyphs_exist_in_the_shipped_text_faces() {
+    // The corpus is drawn through the renderer's fallback chain, not one face: Chinese needs
+    // `appfont-cjk.ttf`, everything else in the shipped catalogs is in Inter. Asserting only the
+    // base face would pass the Latin/Cyrillic half and fail on the first Han character.
+    let cjk = plx_base::fontcov::shipped("appfont-cjk.ttf").as_ref().unwrap();
     for name in ["appfont.ttf", "appfont-bold.ttf"] {
         let cov = plx_base::fontcov::shipped(name).as_ref().unwrap();
         for s in msg::CORPUS.iter().copied().chain(["ІіЎўЁё’"]) {
             for ch in s.chars().filter(|c| !c.is_control()) {
                 assert!(
-                    cov.contains(ch as u32),
-                    "{name}: missing {ch:?} U+{:04X}",
+                    cov.contains(ch as u32) || cjk.contains(ch as u32),
+                    "{name}: no shipped text face has {ch:?} U+{:04X}",
                     ch as u32
                 );
             }
@@ -492,6 +496,31 @@ fn croatian_month_captions_use_the_cldr_date_patterns() {
 }
 
 #[test]
+fn chinese_resolves_simplified_tags_and_keeps_traditional_ones_on_english() {
+    for tag in ["zh", "zh-CN", "zh_CN.UTF-8", "zh-Hans", "zh-Hans-CN", "zh-SG"] {
+        let cx = LocaleContext::resolve(Preference::System, Some(tag), None, None, None);
+        assert_eq!(cx.language(), Language::Zh, "{tag}");
+    }
+    // The catalogs are Simplified Chinese. A Traditional-script television (or a region where that
+    // is the written form) keeps English rather than being shown Simplified text.
+    for tag in ["zh-TW", "zh-HK", "zh-MO", "zh-Hant", "zh-Hant-TW", "zh-Hant-HK"] {
+        assert_eq!(
+            LocaleContext::resolve(Preference::System, Some(tag), None, None, None).language(),
+            Language::En,
+            "{tag}"
+        );
+    }
+    let zh = LocaleContext::resolve(Preference::Zh, None, None, None, None);
+    assert_eq!(zh.format_locale(), "zh-CN");
+    assert_eq!(zh.number(12345), "12,345");
+    assert_eq!(zh.month_day(3, 12, MonthWidth::Medium).as_deref(), Some("3月12日"));
+    assert_eq!(zh.month_day(3, 12, MonthWidth::Long).as_deref(), Some("3月12日"));
+    assert_eq!(zh.month_year(2024, 10).as_deref(), Some("2024年10月"));
+    assert_eq!(zh.month_short(1).as_deref(), Some("1月"));
+    assert_eq!(zh.month_short(12).as_deref(), Some("12月"));
+}
+
+#[test]
 fn pseudo_locale_month_day_captions_follow_english() {
     let pseudo = LocaleContext::pseudo_for_test();
     assert_eq!(pseudo.month_day(3, 12, MonthWidth::Medium).as_deref(), Some("12 Mar"));
@@ -613,9 +642,15 @@ fn every_shipped_language_has_its_own_icu_data_not_root() {
                 ("plurals", answered_by::<icu_plurals::provider::PluralsCardinalV1>(&icu_plurals::provider::Baked, &locale)),
             ] {
                 if let Some(got) = got {
+                    // CLDR stores nothing Chinese-specific in either table: its decimal separators
+                    // are root's, and its only cardinal plural category is `other`, which is root's
+                    // rule. `und` is therefore the correct answer for zh in BOTH, not a missing-locale
+                    // fallback; the Chinese-specific data this crate owns (month names, the catalog's
+                    // plural forms) is covered by the month and catalog tests.
+                    let expected = if lang == Language::Zh { "und" } else { lang.tag() };
                     assert_eq!(
                         got.language.as_str(),
-                        lang.tag(),
+                        expected,
                         "{tag}: {what} data was answered by {got}, not the language's own"
                     );
                 }
@@ -858,9 +893,13 @@ fn month_year_is_the_ymmm_skeleton_in_every_shipped_language_and_never_numeric()
         for month in 1..=12 {
             let text = cx.month_year(2024, month).expect("a real month");
             // The year is the only number in it: the month is a name, in the language's own letters.
+            // Chinese is the exception the CLDR skeleton itself makes: its month names ARE numbers
+            // ("10月"), so only the year is checked there.
             assert!(text.contains("2024"), "{tag} {month}: {text}");
             let name = text.replacen("2024", "", 1);
-            assert!(!name.chars().any(|c| c.is_ascii_digit() || c == '/'), "{tag} {month}: {text}");
+            if cx.language() != Language::Zh {
+                assert!(!name.chars().any(|c| c.is_ascii_digit() || c == '/'), "{tag} {month}: {text}");
+            }
             assert!(name.chars().any(char::is_alphabetic), "{tag} {month}: {text}");
             assert!(!seen.contains(&text), "{tag} {month}: {text} repeats a month");
             seen.push(text);
@@ -877,7 +916,10 @@ fn month_short_is_the_month_year_names_month_in_every_shipped_language() {
         let mut seen: Vec<String> = Vec::new();
         for month in 1..=12 {
             let name = cx.month_short(month).expect("a real month");
-            assert!(!name.is_empty() && name.chars().all(|c| !c.is_ascii_digit() && c != '/'), "{tag} {month}: {name:?}");
+            // Chinese's month names carry the month number itself ("10月").
+            if cx.language() != Language::Zh {
+                assert!(!name.is_empty() && name.chars().all(|c| !c.is_ascii_digit() && c != '/'), "{tag} {month}: {name:?}");
+            }
             // The one selection: the month `month_year` writes before the year is this name.
             let year_text = cx.month_year(2024, month).expect("a real month");
             assert!(year_text.contains(&name), "{tag} {month}: {name:?} is not the month of {year_text:?}");

@@ -18,6 +18,8 @@ pub(super) static PRIVACY: std::sync::LazyLock<String> = std::sync::LazyLock::ne
     plx_os::i18n::msg::settings_legal_privacy_fin_responsible_body(),
     plx_os::i18n::msg::settings_legal_privacy_fin_jellyfin(),
     plx_os::i18n::msg::settings_legal_privacy_fin_jellyfin_body(),
+    plx_os::i18n::msg::settings_legal_privacy_watch_party(),
+    plx_os::i18n::msg::settings_legal_privacy_fin_watch_party_body(),
     plx_os::i18n::msg::settings_legal_privacy_local(),
     plx_os::i18n::msg::settings_legal_privacy_fin_local_body(),
     plx_os::i18n::msg::settings_legal_privacy_fin_reports(),
@@ -59,7 +61,7 @@ mod tests {
     #[cfg(feature = "finnative")]
     fn the_finnative_policy_describes_a_jellyfin_client_that_reports_nothing() {
         let p = Page::Privacy.body();
-        for claim in ["Jellyfin server", "never your password", "sends no crash reports", "recent searches", "RETENTION", "UNINSTALLING", "github.com/tiper"] {
+        for claim in ["Jellyfin server", "SyncPlay", "never your password", "sends no crash reports", "recent searches", "RETENTION", "UNINSTALLING", "github.com/tiper"] {
             assert!(p.contains(claim), "the policy never mentions {claim:?}");
         }
         for stale in ["Plex", "Sentry", "PostHog", "Analytics ID", "Crash report ID", "PIN", "@"] {

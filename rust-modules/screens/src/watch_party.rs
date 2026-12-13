@@ -27,6 +27,8 @@ use super::family::{form_focus, form_right_target, InnerHost, SettingsPage, ALER
 use super::registry::{word, AppFx, ALERT, BAND};
 
 pub(crate) mod facts;
+#[cfg(feature = "finnative")]
+pub(crate) mod finnative;
 pub(crate) mod room;
 
 const NOTICE_ANSWERS: AlertAnswers = AlertAnswers::new(ALERT_GROUP, ALERT, ALERT + 1, "not_now", "continue");

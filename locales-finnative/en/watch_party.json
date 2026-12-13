@@ -1,9 +1,119 @@
 {
+  "watch_party.title": {
+    "value": "SyncPlay",
+    "description": "Title of the SyncPlay page, opened from the account menu, in FinNative: people signed in to the same Jellyfin server watch the same title together. SyncPlay is the Jellyfin feature's name; keep it unchanged."
+  },
   "watch_party.gone_body": {
     "value": "Room {code} ended while FinNative was in the background.",
     "description": "Body of that question. {code} is the room code, like K7M-Q2X.",
     "args": {
       "code": "str"
     }
+  },
+  "watch_party.copy": {
+    "value": "Start a group for what you watch next. Anyone signed in to your Jellyfin server can join it.",
+    "description": "The Watch Party page's sentence under its title, outside a group, in FinNative: groups are the Jellyfin server's (SyncPlay). Keep Jellyfin unchanged."
+  },
+  "watch_party.fact_relay": {
+    "value": "Server",
+    "description": "A label on the Watch Party page outside a group, drawn in capitals, in FinNative: what groups run on. Its value is Jellyfin SyncPlay."
+  },
+  "watch_party.role_guest": {
+    "value": "Member",
+    "description": "The value of the Role label in FinNative, where a group has no host: the viewer is one of its members."
+  },
+  "watch_party.join_copy": {
+    "value": "Pick a group on your Jellyfin server to watch along with the people in it.",
+    "description": "The sentence under the Join group page's title in FinNative, which lists the groups on the Jellyfin server instead of asking for a code. Keep Jellyfin unchanged."
+  },
+  "watch_party.refused_not_found": {
+    "value": "That group is gone from the server. It may have ended.",
+    "description": "Shown in FinNative when the group chosen is no longer on the Jellyfin server."
+  },
+  "watch_party.refused_unreachable": {
+    "value": "The server can't be reached. Check the connection, then try again.",
+    "description": "Shown in FinNative when the Jellyfin server could not be reached to create or join a group."
+  },
+  "watch_party.room_copy_guest": {
+    "value": "Everyone in the group chooses what it watches and controls playback.",
+    "description": "The Watch Party page's sentence in a group, in FinNative: a Jellyfin SyncPlay group has no host; everyone chooses and controls."
+  },
+  "watch_party.jf.rooms_loading": {
+    "value": "Looking for groups…",
+    "description": "A disabled row on the Join group page while the Jellyfin server's groups are being read."
+  },
+  "watch_party.jf.rooms_failed": {
+    "value": "Groups couldn't be read",
+    "description": "A disabled row on the Join group page when the Jellyfin server did not answer with its groups."
+  },
+  "watch_party.jf.rooms_empty": {
+    "value": "No groups on the server yet",
+    "description": "A disabled row on the Join group page when the Jellyfin server has no groups."
+  },
+  "watch_party.relay_public": {
+    "value": "Jellyfin SyncPlay",
+    "description": "The value of the Server label in FinNative: groups run on the Jellyfin server's SyncPlay. Jellyfin SyncPlay is a name; keep it unchanged."
+  },
+  "watch_party.code_section": {
+    "value": "Group",
+    "description": "The label over a group's name on the Watch Party page, drawn in capitals, in FinNative: the group's name stands where a code would. The same word as watch_party.room_section."
+  },
+  "watch_party.here_nothing_guest": {
+    "value": "Play a title and the group watches it with you.",
+    "description": "The Now playing row in a group that plays nothing yet, in FinNative, where anyone in the group starts a title: the same sentence as watch_party.here_nothing_host."
+  },
+  "watch_party.room_section": {
+    "value": "Group",
+    "description": "Heading of the Watch Party page's rows (Create room, Join room, Leave room). In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
+  },
+  "watch_party.create": {
+    "value": "Create group",
+    "description": "A row on the Watch Party page: start a new room and get its code. In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
+  },
+  "watch_party.join": {
+    "value": "Join group",
+    "description": "A row on the Watch Party page: enter a room's code to join it. In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
+  },
+  "watch_party.leave": {
+    "value": "Leave group",
+    "description": "A row on the Watch Party page while in a room: leave it; the room goes on for the others. In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
+  },
+  "watch_party.connecting": {
+    "value": "Connecting to the group…",
+    "description": "The Watch Party page's sentence while a room is being created or joined. In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
+  },
+  "watch_party.refused_create": {
+    "value": "The group couldn't be created. Try again.",
+    "description": "The Watch Party page's sentence after Create room failed for another reason. In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
+  },
+  "watch_party.join_title": {
+    "value": "Join group",
+    "description": "Title of the page where a room's code is typed. In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
+  },
+  "watch_party.refused_join": {
+    "value": "The group couldn't be joined. Try again.",
+    "description": "Under the code boxes when joining failed for another reason. In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
+  },
+  "watch_party.here_watching": {
+    "value": "Playing here, with the group",
+    "description": "A part of the second line of the Now playing card on the Watch Party page, between the title's year and the room's position: the viewer's copy is playing in step. No final full stop. In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
+  },
+  "watch_party.leave_sentence": {
+    "value": "You leave the group. It goes on for the others.",
+    "description": "The page's sentence while focus is on Leave room. In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
+  },
+  "watch_party.watch_sentence": {
+    "value": "Opens your copy where the group is.",
+    "description": "The page's sentence while focus is on Watch with the room. In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
+  },
+  "watch_party.people": {
+    "value": {
+      "one": "{count} in group",
+      "other": "{count} in group"
+    },
+    "args": {
+      "count": "i64"
+    },
+    "description": "The value of the Watch Party row in the account menu and the player's … menu while in a room: how many people are in it, the viewer included. In FinNative: a Jellyfin SyncPlay group, so say group, as Jellyfin does."
   }
 }

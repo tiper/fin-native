@@ -32,6 +32,13 @@ jobs:
       - id: ndk
         if: inputs.arch == 'armv7'
         uses: ./.github/actions/webos-ndk
+      - name: Cache the bundled libass stack
+        # Same content-stamped static stack cache and key as ci.yml's cross-build job.
+        if: inputs.arch == 'armv7'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/libass-prefix
+          key: arm-libass-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-libass.sh', 'ci/build-libass.py', 'ci/dependencies.json', 'ci/deps.py', 'ci/arm-cc.py', 'ci/check-link-evidence.py', 'ci/stage-link-evidence.py', 'ci/patches/libass-0001-grow-font-faces.patch', '.github/actions/webos-ndk/action.yml', 'src/ass.c', 'src/ass_text.c', 'src/ass_fonts.c', 'src/ass_internal.h', 'src/ass_composite.h', 'include/ass.h') }}
       - name: Install the emulator link dependencies
         # cmake and pkg-config build the subtitle renderer's static font stack (ci/build-libass.py); the ARM runner image has both,
         # as the webOS package job (build-package.yml) relies on for the same recipe.

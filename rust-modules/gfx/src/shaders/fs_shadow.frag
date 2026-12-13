@@ -46,10 +46,11 @@ void main(){
     // (`gfx::shadow_band_tests` grades the exactness).
     if (all(lessThan(abs(pq), hsz + vec2(CUT_AA)))) {
       cover = smoothstep(-CUT_AA, CUT_AA, sdBox(pq, hsz, min(u_cut, min(hsz.x, hsz.y))));
-      if (cover <= 0.0) discard;
+      if (cover <= 0.0) { gl_FragColor = vec4(0.0); return; }
     }
   } else if (all(lessThan(abs(pq), hsz - vec2(u_radius + 1.0)))) {
-    discard;
+    gl_FragColor = vec4(0.0);
+    return;
   }
   float d = sdBox(p, hsz, min(u_radius, min(hsz.x, hsz.y)));
   float a = (1.0 - smoothstep(-u_blur, u_blur, d)) * u_col.a * cover;

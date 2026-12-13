@@ -623,6 +623,7 @@ mod livetv;
 mod playback;
 mod playlists;
 mod signin;
+mod syncplay;
 mod theme;
 
 #[cfg(test)]

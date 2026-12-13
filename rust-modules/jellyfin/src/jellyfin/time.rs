@@ -30,6 +30,12 @@ pub fn iso_date(stamp: &str) -> String {
 /// An ISO-8601 UTC stamp (`YYYY-MM-DDTHH:MM:SS[.fffffff]Z`) into unix seconds, or 0 when it can't
 /// be read. Jellyfin always sends UTC with a `Z`; an explicit offset is honoured as well.
 pub fn iso_to_unix(stamp: &str) -> i64 {
+    iso_to_unix_ms(stamp).map_or(0, |ms| ms.div_euclid(1000))
+}
+
+/// [`iso_to_unix`] to the millisecond (SyncPlay's command times), or `None` when it can't be read.
+/// Fractional digits past the third are cut.
+pub fn iso_to_unix_ms(stamp: &str) -> Option<i64> {
     fn num(s: &str) -> Option<i64> {
         if s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()) {
             return None;
@@ -49,8 +55,11 @@ pub fn iso_to_unix(stamp: &str) -> i64 {
         if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || s > 60 {
             return None;
         }
-        // The zone: `Z`, nothing, or `+HH:MM` / `-HH:MM`, after any fractional seconds.
-        let rest = stamp.get(19..)?.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+        // Any fractional seconds, then the zone: `Z`, nothing, or `+HH:MM` / `-HH:MM`.
+        let after = stamp.get(19..)?;
+        let digits = after.strip_prefix('.').map_or("", |f| &f[..f.bytes().take_while(u8::is_ascii_digit).count()]);
+        let ms = digits.bytes().chain(std::iter::repeat(b'0')).take(3).fold(0, |ms, c| ms * 10 + i64::from(c - b'0'));
+        let rest = after.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
         let offset = match rest.as_bytes().first() {
             None | Some(b'Z') | Some(b'z') => 0,
             Some(&sign @ (b'+' | b'-')) if rest.len() >= 6 => {
@@ -59,9 +68,9 @@ pub fn iso_to_unix(stamp: &str) -> i64 {
             }
             _ => return None,
         };
-        Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s - offset)
+        Some((days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s - offset) * 1000 + ms)
     };
-    parse().unwrap_or(0)
+    parse()
 }
 
 /// Unix seconds into the ISO-8601 UTC stamp Jellyfin's date filters take (`YYYY-MM-DDTHH:MM:SSZ`).
@@ -69,6 +78,12 @@ pub fn unix_to_iso(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     let (y, m, d) = civil_from_days(days);
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem / 60 % 60, rem % 60)
+}
+
+/// Unix milliseconds into the ISO-8601 UTC stamp SyncPlay's reports carry (`YYYY-MM-DDTHH:MM:SS.fffZ`).
+pub fn unix_ms_to_iso(ms: i64) -> String {
+    let whole = unix_to_iso(ms.div_euclid(1000));
+    format!("{}.{:03}Z", whole.trim_end_matches('Z'), ms.rem_euclid(1000))
 }
 
 /// The proleptic Gregorian date `days` after 1970-01-01, the inverse of [`days_from_civil`].
@@ -107,6 +122,18 @@ mod tests {
         }
         assert_eq!(unix_to_iso(1_764_151_200), "2025-11-26T10:00:00Z");
         assert_eq!(unix_to_iso(951_782_400), "2000-02-29T00:00:00Z");
+    }
+
+    #[test]
+    fn milliseconds_round_trip_through_an_iso_stamp() {
+        for ms in [0, 1_791_929_672_123, 951_782_400_005, -1] {
+            assert_eq!(iso_to_unix_ms(&unix_ms_to_iso(ms)), Some(ms), "{ms}");
+        }
+        assert_eq!(unix_ms_to_iso(1_764_151_200_045), "2025-11-26T10:00:00.045Z");
+        assert_eq!(iso_to_unix_ms("2026-10-13T22:14:32.1234567Z"), Some(1_791_929_672_123));
+        assert_eq!(iso_to_unix_ms("2026-10-13T22:14:32.5Z"), Some(1_791_929_672_500));
+        assert_eq!(iso_to_unix_ms("2026-10-13T22:14:32Z"), Some(1_791_929_672_000));
+        assert_eq!(iso_to_unix_ms("not a date"), None);
     }
 
     #[test]

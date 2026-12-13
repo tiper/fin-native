@@ -660,6 +660,15 @@ pub fn capabilities() -> String {
     "/Sessions/Capabilities/Full".into()
 }
 
+/// Watching together (SyncPlay, [`super::syncplay`]): `GET` `List`, and a `POST` for every other
+/// `action`, with the body its request builds (`syncplay::Request::body`).
+pub fn syncplay(action: &str) -> String {
+    format!("/SyncPlay/{action}")
+}
+
+/// `GET`: the server's clock, for SyncPlay's time sync.
+pub const UTC_TIME: &str = "/GetUtcTime";
+
 /// `POST`: playback started.
 pub fn playing() -> String {
     "/Sessions/Playing".into()

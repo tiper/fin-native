@@ -1,0 +1,17 @@
+{
+  "settings.playback.instant_dpad_seeking": "即时方向键跳转",
+  "settings.playback.instant_dpad_seeking.copy": "控制栏隐藏时，左右键按跳转间隔向前或向后跳转。控制栏显示时，OK 键确认。关闭后保持先唤起控制栏的导航方式。",
+  "settings.playback.instant_dpad_seeking.off": "关",
+  "settings.playback.instant_dpad_seeking.on": "开",
+  "settings.playback.dolby_vision": "Dolby Vision",
+  "settings.playback.dolby_vision.copy": "自动会在电视支持时使用 Dolby Vision。关闭则改为播放 HDR10 层。没有 HDR10 层的文件会由你的 Plex 服务器转码，可能无法播放。",
+  "settings.playback.dolby_vision.off": "关",
+  "settings.playback.uri_engine": "播放引擎",
+  "settings.playback.uri_engine.copy": "实验性：由电视自行串流文件。控制方式保持不变。若失败，视频将以标准模式重新开始。部分视频始终使用标准模式。",
+  "settings.playback.uri_engine.off": "标准",
+  "settings.playback.uri_engine.on": "实验性",
+  "settings.playback.remote_control": "远程控制",
+  "settings.playback.remote_control.copy": "允许你网络中或账户下的 Plex 应用发现此电视并控制播放。关闭后会禁用发现和远程命令。",
+  "settings.playback.remote_control.on": "开",
+  "settings.playback.remote_control.off": "关"
+}

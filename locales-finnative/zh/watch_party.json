@@ -1,0 +1,6 @@
+{
+  "watch_party.gone_body": "FinNative 在后台运行期间，房间 {code} 已关闭。",
+  "watch_party.jf.rooms_loading": "正在查找组…",
+  "watch_party.jf.rooms_failed": "无法读取组",
+  "watch_party.jf.rooms_empty": "服务器上还没有组"
+}
