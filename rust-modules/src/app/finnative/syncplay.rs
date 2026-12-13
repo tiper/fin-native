@@ -26,6 +26,7 @@
 //! through `io::Io`, and makes the player move a frame returns.
 
 mod io;
+mod follower;
 mod machine;
 
 use super::super::watch_party::{Launch, Monotonic, Press, Seat};

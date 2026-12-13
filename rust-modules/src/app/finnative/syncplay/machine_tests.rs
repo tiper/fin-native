@@ -1,4 +1,5 @@
 use super::*;
+use super::super::follower::FRAME_WAIT_MS;
 use crate::app::watch_party_player::{PlayerPort, PlayingFile};
 use plx_appkit::watch_party::RoomMedia;
 use plx_jellyfin::jellyfin::syncplay::Queue;
@@ -557,7 +558,7 @@ fn a_seek_that_lands_a_key_frame_gap_short_is_not_chased() {
         rig.frame(now_ms);
     }
     let seeks = rig.player.ran.iter().filter(|a| matches!(a, PlayerAction::Seek { .. })).count();
-    assert_eq!(seeks, 1, "paused, one seek to the mark: {:?}", rig.player.ran);
+    assert_eq!(seeks, 2, "paused, a seek to the mark and one past it by how short it landed: {:?}", rig.player.ran);
     assert!(rig.sent().iter().any(|r| matches!(r, Request::Ready(_))), "and ready where it landed");
     rig.command(20_000, Order::Unpause, 20_000, 60_000);
     for now_ms in (20_100..=40_000).step_by(100) {
@@ -591,23 +592,19 @@ fn a_player_that_never_says_it_showed_a_frame_holds_the_group_only_a_while() {
 }
 
 #[test]
-fn a_seek_cut_short_by_a_new_title_measures_nothing() {
-    let mut rig = in_group(1000, FakePlayer { item: Some(ITEM), position_ms: 5000, paused: true, ..FakePlayer::default() });
-    rig.queue(1000, ITEM, "e1", 1_800_000);
-    rig.frame(1100);
-    rig.frame(1200);
-    assert!(rig.player.ran.contains(&PlayerAction::Seek { position_ms: 1_800_000 }));
-    rig.queue(1300, "bbbb2222", "e2", 0);
-    rig.player.item = Some("bbbb2222");
-    rig.player.position_ms = 0;
-    rig.frame(1400);
-    rig.frame(1500);
-    rig.player.position_ms = 3000;
-    rig.player.ran.clear();
-    for now_ms in (1600..=4000).step_by(100) {
+fn how_short_one_titles_seeks_land_is_not_carried_to_the_next() {
+    let mut rig = in_group(1000, FakePlayer { item: Some(ITEM), position_ms: 5000, paused: true, lands_short_ms: 4000, ..FakePlayer::default() });
+    rig.queue(1000, ITEM, "e1", 60_000);
+    for now_ms in (1100..=2000).step_by(100) {
         rig.frame(now_ms);
     }
-    assert!(rig.player.ran.contains(&PlayerAction::Seek { position_ms: 0 }), "3 s off the new title's start is corrected: {:?}", rig.player.ran);
+    assert!(rig.player.ran.contains(&PlayerAction::Seek { position_ms: 64_000 }), "{:?}", rig.player.ran);
+    rig.queue(2100, "bbbb2222", "e2", 10_000);
+    rig.player = FakePlayer { item: Some("bbbb2222"), paused: true, ..FakePlayer::default() };
+    for now_ms in (2200..=3000).step_by(100) {
+        rig.frame(now_ms);
+    }
+    assert_eq!(rig.player.ran.first(), Some(&PlayerAction::Seek { position_ms: 10_000 }), "{:?}", rig.player.ran);
 }
 
 #[test]
@@ -618,4 +615,26 @@ fn who_is_in_the_group_is_read_from_the_server_when_someone_joins_or_leaves() {
     let id = *id;
     rig.answer(1200, id, Answer::Groups(Some(vec![group()])));
     assert_eq!(rig.view(1200).people.len(), 2, "Ana on a second television is still one person");
+}
+
+#[test]
+fn a_title_opened_into_a_playing_group_makes_the_group_wait_then_is_ready_where_it_waits() {
+    let mut rig = in_group(1000, FakePlayer { item: None, ..FakePlayer::default() });
+    rig.queue(1000, ITEM, "e1", 60_000);
+    rig.command(1000, Order::Unpause, 1000, 60_000);
+    rig.frame(1100);
+    rig.sent.clear();
+    rig.player = FakePlayer { item: Some(ITEM), position_ms: 62_000, no_frame: true, ..FakePlayer::default() };
+    rig.frame(3000);
+    let Some(Request::Buffering(report)) = rig.sent().into_iter().find(|r| matches!(r, Request::Buffering(_))) else {
+        panic!("the group waits for the player that opened")
+    };
+    assert_eq!(report.position_ms, 62_000, "where the group is now");
+    rig.player.no_frame = false;
+    for now_ms in (3100..=4000).step_by(100) {
+        rig.frame(now_ms);
+    }
+    assert_eq!(rig.player.ran, [PlayerAction::Pause], "held where the group waits");
+    let Some(Request::Ready(ready)) = rig.sent().into_iter().find(|r| matches!(r, Request::Ready(_))) else { panic!("no Ready") };
+    assert_eq!((ready.position_ms, ready.playing), (62_000, false));
 }

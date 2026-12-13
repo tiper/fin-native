@@ -2,6 +2,7 @@
 //! item lookup comes out as a [`GroupFx`] the driver (`super::SyncPlay`) runs, and a frame returns
 //! the player's move. It performs no IO and reads no clock: every input carries its moment.
 
+use super::follower::{Follower, Step};
 use super::io::Described;
 use crate::app::watch_party::{Launch, Press, Seat};
 use crate::app::watch_party_player::Observed;
@@ -13,7 +14,6 @@ use plx_appkit::watch_party::{
 use plx_jellyfin::jellyfin::syncplay::{Answer, Command, Entry, Group, Heard, Order, Queue, Report, Request, Update};
 use plx_owp::clock::{ClockEvent, ClockSync, PongOutcome};
 use plx_owp::party::{HostError, PlayerAction, Reads};
-use plx_owp::reconcile::{self, Action, StepInput};
 use plx_owp::timeline::{Phase as Course, Position, Timeline};
 
 /// How long a create or join waits for the server to say this client is in the group.
@@ -27,12 +27,6 @@ const SYNC_EVERY_MS: i64 = 30_000;
 pub(crate) const LAUNCH_MS: i64 = 30_000;
 /// A stall of the player's own this long while the group plays makes the group wait.
 pub(crate) const STALL_MS: i64 = 1000;
-/// The furthest before its mark a seek is taken to land: a key frame gap, never a stream's whole
-/// stretch without one.
-const WIDEST_KEY_FRAME_GAP_MS: i64 = 10_000;
-/// How long a player that opened for the group is left to start on its own before its first frame:
-/// a backend that never says it showed one (the URI engine) must not hold the group for ever.
-const FRAME_WAIT_MS: i64 = 10_000;
 
 const IDLE: Timeline = Timeline { phase: Course::Idle, position_ms: 0, at_ms: 0, rate: 1.0 };
 
@@ -114,21 +108,12 @@ struct InGroup {
     /// The item the player showed at the last frame; `None` before the first frame in the group.
     shown: Option<Option<String>>,
     attached: bool,
-    /// Since when the attached player has been left to start on its own, until its first frame.
-    framing: Option<i64>,
-    /// The player's position at the last frame, which a seek's landing must move off.
-    seen_ms: i64,
+    /// How the attached player follows the timeline.
+    follower: Follower,
     /// The player was in the group when the app went to the background.
     rejoin: bool,
     tracker: CommandTracker,
     commands: u64,
-    seeked_ms: Option<i64>,
-    /// The seek in flight, to measure where it lands: its mark, and the position it left.
-    seeking: Option<(i64, i64)>,
-    /// How far before its mark a seek has landed in the attached player: it starts at the key frame before
-    /// it, so a gap that size is where a seek can take it, not a drift to correct (chasing it
-    /// seeks again and again, each seek throwing away what was buffered).
-    lands_short_ms: i64,
     wait: Wait,
     ignoring: Option<bool>,
     launching: Launching,
@@ -367,14 +352,11 @@ impl Machine {
     /// How a move [`Self::frame`] returned went.
     pub(crate) fn ran(&mut self, now_ms: i64, action: PlayerAction, result: Result<Option<Expect>, HostError>) {
         let Some(room) = self.room_mut() else { return };
+        room.follower.ran(now_ms, action, result.is_ok());
         match result {
             Ok(Some(expect)) => {
                 room.commands += 1;
                 room.tracker.step(TrackerEvent::Started { cmd: room.commands, expect, now_ms }, &mut Vec::new());
-                if let PlayerAction::Seek { position_ms } = action {
-                    room.seeked_ms = Some(now_ms);
-                    room.seeking = Some((position_ms, room.seen_ms));
-                }
             }
             Ok(None) => {}
             Err(error) => plx_base::eventlog::log(&format!("syncplay: the player refused {action:?}: {error:?}")),
@@ -551,10 +533,13 @@ impl Machine {
         }
         // The same item queued again keeps what it is.
         let kept = room.playing.take().filter(|current| playing.as_ref().is_some_and(|entry| entry.item == current.entry.item));
+        if kept.is_none() && room.attached {
+            // Another title: the player follows it afresh once it shows it.
+            room.detach();
+        }
         room.timeline = Timeline { phase: Course::Waiting, position_ms: start_ms, at_ms: room.server_now(now_ms).unwrap_or(0), rate: 1.0 };
         room.wait = Wait::Owed;
         room.launching = Launching::Idle;
-        room.seeking = None;
         let Some(entry) = playing else { return };
         plx_base::eventlog::log(&format!("syncplay: the group plays {} from {start_ms} ms", entry.item));
         if room.shown.as_ref().and_then(Option::as_deref) != Some(entry.item.as_str()) {
@@ -600,11 +585,19 @@ impl Machine {
             (true, false) => {
                 plx_base::eventlog::log("syncplay: the player shows the group's title");
                 room.attached = true;
-                room.framing = Some(now_ms);
-                room.seeking = None;
-                room.lands_short_ms = 0;
+                room.follower = Follower::opened(now_ms);
                 room.wait = Wait::Owed;
                 room.launching = Launching::Idle;
+                if room.timeline.phase == Course::Playing {
+                    // Opened into a playing group: the group waits for it, as for any member that
+                    // loads, where the server pauses it now.
+                    if let (Some(server_now), Some(playing)) = (room.server_now(now_ms), &room.playing) {
+                        let position_ms = room.room_ms(server_now);
+                        room.timeline = Timeline { phase: Course::Waiting, position_ms, at_ms: server_now, rate: 1.0 };
+                        let report = Report { when_ms: server_now, position_ms, playing: false, entry: playing.entry.entry.clone() };
+                        out.send(Request::Buffering(report));
+                    }
+                }
             }
             (false, true) => room.detach(),
             (true, true) | (false, false) => {}
@@ -626,35 +619,21 @@ impl Machine {
         let server_now = room.server_now(now_ms)?;
         let reads = &observed.reads;
         let idle = room.tracker.running().is_none();
-        // A title just opened is its player's own until its first frame: a Pause before the first
-        // Play only turns the start into a paused one, which on the set never primes its lanes and
-        // never shows a frame. So the player starts as it was opened, and only then follows the
-        // group or says it is ready. Once: a seek or a stall later hides the frame for a while,
-        // and is the reconcile's.
-        if let Some(since_ms) = room.framing {
-            if !reads.first_frame_shown && now_ms - since_ms < FRAME_WAIT_MS {
-                return None;
-            }
-            room.framing = None;
-        }
-        let landed = |&(_, left): &(i64, i64)| idle && !reads.buffering && reads.position_ms != left;
-        if let Some((mark, _)) = room.seeking.take_if(|seek| landed(seek)) {
-            let short = (mark - reads.position_ms).clamp(0, WIDEST_KEY_FRAME_GAP_MS);
-            room.lands_short_ms = room.lands_short_ms.max(short);
-        }
-        room.seen_ms = reads.position_ms;
-        let actions = room.actions(reads, server_now, now_ms);
-        let action = actions.first().filter(|_| idle).and_then(|action| match *action {
-            Action::Play => Some(PlayerAction::Play),
-            Action::Pause => Some(PlayerAction::Pause),
-            Action::Seek { position_ms } => Some(PlayerAction::Seek { position_ms }),
-            Action::SetRate { .. } => None,
-        });
-        let in_place = idle && actions.is_empty() && !reads.buffering;
-        if let Some(report) = room.report(reads, server_now, now_ms, idle, in_place) {
+        // Before a start's moment the target is behind its position, so a player waits for it.
+        let timeline = room.timeline;
+        let target_ms = match timeline.phase {
+            Course::Playing => timeline.position_ms + (server_now - timeline.at_ms),
+            Course::Idle | Course::Paused | Course::Waiting => timeline.position_ms,
+        };
+        let target_ms = target_ms.min(reads.duration_ms.unwrap_or(i64::MAX));
+        let step = room.follower.step(room.timeline.phase, target_ms, reads, idle, now_ms);
+        if let Some(report) = room.report(step, reads, target_ms, server_now, now_ms, idle) {
             out.send(report);
         }
-        action
+        match step {
+            Step::Move(action) => Some(action),
+            Step::Hold | Step::InPlace | Step::Lost => None,
+        }
     }
 }
 
@@ -670,14 +649,10 @@ impl InGroup {
             playing: None,
             shown: None,
             attached: false,
-            framing: None,
-            seen_ms: 0,
+            follower: Follower::opened(now_ms),
             rejoin: false,
             tracker: CommandTracker::new(),
             commands: 0,
-            seeked_ms: None,
-            seeking: None,
-            lands_short_ms: 0,
             wait: Wait::Free,
             ignoring: None,
             launching: Launching::Idle,
@@ -714,7 +689,6 @@ impl InGroup {
     fn detach(&mut self) {
         plx_base::eventlog::log("syncplay: the player left the group's title");
         self.attached = false;
-        self.seeking = None;
         self.tracker.step(TrackerEvent::Detached, &mut Vec::new());
     }
 
@@ -744,47 +718,25 @@ impl InGroup {
         self.line = Some((RoomLine { serial, kind, by: None }, now_ms));
     }
 
-    /// The player's moves onto the timeline (upstream's reconciler; a stop leaves it paused where
-    /// it is).
-    fn actions(&self, reads: &Reads, server_now: i64, now_ms: i64) -> Vec<Action> {
-        if self.timeline.phase == Course::Idle {
-            return if reads.paused { Vec::new() } else { vec![Action::Pause] };
-        }
-        reconcile::step(&StepInput {
-            room: self.timeline,
-            duration_ms: reads.duration_ms.unwrap_or(i64::MAX),
-            relay_now_ms: server_now,
-            offset_ms: 0,
-            player: reconcile::Player {
-                position_ms: reads.position_ms,
-                paused: reads.paused,
-                buffering: reads.buffering,
-                duration_ms: reads.duration_ms,
-                can_set_rate: false,
-                applied_rate: 1.0,
-                seek_accuracy_ms: reads.seek_accuracy_ms.max(self.lands_short_ms),
-            },
-            nudging: false,
-            since_seek_ms: self.seeked_ms.map(|at| now_ms - at),
-        })
-        .actions()
-    }
-
     /// What the group hears of this player: `Ready` once it is in place after a wait, `Buffering`
-    /// after a stall of its own while the group plays.
-    fn report(&mut self, reads: &Reads, server_now: i64, now_ms: i64, idle: bool, in_place: bool) -> Option<Request> {
-        let entry = &self.playing.as_ref()?.entry.entry;
-        match self.wait {
-            Wait::Owed if in_place && self.timeline.phase != Course::Idle => {
-                // In place by the reconcile's measure, which allows for where a seek can land (a key
-                // frame before the mark): say the group's position, or the server, which allows half a
-                // second, would send the same seek again and again.
+    /// when it is lost behind the playing group, or after a stall of its own while the group plays.
+    fn report(&mut self, step: Step, reads: &Reads, target_ms: i64, server_now: i64, now_ms: i64, idle: bool) -> Option<Request> {
+        let entry = self.playing.as_ref()?.entry.entry.clone();
+        match (step, self.wait) {
+            // In place by the follower's measure, which allows for where a seek can land and for a
+            // player put ahead to wait: say the group's position, or the server, which allows half a
+            // second, would send the same seek again and again.
+            (Step::InPlace, Wait::Owed) if self.timeline.phase != Course::Idle => {
                 self.wait = Wait::Free;
-                Some(Request::Ready(Report { when_ms: server_now, position_ms: self.room_ms(server_now), playing: !reads.paused, entry: entry.clone() }))
+                Some(Request::Ready(Report { when_ms: server_now, position_ms: target_ms, playing: false, entry }))
             }
-            Wait::Owed => None,
-            Wait::Free | Wait::Stalled { .. } => {
-                if !(self.timeline.phase == Course::Playing && reads.buffering && idle) {
+            (Step::Lost, _) => {
+                plx_base::eventlog::log("syncplay: behind the group; the group waits for this player");
+                Some(self.wait_at(target_ms, server_now, !reads.paused, entry))
+            }
+            (_, Wait::Owed) => None,
+            (_, Wait::Free | Wait::Stalled { .. }) => {
+                if !(self.timeline.phase == Course::Playing && reads.buffering && idle && !self.follower.settling(now_ms)) {
                     self.wait = Wait::Free;
                     return None;
                 }
@@ -793,14 +745,17 @@ impl InGroup {
                     self.wait = Wait::Stalled { since_ms };
                     return None;
                 }
-                // The server pauses the others where this one stalled; the timeline here waits
-                // there too, or the reconcile would seek ahead and the server back.
-                let position_ms = reads.position_ms.max(0);
-                self.timeline = Timeline { phase: Course::Waiting, position_ms, at_ms: server_now, rate: 1.0 };
-                self.wait = Wait::Owed;
-                Some(Request::Buffering(Report { when_ms: server_now, position_ms, playing: !reads.paused, entry: entry.clone() }))
+                Some(self.wait_at(reads.position_ms.max(0), server_now, !reads.paused, entry))
             }
         }
+    }
+
+    /// The `Buffering` that makes the group wait for this player at `position_ms`: the server pauses
+    /// the others there, and the timeline here waits there too.
+    fn wait_at(&mut self, position_ms: i64, server_now: i64, playing: bool, entry: String) -> Request {
+        self.timeline = Timeline { phase: Course::Waiting, position_ms, at_ms: server_now, rate: 1.0 };
+        self.wait = Wait::Owed;
+        Request::Buffering(Report { when_ms: server_now, position_ms, playing, entry })
     }
 }
 
