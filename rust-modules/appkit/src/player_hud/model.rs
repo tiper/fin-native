@@ -51,6 +51,8 @@ pub struct HudModel {
     pub scrub_ns: i64,
     /// `plx_media::player::playpos_ns(ps)`: the published playhead, with unknown mapped at the widget boundary.
     pub playpos_ns: i64,
+    /// The player has not reported a position yet, so `playpos_ns` is 0 by default, not by fact.
+    pub position_unreported: bool,
     /// `plx_media::player::seek_display_ns(ps)`: the target a loading seek freezes the playhead at,
     /// -1 when none.
     pub seek_display_ns: i64,
@@ -106,6 +108,7 @@ impl Default for HudModel {
             wall: None,
             scrub_ns: -1,
             playpos_ns: 0,
+            position_unreported: false,
             seek_display_ns: -1,
             duration_ns: 0,
             loading: false,

@@ -826,6 +826,7 @@ fn hud_model(
         wall,
         scrub_ns,
         playpos_ns,
+        position_unreported: position_ns.is_none(),
         seek_display_ns: plx_media::player::seek_display_ns(ps).unwrap_or(-1),
         duration_ns: duration_ns.unwrap_or(0),
         loading,
