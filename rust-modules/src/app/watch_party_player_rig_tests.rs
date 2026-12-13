@@ -241,3 +241,18 @@ fn from_beginning_in_a_room_goes_to_the_room_and_never_seeks_alone() {
         assert!(plx_media::player::seek_pending(&rig.app.player.session).is_none(), "{control}: no seek of its own");
     }
 }
+
+#[test]
+fn a_seek_the_player_gives_up_on_is_counted_on_the_port() {
+    let _serial = plx_base::testlock::serial();
+    let _paused = TransportPaused::keep();
+    let Some(mut rig) = film(true) else {
+        eprintln!("SKIPPED a_seek_the_player_gives_up_on_is_counted_on_the_port: fixture worker refused");
+        return;
+    };
+    let before = live(&mut rig).seeks_abandoned();
+    assert_eq!(live(&mut rig).run(PlayerAction::Seek { position_ms: 30_000 }), Ok(Some(Expect::Settled)));
+    assert_eq!(live(&mut rig).seeks_abandoned(), before, "a seek in flight is not given up on");
+    plx_media::player::abandon_seek(&mut rig.app.player.session, &mut rig.app.adapters.player);
+    assert_eq!(live(&mut rig).seeks_abandoned(), before + 1);
+}

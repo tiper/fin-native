@@ -27,6 +27,9 @@ pub(crate) struct Observed {
 pub(crate) trait PlayerPort {
     fn file(&self) -> Option<PlayingFile>;
     fn observe(&self) -> Observed;
+    fn seeks_abandoned(&self) -> u32 {
+        0
+    }
     fn run(&mut self, action: PlayerAction) -> Result<Option<Expect>, HostError>;
     fn can_set_rate(&self) -> bool;
     fn in_player(&self) -> bool;
@@ -101,6 +104,10 @@ impl PlayerPort for LivePlayer<'_> {
                 rate_permille: plx_media::player::applied_rate(ps),
             },
         }
+    }
+
+    fn seeks_abandoned(&self) -> u32 {
+        self.session.readout().seeks_abandoned()
     }
 
     fn run(&mut self, action: PlayerAction) -> Result<Option<Expect>, HostError> {

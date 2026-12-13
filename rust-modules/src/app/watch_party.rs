@@ -1,6 +1,7 @@
 use super::adapters::watch_party::{Arrival, WatchPartyAdapter};
 use super::watch_party_media as copies;
 use super::watch_party_player::{NoPlayer, PlayerPort, PlayingFile};
+use super::watch_party_seek::{SeekEffect, SeekEvent, SeekLanding};
 use super::watch_party_tracker::{CommandTracker, TrackerEffect, TrackerEvent, COMMAND_LIMIT_MS};
 use plx_appkit::watch_party::Asked;
 use plx_owp::party::{
@@ -113,7 +114,7 @@ pub(crate) struct WatchParty {
     away_in_room: bool,
     gone: bool,
     landing_ms: i64,
-    seek_started: Option<(u64, i64)>,
+    seek: SeekLanding,
     room_rate_set: Option<f64>,
     rate_landing_ms: Option<i64>,
     rate_reload_started: Option<i64>,
@@ -162,7 +163,7 @@ impl WatchParty {
             away_in_room: false,
             gone: false,
             landing_ms: 0,
-            seek_started: None,
+            seek: SeekLanding::new(),
             room_rate_set: None,
             rate_landing_ms: None,
             rate_reload_started: None,
@@ -205,7 +206,7 @@ impl WatchParty {
         self.last_seat = Seat::Alone;
         self.rejoin = false;
         self.landing_ms = 0;
-        self.seek_started = None;
+        self.seek = SeekLanding::new();
         self.room_rate_set = None;
         self.rate_landing_ms = None;
         self.rate_reload_started = None;
@@ -535,7 +536,8 @@ impl WatchParty {
         }
         if self.attached.is_some() {
             let observed = player.observe();
-            self.reads = Some(observed.reads);
+            self.reads = Some(self.with_accuracy(observed.reads));
+            self.measure(SeekEvent::Observed { shown_at_ms: self.shown_at_ms(), seeks_abandoned: player.seeks_abandoned() });
             self.track(TrackerEvent::Observed { now_ms: self.now_ms, progress: observed.progress });
             self.rate_reload_landed(observed.progress.settled);
             self.follow_room_rate(player);
@@ -601,7 +603,7 @@ impl WatchParty {
     fn detach(&mut self, tick: u32) {
         let Some(attached) = self.attached.take() else { return };
         self.reads = None;
-        self.seek_started = None;
+        self.measure(SeekEvent::Detached);
         self.rate_reload_started = None;
         self.pressed.clear();
         self.track(TrackerEvent::Detached);
@@ -635,18 +637,36 @@ impl WatchParty {
         let mut effects = Vec::new();
         self.tracker.step(event, &mut effects);
         for TrackerEffect::Done { cmd } in effects {
-            self.landed();
+            self.measure(SeekEvent::Done { cmd, now_ms: self.now_ms, shown_at_ms: self.shown_at_ms() });
             self.run(PartyInput::CommandDone { at: self.moment(), cmd, result: Ok(()) });
         }
     }
 
-    fn landed(&mut self) {
-        let Some((seek, since_ms)) = self.seek_started.take() else { return };
-        let took_ms = self.now_ms - since_ms;
-        if took_ms < COMMAND_LIMIT_MS {
-            self.landing_ms = took_ms;
-            plx_base::eventlog::log(&format!("watchparty: seek {seek} landed in {took_ms} ms"));
+    fn measure(&mut self, event: SeekEvent) {
+        let mut effects = Vec::new();
+        self.seek.step(event, &mut effects);
+        for effect in effects {
+            match effect {
+                SeekEffect::Landed { cmd, took_ms } => {
+                    self.landing_ms = took_ms;
+                    plx_base::eventlog::log(&format!("watchparty: seek {cmd} landed in {took_ms} ms"));
+                }
+                SeekEffect::Missed { cmd, off_ms } => {
+                    if let Some(reads) = self.reads.take() {
+                        self.reads = Some(self.with_accuracy(reads));
+                    }
+                    plx_base::eventlog::log(&format!("watchparty: seek {cmd} off by {off_ms} ms"));
+                }
+            }
         }
+    }
+
+    fn shown_at_ms(&self) -> Option<i64> {
+        self.reads.as_ref().filter(|reads| reads.first_frame_shown).map(|reads| reads.position_ms)
+    }
+
+    fn with_accuracy(&self, reads: Reads) -> Reads {
+        Reads { seek_accuracy_ms: self.seek.accuracy_ms(), ..reads }
     }
 
     fn ahead_of_landing(&self, action: PlayerAction) -> PlayerAction {
@@ -674,6 +694,7 @@ impl WatchParty {
                 let attached = self.attached.as_ref().is_some_and(|attached| attached.player == target);
                 let led = !self.was_pressed(action) && self.room_moves();
                 let action = if led { self.ahead_of_landing(action) } else { action };
+                let seeks_abandoned = player.seeks_abandoned();
                 let result = if attached {
                     player.run(action)
                 } else {
@@ -683,8 +704,8 @@ impl WatchParty {
                 match result {
                     Ok(Some(expect)) => {
                         self.track(TrackerEvent::Started { cmd, expect, now_ms: self.now_ms });
-                        if matches!(action, PlayerAction::Seek { .. }) {
-                            self.seek_started = Some((cmd, self.now_ms));
+                        if let PlayerAction::Seek { position_ms } = action {
+                            self.measure(SeekEvent::Started { cmd, now_ms: self.now_ms, target_ms: position_ms, seeks_abandoned });
                         }
                     }
                     Ok(None) => self.run(PartyInput::CommandDone { at: self.moment(), cmd, result: Ok(()) }),

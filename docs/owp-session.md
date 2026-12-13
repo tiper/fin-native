@@ -212,8 +212,19 @@ whether the player page is up):
   ahead by the last landing time at the room's speed, less the SDK's 250 ms seek lead, and never past the
   end margin: the room moves on while this player reloads. The viewer's own seek, known by its position
   also when it waits behind another command, and any seek while the room is paused or waiting, lands where
-  it was asked, since the room waits there (SPEC.md §7.8). A seek closed by the 10 s limit or by a detach
-  is not a landing time.
+  it was asked, since the room waits there (SPEC.md §7.8). A seek closed by the 10 s limit, by a detach or
+  by the player giving up on it is not a landing time.
+- A seek lands on the keyframe before the asked position, so the reads declare a seek accuracy (SDK.md
+  §11.2): the widest miss between an asked and a landed position on the attached file, up to 15 s
+  (`SEEK_ACCURACY_LIMIT_MS`), and 0 again on the next file. It raises the SDK's seek thresholds, 500 ms in a
+  held room and 1 s in a running one, so a keyframe 4 s short is not sought again every 2 s, and a held
+  player that far off does not report `loading` and keep the room's play waiting. The miss is read at the
+  first position with the landed picture shown (`first_frame_shown`), since a reload can read its asked
+  position until then; the log says `seek N off by K ms` after `seek N landed in M ms`. The first seek of a
+  file lands unmeasured; a seek closed by the 10 s limit, or followed by another seek or a detach before
+  its picture shows, is not measured. Nor is one the player gives up on (`abandon_seek`, counted in
+  `PlayerReadout::seeks_abandoned`), such as a refused transcode rebuild: the old picture comes back, so it
+  is no landing, and the SDK seeks again.
 - The player attaches without rate control (`canSetRate` false), so the SDK follows drift by seeking alone,
   past 1 s (SDK.md §11.2), and never nudges the speed: a speed change here is a reload, and the playback offers
   only the 0.25 steps of `PLAY_RATES`. The runtime sets the room's speed on the player itself when it changes,
@@ -377,4 +388,5 @@ lines name only the command's verb.
 adapter's commands) and `Matching` (the resolve, probe and cancellation lifecycle of SDK.md §9). `Party`
 decides when matching starts and applies its result to the player. `Relays` is registered on its own.
 `CommandTracker` (`app/watch_party_tracker.rs`) is registered for the application's one room command in
-flight per player. Each machine's `transition` does every write.
+flight per player, and `SeekLanding` (`app/watch_party_seek.rs`) for a room seek's landing and its miss.
+Each machine's `transition` does every write.

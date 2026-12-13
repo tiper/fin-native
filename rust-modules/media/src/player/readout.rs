@@ -58,6 +58,7 @@ pub struct PlayerReadout {
     /// Requests up to this epoch are over without the feed's say: a session reset ended them with
     /// the playback they belonged to, or the player gave up on them.
     seek_settled: u32,
+    seeks_abandoned: u32,
     /// Where the seek that waits for the pump is aimed: the newest request's target, or the one a
     /// refused native `Seek` asked to redo. The pump takes it ([`ReadoutEvent::SeekTaken`]); the
     /// feed keeps its own copy of it to gate feeding, written by the matching commands only.
@@ -290,6 +291,7 @@ impl PlayerReadout {
         raw: FeedRaw::IDLE,
         seek_epoch: 0,
         seek_settled: 0,
+        seeks_abandoned: 0,
         pending_seek_ns: None,
         seek_requests: 0,
         seek_display_ns: None,
@@ -348,6 +350,7 @@ impl PlayerReadout {
     pub fn open_disp_base_ns(&self) -> i64 { self.open_disp_base_ns }
     /// The epoch of the newest requested seek (the count of requests), 0 before any.
     pub fn seek_epoch(&self) -> u32 { self.seek_epoch }
+    pub fn seeks_abandoned(&self) -> u32 { self.seeks_abandoned }
     /// A seek is in flight: one was requested that neither landed (the feed's last ingested
     /// `seek_landed_epoch`), nor was given up on, nor ended with a session reset. It is derived,
     /// not stored, so no writer can leave it armed: this is the wedge `abandon_seek` exists for.
@@ -416,6 +419,7 @@ impl PlayerReadout {
             }
             ReadoutEvent::SeekAbandoned => {
                 self.seek_settled = self.seek_epoch;
+                self.seeks_abandoned = self.seeks_abandoned.wrapping_add(1);
                 self.seek_display_ns = None;
             }
             ReadoutEvent::SeekTaken => {
@@ -915,6 +919,19 @@ mod tests {
         assert!(!r.seeking(), "a late landing of an abandoned seek changes nothing");
         r.step(tap(1));
         assert!(r.seeking());
+    }
+
+    #[test]
+    fn a_give_up_is_counted_and_a_session_reset_is_not() {
+        let mut r = stepped(&[tap(1)]);
+        assert_eq!(r.seeks_abandoned(), 0);
+        r.step(ReadoutEvent::SeekAbandoned);
+        assert_eq!(r.seeks_abandoned(), 1);
+        r.step(tap(1));
+        r.step(ReadoutEvent::SessionReset);
+        assert_eq!(r.seeks_abandoned(), 1, "a transcode seek lands through a reset");
+        r.step(landed(3));
+        assert_eq!(r.seeks_abandoned(), 1);
     }
 
     /// A real stop or a reload retires the seek it interrupted exactly as the feed's own reset

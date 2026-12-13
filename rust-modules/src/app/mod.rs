@@ -83,6 +83,7 @@ pub(crate) mod watch_party;
 pub(crate) mod watch_party_feed;
 pub(crate) mod watch_party_media;
 pub(crate) mod watch_party_player;
+pub(crate) mod watch_party_seek;
 pub(crate) mod watch_party_tracker;
 pub(crate) mod watch_party_ui;
 pub(crate) mod watch_party_view;
