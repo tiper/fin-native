@@ -431,7 +431,8 @@ class HudAuthoringPublication(unittest.TestCase):
 class HostToolTests(unittest.TestCase):
     def test_ffmpeg_and_ass_tests_run_in_their_own_job_not_behind_the_replay(self):
         sim = code("simulators.yml")
-        macos, tests = job_body("simulators.yml", "macos"), job_body("simulators.yml", "macos-host-tests")
+        macos, tests = job_body("simulators.yml", "macos"), job_body("simulators.yml", "linux-host-tests")
+        self.assertIn("runs-on: ubuntu-latest", tests)
         for gate in ("make check-ffmpeg", "make check-ass"):
             self.assertEqual(sim.count(gate), 1, gate)
             self.assertIn(gate, tests)
@@ -489,8 +490,8 @@ class HostLibraryCaches(unittest.TestCase):
     script, and the script keeps its objects under `~/.cache/plxnative/ffmpeg`, which nothing saved.
     """
 
-    MACOS_JOBS = ("macos", "macos-host-tests")
-    LIBASS_JOBS = ("linux", "macos", "macos-host-tests")
+    FFMPEG_JOBS = ("macos", "linux-host-tests")
+    LIBASS_JOBS = ("linux", "macos", "linux-host-tests")
     FFMPEG_WORK = "~/.cache/plxnative/ffmpeg"
     LIBASS_PREFIX = "vendor/libass-prefix-host"
     DOWNLOADS = "vendor/downloads"
@@ -517,7 +518,7 @@ class HostLibraryCaches(unittest.TestCase):
         self.assertIn("sources = deps.cache_dir()", py)
         self.assertEqual(deps.cache_dir(), ROOT / self.DOWNLOADS)
         self.assertIn("stamp = prefix / '.dependencies-key'", py)
-        for job in self.MACOS_JOBS:
+        for job in self.FFMPEG_JOBS:
             cache_of(job, self.FFMPEG_WORK)
         for job in self.LIBASS_JOBS:
             cache_of(job, self.LIBASS_PREFIX)
@@ -528,7 +529,7 @@ class HostLibraryCaches(unittest.TestCase):
         # The script hashes these into its own tree key; the workflow key must move with them.
         inherited = set(re.findall(r'"\$ROOT/(ci/[\w.-]+)"', re.search(r"INHERITED=.*", sh).group(0)))
         self.assertEqual(inherited, {"ci/arm-cc.py", "ci/check-link-evidence.py"})
-        for job in self.MACOS_JOBS:
+        for job in self.FFMPEG_JOBS:
             key = cache_of(job, self.FFMPEG_WORK)["key"]
             self.assertEqual(hashed(key), {"ci/build-ffmpeg.sh", "ci/deps.py", "ci/dependencies.json", *inherited}, job)
             self.assertIn("runner.os", key)
@@ -536,8 +537,8 @@ class HostLibraryCaches(unittest.TestCase):
             # The compiler, SDK and build environment are inputs the script reads from the machine.
             self.assertIn("steps.toolchain.outputs.id", key)
         self.assertEqual(cache_of("macos", self.FFMPEG_WORK)["key"],
-                         cache_of("macos-host-tests", self.FFMPEG_WORK)["key"],
-                         "one entry must serve both macOS jobs")
+                         cache_of("linux-host-tests", self.FFMPEG_WORK)["key"],
+                         "every host FFmpeg job must share one cache key shape")
 
     def test_the_libass_key_names_every_input_the_recipe_lists(self):
         py = (ROOT / "ci/build-libass.py").read_text()
@@ -594,10 +595,10 @@ class HostLibraryCaches(unittest.TestCase):
             self.assertNotEqual(base, ident(**{name: "1"}), name)
 
     def test_a_cache_miss_still_builds_from_the_pinned_sources(self):
-        # The macOS tests job exists to test the bundled libraries built from the pinned sources; a
+        # The host tests job exists to test the bundled libraries built from the pinned sources; a
         # cached build of the same inputs is the same thing, and every build step is still there.
-        self.assertIn("make check-ffmpeg", job_body("simulators.yml", "macos-host-tests"))
-        self.assertIn("make check-ass", job_body("simulators.yml", "macos-host-tests"))
+        self.assertIn("make check-ffmpeg", job_body("simulators.yml", "linux-host-tests"))
+        self.assertIn("make check-ass", job_body("simulators.yml", "linux-host-tests"))
         self.assertIn("make sim-macos", job_body("simulators.yml", "macos"))
         self.assertIn("make sim-linux", job_body("simulators.yml", "linux"))
 

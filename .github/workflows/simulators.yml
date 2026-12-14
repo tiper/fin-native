@@ -250,41 +250,42 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  macos-host-tests:
-    name: macOS tests against bundled FFmpeg and ASS
-    runs-on: macos-latest
-    # These were the tail of the `macos` job, run after its replay step for no reason: they share
-    # nothing with the simulator build or the replays except the host FFmpeg and libass builds,
-    # and they use their own target dir and toolchain. As a job of their own they run beside the
-    # replay instead of behind it. Same commands, same runner image, nothing dropped. The limit
-    # allows a cold FFmpeg build (a ci/build-ffmpeg.sh change) like the `macos` job's does.
-    timeout-minutes: 50
+  linux-host-tests:
+    name: Linux tests against bundled FFmpeg and ASS
+    runs-on: ubuntu-latest
+    # These run beside the simulator builds instead of behind them, and on ubuntu-latest rather than
+    # macos-latest: neither suite needs macOS, and requesting a second macOS arm64 runner per PR
+    # repeatedly hit GitHub's 15-minute runner acquisition cutoff. Same tests, same pinned sources,
+    # sharing the Linux host-libass cache entry with the `linux` job.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install SDL
-        # Same step-level bound as the `macos` job, and its package set plus `ffmpeg`: the host test binary links SDL
-        # (build.rs links it for every host test binary) and libass's dependencies need cmake. The
-        # `ffmpeg` formula supplies the `ffmpeg`/`ffprobe` command line tools that
-        # `ff::late_audio_tests` writes and measures its fixtures with (not the library it demuxes
-        # with: that is the pinned host build below). Without them those tests fail under CI.
+      - name: Install SDL, build tools, and ffmpeg
+        # `build.rs` links SDL2, SDL2_ttf and GL for every host test binary; libass's dependencies
+        # need cmake/pkg-config; host FFmpeg builds with nasm + zlib; and the `ffmpeg` package
+        # supplies the `ffmpeg`/`ffprobe` CLI tools that `ff::late_audio_tests` / `ff::pcm_decode_tests`
+        # / `ff::subside` generate and measure fixtures with (not the library they demux with: that is
+        # the pinned host build below).
         timeout-minutes: 15
-        run: brew install sdl2_ttf cmake pkg-config ffmpeg
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev cmake pkg-config nasm zlib1g-dev ffmpeg
+          recommends: "true"
       - id: toolchain
         name: Identify the host toolchain
         run: echo "id=$(./ci/host-toolchain-id.sh)" >> "$GITHUB_OUTPUT"
       - name: Cache the host FFmpeg build tree
-        # The SAME key as the `macos` job, so one entry serves both; see that job for what the
-        # entry holds and why it is the script's work tree rather than the prefix. A cached build
-        # of the same inputs is the bundled FFmpeg built from the pinned source, which is what
-        # this job tests: the script re-derives its content key (version, SHA-256 pin, compiler,
-        # flags) on every run and rebuilds on any difference. On a miss both jobs build FFmpeg and
-        # the later save is refused as already existing; that happens only when an input changes.
+        # Same key shape as the `macos` job (`runner.os` separates Linux from macOS); see that job
+        # for what the entry holds and why it is the script's work tree rather than the prefix. A
+        # cached build of the same inputs is the bundled FFmpeg built from the pinned source, which
+        # is what this job tests: the script re-derives its content key on every run and rebuilds on
+        # any difference.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/plxnative/ffmpeg
           key: host-ffmpeg-work-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('ci/build-ffmpeg.sh', 'ci/deps.py', 'ci/dependencies.json', 'ci/arm-cc.py', 'ci/check-link-evidence.py') }}
       - name: Cache the host libass stack
-        # The same entry as the `macos` job's (same key), which explains it. Likewise the bundled
+        # The SAME key as the `linux` job, so one entry serves both Linux jobs. Likewise the bundled
         # libass built from the pinned sources, restored instead of rebuilt when no input moved.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
