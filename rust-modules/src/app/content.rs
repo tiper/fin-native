@@ -621,7 +621,7 @@ pub(crate) fn content_requests(app: &mut App, fr: &mut Frame) {
     drain_held_feature(app);
     let bridge = app.runtime.bridge(&mut app.bridge);
     fr.ctrl = plx_appkit::player_hud::slot_with_preferences(&app.player.session,
-        bridge.metadata_view(), bridge.marker_preferences());
+        bridge.metadata_view(), bridge.marker_preferences(), bridge.room_allows());
 }
 
 /// **May the page `entry`'s command run now?** Only the page that holds input acts: a page a

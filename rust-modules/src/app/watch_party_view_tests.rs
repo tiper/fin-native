@@ -146,7 +146,7 @@ fn answered(candidates: Vec<plx_owp::matching::Candidate>) -> WatchParty {
     use crate::app::watch_party_media::{Resolution, Via};
     let mut party = party_after(&a_room());
     let (search, _) = party.adapter_mut().fixture_mut().resolves.last().expect("a room with media is resolved").clone();
-    let resolution = Resolution { answer: Ok(candidates), via: Some(Via::Guid), unanswered: 0 };
+    let resolution = Resolution { answer: Ok(candidates), via: Some(Via::Guid), unanswered: 0, parts: Vec::new() };
     party.adapter_mut().fixture_mut().arrive(Arrival::Resolved { key: search, resolution });
     party.pump(1000);
     party

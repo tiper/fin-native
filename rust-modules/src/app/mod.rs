@@ -81,6 +81,7 @@ pub(crate) mod reread;
 pub(crate) mod theme_music;
 pub(crate) mod watch_party;
 pub(crate) mod watch_party_feed;
+pub(crate) mod watch_party_follow;
 pub(crate) mod watch_party_media;
 pub(crate) mod watch_party_player;
 pub(crate) mod watch_party_seek;

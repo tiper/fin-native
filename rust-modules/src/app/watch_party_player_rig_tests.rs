@@ -243,6 +243,41 @@ fn from_beginning_in_a_room_goes_to_the_room_and_never_seeks_alone() {
 }
 
 #[test]
+fn a_guest_on_the_room_s_copy_stays_and_leaves_it_when_the_room_clears_its_media() {
+    let _serial = plx_base::testlock::serial();
+    let _paused = TransportPaused::keep();
+    let Some(mut rig) = film(true) else {
+        eprintln!("SKIPPED a_guest_on_the_room_s_copy_stays_and_leaves_it_when_the_room_clears_its_media: fixture worker refused");
+        return;
+    };
+    rig.app.runtime.watch_party.driver = WatchParty::guest_choosing_for_test("lifecycle-fixture:1:1");
+    for now in [100, 200] {
+        crate::app::watch_party_ui::pump(&mut rig.app, now);
+    }
+    assert!(rig.app.menu_play_await.is_none(), "the player already plays the room's copy");
+    assert!(crate::app::bridge::player(&rig.app.pages).is_some());
+    rig.app.runtime.watch_party.driver.clear_media_for_test();
+    for now in [300, 400] {
+        crate::app::watch_party_ui::pump(&mut rig.app, now);
+    }
+    frame(&mut rig.app, 448);
+    assert!(crate::app::bridge::player(&rig.app.pages).is_none(), "the room cleared its media");
+}
+
+#[test]
+fn a_guest_on_another_film_opens_the_room_s_copy_in_its_place() {
+    let _serial = plx_base::testlock::serial();
+    let _paused = TransportPaused::keep();
+    let Some(mut rig) = film(true) else {
+        eprintln!("SKIPPED a_guest_on_another_film_opens_the_room_s_copy_in_its_place: fixture worker refused");
+        return;
+    };
+    rig.app.runtime.watch_party.driver = WatchParty::guest_choosing_for_test("lifecycle-fixture:2:2");
+    crate::app::watch_party_ui::pump(&mut rig.app, 100);
+    assert!(rig.app.menu_play_await.is_some(), "the room's copy is on its way");
+}
+
+#[test]
 fn a_seek_the_player_gives_up_on_is_counted_on_the_port() {
     let _serial = plx_base::testlock::serial();
     let _paused = TransportPaused::keep();

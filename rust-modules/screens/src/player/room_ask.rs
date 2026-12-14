@@ -16,7 +16,6 @@ pub(super) struct Card {
 pub(super) enum Reply {
     Exit,
     Room(WatchPartyReq),
-    WatchOnceAccepted,
     Panel,
 }
 
@@ -105,7 +104,7 @@ pub(super) fn replies(ask: RoomAsk, affirm: bool) -> Vec<Reply> {
         (RoomAsk::MakeHost { peer, .. }, true) => vec![Reply::Room(WatchPartyReq::MakeHost { peer })],
         (RoomAsk::Notice | RoomAsk::MakeHost { .. }, false) => Vec::new(),
         (RoomAsk::StopForEveryone, true) => vec![Reply::Exit],
-        (RoomAsk::Mismatch { .. }, true) => vec![Reply::Room(WatchPartyReq::AcceptMismatch), Reply::WatchOnceAccepted],
+        (RoomAsk::Mismatch { .. }, true) => vec![Reply::Room(WatchPartyReq::AcceptMismatch)],
         (RoomAsk::Mismatch { .. }, false) => vec![Reply::Room(WatchPartyReq::DeclineMismatch)],
         (RoomAsk::Gone { code }, true) => vec![Reply::Room(WatchPartyReq::Rejoin { code })],
         (RoomAsk::StopForEveryone | RoomAsk::Ended { .. } | RoomAsk::Gone { .. }, false) | (RoomAsk::Ended { .. }, true) => Vec::new(),
@@ -171,7 +170,7 @@ mod tests {
     fn each_answer_does_what_it_says() {
         assert_eq!(replies(RoomAsk::StopForEveryone, true), [Reply::Exit]);
         assert_eq!(replies(RoomAsk::StopForEveryone, false), []);
-        assert_eq!(replies(RoomAsk::Mismatch { delta_ms: 1 }, true), [Reply::Room(WatchPartyReq::AcceptMismatch), Reply::WatchOnceAccepted]);
+        assert_eq!(replies(RoomAsk::Mismatch { delta_ms: 1 }, true), [Reply::Room(WatchPartyReq::AcceptMismatch)]);
         assert_eq!(replies(RoomAsk::Mismatch { delta_ms: 1 }, false), [Reply::Room(WatchPartyReq::DeclineMismatch)]);
         assert_eq!(replies(RoomAsk::Ended { by: String::new() }, false), []);
         assert_eq!(replies(RoomAsk::Gone { code: "K7M-Q2X".to_owned() }, true), [Reply::Room(WatchPartyReq::Rejoin { code: "K7M-Q2X".to_owned() })]);

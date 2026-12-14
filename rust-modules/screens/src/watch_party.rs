@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use plx_appkit::watch_party::{code_from, Asked, Failure, Here, PartyView, Phase, Refusal, WatchPartyReq, CODE_LENGTH};
+use plx_appkit::watch_party::{code_from, Asked, Failure, PartyView, Phase, Refusal, WatchPartyReq, CODE_LENGTH};
 use plx_machine::machine::{
     Canon, Cx, Delivery, Edge, Effects, EntryId, FocusKey, Fx, GroupId, Handled, InputEvent, InputKind, InstanceId, Key,
     LogicalState, Machine, MachineId, NavOp, TextEdit,
@@ -244,7 +244,6 @@ pub struct PartyPage {
     host: DecisionPrompt,
     mismatch: DecisionPrompt,
     asking: Option<Ask>,
-    watch_once_taken: bool,
     state: PartyState,
 }
 
@@ -273,20 +272,10 @@ impl PartyPage {
             host: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, msg::settings_cancel_c(), msg::watch_party_make_host_confirm_c()),
             mismatch: DecisionPrompt::new(ALERT_GROUP, ALERT, ALERT + 1, msg::watch_party_dont_play_c(), msg::watch_party_play_anyway_c()),
             asking: None,
-            watch_once_taken: false,
             room_time: String::new(),
             state: PartyState { sel, asking: false, in_room: view.in_room() },
             view,
         }
-    }
-
-    fn takes_accepted_copy(&mut self) -> bool {
-        if !self.watch_once_taken {
-            return false;
-        }
-        let here = self.view.in_room().then_some(self.view.here);
-        self.watch_once_taken = matches!(here, Some(Here::Mismatch { .. } | Here::Looking));
-        here == Some(Here::Away)
     }
 
     fn prompt(&self) -> &DecisionPrompt {
@@ -423,7 +412,6 @@ impl PartyPage {
             Some(Ask::Mismatch(_)) => {
                 let answer = if yes { WatchPartyReq::AcceptMismatch } else { WatchPartyReq::DeclineMismatch };
                 fx.push(Fx::App(AppFx::WatchParty(answer)));
-                self.watch_once_taken = yes;
             }
             Some(Ask::Notice(_) | Ask::MakeHost(_)) | None => {}
         }
@@ -462,9 +450,6 @@ impl Machine<InnerHost> for PartyPage {
                         }
                         self.focus(fx, GroupId(0));
                     }
-                }
-                if self.takes_accepted_copy() {
-                    fx.push(Fx::App(AppFx::Loop(super::registry::LoopReq::WatchWithRoom)));
                 }
                 self.form.table.update(t.dt(), RouteLayout::screen().sectioned_table().h);
                 self.follow.update(t.dt());

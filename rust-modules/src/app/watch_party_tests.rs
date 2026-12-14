@@ -247,7 +247,7 @@ fn a_resolve_and_a_probe_go_to_the_library_and_only_live_answers_come_back() {
     assert_eq!(fixture(&mut party).probes, vec![((1, 4), "m1:11:101".to_owned())]);
 
     let candidate = Candidate { id: "m1:11:101".to_owned(), reference: "m1:11:101".to_owned(), ..Candidate::default() };
-    let found = Resolution { answer: Ok(vec![candidate]), via: Some(Via::Guid), unanswered: 0 };
+    let found = Resolution { answer: Ok(vec![candidate]), via: Some(Via::Guid), unanswered: 0, parts: Vec::new() };
     let at = party.moment();
     assert_eq!(
         party.answered(Arrival::Resolved { key: (1, 3), resolution: found.clone() }),
@@ -269,6 +269,7 @@ fn a_resolve_and_a_probe_go_to_the_library_and_only_live_answers_come_back() {
 
 mod room_player {
     use super::*;
+    use crate::app::watch_party_follow::FollowEffect;
     use crate::app::watch_party_media::{Resolution, Via};
     use crate::app::watch_party_player::{nearest_rate, Observed, PlayerPort, PlayingFile};
     use crate::app::watch_party_seek::{SeekEvent, SEEK_ACCURACY_LIMIT_MS};
@@ -287,17 +288,39 @@ mod room_player {
     }
 
     fn guest_finding(party: &mut WatchParty, tick: u32, duration_ms: i64) {
+        finding(party, tick, duration_ms, false);
+    }
+
+    fn finding(party: &mut WatchParty, tick: u32, duration_ms: i64, host: bool) {
+        found_arrives(party, tick, duration_ms, host, Vec::new());
+        party.pump(tick);
+    }
+
+    fn choice_arrives(party: &mut WatchParty, tick: u32) {
+        found_arrives(party, tick, 888_000, false, Vec::new());
+    }
+
+    fn versions_arrive(party: &mut WatchParty, tick: u32) {
+        found_arrives(party, tick, 888_000, false, vec![(CHOSEN.to_owned(), vec![1011]), ("m1:11:102".to_owned(), vec![1022])]);
+    }
+
+    fn found_arrives(party: &mut WatchParty, tick: u32, duration_ms: i64, host: bool, parts: Vec<(String, Vec<i64>)>) {
         party.call(tick, Request::Join { code: "K7MQ2X".to_owned(), create: false }).expect("a started party takes calls");
         let (key, url) = fixture(party).opened.last().expect("join opens a connection").clone();
         fixture(party).arrive(Arrival::Net { key, event: NetEvent::Opened });
         party.pump(tick);
-        fixture(party).arrive(Arrival::Net { key, event: NetEvent::Text(joined_guest_text(&code_on(&url), 1_000_000)) });
+        let mut joined = joined_guest_text(&code_on(&url), 1_000_000);
+        if host {
+            joined = joined
+                .replace(r#""client":"Example/1.0","host":true"#, r#""client":"Example/1.0","host":false"#)
+                .replace(r#""client":"PlxNative/0.0.0-test","host":false"#, r#""client":"PlxNative/0.0.0-test","host":true"#);
+        }
+        fixture(party).arrive(Arrival::Net { key, event: NetEvent::Text(joined) });
         party.pump(tick);
         let (search, _) = fixture(party).resolves.last().expect("a room with media is resolved").clone();
         let candidate = Candidate { id: CHOSEN.to_owned(), reference: CHOSEN.to_owned(), duration_ms: Some(duration_ms), ..Candidate::default() };
-        let resolution = Resolution { answer: Ok(vec![candidate]), via: Some(Via::Guid), unanswered: 0 };
+        let resolution = Resolution { answer: Ok(vec![candidate]), via: Some(Via::Guid), unanswered: 0, parts };
         fixture(party).arrive(Arrival::Resolved { key: search, resolution });
-        party.pump(tick);
     }
 
     fn guest_with_choice(party: &mut WatchParty, tick: u32) {
@@ -1121,6 +1144,145 @@ mod room_player {
             assert_eq!(nearest_rate(&OFFER, rate), Some(permille), "{rate}");
         }
         assert_eq!(nearest_rate(&[], 1.5), None);
+    }
+
+    const NEXT: &str = "m1:12:102";
+
+    fn away() -> FakePlayer {
+        FakePlayer { file: None, in_player: false, ..FakePlayer::on("m1", "11") }
+    }
+
+    fn following(party: &mut WatchParty, tick: u32, player: &mut FakePlayer) -> Vec<FollowEffect> {
+        party.pump_with(tick, player);
+        party.take_following()
+    }
+
+    fn new_epoch(party: &mut WatchParty, media: &str) {
+        let (key, url) = fixture(party).opened.last().expect("joined").clone();
+        let code = code_on(&url);
+        let room = format!(
+            r#"{{"type":"room","rev":8,"code":"{code}","epoch":3,"phase":"paused","positionMs":0,"atMs":1000000,"rate":1,"control":"host","locked":false,"waitingOn":[],"participants":[{{"peerId":"ben","name":"Ben","client":"Example/1.0","host":true,"connected":true,"player":"idle","match":null,"offsetMs":0}},{{"peerId":"ann","name":"Ann","client":"PlxNative/0.0.0-test","host":false,"connected":true,"player":"idle","match":null,"offsetMs":0}}],"media":{media}}}"#
+        );
+        fixture(party).arrive(Arrival::Net { key, event: NetEvent::Text(room) });
+    }
+
+    #[test]
+    fn a_guest_away_from_the_room_s_choice_opens_it_once() {
+        let mut party = rig(Some(BASE));
+        choice_arrives(&mut party, 1000);
+        let mut player = away();
+        assert_eq!(following(&mut party, 1100, &mut player), [FollowEffect::Open]);
+        for tick in 0..100 {
+            assert_eq!(following(&mut party, 1200 + tick, &mut player), [], "a copy that did not open is not asked for again");
+        }
+        let mut on_it = rig(Some(BASE));
+        choice_arrives(&mut on_it, 1000);
+        assert_eq!(following(&mut on_it, 1100, &mut FakePlayer::on("m1", "11")), [], "a player already on the copy");
+    }
+
+    #[test]
+    fn a_guest_on_another_version_of_the_title_opens_the_chosen_one_and_is_not_attached_meanwhile() {
+        let mut party = rig(Some(BASE));
+        versions_arrive(&mut party, 1000);
+        let other = PlayingFile { machine: "m1".to_owned(), rating_key: "11".to_owned(), part_id: 1022 };
+        let mut player = FakePlayer { file: Some(other), ..FakePlayer::on("m1", "11") };
+        assert_eq!(following(&mut party, 1100, &mut player), [FollowEffect::Open]);
+        assert_eq!(following(&mut party, 1200, &mut player), []);
+        assert!(party.attached.is_none(), "another version is not the room's copy");
+        let mut chosen = rig(Some(BASE));
+        versions_arrive(&mut chosen, 1000);
+        let mut player = FakePlayer::on("m1", "11");
+        assert_eq!(following(&mut chosen, 1100, &mut player), [], "the chosen version is not opened again");
+        assert_eq!(following(&mut chosen, 1200, &mut player), []);
+        assert!(chosen.attached.is_some(), "the chosen version attaches");
+    }
+
+    #[test]
+    fn a_host_never_opens_the_room_s_choice() {
+        let mut party = rig(Some(BASE));
+        finding(&mut party, 1000, 888_000, true);
+        assert_eq!(party.seat(), Seat::Host);
+        assert!(party.state().is_some_and(|state| state.choice.is_some()), "the host's resolver chose a copy");
+        assert_eq!(following(&mut party, 1100, &mut away()), []);
+    }
+
+    #[test]
+    fn play_anyway_opens_the_accepted_copy_once() {
+        let mut party = rig(Some(BASE));
+        guest_finding(&mut party, 1000, 868_000);
+        let mut player = away();
+        assert_eq!(following(&mut party, 1100, &mut player), [], "offered, not chosen");
+        party.call(1200, Request::AcceptMismatch);
+        assert_eq!(following(&mut party, 1300, &mut player), [FollowEffect::Open]);
+        assert_eq!(following(&mut party, 1400, &mut player), []);
+    }
+
+    #[test]
+    fn nothing_opens_while_the_app_is_away() {
+        let mut party = rig(Some(BASE));
+        choice_arrives(&mut party, 1000);
+        let mut player = away();
+        party.background(1050);
+        assert_eq!(following(&mut party, 1100, &mut player), []);
+        party.foreground(1150);
+        assert_eq!(following(&mut party, 1200, &mut player), [FollowEffect::Open]);
+    }
+
+    #[test]
+    fn cleared_media_closes_the_guest_s_player_on_the_room_s_copy_only() {
+        for (file, closes) in [(Some("11"), true), (Some("12"), false), (None, false)] {
+            let mut party = rig(Some(BASE));
+            choice_arrives(&mut party, 1000);
+            let mut player = match file {
+                Some(rating_key) => FakePlayer::on("m1", rating_key),
+                None => away(),
+            };
+            party.pump_with(1100, &mut player);
+            party.take_following();
+            new_epoch(&mut party, "null");
+            party.pump_with(1200, &mut player);
+            assert!(party.state().is_some_and(|state| state.media.is_none()), "the room cleared its media");
+            let exits = following(&mut party, 1300, &mut player);
+            assert_eq!(exits == [FollowEffect::Exit], closes, "{file:?}: {exits:?}");
+            assert_eq!(following(&mut party, 1400, &mut player), [], "{file:?}: once");
+        }
+    }
+
+    #[test]
+    fn a_clear_while_the_opened_copy_loads_closes_it_once_it_shows() {
+        for (shows, closes) in [("11", true), ("12", false)] {
+            let mut party = rig(Some(BASE));
+            choice_arrives(&mut party, 1000);
+            let mut player = away();
+            assert_eq!(following(&mut party, 1100, &mut player), [FollowEffect::Open]);
+            new_epoch(&mut party, "null");
+            party.pump_with(1200, &mut player);
+            for tick in [1300, 1350] {
+                assert_eq!(following(&mut party, tick, &mut player), [], "still loading");
+            }
+            let mut player = FakePlayer::on("m1", shows);
+            let exits = following(&mut party, 1400, &mut player);
+            assert_eq!(exits == [FollowEffect::Exit], closes, "{shows}: {exits:?}");
+            assert_eq!(following(&mut party, 1500, &mut player), [], "{shows}: once");
+        }
+    }
+
+    #[test]
+    fn a_new_episode_opens_once_its_copy_is_chosen_and_closes_nothing() {
+        let mut party = rig(Some(BASE));
+        choice_arrives(&mut party, 1000);
+        let mut player = FakePlayer::on("m1", "11");
+        assert_eq!(following(&mut party, 1100, &mut player), []);
+        new_epoch(&mut party, r#"{"kind":"movie","title":"Sintel","year":2010,"durationMs":900000}"#);
+        party.pump_with(1200, &mut player);
+        assert_eq!(following(&mut party, 1300, &mut player), [], "the next copy is still looked for");
+        let (search, _) = fixture(&mut party).resolves.last().expect("the new media is resolved").clone();
+        let candidate = Candidate { id: NEXT.to_owned(), reference: NEXT.to_owned(), duration_ms: Some(900_000), ..Candidate::default() };
+        let resolution = Resolution { answer: Ok(vec![candidate]), via: Some(Via::Guid), unanswered: 0, parts: Vec::new() };
+        fixture(&mut party).arrive(Arrival::Resolved { key: search, resolution });
+        party.pump_with(1400, &mut player);
+        assert_eq!(party.state().and_then(|state| state.choice.as_ref()).map(|choice| choice.reference.as_str()), Some(NEXT));
+        assert_eq!(following(&mut party, 1500, &mut player), [FollowEffect::Open]);
     }
 }
 

@@ -118,6 +118,42 @@ pub(crate) fn watch_with_room(
     ));
 }
 
+pub(crate) fn pump(app: &mut super::App, now: u32) {
+    let in_player = super::bridge::player(&app.pages).is_some();
+    let following = app.runtime.bridge(&mut app.bridge).watch_party_pump(now, &mut app.player.session, &mut app.adapters.player, in_player);
+    follow_room(app, following, now);
+}
+
+fn follow_room(app: &mut super::App, following: Vec<super::watch_party_follow::FollowEffect>, now: u32) {
+    for effect in following {
+        let super::App {
+            runtime, bridge, pages, player, adapters, menu_play_await, repause_at, refresh_hubs, ptr, rec, boot_initial,
+            theme_music, ..
+        } = &mut *app;
+        match effect {
+            super::watch_party_follow::FollowEffect::Open => {
+                let mut resources = super::content::CommandResources {
+                    player,
+                    adapters,
+                    menu_play_await,
+                    playback: &mut super::playback::LivePlaybackResources,
+                    repause_at,
+                    refresh_hubs,
+                    ptr,
+                    rec,
+                    boot_initial,
+                    theme_music,
+                };
+                watch_with_room(pages, &mut runtime.bridge(bridge), &mut resources, now);
+            }
+            super::watch_party_follow::FollowEffect::Exit => {
+                plx_base::eventlog::log("watchparty: the room cleared its media; the player on its copy closes");
+                super::playback::exit_player(player, &mut adapters.player, repause_at, refresh_hubs, pages);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "watch_party_ui_tests.rs"]
 mod tests;

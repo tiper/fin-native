@@ -202,7 +202,6 @@ pub struct PlayerScreen {
     room_asks: plx_appkit::watch_party::AskWatch,
     room_waiting: Option<plx_appkit::watch_party::RoomAsk>,
     room_view: std::sync::Arc<plx_appkit::watch_party::PartyView>,
-    watch_once_accepted: bool,
     /// Which control of the failure read-out's row holds focus — an index into
     /// `player_hud::FailureReadout::actions`, reset to the primary each time a failure takes the
     /// frame. The screen owns it the way `HudNav` owns the transport's highlight.
@@ -248,7 +247,6 @@ impl PlayerScreen {
             room_asks: Default::default(),
             room_waiting: None,
             room_view: Default::default(),
-            watch_once_accepted: false,
             slot: ControlSlot::Discs(player_hud::Controls::NONE),
             busy: plx_appkit::player_hud::Busy::None,
             presentation: Default::default(),
@@ -780,10 +778,6 @@ impl<H: PlayerLike + crate::registry::MetadataLike> Machine<H> for PlayerScreen 
             if let Some(ask) = self.room_waiting.take() {
                 self.raise_room(ask, &room, fx);
             }
-        }
-        if self.watch_once_accepted && room.here == plx_appkit::watch_party::Here::Away {
-            self.watch_once_accepted = false;
-            fx.push(Fx::App(AppFx::Loop(crate::registry::LoopReq::WatchWithRoom)));
         }
         self.room_view = room;
         if self.repair_alert.visible() {
@@ -1416,7 +1410,6 @@ impl PlayerScreen {
                 match reply {
                     room_ask::Reply::Exit => Self::ask(fx, PlayerReq::Exit),
                     room_ask::Reply::Room(request) => fx.push(Fx::App(AppFx::WatchParty(request))),
-                    room_ask::Reply::WatchOnceAccepted => self.watch_once_accepted = true,
                     room_ask::Reply::Panel => Self::ask(fx, PlayerReq::OpenOverlay(overlay::OverlayKind::WatchParty)),
                 }
             }
@@ -6670,7 +6663,7 @@ mod repair_confirmation_tests {
     }
 
     #[test]
-    fn a_mismatch_in_the_player_accepts_then_watches_once_the_copy_is_chosen() {
+    fn a_mismatch_in_the_player_accepts_and_leaves_the_opening_to_the_room() {
         let _g = plx_base::testlock::serial();
         use plx_appkit::watch_party::{Here, WatchPartyReq};
         let ps = plx_media::route::PlaybackSession::IDLE;
@@ -6683,12 +6676,9 @@ mod repair_confirmation_tests {
         assert_eq!(page.room_ask, Some(plx_appkit::watch_party::RoomAsk::Mismatch { delta_ms: -134_000 }));
         let answered = deliver_app(&mut page, &ps, Some(REPAIR_CONFIRM), ScreenEvent::PressCommit(PressId(1)));
         assert!(matches!(answered.as_slice(), [AppFx::WatchParty(WatchPartyReq::AcceptMismatch)]), "{}", answered.len());
-        let waiting = deliver_app(&mut page, &ps, None, tick(48));
-        assert!(!waiting.iter().any(|fx| matches!(fx, AppFx::Loop(crate::registry::LoopReq::WatchWithRoom))), "not before the copy is chosen");
+        assert!(deliver_app(&mut page, &ps, None, tick(48)).iter().all(|fx| !matches!(fx, AppFx::Loop(_))));
         super::overlay_tests::publish_party_fixture(plx_appkit::watch_party::PartyView { here: Here::Away, attached: false, ..room(false) });
-        let chosen = deliver_app(&mut page, &ps, None, tick(64));
-        assert_eq!(chosen.iter().filter(|fx| matches!(fx, AppFx::Loop(crate::registry::LoopReq::WatchWithRoom))).count(), 1);
-        assert!(deliver_app(&mut page, &ps, None, tick(80)).iter().all(|fx| !matches!(fx, AppFx::Loop(_))), "once");
+        assert!(deliver_app(&mut page, &ps, None, tick(64)).iter().all(|fx| !matches!(fx, AppFx::Loop(_))), "the room's choice opens the copy");
     }
 
     #[test]

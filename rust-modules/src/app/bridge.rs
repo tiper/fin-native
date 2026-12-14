@@ -3874,12 +3874,13 @@ impl Bridge<'_> {
         session: &mut plx_media::route::PlaybackSession,
         adapter: &mut plx_media::player::adapter::PlayerAdapter,
         in_player: bool,
-    ) {
+    ) -> Vec<super::watch_party_follow::FollowEffect> {
         #[cfg(feature = "devtriggers")]
         crate::dev::watch_party_trigger(self.watch_party, now);
         self.watch_party.pump_with(now, &mut super::watch_party_player::LivePlayer { session, adapter, in_player });
         self.watch_party.drain_feed();
         self.publish_watch_party(now);
+        self.watch_party.take_following()
     }
 
     pub(crate) fn watch_party_background(&mut self, now: u32) {
@@ -3898,8 +3899,8 @@ impl Bridge<'_> {
         self.watch_party.leave(now);
     }
 
-    pub(crate) fn watch_party_seat(&self) -> super::watch_party::Seat {
-        self.watch_party.seat()
+    pub(crate) fn room_allows(&self) -> plx_appkit::player_hud::RoomAllows {
+        super::playback::room_allows(self.watch_party.seat())
     }
 
     pub(crate) fn seated_profile_title(&self) -> Option<&str> {
