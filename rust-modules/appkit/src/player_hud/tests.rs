@@ -491,6 +491,20 @@ fn after_credits_and_off_offer_nothing_during_the_credits() {
     ));
 }
 
+#[test]
+fn a_room_that_withholds_the_skip_offers_the_discs_in_its_place() {
+    let intro = slot_for(Some(marker(MarkerKind::Intro, false)), false, NextEpisodeMode::Countdown);
+    let credits = slot_for(Some(marker(MarkerKind::Credits, true)), false, NextEpisodeMode::Countdown);
+    let up = slot_for(Some(marker(MarkerKind::Credits, true)), true, NextEpisodeMode::Countdown);
+    for slot in [intro, credits] {
+        assert!(RoomAllows { queue: false, skip: false }.slot(slot) == ControlSlot::Discs(Controls::NONE));
+        assert!(RoomAllows { queue: false, skip: true }.slot(slot) == slot);
+        assert!(RoomAllows::ALL.slot(slot) == slot);
+    }
+    assert!(RoomAllows::ALL.slot(up) == up);
+    assert!(RoomAllows::ALL.slot(ControlSlot::Discs(Controls { previous: true, next: true })) == ControlSlot::Discs(Controls { previous: true, next: true }));
+}
+
 /// A `final` credits segment runs to the end of the item, so skipping it FINISHES rather than
 /// seeks — seeking to its stated end would race the decoder against its own last frames.
 #[test]

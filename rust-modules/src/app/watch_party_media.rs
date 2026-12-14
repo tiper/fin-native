@@ -20,11 +20,12 @@ pub(crate) struct Resolution {
     pub answer: Result<Vec<Candidate>, HostError>,
     pub via: Option<Via>,
     pub unanswered: usize,
+    pub parts: Vec<(String, Vec<i64>)>,
 }
 
 impl Resolution {
     pub(crate) fn failed(reason: &str) -> Resolution {
-        Resolution { answer: Err(HostError::new(reason)), via: None, unanswered: 0 }
+        Resolution { answer: Err(HostError::new(reason)), via: None, unanswered: 0, parts: Vec::new() }
     }
 }
 
@@ -135,7 +136,7 @@ pub(crate) fn candidates(machine: &str, item: &Metadata, first: Option<&str>) ->
     versions
         .into_iter()
         .map(|version| {
-            let reference = format!("{machine}:{}:{}", item.rating_key, version.id.0);
+            let reference = reference_of(machine, item, version);
             let duration_ms = version_duration(item, version);
             Candidate {
                 id: reference.clone(),
@@ -148,6 +149,18 @@ pub(crate) fn candidates(machine: &str, item: &Metadata, first: Option<&str>) ->
             }
         })
         .collect()
+}
+
+pub(crate) fn version_parts(machine: &str, item: &Metadata) -> Vec<(String, Vec<i64>)> {
+    item.media
+        .iter()
+        .filter(|version| !version.part.is_empty())
+        .map(|version| (reference_of(machine, item, version), version.part.iter().map(|part| part.id).collect()))
+        .collect()
+}
+
+fn reference_of(machine: &str, item: &Metadata, version: &Media) -> String {
+    format!("{machine}:{}:{}", item.rating_key, version.id.0)
 }
 
 fn version_duration(item: &Metadata, version: &Media) -> Option<i64> {
@@ -171,11 +184,13 @@ pub(crate) fn parse_reference(reference: &str) -> Option<(&str, &str, i64)> {
 pub(crate) fn resolve(media: &Json, library: &(impl Library + ?Sized)) -> Resolution {
     let servers = library.servers();
     let mut found: Vec<Candidate> = Vec::new();
+    let mut parts = Vec::new();
     let mut via = None;
     let mut unanswered = 0;
     if let Some(shortcut) = shortcut(media).filter(|shortcut| servers.contains(&shortcut.server)) {
         if let Some(item) = library.item(&shortcut.server, &shortcut.item).filter(|item| kind_matches(media, item)) {
             found.extend(candidates(&shortcut.server, &item, shortcut.version.as_deref()));
+            parts.extend(version_parts(&shortcut.server, &item));
         }
         if !found.is_empty() {
             via = Some(Via::Plezy);
@@ -193,6 +208,7 @@ pub(crate) fn resolve(media: &Json, library: &(impl Library + ?Sized)) -> Resolu
                         found.push(candidate);
                     }
                 }
+                parts.extend(version_parts(machine, row));
             }
             via = via.or(copies.route.map(|route| match route {
                 FoundBy::Id => Via::Guid,
@@ -201,7 +217,7 @@ pub(crate) fn resolve(media: &Json, library: &(impl Library + ?Sized)) -> Resolu
         }
     }
     let answer = if found.is_empty() && unanswered > 0 { Err(HostError::new("a server did not answer")) } else { Ok(found) };
-    Resolution { answer, via, unanswered }
+    Resolution { answer, via, unanswered, parts }
 }
 
 pub(crate) fn probe(reference: &str, library: &(impl Library + ?Sized)) -> Option<i64> {

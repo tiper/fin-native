@@ -585,25 +585,13 @@ mod join_page {
     }
 
     #[test]
-    fn play_anyway_opens_the_copy_once_the_room_has_taken_it() {
-        let mut page = answered(true);
-        assert_eq!(watches(&tick_once(&mut page, super::room_page::room(false, Here::Mismatch { delta_ms: 134_000 })).0), 0);
-        assert_eq!(watches(&tick_once(&mut page, super::room_page::room(false, Here::Looking)).0), 0);
-        assert_eq!(watches(&tick_once(&mut page, super::room_page::room(false, Here::Away)).0), 1);
-        assert_eq!(watches(&tick_once(&mut page, super::room_page::room(false, Here::Away)).0), 0, "once");
-    }
-
-    #[test]
-    fn dont_play_or_a_room_that_moves_on_opens_nothing() {
-        let mut declined = answered(false);
-        assert_eq!(watches(&tick_once(&mut declined, super::room_page::room(false, Here::Away)).0), 0);
-        let mut moved_on = answered(true);
-        assert_eq!(watches(&tick_once(&mut moved_on, super::room_page::room(false, Here::NoCopy)).0), 0);
-        assert_eq!(watches(&tick_once(&mut moved_on, super::room_page::room(false, Here::Away)).0), 0, "a later copy waits for its own press");
-        let mut left = answered(true);
-        let ended = PartyView { phase: Phase::Ended(plx_appkit::watch_party::Ending::Expired), ..super::room_page::room(false, Here::Away) };
-        assert_eq!(watches(&tick_once(&mut left, ended).0), 0, "an ended room opens nothing");
-        assert_eq!(watches(&tick_once(&mut left, super::room_page::room(false, Here::Away)).0), 0);
+    fn an_answer_leaves_the_opening_to_the_room() {
+        for yes in [true, false] {
+            let mut page = answered(yes);
+            for here in [Here::Looking, Here::Away, Here::Away] {
+                assert_eq!(watches(&tick_once(&mut page, super::room_page::room(false, here)).0), 0, "{yes} {here:?}");
+            }
+        }
     }
 
     #[test]

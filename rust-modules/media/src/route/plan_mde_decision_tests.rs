@@ -164,3 +164,66 @@ fn direct_play_decision_code_and_text_deserialize_from_int_string_or_absent() {
     assert_eq!(absent.direct_play_decision_text, "");
 }
 
+#[test]
+fn refusal_rejects_2007_and_other_non_1xxx_without_decided_part() {
+    fn mc(json: &[u8]) -> plx_plex::plex::MediaContainer {
+        serde_json::from_slice::<plx_plex::plex::Envelope>(json)
+            .expect("parse")
+            .media_container
+    }
+
+    // 2007 is always a refusal, with or without a Part element.
+    let limit = mc(br#"{"MediaContainer":{"generalDecisionCode":2007,
+        "generalDecisionText":"Maximum number of simultaneous streams for this user"}}"#);
+    assert_eq!(
+        refusal(&limit).as_deref(),
+        Some("Maximum number of simultaneous streams for this user")
+    );
+    let limit_with_part = mc(br#"{"MediaContainer":{"generalDecisionCode":2007,
+        "Metadata":[{"Media":[{"Part":[{"decision":"transcode"}]}]}]}}"#);
+    assert!(refusal(&limit_with_part).is_some());
+
+    // Any other non-1xxx code without a decided Part is a refusal.
+    for code in [2001, 3000, 4001] {
+        let body = format!(r#"{{"MediaContainer":{{"generalDecisionCode":{code},"generalDecisionText":"refused {code}"}}}}"#);
+        assert_eq!(
+            refusal(&mc(body.as_bytes())).as_deref(),
+            Some(format!("refused {code}").as_str()),
+            "code {code} without a decided Part must refuse"
+        );
+    }
+
+    // A non-1xxx code other than 2000/2007 WITH a decided Part is NOT a refusal.
+    let with_part = mc(br#"{"MediaContainer":{"generalDecisionCode":2001,
+        "Metadata":[{"Media":[{"Part":[{"decision":"directplay"}]}]}]}}"#);
+    assert!(refusal(&with_part).is_none());
+}
+
+#[test]
+fn enhancement_fallback_keeps_route_on_2007_and_retries_on_2000_or_audio_copy() {
+    fn mc(json: &[u8]) -> plx_plex::plex::MediaContainer {
+        serde_json::from_slice::<plx_plex::plex::Envelope>(json)
+            .expect("parse")
+            .media_container
+    }
+    let audio = plx_plex::plex::AudioEnhancements {
+        boost_dialog: true,
+        normalize_loudness: false,
+    };
+
+    let limit = mc(br#"{"MediaContainer":{"generalDecisionCode":2007,
+        "generalDecisionText":"Maximum number of simultaneous streams for this user"}}"#);
+    assert_eq!(
+        enhancement_fallback(Some(&limit), audio),
+        Fallback::Keep,
+        "2007 stream limit must not fall back as EnhancementRefused or bypass via direct play"
+    );
+
+    let unplayable = mc(br#"{"MediaContainer":{"generalDecisionCode":2000}}"#);
+    assert_eq!(enhancement_fallback(Some(&unplayable), audio), Fallback::Retry);
+
+    let audio_copy = mc(br#"{"MediaContainer":{"generalDecisionCode":1001,
+        "Metadata":[{"Media":[{"Part":[{"decision":"transcode","Stream":[{"streamType":2,"decision":"copy"}]}]}]}]}}"#);
+    assert_eq!(enhancement_fallback(Some(&audio_copy), audio), Fallback::Retry);
+}
+

@@ -142,8 +142,8 @@ fn a_guest_never_steps_the_queue_and_skips_only_with_control() {
         (Seat::Guest { can_control: true }, false, true),
         (Seat::Guest { can_control: false }, false, false),
     ] {
-        assert_eq!(room_allows_queue(seat), queue, "{seat:?}");
-        assert_eq!(room_allows_skip(seat), skip, "{seat:?}");
+        assert_eq!(room_allows(seat).queue, queue, "{seat:?}");
+        assert_eq!(room_allows(seat).skip, skip, "{seat:?}");
     }
 }
 

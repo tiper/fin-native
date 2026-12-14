@@ -178,7 +178,9 @@ runtimes a fixture library (`WatchPartyAdapter::live_with_shelf`) and a player t
    prefixes the IDs imply, then `/hubs/search` by title verified by ID, then the folded title with a year at
    most one apart; an episode through every copy of its show, by season and episode number.
 3. Each playable version is a candidate, referenced `machine:ratingKey:mediaId`, with its length, total size
-   and one-part file name. A candidate without a length asks for a probe, which reads the item again.
+   and one-part file name. A candidate without a length asks for a probe, which reads the item again. The
+   resolution also names each version's part ids (`Resolution::parts`), which tell the player's file apart
+   from another version of the same item.
 
 No candidate while a server did not answer is an error, not "absent". IDs from a received descriptor are
 checked (`CatalogIds::from_untrusted`) before they reach a request.
@@ -197,9 +199,11 @@ read, never written.
 `WatchParty::pump_with` reads the player each iteration (`LivePlayer`, from the session, the adapter and
 whether the player page is up):
 
-- It attaches when the file on screen is the copy of `state.choice`, or the host's shared file, and detaches
-  when that file closes or the room ends; the end of the room also forgets the shared file. Live TV,
-  previews and music never attach.
+- It attaches when the file on screen is the copy of `state.choice`, its version included, or the host's
+  shared file, and detaches when that file closes or the room ends; the end of the room also forgets the
+  shared file. Another version of the chosen item is neither attached nor taken for the choice (SDK.md §10.2:
+  the attached ref is the open file's). A reference the last resolution did not name, such as the host's own,
+  is matched by server and ratingKey. Live TV, previews and music never attach.
 - A room command runs through the player's own doors (the transport pause, `request_seek`,
   `set_play_rate`), never through the keys. `CommandTracker` answers `CommandDone` when the reads confirm it,
   or after 10 s (`COMMAND_LIMIT_MS`, as Plezy's `landingTimeout`): a seek and a speed change are full
@@ -212,8 +216,19 @@ whether the player page is up):
   ahead by the last landing time at the room's speed, less the SDK's 250 ms seek lead, and never past the
   end margin: the room moves on while this player reloads. The viewer's own seek, known by its position
   also when it waits behind another command, and any seek while the room is paused or waiting, lands where
-  it was asked, since the room waits there (SPEC.md §7.8). A seek closed by the 10 s limit or by a detach
-  is not a landing time.
+  it was asked, since the room waits there (SPEC.md §7.8). A seek closed by the 10 s limit, by a detach or
+  by the player giving up on it is not a landing time.
+- A seek lands on the keyframe before the asked position, so the reads declare a seek accuracy (SDK.md
+  §11.2): the widest miss between an asked and a landed position on the attached file, up to 15 s
+  (`SEEK_ACCURACY_LIMIT_MS`), and 0 again on the next file. It raises the SDK's seek thresholds, 500 ms in a
+  held room and 1 s in a running one, so a keyframe 4 s short is not sought again every 2 s, and a held
+  player that far off does not report `loading` and keep the room's play waiting. The miss is read at the
+  first position with the landed picture shown (`first_frame_shown`), since a reload can read its asked
+  position until then; the log says `seek N off by K ms` after `seek N landed in M ms`. The first seek of a
+  file lands unmeasured; a seek closed by the 10 s limit, or followed by another seek or a detach before
+  its picture shows, is not measured. Nor is one the player gives up on (`abandon_seek`, counted in
+  `PlayerReadout::seeks_abandoned`), such as a refused transcode rebuild: the old picture comes back, so it
+  is no landing, and the SDK seeks again.
 - The player attaches without rate control (`canSetRate` false), so the SDK follows drift by seeking alone,
   past 1 s (SDK.md §11.2), and never nudges the speed: a speed change here is a reload, and the playback offers
   only the 0.25 steps of `PLAY_RATES`. The runtime sets the room's speed on the player itself when it changes,
@@ -229,8 +244,22 @@ whether the player page is up):
 
 ## A guest's rules
 
-A guest's auto-advance, Up Next and Previous/Next are off. Skip Intro and AutoSkip seek through the room only
-when the guest may control it, and are off otherwise.
+A guest opens the room's choice once per epoch (SDK.md §16.7): when `state.choice` takes a reference the epoch has
+not opened, the loop runs Watch with the room (`watch_with_room`) in place of whatever the guest is watching. A
+player already on that copy is not opened again, a reconnect in the same epoch opens nothing, and a choice whose
+copy fails to open is spent all the same, so it is not asked for again; the page's Watch with the room stays for a
+guest who left the player. Nothing opens while the app is away; the return opens a choice made meanwhile. A new
+epoch without media (`clearMedia`) closes the player when it is on the room's choice of the epoch before, opened
+by the loop or already playing (`exit_player`); a copy the loop opened that is still loading closes when it shows,
+unless another file shows first. The empty choice of a new epoch with media, such as the host's next
+episode, closes nothing, and the new copy opens once it is chosen. The host never opens the room's choice.
+`RoomFollow` (`app/watch_party_follow.rs`) keeps the epoch and its choice, and is stepped at the end of every
+pump, after the arrivals, so the copy it opens is the choice the loop reads.
+
+A guest's auto-advance, Up Next and Previous/Next are off, and the HUD does not offer them. Skip Intro and
+AutoSkip seek through the room only when the guest may control it, and are off otherwise, on the HUD too. One
+answer from the seat (`playback::room_allows`) gives both the refusals and the HUD's `RoomAllows`, which
+`Controls::now` and `slot_with_preferences` take.
 
 ## Background, return and profile
 
@@ -295,8 +324,8 @@ the code at `DISPLAY`, then Role (Host or Guest) and Status, Connected behind th
 Reconnecting… behind the amber one (`PRESENCE_WAIT`). Now playing is one row: the room's title, and under it the
 year, where the viewer stands and the room's position ("2010 · Your copy is ready · 7:56"). The row is its own
 action, its glyph saying which: a ready copy plays with the room (`watch-party.watch`), a copy of another length
-asks first on the page's decision card, [Don't play] [Play anyway] as in the player, where Play anyway opens the
-copy once the room has taken it, and no copy looks again
+asks first on the page's decision card, [Don't play] [Play anyway] as in the player, where Play anyway accepts the
+copy and, for a guest, the room's choice opens it, and no copy looks again
 ("· Search again"); while the copy plays here, or is looked for, the row is inert. A copy of another length says
 why in the page's sentence, which a row's detail cannot hold in every language. People lists everyone in join
 order with a star in the host's icon column (`Icon::Star`, the page and the panel) and a status that stays put; a joining person takes no focus. The host's OK on another person
@@ -322,7 +351,7 @@ The player asks the room's questions on its one decision card, the repair confir
 raised by `AskWatch`, which never asks on the first view it sees, and held back while a repair question is up.
 The host's Back or Stop, while others watch the room's playback with them (`PartyView::leaving_stops_others`),
 asks "Stop for everyone?" first: Keep watching is seated, Leave exits. A new mismatch asks Don't play or Play
-anyway; Play anyway accepts the copy and opens it as Watch with the room does once the view says it is chosen.
+anyway; Play anyway accepts the copy, which opens for a guest as the room's choice (A guest's rules).
 The view says `Watching` only while the attached player plays the chosen copy (`here_of` compares the
 references), so a player still on the room's last media reads `Away`. Watch with the room over a player stops it
 (`exit_player`) and its wait outlasts the old player's exit (`MenuPlayAwait::outlasting_player`), within the same
@@ -377,4 +406,6 @@ lines name only the command's verb.
 adapter's commands) and `Matching` (the resolve, probe and cancellation lifecycle of SDK.md §9). `Party`
 decides when matching starts and applies its result to the player. `Relays` is registered on its own.
 `CommandTracker` (`app/watch_party_tracker.rs`) is registered for the application's one room command in
-flight per player. Each machine's `transition` does every write.
+flight per player, `SeekLanding` (`app/watch_party_seek.rs`) for a room seek's landing and its miss, and
+`RoomFollow` (`app/watch_party_follow.rs`) for the choice a guest opens and the cleared media that closes it.
+Each machine's `transition` does every write.

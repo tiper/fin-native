@@ -334,6 +334,7 @@ impl FeedControl for FeedBackend {
             FeedCommand::SelectAudio { idx } => feed_pump::select_audio(idx),
             FeedCommand::BeginPlayback => crate::seek::set_native_seek_refused(false),
             FeedCommand::DvStandDown => feed_pump::dv_stand_down(&mut self.resources),
+            FeedCommand::ViewerHoldsStartup => feed_pump::viewer_holds_startup(&mut self.resources),
             FeedCommand::SyncSideReader(want) => crate::side_reader::sync(
                 want.map(|spec| (*spec).clone()), self.resources.hooks().prepare.side_reader_job),
         }

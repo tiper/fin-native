@@ -369,6 +369,11 @@ something.
   This bounded preroll may prime before common startup receives a viewer Play command: the
   viewer still wants Pause, so no such command is owed. It leaves `startup_play_commanded`
   untouched; ordinary startup without a paused-seek preroll still waits for that command.
+  A Pause the common startup takes before its first Play (`Startup::intercept_control`, which
+  dispatches nothing) reaches the same state: `transport::set_transport_paused` follows the
+  runner's acceptance with `player::pause` and `FeedCommand::ViewerHoldsStartup`, so the Engine is
+  held as a paused start is (`startup_user_held`) and the next Play is the `ResumeInitial` that
+  reopens the gate (`startup_pause_tests.rs`).
   **On the ACB route (webOS 4) the landing also needs the video plane BOUND**
   (`plx_play_feed::feed_pump::plane_shows_the_picture`): the plane connects only through `setMediaVideoData` +
   `acb_start` (`Stage::Streaming`), and a tick counted before that is a picture the panel never
