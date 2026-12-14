@@ -69,7 +69,7 @@ headless-trigger pattern, per `K_DISC_UNFURL`'s own disc-unfurl scene as the nea
 
 ### Investigate decoupling trailer fetch-start from the visible reveal
 
-**What:** Determine whether `player::preview::Machine::start` can be triggered on a SHORTER
+**What:** Determine whether `player::preview_machine::PreviewMachine` (`PreviewInput::Start`) can be triggered on a SHORTER
 "fetch-commit" threshold than today's single dwell timer, while the screen holds its full Idle
 presentation for a separate, longer minimum reveal delay — so felt latency
 (currently `dwell + Load time`, serial) becomes closer to `max(fetch-commit, reveal, Load time)`.
@@ -91,11 +91,11 @@ else in the trailer UI depends on which mechanism sets `view.picture`) are in
 **Depends on:** None, but do the RSS re-measurement TODO above first if this raises Load frequency
 further — the two compound.
 
-### Move natural-trailer-completion detection into `player::preview::Machine`
+### Move natural-trailer-completion detection into `player::preview_machine::PreviewMachine`
 
-**What:** Add a one-shot `just_finished`/rk flag to `player::preview::Machine`/`View`, set at the
-`Machine::eos` transition (`preview.rs`, `after_pump`'s `Settle::Ended` arm) before `Machine::stopped` wipes the
-session's `key`, consumed and cleared by `DetailScreen` each tick.
+**What:** Add a one-shot `just_finished`/rk flag to `player::preview_machine::PreviewMachine`/`View`, set at the
+`PreviewInput::Eos` transition (`preview.rs`, `after_pump`'s `Settle::Ended` arm) before `PreviewInput::Stopped` transitions
+to `State::Idle` (dropping the session's `key`), consumed and cleared by `DetailScreen` each tick.
 
 **Why:** `docs/trailer-ux-plan.md` §8.2's play-once suppression (shipped) reconstructs "did the
 trailer finish naturally, vs. was it interrupted by the viewer scrolling/leaving" at the SCREEN
@@ -105,9 +105,9 @@ ordering bug in during that PR's eng review — `preview_promoted` only clears a
 of `preview_tick`, so a naive check near the top of the function read last-tick's value and missed
 EOS-during-full-trailer-mode entirely. The shipped fix patches the heuristic correctly (and adds a
 `preview_started_for` capture to avoid attributing "played" to the wrong item if one swaps
-underneath a live full-trailer session), but the underlying fragility is structural: `Machine`
-already knows unambiguously which rk just finished, at the one place (`Machine::eos`) that has that
-fact before anything else can race it. A `Machine`-owned one-shot flag would make this class of bug
+underneath a live full-trailer session), but the underlying fragility is structural: `PreviewMachine`
+already knows unambiguously which rk just finished, at the one place (`PreviewInput::Eos`) that has that
+fact before anything else can race it. A `PreviewMachine`-owned one-shot flag would make this class of bug
 structurally impossible rather than merely fixed, and would give any FUTURE consumer (not just
 `DetailScreen`) the same unambiguous signal for free.
 

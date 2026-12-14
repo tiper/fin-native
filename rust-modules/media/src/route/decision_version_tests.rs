@@ -1107,25 +1107,24 @@ fn expired_original_skips_its_spent_recipe_but_qualifies_unspent_pms_uri(backend
     ps.bind_source_selection(source_selection);
     let recovery_caps = ps.recovery.as_ref().expect("initial recovery").attempt();
     assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)));
-    let first_session = {
-        let mut slot = PLAY_SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        let landing = slot.as_mut().expect("qualified worker landing");
+    let first_session = with_play_landing_mut_for_test(|slot| {
+        let landing = slot.expect("qualified worker landing");
         assert_eq!(landing.plan.source_selection, Some(source_selection));
         landing.plan.uri_original.as_mut().expect("owned URI result").expires_at =
             std::time::Instant::now() - std::time::Duration::from_secs(1);
         landing.plan.sess.clone()
-    };
+    });
     assert!(!first_session.is_empty(), "the qualified Part owns a resource identity");
     assert!(pump_play(&mut ps, &mut meta).is_none(), "expired URI must not start natively");
     assert!(play_pending(), "the same episode begins a bounded re-resolve");
     assert!(wait_resolve_workers_for_test(std::time::Duration::from_secs(15)));
-    {
-        let slot = PLAY_SLOT.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(slot.as_ref().is_some_and(|landing| landing.plan.uri_original.is_none()),
+    with_play_landing_mut_for_test(|slot| {
+        let landing = slot.expect("qualified worker landing");
+        assert!(landing.plan.uri_original.is_none(),
             "the captured eligibility skips the spent Original recipe");
-        assert!(slot.as_ref().is_some_and(|landing| landing.plan.uri_pms.is_some()),
+        assert!(landing.plan.uri_pms.is_some(),
             "an unspent compatible PMS URI offer still receives source qualification");
-    }
+    });
     let next = pump_play(&mut ps, &mut meta);
     assert!(next.is_some_and(|start| start.uri_offer.is_some()),
         "the qualified PMS source reaches the URI executor even without Feed");

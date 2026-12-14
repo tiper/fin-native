@@ -1,6 +1,8 @@
 use super::adapters::watch_party::{Arrival, WatchPartyAdapter};
+use super::watch_party_follow::{FollowEffect, FollowEvent, RoomFollow};
 use super::watch_party_media as copies;
 use super::watch_party_player::{NoPlayer, PlayerPort, PlayingFile};
+use super::watch_party_seek::{SeekEffect, SeekEvent, SeekLanding};
 use super::watch_party_tracker::{CommandTracker, TrackerEffect, TrackerEvent, COMMAND_LIMIT_MS};
 use plx_appkit::watch_party::Asked;
 use plx_owp::party::{
@@ -97,6 +99,7 @@ pub(crate) struct WatchParty {
     unanswerable: usize,
     cancelled_searches: BTreeSet<u64>,
     cancelled_probes: BTreeSet<u64>,
+    version_parts: BTreeMap<String, Vec<i64>>,
     tracker: CommandTracker,
     commands: Vec<(u64, u64, PlayerAction)>,
     attached: Option<Attached>,
@@ -113,7 +116,7 @@ pub(crate) struct WatchParty {
     away_in_room: bool,
     gone: bool,
     landing_ms: i64,
-    seek_started: Option<(u64, i64)>,
+    seek: SeekLanding,
     room_rate_set: Option<f64>,
     rate_landing_ms: Option<i64>,
     rate_reload_started: Option<i64>,
@@ -121,6 +124,8 @@ pub(crate) struct WatchParty {
     room_rate_refused: Option<f64>,
     feed: super::watch_party_feed::PartyFeed,
     pub(crate) group: Option<super::finnative::syncplay::SyncPlay>,
+    follow: RoomFollow,
+    following: Vec<FollowEffect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +152,7 @@ impl WatchParty {
             unanswerable: 0,
             cancelled_searches: BTreeSet::new(),
             cancelled_probes: BTreeSet::new(),
+            version_parts: BTreeMap::new(),
             tracker: CommandTracker::new(),
             commands: Vec::new(),
             attached: None,
@@ -163,7 +169,7 @@ impl WatchParty {
             away_in_room: false,
             gone: false,
             landing_ms: 0,
-            seek_started: None,
+            seek: SeekLanding::new(),
             room_rate_set: None,
             rate_landing_ms: None,
             rate_reload_started: None,
@@ -171,6 +177,8 @@ impl WatchParty {
             room_rate_refused: None,
             feed: super::watch_party_feed::PartyFeed::default(),
             group: super::finnative::syncplay::SyncPlay::when_offered(),
+            follow: RoomFollow::new(),
+            following: Vec::new(),
         }
     }
 
@@ -207,11 +215,13 @@ impl WatchParty {
         self.last_seat = Seat::Alone;
         self.rejoin = false;
         self.landing_ms = 0;
-        self.seek_started = None;
+        self.seek = SeekLanding::new();
         self.room_rate_set = None;
         self.rate_landing_ms = None;
         self.rate_reload_started = None;
         self.pressed.clear();
+        self.follow = RoomFollow::new();
+        self.following.clear();
         Ok(())
     }
 
@@ -233,6 +243,10 @@ impl WatchParty {
 
     pub(crate) fn take_events(&mut self) -> Vec<PartyEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    pub(crate) fn take_following(&mut self) -> Vec<FollowEffect> {
+        std::mem::take(&mut self.following)
     }
 
     pub(crate) fn view(&mut self, tick: u32) -> plx_appkit::watch_party::PartyView {
@@ -358,6 +372,30 @@ impl WatchParty {
             reference: "m1:11:101".to_owned(),
         });
         party
+    }
+
+    #[cfg(all(test, feature = "sim", feature = "play-feed"))]
+    pub(crate) fn guest_choosing_for_test(reference: &str) -> WatchParty {
+        let mut party = WatchParty::guest_for_test("everyone");
+        party.attached = None;
+        let (search, _) = party.adapter.fixture_mut().resolves.last().expect("a room with media is resolved").clone();
+        let candidate = plx_owp::matching::Candidate {
+            id: reference.to_owned(),
+            reference: reference.to_owned(),
+            duration_ms: Some(888_000),
+            ..plx_owp::matching::Candidate::default()
+        };
+        let resolution = copies::Resolution { answer: Ok(vec![candidate]), via: Some(copies::Via::Guid), unanswered: 0, parts: Vec::new() };
+        party.adapter.fixture_mut().arrive(Arrival::Resolved { key: search, resolution });
+        party.take_outcomes();
+        party
+    }
+
+    #[cfg(all(test, feature = "sim", feature = "play-feed"))]
+    pub(crate) fn clear_media_for_test(&mut self) {
+        let key = self.adapter.fixture_mut().opened.last().expect("a joined room has a connection").0;
+        let room = r#"{"type":"room","rev":9,"code":"K7MQ2X","epoch":3,"phase":"paused","positionMs":0,"atMs":1000000,"rate":1,"control":"everyone","locked":false,"waitingOn":[],"participants":[{"peerId":"ben","name":"Ben","client":"Example/1.0","host":true,"connected":true,"player":"idle","match":null,"offsetMs":0},{"peerId":"ann","name":"Ann","client":"PlxNative/0.0.0-test","host":false,"connected":true,"player":"idle","match":null,"offsetMs":0}],"media":null}"#;
+        self.adapter.fixture_mut().arrive(Arrival::Net { key, event: plx_owp::party::NetEvent::Text(room.to_owned()) });
     }
 
     pub(crate) fn background(&mut self, tick: u32) {
@@ -504,6 +542,9 @@ impl WatchParty {
             }
         }
         self.execute(player);
+        if !self.suspended {
+            self.follow_room(self.seat(), player.file().as_ref());
+        }
     }
 
     fn follow(&mut self, tick: u32, player: &mut impl PlayerPort) {
@@ -535,7 +576,7 @@ impl WatchParty {
         }
         if self.attached.is_none() && !self.suspended {
             if let (Some(file), Some(reference)) = (file, self.wanted_reference()) {
-                if file.is(&reference) {
+                if self.plays(&file, &reference) {
                     self.players += 1;
                     let id = self.players;
                     self.attached = Some(Attached { player: id, file, reference: reference.clone() });
@@ -547,11 +588,37 @@ impl WatchParty {
         }
         if self.attached.is_some() {
             let observed = player.observe();
-            self.reads = Some(observed.reads);
+            self.reads = Some(self.with_accuracy(observed.reads));
+            self.measure(SeekEvent::Observed { shown_at_ms: self.shown_at_ms(), seeks_abandoned: player.seeks_abandoned() });
             self.track(TrackerEvent::Observed { now_ms: self.now_ms, progress: observed.progress });
             self.rate_reload_landed(observed.progress.settled);
             self.follow_room_rate(player);
         }
+    }
+
+    fn plays(&self, file: &PlayingFile, reference: &str) -> bool {
+        file.is(reference) && self.version_parts.get(reference).is_none_or(|parts| parts.contains(&file.part_id))
+    }
+
+    fn follow_room(&mut self, seat: Seat, file: Option<&PlayingFile>) {
+        let on = |reference: &str| file.is_some_and(|file| self.plays(file, reference));
+        let state = self.party.as_ref().map(Party::state);
+        let event = match state.and_then(|state| Some((state, state.room.as_ref()?))) {
+            Some((state, room)) => {
+                let choice = state.choice.as_ref().map(|choice| choice.reference.clone());
+                FollowEvent::Room {
+                    epoch: plx_owp::party::view::epoch(room),
+                    media: state.media.is_some(),
+                    on_choice: choice.as_deref().is_some_and(on),
+                    on_chosen: self.follow.chosen().is_some_and(on),
+                    choice,
+                    guest: matches!(seat, Seat::Guest { .. }),
+                    showing: file.is_some(),
+                }
+            }
+            None => FollowEvent::Outside,
+        };
+        self.follow.step(event, &mut self.following);
     }
 
     fn follow_room_rate(&mut self, player: &mut impl PlayerPort) {
@@ -613,7 +680,7 @@ impl WatchParty {
     fn detach(&mut self, tick: u32) {
         let Some(attached) = self.attached.take() else { return };
         self.reads = None;
-        self.seek_started = None;
+        self.measure(SeekEvent::Detached);
         self.rate_reload_started = None;
         self.pressed.clear();
         self.track(TrackerEvent::Detached);
@@ -647,18 +714,36 @@ impl WatchParty {
         let mut effects = Vec::new();
         self.tracker.step(event, &mut effects);
         for TrackerEffect::Done { cmd } in effects {
-            self.landed();
+            self.measure(SeekEvent::Done { cmd, now_ms: self.now_ms, shown_at_ms: self.shown_at_ms() });
             self.run(PartyInput::CommandDone { at: self.moment(), cmd, result: Ok(()) });
         }
     }
 
-    fn landed(&mut self) {
-        let Some((seek, since_ms)) = self.seek_started.take() else { return };
-        let took_ms = self.now_ms - since_ms;
-        if took_ms < COMMAND_LIMIT_MS {
-            self.landing_ms = took_ms;
-            plx_base::eventlog::log(&format!("watchparty: seek {seek} landed in {took_ms} ms"));
+    fn measure(&mut self, event: SeekEvent) {
+        let mut effects = Vec::new();
+        self.seek.step(event, &mut effects);
+        for effect in effects {
+            match effect {
+                SeekEffect::Landed { cmd, took_ms } => {
+                    self.landing_ms = took_ms;
+                    plx_base::eventlog::log(&format!("watchparty: seek {cmd} landed in {took_ms} ms"));
+                }
+                SeekEffect::Missed { cmd, off_ms } => {
+                    if let Some(reads) = self.reads.take() {
+                        self.reads = Some(self.with_accuracy(reads));
+                    }
+                    plx_base::eventlog::log(&format!("watchparty: seek {cmd} off by {off_ms} ms"));
+                }
+            }
         }
+    }
+
+    fn shown_at_ms(&self) -> Option<i64> {
+        self.reads.as_ref().filter(|reads| reads.first_frame_shown).map(|reads| reads.position_ms)
+    }
+
+    fn with_accuracy(&self, reads: Reads) -> Reads {
+        Reads { seek_accuracy_ms: self.seek.accuracy_ms(), ..reads }
     }
 
     fn ahead_of_landing(&self, action: PlayerAction) -> PlayerAction {
@@ -686,6 +771,7 @@ impl WatchParty {
                 let attached = self.attached.as_ref().is_some_and(|attached| attached.player == target);
                 let led = !self.was_pressed(action) && self.room_moves();
                 let action = if led { self.ahead_of_landing(action) } else { action };
+                let seeks_abandoned = player.seeks_abandoned();
                 let result = if attached {
                     player.run(action)
                 } else {
@@ -695,8 +781,8 @@ impl WatchParty {
                 match result {
                     Ok(Some(expect)) => {
                         self.track(TrackerEvent::Started { cmd, expect, now_ms: self.now_ms });
-                        if matches!(action, PlayerAction::Seek { .. }) {
-                            self.seek_started = Some((cmd, self.now_ms));
+                        if let PlayerAction::Seek { position_ms } = action {
+                            self.measure(SeekEvent::Started { cmd, now_ms: self.now_ms, target_ms: position_ms, seeks_abandoned });
                         }
                     }
                     Ok(None) => self.run(PartyInput::CommandDone { at: self.moment(), cmd, result: Ok(()) }),
@@ -714,6 +800,7 @@ impl WatchParty {
                     return None;
                 }
                 plx_base::eventlog::log(&copies::resolve_line(search, &resolution));
+                self.version_parts = resolution.parts.into_iter().collect();
                 Some(PartyInput::Resolved { at, search, answer: resolution.answer })
             }
             Arrival::Probed { key: (generation, probe), duration_ms } => {

@@ -109,6 +109,26 @@ fn a_copy_found_by_the_shortcut_and_by_the_library_is_one_candidate() {
 }
 
 #[test]
+fn a_resolution_names_the_parts_of_every_version_it_offers() {
+    let shared = movie_row("11", &[(101, &[(5_400_000, 10, "/a/x.mkv")]), (102, &[(3_000_000, 10, "/b/x.cd1.mkv"), (2_400_000, 10, "/b/x.cd2.mkv")]), (103, &[])]);
+    let other = movie_row("21", &[(201, &[(5_400_000, 10, "/c/x.mkv")])]);
+    let shelf = Shelf {
+        servers: vec!["m1"],
+        items: vec![("m1", "11", shared)],
+        copies: vec![("m1", Some(vec![other]), Some(FoundBy::Id))],
+        ..Shelf::default()
+    };
+    let resolution = resolve(&movie_descriptor(Some(plezy("m1", "11", "102"))), &shelf);
+    let parts: std::collections::BTreeMap<String, Vec<i64>> = resolution.parts.iter().cloned().collect();
+    let mut offered = references(&resolution);
+    offered.sort();
+    assert_eq!(parts.keys().cloned().collect::<Vec<_>>(), offered);
+    assert_eq!(parts["m1:11:101"], vec![1019]);
+    assert_eq!(parts["m1:11:102"], vec![1029, 1029]);
+    assert_eq!(parts["m1:21:201"], vec![2019]);
+}
+
+#[test]
 fn a_shortcut_item_of_another_kind_or_a_malformed_one_is_not_read_as_the_title() {
     let shelf = Shelf {
         servers: vec!["m1"],
@@ -225,7 +245,7 @@ fn log_lines_carry_counts_and_the_route_never_a_title_an_id_or_a_reference() {
     let resolution = resolve(&movie_descriptor(None), &shelf);
     let line = resolve_line(7, &resolution);
     assert_eq!(line, "watchparty: resolve #7: 1 candidate(s) via guid");
-    let silent = Resolution { answer: Err(HostError::new("a server did not answer")), via: None, unanswered: 2 };
+    let silent = Resolution { answer: Err(HostError::new("a server did not answer")), via: None, unanswered: 2, parts: Vec::new() };
     assert_eq!(resolve_line(8, &silent), "watchparty: resolve #8: no answer, 2 server(s) did not answer");
     for line in [line, resolve_line(8, &silent), probe_line(9, Some(5000)), probe_line(9, None)] {
         for secret in ["Example", "tt0000001", "f00dfeed", "4321", "8765", "Secret", "5400000", "5000"] {
