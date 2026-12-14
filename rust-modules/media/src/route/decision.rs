@@ -11546,7 +11546,7 @@ pub fn detail_playback_preview<'d>(
 }
 
 pub fn detail_played_video(d: &plx_data::metadata::Detail) -> Option<PlayedVideo<'_>> {
-    let caps = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+    let caps = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
     played_video(d, direct_play_mode(), &caps, dolby_vision_mode(), plx_os::devcaps::dv::capability(), chosen_for(d))
 }
 
@@ -11569,7 +11569,7 @@ pub fn taken_version(
     if let Some(id) = chosen.filter(|id| versions.iter().any(|v| v.id == *id)) {
         return Some(id);
     }
-    let caps = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+    let caps = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
     version_play_starts(versions, direct_play_mode(), &caps, dolby_vision_mode(), plx_os::devcaps::dv::capability())
         .or_else(|| versions.first())
         .map(|v| v.id)
@@ -11583,9 +11583,9 @@ fn playback_preview_with_capability<'d>(
     let mode = direct_play_mode();
     // The facts row is a read-out of what the device would do NOW, with no attempt behind it, so it
     // is a start edge of its own: the value a play started this moment would begin on (the boot
-    // snapshot less the install's stored refusals), read once here and passed down to every gate it
-    // asks. With no stored row in force it is the boot `Arc` itself: one `peek()`, no clone.
-    let caps = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+    // snapshot less this launch's in-memory learned refusals), read once here and passed down to
+    // every gate it asks. With no learned row in force it is the boot `Arc` itself, with no clone.
+    let caps = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
     let dv_mode = dolby_vision_mode();
     let dv_probed = capability.unwrap_or_else(plx_os::devcaps::dv::capability);
     let file = played_video(d, mode, &caps, dv_mode, dv_probed, chosen_for(d))?;

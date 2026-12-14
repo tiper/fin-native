@@ -1987,23 +1987,18 @@ mod tests {
         crate::player::reset_session_for_test();
         ps.step_readout(super::super::readout::ReadoutEvent::SessionReset);
 
-        // The injected recorder was the only writer: the install's record holds nothing yet.
-        plx_base::storage_worker::drain_for_test();
-        assert!(plx_plex::plex::session::peek().native_audio_refused().is_empty(), "the fake recorder wrote nothing");
+        // The injected recorder was the only writer: the in-memory table holds nothing yet.
+        assert!(plx_plex::plex::session::learned_audio_refusals().is_empty(), "the fake recorder wrote nothing");
 
-        // The real recorder, same call: the write is queued and the answer has not moved by the time
-        // `confirm_refusal` returns; the record holds the row once the queue has drained.
+        // The real recorder, same call: the row lands in memory for this launch, and `caps()` is untouched.
         FEED_SHARED.raise_native_audio_refused();
         ingest(&mut ps);
         assert!(super::confirm_refusal(&mut ps, &opus6, Evidence::Named, "test", plx_plex::plex::session::record_named_refusal));
-        assert!(std::sync::Arc::ptr_eq(&before, &plx_os::devcaps::caps()), "queueing the write moved no global");
-        plx_base::storage_worker::drain_for_test();
-        assert_eq!(plx_plex::plex::session::peek().native_audio_refused().len(), 1, "the real recorder wrote the row");
-        // Installing the record moves nothing either; the play-start edge is what reads it, and a named row applies at once.
-        assert!(before.audio_supports("opus", 6), "sanity: announced before the record is read");
-        plx_plex::plex::session::save(&plx_plex::plex::session::peek());
-        assert!(std::sync::Arc::ptr_eq(&before, &plx_os::devcaps::caps()), "installing the record moves no global");
-        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+        assert!(std::sync::Arc::ptr_eq(&before, &plx_os::devcaps::caps()), "recording moved no write-once caps");
+        assert_eq!(plx_plex::plex::session::learned_audio_refusals().len(), 1, "the real recorder recorded the row");
+        // The play-start edge is what reads it, and a named row applies at once.
+        assert!(before.audio_supports("opus", 6), "sanity: announced before the table is read");
+        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
         assert!(!start.audio_supports("opus", 6), "the start value lacks the named row's Opus 5.1");
         assert!(start.audio_supports("opus", 2), "a surround refusal keeps the codec to stereo");
         crate::player::reset_session_for_test();
@@ -2334,6 +2329,7 @@ mod flight_tests {
 
         fn on_with_load_return(mut ps: crate::route::PlaybackSession, flight: FlightRig,
             load_returned: bool) -> Rig {
+            plx_plex::plex::session::clear_learned_audio_refusals();
             crate::player::reset_session_for_test();
             FEED_TX.reset();
             super::super::claim_hold::clear();
@@ -2426,6 +2422,7 @@ mod flight_tests {
             FEED_TX.reset();
             plx_play_feed::native_audio::reset();
             plx_play_feed::side_reader::set_active_for_test(false);
+            plx_plex::plex::session::clear_learned_audio_refusals();
             crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
         }
     }
@@ -3851,7 +3848,7 @@ mod flight_tests {
         plx_base::storage_worker::drain_for_test();
         plx_plex::plex::session::save(&plx_plex::plex::session::peek());
         assert_eq!(opus_channels(), None, "the landed record moved the process-wide answer");
-        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
         assert_eq!(start.audio_channels.get("opus").copied(), Some(2), "the landed record gives the next start the ceiling");
         rig.flight.wait_for("the replaced encoder's stop", |f| f.stopped().iter().any(|s| s == "rig-1"));
     }
@@ -3939,18 +3936,12 @@ mod flight_tests {
         let mut rig = Rig::new(40);
         let _set = firmware_announcing_opus();
         reset_watch();
-        // The install learned this combination on an earlier play: the stored record holds it named,
-        // and the play start derives its value from the record, so the attempt already lacks it.
+        // This launch learned this combination on an earlier play: the in-memory table holds it
+        // named, and the play start derives its value from it, so the attempt already lacks it.
         let _session = plx_plex::plex::session::TempSession::new("known-stall");
-        let known = plx_plex::plex::session::NativeAudioRefusal::of_facet(
-            &plx_os::devcaps::Facet::Audio { codec: "opus".into(), channels: 6 },
-            "kisscurl-koli",
-            "6.5.3-47",
-            None,
-        )
-        .expect("a named row");
-        plx_plex::plex::session::save(&plx_plex::plex::session::peek().with_native_audio_refusal(&known).expect("news"));
-        FlightRig::plan_on(&mut rig.ps, plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals()));
+        let opus6 = plx_os::devcaps::Facet::Audio { codec: "opus".into(), channels: 6 };
+        assert!(plx_plex::plex::session::record_named_refusal(&opus6));
+        FlightRig::plan_on(&mut rig.ps, plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals()));
         assert!(!crate::route::audio_track_direct_plays(&rig.ps, "opus", 6, 48_000), "sanity: the attempt lacks the stored refusal");
         plx_play_feed::native_audio::publish_fed(plx_play_feed::native_audio::Kind::Opus, 6);
         let epoch = engine_epoch(&mut rig).expect("the rig's Engine");
@@ -4078,7 +4069,7 @@ mod flight_tests {
         assert_dts_converted_in_one_flight(&mut rig, epoch);
 
         plx_base::storage_worker::drain_for_test();
-        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
         assert!(!start.audio_supports("dca", 6), "next play must convert 5.1 DTS");
         assert!(start.audio_supports("dca", 2), "5.1 refusal leaves stereo bound intact");
         assert!(!start.forced_feeds_audio_track("dca", 6));
@@ -4114,7 +4105,7 @@ mod flight_tests {
             assert!(!rig.ps.open_recovery().attempt().audio_has("dts"));
 
             plx_base::storage_worker::drain_for_test();
-            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
             assert!(!start.audio_has("dts"), "stereo DTS refusal removes dts completely");
             assert!(!start.forced_admits_dts());
         }
@@ -4148,7 +4139,7 @@ mod flight_tests {
             );
 
             plx_base::storage_worker::drain_for_test();
-            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+            let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
             assert!(!start.audio_has("dts"), "stereo DTS refusal also persists under Force");
         }
     }
@@ -4186,7 +4177,7 @@ mod flight_tests {
         );
 
         plx_base::storage_worker::drain_for_test();
-        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
         assert!(
             !start.forced_feeds_audio_track("dca", 6),
             "next Forced 5.1 DTS play must refuse up-front before Load"
@@ -4647,10 +4638,9 @@ mod flight_tests {
         plx_os::devcaps::firmware_on_this_thread_for_test("fw", "B", (*dts_announcing_start()).clone())
     }
 
-    /// The rows the install's record holds, after the queued writes landed.
+    /// The rows this launch's in-memory refusal table holds.
     fn recorded_refusals() -> Vec<plx_plex::plex::session::NativeAudioRefusal> {
-        plx_base::storage_worker::drain_for_test();
-        plx_plex::plex::session::peek().native_audio_refused().to_vec()
+        plx_plex::plex::session::learned_audio_refusals()
     }
 
     fn dts_row(proofs: u32) -> plx_plex::plex::session::NativeAudioRefusal {
@@ -4670,8 +4660,8 @@ mod flight_tests {
     }
 
     /// A DTS 601 whose conversion PMS answers video `copy`, audio `transcode`, and whose reload then
-    /// shows a picture records ONE proof: stored and counted, not applied, so the next start still
-    /// announces DTS 5.1.
+    /// shows a picture records ONE proof: held and counted in memory, not applied, so the next start
+    /// still announces DTS 5.1.
     #[test]
     fn a_dts_601_rescued_by_its_conversion_records_one_proof_not_applied() {
         let mut rig = dts_rig(Rig::new(60));
@@ -4684,12 +4674,11 @@ mod flight_tests {
         assert_eq!(rig.ps.open_recovery().phase(), super::super::recovery::Phase::Playing, "the picture ended the open");
         assert_eq!(recorded_refusals(), [dts_row(1)]);
         assert!(!recorded_refusals()[0].applies());
-        // The count-1 row is stored and counted, not applied: the record hands the play start nothing,
+        // The count-1 row is held and counted, not applied: the table hands the play start nothing,
         // so the next start is the boot value itself.
-        plx_plex::plex::session::save(&plx_plex::plex::session::peek());
         assert!(
             std::sync::Arc::ptr_eq(
-                &plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals()),
+                &plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals()),
                 &plx_os::devcaps::caps()
             ),
             "a once-proved row leaves the next start alone"
@@ -4697,8 +4686,8 @@ mod flight_tests {
         assert!(plx_os::devcaps::caps().audio_supports("dts", 6), "one proof changes no capability answer");
     }
 
-    /// A second rescued play persists the refusal; the next play's start value no longer announces
-    /// DTS 5.1 (and PMS is told to bound it), while the boot snapshot is untouched.
+    /// A second rescued play applies the refusal for this launch; the next play's start value no
+    /// longer announces DTS 5.1 (and PMS is told to bound it), while the boot snapshot is untouched.
     #[test]
     fn the_next_play_starts_without_a_twice_proved_dts_surround() {
         let mut rig = dts_rig(Rig::new(60));
@@ -4710,16 +4699,16 @@ mod flight_tests {
 
         // A second Play owns a fresh route request and finite offer catalog. Reusing the
         // converted Engine and merely resetting its picture counter would spend recovery in
-        // the first request's budget, which is not a second Play. Preserve the first Play's
-        // stored proof while closing its scratch session under the first rig's serial guard;
-        // the second rig takes a new guard before opening its own scratch session.
-        let remembered = plx_plex::plex::session::peek();
+        // the first request's budget, which is not a second Play. Carry the first Play's
+        // in-memory proof across the fresh scratch session (which clears in-memory refusals
+        // for test isolation).
+        let dts6 = plx_os::devcaps::Facet::Audio { codec: "dts".into(), channels: 6 };
         drop(session);
         drop(rig);
         let mut rig = dts_rig(Rig::new(60));
         let _session = plx_plex::plex::session::TempSession::new("s2a-proof-two-next");
-        plx_plex::plex::session::save(&remembered);
-        assert_eq!(recorded_refusals(), [dts_row(1)], "the second Play begins with the persisted first proof");
+        assert!(plx_plex::plex::session::record_refusal_proof(&dts6));
+        assert_eq!(recorded_refusals(), [dts_row(1)], "the second Play begins with the first proof");
         let epoch = engine_epoch(&mut rig).expect("the rig's Engine");
         plx_play_feed::sf_event::sf_on_event(epoch, 18, 601, std::ptr::null());
         rig.frame();
@@ -4729,9 +4718,7 @@ mod flight_tests {
         assert_eq!(rows, [dts_row(plx_plex::plex::session::LEARNED_REFUSAL_PROOFS)]);
         assert!(rows[0].applies());
 
-        plx_plex::plex::session::save(&plx_plex::plex::session::peek());
-        let dts6 = plx_os::devcaps::Facet::Audio { codec: "dts".into(), channels: 6 };
-        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+        let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
         assert!(!start.audio_supports("dts", 6), "the next start bounds DTS: {:?}", start.audio_channels);
         assert_eq!(start.without(&dts6), *start, "nothing left to take out");
         assert!(plx_os::devcaps::caps().audio_supports("dts", 6), "the boot snapshot is untouched");

@@ -415,18 +415,18 @@ pub(crate) fn warm_up_next_still(sid: plx_plex::plex::ServerId, thumb: &str) {
     plx_ui::widgets::warm_tex_on(sid.raw(), thumb, 480, 270, 0);
 }
 
-/// **The play start's capability value** (S0's edge, S2b): devcaps' write-once boot snapshot less the
-/// install's stored refusals in force (`devcaps::start_caps`). One session read per play; route plans
-/// from the value it is handed and reads no process-wide answer itself. A refusal learned during a
-/// play reaches the NEXT play's value once the learner's write has landed (the request in flight
-/// narrowed its own attempt).
+/// **The play start's capability value** (S0's edge, S2b): devcaps' write-once boot snapshot less
+/// this launch's in-memory learned refusals in force (`devcaps::start_caps`). Route plans from the
+/// value it is handed and reads no process-wide answer itself. A refusal learned during a play
+/// reaches the NEXT play's value immediately (the request in flight narrowed its own attempt), and
+/// clears on restart (#1715).
 pub(crate) fn start_caps() -> std::sync::Arc<plx_os::devcaps::Caps> {
-    let stored = plx_plex::plex::session::peek().applied_refusals();
-    let start = plx_os::devcaps::start_caps(&stored);
+    let learned = plx_plex::plex::session::applied_audio_refusals();
+    let start = plx_os::devcaps::start_caps(&learned);
     if !std::sync::Arc::ptr_eq(&start, &plx_os::devcaps::caps()) {
         plx_base::eventlog::log(&format!(
-            "devcaps: play start less learned refusals ({} stored) -> audio={} channels={:?}",
-            stored.len(),
+            "devcaps: play start less learned refusals ({} this launch) -> audio={} channels={:?}",
+            learned.len(),
             start.audio,
             start.audio_channels
         ));
@@ -2610,15 +2610,17 @@ mod play_start_caps_tests {
         );
 
         let dts6 = plx_os::devcaps::Facet::Audio { codec: "dca".into(), channels: 6 };
-        assert!(plx_plex::plex::session::record_named_refusal(&dts6), "the write is queued");
-        plx_base::storage_worker::drain_for_test();
-        assert_eq!(plx_plex::plex::session::peek().native_audio_refused().len(), 1, "the row is stored");
+        assert!(plx_plex::plex::session::record_named_refusal(&dts6), "the refusal is recorded in memory");
+        assert_eq!(plx_plex::plex::session::learned_audio_refusals().len(), 1, "the row is recorded");
 
         let start = start_caps();
         assert!(!std::sync::Arc::ptr_eq(&start, &plx_os::devcaps::caps()), "a row in force makes a new value");
         assert!(!start.audio_supports("dts", 6), "the start value lost DTS 5.1");
         assert!(!start.forced_feeds_audio_track("dca", 6), "and Force Direct Play will not feed it");
         assert!(plx_os::devcaps::caps().audio_supports("dts", 6), "the boot value is untouched");
+
+        plx_plex::plex::session::clear_learned_audio_refusals();
+        assert!(std::sync::Arc::ptr_eq(&start_caps(), &boot), "clearing restores the boot snapshot");
     }
 }
 

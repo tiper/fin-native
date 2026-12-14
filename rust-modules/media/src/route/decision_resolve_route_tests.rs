@@ -3208,10 +3208,9 @@ fn forced_resolve_on_a_learned_dts_refusal_with(
         "sanity: the boot value feeds DTS 5.1 under Force Direct Play before the row"
     );
     let dts6 = plx_os::devcaps::Facet::Audio { codec: "dca".into(), channels: 6 };
-    assert!(plx_plex::plex::session::record_named_refusal(&dts6), "the write is queued");
-    plx_base::storage_worker::drain_for_test();
-    assert_eq!(plx_plex::plex::session::peek().native_audio_refused().len(), 1, "the row is stored");
-    let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::peek().applied_refusals());
+    assert!(plx_plex::plex::session::record_named_refusal(&dts6), "the refusal is recorded");
+    assert_eq!(plx_plex::plex::session::learned_audio_refusals().len(), 1, "the row is recorded");
+    let start = plx_os::devcaps::start_caps(&plx_plex::plex::session::applied_audio_refusals());
     cold_audio_resolve_held(
         &ps,
         name,
@@ -3517,9 +3516,8 @@ fn the_facts_row_reads_the_start_value() {
     assert_eq!(playback_preview(&detail), Some(Preview::DirectPlay), "sanity: the set decodes DTS 5.1 and no row says otherwise");
 
     let dts6 = plx_os::devcaps::Facet::Audio { codec: "dca".into(), channels: 6 };
-    assert!(plx_plex::plex::session::record_named_refusal(&dts6), "the write is queued");
-    plx_base::storage_worker::drain_for_test();
-    assert_eq!(plx_plex::plex::session::peek().native_audio_refused().len(), 1, "the row is stored");
+    assert!(plx_plex::plex::session::record_named_refusal(&dts6), "the refusal is recorded");
+    assert_eq!(plx_plex::plex::session::learned_audio_refusals().len(), 1, "the row is recorded");
     assert_ne!(
         playback_preview(&detail),
         Some(Preview::DirectPlay),

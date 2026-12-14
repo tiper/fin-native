@@ -459,13 +459,12 @@ pub fn apply_exclusions(caps: &mut Caps, codename: &str, ignore: bool, table: &[
         .collect()
 }
 
-/// A native audio combination this install **watched the pipeline refuse**, remembered so the next
-/// play goes straight to conversion. The install preference `native_audio_refused`
-/// (`plex::session`) is the one list of them; this is the shape it hands over
-/// (`Session::applied_refusals`, which the play start passes to [`start_caps`]); the row is stamped
-/// with [`learning_firmware`]. `channels` is the refused track's channel count. The row's firmware
-/// codename stays in the stored record; a BUILD implies its codename, so the build is the only
-/// identity applying a row asks ([`Refusal::watched_on`]).
+/// A native audio combination this process launch **watched the pipeline refuse**, remembered in
+/// memory so the next play in this launch goes straight to conversion (never persisted to disk,
+/// #1715). `plex::session::applied_audio_refusals` hands over the rows in force, which the play
+/// start passes to [`start_caps`]; each row is stamped with [`learning_firmware`]. `channels` is
+/// the refused track's channel count. The row's firmware codename stays in the row; a BUILD implies
+/// its codename, so the build is the only identity applying a row asks ([`Refusal::watched_on`]).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Refusal {
     pub codec: String,
@@ -1088,9 +1087,9 @@ fn ignores_learned(wide: bool, learn: bool) -> bool {
 
 /// This set's audio capability answer and what derives it. [`probe`] builds it once: the table,
 /// minus the codecs gstcool.conf positively lists as switched off ([`apply_gst_decoders`]), minus [`EXCLUSIONS`]. **Write-once**: no
-/// lock, no later writer. What the install later learns is NOT folded into it. The install preference
-/// `native_audio_refused` (`plex::session`) owns the list of refusals, and a play start derives its
-/// own value from this snapshot and that list ([`start_caps`]).
+/// lock, no later writer. What this launch later learns is NOT folded into it. The in-memory table
+/// in `plex::session` (`applied_audio_refusals`) owns the list of refusals for the current launch,
+/// and a play start derives its own value from this snapshot and that list ([`start_caps`]).
 struct Boot {
     /// What [`caps`] answers, the same `Arc` for the life of the process.
     caps: std::sync::Arc<Caps>,
@@ -1102,10 +1101,9 @@ struct Boot {
     /// beside it keeps the layer, so the learn-and-convert path can be shown on a set the exclusions
     /// would keep off it). Read once in [`probe`] (the flags are a `stat` per read) and never changes.
     learns: bool,
-    /// `plxnative-nativeaudioforget`: the stored refusals are not applied, so a set can be shown
-    /// learning from nothing. Recording is unchanged, and so is the record: a row recorded during a
-    /// forgetful run is stored and applies from the next launch without the flag. The request in
-    /// flight still converts, because its machine narrowed its own attempt.
+    /// `plxnative-nativeaudioforget`: learned refusals are not applied, so a set can be shown
+    /// learning from nothing. Recording still updates the in-memory table; the request in flight
+    /// still converts because its machine narrowed its own attempt.
     forget: bool,
 }
 
@@ -1145,8 +1143,8 @@ fn with_boot<R>(f: impl FnOnce(&Boot) -> R) -> Option<R> {
 
 /// What this device decodes: the boot snapshot, the SAME `Arc` on every call. Falls back to
 /// [`Caps::assumed`] if [`probe`] has not run (the boot calls it first, so that path exists for host
-/// tests, not the TV). It is write-once: a refusal the install learns never moves it, so a reader
-/// that wants "what would a play start offer" reads [`start_caps`].
+/// tests, not the TV). It is write-once: a refusal learned during this launch never moves it, so a
+/// reader that wants "what would a play start offer" reads [`start_caps`].
 pub fn caps() -> std::sync::Arc<Caps> {
     with_boot(|b| b.caps.clone()).unwrap_or_else(assumed_shared)
 }
@@ -1157,14 +1155,14 @@ pub fn assumed_shared() -> std::sync::Arc<Caps> {
     ASSUMED.get_or_init(|| std::sync::Arc::new(Caps::assumed())).clone()
 }
 
-/// The play start's capability value: the boot snapshot less the install's `stored` refusals in force
-/// (`Session::applied_refusals`, read by the caller at the play-start edge). The one reader that turns
-/// the write-once boot and the install's record into a start value; PURE, so the same inputs answer
-/// the same value. A set that does not learn applies no row (no firmware name, or
-/// `plxnative-nativeaudiowide` without `nativeaudiolearn`), and `plxnative-nativeaudioforget` applies
-/// none either. Rows watched on another build say nothing ([`Refusal::watched_on`]). Returns the boot
-/// `Arc` itself when nothing applies (the common path, with no clone), and a new value only when a
-/// row took something away.
+/// The play start's capability value: the boot snapshot less this launch's `stored` refusals in
+/// force (`plex::session::applied_audio_refusals`, read by the caller at the play-start edge). The
+/// one reader that turns the write-once boot and the learned refusals into a start value; PURE, so
+/// the same inputs answer the same value. A set that does not learn applies no row (no firmware
+/// name, or `plxnative-nativeaudiowide` without `nativeaudiolearn`), and
+/// `plxnative-nativeaudioforget` applies none either. Rows watched on another build say nothing
+/// ([`Refusal::watched_on`]). Returns the boot `Arc` itself when nothing applies (the common path,
+/// with no clone), and a new value only when a row took something away.
 pub fn start_caps(stored: &[Refusal]) -> std::sync::Arc<Caps> {
     let boot = caps();
     let Some((build, applies)) = with_boot(|b| (b.build.clone(), b.learns && !b.forget)) else {
@@ -1179,8 +1177,8 @@ pub fn start_caps(stored: &[Refusal]) -> std::sync::Arc<Caps> {
 
 /// The firmware codename and build a refusal is recorded under, or `None` when this set cannot
 /// learn: no firmware name, the debug flag (`nativeaudiowide` without `nativeaudiolearn`), or no
-/// [`probe`]. A read, never a write: the install's learner (`plex::session::record_named_refusal`,
-/// `record_refusal_proof`) calls it to stamp the row it queues, and the row reaches a play only
+/// [`probe`]. A read, never a write: `plex::session::record_named_refusal` and
+/// `record_refusal_proof` call it to stamp the in-memory row, and the row reaches a play only
 /// through the start edge ([`start_caps`]).
 pub fn learning_firmware() -> Option<(String, String)> {
     with_boot(|b| b.learns.then(|| (b.codename.clone(), b.build.clone()))).flatten()
