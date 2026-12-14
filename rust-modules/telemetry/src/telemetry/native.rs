@@ -949,6 +949,21 @@ mod tests {
     /// `event_from_envelope` + `sanitise_event` as `{values: [...]}` with every stage, its `data`
     /// and its timestamp intact, in order. A foreign-family crumb the daemon also merged must go.
     #[test]
+    fn shutdown_window_breadcrumb_survives_the_importer() {
+        let crumbs = daemon_merge(
+            vec![
+                ring_crumb("2026-10-01T10:00:00.100000Z", "window", "background_done", serde_json::json!({"playing": false})),
+                ring_crumb("2026-10-01T10:00:05.000000Z", "window", "shutdown", serde_json::json!({})),
+            ],
+            vec![],
+            super::super::window::LIMIT,
+        );
+        let imported = imported_crumbs(&daemon_envelope(crumbs));
+        let stages: Vec<_> = imported.iter().map(|v| v["message"].as_str().unwrap()).collect();
+        assert_eq!(stages, ["background_done", "shutdown"]);
+    }
+
+    #[test]
     fn daemon_merged_window_breadcrumbs_survive_the_importer_for_a_boot_crash() {
         let ring1 = vec![
             ring_crumb("2026-10-01T10:00:00.100000Z", "window", "wm_query", serde_json::json!({})),

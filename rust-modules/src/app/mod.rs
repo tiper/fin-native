@@ -494,15 +494,37 @@ unsafe fn run_and_shutdown(app: &mut App) -> Exit {
     run::run(app);
     // The crash record's phase (`src/crashtrace.c`): from here a fault is in the teardown.
     plx_base::task::watchdog::set_crash_phase(plx_base::task::watchdog::CrashPhase::Shutdown);
+    plx_telemetry::telemetry::window::record(plx_telemetry::telemetry::window::Observation::step(
+        plx_telemetry::telemetry::window::Stage::Shutdown,
+        None,
+    ));
     // Quit: the last screen's visit has not been reported, and no route change will.
     run::end_route_visit(app, false);
     let bridge = app.runtime.bridge(&mut app.bridge);
     let failed = finish_recording(&mut app.rec, bridge.landgate())
         || bridge.controlled_failure().is_some();
-    app.glass.sources.borrow_mut().clear();
-    app.theme_music.shutdown();
-    app.runtime.bridge(&mut app.bridge).watch_party_leave_for_exit();
-    app.runtime.bridge(&mut app.bridge).companion_shutdown(clock::now());
+    // Take ONE SDL tick snapshot before any teardown step that can wait (`theme_music.shutdown`,
+    // `watch_party_leave_for_exit`): LG's `callback_forceQuit` zeroes SDL's `ticks_started`
+    // unsynchronised during `SDL_Quit_REAL`, so after this point teardown advances ticks from
+    // `plx_base::clock::vclock_ms` and sleeps with `std::thread::sleep`.
+    let base_tick = clock::now();
+    let base_vclock = plx_base::clock::vclock_ms();
+    let exit_ms = || base_tick.wrapping_add(plx_base::clock::vclock_ms().wrapping_sub(base_vclock));
+    // `app.glass.sources` is intentionally not cleared at exit: `App` is leaked (`app/exit.rs`),
+    // desktop's `SDL_Quit` / Tizen's EGL destroy / webOS's process end release the GL context's
+    // objects, and touching GL during teardown on webOS would overlap LG's `callback_forceQuit`.
+    // On `SdlQuit::FirmwareOnClose` (LG webOS), leave theme-music audio teardown to process exit:
+    // even `stop_immediate()` would wake the audio worker to call `SDL_CloseAudioDevice` /
+    // `SDL_QuitSubSystem(AUDIO)`, which can race LG's 1000 ms `callback_forceQuit` `SDL_Quit`.
+    if app.platform.shell.sdl().quit == plx_shell_sdl::SdlQuit::App {
+        app.theme_music.shutdown();
+    }
+    app.runtime.bridge(&mut app.bridge).watch_party_leave_for_exit(exit_ms, || {
+        std::thread::sleep(std::time::Duration::from_millis(
+            u64::from(plx_machine::motion::report::IDLE_POLL_MS),
+        ));
+    });
+    app.runtime.bridge(&mut app.bridge).companion_shutdown(exit_ms());
     let release = run::shutdown(&mut app.player.session, &mut app.adapters.player, &*app.surface);
     // The crash-channel guard is the one `Drop` that persists something (it closes the capture
     // backend and removes its database), so it runs here explicitly: nothing drops the `App`.

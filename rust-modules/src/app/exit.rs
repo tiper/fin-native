@@ -26,11 +26,13 @@
 //! # What the release says
 //!
 //! [`Release`] is the one decision the teardown makes about the display: `Complete` is the arm of
-//! [`release_of`] that ends with `SDL_Quit()` (`NativeExit::Clean`), `Retained` is the arm that logs
+//! [`release_of`] that calls `Surface::quit` (`NativeExit::Clean`), `Retained` is the arm that logs
 //! "SDL_Quit skipped" because a native worker is still inside firmware
 //! (`NativeExit::WorkerInFirmware`) and, for a refusal, "nothing was torn down". The executable
 //! ignores it; a hosted entry maps `Retained` to `clean = 0`. `Complete` means `Surface::quit` ran;
-//! for the SDL shell that is `SDL_Quit`, which releases the window and the GL context.
+//! for a `SdlQuit::App` SDL shell that calls `SDL_Quit` (releasing the window and the GL context),
+//! while for a `SdlQuit::FirmwareOnClose` SDL (LG webOS) `Surface::quit` releases nothing itself
+//! and leaves `SDL_Quit` to the platform's close handler.
 //!
 //! # The host doorway
 //!
@@ -57,7 +59,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 /// Whether the application gave back every native resource it held before it returned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Release {
-    /// The teardown ran to its end and released the window and the GL context.
+    /// The teardown ran to its end and called `Surface::quit` (releasing the window and GL context
+    /// on platforms that own their teardown, or leaving `SDL_Quit` to the platform's close handler
+    /// on `SdlQuit::FirmwareOnClose`).
     Complete,
     /// Something is still held: a native worker is inside firmware, or the boot refused before any
     /// teardown ran. Nothing may be released under it, and a host treats process exit as the
@@ -679,5 +683,65 @@ const _: fn(*const c_char, c_int) -> ! = plex_main;
             drop(app);
             assert_eq!(dropped.load(Ordering::SeqCst), 1, "the probe detects a drop");
         }
+    }
+
+    /// Pin the W1b teardown invariant against LG webOS's 1000 ms `callback_forceQuit` timer:
+    /// every main-thread SDL/GL step after `run::run` (`theme_music.shutdown()`, the single
+    /// `clock::now()` snapshot) precedes `watch_party_leave_for_exit`, and neither `run_and_shutdown`,
+    /// `poster::shutdown`, nor `bridge::watch_party_leave_for_exit` deletes GL objects or calls
+    /// `clock::now`/`delay_ms` after it.
+    #[test]
+    fn teardown_makes_no_sdl_or_gl_call_after_the_first_wait() {
+        let app_mod = include_str!("mod.rs");
+        let after_fn = app_mod
+            .split_once("unsafe fn run_and_shutdown(")
+            .expect("run_and_shutdown exists")
+            .1;
+        let run_and_shutdown = after_fn
+            .split_once("\nfn ")
+            .map_or(after_fn, |(body, _)| body);
+        let leave_pos = run_and_shutdown
+            .find("watch_party_leave_for_exit(")
+            .expect("watch_party_leave_for_exit called in run_and_shutdown");
+        let theme_pos = run_and_shutdown
+            .find("theme_music.shutdown()")
+            .expect("theme_music.shutdown called in run_and_shutdown");
+        assert!(theme_pos < leave_pos, "theme_music.shutdown must precede watch_party_leave_for_exit");
+        let after_leave = &run_and_shutdown[leave_pos..];
+        assert!(
+            !after_leave.contains(concat!("clock::", "now(")),
+            "no clock::now() after watch_party_leave_for_exit in run_and_shutdown"
+        );
+        assert!(
+            !run_and_shutdown.contains(concat!("glass.sources.borrow_mut().", "clear()")),
+            "run_and_shutdown must not clear glass.sources GL outputs at exit"
+        );
+
+        let poster = include_str!("adapters/poster.rs");
+        let poster_shutdown = poster
+            .split_once("pub(crate) fn shutdown() {")
+            .expect("poster::shutdown exists")
+            .1
+            .split_once("\n#[cfg(test)]")
+            .expect("poster::shutdown precedes tests")
+            .0;
+        assert!(
+            !poster_shutdown.contains(concat!("tex::", "shutdown(")),
+            "poster::shutdown must not delete GL textures at exit"
+        );
+
+        let bridge = include_str!("bridge.rs");
+        let bridge_leave = bridge
+            .split_once("pub(crate) fn watch_party_leave_for_exit(")
+            .expect("bridge::watch_party_leave_for_exit exists")
+            .1
+            .split_once("\n    pub(crate) fn ")
+            .expect("watch_party_leave_for_exit body")
+            .0;
+        assert!(
+            !bridge_leave.contains(concat!("clock::", "now"))
+                && !bridge_leave.contains(concat!("delay_", "ms(")),
+            "bridge::watch_party_leave_for_exit must not call SDL clock::now or delay_ms"
+        );
     }
 }

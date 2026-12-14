@@ -2339,17 +2339,9 @@ pub(crate) fn shutdown() {
         // so an app exit against a stalled PMS waits out SO_RCVTIMEO here. Measured, not fixed.
         plx_base::task::join("poster", h);
     }
-    // free pending decodes, then every resident texture (main thread for GL); workers are joined
-    let mut to_free = Vec::with_capacity(PT_CAP);
-    {
-        let mut g = store();
-        for i in 0..PT_CAP {
-            to_free.push(g.slots[i].decoded.take());
-            g.slots[i] = Pslot::ZERO;
-        }
-    }
-    drop(to_free);
-    tex::shutdown(&mut GfxUploader);
+    // Resident GL textures and pending decodes are intentionally left for context teardown /
+    // process exit: `App` is leaked (`app/exit.rs`) and calling GL after waits on LG webOS would
+    // overlap LG's `callback_forceQuit` `SDL_Quit` timer.
 }
 
 #[cfg(test)]

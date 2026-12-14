@@ -48,7 +48,7 @@ use std::os::raw::c_void;
 /// beside the SDL helpers below that take them, for a platform crate.
 pub(crate) use plx_shell_sdl::{InitHooks, OpenAsk, Placement};
 #[cfg(test)]
-use plx_shell_sdl::{GlProfile, InitSteps, SdlFlavor};
+use plx_shell_sdl::{GlProfile, InitSteps, SdlFlavor, SdlQuit};
 
 /// The window a platform asks for, stated by the platform: its title and where, and how big. The
 /// application adds the one thing that is not the platform's (`OpenAsk::high_dpi`, which a frame dump
@@ -181,7 +181,8 @@ pub trait Surface {
     /// another thread queues them and delivers them here. Required: a surface with nothing to deliver
     /// states it, as the SDL one does (its events still come through `poll`).
     fn deliver(&self, sink: &mut dyn EventSink);
-    /// End the platform's windowing for the process.
+    /// End the platform's windowing for the process. On a `SdlQuit::FirmwareOnClose` SDL (LG webOS),
+    /// `Surface::quit` releases nothing itself and leaves `SDL_Quit` to the platform's close handler.
     ///
     /// # Safety
     /// After the loop's last use of it, on the loop thread; nothing may touch the platform's
@@ -209,7 +210,7 @@ impl Surface for plx_shell_sdl::Window {
     /// [`poll`](Surface::poll) exactly as before, so the SDL event path is unchanged.
     fn deliver(&self, _sink: &mut dyn EventSink) {}
     unsafe fn quit(&self) {
-        plx_shell_sdl::init::quit()
+        plx_shell_sdl::Window::quit(self)
     }
 }
 
@@ -469,7 +470,7 @@ struct HostShell;
 /// desktop's, because the rig's tests that reach SDL's real queue run on a desktop's SDL. Test builds only.
 #[cfg(test)]
 pub(crate) const HOST_TEST_SDL: InitHooks =
-    InitHooks { steps: InitSteps::NONE, flavor: SdlFlavor::Stock, gl: GlProfile::Core41 };
+    InitHooks { steps: InitSteps::NONE, flavor: SdlFlavor::Stock, gl: GlProfile::Core41, quit: SdlQuit::App };
 
 /// The window the test-only shells ask for: the canvas, no retry. Test builds only.
 #[cfg(test)]

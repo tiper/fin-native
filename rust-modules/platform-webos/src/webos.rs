@@ -48,6 +48,16 @@ pub mod toast;
 #[cfg(not(test))]
 pub mod video_sink;
 
+/// Exported-window destruction calls `SDL_webOSDestroyExportedWindow` (`wl_proxy_marshal` /
+/// `wl_proxy_destroy` on SDL's Wayland display). Once the process is in teardown, LG's
+/// `callback_forceQuit` timer may already be tearing down SDL on `SDLTimer`, so skip it and let
+/// process exit release the compositor object. Lives here (not in `video_sink`, which is
+/// `#[cfg(not(test))]`) so host unit tests actually compile and grade it.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn should_destroy_exported_window(phase: plx_base::task::watchdog::CrashPhase) -> bool {
+    phase == plx_base::task::watchdog::CrashPhase::Running
+}
+
 const OS_INFO: &str = "/var/run/nyx/os_info.json";
 
 /// Pull `"key": "value"` out of a flat JSON object. Returns None rather than erroring: nothing
@@ -1539,5 +1549,13 @@ mod tests {
             Verdict::NotApplicable
         );
         assert_eq!(jail_verdict("", || panic!("an unreadable machine name is never probed")), Verdict::NotApplicable);
+    }
+
+    #[test]
+    fn exported_window_destroy_runs_only_while_running() {
+        use plx_base::task::watchdog::CrashPhase;
+        assert!(should_destroy_exported_window(CrashPhase::Running));
+        assert!(!should_destroy_exported_window(CrashPhase::Shutdown));
+        assert!(!should_destroy_exported_window(CrashPhase::Exiting));
     }
 }

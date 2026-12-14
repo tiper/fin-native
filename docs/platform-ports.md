@@ -1156,11 +1156,12 @@ Ecore names to `remote_token_key` pairs".
   `app/exit.rs`: `run_application` keeps its 10-line `fnlen` budget (`ci/check-deps.sh:1176-1178`), which W3c does
   not edit.
 - Release status (C2; G4; F51). `run::shutdown` returns a `Release`, and `Release::Complete` is defined from the
-  arm of `quits_sdl` (`app/run.rs:3712-3718`) that ends with `SDL_Quit()`: `NativeExit::Clean`. `NativeExit::
-  WorkerInFirmware`, the arm that logs "SDL_Quit skipped" today, is `Retained`. ONE function computes both from the
+  arm of `quits_sdl` (`app/run.rs:3712-3718`) that calls `Surface::quit`: `NativeExit::Clean`. `NativeExit::
+  WorkerInFirmware`, the arm that logs "SDL_Quit skipped", is `Retained`. ONE function computes both from the
   one `native_exit` (`quits_sdl(e)` is `release_of(e) == Complete`, or the reverse), by an exhaustive `match` with
   no `_` arm, so a third `NativeExit` fails to compile in both and the hosted report cannot say `Complete` where
-  the executable skipped `SDL_Quit`. The existing assertion (`run.rs:3921`) is extended to pin both variants of
+  `Surface::quit` was skipped. (On a `SdlQuit::FirmwareOnClose` SDL such as LG webOS, `Surface::quit` leaves
+  `SDL_Quit` to the platform's close handler and lets process exit release the window.) The existing assertion (`run.rs:3921`) is extended to pin both variants of
   both answers. `Complete` additionally needs the loop to have released its GL context (`Shell::release`);
   `Retained` otherwise. Teardown order is unchanged. The executable ignores it; the hosted entry maps `Retained`
   to `clean = 0`.
@@ -1269,7 +1270,7 @@ Ecore names to `remote_token_key` pairs".
     supersampled copy to the window. They draw (`plx_gfx`, the decoded picture), so they stay in the application and the desktop's
     `FrameSeam` states them beside the pacer it owns. It retires with the simulator's picture (`adapters::hostsim`) at W11a;
     `FrameSeam`, `Pacer` and `Present` themselves do not retire;
-  - `WindowPlan`, `InitSteps`, `SdlFlavor` and `GlProfile` (W8c-2, no `cfg`): the platform's window ask and the SDL values `InitHooks`
+  - `WindowPlan`, `InitSteps`, `SdlFlavor`, `GlProfile` and `SdlQuit` (W8c-2 / `SdlQuit` added for LG `callback_forceQuit` teardown safety, no `cfg`): the platform's window ask and the SDL values `InitHooks`
     carries. They stay with the SDL helpers (no retirement at W11a);
   - `sdl_init`, `sdl_open` and `InitHooks`, which the webOS crate's `port.rs` and the desktop crate's `src/lib.rs` call. `sdl_open` stays in the
     application crate: `impl Surface for plx_shell_sdl::Window` can live only there (the orphan rule).

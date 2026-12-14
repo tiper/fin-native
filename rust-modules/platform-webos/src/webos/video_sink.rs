@@ -270,6 +270,12 @@ impl plx_os::tv::sink::DisplaySink for StarfishSink {
     }
     #[inline]
     unsafe fn destroy_window(&self, _: &MainThread) {
+        if !super::should_destroy_exported_window(plx_base::task::watchdog::crash_phase()) {
+            plx_base::eventlog::log(
+                "vp: destroy_window skipped during teardown; the process end releases the exported window",
+            );
+            return;
+        }
         sys::vp_destroy_window()
     }
 

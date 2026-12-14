@@ -42,7 +42,7 @@ mod pacer;
 
 use plxnative_modules::host::{
     self, sdl_init, sdl_open, Exit, FrameProbe, FrameSeam, GlProfile, InitHooks, InitSteps, MediaBoot, OpenAsk, Placement,
-    Platform, SdlFlavor, Shell, Surface, WindowPlan,
+    Platform, SdlFlavor, SdlQuit, Shell, Surface, WindowPlan,
 };
 use plx_os::devcaps::dv::{self, DvCapability, DvProbe, ProbeSource};
 use plx_os::devcaps::edid::{self, EdidDts, EdidDtsProbe};
@@ -138,6 +138,7 @@ const SDL: InitHooks = InitHooks {
     steps: InitSteps { before: InitSteps::NONE.before, after: InitSteps::NONE.after, after_context: bind_core_profile_vao },
     flavor: SdlFlavor::Stock,
     gl: GlProfile::Core41,
+    quit: SdlQuit::App,
 };
 
 /// The window a desktop asks for: centred at whatever fits the display, sized for its pixel density once a
@@ -458,5 +459,10 @@ mod tests {
         assert!(!adapter.composed_backends().uri);
         #[cfg(feature = "play-feed")]
         assert!(adapter.composed_backends().feed, "the Feed is the desktop's driver");
+    }
+
+    #[test]
+    fn the_desktop_platform_owns_its_sdl_quit() {
+        assert_eq!(super::SDL.quit, host::SdlQuit::App);
     }
 }

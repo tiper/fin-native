@@ -8,7 +8,7 @@
 //! this one, so a desktop executable does not contain the television's code at all.
 use plxnative_modules::host::{
     self, sdl_init, sdl_open, Exit, FrameProbe, FrameSeam, GlProfile, InitHooks, InitSteps, MainThread, OpenAsk, Placement,
-    Platform, SdlFlavor, Shell, Surface, WindowPlan,
+    Platform, SdlFlavor, SdlQuit, Shell, Surface, WindowPlan,
 };
 use std::os::raw::{c_char, c_int, c_void};
 
@@ -92,6 +92,7 @@ const SDL: InitHooks = InitHooks {
     },
     flavor: SdlFlavor::Lg,
     gl: GlProfile::Es2,
+    quit: SdlQuit::FirmwareOnClose,
 };
 
 /// The webOS window ask: the product title (`"Plyn"`), and a
@@ -317,14 +318,15 @@ pub unsafe extern "C" fn plx_launch_args(json: *const c_char) {
 mod tests {
     use super::{drawable_for_setting, window_fallback, SDL, SERVICES};
     use plx_os::tv::authority::Authority;
-    use plxnative_modules::host::{GlProfile, SdlFlavor};
+    use plxnative_modules::host::{GlProfile, SdlFlavor, SdlQuit};
 
-    /// The webOS platform states LG's SDL layout and an ES 2.0 context, and no step behind the context:
-    /// the television's driver has nothing to bind there.
+    /// The webOS platform states LG's SDL layout, an ES 2.0 context, firmware-owned `SDL_Quit`,
+    /// and no step behind the context: the television's driver has nothing to bind there.
     #[test]
     fn the_webos_platform_states_the_lg_layout_and_an_es2_context() {
         assert_eq!(SDL.flavor, SdlFlavor::Lg);
         assert_eq!(SDL.gl, GlProfile::Es2);
+        assert_eq!(SDL.quit, SdlQuit::FirmwareOnClose);
     }
 
     /// Automatic is the native canvas on every set and asks for no smaller window. The other

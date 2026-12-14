@@ -114,7 +114,7 @@ details needed to reproduce and symbolicate the failure.
 A native crash report may also contain the last 16 window diagnostic steps: entering or leaving
 background, releasing the borrowed window surface, querying the native window, noticing that the system
 has replaced the window's surface (a fixed label, never the surface's address), finishing the background
-or return step, and beginning or completing the first frame after return. While the app is being sent to
+or return step, beginning or completing the first frame after return, and the app starting to close. While the app is being sent to
 the background or brought back it also records the video player's teardown and video-window steps:
 unloading, destroying or retaining the player's native object, releasing the video plane, and creating
 and destroying the video window. The create step is recorded once the create call has returned, whether
@@ -153,7 +153,7 @@ the Crash report ID below. It carries none of the library details above.
 
 A main-thread freeze (the app not responding for five seconds or more while it is open on screen) is reported like a crash, under the same choice: code addresses and register values, one of three duration ranges (5 to 10 s, 10 to 30 s, 30 s or more) or "unrecovered", the step of the app's own frame loop the app was in when it stopped responding (`freeze.leg`: one fixed word from a list of eleven naming a phase of the loop, never anything about what was on screen or playing: `event-ingest`, `results`, `dev-scenarios`, `playback-pump`, `land-results`, `navcommit`, `dispatcher-frame`, `update`, `prepare-window`, `present-and-swap` or `frame-report`), and the details above, without stopping the app.
 
-When another part of the television's software ends Płyń by calling `exit()` (for example the system closing it), the app records the call and reports it like a crash, under the same choice: the exit status (a number), which thread made the call (its number, whether it was the main thread, and its own name, a technical label set by Płyń or a library), the library the call came from (its file name, never the folder, with its build identifier, load address and size, as for a crash report above) and the code address of the call, the time of the call to the second, and the details above.
+When another part of the television's software ends Płyń by calling `exit()` during normal operation, or while Płyń is still closing past its teardown deadline, the app records the call and reports it like a crash, under the same choice: the exit status (a number), which thread made the call (its number, whether it was the main thread, and its own name, a technical label set by Płyń or a library), the library the call came from (its file name, never the folder, with its build identifier, load address and size, as for a crash report above) and the code address of the call, the time of the call to the second, and the details above. An `exit()` made by the system's close while Płyń is already shutting down is logged locally and not reported unless the app is still running after the teardown deadline.
 
 A report built from the crash log (a fault, a Rust panic, a freeze or an `exit()` call, as above) is
 sent the next time the app starts, which after an update is a newer build than the one that left

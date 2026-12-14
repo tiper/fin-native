@@ -75,9 +75,21 @@ void plx_crash_scan_maps_file(const char *path, unsigned long pc, unsigned long 
  * or in a C stdio stream. The event and crash logs are raw descriptor writes with no buffer, and
  * lose nothing.
  *
+ * **While the app is already shutting down (`PLX_PHASE_SHUTDOWN`) on Linux**, a non-main thread's
+ * `exit()` (LG's 1000 ms `callback_forceQuit` timer on `SDLTimer`) is parked up to
+ * [`plx_foreign_exit_park_ms`] so the main thread can finish its teardown (`exit_native`,
+ * `drain_scrobble`, `session::shutdown`) and `_exit(0)` cleanly; a single diagnostic line is
+ * written to the event log only. If the deadline expires, it falls through to the full record and
+ * `exit_group`.
+ *
  * Before [`plx_crash_install`] has run there is no sink and it simply ends the process (nothing is
  * bound ahead of time then, so that exit resolves `syscall` lazily). */
 void plx_exit_record(int status, unsigned long caller) __attribute__((noreturn));
+
+/* Maximum milliseconds a non-main foreign `exit()` parks during `PLX_PHASE_SHUTDOWN` before
+ * falling through to a full `*** EXIT` record and `exit_group`. Default 10 000 ms; mutable so
+ * `ci/exit-interpose-test.c`'s `park-deadline` child can shorten it without rebuilding. */
+extern volatile unsigned int plx_foreign_exit_park_ms;
 
 /* The freeze probe's number, OWNED BY THE RUST WATCHDOG (`plx_base::task::watchdog`, which defines
  * the symbol): it stores the number right before it signals the main thread and the handler takes

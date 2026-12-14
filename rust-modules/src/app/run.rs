@@ -4647,11 +4647,12 @@ pub(crate) unsafe fn heartbeat(app: &mut App, fr: &mut Frame) {
         }
 }
 
-/// Whether [`shutdown`] quits SDL before the process ends. The executable entry ends the process with
-/// `_exit` (`plx_base::process::exit_now`), never by returning into libc's `exit` (#1115); this is the one
-/// decision left in the teardown, and it is [`release_of`]'s: `SDL_Quit` runs exactly when the
-/// release is `Complete`, so the hosted entry's report cannot say `Complete` where the executable
-/// skipped it.
+/// Whether [`shutdown`] calls `Surface::quit` before the process ends. The executable entry ends the
+/// process with `_exit` (`plx_base::process::exit_now`), never by returning into libc's `exit`
+/// (#1115); this is the one decision left in the teardown, and it is [`release_of`]'s:
+/// `Surface::quit` runs exactly when the release is `Complete`, so the hosted entry's report cannot
+/// say `Complete` where `Surface::quit` was skipped. (On a `SdlQuit::FirmwareOnClose` SDL such as
+/// LG webOS, `Surface::quit` leaves `SDL_Quit` to the platform's close handler.)
 pub(crate) fn quits_sdl(native_exit: plx_media::player::NativeExit) -> bool {
     release_of(native_exit) == Release::Complete
 }
