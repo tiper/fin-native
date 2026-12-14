@@ -16,11 +16,15 @@
 //! refusal would.
 use crate::ecore::Window;
 use crate::host_abi::{self, PlxHostApi, PlxHostEvent};
-use crate::hosted::{guarded, Hosted, STOP_DEADLINE};
+#[cfg(not(feature = "hosted-entry"))]
+use crate::hosted::Hosted;
+use crate::hosted::{guarded, STOP_DEADLINE};
 use crate::launch::Launch;
 use crate::{devboot, layout, log_udp, surface, HOSTED, PLATFORM};
 use plx_base::eventlog::log;
-use plxnative_modules::host::{self, Exit};
+use plxnative_modules::host;
+#[cfg(not(feature = "hosted-entry"))]
+use plxnative_modules::host::Exit;
 use std::ffi::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -39,6 +43,7 @@ fn bring_up(launch: &Launch) -> Result<Window, i32> {
 }
 
 /// The loop thread's body: hand the window over, then run the application.
+#[cfg(not(feature = "hosted-entry"))]
 fn run(launch: Launch, window: Window) -> Exit {
     surface::hand_over(window);
     match launch.pms {
@@ -50,9 +55,60 @@ fn run(launch: Launch, window: Window) -> Exit {
 /// `plx_host_start` over `hosted` (the process's own, in the export). A panic while bringing up is caught in
 /// [`Hosted::start`] and answers `E_WINDOW` with `on_stopped(1, 1)` on this thread, as a refusal does; this
 /// outer net is for a panic in `start`'s own code, and answers the same way.
+#[cfg(not(feature = "hosted-entry"))]
 pub(crate) fn start(hosted: &'static Hosted, api: *const PlxHostApi, launch_json: *const c_char) -> i32 {
     catch_unwind(AssertUnwindSafe(|| hosted.start(api, launch_json, bring_up, run)))
         .unwrap_or_else(|_| hosted.refuse(host_abi::E_WINDOW))
+}
+
+/// Hosted entry for external product crates (`hosted-entry`): starts the Tizen host with `ext`.
+///
+/// # Safety
+/// `api` is NULL or a table readable as far as its own `size` says; `launch_json` is NULL or a NUL-terminated
+/// string valid for the call.
+#[cfg(feature = "hosted-entry")]
+pub unsafe fn run_with_extension(
+    api: *const PlxHostApi,
+    launch_json: *const c_char,
+    ext: Box<dyn host::ProductExtension>,
+) -> i32 {
+    let mut ext = Some(ext);
+    catch_unwind(AssertUnwindSafe(|| {
+        HOSTED.start(api, launch_json, bring_up, move |launch, window| {
+            surface::hand_over(window);
+            let ext = ext.take().expect("hosted run closure called once");
+            match launch.pms {
+                Some((host, port)) => host::run_with_extension(&PLATFORM, &host, port, ext),
+                None => host::run_with_extension(&PLATFORM, c"", 0, ext),
+            }
+        })
+    }))
+    .unwrap_or_else(|_| HOSTED.refuse(host_abi::E_WINDOW))
+}
+
+/// Queue a host event (pause, resume) for the loop under `hosted-entry`.
+///
+/// # Safety
+/// `event` is NULL or readable as far as its own `size` says.
+#[cfg(feature = "hosted-entry")]
+pub unsafe fn post(event: *const PlxHostEvent) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| HOSTED.post(event))).unwrap_or(host_abi::E_STATE)
+}
+
+/// Hand the library one subtitle cue of a live player epoch under `hosted-entry`.
+///
+/// # Safety
+/// `cue` is null or points at a `PlxHostCue` readable as far as its `size`, whose `text` (when `len` > 0)
+/// points at `len` readable bytes.
+#[cfg(feature = "hosted-entry")]
+pub unsafe fn post_cue(cue: *const host_abi::PlxHostCue) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| HOSTED.post_cue(cue))).unwrap_or(host_abi::E_STATE)
+}
+
+/// Ask the application to end and return at once under `hosted-entry`.
+#[cfg(feature = "hosted-entry")]
+pub fn stop() {
+    let _ = catch_unwind(AssertUnwindSafe(|| HOSTED.stop(STOP_DEADLINE)));
 }
 
 /// Load the library's run: validate the table and the launch string, bring the window up on THIS (the host's
@@ -61,6 +117,7 @@ pub(crate) fn start(hosted: &'static Hosted, api: *const PlxHostApi, launch_json
 /// # Safety
 /// `api` is NULL or a table readable as far as its own `size` says; `launch_json` is NULL or a NUL-terminated
 /// string valid for the call.
+#[cfg(not(feature = "hosted-entry"))]
 #[no_mangle]
 pub unsafe extern "C" fn plx_host_start(api: *const PlxHostApi, launch_json: *const c_char) -> i32 {
     start(&HOSTED, api, launch_json)
@@ -70,6 +127,7 @@ pub unsafe extern "C" fn plx_host_start(api: *const PlxHostApi, launch_json: *co
 ///
 /// # Safety
 /// `event` is NULL or readable as far as its own `size` says.
+#[cfg(not(feature = "hosted-entry"))]
 #[no_mangle]
 pub unsafe extern "C" fn plx_host_post(event: *const PlxHostEvent) -> i32 {
     catch_unwind(AssertUnwindSafe(|| HOSTED.post(event))).unwrap_or(host_abi::E_STATE)
@@ -81,6 +139,7 @@ pub unsafe extern "C" fn plx_host_post(event: *const PlxHostEvent) -> i32 {
 /// # Safety
 /// `cue` is null or points at a `PlxHostCue` readable as far as its `size`, whose `text` (when `len` > 0) points at `len`
 /// readable bytes.
+#[cfg(not(feature = "hosted-entry"))]
 #[no_mangle]
 pub unsafe extern "C" fn plx_host_post_cue(cue: *const host_abi::PlxHostCue) -> i32 {
     catch_unwind(AssertUnwindSafe(|| HOSTED.post_cue(cue))).unwrap_or(host_abi::E_STATE)
@@ -88,12 +147,13 @@ pub unsafe extern "C" fn plx_host_post_cue(cue: *const host_abi::PlxHostCue) -> 
 
 /// Ask the application to end and return at once; `on_stopped` carries the outcome, within the deadline.
 /// See `include/plx_host.h`, STOP.
+#[cfg(not(feature = "hosted-entry"))]
 #[no_mangle]
 pub extern "C" fn plx_host_stop() {
     let _ = catch_unwind(AssertUnwindSafe(|| HOSTED.stop(STOP_DEADLINE)));
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "hosted-entry")))]
 mod tests {
     use super::*;
 

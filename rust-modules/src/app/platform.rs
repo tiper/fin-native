@@ -439,6 +439,10 @@ impl Platform {
         Platform { services, shell, diag, media }
     }
 
+    pub(crate) fn services(&self) -> &'static Services {
+        self.services
+    }
+
     /// Hand the lower layers the platform's `tv` services, once: `run_application` does it before
     /// anything reads `tv`. A second call is refused by `tv` and changes nothing.
     ///

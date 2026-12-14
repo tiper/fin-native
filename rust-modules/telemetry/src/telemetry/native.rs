@@ -290,7 +290,7 @@ pub(super) const OS_FIELDS: &[&str] = &["type", "name", "version", "build", "ker
 /// native crash event does not carry it.
 pub(super) const WEBOS_FIELDS: &[&str] = &["type", "name", "release", "build", "codename", "api"];
 /// issue #74: `rtkmem` (`ok`/`missing`/`n/a`, from [`plx_os::tv::native_video::context`]) and `install`
-/// (`devmode`/`homebrew`/`unknown`, from [`plx_base::paths::install_kind`]) ride on every native
+/// (`devmode`/`homebrew`/`store`/`unknown`, from [`plx_base::paths::install_kind`]) ride on every native
 /// crash report beside the existing hardware compatibility class — the same two closed-enum
 /// sandbox facts PostHog's usage envelope carries as super-properties (`telemetry::posthog`'s
 /// `envelope_props`), so a chassis's crash-at-start rate is queryable by sandbox on either side.
@@ -550,7 +550,7 @@ pub fn preview_event() -> Vec<u8> {
                 "codename": "<webOS release codename>", "api": "<webOS API version>"},
             "hardware": {"type": "hardware", "model": "<device model class>",
                 "soc": "<SoC/platform class>", "revision": "<hardware revision class>",
-                "rtkmem": "<ok / missing / n/a>", "install": "<devmode / homebrew / unknown>"}
+                "rtkmem": "<ok / missing / n/a>", "install": "<devmode / homebrew / store / unknown>"}
         },
         "exception": {"values": [{
             "type": "SIGSEGV",

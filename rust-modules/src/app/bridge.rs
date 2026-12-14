@@ -1821,6 +1821,22 @@ impl Bridge<'_> {
         true
     }
 
+    pub(crate) fn publish_extension_inputs(
+        &mut self,
+        allow_preview: bool,
+        extension_menu_row: Option<plx_screens::registry::ExtensionMenuRow>,
+    ) -> bool {
+        if !self.retained.live_screen_inputs { return false; }
+        if self.retained.screen_inputs.allow_preview == allow_preview
+            && self.retained.screen_inputs.extension_menu_row == extension_menu_row {
+            return false;
+        }
+        self.retained.screen_inputs.allow_preview = allow_preview;
+        self.retained.screen_inputs.extension_menu_row = extension_menu_row;
+        self.retained.screen_inputs.revision = self.retained.screen_inputs.revision.wrapping_add(1);
+        true
+    }
+
     pub(crate) fn publish_watch_party(&mut self, now: u32) -> bool {
         if !self.retained.live_screen_inputs { return false; }
         let mut next = self.watch_party.view(now);
@@ -3572,19 +3588,16 @@ impl Bridge<'_> {
                             }
                         }
                         Ok(ExternalAppFx::Player(request)) => {
-
                             let Some(resources) = resources else { return Some((command.id, AppCommandOutcome::Refused, emitted)) };
                             super::playback::execute_player_command(request, d, self, resources, now)
                         }
                         Ok(ExternalAppFx::Watchlist(request)) => {
-
                 let outcome = super::content::execute_watchlist_command(d, self, command.from,
                     request, command.return_state);
 
                 outcome
             }
             Ok(ExternalAppFx::Search(request)) => {
-
                 let outcome = super::content::execute_search_command(d, self, command.from,
                     request, command.return_state);
 
@@ -3688,6 +3701,321 @@ impl Rig<AppHost> for CommandRig<'_, '_, '_> {
     fn back_at_root(&mut self) { self.bridge.back_at_root(); }
 }
 
+struct ExtensionScreenAdapter {
+    inner: Box<dyn super::ExtensionScreen>,
+    entry: EntryId,
+}
+
+impl Machine<AppHost> for ExtensionScreenAdapter {
+    type Ev = ScreenEvent<AppHost>;
+    fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, AppHost>, fx: &mut Effects<'_, AppHost>) -> Handled {
+        use plx_machine::machine::{Edge, InputKind, Key, TextEdit};
+        use super::ExtensionInput;
+        let mut out = Vec::new();
+        let is_tick = matches!(ev, ScreenEvent::Tick(_));
+        let handled = match ev {
+            ScreenEvent::Enter(_) => self.inner.step(ExtensionInput::Enter, cx.measure, &mut out),
+            ScreenEvent::WillLeave(_) | ScreenEvent::Unmount => {
+                self.inner.step(ExtensionInput::Leave, cx.measure, &mut out)
+            }
+            ScreenEvent::Tick(t) => self.inner.step(
+                ExtensionInput::Tick { now_ms: t.ms, dt_us: t.dt_us },
+                cx.measure,
+                &mut out,
+            ),
+            ScreenEvent::FocusMoved { to, .. } => {
+                self.inner.step(ExtensionInput::FocusChanged(Some(to.elem)), cx.measure, &mut out)
+            }
+            ScreenEvent::Activate(elem) => self.inner.step(
+                ExtensionInput::PointerClick { elem: *elem, now_ms: cx.tick.ms },
+                cx.measure,
+                &mut out,
+            ),
+            ScreenEvent::Input(ev) => match &ev.kind {
+                InputKind::Key { key: Key::Back, edge: Edge::Down, .. } => {
+                    self.inner.step(ExtensionInput::Back, cx.measure, &mut out)
+                }
+                InputKind::Key { key, edge, .. } => self.inner.step(
+                    ExtensionInput::Key { key: *key, edge: *edge, now_ms: cx.tick.ms },
+                    cx.measure,
+                    &mut out,
+                ),
+                InputKind::Text(TextEdit::Commit(text)) => {
+                    self.inner.step(ExtensionInput::Text(text), cx.measure, &mut out)
+                }
+                _ => Handled::No,
+            },
+            _ => Handled::No,
+        };
+        for act in out {
+            fx.push(Fx::App(AppFx::Loop(LoopReq::Extension(act))));
+        }
+        if handled == Handled::Yes {
+            if is_tick {
+                fx.note(plx_machine::present::PresentEvent::Motion);
+            } else {
+                fx.invalidate(plx_machine::present::Provenance::Input);
+            }
+        }
+        handled
+    }
+}
+
+impl Focusable<AppHost> for ExtensionScreenAdapter {
+    fn groups(&self, cx: &Cx<'_, AppHost>, out: &mut Vec<plx_ui::screen::GroupSpec>) {
+        self.inner.groups(cx.measure, out);
+    }
+    fn group_of(&self, key: &u32, _: &Cx<'_, AppHost>) -> Option<plx_machine::machine::GroupId> {
+        self.inner.group_of(*key)
+    }
+    fn neighbour(
+        &self,
+        from: FocusKey<u32>,
+        dir: plx_ui::screen::Dir,
+        _: &Cx<'_, AppHost>,
+    ) -> plx_ui::screen::Step<u32> {
+        self.inner.neighbour(from, dir)
+    }
+    fn place(&self, key: &u32, _: &Cx<'_, AppHost>, at: plx_ui::screen::At) -> Option<plx_ui::screen::Placed> {
+        self.inner.place(*key, at)
+    }
+    fn reconcile(&self, want: FocusKey<u32>, _: &Cx<'_, AppHost>) -> FocusKey<u32> {
+        self.inner.reconcile(want)
+    }
+    fn seat(
+        &self,
+        group: plx_machine::machine::GroupId,
+        placed: plx_ui::screen::Placed,
+        _: &Cx<'_, AppHost>,
+    ) -> FocusKey<u32> {
+        self.inner.seat(group, placed)
+    }
+    fn a11y(&self, key: &u32, _: &Cx<'_, AppHost>) -> Option<plx_ui::a11y::A11y<'_>> {
+        self.inner.a11y(*key)
+    }
+    fn a11y_elems(
+        &self,
+        g: plx_machine::machine::GroupId,
+        _: &Cx<'_, AppHost>,
+        out: &mut Vec<u32>,
+    ) {
+        self.inner.a11y_elems(g, out);
+    }
+    fn a11y_find(&self, path: &plx_ui::a11y::A11yPath, cx: &Cx<'_, AppHost>) -> Option<u32> {
+        self.inner
+            .a11y_find(path)
+            .or_else(|| plx_ui::a11y::default_walk(self, path, cx))
+    }
+}
+
+impl plx_ui::screen::Screen<AppHost> for ExtensionScreenAdapter {
+    fn name(&self) -> &'static str { self.inner.name() }
+    fn a11y_ns(&self) -> &'static str { self.inner.a11y_ns() }
+    fn state(&self) -> &dyn plx_machine::machine::LogicalState { self.inner.state() }
+    fn crumb(&self, _: &Cx<'_, AppHost>) -> Option<std::borrow::Cow<'_, str>> { None }
+    fn prepare(&mut self, _: &mut Budget, _: &Cx<'_, AppHost>) {}
+    fn draw(&mut self, f: &mut plx_ui::screen::DrawFrame<'_, '_, AppHost>) {
+        let mut painter = f.painter;
+        let mut out_stops = Vec::new();
+        let mut request_frame = false;
+        let focused = f.cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
+        self.inner.draw(super::ExtensionDrawArgs {
+            painter: &mut painter,
+            measure: f.cx.measure,
+            nav: f.route_navigation(),
+            is_visible_pass: f.is_visible_pass(),
+            request_frame: &mut request_frame,
+            page_alpha: f.page_alpha,
+            focused,
+            press: f.press,
+            now_ms: f.cx.tick.ms,
+            out_stops: &mut out_stops,
+        });
+        if request_frame {
+            f.request_frame();
+        }
+        for stop in out_stops {
+            f.stop(f.painter, stop);
+        }
+    }
+    fn render(&self) -> plx_ui::screen::RenderStrategy { plx_ui::screen::RenderStrategy::Page }
+}
+
+pub(crate) struct ExtensionMounter<'loan> {
+    inner: AppMounter,
+    ext: &'loan mut dyn super::ProductExtension,
+}
+
+impl plx_ui::screen::Mounter<AppHost> for ExtensionMounter<'_> {
+    fn mount(
+        &mut self,
+        id: InstanceId,
+        arg: &AppArg,
+        ret: &ReturnState<u32, PageMemory>,
+        cx: &Cx<'_, AppHost>,
+        fx: &mut Effects<'_, AppHost>,
+    ) -> Box<dyn plx_ui::screen::Screen<AppHost>> {
+        if let AppArg::Extension(kind) = arg {
+            let entry = match cx.owner {
+                plx_machine::machine::InputOwner::Entry(e) => e,
+                _ => EntryId(0),
+            };
+            if let Some(screen) = self.ext.mount_screen(*kind, entry) {
+                return Box::new(ExtensionScreenAdapter { inner: screen, entry });
+            }
+            return Box::new(plx_screens::registry::InertExtensionScreen);
+        }
+        self.inner.mount(id, arg, ret, cx, fx)
+    }
+}
+
+pub(crate) struct ExtensionRig<'loan, 'turn, 'owners, 'resources> {
+    command_rig: &'loan mut CommandRig<'turn, 'owners, 'resources>,
+    mounter: ExtensionMounter<'loan>,
+    actions: &'loan mut Vec<plx_screens::registry::ExtensionAction>,
+    pending_play: &'loan mut Option<super::PendingExtensionPlay>,
+}
+
+impl<'loan, 'turn, 'owners, 'resources> ExtensionRig<'loan, 'turn, 'owners, 'resources> {
+    fn new(
+        command_rig: &'loan mut CommandRig<'turn, 'owners, 'resources>,
+        ext: &'loan mut dyn super::ProductExtension,
+        actions: &'loan mut Vec<plx_screens::registry::ExtensionAction>,
+        pending_play: &'loan mut Option<super::PendingExtensionPlay>,
+    ) -> Self {
+        let inner = std::mem::take(command_rig.bridge.mounter);
+        Self {
+            command_rig,
+            mounter: ExtensionMounter { inner, ext },
+            actions,
+            pending_play,
+        }
+    }
+
+    fn with_synced_mounter<R>(
+        &mut self,
+        f: impl FnOnce(&mut CommandRig<'turn, 'owners, 'resources>) -> R,
+    ) -> R {
+        let _gate = super::run::ExtensionGateGuard::enter_with_actions(
+            self.mounter.ext,
+            self.pending_play,
+            self.actions,
+        );
+        std::mem::swap(&mut self.mounter.inner, self.command_rig.bridge.mounter);
+        let result = f(self.command_rig);
+        std::mem::swap(&mut self.mounter.inner, self.command_rig.bridge.mounter);
+        result
+    }
+}
+
+impl Drop for ExtensionRig<'_, '_, '_, '_> {
+    fn drop(&mut self) {
+        *self.command_rig.bridge.mounter = std::mem::take(&mut self.mounter.inner);
+    }
+}
+
+impl Rig<AppHost> for ExtensionRig<'_, '_, '_, '_> {
+    fn dispatch_tap(&mut self) -> plx_ui::dispatch::FrameObservers<'_, AppHost> {
+        self.command_rig.dispatch_tap()
+    }
+    fn split(&mut self) -> Split<'_, AppHost> {
+        let (views, measure) = self.command_rig.bridge.split_views_and_measure();
+        Split { mounter: &mut self.mounter, views, measure }
+    }
+    fn deliver(&mut self, to: MachineId, msg: &AppMsg, parts: &CxParts<u32>, fx: &mut Effects<'_, AppHost>) -> Handled {
+        self.with_synced_mounter(|rig| rig.deliver(to, msg, parts, fx))
+    }
+    fn deliver_from(
+        &mut self,
+        from: MachineId,
+        to: MachineId,
+        msg: &AppMsg,
+        parts: &CxParts<u32>,
+        fx: &mut Effects<'_, AppHost>,
+    ) -> Handled {
+        self.with_synced_mounter(|rig| rig.deliver_from(from, to, msg, parts, fx))
+    }
+    fn timer(&mut self, owner: MachineId, id: TimerId, parts: &CxParts<u32>, fx: &mut Effects<'_, AppHost>) {
+        self.with_synced_mounter(|rig| rig.timer(owner, id, parts, fx));
+    }
+    fn app_fx(&mut self, from: MachineId, fx: InlineAppFx, parts: &CxParts<u32>, out: &mut Effects<'_, AppHost>) {
+        self.with_synced_mounter(|rig| rig.app_fx(from, fx, parts, out));
+    }
+    fn app_return(&mut self, from: MachineId, ret: ReturnState<u32, PageMemory>) {
+        self.command_rig.app_return(from, ret);
+    }
+    fn app_command_done(
+        &mut self,
+        id: plx_machine::machine::AppCommandId,
+        from: MachineId,
+        outcome: plx_machine::machine::AppCommandOutcome,
+    ) {
+        self.command_rig.app_command_done(id, from, outcome);
+    }
+    fn run_yielded_app_command(
+        &mut self,
+        d: &mut Dispatcher<AppHost>,
+        report: &mut FrameReport,
+        tap: &mut dyn plx_ui::dispatch::Tap<AppHost>,
+    ) -> Option<u32> {
+        let completed = {
+            let _gate = super::run::ExtensionGateGuard::enter_with_actions(
+                self.mounter.ext,
+                self.pending_play,
+                self.actions,
+            );
+            std::mem::swap(&mut self.mounter.inner, self.command_rig.bridge.mounter);
+            let completed = self.command_rig.bridge.execute_yielded_command(
+                d,
+                Some(self.command_rig.resources),
+                self.command_rig.now,
+            );
+            std::mem::swap(&mut self.mounter.inner, self.command_rig.bridge.mounter);
+            completed
+        };
+        let (id, outcome, emitted) = completed?;
+        Some(
+            d.resume_app_command(self, id, outcome, emitted, report, tap)
+                .expect("the runner completes its taken FIFO head exactly once"),
+        )
+    }
+    fn system_keyboard(&mut self, up: bool) { self.command_rig.system_keyboard(up); }
+    fn adopt_system_keyboard(&mut self) { self.command_rig.adopt_system_keyboard(); }
+    fn navigation_presentation(&self, nav: &plx_ui::containers::Navigation<AppHost>) -> plx_ui::screen::NavPresentation {
+        self.command_rig.navigation_presentation(nav)
+    }
+    fn draw_chrome(
+        &mut self,
+        arg: &AppArg,
+        parts: &CxParts<u32>,
+        nav: plx_ui::screen::NavPresentation,
+        glass: Option<&mut plx_ui::frame::glass::GlassPlan>,
+        lifted: Option<u32>,
+    ) {
+        self.command_rig.draw_chrome(arg, parts, nav, glass, lifted);
+    }
+    fn bar_member_rect(&self, elem: u32, nav: plx_ui::screen::NavPresentation) -> Option<plx_ui::Rect> {
+        self.command_rig.bar_member_rect(elem, nav)
+    }
+    fn lift_bar_member(
+        &mut self,
+        elem: u32,
+        nav: plx_ui::screen::NavPresentation,
+        material: Option<plx_gfx::gfx::GlassFace>,
+        ground: &plx_ui::underlay::UnderlayField,
+    ) {
+        self.command_rig.lift_bar_member(elem, nav, material, ground);
+    }
+    fn surface_scope(&mut self) -> Option<plx_ui::popover::host::Live> { self.command_rig.surface_scope() }
+    fn log(&mut self, line: &str) { Rig::log(self.command_rig, line); }
+    fn prepare(&mut self, budget: &mut Budget, present: &mut Present) { self.command_rig.prepare(budget, present); }
+    fn ls2_pump(&mut self) { self.command_rig.ls2_pump(); }
+    fn opaque_route(&mut self, bound: bool) { self.command_rig.opaque_route(bound); }
+    fn clear_opaque_region(&mut self) { self.command_rig.clear_opaque_region(); }
+    fn now_us(&self) -> u64 { self.command_rig.now_us() }
+    fn back_at_root(&mut self) { self.command_rig.back_at_root(); }
+}
+
 impl Rig<AppHost> for Bridge<'_> {
     fn draw_chrome(&mut self, arg: &AppArg, _parts: &CxParts<u32>,
         nav: plx_ui::screen::NavPresentation,
@@ -3742,17 +4070,11 @@ impl Rig<AppHost> for Bridge<'_> {
         Some(plx_ui::popover::host::live())
     }
     fn split(&mut self) -> Split<'_, AppHost> {
+        let (views, measure) = Self::views_from(&self.retained, &self.stores, self.session);
         Split {
             mounter: self.mounter,
-            views: AppViews { inputs: &self.retained.screen_inputs, native_preview_available: self.retained.live_screen_inputs, clock: &self.retained.clock_facts, marker_prefs: self.retained.marker_prefs, auth: self.session.read(),
-                hubs: self.retained.hubs.view(),
-                listing: self.retained.listing.view(),
-                directory: self.retained.directory.view(),
-                section_hubs: self.retained.section_hubs.view(), search: self.retained.search.view(), metadata: self.stores.metadata_view(), person: self.stores.person_view(), collection: self.stores.collection_view(), livetv: self.stores.livetv_view(), subtitle_search: self.stores.subtitle_search_view(), session: &self.retained.playback,
-                transport_paused: self.retained.transport_paused,
-                today: self.retained.today, wall: self.retained.wall(), instant: self.retained.instant(), beneath: None,
-            },
-            measure: &self.retained.measure,
+            views,
+            measure,
         }
     }
     fn deliver_from(&mut self, from: MachineId, to: MachineId, msg: &AppMsg,
@@ -3848,6 +4170,43 @@ impl Rig<AppHost> for Bridge<'_> {
 }
 
 impl Bridge<'_> {
+    fn split_views_and_measure(&self) -> (AppViews<'_>, &dyn plx_machine::machine::Measure) {
+        Self::views_from(&self.retained, &self.stores, self.session)
+    }
+
+    fn views_from<'a>(
+        retained: &'a BridgeRetained,
+        stores: &'a plx_data::stores::Stores,
+        session: &'a plx_session::auth::owner::SessionMachine,
+    ) -> (AppViews<'a>, &'a dyn plx_machine::machine::Measure) {
+        (
+            AppViews {
+                inputs: &retained.screen_inputs,
+                native_preview_available: retained.live_screen_inputs,
+                clock: &retained.clock_facts,
+                marker_prefs: retained.marker_prefs,
+                auth: session.read(),
+                hubs: retained.hubs.view(),
+                listing: retained.listing.view(),
+                directory: retained.directory.view(),
+                section_hubs: retained.section_hubs.view(),
+                search: retained.search.view(),
+                metadata: stores.metadata_view(),
+                person: stores.person_view(),
+                collection: stores.collection_view(),
+                livetv: stores.livetv_view(),
+                subtitle_search: stores.subtitle_search_view(),
+                session: &retained.playback,
+                transport_paused: retained.transport_paused,
+                today: retained.today,
+                wall: retained.wall(),
+                instant: retained.instant(),
+                beneath: None,
+            },
+            &retained.measure,
+        )
+    }
+
     fn playback_trace_command(&mut self, from: MachineId, command: plx_os::playback_trace::Command)
         -> plx_os::playback_trace::Status {
         use plx_os::playback_trace::{self as trace, Command, Status};
@@ -4289,6 +4648,7 @@ pub(crate) fn app_frame_with_tap(app: &mut super::App, tick: Tick, inputs: Vec<I
     }, tick, inputs, tap)
 }
 
+#[allow(dead_code)]
 pub(crate) fn frame_with_commands(
     d: &mut Dispatcher<AppHost>,
     rig: &mut Bridge,
@@ -4297,11 +4657,29 @@ pub(crate) fn frame_with_commands(
     inputs: Vec<InputEvent<u32>>,
     tap: &mut dyn plx_ui::dispatch::Tap<AppHost>,
 ) -> (&'static str, FrameReport) {
+    let mut no_ext = super::NoProductExtension;
+    let mut actions = Vec::new();
+    let mut pending_play = None;
+    frame_with_commands_ext(d, rig, resources, tick, inputs, tap, &mut no_ext, &mut actions, &mut pending_play)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn frame_with_commands_ext(
+    d: &mut Dispatcher<AppHost>,
+    rig: &mut Bridge,
+    resources: &mut super::content::CommandResources<'_>,
+    tick: Tick,
+    inputs: Vec<InputEvent<u32>>,
+    tap: &mut dyn plx_ui::dispatch::Tap<AppHost>,
+    ext: &mut dyn super::ProductExtension,
+    actions: &mut Vec<plx_screens::registry::ExtensionAction>,
+    pending_play: &mut Option<super::PendingExtensionPlay>,
+) -> (&'static str, FrameReport) {
     let _frame_scope = plx_base::task::FrameScope::enter();
     if matches!(d.top_arg(), Some(AppArg::Login | AppArg::Profiles)) && rig.session.needs_ready_commit() {
         execute_session_command(d, plx_session::auth::SessionCmd::TakeReady);
     }
-    frame_ingest(d, rig, resources, tick, inputs, |bridge| bridge.take_live_results(), tap)
+    frame_ingest_ext(d, rig, resources, tick, inputs, |bridge| bridge.take_live_results(), tap, ext, actions, pending_play)
 }
 
 pub(crate) type AppResults = Vec<(plx_machine::machine::Addr, AppMsg)>;
@@ -4425,6 +4803,7 @@ pub(crate) fn frame_with_results(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(crate) fn frame_with_command_results(
     d: &mut Dispatcher<AppHost>,
     rig: &mut Bridge,
@@ -4434,21 +4813,78 @@ pub(crate) fn frame_with_command_results(
     take: impl FnOnce() -> AppResults,
     tap: &mut dyn plx_ui::dispatch::Tap<AppHost>,
 ) -> (&'static str, FrameReport) {
-    frame_ingest(d, rig, resources, tick, inputs, |_| take(), tap)
+    let mut no_ext = super::NoProductExtension;
+    let mut actions = Vec::new();
+    let mut pending_play = None;
+    frame_with_command_results_ext(d, rig, resources, tick, inputs, take, tap, &mut no_ext, &mut actions, &mut pending_play)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn frame_with_command_results_ext(
+    d: &mut Dispatcher<AppHost>,
+    rig: &mut Bridge,
+    resources: &mut super::content::CommandResources<'_>,
+    tick: Tick,
+    inputs: Vec<InputEvent<u32>>,
+    take: impl FnOnce() -> AppResults,
+    tap: &mut dyn plx_ui::dispatch::Tap<AppHost>,
+    ext: &mut dyn super::ProductExtension,
+    actions: &mut Vec<plx_screens::registry::ExtensionAction>,
+    pending_play: &mut Option<super::PendingExtensionPlay>,
+) -> (&'static str, FrameReport) {
+    frame_ingest_ext(d, rig, resources, tick, inputs, |_| take(), tap, ext, actions, pending_play)
 }
 
 /// Settle post-commit IO publications on the existing dispatcher FIFO and budget.
+#[allow(dead_code)]
 pub(crate) fn finish_product_turn(d: &mut Dispatcher<AppHost>, bridge: &mut Bridge,
     resources: &mut super::content::CommandResources<'_>, now: u32, report: &mut FrameReport) {
     finish_product_turn_with_tap(d, bridge, resources, now, report, &mut plx_ui::dispatch::NoTap);
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish_product_turn_ext(
+    d: &mut Dispatcher<AppHost>,
+    bridge: &mut Bridge,
+    resources: &mut super::content::CommandResources<'_>,
+    now: u32,
+    report: &mut FrameReport,
+    ext: &mut dyn super::ProductExtension,
+    actions: &mut Vec<plx_screens::registry::ExtensionAction>,
+    pending_play: &mut Option<super::PendingExtensionPlay>,
+) {
+    finish_product_turn_with_tap_ext(d, bridge, resources, now, report, &mut plx_ui::dispatch::NoTap, ext, actions, pending_play);
+}
+
+#[allow(dead_code)]
 pub(crate) fn finish_product_turn_with_tap(d: &mut Dispatcher<AppHost>, bridge: &mut Bridge,
     resources: &mut super::content::CommandResources<'_>, now: u32, report: &mut FrameReport,
     tap: &mut dyn plx_ui::dispatch::Tap<AppHost>) {
-    d.finish_product_turn(&mut CommandRig { bridge, resources, now }, report, tap);
+    let mut no_ext = super::NoProductExtension;
+    let mut actions = Vec::new();
+    let mut pending_play = None;
+    finish_product_turn_with_tap_ext(d, bridge, resources, now, report, tap, &mut no_ext, &mut actions, &mut pending_play);
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finish_product_turn_with_tap_ext(
+    d: &mut Dispatcher<AppHost>,
+    bridge: &mut Bridge,
+    resources: &mut super::content::CommandResources<'_>,
+    now: u32,
+    report: &mut FrameReport,
+    tap: &mut dyn plx_ui::dispatch::Tap<AppHost>,
+    ext: &mut dyn super::ProductExtension,
+    actions: &mut Vec<plx_screens::registry::ExtensionAction>,
+    pending_play: &mut Option<super::PendingExtensionPlay>,
+) {
+    let mut command_rig = CommandRig { bridge, resources, now };
+    let mut ext_rig = ExtensionRig::new(&mut command_rig, ext, actions, pending_play);
+    d.finish_product_turn(&mut ext_rig, report, tap);
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn frame_ingest(
     d: &mut Dispatcher<AppHost>,
     rig: &mut Bridge,
@@ -4457,6 +4893,25 @@ fn frame_ingest(
     inputs: Vec<InputEvent<u32>>,
     take: impl FnOnce(&mut Bridge) -> AppResults,
     tap: &mut dyn plx_ui::dispatch::Tap<AppHost>,
+) -> (&'static str, FrameReport) {
+    let mut no_ext = super::NoProductExtension;
+    let mut actions = Vec::new();
+    let mut pending_play = None;
+    frame_ingest_ext(d, rig, resources, tick, inputs, take, tap, &mut no_ext, &mut actions, &mut pending_play)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frame_ingest_ext(
+    d: &mut Dispatcher<AppHost>,
+    rig: &mut Bridge,
+    resources: &mut super::content::CommandResources<'_>,
+    tick: Tick,
+    inputs: Vec<InputEvent<u32>>,
+    take: impl FnOnce(&mut Bridge) -> AppResults,
+    tap: &mut dyn plx_ui::dispatch::Tap<AppHost>,
+    ext: &mut dyn super::ProductExtension,
+    actions: &mut Vec<plx_screens::registry::ExtensionAction>,
+    pending_play: &mut Option<super::PendingExtensionPlay>,
 ) -> (&'static str, FrameReport) {
     let _frame_scope = plx_base::task::FrameScope::enter();
     #[cfg(test)]
@@ -4530,8 +4985,11 @@ fn frame_ingest(
     // Record committed navigation. Back can cancel a pending push, and a tab switch can
     // supersede a pending pop. Neither should change the remembered page before the floor.
     let previous = d.nav.top_page().map(|entry| entry.id);
+    let mut command_rig = CommandRig { bridge: rig, resources, now: tick.ms };
+    let mut ext_rig = ExtensionRig::new(&mut command_rig, ext, actions, pending_play);
     let report = plx_base::diag::spans::span("dframe", || d.frame_with(
-        &mut CommandRig { bridge: rig, resources, now: tick.ms }, tick, inputs, results, tap, false));
+        &mut ext_rig, tick, inputs, results, tap, false));
+    drop(ext_rig);
     rig.library_page_committed(d, previous, d.nav.top_page().map(|entry| entry.id));
     d.prune(&report.unmounted);
 
@@ -5506,6 +5964,11 @@ pub(crate) fn show_page(d: &mut Dispatcher<AppHost>, want: AppArg) {
 /// **Stack a page** — a detail page, a person page, the player.
 pub(crate) fn nav_push(d: &mut Dispatcher<AppHost>, arg: AppArg) {
     d.request(MachineId::Nav, NavOp::Push(arg));
+}
+
+/// **Replace the top page** on the stack in-place.
+pub(crate) fn nav_replace(d: &mut Dispatcher<AppHost>, arg: AppArg) {
+    d.request(MachineId::Nav, NavOp::Replace(arg));
 }
 
 /// …with the outgoing page's `ReturnState` supplied rather than read off the engine, for a request

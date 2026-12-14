@@ -384,9 +384,9 @@
       "net/Cargo.toml": "bfdb3a08200642eeeafc9762733718c407529f26dce8a7b90665bc77ac928171",
       "os/Cargo.toml": "5277cc70ba105d97dbea8bdbeac04a3f56674b7cf80419c49bf0d7e0f1874624",
       "owp/Cargo.toml": "2c1354bce16b34f0d006fc04cd4c8eb22ef91f00063b53a1113e32f475ecae33",
-      "platform-desktop/Cargo.toml": "268cff40415f26a73a76a13c9f108791a870c081eef3955e958f17e63ed94248",
-      "platform-tizen/Cargo.toml": "a4f4b138c0cbe59108ebe1346ebe6b719dc1c378f95a4f38a39f4e4528af6682",
-      "platform-webos/Cargo.toml": "deacc588a11976f39ff0e9c9e1a74c3e64db55810fed75579a3647ea89e00f9c",
+      "platform-desktop/Cargo.toml": "5131fdcc08edfae5d543f28dffe3bfb88818c56f71b7b9b1167f7d0c6c2ac83c",
+      "platform-tizen/Cargo.toml": "eef9b68d8467a4a798d627a78cb2da876d79503e56f174d2ce9af8f64593d897",
+      "platform-webos/Cargo.toml": "edba65d532be30b3f44ac4044cae457d73f3fb2b830fb144fb0bc3e52b2ff641",
       "play-feed/Cargo.toml": "a80e0d36bdf010044624fd47a15d7ea07d9a52f30bbc553b77927f773ea93435",
       "play-uri/Cargo.toml": "48528dd164a910a32f5396ab8f5bc4c6c13f6fd5f1136ee080f8424fe663280b",
       "playback-contract/Cargo.toml": "bde335ea645552d4f7481b007b80204ecb5bb592caaca22af58a8361cd050dcf",
@@ -515,7 +515,7 @@
         ],
         "edition": "2021",
         "lib": "platform-tizen/src/lib.rs",
-        "lib_sha256": "52da15ea0ffa323d678279db4c2b99c66940a8bdc636eac1a5553dcafffa8a32"
+        "lib_sha256": "7b1ea37c5364e080f25cf1fb3e0f89a050bc162d71742e4025829b8cf1a30902"
       },
       "platform-webos/Cargo.toml": {
         "dependency": [
@@ -530,7 +530,7 @@
         ],
         "edition": "2021",
         "lib": "platform-webos/src/lib.rs",
-        "lib_sha256": "67645fd4db78771a1e091dccbf1e66cb8060442e4793023dec567d3b5dde7eae"
+        "lib_sha256": "f0803acaaeeac2f8d5d686bba416eeffe297b0172b503630a0fa66e320111855"
       },
       "play-feed/Cargo.toml": {
         "dependency": [

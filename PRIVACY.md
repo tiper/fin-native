@@ -362,7 +362,7 @@ Every product analytics event also carries this bounded compatibility and connec
 | `server_connection` | `local` / `remote` / `relay` / `unknown` — omitted entirely on an event with no one server, such as `app.launch`, `route.entered`, `route.left` or a `signin.*` event |
 | `ip_version` | `v4` / `v6` / `unknown` — omitted entirely on an event with no one server, same as `server_connection` |
 | `rtkmem` | `ok` / `missing` / `n/a` — the k5lp/k3lp `/dev/rtkmem` jail pre-flight |
-| `install` | `devmode` / `homebrew` / `unknown` — never the install path |
+| `install` | `devmode` / `homebrew` / `store` / `unknown` — never the install path |
 
 | event | fields |
 |---|---|
@@ -402,6 +402,34 @@ below and quote the identifier Settings shows for that category — the Crash re
 and error reports, the Analytics ID for product analytics. Each identifier is the only handle its
 reports carry, so a request without it cannot be matched to anything. A one-off sign-in problem
 report is sent only when you press Send report; quote the Report ID it showed to ask about it.
+
+## Official Store builds
+
+The free Developer Mode and Homebrew Channel builds (`com.beb.plxnative`) contain no trial, paywall,
+or billing code. Official LG Content Store builds (`tv.plyn.webos`) add a media-server-agnostic
+14-day trial and license check with the following data practices:
+
+- **Hashed television identifier (`LGUDID`).** Płyń never reads `LGUDID` at launch or while
+  browsing. Only after you explicitly accept the first-play trial notice does the television
+  compute a one-way `tv_tag = SHA-256("plyn-tv-v1:" || LGUDID)` locally; the raw `LGUDID` never
+  leaves the television. The licensing backend (`pay.plyn.tv`) computes and stores an HMAC-SHA256
+  (`tv_hash`) strictly for 14-day trial deduplication and authenticated same-TV slot deduplication
+  when restoring an existing license. Media-server user identifiers, Plex accounts, and viewing
+  history are never linked to `tv_tag`, `tv_hash`, or licenses. If you decline the trial notice,
+  `LGUDID` is never read and you may still browse freely or unlock via `pay.plyn.tv` / `plyn.tv/go`
+  using only the random device public key.
+- **Local device-key and lease storage.** Official Store builds generate a per-television Ed25519
+  keypair (`device_pubkey` / `device_secret`) and store it alongside the signed `EntitlementLease`
+  and trial/consent state in DB8 (`tv.plyn.webos.storage:1`, `_id: "plyn.ent"`, sealed via
+  `keymanager3` under `"plyn.store.v1"`), backed by device-scoped `0600` files (`entitlement.json`
+  and `device-key.json`). Signing out of a media server does not clear your TV license.
+- **Billing, restore, and deactivation.** Purchases on `plyn.tv/go` are processed via `pay.plyn.tv`
+  and Stripe Checkout (or an equivalent LG-approved gateway); license keys (`PLYN-XXXX-XXXX`),
+  receipts, and 6-digit restore OTP emails are delivered via Resend. Using **Deactivate this TV**
+  in Settings → Subscription, or **Delete all local data** in Settings → Privacy & data,
+  synchronously signs `POST /v1/device/deactivate` to release the TV slot on `pay.plyn.tv` and
+  immediately wipes `"plyn.ent"`, `"plyn.store.v1"`, `entitlement.json`, and `device-key.json`
+  from this television.
 
 ## Contact and non-affiliation
 

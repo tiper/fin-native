@@ -620,6 +620,11 @@ impl FailureReadout {
             use plx_os::tv::native_video::State;
             match repair_status {
                 State::Idle => {}
+                State::Unavailable => {
+                    // Platform has no repair hook (e.g. Store build or non-webOS): keep the
+                    // factual sandbox readout and omit the Homebrew/root repair note.
+                    e.detail = std::borrow::Cow::Borrowed("");
+                }
                 State::Running => {
                     e.readout = plx_os::i18n::msg::widgets_repair_running();
                     e.detail = plx_os::i18n::msg::widgets_repair_wait().into();

@@ -1,4 +1,4 @@
-//! Device-backed protection for the persisted Plex session.
+//! Device-backed key-name-parameterized protection for persisted secrets (Plex sessions and Store entitlements).
 //!
 //! TV 24+ documents the public `com.webos.service.keymanager3` service. The version number alone
 //! is not a capability test, so we probe the running firmware and its LS2 policy. Older firmware's
@@ -18,16 +18,27 @@ use plx_os::tv::secure::{Backend, Sealed};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU8, Ordering};
 
+#[cfg(test)]
 const KEY_NAME: &str = "plxnative.session.v1";
 const UNKNOWN: u8 = 0;
 const MODERN: u8 = 1;
 const UNAVAILABLE: u8 = 3;
 static SELECTED: AtomicU8 = AtomicU8::new(UNKNOWN);
 
-pub fn seal(plain: &[u8]) -> Option<Sealed> {
+fn valid_key_name(key_name: &str) -> bool {
+    !key_name.is_empty()
+        && key_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub fn seal(key_name: &str, plain: &[u8]) -> Option<Sealed> {
+    if !valid_key_name(key_name) {
+        return None;
+    }
     match SELECTED.load(Ordering::Relaxed) {
         MODERN => {
-            if let Some(sealed) = modern_crypt(plain, None) {
+            if let Some(sealed) = modern_crypt(key_name, plain, None) {
                 return Some(sealed);
             }
             SELECTED.store(UNKNOWN, Ordering::Relaxed);
@@ -36,8 +47,8 @@ pub fn seal(plain: &[u8]) -> Option<Sealed> {
         _ => {}
     }
 
-    if modern_key_ready() {
-        if let Some(sealed) = modern_crypt(plain, None) {
+    if modern_key_ready(key_name) {
+        if let Some(sealed) = modern_crypt(key_name, plain, None) {
             SELECTED.store(MODERN, Ordering::Relaxed);
             plx_base::eventlog::log("session protection: keymanager3");
             return Some(sealed);
@@ -48,12 +59,12 @@ pub fn seal(plain: &[u8]) -> Option<Sealed> {
     None
 }
 
-pub fn open(sealed: &Sealed) -> Option<Vec<u8>> {
-    if sealed.key != KEY_NAME {
+pub fn open(key_name: &str, sealed: &Sealed) -> Option<Vec<u8>> {
+    if !valid_key_name(key_name) || sealed.key != key_name {
         return None;
     }
     if sealed.backend == Backend::KEYMANAGER3 {
-        modern_crypt(sealed.data.as_bytes(), Some(&sealed.iv))
+        modern_crypt(key_name, sealed.data.as_bytes(), Some(&sealed.iv))
     } else {
         // `PALM_KEYMANAGER` is kept only so an interim/pre-release envelope deserializes as locked
         // instead of being mistaken for plaintext: AES-CFB does not authenticate the file, so never
@@ -64,19 +75,19 @@ pub fn open(sealed: &Sealed) -> Option<Vec<u8>> {
     .and_then(|s| b64::decode(&s.data))
 }
 
-pub fn remove(backend: &Backend, key: &str) {
-    if key != KEY_NAME {
+pub fn remove(backend: &Backend, key_name: &str) {
+    if !valid_key_name(key_name) {
         return;
     }
     let _ = if *backend == Backend::KEYMANAGER3 {
         call(
             "luna://com.webos.service.keymanager3/removeKey",
-            &json!({"name": key}),
+            &json!({"name": key_name}),
         )
     } else if *backend == Backend::PALM_KEYMANAGER {
         call(
             "luna://com.palm.keymanager/remove",
-            &json!({"keyname": key}),
+            &json!({"keyname": key_name}),
         )
     } else {
         // Not a store this platform has: no service is asked, and the backend cache below is left
@@ -109,11 +120,11 @@ fn error_code(v: &Value) -> Option<i64> {
     v.get("errorCode").and_then(Value::as_i64)
 }
 
-fn modern_key_ready() -> bool {
+fn modern_key_ready(key_name: &str) -> bool {
     let Some(v) = call(
         "luna://com.webos.service.keymanager3/generateKey",
         &json!({
-            "name": KEY_NAME,
+            "name": key_name,
             "params": {
                 "type": "AES", "size": 256, "mode": ["GCM"],
                 "purpose": ["encrypt", "decrypt"], "padding": ["None"]
@@ -125,7 +136,7 @@ fn modern_key_ready() -> bool {
     succeeded(&v) || error_code(&v) == Some(-10002)
 }
 
-fn modern_crypt(input: &[u8], iv: Option<&str>) -> Option<Sealed> {
+fn modern_crypt(key_name: &str, input: &[u8], iv: Option<&str>) -> Option<Sealed> {
     // Keymanager3's operation handle belongs to this logical client operation. Keep one LS2
     // registration alive across begin → finish (and abort on failure) instead of assuming a
     // handle survives the caller disconnecting between two one-shot bus calls.
@@ -142,7 +153,7 @@ fn modern_crypt(input: &[u8], iv: Option<&str>) -> Option<Sealed> {
     let begin = call_with(
         &mut client,
         "luna://com.webos.service.keymanager3/begin",
-        &json!({"name": KEY_NAME, "params": params}),
+        &json!({"name": key_name, "params": params}),
     )?;
     if !succeeded(&begin) {
         return None;
@@ -175,7 +186,7 @@ fn modern_crypt(input: &[u8], iv: Option<&str>) -> Option<Sealed> {
     }
     Some(Sealed {
         backend: Backend::KEYMANAGER3,
-        key: KEY_NAME.to_string(),
+        key: key_name.to_string(),
         iv: generated_iv,
         data: finish.get("output")?.as_str()?.to_string(),
     })
@@ -316,7 +327,7 @@ mod tests {
             iv: "legacy-iv".into(),
             data: b64::encode(b"attacker-controlled ciphertext"),
         };
-        assert!(open(&sealed).is_none());
+        assert!(open(super::KEY_NAME, &sealed).is_none());
     }
 
     /// A tag this platform has no key manager for (another platform's, or one from the future) is
@@ -335,7 +346,7 @@ mod tests {
             iv: "iv".into(),
             data: b64::encode(b"sealed by another platform"),
         };
-        assert!(open(&sealed).is_none());
+        assert!(open(super::KEY_NAME, &sealed).is_none());
         SELECTED.store(MODERN, Ordering::Relaxed);
         remove(&foreign, super::KEY_NAME);
         assert_eq!(SELECTED.load(Ordering::Relaxed), MODERN, "nothing was removed, so the cache is not stale");
@@ -361,11 +372,39 @@ mod tests {
             } else { panic!("unexpected synthetic keymanager operation"); };
             Ok(response.to_string())
         })));
-        let sealed = seal(b"secret").expect("the synthetic transport seals");
+        let sealed = seal(super::KEY_NAME, b"secret").expect("the synthetic transport seals");
         assert_eq!(sealed.backend, Backend::KEYMANAGER3);
         assert_eq!(sealed.key, super::KEY_NAME);
         assert_eq!(sealed.iv, "synthetic-iv");
-        assert_eq!(open(&sealed).as_deref(), Some(&b"secret"[..]));
+        assert_eq!(open(super::KEY_NAME, &sealed).as_deref(), Some(&b"secret"[..]));
+        assert!(open("plyn.store.v1", &sealed).is_none(), "cross-key open must fail");
+
+        let store_sealed = seal("plyn.store.v1", b"store-secret").expect("custom key seals");
+        assert_eq!(store_sealed.key, "plyn.store.v1");
+        assert_eq!(open("plyn.store.v1", &store_sealed).as_deref(), Some(&b"store-secret"[..]));
+        assert!(open(super::KEY_NAME, &store_sealed).is_none());
+        RPC_FOR_TEST.with(|hook| hook.set(None));
+        reset_for_test();
+    }
+
+    #[test]
+    fn invalid_key_names_are_rejected_without_calling_ls2() {
+        let _guard = plx_base::testlock::serial();
+        reset_for_test();
+        RPC_FOR_TEST.with(|hook| hook.set(Some(|uri, _| panic!("invalid key name must not ask LS2: {uri}"))));
+        for bad in ["", "bad/key", "bad key", "bad:key", "../escape"] {
+            assert!(seal(bad, b"secret").is_none(), "{bad:?}");
+            let sealed = Sealed {
+                backend: Backend::KEYMANAGER3,
+                key: bad.to_string(),
+                iv: "iv".to_string(),
+                data: "ZGF0YQ==".to_string(),
+            };
+            assert!(open(bad, &sealed).is_none(), "{bad:?}");
+            SELECTED.store(MODERN, Ordering::Relaxed);
+            remove(&Backend::KEYMANAGER3, bad);
+            assert_eq!(SELECTED.load(Ordering::Relaxed), MODERN);
+        }
         RPC_FOR_TEST.with(|hook| hook.set(None));
         reset_for_test();
     }

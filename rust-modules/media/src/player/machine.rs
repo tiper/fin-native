@@ -134,6 +134,7 @@ pub struct RepairAttempt {
 }
 impl RepairAttempt {
     pub const fn new() -> Self { Self { state: plx_os::tv::native_video::State::Idle } }
+    pub const fn unavailable() -> Self { Self { state: plx_os::tv::native_video::State::Unavailable } }
     pub fn state(&self) -> plx_os::tv::native_video::State { self.state }
     pub fn begin(&mut self, supported: bool) -> Option<u64> {
         use plx_os::tv::native_video::{State, Failure};
@@ -158,6 +159,15 @@ mod repair_tests {
     // `repair_survives_screen_and_session_recreation_and_rejects_stale_completions` builds a
     // `PlayerScreen`, which `player` may not name: it lives in `screens::player`'s
     // `repair_confirmation_tests`, beside the screen it recreates.
+    #[test]
+    fn unavailable_repair_never_begins_and_stays_unavailable() {
+        let mut owner = RepairAttempt::unavailable();
+        assert_eq!(owner.state(), plx_os::tv::native_video::State::Unavailable);
+        assert!(owner.begin(true).is_none());
+        assert!(owner.begin(false).is_none());
+        assert_eq!(owner.state(), plx_os::tv::native_video::State::Unavailable);
+    }
+
     #[test]
     fn every_terminal_result_spends_the_process_attempt() {
         for result in [Ok(()), Err(Failure::StartFailed), Err(Failure::HbcUnavailable), Err(Failure::NotRoot), Err(Failure::CommandFailed), Err(Failure::Timeout), Err(Failure::Unreadable)] {

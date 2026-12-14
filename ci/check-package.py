@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mkipk import storage_archive_errors
+from mkipk import STORE_ACG, STORE_ID, storage_archive_errors
 import deps  # noqa: E402  — ci/deps.py, the manifest reader (ci/dependencies.json pins the FFmpeg tarball)
 import flavor  # noqa: E402  — ci/flavor.py, which DECIDES a flavour's id and title
 import rust_toolchain  # noqa: E402  — ci/rust_toolchain.py, the Makefile's feature flags, asked rather than restated
@@ -98,7 +98,7 @@ def build_configuration(stamp: str) -> "str | None":
     nor a `pkg/`.
     """
     fields = re.fullmatch(
-        r"features:(?P<flags>.*?)(?:\+profile:[a-z]+)?(?:\+symbols)?(?:\+nightly:[0-9]{8})?(?:\+rc:[0-9]+)?(?:\+tel:[0-9a-f]+)?",
+        r"features:(?P<flags>.*?)(?:\+profile:[a-z]+)?(?:\+symbols)?(?:\+nightly:[0-9]{8})?(?:\+rc:[0-9]+)?(?:\+store)?(?:\+tel:[0-9a-f]+)?",
         stamp.strip())
     if not fields:
         return None
@@ -254,10 +254,6 @@ RELEASE_LEGITIMATE_TRIGGER_NAMES = {
     # C shim's private logs; `plxnative-diag.log` is the storage worker's group-readable snapshot.
     "plxnative-events.log", "plxnative-crash.log", "plxnative-stderr.log",
     "plxnative-diag.log",
-    # The remote-key FIFO (`remote.rs`) is a shipped PRODUCTION feature, not a dev trigger, even
-    # though `DIAG` also lists it (so that its presence does not suppress the who's-watching
-    # picker the way an actual trigger file would).
-    "plxnative-remote",
     # `ui/rec.rs:65`'s erasure list — a STABLE/nightly install deletes these leftovers from a
     # devtriggers install that shared the same system `/tmp` (AGENTS.md: `/tmp` is shared across
     # installs in both jail profiles). Deleting a name is not carrying its trigger surface.
@@ -388,6 +384,7 @@ def _selftest() -> int:
         f"features:{rel_both}+symbols+nightly:20260919+tel:98c4b7d37a4c": "release",   # the nightly cut
         f"features:{rel_both}+symbols+rc:2+tel:98c4b7d37a4c": "release",      # a release candidate
         "features:--no-default-features --features play-feed+tel:98c4b7d37a4c": "release",
+        "features:--no-default-features --features play-feed+store+tel:98c4b7d37a4c": "release",
         "features:--no-default-features --features play-uri+symbols+tel:98c4b7d37a4c": "release",
         # no backend is refused by the Makefile at parse time (`PLAYBACK_BACKENDS=none` and a goal that builds), so it is no shipped configuration
         # either: `none` under RELEASE=1 is a bare `--no-default-features`, the literal this decoder used
@@ -1157,7 +1154,8 @@ if len(staged) != 1:
         print(f"::error::{f}")
     sys.exit(1)
 PACKAGED_ID = staged[0]
-FLAVOR = next((f for f in flavor.FLAVORS if flavor.app_id(f) == PACKAGED_ID), None)
+IS_STORE = PACKAGED_ID == STORE_ID
+FLAVOR = "store" if IS_STORE else next((f for f in flavor.FLAVORS if flavor.app_id(f) == PACKAGED_ID), None)
 check(FLAVOR is not None, f"the staged id is a known flavour ({PACKAGED_ID})")
 IS_STABLE = FLAVOR == "stable"
 IS_NIGHTLY = FLAVOR == "nightly"
@@ -1180,9 +1178,13 @@ appinfo = json.loads((PAYLOAD / "appinfo.json").read_text())
 # The tracked control file names the STABLE package; the flavoured one is assembled in memory by
 # `mkipk.py` at package time (as `Installed-Size` already was). Grade through the same transform,
 # rather than widening the equality into something that cannot fail.
+if IS_STORE:
+    _raw_ctl = re.sub(r"(?m)^Package: .*$", f"Package: {STORE_ID}", (ROOT / "ipkroot/ctl/control").read_text(), count=1)
+else:
+    _raw_ctl = flavor.control_for((ROOT / "ipkroot/ctl/control").read_text(), FLAVOR or "stable", _NIGHTLY_DATE)
 control = dict(
     line.split(": ", 1)
-    for line in flavor.control_for((ROOT / "ipkroot/ctl/control").read_text(), FLAVOR or "stable", _NIGHTLY_DATE).splitlines()
+    for line in _raw_ctl.splitlines()
     if ": " in line
 )
 check(appinfo["id"] == PACKAGED_ID,
@@ -1196,6 +1198,19 @@ check(appinfo["id"] == control["Package"],
 if IS_STABLE:
     check(appinfo == json.loads((ROOT / "pkg/appinfo.json").read_text()),
           "the stable package's appinfo.json is the tracked file, unchanged")
+if IS_STORE:
+    check(appinfo.get("title") == "Plyn", f'store appinfo title == "Plyn" (got {appinfo.get("title")!r})')
+    check(appinfo.get("appDescription") == "Native client for Plex",
+          f'store appinfo appDescription == "Native client for Plex" (got {appinfo.get("appDescription")!r})')
+    check(appinfo.get("requiredACG") == STORE_ACG,
+          f"store appinfo requiredACG matches STORE_ACG (got {appinfo.get('requiredACG')!r})")
+    check("requiredPermissions" not in appinfo, "store appinfo omits requiredPermissions")
+    _staged_pkginfo = ROOT / "ipkroot/data/usr/palm/packages" / PACKAGED_ID / "packageinfo.json"
+    if _staged_pkginfo.is_file():
+        _pkginfo = json.loads(_staged_pkginfo.read_text())
+        check(_pkginfo.get("requiredACG") == STORE_ACG and _pkginfo.get("requiredACG") == appinfo.get("requiredACG"),
+              "store packageinfo requiredACG aligns with appinfo.json and STORE_ACG")
+        check("requiredPermissions" not in _pkginfo, "store packageinfo omits requiredPermissions")
 check(appinfo["version"] == control["Version"],
       f'appinfo version == control Version ({appinfo["version"]})')
 # Cargo.toml is the FOURTH witness, and the one with a user-visible consequence: the diagnostics
@@ -1342,10 +1357,15 @@ if shipped:
              if distributed != named else ""))
     # ...and a RELEASE build must carry none of the dev-only ones at all, which is the half the
     # subtraction above cannot see.
-    if BUILD == "release":
+    if BUILD == "release" or IS_STORE:
         extra = sorted(shipped & DEV_ONLY_SONAMES)
-        check(not extra, "a RELEASE build ships none of the dev-only libraries"
+        check(not extra, "a RELEASE/STORE build ships none of the dev-only libraries"
                          + (f" (found {', '.join(extra)})" if extra else ""))
+if IS_STORE:
+    check(BUILD == "release",
+          f"the {PACKAGED_ID} package is a RELEASE build stamp (pkg/.build-config decoded as {BUILD!r}) — store requires RELEASE=1")
+    check("play-uri" not in STAMP_TEXT and "play-feed" in STAMP_TEXT,
+          f"the {PACKAGED_ID} package is a play-feed-only build (PLAYBACK_BACKENDS=feed)")
 
 # A dev build carries the /tmp trigger surface. `RELEASE=1` must be on EVERY make invocation, and
 # any make without it deletes the release artifacts at parse time — so this is worth asserting on
@@ -1409,16 +1429,35 @@ if binary.exists():
           "the packaged binary carries a GNU build id (-Wl,--build-id=sha1 is still on the link)")
     DEV_CATALOG = dev_trigger_catalog()
     dev_hits = sorted(name for name in DEV_CATALOG if _catalog_name_in_binary(name, blob))
-    if IS_STABLE or IS_NIGHTLY:
-        # Nightly joins stable here rather than getting a branch of its own: it is a THIRD id a
-        # stranger's television installs, and the Makefile's release-guard already refuses to
-        # BUILD it without RELEASE=1 — this is the same rule graded on the bytes, for the reason
-        # `release-guard`'s own comment gives (a reviewer reaching for a documented hatch and
-        # forgetting is exactly the failure a bytes-level gate survives).
+    if IS_STABLE or IS_NIGHTLY or IS_STORE:
+        # Nightly and store join stable here rather than getting a branch of their own: users install
+        # them unattended on a television, and the Makefile's release-guard already refuses to BUILD
+        # them without RELEASE=1.
         check(not dev_hits,
               f"the {PACKAGED_ID} package carries no dev-trigger surface — that id is installed "
               "beside the app users get, on a television, unattended"
               + (f" (found {', '.join(dev_hits)})" if dev_hits else ""))
+    STORE_SYMBOLS = (b"plyn_store", b"pay.plyn.tv", b"plyn.tv/go", b"tv.plyn.webos", b"plyn.store.v1", b"plyn-roots.pem")
+    if not IS_STORE:
+        store_hits = [s.decode() for s in STORE_SYMBOLS if s in blob]
+        check(not store_hits,
+              f"the {PACKAGED_ID} binary carries zero store symbols"
+              + (f" (found {', '.join(store_hits)})" if store_hits else ""))
+    # Internal-only LS2 probe (`com.webos.applicationManager/getForegroundAppInfo`) is gated on
+    # `devtriggers`; assert it is absent from every RELEASE / unattended build.
+    RELEASE_FORBIDDEN_LS2 = (b"getForegroundAppInfo",)
+    if BUILD == "release" or IS_STABLE or IS_NIGHTLY or IS_STORE:
+        ls2_hits = [s.decode() for s in RELEASE_FORBIDDEN_LS2 if s in blob]
+        check(not ls2_hits,
+              f"the {PACKAGED_ID} binary carries no dev-only LS2 probe URIs"
+              + (f" (found {', '.join(ls2_hits)})" if ls2_hits else ""))
+    # Store builds (`tv.plyn.webos`) must not carry Homebrew Channel / root jailer repair surfaces.
+    STORE_FORBIDDEN_STRINGS = (b"org.webosbrew", b"/usr/bin/jailer")
+    if IS_STORE:
+        hbc_hits = [s.decode() for s in STORE_FORBIDDEN_STRINGS if s in blob]
+        check(not hbc_hits,
+              f"the {PACKAGED_ID} store binary carries zero Homebrew/root repair strings"
+              + (f" (found {', '.join(hbc_hits)})" if hbc_hits else ""))
     if BUILD == "release":
         check(not dev_hits, "the packaged binary is a RELEASE build (no dev triggers compiled in)"
                             + (f" (found {', '.join(dev_hits)})" if dev_hits else ""))
@@ -1833,6 +1872,8 @@ expected = {
     "subfont-arimo-bold.ttf", "OFL-subtitle-fonts.txt", "subscene-day.jpg", "subscene-night.jpg", "subscene-dusk.jpg",
     "THIRD-PARTY-NOTICES.md", "LICENSE", "LICENSING.md", "TRADEMARKS.md", *NEEDED_LICENCES,
 }
+if IS_STORE:
+    expected.add("plyn-roots.pem")
 data_blob = None
 if built:
     archive = built[0].read_bytes()
@@ -1854,9 +1895,27 @@ if data_blob is not None:
         paths = {m.name.lstrip("./") for m in members}
         owners = {(m.uname, m.gname) for m in members}
         shipped_roots = [t.extractfile(m).read() for m in members if Path(m.name).name == "le-roots.pem"]
+        shipped_plyn_roots = [t.extractfile(m).read() for m in members if Path(m.name).name == "plyn-roots.pem"]
+        shipped_storage_helper = [t.extractfile(m).read() for m in members if Path(m.name).name == "plxnative-storage"]
         _shipped_subs = {Path(m.name).name: t.extractfile(m).read() for m in members
                          if Path(m.name).parent.as_posix().endswith("/fonts/subs")}
     check(expected <= names, f"payload carries all {len(expected)} app files")
+    _plyn_roots_pem = ROOT / "pkg/plyn-roots.pem"
+    if IS_STORE:
+        check(not (DEV_ONLY_SONAMES & names),
+              "store ipk carries none of the dev-only libraries"
+              + (f" (found {', '.join(sorted(DEV_ONLY_SONAMES & names))})" if DEV_ONLY_SONAMES & names else ""))
+        check(len(shipped_plyn_roots) == 1 and _plyn_roots_pem.is_file()
+              and _hashlib.sha256(shipped_plyn_roots[0]).hexdigest() == _hashlib.sha256(_plyn_roots_pem.read_bytes()).hexdigest(),
+              "the store ipk's plyn-roots.pem is byte-identical to pkg/plyn-roots.pem (same SHA-256)")
+    else:
+        check("plyn-roots.pem" not in names, "non-store ipk does not package plyn-roots.pem")
+        if shipped_storage_helper:
+            storage_store_hits = [s.decode() for s in (b"plyn_store", b"pay.plyn.tv", b"plyn.tv/go", b"tv.plyn.webos", b"plyn.store.v1", b"plyn-roots.pem")
+                                  if s in shipped_storage_helper[0]]
+            check(not storage_store_hits,
+                  f"the {PACKAGED_ID} storage helper carries zero store symbols"
+                  + (f" (found {', '.join(storage_store_hits)})" if storage_store_hits else ""))
     # The subtitle faces sit in fonts/subs/ of the app directory, and every one the manifest names
     # must be there byte for byte: libass finds a script's face by family name, so a missing one is
     # tofu on the television and nothing else notices.
@@ -1916,8 +1975,8 @@ if data_blob is not None:
     has_lab = "lab.json" in names
     check(not has_lab or LAB,
           "payload carries lab.json only in a LAB=1 build (a live session secret otherwise)")
-    check(not (has_lab and IS_STABLE),
-          "the stable id never carries a lab session file")
+    check(not (has_lab and (IS_STABLE or IS_STORE)),
+          "the stable and store ids never carry a lab session file")
     # A recording (restructure spec §5.3, `ui/rec.rs`) is the household's every keypress and every
     # server answer; it lives in the runtime root's plxnative-recordings/ and nothing stages it — but a
     # package that carried one would look completely normal, so the absence is asserted.

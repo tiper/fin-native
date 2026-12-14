@@ -9,8 +9,8 @@
 //! client and the helper cannot disagree about which installs exist.
 //!
 //! The inputs are the only things this script re-runs for: the catalog sources under `locales/`,
-//! the packaging manifest of installs, and the two generator files. No environment variable is
-//! read, so an ordinary rebuild never re-runs it.
+//! the packaging manifest of installs (plus optional `PLX_EXTRA_INSTALL_IDENTITIES`), and the two
+//! generator files. Ordinary builds keep `PLX_EXTRA_INSTALL_IDENTITIES` unset and never re-run it.
 
 use std::path::{Path, PathBuf};
 

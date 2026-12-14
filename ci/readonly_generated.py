@@ -13,7 +13,7 @@ import re
 from readonly_dependencies import _local_sha, _sha, _json, _manifest_paths, _configs, _workspace_hashes, WORKSPACE_HASHING
 
 CERTIFICATE_PATH = Path(__file__).with_name('proofs') / 'platform-generated-enums.json'
-CERTIFICATE_SHA256 = '10352c369719d894fdb8e12377f49332588982fa38a97ad0dac912d338e3ff92'
+CERTIFICATE_SHA256 = 'e1f380ae17c744472ea2672aa19d060f19cbe2595101f2d0c1c86186f888da1d'
 SOURCES = ['os/Cargo.toml', 'os/src/lib.rs', 'os/src/i18n/mod.rs',
            'os/build.rs', 'os/build_support/catalog.rs', 'build_support/install_identities.rs',
            'machine/src/lib.rs', 'machine/src/machine.rs']
@@ -77,6 +77,7 @@ def produce_certificate(root):
                        'languages_rs emits only unit variants; Pseudo cfg_attr only allows dead_code',
                        'string slots use Rust Debug escaping; numeric slots are integers',
                        'install_identities writes only install_identities.rs, never languages.rs',
+                       'PLX_EXTRA_INSTALL_IDENTITIES: install_identities optionally merges extra install identities while still writing only install_identities.rs, never languages.rs',
                        'PR1366: PressRead identity/live/active and owned-present sibling/test modules; canonical machine child and doc-only u32 newtype producer unchanged',
                        'PR1385: Canon byte-feed loops inlined (impl Canon and canon_tests only, FNV-1a byte stream unchanged); newtype macro and its ten u32 invocations unchanged',
                        'UI FIFO on PR1385: AppCommandId(u64), AppCommandOutcome and generic AppCommand<F,R> appended after unchanged doc-only newtype producer and its ten u32 invocations; none certified as generated declarations',

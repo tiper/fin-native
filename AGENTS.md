@@ -210,6 +210,12 @@ the macOS simulator are valuable, but they cannot prove every device behavior.
 - Use the `which-tier` skill to choose between host checks, `ui-sim`, and real-device verification.
   Pixel output, LG text rasterization, video-plane composition, performance, and native playback
   generally need the TV before being called verified.
+- **Drive simulator and TV UI sessions by accessibility ID, not arrow-key walks.** Debug
+  (`devtriggers`) builds accept `focus:<id>`, `press:<id>` (and `press:<id>@<subject>` for
+  title-bearing controls) plus `state:<nonce>` (`plxnative-a11y.json`) through `tools/a11y.py`
+  (`.agents/skills/ui-sim/SKILL.md`). Prefer `tools/a11y.py` over brittle `up`/`down`/`left`/`right`/`ok`
+  sequences unless the test is specifically verifying focus travel or held-key behavior, and wire
+  `a11y` / `a11y_elems` on every new screen (including `ExtensionScreen` implementations).
 - **A frame drop is diagnosed with the tools that point at it, not guessed at.** Any late frame, fps
   dip or "I see it stutter" on the TV goes straight to the `profile-tv` skill: Mali HWCNT, the
   every-frame legs and `tools/tv-sched-trace.sh`, attributing the late frames' time before any cause

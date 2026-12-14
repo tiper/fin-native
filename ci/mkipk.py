@@ -64,10 +64,13 @@ names from its long-name table, not part of `ar`. 60 bytes of header per member 
 than depending on any particular archiver's conventions, and it drops the cross-`ar` requirement
 from packaging, so `make ipk` no longer needs the NDK.
 """
+from __future__ import annotations
+
 import gzip
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -79,6 +82,30 @@ import flavor  # noqa: E402  — ci/flavor.py, which DECIDES a flavour's id and 
 # Any fixed epoch works; 2010-01-01 is safely inside the range old opkg builds accept.
 EPOCH = 1262304000
 STORAGE_PERMISSIONS = ["database.operation", "securitykey.operation"]
+STORE_ID = "tv.plyn.webos"
+STORE_TITLE = "Plyn"
+STORE_DESCRIPTION = "Native client for Plex"
+STORE_ACG = [
+    "application.launcher",
+    "database.operation",
+    "deviceinfo.query",
+    "displaypanel.query",
+    "securitykey.operation",
+    "settings.query",
+    "systemconfig.query",
+]
+
+
+def store_appinfo(repo: Path | None = None) -> dict:
+    """The tracked `pkg/appinfo.json` transformed for the LG Content Store (`tv.plyn.webos`)."""
+    base = repo if repo is not None else Path(__file__).resolve().parent.parent
+    a = dict(json.loads((base / "pkg/appinfo.json").read_text()))
+    a["id"] = STORE_ID
+    a["title"] = STORE_TITLE
+    a["appDescription"] = STORE_DESCRIPTION
+    a.pop("requiredPermissions", None)
+    a["requiredACG"] = list(STORE_ACG)
+    return a
 
 
 def stage_storage_service(repo: Path, data: Path, app: dict) -> Path:
@@ -134,8 +161,16 @@ def storage_archive_errors(blob: bytes, app_id: str) -> list[str]:
                     if metadata != {"id": service_id, "description": "Plyn private storage", "engine": "native", "executable": "plxnative-storage", "services": [{"name": service_id, "commands": []}]}:
                         errors.append("service identity/activation-only metadata differs")
                 else:
-                    if metadata.get("id") != app_id or metadata.get("requiredPermissions") != STORAGE_PERMISSIONS:
-                        errors.append("app/package identity or storage capability groups differ")
+                    if app_id == STORE_ID:
+                        if (metadata.get("id") != app_id
+                                or metadata.get("requiredACG") != STORE_ACG
+                                or "requiredPermissions" in metadata):
+                            errors.append("app/package identity or store ACG capability groups differ")
+                    else:
+                        if (metadata.get("id") != app_id
+                                or metadata.get("requiredPermissions") != STORAGE_PERMISSIONS
+                                or "requiredACG" in metadata):
+                            errors.append("app/package identity or storage capability groups differ")
                     if name.endswith("packageinfo.json") and (metadata.get("app") != app_id or metadata.get("services") != [service_id]):
                         errors.append("package/app/service membership differs")
             if any(Path(n).name in {"auth.json", "session.json", "consent.json", "state.json", "rendezvous.json", "storage.sock"} for n in members):
@@ -188,17 +223,20 @@ def write_targz(out: Path, src: Path, arc_root: str, extra: dict = None) -> None
             gz.write(raw.getvalue())
 
 
-def write_packageinfo(data: Path, app: dict) -> Path:
+def write_packageinfo(data: Path, app: dict, is_store: bool = False) -> Path:
     """Emit usr/palm/packages/<id>/packageinfo.json beside the application dir."""
     pkg_dir = data / "usr" / "palm" / "packages" / app["id"]
     pkg_dir.mkdir(parents=True, exist_ok=True)
     out = pkg_dir / "packageinfo.json"
+    store_pkg = is_store or app.get("id") == STORE_ID or "requiredACG" in app
+    cap_key = "requiredACG" if store_pkg else "requiredPermissions"
+    cap_val = list(app.get("requiredACG", STORE_ACG)) if store_pkg else STORAGE_PERMISSIONS
     # Key order and 4-space indent match what `ares-package` emits, so a diff against a
     # stock-tooling package shows only the values.
     out.write_text(json.dumps({
         "app": app["id"],
         "services": [app["id"] + ".storage"],
-        "requiredPermissions": STORAGE_PERMISSIONS,
+        cap_key: cap_val,
         "id": app["id"],
         "loc_name": app["title"],
         "package_format_version": 2,
@@ -235,11 +273,14 @@ def stage_resources(repo: Path, data: Path, app: dict) -> list:
         shutil.rmtree(dest)
     if not src.is_dir():
         return []
-    base_title = json.loads((repo / "pkg" / "appinfo.json").read_text())["title"]
-    if not app["title"].startswith(base_title):
-        raise SystemExit(f"flavour title {app['title']!r} is not {base_title!r} plus a suffix — "
-                         "stage_resources can no longer reapply it; see ci/flavor.py")
-    suffix = app["title"][len(base_title):]
+    if app["id"] == STORE_ID:
+        suffix = ""
+    else:
+        base_title = json.loads((repo / "pkg" / "appinfo.json").read_text())["title"]
+        if not app["title"].startswith(base_title):
+            raise SystemExit(f"flavour title {app['title']!r} is not {base_title!r} plus a suffix — "
+                             "stage_resources can no longer reapply it; see ci/flavor.py")
+        suffix = app["title"][len(base_title):]
     locales = []
     for loc_dir in sorted(p for p in src.iterdir() if p.is_dir()):
         f = loc_dir / "appinfo.json"
@@ -256,14 +297,15 @@ def stage_resources(repo: Path, data: Path, app: dict) -> list:
         # Rewritten rather than copied, so the staged bytes are this script's output on every host:
         # `ensure_ascii=False` keeps the translations readable in the archive, UTF-8 with no BOM is
         # LG's stated requirement for non-Latin text, and the key order is the input file's.
-        body = json.dumps({**loc, "title": loc["title"] + suffix},
+        out_title = STORE_TITLE if app["id"] == STORE_ID else (loc["title"] + suffix)
+        body = json.dumps({**loc, "title": out_title},
                           ensure_ascii=False, indent=2) + "\n"
         (out_dir / "appinfo.json").write_bytes(body.encode("utf-8"))
         locales.append(loc_dir.name)
     return locales
 
 
-def control_with_size(ctl: Path, data: Path, flav: str) -> tuple:
+def control_with_size(ctl: Path, data: Path, flav: str, is_store: bool = False) -> tuple:
     """The control file's text with a real Installed-Size. Returns (text, size in KiB).
 
     Deliberately NOT written back to `ipkroot/ctl/control`: the size depends on the binary, so it
@@ -275,7 +317,13 @@ def control_with_size(ctl: Path, data: Path, flav: str) -> tuple:
     kib = (sum(p.stat().st_size for p in data.rglob("*") if p.is_file()) + 1023) // 1024
     # `Package:` is re-pointed here for exactly the same reason and by the same rule — a flavoured
     # package must declare its own id, and the tracked file must stay the stable one.
-    lines = [ln for ln in flavor.control_for(ctl.read_text(), flav).splitlines()
+    if is_store or flav == "store":
+        raw_ctl, n = re.subn(r"(?m)^Package: .*$", f"Package: {STORE_ID}", ctl.read_text(), count=1)
+        if n != 1:
+            raise SystemExit("control file has no Package: line to re-point")
+    else:
+        raw_ctl = flavor.control_for(ctl.read_text(), flav)
+    lines = [ln for ln in raw_ctl.splitlines()
              if not ln.startswith("Installed-Size:")]
     # Debian orders Installed-Size after Architecture; opkg does not care, but a stock-shaped
     # control file is one less difference when someone diffs this against a reference package.
@@ -310,15 +358,21 @@ def main() -> int:
         flav, out = sys.argv[2], Path(sys.argv[3])
         out.parent.mkdir(parents=True, exist_ok=True)
         # Same shape `pkg/appinfo.json` is committed in, so a diff of the two shows only the values.
-        out.write_text(json.dumps(flavor.appinfo_for(flav), indent=2) + "\n")
-        print(f"wrote {out} — id={flavor.app_id(flav)}")
+        if flav == "store" or os.environ.get("STORE") == "1":
+            app = store_appinfo(repo)
+            out.write_text(json.dumps(app, indent=2) + "\n")
+            print(f"wrote {out} — id={app['id']}")
+        else:
+            out.write_text(json.dumps(flavor.appinfo_for(flav), indent=2) + "\n")
+            print(f"wrote {out} — id={flavor.app_id(flav)}")
         return 0
 
     root = repo / "ipkroot"
+    is_store = os.environ.get("STORE") == "1"
     # The Makefile passes FLAVOR; a bare invocation packages the app users install, which is the
     # right default for anything that does not know about flavours (release.yml pins it anyway).
-    flav = os.environ.get("FLAVOR", "stable")
-    app = flavor.appinfo_for(flav)
+    flav = "store" if is_store else os.environ.get("FLAVOR", "stable")
+    app = store_appinfo(repo) if is_store else flavor.appinfo_for(flav)
     # The staged application directory's NAME is a fourth witness of the id, and the one the
     # installed app READS at runtime (`paths::app_id`). It is laid down by the Makefile rather than
     # here, so this is the one place that can see both at once — and a package whose directory and
@@ -332,11 +386,11 @@ def main() -> int:
     staged = sorted((root / "data/usr/palm/applications").glob("*"))
     if [p.name for p in staged] != [app["id"]]:
         sys.exit(f"staged applications/{[p.name for p in staged]} does not match appinfo id {app['id']}")
-    write_packageinfo(root / "data", app)
+    write_packageinfo(root / "data", app, is_store=is_store)
     stage_storage_service(repo, root / "data", app)
     # Before `control_with_size`, which sums the staged tree for `Installed-Size`.
     locales = stage_resources(repo, root / "data", app)
-    control, kib = control_with_size(root / "ctl" / "control", root / "data", flav)
+    control, kib = control_with_size(root / "ctl" / "control", root / "data", flav, is_store=is_store)
     write_targz(root / "control.tar.gz", root / "ctl", "",
                 extra={"control": control.encode()})
     write_targz(root / "data.tar.gz", root / "data", "")

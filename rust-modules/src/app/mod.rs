@@ -64,6 +64,148 @@ mod exit;
 // `pub`, not `pub(crate)`, because `host` re-exports them: a `pub use` cannot re-export a binding the crate
 // only sees, and `app` itself is private, so this reaches no further than `host`.
 pub use exit::{Completion, Exit, HostGate, InFlight, Release, Stopped};
+
+/// Result of admitting playback through a host [`ProductExtension`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionGateOutcome {
+    Allow,
+    DeferForConsent,
+    BlockOpenScreen(u32),
+}
+
+/// Input/lifecycle events translated from `ScreenEvent<AppHost>` for an [`ExtensionScreen`].
+pub enum ExtensionInput<'a> {
+    Enter,
+    Leave,
+    Key { key: plx_machine::machine::Key, edge: plx_machine::machine::Edge, now_ms: u32 },
+    PointerClick { elem: u32, now_ms: u32 },
+    Tick { now_ms: u32, dt_us: u32 },
+    FocusChanged(Option<u32>),
+    Back,
+    Text(&'a str),
+}
+
+/// Draw context handed to [`ExtensionScreen::draw`].
+pub struct ExtensionDrawArgs<'a> {
+    pub painter: &'a mut plx_ui::Painter,
+    pub measure: &'a dyn plx_machine::machine::Measure,
+    pub nav: plx_ui::screen::NavPresentation,
+    pub is_visible_pass: bool,
+    pub request_frame: &'a mut bool,
+    pub page_alpha: f32,
+    pub focused: Option<u32>,
+    pub press: plx_machine::machine::PressRead<u32>,
+    pub now_ms: u32,
+    pub out_stops: &'a mut Vec<plx_ui::screen::Stop<u32>>,
+}
+
+/// Opaque screen trait implemented by an external [`ProductExtension`] without exposing `AppHost`.
+pub trait ExtensionScreen: Send + 'static {
+    fn kind(&self) -> u32;
+    fn name(&self) -> &'static str;
+    fn state(&self) -> &dyn plx_machine::machine::LogicalState;
+    fn step(
+        &mut self,
+        input: ExtensionInput<'_>,
+        measure: &dyn plx_machine::machine::Measure,
+        out: &mut Vec<plx_screens::registry::ExtensionAction>,
+    ) -> plx_machine::machine::Handled;
+    fn groups(&self, measure: &dyn plx_machine::machine::Measure, out: &mut Vec<plx_ui::screen::GroupSpec>);
+    fn group_of(&self, elem: u32) -> Option<plx_machine::machine::GroupId>;
+    fn neighbour(
+        &self,
+        from: plx_machine::machine::FocusKey<u32>,
+        dir: plx_ui::screen::Dir,
+    ) -> plx_ui::screen::Step<u32>;
+    fn place(&self, elem: u32, at: plx_ui::screen::At) -> Option<plx_ui::screen::Placed>;
+    fn reconcile(&self, want: plx_machine::machine::FocusKey<u32>) -> plx_machine::machine::FocusKey<u32>;
+    fn seat(&self, group: plx_machine::machine::GroupId, placed: plx_ui::screen::Placed) -> plx_machine::machine::FocusKey<u32>;
+    fn a11y_ns(&self) -> &'static str { self.name() }
+    fn a11y(&self, _elem: u32) -> Option<plx_ui::a11y::A11y<'_>> { None }
+    fn a11y_elems(&self, _group: plx_machine::machine::GroupId, _out: &mut Vec<u32>) {}
+    fn a11y_find(&self, _path: &plx_ui::a11y::A11yPath) -> Option<u32> { None }
+    fn draw(&mut self, args: ExtensionDrawArgs<'_>);
+}
+
+/// Product-level host extension seam (no-op in open-source builds via [`NoProductExtension`]).
+pub trait ProductExtension: Send + 'static {
+    fn on_boot(&mut self, services: &plx_os::tv::Services);
+    fn tick(&mut self, now_ms: u32, out_actions: &mut Vec<plx_screens::registry::ExtensionAction>);
+    fn admit_play(&mut self, is_preview: bool, now_ms: u32) -> ExtensionGateOutcome;
+    fn allow_preview(&self) -> bool;
+    fn menu_row(&self) -> Option<plx_screens::registry::ExtensionMenuRow>;
+    fn mount_screen(
+        &mut self,
+        kind: u32,
+        entry: plx_machine::machine::EntryId,
+    ) -> Option<Box<dyn ExtensionScreen>>;
+    /// Whether `kind` should be presented as a modal sheet over the current page (freezing it for
+    /// frosted overlays such as `DecisionAlert`) rather than pushed as a full-screen page.
+    fn is_modal_screen(&self, _kind: u32) -> bool {
+        false
+    }
+    /// Called on the frame thread inside `FrameScope` strictly ahead of `SessionCmd::EraseLocal`
+    /// when the user confirms *Delete all local data*. Implementations MUST remain non-blocking
+    /// on the frame thread: clear in-memory state and sign any deactivation synchronously, and
+    /// dispatch blocking DB8/keymanager/file wipes onto `plx_base::storage_worker` so FIFO
+    /// ordering ahead of `SessionAdapter::begin_erase` is preserved without tripping
+    /// `assert_may_block`.
+    fn before_wipe(&mut self);
+}
+
+#[derive(Default)]
+pub struct NoProductExtension;
+
+impl ProductExtension for NoProductExtension {
+    fn on_boot(&mut self, _: &plx_os::tv::Services) {}
+    fn tick(&mut self, _: u32, _: &mut Vec<plx_screens::registry::ExtensionAction>) {}
+    fn admit_play(&mut self, _: bool, _: u32) -> ExtensionGateOutcome { ExtensionGateOutcome::Allow }
+    fn allow_preview(&self) -> bool { true }
+    fn menu_row(&self) -> Option<plx_screens::registry::ExtensionMenuRow> { None }
+    fn mount_screen(&mut self, _: u32, _: plx_machine::machine::EntryId) -> Option<Box<dyn ExtensionScreen>> { None }
+    fn before_wipe(&mut self) {}
+}
+
+/// Playback request parked while a [`ProductExtension`] screen or consent prompt settles.
+#[allow(dead_code)]
+pub(crate) enum PendingExtensionPlay {
+    Intent {
+        play: plx_screens::registry::PlayIntent,
+        resume_ns: i64,
+        ret: Option<plx_ui::screen::ReturnState<u32, plx_screens::registry::PageMemory>>,
+        hud_ms: u32,
+    },
+    CapturedCard {
+        item: plx_data::pms::PmsMovie,
+        from_start: bool,
+        version: Option<plx_plex::plex::MediaId>,
+        ret: Option<plx_ui::screen::ReturnState<u32, plx_screens::registry::PageMemory>>,
+        hud_ms: u32,
+    },
+    LoadedEpisode {
+        rk: String,
+        version: Option<plx_plex::plex::MediaId>,
+    },
+    ShowSeasonHero {
+        sid: plx_plex::plex::ServerId,
+        transient: Option<deeplink::TransientPreflight>,
+        expect: String,
+        season_index: Option<i64>,
+        hud_ms: u32,
+        offset_ns: Option<i64>,
+        play_queue_id: Option<i64>,
+        is_companion: bool,
+        stay_on_miss: bool,
+    },
+    QueueRow {
+        row: plx_plex::plex::QueueRow,
+        hud_ms: u32,
+        set_finished: bool,
+    },
+    Recovery(plx_media::player::Recovery),
+    LiveTune(plx_screens::registry::PlayIntent),
+    ResumeKeyPlay,
+}
 pub(crate) mod events;
 pub(crate) mod lifecycle;
 pub(crate) mod playback;
@@ -313,6 +455,14 @@ pub(crate) struct App {
     platform: &'static platform::Platform,
     /// Detail screen theme music state machine & lazy SDL2 PCM sink.
     pub(crate) theme_music: theme_music::ThemeMusicController,
+    /// Product extension implementation (defaults to [`NoProductExtension`]).
+    pub(crate) extension: Box<dyn ProductExtension>,
+    /// Actions queued by [`ProductExtension::tick`] / [`ExtensionScreen::step`] for this drain.
+    pub(crate) pending_ext_actions: Vec<plx_screens::registry::ExtensionAction>,
+    /// Playback intent parked while an extension gate screen is open.
+    pub(crate) pending_extension_play: Option<PendingExtensionPlay>,
+    /// True once `ResumePendingPlay` started unwinding extension screens and waits for `NavStack` top to clear.
+    pub(crate) extension_resume_pending: bool,
 }
 
 impl App {
@@ -593,6 +743,30 @@ fn enter_application(platform: &'static platform::Platform, pms_host: *const c_c
     let mut app = unsafe { boot(platform, pms_host,pms_port,main_thread,preflight) }?;
     if telemetry_guard.is_some() { app.telemetry_guard = telemetry_guard; }
     Ok(app)
+}
+
+static PENDING_EXTENSION: std::sync::Mutex<Option<Box<dyn ProductExtension>>> = std::sync::Mutex::new(None);
+
+fn install_pending_extension(ext: Box<dyn ProductExtension>) {
+    *PENDING_EXTENSION.lock().unwrap_or_else(|e| e.into_inner()) = Some(ext);
+}
+
+pub(crate) fn take_pending_extension() -> Box<dyn ProductExtension> {
+    PENDING_EXTENSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_else(|| Box::new(NoProductExtension))
+}
+
+pub(crate) fn run_application_with_extension(
+    platform: &'static platform::Platform,
+    pms_host: *const c_char,
+    pms_port: c_int,
+    ext: Box<dyn ProductExtension>,
+) -> Exit {
+    install_pending_extension(ext);
+    run_application(platform, pms_host, pms_port)
 }
 
 /// The ten-line public skeleton: preflight/construction, then the ordinary loop and teardown.

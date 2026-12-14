@@ -1,8 +1,9 @@
 """Exercise actual service archive metadata for every install identity, without an NDK."""
-import os
-import subprocess
 import io
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 import tarfile
 import tempfile
@@ -110,6 +111,105 @@ class StorageServicePackage(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(SystemExit):
                 mkipk.stage_storage_service(Path(tmp), Path(tmp) / "data", {"id": "com.beb.plxnative"})
+
+    def test_store_package_uses_aligned_required_acg_and_tv_plyn_webos_identity(self):
+        repo = Path(__file__).resolve().parent.parent
+        app = mkipk.store_appinfo(repo)
+        self.assertEqual(app["id"], "tv.plyn.webos")
+        self.assertEqual(app["title"], "Plyn")
+        self.assertEqual(app["appDescription"], "Native client for Plex")
+        self.assertEqual(app["requiredACG"], mkipk.STORE_ACG)
+        self.assertNotIn("requiredPermissions", app)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pkg").mkdir()
+            (root / "pkg/plxnative-storage").write_bytes(b"\x7fELF\x01\x01" + bytes(12) + b"\x28\x00")
+            (root / "pkg/appinfo.json").write_text((repo / "pkg/appinfo.json").read_text())
+            data = root / "data"
+            appdir = data / "usr/palm/applications" / app["id"]
+            appdir.mkdir(parents=True)
+            (appdir / "appinfo.json").write_text(json.dumps(app))
+            mkipk.stage_storage_service(root, data, app)
+            mkipk.write_packageinfo(data, app, is_store=True)
+            ctl = root / "control"
+            ctl.write_text((repo / "ipkroot/ctl/control").read_text())
+            ctl_text, _ = mkipk.control_with_size(ctl, data, "store", is_store=True)
+            self.assertIn("Package: tv.plyn.webos\n", ctl_text)
+            archive = root / "data.tar.gz"
+            mkipk.write_targz(archive, data, "")
+            self.assertEqual(mkipk.storage_archive_errors(archive.read_bytes(), "tv.plyn.webos"), [])
+            with tarfile.open(fileobj=io.BytesIO(archive.read_bytes()), mode="r:gz") as tf:
+                service = json.load(tf.extractfile("usr/palm/services/tv.plyn.webos.storage/services.json"))
+                self.assertEqual(service["id"], "tv.plyn.webos.storage")
+                self.assertEqual(service["services"], [{"name": "tv.plyn.webos.storage", "commands": []}])
+                package = json.load(tf.extractfile("usr/palm/packages/tv.plyn.webos/packageinfo.json"))
+                self.assertEqual(package["app"], "tv.plyn.webos")
+                self.assertEqual(package["id"], "tv.plyn.webos")
+                self.assertEqual(package["services"], ["tv.plyn.webos.storage"])
+                self.assertEqual(package["requiredACG"], mkipk.STORE_ACG)
+                self.assertNotIn("requiredPermissions", package)
+                application = json.load(tf.extractfile("usr/palm/applications/tv.plyn.webos/appinfo.json"))
+                self.assertEqual(application["requiredACG"], package["requiredACG"])
+                self.assertNotIn("requiredPermissions", application)
+
+            emitted = root / "emitted-store-appinfo.json"
+            proc = subprocess.run(
+                [sys.executable, str(repo / "ci/mkipk.py"), "--emit-appinfo", "store", str(emitted)],
+                env={**os.environ, "STORE": "1"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("id=tv.plyn.webos", proc.stdout)
+            self.assertEqual(json.loads(emitted.read_text()), app)
+
+    def test_store_archive_checker_rejects_missing_or_mismatched_required_acg(self):
+        repo = Path(__file__).resolve().parent.parent
+        base_app = mkipk.store_appinfo(repo)
+        for label, mutate in (
+            ("missing requiredACG", lambda a, p: (a.pop("requiredACG"), None)),
+            ("uses requiredPermissions", lambda a, p: (a.pop("requiredACG"), a.update(requiredPermissions=mkipk.STORAGE_PERMISSIONS))),
+            ("packageinfo mismatch", lambda a, p: p.update(requiredACG=mkipk.STORE_ACG[:-1])),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "pkg").mkdir()
+                (root / "pkg/plxnative-storage").write_bytes(b"\x7fELF\x01\x01" + bytes(12) + b"\x28\x00")
+                app = dict(base_app)
+                data = root / "data"
+                mkipk.stage_storage_service(root, data, app)
+                pkg_path = mkipk.write_packageinfo(data, app, is_store=True)
+                pkg = json.loads(pkg_path.read_text())
+                mutate(app, pkg)
+                appdir = data / "usr/palm/applications" / app["id"]
+                appdir.mkdir(parents=True)
+                (appdir / "appinfo.json").write_text(json.dumps(app))
+                pkg_path.write_text(json.dumps(pkg))
+                archive = root / "data.tar.gz"
+                mkipk.write_targz(archive, data, "")
+                errors = mkipk.storage_archive_errors(archive.read_bytes(), "tv.plyn.webos")
+                self.assertIn("app/package identity or store ACG capability groups differ", errors)
+
+    def test_store_extra_install_identities_helper_validation(self):
+        repo = Path(__file__).resolve().parent.parent
+        identities_rs = repo / "rust-modules/build_support/install_identities.rs"
+        if "PLX_EXTRA_INSTALL_IDENTITIES" not in identities_rs.read_text():
+            self.skipTest("M1.3 PLX_EXTRA_INSTALL_IDENTITIES not yet landed in install_identities.rs")
+        with tempfile.TemporaryDirectory() as tmp:
+            extra = Path(tmp) / "install-identity.json"
+            extra.write_text(json.dumps([{"name": "store", "app_id": "tv.plyn.webos", "object_id": "plyn.store"}]))
+            result = subprocess.run(
+                ["cargo", "+" + pinned(), "test", "--manifest-path",
+                 str(repo / "rust-modules/Cargo.toml"),
+                 "-p", "plxnative-storage", "--bin", "plxnative-storage", "runtime::tests::packaged_app_identity",
+                 "--", "--exact"],
+                env={**os.environ, "CARGO_INCREMENTAL": "0",
+                     "PATH": str(Path.home() / ".cargo" / "bin") + os.pathsep + os.environ.get("PATH", ""),
+                     "PLX_EXTRA_INSTALL_IDENTITIES": str(extra),
+                     "PLX_TEST_PACKAGED_HELPERS": "/usr/palm/services/tv.plyn.webos.storage/plxnative-storage"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("test result: ok. 1 passed;", result.stdout)
 
 
 if __name__ == "__main__":

@@ -26,6 +26,8 @@ def main():
     p.add_argument('--dependency-root', type=Path, required=True)
     p.add_argument('--private-values', type=Path, help='local JSON list of forbidden literal values; never archived')
     p.add_argument('--binary', action='append', default=[], metavar='NAME=PATH')
+    p.add_argument('--include-store', action='store_true',
+                   help='include tracked sources from the store/ submodule')
     args = p.parse_args()
     root = args.root.resolve()
     spec = json.loads(args.dependencies.read_text())
@@ -35,7 +37,15 @@ def main():
     for name in git(root, 'ls-files', '--others', '--exclude-standard', '-z').decode().split('\0'):
         if name and allowed(name):
             fail('untracked source must be committed before bundling: ' + name)
-    for name, data, filemode, transformation in tracked_sources(root, private_values):
+    if args.include_store:
+        store_root = root / 'store'
+        if not (store_root / '.git').exists():
+            fail('store submodule is not initialized')
+        for name in git(store_root, 'ls-files', '--others', '--exclude-standard', '-z').decode().split('\0'):
+            full = 'store/' + name
+            if name and allowed(full):
+                fail('untracked source must be committed before bundling: ' + full)
+    for name, data, filemode, transformation in tracked_sources(root, private_values, include_store=args.include_store):
         if transformation:
             transformations[name] = transformation
         contents[name] = data, filemode

@@ -1,0 +1,4 @@
+[submodule "store"]
+	path = store
+	url = git@github.com:plyn-tv/plyn-store.git
+	update = none

@@ -4391,8 +4391,9 @@ impl DetailScreen {
             fx.note(PresentEvent::Motion);
         }
         if H::native_preview_available(cx) {
-            self.preview_tick(t.ms, dt, focused, plx_media::player::duration_ns(H::session(cx)),
-                plx_media::route::is_preview(H::session(cx)) && H::transport_paused(cx), fx, meta);
+            self.preview_tick_with_allow(t.ms, dt, focused, plx_media::player::duration_ns(H::session(cx)),
+                plx_media::route::is_preview(H::session(cx)) && H::transport_paused(cx),
+                H::screen_inputs(cx).allow_preview, fx, meta);
         }
         let hint = self.hint_input(cx, focused);
         if let Some(event) = self.hold_hint.step(hint, t.ms, dt, &mut |ev| fx.note(ev), cx.hold_hint, cx.modal) {
@@ -4474,6 +4475,7 @@ impl DetailScreen {
         }
     }
 
+    #[cfg(test)]
     fn preview_tick<H: ContentLike>(
         &mut self,
         now: u32,
@@ -4481,6 +4483,20 @@ impl DetailScreen {
         focused: Option<Located>,
         duration_ns: Option<i64>,
         preview_paused: bool,
+        fx: &mut Effects<'_, H>,
+        meta: plx_data::metadata::MetadataView<'_>,
+    ) {
+        self.preview_tick_with_allow(now, dt, focused, duration_ns, preview_paused, true, fx, meta);
+    }
+
+    fn preview_tick_with_allow<H: ContentLike>(
+        &mut self,
+        now: u32,
+        dt: f32,
+        focused: Option<Located>,
+        duration_ns: Option<i64>,
+        preview_paused: bool,
+        allow_preview: bool,
         fx: &mut Effects<'_, H>,
         meta: plx_data::metadata::MetadataView<'_>,
     ) {
@@ -4518,6 +4534,7 @@ impl DetailScreen {
         let can_dwell = hero_active
             && !self.preview_promoted
             && !view.playing
+            && allow_preview
             && !plx_media::player::preview::occupies()
             && !already_played
             && !blocked;

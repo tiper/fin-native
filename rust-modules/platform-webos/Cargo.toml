@@ -49,6 +49,9 @@ lab-diagnostics = ["plxnative-modules/lab-diagnostics"]
 # tests are in both passes, as they were in the application's. It selects the application's
 # simulator configuration and nothing of its own; a television build never sets it.
 sim = ["plxnative-modules/sim"]
+# External product crates (e.g. Store builds) supply `plex_run` / `plx_launch_args` themselves and
+# enter through `run_with_extension`.
+hosted-entry = []
 
 [dependencies]
 plxnative-modules = { path = "..", default-features = false }

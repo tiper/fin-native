@@ -1492,6 +1492,7 @@ fn placeholder(token: &str) -> Option<&'static str> {
         // Placeholders that list the field's possible wire values: the codes are the payload.
         "ok / missing / n/a" => "ok / missing / n/a",
         "ok / no_keys / unreadable / unprobed per nyx file" => "ok / no_keys / unreadable / unprobed per nyx file",
+        "devmode / homebrew / store / unknown" => "devmode / homebrew / store / unknown",
         "devmode / homebrew / unknown" => "devmode / homebrew / unknown",
         "local / remote / relay / unknown" => "local / remote / relay / unknown",
         "v4 / v6 / unknown" => "v4 / v6 / unknown",

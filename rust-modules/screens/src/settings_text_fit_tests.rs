@@ -75,6 +75,19 @@ fn every_settings_row_fits_its_column_in_every_language() {
         }
 
         overflowing_root(&format!("{tag} root (signed in)"), &base_root_inputs(), &mut out);
+        let mut ext_form = FormTable::<RootId, Action, SettingsPage>::page(super::super::registry::BAND);
+        ext_form.set(
+            root_form_with_extension(
+                &base_root_inputs(),
+                Some(&crate::registry::ExtensionMenuRow {
+                    screen_kind: 1,
+                    label: "Plyn Store".into(),
+                    detail: "Trial".into(),
+                }),
+            ),
+            None,
+        );
+        overflowing(&format!("{tag} root (extension row)"), &ext_form.table, &mut out);
         for trace in [plx_os::playback_trace::Status::Off, plx_os::playback_trace::Status::Recording,
             plx_os::playback_trace::Status::Saved, plx_os::playback_trace::Status::Saving,
             plx_os::playback_trace::Status::Exported, plx_os::playback_trace::Status::Unavailable,

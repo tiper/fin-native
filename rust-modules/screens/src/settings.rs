@@ -1105,6 +1105,7 @@ enum RootId {
     Diagnostics,
     Legal,
     About,
+    Extension(u32),
 }
 
 /// The first key of the per-server switches: past every fixed [`RootId`] key.
@@ -1126,6 +1127,7 @@ impl FormId for RootId {
             RootId::UnderPosters => 11,
             RootId::LibraryOrder => 13,
             RootId::Diagnostics => 12,
+            RootId::Extension(_) => 14,
             // the base; `root_form` adds the position (`item_keyed`)
             RootId::Plaintext(_) => PLAINTEXT_KEY_BASE,
         })
@@ -1147,6 +1149,7 @@ impl FormId for RootId {
             RootId::Diagnostics => "diagnostics",
             RootId::Legal => "legal",
             RootId::About => "about",
+            RootId::Extension(_) => "extension",
         })
     }
 }
@@ -1160,6 +1163,8 @@ enum Action {
     AutoSignIn,
     /// A server's "connect without encryption" switch.
     Plaintext(ServerMachineId),
+    /// Host-provided extension menu row.
+    Extension(u32),
 }
 
 /// The Settings root: a table of destinations, every row a door (no band; rule 9 in full).
@@ -1302,7 +1307,12 @@ fn trace_label(status: plx_os::playback_trace::Status) -> &'static str {
 /// focus. A row with no sentence of its own (a server's switch, which states its own status in the
 /// table) shows the page's. Pure: a function of the focused row's identity alone, so a test states
 /// every answer and the screen only fades between them.
+#[cfg(test)]
 fn sentence_for(id: Option<&RootId>) -> Cow<'static, str> {
+    sentence_for_row(id, None)
+}
+
+fn sentence_for_row(id: Option<&RootId>, ext: Option<&crate::registry::ExtensionMenuRow>) -> Cow<'static, str> {
     use plx_os::i18n::msg;
     match id {
         Some(RootId::Favourites) => Cow::Owned(format!("{} {}", msg::settings_libraries_detail(), msg::settings_libraries_more())),
@@ -1318,11 +1328,20 @@ fn sentence_for(id: Option<&RootId>) -> Cow<'static, str> {
         Some(RootId::Diagnostics) => Cow::Borrowed(msg::settings_diagnostics_detail()),
         Some(RootId::Legal) => Cow::Borrowed(msg::settings_legal_detail()),
         Some(RootId::About) => Cow::Borrowed(msg::settings_about_detail()),
+        Some(RootId::Extension(_)) => ext
+            .filter(|r| !r.detail.is_empty())
+            .map(|r| Cow::Owned(r.detail.clone()))
+            .unwrap_or_else(|| Cow::Borrowed(msg::settings_root_copy())),
         Some(RootId::Plaintext(_)) | None => Cow::Borrowed(msg::settings_root_copy()),
     }
 }
 
+#[cfg(test)]
 fn root_form(inputs: &RootInputs) -> Form<RootId, Action, SettingsPage> {
+    root_form_with_extension(inputs, None)
+}
+
+fn root_form_with_extension(inputs: &RootInputs, extension_row: Option<&crate::registry::ExtensionMenuRow>) -> Form<RootId, Action, SettingsPage> {
     let signed_in = inputs.signed_in;
     // Order (Settings v2): Libraries (Favorite libraries, Library order, Under posters), Playback (Video &
     // playback, Audio & subtitles), System (Language, Automatically Sign In, Play trailers
@@ -1430,7 +1449,7 @@ fn root_form(inputs: &RootInputs) -> Form<RootId, Action, SettingsPage> {
             );
         }
     }
-    let support = FormSection::new(plx_os::i18n::msg::settings_support_section())
+    let mut support = FormSection::new(plx_os::i18n::msg::settings_support_section())
         .item(
             RootId::Privacy,
             RowKind::Nav(SettingsPage::Privacy),
@@ -1450,13 +1469,25 @@ fn root_form(inputs: &RootInputs) -> Form<RootId, Action, SettingsPage> {
             RowKind::Nav(SettingsPage::Legal),
             Action::Door,
             Row::new(plx_os::i18n::msg::settings_legal_title()).chevron(true),
-        )
-        .item(
-            RootId::About,
-            RowKind::Nav(SettingsPage::About),
-            Action::Door,
-            Row::new(plx_os::i18n::msg::settings_about_title()).chevron(true),
         );
+    if let Some(ext) = extension_row {
+        let mut row = Row::new(&ext.label).chevron(true);
+        if !ext.detail.is_empty() {
+            row = row.value(&ext.detail);
+        }
+        support = support.item(
+            RootId::Extension(ext.screen_kind),
+            RowKind::Button,
+            Action::Extension(ext.screen_kind),
+            row,
+        );
+    }
+    support = support.item(
+        RootId::About,
+        RowKind::Nav(SettingsPage::About),
+        Action::Door,
+        Row::new(plx_os::i18n::msg::settings_about_title()).chevron(true),
+    );
     Form::new()
         .section(libraries)
         .section(playback)
@@ -1497,7 +1528,7 @@ impl RootPage {
         // A page opens on its first seated row's sentence at once, with nothing fading: the
         // `follow` the first rebuild asked for would otherwise cross-fade the page's sentence
         // into row 0's on every open.
-        s.follow = plx_ui::follow_copy::FollowCopy::new(&sentence_for(s.form.selected_id()));
+        s.follow = plx_ui::follow_copy::FollowCopy::new(&sentence_for_row(s.form.selected_id(), s.inputs.extension_menu_row.as_ref()));
         s
     }
 
@@ -1520,19 +1551,19 @@ impl RootPage {
         self.state.language = self.inputs.install_language;
         self.state.under_posters = self.inputs.preference::<plx_plex::plex::session::UnderPostersPref>();
         let plaintext = if signed_in { self.plaintext_inputs() } else { Vec::new() };
-        let form = root_form(&RootInputs {
+        let form = root_form_with_extension(&RootInputs {
             trace: self.state.trace,
             signed_in, multi_user, library_count: directory.pinned_count() as i64,
             auto_sign_in, detail_autoplay, resolution, resolution_offered, language: self.state.language,
             under_posters: self.state.under_posters, library_order: library_order::root_value(directory), plaintext,
-        });
+        }, self.inputs.extension_menu_row.as_ref());
         let keep = self.form.selected_id().cloned();
         self.form.set(form, keep.as_ref());
         self.form.table.list_focused = true;
         if let Some(key) = self.form.key_at(self.form.table.sel.max(0) as usize) {
             self.state.sel = key;
         }
-        self.follow.follow(&sentence_for(self.form.selected_id()));
+        self.follow.follow(&sentence_for_row(self.form.selected_id(), self.inputs.extension_menu_row.as_ref()));
     }
 
     /// **Unencrypted connections**: one input per server the signed-in account answered
@@ -1641,6 +1672,9 @@ impl RootPage {
                 self.pending_plaintext = Some((machine, false));
                 self.rebuild(directory);
             }
+            Action::Extension(kind) => {
+                fx.push(Fx::App(AppFx::Loop(super::registry::LoopReq::OpenExtension(kind))));
+            }
         }
     }
 }
@@ -1672,6 +1706,7 @@ impl Machine<InnerHost> for RootPage {
         cx: &Cx<'_, InnerHost>,
         fx: &mut Effects<'_, InnerHost>,
     ) -> Handled {
+        let ext_changed = self.inputs.extension_menu_row != cx.views.inputs.extension_menu_row;
         self.inputs = cx.views.inputs.clone();
         match self.alert.step(ev, cx) {
             AlertStep::Pass => {}
@@ -1717,6 +1752,7 @@ impl Machine<InnerHost> for RootPage {
                 }
                 let key = self.inputs.session_key();
                 let mut landed = self.session_watch != Some(key)
+                    || ext_changed
                     || self.state.language != self.inputs.install_language
                     || self.state.under_posters != self.inputs.preference::<plx_plex::plex::session::UnderPostersPref>()
                     || self.state.detail_autoplay != self.inputs.preference::<plx_plex::plex::session::DetailAutoplayPref>();
@@ -1763,7 +1799,7 @@ impl Machine<InnerHost> for RootPage {
                 if let Some(key) = self.form.key_at(self.form.table.sel.max(0) as usize) {
                     self.state.sel = key;
                 }
-                self.follow.follow(&sentence_for(self.form.selected_id()));
+                self.follow.follow(&sentence_for_row(self.form.selected_id(), self.inputs.extension_menu_row.as_ref()));
                 Handled::Yes
             }
             ScreenEvent::Activate(e) => {

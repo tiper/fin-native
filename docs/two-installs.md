@@ -206,9 +206,10 @@ inside a bullet already claiming to be separate. It is written out in full below
   other install's account token, every per-(user, server) PMS token and the whole Plex Home roster
   — which it would then write back under its own name. Exactly the sharing the id-keyed candidates
   exist to prevent, arriving through the one line that was not made flavour-aware with them. It is
-  now gated on `flavour().is_none()`, so only the shipped install may offer it, and the host test
-  grades the **whole** candidate list rather than its first two entries (asserting only those is
-  what could not see this).
+  now gated on `id == STABLE_APP_ID` (`com.beb.plxnative` — explicitly never `flavour().is_none()`,
+  so independent app IDs such as `tv.plyn.webos` cannot inherit Homebrew's Plex session either),
+  and the host test grades the **whole** candidate list rather than its first two entries (asserting
+  only those is what could not see this).
 - **The plex.tv identity.** The client identifier is minted per session file, so each install is its
   own authorized device; and `plex::identity::device_name()` appends the flavour, so the account's
   device list reads `PlxNative (LG TV)` and `PlxNative debug (LG TV)` rather than two entries

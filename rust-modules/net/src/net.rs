@@ -2419,6 +2419,34 @@ fn request_tls_result(
         .map_err(|failure| failure.cause)
 }
 
+/// [`request_result`], verified explicitly against a caller-supplied PEM CA bundle path
+/// (`Tls::CaBundle`), preserving [`RequestError`] instead of collapsing failures to `Option`.
+#[allow(clippy::too_many_arguments)]
+#[track_caller]
+pub fn request_tls_ca_bundle(
+    url: &str,
+    headers: &[String],
+    verb: &str,
+    body: Option<&[u8]>,
+    t: Timeouts,
+    follow_redirects: bool,
+    max_body: Option<usize>,
+    ca_pem_path: &str,
+    resolve: Option<&str>,
+) -> Result<Resp, RequestError> {
+    request_tls_result(
+        url,
+        headers,
+        verb,
+        body,
+        t,
+        follow_redirects,
+        max_body,
+        Tls::CaBundle(ca_pem_path),
+        resolve,
+    )
+}
+
 /// Opt-in detailed twin; compatibility callers project only the original cause above.
 #[allow(clippy::too_many_arguments)]
 #[track_caller]
@@ -5041,6 +5069,40 @@ mod request_tests {
             "plaintext may upgrade, but the inverse is forbidden"
         );
         assert_eq!(PUBLIC_MAX_REDIRECTS, 5);
+    }
+
+    #[test]
+    fn request_tls_ca_bundle_preserves_request_error_and_reads_plyn_roots_pem() {
+        let pem = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .unwrap()
+            .join("pkg/plyn-roots.pem");
+        let text = std::fs::read_to_string(&pem).expect("pkg/plyn-roots.pem exists");
+        assert!(text.contains("ISRG Root X1"));
+        assert!(text.contains("ISRG Root X2"));
+        assert!(text.contains("GTS Root R1"));
+        assert!(text.contains("GTS Root R4"));
+        assert!(text.contains("DigiCert Global Root G2"));
+        assert!(text.contains("SSL.com Root Certification Authority"));
+
+        if !curl_ready() {
+            return;
+        }
+        let Err(err) = request_tls_ca_bundle(
+            "https://127.0.0.1:1/",
+            &[],
+            "GET",
+            None,
+            Timeouts { connect_s: 1, total_s: 2, ..API },
+            false,
+            Some(4096),
+            pem.to_str().unwrap(),
+            None,
+        ) else {
+            panic!("unreachable port returns typed RequestError");
+        };
+        assert_eq!(err, RequestError::Transport);
     }
 
     #[test]

@@ -50,6 +50,8 @@ tizen = ["dep:plxnative-modules", "dep:plx_base", "dep:plx_os", "dep:serde_json"
 # `play-uri`, which is the webOS ACB/LS2 driver and which a Tizen build never turns on; the plan names it
 # (`docs/platform-ports.md`, "Tizen: its own `uri` feature; `play-uri` never").
 uri = []
+# External product crates can supply their own `plx_host_*` exports.
+hosted-entry = []
 
 [dependencies]
 # The application, through its `host` module: the one crate a platform names. Optional, so the empty

@@ -140,15 +140,44 @@ pub fn flavour() -> Option<&'static str> {
     app_id().strip_prefix(STABLE_APP_ID)?.strip_prefix('.')
 }
 
-/// The closed-enum sandbox fact for every telemetry event — `devmode` / `homebrew` / `unknown` —
-/// derived from [`app_dir`]'s prefix rather than from a second read of `/proc/self/exe`. **Never
-/// the path itself**: the two real prefixes are `/media/developer/…` and `/media/cryptofs/…`, and
-/// a raw path is exactly the kind of value this app's telemetry never sends (see this module's own
-/// doc, and `diag::schema`'s "no field a caller can put a runtime string into"). `unknown` also
-/// covers the host build, where the binary sits under `target-sim/`.
+static IS_STORE_INSTALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Mark this process as an official Store install (`install_kind() == "store"`).
+///
+/// Called at startup by the Store entrypoint so `plx_base` never hardcodes a store application ID.
+pub fn mark_store_install() {
+    IS_STORE_INSTALL.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether [`mark_store_install`] has been called in this process.
+pub fn is_store_install() -> bool {
+    IS_STORE_INSTALL.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(test)]
+struct StoreInstallReset(bool);
+
+#[cfg(test)]
+impl Drop for StoreInstallReset {
+    fn drop(&mut self) {
+        IS_STORE_INSTALL.store(self.0, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// The closed-enum sandbox fact for every telemetry event — `devmode` / `homebrew` / `store` / `unknown` —
+/// derived from [`is_store_install`] and [`app_dir`]'s prefix rather than from a second read of
+/// `/proc/self/exe`. **Never the path itself**: the two real prefixes are `/media/developer/…` and
+/// `/media/cryptofs/…`, and a raw path is exactly the kind of value this app's telemetry never sends
+/// (see this module's own doc, and `diag::schema`'s "no field a caller can put a runtime string
+/// into"). `unknown` also covers the host build, where the binary sits under `target-sim/`.
 pub fn install_kind() -> &'static str {
-    let dir = app_dir();
-    if dir.starts_with("/media/developer") {
+    install_kind_for(is_store_install(), app_dir())
+}
+
+fn install_kind_for(is_store: bool, dir: &Path) -> &'static str {
+    if is_store {
+        "store"
+    } else if dir.starts_with("/media/developer") {
         "devmode"
     } else if dir.starts_with("/media/cryptofs") {
         "homebrew"
@@ -785,6 +814,10 @@ pub fn in_runtime_dir(name: &str) -> PathBuf {
 /// uncertain through the same non-durable/`Uncertain` class an unconfirmed canonical commit uses,
 /// so landing here is never mistaken for a durable save.)
 pub fn session_candidates() -> Vec<PathBuf> {
+    session_candidates_for(ENV_STEERABLE, app_id(), runtime_dir())
+}
+
+fn session_candidates_for(steerable: bool, id: &str, runtime: &Path) -> Vec<PathBuf> {
     let mut v = Vec::new();
     // A steerable build gets its own identity, first. Without this every concurrent simulator
     // falls through the two `/media/…` candidates (absent off-device) into `in_app_dir`, i.e. the
@@ -793,8 +826,8 @@ pub fn session_candidates() -> Vec<PathBuf> {
     // to provide (one simulator switching profile mutates another's), and it drops live
     // credentials into the payload directory of a public repository. The `.gitignore` entry for
     // that path is a guard against the symptom; this is the cause.
-    if ENV_STEERABLE {
-        v.push(in_runtime_dir("auth.json"));
+    if steerable {
+        v.push(runtime.join("auth.json"));
     }
     // Named for THIS install, so two flavours on one television do not share one sign-in. The
     // file holds the client identifier, the account token, every per-(user, server) PMS token and
@@ -803,7 +836,6 @@ pub fn session_candidates() -> Vec<PathBuf> {
     // processes race a file whose `save()` is best-effort. The two installs are genuinely two
     // devices; `plex::identity::device_name` is what keeps them distinguishable in the account's
     // authorized-device list once they are.
-    let id = app_id();
     v.extend([
         PathBuf::from(format!("/media/developer/{id}-auth.json")),
         PathBuf::from(format!("/media/internal/.{id}-auth.json")),
@@ -811,14 +843,10 @@ pub fn session_candidates() -> Vec<PathBuf> {
     ]);
     // The legacy in-app-dir path is a MIGRATION source and it names the SHIPPED install's directory
     // by literal (a webOS migration fact, the one `LEGACY_APP_DIR` keeps in this module: it is NOT the
-    // platform's last resort, which `Layout::fallback_dir` states), so only the shipped install may
-    // offer it. `session::load` takes the first
-    // candidate that EXISTS — so on a flavoured install, whose own three files are all absent on
-    // first boot, this entry would hand a developer build the other install's account token, every
-    // per-(user, server) PMS token and the Plex Home roster, which it would then write back under
-    // its own name. Exactly the sharing the three lines above exist to prevent, arriving through
-    // the one entry that was not made flavour-aware with them.
-    if flavour().is_none() {
+    // platform's last resort, which `Layout::fallback_dir` states), so ONLY `STABLE_APP_ID`
+    // (`com.beb.plxnative`) may offer it — never `flavour().is_none()`, which would also match
+    // independent app IDs such as `tv.plyn.webos` and leak Homebrew's Plex session across apps.
+    if id == STABLE_APP_ID {
         v.push(PathBuf::from(LEGACY_APP_DIR).join("auth.json"));
     }
     // A device install (never `ENV_STEERABLE`) gets the runtime directory too — but only here,
@@ -828,8 +856,8 @@ pub fn session_candidates() -> Vec<PathBuf> {
     // in this list would resolve to the identical file. `app_id()` differs per flavour, and so
     // does `runtime_dir()` (see [`resolve_runtime_dir`]), so two installs on one television still
     // do not share this fallback either.
-    if !ENV_STEERABLE && runtime_dir() != Path::new(DISABLED_RUNTIME_DIR) {
-        v.push(in_runtime_dir("auth.json"));
+    if !steerable && runtime != Path::new(DISABLED_RUNTIME_DIR) {
+        v.push(runtime.join("auth.json"));
     }
     v
 }
@@ -1522,15 +1550,75 @@ mod tests {
         // candidate that EXISTS — so on a flavoured install, whose own files are absent on first
         // boot, an ungated legacy entry silently adopts the other install's sign-in. Asserting only
         // the first two entries (which this test did) cannot see that.
-        if super::flavour().is_some() {
+        if super::app_id() != super::STABLE_APP_ID {
             for c in &real {
                 assert!(
                     !c.to_string_lossy().contains(super::LEGACY_APP_DIR),
-                    "a flavoured install offers the shipped install's session file: {}",
+                    "a non-stable install offers the shipped install's session file: {}",
                     c.display()
                 );
             }
         }
+    }
+
+    #[test]
+    fn store_install_never_reads_legacy_com_beb_plxnative_session_file() {
+        use std::path::Path;
+        for steerable in [false, true] {
+            let store = super::session_candidates_for(steerable, "tv.plyn.webos", Path::new("/tmp/tv.plyn.webos"));
+            assert!(
+                store.iter().all(|p| !p.to_string_lossy().contains("com.beb.plxnative")),
+                "tv.plyn.webos must never read com.beb.plxnative session paths: {store:?}"
+            );
+            assert!(
+                store.iter().any(|p| p == Path::new("/media/developer/tv.plyn.webos-auth.json")),
+                "tv.plyn.webos gets its own developer path: {store:?}"
+            );
+            assert!(
+                store.iter().any(|p| p == Path::new("/media/internal/.tv.plyn.webos-auth.json")),
+                "tv.plyn.webos gets its own internal path: {store:?}"
+            );
+        }
+        let debug = super::session_candidates_for(false, "com.beb.plxnative.debug", Path::new("/tmp/com.beb.plxnative.debug"));
+        assert!(
+            debug.iter().all(|p| !p.to_string_lossy().contains(super::LEGACY_APP_DIR)),
+            "debug flavor must not read legacy com.beb.plxnative path: {debug:?}"
+        );
+        let stable = super::session_candidates_for(false, super::STABLE_APP_ID, Path::new("/tmp"));
+        assert!(
+            stable.contains(&Path::new(super::LEGACY_APP_DIR).join("auth.json")),
+            "stable install keeps its legacy migration candidate: {stable:?}"
+        );
+    }
+
+    #[test]
+    fn install_kind_reports_store_when_marked_and_prefixes_otherwise() {
+        use std::path::Path;
+        assert_eq!(
+            super::install_kind_for(true, Path::new("/media/cryptofs/apps/usr/palm/applications/tv.plyn.webos")),
+            "store"
+        );
+        assert_eq!(
+            super::install_kind_for(true, Path::new("/media/developer/apps/usr/palm/applications/tv.plyn.webos")),
+            "store"
+        );
+        assert_eq!(super::install_kind_for(true, Path::new("/tmp")), "store");
+        assert_eq!(
+            super::install_kind_for(false, Path::new("/media/developer/apps/usr/palm/applications/com.beb.plxnative")),
+            "devmode"
+        );
+        assert_eq!(
+            super::install_kind_for(false, Path::new("/media/cryptofs/apps/usr/palm/applications/com.beb.plxnative")),
+            "homebrew"
+        );
+        assert_eq!(super::install_kind_for(false, Path::new("/target-sim/debug")), "unknown");
+
+        let _serial = crate::testlock::serial();
+        let _reset = super::StoreInstallReset(super::is_store_install());
+        assert!(!super::is_store_install());
+        super::mark_store_install();
+        assert!(super::is_store_install());
+        assert_eq!(super::install_kind(), "store");
     }
 
     /// The preferred session path must stay OUTSIDE the app directory: appinstalld replaces the

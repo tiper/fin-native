@@ -2581,6 +2581,58 @@ mod tests {
         assert!(worker.contains("plx_plex::plex::session::clear_for_erase(all_local, kept)"));
     }
 
+    #[test]
+    fn request_local_erasure_runs_before_wipe_synchronously_ahead_of_erase_local() {
+        let _serial = plx_base::testlock::serial();
+        let session = plx_plex::plex::session::TempSession::new("before-wipe-order");
+        session.seated("", "tok-wipe");
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+
+        struct OrderExt(std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>);
+        impl crate::app::ProductExtension for OrderExt {
+            fn on_boot(&mut self, _: &plx_os::tv::Services) {}
+            fn tick(&mut self, _: u32, _: &mut Vec<plx_screens::registry::ExtensionAction>) {}
+            fn admit_play(&mut self, _: bool, _: u32) -> crate::app::ExtensionGateOutcome {
+                crate::app::ExtensionGateOutcome::Allow
+            }
+            fn allow_preview(&self) -> bool { true }
+            fn menu_row(&self) -> Option<plx_screens::registry::ExtensionMenuRow> { None }
+            fn mount_screen(&mut self, _: u32, _: plx_machine::machine::EntryId)
+                -> Option<Box<dyn crate::app::ExtensionScreen>> { None }
+            fn before_wipe(&mut self) {
+                // Must execute while EraseLocal has not yet been submitted or completed.
+                assert!(
+                    !plx_plex::plex::session::load().account_token.is_empty(),
+                    "before_wipe must run before EraseLocal clears local credentials"
+                );
+                self.0.lock().unwrap().push("before_wipe");
+            }
+        }
+
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut bridge = owner.bridge();
+        *bridge.session_adapter = SessionAdapter::live_resources_for_test(&mt, false);
+        let mut pages = plx_ui::dispatch::Dispatcher::<crate::app::bridge::AppHost>::new();
+        crate::app::bridge::nav_root(&mut pages, plx_screens::registry::AppArg::Home);
+        crate::app::bridge::frame(&mut pages, &mut bridge, plx_machine::machine::Tick::default(), vec![]);
+        let mut off = crate::app::recorder::Recplay::Off;
+        let mut ext = OrderExt(std::sync::Arc::clone(&events));
+
+        assert!(crate::app::run::request_local_erasure_with_ext(&mut off, &mut bridge, &mut pages, &mut ext));
+        assert_eq!(events.lock().unwrap().as_slice(), &["before_wipe"]);
+        assert!(
+            !plx_plex::plex::session::load().account_token.is_empty(),
+            "before_wipe must finish synchronously before EraseLocal clears credentials"
+        );
+        crate::app::bridge::frame(&mut pages, &mut bridge, plx_machine::machine::Tick { ms: 16, dt_us: 16_000 }, vec![]);
+        bridge.settle_session_io_for_test(&mut pages);
+        assert!(
+            plx_plex::plex::session::load().account_token.is_empty(),
+            "EraseLocal clears Plex credentials after before_wipe"
+        );
+    }
+
     /// The adapter half of a watched report: while it is queued or on the network nothing is
     /// said; "saved, will send later" is said ONCE and the watch stays; a delivery or a failure is
     /// said once, with the receipt it is about, and ends the watch; a forgotten report ends it

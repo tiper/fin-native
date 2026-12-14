@@ -263,7 +263,11 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
         // The container runs its frame: the pending navigation's commit (at `PageDip`'s floor),
         // then the owned screens' inputs, ticks, timers and effects. `app/bridge.rs` is the seam.
         let App { runtime, bridge: retained, rec, player, adapters, menu_play_await,
-            repause_at, refresh_hubs, ptr, boot_initial, theme_music, pages, inputs, running, .. } = &mut *app;
+            repause_at, refresh_hubs, ptr, boot_initial, theme_music, pages, inputs, running,
+            extension, pending_ext_actions, pending_extension_play, .. } = &mut *app;
+        if boot_initial.is_none() {
+            extension.tick(fr.now, pending_ext_actions);
+        }
         let mut bridge = runtime.bridge(retained);
         let supplied = match rec.replay_results(|id| bridge.recorded_client(id)) {
             Ok(results) => results,
@@ -293,13 +297,13 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
             for ord in stores {
                 bridge.landgate().landed(plx_machine::machine::StoreOrd(ord));
             }
-            super::bridge::frame_with_command_results(pages, &mut bridge, &mut command_resources, tick,
+            super::bridge::frame_with_command_results_ext(pages, &mut bridge, &mut command_resources, tick,
                 std::mem::take(inputs), || {
                     // One consumed batch per supported store, exactly as the live suppliers
                     // stamp it. No mailbox is polled and no worker is needed for these facts.
                     results
-                }, &mut plx_ui::dispatch::NoTap)
-        } else { super::bridge::frame_with_commands(
+                }, &mut plx_ui::dispatch::NoTap, &mut **extension, pending_ext_actions, pending_extension_play)
+        } else { super::bridge::frame_with_commands_ext(
             pages,
             &mut bridge,
             &mut command_resources,
@@ -309,7 +313,16 @@ impl plx_ui::dispatch::FrameRuntime<AppHost> for ProductFrameRuntime<'_> {
             },
             std::mem::take(inputs),
             &mut plx_ui::dispatch::NoTap,
+            &mut **extension,
+            pending_ext_actions,
+            pending_extension_play,
         ) };
+        drop(bridge);
+        app.drain_extension_actions(fr.now);
+        let mut bridge = app.runtime.bridge(&mut app.bridge);
+        let pages = &mut app.pages;
+        let rec = &mut app.rec;
+        let running = &mut app.running;
         if first_controlled_frame { plx_base::eventlog::log(&format!("bootstrap: post-dispatch alpha={} flight={}",
             pages.nav.tabs.stack.transition.page_alpha(), pages.nav.tabs.stack.transition.in_flight())); }
         rec.resource_requests(bridge.take_resource_requests());
@@ -615,15 +628,16 @@ fn publish_resources(app: &mut App, fr: &mut Frame) {
     // IO has finished publishing owner inputs. Complete the same turn before any
     // admission, prewarm or drawing; the POST budget and single nav commit are retained.
     if let Some(mut report) = fr.tree_report.take() {
-        super::bridge::finish_product_turn(&mut app.pages, &mut app.runtime.bridge(&mut app.bridge),
+        super::bridge::finish_product_turn_ext(&mut app.pages, &mut app.runtime.bridge(&mut app.bridge),
             &mut super::content::CommandResources { player: &mut app.player,
                 adapters: &mut app.adapters, menu_play_await: &mut app.menu_play_await,
                 playback: &mut super::playback::LivePlaybackResources,
                 repause_at: &mut app.repause_at, refresh_hubs: &mut app.refresh_hubs,
                 ptr: &mut app.ptr, rec: &mut app.rec, boot_initial: &mut app.boot_initial,
                 theme_music: &mut app.theme_music },
-            fr.now, &mut report);
+            fr.now, &mut report, &mut *app.extension, &mut app.pending_ext_actions, &mut app.pending_extension_play);
         fr.underlay_moving |= report.underlay_moving;
+        app.drain_extension_actions(fr.now);
     }
     // ---- the player page's CLOCK-DRIVEN motion report (spec §8.3, §9) ----
     //
@@ -849,6 +863,12 @@ fn publish_product_frame(app: &mut App, was_player: bool) {
     // diagnostics panel after this phase): whatever ran earlier in the frame, this is the one that cannot be skipped.
     super::player_presentation::capture_failure(app);
     if app.runtime.bridge(&mut app.bridge).publish_player_presentation(&app.player.session) {
+        app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
+    }
+    if app.runtime.bridge(&mut app.bridge).publish_extension_inputs(
+        app.extension.allow_preview(),
+        app.extension.menu_row(),
+    ) {
         app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
     }
     let clock_was_shown = app.runtime.bridge(&mut app.bridge).bar_clock(&app.pages).is_some();
@@ -1495,7 +1515,9 @@ unsafe fn host_foreground(app: &mut App, edge: Lifecycle, playing: bool,
         let activation = did_foreground_with_link(app);
         if matches!(activation, ForegroundActivation::Launched) {
             finish_foreground_launch(app);
-        } else if app.player.lifecycle.claimable_clock().is_some() {
+        } else if app.player.lifecycle.claimable_clock().is_some()
+            && app.pending_extension_play.is_none()
+        {
             // The Load was refused: on a plaintext-granted server the grant `network_changed`
             // just withdrew is re-proven a moment later, after this claim. Claim again then.
             app.foreground_retry = Some((plx_plex::plex::grant::revision(), FOREGROUND_RETRIES));
@@ -1778,6 +1800,7 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
     } else if matches!(key, Key::Pause) {
         key_pause(&mut app.player.session, &mut app.adapters.player, app.last_input, &mut app.pages);
     } else if matches!(key, Key::Play) {
+        let _gate = ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
         key_play(&mut app.player.session,
             &mut app.adapters.player,
             app.last_input,
@@ -1793,6 +1816,7 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
         // playback, which is the right answer for a PLAYPAUSE press on a card.
         if viewer_paused_for(&app.player.session, &app.adapters.player)
             || super::bridge::player(&app.pages).is_none() {
+            let _gate = ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
             key_play(&mut app.player.session,
                 &mut app.adapters.player,
                 app.last_input,
@@ -2272,6 +2296,21 @@ fn claim_press_after_decoder_release(app: &mut App, press: WakePress) -> bool {
 /// Claim the parked session's foreground Load with `input` and, when it launches, mount the
 /// player ([`finish_foreground_launch`]). `true` when the Load launched.
 fn claim_parked_foreground(app: &mut App, input: ForegroundInput) -> bool {
+    if !matches!(
+        input,
+        ForegroundInput::DidForegroundSuperseded | ForegroundInput::Superseded(_)
+    ) && app.player.lifecycle.claimable_clock().is_some()
+    {
+        let _ext_gate =
+            ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
+        if !admit_door_play(&mut app.pages, false, clock::now(), || {
+            Some(super::PendingExtensionPlay::ResumeKeyPlay)
+        }) {
+            app.foreground_retry = None;
+            app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
+            return false;
+        }
+    }
     let activation = drive_foreground(
         &mut app.player.lifecycle,
         &mut app.player.session,
@@ -2336,6 +2375,17 @@ fn did_foreground_with_link(app: &mut App) -> ForegroundActivation {
     );
     let input = if leaves_playback {
         ForegroundInput::DidForegroundSuperseded
+    } else if app.player.lifecycle.claimable_clock().is_some() {
+        let _ext_gate =
+            ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
+        if admit_door_play(&mut app.pages, false, now, || {
+            Some(super::PendingExtensionPlay::ResumeKeyPlay)
+        }) {
+            ForegroundInput::DidForeground
+        } else {
+            app.foreground_retry = None;
+            ForegroundInput::DidForegroundSuperseded
+        }
     } else {
         ForegroundInput::DidForeground
     };
@@ -2542,13 +2592,16 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // the player (back to the detail page or home, whichever is behind), instead of freezing
         // on the last frame.
         if playback_may_run(app) && super::bridge::player(&app.pages).is_some() && plx_media::player::ended(&app.player.session) == Some(true) {
-            let handed_off_to_up_next = finish_playback(&mut app.player,
-                &mut app.adapters.player,
-                &mut app.repause_at,
-                &mut app.refresh_hubs,
-                &mut app.pages,
-                &mut app.runtime.bridge(&mut app.bridge),
-            );
+            let handed_off_to_up_next = {
+                let _gate = ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
+                finish_playback(&mut app.player,
+                    &mut app.adapters.player,
+                    &mut app.repause_at,
+                    &mut app.refresh_hubs,
+                    &mut app.pages,
+                    &mut app.runtime.bridge(&mut app.bridge),
+                )
+            };
             // dev: REPLAY AFTER COMPLETION (#46) — `crate::dev::scenarios::maybe_replay_after_eos`.
             // `finish_playback`'s return, not `app.route()`: `exit_player`'s `PopTo` only PARKS
             // the navigation (applied at the next commit), so the route still reads `Player` here
@@ -2583,12 +2636,16 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
             && matches!(fr.ctrl, plx_appkit::player_hud::ControlSlot::UpNext(_))
             && super::bridge::player(&app.pages).is_some_and(|p| p.up_next.expired(fr.now))
         {
-            if !play_up_next(&mut app.player.session,
-                &mut app.adapters.player,
-                HUD_LINGER_MS,
-                &mut app.pages,
-                &mut app.runtime.bridge(&mut app.bridge),
-            ) {
+            let played = {
+                let _gate = ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
+                play_up_next(&mut app.player.session,
+                    &mut app.adapters.player,
+                    HUD_LINGER_MS,
+                    &mut app.pages,
+                    &mut app.runtime.bridge(&mut app.bridge),
+                )
+            };
+            if !played {
                 super::bridge::send_player_message(&mut app.pages,
                     plx_screens::registry::AppMsg::PlayerCancelNext { decline: false });
             }
@@ -3083,6 +3140,10 @@ unsafe fn execute_companion_effects(
                     }
                     PlaybackCommand::SkipNext => {
                         if player_mounted && companion_is_seated(st) && !is_live {
+                            let _ext_gate = ExtensionGateGuard::enter(
+                                &mut *app.extension,
+                                &mut app.pending_extension_play,
+                            );
                             super::playback::perform_hud_command(
                                 plx_appkit::player_hud::command::HudCommand::Next,
                                 &mut app.player,
@@ -3098,6 +3159,10 @@ unsafe fn execute_companion_effects(
                     }
                     PlaybackCommand::SkipPrevious => {
                         if player_mounted && companion_is_seated(st) && !is_live {
+                            let _ext_gate = ExtensionGateGuard::enter(
+                                &mut *app.extension,
+                                &mut app.pending_extension_play,
+                            );
                             super::playback::perform_hud_command(
                                 plx_appkit::player_hud::command::HudCommand::Previous,
                                 &mut app.player,
@@ -3159,14 +3224,18 @@ unsafe fn execute_companion_effects(
                                 play_queue_item_id.unwrap_or(0),
                                 rating_key.as_deref().unwrap_or(""),
                             ) {
-                                if super::playback::play_queue_row(
-                                    &mut app.player.session,
-                                    &mut app.adapters.player,
-                                    row,
-                                    HUD_LINGER_MS,
-                                    &mut app.pages,
-                                    &mut app.runtime.bridge(&mut app.bridge),
-                                ) {
+                                let played = {
+                                    let _gate = ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
+                                    super::playback::play_queue_row(
+                                        &mut app.player.session,
+                                        &mut app.adapters.player,
+                                        row,
+                                        HUD_LINGER_MS,
+                                        &mut app.pages,
+                                        &mut app.runtime.bridge(&mut app.bridge),
+                                    )
+                                };
+                                if played {
                                     mutated = true;
                                 }
                             }
@@ -3436,13 +3505,24 @@ unsafe fn execute_companion_effects(
 
 /// Retire the recorder before admitting local erasure to Session. Replay never authorizes it;
 /// the Session's addressed completion performs the final navigation after persistence settles.
+#[allow(dead_code)]
 pub(super) fn request_local_erasure(rec: &mut super::recorder::Recplay,
     bridge: &mut super::bridge::Bridge,
     pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>) -> bool {
+    request_local_erasure_with_ext(rec, bridge, pages, &mut super::NoProductExtension)
+}
+
+pub(super) fn request_local_erasure_with_ext(
+    rec: &mut super::recorder::Recplay,
+    bridge: &mut super::bridge::Bridge,
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    ext: &mut dyn super::ProductExtension,
+) -> bool {
     if matches!(rec, super::recorder::Recplay::Replaying(_)) || bridge.is_controlled_replay() {
         rec.refuse("replay cannot authorize local erasure");
         return false;
     }
+    ext.before_wipe();
     let failed = super::finish_recording(rec, bridge.landgate());
     bridge.recording_retired_for_erasure(failed);
     bridge.watch_party_leave(clock::now());
@@ -3473,9 +3553,12 @@ pub(super) fn reduce_navigation_request(request: plx_screens::registry::LoopReq,
     Ok(())
 }
 
-pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
+#[allow(dead_code)]
+pub(super) fn execute_loop_command(
+    req: plx_screens::registry::LoopReq,
     pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
-    bridge: &mut super::bridge::Bridge, resources: &mut super::content::CommandResources<'_>,
+    bridge: &mut super::bridge::Bridge,
+    resources: &mut super::content::CommandResources<'_>,
 ) -> plx_machine::machine::AppCommandOutcome {
         use plx_machine::machine::AppCommandOutcome;
         let req = match reduce_navigation_request(req, pages) {
@@ -3483,34 +3566,13 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
             Err(req) => req,
         };
         match req {
-            // BACK at a root the platform owns. The FIRST consent stage is the fourth such root
-            // and the one the 2026-09-03 rule could not reach until this phase — see the key
-            // ladder's dispatcher arm for why a `Popover` could not tell the two BACKs apart.
             plx_screens::registry::LoopReq::BackAtRoot |
             plx_screens::registry::LoopReq::OnboardBack => unreachable!("root request reduced above"),
-            // Privacy & data → Delete all local data, confirmed. The sweep signs the account out,
-            // so the surface goes with the screen under it: there is no host left for its
-            // dismissal fade to run over, which is what `settings::hide()` used to say by hand.
-            //
-            // **Both halves of that old `settings::hide()` matter, and this arm dropped both for
-            // a while.** `dismiss_surfaces_now` (not the ordinary, spring-driven
-            // `dismiss_surfaces`) is `ModalStack::hide`'s caller — see that function's doc for why
-            // a queued fade is actively wrong here: `delete_all_local_data_and_sign_out` above has
-            // already flipped `app.route` to `Route::Login`, so a Settings surface that took even
-            // one more frame to start fading, let alone the several a spring takes to settle,
-            // would composite its cached snapshot of the now-gone Settings/Home page over the
-            // freshly-mounted sign-in screen. And the confirmed answer's own decision alert
-            // (`screens::consent.rs`'s `DecisionAlert`, nested inside this same surface) DOES
-            // still fade on its own spring — legacy's `close_delete_and_menu(true)` never made
-            // that one instant either, only the popover behind it — so its panel is still
-            // fading over the frozen host snapshot of the Settings page for the length of that
-            // fade. `blur_invalidate()` is the same fix legacy reached for at the same call
-            // site and for the same reason (`consent.rs::close_delete_and_menu`'s comment): it
-            // forces a recapture, so the alert's exit shows whatever is actually on screen now —
-            // the incoming sign-in page — rather than a ghost of the screen the sweep just erased.
             plx_screens::registry::LoopReq::DeleteAllLocalData => {
                 resources.theme_music.stop_immediate();
-                if request_local_erasure(resources.rec, bridge, pages) {
+                if with_active_extension_loop(|ext, _| {
+                    request_local_erasure_with_ext(resources.rec, bridge, pages, ext)
+                }) {
                     *resources.boot_initial = None;
                 } else { return AppCommandOutcome::Refused; }
             }
@@ -3568,8 +3630,517 @@ pub(super) fn execute_loop_command(req: plx_screens::registry::LoopReq,
             plx_screens::registry::LoopReq::AccountSendDiagnostics => {
                 crate::lab::request_upload("menu", &resources.player.session, &resources.adapters.player);
             }
+            plx_screens::registry::LoopReq::OpenExtension(kind) => {
+                super::bridge::dismiss_surfaces(pages);
+                let modal = with_active_extension_loop(|ext, _| ext.is_modal_screen(kind));
+                App::open_extension_screen_on(pages, kind, false, modal);
+            }
+            plx_screens::registry::LoopReq::Extension(act) => {
+                with_active_extension_loop(|_, ext_actions| {
+                    ext_actions.push(act);
+                });
+            }
         }
         AppCommandOutcome::Completed
+}
+
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+struct ActiveExtensionGate {
+    ext: std::ptr::NonNull<dyn super::ProductExtension>,
+    pending_play: std::ptr::NonNull<Option<super::PendingExtensionPlay>>,
+    actions: Option<std::ptr::NonNull<Vec<plx_screens::registry::ExtensionAction>>>,
+}
+
+std::thread_local! {
+    static ACTIVE_EXTENSION_GATE: std::cell::Cell<Option<ActiveExtensionGate>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(crate) struct ExtensionGateGuard {
+    prev: Option<ActiveExtensionGate>,
+}
+
+impl ExtensionGateGuard {
+    pub(crate) fn enter(
+        ext: &mut dyn super::ProductExtension,
+        pending_play: &mut Option<super::PendingExtensionPlay>,
+    ) -> Self {
+        Self::enter_inner(ext, pending_play, None)
+    }
+
+    pub(crate) fn enter_with_actions(
+        ext: &mut dyn super::ProductExtension,
+        pending_play: &mut Option<super::PendingExtensionPlay>,
+        actions: &mut Vec<plx_screens::registry::ExtensionAction>,
+    ) -> Self {
+        Self::enter_inner(ext, pending_play, Some(std::ptr::NonNull::from(actions)))
+    }
+
+    fn enter_inner(
+        ext: &mut dyn super::ProductExtension,
+        pending_play: &mut Option<super::PendingExtensionPlay>,
+        actions: Option<std::ptr::NonNull<Vec<plx_screens::registry::ExtensionAction>>>,
+    ) -> Self {
+        let next = Some(ActiveExtensionGate {
+            ext: std::ptr::NonNull::from(ext),
+            pending_play: std::ptr::NonNull::from(pending_play),
+            actions,
+        });
+        let prev = ACTIVE_EXTENSION_GATE.with(|cell| cell.replace(next));
+        Self { prev }
+    }
+}
+
+fn with_active_extension_loop<R>(
+    f: impl FnOnce(
+        &mut dyn super::ProductExtension,
+        &mut Vec<plx_screens::registry::ExtensionAction>,
+    ) -> R,
+) -> R {
+    let active = ACTIVE_EXTENSION_GATE.with(|cell| cell.replace(None));
+    match active {
+        Some(mut gate) => {
+            let result = unsafe {
+                let mut fallback_actions = Vec::new();
+                let ext = gate.ext.as_mut();
+                let actions = match gate.actions.as_mut() {
+                    Some(ptr) => ptr.as_mut(),
+                    None => &mut fallback_actions,
+                };
+                f(ext, actions)
+            };
+            ACTIVE_EXTENSION_GATE.with(|cell| cell.set(Some(gate)));
+            result
+        }
+        None => {
+            let mut no_ext = super::NoProductExtension;
+            let mut fallback_actions = Vec::new();
+            f(&mut no_ext, &mut fallback_actions)
+        }
+    }
+}
+
+impl Drop for ExtensionGateGuard {
+    fn drop(&mut self) {
+        ACTIVE_EXTENSION_GATE.with(|cell| cell.set(self.prev));
+    }
+}
+
+/// Gate a playback door against the currently active [`super::ProductExtension`], parking
+/// `park()` into [`App::pending_extension_play`] and opening any gate screen if blocked.
+/// When no extension gate scope is active (e.g. isolated unit tests), admits playback.
+#[allow(dead_code)]
+pub(crate) fn admit_door_play(
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    is_preview: bool,
+    now_ms: u32,
+    park: impl FnOnce() -> Option<super::PendingExtensionPlay>,
+) -> bool {
+    admit_door_play_with_replace(pages, is_preview, now_ms, true, park)
+}
+
+#[allow(dead_code)]
+pub(crate) fn admit_door_play_with_replace(
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    is_preview: bool,
+    now_ms: u32,
+    replace_player: bool,
+    park: impl FnOnce() -> Option<super::PendingExtensionPlay>,
+) -> bool {
+    let active = ACTIVE_EXTENSION_GATE.with(|cell| cell.replace(None));
+    let Some(mut gate) = active else {
+        return true;
+    };
+    let outcome = unsafe { gate.ext.as_mut().admit_play(is_preview, now_ms) };
+    let allowed = match outcome {
+        super::ExtensionGateOutcome::Allow => true,
+        super::ExtensionGateOutcome::DeferForConsent => {
+            if !is_preview {
+                unsafe { *gate.pending_play.as_mut() = park(); }
+            }
+            false
+        }
+        super::ExtensionGateOutcome::BlockOpenScreen(kind) => {
+            if !is_preview {
+                unsafe { *gate.pending_play.as_mut() = park(); }
+                let replace = replace_player && matches!(pages.top_arg(), Some(AppArg::Player));
+                let modal = unsafe { gate.ext.as_ref().is_modal_screen(kind) };
+                App::open_extension_screen_on(pages, kind, replace, modal);
+            }
+            false
+        }
+    };
+    ACTIVE_EXTENSION_GATE.with(|cell| cell.set(Some(gate)));
+    allowed
+}
+
+fn has_extension_modal(pages: &plx_ui::dispatch::Dispatcher<super::bridge::AppHost>) -> bool {
+    pages.nav.modals.surfaces.iter().any(|s| {
+        s.phase != plx_ui::containers::modal::Phase::Hidden
+            && matches!(s.entry.arg, AppArg::Extension(_))
+    })
+}
+
+fn unwind_extension_screens(
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    instant: bool,
+) -> bool {
+    let mut unwound = false;
+    if has_extension_modal(pages) {
+        if instant {
+            super::bridge::dismiss_surfaces_now(pages);
+        } else {
+            super::bridge::dismiss_surfaces(pages);
+        }
+        unwound = true;
+    }
+    if pages
+        .nav
+        .tabs
+        .stack
+        .pending_dest()
+        .is_some_and(|arg| matches!(arg, AppArg::Extension(_)))
+        && super::bridge::nav_cancel(pages)
+    {
+        unwound = true;
+    }
+    if matches!(pages.top_arg(), Some(AppArg::Extension(_))) {
+        let target = pages
+            .nav
+            .tabs
+            .stack
+            .entries
+            .iter()
+            .rev()
+            .find(|e| !matches!(e.arg, AppArg::Extension(_)))
+            .map(|e| e.id);
+        if let Some(entry) = target {
+            super::bridge::nav_pop_to(pages, entry);
+        } else {
+            super::bridge::nav_pop(pages);
+        }
+        unwound = true;
+    }
+    unwound
+}
+
+impl App {
+    #[allow(dead_code)]
+    pub(crate) fn admit_play(&mut self, is_preview: bool, now_ms: u32) -> super::ExtensionGateOutcome {
+        self.extension.admit_play(is_preview, now_ms)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn open_extension_screen(&mut self, kind: u32, replace: bool) {
+        let modal = self.extension.is_modal_screen(kind);
+        Self::open_extension_screen_on(&mut self.pages, kind, replace, modal);
+    }
+
+    pub(crate) fn open_extension_screen_on(
+        pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+        kind: u32,
+        replace: bool,
+        modal: bool,
+    ) {
+        let arg = AppArg::Extension(kind);
+        if modal && !replace && pages.nav.top_page().is_some() {
+            let already_up = pages.nav.modals.surfaces.iter().any(|s| {
+                s.phase != plx_ui::containers::modal::Phase::Hidden
+                    && matches!(s.entry.arg, AppArg::Extension(k) if k == kind)
+            });
+            if !already_up {
+                pages.nav.next_style = plx_ui::containers::modal::Style::Sheet;
+                pages.request(
+                    plx_machine::machine::MachineId::Nav,
+                    plx_machine::machine::NavOp::Present(arg),
+                );
+            }
+            return;
+        }
+        if has_extension_modal(pages) {
+            super::bridge::dismiss_surfaces_now(pages);
+        }
+        if replace && pages.nav.top_page().is_some() {
+            super::bridge::nav_replace(pages, arg);
+        } else if pages.nav.top_page().is_none() {
+            super::bridge::nav_root(pages, arg);
+        } else {
+            super::bridge::nav_push(pages, arg);
+        }
+    }
+
+    pub(crate) fn drain_extension_actions(&mut self, now_ms: u32) {
+        if self.extension_resume_pending
+            && !matches!(self.pages.top_arg(), Some(AppArg::Extension(_)))
+            && !self.pages.nav.tabs.stack.transition.in_flight()
+        {
+            self.extension_resume_pending = false;
+            self.drain_pending_extension_play(now_ms);
+        }
+        let actions = std::mem::take(&mut self.pending_ext_actions);
+        for act in actions {
+            match act {
+                plx_screens::registry::ExtensionAction::OpenScreen { kind, replace } => {
+                    let modal = self.extension.is_modal_screen(kind);
+                    Self::open_extension_screen_on(&mut self.pages, kind, replace, modal);
+                }
+                plx_screens::registry::ExtensionAction::CloseScreen => {
+                    unwind_extension_screens(&mut self.pages, false);
+                }
+                plx_screens::registry::ExtensionAction::ResumePendingPlay => {
+                    unwind_extension_screens(&mut self.pages, true);
+                    if matches!(self.pages.top_arg(), Some(AppArg::Extension(_)))
+                        || self.pages.nav.tabs.stack.transition.in_flight()
+                    {
+                        self.extension_resume_pending = true;
+                    } else {
+                        self.extension_resume_pending = false;
+                        self.drain_pending_extension_play(now_ms);
+                    }
+                }
+                plx_screens::registry::ExtensionAction::CancelPendingPlay => {
+                    self.pending_extension_play = None;
+                    self.extension_resume_pending = false;
+                    if self.player.lifecycle.claimable_clock().is_some()
+                        && super::bridge::player(&self.pages).is_none()
+                    {
+                        super::playback::stop_player_resources(
+                            &mut self.player,
+                            &mut self.adapters.player,
+                            &mut self.repause_at,
+                            &mut self.pages,
+                        );
+                        self.repause_at = -1;
+                    }
+                }
+                plx_screens::registry::ExtensionAction::RefreshInputs => {
+                    if self.runtime.bridge(&mut self.bridge).publish_extension_inputs(
+                        self.extension.allow_preview(),
+                        self.extension.menu_row(),
+                    ) {
+                        self.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn drain_pending_extension_play(&mut self, now_ms: u32) -> bool {
+        let Some(pending) = self.pending_extension_play.take() else {
+            return false;
+        };
+        let mut bridge = self.runtime.bridge(&mut self.bridge);
+        match pending {
+            super::PendingExtensionPlay::Intent { play, resume_ns, ret, hud_ms } => {
+                if super::content::request_play_intent(&mut self.player.session, bridge.metadata_mut(), &play) {
+                    start_playback(&mut self.player.session, &mut self.adapters.player,
+                        resume_ns, Origin::Here, hud_ms, ret, &mut self.pages, &mut bridge);
+                    return true;
+                }
+            }
+            super::PendingExtensionPlay::CapturedCard { item, from_start, version, ret, hud_ms } => {
+                super::playback::play_item_now_with(
+                    &mut self.player.session,
+                    &mut self.adapters.player,
+                    &item,
+                    from_start,
+                    version,
+                    Origin::Here,
+                    hud_ms,
+                    ret,
+                    &mut self.pages,
+                    &mut bridge,
+                    &mut super::playback::LivePlaybackResources,
+                );
+                return true;
+            }
+            super::PendingExtensionPlay::LoadedEpisode { rk, version } => {
+                let resume_ns = match version {
+                    None => 0,
+                    Some(_) => bridge
+                        .metadata_view()
+                        .current()
+                        .and_then(|d| d.episodes.position(&rk).and_then(|i| d.episodes.get(i)))
+                        .map_or(0, |ep| plx_data::metadata::resume_ns(ep.resume_ms, ep.dur_ms)),
+                };
+                if super::playback::request_loaded_episode(&mut self.player.session, bridge.metadata_mut(), &rk, version) {
+                    start_playback(&mut self.player.session, &mut self.adapters.player,
+                        resume_ns, Origin::Here, HUD_LINGER_MS, None, &mut self.pages, &mut bridge);
+                    return true;
+                }
+            }
+            super::PendingExtensionPlay::ShowSeasonHero {
+                sid,
+                transient,
+                expect,
+                season_index,
+                hud_ms,
+                offset_ns,
+                play_queue_id,
+                is_companion,
+                stay_on_miss,
+            } => {
+                return drain_show_season_hero(
+                    &mut self.player.session,
+                    &mut self.adapters.player,
+                    &mut self.pages,
+                    &mut bridge,
+                    &mut self.menu_play_await,
+                    sid,
+                    transient,
+                    expect,
+                    season_index,
+                    hud_ms,
+                    offset_ns,
+                    play_queue_id,
+                    is_companion,
+                    stay_on_miss,
+                    now_ms,
+                );
+            }
+            super::PendingExtensionPlay::QueueRow { row, hud_ms, set_finished } => {
+                if set_finished {
+                    self.player.session.finished = true;
+                }
+                return super::playback::play_queue_row(
+                    &mut self.player.session,
+                    &mut self.adapters.player,
+                    row,
+                    hud_ms,
+                    &mut self.pages,
+                    &mut bridge,
+                );
+            }
+            super::PendingExtensionPlay::Recovery(recovery) => {
+                return super::playback::perform_recovery(
+                    &mut self.player.session,
+                    &mut self.adapters.player,
+                    bridge.metadata_mut(),
+                    recovery,
+                ) == super::playback::Recovered::Started;
+            }
+            super::PendingExtensionPlay::LiveTune(play) => {
+                super::playback::stop_player_resources(&mut self.player, &mut self.adapters.player, &mut self.repause_at, &mut self.pages);
+                self.repause_at = -1;
+                if super::content::request_play_intent(&mut self.player.session, bridge.metadata_mut(), &play) {
+                    start_playback(&mut self.player.session, &mut self.adapters.player,
+                        0, Origin::Here, HUD_LINGER_MS, None, &mut self.pages, &mut bridge);
+                    return true;
+                }
+            }
+            super::PendingExtensionPlay::ResumeKeyPlay => {
+                unsafe {
+                    super::playback::key_play(
+                        &mut self.player.session,
+                        &mut self.adapters.player,
+                        now_ms,
+                        &mut self.player.lifecycle,
+                        &mut self.repause_at,
+                        &mut self.ptr,
+                        &mut self.pages,
+                        &mut bridge,
+                    );
+                }
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn drain_show_season_hero(
+    ps: &mut plx_media::route::PlaybackSession,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    bridge: &mut super::bridge::Bridge,
+    menu_play_await: &mut Option<super::input::MenuPlayAwait>,
+    sid: plx_plex::plex::ServerId,
+    transient: Option<super::deeplink::TransientPreflight>,
+    expect: String,
+    season_index: Option<i64>,
+    hud_ms: u32,
+    offset_ns: Option<i64>,
+    play_queue_id: Option<i64>,
+    is_companion: bool,
+    stay_on_miss: bool,
+    now_ms: u32,
+) -> bool {
+    let sid = if let Some(target) = transient {
+        let resolved = plx_plex::plex::id_of_machine(&target.machine_id).unwrap_or_else(|| {
+            plx_plex::plex::register_ephemeral_companion(
+                &target.machine_id,
+                &target.origin,
+                &target.token,
+                target.pin.as_ref(),
+            )
+        });
+        if !resolved.is_set() {
+            plx_base::eventlog::log("deeplink: not opened (ephemeral slot budget exhausted)");
+            return false;
+        }
+        resolved
+    } else {
+        sid
+    };
+    if !sid.is_set() {
+        return false;
+    }
+    let cur_matches = bridge.metadata_view().current().is_some_and(|d| {
+        plx_plex::plex::same_item((d.sid, &d.rk), (sid, &expect))
+    });
+    let needs_season_load = season_index.is_some_and(|i| {
+        bridge.metadata_view().current().is_some_and(|d| {
+            d.seasons.iter().position(|s| s.index == i).is_some_and(|idx| idx != d.cur_season)
+        })
+    });
+    if cur_matches && !needs_season_load {
+        if let Some(resume_ns) = super::playback::request_loaded_hero_with(
+            ps,
+            bridge.metadata_mut(),
+            play_queue_id,
+            offset_ns,
+            None,
+        ) {
+            start_playback(ps, pa, resume_ns, Origin::Here, hud_ms, None, pages, bridge);
+            return true;
+        } else if stay_on_miss || is_companion || plx_plex::plex::is_ephemeral_server(sid) {
+            super::playback::retire_ephemeral_if_live(sid);
+        } else {
+            super::bridge::open_detail(pages, bridge, sid, &expect, None, None);
+        }
+        return false;
+    }
+    super::input::retire_menu_play_await(menu_play_await);
+    if !cur_matches {
+        bridge.metadata_run(plx_data::stores::metadata::MetadataCmd::RequestDetail {
+            sid,
+            rk: expect.clone(),
+        });
+    }
+    let await_wait = if stay_on_miss {
+        super::input::MenuPlayAwait::for_external_launch(
+            sid,
+            expect,
+            false,
+            offset_ns,
+            play_queue_id,
+            is_companion,
+            now_ms,
+        )
+        .with_companion(is_companion)
+    } else {
+        super::input::MenuPlayAwait::new(
+            sid,
+            expect,
+            season_index,
+            hud_ms,
+            now_ms,
+        )
+    };
+    *menu_play_await = Some(await_wait);
+    true
 }
 
 /// Focus follows the control row's OCCUPANT, on both edges. Driven by slot identity
@@ -3850,6 +4421,7 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
             let api_wait = app.menu_play_await.as_ref().is_some_and(super::input::MenuPlayAwait::is_api);
             #[cfg(feature = "devtriggers")]
             let request_before = app.player.session.metric_request();
+            let _gate = ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
             menu_play_tick_with(
                 &mut app.player.session,
                 &mut app.adapters.player,
@@ -3859,6 +4431,7 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
                 &mut app.companion_resolve_gen,
                 fr.now,
             );
+            drop(_gate);
             #[cfg(feature = "devtriggers")]
             if api_wait && app.menu_play_await.is_none() {
                 super::api::play_wait_finished(&mut app.api_waiting, request_before, app.player.session.metric_request(),
@@ -5103,6 +5676,10 @@ pub(in crate::app) mod lifecycle_regression_tests {
             a11y_pending: Default::default(),
             runtime,
             bridge,
+            extension: Box::new(crate::app::NoProductExtension),
+            pending_ext_actions: Vec::new(),
+            pending_extension_play: None,
+            extension_resume_pending: false,
         };
         app.hud = boot_hud(&mut app.runtime.bridge(&mut app.bridge), false);
         plx_media::route::reset_player_control_for_test(&app.player.session);
@@ -9985,6 +10562,57 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert!(run_until_linked(&mut rig, &mut t), "the link lands");
         settle(&mut rig.app, &mut t);
         assert_eq!(rig.app.player.lifecycle.state(), ForegroundState::Idle);
+    }
+
+    #[test]
+    fn foreground_restore_is_gated_when_extension_blocks() {
+        struct BlockAfterPark;
+        impl crate::app::ProductExtension for BlockAfterPark {
+            fn on_boot(&mut self, _: &plx_os::tv::Services) {}
+            fn tick(&mut self, _: u32, _: &mut Vec<plx_screens::registry::ExtensionAction>) {}
+            fn admit_play(&mut self, _: bool, _: u32) -> crate::app::ExtensionGateOutcome {
+                crate::app::ExtensionGateOutcome::BlockOpenScreen(1)
+            }
+            fn allow_preview(&self) -> bool { true }
+            fn menu_row(&self) -> Option<plx_screens::registry::ExtensionMenuRow> { None }
+            fn mount_screen(&mut self, _: u32, _: plx_machine::machine::EntryId) -> Option<Box<dyn crate::app::ExtensionScreen>> { None }
+            fn before_wipe(&mut self) {}
+        }
+
+        let _serial = plx_base::testlock::serial();
+        let Some(mut rig) = linked_rig("foreground_restore_is_gated_when_extension_blocks") else { return };
+        start_film(&mut rig);
+        let mut fr = Frame::begin(&rig.app.player.session, rig.app.runtime.metadata_view());
+        event(&mut rig.app, &mut fr, 0x103);
+        event(&mut rig.app, &mut fr, 0x104);
+        assert!(rig.app.player.lifecycle.awaiting_load(), "premise: the film is parked");
+
+        // Trial expires while backgrounded: foreground restore must gate via Extension and replace Player.
+        rig.app.extension = Box::new(BlockAfterPark);
+        event(&mut rig.app, &mut fr, 0x105);
+        event(&mut rig.app, &mut fr, 0x106);
+        let mut t = 16;
+        settle(&mut rig.app, &mut t);
+
+        assert!(
+            matches!(rig.app.player.lifecycle.state(), ForegroundState::Suspended { .. }),
+            "blocked foreground must leave parked session unlaunched (state: {:?})",
+            rig.app.player.lifecycle.state()
+        );
+        assert!(rig.app.player.lifecycle.pending_load_attempt().is_none()
+            && !rig.app.player.lifecycle.flight_pending());
+        assert_eq!(rig.app.foreground_retry, None);
+        assert!(matches!(rig.app.pending_extension_play, Some(crate::app::PendingExtensionPlay::ResumeKeyPlay)));
+        assert!(matches!(rig.app.pages.top_arg(), Some(AppArg::Extension(1))));
+        assert!(super::super::bridge::player(&rig.app.pages).is_none());
+
+        // Cancelling the paywall retires the parked foreground session since Player was replaced.
+        rig.app.pending_ext_actions.push(plx_screens::registry::ExtensionAction::CloseScreen);
+        rig.app.pending_ext_actions.push(plx_screens::registry::ExtensionAction::CancelPendingPlay);
+        rig.app.drain_extension_actions(t);
+        settle(&mut rig.app, &mut t);
+        assert_eq!(rig.app.player.lifecycle.state(), ForegroundState::Idle);
+        assert!(rig.app.pending_extension_play.is_none());
     }
 
     #[test]
