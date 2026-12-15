@@ -6045,11 +6045,11 @@ fn library_child(d: &Dispatcher<AppHost>) -> Option<(EntryId, u32, LibraryPage)>
 pub(crate) fn nav_tab(
     d: &mut Dispatcher<AppHost>, rig: &mut Bridge, tab: HomeTab,
     focus_pill: Option<crate::app::chrome::Pill>,
-    ret: Option<ReturnState<u32, PageMemory>>,
+    mut ret: Option<ReturnState<u32, PageMemory>>,
 ) {
     use crate::app::chrome::Pill;
     if tab == HomeTab::LiveTv && !rig.livetv_available() { return; }
-    if tab == HomeTab::Watchlist && crate::app::finnative::open_favorites(d, rig.retained.directory.view()) { return; }
+    if tab == HomeTab::Watchlist && crate::app::finnative::open_favorites(d, rig.retained.directory.view(), &mut ret) { return; }
     let arg = match tab {
         HomeTab::Home => {
             // Keep the pill the user was standing on under focus. An IDENTITY, not an index: a
