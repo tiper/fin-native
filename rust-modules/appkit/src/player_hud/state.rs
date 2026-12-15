@@ -264,7 +264,7 @@ pub fn slot_with_preferences(ps: &plx_media::route::PlaybackSession, meta: plx_d
     // The data layer does not read the player: the playhead is sampled here, once, and handed in.
     let head = plx_data::metadata::Playhead {
         playing: plx_media::player::is_playing(ps),
-        pos_ns: plx_media::player::observed_position_ns(ps).unwrap_or(0),
+        pos_ns: plx_media::player::observed_position_ns(ps),
         dur_ns: plx_media::player::observed_duration_ns(ps).unwrap_or(0),
     };
     // Server marker first; the synthesized tail only exists where credits DETECTION does not

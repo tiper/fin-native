@@ -1294,12 +1294,12 @@ impl PlayerScreen {
     }
     fn step_auto_skip<H: AppLike>(&mut self, meta: plx_data::metadata::MetadataView<'_>, tick: plx_machine::machine::Tick, fx: &mut Effects<'_, H>) {
         let marker = meta.active_marker(plx_data::metadata::Playhead { playing: true,
-            pos_ns: self.model.playpos_ns, dur_ns: self.model.duration_ns });
+            pos_ns: self.model.reported_pos_ns(), dur_ns: self.model.duration_ns });
         if self.declined_pair.is_some_and(|id| id.scope != self.model.marker_prefs.scope
             || id.playback != self.model.playback_id || self.model.seeking || self.scrub.ns >= 0
             || marker.is_some_and(|m| m.kind != id.marker.kind || m.start_ms != id.marker.start_ms)
             || (marker.is_none() && self.model.advancing && !self.model.loading
-                && !(id.marker.start_ms..id.marker.end_ms).contains(&(self.model.playpos_ns / 1_000_000)))) {
+                && self.model.reported_pos_ns().is_some_and(|ns| !(id.marker.start_ms..id.marker.end_ms).contains(&(ns / 1_000_000))))) {
             self.declined_pair = None;
             self.up_next.reset();
         }
@@ -6941,6 +6941,16 @@ mod automatic_marker_tests {
         page.step_auto_skip::<TestHost>(meta.view(), Tick { ms: 1_000, dt_us },
             &mut Effects::new(&mut out, MachineId::Instance(InstanceId(3)), &mut present));
         out.into_iter().filter_map(|e| if let Fx::App(AppFx::Player(req)) = e.fx { Some(req) } else { None }).collect()
+    }
+    #[test]
+    fn an_unreported_position_arms_no_automatic_skip() {
+        let _guard = plx_base::testlock::serial();
+        let (mut page, meta, id) = page();
+        assert!(step(&mut page, &meta, 1_000).is_empty());
+        assert_eq!(page.auto_skip.id(), Some(id), "the reported position inside the intro arms it");
+        page.model.position_unreported = true;
+        assert!(step(&mut page, &meta, 1_000).is_empty());
+        assert_eq!(page.auto_skip.id(), None, "a position never reported arms nothing");
     }
     fn pair() -> (PlayerScreen, plx_data::stores::metadata::MetadataStore, OfferId) {
         let (mut page, mut meta, mut id) = page();

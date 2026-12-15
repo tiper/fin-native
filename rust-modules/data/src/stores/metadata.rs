@@ -32,8 +32,9 @@
 //!   failed, so `Failed` carries no cause.
 //! - `active_marker(head: Playhead) -> Option<Marker>`,
 //!   `synthesized_tail_marker(head: Playhead, has_next: bool) -> Option<Marker>` — the
-//!   skip-segment/Up-Next window logic; both take the playhead (`is_playing`, `playpos_ns`,
-//!   `duration_ns`, sampled by the caller — this layer reads no player state). Two free-function neighbours,
+//!   skip-segment/Up-Next window logic; both take the playhead (`is_playing`, `observed_position_ns`,
+//!   `duration_ns`, sampled by the caller — this layer reads no player state). The position is an
+//!   `Option`: `None` until the player has reported one, and neither offer is made then. Two free-function neighbours,
 //!   `tail_marker(pos_ms: i64, dur_ms: i64) -> Option<Marker>` and `marker_at(markers: &[Marker],
 //!   pos_ms: i64) -> Option<Marker>`, take their state explicitly and stay plain `crate::metadata`
 //!   functions — no owner to borrow from.
