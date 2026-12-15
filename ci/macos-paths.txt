@@ -1,0 +1,57 @@
+# Paths that trigger the `macos` job in `.github/workflows/simulators.yml` on pull requests.
+#
+# Ordinary PRs run all cross-platform simulator checks on `ubuntu-latest` (Linux build + launch,
+# desktop `--no-default-features --features sim,play-feed` link, committed replay fixtures, and
+# bundled FFmpeg/ASS tests). On `push` to `main`/`release/v*` and `workflow_dispatch`, the `macos`
+# job always runs. On pull requests, it runs only when the diff touches a path below — evaluated
+# with GitHub's ordered include/exclude rules by `ci/ci_paths.py --patterns ci/macos-paths.txt`.
+#
+# `ci/test_ci_workflows.py` pins every `#[cfg(target_os = "macos")]` Rust source file and every
+# macOS build/packaging entry point against this list so it cannot drift silently.
+
+# Workflow, path filter, and macOS build/packaging scripts
+.github/workflows/simulators.yml
+ci/ci_paths.py
+ci/macos-paths.txt
+ci/mkmacapp.py
+Makefile
+tools/sim-smoke.py
+
+# Host FFmpeg / libass build scripts, pins, and patches (compiled with Apple Clang on macOS)
+ci/build-ffmpeg.sh
+ci/stage-host-ffmpeg.sh
+ci/build-libass.sh
+ci/build-libass.py
+ci/host-toolchain-id.sh
+ci/dependencies.json
+ci/deps.py
+ci/patches/libass-0001-grow-font-faces.patch
+ci/ffabi-assert.c
+
+# C sources linked into the macOS simulator
+src/svg.c
+src/ass.c
+src/ass_composite.h
+src/ass_fonts.c
+src/ass_text.c
+src/ass_internal.h
+include/ass.h
+
+# Desktop platform crate, host link build support, build scripts, toolchain pin, and Cargo manifests/lock
+rust-modules/platform-desktop/**
+rust-modules/build_support/**
+rust-modules/**/build.rs
+rust-modules/rust-toolchain.toml
+rust-modules/Cargo.toml
+rust-modules/Cargo.lock
+rust-modules/**/Cargo.toml
+!rust-modules/**/*.md
+
+# Rust files with macOS-conditional code (`target_os = "macos"`)
+rust-modules/base/src/dynlib.rs
+rust-modules/base/src/paths.rs
+rust-modules/base/src/testheap.rs
+rust-modules/media-codecs/src/mp3_pcm.rs
+rust-modules/play-feed/src/ff.rs
+rust-modules/src/remote.rs
+rust-modules/src/app/adapters/companion.rs

@@ -16,7 +16,7 @@ others.
 
 Each replay opens a 1920x1080 simulator window unless `--window WxH` / `PLX_REPLAY_WINDOW` says
 otherwise. The canvas, and everything graded, is 1920x1080 logical either way; a smaller window
-only means fewer pixels for a software-GL runner to fill (the macOS CI job uses 960x540).
+only means fewer pixels for a software-GL runner to fill (the Linux simulator CI job uses 960x540).
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed

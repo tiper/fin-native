@@ -47,6 +47,19 @@ def patterns(workflow_text):
     return out
 
 
+def pattern_list(text):
+    """Patterns from a newline-delimited list (comments and blank lines ignored)."""
+    out = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        out.append(stripped.strip("'\""))
+    if not out:
+        raise ValueError("pattern list is empty")
+    return out
+
+
 def regex(pattern):
     out, i = [], 0
     while i < len(pattern):
@@ -86,9 +99,14 @@ def gated(paths, pats):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--workflow", type=Path, default=WORKFLOW)
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--workflow", type=Path, default=None)
+    group.add_argument("--patterns", type=Path, default=None)
     args = ap.parse_args(argv)
-    pats = patterns(args.workflow.read_text())
+    if args.patterns is not None:
+        pats = pattern_list(args.patterns.read_text())
+    else:
+        pats = patterns((args.workflow or WORKFLOW).read_text())
     print("true" if gated(sys.stdin.read().splitlines(), pats) else "false")
     return 0
 

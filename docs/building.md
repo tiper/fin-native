@@ -114,9 +114,13 @@ Several simulators run side by side, which the television cannot — prefer it f
 data-layer work. It **cannot** answer frame rate (different GPU), text rasterization, or anything
 about LG's decoder and video plane. Those need the set.
 
-`.github/workflows/simulators.yml` links and launches the Linux and macOS variants when shared
-simulator inputs change. Linux runs a 1920x1080 screenshot smoke test under Xvfb; macOS performs
-the same smoke test through its native window server. The Windows job parses `tools/sim.ps1` with
+`.github/workflows/simulators.yml` runs on `ubuntu-latest` for every PR that touches shared
+simulator inputs: it builds and launches the Linux simulator under Xvfb (with the desktop
+`--no-default-features --features sim,play-feed` link check, all committed replay fixtures, and a
+1920x1080 screenshot smoke test) alongside the bundled FFmpeg/ASS host tests. The macOS job runs on
+every push to `main`/`release/v*` (and `workflow_dispatch`), and on PRs only when a path in
+`ci/macos-paths.txt` changes, performing the macOS build, app-feature link, and native window-server
+smoke test. The Windows job parses `tools/sim.ps1` with
 Windows PowerShell 5.1 and PowerShell 7. Hosted Windows runners cannot boot WSLg, so Linux runtime
 coverage is the runtime half of the Windows/WSLg path until a native Windows binary exists.
 The workflow is path-filtered, so do not make `Simulator CI` a required status check: GitHub leaves
