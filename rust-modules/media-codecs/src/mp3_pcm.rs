@@ -422,10 +422,18 @@ mod tests {
 
     #[test]
     fn decode_produces_pcm_when_host_ffmpeg_is_staged() {
-        let dir = std::env::var_os("PLX_FFMPEG_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pkg"));
-        if !dir.join("libavcodec-plx.63.dylib").exists() {
+        let explicit = std::env::var_os("PLX_FFMPEG_DIR").map(std::path::PathBuf::from);
+        let dir = explicit.clone().unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pkg")
+        });
+        let present = if cfg!(target_os = "macos") {
+            dir.join("libavcodec-plx.63.dylib").exists()
+        } else {
+            // Only trust `.so.63` from an explicit `PLX_FFMPEG_DIR`: `pkg/libavcodec-plx.so.63`
+            // is the 32-bit ARM cross-build, not a host library.
+            explicit.is_some() && dir.join("libavcodec-plx.so.63").exists()
+        };
+        if !present {
             return;
         }
         let _lock = plx_base::testlock::serial();

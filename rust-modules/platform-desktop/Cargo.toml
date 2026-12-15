@@ -49,6 +49,7 @@ threadcheck = ["plxnative-modules?/threadcheck"]
 lab-diagnostics = ["plxnative-modules?/lab-diagnostics"]
 placeholder-sentinel = ["plxnative-modules?/placeholder-sentinel"]
 sim = ["dep:plxnative-modules", "plxnative-modules/sim", "dep:plx_base", "dep:plx_os"]
+hosted-entry = []
 
 [dependencies]
 # The application, through its `host` module and the simulator's entry points; the lower layers this

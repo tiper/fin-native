@@ -289,6 +289,7 @@ const FS_FIELD: &CStr = glsl_dithered!("shaders/fs_field.frag");
 const FS_FIELD_PANEL: &CStr = glsl_dithered!("shaders/fs_field_panel.frag");
 const VS_STILL: &CStr = glsl!("shaders/vs_img.vert", "#define PLX_STILL_GROUND\n");
 const FS_STILL: &CStr = glsl_lean!("shaders/fs_img.frag", "#define PLX_STILL_GROUND\n");
+const VS_ROTATED: &CStr = glsl!("shaders/vs_img.vert", "#define PLX_ROTATED\n");
 /// The FOCUSED-tile specialization: the lit-glass edge + risen shadow, in their own program rather
 /// than a branch every plain IPROG draw paid for (when this was measured, that was every resting
 /// card, glyph, blur reduction, `field_kick` and `FrameCache` quad; the square-cornered ones among
@@ -1192,6 +1193,8 @@ struct ImageUniforms {
 static mut DISSOLVE_IMAGE: Option<(c_uint, ImageUniforms, c_int)> = None;
 static mut DISSOLVE_PLAIN: Option<(c_uint, ImageUniforms, c_int)> = None;
 static mut DISSOLVE_TRIED: bool = false;
+static mut ROTATED_IMAGE: Option<(c_uint, ImageUniforms, c_int)> = None;
+static mut ROTATED_TRIED: bool = false;
 /// Optional focused-card specialization with a contained picture ([`FS_INSET`], over [`VS_FOCUS`]):
 /// the program, its uniforms and its `u_inset` location. Linked at init beside [`FOCUS_IMAGE`], never
 /// on the first focused draw (that is mid-animation); `None` when it did not link, and the caller
@@ -4336,6 +4339,66 @@ pub fn draw_tex_premultiplied(tex: c_uint, x: f32, y: f32, w: f32, h: f32, tint:
     let tint = premultiplied_tint(tint);
     let _blend = PremultipliedBlend::enter();
     draw_tex_uv(tex, UV_FULL, x, y, w, h, 0.0, tint.as_ptr());
+}
+
+/// Draw a rounded-corner textured card rotated around its center by `angle_rad` (radians,
+/// screen-space clockwise positive, so `-14°` tilts counter-clockwise like CSS `rotate(-14deg)`).
+/// Uses a lazily linked `VS_ROTATED` + `FS_IMG` program so ordinary card programs stay untouched.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_tex_rotated(
+    tex: c_uint,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    angle_rad: f32,
+    radius: f32,
+    tint: [f32; 4],
+) {
+    if tex == 0 {
+        return;
+    }
+    unsafe {
+        if !ROTATED_TRIED {
+            ROTATED_TRIED = true;
+            ROTATED_IMAGE = link_optional_program(VS_ROTATED.as_ptr(), FS_IMG.as_ptr()).map(|program| {
+                let loc = |name: &CStr| glGetUniformLocation(program, name.as_ptr());
+                let uniforms = ImageUniforms {
+                    rect: loc(c"u_trect"), tint: loc(c"u_tint"), uvrect: loc(c"u_uvrect"),
+                    card: loc(c"u_card"), rimw: loc(c"u_rimw"), rimcol: loc(c"u_rimcol"),
+                    shinv: loc(c"u_shinv"), shcol: loc(c"u_shcol"), focus: loc(c"u_focus"),
+                };
+                use_prog(program);
+                glUniform2f(loc(c"u_tscreen"), SCR_W, SCR_H);
+                glUniform1i(loc(c"u_tex"), 0);
+                (program, uniforms, loc(c"u_rot"))
+            });
+        }
+        let Some((program, uniforms, rot_loc)) = std::ptr::addr_of!(ROTATED_IMAGE).read() else {
+            draw_tex(tex, x, y, w, h, radius, tint.as_ptr());
+            return;
+        };
+        use_prog(program);
+        glUniform2f(rot_loc, angle_rad.cos(), angle_rad.sin());
+        draw_tex_impl(
+            tex,
+            UV_FULL,
+            x,
+            y,
+            w,
+            h,
+            radius,
+            tint.as_ptr(),
+            0.0,
+            NO_RIM.as_ptr(),
+            0.0,
+            0.0,
+            NO_RIM.as_ptr(),
+            0.0,
+            0.0,
+            Some((program, uniforms)),
+        );
+    }
 }
 
 /// Two equally sized images through the ordinary card compositor. One coverage/opacity

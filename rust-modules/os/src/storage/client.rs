@@ -252,6 +252,58 @@ pub fn reconcile(operation_id: Generation, digest: String) -> Result<Response, C
     })
 }
 
+/// Load the independent opaque sealed Store blob (`_id: "plyn.ent"`).
+pub fn load_device_blob() -> Result<Option<String>, ClientError> {
+    load_device_blob_with(&mut NativeTransport)
+}
+
+pub fn load_device_blob_with(transport: &mut dyn Transport) -> Result<Option<String>, ClientError> {
+    match transport.transact(Request::LoadDeviceBlob {})? {
+        Response::DeviceBlob { payload } => {
+            if let Some(ref text) = payload {
+                if text.len() > wire::DEVICE_BLOB_BYTES {
+                    return Err(ClientError::Corrupt);
+                }
+            }
+            Ok(payload)
+        }
+        Response::Error { code } => Err(error(code)),
+        _ => Err(ClientError::Protocol),
+    }
+}
+
+/// Save the independent opaque sealed Store blob (`_id: "plyn.ent"`, bounded `<= 8192` bytes).
+pub fn save_device_blob(payload: String) -> Result<(), ClientError> {
+    save_device_blob_with(&mut NativeTransport, payload)
+}
+
+pub fn save_device_blob_with(
+    transport: &mut dyn Transport,
+    payload: String,
+) -> Result<(), ClientError> {
+    if payload.len() > wire::DEVICE_BLOB_BYTES {
+        return Err(ClientError::Invalid);
+    }
+    match transport.transact(Request::SaveDeviceBlob { payload })? {
+        Response::DeviceBlobSaved {} => Ok(()),
+        Response::Error { code } => Err(error(code)),
+        _ => Err(ClientError::Protocol),
+    }
+}
+
+/// Delete the independent opaque sealed Store blob (`_id: "plyn.ent"`), leaving Plex state intact.
+pub fn clear_device_blob() -> Result<(), ClientError> {
+    clear_device_blob_with(&mut NativeTransport)
+}
+
+pub fn clear_device_blob_with(transport: &mut dyn Transport) -> Result<(), ClientError> {
+    match transport.transact(Request::ClearDeviceBlob {})? {
+        Response::DeviceBlobCleared {} => Ok(()),
+        Response::Error { code } => Err(error(code)),
+        _ => Err(ClientError::Protocol),
+    }
+}
+
 /// Stage B supplies the application resource adapter's nonblocking LS2 activation hint.
 /// An absent hint never becomes permission to load a legacy file.
 static ACTIVATION_HINT: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
@@ -1007,6 +1059,54 @@ mod tests {
         assert_eq!(
             error(ErrorCode::Authentication),
             ClientError::Authentication
+        );
+    }
+
+    #[test]
+    fn device_blob_client_enforces_bounds_and_protocol() {
+        let mut called = false;
+        let oversize = "x".repeat(wire::DEVICE_BLOB_BYTES + 1);
+        assert_eq!(
+            save_device_blob_with(
+                &mut |_req| {
+                    called = true;
+                    Ok(Response::DeviceBlobSaved {})
+                },
+                oversize
+            ),
+            Err(ClientError::Invalid)
+        );
+        assert!(!called);
+
+        assert_eq!(
+            save_device_blob_with(&mut |_| Ok(Response::DeviceBlobSaved {}), "sealed".into()),
+            Ok(())
+        );
+        assert_eq!(
+            load_device_blob_with(&mut |_| Ok(Response::DeviceBlob { payload: Some("sealed".into()) })),
+            Ok(Some("sealed".into()))
+        );
+        assert_eq!(
+            load_device_blob_with(&mut |_| Ok(Response::DeviceBlob { payload: None })),
+            Ok(None)
+        );
+        assert_eq!(
+            load_device_blob_with(&mut |_| Ok(Response::DeviceBlob {
+                payload: Some("x".repeat(wire::DEVICE_BLOB_BYTES + 1))
+            })),
+            Err(ClientError::Corrupt)
+        );
+        assert_eq!(
+            load_device_blob_with(&mut |_| Ok(Response::Missing)),
+            Err(ClientError::Protocol)
+        );
+        assert_eq!(
+            clear_device_blob_with(&mut |_| Ok(Response::DeviceBlobCleared {})),
+            Ok(())
+        );
+        assert_eq!(
+            clear_device_blob_with(&mut |_| Ok(Response::Error { code: ErrorCode::Unavailable })),
+            Err(ClientError::Unavailable)
         );
     }
 }

@@ -1111,6 +1111,33 @@ fn the_app_refusal_readouts_name_the_policy_and_the_build_not_the_server() {
     assert_eq!(r.actions(), &[A::Back]);
 }
 
+#[test]
+fn jail_readout_without_repair_hook_omits_repair_action_and_homebrew_note() {
+    use plx_media::player::{FailureAction as A, FailureKind, FrozenOffers, LiveOffers, PlaybackFailure};
+    use plx_os::tv::native_video::State;
+    let mut ps = plx_media::route::PlaybackSession::IDLE;
+    ps.jail_load_blocked = true;
+    let shape = plx_media::player::failure_under_for_test(&ps, None).shape().clone();
+    assert_eq!(shape.kind, FailureKind::JailMissingRtkmem);
+    let failure = PlaybackFailure::for_test(
+        shape.kind,
+        plx_plex::plex::session::DirectPlayMode::Auto,
+        FrozenOffers { can_retry: true, quality_carriable: false },
+    );
+    let actions = plx_media::player::failure_actions(
+        &failure,
+        LiveOffers {
+            repair_idle: State::Unavailable == State::Idle,
+            tracks_available: false,
+            versions_available: false,
+        },
+    );
+    assert!(!actions.contains(&A::Repair), "Unavailable repair must not offer Repair: {actions:?}");
+    let r = FailureReadout::captured(1, shape, actions, String::new(), State::Unavailable);
+    assert_eq!(r.note(), None, "Unavailable repair must omit the Homebrew/root repair note");
+    assert!(!r.reason().to_lowercase().contains("homebrew"), "reason must not mention Homebrew: {}", r.reason());
+}
+
 /// …and when it does, it owns the WHOLE frame: `draw_hud` draws nothing — no scrim, no
 /// scrubber, no clocks, no bottom tabs (`Player Screen.dc.html` sets `hudDisplay:none` and
 /// `tabsDisplay:none` on the failed variant, because a live-looking scrubber at 0:00 over a

@@ -721,6 +721,8 @@ pub static plx_freeze_seq: AtomicU32 = AtomicU32::new(0);
 pub static plx_crash_phase: AtomicU32 = AtomicU32::new(0);
 
 /// The values [`plx_crash_phase`] takes; keep in step with `PLX_PHASE_*` in `src/crashfmt.h`.
+/// Also read at teardown to gate webOS exported-window destruction (`SDL_webOSDestroyExportedWindow`)
+/// and the C foreign-exit park (`src/crashtrace.c`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CrashPhase {
     /// The main loop, or anything before it.
@@ -734,9 +736,18 @@ pub enum CrashPhase {
     Exiting = 2,
 }
 
-/// Record the process phase for the crash tracer. One relaxed store; async-signal-safe to read.
+/// Record the process phase for the crash tracer. One release store; async-signal-safe to read.
 pub fn set_crash_phase(phase: CrashPhase) {
-    plx_crash_phase.store(phase as u32, Ordering::Relaxed);
+    plx_crash_phase.store(phase as u32, Ordering::Release);
+}
+
+/// Read the current process phase recorded by [`set_crash_phase`].
+pub fn crash_phase() -> CrashPhase {
+    match plx_crash_phase.load(Ordering::Acquire) {
+        0 => CrashPhase::Running,
+        1 => CrashPhase::Shutdown,
+        _ => CrashPhase::Exiting,
+    }
 }
 
 /// Send the freeze probe `seq` to the main thread, if there is a handler to answer it.

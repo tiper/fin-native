@@ -26,7 +26,10 @@ on:
       - 'pkg/le-roots.pem'
       - 'LICENSE'
       - 'ci/build-ffmpeg.sh'
+      - 'ci/ci_paths.py'
       - 'ci/host-toolchain-id.sh'
+      - 'ci/macos-paths.txt'
+      - 'ci/mkmacapp.py'
       - 'ci/stage-host-ffmpeg.sh'
       - 'ci/build-libass.sh'
       - 'ci/build-libass.py'
@@ -52,12 +55,60 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Decides whether the `macos` job runs on pull requests. On `push` to `main`/`release/v*` and
+  # `workflow_dispatch`, `gated` is always 'true'. On pull requests, `macos` runs only when the
+  # diff touches a path in `ci/macos-paths.txt` (macOS-specific Rust/C/build/packaging inputs);
+  # ordinary PRs get all cross-platform simulator coverage (build, desktop feature-set link,
+  # committed replay fixtures, 1080p smoke capture, and bundled FFmpeg/ASS tests) on
+  # `ubuntu-latest` without contending for GitHub's hosted macOS arm64 runner pool. FAIL CLOSED:
+  # any API/evaluation error, empty list, or 3000-file cap sets `gated` to 'true'.
+  macos-changes:
+    name: which macOS simulator gates apply
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      gated: ${{ steps.gate.outputs.gated }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            ci/ci_paths.py
+            ci/macos-paths.txt
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gated=true
+          if [ "$EVENT" = pull_request ]; then
+            if gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" \
+                 --jq '.[] | .filename, (.previous_filename // empty)' > files.txt \
+               && [ "$(wc -l < files.txt)" -gt 0 ] && [ "$(wc -l < files.txt)" -lt 3000 ] \
+               && out=$(python3 ci/ci_paths.py --patterns ci/macos-paths.txt < files.txt) \
+               && { [ "$out" = true ] || [ "$out" = false ]; }; then
+              gated=$out
+            else
+              echo '::warning::could not decide from the changed files; running macOS simulator gate'
+            fi
+            echo "changed-file lines: $(wc -l < files.txt 2>/dev/null || echo unknown)"
+          fi
+          echo "gated=$gated" | tee -a "$GITHUB_OUTPUT"
+
   linux:
     name: Linux simulator build + launch
     runs-on: ubuntu-latest
     # Measured max 32.5 min over the last 40 successful runs, 29 of it one apt stall this change
-    # bounds (typical 4.2); the limit is the apt bound plus the typical build with margin (unset = 360).
-    timeout-minutes: 30
+    # bounds (typical 4.2); 35 min covers the 15-min apt bound plus release build, desktop
+    # feature-set link, committed replay fixtures, and smoke capture with margin (unset = 360).
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install SDL/OpenGL and virtual display
@@ -83,13 +134,25 @@ jobs:
         uses: ./.github/actions/deps-cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: rust-modules -> target-sim-ci
+          workspaces: |
+            rust-modules -> target-sim-ci
+            rust-modules -> target-sim-ci-desktop-nodef
           key: simulator-linux
       - name: Build native Linux simulator
         # Line tables only: a crash's core then symbolizes to file:line in the smoke step below.
         env:
           CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
         run: make sim-linux SIM_TDIR=rust-modules/target-sim-ci
+      - name: Link the desktop app's feature set
+        # What `make macapp` ships (`--no-default-features --features sim,play-feed`, linked in DEBUG:
+        # the harder case for catching accidental webOS/Wayland/Luna references in `plx_platform_desktop`,
+        # and cheaper than a release build). Runs here on Linux so every PR gets this link check even when
+        # the `macos` job is skipped. Own target dir because cargo does not hash its output.
+        run: |
+          CARGO_INCREMENTAL=0 cargo "+$(make -s print-rust-toolchain)" build \
+            --manifest-path rust-modules/Cargo.toml \
+            --target-dir rust-modules/target-sim-ci-desktop-nodef \
+            --no-default-features --features sim,play-feed -p plx_platform_desktop --bin plxnative-sim
       - name: Route core dumps to the runner's temp directory
         # The runner's default core_pattern pipes to apport, which discards a crash in a binary
         # that no package owns. A launch that dies on a signal must leave a core that
@@ -97,6 +160,30 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/cores"
           sudo sysctl -w kernel.core_pattern="$RUNNER_TEMP/cores/core.%e.%p"
+      - name: Replay all committed product recordings
+        # 960x540, not the driver's 1920x1080 default. The runner has no GPU (`LIBGL_ALWAYS_SOFTWARE=1`),
+        # so a replay is CPU-bound in the rasteriser and costs what the window has pixels. The graded hash
+        # is logical state (route, overlay, focus, tree, session, present decisions) on a fixed 1920x1080
+        # canvas that `surface::viewport` scales into the window, so the window changes no grade. The
+        # launch step below still opens a full-size window.
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          xvfb-run -a -s '-screen 0 1920x1080x24' python3 tests/replay_fixtures.py \
+            --window 960x540 \
+            --sim "$GITHUB_WORKSPACE/rust-modules/target-sim-ci/release/plxnative-sim" \
+            --output "$RUNNER_TEMP/plxnative-replay"
+      - name: Preserve replay evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simulator-replay-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/plxnative-replay/**/plxnative-events.log
+            ${{ runner.temp }}/plxnative-replay/**/sim.out
+            ${{ runner.temp }}/plxnative-replay/**/process.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Launch and capture 1080p frame
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
@@ -129,6 +216,8 @@ jobs:
 
   macos:
     name: macOS simulator build + launch
+    needs: macos-changes
+    if: needs.macos-changes.outputs.gated == 'true'
     runs-on: macos-latest
     # Measured max 22.6 min over the last 40 successful runs; limit ~2x, rounded up to 5 (unset = 360).
     timeout-minutes: 50
@@ -210,30 +299,6 @@ jobs:
             --manifest-path rust-modules/Cargo.toml \
             --target-dir rust-modules/target-sim-ci-macapp \
             --no-default-features --features sim,play-feed -p plx_platform_desktop --bin plxnative-sim
-      - name: Replay all committed product recordings
-        # 960x540, not the driver's 1920x1080 default. The runner has no GPU (the log says `GL:
-        # Apple Software Renderer`), so a replay is CPU-bound in the rasteriser and costs what the
-        # window has pixels: a lone 584-frame replay took 72 s at 1920x1080 and 24.6 s at 960x540
-        # (diagnostic run 37869088696), with the same counters. The graded hash is logical state
-        # (route, overlay, focus, tree, session, present decisions) on a fixed 1920x1080 canvas
-        # that `surface::viewport` scales into the window, so the window changes no grade. The
-        # launch step below still opens a full-size window.
-        run: |
-          python3 tests/replay_fixtures.py \
-            --window 960x540 \
-            --sim "$GITHUB_WORKSPACE/rust-modules/target-sim-ci/debug/plxnative-sim" \
-            --output "$RUNNER_TEMP/plxnative-replay"
-      - name: Preserve replay evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: simulator-replay-${{ github.sha }}
-          path: |
-            ${{ runner.temp }}/plxnative-replay/**/plxnative-events.log
-            ${{ runner.temp }}/plxnative-replay/**/sim.out
-            ${{ runner.temp }}/plxnative-replay/**/process.json
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Launch and capture 1080p frame
         run: |
           python3 tools/sim-smoke.py \
@@ -250,41 +315,42 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  macos-host-tests:
-    name: macOS tests against bundled FFmpeg and ASS
-    runs-on: macos-latest
-    # These were the tail of the `macos` job, run after its replay step for no reason: they share
-    # nothing with the simulator build or the replays except the host FFmpeg and libass builds,
-    # and they use their own target dir and toolchain. As a job of their own they run beside the
-    # replay instead of behind it. Same commands, same runner image, nothing dropped. The limit
-    # allows a cold FFmpeg build (a ci/build-ffmpeg.sh change) like the `macos` job's does.
-    timeout-minutes: 50
+  linux-host-tests:
+    name: Linux tests against bundled FFmpeg and ASS
+    runs-on: ubuntu-latest
+    # These run beside the simulator builds instead of behind them, and on ubuntu-latest rather than
+    # macos-latest: neither suite needs macOS, and requesting a second macOS arm64 runner per PR
+    # repeatedly hit GitHub's 15-minute runner acquisition cutoff. Same tests, same pinned sources,
+    # sharing the Linux host-libass cache entry with the `linux` job.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install SDL
-        # Same step-level bound as the `macos` job, and its package set plus `ffmpeg`: the host test binary links SDL
-        # (build.rs links it for every host test binary) and libass's dependencies need cmake. The
-        # `ffmpeg` formula supplies the `ffmpeg`/`ffprobe` command line tools that
-        # `ff::late_audio_tests` writes and measures its fixtures with (not the library it demuxes
-        # with: that is the pinned host build below). Without them those tests fail under CI.
+      - name: Install SDL, build tools, and ffmpeg
+        # `build.rs` links SDL2, SDL2_ttf and GL for every host test binary; libass's dependencies
+        # need cmake/pkg-config; host FFmpeg builds with nasm + zlib; and the `ffmpeg` package
+        # supplies the `ffmpeg`/`ffprobe` CLI tools that `ff::late_audio_tests` / `ff::pcm_decode_tests`
+        # / `ff::subside` generate and measure fixtures with (not the library they demux with: that is
+        # the pinned host build below).
         timeout-minutes: 15
-        run: brew install sdl2_ttf cmake pkg-config ffmpeg
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libsdl2-dev libsdl2-ttf-dev libgl1-mesa-dev cmake pkg-config nasm zlib1g-dev ffmpeg
+          recommends: "true"
       - id: toolchain
         name: Identify the host toolchain
         run: echo "id=$(./ci/host-toolchain-id.sh)" >> "$GITHUB_OUTPUT"
       - name: Cache the host FFmpeg build tree
-        # The SAME key as the `macos` job, so one entry serves both; see that job for what the
-        # entry holds and why it is the script's work tree rather than the prefix. A cached build
-        # of the same inputs is the bundled FFmpeg built from the pinned source, which is what
-        # this job tests: the script re-derives its content key (version, SHA-256 pin, compiler,
-        # flags) on every run and rebuilds on any difference. On a miss both jobs build FFmpeg and
-        # the later save is refused as already existing; that happens only when an input changes.
+        # Same key shape as the `macos` job (`runner.os` separates Linux from macOS); see that job
+        # for what the entry holds and why it is the script's work tree rather than the prefix. A
+        # cached build of the same inputs is the bundled FFmpeg built from the pinned source, which
+        # is what this job tests: the script re-derives its content key on every run and rebuilds on
+        # any difference.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/plxnative/ffmpeg
           key: host-ffmpeg-work-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('ci/build-ffmpeg.sh', 'ci/deps.py', 'ci/dependencies.json', 'ci/arm-cc.py', 'ci/check-link-evidence.py') }}
       - name: Cache the host libass stack
-        # The same entry as the `macos` job's (same key), which explains it. Likewise the bundled
+        # The SAME key as the `linux` job, so one entry serves both Linux jobs. Likewise the bundled
         # libass built from the pinned sources, restored instead of rebuilt when no input moved.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

@@ -36,10 +36,11 @@ pub enum Stage {
     ExportedWindowDestroy,
     BackgroundDone,
     ForegroundDone,
+    Shutdown,
 }
 
 impl Stage {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 22] = [
         Self::WillBackground,
         Self::DidBackground,
         Self::WillForeground,
@@ -61,6 +62,7 @@ impl Stage {
         Self::ExportedWindowDestroy,
         Self::BackgroundDone,
         Self::ForegroundDone,
+        Self::Shutdown,
     ];
 
     pub fn code(self) -> &'static str {
@@ -86,6 +88,7 @@ impl Stage {
             Self::ExportedWindowDestroy => "exported_window_destroy",
             Self::BackgroundDone => "background_done",
             Self::ForegroundDone => "foreground_done",
+            Self::Shutdown => "shutdown",
         }
     }
 }
@@ -388,7 +391,7 @@ mod tests {
     /// silently vanish from a crash report, and the count is pinned so the set grows on purpose.
     #[test]
     fn every_stage_round_trips_the_sanitiser() {
-        assert_eq!(Stage::ALL.len(), 21, "the closed label set changed: update PRIVACY.md too");
+        assert_eq!(Stage::ALL.len(), 22, "the closed label set changed: update PRIVACY.md too");
         let mut seen = std::collections::HashSet::new();
         for stage in Stage::ALL {
             assert!(seen.insert(stage.code()), "duplicate wire label {}", stage.code());

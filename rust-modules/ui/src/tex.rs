@@ -528,6 +528,36 @@ pub fn resident(key: PosterKey) -> bool {
     CACHE.with(|c| c.borrow().resident.contains_key(&key))
 }
 
+/// Return up to `max` already-resident portrait poster texture IDs (`tex != 0 && h > w`)
+/// from the render cache in deterministic key order, marking each as drawn on the current
+/// frame so they stay eviction-protected while painted (e.g., as a poster-wall backdrop).
+pub fn resident_portrait_textures(max: usize) -> Vec<u32> {
+    if max == 0 {
+        return Vec::new();
+    }
+    CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        let frame = cache.frame;
+        let mut keys: Vec<PosterKey> = cache
+            .resident
+            .iter()
+            .filter_map(|(&k, e)| {
+                (e.tex.id != 0 && e.tex.h > e.tex.w).then_some(k)
+            })
+            .collect();
+        keys.sort_by_key(|k| k.0);
+        keys.truncate(max);
+        let mut out = Vec::with_capacity(keys.len());
+        for k in keys {
+            if let Some(e) = cache.resident.get_mut(&k) {
+                e.drawn_frame = frame;
+                out.push(e.tex.id);
+            }
+        }
+        out
+    })
+}
+
 /// The prefetch twin of [`resolve_on`]: same arguments on purpose, so a screen warms EXACTLY the
 /// key it will later resolve.
 pub fn warm_on(srv: u16, path: &str, w: i32, h: i32, png: bool, derive: Option<Derive>) -> Warm {

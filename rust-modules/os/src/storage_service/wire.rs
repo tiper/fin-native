@@ -12,6 +12,8 @@ pub const PROTOCOL: u32 = 1;
 // A Load carries both the encoded canonical state and opened auth. Reserve room for
 // both bounded values plus the response metadata; a maximum state must remain loadable.
 pub const MAX_FRAME: usize = 2 * super::state::MAX_ENCODED_BYTES + 4096;
+/// Bound on one opaque sealed Store blob stored under `_id: "plyn.ent"`.
+pub const DEVICE_BLOB_BYTES: usize = 8192;
 pub const SOCKET_NAME: &str = "storage.sock";
 pub const DESCRIPTOR_NAME: &str = "rendezvous.json";
 
@@ -103,6 +105,11 @@ pub enum Request {
         operation_id: String,
         digest: String,
     },
+    LoadDeviceBlob {},
+    SaveDeviceBlob {
+        payload: String,
+    },
+    ClearDeviceBlob {},
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -264,6 +271,11 @@ pub enum Response {
         #[serde(default)]
         db8_commit_verified: bool,
     },
+    DeviceBlob {
+        payload: Option<String>,
+    },
+    DeviceBlobSaved {},
+    DeviceBlobCleared {},
 }
 impl Response {
     /// Shared service publication and client retention policy for helper diagnostics.
@@ -479,5 +491,34 @@ mod tests {
         };
         assert!(request_digest_bytes(&request).is_err());
         assert!(write_frame(&mut Vec::new(), &request).is_err());
+    }
+
+    #[test]
+    fn device_blob_wire_messages_round_trip_and_redact_debug() {
+        for req in [
+            Request::LoadDeviceBlob {},
+            Request::SaveDeviceBlob { payload: "secret-fixture".into() },
+            Request::ClearDeviceBlob {},
+        ] {
+            assert!(!format!("{req:?}").contains("secret-fixture"));
+            assert!(request_digest_bytes(&req).is_err());
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, &req).unwrap();
+            let decoded: Request = read_frame(&mut bytes.as_slice()).unwrap();
+            assert!(!format!("{decoded:?}").contains("secret-fixture"));
+        }
+        assert!(serde_json::from_str::<Request>(r#"{"type":"load_device_blob","id":"other"}"#).is_err());
+        assert!(serde_json::from_str::<Request>(r#"{"type":"clear_device_blob","id":"other"}"#).is_err());
+        for resp in [
+            Response::DeviceBlob { payload: Some("secret-fixture".into()) },
+            Response::DeviceBlob { payload: None },
+            Response::DeviceBlobSaved {},
+            Response::DeviceBlobCleared {},
+        ] {
+            assert!(!format!("{resp:?}").contains("secret-fixture"));
+            let mut bytes = Vec::new();
+            write_frame(&mut bytes, &resp).unwrap();
+            let _: Response = read_frame(&mut bytes.as_slice()).unwrap();
+        }
     }
 }

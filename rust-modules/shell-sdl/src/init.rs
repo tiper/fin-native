@@ -47,14 +47,31 @@ impl InitSteps {
     pub const NONE: InitSteps = InitSteps { before: noop, after: noop, after_context: noop };
 }
 
+/// Who owns `SDL_Quit` when the application exits.
+///
+/// Stated explicitly by each platform on [`InitHooks`], never inferred from [`SdlFlavor`] (a
+/// non-SDL platform like Tizen may state `SdlFlavor::Lg` for its layout defaults while owning its
+/// own EGL teardown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SdlQuit {
+    /// The app's `SDL_Quit` releases the window and the GL context.
+    App,
+    /// The platform's SDL arms its own `SDL_Quit` on the close it delivers as `SDL_QUIT` (LG
+    /// webOS's `callback_forceQuit` 1000 ms timer on `SDLTimer`). Calling `SDL_Quit` from the main
+    /// thread races that timer and faults in `libwayland-client`; the app must not call it, and
+    /// the process end (`_exit`) releases the client.
+    FirmwareOnClose,
+}
+
 /// Everything a platform states about its SDL: the [`InitSteps`] it runs, the [`SdlFlavor`] its
-/// events are laid out in and the [`GlProfile`] it asks for. Every field is required, so a platform
-/// states each one and no default hides in this crate.
+/// events are laid out in, the [`GlProfile`] it asks for and who runs [`SdlQuit`]. Every field is
+/// required, so a platform states each one and no default hides in this crate.
 #[derive(Clone, Copy)]
 pub struct InitHooks {
     pub steps: InitSteps,
     pub flavor: SdlFlavor,
     pub gl: GlProfile,
+    pub quit: SdlQuit,
 }
 
 unsafe fn noop() {}

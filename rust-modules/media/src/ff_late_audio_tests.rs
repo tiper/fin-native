@@ -51,9 +51,11 @@
 //! Like `ff_image_subtitle_tests`, it needs the host FFmpeg libraries, so it is `#[ignore]`d in the
 //! plain suite. It skips (returns, loudly) when the `ffmpeg` / `ffprobe` command line tools are
 //! absent, except under `CI`, where that is a failure. Run it with:
-//! `cd rust-modules && PLX_FFMPEG_DIR=<dir holding libav*-plx.*.dylib> CARGO_INCREMENTAL=0
+//! `cd rust-modules && PLX_FFMPEG_DIR=<dir holding host libav*-plx.*> CARGO_INCREMENTAL=0
 //! cargo test --lib -p plx_media ff::late_audio_tests -- --ignored`
-//! (`make check-ffmpeg` stages the libraries into `pkg/`, which is the default directory).
+//! (`make check-ffmpeg` stages `.dylib`s into `pkg/` on macOS — the default directory — and loads
+//! `.so`s straight from `vendor/ffmpeg-prefix-host/lib` on Linux so they never collide with ARM's
+//! `pkg/lib*-plx.so.*`).
 
 use plx_play_feed::shared::FEED_SHARED;
 use super::*;

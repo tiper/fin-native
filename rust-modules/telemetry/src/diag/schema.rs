@@ -322,7 +322,7 @@ pub struct UsageContext {
     #[serde(default = "rtkmem_default")]
     pub rtkmem: String,
     /// issue #74: which of the two webOS install prefixes this process runs from — `devmode` /
-    /// `homebrew` / `unknown` — from [`plx_base::paths::install_kind`]. Never the path itself.
+    /// `devmode` / `homebrew` / `store` / `unknown` — from [`plx_base::paths::install_kind`]. Never the path itself.
     #[serde(default = "install_default")]
     pub install: String,
 }
@@ -422,7 +422,7 @@ impl UsageContext {
             server_connection: Some("<local / remote / relay / unknown>".into()),
             ip_version: Some("<v4 / v6 / unknown>".into()),
             rtkmem: "<ok / missing / n/a>".into(),
-            install: "<devmode / homebrew / unknown>".into(),
+            install: "<devmode / homebrew / store / unknown>".into(),
         }
     }
 }
@@ -813,7 +813,7 @@ pub const CONTEXT_SPECS: &[F] = &[
     },
     F {
         key: "install",
-        domain: "`devmode` / `homebrew` / `unknown` — never the install path",
+        domain: "`devmode` / `homebrew` / `store` / `unknown` — never the install path",
     },
 ];
 

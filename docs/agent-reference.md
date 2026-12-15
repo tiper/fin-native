@@ -884,14 +884,18 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   the recipe (its module doc names the three ways a Mac bundle silently ships broken);
   `docs/macos-app.md` is the design note, and `docs/macos-app-readme.md` is what ships beside the
   zip for the recipient.
-- **`FLAVOR`** selects **WHICH INSTALL** every TV-facing target talks to. Three builds live on one
-  television: `stable` (`com.beb.plxnative` — the app users install, the id in every release,
-  manifest and channel listing), `debug` (`com.beb.plxnative.debug` — the day-to-day developer
-  build beside it, with its own launcher tile, its own sign-in and its own runtime root), and
-  `nightly` (`com.beb.plxnative.nightly` — a third install beside both, tile "Plyn Nightly",
-  own sign-in, own runtime root, but ALWAYS a `RELEASE=1` build — `release-guard` refuses one
-  without it, with no `ALLOW_DEV_ON_STABLE`-shaped hatch, because nightly ships no dev-trigger
-  surface ever).
+- **`FLAVOR`** selects **WHICH INSTALL** every TV-facing target talks to. Three `com.beb.plxnative*`
+  flavour builds live on one television alongside a fourth independent `STORE=1` Official Store
+  identity (`tv.plyn.webos`, configured via `store/install-identity.json` and
+  `PLX_EXTRA_INSTALL_IDENTITIES`): `stable` (`com.beb.plxnative` — the free Homebrew/DevMode app
+  users install, the id in every OSS release, manifest and channel listing), `debug`
+  (`com.beb.plxnative.debug` — the day-to-day developer build beside it, with its own launcher tile,
+  its own sign-in and its own runtime root), and `nightly` (`com.beb.plxnative.nightly` — a third
+  install beside both, tile "Plyn Nightly", own sign-in, own runtime root, but ALWAYS a `RELEASE=1`
+  build — `release-guard` refuses one without it, with no `ALLOW_DEV_ON_STABLE`-shaped hatch,
+  because nightly ships no dev-trigger surface ever). `STORE=1` (`tv.plyn.webos`, `RELEASE=1` +
+  `PLAYBACK_BACKENDS=feed` only, `/tmp/tv.plyn.webos`, port `8913`) sits independently outside
+  `ci/install-identities.json`'s three Homebrew flavours.
   **`FLAVOR ?= debug` in the tracked Makefile, and `stable`/`nightly` have to be TYPED.** That
   asymmetry is the safety argument, not a preference: every command in this repo's muscle memory is
   spelled `make deploy` / `make run` / `./tests/run.py` with no flavour, and each one used to

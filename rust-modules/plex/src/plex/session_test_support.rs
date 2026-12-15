@@ -73,6 +73,7 @@ pub(super) struct TempSession {
 
 impl TempSession {
     pub(super) fn new(tag: &str) -> TempSession {
+        super::clear_learned_audio_refusals();
         // `env::temp_dir()` is right HERE and wrong in `dev.rs` (whose test warns against it):
         // there a literal path stops meeting a read that resolves its own root, while this
         // test is choosing the path that BOTH halves resolve to.
@@ -93,6 +94,7 @@ impl TempSession {
 
 impl Drop for TempSession {
     fn drop(&mut self) {
+        super::clear_learned_audio_refusals();
         super::redirect_for_test(None);
         let _ = std::fs::remove_dir_all(&self.dir);
     }

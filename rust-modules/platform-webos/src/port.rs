@@ -8,7 +8,7 @@
 //! this one, so a desktop executable does not contain the television's code at all.
 use plxnative_modules::host::{
     self, sdl_init, sdl_open, Exit, FrameProbe, FrameSeam, GlProfile, InitHooks, InitSteps, MainThread, OpenAsk, Placement,
-    Platform, SdlFlavor, Shell, Surface, WindowPlan,
+    Platform, SdlFlavor, SdlQuit, Shell, Surface, WindowPlan,
 };
 use std::os::raw::{c_char, c_int, c_void};
 
@@ -35,11 +35,15 @@ static SERVICES: plx_os::tv::Services = plx_os::tv::Services {
     identity: plx_os::tv::IdentityHooks {
         probe_device: crate::webos::probe,
         start_capability_probe: crate::webos::caps::start_probe,
+        #[cfg(not(feature = "hosted-entry"))]
         repair_native_video: Some(crate::webos::jail_repair::execute),
+        #[cfg(feature = "hosted-entry")]
+        repair_native_video: None,
         packet_probe: None,
         device_files: crate::webos::DEVICE_FILES,
         system_locale: crate::webos::system_locale,
         sound_output: crate::webos::sound_output,
+        device_id: crate::webos::device_id,
     },
     secure: plx_os::tv::SecureHooks {
         seal: crate::keymanager::seal,
@@ -92,6 +96,7 @@ const SDL: InitHooks = InitHooks {
     },
     flavor: SdlFlavor::Lg,
     gl: GlProfile::Es2,
+    quit: SdlQuit::FirmwareOnClose,
 };
 
 /// The webOS window ask: the product title (`"Plyn"`), and a
@@ -263,6 +268,7 @@ static PLATFORM: Platform = Platform::new(
 
 /// The C shim's entry (`src/main.c`). The `-> c_int` is only the C signature: `plex_main` never
 /// returns, so neither does this.
+#[cfg(not(feature = "hosted-entry"))]
 #[no_mangle]
 pub extern "C" fn plex_run(pms_host: *const c_char, pms_port: c_int) -> c_int {
     plex_main(pms_host, pms_port)
@@ -287,6 +293,7 @@ pub extern "C" fn plex_run(pms_host: *const c_char, pms_port: c_int) -> c_int {
 /// That is the storage client's transport truth (it is a Unix socket with peer
 /// credentials, see `plx_os::storage::client`), not a statement that this is a webOS build; the helper's
 /// own wire type keeps the wake-up out of `tv::StorageHooks`.
+#[cfg(not(feature = "hosted-entry"))]
 fn plex_main(pms_host: *const c_char, pms_port: c_int) -> ! {
     #[cfg(target_os = "linux")]
     let _ = plx_os::storage::client::install_activator(crate::webos::activate_storage_helper);
@@ -297,13 +304,32 @@ fn plex_main(pms_host: *const c_char, pms_port: c_int) -> ! {
     plx_base::process::exit_now(host::run(&PLATFORM, host, port).code)
 }
 
+#[cfg(not(feature = "hosted-entry"))]
 const _: fn(*const c_char, c_int) -> ! = plex_main;
+
+/// Hosted entry for external product crates (`hosted-entry`): installs the storage activator and
+/// clear probe, boots with `ext`, and ends the process via `exit_now`.
+#[cfg(feature = "hosted-entry")]
+pub fn run_with_extension(
+    pms_host: *const c_char,
+    pms_port: c_int,
+    ext: Box<dyn host::ProductExtension>,
+) -> ! {
+    #[cfg(target_os = "linux")]
+    let _ = plx_os::storage::client::install_activator(crate::webos::activate_storage_helper);
+    plx_gfx::gfx::install_clear_probe(crate::system::frame_probe_waiting, crate::system::frame_probe_acquired);
+    // SAFETY: `src/main.c` hands `PMS_HOST`, a NUL-terminated string literal, so the pointer is never NULL.
+    let host = unsafe { std::ffi::CStr::from_ptr(pms_host) };
+    let port = u16::try_from(pms_port).expect("PMS_PORT is a TCP port");
+    plx_base::process::exit_now(host::run_with_extension(&PLATFORM, host, port, ext).code)
+}
 
 /// `src/main.c` hands over SAM's launch payload (`argv[1]`) before `plex_run`. Kept raw in
 /// `tv::launch`; `app::deeplink` reads it once the app has a session to act in.
 ///
 /// # Safety
 /// `json` is NULL or a NUL-terminated string that outlives the call.
+#[cfg(not(feature = "hosted-entry"))]
 #[no_mangle]
 pub unsafe extern "C" fn plx_launch_args(json: *const c_char) {
     if json.is_null() {
@@ -317,14 +343,15 @@ pub unsafe extern "C" fn plx_launch_args(json: *const c_char) {
 mod tests {
     use super::{drawable_for_setting, window_fallback, SDL, SERVICES};
     use plx_os::tv::authority::Authority;
-    use plxnative_modules::host::{GlProfile, SdlFlavor};
+    use plxnative_modules::host::{GlProfile, SdlFlavor, SdlQuit};
 
-    /// The webOS platform states LG's SDL layout and an ES 2.0 context, and no step behind the context:
-    /// the television's driver has nothing to bind there.
+    /// The webOS platform states LG's SDL layout, an ES 2.0 context, firmware-owned `SDL_Quit`,
+    /// and no step behind the context: the television's driver has nothing to bind there.
     #[test]
     fn the_webos_platform_states_the_lg_layout_and_an_es2_context() {
         assert_eq!(SDL.flavor, SdlFlavor::Lg);
         assert_eq!(SDL.gl, GlProfile::Es2);
+        assert_eq!(SDL.quit, SdlQuit::FirmwareOnClose);
     }
 
     /// Automatic is the native canvas on every set and asks for no smaller window. The other

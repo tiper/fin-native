@@ -28,7 +28,7 @@
 
 use plxnative_modules::host::{
     Action, Composition, Edge, EventSink, Exit, FrameProbe, FrameSeam, GlProfile, InitHooks, InitSteps, Lifecycle,
-    MainThread, MediaBoot, OpenAsk, Placement, Platform, PointerEdge, RawKey, SdlFlavor, Services, Shell, Surface,
+    MainThread, MediaBoot, OpenAsk, Placement, Platform, PointerEdge, RawKey, SdlFlavor, SdlQuit, Services, Shell, Surface,
     WindowPlan,
 };
 #[cfg(feature = "sim")]
@@ -75,7 +75,7 @@ impl FakeShell {
 impl Shell for FakeShell {
     /// A desktop's: the stock layout and a core profile, no step.
     fn sdl(&self) -> InitHooks {
-        InitHooks { steps: InitSteps::NONE, flavor: SdlFlavor::Stock, gl: GlProfile::Core41 }
+        InitHooks { steps: InitSteps::NONE, flavor: SdlFlavor::Stock, gl: GlProfile::Core41, quit: SdlQuit::App }
     }
     /// A desktop's window (the fake stands in for the simulator's platform), which the boot test asserts
     /// the application hands to `open` unchanged.

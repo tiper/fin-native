@@ -16,9 +16,9 @@
 //!
 //! **The owner is the request.** [`PlaybackSession`](crate::route::PlaybackSession) holds one
 //! `Option<OpenRecovery>`, created by `begin_attempt` with the capability value the app's play start
-//! derived (`devcaps::start_caps`: the write-once boot snapshot less the install's stored refusals in
-//! force), and replaced by the next request's: a refusal this request learned reaches the next one
-//! only as a stored row, once the learner's write has landed. The machine also owns that value: the attempt's
+//! derived (`devcaps::start_caps`: the write-once boot snapshot less this launch's in-memory learned
+//! refusals in force), and replaced by the next request's: a refusal this request learned reaches
+//! the next play's start immediately (never persisted to disk; cleared on restart). The machine also owns that value: the attempt's
 //! capabilities are `start` narrowed by the facets the rungs took out of this request, at most one
 //! audio and one video: the stream the facet rung converted, the refused video raster and native
 //! audio a both-facets rung's attempt lacks (the HLS contingency or the manual encode), or the native audio a refusal named while a pending
@@ -61,10 +61,10 @@
 //!
 //! **What the ladder teaches.** A refusal of natively fed audio (`num=200` or the stall) names the
 //! codec, so the same step asks the driver to record it ([`RecoveryEffect::ConfirmRefusal`] with
-//! [`Evidence::Named`]: the install's learner is IO) and then picks its rung; the write is
-//! fire-and-forget, so no answer ever selects a rung (the facet rung is selected by [`suspect`] and
-//! by the loop guard alone: a facet `start` already lacks narrows nothing and gets no flight, so a
-//! stored refusal is never converted twice). A refusal that names nothing (`601`) teaches only
+//! [`Evidence::Named`]: the learner lives outside this pure machine) and then picks its rung; no
+//! answer from recording ever selects a rung (the facet rung is selected by [`suspect`] and by the
+//! loop guard alone: a facet `start` already lacks narrows nothing and gets no flight, so a learned
+//! refusal is never converted twice). A refusal that names nothing (`601`) teaches only
 //! through a **proof**: the facet flight of an audio facet landed with PMS answering the converted
 //! lane `transcode` and the other lane `copy`/`directplay` ([`proves`]), and the reload then showed
 //! its first picture ([`State::Proving`], [`Evidence::Proof`]) of a request that had shown none and

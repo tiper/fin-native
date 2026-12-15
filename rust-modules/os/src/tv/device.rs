@@ -241,6 +241,11 @@ pub fn files() -> Files {
     super::services().identity.device_files
 }
 
+/// The platform's hardware device identifier, when available and explicitly requested.
+pub fn device_id() -> Option<String> {
+    (super::services().identity.device_id)()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,5 +276,10 @@ mod tests {
         };
         assert_eq!(hw.set_line(), "49SM9000PLA · HE_DTV_W19H");
         assert_eq!(Hardware::default().set_line(), "");
+    }
+
+    #[test]
+    fn device_id_is_none_without_installed_platform() {
+        assert!(device_id().is_none());
     }
 }

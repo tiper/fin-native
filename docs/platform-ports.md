@@ -1156,11 +1156,12 @@ Ecore names to `remote_token_key` pairs".
   `app/exit.rs`: `run_application` keeps its 10-line `fnlen` budget (`ci/check-deps.sh:1176-1178`), which W3c does
   not edit.
 - Release status (C2; G4; F51). `run::shutdown` returns a `Release`, and `Release::Complete` is defined from the
-  arm of `quits_sdl` (`app/run.rs:3712-3718`) that ends with `SDL_Quit()`: `NativeExit::Clean`. `NativeExit::
-  WorkerInFirmware`, the arm that logs "SDL_Quit skipped" today, is `Retained`. ONE function computes both from the
+  arm of `quits_sdl` (`app/run.rs:3712-3718`) that calls `Surface::quit`: `NativeExit::Clean`. `NativeExit::
+  WorkerInFirmware`, the arm that logs "SDL_Quit skipped", is `Retained`. ONE function computes both from the
   one `native_exit` (`quits_sdl(e)` is `release_of(e) == Complete`, or the reverse), by an exhaustive `match` with
   no `_` arm, so a third `NativeExit` fails to compile in both and the hosted report cannot say `Complete` where
-  the executable skipped `SDL_Quit`. The existing assertion (`run.rs:3921`) is extended to pin both variants of
+  `Surface::quit` was skipped. (On a `SdlQuit::FirmwareOnClose` SDL such as LG webOS, `Surface::quit` leaves
+  `SDL_Quit` to the platform's close handler and lets process exit release the window.) The existing assertion (`run.rs:3921`) is extended to pin both variants of
   both answers. `Complete` additionally needs the loop to have released its GL context (`Shell::release`);
   `Retained` otherwise. Teardown order is unchanged. The executable ignores it; the hosted entry maps `Retained`
   to `clean = 0`.
@@ -1269,10 +1270,14 @@ Ecore names to `remote_token_key` pairs".
     supersampled copy to the window. They draw (`plx_gfx`, the decoded picture), so they stay in the application and the desktop's
     `FrameSeam` states them beside the pacer it owns. It retires with the simulator's picture (`adapters::hostsim`) at W11a;
     `FrameSeam`, `Pacer` and `Present` themselves do not retire;
-  - `WindowPlan`, `InitSteps`, `SdlFlavor` and `GlProfile` (W8c-2, no `cfg`): the platform's window ask and the SDL values `InitHooks`
+  - `WindowPlan`, `InitSteps`, `SdlFlavor`, `GlProfile` and `SdlQuit` (W8c-2 / `SdlQuit` added for LG `callback_forceQuit` teardown safety, no `cfg`): the platform's window ask and the SDL values `InitHooks`
     carries. They stay with the SDL helpers (no retirement at W11a);
   - `sdl_init`, `sdl_open` and `InitHooks`, which the webOS crate's `port.rs` and the desktop crate's `src/lib.rs` call. `sdl_open` stays in the
-    application crate: `impl Surface for plx_shell_sdl::Window` can live only there (the orphan rule).
+    application crate: `impl Surface for plx_shell_sdl::Window` can live only there (the orphan rule);
+  - `ProductExtension`, `NoProductExtension`, `ExtensionScreen`, `ExtensionMenuRow`, `ExtensionAction`, `ExtensionGateOutcome`,
+    `ExtensionInput`, `ExtensionDrawArgs`, `run_with_extension` and `set_store_privacy_provider` (no `cfg`, permanent extension seam — no retirement at W11a):
+    the neutral extension boundary allowing a distribution host crate to mount custom pages (`AppArg::Extension(u32)`), gate playback
+    and ambient previews, inject a Settings/Account row, attach Official Store privacy disclosure text, and react to local data erasure without exposing `AppHost`.
 
   Each media value (`WEBOS_MEDIA`, `FEED_MEDIA`, `NO_MEDIA`), the `HOST_SINK` re-export and `SIM_PRESENT` RETIRE AT W11a, when the composition moves into the webOS platform (and
   the Feed over the host sink into the desktop); the SDL helpers are not part of that. `publish_composition` is not
@@ -1841,7 +1846,7 @@ W3d. Neutral types (L15b item 2 prerequisites; part of item 3).
     manifest line, and selects nothing. The alternative, a virtual workspace manifest with the application in its own directory, would have touched every path
     in the application and every certificate input.
   - `host` gained `WEBOS_MEDIA`, `FEED_MEDIA`, `HOST_SINK`, `sdl_init`, `sdl_open` and `InitHooks` (Target shape 8, "What `host` carries beyond
-    the types"); W8c-3 added `FrameSeam`, `Pacer`, `Present` and `SIM_PRESENT`. The two media values and `HOST_SINK` retire at W11a, when the composition moves into the platforms; the SDL helpers do not.
+    the types"); W8c-3 added `FrameSeam`, `Pacer`, `Present` and `SIM_PRESENT`. The two media values and `HOST_SINK` retire at W11a, when the composition moves into the platforms; the SDL helpers do not. Later store-distribution extension (no retirement): `host` also exports `ProductExtension`, `NoProductExtension`, `ExtensionScreen`, `ExtensionMenuRow`, `ExtensionAction`, `ExtensionGateOutcome`, `ExtensionInput`, `ExtensionDrawArgs`, `run_with_extension`, and `set_store_privacy_provider` (`HOST_ITEMS` grown from 40 to 50, pinned in `rust-modules/src/host.rs`).
   - The simulator binary lives in the desktop crate (`platform-desktop/src/bin/sim.rs`, `required-features = ["hostsim"]`), not in the
     application, so a `--bins` build of the application compiles none.
   - Each platform crate has its own `build.rs`, the same `host_link::emit` call as the application's: `cargo:rustc-link-arg` (the nanosvg object) reaches only

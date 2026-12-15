@@ -2904,8 +2904,10 @@ mod tests {
         // 0xfe55_9a06_f7a0_5802.
         // Media deletion (#1407) adds the item menu's confirmation state and the hero overflow's Delete
         // subject (only the screen half moves): previously 0x8203_7c2e_b468_11a1.
-        assert_eq!(state_fp(), 0xa291_b164_274b_3065, "current V13 producer census");
-        assert_ne!(state_fp(), 0x0fcd_7a55_4f3e_99cb, "the census before the Watch Party panel");
+        // Store Paywall & Distribution (M1.1): adds `AppArg::Extension(u32)` (`ARG_SHAPE`) and
+        // `"Extension{kind:u32}"` (`SCREEN_SHAPES`, only the screen half moves): previously 0xa291_b164_274b_3065.
+        assert_eq!(state_fp(), 0x14cb_b288_c056_fd99, "current V13 producer census");
+        assert_ne!(state_fp(), 0xa291_b164_274b_3065, "the census before AppArg::Extension");
         assert_ne!(state_fp(), 0x8203_7c2e_b468_11a1, "the census before media deletion");
         assert_ne!(state_fp(), 0xfe55_9a06_f7a0_5802, "the census before Live TV Browse and its filter menu");
         assert_ne!(state_fp(), 0x206d_ac83_c50c_4704, "the census before the Live TV Guide's scope, page and window");

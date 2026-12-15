@@ -51,6 +51,11 @@ mod log_udp;
 mod player;
 mod surface;
 
+#[cfg(feature = "hosted-entry")]
+pub use exports::{post, post_cue, run_with_extension, stop};
+#[cfg(feature = "hosted-entry")]
+pub use host_abi::{PlxHostApi, PlxHostCue, PlxHostEvent};
+
 use plx_os::tv::authority::Authority;
 use plx_os::tv::secure::StoreMode;
 use plx_os::tv::{IdentityHooks, Libraries, LegacyWebosMedia, SecureHooks, Services, StorageHooks, SystemHooks};
@@ -85,6 +90,7 @@ static SERVICES: Services = Services {
         device_files: IdentityHooks::NONE.device_files,
         system_locale: identity::system_locale,
         sound_output: IdentityHooks::NONE.sound_output,
+        device_id: IdentityHooks::NONE.device_id,
     },
     secure: SecureHooks {
         seal: SecureHooks::NONE.seal,
