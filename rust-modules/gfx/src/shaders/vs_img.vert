@@ -51,6 +51,9 @@ varying mediump float v_still_ramp;
 // `gfx::VS_IMG_RC` with `fs_tex.frag` and bound only while a rounded clip is live.
 varying highp vec2 v_px;
 #endif
+#ifdef PLX_ROTATED
+uniform vec2 u_rot; // (cos(angle), sin(angle)) for rotated poster-wall cards
+#endif
 void main(){
   v_cuv = u_uvrect.xy + a_pos * u_uvrect.zw;
   v_p = (a_pos - 0.5) * u_trect.zw;
@@ -67,7 +70,12 @@ void main(){
 #ifdef PLX_STILL_GROUND
   v_still_ramp = (v_p.y - u_still_band.y) * u_still_band.x;
 #endif
+#ifdef PLX_ROTATED
+  vec2 center = u_trect.xy + 0.5 * u_trect.zw;
+  vec2 px = center + vec2(v_p.x * u_rot.x - v_p.y * u_rot.y, v_p.x * u_rot.y + v_p.y * u_rot.x);
+#else
   vec2 px = u_trect.xy + a_pos * u_trect.zw;
+#endif
 #ifdef PLX_RCLIP
   v_px = px;
 #endif

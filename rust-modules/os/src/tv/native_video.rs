@@ -109,9 +109,17 @@ pub enum Failure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Idle,
+    /// This build/platform has no repair hook (`Services.identity.repair_native_video` is `None`),
+    /// e.g. Store builds or non-webOS targets. Never transitions and never offers a Repair action.
+    Unavailable,
     Running,
     Repaired,
     Failed(Failure),
+}
+
+/// True when this platform/build registers a native-video repair hook.
+pub fn repair_supported() -> bool {
+    super::services().identity.repair_native_video.is_some()
 }
 
 /// Called only by the PlayerAdapter worker after the owner accepts explicit confirmation. A platform

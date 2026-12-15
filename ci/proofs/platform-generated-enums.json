@@ -45,9 +45,9 @@
     "net/Cargo.toml": "bfdb3a08200642eeeafc9762733718c407529f26dce8a7b90665bc77ac928171",
     "os/Cargo.toml": "5277cc70ba105d97dbea8bdbeac04a3f56674b7cf80419c49bf0d7e0f1874624",
     "owp/Cargo.toml": "2c1354bce16b34f0d006fc04cd4c8eb22ef91f00063b53a1113e32f475ecae33",
-    "platform-desktop/Cargo.toml": "268cff40415f26a73a76a13c9f108791a870c081eef3955e958f17e63ed94248",
-    "platform-tizen/Cargo.toml": "a4f4b138c0cbe59108ebe1346ebe6b719dc1c378f95a4f38a39f4e4528af6682",
-    "platform-webos/Cargo.toml": "deacc588a11976f39ff0e9c9e1a74c3e64db55810fed75579a3647ea89e00f9c",
+    "platform-desktop/Cargo.toml": "5131fdcc08edfae5d543f28dffe3bfb88818c56f71b7b9b1167f7d0c6c2ac83c",
+    "platform-tizen/Cargo.toml": "eef9b68d8467a4a798d627a78cb2da876d79503e56f174d2ce9af8f64593d897",
+    "platform-webos/Cargo.toml": "edba65d532be30b3f44ac4044cae457d73f3fb2b830fb144fb0bc3e52b2ff641",
     "play-feed/Cargo.toml": "a80e0d36bdf010044624fd47a15d7ea07d9a52f30bbc553b77927f773ea93435",
     "play-uri/Cargo.toml": "48528dd164a910a32f5396ab8f5bc4c6c13f6fd5f1136ee080f8424fe663280b",
     "playback-contract/Cargo.toml": "bde335ea645552d4f7481b007b80204ecb5bb592caaca22af58a8361cd050dcf",
@@ -68,6 +68,7 @@
     "languages_rs emits only unit variants; Pseudo cfg_attr only allows dead_code",
     "string slots use Rust Debug escaping; numeric slots are integers",
     "install_identities writes only install_identities.rs, never languages.rs",
+    "PLX_EXTRA_INSTALL_IDENTITIES: install_identities optionally merges extra install identities while still writing only install_identities.rs, never languages.rs",
     "PR1366: PressRead identity/live/active and owned-present sibling/test modules; canonical machine child and doc-only u32 newtype producer unchanged",
     "PR1385: Canon byte-feed loops inlined (impl Canon and canon_tests only, FNV-1a byte stream unchanged); newtype macro and its ten u32 invocations unchanged",
     "UI FIFO on PR1385: AppCommandId(u64), AppCommandOutcome and generic AppCommand<F,R> appended after unchanged doc-only newtype producer and its ten u32 invocations; none certified as generated declarations",
@@ -76,7 +77,7 @@
   ],
   "schema": "plx.readonly.generated-unit-enums.v1",
   "sources": {
-    "build_support/install_identities.rs": "ee38a9be37796abe5a9a98e9ff3562012e4ac7cfb01c32e24755a1518fcaa982",
+    "build_support/install_identities.rs": "48fe7738ff0f58d2d00dec4341b41be5e1898d7c850b27993aa58904c7b5ddc3",
     "machine/src/lib.rs": [
       "105afdbb05fb762e6752cef260b6d928b1d828993350aaa71651f96cee0c3188",
       "c35d39ae620b5607e7035222ab1023799adaf091d6a4f737a847dd70b26c1b36"
@@ -93,7 +94,7 @@
       "ee11bfb26be1bfbfb431f3c399964f8988a1abd8910dc25e5e9867051d4e800c"
     ],
     "os/Cargo.toml": "5277cc70ba105d97dbea8bdbeac04a3f56674b7cf80419c49bf0d7e0f1874624",
-    "os/build.rs": "7e1e3e5ed60ea3433200bb943123aaeb2c892b81bc671ec0d1501ac6e3043af3",
+    "os/build.rs": "4c9f14a07f9a2e931d7e528f9e79da0609dcdeee3e2ca4c6dc3b68c28f8faa87",
     "os/build_support/catalog.rs": "8ffde754083411ca7e4fe644f576e263645c5baa7aca8c2eb3f67502dd0bbb64",
     "os/src/i18n/mod.rs": [
       "40a13d07a43c772b10587e510a69502684abfa1f582ce355b22fd935a8c46f45",

@@ -290,7 +290,7 @@ pub(super) const OS_FIELDS: &[&str] = &["type", "name", "version", "build", "ker
 /// native crash event does not carry it.
 pub(super) const WEBOS_FIELDS: &[&str] = &["type", "name", "release", "build", "codename", "api"];
 /// issue #74: `rtkmem` (`ok`/`missing`/`n/a`, from [`plx_os::tv::native_video::context`]) and `install`
-/// (`devmode`/`homebrew`/`unknown`, from [`plx_base::paths::install_kind`]) ride on every native
+/// (`devmode`/`homebrew`/`store`/`unknown`, from [`plx_base::paths::install_kind`]) ride on every native
 /// crash report beside the existing hardware compatibility class — the same two closed-enum
 /// sandbox facts PostHog's usage envelope carries as super-properties (`telemetry::posthog`'s
 /// `envelope_props`), so a chassis's crash-at-start rate is queryable by sandbox on either side.
@@ -550,7 +550,7 @@ pub fn preview_event() -> Vec<u8> {
                 "codename": "<webOS release codename>", "api": "<webOS API version>"},
             "hardware": {"type": "hardware", "model": "<device model class>",
                 "soc": "<SoC/platform class>", "revision": "<hardware revision class>",
-                "rtkmem": "<ok / missing / n/a>", "install": "<devmode / homebrew / unknown>"}
+                "rtkmem": "<ok / missing / n/a>", "install": "<devmode / homebrew / store / unknown>"}
         },
         "exception": {"values": [{
             "type": "SIGSEGV",
@@ -948,6 +948,21 @@ mod tests {
     /// two ring files as a wrapped ring leaves them. The daemon-shaped array must come out of
     /// `event_from_envelope` + `sanitise_event` as `{values: [...]}` with every stage, its `data`
     /// and its timestamp intact, in order. A foreign-family crumb the daemon also merged must go.
+    #[test]
+    fn shutdown_window_breadcrumb_survives_the_importer() {
+        let crumbs = daemon_merge(
+            vec![
+                ring_crumb("2026-10-01T10:00:00.100000Z", "window", "background_done", serde_json::json!({"playing": false})),
+                ring_crumb("2026-10-01T10:00:05.000000Z", "window", "shutdown", serde_json::json!({})),
+            ],
+            vec![],
+            super::super::window::LIMIT,
+        );
+        let imported = imported_crumbs(&daemon_envelope(crumbs));
+        let stages: Vec<_> = imported.iter().map(|v| v["message"].as_str().unwrap()).collect();
+        assert_eq!(stages, ["background_done", "shutdown"]);
+    }
+
     #[test]
     fn daemon_merged_window_breadcrumbs_survive_the_importer_for_a_boot_crash() {
         let ring1 = vec![

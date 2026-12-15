@@ -42,7 +42,7 @@ mod pacer;
 
 use plxnative_modules::host::{
     self, sdl_init, sdl_open, Exit, FrameProbe, FrameSeam, GlProfile, InitHooks, InitSteps, MediaBoot, OpenAsk, Placement,
-    Platform, SdlFlavor, Shell, Surface, WindowPlan,
+    Platform, SdlFlavor, SdlQuit, Shell, Surface, WindowPlan,
 };
 use plx_os::devcaps::dv::{self, DvCapability, DvProbe, ProbeSource};
 use plx_os::devcaps::edid::{self, EdidDts, EdidDtsProbe};
@@ -74,6 +74,7 @@ static SERVICES: Services = Services {
         device_files: IdentityHooks::NONE.device_files,
         system_locale: IdentityHooks::NONE.system_locale,
         sound_output: IdentityHooks::NONE.sound_output,
+        device_id,
     },
     secure: SecureHooks::NONE,
     system: SystemHooks { go_home, poll_home: SystemHooks::NONE.poll_home, deliver_toast },
@@ -92,6 +93,17 @@ static SERVICES: Services = Services {
         uri_media: LegacyWebosMedia::NONE.uri_media,
     },
 };
+
+fn device_id_from_env(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+}
+
+fn device_id() -> Option<String> {
+    device_id_from_env(std::env::var("PLX_SIM_DEVICE_ID").ok().as_deref())
+}
 
 /// The boot capability probe: a host has no configd to ask, so it answers `unknown`, from the host,
 /// unless a dev trigger forces the answer. Synchronous, with no worker: the answer needs no bus,
@@ -138,6 +150,7 @@ const SDL: InitHooks = InitHooks {
     steps: InitSteps { before: InitSteps::NONE.before, after: InitSteps::NONE.after, after_context: bind_core_profile_vao },
     flavor: SdlFlavor::Stock,
     gl: GlProfile::Core41,
+    quit: SdlQuit::App,
 };
 
 /// The window a desktop asks for: centred at whatever fits the display, sized for its pixel density once a
@@ -278,6 +291,15 @@ static PLATFORM: Platform = Platform::new(
 /// harnesses expect (`tests/replay_fixtures.py`).
 pub fn run(pms_host: &CStr, pms_port: u16) -> c_int {
     host::run(&PLATFORM, pms_host, pms_port).code
+}
+
+/// Boot the desktop application with an external [`host::ProductExtension`].
+pub fn run_with_extension(
+    pms_host: &CStr,
+    pms_port: u16,
+    ext: Box<dyn host::ProductExtension>,
+) -> c_int {
+    host::run_with_extension(&PLATFORM, pms_host, pms_port, ext).code
 }
 
 /// Reset the simulator's event log safely through [`plx_base::eventlog::open_log_append`],
@@ -458,5 +480,21 @@ mod tests {
         assert!(!adapter.composed_backends().uri);
         #[cfg(feature = "play-feed")]
         assert!(adapter.composed_backends().feed, "the Feed is the desktop's driver");
+    }
+
+    #[test]
+    fn desktop_device_id_parses_env_and_handles_none() {
+        assert_eq!(device_id_from_env(None), None);
+        assert_eq!(device_id_from_env(Some("")), None);
+        assert_eq!(device_id_from_env(Some("   ")), None);
+        assert_eq!(
+            device_id_from_env(Some("  sim-tv-01  ")),
+            Some("sim-tv-01".to_string())
+        );
+    }
+
+    #[test]
+    fn the_desktop_platform_owns_its_sdl_quit() {
+        assert_eq!(super::SDL.quit, host::SdlQuit::App);
     }
 }

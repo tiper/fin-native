@@ -8,10 +8,14 @@ submission.
 Checklist version 5.0 (updated 2022-09-27), 53 items. Status taken **2026-08-24** against the
 integrated release candidate documented by this commit.
 
-**Submission is not available.** LG Seller Lounge stated in writing on 2026-10-20 that its
+**Historical webOS 4–25 submission status (pre-Re:New).** For the legacy webOS 4–25 Developer Mode
+and Homebrew track (`com.beb.plxnative`), LG Seller Lounge stated in writing on 2026-10-20 that its
 registration and Functional QA accept Web Type applications only and that Native Type applications
-are not eligible for submission or review (`docs/distribution.md` §2). This file is kept as a
-measured quality record against LG's checklist, not as a path to the Store.
+are not eligible for submission or review (`docs/distribution.md` §2). For the active webOS 26+
+Re:New Official Store track (`STORE=1`, `tv.plyn.webos`), `#24 / #25` Store licensing/privacy
+compliance is implemented in code (§6 below) while external Seller Lounge validator and `3rd Party
+Billing` approvals remain tracked in `docs/store-launch-checkpoints.md`. This file remains a
+measured quality record against LG's checklist, never claiming unrun external Store gates as Pass.
 
 ## 1. Integrated-plan completion is not LG submission readiness
 
@@ -35,11 +39,11 @@ was type-checked and cross-built, not silently treated as the same artefact.
 
 ### #53 — factory reset, then execute the app: EXTERNAL EVIDENCE UNAVAILABLE
 
-Native Store submission is not available (§ above), and in any case this item cannot be answered with a Developer Mode or
-Homebrew sideload: a factory reset removes that installation route. It needs an actual
-Store-distributed build, followed by factory reset, install/restore through the supported
-distribution channel, and launch. That distribution evidence is not available yet, so this row is
-Open rather than N/A.
+For `com.beb.plxnative`, native Store submission is not available on webOS 4–25 (§ above), and in any case this item cannot be answered with a Developer Mode or
+Homebrew sideload: a factory reset removes that installation route. For `STORE=1` (`tv.plyn.webos`),
+it still needs an actual Store-distributed build, followed by factory reset, install/restore through
+the LG Content Store channel, and launch (`docs/store-launch-checkpoints.md`). That on-device
+distribution evidence is not available yet, so this row remains Open rather than N/A.
 
 ### Root BACK on the entry page: all four roots covered as of 2026-09-07, device evidence not taken for the fourth
 
@@ -155,8 +159,15 @@ text, consent scrolling and the contribution QR. See `docs/localization.md` for 
 transport HUD rather than a focusable Play/Pause/Stop/FF/RW row. The compliance description belongs
 in `docs/ux-scenario.md`, which is what the checklist tells QA to consult for movement details.
 
-Genuinely N/A: #4 advertisement · #11 BACK UI button · #12 EXIT UI button · #18 terms · #19 sign-up
-(account creation happens on plex.tv) · #23 adult authentication · #24 / #25 payment · #32 colour
+**#24 / #25 — Official Store payment, trial consent, and open-source compliance (`STORE=1`, `tv.plyn.webos`).**
+For free Developer Mode and Homebrew Channel builds (`com.beb.plxnative`), #24 / #25 remain **N/A** (zero paywall, trial, or billing code ships in those builds). For Official Store builds (`STORE=1`, `tv.plyn.webos`), the client, storage, and backend implementation is in place and host/unit tested:
+- **Consent & privacy:** `LGUDID` is never read at launch or while browsing; only explicit acceptance of the first-play trial notice triggers `deviceid/getIDs` and hashes `tv_tag = SHA-256("plyn-tv-v1:" || LGUDID)` locally (Decline leaves `deviceid/getIDs` uncalled and permits free browsing or QR/code unlock via `device_pubkey` alone).
+- **Trial, paywall & unlock:** 14-day media-server-agnostic trial (`tv_hash` HMAC-SHA256 on `pay.plyn.tv`), all 10 playback launch doors and detail ambient previews gated on expiry, QR + pairing code flow via `plyn.tv/go` (Stripe Checkout behind swappable `BillingProvider`, plus Resend OTP / `PLYN-XXXX-XXXX` restore), `TV Unlocked -> Start Watching` unwinding `NavStack` before playback drain, and Settings -> Subscription (`Deactivate this TV`) + Settings -> Privacy & data (`Delete all local data`) synchronously signing `POST /v1/device/deactivate` before local DB8/keymanager/file wipe.
+- **Open-source compliance:** Store Paywall carries LG-QA-safe open-source wording (no `"sideload"` / `"LG Dev Mode"` references) and `.github/workflows/store-package.yml` builds the deterministic GPL-3.0-or-later archive `plyn-store-v<ver>-source.tar.gz` via `ci/prepare-source-release.py --include-store`.
+- **External validation still pending (never claimed cleared by code):** LG Seller Lounge acceptance of the `STORE=1` `requiredACG` native `.ipk` (including `11.2.0` `requiredACG`-only vs `requiredACG` + `requiredPermissions` verification), `3rd Party Billing` / Stripe-via-QR vs Paymentwall approval, and live `pay.plyn.tv` / Stripe / Seller Lounge submission checkpoints are tracked separately in `docs/store-launch-checkpoints.md`.
+
+Genuinely N/A (for `com.beb.plxnative`; #24 / #25 covered above for `STORE=1`): #4 advertisement · #11 BACK UI button · #12 EXIT UI button · #18 terms · #19 sign-up
+(account creation happens on plex.tv) · #23 adult authentication · #24 / #25 payment (`com.beb.plxnative` only) · #32 colour
 keys (unused) · #35 MMRC-only restriction · #42 in-app UI sound control (there is no UI audio) · #44
 full/original screen toggle · #47 live/real-time TV streaming · #48 subtitle appearance settings ·
 #52 DRM.

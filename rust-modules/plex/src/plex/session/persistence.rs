@@ -1053,6 +1053,9 @@ fn helper_commit_with(
                 Response::Missing => "missing",
                 Response::Error { .. } => "error",
                 Response::KeymanagerError { .. } => "keymanager_error",
+                Response::DeviceBlob { .. } => "device_blob",
+                Response::DeviceBlobSaved {} => "device_blob_saved",
+                Response::DeviceBlobCleared {} => "device_blob_cleared",
             };
             plx_base::eventlog::log(&format!(
                 "session: storage helper returned incomplete response shape={shape}"

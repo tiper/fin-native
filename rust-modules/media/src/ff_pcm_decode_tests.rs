@@ -10,8 +10,9 @@
 //! `av_read_frame` into `PcmDecoder`. Lossless means the expected output is the source itself, so
 //! nothing here trusts the decoder to grade itself.
 //!
-//! `#[ignore]`d in the plain suite (it needs the host FFmpeg and brew's `ffmpeg`); run by
-//! `make check-ffmpeg`. Skips, loudly, when the `ffmpeg` tool is absent, except under `CI`.
+//! `#[ignore]`d in the plain suite (it needs the host build of the bundled FFmpeg and a system
+//! `ffmpeg` CLI on `PATH`); run by `make check-ffmpeg`. Skips, loudly, when the `ffmpeg` tool is
+//! absent, except under `CI`.
 
 use super::image_subtitle_tests::bind_host_ffmpeg;
 use super::*;

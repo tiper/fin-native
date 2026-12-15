@@ -1,0 +1,99 @@
+name: Store package (tv.plyn.webos)
+
+on:
+  push:
+    tags: ['store-v*']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Ref to check out and build (defaults to the workflow ref).'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  store-package:
+    name: Build + verify Store package
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Initialize private store submodule
+        env:
+          STORE_SUBMODULE_TOKEN: ${{ secrets.STORE_SUBMODULE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$STORE_SUBMODULE_TOKEN" ]; then
+            echo "::error::STORE_SUBMODULE_TOKEN is not set — cannot check out store/ submodule."
+            exit 1
+          fi
+          git -c url."https://x-access-token:${STORE_SUBMODULE_TOKEN}@github.com/".insteadOf="git@github.com:" \
+            submodule update --init --depth 1 store
+
+      - uses: ./.github/actions/rust-toolchain
+
+      - uses: ./.github/actions/deps-cache
+
+      - id: ndk
+        uses: ./.github/actions/webos-ndk
+
+      - name: Install build dependencies
+        timeout-minutes: 15
+        uses: ./.github/actions/apt-install
+        with:
+          packages: cmake pkg-config
+
+      - name: Build and verify Store IPK
+        env:
+          WEBOS_SDK: ${{ steps.ndk.outputs.sdk-dir }}
+          STORE: "1"
+          RELEASE: "1"
+          PLAYBACK_BACKENDS: feed
+          REQUIRE_PACKAGE: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" STORE=1 RELEASE=1 PLAYBACK_BACKENDS=feed ipk
+          STORE=1 RELEASE=1 python3 ci/check-package.py
+          version=$(python3 -c 'import json; print(json.load(open("pkg/appinfo.json"))["version"])')
+          ipk_name="tv.plyn.webos_${version}_arm.ipk"
+          test -s "pkg/${ipk_name}" || { echo "::error::missing pkg/${ipk_name}"; exit 1; }
+          ( cd pkg && sha256sum "$ipk_name" > ipk.sha256 )
+          echo "STORE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "STORE_IPK=pkg/${ipk_name}" >> "$GITHUB_ENV"
+
+      - name: Prepare GPLv3 Store source archive
+        env:
+          WEBOS_SDK: ${{ steps.ndk.outputs.sdk-dir }}
+          GPL_SCAN_STORE_SUBMODULE_TOKEN: ${{ secrets.STORE_SUBMODULE_TOKEN }}
+          GPL_SCAN_SENTRY_DSN: ${{ vars.PLX_SENTRY_DSN }}
+          GPL_SCAN_POSTHOG_KEY: ${{ vars.PLX_POSTHOG_KEY }}
+        run: |
+          set -euo pipefail
+          private_values="$RUNNER_TEMP/gpl-private-values.json"
+          python3 -c 'import json,os,sys; p=sys.argv[1]; open(p,"w").write(json.dumps([v for k,v in os.environ.items() if k.startswith("GPL_SCAN_") and v])); os.chmod(p,0o600)' "$private_values"
+          cargo +"$RUST_TOOLCHAIN" fetch --locked --manifest-path rust-modules/Cargo.toml
+          cargo +"$RUST_TOOLCHAIN" fetch --locked --manifest-path store/Cargo.toml
+          rustup component add rust-src --toolchain "$RUST_TOOLCHAIN"
+          source="pkg/plyn-store-v${STORE_VERSION}-source.tar.gz"
+          python3 ci/prepare-source-release.py --include-store \
+            --inputs "$RUNNER_TEMP/gpl-source-inputs" \
+            --output "$source" \
+            --rust-toolchain "$RUST_TOOLCHAIN" \
+            --binary "$STORE_IPK" \
+            --private-values "$private_values"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-package
+          path: |
+            pkg/tv.plyn.webos_*_arm.ipk
+            pkg/ipk.sha256
+            pkg/plyn-store-v*-source.tar.gz*
+          if-no-files-found: error

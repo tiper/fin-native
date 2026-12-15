@@ -14,12 +14,19 @@
 //! excluded from `automated_boot`, so its presence never changes the boot flow.
 
 use libc::c_void;
+#[cfg(any(feature = "devtriggers", test))]
 use std::fs::{File, OpenOptions};
+#[cfg(any(feature = "devtriggers", test))]
 use std::io::{self, ErrorKind};
+#[cfg(any(feature = "devtriggers", test))]
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
-use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
+#[cfg(any(feature = "devtriggers", test))]
+use std::os::unix::io::{AsRawFd, FromRawFd, IntoRawFd};
+use std::os::unix::io::RawFd;
+#[cfg(any(feature = "devtriggers", test))]
 use std::path::Path;
 
+#[cfg(any(feature = "devtriggers", test))]
 const FIFO_NAME: &std::ffi::CStr = c"plxnative-remote";
 
 pub struct Remote {
@@ -77,23 +84,28 @@ impl Remote {
     /// silently when the feature is off (the expected case in a release build), with a
     /// logged errno when the FIFO itself could not be opened.
     pub fn open() -> Option<Remote> {
-        if !plx_base::devtrig::ENABLED {
-            return None;
+        #[cfg(not(feature = "devtriggers"))]
+        {
+            None
         }
-        let root = plx_base::paths::runtime_dir();
-        match Self::open_in(root) {
-            Ok(remote) => Some(remote),
-            Err(err) => {
-                plx_base::eventlog::log(&format!(
-                    "remote: open {}/{} failed ({err}) — no remote control this run",
-                    root.display(),
-                    FIFO_NAME.to_string_lossy()
-                ));
-                None
+        #[cfg(feature = "devtriggers")]
+        {
+            let root = plx_base::paths::runtime_dir();
+            match Self::open_in(root) {
+                Ok(remote) => Some(remote),
+                Err(err) => {
+                    plx_base::eventlog::log(&format!(
+                        "remote: open {}/{} failed ({err}) — no remote control this run",
+                        root.display(),
+                        FIFO_NAME.to_string_lossy()
+                    ));
+                    None
+                }
             }
         }
     }
 
+    #[cfg(any(feature = "devtriggers", test))]
     fn open_in(root: &Path) -> io::Result<Self> {
         let uid = unsafe { libc::geteuid() };
         let root = root.components().as_path();

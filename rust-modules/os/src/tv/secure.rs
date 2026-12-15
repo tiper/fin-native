@@ -1,4 +1,5 @@
-//! Device-backed protection for the persisted Plex session, as the storage layer sees it: seal a
+//! Device-backed key-name-parameterized protection for persisted secrets (Plex sessions and Store
+//! entitlements), as the storage layer sees it: seal a
 //! secret, open it again, drop its key. The platform's key manager is behind the port; the
 //! envelope types live here so the on-disk shape does not depend on which platform sealed it.
 //! Beside them, [`StoreMode`] says whether this platform keeps a credential across launches at
@@ -50,6 +51,9 @@ pub struct Sealed {
     pub data: String,
 }
 
+/// Default key name used by [`seal`], [`open`], and [`remove`] for the Plex session.
+pub const SESSION_KEY_NAME: &str = "plxnative.session.v1";
+
 /// A host test's replacement for the platform key manager, installed per thread.
 #[cfg(any(test, feature = "test-support"))]
 pub struct TestStore {
@@ -65,19 +69,31 @@ std::thread_local! {
 }
 
 pub fn seal(plain: &[u8]) -> Option<Sealed> {
+    seal_for(SESSION_KEY_NAME, plain)
+}
+
+pub fn seal_for(key_name: &str, plain: &[u8]) -> Option<Sealed> {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(store) = STORE_FOR_TEST.with(|cell| cell.get()) {
-        return (store.seal)(plain);
+    if key_name == SESSION_KEY_NAME {
+        if let Some(store) = STORE_FOR_TEST.with(|cell| cell.get()) {
+            return (store.seal)(plain);
+        }
     }
-    (super::services().secure.seal)(plain)
+    (super::services().secure.seal)(key_name, plain)
 }
 
 pub fn open(sealed: &Sealed) -> Option<Vec<u8>> {
+    open_for(SESSION_KEY_NAME, sealed)
+}
+
+pub fn open_for(key_name: &str, sealed: &Sealed) -> Option<Vec<u8>> {
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(store) = STORE_FOR_TEST.with(|cell| cell.get()) {
-        return (store.open)(sealed);
+    if key_name == SESSION_KEY_NAME {
+        if let Some(store) = STORE_FOR_TEST.with(|cell| cell.get()) {
+            return (store.open)(sealed);
+        }
     }
-    (super::services().secure.open)(sealed)
+    (super::services().secure.open)(key_name, sealed)
 }
 
 pub fn remove(backend: &Backend, key: &str) {
@@ -85,7 +101,17 @@ pub fn remove(backend: &Backend, key: &str) {
     if let Some(store) = STORE_FOR_TEST.with(|cell| cell.get()) {
         return (store.remove)(backend, key);
     }
-    (super::services().secure.remove)(backend, key)
+    remove_for(backend, key)
+}
+
+pub fn remove_for(backend: &Backend, key_name: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    if key_name == SESSION_KEY_NAME {
+        if let Some(store) = STORE_FOR_TEST.with(|cell| cell.get()) {
+            return (store.remove)(backend, key_name);
+        }
+    }
+    (super::services().secure.remove)(backend, key_name)
 }
 
 /// Whether this platform keeps the signed-in session across launches.
@@ -235,7 +261,10 @@ mod tests {
         for backend in [Backend::KEYMANAGER3, Backend::PALM_KEYMANAGER, Backend::new("host_file")] {
             let sealed = Sealed { backend, key: "k".into(), iv: "i".into(), data: "d".into() };
             assert!(open(&sealed).is_none(), "{sealed:?}");
+            assert!(open_for("plyn.store.v1", &sealed).is_none(), "{sealed:?}");
         }
+        assert!(seal_for("plyn.store.v1", b"secret").is_none());
+        remove_for(&Backend::KEYMANAGER3, "plyn.store.v1");
     }
 
     #[test]

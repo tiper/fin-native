@@ -9,7 +9,7 @@
 //! [`Window::raw`] and the order of calls on one thread, and nothing here ever names the Wayland or
 //! `SDL_SysWMinfo` calls (the television's SDL writes a larger info struct than the headers declare;
 //! `system.rs` has the buffer that survives that, and a pin in `lib.rs` keeps this crate off it).
-use crate::init::InitHooks;
+use crate::init::{InitHooks, SdlQuit};
 use crate::sys;
 #[cfg(feature = "sim")]
 use crate::sys::{SDL_GetDisplayUsableBounds, SDL_SetWindowPosition, SDL_SetWindowSize};
@@ -96,13 +96,14 @@ pub struct OpenFailed;
 #[derive(Debug)]
 pub struct Window {
     win: *mut c_void,
+    quit: SdlQuit,
 }
 
 impl Window {
     /// A window that does not exist: the test rig's and the host shells'. Its swap is
     /// `SDL_GL_SwapWindow(NULL)`, which SDL answers with an error and nothing else, exactly as the
     /// rig's null handle always has.
-    pub const DETACHED: Window = Window { win: std::ptr::null_mut() };
+    pub const DETACHED: Window = Window { win: std::ptr::null_mut(), quit: SdlQuit::App };
 
     /// Ask SDL for the window and its GL context, correct it for the display's density where the
     /// platform has one to correct, and probe the drawable it actually gave.
@@ -178,7 +179,7 @@ impl Window {
             unsafe { fit_window_to_density(win, desktop_ask) };
         }
         plx_base::surface::probe(win, note);
-        Ok(Window { win })
+        Ok(Window { win, quit: hooks.quit })
     }
 
     /// The raw `SDL_Window*`: the handle the application's `Shell` hands to the television's
@@ -199,6 +200,24 @@ impl Window {
     pub fn swap(&self) {
         unsafe { sys::SDL_GL_SwapWindow(self.win) };
     }
+
+    /// End SDL windowing according to the platform's [`SdlQuit`] contract: [`SdlQuit::App`] calls
+    /// `SDL_Quit()`, whereas [`SdlQuit::FirmwareOnClose`] leaves `SDL_Quit` to the platform's
+    /// close handler so the main thread never races it.
+    ///
+    /// # Safety
+    /// Main thread, after SDL's last use; nothing may call into SDL afterwards.
+    pub unsafe fn quit(&self) {
+        if should_quit_sdl(self.quit) {
+            crate::init::quit();
+        } else {
+            log("shutdown: SDL_Quit left to the platform's close handler; the process end releases the window");
+        }
+    }
+}
+
+fn should_quit_sdl(quit: SdlQuit) -> bool {
+    matches!(quit, SdlQuit::App)
 }
 
 
@@ -551,5 +570,11 @@ mod open_order_tests {
     fn window_has_no_destructor() {
         assert!(!source().contains(concat!("impl Dr", "op for Window")), "a Window must never free itself");
         assert!(!source().contains(concat!("fn dr", "op(&mut self)")), "no destructor of any shape");
+    }
+
+    #[test]
+    fn sdl_quit_runs_only_when_the_app_owns_it() {
+        assert!(super::should_quit_sdl(super::SdlQuit::App));
+        assert!(!super::should_quit_sdl(super::SdlQuit::FirmwareOnClose));
     }
 }

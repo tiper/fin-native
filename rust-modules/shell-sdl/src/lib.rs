@@ -39,7 +39,7 @@ pub mod text;
 pub mod testing;
 pub mod window;
 
-pub use init::{set_hint, GlProfile, InitFailed, InitHooks, InitSteps, SdlFlavor};
+pub use init::{set_hint, GlProfile, InitFailed, InitHooks, InitSteps, SdlFlavor, SdlQuit};
 pub use window::{OpenAsk, OpenFailed, Placement, Window};
 
 #[cfg(test)]

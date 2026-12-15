@@ -93,9 +93,9 @@ pub fn product_binding(display_mode: i32, firmware_major: u32, strata: &[u32]) -
 /// The firmware majors on which the product backend selects the exported window
 /// ([`product_binding`]): the only way production ever composes [`Binding::Exported`]. An entry is
 /// a webOS firmware major as `device::info().major` reports it (5 for 5.x, 11 for 11.x). The table
-/// admits majors 5 and 10 on tester evidence, and majors 6, 7, 8 and 9 as bracketed by them with no
-/// tester run, and no other, so every other webOS 5+ major (11 included) plays Standard until it
-/// earns an entry (a webOS 4.x set takes the ACB plane, which this table does not touch).
+/// admits majors 5, 10 and 11 on tester evidence, and majors 6, 7, 8 and 9 as bracketed by 5 and
+/// 10 with no tester run, and no other, so every other webOS 5+ major (12 and up) plays Standard
+/// until it earns an entry (a webOS 4.x set takes the ACB plane, which this table does not touch).
 ///
 /// A major is admitted only with all three parts of the evidence in `docs/uri-mode.md`'s Results
 /// table, each recorded there with the tester log's decisive lines (one exception follows the
@@ -174,6 +174,23 @@ pub const EXPORTED_STRATA: &[u32] = &[
     // recorded numbers (pause at 2410, first position after resume 2729) pause=froze on
     // pause_basis=paused_event_and_resume. Amendment (2) is not used.
     10,
+    // webOS 26 (firmware 11.2.0-3512, LG C6 OLED65C6x; earlier 11.1.0-3701 probe, LG G4):
+    // `docs/uri-mode.md` Results row "webOS 26 (firmware major 11)", #1064. (a) the 11.2.0 image
+    // (`HE_DTV_W22O_AFABATPU`, firmware 43.00.74, release 11.2.0-74, `libplayerAPIs.so.1.0.0` sha256
+    // 9a19e255) reads `option.windowId` at load in `StarfishMediaAPIs::parseLoadMessage` (`0x4d1a6`,
+    // stored at `MediaApiPrivate+0x9c`, passed to the AVProxy builder at `+0x60` vtable `+0x78`,
+    // `createAVProxy` at `0x3dac8`); `W23O` 11.2.0 (`HE_DTV_W23O_AFABATAA`, release 11.2.0-3711,
+    // sha256 39b6229b) carries the same stack; (b) nhsqr's C6 product run of 2026-12-07 on a debug
+    // build of main at 14970bad8 (1080p H.264 MKV, one AAC 2.0 track, no subtitles) logged
+    // `evidence=override` and `uri: exported window placed src=1920x1080 rv=1` and showed a
+    // full-screen 16:9 picture with sound, pause, resume, seek and seek-bar time working, supported
+    // by nhsqr's drive probe Run 1 on debug build `0.11.0-dev3e3e16809de` (`fw=11.2.0
+    // build=11.2.0-3512`: `load=ok playing=yes currentTime_advanced=yes window=exported`); (c) Run 1
+    // printed `pause=froze` (`pause_basis=paused_event_and_resume`, `paused_event=yes`),
+    // `resume=sent` with `resume_from=2585` (after `drive pause pos=2468`), `seek=hit`
+    // (`seek_delta=-1235`, `seekdone=yes`) and `audio_at_load=0`, and the product run's pause,
+    // resume, seek and sound answered, so neither amendment (1) nor amendment (2) is used.
+    11,
 ];
 
 /// The canvas the exported window is placed over: the destination of EVERY placement, the whole

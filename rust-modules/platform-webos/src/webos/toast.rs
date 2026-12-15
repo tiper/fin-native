@@ -75,6 +75,16 @@ pub fn deliver(message: &str, identity: Identity) -> Sent {
         #[cfg(any(feature = "devtriggers", test))]
         Identity::Anonymous => registration.call(CREATE_TOAST, &payload, BUDGET),
         Identity::AsApp => registration.call_as_app(CREATE_TOAST, &payload, plx_base::paths::app_id(), BUDGET),
+        #[cfg(not(any(feature = "devtriggers", test)))]
+        #[allow(unreachable_patterns)]
+        _ => {
+            return Sent {
+                reply: None,
+                outcome: Outcome::Refused {
+                    error_text: "Anonymous toast probe requires devtriggers".into(),
+                },
+            };
+        }
     };
     match called {
         Ok(reply) => {

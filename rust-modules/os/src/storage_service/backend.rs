@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 
 static LAST_ERROR_STAGE: std::sync::Mutex<&'static str> = std::sync::Mutex::new("none");
 
+/// Fixed DB8 `_id` (8 bytes, `<= 15`) inside the service's single owned private kind for the
+/// independent sealed Store blob. Never touched by Plex `ClearTenure` or `CanonicalState`.
+pub const DEVICE_BLOB_ID: &str = "plyn.ent";
+
 /// Keep the lower-level bus/DB8 stage and numeric code when an outer operation fails too.
 fn ensure_failure(stage: failure::Stage) {
     if failure::last().is_none() { failure::remember(stage, None); }
@@ -344,8 +348,121 @@ impl<R: Rpc> Backend<R> {
                 digest,
                 mutation,
             } => self.commit(expected, operation_id, digest, mutation),
+            Request::LoadDeviceBlob {} => self.load_device_blob(),
+            Request::SaveDeviceBlob { payload } => self.save_device_blob(payload),
+            Request::ClearDeviceBlob {} => self.clear_device_blob(),
             Request::Hello { .. } => Err(ErrorCode::Protocol),
         }
+    }
+
+    fn load_device_blob(&mut self) -> Result<Response, ErrorCode> {
+        let payload = self.get_device_blob()?.map(|(_, payload)| payload);
+        Ok(Response::DeviceBlob { payload })
+    }
+
+    fn get_device_blob(&mut self) -> Result<Option<(u64, String)>, ErrorCode> {
+        let reply = self.rpc.call(
+            "luna://com.palm.db/get",
+            &json!({"ids": [DEVICE_BLOB_ID]}),
+        )?;
+        if reply["returnValue"] != true {
+            return Err(db8_failure(&reply));
+        }
+        let objects = reply["results"].as_array().ok_or(ErrorCode::Corrupt)?;
+        if objects.is_empty() {
+            return Ok(None);
+        }
+        if objects.len() != 1 {
+            return Err(ErrorCode::Corrupt);
+        }
+        let fields = objects[0].as_object().ok_or(ErrorCode::Corrupt)?;
+        if fields.get("_id") != Some(&json!(DEVICE_BLOB_ID))
+            || fields.get("_kind") != Some(&json!(format!("{}:1", self.service)))
+            || fields.contains_key("_del")
+        {
+            return Err(ErrorCode::Corrupt);
+        }
+        let rev = fields
+            .get("_rev")
+            .and_then(Value::as_u64)
+            .ok_or(ErrorCode::Corrupt)?;
+        if !fields
+            .keys()
+            .all(|k| matches!(k.as_str(), "_id" | "_kind" | "_rev" | "payload"))
+        {
+            return Err(ErrorCode::Corrupt);
+        }
+        let payload = fields
+            .get("payload")
+            .and_then(Value::as_str)
+            .ok_or(ErrorCode::Corrupt)?;
+        if payload.len() > DEVICE_BLOB_BYTES {
+            return Err(ErrorCode::Corrupt);
+        }
+        Ok(Some((rev, payload.to_owned())))
+    }
+
+    fn get_device_blob_rev(&mut self) -> Result<Option<u64>, ErrorCode> {
+        let reply = self.rpc.call(
+            "luna://com.palm.db/get",
+            &json!({"ids": [DEVICE_BLOB_ID]}),
+        )?;
+        if reply["returnValue"] != true {
+            return Err(db8_failure(&reply));
+        }
+        let objects = reply["results"].as_array().ok_or(ErrorCode::Corrupt)?;
+        if objects.is_empty() {
+            return Ok(None);
+        }
+        if objects.len() != 1 {
+            return Err(ErrorCode::Corrupt);
+        }
+        let fields = objects[0].as_object().ok_or(ErrorCode::Corrupt)?;
+        if fields.get("_id") != Some(&json!(DEVICE_BLOB_ID))
+            || fields.get("_kind") != Some(&json!(format!("{}:1", self.service)))
+        {
+            return Err(ErrorCode::Corrupt);
+        }
+        fields
+            .get("_rev")
+            .and_then(Value::as_u64)
+            .map(Some)
+            .ok_or(ErrorCode::Corrupt)
+    }
+
+    fn save_device_blob(&mut self, payload: String) -> Result<Response, ErrorCode> {
+        if payload.len() > DEVICE_BLOB_BYTES {
+            return Err(stage_error("device_blob_size", ErrorCode::Invalid));
+        }
+        let existing_rev = self.get_device_blob_rev()?;
+        let mut object = json!({
+            "_id": DEVICE_BLOB_ID,
+            "_kind": format!("{}:1", self.service),
+            "payload": payload,
+        });
+        if let Some(rev) = existing_rev {
+            object["_rev"] = json!(rev);
+        }
+        let put = self
+            .rpc
+            .call("luna://com.palm.db/put", &json!({"objects": [object]}));
+        record_put_failure(&put);
+        let reply = put?;
+        if reply["returnValue"] != true {
+            return Err(db8_failure(&reply));
+        }
+        Ok(Response::DeviceBlobSaved {})
+    }
+
+    fn clear_device_blob(&mut self) -> Result<Response, ErrorCode> {
+        let reply = self.rpc.call(
+            "luna://com.palm.db/del",
+            &json!({"ids": [DEVICE_BLOB_ID], "purge": true}),
+        )?;
+        if reply["returnValue"] != true {
+            return Err(db8_failure(&reply));
+        }
+        Ok(Response::DeviceBlobCleared {})
     }
     fn commit(
         &mut self,
@@ -3531,5 +3648,232 @@ mod tests {
             }
         ));
         assert!(unchanged.rpc.removed.is_empty());
+    }
+
+    struct DualObjectDb8 {
+        kind: String,
+        rev: u64,
+        objects: std::collections::BTreeMap<String, Value>,
+        calls: Vec<(String, Value)>,
+    }
+
+    impl DualObjectDb8 {
+        fn new(service: &str) -> Self {
+            Self {
+                kind: format!("{service}:1"),
+                rev: 1,
+                objects: std::collections::BTreeMap::new(),
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl Rpc for DualObjectDb8 {
+        fn call(&mut self, uri: &str, payload: &Value) -> Result<Value, ErrorCode> {
+            self.calls.push((uri.into(), payload.clone()));
+            match uri {
+                "luna://com.palm.db/putKind" => {
+                    assert_eq!(payload["id"], self.kind);
+                    assert_eq!(payload["private"], true);
+                    Ok(json!({"returnValue": true}))
+                }
+                "luna://com.palm.db/get" => {
+                    let ids = payload["ids"].as_array().unwrap();
+                    let mut results = Vec::new();
+                    for id in ids {
+                        if let Some(obj) = self.objects.get(id.as_str().unwrap()) {
+                            results.push(obj.clone());
+                        }
+                    }
+                    Ok(json!({"returnValue": true, "results": results}))
+                }
+                "luna://com.palm.db/put" => {
+                    let mut obj = payload["objects"][0].clone();
+                    let id = obj["_id"].as_str().unwrap().to_owned();
+                    assert_eq!(obj["_kind"], self.kind);
+                    if let Some(existing) = self.objects.get(&id) {
+                        if obj.get("_rev") != existing.get("_rev") {
+                            return Ok(json!({"returnValue": false, "errorCode": -3961}));
+                        }
+                    } else if obj.get("_rev").is_some() {
+                        return Ok(json!({"returnValue": false, "errorCode": -3961}));
+                    }
+                    self.rev += 1;
+                    obj["_rev"] = json!(self.rev);
+                    self.objects.insert(id, obj);
+                    Ok(json!({"returnValue": true}))
+                }
+                "luna://com.palm.db/del" => {
+                    for id in payload["ids"].as_array().unwrap() {
+                        self.objects.remove(id.as_str().unwrap());
+                    }
+                    Ok(json!({"returnValue": true, "results": []}))
+                }
+                _ => Err(ErrorCode::Unavailable),
+            }
+        }
+    }
+
+    #[test]
+    fn clear_tenure_never_touches_plyn_ent_and_clear_device_blob_never_touches_plex_session() {
+        assert!((1..=15).contains(&DEVICE_BLOB_ID.len()));
+        let service = "tv.plyn.webos.storage";
+        let mut b = Backend::new(
+            DualObjectDb8::new(service),
+            Flavor::Stable,
+            service.into(),
+        );
+        b.setup().unwrap();
+
+        // Write a Plex session into the flavor's DB8 object (`plxstate.stable` / `plyn.store`).
+        let mut auth_req = Request::Commit {
+            expected: Expectation::Missing {},
+            operation_id: "01".repeat(16),
+            digest: String::new(),
+            mutation: WireMutation::ReplaceAuth {
+                public: json!({"preferences":{"language":"en"},"client_id":"cid-1","profile":null,"pins":null,"recents":null,"consent":null,"scopes":null,"ids":null,"account_extensions":null}),
+                payload: SecretString("plex-token-secret".into()),
+                protection: ProtectionRequest::Db8AclOnlyExplicit,
+            },
+        };
+        let hash = state::digest_bytes(&request_digest_bytes(&auth_req).unwrap());
+        if let Request::Commit { digest, .. } = &mut auth_req {
+            *digest = hash;
+        }
+        assert!(matches!(
+            b.dispatch(auth_req),
+            Response::Commit { status: CommitStatus::Committed, verified: true, .. }
+        ));
+
+        // Write an independent sealed Store blob into `_id: "plyn.ent"` inside the SAME DB8 kind.
+        assert!(matches!(
+            b.dispatch(Request::SaveDeviceBlob { payload: "{\"v\":1}".into() }),
+            Response::DeviceBlobSaved {}
+        ));
+        assert!(matches!(
+            b.dispatch(Request::SaveDeviceBlob { payload: "{\"v\":2}".into() }),
+            Response::DeviceBlobSaved {}
+        ));
+        let Response::DeviceBlob { payload } = b.dispatch(Request::LoadDeviceBlob {}) else {
+            panic!("expected DeviceBlob");
+        };
+        assert_eq!(payload.as_deref(), Some("{\"v\":2}"));
+        assert_eq!(b.rpc.objects.len(), 2);
+        assert!(b.rpc.objects.contains_key(Flavor::Stable.object_id()));
+        assert!(b.rpc.objects.contains_key(DEVICE_BLOB_ID));
+
+        // ClearTenure clears the Plex session object, yet leaves `"plyn.ent"` completely untouched.
+        let Response::Loaded { db_rev, state: loaded_state, .. } = b.dispatch(Request::Load {}) else {
+            panic!("expected Loaded");
+        };
+        let mut clear_req = Request::Commit {
+            expected: Expectation::Present {
+                db_rev,
+                epoch: loaded_state["epoch"].as_u64().unwrap().to_string(),
+                auth_generation: loaded_state["auth_generation"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| format!("{:02x}", v.as_u64().unwrap()))
+                    .collect(),
+            },
+            operation_id: "02".repeat(16),
+            digest: String::new(),
+            mutation: WireMutation::ClearTenure {},
+        };
+        let hash = state::digest_bytes(&request_digest_bytes(&clear_req).unwrap());
+        if let Request::Commit { digest, .. } = &mut clear_req {
+            *digest = hash;
+        }
+        assert!(matches!(
+            b.dispatch(clear_req),
+            Response::Commit { status: CommitStatus::Committed, verified: true, .. }
+        ));
+        let Response::DeviceBlob { payload } = b.dispatch(Request::LoadDeviceBlob {}) else {
+            panic!("expected DeviceBlob after ClearTenure");
+        };
+        assert_eq!(
+            payload.as_deref(),
+            Some("{\"v\":2}"),
+            "ClearTenure must never touch plyn.ent"
+        );
+
+        // Re-sign in Plex, then ClearDeviceBlob: `"plyn.ent"` vanishes while Plex session remains intact.
+        let Response::Loaded { db_rev, state: loaded_state, .. } = b.dispatch(Request::Load {}) else {
+            panic!("expected Loaded");
+        };
+        let mut resign_req = Request::Commit {
+            expected: Expectation::Present {
+                db_rev,
+                epoch: loaded_state["epoch"].as_u64().unwrap().to_string(),
+                auth_generation: loaded_state["auth_generation"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| format!("{:02x}", v.as_u64().unwrap()))
+                    .collect(),
+            },
+            operation_id: "03".repeat(16),
+            digest: String::new(),
+            mutation: WireMutation::ReplaceAuth {
+                public: json!({"preferences":{"language":"en"},"client_id":"cid-2","profile":null,"pins":null,"recents":null,"consent":null,"scopes":null,"ids":null,"account_extensions":null}),
+                payload: SecretString("plex-token-2".into()),
+                protection: ProtectionRequest::Db8AclOnlyExplicit,
+            },
+        };
+        let hash = state::digest_bytes(&request_digest_bytes(&resign_req).unwrap());
+        if let Request::Commit { digest, .. } = &mut resign_req {
+            *digest = hash;
+        }
+        assert!(matches!(
+            b.dispatch(resign_req),
+            Response::Commit { status: CommitStatus::Committed, verified: true, .. }
+        ));
+        assert!(matches!(
+            b.dispatch(Request::ClearDeviceBlob {}),
+            Response::DeviceBlobCleared {}
+        ));
+        let Response::DeviceBlob { payload } = b.dispatch(Request::LoadDeviceBlob {}) else {
+            panic!("expected DeviceBlob None after ClearDeviceBlob");
+        };
+        assert_eq!(payload, None);
+        let Response::Loaded { auth, .. } = b.dispatch(Request::Load {}) else {
+            panic!("expected Loaded after ClearDeviceBlob");
+        };
+        assert!(matches!(auth, AuthLoad::Plaintext { .. }), "ClearDeviceBlob must never touch Plex session");
+
+        // Saving again after ClearDeviceBlob works cleanly.
+        assert!(matches!(
+            b.dispatch(Request::SaveDeviceBlob { payload: "{\"v\":3}".into() }),
+            Response::DeviceBlobSaved {}
+        ));
+        let Response::DeviceBlob { payload } = b.dispatch(Request::LoadDeviceBlob {}) else {
+            panic!("expected DeviceBlob v3");
+        };
+        assert_eq!(payload.as_deref(), Some("{\"v\":3}"));
+    }
+
+    #[test]
+    fn device_blob_rejects_oversize_and_corrupt_records() {
+        let mut b = backend(vec![]);
+        assert!(matches!(
+            b.dispatch(Request::SaveDeviceBlob { payload: "x".repeat(DEVICE_BLOB_BYTES + 1) }),
+            Response::Error { code: ErrorCode::Invalid }
+        ));
+        assert!(b.rpc.calls.is_empty());
+
+        for bad in [
+            json!({"returnValue":true,"results":[{"_id":"other","_kind":"com.beb.plxnative.storage:1","_rev":1,"payload":"ok"}]}),
+            json!({"returnValue":true,"results":[{"_id":"plyn.ent","_kind":"other:1","_rev":1,"payload":"ok"}]}),
+            json!({"returnValue":true,"results":[{"_id":"plyn.ent","_kind":"com.beb.plxnative.storage:1","_rev":1,"_del":true,"payload":"ok"}]}),
+            json!({"returnValue":true,"results":[{"_id":"plyn.ent","_kind":"com.beb.plxnative.storage:1","_rev":1,"extra":true,"payload":"ok"}]}),
+            json!({"returnValue":true,"results":[{"_id":"plyn.ent","_kind":"com.beb.plxnative.storage:1","_rev":1,"payload":"x".repeat(DEVICE_BLOB_BYTES + 1)}]}),
+        ] {
+            let mut b = backend(vec![Ok(bad)]);
+            assert!(matches!(
+                b.dispatch(Request::LoadDeviceBlob {}),
+                Response::Error { code: ErrorCode::Corrupt }
+            ));
+        }
     }
 }

@@ -84,10 +84,17 @@ static void *second_thread(void *unused) {
     return NULL;
 }
 
-static void run_child(const char *library, int event_fd, int crash_fd) __attribute__((noreturn));
-static void run_child(const char *library, int event_fd, int crash_fd) {
+static void run_child_with_mode(const char *library, int event_fd, int crash_fd, int mode) __attribute__((noreturn));
+static void run_child_with_mode(const char *library, int event_fd, int crash_fd, int mode) {
+    /* mode 0: Running phase (default); mode 1: Shutdown park (main finishes); mode 2: Shutdown park deadline */
     alarm(30); /* a hung exit path fails the test instead of the build */
     plx_crash_install(event_fd, crash_fd);
+    if (mode == 1) {
+        plx_crash_phase = 1u; /* PLX_PHASE_SHUTDOWN */
+    } else if (mode == 2) {
+        plx_crash_phase = 1u; /* PLX_PHASE_SHUTDOWN */
+        plx_foreign_exit_park_ms = 100;
+    }
     void *handle = dlopen(library, RTLD_NOW);
     if (!handle) {
         fprintf(stderr, "dlopen %s: %s\n", library, dlerror());
@@ -102,6 +109,24 @@ static void run_child(const char *library, int event_fd, int crash_fd) {
     if (pthread_create(&thread, NULL, second_thread, NULL) != 0) {
         fprintf(stderr, "pthread_create failed\n");
         _exit(98);
+    }
+    if (mode == 1) {
+        /* Wait until the foreign thread has written its deferred line to `event_fd` (bounded 5 s),
+         * then finish main teardown with `_exit(0)` instead of relying on a fixed sleep. */
+        struct stat st;
+        for (int i = 0; i < 1000; i++) {
+            if (fstat(event_fd, &st) == 0 && st.st_size > 0) break;
+            usleep(5000);
+        }
+        const char marker[] = "MAIN_TEARDOWN_DONE\n";
+        ssize_t ignored = write(event_fd, marker, sizeof(marker) - 1);
+        (void)ignored;
+        _exit(0);
+    }
+    if (mode == 2) {
+        /* Outlive the 100 ms park deadline so the foreign thread falls through to `exit_group(7)`. */
+        sleep(5);
+        _exit(96);
     }
     pthread_join(thread, NULL);
     fprintf(stderr, "the library's exit() returned\n");
@@ -173,7 +198,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     if (pid == 0) {
-        run_child(argv[1], event_fd, crash_fd);
+        run_child_with_mode(argv[1], event_fd, crash_fd, 0);
     }
 
     int status = 0;
@@ -222,6 +247,60 @@ int main(int argc, char **argv) {
             return fail("a `bin:` line in an exit record (the exit names no load base)", crash);
         if (crash_len == 0)
             return fail("the crash log is empty", crash);
+
+        /* Sub-case 1 (`park`): in PLX_PHASE_SHUTDOWN, a non-main exit parks while main finishes. */
+        {
+            char p_ev[512], p_cr[512];
+            int p_ev_fd = make_temp(p_ev, sizeof p_ev, "park-ev");
+            int p_cr_fd = make_temp(p_cr, sizeof p_cr, "park-cr");
+            if (p_ev_fd < 0 || p_cr_fd < 0) { perror("mkstemp"); return 2; }
+            pid_t ppid = fork();
+            if (ppid < 0) { perror("fork"); return 2; }
+            if (ppid == 0) run_child_with_mode(argv[1], p_ev_fd, p_cr_fd, 1);
+            int pstatus = 0;
+            if (waitpid(ppid, &pstatus, 0) != ppid) { perror("waitpid"); return 2; }
+            close(p_ev_fd);
+            close(p_cr_fd);
+            char pev[16384], pcr[16384];
+            slurp(p_ev, pev, sizeof pev);
+            slurp(p_cr, pcr, sizeof pcr);
+            unlink(p_ev);
+            unlink(p_cr);
+            if (!WIFEXITED(pstatus) || WEXITSTATUS(pstatus) != 0)
+                return fail("park: child did not exit 0 via main teardown", pev);
+            if (!strstr(pev, "*** EXIT deferred status=7 caller=0x"))
+                return fail("park: missing `*** EXIT deferred` line in event log", pev);
+            if (!strstr(pev, "MAIN_TEARDOWN_DONE"))
+                return fail("park: main teardown marker missing", pev);
+            if (strstr(pcr, "*** EXIT"))
+                return fail("park: crash log must not contain `*** EXIT`", pcr);
+        }
+
+        /* Sub-case 2 (`park-deadline`): teardown outlives the park deadline -> full record + exit(7). */
+        {
+            char d_ev[512], d_cr[512];
+            int d_ev_fd = make_temp(d_ev, sizeof d_ev, "dead-ev");
+            int d_cr_fd = make_temp(d_cr, sizeof d_cr, "dead-cr");
+            if (d_ev_fd < 0 || d_cr_fd < 0) { perror("mkstemp"); return 2; }
+            pid_t dpid = fork();
+            if (dpid < 0) { perror("fork"); return 2; }
+            if (dpid == 0) run_child_with_mode(argv[1], d_ev_fd, d_cr_fd, 2);
+            int dstatus = 0;
+            if (waitpid(dpid, &dstatus, 0) != dpid) { perror("waitpid"); return 2; }
+            close(d_ev_fd);
+            close(d_cr_fd);
+            char dev[16384], dcr[16384];
+            slurp(d_ev, dev, sizeof dev);
+            slurp(d_cr, dcr, sizeof dcr);
+            unlink(d_ev);
+            unlink(d_cr);
+            if (!WIFEXITED(dstatus) || WEXITSTATUS(dstatus) != CALLER_STATUS)
+                return fail("park-deadline: child did not fall through to status 7", dev);
+            if (!strstr(dev, "*** EXIT deferred status=7 caller=0x"))
+                return fail("park-deadline: missing `*** EXIT deferred` in event log", dev);
+            if (!strstr(dcr, "*** EXIT status=7 caller=0x"))
+                return fail("park-deadline: missing full `*** EXIT` in crash log", dcr);
+        }
     }
 
     printf("exit-interpose (%s): the library's exit(%d) ended the child with status %d%s\n",

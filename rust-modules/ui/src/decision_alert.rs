@@ -279,6 +279,15 @@ impl DecisionAlert {
     ) {
         self.open_card(question, vec![Cow::Borrowed(body)], Answers::Two);
     }
+    /// Same as [`open_with_body`](Self::open_with_body) when the static question is already a
+    /// `&'static str` (e.g. a localized catalog entry).
+    pub fn open_with_body_str(&mut self, question: &'static str, body: &'static str) {
+        self.question = question;
+        self.body.clear();
+        self.body.push(Cow::Borrowed(body));
+        self.answers = Answers::Two;
+        self.open_inner();
+    }
     /// Open as a CARD: a title, any number of body paragraphs (each wrapped on its own, stacked
     /// [`PARA_GAP`] apart) and one or two answers. Focus starts on the cancel slot like every open;
     /// a caller whose default is the second answer says so with [`set_choice`](Self::set_choice).
@@ -427,23 +436,36 @@ impl DecisionAlert {
         );
     }
     pub fn draw_scrim<H: plx_machine::machine::Host>(&mut self, f: &mut crate::screen::DrawFrame<'_, '_, H>) {
-        let nav = f.route_navigation();
-        if self.visible() {
-            // Live over the frozen host — and the first `live` of a frame is what takes the
-            // snapshot, before this scrim lands on it. See `popover::host::live`.
-            let _live = crate::popover::host::live();
-            // The panel's field, from the page as it stands before the dim below touches it —
-            // idempotent once latched; until the read lands, and on a refusal (the video plane),
-            // the flat sheet.
-            if f.is_visible_pass() && self.field.latch_from_frame(
+        if self.draw_scrim_with(f.route_navigation(), f.is_visible_pass()) {
+            f.request_frame();
+        }
+    }
+    /// Host-agnostic scrim pass for screens outside `Screen<H>` (e.g. `ExtensionScreen`). Returns
+    /// `true` when the caller should request another frame so the latched underlay can settle.
+    pub fn draw_scrim_with(
+        &mut self,
+        nav: crate::screen::NavPresentation,
+        is_visible_pass: bool,
+    ) -> bool {
+        if !self.visible() {
+            return false;
+        }
+        // Live over the frozen host — and the first `live` of a frame is what takes the
+        // snapshot, before this scrim lands on it. See `popover::host::live`.
+        let _live = crate::popover::host::live();
+        // The panel's field, from the page as it stands before the dim below touches it —
+        // idempotent once latched; until the read lands, and on a refusal (the video plane),
+        // the flat sheet.
+        let need_frame = is_visible_pass
+            && self.field.latch_from_frame(
                 crate::underlay::Grade::Dim,
                 crate::popover::host::page_tex(),
-            ) == crate::underlay::FrameLatch::Pending { f.request_frame(); }
-            // The DECISION role's weight, as the flat ink (`Popover::scrim`): this alert is a
-            // `Popover` drawn from inside its page (consent, and the player's repair alert over the
-            // video plane), not a `ModalStack` surface, so its DIM has no container field to inherit.
-            self.pop.scrim(theme::underlay::DIM_DECISION, nav);
-        }
+            ) == crate::underlay::FrameLatch::Pending;
+        // The DECISION role's weight, as the flat ink (`Popover::scrim`): this alert is a
+        // `Popover` drawn from inside its page (consent, and the player's repair alert over the
+        // video plane), not a `ModalStack` surface, so its DIM has no container field to inherit.
+        self.pop.scrim(theme::underlay::DIM_DECISION, nav);
+        need_frame
     }
     pub fn draw<K: Copy>(
         &mut self,

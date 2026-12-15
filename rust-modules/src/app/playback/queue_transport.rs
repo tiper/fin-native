@@ -30,6 +30,31 @@ pub(super) fn play(
     pages: &mut plx_ui::dispatch::Dispatcher<super::super::bridge::AppHost>,
     bridge: &mut super::super::bridge::Bridge,
 ) -> bool {
+    let had_nav = pages.has_pending_navigation();
+    if !super::super::run::admit_door_play(pages, false, crate::app::clock::now(), || {
+        Some(super::super::PendingExtensionPlay::QueueRow {
+            row: row.clone(),
+            hud_ms,
+            set_finished: false,
+        })
+    }) {
+        if super::super::bridge::player(pages).is_some() {
+            super::stop_session_resources(ps, pa, pages);
+            super::finalize_gate_blocked_player(pages, had_nav);
+        }
+        return false;
+    }
+    play_admitted(ps, pa, row, hud_ms, pages, bridge)
+}
+
+pub(super) fn play_admitted(
+    ps: &mut plx_media::route::PlaybackSession,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    row: QueueRow,
+    hud_ms: u32,
+    pages: &mut plx_ui::dispatch::Dispatcher<super::super::bridge::AppHost>,
+    bridge: &mut super::super::bridge::Bridge,
+) -> bool {
     // The row is owned before the outgoing queue or engine can be retired. Its server identity
     // follows it across the handoff, independent of the server being browsed behind the player.
     let resume = plx_data::metadata::resume_ns(row.resume_ms, row.dur_ms);
@@ -37,6 +62,13 @@ pub(super) fn play(
         plx_ui::fmt::episode_kicker(row.season, row.index, &row.title)
     } else {
         String::new()
+    };
+    let from = if super::super::bridge::player(pages).is_some()
+        || super::super::bridge::player_arriving(pages)
+    {
+        Origin::Unchanged
+    } else {
+        Origin::Here
     };
     close_player_overlays(pages);
     let prior = snapshot_session_sids(ps);
@@ -61,11 +93,115 @@ pub(super) fn play(
         ps,
         pa,
         resume,
-        Origin::Unchanged,
+        from,
         hud_ms,
         None,
         pages,
         bridge,
     );
     true
+}
+
+#[cfg(test)]
+mod extension_door_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    struct GateExt(Arc<Mutex<Option<crate::app::ExtensionGateOutcome>>>);
+    impl crate::app::ProductExtension for GateExt {
+        fn on_boot(&mut self, _: &plx_os::tv::Services) {}
+        fn tick(&mut self, _: u32, _: &mut Vec<plx_screens::registry::ExtensionAction>) {}
+        fn admit_play(&mut self, _: bool, _: u32) -> crate::app::ExtensionGateOutcome {
+            self.0.lock().unwrap().unwrap_or(crate::app::ExtensionGateOutcome::Allow)
+        }
+        fn allow_preview(&self) -> bool { true }
+        fn menu_row(&self) -> Option<plx_screens::registry::ExtensionMenuRow> { None }
+        fn mount_screen(&mut self, _: u32, _: plx_machine::machine::EntryId) -> Option<Box<dyn crate::app::ExtensionScreen>> { None }
+        fn before_wipe(&mut self) {}
+    }
+
+    fn settle(d: &mut plx_ui::dispatch::Dispatcher<super::super::super::bridge::AppHost>, rig: &mut super::super::super::bridge::Bridge, t: &mut u32) {
+        for _ in 0..24 {
+            *t += 16;
+            super::super::super::bridge::frame(d, rig, plx_ui::fixture::tick(*t), vec![]);
+        }
+    }
+
+    #[test]
+    fn blocked_queue_transport_tears_down_player_without_pop_to_clobbering_paywall() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("qt-door-block");
+        plx_plex::plex::reset_servers_for_test();
+        let sid = plx_plex::plex::register_for_test("qt-srv", "127.0.0.1", 1, "t", "cid-qt");
+
+        let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut rig = harness.bridge();
+        let mut d = plx_ui::dispatch::Dispatcher::<super::super::super::bridge::AppHost>::new();
+        let mut t = 0;
+
+        super::super::super::bridge::show_page(&mut d, AppArg::Home);
+        settle(&mut d, &mut rig, &mut t);
+        super::super::super::bridge::show_page(
+            &mut d,
+            AppArg::Content(plx_screens::registry::ContentArg::Detail { sid, rk: "show-1".into() }),
+        );
+        settle(&mut d, &mut rig, &mut t);
+        let detail_id = d.nav.top_page().unwrap().id;
+        enter_player(&mut d, &mut rig, Origin::Here, None);
+        settle(&mut d, &mut rig, &mut t);
+        assert!(super::super::super::bridge::player(&d).is_some());
+
+        let mut ps = plx_media::route::PlaybackSession::default();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut pa = plx_media::player::adapter::PlayerAdapter::new(mt);
+        let row = QueueRow {
+            sid,
+            rk: "ep-2".into(),
+            kind: "episode".into(),
+            title: "Ep 2".into(),
+            part: "/library/parts/2/file.mkv".into(),
+            ..Default::default()
+        };
+
+        let outcome = Arc::new(Mutex::new(Some(crate::app::ExtensionGateOutcome::BlockOpenScreen(1))));
+        let mut ext = GateExt(Arc::clone(&outcome));
+        let mut pending_play = None;
+        let ok = {
+            let _gate = crate::app::run::ExtensionGateGuard::enter(&mut ext, &mut pending_play);
+            play(&mut ps, &mut pa, row.clone(), HUD_LINGER_MS, &mut d, &mut rig)
+        };
+        assert!(!ok);
+        assert!(matches!(
+            pending_play,
+            Some(crate::app::PendingExtensionPlay::QueueRow { set_finished: false, .. })
+        ));
+        assert!(!plx_media::route::play_pending());
+
+        // Settle parked push: Extension(1) opens without PopTo clobbering it.
+        settle(&mut d, &mut rig, &mut t);
+        assert!(matches!(d.top_arg(), Some(AppArg::Extension(1))));
+        assert!(super::super::super::bridge::player(&d).is_none());
+        assert!(matches!(d.nav.tabs.stack.entries.last().map(|e| &e.arg), Some(AppArg::Extension(1))));
+
+        // Simulate unlock unwind to Detail, then resume QueueRow: enters Player with Origin = Detail!
+        super::super::super::bridge::nav_pop_to(&mut d, detail_id);
+        settle(&mut d, &mut rig, &mut t);
+        assert_eq!(d.nav.top_page().unwrap().id, detail_id);
+
+        *outcome.lock().unwrap() = Some(crate::app::ExtensionGateOutcome::Allow);
+        let Some(crate::app::PendingExtensionPlay::QueueRow { row, hud_ms, .. }) = pending_play.take() else {
+            panic!("expected parked QueueRow");
+        };
+        assert!(play(&mut ps, &mut pa, row, hud_ms, &mut d, &mut rig));
+        settle(&mut d, &mut rig, &mut t);
+        assert_eq!(
+            super::super::super::bridge::player(&d).and_then(|p| p.origin).map(|o| o.entry),
+            Some(detail_id),
+            "resumed QueueRow after unlock must preserve Detail as Player Origin"
+        );
+        plx_media::route::cancel_play(&mut ps);
+        let _ = plx_media::route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5));
+        plx_media::route::reset_player_control_for_test(&ps);
+        plx_plex::plex::reset_servers_for_test();
+    }
 }

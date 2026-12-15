@@ -132,6 +132,7 @@ const REPAIRS: [Repair; 4] = [Repair::Idle, Repair::Running, Repair::Repaired, R
 fn repair_name(r: Repair) -> &'static str {
     match r {
         Repair::Idle => "idle",
+        Repair::Unavailable => "unavailable",
         Repair::Running => "running",
         Repair::Repaired => "repaired",
         Repair::Failed(_) => "failed",

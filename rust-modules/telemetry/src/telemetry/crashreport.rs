@@ -5043,4 +5043,10 @@ mod tests {
         let plan = reconcile(&[exit, fault], &[key(11)], BUILD);
         assert_eq!(plan.report_native, vec![None, Some(0)]);
     }
+
+    #[test]
+    fn a_deferred_exit_line_is_never_imported() {
+        let log = "\n*** EXIT deferred status=1 caller=0x76e2a1c4 thread=SDLTimer (teardown running)\n";
+        assert!(parse(log).is_empty(), "a deferred exit is diagnostic-only, never a Sentry Exit");
+    }
 }

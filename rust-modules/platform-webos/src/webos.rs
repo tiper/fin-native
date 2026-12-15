@@ -42,11 +42,22 @@
 //! version; no public version key or anonymous permission for one is evidenced.
 use plx_os::tv::device::{Hardware, Info, NyxFile, Platform, WebosDetail};
 
+#[cfg(not(feature = "hosted-entry"))]
 pub mod jail_repair;
 pub mod caps;
 pub mod toast;
 #[cfg(not(test))]
 pub mod video_sink;
+
+/// Exported-window destruction calls `SDL_webOSDestroyExportedWindow` (`wl_proxy_marshal` /
+/// `wl_proxy_destroy` on SDL's Wayland display). Once the process is in teardown, LG's
+/// `callback_forceQuit` timer may already be tearing down SDL on `SDLTimer`, so skip it and let
+/// process exit release the compositor object. Lives here (not in `video_sink`, which is
+/// `#[cfg(not(test))]`) so host unit tests actually compile and grade it.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn should_destroy_exported_window(phase: plx_base::task::watchdog::CrashPhase) -> bool {
+    phase == plx_base::task::watchdog::CrashPhase::Running
+}
 
 const OS_INFO: &str = "/var/run/nyx/os_info.json";
 
@@ -447,7 +458,9 @@ pub fn go_home() {
     let forced = plx_base::devtrig::read("gohome");
     let forced = forced.as_deref().map(str::trim).unwrap_or("");
     let mode = match forced {
-        "sam" | "minimize" | "probe" => forced,
+        "sam" | "minimize" => forced,
+        #[cfg(feature = "devtriggers")]
+        "probe" => forced,
         _ => "auto",
     };
     // The FIRST line of every root press, and the one that makes the rest of them readable: which
@@ -456,11 +469,20 @@ pub fn go_home() {
     plx_base::eventlog::log(&format!("gohome: request mode={mode}"));
     if mode == "minimize" { minimize(); return; }
     if HOME_PENDING.swap(true, std::sync::atomic::Ordering::AcqRel) { return; }
+    #[cfg(feature = "devtriggers")]
     let probe = mode == "probe";
+    #[cfg(not(feature = "devtriggers"))]
+    let probe = false;
     let sam_only = mode == "sam";
     if !plx_base::task::spawn_small("platform home", move || {
+        #[cfg(feature = "devtriggers")]
         if probe { ls2_probe(); }
         else if !launch_home() {
+            if sam_only { plx_base::eventlog::log("gohome: no fallback — the trigger forced SAM only"); }
+            else { HOME_MINIMIZE.store(true, std::sync::atomic::Ordering::Release); }
+        }
+        #[cfg(not(feature = "devtriggers"))]
+        if !launch_home() {
             if sam_only { plx_base::eventlog::log("gohome: no fallback — the trigger forced SAM only"); }
             else { HOME_MINIMIZE.store(true, std::sync::atomic::Ordering::Release); }
         }
@@ -498,12 +520,12 @@ fn launch_home() -> bool {
 #[cfg(test)]
 fn minimize() {}
 
-#[cfg(test)]
+#[cfg(all(test, feature = "devtriggers"))]
 fn ls2_probe() {
     plx_base::eventlog::log("gohome: no LS2 bus off-device — nothing to probe");
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), feature = "devtriggers"))]
 fn ls2_probe() {
     ls2::probe();
 }
@@ -599,6 +621,55 @@ pub fn system_locale() -> plx_os::tv::LocaleReply {
 /// before `Load` is ever called, for as long as the hub takes: this Load is delayed by that, and is
 /// failed by the pump's `NATIVE_LOAD_BUDGET` if the wait outlasts it. A hub that answers the
 /// registration and then stays silent costs the call's 300 ms and keeps the 400 ms default.
+#[cfg(not(test))]
+pub(crate) fn device_id() -> Option<String> {
+    let client = match ls2::register() {
+        Ok(client) => client,
+        Err(e) => {
+            plx_base::eventlog::log(&format!("webos: deviceid/getIDs register failed ({e})"));
+            return None;
+        }
+    };
+    let raw = match client.call(
+        "luna://com.webos.service.sm/deviceid/getIDs",
+        r#"{"idType":["LGUDID"]}"#,
+        std::time::Duration::from_secs(2),
+    ) {
+        Ok(raw) => raw,
+        Err(ls2::Fail::Timeout) => {
+            plx_base::eventlog::log("webos: deviceid/getIDs timed out");
+            return None;
+        }
+        Err(ls2::Fail::Setup { stage, detail, .. }) => {
+            plx_base::eventlog::log(&format!(
+                "webos: deviceid/getIDs failed stage={stage} ({detail})"
+            ));
+            return None;
+        }
+    };
+    parse_device_id(&raw)
+}
+
+#[cfg(test)]
+pub(crate) fn device_id() -> Option<String> {
+    None
+}
+
+/// Parse the `LGUDID` value from a `com.webos.service.sm/deviceid/getIDs` reply.
+fn parse_device_id(raw: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if value.get("returnValue").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    let list = value.get("idList").and_then(serde_json::Value::as_array)?;
+    list.iter()
+        .find(|item| item.get("idType").and_then(serde_json::Value::as_str) == Some("LGUDID"))
+        .and_then(|item| item.get("idValue").and_then(serde_json::Value::as_str))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
 #[cfg(not(test))]
 pub fn sound_output() -> plx_os::tv::sound::Reply {
     use plx_os::tv::sound::Reply;
@@ -769,6 +840,7 @@ pub mod ls2 {
     extern "C" {
         fn LSErrorInit(error: *mut LSError) -> bool;
         fn LSErrorFree(error: *mut LSError);
+        #[cfg(feature = "devtriggers")]
         fn LSRegisterApplicationService(
             name: *const c_char,
             app_id: *const c_char,
@@ -839,6 +911,7 @@ pub mod ls2 {
 
     /// The app id as a C string, for [`probe`]'s app-service shapes — `register` itself passes
     /// no name at all (module doc).
+    #[cfg(feature = "devtriggers")]
     fn app_id_cstring() -> Result<CString, RegisterFail> {
         CString::new(plx_base::paths::app_id()).map_err(|_| RegisterFail::Setup {
             stage: "app-id",
@@ -1136,6 +1209,7 @@ pub mod ls2 {
     /// its answer is the table in the module doc and decided [`register`]'s shape, and it runs
     /// jailed as the app, under the app's uid and exe path, the only place the hub's answer means
     /// anything. Kept so the next firmware can be asked the same question in one root press.
+    #[cfg(feature = "devtriggers")]
     pub(super) fn probe() {
         let app_id = match app_id_cstring() {
             Ok(n) => n,
@@ -1539,5 +1613,44 @@ mod tests {
             Verdict::NotApplicable
         );
         assert_eq!(jail_verdict("", || panic!("an unreadable machine name is never probed")), Verdict::NotApplicable);
+    }
+
+    #[test]
+    fn device_id_parses_lgudid_from_id_list() {
+        assert_eq!(
+            parse_device_id(r#"{"returnValue":true,"idList":[{"idType":"LGUDID","idValue":"1234-ABCD-5678"}]}"#),
+            Some("1234-ABCD-5678".to_string())
+        );
+        assert_eq!(
+            parse_device_id(r#"{"returnValue":true,"idList":[{"idType":"OTHER","idValue":"skip"},{"idType":"LGUDID","idValue":" lgudid-val "}]}"#),
+            Some("lgudid-val".to_string())
+        );
+    }
+
+    #[test]
+    fn device_id_rejects_empty_error_and_malformed_replies() {
+        for reply in [
+            r#"{"returnValue":true,"idList":[]}"#,
+            r#"{"returnValue":true,"idList":[{"idType":"LGUDID","idValue":""}]}"#,
+            r#"{"returnValue":true,"idList":[{"idType":"LGUDID","idValue":"   "}]}"#,
+            r#"{"returnValue":true,"idList":[{"idType":"OTHER","idValue":"xyz"}]}"#,
+            r#"{"returnValue":false,"errorCode":-1,"errorText":"denied","idList":[{"idType":"LGUDID","idValue":"ignore"}]}"#,
+            r#"{"idList":[{"idType":"LGUDID","idValue":"ignore"}]}"#,
+            r#"{"returnValue":true,"idList":{}}"#,
+            r#"{"returnValue":true,"idList":[{"idType":"LGUDID","idValue":123}]}"#,
+            "",
+            "{",
+            "not json",
+        ] {
+            assert_eq!(parse_device_id(reply), None, "reply={reply:?}");
+        }
+    }
+
+    #[test]
+    fn exported_window_destroy_runs_only_while_running() {
+        use plx_base::task::watchdog::CrashPhase;
+        assert!(should_destroy_exported_window(CrashPhase::Running));
+        assert!(!should_destroy_exported_window(CrashPhase::Shutdown));
+        assert!(!should_destroy_exported_window(CrashPhase::Exiting));
     }
 }

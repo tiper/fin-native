@@ -29,6 +29,9 @@ mod port;
 mod system;
 mod webos;
 
+#[cfg(feature = "hosted-entry")]
+pub use port::run_with_extension;
+
 #[cfg(test)]
 mod backend_rule_tests {
     /// **A native television build must name a playback backend, and this crate is where that is said.**

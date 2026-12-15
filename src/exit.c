@@ -58,13 +58,18 @@
  * definition. Whether PLX-NATIVE-1P's call came through a PLT at all is not determined: the event
  * has no frame above `__run_exit_handlers`.
  *
- * LG's SDL does call `exit` on a thread of its own: every `libsdl2-webos` build in the firmware
- * images, 2.0.0 (W16) to 2.0.14 (W25), carries a "forcetoEXIT" force-quit thread. In 2.0.5-83 (W19P)
- * a callback that also sends `SDL_WINDOWEVENT_CLOSE` starts it; it runs `SDL_Delay(60000)` and then
- * `exit(1)`, and its creation-failure path calls `exit(1)` at once. Those are that build's only two
- * `exit` calls, and neither is in a signal handler. The field crash was on a thread named `SDLTimer`
- * 1.4 s after backgrounding, which matches neither that thread's name nor its delay; the crashing k5lp
- * build is not in the image set, so whether it is the same mechanism is not determined.
+ * LG's SDL does call `exit` on a thread of its own:
+ * - On webOS 4.x/5.x (`libSDL2-2.0.so.0.4.1`, `0.10.0`), `callback_RegistNativeApp` answers SAM's
+ *   v2 `"event": "close"` with `SDL_SendQuit()` and `SDL_AddTimer(1000, callback_forceQuit, 0)`.
+ *   After 1000 ms, `callback_forceQuit` runs on `SDLTimer`, calls `SDL_Quit_REAL()` and then
+ *   `exit(1)` — which matches both Sentry `PLX-NATIVE-2F/2T/2M` (`exit(1)` from `libSDL2` on
+ *   `SDLTimer`) and `PLX-NATIVE-1P`'s 1.4 s post-backgrounding timing. (On webOS 11.2 / `0.14.0`,
+ *   `callback_forceQuit` calls `SDL_Quit()` and returns 0 without calling `exit(1)`.)
+ * - Every `libsdl2-webos` build also carries a `"forcetoEXIT"` thread (`SDL_Delay(60000)` then
+ *   `SDL_Quit_REAL()` + `exit(1)`).
+ * When the app is already in `PLX_PHASE_SHUTDOWN`, `plx_exit_record` parks a non-main caller up to
+ * `plx_foreign_exit_park_ms` (default 10 s) so the main thread finishes its teardown and `_exit(0)`s
+ * cleanly without cutting `drain_scrobble` or filing an expected force-quit as an `Exit` event.
  *
  * The Makefile exports the symbol explicitly so the export does not rest on an implicit rule (the
  * NDK's ld exports the executable's `exit` even without the flag, because libc.so, always on the
