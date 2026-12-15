@@ -151,14 +151,8 @@ pub(crate) fn sign_out(pages: &mut Dispatcher<AppHost>) {
 }
 
 /// Whether the strip's Watchlist slot is the Favorites mark: where there is no plex.tv list.
-fn favorites_tab() -> bool {
+pub(crate) fn favorites_tab() -> bool {
     plx_plex::plex::alt_installed()
-}
-
-/// The top strip's last-but-one mark (`chrome.rs`'s `ChromeSnapshot`): the Watchlist's bookmark, or,
-/// where the server keeps no plex.tv list, the heart of the user's favourites.
-pub(crate) fn watchlist_icon() -> plx_ui::icons::Icon {
-    if favorites_tab() { plx_ui::icons::Icon::Heart } else { plx_ui::icons::Icon::Bookmark }
 }
 
 /// The strip's Watchlist press (`bridge.rs`'s `nav_tab`). A server behind another backend has no
