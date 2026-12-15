@@ -22,7 +22,10 @@ a=p.parse_args();root=Path(__file__).resolve().parents[1]
 if not os.environ.get('WEBOS_SDK'):sys.exit('FAIL: WEBOS_SDK is unset; pass the NDK the release was built with')
 real=Path(os.environ['WEBOS_SDK'])/'bin/arm-webos-linux-gnueabi-gcc.br_real'
 if not real.is_file():sys.exit('FAIL: no NDK compiler at WEBOS_SDK: '+str(real))
-subprocess.run([sys.executable,str(root/'ci/collect-source-inputs.py'),'--archive-root',str(root),'--output',str(a.inputs),'--rust-toolchain',a.rust_toolchain],check=True)
+collect_cmd=[sys.executable,str(root/'ci/collect-source-inputs.py'),'--archive-root',str(root),'--output',str(a.inputs),'--rust-toolchain',a.rust_toolchain]
+if a.include_store:
+    collect_cmd.append('--include-store')
+subprocess.run(collect_cmd,check=True)
 mapfile=a.inputs/'source-inputs.json';m=json.loads(mapfile.read_text())
 m['build_environment']['ndk']={'gcc_sha256':hashlib.sha256(real.read_bytes()).hexdigest(),'archive_policy':'ci/arm-cc.py excludes glibc-polyfills'}
 if a.include_store:

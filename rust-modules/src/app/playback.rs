@@ -1470,10 +1470,11 @@ pub(crate) fn exit_player(
     *refresh_hubs = true;
 }
 
-pub(super) fn stop_session_resources(
+pub(super) fn stop_session_resources_keeping(
     ps: &mut plx_media::route::PlaybackSession,
     pa: &mut plx_media::player::adapter::PlayerAdapter,
     pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    keep: Option<plx_plex::plex::ServerId>,
 ) {
     let prior = snapshot_session_sids(ps);
     ps.finish_metric_request(plx_media::player::attempt_metrics::RequestOutcome::Cancelled);
@@ -1481,7 +1482,7 @@ pub(super) fn stop_session_resources(
     plx_media::route::cancel_play(ps); // BACK during a load: supersede, drop the landing
     close_player_overlays(pages);
     plx_media::player::stop_playback(ps, pa);
-    retire_outgoing_ephemerals(prior, None);
+    retire_outgoing_ephemerals(prior, keep);
     // `stop_bufferfeed` reports/clears a real engine through `report::ended`, but a refusal or a
     // BACK during resolve has no engine for teardown to take. The exit ritual still ends that
     // attempt, so retire its in-memory trace here as the common backstop.
@@ -1510,6 +1511,16 @@ pub(super) fn stop_player_resources(
     repause_at: &mut i64,
     pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
 ) {
+    stop_player_resources_keeping(player, pa, repause_at, pages, None);
+}
+
+pub(super) fn stop_player_resources_keeping(
+    player: &mut plx_media::player::machine::Player,
+    pa: &mut plx_media::player::adapter::PlayerAdapter,
+    repause_at: &mut i64,
+    pages: &mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
+    keep: Option<plx_plex::plex::ServerId>,
+) {
     // The foreground machine hears the exit FIRST: a restore parked or refused behind this exit
     // is retired here (`Superseded(Exit)`), not left standing for the next play to release.
     let _ = drive_foreground(
@@ -1518,7 +1529,7 @@ pub(super) fn stop_player_resources(
         ForegroundInput::Superseded(Successor::Exit),
         &mut PlayerForegroundActuator { pa: &mut *pa, repause_at },
     );
-    stop_session_resources(&mut player.session, pa, pages);
+    stop_session_resources_keeping(&mut player.session, pa, pages, keep);
 }
 
 /// **Home appears already correct** (layer-1 view state, owner decision 2): when the page being
@@ -1660,8 +1671,8 @@ pub(crate) fn finish_playback(
         let had_nav = pages.has_pending_navigation();
         match play_up_next_inner(&mut player.session, pa, HUD_LINGER_MS, pages, bridge) {
             UpNextOutcome::Started => return true,
-            UpNextOutcome::GateBlocked => {
-                stop_player_resources(player, pa, repause_at, pages);
+            UpNextOutcome::GateBlocked(keep_sid) => {
+                stop_player_resources_keeping(player, pa, repause_at, pages, Some(keep_sid));
                 *repause_at = -1;
                 *refresh_hubs = true;
                 finalize_gate_blocked_player(pages, had_nav);
@@ -1738,7 +1749,7 @@ pub(crate) fn activate_ctrl_row(
 enum UpNextOutcome {
     Started,
     NoNext,
-    GateBlocked,
+    GateBlocked(plx_plex::plex::ServerId),
 }
 
 fn play_up_next_inner(
@@ -1771,7 +1782,7 @@ fn play_up_next_inner(
             set_finished: true,
         })
     }) {
-        return UpNextOutcome::GateBlocked;
+        return UpNextOutcome::GateBlocked(row.sid);
     }
     super::bridge::send_player_message(pages,
         plx_screens::registry::AppMsg::PlayerCancelNext { decline: false });
@@ -1802,8 +1813,8 @@ pub(crate) fn play_up_next(
     match play_up_next_inner(ps, pa, hud_ms, pages, bridge) {
         UpNextOutcome::Started => true,
         UpNextOutcome::NoNext => false,
-        UpNextOutcome::GateBlocked => {
-            stop_session_resources(ps, pa, pages);
+        UpNextOutcome::GateBlocked(keep_sid) => {
+            stop_session_resources_keeping(ps, pa, pages, Some(keep_sid));
             finalize_gate_blocked_player(pages, had_nav);
             false
         }

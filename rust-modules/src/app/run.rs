@@ -2398,13 +2398,17 @@ fn did_foreground_with_link(app: &mut App) -> ForegroundActivation {
             repause_at: &mut app.repause_at,
         },
     );
-    super::deeplink::perform_all(
-        outs,
-        &mut app.pages,
-        &mut app.menu_play_await,
-        Some(&mut app.deeplink_preflight),
-        now,
-    );
+    {
+        let _ext_gate =
+            ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
+        super::deeplink::perform_all(
+            outs,
+            &mut app.pages,
+            &mut app.menu_play_await,
+            Some(&mut app.deeplink_preflight),
+            now,
+        );
+    }
     activation
 }
 
@@ -3750,20 +3754,38 @@ pub(crate) fn admit_door_play_with_replace(
 ) -> bool {
     let active = ACTIVE_EXTENSION_GATE.with(|cell| cell.replace(None));
     let Some(mut gate) = active else {
-        return true;
+        #[cfg(test)]
+        {
+            return true;
+        }
+        #[cfg(not(test))]
+        {
+            plx_base::eventlog::log(
+                "extension gate: admit_door_play called outside ExtensionGateGuard; failing closed",
+            );
+            return false;
+        }
     };
     let outcome = unsafe { gate.ext.as_mut().admit_play(is_preview, now_ms) };
     let allowed = match outcome {
         super::ExtensionGateOutcome::Allow => true,
         super::ExtensionGateOutcome::DeferForConsent => {
             if !is_preview {
-                unsafe { *gate.pending_play.as_mut() = park(); }
+                let next = park();
+                let keep = next.as_ref().and_then(super::PendingExtensionPlay::parked_sid);
+                if let Some(prev) = std::mem::replace(unsafe { gate.pending_play.as_mut() }, next) {
+                    prev.retire_ephemeral(keep);
+                }
             }
             false
         }
         super::ExtensionGateOutcome::BlockOpenScreen(kind) => {
             if !is_preview {
-                unsafe { *gate.pending_play.as_mut() = park(); }
+                let next = park();
+                let keep = next.as_ref().and_then(super::PendingExtensionPlay::parked_sid);
+                if let Some(prev) = std::mem::replace(unsafe { gate.pending_play.as_mut() }, next) {
+                    prev.retire_ephemeral(keep);
+                }
                 let replace = replace_player && matches!(pages.top_arg(), Some(AppArg::Player));
                 let modal = unsafe { gate.ext.as_ref().is_modal_screen(kind) };
                 App::open_extension_screen_on(pages, kind, replace, modal);
@@ -3900,7 +3922,9 @@ impl App {
                     }
                 }
                 plx_screens::registry::ExtensionAction::CancelPendingPlay => {
-                    self.pending_extension_play = None;
+                    if let Some(old) = self.pending_extension_play.take() {
+                        old.retire_ephemeral(None);
+                    }
                     self.extension_resume_pending = false;
                     if self.player.lifecycle.claimable_clock().is_some()
                         && super::bridge::player(&self.pages).is_none()
@@ -3930,6 +3954,8 @@ impl App {
         let Some(pending) = self.pending_extension_play.take() else {
             return false;
         };
+        let _gate =
+            ExtensionGateGuard::enter(&mut *self.extension, &mut self.pending_extension_play);
         let mut bridge = self.runtime.bridge(&mut self.bridge);
         match pending {
             super::PendingExtensionPlay::Intent { play, resume_ns, ret, hud_ms } => {
@@ -4407,15 +4433,19 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
             cancel_pending_companion_launches(app);
         }
         let stands = link_session_stands(app);
-        super::deeplink::frame_with_driver(
-            &mut app.pages,
-            &mut app.deeplink,
-            &mut app.menu_play_await,
-            Some(&mut app.deeplink_preflight),
-            app.window_activity.allow_present(true),
-            stands,
-            fr.now,
-        );
+        {
+            let _gate =
+                ExtensionGateGuard::enter(&mut *app.extension, &mut app.pending_extension_play);
+            super::deeplink::frame_with_driver(
+                &mut app.pages,
+                &mut app.deeplink,
+                &mut app.menu_play_await,
+                Some(&mut app.deeplink_preflight),
+                app.window_activity.allow_present(true),
+                stands,
+                fr.now,
+            );
+        }
         if app.menu_play_await.is_some() {
             #[cfg(feature = "devtriggers")]
             let api_wait = app.menu_play_await.as_ref().is_some_and(super::input::MenuPlayAwait::is_api);

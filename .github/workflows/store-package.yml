@@ -35,7 +35,7 @@ jobs:
             exit 1
           fi
           git -c url."https://x-access-token:${STORE_SUBMODULE_TOKEN}@github.com/".insteadOf="git@github.com:" \
-            submodule update --init --depth 1 store
+            submodule update --init --checkout --depth 1 store
 
       - uses: ./.github/actions/rust-toolchain
 
