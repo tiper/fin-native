@@ -95,22 +95,29 @@ impl JfClient {
         Some(cut_next_up(translate::container(&page, &self.ctx(parent)), &dismissed, start, size))
     }
 
-    /// The movies, shows and episodes the user marked as favourites, by name.
+    /// The episodes the user marked as favourites, by name: Home's Favorites row. Films and shows
+    /// are the Favorites page's ([`Self::favorite_titles`]).
     pub fn favorites(&self, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(None, start, size)
+        self.favorites_under(None, "Episode", start, size)
     }
 
-    /// [`Self::favorites`] of one library.
+    /// The films and shows the user marked as favourites, across every library, by name: the
+    /// Favorites page's grid.
+    pub fn favorite_titles(&self, start: i64, size: i64) -> Option<MediaContainer> {
+        self.favorites_under(None, "Movie,Series", start, size)
+    }
+
+    /// [`Self::favorites`] of one library, with its films and shows too: a library's own Favorites row.
     pub fn favorites_in(&self, section_key: i64, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(Some(&self.section_guid(section_key)?), start, size)
+        self.favorites_under(Some(&self.section_guid(section_key)?), "Movie,Series,Episode", start, size)
     }
 
-    fn favorites_under(&self, parent: Option<&str>, start: i64, size: i64) -> Option<MediaContainer> {
+    fn favorites_under(&self, parent: Option<&str>, item_types: &str, start: i64, size: i64) -> Option<MediaContainer> {
         let path = paths::items(
             self.user_id(),
             &ItemsQuery {
                 parent_id: parent,
-                include_item_types: Some("Movie,Series,Episode"),
+                include_item_types: Some(item_types),
                 recursive: true,
                 sort_by: Some(SortBy::Title),
                 filters: Some("IsFavorite"),
@@ -141,7 +148,7 @@ impl JfClient {
         Some(translate::container_of(&items, &self.ctx(Some(&guid))))
     }
 
-    /// The home screen's shelves (`Client::home_hubs`): Favorites, then Recently Added for each movie and TV library, then Playlists, in the order the user arranged their views
+    /// The home screen's shelves (`Client::home_hubs`): Favorite episodes, then Recently Added for each movie and TV library, then Playlists, in the order the user arranged their views
     /// (`OrderedViews`), without the libraries they excluded from Latest (`LatestItemsExcludes`) and,
     /// if they hide watched content (`HidePlayedInLatest`), without what they've watched. A shelf that comes back
     /// empty is left out; one whose request fails is left out too, so one slow library doesn't

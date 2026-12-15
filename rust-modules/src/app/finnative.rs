@@ -150,10 +150,21 @@ pub(crate) fn sign_out(pages: &mut Dispatcher<AppHost>) {
     }
 }
 
-/// Whether the top strip offers the Watchlist (`chrome.rs`'s `strip_keys`). The Watchlist is a
-/// plex.tv list, so a server behind another backend has none.
-pub(crate) fn watchlist_tab() -> bool {
-    !plx_plex::plex::alt_installed()
+/// The top strip's last-but-one mark (`chrome.rs`'s `ChromeSnapshot`): the Watchlist's bookmark, or,
+/// where the server keeps no plex.tv list, the heart of the user's favourites.
+pub(crate) fn watchlist_icon() -> plx_ui::icons::Icon {
+    if plx_plex::plex::alt_installed() { plx_ui::icons::Icon::Heart } else { plx_ui::icons::Icon::Bookmark }
+}
+
+/// The strip's Watchlist press (`bridge.rs`'s `nav_tab`). A server behind another backend has no
+/// plex.tv list; the mark opens its Favorites page (the Collection page over the favourites'
+/// own key) and the press is taken. `false` leaves the press to the Watchlist.
+pub(crate) fn open_favorites(d: &mut Dispatcher<AppHost>, directory: plx_data::stores::browse::DirectoryView<'_>) -> bool {
+    if !plx_plex::plex::alt_installed() { return false; }
+    let Some(sid) = directory.sections().iter().find_map(|section| section.sid) else { return true };
+    let page = plx_plex::plex::collections::CollectionRef::by_rk(sid, plx_jellyfin::jellyfin::translate::FAVORITES_PAGE_KEY, 0, "");
+    super::bridge::nav_push(d, AppArg::Content(plx_screens::registry::ContentArg::Collection(page)));
+    true
 }
 
 /// The account chip's live name and avatar (`chrome.rs`'s `ChromeSnapshot`). An alternative

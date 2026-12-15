@@ -109,7 +109,7 @@
   },
   "browse.jf.favorites": {
     "value": "Favorites",
-    "description": "FinNative Home shelf title: the movies, shows and episodes the user marked as Jellyfin favorites"
+    "description": "FinNative title of the Home shelf of favorite episodes and of the Favorites page (the top strip's heart) of favorite movies and shows"
   },
   "browse.auth.sign_in_again": {
     "value": "The server no longer accepts {profile}’s sign-in. Sign in again with Add user.",

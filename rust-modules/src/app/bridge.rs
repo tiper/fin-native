@@ -6049,6 +6049,7 @@ pub(crate) fn nav_tab(
 ) {
     use crate::app::chrome::Pill;
     if tab == HomeTab::LiveTv && !rig.livetv_available() { return; }
+    if tab == HomeTab::Watchlist && crate::app::finnative::open_favorites(d, rig.retained.directory.view()) { return; }
     let arg = match tab {
         HomeTab::Home => {
             // Keep the pill the user was standing on under focus. An IDENTITY, not an index: a

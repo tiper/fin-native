@@ -151,7 +151,7 @@ fn quick_connect_waits_then_signs_in() {
     assert_eq!(fake.log.lock().unwrap()[1].2.as_deref(), Some(r#"{"Secret":"s3"}"#));
 }
 
-fn signed_in(routes: Vec<(&'static str, u16, &'static str)>) -> (JfClient, std::sync::Arc<Fake>) {
+pub(crate) fn signed_in(routes: Vec<(&'static str, u16, &'static str)>) -> (JfClient, std::sync::Arc<Fake>) {
     let (mut c, f) = client(routes);
     c.session = Some(Session { user_id: "u1".into(), user_name: "t".into(), token: "tok".into(), server_id: "s".into(), ..Default::default() });
     (c, f)
@@ -220,8 +220,27 @@ fn home_has_a_favorites_shelf_before_the_libraries() {
     assert!(playlists.contains("mediaTypes=Video"), "music playlists are left out: {playlists}");
     let asked = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.starts_with("/Items?") && p.contains("filters=")).expect("favourites asked for");
     assert!(asked.contains("filters=IsFavorite"), "{asked}");
-    assert!(asked.contains("includeItemTypes=Movie%2CSeries%2CEpisode") || asked.contains("includeItemTypes=Movie,Series,Episode"), "{asked}");
+    assert!(asked.contains("includeItemTypes=Episode"), "Home's row holds the favourite episodes only: {asked}");
+    assert!(!asked.contains("Movie"), "{asked}");
     assert!(asked.contains("recursive=true"), "{asked}");
+}
+
+/// The Favorites page lists the films and shows marked as favourites across every library, and a
+/// library's own row keeps all three kinds.
+#[test]
+fn favorite_titles_are_films_and_shows_from_every_library() {
+    let (c, fake) = signed_in(vec![
+        ("/UserViews", 200, VIEWS),
+        ("/Items?userId=u1", 200, r#"{"Items":[{"Id":"m9","Name":"Loved","Type":"Movie","UserData":{"IsFavorite":true}}],"TotalRecordCount":1}"#),
+    ]);
+    let page = c.favorite_titles(0, 24).unwrap();
+    assert_eq!((page.metadata.len(), page.metadata[0].kind.as_str()), (1, "movie"));
+    assert!(c.favorites_in(1, 0, 24).is_some());
+    let log = fake.log.lock().unwrap();
+    let asked: Vec<_> = log.iter().map(|(p, ..)| p.as_str()).filter(|p| p.contains("filters=IsFavorite")).collect();
+    assert!(asked[0].contains("includeItemTypes=Movie%2CSeries&") || asked[0].contains("includeItemTypes=Movie,Series&") || asked[0].ends_with("includeItemTypes=Movie,Series"), "{}", asked[0]);
+    assert!(!asked[0].contains("parentId") && !asked[0].contains("Episode"), "{}", asked[0]);
+    assert!(asked[1].contains("parentId") && asked[1].contains("Episode"), "{}", asked[1]);
 }
 
 /// Home follows the user's Jellyfin settings: `OrderedViews` orders the Latest shelves,

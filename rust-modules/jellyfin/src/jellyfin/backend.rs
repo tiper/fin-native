@@ -970,10 +970,17 @@ impl Backend for Shared {
         Some(m)
     }
     fn metadata_many(&self, rating_keys: &[&str]) -> Option<MediaContainer> {
+        if rating_keys == [translate::FAVORITES_PAGE_KEY] {
+            return Some(translate::favorites_page());
+        }
         self.0.client()?.items_by_id(rating_keys)
     }
     fn children_paged(&self, rating_key: &str, start: i64, size: i64) -> Option<MediaContainer> {
-        self.0.client()?.children_of(rating_key, start, size)
+        let c = self.0.client()?;
+        if rating_key == translate::FAVORITES_PAGE_KEY {
+            return c.favorite_titles(start, size);
+        }
+        c.children_of(rating_key, start, size)
     }
     fn extras(&self, rating_key: &str) -> Option<MediaContainer> {
         self.0.client()?.extras(rating_key)
@@ -1548,6 +1555,29 @@ mod resume_tests {
             .map(|(_, _, body, _)| serde_json::from_str::<serde_json::Value>(body.as_deref().unwrap()).unwrap()["SubtitleStreamIndex"].clone())
             .collect();
         assert_eq!(subtitles, [-1, 3]);
+    }
+
+    /// The Favorites page is the Collection page over the favourites' own key: its collection row
+    /// is made here, and its members are the user's favourite films and shows.
+    #[test]
+    fn the_favorites_page_is_a_collection_of_the_favourite_titles() {
+        use super::super::client::tests::signed_in;
+        use super::{translate, Backend, JfBackend, Shared};
+        use std::sync::Arc;
+        let (client, server) = signed_in(vec![(
+            "/Items?userId=u1",
+            200,
+            r#"{"Items":[{"Id":"m9","Name":"Loved","Type":"Movie","UserData":{"IsFavorite":true}}],"TotalRecordCount":1}"#,
+        )]);
+        let backend = Arc::new(JfBackend::default());
+        backend.set_client(Some(client));
+        let backend = Shared(backend);
+        let page = backend.metadata_many(&[translate::FAVORITES_PAGE_KEY]).unwrap();
+        assert_eq!((page.metadata[0].kind.as_str(), page.metadata[0].title.as_str()), ("collection", "Favorites"));
+        let members = backend.children_paged(translate::FAVORITES_PAGE_KEY, 0, 24).unwrap();
+        assert_eq!(members.metadata[0].rating_key, "m9");
+        let log = server.log.lock().unwrap();
+        assert!(log.iter().all(|(p, ..)| p.contains("filters=IsFavorite")), "no item read of the page's own key");
     }
 }
 
