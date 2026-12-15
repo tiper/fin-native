@@ -51,6 +51,8 @@ pub struct HudModel {
     pub scrub_ns: i64,
     /// `plx_media::player::playpos_ns(ps)`: the published playhead, with unknown mapped at the widget boundary.
     pub playpos_ns: i64,
+    /// The player has not reported a position yet, so `playpos_ns` is 0 by default, not by fact.
+    pub position_unreported: bool,
     /// `plx_media::player::seek_display_ns(ps)`: the target a loading seek freezes the playhead at,
     /// -1 when none.
     pub seek_display_ns: i64,
@@ -93,6 +95,13 @@ fn no_bitmap(_key: i64) -> Option<(i32, i32, Vec<plx_media::player::SubRect>)> {
     None
 }
 
+impl HudModel {
+    /// The playhead the player has reported, `None` until it has: `playpos_ns` alone cannot say.
+    pub fn reported_pos_ns(&self) -> Option<i64> {
+        (!self.position_unreported).then_some(self.playpos_ns)
+    }
+}
+
 impl Default for HudModel {
     /// What an idle process reads from those globals: their initialisers. Not paused, no scrub and no
     /// seek target (-1), the playhead and duration at 0, nothing loading, the default caption picks
@@ -106,6 +115,7 @@ impl Default for HudModel {
             wall: None,
             scrub_ns: -1,
             playpos_ns: 0,
+            position_unreported: false,
             seek_display_ns: -1,
             duration_ns: 0,
             loading: false,
