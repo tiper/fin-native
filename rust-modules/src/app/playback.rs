@@ -1287,7 +1287,7 @@ pub(crate) fn player_requests(
                 let prefs = bridge.marker_preferences();
                 let active = bridge.metadata_view().active_marker(plx_data::metadata::Playhead {
                     playing: true,
-                    pos_ns: plx_media::player::observed_position_ns(&player.session).unwrap_or(0),
+                    pos_ns: plx_media::player::observed_position_ns(&player.session),
                     dur_ns: plx_media::player::observed_duration_ns(&player.session).unwrap_or(0) });
                 let ended = plx_media::player::ended(&player.session) == Some(true);
                 let identity_current = prefs.scope == id.scope
