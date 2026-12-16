@@ -56,8 +56,8 @@ pub struct Shelf {
     row: CardRow,
     /// What the `FocusMoved`s since the last tick said: a deliberate move (a key, a hover or a by-id
     /// jump: `By::Dir`, `By::Pointer`, `By::Script`; see `Seen::of`) grows its cell from rest, any
-    /// other arrival is adopted at full pop unless the owner announced it ([`arrive`](Self::arrive)),
-    /// and none at all means a changed focused index is a content landing. Cleared by the tick.
+    /// other arrival is adopted at full pop, and none at all means a changed focused index is a
+    /// content landing. Cleared by the tick.
     seen: Seen,
     /// The landing the last tick carried the focused pop through, if there was one.
     landed: Option<Landed>,
@@ -83,8 +83,6 @@ pub struct Shelf {
     dormant: bool,
     /// The last tick ran asleep, so the next awake one starts the focused card's pop from rest.
     slept: bool,
-    /// The next `FocusMoved` onto this entry is the page's own arrival ([`arrive`](Self::arrive)).
-    arriving: bool,
     /// The page is RETURNING: it was restored (`Enter(Restored)`: BACK onto it, a modal's dismissal),
     /// so the seat the engine restores comes back as it was left and is not put to sleep
     /// ([`dormant`](Shelf::dormant)). It ends on the first tick the owner reports awake, at the first
@@ -207,7 +205,7 @@ struct WalkKey {
 impl Shelf {
     pub const fn new(entry: EntryId, style: RowStyle) -> Self {
         Self { entry, style, row: CardRow::new(), seen: Seen::Nothing, landed: None, left: false, paging: ShelfPaging::new(), head: 0, anchor: None,
-            margin: 0.0, unfocused_label_h: 0.0, dormant: false, slept: false, arriving: false, returning: false, pool: RowPool::new(),
+            margin: 0.0, unfocused_label_h: 0.0, dormant: false, slept: false, returning: false, pool: RowPool::new(),
             warm: Warm { last: None, forward: true, walk: None }, landing: Landing::new() }
     }
 
@@ -319,14 +317,6 @@ impl Shelf {
         self.dormant = held;
     }
 
-    /// The owner is seating this shelf's focus as the page's own arrival (BACK to the page's top):
-    /// the `FocusMoved` it raises grows the card from rest, as a deliberate move's does, instead of
-    /// being adopted whole like a restore ([`Grid::arrive`](super::Grid::arrive)'s rule). The next
-    /// `FocusMoved` onto this entry takes it.
-    pub fn arrive(&mut self) {
-        self.arriving = true;
-    }
-
     /// Whether the shelf keeps no lift now: the owner says the page is unseen, and the shelf is not
     /// returning with the seat (`seated`: the focused card, when focus is on one of this shelf's).
     fn asleep(&self, seated: Option<usize>) -> bool {
@@ -406,14 +396,13 @@ impl Shelf {
             ScreenEvent::FocusMoved { from, to, by } => {
                 let here = |e: &H::Elem| src.index_of(e);
                 let arrived = (to.entry == self.entry).then(|| here(&to.elem)).flatten();
-                let arrival = to.entry == self.entry && std::mem::take(&mut self.arriving) && arrived.is_some();
                 // the reader has moved on from what the page returned with: a deliberate move, or
                 // focus gone from this shelf's cards (a header control, another shelf)
-                if arrival || arrived.is_none() || matches!(by, By::Dir | By::Script | By::Pointer) {
+                if arrived.is_none() || matches!(by, By::Dir | By::Script | By::Pointer) {
                     self.returning = false;
                 }
                 if let Some(a) = arrived {
-                    self.seen = if arrival { Seen::Deliberate(a) } else { Seen::of(by, a) };
+                    self.seen = Seen::of(by, a);
                     // a key's move along the row brings it back to its focus; a hover does not
                     if *by != By::Pointer {
                         self.row.unfree();
@@ -437,7 +426,6 @@ impl Shelf {
             ScreenEvent::Enter(Enter::Restored) => {
                 // what the covered page slept through is stale: its seat comes back as it was left
                 self.returning = true;
-                self.arriving = false;
                 self.slept = false;
                 None
             }
@@ -483,7 +471,6 @@ impl Shelf {
         if asleep {
             // nothing is lifted under the fade, and whatever was lets go like an unfocused shelf's
             self.slept = true;
-            self.arriving = false;
             self.pool.clear();
             self.seen = Seen::Nothing;
             self.left = false;

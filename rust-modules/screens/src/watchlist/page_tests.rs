@@ -229,48 +229,6 @@ fn back_is_a_request() {
     assert_eq!(requests(fx), vec![WatchlistOut::Back]);
 }
 
-/// **BACK from down the list raises the first-row card from rest**, as UP does, though the seat it makes is
-/// delivered as a restore.
-#[test]
-fn back_to_the_top_raises_the_first_row_card_over_frames() {
-    use plx_machine::machine::{Edge, InputEvent, InputKind, Key, Source, Tick};
-    use plx_ui::cards::conformance::CardHarness;
-    let mut h = Harness::new(tiles(40));
-    h.focus_index(20);
-    h.run(120);
-    let top = h.screen.elem_at(2).unwrap();
-    h.step(plx_ui::screen::ScreenEvent::Input(InputEvent {
-        at: Tick { ms: 0, dt_us: 0 },
-        source: Source::Script,
-        kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
-    }));
-    h.run(1); // the app ticks between the key and the seat it asks for
-    h.focus_elem(top, plx_ui::screen::By::Restore);
-    let grown: Vec<f32> = (0..12).map(|_| { h.run(1); h.scale(top).unwrap() }).collect();
-    assert!(grown[0] < h.focus_scale() - 1.0e-3, "not lifted whole on the first frame: {grown:?}");
-    assert!(grown.windows(2).all(|w| w[1] >= w[0] - 1.0e-3), "and only ever grows: {grown:?}");
-}
-
-/// **The first card of a page that opens lifts in view**: it rests under the route dip's image, which shows
-/// it so, and rises over frames once the page is live, as on the Library.
-#[test]
-fn the_first_card_of_an_opened_page_rises_once_the_dips_image_is_let_go() {
-    use plx_machine::machine::{InstanceId, PageImageRead};
-    use plx_ui::cards::conformance::CardHarness;
-    let mut h = Harness::new(tiles(12));
-    let first = h.screen.elem_at(0).unwrap();
-    h.page_image = PageImageRead::held(super::cards_harness::ENTRY, InstanceId(9));
-    h.focus_elem(first, plx_ui::screen::By::Dir);
-    for frame in 0..40 {
-        h.run(1);
-        assert_eq!(h.scale(first), Some(1.0), "at rest under the image, frame {frame}");
-    }
-    h.page_image = Default::default();
-    let grown: Vec<f32> = (0..60).map(|_| { h.run(1); h.scale(first).unwrap() }).collect();
-    assert!(grown[0] < h.focus_scale() - 1.0e-3, "not lifted whole on the first frame: {grown:?}");
-    assert!((grown[59] - h.focus_scale()).abs() < 1.0e-3, "and it gets there: {grown:?}");
-}
-
 /// **The read-out follows the list's state, never the tile count alone.**
 #[test]
 fn the_readout_follows_the_list() {

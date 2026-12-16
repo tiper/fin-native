@@ -1261,7 +1261,6 @@ impl WatchlistScreen {
         match step {
             BackStep::Top => {
                 let column = focus.and_then(|key| self.page.cell_of(key.elem)).map_or(0, |index| index % COLS);
-                self.stack.arrive(Sec::Items); // the first-row card rises from rest as on UP
                 match self.page.cells.get(column).or_else(|| self.page.cells.last()) {
                     Some(cell) => self.seat_own(FocusTarget::Elem(FocusKey { entry: self.page.entry, elem: cell.elem }), fx),
                     None => self.seat_own(FocusTarget::ContainerGroup(HEADER_GROUP), fx),
@@ -1536,7 +1535,6 @@ impl<H: ContentLike> Machine<H> for WatchlistScreen {
         if crate::registry::moved(&mut self.seen_rev, self.page.rev) | policy {
             fx.invalidate(Provenance::Nav);
         }
-        self.stack.dormant(Sec::Items, cx.page_image.is_held()); // the first card lifts in view, not under the dip
         let card = match self.stack.on(&self.page, ev, cx, fx) {
             Some(StackEvent::Card(_, card)) => Some(card),
             _ => None,
