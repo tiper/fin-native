@@ -499,10 +499,13 @@ impl<K: Copy + Eq> Stack<K> {
         }
     }
 
-    /// The owner is seating grid `k`'s focus as the page's own arrival ([`Grid::arrive`]).
+    /// The owner is seating section `k`'s focus as the page's own arrival ([`Grid::arrive`],
+    /// [`Shelf::arrive`]).
     pub fn arrive(&mut self, k: K) {
-        if let Some(Body::Grid(g)) = self.index(k).and_then(|i| self.bodies.get_mut(i)) {
-            g.arrive();
+        match self.index(k).and_then(|i| self.bodies.get_mut(i)) {
+            Some(Body::Grid(g)) => g.arrive(),
+            Some(Body::Shelf(s)) => s.arrive(),
+            Some(Body::Plain) | None => {}
         }
     }
 

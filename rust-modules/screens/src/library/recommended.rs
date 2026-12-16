@@ -692,7 +692,10 @@ impl RecommendedScreen {
                     .unwrap_or(0);
                 let seat = self.shelves.first().and_then(|row| row.elems.get(column.min(row.elems.len().saturating_sub(1))));
                 match seat {
-                    Some(&elem) => self.reseat(FocusTarget::Elem(self.key(elem)), fx),
+                    Some(&elem) => {
+                        self.shelves[0].cards.arrive(); // the first row's card rises from rest as on UP
+                        self.reseat(FocusTarget::Elem(self.key(elem)), fx);
+                    }
                     None => self.reseat_first(fx),
                 }
             }
