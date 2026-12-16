@@ -2,7 +2,7 @@
 //! Jellyfin server.
 //!
 //! The mark travels beside the item model rather than in it: [`super::translate`] records each
-//! item's mark as it reads the item ([`note`]), and the item menu and the detail page read it back
+//! item's mark as it reads the item ([`listed`]), and the item menu and the detail page read it back
 //! by ratingKey ([`state`]). A press flips the mark at once and writes it on a worker ([`set`]); a
 //! write the server refuses flips it back, and one it takes leaves Home owing a refetch
 //! ([`take_landed`]) so its Favorites shelf gains or loses the item.
@@ -18,6 +18,9 @@ use super::bounded::Bounded;
 const KEPT: usize = 4096;
 
 static MARKS: LazyLock<Mutex<Bounded<String, bool>>> = LazyLock::new(|| Mutex::new(Bounded::new(KEPT)));
+
+/// The marks whose write is out, one entry a write ([`slot`]).
+static WRITING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// A write the server took since the frame thread last asked ([`take_landed`]).
 static LANDED: AtomicBool = AtomicBool::new(false);
@@ -60,6 +63,14 @@ pub fn note(user: &str, rating_key: &str, favourite: bool) -> Option<bool> {
     MARKS.lock().unwrap_or_else(|p| p.into_inner()).insert(slot(user, rating_key), favourite)
 }
 
+/// [`note`] for a listing: one read while a press is still being written may predate it, so the press stands.
+pub fn listed(user: &str, rating_key: &str, favourite: bool) {
+    let writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    if !writing.contains(&slot(user, rating_key)) {
+        note(user, rating_key, favourite);
+    }
+}
+
 /// Is `rating_key` a favourite of `user`, as last read or pressed?
 pub fn state(user: &str, rating_key: &str) -> bool {
     MARKS.lock().unwrap_or_else(|p| p.into_inner()).get(&slot(user, rating_key)).copied().unwrap_or(false)
@@ -69,6 +80,7 @@ pub fn state(user: &str, rating_key: &str) -> bool {
 /// the server is told on a worker, and a refusal puts back the mark held before the press (unless
 /// a later press has since changed it). Never blocks the caller.
 pub fn set(user: &str, rating_key: &str, favourite: bool, write: impl FnOnce(&str, bool) -> bool + Send + 'static) {
+    WRITING.lock().unwrap_or_else(|p| p.into_inner()).push(slot(user, rating_key));
     let was = note(user, rating_key, favourite).unwrap_or(false);
     let (owner, rk) = (user.to_string(), rating_key.to_string());
     let spawned = plx_base::task::spawn_off_frame("favourite", move |_| {
@@ -76,7 +88,16 @@ pub fn set(user: &str, rating_key: &str, favourite: bool, write: impl FnOnce(&st
         landed(&owner, &rk, favourite, was, ok);
     });
     if !spawned {
+        written(user, rating_key);
         revert(user, rating_key, favourite, was);
+    }
+}
+
+/// One write of `rating_key`'s mark is over, taken or refused.
+fn written(user: &str, rating_key: &str) {
+    let mut writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(i) = writing.iter().position(|s| *s == slot(user, rating_key)) {
+        writing.swap_remove(i);
     }
 }
 
@@ -89,6 +110,7 @@ fn revert(user: &str, rating_key: &str, wrote: bool, was: bool) {
 /// The worker's answer for one write: taken, Home owes a refetch; refused, the mark goes back to
 /// what it was before the press.
 fn landed(user: &str, rating_key: &str, favourite: bool, was: bool, ok: bool) {
+    written(user, rating_key);
     if ok {
         LANDED.store(true, Ordering::Release);
     } else {
@@ -176,6 +198,19 @@ mod tests {
     fn marks_are_one_users_and_a_late_note_of_the_previous_user_leaves_the_next_alone() {
         note("u-old", "fav-g", true);
         assert!(state("u-old", "fav-g") && !state("u-new", "fav-g"));
+    }
+
+    #[test]
+    fn a_listing_read_while_a_press_is_written_leaves_the_press_alone() {
+        listed(U, "fav-h", true);
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        set(U, "fav-h", false, move |_, _| wait.recv().is_ok());
+        listed(U, "fav-h", true);
+        assert!(!state(U, "fav-h"), "the listing may predate the press");
+        written(U, "fav-h");
+        listed(U, "fav-h", true);
+        assert!(state(U, "fav-h"), "no write out: the server's word stands");
+        drop(go);
     }
 
     #[test]

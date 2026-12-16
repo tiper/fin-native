@@ -151,7 +151,7 @@ impl Bridge<'_> {
     /// Once a frame, route-unconditional: open the store for a page that just mounted, hand the
     /// page what changed, keep the hold window on the focus, and spend an owed re-read.
     pub(crate) fn watchlist_feed(&mut self, d: &mut Dispatcher<AppHost>) {
-        if self.lists_favorites() { return self.favorites_feed(d); }
+        if self.favorites_feed(d) { return; } // FinNative
         let store = &mut self.stores.watchlist;
         let feed = &mut self.retained.watchlist;
         let now = crate::app::clock::now();

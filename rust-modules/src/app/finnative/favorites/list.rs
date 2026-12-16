@@ -6,7 +6,9 @@
 //! server. The list arrives newest in the library first, which is the order "Date added" keeps.
 use plx_data::pms::PmsMovie;
 use plx_data::watchlist::model::{Kind, WatchRow};
-use plx_data::watchlist::order::{sorted_filtered, FilterSpec, SortKey, SortSpec};
+use plx_data::watchlist::order::sorted_filtered;
+use plx_screens::watchlist::options::WatchlistOptionsState;
+use plx_screens::watchlist::page::MatchedFacts;
 
 /// Where the list stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,17 +25,24 @@ pub enum Status {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadId(u32);
 
+/// A favourite as it was read: the item, and what the page draws of it beyond its row.
+#[derive(Clone, PartialEq)]
+pub struct Favorite {
+    pub item: PmsMovie,
+    pub facts: MatchedFacts,
+}
+
+#[derive(Default)]
 pub struct FavoritesList {
     /// The profile the list is of ([`FavoritesList::open`]).
     profile: Option<u32>,
     status: Status,
-    items: Vec<PmsMovie>,
+    items: Vec<Favorite>,
     /// Parallel to `items`: what the order and the filter read.
     rows: Vec<WatchRow>,
     /// Indices into `items`, filtered and ordered.
     shown: Vec<usize>,
-    sort: SortSpec,
-    filter: FilterSpec,
+    options: WatchlistOptionsState,
     /// Items whose mark was just taken off: hidden until a read no longer lists them, or shown again
     /// when the server refused ([`FavoritesList::restore`]).
     leaving: Vec<String>,
@@ -41,25 +50,6 @@ pub struct FavoritesList {
     last_read: u32,
     reading: Option<ReadId>,
     gen: u32,
-}
-
-impl Default for FavoritesList {
-    fn default() -> Self {
-        Self {
-            profile: None,
-            status: Status::Loading,
-            items: Vec::new(),
-            rows: Vec::new(),
-            shown: Vec::new(),
-            sort: SortSpec { key: SortKey::DateAdded, desc: true },
-            filter: FilterSpec::default(),
-            leaving: Vec::new(),
-            owed: false,
-            last_read: 0,
-            reading: None,
-            gen: 0,
-        }
-    }
 }
 
 impl FavoritesList {
@@ -98,17 +88,20 @@ impl FavoritesList {
     }
 
     /// The answer to `read`: the whole list, or `None` when it could not be read.
-    pub fn landed(&mut self, read: ReadId, items: Option<Vec<PmsMovie>>) {
+    pub fn landed(&mut self, read: ReadId, items: Option<Vec<Favorite>>) {
         if self.reading != Some(read) {
             return;
         }
         self.reading = None;
         match items {
             Some(items) => {
+                let (rows, items) = items.into_iter().zip(0..).filter_map(|(it, order)| Some((row_of(&it.item, order)?, it))).unzip();
+                if self.status == Status::Ready && self.items == items {
+                    return;
+                }
                 self.status = Status::Ready;
-                self.rows = items.iter().zip(0..).filter_map(|(m, order)| row_of(m, order)).collect();
-                self.items = items.into_iter().filter(|m| kind_of(m).is_some()).collect();
-                self.leaving.retain(|rk| self.items.iter().any(|m| m.rk == *rk));
+                (self.rows, self.items) = (rows, items);
+                self.leaving.retain(|rk| self.items.iter().any(|it| it.item.rk == *rk));
                 self.arrange();
             }
             None if self.status == Status::Loading => {
@@ -138,9 +131,9 @@ impl FavoritesList {
         }
     }
 
-    pub fn set_options(&mut self, sort: SortSpec, filter: FilterSpec) {
-        if (self.sort, self.filter) != (sort, filter) {
-            (self.sort, self.filter) = (sort, filter);
+    pub fn set_options(&mut self, options: WatchlistOptionsState) {
+        if self.options != options {
+            self.options = options;
             self.arrange();
         }
     }
@@ -149,8 +142,8 @@ impl FavoritesList {
         self.status
     }
 
-    pub fn options(&self) -> (SortSpec, FilterSpec) {
-        (self.sort, self.filter)
+    pub fn options(&self) -> WatchlistOptionsState {
+        self.options
     }
 
     /// Moves whenever what the page shows does.
@@ -164,38 +157,35 @@ impl FavoritesList {
     }
 
     /// The titles to show, in order.
-    pub fn shown(&self) -> impl Iterator<Item = (&WatchRow, &PmsMovie)> {
+    pub fn shown(&self) -> impl Iterator<Item = (&WatchRow, &Favorite)> {
         self.shown.iter().map(|&i| (&self.rows[i], &self.items[i]))
     }
 
     pub fn item(&self, rk: &str) -> Option<&PmsMovie> {
-        self.items.iter().find(|m| m.rk == rk)
+        self.items.iter().map(|it| &it.item).find(|m| m.rk == rk)
     }
 
     fn arrange(&mut self) {
+        let (sort, filter) = self.options.specs();
         // every favourite is on the server that lists it
-        let mut shown = sorted_filtered(&self.rows, &self.sort, &self.filter, &|_| true);
-        shown.retain(|&i| !self.leaving.contains(&self.items[i].rk));
+        let mut shown = sorted_filtered(&self.rows, &sort, &filter, &|_| true);
+        shown.retain(|&i| !self.leaving.contains(&self.rows[i].guid));
         self.shown = shown;
         self.gen += 1;
     }
 }
 
-fn kind_of(m: &PmsMovie) -> Option<Kind> {
-    match m.kind {
-        0 => Some(Kind::Movie),
-        1 => Some(Kind::Show),
-        _ => None,
-    }
-}
-
-/// `m` as the Watchlist's page reads a title. The page keys a title by its guid, which is the
+/// `m`, a movie or a show, as the Watchlist's page reads a title. The page keys a title by its guid, which is the
 /// item's own id here; `hex`, a plex.tv id, stays empty.
 fn row_of(m: &PmsMovie, order: u32) -> Option<WatchRow> {
     Some(WatchRow {
         guid: m.rk.clone(),
         hex: [0; 12],
-        kind: kind_of(m)?,
+        kind: match m.kind {
+            0 => Kind::Movie,
+            1 => Kind::Show,
+            _ => return None,
+        },
         title: m.title.clone(),
         title_sort: String::new(),
         year: Some(m.year).filter(|year| *year > 0),
@@ -211,18 +201,20 @@ fn row_of(m: &PmsMovie, order: u32) -> Option<WatchRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plx_data::watchlist::order::Show;
+    use plx_data::watchlist::order::SortKey;
     use plx_plex::plex::ServerId;
+    use plx_screens::watchlist::options::TypeFilter;
 
-    fn title(rk: &str, kind: i32, name: &str) -> PmsMovie {
-        PmsMovie { sid: ServerId::from_raw(1), rk: rk.into(), kind, title: name.into(), unwatched: true, ..Default::default() }
+    fn title(rk: &str, kind: i32, name: &str) -> Favorite {
+        let item = PmsMovie { sid: ServerId::from_raw(1), rk: rk.into(), kind, title: name.into(), unwatched: true, ..Default::default() };
+        Favorite { item, facts: MatchedFacts::default() }
     }
 
-    fn three() -> Vec<PmsMovie> {
+    fn three() -> Vec<Favorite> {
         vec![title("a", 0, "Moon"), title("b", 1, "Ark"), title("c", 0, "Zed")]
     }
 
-    fn landed(items: Vec<PmsMovie>) -> FavoritesList {
+    fn landed(items: Vec<Favorite>) -> FavoritesList {
         let mut list = FavoritesList::default();
         list.open(1);
         let read = list.take_read().expect("opening reads the list");
@@ -231,8 +223,8 @@ mod tests {
     }
 
     fn shown(list: &FavoritesList) -> Vec<&str> {
-        list.shown().map(|(row, item)| {
-            assert_eq!(row.guid, item.rk, "a row and its item stay together");
+        list.shown().map(|(row, it)| {
+            assert_eq!(row.guid, it.item.rk, "a row and its item stay together");
             row.guid.as_str()
         }).collect()
     }
@@ -243,9 +235,9 @@ mod tests {
         items.insert(1, title("e", 3, "An episode"));
         let mut list = landed(items);
         assert_eq!((list.status(), list.total(), shown(&list)), (Status::Ready, 3, vec!["a", "b", "c"]));
-        list.set_options(SortSpec { key: SortKey::Title, desc: false }, FilterSpec::default());
+        list.set_options(WatchlistOptionsState { sort: SortKey::Title, descending: false, ..Default::default() });
         assert_eq!(shown(&list), ["b", "a", "c"]);
-        list.set_options(SortSpec { key: SortKey::DateAdded, desc: false }, FilterSpec { kind: Some(Kind::Movie), show: Show::All });
+        list.set_options(WatchlistOptionsState { type_: TypeFilter::Movies, descending: false, ..Default::default() });
         assert_eq!((shown(&list), list.total()), (vec!["c", "a"], 3));
         assert_eq!(list.take_read(), None);
     }
@@ -276,6 +268,18 @@ mod tests {
         let read = list.take_read().unwrap();
         list.landed(read, None);
         assert_eq!((list.status(), shown(&list).len()), (Status::Ready, 3));
+    }
+
+    #[test]
+    fn a_read_that_brings_nothing_new_moves_nothing() {
+        let mut list = landed(three());
+        let gen = list.gen();
+        list.reread();
+        let read = list.take_read().unwrap();
+        list.landed(read, Some(three()));
+        assert_eq!(list.gen(), gen);
+        list.reread();
+        assert!(list.take_read().is_some(), "and the next read can start");
     }
 
     #[test]

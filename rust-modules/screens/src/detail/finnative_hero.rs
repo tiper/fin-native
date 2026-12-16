@@ -119,8 +119,7 @@ impl DetailScreen {
         let Some(d) = self.detail(meta) else { return };
         if ctl != FinCtl::AddToPlaylist {
             let act = ItemMenuAction::fin_mark(&d.rk, ctl == FinCtl::Favorite);
-            let loaded_episode = d.kind == "episode";
-            fx.push(Fx::App(AppFx::ItemMenu(ItemMenuReq { act, sid: d.sid, item: None, season: None, loaded_episode, from_home: false })));
+            fx.push(menu_action(act, d.sid));
             return;
         }
         let set = self.hero_set(meta);
@@ -133,15 +132,13 @@ impl DetailScreen {
         });
         let Some(anchor) = menu_anchor.or(drawn) else { return };
         let opener = (self.entry, if menu_anchor.is_some() { hero::ELEM_MORE } else { me.elem() });
-        fx.push(Fx::App(AppFx::ItemMenu(ItemMenuReq {
-            act: ItemMenuAction::fin_add_to_playlist(&d.rk, anchor, opener),
-            sid: d.sid,
-            item: None,
-            season: None,
-            loaded_episode: false,
-            from_home: false,
-        })));
+        fx.push(menu_action(ItemMenuAction::fin_add_to_playlist(&d.rk, anchor, opener), d.sid));
     }
+}
+
+/// `act`, an action of FinNative's item menu, asked of the application.
+fn menu_action<H: ContentLike>(act: ItemMenuAction, sid: plx_plex::plex::ServerId) -> Fx<H> {
+    Fx::App(AppFx::ItemMenu(ItemMenuReq { act, sid, item: None, season: None, loaded_episode: false, from_home: false }))
 }
 
 /// The focus after a press flipped the face: the other face, when `ctl` is a face `set` no longer

@@ -21,12 +21,9 @@ use plx_screens::watchlist::page::WatchlistOut;
 use super::*;
 
 mod list;
-use list::{FavoritesList, ReadId, Status};
+use list::{Favorite, FavoritesList, ReadId, Status};
 
-/// Titles one request asks for; the whole list is read, a page at a time.
-const PAGE: i64 = 200;
-
-type Read = dyn Fn(ServerId) -> Option<Vec<PmsMovie>> + Send + Sync;
+type Read = dyn Fn(ServerId) -> Option<Vec<Favorite>> + Send + Sync;
 
 /// The tab's list, its one read and the answer.
 pub(crate) struct Favorites {
@@ -34,7 +31,7 @@ pub(crate) struct Favorites {
     /// The server's news as of the last read ([`favorites::revision`](plx_jellyfin::jellyfin::favorites::revision)).
     revision: u32,
     read: Arc<Read>,
-    arrivals: Arc<Mailbox<(ReadId, Option<Vec<PmsMovie>>)>>,
+    arrivals: Arc<Mailbox<(ReadId, Option<Vec<Favorite>>)>>,
 }
 
 impl Favorites {
@@ -44,7 +41,7 @@ impl Favorites {
         crate::app::finnative::favorites_tab().then(|| Self::reading(read_list))
     }
 
-    fn reading(read: impl Fn(ServerId) -> Option<Vec<PmsMovie>> + Send + Sync + 'static) -> Self {
+    fn reading(read: impl Fn(ServerId) -> Option<Vec<Favorite>> + Send + Sync + 'static) -> Self {
         Self { list: FavoritesList::default(), revision: 0, read: Arc::new(read), arrivals: Arc::default() }
     }
 
@@ -56,62 +53,37 @@ impl Favorites {
     }
 }
 
-/// The whole list from `server`, or `None` when any page of it could not be read. OFF THE FRAME.
-fn read_list(server: ServerId) -> Option<Vec<PmsMovie>> {
+/// The whole list from `server`, or `None` when it could not be read. OFF THE FRAME.
+fn read_list(server: ServerId) -> Option<Vec<Favorite>> {
     use plx_jellyfin::jellyfin::translate::{shelf_key, FAVORITE_TITLES};
-    let client = plx_plex::plex::client_for(server)?;
-    let key = shelf_key(FAVORITE_TITLES);
-    let (mut items, mut start) = (Vec::new(), 0);
-    loop {
-        let page = client.hub_items_paged(&key, start, PAGE)?;
-        items.extend(page.metadata.iter().map(|item| plx_data::pms::parse_item(item, server)));
-        start += PAGE;
-        if page.metadata.is_empty() || start >= page.total_size {
-            return Some(items);
-        }
-    }
+    let page = plx_plex::plex::client_for(server)?.hub_items_paged(&shelf_key(FAVORITE_TITLES), 0, 0)?;
+    Some(page.metadata.iter().map(|m| favorite(plx_data::pms::parse_item(m, server), m.listing_facts())).collect())
 }
 
-/// What the page draws of `m` beyond its row.
-fn facts(m: &PmsMovie) -> MatchedFacts {
-    MatchedFacts {
-        thumb: m.thumb.clone(),
-        watched: m.watched,
-        resume: m.resume_frac(),
-        blur: m.has_blur.then_some(m.blur),
-        listing: ListingFacts {
-            genre: m.genre.clone(),
-            video_resolution: m.video_resolution.clone(),
-            hdr: m.hdr,
-            dolby_vision: m.dolby_vision,
-            content_rating: Some(m.rating.clone()).filter(|rating| !rating.is_empty()),
-            audience_rating: m.audience_rating,
-            duration_ms: Some(m.dur_ns / 1_000_000).filter(|ms| *ms > 0),
-            leaf_count: m.leaf_count,
-            viewed_leaf_count: m.viewed_leaf_count,
-            season_count: u32::try_from(m.child_count).ok().filter(|n| *n > 0),
-        },
-    }
+fn favorite(item: PmsMovie, listing: ListingFacts) -> Favorite {
+    let facts = MatchedFacts {
+        thumb: item.thumb.clone(),
+        watched: item.watched,
+        resume: item.resume_frac(),
+        blur: item.has_blur.then_some(item.blur),
+        listing,
+    };
+    Favorite { item, facts }
 }
 
-/// The hold menu of `item`, where `arg` hangs the Watchlist's: the card menu every poster has, whose
+/// The hold menu of `item`, hung where the Watchlist's `arg` is: the card menu every poster has, whose
 /// favourite row takes it off this list.
-fn card_menu(item: PmsMovie, arg: ItemMenuArg) -> ItemMenuArg {
-    let (sid, rk) = (item.sid, item.rk.clone());
-    ItemMenuArg { sid, rk, kind: ItemMenuKind::Card { row: Box::new(item), from_deck: false }, catalog: None, watchlist: None, ..arg }
+fn card_menu(item: &PmsMovie, arg: ItemMenuArg) -> ItemMenuArg {
+    ItemMenuArg { anchor: arg.anchor, ..card_menu_arg(item, false, false, arg.host, arg.focus, None) }
 }
 
 impl Bridge<'_> {
-    /// Is the tab the user's favourites rather than the plex.tv Watchlist?
-    pub(crate) fn lists_favorites(&self) -> bool {
-        self.retained.favorites.is_some()
-    }
-
     /// Once a frame, in `watchlist_feed`'s place: read the list for a page that just mounted, and again
-    /// when the server has news while the page is the one in front, and hand the page what changed. As
-    /// there, a page under a menu that veils it is told nothing until the menu is gone.
-    pub(super) fn favorites_feed(&mut self, d: &mut Dispatcher<AppHost>) {
-        let Some(favorites) = &mut self.retained.favorites else { return };
+    /// a little after the server's news while the page is the one in front, and hand the page what
+    /// changed. As there, a page under a menu that veils it is told nothing until the menu is gone.
+    /// `false`: the tab is the plex.tv Watchlist, and none of this was done.
+    pub(super) fn favorites_feed(&mut self, d: &mut Dispatcher<AppHost>) -> bool {
+        let Some(favorites) = &mut self.retained.favorites else { return false };
         let feed = &mut self.retained.watchlist;
         for (id, items) in favorites.arrivals.take() {
             favorites.list.landed(id, items);
@@ -120,14 +92,21 @@ impl Bridge<'_> {
         let in_front = Self::watchlist_page_on_top(d);
         let Some((instance, screen)) = Self::watchlist_page(d) else {
             *feed = Feed::default();
-            return;
+            return true;
         };
         if feed.instance != Some(instance) {
             *feed = Feed { instance: Some(instance), ..Feed::default() };
             favorites.list.open(Self::profile_scope());
+            favorites.revision = plx_jellyfin::jellyfin::favorites::revision();
         }
+        // A write is news when it lands and again when the server echoes it: one read answers both.
+        let now = crate::app::clock::now();
         let revision = plx_jellyfin::jellyfin::favorites::revision();
         if in_front && std::mem::replace(&mut favorites.revision, revision) != revision {
+            feed.reread_at = Some(now.wrapping_add(REREAD_DELAY_MS));
+        }
+        if feed.reread_at.is_some_and(|at| now.wrapping_sub(at) as i32 >= 0) {
+            feed.reread_at = None;
             favorites.list.reread();
         }
         // Every library is the one server's. With none listed yet the read stays owed.
@@ -138,7 +117,7 @@ impl Bridge<'_> {
         let list = &mut favorites.list;
         list.restore(|rk| plx_plex::plex::favorite_mark(rk) == Some(true));
         if page_veiled {
-            return;
+            return true;
         }
         let mut changed = false;
         if feed.art_server != Some(server) {
@@ -146,8 +125,7 @@ impl Bridge<'_> {
             screen.input(WatchlistIn::ArtServer(server));
             changed = true;
         }
-        let (sort, filter) = list.options();
-        let options = WatchlistOptionsState::from_specs(sort, filter);
+        let options = list.options();
         if feed.options != Some(options) {
             feed.options = Some(options);
             screen.input(WatchlistIn::Options(options));
@@ -160,16 +138,17 @@ impl Bridge<'_> {
                 feed.list = None;
             }
             let (mut tiles, mut now_facts) = (Vec::new(), HashMap::new());
-            for (row, item) in list.shown() {
+            for (row, it) in list.shown() {
                 tiles.push(WatchTile { row: row.clone(), state: TileState::Available, copy: None });
-                now_facts.insert(row.guid.clone(), facts(item));
+                now_facts.insert(row.guid.clone(), it.facts.clone());
             }
-            screen.input(WatchlistIn::Rows(tiles));
+            // the facts first: each rebuilds the tiles the page has, and a page just mounted has none
             for (rk, facts) in &now_facts {
                 if feed.facts.get(rk) != Some(facts) {
                     screen.input(WatchlistIn::Facts(rk.clone(), facts.clone()));
                 }
             }
+            screen.input(WatchlistIn::Rows(tiles));
             feed.facts = now_facts;
             changed = true;
         }
@@ -186,6 +165,7 @@ impl Bridge<'_> {
         if changed {
             note_feed_landing(d, StoreId::Watchlist);
         }
+        true
     }
 
     /// What the page or its Sort & Filter menu asked, answered here when it concerns the list; what is
@@ -195,21 +175,18 @@ impl Bridge<'_> {
     ) -> Option<(WatchlistOut, ReturnState<u32, PageMemory>)> {
         let Some(Favorites { list, .. }) = &mut self.retained.favorites else { return Some((request, ret)) };
         match request {
-            WatchlistOut::SetOptions(options) => {
-                let (sort, filter) = options.specs();
-                list.set_options(sort, filter);
-            }
+            WatchlistOut::SetOptions(options) => list.set_options(options),
             WatchlistOut::Retry => list.retry(),
             WatchlistOut::OpenOptions => {
-                let (sort, filter) = list.options();
+                let options = list.options();
                 if let Some(arg) = self.watchlist_menu_arg(d, entry) {
-                    open_watchlist_menu(d, WatchlistMenuArg { options: WatchlistOptionsState::from_specs(sort, filter), ..arg });
+                    open_watchlist_menu(d, WatchlistMenuArg { options, ..arg });
                 }
             }
             WatchlistOut::Hold { guid: rk, state, copy, .. } => {
                 if let Some(item) = list.item(&rk).cloned() {
                     if let Some(arg) = self.watchlist_hold_arg(d, entry, ret.focus, &rk, state, copy) {
-                        open_item_menu(d, card_menu(item, arg));
+                        open_item_menu(d, card_menu(&item, arg));
                     }
                 }
             }

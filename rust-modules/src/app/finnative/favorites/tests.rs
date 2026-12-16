@@ -5,18 +5,19 @@ use plx_machine::machine::Key;
 use plx_screens::item_menu::finnative::FinAction;
 use std::sync::Mutex;
 
-type Server = Arc<Mutex<Option<Vec<PmsMovie>>>>;
+type Server = Arc<Mutex<Option<Vec<Favorite>>>>;
 
-fn title(rk: &str, kind: i32, name: &str) -> PmsMovie {
-    PmsMovie { sid: ServerId::from_raw(0), rk: rk.into(), kind, title: name.into(), unwatched: true, ..Default::default() }
+fn title(rk: &str, kind: i32, name: &str) -> Favorite {
+    let item = PmsMovie { sid: ServerId::from_raw(0), rk: rk.into(), kind, title: name.into(), unwatched: true, ..Default::default() };
+    favorite(item, ListingFacts::default())
 }
 
-fn three() -> Vec<PmsMovie> {
+fn three() -> Vec<Favorite> {
     vec![title("moon", 0, "Moon"), title("ark", 1, "Ark"), title("zed", 0, "Zed")]
 }
 
 /// The tab opened over a server that answers `server`'s list, or fails while it holds `None`.
-fn favorites(name: &str, list: Option<Vec<PmsMovie>>) -> (World, Server) {
+fn favorites(name: &str, list: Option<Vec<Favorite>>) -> (World, Server) {
     let mut w = World::movies_library(name, false);
     let server: Server = Arc::new(Mutex::new(list));
     let answer = Arc::clone(&server);
@@ -69,7 +70,11 @@ fn taking_the_mark_off_drops_the_title_and_a_landed_mark_reads_the_list_again() 
     settle(&mut w);
     assert_eq!(listed(&w), ["moon", "zed"]);
     *server.lock().unwrap() = Some(vec![title("new", 0, "New"), title("moon", 0, "Moon")]);
-    w.bridge.bridge().retained.favorites.as_mut().unwrap().list.reread();
+    plx_jellyfin::jellyfin::favorites::moved();
+    w.bridge.bridge().watchlist_feed(&mut w.d);
+    let due = &mut w.bridge.bridge().retained.watchlist.reread_at;
+    assert!(due.is_some(), "news waits out its burst");
+    *due = Some(crate::app::clock::now());
     settle(&mut w);
     assert_eq!(listed(&w), ["new", "moon"]);
 }
