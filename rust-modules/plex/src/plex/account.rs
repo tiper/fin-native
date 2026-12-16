@@ -524,7 +524,7 @@ impl AccountClient {
             format!("X-Plex-Device: {}", id::DEVICE),
             format!("X-Plex-Device-Name: {}", id::device_name()),
             format!("X-Plex-Device-Vendor: {}", id::VENDOR),
-            format!("X-Plex-Model: {}", id::MODEL),
+            format!("X-Plex-Model: {}", id::model()),
             format!("X-Plex-Provides: {}", id::provides()),
             format!("X-Plex-Client-Identifier: {}", self.client_id),
         ];

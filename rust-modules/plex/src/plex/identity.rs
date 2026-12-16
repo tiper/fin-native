@@ -125,10 +125,38 @@ pub fn language() -> Option<&'static str> {
     Some(plx_os::i18n::current().language().tag())
 }
 
-/// Device CLASS — what kind of thing this is. Generic on purpose: this app runs on any rooted
-/// webOS 4.x panel, not on the model it was developed against.
+/// Device CLASS — what kind of thing this is. Generic on purpose: this app runs on any
+/// webOS panel, not on the model it was developed against.
 pub const DEVICE: &str = "LG webOS TV";
+
+/// Fallback value for `X-Plex-Model` when the boot hardware probe (`plx_os::tv::device::device`)
+/// could not read the television's model name (e.g. host/simulator builds or a sandboxed jail where
+/// `/var/run/nyx/device_info.json` is unreadable).
 pub const MODEL: &str = "LG webOS TV";
+
+/// Validate a probed hardware model string for HTTP header and query safety: trimmed, non-empty,
+/// and free of control characters (`\r`, `\n`, `\0`, …).
+fn sanitize_model(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed)
+}
+
+/// Pure helper for [`model`]: returns the sanitized probed model or falls back to [`MODEL`].
+fn model_from(raw: &str) -> &str {
+    sanitize_model(raw).unwrap_or(MODEL)
+}
+
+/// `X-Plex-Model`: the real television model probed at boot (`plx_os::tv::device::device().model`,
+/// e.g. `"OLED55C1"`), falling back to [`MODEL`] (`"LG webOS TV"`) when unknown or unreadable.
+///
+/// Safe by boot order: `tv::probe_device()` runs before any Plex request, just like
+/// [`platform_version`].
+pub fn model() -> &'static str {
+    model_from(&plx_os::tv::device::device().model)
+}
 
 /// Who MADE the hardware. The one field in this file that is a fact about the panel rather than a
 /// claim about this app, and it is safe to state because it is not a choice: the binary is
@@ -140,21 +168,36 @@ pub const MODEL: &str = "LG webOS TV";
 /// it acts on the codec profile, not on who built the set. See that method's doc for the split.
 pub const VENDOR: &str = "LG";
 
-/// The FRIENDLY name, which is what a user actually reads in plex.tv's device list and in the
-/// server's Now Playing. Names the app rather than a room, so it is true on every install and
-/// distinguishable from an official client sharing the same TV.
+/// Pure helper for [`device_name`]: formats `"Plyn (<model>)"` (or `"Plyn <flavour> (<model>)"`),
+/// falling back to `"LG TV"` when the probed model is empty or unsafe for HTTP headers.
+fn format_device_name(flavour: Option<&str>, raw_model: &str) -> String {
+    let hw = sanitize_model(raw_model).unwrap_or("LG TV");
+    match flavour {
+        None => format!("Plyn ({hw})"),
+        Some(f) => format!("Plyn {f} ({hw})"),
+    }
+}
+
+/// The FRIENDLY name, which is what a user actually reads in plex.tv's device list, in the
+/// server's Now Playing / Watch History, and in Plex Companion's cast target list. Names the app
+/// and this television's probed model (`"Plyn (OLED55C1)"`) when `/var/run/nyx/device_info.json`
+/// answered at boot, falling back to `"Plyn (LG TV)"` when unknown — so multiple LG TVs on the
+/// same server are distinguishable without ever claiming a room this app cannot see.
 ///
 /// **A flavoured install says so.** Two builds can sit on one television now
 /// ([`plx_base::paths::app_id`]) and they hold separate session files, so each mints its own
 /// `X-Plex-Client-Identifier` and each appears as its own authorized device. Without the suffix
 /// the account grows two entries spelled identically, and revoking "the one on the TV" is a
-/// coin flip. The shipped app's name (`"Plyn (LG TV)"`) stays plain so only flavoured builds
-/// carry a suffix.
+/// coin flip. The shipped app's name stays plain so only flavoured builds carry a suffix.
+///
+/// Safe by boot order: `tv::probe_device()` runs before any Plex request or Companion startup.
 pub fn device_name() -> &'static str {
     static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| match plx_base::paths::flavour() {
-        None => "Plyn (LG TV)".to_string(),
-        Some(f) => format!("Plyn {f} (LG TV)"),
+    NAME.get_or_init(|| {
+        format_device_name(
+            plx_base::paths::flavour(),
+            &plx_os::tv::device::device().model,
+        )
     })
 }
 
@@ -245,6 +288,7 @@ mod tests {
         for s in [
             super::DEVICE,
             super::MODEL,
+            super::model(),
             super::device_name(),
             super::VENDOR,
         ] {
@@ -265,16 +309,58 @@ mod tests {
         assert!(!super::VENDOR.to_ascii_lowercase().starts_with("plex"));
     }
 
-    /// The shipped app's device name stays plain (`"Plyn (LG TV)"`), while a flavoured
-    /// install carries its flavour suffix so two separate sign-ins remain distinguishable in that list.
+    /// On the host there is no `/var/run/nyx/device_info.json`, so `device().model` is empty:
+    /// `model()` falls back to `MODEL` (`"LG webOS TV"`) and `device_name()` stays `"Plyn (LG TV)"`
+    /// (with flavour suffix on flavoured installs).
     #[test]
     fn only_a_flavoured_install_renames_the_device() {
+        assert_eq!(super::model(), super::MODEL);
         let name = super::device_name();
         match plx_base::paths::flavour() {
             None => assert_eq!(name, "Plyn (LG TV)"),
             Some(f) => assert!(name.contains(f), "{name:?} does not name the {f} install"),
         }
         assert!(name.starts_with("Plyn"));
+    }
+
+    /// When the boot probe reads a television model from `/var/run/nyx/device_info.json`,
+    /// `X-Plex-Model` and `X-Plex-Device-Name` carry it so multiple LG TVs are distinguishable
+    /// in Now Playing, Watch History, Authorized Devices, and Companion.
+    #[test]
+    fn probed_model_appears_in_model_and_device_name() {
+        assert_eq!(super::model_from("OLED55C1"), "OLED55C1");
+        assert_eq!(super::model_from("  49SM9000PLA  "), "49SM9000PLA");
+        assert_eq!(super::format_device_name(None, "OLED55C1"), "Plyn (OLED55C1)");
+        assert_eq!(
+            super::format_device_name(Some("Nightly"), "OLED55C1"),
+            "Plyn Nightly (OLED55C1)"
+        );
+        assert_eq!(
+            super::format_device_name(None, "  OLED65G4PSA  "),
+            "Plyn (OLED65G4PSA)"
+        );
+    }
+
+    /// Empty, whitespace-only, or control-character-bearing model values (e.g. header injection)
+    /// are refused and fall back to the generic labels.
+    #[test]
+    fn unsafe_or_empty_model_falls_back_to_generic_identity() {
+        for bad in [
+            "",
+            "   ",
+            "OLED55C1\r\nX-Plex-Token: stolen",
+            "OLED55C1\nEvil: 1",
+            "OLED\0C1",
+            "OLED\tC1",
+        ] {
+            assert_eq!(super::model_from(bad), super::MODEL, "bad={bad:?}");
+            assert_eq!(super::format_device_name(None, bad), "Plyn (LG TV)", "bad={bad:?}");
+            assert_eq!(
+                super::format_device_name(Some("Debug"), bad),
+                "Plyn Debug (LG TV)",
+                "bad={bad:?}"
+            );
+        }
     }
 
     /// On the host there is no `/var/run/nyx/os_info.json`, so this exercises exactly the
