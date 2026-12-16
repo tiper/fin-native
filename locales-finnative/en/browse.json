@@ -109,7 +109,7 @@
   },
   "browse.jf.favorites": {
     "value": "Favorites",
-    "description": "FinNative title of the Home shelf of favorite episodes and of the Favorites page (the top strip's heart) of favorite movies and shows"
+    "description": "FinNative shelf title: Home's row of favorite episodes, and a library page's row of its favorite movies, shows and episodes. The Favorites page's title is watchlist.page.title"
   },
   "browse.auth.sign_in_again": {
     "value": "The server no longer accepts {profile}’s sign-in. Sign in again with Add user.",

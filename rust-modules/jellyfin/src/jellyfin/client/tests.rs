@@ -187,7 +187,7 @@ fn home_has_one_recent_shelf_per_video_library_and_leaves_the_deck_to_its_own_re
     );
 }
 
-/// The user's favourites are a Home shelf of their own, before the libraries; their playlists one
+/// The user's favourite episodes are a Home shelf of their own, before the libraries; their playlists one
 /// after them.
 #[test]
 fn home_has_a_favorites_shelf_before_the_libraries() {

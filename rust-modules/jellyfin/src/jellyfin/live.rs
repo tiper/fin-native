@@ -9,8 +9,8 @@
 //! * `UserDataChanged` for this user (a watched mark, a resume point, a play count, from any
 //!   device, this one included) reports each changed item `stopped`, which re-reads it where it is
 //!   held and refreshes Continue Watching. A favourite mark that differs from the one this app
-//!   holds was made on another device: Home is re-read at once, so its Favorites shelf follows
-//!   (`favorites::heard`); the feed's own Home refresh waits while a visible row would move.
+//!   holds was made on another device: Home is re-read at once, so its shelf of favourite episodes
+//!   follows, and the Favorites tab reads its list again (`favorites::heard`); the feed's own Home refresh waits while a visible row would move.
 //! * `LibraryChanged` reports the items added, removed and updated (the first few of each) as
 //!   the library changes they are, which re-read the server's Home, shelves and library grids. An
 //!   update counts: an added item is listed only once its scan finishes, which Jellyfin reports so.
@@ -116,7 +116,7 @@ impl Messages {
                     list.iter()
                         .filter_map(|d| {
                             let id = normalize(d["ItemId"].as_str()?);
-                            // A favourite made on another device: Home's Favorites shelf is re-read.
+                            // A favourite made on another device: Home and the Favorites tab are re-read.
                             if let Some(favourite) = d["IsFavorite"].as_bool() {
                                 super::favorites::heard(&self.user_id, &id, favourite);
                             }

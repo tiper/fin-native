@@ -199,7 +199,7 @@ pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
     // The favourite mark travels beside the model (`super::favorites`): recorded here, where
     // every item read passes, and only when the answer carried the user's data at all.
     if let Some(u) = &i.user_data {
-        super::favorites::listed(ctx.user_id, &id, u.is_favorite);
+        super::favorites::listed(ctx.user_id, &id, u.is_favorite, std::time::Instant::now());
     }
     note_image_tags(i, &id);
     image_tags::note_kind(&id, kind);

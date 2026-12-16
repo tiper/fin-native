@@ -6,6 +6,7 @@
 //! did when it sat at that site. The exceptions are [`scrub_thumbs`], the HUD's scrubbing pictures,
 //! which starts its own worker as the art cache's source does, and `syncplay`'s IO, which runs Watch
 //! Party's SyncPlay requests and item lookups on workers and returns them as addressed `Arrival`s.
+//! (`finnative/favorites/`, which reads the Favorites tab's list on a worker, is `app/watchlist.rs`'s child.)
 
 use plx_screens::registry::AppArg;
 use plx_ui::dispatch::Dispatcher;

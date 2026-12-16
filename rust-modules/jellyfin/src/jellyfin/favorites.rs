@@ -5,10 +5,12 @@
 //! item's mark as it reads the item ([`listed`]), and the item menu and the detail page read it back
 //! by ratingKey ([`state`]). A press flips the mark at once and writes it on a worker ([`set`]); a
 //! write the server refuses flips it back, and one it takes leaves Home owing a refetch
-//! ([`take_landed`]) so its Favorites shelf gains or loses the item.
+//! ([`take_landed`]) where a favourite episode joins or leaves the Favorites shelf; movies and
+//! shows are the Favorites tab's, which reads its list again when [`revision`] moves.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use super::bounded::Bounded;
 
@@ -19,8 +21,12 @@ const KEPT: usize = 4096;
 
 static MARKS: LazyLock<Mutex<Bounded<String, bool>>> = LazyLock::new(|| Mutex::new(Bounded::new(KEPT)));
 
-/// The marks whose write is out, one entry a write ([`slot`]).
-static WRITING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// How long after a write's answer a listing asked for before it can still arrive: a request's own limit.
+const OVERTAKEN: Duration = Duration::from_secs(plx_net::net::API.total_s as u64);
+
+/// The marks pressed here that a listing may not know of yet ([`slot`]), one entry a write, with when
+/// the server answered it (`None`: not yet).
+static PRESSED: Mutex<Vec<(String, Option<Instant>)>> = Mutex::new(Vec::new());
 
 /// A write the server took since the frame thread last asked ([`take_landed`]).
 static LANDED: AtomicBool = AtomicBool::new(false);
@@ -63,10 +69,12 @@ pub fn note(user: &str, rating_key: &str, favourite: bool) -> Option<bool> {
     MARKS.lock().unwrap_or_else(|p| p.into_inner()).insert(slot(user, rating_key), favourite)
 }
 
-/// [`note`] for a listing: one read while a press is still being written may predate it, so the press stands.
-pub fn listed(user: &str, rating_key: &str, favourite: bool) {
-    let writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
-    if !writing.contains(&slot(user, rating_key)) {
+/// [`note`] for a listing that arrived at `now`: one asked for before a press's write landed shows the
+/// item from before it, so the press stands.
+pub fn listed(user: &str, rating_key: &str, favourite: bool, now: Instant) {
+    let mut pressed = PRESSED.lock().unwrap_or_else(|p| p.into_inner());
+    pressed.retain(|(_, answered)| answered.is_none_or(|at| now.saturating_duration_since(at) < OVERTAKEN));
+    if pressed.is_empty() || !pressed.iter().any(|(held, _)| *held == slot(user, rating_key)) {
         note(user, rating_key, favourite);
     }
 }
@@ -80,7 +88,7 @@ pub fn state(user: &str, rating_key: &str) -> bool {
 /// the server is told on a worker, and a refusal puts back the mark held before the press (unless
 /// a later press has since changed it). Never blocks the caller.
 pub fn set(user: &str, rating_key: &str, favourite: bool, write: impl FnOnce(&str, bool) -> bool + Send + 'static) {
-    WRITING.lock().unwrap_or_else(|p| p.into_inner()).push(slot(user, rating_key));
+    PRESSED.lock().unwrap_or_else(|p| p.into_inner()).push((slot(user, rating_key), None));
     let was = note(user, rating_key, favourite).unwrap_or(false);
     let (owner, rk) = (user.to_string(), rating_key.to_string());
     let spawned = plx_base::task::spawn_off_frame("favourite", move |_| {
@@ -88,16 +96,17 @@ pub fn set(user: &str, rating_key: &str, favourite: bool, write: impl FnOnce(&st
         landed(&owner, &rk, favourite, was, ok);
     });
     if !spawned {
-        written(user, rating_key);
+        answered(user, rating_key);
         revert(user, rating_key, favourite, was);
     }
 }
 
-/// One write of `rating_key`'s mark is over, taken or refused.
-fn written(user: &str, rating_key: &str) {
-    let mut writing = WRITING.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(i) = writing.iter().position(|s| *s == slot(user, rating_key)) {
-        writing.swap_remove(i);
+/// One write of `rating_key`'s mark was answered, taken or refused.
+fn answered(user: &str, rating_key: &str) {
+    let key = slot(user, rating_key);
+    let mut pressed = PRESSED.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, at)) = pressed.iter_mut().find(|(held, at)| *held == key && at.is_none()) {
+        *at = Some(Instant::now());
     }
 }
 
@@ -110,7 +119,7 @@ fn revert(user: &str, rating_key: &str, wrote: bool, was: bool) {
 /// The worker's answer for one write: taken, Home owes a refetch; refused, the mark goes back to
 /// what it was before the press.
 fn landed(user: &str, rating_key: &str, favourite: bool, was: bool, ok: bool) {
-    written(user, rating_key);
+    answered(user, rating_key);
     if ok {
         LANDED.store(true, Ordering::Release);
     } else {
@@ -143,9 +152,8 @@ pub fn owe_home() {
 }
 
 /// Has a favourite write (or any other [`owe_home`]) landed since the last call? FRAME THREAD: the app
-/// refetches Home's hubs when it has, which is what puts the item on (or takes it off) the Favorites
-/// shelf; a mark is in no listing the app already holds, so nothing short of the server's own answer
-/// can.
+/// refetches Home's hubs when it has, which is what puts an episode on (or takes it off) the Favorites
+/// shelf: nothing short of the server's own answer edits Home's rows.
 pub fn take_landed() -> bool {
     LANDED.swap(false, Ordering::AcqRel)
 }
@@ -201,16 +209,17 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_read_while_a_press_is_written_leaves_the_press_alone() {
-        listed(U, "fav-h", true);
-        let (go, wait) = std::sync::mpsc::channel::<()>();
-        set(U, "fav-h", false, move |_, _| wait.recv().is_ok());
-        listed(U, "fav-h", true);
-        assert!(!state(U, "fav-h"), "the listing may predate the press");
-        written(U, "fav-h");
-        listed(U, "fav-h", true);
-        assert!(state(U, "fav-h"), "no write out: the server's word stands");
-        drop(go);
+    fn a_listing_asked_for_before_a_press_landed_leaves_the_press_alone() {
+        listed(U, "fav-h", true, Instant::now());
+        PRESSED.lock().unwrap().push((slot(U, "fav-h"), None));
+        note(U, "fav-h", false);
+        listed(U, "fav-h", true, Instant::now());
+        assert!(!state(U, "fav-h"), "the write is out");
+        answered(U, "fav-h");
+        listed(U, "fav-h", true, Instant::now());
+        assert!(!state(U, "fav-h"), "answered, and the listing may still be the older one");
+        listed(U, "fav-h", true, Instant::now() + OVERTAKEN);
+        assert!(state(U, "fav-h"), "asked for since: the server's word stands");
     }
 
     #[test]

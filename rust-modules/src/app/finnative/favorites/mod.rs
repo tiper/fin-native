@@ -109,8 +109,8 @@ impl Bridge<'_> {
             feed.reread_at = None;
             favorites.list.reread();
         }
-        // Every library is the one server's. With none listed yet the read stays owed.
-        let server = self.retained.directory.view().sections().iter().find_map(|section| section.sid);
+        // The one server, known before any of its libraries: a read of one out of reach fails, and says so.
+        let server = self.retained.directory.view().sources().first().map(|(sid, _)| *sid);
         if let Some((server, id)) = server.and_then(|server| Some((server, favorites.list.take_read()?))) {
             favorites.start(id, server);
         }
