@@ -398,7 +398,7 @@
   "settings.audio.page_copy": "Taalvoorkeuren voor audio en ondertitels worden gesynchroniseerd met je Plex-account. Afspeelinstellingen horen bij elk profiel.",
   "settings.subtitle_style.title": "Ondertitelstijl",
   "settings.subtitle_style.editor": "Stijleditor",
-  "settings.subtitle_style.copy": "Positie, grootte, lettertype en kleur van tekstondertitels, ingesteld op één pagina boven voorbeeldbeelden in verschillende beeldverhoudingen. Beeld- en opgemaakte ondertitels houden hun eigen vorm, al dimt grijs ook die. Ook onder Stijl in het ondertitelmenu van de speler.",
+  "settings.subtitle_style.copy": "Positie, grootte, lettertype, kleur, rand en achtergrond van tekstondertitels, ingesteld op één pagina boven voorbeeldbeelden in verschillende beeldverhoudingen. Beeld- en opgemaakte ondertitels houden hun eigen vorm, al dimt grijs ook die. Ook onder Stijl in het ondertitelmenu van de speler.",
   "settings.playback.subtitle_size.small": "Klein",
   "settings.playback.subtitle_size.medium": "Middel",
   "settings.playback.subtitle_size.large": "Groot",
@@ -419,5 +419,13 @@
   "settings.subtitle_style.font.inter": "Inter (standaard)",
   "settings.subtitle_style.font.lg_display": "LG Display (van de tv)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (tv)",
-  "settings.subtitle_style.font.arimo": "Arimo (Arial-stijl)"
+  "settings.subtitle_style.font.arimo": "Arimo (Arial-stijl)",
+  "settings.subtitle_style.edge.none": "Geen",
+  "settings.subtitle_style.edge.outline": "Omlijning",
+  "settings.subtitle_style.edge.thick_outline": "Dikke omlijning",
+  "settings.subtitle_style.edge.drop_shadow": "Schaduw",
+  "settings.subtitle_style.edge.outline_shadow": "Omlijning + schaduw",
+  "settings.subtitle_style.background.off": "Uit",
+  "settings.subtitle_style.background.translucent": "Doorschijnend",
+  "settings.subtitle_style.background.solid": "Dekkend"
 }

@@ -401,7 +401,7 @@
   "settings.audio.page_copy": "As preferências de idioma de áudio e legendas sincronizam com a sua conta Plex. As definições de reprodução pertencem a cada perfil.",
   "settings.subtitle_style.title": "Estilo das legendas",
   "settings.subtitle_style.editor": "Editor de estilo",
-  "settings.subtitle_style.copy": "Posição, tamanho, tipo de letra e cor das legendas de texto, definidos numa só página sobre imagens de exemplo em várias proporções. As legendas em imagem e com estilo mantêm o seu aspeto, embora o cinzento também as escureça. Também em Estilo, no menu Legendas do leitor.",
+  "settings.subtitle_style.copy": "Posição, tamanho, tipo de letra, cor, rebordo e fundo das legendas de texto, definidos numa só página sobre imagens de exemplo em várias proporções. As legendas em imagem e com estilo mantêm o seu aspeto, embora o cinzento também as escureça. Também em Estilo, no menu Legendas do leitor.",
   "settings.playback.subtitle_size.small": "Pequeno",
   "settings.playback.subtitle_size.medium": "Médio",
   "settings.playback.subtitle_size.large": "Grande",
@@ -422,5 +422,13 @@
   "settings.subtitle_style.font.inter": "Inter (predefinição)",
   "settings.subtitle_style.font.lg_display": "LG Display (a do televisor)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (TV)",
-  "settings.subtitle_style.font.arimo": "Arimo (estilo Arial)"
+  "settings.subtitle_style.font.arimo": "Arimo (estilo Arial)",
+  "settings.subtitle_style.edge.none": "Nenhum",
+  "settings.subtitle_style.edge.outline": "Contorno",
+  "settings.subtitle_style.edge.thick_outline": "Contorno espesso",
+  "settings.subtitle_style.edge.drop_shadow": "Sombra",
+  "settings.subtitle_style.edge.outline_shadow": "Contorno e sombra",
+  "settings.subtitle_style.background.off": "Desativado",
+  "settings.subtitle_style.background.translucent": "Translúcido",
+  "settings.subtitle_style.background.solid": "Opaco"
 }

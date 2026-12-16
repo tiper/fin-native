@@ -401,7 +401,7 @@
   "settings.audio.page_copy": "Le preferenze di lingua per audio e sottotitoli sono sincronizzate con il tuo account Plex. Le impostazioni di riproduzione appartengono a ciascun profilo.",
   "settings.subtitle_style.title": "Stile dei sottotitoli",
   "settings.subtitle_style.editor": "Editor dello stile",
-  "settings.subtitle_style.copy": "Posizione, dimensione, carattere e colore dei sottotitoli di testo, impostati in un’unica pagina su immagini di esempio in diverse proporzioni. I sottotitoli in formato immagine e stilizzati mantengono il proprio aspetto, ma il grigio attenua anche questi. Disponibile anche alla voce Stile nel menu Sottotitoli del lettore.",
+  "settings.subtitle_style.copy": "Posizione, dimensione, carattere, colore, bordo e sfondo dei sottotitoli di testo, impostati in un’unica pagina su immagini di esempio in diverse proporzioni. I sottotitoli in formato immagine e stilizzati mantengono il proprio aspetto, ma il grigio attenua anche questi. Disponibile anche alla voce Stile nel menu Sottotitoli del lettore.",
   "settings.playback.subtitle_size.small": "Piccola",
   "settings.playback.subtitle_size.medium": "Media",
   "settings.playback.subtitle_size.large": "Grande",
@@ -422,5 +422,13 @@
   "settings.subtitle_style.font.inter": "Inter (predefinito)",
   "settings.subtitle_style.font.lg_display": "LG Display (del televisore)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (TV)",
-  "settings.subtitle_style.font.arimo": "Arimo (stile Arial)"
+  "settings.subtitle_style.font.arimo": "Arimo (stile Arial)",
+  "settings.subtitle_style.edge.none": "Nessuno",
+  "settings.subtitle_style.edge.outline": "Contorno",
+  "settings.subtitle_style.edge.thick_outline": "Contorno spesso",
+  "settings.subtitle_style.edge.drop_shadow": "Ombra",
+  "settings.subtitle_style.edge.outline_shadow": "Contorno e ombra",
+  "settings.subtitle_style.background.off": "Disattivato",
+  "settings.subtitle_style.background.translucent": "Semitrasparente",
+  "settings.subtitle_style.background.solid": "Pieno"
 }

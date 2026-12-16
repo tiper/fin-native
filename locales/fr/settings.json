@@ -401,7 +401,7 @@
   "settings.audio.page_copy": "Les préférences de langue audio et sous-titres sont synchronisées avec votre compte Plex. Les réglages de lecture sont propres à chaque profil.",
   "settings.subtitle_style.title": "Style des sous-titres",
   "settings.subtitle_style.editor": "Éditeur de style",
-  "settings.subtitle_style.copy": "Position, taille, police et couleur des sous-titres texte, réglées sur une seule page au-dessus d’images d’exemple de plusieurs formats. Les sous-titres image et stylisés gardent leur propre aspect, mais le gris les assombrit aussi. Également sous Style dans le menu Sous-titres du lecteur.",
+  "settings.subtitle_style.copy": "Position, taille, police, couleur, bordure et fond des sous-titres texte, réglés sur une seule page au-dessus d’images d’exemple de plusieurs formats. Les sous-titres image et stylisés gardent leur propre aspect, mais le gris les assombrit aussi. Également sous Style dans le menu Sous-titres du lecteur.",
   "settings.playback.subtitle_size.small": "Petite",
   "settings.playback.subtitle_size.medium": "Moyenne",
   "settings.playback.subtitle_size.large": "Grande",
@@ -422,5 +422,13 @@
   "settings.subtitle_style.font.inter": "Inter (par défaut)",
   "settings.subtitle_style.font.lg_display": "LG Display (celle du téléviseur)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (TV)",
-  "settings.subtitle_style.font.arimo": "Arimo (style Arial)"
+  "settings.subtitle_style.font.arimo": "Arimo (style Arial)",
+  "settings.subtitle_style.edge.none": "Aucune",
+  "settings.subtitle_style.edge.outline": "Contour",
+  "settings.subtitle_style.edge.thick_outline": "Contour épais",
+  "settings.subtitle_style.edge.drop_shadow": "Ombre portée",
+  "settings.subtitle_style.edge.outline_shadow": "Contour + ombre",
+  "settings.subtitle_style.background.off": "Désactivé",
+  "settings.subtitle_style.background.translucent": "Translucide",
+  "settings.subtitle_style.background.solid": "Opaque"
 }

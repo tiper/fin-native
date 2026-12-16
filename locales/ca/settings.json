@@ -401,7 +401,7 @@
   "settings.audio.page_copy": "Les preferències d'idioma de l'àudio i dels subtítols se sincronitzen amb el teu compte de Plex. Els paràmetres de reproducció pertanyen a cada perfil.",
   "settings.subtitle_style.title": "Estil dels subtítols",
   "settings.subtitle_style.editor": "Editor d'estil",
-  "settings.subtitle_style.copy": "Posició, mida, tipus de lletra i color dels subtítols de text, ajustats en una sola pàgina sobre imatges de mostra de diverses relacions d’aspecte. Els subtítols d’imatge i els que tenen estil propi conserven el seu aspecte, tot i que el gris també els atenua. També es troba a Estil, dins del menú Subtítols del reproductor.",
+  "settings.subtitle_style.copy": "Posició, mida, tipus de lletra, color, vora i fons dels subtítols de text, ajustats en una sola pàgina sobre imatges de mostra de diverses relacions d’aspecte. Els subtítols d’imatge i els que tenen estil propi conserven el seu aspecte, tot i que el gris també els atenua. També es troba a Estil, dins del menú Subtítols del reproductor.",
   "settings.playback.subtitle_size.small": "Petit",
   "settings.playback.subtitle_size.medium": "Mitjà",
   "settings.playback.subtitle_size.large": "Gran",
@@ -422,5 +422,13 @@
   "settings.subtitle_style.font.inter": "Inter (per defecte)",
   "settings.subtitle_style.font.lg_display": "LG Display (la del televisor)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (TV)",
-  "settings.subtitle_style.font.arimo": "Arimo (estil Arial)"
+  "settings.subtitle_style.font.arimo": "Arimo (estil Arial)",
+  "settings.subtitle_style.edge.none": "Cap",
+  "settings.subtitle_style.edge.outline": "Contorn",
+  "settings.subtitle_style.edge.thick_outline": "Contorn gruixut",
+  "settings.subtitle_style.edge.drop_shadow": "Ombra",
+  "settings.subtitle_style.edge.outline_shadow": "Contorn i ombra",
+  "settings.subtitle_style.background.off": "Desactivat",
+  "settings.subtitle_style.background.translucent": "Translúcid",
+  "settings.subtitle_style.background.solid": "Opac"
 }

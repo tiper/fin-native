@@ -404,7 +404,7 @@
   "settings.audio.page_copy": "Моўныя налады гуку і субцітраў сінхранізуюцца з уліковым запісам Plex. Налады прайгравання належаць кожнаму профілю.",
   "settings.subtitle_style.title": "Стыль субцітраў",
   "settings.subtitle_style.editor": "Рэдактар стылю",
-  "settings.subtitle_style.copy": "Пазіцыя, памер, шрыфт і колер тэкставых субцітраў — на адной старонцы па-над узорамі відарысаў з рознымі суадносінамі бакоў. Субцітры-відарысы і са стылем маюць свой выгляд, але шэры змяняе і іх яркасць. Таксама ў раздзеле «Стыль» меню «Субцітры» прайгравальніка.",
+  "settings.subtitle_style.copy": "Пазіцыя, памер, шрыфт, колер, контур і фон тэкставых субцітраў — на адной старонцы па-над узорамі відарысаў з рознымі суадносінамі бакоў. Субцітры-відарысы і са стылем маюць свой выгляд, але шэры змяняе і іх яркасць. Таксама ў раздзеле «Стыль» меню «Субцітры» прайгравальніка.",
   "settings.playback.subtitle_size.small": "Малы",
   "settings.playback.subtitle_size.medium": "Сярэдні",
   "settings.playback.subtitle_size.large": "Вялікі",
@@ -425,5 +425,13 @@
   "settings.subtitle_style.font.inter": "Inter (па змаўчанні)",
   "settings.subtitle_style.font.lg_display": "LG Display (шрыфт тэлевізара)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (тэлевізара)",
-  "settings.subtitle_style.font.arimo": "Arimo (у стылі Arial)"
+  "settings.subtitle_style.font.arimo": "Arimo (у стылі Arial)",
+  "settings.subtitle_style.edge.none": "Няма",
+  "settings.subtitle_style.edge.outline": "Абвядзенне",
+  "settings.subtitle_style.edge.thick_outline": "Тоўстае абвядзенне",
+  "settings.subtitle_style.edge.drop_shadow": "Цень",
+  "settings.subtitle_style.edge.outline_shadow": "Абвядзенне і цень",
+  "settings.subtitle_style.background.off": "Адключана",
+  "settings.subtitle_style.background.translucent": "Паўпразрысты",
+  "settings.subtitle_style.background.solid": "Суцэльны"
 }

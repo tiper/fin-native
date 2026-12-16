@@ -404,7 +404,7 @@
   "settings.audio.page_copy": "Языковые предпочтения для звука и субтитров синхронизируются с аккаунтом Plex. Настройки воспроизведения относятся к каждому профилю.",
   "settings.subtitle_style.title": "Оформление субтитров",
   "settings.subtitle_style.editor": "Редактор стиля",
-  "settings.subtitle_style.copy": "Положение, размер, шрифт и цвет текстовых субтитров — на одной странице поверх образцов изображения с разным соотношением сторон. Графические субтитры и субтитры с оформлением сохраняют свой вид, но серый затемняет и их. Также доступно в разделе «Оформление» меню субтитров плеера.",
+  "settings.subtitle_style.copy": "Положение, размер, шрифт, цвет, контур и фон текстовых субтитров — на одной странице поверх образцов изображения с разным соотношением сторон. Графические субтитры и субтитры с оформлением сохраняют свой вид, но серый затемняет и их. Также доступно в разделе «Оформление» меню субтитров плеера.",
   "settings.playback.subtitle_size.small": "Маленький",
   "settings.playback.subtitle_size.medium": "Средний",
   "settings.playback.subtitle_size.large": "Большой",
@@ -425,5 +425,13 @@
   "settings.subtitle_style.font.inter": "Inter (по умолчанию)",
   "settings.subtitle_style.font.lg_display": "LG Display (шрифт телевизора)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (телевизора)",
-  "settings.subtitle_style.font.arimo": "Arimo (в стиле Arial)"
+  "settings.subtitle_style.font.arimo": "Arimo (в стиле Arial)",
+  "settings.subtitle_style.edge.none": "Нет",
+  "settings.subtitle_style.edge.outline": "Обводка",
+  "settings.subtitle_style.edge.thick_outline": "Толстая обводка",
+  "settings.subtitle_style.edge.drop_shadow": "Тень",
+  "settings.subtitle_style.edge.outline_shadow": "Обводка и тень",
+  "settings.subtitle_style.background.off": "Выкл.",
+  "settings.subtitle_style.background.translucent": "Полупрозрачный",
+  "settings.subtitle_style.background.solid": "Сплошной"
 }

@@ -159,6 +159,8 @@
   "widgets.tracks.style": "样式",
   "widgets.tracks.style_size": "大小",
   "widgets.tracks.style_font": "字体",
+  "widgets.tracks.style_edge": "边缘",
+  "widgets.tracks.style_background": "背景",
   "widgets.tracks.style_font_fallback": "无{language}字符，以 Noto 显示",
   "widgets.tracks.style_font_fallback_note": "无{language}字符，改用 Noto 显示。",
   "widgets.tracks.style_position": "位置",

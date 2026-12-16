@@ -398,7 +398,7 @@
   "settings.audio.page_copy": "Sprachpräferenzen für Audio und Untertitel werden mit deinem Plex-Konto synchronisiert. Wiedergabeeinstellungen gehören zu jedem Profil.",
   "settings.subtitle_style.title": "Untertitelstil",
   "settings.subtitle_style.editor": "Stil-Editor",
-  "settings.subtitle_style.copy": "Position, Größe, Schrift und Farbe von Textuntertiteln, eingestellt auf einer Seite über Beispielbildern in mehreren Seitenverhältnissen. Bild- und formatierte Untertitel behalten ihr eigenes Aussehen, Grau dunkelt aber auch sie ab. Auch unter „Stil“ im Untertitelmenü des Players.",
+  "settings.subtitle_style.copy": "Position, Größe, Schrift, Farbe, Rand und Hintergrund von Textuntertiteln, eingestellt auf einer Seite über Beispielbildern in mehreren Seitenverhältnissen. Bild- und formatierte Untertitel behalten ihr eigenes Aussehen, Grau dunkelt aber auch sie ab. Auch unter „Stil“ im Untertitelmenü des Players.",
   "settings.playback.subtitle_size.small": "Klein",
   "settings.playback.subtitle_size.medium": "Mittel",
   "settings.playback.subtitle_size.large": "Groß",
@@ -419,5 +419,13 @@
   "settings.subtitle_style.font.inter": "Inter (Standard)",
   "settings.subtitle_style.font.lg_display": "LG Display (die des Fernsehers)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (TV)",
-  "settings.subtitle_style.font.arimo": "Arimo (Arial-Stil)"
+  "settings.subtitle_style.font.arimo": "Arimo (Arial-Stil)",
+  "settings.subtitle_style.edge.none": "Keiner",
+  "settings.subtitle_style.edge.outline": "Kontur",
+  "settings.subtitle_style.edge.thick_outline": "Dicke Kontur",
+  "settings.subtitle_style.edge.drop_shadow": "Schlagschatten",
+  "settings.subtitle_style.edge.outline_shadow": "Kontur + Schatten",
+  "settings.subtitle_style.background.off": "Aus",
+  "settings.subtitle_style.background.translucent": "Durchscheinend",
+  "settings.subtitle_style.background.solid": "Deckend"
 }

@@ -1391,6 +1391,18 @@ fn settings_boot_arm(app: &mut App, fr: &mut Frame) {
             {
                 plx_media::route::restore_subtitle_font(font);
             }
+            // `/tmp/plxnative-subedge=<none|outline|thick_outline|drop_shadow|outline_shadow>` and
+            // `/tmp/plxnative-subbg=<off|translucent|solid>`: the live subtitle edge and background, the same way.
+            if let Some(edge) = plx_base::devtrig::read("subedge")
+                .and_then(|v| serde_json::from_value::<plx_plex::plex::session::SubtitleEdge>(serde_json::Value::String(v.trim().into())).ok())
+            {
+                plx_media::route::restore_subtitle_edge(edge);
+            }
+            if let Some(background) = plx_base::devtrig::read("subbg")
+                .and_then(|v| serde_json::from_value::<plx_plex::plex::session::SubtitleBackground>(serde_json::Value::String(v.trim().into())).ok())
+            {
+                plx_media::route::restore_subtitle_background(background);
+            }
             crate::app::bridge::open_settings_at(&mut app.pages, page);
         } else if fr.now.wrapping_sub(app.t0) > 12_000 {
             app.scenarios.settings_tried = true;

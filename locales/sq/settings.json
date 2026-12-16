@@ -398,7 +398,7 @@
   "settings.audio.page_copy": "Preferencat e gjuhës së audios dhe titrave sinkronizohen me llogarinë tënde Plex. Cilësimet e luajtjes i përkasin çdo profili.",
   "settings.subtitle_style.title": "Stili i titrave",
   "settings.subtitle_style.editor": "Redaktori i stilit",
-  "settings.subtitle_style.copy": "Pozicioni, madhësia, shkronja dhe ngjyra e titrave me tekst, të caktuara në një faqe mbi figura shembull me raporte të ndryshme pamjeje. Titrat me figurë dhe me stil ruajnë pamjen e tyre, por grija i errëson edhe ato. Edhe te Stili në menunë Titrat të luajtësit.",
+  "settings.subtitle_style.copy": "Pozicioni, madhësia, shkronja, ngjyra, skaji dhe sfondi i titrave me tekst, të caktuara në një faqe mbi figura shembull me raporte të ndryshme pamjeje. Titrat me figurë dhe me stil ruajnë pamjen e tyre, por grija i errëson edhe ato. Edhe te Stili në menunë Titrat të luajtësit.",
   "settings.playback.subtitle_size.small": "E vogël",
   "settings.playback.subtitle_size.medium": "Mesatare",
   "settings.playback.subtitle_size.large": "E madhe",
@@ -419,5 +419,13 @@
   "settings.subtitle_style.font.inter": "Inter (parazgjedhje)",
   "settings.subtitle_style.font.lg_display": "LG Display (e televizorit)",
   "settings.subtitle_style.font.lg_display.short": "LG Display (TV)",
-  "settings.subtitle_style.font.arimo": "Arimo (stil Arial)"
+  "settings.subtitle_style.font.arimo": "Arimo (stil Arial)",
+  "settings.subtitle_style.edge.none": "Asnjë",
+  "settings.subtitle_style.edge.outline": "Kontur",
+  "settings.subtitle_style.edge.thick_outline": "Kontur i trashë",
+  "settings.subtitle_style.edge.drop_shadow": "Hije",
+  "settings.subtitle_style.edge.outline_shadow": "Kontur dhe hije",
+  "settings.subtitle_style.background.off": "Joaktiv",
+  "settings.subtitle_style.background.translucent": "Gjysmëtransparent",
+  "settings.subtitle_style.background.solid": "I plotë"
 }

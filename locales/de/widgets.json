@@ -264,6 +264,8 @@
   "widgets.live.entry_more": "+{count} weitere · ▲ ▼ zum Scrollen",
   "widgets.live.playing": "Läuft",
   "widgets.tracks.style_font": "Schrift",
+  "widgets.tracks.style_edge": "Rand",
+  "widgets.tracks.style_background": "Hintergrund",
   "widgets.tracks.style_font_fallback": "Keine Zeichen für {language}, Anzeige in Noto",
   "widgets.tracks.style_font_fallback_note": "Diese Schrift hat keine Zeichen für {language}, sie werden in Noto angezeigt."
 }

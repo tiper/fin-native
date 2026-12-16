@@ -301,6 +301,8 @@ struct PlaybackCells {
     size: plx_media::route::SubtitleSize,
     position: plx_media::route::SubtitlePosition,
     font: plx_media::route::SubtitleFont,
+    edge: plx_media::route::SubtitleEdge,
+    background: plx_media::route::SubtitleBackground,
     tone: plx_plex::plex::session::SubtitleTone,
     hdr: plx_media::route::HdrOverlayBrightness,
     next_episode: plx_media::route::NextEpisodeMode,
@@ -315,7 +317,7 @@ impl PlaybackCells {
     fn capture() -> Self {
         use plx_media::route as r;
         PlaybackCells { quality: r::quality(), direct_play: r::direct_play_mode(), size: r::subtitle_size(),
-            position: r::subtitle_position(), font: r::subtitle_font(), tone: plx_media::player::subtitle_tone(), hdr: r::hdr_overlay_brightness(), next_episode: r::next_episode_mode(), instant_dpad_seeking: r::instant_dpad_seeking(), remote_control: r::remote_control(), uri_engine: r::uri_engine(),
+            position: r::subtitle_position(), font: r::subtitle_font(), edge: r::subtitle_edge(), background: r::subtitle_background(), tone: plx_media::player::subtitle_tone(), hdr: r::hdr_overlay_brightness(), next_episode: r::next_episode_mode(), instant_dpad_seeking: r::instant_dpad_seeking(), remote_control: r::remote_control(), uri_engine: r::uri_engine(),
             dolby_vision: r::dolby_vision_mode(), deck_press: r::deck_press(), skip: r::skip_interval() }
     }
 }
@@ -324,6 +326,7 @@ impl Drop for PlaybackCells {
         use plx_media::route as r;
         r::restore_quality(self.quality); r::restore_direct_play_mode(self.direct_play);
         r::restore_subtitle_size(self.size); r::restore_subtitle_position(self.position); r::restore_subtitle_font(self.font);
+        r::restore_subtitle_edge(self.edge); r::restore_subtitle_background(self.background);
         plx_media::player::restore_subtitle_tone(self.tone);
         r::restore_hdr_overlay_brightness(self.hdr); r::restore_next_episode_mode(self.next_episode); r::restore_instant_dpad_seeking(self.instant_dpad_seeking); r::restore_remote_control(self.remote_control); r::restore_uri_engine(self.uri_engine);
         r::restore_dolby_vision_mode(self.dolby_vision); r::restore_deck_press(self.deck_press); r::restore_skip_interval(self.skip);

@@ -63,7 +63,7 @@ pub use playback_options::{DetailAutoplay, DolbyVisionMode, InstantDpadSeeking, 
 pub use prefs::{IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, RemoteControlPref, UriEnginePref, HoldHintTaughtPref, effective, effective_hud, normalize_server_catalog, own_prefs, persist_profile_grants, persist_profile_hud, persist_profile_pref, persist_profile_server_catalog, persist_profile_watch_party_notice, put_own, stored_marker_grants, stored_server_catalog, stored_watch_party_notice, stored_effective, stored_effective_hud, tenure, CachedSection, CachedServerCatalog, HudSelectionPref, AudioEnhancementsPref,
     DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsPref,
     ProfilePrefsRecord, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipIntervalPref,
-    SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
+    SubtitleBackgroundPref, SubtitleEdgePref, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UiResolutionPref, UnderPostersPref};
 use prefs::ProfileMemory;
 use plx_os::tv::authority::{authority as storage_authority, Authority};
 use serde::de::DeserializeOwned;
@@ -1100,6 +1100,75 @@ impl SubtitleFont {
 
     pub fn index(self) -> u8 {
         Self::LADDER.iter().position(|&f| f == self).unwrap_or(0) as u8
+    }
+}
+
+/// The persisted edge around the letters of the client-rendered text subtitles — one per PROFILE,
+/// like [`SubtitleTone`]. The synthesized text-subtitle style carries it (`media::player::text_style`'s
+/// `CaptionEdges` turns it into the style's `Outline`, `Shadow` and their colours); authored ASS/SSA
+/// keeps its own edges and picture subtitles have none. Absence is `Outline`, the thin dark outline
+/// every build before this preference drew. Under a [`SubtitleBackground`] box the box's padding takes
+/// libass's shadow, so `DropShadow` draws no shadow there and `OutlineShadow` draws the outline alone.
+/// Spelling on disk is explicit, like every other persisted ladder here.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleEdge {
+    #[serde(rename = "none")]
+    None,
+    #[default]
+    #[serde(rename = "outline")]
+    Outline,
+    #[serde(rename = "thick_outline")]
+    ThickOutline,
+    #[serde(rename = "drop_shadow")]
+    DropShadow,
+    #[serde(rename = "outline_shadow")]
+    OutlineShadow,
+}
+
+impl SubtitleEdge {
+    /// Every edge, in the order the subtitle style page's Edge row steps through them.
+    pub const LADDER: [SubtitleEdge; 5] =
+        [SubtitleEdge::None, SubtitleEdge::Outline, SubtitleEdge::ThickOutline, SubtitleEdge::DropShadow, SubtitleEdge::OutlineShadow];
+
+    /// An in-memory index back to an edge (the live cell packs it): out of range is `Outline`, never a
+    /// neighbouring edge, for the reason [`SubtitleTone::from_index`] gives.
+    pub fn from_index(i: u8) -> SubtitleEdge {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&e| e == self).unwrap_or(1) as u8
+    }
+}
+
+/// The persisted box behind the client-rendered text subtitles — one per PROFILE, like
+/// [`SubtitleTone`]: one black box behind each whole cue (libass's `BorderStyle=4`, so a two-line cue
+/// has one box, not two), translucent or solid. Authored ASS/SSA keeps its own look and picture
+/// subtitles have none. Absence is `Off`, no box, which is what every build before this preference
+/// drew. Spelling on disk is explicit.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubtitleBackground {
+    #[default]
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "translucent")]
+    Translucent,
+    #[serde(rename = "solid")]
+    Solid,
+}
+
+impl SubtitleBackground {
+    /// Every background, in the order the subtitle style page's Background row steps through them.
+    pub const LADDER: [SubtitleBackground; 3] = [SubtitleBackground::Off, SubtitleBackground::Translucent, SubtitleBackground::Solid];
+
+    /// An in-memory index back to a background (the live cell packs it): out of range is `Off`, never a
+    /// neighbouring box, for the reason [`SubtitleTone::from_index`] gives.
+    pub fn from_index(i: u8) -> SubtitleBackground {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&b| b == self).unwrap_or(0) as u8
     }
 }
 
