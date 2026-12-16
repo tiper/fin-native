@@ -1536,6 +1536,7 @@ impl<H: ContentLike> Machine<H> for WatchlistScreen {
         if crate::registry::moved(&mut self.seen_rev, self.page.rev) | policy {
             fx.invalidate(Provenance::Nav);
         }
+        self.stack.dormant(Sec::Items, cx.page_image.is_held()); // the first card lifts in view, not under the dip
         let card = match self.stack.on(&self.page, ev, cx, fx) {
             Some(StackEvent::Card(_, card)) => Some(card),
             _ => None,

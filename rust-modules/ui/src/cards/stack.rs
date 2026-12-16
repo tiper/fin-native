@@ -509,6 +509,16 @@ impl<K: Copy + Eq> Stack<K> {
         }
     }
 
+    /// Hold section `k`'s cards at rest while the page is not seen live ([`Grid::dormant`],
+    /// [`Shelf::dormant`]). Set it before each [`on`](Self::on).
+    pub fn dormant(&mut self, k: K, held: bool) {
+        match self.index(k).and_then(|i| self.bodies.get_mut(i)) {
+            Some(Body::Grid(g)) => g.dormant(held),
+            Some(Body::Shelf(s)) => s.dormant(held),
+            Some(Body::Plain) | None => {}
+        }
+    }
+
     /// The page shelf `k`'s owner should ask for this tick ([`Shelf::page_ask`]); `None` for a key
     /// that is not a shelf of the layout.
     pub fn page_ask<H: Host<Elem = u32>, P: StackPage<H, Key = K>>(
