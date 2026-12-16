@@ -148,3 +148,30 @@ fn the_first_frame_of_the_page_has_its_posters() {
     w.bridge.bridge().retained.favorites = Some(Favorites::reading(|_| None));
     assert_eq!(open(&mut w), WAITING as usize, "skeletons, with nothing read yet");
 }
+
+/// **BACK goes to the tab before Home**: from down the list to its top, then the heart, then Home.
+#[test]
+fn back_reaches_the_heart_before_home() {
+    let many = (0..40).map(|n| title(&format!("t{n}"), 0, "T")).collect();
+    let (mut w, _server) = favorites("fav-back", Some(many));
+    let heart = Some(plx_ui::widgets::TAB_KEY_WATCHLIST);
+    let back = |w: &mut World| {
+        w.press(Key::Back);
+        settle(w);
+        (w.on(&AppArg::Watchlist), w.elem())
+    };
+    for _ in 0..3 {
+        w.press(Key::Down);
+        settle(&mut w);
+    }
+    let top = page(&w).elem_at(0);
+    assert_eq!(back(&mut w), (true, top));
+    assert_eq!(back(&mut w), (true, heart));
+    for _ in 0..2 {
+        w.press(Key::Down); // the header, then the list
+        settle(&mut w);
+    }
+    assert_eq!((w.on(&AppArg::Watchlist), w.elem()), (true, top));
+    assert_eq!(back(&mut w), (true, heart));
+    assert!(!back(&mut w).0, "the heart leaves for Home");
+}

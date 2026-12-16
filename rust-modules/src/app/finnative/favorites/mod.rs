@@ -89,6 +89,16 @@ fn card_menu(item: &PmsMovie, arg: ItemMenuArg) -> ItemMenuArg {
     ItemMenuArg { anchor: arg.anchor, ..card_menu_arg(item, false, false, arg.host, arg.focus, None) }
 }
 
+/// BACK from the page's top goes to its tab first, and from there Home, as on the library pages. The
+/// Watchlist's leaves at once, so the seat is made here, where its request to leave arrives.
+fn seat_heart(d: &mut Dispatcher<AppHost>, entry: EntryId, from: Option<FocusKey<u32>>) {
+    let Some(instance) = d.nav.entry_mut(entry).and_then(|e| e.inst.as_ref()).map(|inst| inst.id) else { return };
+    let to = FocusKey { entry, elem: plx_ui::widgets::TAB_KEY_WATCHLIST };
+    d.set_focus_in(Some(to), Some(plx_ui::containers::tabs::STRIP));
+    let moved = ScreenEvent::FocusMoved { from, to, by: plx_ui::screen::By::Restore };
+    d.emit(MachineId::Nav, Fx::Deliver(MachineId::Instance(instance), Delivery::Screen(moved)));
+}
+
 impl Bridge<'_> {
     /// Once a frame, in `watchlist_feed`'s place: read the list for a page that just mounted, and again
     /// a little after the server's news while the page is the one in front, and hand the page what
@@ -219,6 +229,9 @@ impl Bridge<'_> {
                 if let Some(sid) = list.item(&rk).map(|item| item.sid) {
                     open_detail(d, self, sid, &rk, None, Some(ret));
                 }
+            }
+            WatchlistOut::Back if ret.focus.is_some_and(|key| key.elem < plx_ui::dispatch::STRIP_BASE) => {
+                seat_heart(d, entry, ret.focus);
             }
             other => return Some((other, ret)),
         }
