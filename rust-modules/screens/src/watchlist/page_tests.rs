@@ -244,6 +244,7 @@ fn back_to_the_top_raises_the_first_row_card_over_frames() {
         source: Source::Script,
         kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
     }));
+    h.run(1); // the app ticks between the key and the seat it asks for
     h.focus_elem(top, plx_ui::screen::By::Restore);
     let grown: Vec<f32> = (0..12).map(|_| { h.run(1); h.scale(top).unwrap() }).collect();
     assert!(grown[0] < h.focus_scale() - 1.0e-3, "not lifted whole on the first frame: {grown:?}");

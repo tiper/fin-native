@@ -56,8 +56,8 @@ pub struct Shelf {
     row: CardRow,
     /// What the `FocusMoved`s since the last tick said: a deliberate move (a key, a hover or a by-id
     /// jump: `By::Dir`, `By::Pointer`, `By::Script`; see `Seen::of`) grows its cell from rest, any
-    /// other arrival is adopted at full pop, and none at all means a changed focused index is a
-    /// content landing. Cleared by the tick.
+    /// other arrival is adopted at full pop unless the owner announced it ([`arrive`](Self::arrive)),
+    /// and none at all means a changed focused index is a content landing. Cleared by the tick.
     seen: Seen,
     /// The landing the last tick carried the focused pop through, if there was one.
     landed: Option<Landed>,

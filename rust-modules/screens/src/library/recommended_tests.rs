@@ -489,6 +489,7 @@ fn back_to_the_top_raises_the_first_rows_card_over_frames() {
             edge: plx_machine::machine::Edge::Down, at_edge: false },
     });
     deliver(&mut page, &mut engine, &fixture, back);
+    tick(&mut page, &mut engine); // the app ticks between the key and the seat it asks for
     seat(&mut page, &mut engine, first);
     let grown: Vec<f32> = (0..20).map(|_| {
         tick(&mut page, &mut engine);
