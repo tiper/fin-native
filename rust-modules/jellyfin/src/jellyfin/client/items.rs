@@ -305,7 +305,6 @@ impl JfClient {
     /// Make the item a favourite or not (`Client::set_favorite`): the current route, else the
     /// older `/Users/{userId}/FavoriteItems/{itemId}` on a server that answers 404 to it.
     pub fn set_favorite(&self, item_id: &str, favourite: bool) -> bool {
-        self.forget_recent();
         let verb = if favourite { Verb::Post } else { Verb::Delete };
         let took = match self.send(verb, &paths::favorite(self.user_id(), item_id), None) {
             Some(a) if a.status == 404 => self

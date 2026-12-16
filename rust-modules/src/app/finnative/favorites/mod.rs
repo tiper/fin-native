@@ -77,9 +77,9 @@ fn favorite(item: PmsMovie, listing: ListingFacts) -> Favorite {
 /// What stands on the page until the first read lands: a screenful of titles nothing is known of yet,
 /// which the grid draws as the skeleton posters every page loads with. OK on one opens nothing.
 fn waiting() -> impl Iterator<Item = WatchTile> {
-    (0..WAITING).filter_map(|n| {
-        let row = row_of(&PmsMovie { rk: format!("waiting-{n}"), ..Default::default() }, n)?;
-        Some(WatchTile { row, state: TileState::Unknown, copy: None })
+    (0..WAITING).map(|n| {
+        let row = row_of(&PmsMovie { rk: format!("waiting-{n}"), ..Default::default() }, n);
+        WatchTile { row, state: TileState::Unknown, copy: None }
     })
 }
 
@@ -89,10 +89,10 @@ fn card_menu(item: &PmsMovie, arg: ItemMenuArg) -> ItemMenuArg {
     ItemMenuArg { anchor: arg.anchor, ..card_menu_arg(item, false, false, arg.host, arg.focus, None) }
 }
 
-/// BACK from the page's top goes to its tab first, and from there Home, as on the library pages. The
-/// Watchlist's leaves at once, so the seat is made here, where its request to leave arrives.
-fn seat_heart(d: &mut Dispatcher<AppHost>, entry: EntryId, from: Option<FocusKey<u32>>) {
-    let Some(instance) = d.nav.entry_mut(entry).and_then(|e| e.inst.as_ref()).map(|inst| inst.id) else { return };
+/// BACK from the page's top goes to its tab first, and from there Home. The Watchlist's leaves at once, so
+/// the seat is made here, where its request to leave arrives; an `Enter` would not do, because the page takes
+/// one it did not ask for as its arrival, and seats its first title.
+fn seat_heart(d: &mut Dispatcher<AppHost>, instance: InstanceId, entry: EntryId, from: Option<FocusKey<u32>>) {
     let to = FocusKey { entry, elem: plx_ui::widgets::TAB_KEY_WATCHLIST };
     d.set_focus_in(Some(to), Some(plx_ui::containers::tabs::STRIP));
     let moved = ScreenEvent::FocusMoved { from, to, by: plx_ui::screen::By::Restore };
@@ -142,39 +142,34 @@ impl Bridge<'_> {
             return true;
         }
         let mut changed = false;
-        if feed.art_server != Some(server) {
-            feed.art_server = Some(server);
+        if feed.art_server.replace(server) != Some(server) {
             screen.input(WatchlistIn::ArtServer(server));
             changed = true;
         }
         let options = list.options();
-        if feed.options != Some(options) {
-            feed.options = Some(options);
+        if feed.options.replace(options) != Some(options) {
             screen.input(WatchlistIn::Options(options));
             changed = true;
         }
-        if feed.generation != Some(list.gen()) {
-            feed.generation = Some(list.gen());
+        if feed.generation.replace(list.gen()) != Some(list.gen()) {
             if let Some(rk) = feed.removed.take() {
+                feed.facts.remove(&rk); // as the page does
                 screen.input(WatchlistIn::Removed(rk));
                 feed.list = None;
             }
-            let (mut tiles, mut now_facts) = (Vec::new(), HashMap::new());
+            let mut tiles = Vec::new();
+            // the facts before the rows: each rebuilds the tiles the page has, and a page just mounted has none
             for (row, it) in list.shown() {
+                if feed.facts.get(&row.guid) != Some(&it.facts) {
+                    feed.facts.insert(row.guid.clone(), it.facts.clone());
+                    screen.input(WatchlistIn::Facts(row.guid.clone(), it.facts.clone()));
+                }
                 tiles.push(WatchTile { row: row.clone(), state: TileState::Available, copy: None });
-                now_facts.insert(row.guid.clone(), it.facts.clone());
             }
             if list.status() == Status::Loading {
                 tiles.extend(waiting());
             }
-            // the facts first: each rebuilds the tiles the page has, and a page just mounted has none
-            for (rk, facts) in &now_facts {
-                if feed.facts.get(rk) != Some(facts) {
-                    screen.input(WatchlistIn::Facts(rk.clone(), facts.clone()));
-                }
-            }
             screen.input(WatchlistIn::Rows(tiles));
-            feed.facts = now_facts;
             changed = true;
         }
         let state = match list.status() {
@@ -182,8 +177,7 @@ impl Bridge<'_> {
             Status::Ready => ListState::Ready { total: list.total() },
             Status::Failed => ListState::Failed,
         };
-        if feed.list != Some(state) {
-            feed.list = Some(state);
+        if feed.list.replace(state) != Some(state) {
             screen.input(WatchlistIn::List(state));
             changed = true;
         }
@@ -203,8 +197,9 @@ impl Bridge<'_> {
         }
     }
 
-    /// What the page or its Sort & Filter menu asked, answered here when it concerns the list; what is
-    /// the same on either list (the strip, BACK) comes back for `content::watchlist_request` to do.
+    /// What the page or its Sort & Filter menu asked, answered here when it concerns the list, or is BACK
+    /// from the page itself, which goes to the heart first; what is the same on either list (the strip, BACK
+    /// from it) comes back for `content::watchlist_request` to do.
     pub(crate) fn favorites_request(
         &mut self, d: &mut Dispatcher<AppHost>, entry: EntryId, request: WatchlistOut, ret: ReturnState<u32, PageMemory>,
     ) -> Option<(WatchlistOut, ReturnState<u32, PageMemory>)> {
@@ -231,14 +226,15 @@ impl Bridge<'_> {
                 }
             }
             WatchlistOut::Back if ret.focus.is_some_and(|key| key.elem < plx_ui::dispatch::STRIP_BASE) => {
-                seat_heart(d, entry, ret.focus);
+                let (instance, _) = Self::watchlist_page(d)?;
+                seat_heart(d, instance, entry, ret.focus);
             }
             other => return Some((other, ret)),
         }
         None
     }
 
-    /// The favourite mark of `rk` was just taken off, from any menu: it leaves the list, with the
+    /// The favourite mark of `rk` was just taken off, from a menu or a Detail page: it leaves the list, with the
     /// page's removal landing when the page is what the press was made on.
     pub(crate) fn favorite_removed(&mut self, rk: &str, from_page: bool) {
         if self.retained.favorites.as_mut().is_some_and(|favorites| favorites.list.remove(rk)) && from_page {

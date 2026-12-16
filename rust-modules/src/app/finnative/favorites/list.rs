@@ -4,7 +4,7 @@
 //! application runs it and hands back the whole list ([`FavoritesList::landed`]). Sorting and
 //! filtering are the Watchlist's own ([`sorted_filtered`]), over the list held, so neither asks the
 //! server. The list arrives newest in the library first, which is the order "Date added" keeps.
-use plx_data::pms::PmsMovie;
+use plx_data::pms::{PmsMovie, KIND_MOVIE, KIND_SHOW};
 use plx_data::watchlist::model::{Kind, WatchRow};
 use plx_data::watchlist::order::sorted_filtered;
 use plx_screens::watchlist::options::WatchlistOptionsState;
@@ -94,13 +94,14 @@ impl FavoritesList {
         }
         self.reading = None;
         match items {
-            Some(items) => {
-                let (rows, items) = items.into_iter().zip(0..).filter_map(|(it, order)| Some((row_of(&it.item, order)?, it))).unzip();
+            Some(mut items) => {
+                items.retain(|it| matches!(it.item.kind, KIND_MOVIE | KIND_SHOW));
                 if self.status == Status::Ready && self.items == items {
                     return;
                 }
                 self.status = Status::Ready;
-                (self.rows, self.items) = (rows, items);
+                self.rows = items.iter().zip(0..).map(|(it, order)| row_of(&it.item, order)).collect();
+                self.items = items;
                 self.leaving.retain(|rk| self.items.iter().any(|it| it.item.rk == *rk));
                 self.arrange();
             }
@@ -177,15 +178,11 @@ impl FavoritesList {
 
 /// `m`, a movie or a show, as the Watchlist's page reads a title. The page keys a title by its guid, which is the
 /// item's own id here; `hex`, a plex.tv id, stays empty.
-pub fn row_of(m: &PmsMovie, order: u32) -> Option<WatchRow> {
-    Some(WatchRow {
+pub fn row_of(m: &PmsMovie, order: u32) -> WatchRow {
+    WatchRow {
         guid: m.rk.clone(),
         hex: [0; 12],
-        kind: match m.kind {
-            0 => Kind::Movie,
-            1 => Kind::Show,
-            _ => return None,
-        },
+        kind: if m.kind == KIND_SHOW { Kind::Show } else { Kind::Movie },
         title: m.title.clone(),
         title_sort: String::new(),
         year: Some(m.year).filter(|year| *year > 0),
@@ -195,7 +192,7 @@ pub fn row_of(m: &PmsMovie, order: u32) -> Option<WatchRow> {
         released: true,
         order,
         thumb: m.thumb.clone(),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -217,9 +214,14 @@ mod tests {
     fn landed(items: Vec<Favorite>) -> FavoritesList {
         let mut list = FavoritesList::default();
         list.open(1);
-        let read = list.take_read().expect("opening reads the list");
-        list.landed(read, Some(items));
+        answer(&mut list, Some(items));
         list
+    }
+
+    /// The read `list` owes, answered at once.
+    fn answer(list: &mut FavoritesList, items: Option<Vec<Favorite>>) {
+        let read = list.take_read().expect("a read is owed");
+        list.landed(read, items);
     }
 
     fn shown(list: &FavoritesList) -> Vec<&str> {
@@ -257,16 +259,13 @@ mod tests {
     fn a_failed_read_shows_only_while_nothing_has_landed() {
         let mut list = FavoritesList::default();
         list.open(1);
-        let read = list.take_read().unwrap();
-        list.landed(read, None);
+        answer(&mut list, None);
         assert_eq!(list.status(), Status::Failed);
         list.retry();
         assert_eq!(list.status(), Status::Loading);
-        let read = list.take_read().unwrap();
-        list.landed(read, Some(three()));
+        answer(&mut list, Some(three()));
         list.reread();
-        let read = list.take_read().unwrap();
-        list.landed(read, None);
+        answer(&mut list, None);
         assert_eq!((list.status(), shown(&list).len()), (Status::Ready, 3));
     }
 
@@ -275,8 +274,7 @@ mod tests {
         let mut list = landed(three());
         let gen = list.gen();
         list.reread();
-        let read = list.take_read().unwrap();
-        list.landed(read, Some(three()));
+        answer(&mut list, Some(three()));
         assert_eq!(list.gen(), gen);
         list.reread();
         assert!(list.take_read().is_some(), "and the next read can start");
@@ -288,8 +286,7 @@ mod tests {
         assert!(list.remove("b") && !list.remove("b") && !list.remove("nowhere"));
         assert_eq!((shown(&list), list.total()), (vec!["a", "c"], 2));
         list.reread();
-        let read = list.take_read().unwrap();
-        list.landed(read, Some(three()));
+        answer(&mut list, Some(three()));
         assert_eq!(shown(&list), ["a", "c"], "a read that crossed the write does not bring it back");
         list.restore(|_| false);
         assert_eq!(shown(&list), ["a", "c"]);
@@ -306,8 +303,7 @@ mod tests {
         assert_eq!((list.status(), list.total()), (Status::Loading, 0));
         list.landed(old, Some(three()));
         assert_eq!(list.total(), 0);
-        let read = list.take_read().expect("the new profile's own read");
-        list.landed(read, Some(Vec::new()));
+        answer(&mut list, Some(Vec::new()));
         assert_eq!((list.status(), list.total()), (Status::Ready, 0));
     }
 }

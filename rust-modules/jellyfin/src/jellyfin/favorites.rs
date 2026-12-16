@@ -74,12 +74,12 @@ pub fn note(user: &str, rating_key: &str, favourite: bool) -> Option<bool> {
 pub fn listed(user: &str, rating_key: &str, favourite: bool, now: Instant) {
     let mut pressed = PRESSED.lock().unwrap_or_else(|p| p.into_inner());
     pressed.retain(|(_, answered)| answered.is_none_or(|at| now.saturating_duration_since(at) < OVERTAKEN));
-    if pressed.is_empty() || !pressed.iter().any(|(held, _)| *held == slot(user, rating_key)) {
+    if !pressed.iter().any(|(held, _)| *held == slot(user, rating_key)) {
         note(user, rating_key, favourite);
     }
 }
 
-/// Is `rating_key` a favourite of `user`, as last read or pressed?
+/// Is `rating_key` a favourite of `user`, by the mark held?
 pub fn state(user: &str, rating_key: &str) -> bool {
     held(user, rating_key).unwrap_or(false)
 }
