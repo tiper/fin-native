@@ -33,7 +33,12 @@ impl JfClient {
                 _ => (None, None),
             },
         );
-        let dto = dto?;
+        let mut dto = dto?;
+        // Asked for one item, a server can answer with a favourite mark older than the one it lists: the
+        // mark held, from a listing, a press or the socket, stands.
+        if let (Some(data), Some(mark)) = (&mut dto.user_data, crate::jellyfin::favorites::held(self.user_id(), &normalize(item_id))) {
+            data.is_favorite = mark;
+        }
         let (segs, deck) = beside.unwrap_or_default();
         let segs = segs.map(|page| page.items);
         *self.recent_item.lock().unwrap_or_else(|p| p.into_inner()) =

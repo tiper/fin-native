@@ -81,7 +81,12 @@ pub fn listed(user: &str, rating_key: &str, favourite: bool, now: Instant) {
 
 /// Is `rating_key` a favourite of `user`, as last read or pressed?
 pub fn state(user: &str, rating_key: &str) -> bool {
-    MARKS.lock().unwrap_or_else(|p| p.into_inner()).get(&slot(user, rating_key)).copied().unwrap_or(false)
+    held(user, rating_key).unwrap_or(false)
+}
+
+/// [`state`], or `None` for an item whose mark was never read.
+pub fn held(user: &str, rating_key: &str) -> Option<bool> {
+    MARKS.lock().unwrap_or_else(|p| p.into_inner()).get(&slot(user, rating_key)).copied()
 }
 
 /// Make `rating_key` a favourite (or not) with `write`, the server's own call: the mark flips now,

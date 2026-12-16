@@ -873,6 +873,15 @@ fn an_items_favourite_mark_is_recorded_as_it_is_read() {
     assert!(crate::jellyfin::favorites::state(c.user_id(), "fav9"));
 }
 
+/// The single item's answer can be older than the listing's: the mark held stands.
+#[test]
+fn an_items_own_answer_does_not_undo_the_mark_a_listing_gave() {
+    let (c, _) = signed_in(vec![("/Items/fav10", 200, r#"{"Id":"fav10","Name":"Film","Type":"Movie","UserData":{"IsFavorite":false}}"#)]);
+    crate::jellyfin::favorites::note(c.user_id(), "fav10", true);
+    c.metadata("fav10").unwrap();
+    assert!(crate::jellyfin::favorites::state(c.user_id(), "fav10"));
+}
+
 #[test]
 fn watched_state_writes_use_the_right_verbs() {
     let (c, fake) = signed_in(vec![("/UserPlayedItems/", 200, "{}"), ("/UserItems/", 200, "{}")]);
