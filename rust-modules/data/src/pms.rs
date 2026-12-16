@@ -1838,7 +1838,13 @@ fn natural_order(srcs: &[Src], pins: &[(ServerId, i64, bool)]) -> Vec<(usize, us
     for (i, source) in srcs.iter().enumerate() {
         let Some(build) = &source.last else { continue };
         for (j, shelf) in build.shelves.iter().enumerate() {
-            if shelf.released() || shelf.items.iter().any(|m| item_pinned(pins, m)) { order.push((i, j)); }
+            let visible = if shelf.released() {
+                shelf.library.resolve(&shelf.hub_id, &shelf.key)
+                    .is_none_or(|sec| section_pinned(pins, source.sid, sec))
+            } else {
+                shelf.items.iter().any(|m| item_pinned(pins, m))
+            };
+            if visible { order.push((i, j)); }
         }
     }
     order
@@ -3439,17 +3445,21 @@ pub fn registry_keys_for_test() -> ClientKeys {
 /// library the section table has not enumerated yet, both pass. The pin is a decision about
 /// libraries we know about, and the alternative — hiding what we cannot classify — empties Home on
 /// the frame it boots, which is the same mistake [`feeds_home`] documents one level up.
-pub(crate) fn item_pinned(pins: &[(ServerId, i64, bool)], m: &PmsMovie) -> bool {
-    if m.sec == 0 {
+fn section_pinned(pins: &[(ServerId, i64, bool)], sid: ServerId, sec: i64) -> bool {
+    if sec == 0 {
         return true; // the server said nothing about this row's library
     }
     match pins
         .iter()
-        .find(|(sid, key, _)| *sid == m.sid && *key == m.sec)
+        .find(|(s, key, _)| *s == sid && *key == sec)
     {
         Some((_, _, pinned)) => *pinned,
         None => true, // not enumerated yet
     }
+}
+
+pub(crate) fn item_pinned(pins: &[(ServerId, i64, bool)], m: &PmsMovie) -> bool {
+    section_pinned(pins, m.sid, m.sec)
 }
 
 /// The two server sets [`feeds_home`] takes, folded out of the retained directory's favourite

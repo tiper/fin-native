@@ -144,3 +144,21 @@ fn a_failed_window_fails_the_read() {
     let got = read_hub_list(|req| { calls += 1; if calls == 2 { None } else { server.answer(req) } }, Vec::new, collect);
     assert!(got.is_none());
 }
+
+#[test]
+fn duplicate_hubs_in_unpaged_and_fallback_reads_are_deduplicated() {
+    // Unpaged response (server ignores HUB_WINDOW and sends > HUB_WINDOW rows with a duplicate)
+    let mut unpaged = HubServer::new(HUB_WINDOW + 2);
+    unpaged.honours = false;
+    unpaged.rows.push(0);
+    let got = read(&mut unpaged).unwrap();
+    assert_eq!(got, ids(0..HUB_WINDOW + 2), "unpaged path drops duplicate (hub_identifier, key)");
+    assert!(!unpaged.last_whole);
+
+    // Paged server whose list itself contains a duplicate: triggers Moved twice, then read(None) fallback
+    let mut fallback = HubServer::new(HUB_WINDOW + 2);
+    fallback.rows.push(0);
+    let got = read(&mut fallback).unwrap();
+    assert!(fallback.last_whole, "duplicate across windows falls back to read(None)");
+    assert_eq!(got, ids(0..HUB_WINDOW + 2), "read(None) fallback drops duplicate (hub_identifier, key)");
+}
