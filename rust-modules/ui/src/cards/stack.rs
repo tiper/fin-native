@@ -499,6 +499,13 @@ impl<K: Copy + Eq> Stack<K> {
         }
     }
 
+    /// The owner is seating grid `k`'s focus as the page's own arrival ([`Grid::arrive`]).
+    pub fn arrive(&mut self, k: K) {
+        if let Some(Body::Grid(g)) = self.index(k).and_then(|i| self.bodies.get_mut(i)) {
+            g.arrive();
+        }
+    }
+
     /// The page shelf `k`'s owner should ask for this tick ([`Shelf::page_ask`]); `None` for a key
     /// that is not a shelf of the layout.
     pub fn page_ask<H: Host<Elem = u32>, P: StackPage<H, Key = K>>(

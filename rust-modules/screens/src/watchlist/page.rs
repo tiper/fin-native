@@ -1261,6 +1261,7 @@ impl WatchlistScreen {
         match step {
             BackStep::Top => {
                 let column = focus.and_then(|key| self.page.cell_of(key.elem)).map_or(0, |index| index % COLS);
+                self.stack.arrive(Sec::Items); // the first-row card rises from rest as on UP
                 match self.page.cells.get(column).or_else(|| self.page.cells.last()) {
                     Some(cell) => self.seat_own(FocusTarget::Elem(FocusKey { entry: self.page.entry, elem: cell.elem }), fx),
                     None => self.seat_own(FocusTarget::ContainerGroup(HEADER_GROUP), fx),

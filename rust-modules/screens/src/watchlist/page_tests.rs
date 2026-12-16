@@ -229,6 +229,27 @@ fn back_is_a_request() {
     assert_eq!(requests(fx), vec![WatchlistOut::Back]);
 }
 
+/// **BACK from down the list raises the first-row card from rest**, as UP does, though the seat it makes is
+/// delivered as a restore.
+#[test]
+fn back_to_the_top_raises_the_first_row_card_over_frames() {
+    use plx_machine::machine::{Edge, InputEvent, InputKind, Key, Source, Tick};
+    use plx_ui::cards::conformance::CardHarness;
+    let mut h = Harness::new(tiles(40));
+    h.focus_index(20);
+    h.run(120);
+    let top = h.screen.elem_at(2).unwrap();
+    h.step(plx_ui::screen::ScreenEvent::Input(InputEvent {
+        at: Tick { ms: 0, dt_us: 0 },
+        source: Source::Script,
+        kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
+    }));
+    h.focus_elem(top, plx_ui::screen::By::Restore);
+    let grown: Vec<f32> = (0..12).map(|_| { h.run(1); h.scale(top).unwrap() }).collect();
+    assert!(grown[0] < h.focus_scale() - 1.0e-3, "not lifted whole on the first frame: {grown:?}");
+    assert!(grown.windows(2).all(|w| w[1] >= w[0] - 1.0e-3), "and only ever grows: {grown:?}");
+}
+
 /// **The read-out follows the list's state, never the tile count alone.**
 #[test]
 fn the_readout_follows_the_list() {
