@@ -5002,6 +5002,7 @@ fn frame_ingest_ext(
         &mut ext_rig, tick, inputs, results, tap, false));
     drop(ext_rig);
     rig.library_page_committed(d, previous, d.nav.top_page().map(|entry| entry.id));
+    rig.favorites_mounted(d); // FinNative
     d.prune(&report.unmounted);
 
     // The dispatcher owns the product's one Present. Read its pending events and

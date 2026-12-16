@@ -183,6 +183,16 @@ impl Bridge<'_> {
         true
     }
 
+    /// Feed a page that mounted in this frame before its first draw. The route dip takes its picture of
+    /// the page there and shows it until the page stops moving, so one fed on the next frame fades in, and
+    /// stands, with no posters.
+    pub(crate) fn favorites_mounted(&mut self, d: &mut Dispatcher<AppHost>) {
+        let fed = self.retained.watchlist.instance;
+        if Self::watchlist_page(d).is_some_and(|(instance, _)| fed != Some(instance)) {
+            self.favorites_feed(d);
+        }
+    }
+
     /// What the page or its Sort & Filter menu asked, answered here when it concerns the list; what is
     /// the same on either list (the strip, BACK) comes back for `content::watchlist_request` to do.
     pub(crate) fn favorites_request(
