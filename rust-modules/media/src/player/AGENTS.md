@@ -52,8 +52,10 @@ only inside `plx_play_uri`), and the composition joins it to the product's calla
 capabilities as `ProductEvidence { display, callable, certified }`. `ProductEvidence::permits` and
 `ResolvePort::could_qualify_pms` read only whether that display is ready, and offer a source only through
 `certified` capabilities: the production evidence certifies nothing and the product's `ProductQualifier`
-(`app/adapters/backends.rs`, which also holds LG's one display rule, a Part with several audio tracks stays
-on Standard on the exported window) answers `Unknown`, which is what keeps the ACB binding from being offered a source.
+(`app/adapters/backends.rs`, which attaches `NativeTrackCheck::Sole` for single-audio Parts and
+`NativeTrackCheck::Audio` for multi-audio Parts across both `Exported` and `Acb`, so `UriBackend`
+matches against `sourceInfo` and fails closed to Feed when `sourceInfo` is absent, unmatched, or
+ambiguous) answers `Unknown`, which is what keeps the ACB binding from being offered a source.
 The one exception is a viewer who turned on Settings > Video & playback > Playback engine > Experimental
 (`UriEngine::On`, per profile, off by default): the route snapshots it into `ResolveEnv::uri_engine`,
 `OriginalRequest::uri_opt_in` carries it to the worker, `ProductQualifier` then answers the original
@@ -73,10 +75,14 @@ which omits `platformSupportDTS` / `"dts-support"` on `GenericPipeline` demuxers
 `dts_restore_plus` patch is installed (`Caps::dts_restored`, `UriDecline::PipelineNoDts`; Feed decodes natively
 or learns a stall). It is
 NOT the server's decision, which the URI offer is made before (no Media Decision Engine round trip), so a
-file that clears these checks but that the server would still convert is offered all the same. A converted PMS output
-(`qualify_pms`) and any file whose Part carries a subtitle stream, whether or not a subtitle is on (the
-plan asks for `TrackChoice::Off`, which the opt-in does not certify), stay unqualified too, so those play on
-Feed; a URI failure keeps the one handoff to Feed.
+file that clears these checks but that the server would still convert is offered all the same. A converted PMS output (`qualify_pms`), a selected embedded subtitle (`SubtitleNotCarried`, since webOS
+does not certify embedded subtitle rendering yet), a burned subtitle (`SubtitleBurn`), and a selected
+external sidecar (`ClientSubtitle`) stay unqualified too, so those play on Feed; a URI failure keeps
+the one handoff to Feed. For opted-in viewers, `ProductEvidence::opt_in_certifies` certifies
+`subtitle_off: true` (`ProductEvidence::CALLABLE.subtitle_off = true`), so files with embedded
+subtitle streams when subtitles are `Off` (`TrackChoice::Off`, using `option.subtitle.show = false`
+at `load` and `setSubtitleEnable(false)`), as well as sidecar-only Parts with no selected subtitle
+(`TrackChoice::Unspecified`), qualify for URI.
 
 The sequence's last step (`Op::Display`, the full-screen `setDisplayWindow` and `setState(PLAYING)`)
 goes through `PlaneOwner::show`, not straight to the sink: the C seam (`acb_finish`) returns the task id

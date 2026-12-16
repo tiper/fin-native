@@ -526,7 +526,7 @@ mod tests {
             dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in: false,
             standard: StandardDirectPlay { video: true, dolby_vision: true, audio: true,
                 container: true },
-            audio_codec: "aac".to_owned(), audio_ordinal, has_multiple_audio_tracks: false, audio_language: String::new(),
+            audio_codec: "aac".to_owned(), audio_ordinal, has_multiple_audio_tracks: false, audio_language: String::new(), audio_channels: 0,
             subtitle_source: None,
             subtitle_streams: Default::default(),
             subtitle_choice: TrackChoice::Unspecified,

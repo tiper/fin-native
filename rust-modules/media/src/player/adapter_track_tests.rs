@@ -54,6 +54,11 @@ fn poll(pa: &mut PlayerAdapter, ps: &mut crate::route::PlaybackSession) {
 
 fn opened() -> (crate::route::PlaybackSession, PlayerAdapter, FakeUriHandle,
     crate::route::RouteStartAttempt) {
+    opened_with_caps(CAPS)
+}
+
+fn opened_with_caps(caps: Capabilities) -> (crate::route::PlaybackSession, PlayerAdapter, FakeUriHandle,
+    crate::route::RouteStartAttempt) {
     let mut ps = crate::route::PlaybackSession::IDLE;
     crate::route::reset_player_control_for_test(&ps);
     let ticket = crate::route::begin_route_start().expect("first real route transaction");
@@ -62,7 +67,7 @@ fn opened() -> (crate::route::PlaybackSession, PlayerAdapter, FakeUriHandle,
         .expect("first physical route attempt");
     ps.begin_attempt_view(route_attempt, super::super::attempt_view::Backend::Uri);
     let mut pa = PlayerAdapter::new_fed(unsafe { MainThread::assume() });
-    let (driver, handle) = FakeUriDriver::new(CAPS);
+    let (driver, handle) = FakeUriDriver::new(caps);
     for track in [AUDIO_42, AUDIO_43, SUBTITLE_77] { handle.map_track(track); }
     assert!(pa.install_uri_driver(Box::new(driver)).is_ok());
     let attempt = route_attempt.contract_id();
@@ -260,5 +265,46 @@ fn a_uri_released_verdict_reaches_the_readout_at_the_step_before_its_start_runs(
     assert!(matches!(effects.as_slice(), [super::super::release::ReleaseEffect::Start(_)]),
         "the verdict's one effect is the successor's Start, not yet run");
     assert_eq!(starts(&handle), 1, "no second native registration: nothing ran the effect");
+    crate::route::reset_player_control_for_test(&ps);
+}
+
+#[test]
+fn select_uri_subtitle_off_dispatches_when_supported_and_declines_otherwise() {
+    let _serial = plx_base::testlock::serial();
+    let subtitle_off_caps = Capabilities { subtitle_off: true, ..CAPS };
+    let (mut ps, mut pa, handle, route) = opened_with_caps(subtitle_off_caps);
+    let attempt = route.contract_id();
+    assert!(!pa.uri_delivers_captions());
+    assert!(pa.uri_supports_subtitle_off());
+    assert_eq!(pa.select_uri_subtitle(&mut ps, -1, 0, false, None), Some(true));
+    let off_commands: Vec<CommandId> = handle.dispatched().into_iter()
+        .filter_map(|(_, command, operation)| (operation == Operation::SelectTrack {
+            kind: TrackKind::Subtitle, choice: TrackChoice::Off,
+        }).then_some(command))
+        .collect();
+    assert_eq!(off_commands.len(), 1, "Off dispatches directly to the URI driver");
+    let command = off_commands[0];
+    assert_eq!(pa.pending_uri_subtitle.as_ref().map(|p| (p.command, p.stream_id)), Some((command, 0)));
+    assert_eq!(pa.select_uri_subtitle(&mut ps, -1, -1, false, None), Some(false));
+    assert_eq!(selects(&handle).len(), 1, "negative stream_id declines without dispatching");
+
+    handle.queue([
+        DriverEvent::Observation { attempt, observation: Observation::TrackOff(Observed {
+            value: TrackKind::Subtitle, from: EvidenceSource::BackendReport }) },
+        DriverEvent::TrackSettled { attempt, command, kind: TrackKind::Subtitle,
+            choice: TrackChoice::Off },
+    ]);
+    poll(&mut pa, &mut ps);
+    assert!(pa.pending_uri_subtitle.is_none());
+    assert_eq!(crate::route::cur_sub_sid(&ps), 0);
+    crate::route::reset_player_control_for_test(&ps);
+
+    let (mut ps, mut pa, handle, _) = opened_with_caps(CAPS);
+    assert!(!pa.uri_delivers_captions());
+    assert!(!pa.uri_supports_subtitle_off());
+    assert_eq!(pa.select_uri_subtitle(&mut ps, -1, 0, false, None), Some(false),
+        "driver without subtitle_off declines Off so caller can fall back");
+    assert!(selects(&handle).is_empty(), "declined Off dispatches nothing to the URI driver");
+    assert!(pa.pending_uri_subtitle.is_none());
     crate::route::reset_player_control_for_test(&ps);
 }

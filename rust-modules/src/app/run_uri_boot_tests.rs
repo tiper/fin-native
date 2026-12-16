@@ -2234,4 +2234,256 @@ mod uri_boot_tests {
         assert_eq!(stops(&log), 1, "the one stop, once the release is done: {log}");
         plx_os::tv::plane::installed().reset_for_test();
     }
+
+    // ---- #1064 (Subtitles: Off) & #1665 (multi-audio sourceInfo matching) ----------------------
+
+    struct RestoreUriEngine(plx_plex::plex::session::UriEngine);
+    impl Drop for RestoreUriEngine {
+        fn drop(&mut self) {
+            plx_media::route::restore_uri_engine(self.0);
+        }
+    }
+
+    fn boot_production_exported_uri(audio_and_sub_streams_json: &str)
+        -> Option<(Rig, &'static Bus, RestoreUriEngine)> {
+        let streams = audio_and_sub_streams_json.to_owned();
+        let mut rig = Rig::serving_with(move |request| {
+            queue_body(request, false).replace(
+                r#"{"id":2,"streamType":2,"codec":"aac","selected":true}"#,
+                &streams,
+            )
+        })?;
+        let engine = RestoreUriEngine(plx_media::route::uri_engine());
+        plx_media::route::restore_uri_engine(plx_plex::plex::session::UriEngine::On);
+        plx_plex::plex::client_for(rig.sid).unwrap()
+            .set_link(plx_plex::plex::probe::Location::Local);
+        let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
+        let display: &'static Display = Box::leak(Box::new(Display));
+        let product = UriProduct::production(Binding::Exported { canvas: (1920, 1080) });
+        assert!(crate::app::adapters::backends::install_and_publish_uri_product(
+            &mut rig.app.adapters.player, &mut rig.app.player.session, product, bus, display));
+        Some((rig, bus, engine))
+    }
+
+    fn step_frames(rig: &mut Rig, count: usize) {
+        for _ in 0..count {
+            window_frame(rig);
+        }
+    }
+
+    fn open_production_uri(rig: &mut Rig) -> TrackChoice {
+        rig.request();
+        let resolved = resolve_pending(rig);
+        let offer = resolved.uri_offer.expect("ProductQualifier qualified the original for URI");
+        let subtitle_track = offer.requirements.subtitle_track;
+        assert!(rig.app.adapters.player.offer_qualified_uri(
+            &mut rig.app.player.session, offer).is_ok());
+        assert!(matches!(plx_media::player::start_playback_tracked(
+            &mut rig.app.player.session, &mut rig.app.adapters.player),
+            plx_media::player::BufferfeedStartOutcome::Launched(_)));
+        window_frame(rig);
+        subtitle_track
+    }
+
+    #[cfg(feature = "play-feed")]
+    fn assert_uri_handoff_to_feed(rig: &mut Rig, bus: &'static Bus) {
+        assert_eq!(bus.calls("play"), 0, "refused startup never enters play");
+        assert!(bus.0.lock().unwrap().1 == CloseStatus::Closing,
+            "failed URI startup begins native close");
+        assert!(!plx_media::route::play_pending(),
+            "Feed handoff waits for exact native release");
+        bus.release();
+        window_frame(rig);
+        assert!(plx_media::route::play_pending(),
+            "confirmed native release starts the same-episode Feed resolve");
+        let mut replacement = None;
+        poll_until("Feed fallback did not resolve", || {
+            replacement = plx_media::route::pump_play(&mut rig.app.player.session,
+                rig.app.runtime.metadata_mut());
+            replacement.is_some()
+        });
+        let replacement = replacement.unwrap();
+        assert!(replacement.uri_offer.is_none(), "Feed fallback cannot loop back to URI");
+        assert!(matches!(rig.app.player.session.backend_offer(),
+            plx_media::route::backend_policy::Selection::Open(choice)
+                if choice.backend == BackendKind::Feed));
+        start_feed(rig, &replacement);
+        assert_eq!(rig.app.adapters.player.backend_snapshot().backend, Some(BackendKind::Feed));
+    }
+
+    #[test]
+    fn embedded_subtitle_with_subtitles_off_sends_load_option_and_set_subtitle_enable_false() {
+        let _serial = plx_base::testlock::serial();
+        let Some((mut rig, bus, _engine)) = boot_production_exported_uri(
+            r#"{"id":2,"streamType":2,"codec":"aac","selected":true},{"id":4,"streamType":3,"codec":"srt","languageCode":"eng"}"#,
+        ) else { return };
+        let subtitle_track = open_production_uri(&mut rig);
+        assert_eq!(subtitle_track, TrackChoice::Off);
+        let load: serde_json::Value = serde_json::from_str(
+            &bus.load_payload().expect("URI Load reached the transport")).unwrap();
+        assert_eq!(load["payload"]["option"]["subtitle"], serde_json::json!({ "show": false }));
+
+        bus.say("load", r#"{"returnValue":true,"mediaId":"m1"}"#);
+        window_frame(&mut rig);
+        bus.say("subscribe", r#"{"audioInfo":{"track":0,"immersive":"none","mediaId":"m1"}}"#);
+        bus.say("subscribe", r#"{"loadCompleted":{"mediaId":"m1"}}"#);
+        step_frames(&mut rig, 2);
+        assert_eq!(bus.calls("setSubtitleEnable"), 1);
+        let sub_call: serde_json::Value = serde_json::from_str(
+            &bus.last_payload("setSubtitleEnable")).unwrap();
+        assert_eq!(sub_call["mediaId"], "m1");
+        assert_eq!(sub_call["enable"], false);
+        assert_eq!(bus.calls("play"), 0, "play waits for setSubtitleEnable(false)");
+
+        bus.say("setSubtitleEnable", r#"{"returnValue":true,"mediaId":"m1"}"#);
+        step_frames(&mut rig, 2);
+        assert_eq!(bus.calls("play"), 1);
+        bus.say("play", r#"{"returnValue":true,"mediaId":"m1","playing":true,"currentTime":0}"#);
+        window_frame(&mut rig);
+        assert_eq!(rig.app.adapters.player.backend_snapshot().backend, Some(BackendKind::Uri));
+        assert_eq!(plx_media::player::state(&rig.app.player.session),
+            plx_media::player::PlaybackState::Playing);
+    }
+
+    #[cfg(feature = "play-feed")]
+    #[test]
+    fn embedded_subtitle_denied_set_subtitle_enable_falls_back_cleanly_to_feed() {
+        let _serial = plx_base::testlock::serial();
+        let Some((mut rig, bus, _engine)) = boot_production_exported_uri(
+            r#"{"id":2,"streamType":2,"codec":"aac","selected":true},{"id":4,"streamType":3,"codec":"srt","languageCode":"eng"}"#,
+        ) else { return };
+        let subtitle_track = open_production_uri(&mut rig);
+        assert_eq!(subtitle_track, TrackChoice::Off);
+        bus.say("load", r#"{"returnValue":true,"mediaId":"m1"}"#);
+        window_frame(&mut rig);
+        bus.say("subscribe", r#"{"audioInfo":{"track":0,"immersive":"none","mediaId":"m1"}}"#);
+        bus.say("subscribe", r#"{"loadCompleted":{"mediaId":"m1"}}"#);
+        step_frames(&mut rig, 2);
+        assert_eq!(bus.calls("setSubtitleEnable"), 1);
+        bus.say("setSubtitleEnable", r#"{"returnValue":false,"mediaId":"m1"}"#);
+        window_frame(&mut rig);
+        assert_uri_handoff_to_feed(&mut rig, bus);
+    }
+
+    #[test]
+    fn sidecar_only_with_subtitles_off_uses_unspecified_and_skips_set_subtitle_enable() {
+        let _serial = plx_base::testlock::serial();
+        let Some((mut rig, bus, _engine)) = boot_production_exported_uri(
+            r#"{"id":2,"streamType":2,"codec":"aac","selected":true},{"id":4,"streamType":3,"codec":"srt","languageCode":"eng","key":"/library/streams/4"}"#,
+        ) else { return };
+        let subtitle_track = open_production_uri(&mut rig);
+        assert_eq!(subtitle_track, TrackChoice::Unspecified);
+        let load: serde_json::Value = serde_json::from_str(
+            &bus.load_payload().expect("URI Load reached the transport")).unwrap();
+        assert!(load["payload"]["option"].get("subtitle").is_none(),
+            "sidecar-only file must not emit option.subtitle.show: {load}");
+
+        bus.say("load", r#"{"returnValue":true,"mediaId":"m1"}"#);
+        window_frame(&mut rig);
+        bus.say("subscribe", r#"{"audioInfo":{"track":0,"immersive":"none","mediaId":"m1"}}"#);
+        bus.say("subscribe", r#"{"loadCompleted":{"mediaId":"m1"}}"#);
+        step_frames(&mut rig, 2);
+        assert_eq!(bus.calls("setSubtitleEnable"), 0);
+        assert_eq!(bus.calls("play"), 1);
+        bus.say("play", r#"{"returnValue":true,"mediaId":"m1","playing":true,"currentTime":0}"#);
+        window_frame(&mut rig);
+        assert_eq!(rig.app.adapters.player.backend_snapshot().backend, Some(BackendKind::Uri));
+        assert_eq!(plx_media::player::state(&rig.app.player.session),
+            plx_media::player::PlaybackState::Playing);
+    }
+
+    #[test]
+    fn multi_audio_reordered_deferred_source_info_selects_matched_native_index_and_plays() {
+        let _serial = plx_base::testlock::serial();
+        // Selected audio stream (id=2, jpn/ac3/6ch) sits at container ordinal 0, while
+        // sourceInfo.programInfo[0].audioTrackInfo reports it reordered at native index 1.
+        let Some((mut rig, bus, _engine)) = boot_production_exported_uri(
+            r#"{"id":2,"streamType":2,"index":1,"codec":"ac3","channels":6,"languageCode":"jpn","selected":true},{"id":3,"streamType":2,"index":2,"codec":"aac","channels":2,"languageCode":"eng"}"#,
+        ) else { return };
+        open_production_uri(&mut rig);
+        bus.say("load", r#"{"returnValue":true,"mediaId":"m1"}"#);
+        window_frame(&mut rig);
+
+        // Poll N: loadCompleted arrives before sourceInfo; ReadyAwaitPlay must wait.
+        bus.say("subscribe", r#"{"audioInfo":{"track":0,"immersive":"none","mediaId":"m1"}}"#);
+        bus.say("subscribe", r#"{"loadCompleted":{"mediaId":"m1"}}"#);
+        step_frames(&mut rig, 2);
+        assert_eq!(bus.calls("selectTrack"), 0, "must wait for deferred sourceInfo");
+        assert_eq!(bus.calls("play"), 0, "must not play before sourceInfo settles audio");
+
+        // Poll N+1: deferred sourceInfo arrives and releases ReadyAwaitPlay -> selectTrack(1).
+        bus.say("subscribe", r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"language":"eng","codec":"mp4a","channels":2},{"language":"jpn","codec":"ac-3","channels":6}]}]}}"#);
+        step_frames(&mut rig, 2);
+        assert_eq!(bus.calls("selectTrack"), 1);
+        let select: serde_json::Value = serde_json::from_str(
+            &bus.last_payload("selectTrack")).unwrap();
+        assert_eq!(select["type"], "audio");
+        assert_eq!(select["index"], 1, "matched native index 1 != container ordinal 0");
+        assert_eq!(bus.calls("play"), 0);
+
+        bus.say("selectTrack", r#"{"returnValue":true,"mediaId":"m1"}"#);
+        bus.say("subscribe", r#"{"mediaId":"m1","trackSelected":{"type":"audio","index":1}}"#);
+        step_frames(&mut rig, 2);
+        assert_eq!(bus.calls("play"), 1);
+        bus.say("play", r#"{"returnValue":true,"mediaId":"m1","playing":true,"currentTime":0}"#);
+        window_frame(&mut rig);
+        assert_eq!(rig.app.adapters.player.backend_snapshot().backend, Some(BackendKind::Uri));
+        assert_eq!(plx_media::player::state(&rig.app.player.session),
+            plx_media::player::PlaybackState::Playing);
+    }
+
+    #[test]
+    fn multi_audio_reordered_source_info_skips_select_track_when_audio_info_already_matches() {
+        let _serial = plx_base::testlock::serial();
+        // Selected audio stream (id=3, jpn/ac3/6ch) sits at container ordinal 1, while
+        // sourceInfo.programInfo[0].audioTrackInfo reports it at native index 0 (already active
+        // per audioInfo.track=0).
+        let Some((mut rig, bus, _engine)) = boot_production_exported_uri(
+            r#"{"id":2,"streamType":2,"index":1,"codec":"aac","channels":2,"languageCode":"eng"},{"id":3,"streamType":2,"index":2,"codec":"ac3","channels":6,"languageCode":"jpn","selected":true}"#,
+        ) else { return };
+        open_production_uri(&mut rig);
+        bus.say("load", r#"{"returnValue":true,"mediaId":"m1"}"#);
+        window_frame(&mut rig);
+        bus.say("subscribe", r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"language":"jpn","codec":"ac-3","channels":6},{"language":"eng","codec":"aac","channels":2}]}]}}"#);
+        bus.say("subscribe", r#"{"audioInfo":{"track":0,"immersive":"none","mediaId":"m1"}}"#);
+        bus.say("subscribe", r#"{"loadCompleted":{"mediaId":"m1"}}"#);
+        step_frames(&mut rig, 2);
+        assert_eq!(bus.calls("selectTrack"), 0,
+            "audioInfo.track already matches matched native index 0 (ordinal=1)");
+        assert_eq!(bus.calls("play"), 1);
+        bus.say("play", r#"{"returnValue":true,"mediaId":"m1","playing":true,"currentTime":0}"#);
+        window_frame(&mut rig);
+        assert_eq!(rig.app.adapters.player.backend_snapshot().backend, Some(BackendKind::Uri));
+        assert_eq!(plx_media::player::state(&rig.app.player.session),
+            plx_media::player::PlaybackState::Playing);
+    }
+
+    #[cfg(feature = "play-feed")]
+    #[test]
+    fn multi_audio_ambiguous_or_missing_source_info_fails_closed_to_feed() {
+        let _serial = plx_base::testlock::serial();
+        let cases = [
+            (
+                "ambiguous identical tracks",
+                r#"{"id":2,"streamType":2,"index":1,"codec":"ac3","channels":6,"languageCode":"eng","selected":true},{"id":3,"streamType":2,"index":2,"codec":"ac3","channels":6,"languageCode":"eng"}"#,
+                r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"language":"eng","codec":"ac3","channels":6},{"language":"eng","codec":"ac3","channels":6}]}]}}"#,
+            ),
+            (
+                "missing audioTrackInfo",
+                r#"{"id":2,"streamType":2,"index":1,"codec":"ac3","channels":6,"languageCode":"eng","selected":true},{"id":3,"streamType":2,"index":2,"codec":"aac","channels":2,"languageCode":"jpn"}"#,
+                r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[]}]}}"#,
+            ),
+        ];
+        for (label, streams, source_info) in cases {
+            let Some((mut rig, bus, _engine)) = boot_production_exported_uri(streams) else { return };
+            open_production_uri(&mut rig);
+            bus.say("load", r#"{"returnValue":true,"mediaId":"m1"}"#);
+            window_frame(&mut rig);
+            bus.say("subscribe", source_info);
+            bus.say("subscribe", r#"{"loadCompleted":{"mediaId":"m1"}}"#);
+            step_frames(&mut rig, 2);
+            assert_eq!(bus.calls("selectTrack"), 0, "{label}: must fail closed before selectTrack");
+            assert_uri_handoff_to_feed(&mut rig, bus);
+        }
+    }
 }

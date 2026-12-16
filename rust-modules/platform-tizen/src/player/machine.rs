@@ -474,7 +474,8 @@ impl Machine {
                 return DispatchResult::Queued;
             }
             Some(NativeTrackCheck::Sole) => Err(format!("a sole stream cannot sit at ordinal {ordinal}")),
-            Some(NativeTrackCheck::Language(language)) => choose_native_audio(ordinal, language, &active.native_audio),
+            Some(NativeTrackCheck::Language(language))
+            | Some(NativeTrackCheck::Audio { language, .. }) => choose_native_audio(ordinal, language, &active.native_audio),
             None => Err("the source states no identity for the stream".to_owned()),
         };
         let index = match chosen {
@@ -535,6 +536,7 @@ impl Machine {
             Some(NativeTrackCheck::Sole) if ordinal == 0 => Ok(0),
             Some(NativeTrackCheck::Sole) => Err(format!("a sole stream cannot sit at ordinal {ordinal}")),
             Some(NativeTrackCheck::Language(language)) => choose_native_track("text", ordinal, language, &active.native_text),
+            Some(NativeTrackCheck::Audio { .. }) => Err("audio identity check supplied for subtitle stream".to_owned()),
             None => Err("the source states no identity for the stream".to_owned()),
         };
         let index = match chosen {

@@ -1036,10 +1036,66 @@ fn decision_burns_subtitle(mc: &plx_plex::plex::MediaContainer, selected_sid: i6
             stream.stream_type == 3 && stream.id == selected_sid && stream.decision == "burn"))
 }
 
+fn decision_burns_any_subtitle(mc: &plx_plex::plex::MediaContainer) -> bool {
+    mc.metadata.first().and_then(|m| m.decided_media())
+        .and_then(|md| md.part.first()).is_some_and(|part| part.stream.iter().any(|stream|
+            stream.stream_type == 3 && stream.decision == "burn"))
+}
+
+fn original_subtitle_choice(
+    source_sub_sid: i64,
+    playing: Option<&plx_data::metadata::PlayingItem>,
+) -> plx_playback_contract::TrackChoice {
+    if source_sub_sid > 0 {
+        plx_playback_contract::TrackChoice::Selected(source_sub_sid as u64)
+    } else if playing.is_some_and(|item| item.subs.iter().any(|sub| !sub.external)) {
+        plx_playback_contract::TrackChoice::Off
+    } else {
+        plx_playback_contract::TrackChoice::Unspecified
+    }
+}
+
+fn original_audio_channels(
+    source_audio: Option<&(i32, String, i64)>,
+    tracks: &[plx_data::metadata::Stream],
+) -> i64 {
+    source_audio
+        .and_then(|(position, _, _)| usize::try_from(*position).ok().and_then(|i| tracks.get(i)))
+        .map_or(0, |track| track.channels)
+}
+
 #[cfg(test)]
 mod pms_output_evidence_tests {
     use super::*;
     use super::super::uri_preflight::PmsAudioOutput;
+
+    #[test]
+    fn original_subtitle_choice_treats_sidecar_only_as_unspecified_and_embedded_as_off() {
+        use plx_playback_contract::TrackChoice;
+        let sidecar = plx_data::metadata::Stream { id: 10, external: true, ..Default::default() };
+        let embedded = plx_data::metadata::Stream { id: 11, external: false, ..Default::default() };
+
+        assert_eq!(original_subtitle_choice(0, None), TrackChoice::Unspecified);
+        let no_subs = plx_data::metadata::PlayingItem::with_subs(Vec::new());
+        assert_eq!(original_subtitle_choice(0, Some(&no_subs)), TrackChoice::Unspecified);
+        let sidecar_only = plx_data::metadata::PlayingItem::with_subs(vec![sidecar.clone()]);
+        assert_eq!(original_subtitle_choice(0, Some(&sidecar_only)), TrackChoice::Unspecified);
+        let with_embedded = plx_data::metadata::PlayingItem::with_subs(vec![sidecar, embedded]);
+        assert_eq!(original_subtitle_choice(0, Some(&with_embedded)), TrackChoice::Off);
+        assert_eq!(original_subtitle_choice(11, Some(&with_embedded)), TrackChoice::Selected(11));
+    }
+
+    #[test]
+    fn original_audio_channels_reads_selected_track_or_defaults_to_zero() {
+        let tracks = [
+            plx_data::metadata::Stream { id: 1, channels: 2, ..Default::default() },
+            plx_data::metadata::Stream { id: 2, channels: 6, ..Default::default() },
+        ];
+        assert_eq!(original_audio_channels(Some(&(1, "eac3".into(), 2)), &tracks), 6);
+        assert_eq!(original_audio_channels(Some(&(0, "aac".into(), 1)), &tracks), 2);
+        assert_eq!(original_audio_channels(Some(&(-1, "aac".into(), 0)), &tracks), 0);
+        assert_eq!(original_audio_channels(None, &tracks), 0);
+    }
 
     #[test]
     fn accepted_output_distinguishes_burn_silence_and_missing_audio() {
@@ -1055,6 +1111,7 @@ mod pms_output_evidence_tests {
             "missing output audio does not prove silence when the source had audio");
         assert!(decision_burns_subtitle(output, 77));
         assert!(!decision_burns_subtitle(output, 78));
+        assert!(decision_burns_any_subtitle(output));
 
         let dv: plx_plex::plex::Envelope = serde_json::from_slice(br#"{
             "MediaContainer":{"Metadata":[{"Media":[{"Part":[{"decision":"transcode",
@@ -2189,15 +2246,10 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let source_sub_sid = source_sub_stream.filter(|sub| !sub.external).map_or(0, |sub| sub.id);
             let requires_client_subtitle = source_sub_stream.is_some_and(|sub| sub.external);
             // A selected source stream requires its exact native index. Off is an explicit
-            // viewer decision when the file contains subtitles; Unspecified is safe only when
-            // there is no source subtitle for the native decoder to auto-select.
-            let subtitle_choice = if source_sub_sid > 0 {
-                plx_playback_contract::TrackChoice::Selected(source_sub_sid as u64)
-            } else if plan.playing.as_ref().is_some_and(|item| !item.subs.is_empty()) {
-                plx_playback_contract::TrackChoice::Off
-            } else {
-                plx_playback_contract::TrackChoice::Unspecified
-            };
+            // viewer decision when the file contains embedded subtitles; Unspecified is safe when
+            // there is no embedded subtitle for the native decoder to auto-select (sidecar-only
+            // parts have numSubtitleTracks == 0 in `com.webos.media`).
+            let subtitle_choice = original_subtitle_choice(source_sub_sid, plan.playing.as_ref());
             let source_selection = SourceSelection { server: env.sid, part_id: plan.part_id,
                 audio_sid: source_audio.as_ref().map_or(0, |(_, _, sid)| *sid),
                 // Common intent keeps an external sidecar's real selected SID. Native URI
@@ -2280,6 +2332,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     audio_language: source_audio.as_ref()
                         .and_then(|(position, _, _)| usize::try_from(*position).ok().and_then(|i| tracks.get(i)))
                         .map_or_else(String::new, |track| track.lang_code.clone()),
+                    audio_channels: original_audio_channels(source_audio.as_ref(), tracks),
                     subtitle_source: source_sub_stream.map(|sub| super::uri_preflight::SourceSubtitle {
                         codec: sub.codec.to_lowercase(), embedded: !sub.external }),
                     subtitle_streams: uri_subtitle_streams(plan.playing.as_ref()),
@@ -3443,9 +3496,12 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     let registered_output = mc.metadata.first().and_then(|m| m.decided_media())
                         .and_then(|md| md.part.first())
                         .is_some_and(|part| part.decision == "transcode");
-                    let burn_confirmed = !burn_rides_wire
-                        || (lanes.video == Lane::Transcode
-                            && decision_burns_subtitle(mc, burn_sub_sid));
+                    let burn_confirmed = if burn_rides_wire {
+                        lanes.video == Lane::Transcode
+                            && decision_burns_subtitle(mc, burn_sub_sid)
+                    } else {
+                        !decision_burns_any_subtitle(mc)
+                    };
                     let audio_registered = match accepted_pms_output.as_ref().map(|(_, audio, _)| audio) {
                         Some(PmsAudioOutput::Silent) => true,
                         Some(PmsAudioOutput::Codec(_)) => lanes.audio != Lane::Unstated,

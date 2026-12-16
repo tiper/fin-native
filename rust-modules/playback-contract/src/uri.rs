@@ -67,6 +67,9 @@ pub enum NativeTrackCheck {
     /// The track's language as the server states it (ISO 639, e.g. `ger`; empty when unknown): the native track
     /// the driver selects must report the same language.
     Language(String),
+    /// An audio track's identity as the server states it: language (ISO 639, e.g. `ger`; empty when unknown),
+    /// codec (e.g. `ac3`, `dts`, `aac`; empty when unknown), and channel count (`0` when unknown).
+    Audio { language: String, codec: String, channels: i64 },
 }
 
 /// The authorized URL stays opaque; callers provide the exact native track map with it, and may state for a track
@@ -215,5 +218,44 @@ mod tests {
             audio_track: true, subtitle_track: true, audio_off: false, subtitle_off: false };
         assert!(!no_off.supports(off));
         assert!(Capabilities { subtitle_off: true, ..no_off }.supports(off));
+    }
+
+    #[test]
+    fn native_track_check_audio_round_trips_through_uri_source_checks() {
+        let audio = TrackSelection { kind: TrackKind::Audio, id: 12 };
+        let sub = TrackSelection { kind: TrackKind::Subtitle, id: 24 };
+        let audio_check = NativeTrackCheck::Audio {
+            language: "eng".into(),
+            codec: "eac3".into(),
+            channels: 6,
+        };
+        let replaced_audio_check = NativeTrackCheck::Audio {
+            language: "jpn".into(),
+            codec: "aac".into(),
+            channels: 2,
+        };
+        let source = UriSource::new(
+            "http://pms/file".into(),
+            vec![
+                NativeTrackIndex { selection: audio, index: 0 },
+                NativeTrackIndex { selection: sub, index: 0 },
+            ],
+        )
+        .with_check(audio, audio_check.clone())
+        .with_check(sub, NativeTrackCheck::Language("eng".into()))
+        .with_check(audio, replaced_audio_check.clone());
+
+        assert_eq!(source.check_of(audio), Some(&replaced_audio_check));
+        assert_eq!(source.check_of(sub), Some(&NativeTrackCheck::Language("eng".into())));
+        assert_eq!(
+            source.checks(),
+            &[
+                (sub, NativeTrackCheck::Language("eng".into())),
+                (audio, replaced_audio_check),
+            ]
+        );
+        let (url, tracks) = source.into_parts();
+        assert_eq!(url, "http://pms/file");
+        assert_eq!(tracks.len(), 2);
     }
 }
