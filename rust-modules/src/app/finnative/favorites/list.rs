@@ -177,7 +177,7 @@ impl FavoritesList {
 
 /// `m`, a movie or a show, as the Watchlist's page reads a title. The page keys a title by its guid, which is the
 /// item's own id here; `hex`, a plex.tv id, stays empty.
-fn row_of(m: &PmsMovie, order: u32) -> Option<WatchRow> {
+pub fn row_of(m: &PmsMovie, order: u32) -> Option<WatchRow> {
     Some(WatchRow {
         guid: m.rk.clone(),
         hex: [0; 12],

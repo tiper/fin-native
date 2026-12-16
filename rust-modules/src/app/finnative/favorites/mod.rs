@@ -21,7 +21,10 @@ use plx_screens::watchlist::page::WatchlistOut;
 use super::*;
 
 mod list;
-use list::{Favorite, FavoritesList, ReadId, Status};
+use list::{row_of, Favorite, FavoritesList, ReadId, Status};
+
+/// Two rows of the page's six columns.
+const WAITING: u32 = 12;
 
 type Read = dyn Fn(ServerId) -> Option<Vec<Favorite>> + Send + Sync;
 
@@ -69,6 +72,15 @@ fn favorite(item: PmsMovie, listing: ListingFacts) -> Favorite {
         listing,
     };
     Favorite { item, facts }
+}
+
+/// What stands on the page until the first read lands: a screenful of titles nothing is known of yet,
+/// which the grid draws as the skeleton posters every page loads with. OK on one opens nothing.
+fn waiting() -> impl Iterator<Item = WatchTile> {
+    (0..WAITING).filter_map(|n| {
+        let row = row_of(&PmsMovie { rk: format!("waiting-{n}"), ..Default::default() }, n)?;
+        Some(WatchTile { row, state: TileState::Unknown, copy: None })
+    })
 }
 
 /// The hold menu of `item`, hung where the Watchlist's `arg` is: the card menu every poster has, whose
@@ -141,6 +153,9 @@ impl Bridge<'_> {
             for (row, it) in list.shown() {
                 tiles.push(WatchTile { row: row.clone(), state: TileState::Available, copy: None });
                 now_facts.insert(row.guid.clone(), it.facts.clone());
+            }
+            if list.status() == Status::Loading {
+                tiles.extend(waiting());
             }
             // the facts first: each rebuilds the tiles the page has, and a page just mounted has none
             for (rk, facts) in &now_facts {

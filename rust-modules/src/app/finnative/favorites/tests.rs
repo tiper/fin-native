@@ -109,3 +109,22 @@ fn a_list_that_cannot_be_read_says_so_and_try_again_reads_it() {
     settle(&mut w);
     assert_eq!(listed(&w).len(), 3);
 }
+
+#[test]
+fn skeletons_stand_until_the_first_read_lands_and_open_nothing() {
+    let mut w = World::movies_library("fav-loading", false);
+    let (land, landed) = std::sync::mpsc::channel();
+    let landed = Mutex::new(landed);
+    w.bridge.bridge().retained.favorites = Some(Favorites::reading(move |_| landed.lock().unwrap().recv().unwrap()));
+    super::super::nav_tab(&mut w.d, &mut w.bridge.bridge(), HomeTab::Watchlist, None, None);
+    for _ in 0..80 {
+        w.bridge.bridge().watchlist_feed(&mut w.d);
+        w.frames(1);
+    }
+    assert_eq!((listed(&w).len(), w.elem()), (WAITING as usize, page(&w).elem_at(0)));
+    w.press(Key::Ok);
+    assert!(w.on(&AppArg::Watchlist));
+    land.send(Some(three())).unwrap();
+    settle(&mut w);
+    assert_eq!((listed(&w), w.elem()), (vec!["moon".into(), "ark".into(), "zed".into()], page(&w).elem_at(0)));
+}
