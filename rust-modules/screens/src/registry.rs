@@ -2028,6 +2028,10 @@ pub enum LoopReq {
     Extension(ExtensionAction),
 }
 
+pub fn room_press(elem: u32) -> Option<LoopReq> {
+    (elem == plx_ui::widgets::TAB_KEY_ROOM).then_some(LoopReq::OpenSettings(SettingsPage::WatchParty))
+}
+
 /// Any host that carries this bundle. The screens under `screens/` are written against it, so the
 /// bridge's `AppHost` and the Settings surface's inner host both mount them unchanged.
 pub trait AppLike: Host<Elem = u32, Fx = AppFx, Msg = AppMsg> {}

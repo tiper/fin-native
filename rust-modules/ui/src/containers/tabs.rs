@@ -58,13 +58,14 @@ pub struct TabContainer<H: Host> {
     pub pills: Vec<H::Arg>,
     /// Visual order is independent of identity. Geometry is render state, keys are logical state.
     pub strip: Vec<StripMember<H::Elem>>,
-    /// Preferred surviving destination if the focused member disappears. Independent of visual
+    /// Surviving destination if the focused member disappears and the page's own pill
+    /// ([`Self::strip_selected`]) is not in the strip either. Independent of visual
     /// order: a profile chip may be first without being the application's recovery destination.
     pub strip_fallback: Option<H::Elem>,
     /// **The page's OWN pill** — the member whose destination is the page on top (or the one being
     /// travelled to), published by the application with the members. It is where a move UP from the
     /// page lands on the strip (the tvOS convention: you go back to the tab you are on), whichever
-    /// page and wherever on it focus was. `None` publishes no preference and the strip seats the
+    /// page and wherever on it focus was, and where focus goes when the member it held disappears. `None` publishes no preference and the strip seats the
     /// pill nearest the key that left the page.
     ///
     /// Not hashed, like the members' geometry: it is rewritten every frame from state the hash

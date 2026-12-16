@@ -63,21 +63,23 @@ fn the_right_edge_does_not_depend_on_the_faces_width() {
 /// **The strip yields to the clock, never the clock to the strip.** The track is centred, so the widest
 /// face the clock can wear (`TOP_BAR_CLOCK_MAX_W`, measured 146 px for Spanish and Catalan "12:00 p. m."
 /// with the shipped font; English 12 h is 129, Portuguese 141, any 24 h face 80) is folded into the
-/// clearance behind `TAB_VIEW_MAX`: the widest track ends `BAND_AIR` short of the widest clock's left
-/// edge, so there is always room for the face and no room rule that could hide it.
+/// clearance behind `TAB_VIEW_MAX`: the widest track ends at least `BAND_AIR` short of the widest clock's
+/// left edge, so there is always room for the face and no room rule that could hide it.
 #[test]
 fn the_strip_yields_to_the_widest_face_the_clock_can_wear() {
     assert_eq!(TOP_BAR_CLOCK_MAX_W, 146.0, "the measured width of the widest shipped 12-hour face");
     assert_eq!(TAB_CLOCK_CLEAR, 96.0 + 146.0 + BAND_AIR, "margin + widest face + air");
-    assert!(TAB_CHIP_CLEAR < TAB_CLOCK_CLEAR, "the clock's end is the wider one, so it sets the symmetric clearance");
-    assert_eq!(TAB_SIDE_CLEAR, TAB_CLOCK_CLEAR);
+    assert_eq!(TAB_CHIP_CLEAR, 96.0 + 76.0 + BAND_AIR + 76.0 + BAND_AIR, "margin + chip + air + room button + air");
+    assert!(TAB_CLOCK_CLEAR < TAB_CHIP_CLEAR, "the chip's end with the room button is the wider one, so it sets the symmetric clearance");
+    assert_eq!(TAB_SIDE_CLEAR, TAB_CHIP_CLEAR);
     let widest_track = TAB_VIEW_MAX + 2.0 * TAB_TRACK_PAD;
     let track_right = (crate::consts::SCR_W + widest_track) * 0.5;
-    assert_eq!(track_right, 1662.0, "the widest track's right edge");
-    assert_eq!(top_bar_clock_frame(TOP_BAR_CLOCK_MAX_W).x - track_right, BAND_AIR, "exactly one rung of air to the widest face");
+    assert_eq!(track_right, 1640.0, "the widest track's right edge");
+    assert_eq!(top_bar_clock_frame(TOP_BAR_CLOCK_MAX_W).x - track_right, 38.0, "the widest face keeps more than a rung of air");
     for face_w in [80.0, 129.0, 141.0, 146.0] {
         assert!(track_right + BAND_AIR <= top_bar_clock_frame(face_w).x, "a {face_w} px face clears the widest track");
     }
-    // the strip is what gave way: it scrolls past a viewport 140 px narrower than before the clock
-    assert_eq!(widest_track, 1404.0);
+    assert_eq!(widest_track, 1360.0);
+    let track_left = (crate::consts::SCR_W - widest_track) * 0.5;
+    assert_eq!(track_left - BAND_AIR, room_button::ROOM_CAP_REST.x + room_button::ROOM_CAP_REST.w, "the room button at rest clears the widest track by a rung");
 }

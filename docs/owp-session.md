@@ -374,6 +374,31 @@ person makes them host), and gives the host Let everyone control, Lock room and,
 cross, a guest Leave room. Create with the notice due, and Make host, close the panel and ask on the
 player's card (`PlayerReq::AskRoom`, delivered as `AppMsg::PlayerAskRoom`).
 
+In a room the shared top bar carries a room button right of the profile chip (`widgets::room_button`,
+`TAB_KEY_ROOM`, `nav.room`), on every page that wears the bar; outside one Watch Party stays in the account menu
+(GLinnik21 on #1090, and his notes on the boards). The button is the chip's capsule and glass, `BAND_AIR` after
+it, with Material Icons' `group` glyph and no disc behind it. From two people the head count stands on a rimless
+`ACCENT` plate on the capsule's top edge, the safe frame's line, 4 px past its right side. Focused, the button
+unfurls like the chip to the account row's words ("3 in room") and the plate gives way to them; the label shows
+whole or not at all, within the budget the chip's name has (`chip_name_budget` counts the button in a room). OK
+opens `SettingsPage::WatchParty` (`registry::room_press`). `publish_watch_party` sets it from
+`PartyView::people_in_room`, in the Room and Reconnecting phases (`chrome::BarRoom`); a room that starts, changes
+its count, drops, comes back or ends owes the page one frame (`watch_party_ui::pump`), as page damage: unlike the
+clock's minute it also retakes the page a menu has frozen, so the bar under an open menu shows the room as it is.
+The button rides the chip's unfurl (`StripRender::room_ride`). With the pointer (`app.ptr.dpad_mode` off,
+`Bridge::bar_pointer_mode`) a button taken from the unfurled chip stands where the pointer found it while the
+chip folds, so the click that follows lands on it (Greptile on #1733); its label opens there only if it still
+clears the tabs (`room_button::label_w_standing`), and once focus leaves it glides back onto the chip. By the
+D-pad it rides the folding chip as before.
+While the room reconnects the plate is `PRESENCE_WAIT`, the amber of the page's "Reconnecting…", with the count
+in `INK_ON_RESUME`, and plate and count fade together to `WAIT_PULSE_MIN_A` (0.6) and back every `WAIT_PULSE_S`
+(1.6 s; GLinnik21 on #1733). The fade's clock is the strip's (`StripRender::room_waiting`), stepped only while a
+page wearing the bar is drawn, the bar shows (`bar_presented`: a Library that has tucked it away runs no fade
+and asks for no frame) and the plate does (`room_button::plate_shows`: not under the unfurled label, not for one
+person); it asks for every frame as decorative motion and stands still under the screenshot
+pipeline's held clocks. The strip keeps clear of the button's rest in
+and out of a room (`TAB_CHIP_CLEAR`, so `TAB_VIEW_MAX` is 1344), so a room does not move it.
+
 The pieces the pages share with the rest of the app sit in `plx_ui`: `error_flash`, the wrong-PIN blink the
 profile pad already had (1.4 s, four lit halves, `DANGER` dimmed to 0.16 between them), now read by the pad and
 the room code alike; `code_boxes`, the six boxes of a room code in two threes around a dash, the caret's box

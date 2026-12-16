@@ -1503,6 +1503,10 @@ impl LiveTvScreen {
 
     /// A non-card element committed: the strip's pills and the chip.
     fn activate<H: LiveTvLike>(&mut self, elem: u32, fx: &mut Effects<'_, H>) -> Handled {
+        if let Some(req) = crate::registry::room_press(elem) {
+            fx.push(Fx::App(crate::registry::AppFx::Loop(req)));
+            return Handled::Yes;
+        }
         match Self::strip_press(elem) {
             Some(Some(out)) => self.route(out, fx),
             Some(None) => {}

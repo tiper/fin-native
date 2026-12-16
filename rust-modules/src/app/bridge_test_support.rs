@@ -639,6 +639,10 @@ impl World {
         self.frames(40);
     }
 
+    pub(super) fn hover(&mut self, x: f32, y: f32) {
+        self.step(vec![pointer_input(x, y, tick(self.frame + 1))]);
+    }
+
     /// Is the page on top `arg`'s kind of page? (A library page's `section` is the store's business.)
     pub(super) fn on(&self, arg: &AppArg) -> bool {
         match (self.d.top_arg(), arg) {

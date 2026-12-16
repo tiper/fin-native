@@ -175,7 +175,8 @@ The strip is uncapped and scrolls once it outgrows the bar, so every discovered 
 focusable. At the left margin, outside the group, sits the **profile chip** (§5.7).
 
 **UP from the hero reaches the bar**, landing on the Home pill (UP from any page that wears the bar
-lands on that page's own pill); LEFT and RIGHT then walk the whole band — **chip → Home → Movies →
+lands on that page's own pill); LEFT and RIGHT then walk the whole band — **chip → (in a Watch Party
+room, the room button) → Home → Movies →
 TV Shows → … → Search**. DOWN leaves the bar: back to the hero action row from the chip, or into the
 shelves from a pill. The bar is worn by Home, the Library family (the grid, its Collections page and
 its Recommended page), the Watchlist and Search, and by nothing else — the detail, person, player and
@@ -323,7 +324,7 @@ as ordinary keys, so every button on it does something.
 Results arrive as you type and are grouped into one shelf per kind (*Movies*, *TV Shows*, …) with a
 result count beside each heading. UP/DOWN moves between the zones and between shelves, LEFT/RIGHT
 walks a shelf, OK opens the item's detail page. ▲ from the field reaches the top strip; ◀ off the
-first pill reaches the profile chip. **BACK returns to Home** — Search is a peer, not a page (§2.2).
+first pill reaches the profile chip, or the room button in a Watch Party room. **BACK returns to Home** — Search is a peer, not a page (§2.2).
 
 The line beside the field names the **scope** — which server or servers are being searched. Search
 covers the user's own servers and any shared with the account; Plex Discover / Watchlist catalog

@@ -4225,8 +4225,11 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
             // Player/Detail frames was pure waste on the A53. Scoped, because the page can be the
             // one UNDER the account popover and its glass backdrop is refreshed off the
             // underlay's motion.
+            let pointer = !app.ptr.dpad_mode;
             let (_, moving) = plx_machine::motion::report::scoped_motion(|| {
-                app.runtime.bridge(&mut app.bridge).update_home_chrome(&mut app.pages, &mut app.glass, fr.dt);
+                let mut bridge = app.runtime.bridge(&mut app.bridge);
+                bridge.bar_pointer_mode(pointer);
+                bridge.update_home_chrome(&mut app.pages, &mut app.glass, fr.dt);
             });
             fr.underlay_moving |= moving;
         }
@@ -7593,6 +7596,83 @@ pub(in crate::app) mod lifecycle_regression_tests {
         publish_product_frame(&mut app, false);
         assert_eq!(app.pages.present.damage_epoch(), first, "the minute edge with no bar on screen: no damage");
         clock::unpin_for_test();
+    }
+
+    #[test]
+    fn a_room_that_starts_or_ends_owes_the_settled_bar_one_frame_and_the_same_room_none() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        let pump = |app: &mut App, now: u32| super::super::watch_party_ui::pump(app, now);
+        pump(&mut app, 1000);
+        let first = app.pages.present.damage_epoch();
+        pump(&mut app, 1000);
+        assert_eq!(app.pages.present.damage_epoch(), first, "outside a room: no damage");
+        app.runtime.watch_party.driver = crate::app::watch_party::WatchParty::in_room_for_test();
+        pump(&mut app, 1000);
+        assert_eq!(app.runtime.bridge(&mut app.bridge).bar_room(&app.pages).map(|room| room.count), Some(2), "premise: Home's bar shows the room of two");
+        let entered = app.pages.present.damage_epoch();
+        assert!(entered > first, "entering a room: one frame owed");
+        pump(&mut app, 1500);
+        assert_eq!(app.pages.present.damage_epoch(), entered, "the same room later: no damage");
+        app.runtime.watch_party.driver.leave(2000);
+        pump(&mut app, 2000);
+        assert_eq!(app.runtime.bridge(&mut app.bridge).bar_room(&app.pages), None, "premise: the room is left");
+        assert!(app.pages.present.damage_epoch() > entered, "leaving: one frame owed");
+    }
+
+    #[test]
+    fn a_room_that_drops_owes_the_settled_bar_one_frame() {
+        use crate::app::chrome::BarRoom;
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        let pump = |app: &mut App, now: u32| super::super::watch_party_ui::pump(app, now);
+        let shown = |app: &mut App| app.runtime.bridge(&mut app.bridge).bar_room(&app.pages);
+        app.runtime.watch_party.driver = crate::app::watch_party::WatchParty::in_room_for_test();
+        pump(&mut app, 1000);
+        assert_eq!(shown(&mut app), Some(BarRoom { count: 2, waiting: false }), "premise: Home's bar shows the room of two");
+        let connected = app.pages.present.damage_epoch();
+        app.runtime.watch_party.driver.drop_connection_for_test(1500);
+        pump(&mut app, 1500);
+        assert_eq!(shown(&mut app), Some(BarRoom { count: 2, waiting: true }), "the dropped room keeps its count and waits");
+        assert!(app.pages.present.damage_epoch() > connected, "the drop owes the settled bar a frame");
+    }
+
+    #[test]
+    fn a_room_change_under_an_open_menu_retakes_the_page_the_menu_froze() {
+        use crate::app::chrome::BarRoom;
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        super::super::bridge::open_account_menu(&mut app.pages);
+        for i in 40..80 { frame(&mut app, i * 16); }
+        assert_eq!(app.pages.input_scope(), plx_machine::present::Scope::Surface, "premise: the menu holds input");
+        let page = app.pages.present.page_damage_epoch();
+        app.runtime.watch_party.driver = crate::app::watch_party::WatchParty::in_room_for_test();
+        super::super::watch_party_ui::pump(&mut app, 1300);
+        assert_eq!(app.runtime.bridge(&mut app.bridge).bar_room(&app.pages), Some(BarRoom { count: 2, waiting: false }),
+            "premise: the bar under the menu shows the room");
+        assert!(app.pages.present.page_damage_epoch() > page, "the page under the menu is drawn again with its room");
+    }
+
+    #[test]
+    fn the_bar_hears_each_frame_whether_the_pointer_or_the_d_pad_moves_focus() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        for (i, dpad) in [false, true, false].into_iter().enumerate() {
+            app.ptr.dpad_mode = dpad;
+            let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+            fr.now = (40 + i as u32) * 16;
+            fr.dt = 0.016;
+            unsafe { update(&mut app, &mut fr); }
+            assert_eq!(app.runtime.bridge(&mut app.bridge).bar_pointer_mode_for_test(), !dpad, "D-pad mode {dpad}");
+        }
     }
 
     /// **The dev fps counter and the bar's clock do not collide.** The counter's right digit ends

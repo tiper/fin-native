@@ -65,6 +65,7 @@ const STRIP_NAMES: &[(u32, &str)] = &[
     (super::widgets::TAB_KEY_SEARCH, "search"),
     (super::widgets::TAB_KEY_CHIP, "profile"),
     (super::widgets::TAB_KEY_WATCHLIST, "watchlist"),
+    (super::widgets::TAB_KEY_ROOM, "room"),
 ];
 
 /// The id of strip member `key` (a key at or above [`STRIP_BASE`]): `nav.<name>`, or
@@ -160,6 +161,7 @@ where
             (Some(i), Some((_, members))) if i >= STRIP_BASE =>
                 FocusKey { entry: self.entry,
                     elem: members.iter().find(|m| m.elem == want.elem)
+                        .or_else(|| self.strip_selected.and_then(|key| members.iter().find(|m| m.elem == key)))
                         .or_else(|| self.strip_fallback.and_then(|key| members.iter().find(|m| m.elem == key)))
                         .unwrap_or(&members[0]).elem },
             _ => self.page.reconcile(want, cx),
@@ -236,7 +238,7 @@ mod strip_a11y_tests {
     use crate::fixture::{FixtureHost, FixtureMeasure, FixtureView, FixtureViews};
     use crate::screen::{AxisMask, GroupKind, RenderStrategy, Seat};
     use crate::widgets::{
-        TAB_KEY_CHIP, TAB_KEY_HOME, TAB_KEY_MOVIES, TAB_KEY_SEARCH, TAB_KEY_SHOWS, TAB_KEY_WATCHLIST,
+        TAB_KEY_CHIP, TAB_KEY_HOME, TAB_KEY_MOVIES, TAB_KEY_ROOM, TAB_KEY_SEARCH, TAB_KEY_SHOWS, TAB_KEY_WATCHLIST,
     };
     use plx_machine::machine::{LogicalState, Machine};
 
@@ -320,7 +322,7 @@ mod strip_a11y_tests {
     /// The strip's pills in VISUAL order (Watchlist before Search, as the application lays them),
     /// then one destination with no word of its own.
     fn members() -> Vec<StripMember<u32>> {
-        [TAB_KEY_HOME, TAB_KEY_MOVIES, TAB_KEY_SHOWS, TAB_KEY_WATCHLIST, TAB_KEY_SEARCH, TAB_KEY_CHIP, UNNAMED]
+        [TAB_KEY_HOME, TAB_KEY_MOVIES, TAB_KEY_SHOWS, TAB_KEY_WATCHLIST, TAB_KEY_SEARCH, TAB_KEY_CHIP, TAB_KEY_ROOM, UNNAMED]
             .into_iter()
             .enumerate()
             .map(|(i, key)| StripMember::new(key, Rect::new(i as f32 * 100.0, 0.0, 90.0, 60.0)))
@@ -366,7 +368,7 @@ mod strip_a11y_tests {
 
     /// **The owner view conforms**, the strip group and the page's own, and each pill is named by
     /// its destination: `nav.home`, `nav.movies`, `nav.shows`, `nav.search`, `nav.profile`,
-    /// `nav.watchlist`, and `nav.tab.<stable_id>` for one with no word. The page's cards are
+    /// `nav.watchlist`, `nav.room`, and `nav.tab.<stable_id>` for one with no word. The page's cards are
     /// qualified by the page's namespace.
     #[test]
     fn the_owner_view_names_the_strip_and_qualifies_the_page() {
@@ -381,6 +383,7 @@ mod strip_a11y_tests {
             assert_eq!(path(TAB_KEY_SEARCH), "nav.search");
             assert_eq!(path(TAB_KEY_CHIP), "nav.profile");
             assert_eq!(path(TAB_KEY_WATCHLIST), "nav.watchlist");
+            assert_eq!(path(TAB_KEY_ROOM), "nav.room");
             assert_eq!(path(UNNAMED), "nav.tab.9");
             assert_eq!(path(1), "probe.card.1");
             assert_eq!(v.a11y(&TAB_KEY_HOME, cx).unwrap().role, Role::Tab);
@@ -419,6 +422,7 @@ mod strip_a11y_tests {
             let v = view(&page, Some(&pills));
             assert_eq!(v.a11y_find(&id("nav.watchlist"), cx), Some(TAB_KEY_WATCHLIST));
             assert_eq!(v.a11y_find(&id("nav.profile"), cx), Some(TAB_KEY_CHIP));
+            assert_eq!(v.a11y_find(&id("nav.room"), cx), Some(TAB_KEY_ROOM));
             assert_eq!(v.a11y_find(&id("nav.tab.9"), cx), Some(UNNAMED));
             assert_eq!(v.a11y_find(&id("nav.tab.0"), cx), None, "Home is nav.home, not nav.tab.0");
             assert_eq!(v.a11y_find(&id("nav.tab.8"), cx), None, "no such member");

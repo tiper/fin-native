@@ -453,6 +453,14 @@ impl WatchParty {
     }
 
     #[cfg(test)]
+    pub(crate) fn drop_connection_for_test(&mut self, now: u32) {
+        let key = self.adapter.fixture_mut().opened.last().expect("a room has a connection").0;
+        self.adapter.fixture_mut().draws.push_back(0.25);
+        self.adapter.fixture_mut().arrive(Arrival::Net { key, event: plx_owp::party::NetEvent::Closed(Some(1006)) });
+        self.pump(now);
+    }
+
+    #[cfg(test)]
     pub(crate) fn in_room_for_test() -> WatchParty {
         let mut party = WatchParty::guest_for_test("everyone");
         party.take_outcomes();

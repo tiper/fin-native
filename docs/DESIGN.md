@@ -207,7 +207,7 @@ file would then have to keep in step.
 Menus over a page are glass on frozen ground (DS6: `popover_glass`, gradient face, 1 px rim, soft shadow, 30% scrim; the body is a once-per-snapshot frost of the captured host page, the dim baked in, with the dim's latched field as the fallback body, and the rim refracts the once-captured host snapshot, so a menu runs no live blur chain). Every other surface stands on the page's own latched light: `widgets::panel_ground` draws the
 underlay field the modal dim latched, windowed to the panel's rect and graded toward the panel
 material under its frost. Backdrop-blur glass (`Glass::DYNAMIC_BACKDROP`) is chrome-only — the top
-bar's track and the profile chip — plus two non-interactive standing notes in the page layer: the "Hold OK for options"
+bar's track, the profile chip and, in a Watch Party room, the room button beside it — plus two non-interactive standing notes in the page layer: the "Hold OK for options"
 capsule (`ui::hold_hint`: standing once per install on the card screens, and once on the Detail season pill) and the Library's
 scroll capsule (`ui::scroll_capsule`: the library's name, size and sort ("Films 1,284 · Date viewed") once the chrome has tucked away on a page whose header names two
 or more libraries; the nav pill's own glass, asked for by the owner in place of its frozen-ground form). The guard is the file

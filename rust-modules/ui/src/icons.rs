@@ -119,6 +119,7 @@ pub enum Icon {
     /// reads as an error state where this marks a warning or a verdict already worded in text.
     Alert,
     User,
+    Group,
     Backspace,
     /// A screen with a play triangle — the item menu's "Go to Episode" leading glyph.
     Episode,
@@ -343,6 +344,7 @@ fn src(id: Icon) -> &'static str {
         Icon::Info => include_str!("../../../assets/icons/info.svg"),
         Icon::Alert => include_str!("../../../assets/icons/alert.svg"),
         Icon::User => include_str!("../../../assets/icons/user.svg"),
+        Icon::Group => include_str!("../../../assets/icons/group.svg"),
         Icon::Backspace => include_str!("../../../assets/icons/backspace.svg"),
         Icon::Episode => include_str!("../../../assets/icons/episode.svg"),
         Icon::Show => include_str!("../../../assets/icons/show.svg"),

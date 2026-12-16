@@ -120,7 +120,11 @@ pub(crate) fn watch_with_room(
 
 pub(crate) fn pump(app: &mut super::App, now: u32) {
     let in_player = super::bridge::player(&app.pages).is_some();
+    let room_shown = app.runtime.bridge(&mut app.bridge).bar_room(&app.pages);
     let following = app.runtime.bridge(&mut app.bridge).watch_party_pump(now, &mut app.player.session, &mut app.adapters.player, in_player);
+    if app.runtime.bridge(&mut app.bridge).bar_room(&app.pages) != room_shown {
+        app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
+    }
     follow_room(app, following, now);
 }
 

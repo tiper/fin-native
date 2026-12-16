@@ -1059,9 +1059,9 @@ pub const RESUME_TRACK: [f32; 4] = with_a(WHITE, 0.22);
 /// [`ACCENT_INK`]: that one is tuned against the near-white [`ACCENT`], and at that value it
 /// disappeared into the amber rather than reading as a knockout.
 ///
-/// **No consumer today** — its one user was the amber watched DISC, which the 2026-08-13 evening
-/// sync replaced with a bare tick over a veil ([`TILE_MARK_INK`]). Kept because the design system
-/// still carries the role, and because the next amber surface needs exactly this ink.
+/// Its consumer is the Watch Party room button's count on its [`PRESENCE_WAIT`] plate while the room
+/// reconnects. Its first user was the amber watched DISC, which the 2026-08-13 evening sync replaced
+/// with a bare tick over a veil ([`TILE_MARK_INK`]).
 pub const INK_ON_RESUME: [f32; 4] = NEUTRAL_850;
 
 // ── A list row's trailing VALUE read-out ─────────────────────────────────────
