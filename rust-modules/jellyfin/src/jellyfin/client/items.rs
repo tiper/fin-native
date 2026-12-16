@@ -302,12 +302,14 @@ impl JfClient {
     pub fn set_favorite(&self, item_id: &str, favourite: bool) -> bool {
         self.forget_recent();
         let verb = if favourite { Verb::Post } else { Verb::Delete };
-        match self.send(verb, &paths::favorite(self.user_id(), item_id), None) {
+        let took = match self.send(verb, &paths::favorite(self.user_id(), item_id), None) {
             Some(a) if a.status == 404 => self
                 .send(verb, &paths::favorite_legacy(self.user_id(), item_id), None)
                 .is_some_and(|a| a.ok()),
             other => other.is_some_and(|a| a.ok()),
-        }
+        };
+        self.forget_recent(); // a read made meanwhile may hold the old mark
+        took
     }
 
     /// May the signed-in user delete media? The user's policy as the server has it now; `None`

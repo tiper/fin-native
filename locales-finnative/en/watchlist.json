@@ -1,7 +1,7 @@
 {
   "watchlist.page.title": {
     "value": "Favorites",
-    "description": "Title of the Favorites page (the heart in the top navigation), also the name BACK shows on a page opened from it."
+    "description": "Title of the Favorites page (the heart in the top navigation)."
   },
   "watchlist.empty.list": {
     "value": "No favorites yet",

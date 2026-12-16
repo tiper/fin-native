@@ -21,11 +21,11 @@ const KEPT: usize = 4096;
 
 static MARKS: LazyLock<Mutex<Bounded<String, bool>>> = LazyLock::new(|| Mutex::new(Bounded::new(KEPT)));
 
-/// How long after a write's answer a listing asked for before it can still arrive: a request's own limit.
+/// How long after the server takes a write a listing asked for before it can still arrive: one request's limit.
 const OVERTAKEN: Duration = Duration::from_secs(plx_net::net::API.total_s as u64);
 
 /// The marks pressed here that a listing may not know of yet ([`slot`]), one entry a write, with when
-/// the server answered it (`None`: not yet).
+/// the server took it (`None`: not answered yet).
 static PRESSED: Mutex<Vec<(String, Option<Instant>)>> = Mutex::new(Vec::new());
 
 /// A write the server took since the frame thread last asked ([`take_landed`]).
@@ -96,17 +96,20 @@ pub fn set(user: &str, rating_key: &str, favourite: bool, write: impl FnOnce(&st
         landed(&owner, &rk, favourite, was, ok);
     });
     if !spawned {
-        answered(user, rating_key);
+        answered(user, rating_key, false);
         revert(user, rating_key, favourite, was);
     }
 }
 
-/// One write of `rating_key`'s mark was answered, taken or refused.
-fn answered(user: &str, rating_key: &str) {
+/// One write of `rating_key`'s mark was answered. A refused one leaves no press to keep.
+fn answered(user: &str, rating_key: &str, took: bool) {
     let key = slot(user, rating_key);
     let mut pressed = PRESSED.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((_, at)) = pressed.iter_mut().find(|(held, at)| *held == key && at.is_none()) {
-        *at = Some(Instant::now());
+    let Some(i) = pressed.iter().position(|(held, at)| *held == key && at.is_none()) else { return };
+    if took {
+        pressed[i].1 = Some(Instant::now());
+    } else {
+        pressed.swap_remove(i);
     }
 }
 
@@ -119,7 +122,7 @@ fn revert(user: &str, rating_key: &str, wrote: bool, was: bool) {
 /// The worker's answer for one write: taken, Home owes a refetch; refused, the mark goes back to
 /// what it was before the press.
 fn landed(user: &str, rating_key: &str, favourite: bool, was: bool, ok: bool) {
-    answered(user, rating_key);
+    answered(user, rating_key, ok);
     if ok {
         LANDED.store(true, Ordering::Release);
     } else {
@@ -215,11 +218,21 @@ mod tests {
         note(U, "fav-h", false);
         listed(U, "fav-h", true, Instant::now());
         assert!(!state(U, "fav-h"), "the write is out");
-        answered(U, "fav-h");
+        answered(U, "fav-h", true);
         listed(U, "fav-h", true, Instant::now());
         assert!(!state(U, "fav-h"), "answered, and the listing may still be the older one");
         listed(U, "fav-h", true, Instant::now() + OVERTAKEN);
         assert!(state(U, "fav-h"), "asked for since: the server's word stands");
+    }
+
+    #[test]
+    fn a_listing_after_a_refused_press_is_believed_at_once() {
+        PRESSED.lock().unwrap().push((slot(U, "fav-i"), None));
+        note(U, "fav-i", false);
+        landed(U, "fav-i", false, true, false);
+        assert!(state(U, "fav-i"), "refused: what was held is back");
+        listed(U, "fav-i", false, Instant::now());
+        assert!(!state(U, "fav-i"));
     }
 
     #[test]
