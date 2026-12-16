@@ -695,6 +695,49 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(bad.returncode, 1)
         self.assertIn(b'Cargo metadata must be GPL-3.0-or-later', bad.stderr)
 
+    def test_restore_wires_store_cargo_vendor_config(self):
+        self.test_restore_wires_supplied_cargo_and_runtime_sources()
+        # Reset the intentional invalid version left by the end of the shared setup test.
+        pins = json.loads(self.contents['ci/dependencies.json'][0].decode())
+        pins[-1]['version'] = 'pinned-test'
+        self.contents['ci/dependencies.json'] = json.dumps(pins).encode(), 0o644
+        # Add store/Cargo.toml to the bundle and verify restore-source-inputs.py wires
+        # store/.cargo/config.toml to the shared cargo-vendor directory for offline Store rebuilds.
+        self.contents['store/Cargo.toml'] = (
+            b'[package]\nname = "plyn_store"\nversion = "0.1.0"\nedition = "2021"\nlicense = "GPL-3.0-or-later"\n',
+            0o644,
+        )
+        self.refresh()
+        self.write()
+        sysroot = self.root / 'isolated-toolchain'
+        destination = self.root / 'restored-store'
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name('restore-source-inputs.py')),
+             str(self.path), '--expect-snapshot', self.manifest['snapshot_sha256'],
+             '--destination', str(destination), '--rust-sysroot', str(sysroot)],
+            capture_output=True, env=dict(os.environ, PLX_DEPS_CACHE=''),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        store_cfg = (destination / 'store/.cargo/config.toml').read_text()
+        self.assertIn('replace-with = "bundled-sources"', store_cfg)
+        self.assertIn(str((destination / 'rust-modules/cargo-vendor').resolve()), store_cfg)
+
+    def test_collect_source_inputs_include_store_requires_store_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'repo'
+            (root / 'ci').mkdir(parents=True)
+            (root / 'ci/dependencies.json').write_text('[]')
+            (root / 'rust-modules').mkdir(parents=True)
+            (root / 'rust-modules/Cargo.toml').write_text('[package]\nname="x"\nversion="0.1.0"\n')
+            out = Path(tmp) / 'out'
+            res = subprocess.run(
+                [sys.executable, str(Path(__file__).with_name('collect-source-inputs.py')),
+                 '--root', str(root), '--archive-root', str(root), '--output', str(out), '--include-store'],
+                capture_output=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn(b'store manifest missing for --include-store', res.stderr)
+
 
 class RepositoryTreeScan(unittest.TestCase):
     """Run the bundle's credential scan over the REAL tree, before any ARM build.

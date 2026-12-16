@@ -169,7 +169,7 @@ impl<'a> MetadataView<'a> {
         if !head.playing {
             return None;
         }
-        let m = marker_at(self.playing_markers(), head.pos_ns / 1_000_000)?;
+        let m = marker_at(self.playing_markers(), head.pos_ns? / 1_000_000)?;
         (!self.skipped(&m)).then_some(m)
     }
     pub fn synthesized_tail_marker(&self, head: Playhead, has_next: bool) -> Option<Marker> {
@@ -180,7 +180,7 @@ impl<'a> MetadataView<'a> {
             return None;
         }
         let dur_ms = head.dur_ns / 1_000_000;
-        let pos_ms = head.pos_ns / 1_000_000;
+        let pos_ms = head.pos_ns? / 1_000_000;
         tail_marker(pos_ms, dur_ms).filter(|m| !self.skipped(m))
     }
     pub fn alt_copies(&self, sid: plx_plex::plex::ServerId, rk: &str) -> &'a [AltCopy] {
@@ -193,15 +193,17 @@ impl<'a> MetadataView<'a> {
 
 /// The playhead facts [`MetadataView::active_marker`] and [`MetadataView::synthesized_tail_marker`]
 /// window the skip-segment and Up Next offers against. The data layer does not read the player: the
-/// caller samples `player::is_playing(ps)`, `player::playpos_ns()` and `player::duration_ns()` once
+/// caller samples `player::is_playing(ps)`, `player::observed_position_ns()` and `player::duration_ns()` once
 /// per frame (the HUD's `slot`) and passes them in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Playhead {
     /// The pipeline is presenting frames — not resolving, connecting, buffering or seeking
     /// (`player::is_playing`).
     pub playing: bool,
-    /// The playback position, nanoseconds (`player::playpos_ns`).
-    pub pos_ns: i64,
+    /// The playback position, nanoseconds (`player::observed_position_ns`); `None` until the player
+    /// has reported one. A resumed episode reports Playing before that, and reading the gap as 0
+    /// offered the intro it had been resumed past.
+    pub pos_ns: Option<i64>,
     /// The media duration, nanoseconds (`player::duration_ns`).
     pub dur_ns: i64,
 }
@@ -6729,7 +6731,7 @@ mod marker_tests {
         let dur_ms = 22 * 60 * 1_000;
         let head = Playhead {
             playing: true,
-            pos_ns: (dur_ms - TAIL_WINDOW_MS + 1) * 1_000_000,
+            pos_ns: Some((dur_ms - TAIL_WINDOW_MS + 1) * 1_000_000),
             dur_ns: dur_ms * 1_000_000,
         };
         let marker = view(&state, &adapter)
@@ -6755,7 +6757,7 @@ mod marker_tests {
         });
         let head = |pos_ms: i64| Playhead {
             playing: true,
-            pos_ns: pos_ms * 1_000_000,
+            pos_ns: Some(pos_ms * 1_000_000),
             dur_ns: 3_200_000 * 1_000_000,
         };
         mark_skipped(&mut state, intro);
@@ -6766,6 +6768,21 @@ mod marker_tests {
             Some(MarkerKind::Credits),
             "BACK dismissed the intro segment, not every offer in the episode"
         );
+    }
+
+    /// A resumed episode is Playing before the player has reported a position; that gap must not
+    /// read as position 0 and offer the intro the viewer has been resumed past.
+    #[test]
+    fn an_unreported_position_offers_no_marker() {
+        let adapter = MetadataAdapter::default();
+        let mut state = MetadataState::default();
+        let intro = Marker { kind: MarkerKind::Intro, start_ms: 0, end_ms: 90_000, final_seg: false };
+        state.playing = Some(PlayingItem { markers: vec![intro], ..PlayingItem::with_subs(Vec::new()) });
+        let v = view(&state, &adapter);
+        let head = |pos_ns| Playhead { playing: true, pos_ns, dur_ns: 1_600_000_000_000 };
+        assert!(v.active_marker(head(None)).is_none());
+        assert!(v.synthesized_tail_marker(head(None), true).is_none());
+        assert_eq!(v.active_marker(head(Some(0))), Some(intro), "a reported 0 is still the intro");
     }
 }
 
