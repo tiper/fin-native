@@ -608,6 +608,20 @@ fn pointer_click_on_direct_extension_stop_activates_once() {
         &mut actions,
         &mut pending_play,
     );
+    // Activate::Press arms a pointer press on Click and commits on the release tick.
+    for step in 2..=12 {
+        super::frame_with_commands_ext(
+            &mut d,
+            &mut bridge,
+            &mut resources.borrow(),
+            super::test_support::tick(step * 16),
+            vec![],
+            &mut plx_ui::dispatch::NoTap,
+            &mut ext,
+            &mut actions,
+            &mut pending_play,
+        );
+    }
     let click_count = probe
         .lock()
         .unwrap()
@@ -616,6 +630,84 @@ fn pointer_click_on_direct_extension_stop_activates_once() {
         .filter(|ev| ev.as_str() == "click:1")
         .count();
     assert_eq!(click_count, 1, "Activate::Direct pointer click must fire PointerClick once, not twice");
+    assert_eq!(actions, vec![plx_screens::registry::ExtensionAction::RefreshInputs]);
+}
+
+#[test]
+fn pointer_click_on_press_extension_stop_activates_once() {
+    let _serial = plx_base::testlock::serial();
+    let probe = std::sync::Arc::new(std::sync::Mutex::new(SharedProbe {
+        direct_activate: false,
+        actions_on_ok: vec![plx_screens::registry::ExtensionAction::RefreshInputs],
+        ..Default::default()
+    }));
+    let mut owner = crate::app::runtime_owners::Harness::new(|| 0);
+    let mut bridge = owner.bridge();
+    let mut d = Dispatcher::<AppHost>::new();
+    let mut resources = super::test_support::TestCommandResources::new();
+    let mut ext = FakeExtension { probe: std::sync::Arc::clone(&probe) };
+    let mut actions = Vec::new();
+    let mut pending_play = None;
+
+    nav_root(&mut d, AppArg::Extension(1));
+    super::frame_with_commands_ext(
+        &mut d,
+        &mut bridge,
+        &mut resources.borrow(),
+        super::test_support::tick(0),
+        vec![],
+        &mut plx_ui::dispatch::NoTap,
+        &mut ext,
+        &mut actions,
+        &mut pending_play,
+    );
+    d.draw(&mut bridge, true);
+    assert!(probe.lock().unwrap().draws >= 1);
+    actions.clear();
+    probe.lock().unwrap().inputs.clear();
+
+    let click = plx_machine::machine::InputEvent {
+        at: super::test_support::tick(1),
+        source: plx_machine::machine::Source::Sdl,
+        kind: plx_machine::machine::InputKind::Click {
+            x: 150.0,
+            y: 130.0,
+            hit: None,
+        },
+    };
+    super::frame_with_commands_ext(
+        &mut d,
+        &mut bridge,
+        &mut resources.borrow(),
+        super::test_support::tick(1),
+        vec![click],
+        &mut plx_ui::dispatch::NoTap,
+        &mut ext,
+        &mut actions,
+        &mut pending_play,
+    );
+    // Activate::Press arms a pointer press on Click and commits on the release tick.
+    for step in 2..=12 {
+        super::frame_with_commands_ext(
+            &mut d,
+            &mut bridge,
+            &mut resources.borrow(),
+            super::test_support::tick(step * 16),
+            vec![],
+            &mut plx_ui::dispatch::NoTap,
+            &mut ext,
+            &mut actions,
+            &mut pending_play,
+        );
+    }
+    let click_count = probe
+        .lock()
+        .unwrap()
+        .inputs
+        .iter()
+        .filter(|ev| ev.as_str() == "click:1")
+        .count();
+    assert_eq!(click_count, 1, "Activate::Press pointer click must deliver PressCommit -> PointerClick once");
     assert_eq!(actions, vec![plx_screens::registry::ExtensionAction::RefreshInputs]);
 }
 

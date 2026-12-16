@@ -3731,6 +3731,14 @@ impl Machine<AppHost> for ExtensionScreenAdapter {
                 cx.measure,
                 &mut out,
             ),
+            ScreenEvent::PressCommit(_) => match cx.focus.current.filter(|key| key.entry == self.entry) {
+                Some(key) => self.inner.step(
+                    ExtensionInput::PointerClick { elem: key.elem, now_ms: cx.tick.ms },
+                    cx.measure,
+                    &mut out,
+                ),
+                None => Handled::No,
+            },
             ScreenEvent::Input(ev) => match &ev.kind {
                 InputKind::Key { key: Key::Back, edge: Edge::Down, .. } => {
                     self.inner.step(ExtensionInput::Back, cx.measure, &mut out)

@@ -114,9 +114,18 @@ def main():
     current = config.read_text()
     if '[source.' in current:
         fail('existing Cargo source replacement needs explicit reconciliation')
+    vendor_block = ('\n[source.crates-io]\nreplace-with = "bundled-sources"\n\n'
+                    '[source.bundled-sources]\ndirectory = ' + json.dumps(str(crate_root / 'cargo-vendor')) + '\n')
     with config.open('a') as stream:
-        stream.write('\n[source.crates-io]\nreplace-with = "bundled-sources"\n\n'
-                     '[source.bundled-sources]\ndirectory = ' + json.dumps(str(crate_root / 'cargo-vendor')) + '\n')
+        stream.write(vendor_block)
+    if (destination / 'store/Cargo.toml').is_file():
+        store_config = destination / 'store/.cargo/config.toml'
+        store_config.parent.mkdir(parents=True, exist_ok=True)
+        store_current = store_config.read_text() if store_config.is_file() else ''
+        if '[source.' in store_current:
+            fail('existing Store Cargo source replacement needs explicit reconciliation')
+        with store_config.open('a') as stream:
+            stream.write(vendor_block)
     with tempfile.TemporaryDirectory(prefix='rust-source-', dir=destination) as temp:
         staging = Path(temp)
         extract_regular(destination / deps['rust-runtime']['sources'][0]['path'], staging)

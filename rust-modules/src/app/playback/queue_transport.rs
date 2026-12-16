@@ -39,7 +39,7 @@ pub(super) fn play(
         })
     }) {
         if super::super::bridge::player(pages).is_some() {
-            super::stop_session_resources(ps, pa, pages);
+            super::stop_session_resources_keeping(ps, pa, pages, Some(row.sid));
             super::finalize_gate_blocked_player(pages, had_nav);
         }
         return false;
@@ -199,6 +199,79 @@ mod extension_door_tests {
             Some(detail_id),
             "resumed QueueRow after unlock must preserve Detail as Player Origin"
         );
+        plx_media::route::cancel_play(&mut ps);
+        let _ = plx_media::route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5));
+        plx_media::route::reset_player_control_for_test(&ps);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn blocked_companion_queue_transport_keeps_ephemeral_server_until_unlock_or_cancel() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("qt-ephemeral-keep");
+        plx_plex::plex::reset_servers_for_test();
+        let tls = plx_plex::plex::Origin::parse("https://127.0.0.1:32443").unwrap();
+        let sid = plx_plex::plex::register_ephemeral_companion_with_client_id(
+            "companion-mid-1",
+            &tls,
+            "transient-tok",
+            None,
+            "cid-qt-ephem",
+        );
+        assert!(sid.is_set() && plx_plex::plex::is_ephemeral_server(sid));
+
+        let mut harness = crate::app::runtime_owners::Harness::new(|| 0);
+        let mut rig = harness.bridge();
+        let mut d = plx_ui::dispatch::Dispatcher::<super::super::super::bridge::AppHost>::new();
+        let mut t = 0;
+
+        super::super::super::bridge::show_page(&mut d, AppArg::Home);
+        settle(&mut d, &mut rig, &mut t);
+        enter_player(&mut d, &mut rig, Origin::Here, None);
+        settle(&mut d, &mut rig, &mut t);
+
+        let mut ps = plx_media::route::PlaybackSession::default();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut pa = plx_media::player::adapter::PlayerAdapter::new(mt);
+        let row = QueueRow {
+            sid,
+            rk: "ep-companion-2".into(),
+            kind: "episode".into(),
+            title: "Companion Ep 2".into(),
+            part: "/library/parts/22/file.mkv".into(),
+            ..Default::default()
+        };
+        assert!(plx_media::route::request_play_queue_item(
+            &mut ps,
+            rig.metadata_mut(),
+            start_caps(),
+            &row,
+            "",
+        ));
+        assert_eq!(plx_media::route::request_sid(&ps), Some(sid));
+
+        let outcome = Arc::new(Mutex::new(Some(crate::app::ExtensionGateOutcome::BlockOpenScreen(1))));
+        let mut ext = GateExt(Arc::clone(&outcome));
+        let mut pending_play = None;
+        let ok = {
+            let _gate = crate::app::run::ExtensionGateGuard::enter(&mut ext, &mut pending_play);
+            play(&mut ps, &mut pa, row.clone(), HUD_LINGER_MS, &mut d, &mut rig)
+        };
+        assert!(!ok);
+        assert!(
+            plx_plex::plex::client_for(sid).is_some(),
+            "gate-blocked companion queue transport must keep the parked row's ephemeral server alive",
+        );
+
+        // Cancelling the parked play retires the ephemeral server slot.
+        if let Some(parked) = pending_play.take() {
+            parked.retire_ephemeral(None);
+        }
+        assert!(
+            plx_plex::plex::client_for(sid).is_none(),
+            "cancelling the parked companion queue request must retire its ephemeral server",
+        );
+
         plx_media::route::cancel_play(&mut ps);
         let _ = plx_media::route::wait_resolve_workers_for_test(std::time::Duration::from_secs(5));
         plx_media::route::reset_player_control_for_test(&ps);
