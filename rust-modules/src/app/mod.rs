@@ -206,6 +206,26 @@ pub(crate) enum PendingExtensionPlay {
     LiveTune(plx_screens::registry::PlayIntent),
     ResumeKeyPlay,
 }
+
+impl PendingExtensionPlay {
+    /// Server ID kept alive by this parked request (if any) so an ephemeral companion server
+    /// survives gate teardown and is retired if the request is cancelled or superseded.
+    pub(crate) fn parked_sid(&self) -> Option<plx_plex::plex::ServerId> {
+        match self {
+            Self::QueueRow { row, .. } => Some(row.sid),
+            Self::ShowSeasonHero { sid, transient: None, .. } if sid.is_set() => Some(*sid),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn retire_ephemeral(self, keep: Option<plx_plex::plex::ServerId>) {
+        if let Some(sid) = self.parked_sid() {
+            if keep != Some(sid) {
+                playback::retire_ephemeral_if_live(sid);
+            }
+        }
+    }
+}
 pub(crate) mod events;
 pub(crate) mod lifecycle;
 pub(crate) mod playback;

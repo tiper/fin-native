@@ -3870,7 +3870,7 @@ fn draw_tex_core(
 ) {
     draw_tex_core_in(
         class, tex, qx, qy, qw, qh, uv, radius, tint, rimw, rimcol, chw, chh, shinv, shcol, focus, dy,
-        image, CardCut::None,
+        image, CardCut::None, None,
     );
 }
 
@@ -3915,8 +3915,10 @@ fn draw_tex_core_in(
     dy: f32,
     image: Option<(c_uint, ImageUniforms)>,
     card: CardCut,
+    cull_bounds: Option<[f32; 4]>,
 ) {
-    if tex == 0 || culled(qx, qy, qw, qh) || gate(class, qx, qy, qw, qh) {
+    let bounds = cull_bounds.unwrap_or([qx, qy, qw, qh]);
+    if tex == 0 || culled(bounds[0], bounds[1], bounds[2], bounds[3]) || gate(class, bounds[0], bounds[1], bounds[2], bounds[3]) {
         return;
     }
     unsafe {
@@ -3993,7 +3995,7 @@ fn draw_tex_core_in(
             },
         };
         let Some(boxes) = boxes else {
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4, straighten::Extent::Quad(quad));
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4, straighten::Extent::Quad(bounds));
             return;
         };
         let plan = if focus_split {
@@ -4271,6 +4273,7 @@ fn draw_tex_impl(
         dy,
         image,
         card,
+        None,
     );
 }
 
@@ -4341,6 +4344,17 @@ pub fn draw_tex_premultiplied(tex: c_uint, x: f32, y: f32, w: f32, h: f32, tint:
     draw_tex_uv(tex, UV_FULL, x, y, w, h, 0.0, tint.as_ptr());
 }
 
+/// Axis-aligned bounding box of `(x, y, w, h)` after rotating around its center by `angle_rad`.
+fn rotated_bounds(x: f32, y: f32, w: f32, h: f32, angle_rad: f32) -> [f32; 4] {
+    let c = angle_rad.cos().abs();
+    let s = angle_rad.sin().abs();
+    let bw = w * c + h * s;
+    let bh = w * s + h * c;
+    let cx = x + w * 0.5;
+    let cy = y + h * 0.5;
+    [cx - bw * 0.5, cy - bh * 0.5, bw, bh]
+}
+
 /// Draw a rounded-corner textured card rotated around its center by `angle_rad` (radians,
 /// screen-space clockwise positive, so `-14°` tilts counter-clockwise like CSS `rotate(-14deg)`).
 /// Uses a lazily linked `VS_ROTATED` + `FS_IMG` program so ordinary card programs stay untouched.
@@ -4378,25 +4392,30 @@ pub fn draw_tex_rotated(
             draw_tex(tex, x, y, w, h, radius, tint.as_ptr());
             return;
         };
+        let bounds = rotated_bounds(x, y, w, h, angle_rad);
         use_prog(program);
         glUniform2f(rot_loc, angle_rad.cos(), angle_rad.sin());
-        draw_tex_impl(
+        draw_tex_core_in(
+            Class::Image,
             tex,
-            UV_FULL,
             x,
             y,
             w,
             h,
+            UV_FULL,
             radius,
             tint.as_ptr(),
             0.0,
             NO_RIM.as_ptr(),
-            0.0,
+            w * 0.5,
+            h * 0.5,
             0.0,
             NO_RIM.as_ptr(),
             0.0,
             0.0,
             Some((program, uniforms)),
+            CardCut::None,
+            Some(bounds),
         );
     }
 }
@@ -11981,7 +12000,7 @@ mod tests {
         };
         let draw = body("fn draw_tex_core_in(");
         let (gate, whole, interior) = (
-            draw.find("gate(class, qx, qy, qw, qh)").expect("the ledger's gate"),
+            draw.find("gate(class, bounds[0], bounds[1], bounds[2], bounds[3])").expect("the ledger's gate"),
             draw.find("plain_texture_program(plain, image.is_some(), radius)").expect("the whole-draw choice"),
             draw.find("interior_plain_program(plain_unmasked, image.is_some())").expect("the interior piece's choice"),
         );
@@ -14672,5 +14691,20 @@ mod fault_tests {
         assert!(!body.contains(concat!("link_", "program(")), "a required program linked from the frame");
         assert_eq!(body.matches(concat!("link_optional_", "program(")).count(), 4,
             "the blur, the glass, the frost and the settled-frost programs are all optional");
+    }
+
+    #[test]
+    fn rotated_bounds_keeps_tilted_card_corners_visible_to_culling() {
+        // Card sits just to the left of x = 200 (unrotated right edge = 195), tilted 45°.
+        // Its rotated half-width is (100 + 200) * sqrt(2)/2 / 2 ≈ 106.07, so its right edge
+        // reaches ~251 and overlaps a region starting at x = 200.
+        let [rx, ry, rw, rh] = rotated_bounds(95.0, 100.0, 100.0, 200.0, std::f32::consts::FRAC_PI_4);
+        assert!(rx < 95.0, "rotated left edge expands past unrotated left edge");
+        assert!(rx + rw > 200.0, "rotated right corner crosses into x >= 200");
+        assert!(ry < 100.0 && ry + rh > 300.0, "rotated vertical bounds expand too");
+
+        // Zero rotation preserves the original rectangle exactly.
+        let zero = rotated_bounds(10.0, 20.0, 100.0, 200.0, 0.0);
+        assert_eq!(zero, [10.0, 20.0, 100.0, 200.0]);
     }
 }

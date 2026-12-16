@@ -65,6 +65,7 @@ def main():
     parser.add_argument('--rust-toolchain', default=pinned(),
                         help='default: the channel of rust-modules/rust-toolchain.toml (or $RUST_TOOLCHAIN)')
     parser.add_argument('--inventory', type=Path, help='reviewed project inventory; otherwise derive source-set runtime licenses from supplied upstream declarations')
+    parser.add_argument('--include-store', action='store_true', help='also vendor locked Rust dependencies from store/Cargo.toml')
     args = parser.parse_args()
     root, output = args.root.resolve(), args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -114,8 +115,15 @@ def main():
         # included — while the release ARM build downloads only its own graph. The caller must
         # `cargo fetch --locked` (no --target) first; --offline then fails loudly on a gap
         # instead of this script downloading anything itself.
-        run('cargo', '+' + args.rust_toolchain, 'vendor', '--offline', '--locked',
-            '--manifest-path', str(root / 'rust-modules/Cargo.toml'), str(vendor))
+        vendor_cmd = ['cargo', '+' + args.rust_toolchain, 'vendor', '--offline', '--locked',
+                      '--manifest-path', str(root / 'rust-modules/Cargo.toml')]
+        if args.include_store:
+            store_manifest = root / 'store/Cargo.toml'
+            if not store_manifest.is_file():
+                fail('store manifest missing for --include-store: ' + str(store_manifest))
+            vendor_cmd += ['--sync', str(store_manifest)]
+        vendor_cmd.append(str(vendor))
+        run(*vendor_cmd)
         contents = {}
         pack_tree(vendor, 'cargo-vendor', contents)
         write_archive(output / 'cargo-vendor.tar.gz', contents, 0)
@@ -127,10 +135,18 @@ def main():
                                'license': field(text, 'license'), 'registry_checksum': checksum['package']})
     (output / 'cargo-components.json').write_bytes(canonical(components) + b'\n')
     crate_license = ' AND '.join('(' + x + ')' for x in sorted({x['license'] for x in components}))
-    deps.append({'id': 'cargo-vendor', 'version': 'Cargo.lock SHA256 ' + digest((root / 'rust-modules/Cargo.lock').read_bytes()),
+    cargo_version = 'Cargo.lock SHA256 ' + digest((root / 'rust-modules/Cargo.lock').read_bytes())
+    cargo_recipes = ['rust-modules/Cargo.toml', 'rust-modules/Cargo.lock', 'rust-modules/.cargo/config.toml']
+    if args.include_store:
+        store_lock = root / 'store/Cargo.lock'
+        if not store_lock.is_file():
+            fail('store Cargo.lock missing for --include-store: ' + str(store_lock))
+        cargo_version += ' + store/Cargo.lock SHA256 ' + digest(store_lock.read_bytes())
+        cargo_recipes += ['store/Cargo.toml', 'store/Cargo.lock']
+    deps.append({'id': 'cargo-vendor', 'version': cargo_version,
                  'license': crate_license, 'sources': [{'path': 'cargo-vendor.tar.gz',
                      'sha256': digest((output / 'cargo-vendor.tar.gz').read_bytes())}],
-                 'recipes': ['rust-modules/Cargo.toml', 'rust-modules/Cargo.lock', 'rust-modules/.cargo/config.toml'],
+                 'recipes': cargo_recipes,
                  'patches': []})
     sysroot = Path(run('rustc', '+' + args.rust_toolchain, '--print', 'sysroot'))
     rust_identity = run('rustc', '+' + args.rust_toolchain, '-Vv')
