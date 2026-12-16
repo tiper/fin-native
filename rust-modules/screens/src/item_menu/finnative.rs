@@ -57,6 +57,12 @@ impl FinAction {
 }
 
 impl Action {
+    /// Make `rk` a favourite, or take it off them: what the Detail hero's heart asks, as the card menu's own row does.
+    pub fn fin_mark(rk: &str, favourite: bool) -> Self {
+        let rk = rk.to_owned();
+        Action::Fin(if favourite { FinAction::Favorite(rk) } else { FinAction::Unfavorite(rk) })
+    }
+
     /// The Detail hero's *Add to Playlist* control: the same action the card menu's row commits, growing
     /// out of the control (`anchor`, the drawn rect of the control or of the `…` that held it; `opener`,
     /// the page's entry and that element). `detail` builds it through here, so it never names this module.

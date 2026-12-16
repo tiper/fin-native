@@ -790,6 +790,8 @@ pub(crate) struct BridgeRetained {
         plx_machine::machine::AppCommandOutcome)>,
     /// What the Watchlist page was last handed from the store (`watchlist::Feed`).
     watchlist: watchlist::Feed,
+    /// The user's favourites in the Watchlist's place, on a server that keeps them (FinNative).
+    favorites: Option<watchlist::favorites::Favorites>,
     /// The catalog page instance the store was last opened for (`watchlist::catalog_feed`).
     catalog_seat: Option<InstanceId>,
     /// The scratch session a Watchlist rig seated for the account it scripts ([`Bridge::seat_watchlist_account_for_test`]).
@@ -1180,6 +1182,7 @@ impl BridgeRetained {
             #[cfg(test)]
             screen_command_receipts: Vec::new(),
             watchlist: watchlist::Feed::default(),
+            favorites: watchlist::favorites::Favorites::when_offered(),
             catalog_seat: None,
             #[cfg(test)]
             watchlist_session: None,
@@ -6053,11 +6056,10 @@ fn library_child(d: &Dispatcher<AppHost>) -> Option<(EntryId, u32, LibraryPage)>
 pub(crate) fn nav_tab(
     d: &mut Dispatcher<AppHost>, rig: &mut Bridge, tab: HomeTab,
     focus_pill: Option<crate::app::chrome::Pill>,
-    mut ret: Option<ReturnState<u32, PageMemory>>,
+    ret: Option<ReturnState<u32, PageMemory>>,
 ) {
     use crate::app::chrome::Pill;
     if tab == HomeTab::LiveTv && !rig.livetv_available() { return; }
-    if tab == HomeTab::Watchlist && crate::app::finnative::open_favorites(d, rig.retained.directory.view(), &mut ret) { return; }
     let arg = match tab {
         HomeTab::Home => {
             // Keep the pill the user was standing on under focus. An IDENTITY, not an index: a

@@ -439,10 +439,10 @@ fn the_readout_wears_the_bright_verdict_faces() {
 #[test]
 fn each_readout_has_its_own_verdict_and_only_the_list_ones_have_a_body() {
     let _g = language_on_this_thread_for_test(Preference::En);
-    assert_eq!(Readout::Empty.verdict(), "Your watchlist is empty");
+    assert_eq!(Readout::Empty.verdict(), "No favorites yet");
     assert_eq!(Readout::Filtered.verdict(), "Nothing matches these filters");
     assert_eq!(Readout::NoToken.verdict(), "Watchlist isn’t available for this profile");
-    assert_eq!(Readout::Unreachable.verdict(), "Can’t reach your Watchlist");
+    assert_eq!(Readout::Unreachable.verdict(), "Can’t reach your favorites");
     assert!(Readout::Empty.body().is_some() && Readout::Filtered.body().is_some());
     assert!(Readout::NoToken.body().is_none() && Readout::Unreachable.body().is_none());
     let log = plx_ui::draw_census::capture(|| readout::draw_readout(Readout::Empty, plx_ui::Painter::recording(), Rect::FULL));

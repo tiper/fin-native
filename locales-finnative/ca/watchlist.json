@@ -1,0 +1,7 @@
+{
+  "watchlist.page.title": "Preferits",
+  "watchlist.empty.list": "Encara no tens preferits",
+  "watchlist.empty.list_body": "Les pel·lícules i sèries que marquis com a preferides des de qualsevol dispositiu apareixeran aquí.",
+  "watchlist.empty.filtered_body": "Canvia les opcions d'ordenació i filtratge per veure la resta dels teus preferits.",
+  "watchlist.empty.unreachable": "No es pot accedir als teus preferits"
+}

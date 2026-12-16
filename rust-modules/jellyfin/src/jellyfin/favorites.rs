@@ -7,7 +7,7 @@
 //! write the server refuses flips it back, and one it takes leaves Home owing a refetch
 //! ([`take_landed`]) so its Favorites shelf gains or loses the item.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use super::bounded::Bounded;
@@ -21,6 +21,29 @@ static MARKS: LazyLock<Mutex<Bounded<String, bool>>> = LazyLock::new(|| Mutex::n
 
 /// A write the server took since the frame thread last asked ([`take_landed`]).
 static LANDED: AtomicBool = AtomicBool::new(false);
+
+/// Moves with every piece of news that can change what the Favorites tab shows ([`moved`]).
+static REVISION: AtomicU32 = AtomicU32::new(0);
+
+/// The user's favourites, or something the Favorites tab draws of them, may have changed on the server:
+/// a mark, a watched mark or progress, an item deleted.
+pub fn moved() {
+    REVISION.fetch_add(1, Ordering::AcqRel);
+    plx_machine::present::wake_from_worker();
+}
+
+/// `took` as it came, saying [`moved`] when the server took the write.
+pub fn moving(took: bool) -> bool {
+    if took {
+        moved();
+    }
+    took
+}
+
+/// How many times [`moved`] was said: a listing read at one answer is out of date at another.
+pub fn revision() -> u32 {
+    REVISION.load(Ordering::Acquire)
+}
 
 /// Where `user`'s mark of `rating_key` is kept: marks are one user's, so a listing still in flight
 /// from the previous sign-in can only note into that user's own.
@@ -71,7 +94,7 @@ fn landed(user: &str, rating_key: &str, favourite: bool, was: bool, ok: bool) {
     } else {
         revert(user, rating_key, favourite, was);
     }
-    plx_machine::present::wake_from_worker();
+    moved();
 }
 
 /// The server says `rating_key` is, or is not, a favourite (the socket's report of this user's
@@ -94,7 +117,7 @@ pub fn heard(user: &str, rating_key: &str, favourite: bool) -> bool {
 /// whether played items show there). The app re-reads Home as it does after a favourite of its own.
 pub fn owe_home() {
     LANDED.store(true, Ordering::Release);
-    plx_machine::present::wake_from_worker();
+    moved();
 }
 
 /// Has a favourite write (or any other [`owe_home`]) landed since the last call? FRAME THREAD: the app

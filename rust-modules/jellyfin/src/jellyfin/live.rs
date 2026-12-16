@@ -244,7 +244,11 @@ pub fn open(off: &plx_base::task::OffFrame, target: &Target, cancel: &AtomicBool
         }
         let end = ws::run(off, dial, cancel, inbox, &mut |event| {
             let text = match event {
-                Event::Opened => return tell(),
+                Event::Opened => {
+                    // Whatever changed while nobody listened.
+                    super::favorites::moved();
+                    return tell();
+                }
                 Event::Text(text) => text,
                 _ => return,
             };
@@ -254,6 +258,9 @@ pub fn open(off: &plx_base::task::OffFrame, target: &Target, cancel: &AtomicBool
             let read = messages.read(&text);
             if let Some(every) = read.keepalive {
                 beat.set(every);
+            }
+            if read.notification != Notification::Ping {
+                super::favorites::moved();
             }
             on(read.notification);
             if let Some(command) = read.command {

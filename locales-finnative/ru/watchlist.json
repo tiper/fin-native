@@ -1,0 +1,7 @@
+{
+  "watchlist.page.title": "Избранное",
+  "watchlist.empty.list": "В избранном пока ничего нет",
+  "watchlist.empty.list_body": "Здесь появятся фильмы и сериалы, добавленные в избранное на любом устройстве.",
+  "watchlist.empty.filtered_body": "Измените порядок и фильтры, чтобы увидеть остальное избранное.",
+  "watchlist.empty.unreachable": "Не удалось загрузить избранное"
+}

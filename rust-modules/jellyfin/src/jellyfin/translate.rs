@@ -132,20 +132,8 @@ pub fn genre_rows(page: &QueryResult<BaseItemDto>) -> MediaContainer {
     MediaContainer { size: directory.len() as i64, total_size: directory.len() as i64, directory, ..Default::default() }
 }
 
-/// The rating key of the Favorites page: the Collection page's address for the films and shows the
-/// user marked as favourites. Not a Jellyfin id (those are hexadecimal), so it names no item.
-pub const FAVORITES_PAGE_KEY: &str = "favorites";
-
-/// The Favorites page as the Collection page reads its collection: one `collection` row, titled.
-pub fn favorites_page() -> MediaContainer {
-    let page = Metadata {
-        kind: "collection".into(),
-        rating_key: FAVORITES_PAGE_KEY.into(),
-        title: msg::browse_jf_favorites().into(),
-        ..Default::default()
-    };
-    MediaContainer { size: 1, total_size: 1, metadata: vec![page], ..Default::default() }
-}
+/// The Favorites tab's listing, as [`shelf_key`] takes it: the user's favourite movies and shows.
+pub const FAVORITE_TITLES: &str = "favorites/titles";
 
 /// A bare array (`/Items/Latest`, `/Items/{id}/SpecialFeatures`) as a container.
 pub fn container_of(items: &[BaseItemDto], ctx: &Ctx<'_>) -> MediaContainer {

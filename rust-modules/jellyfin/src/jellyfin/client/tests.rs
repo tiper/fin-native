@@ -240,6 +240,7 @@ fn favorite_titles_are_films_and_shows_from_every_library() {
     let asked: Vec<_> = log.iter().map(|(p, ..)| p.as_str()).filter(|p| p.contains("filters=IsFavorite")).collect();
     assert!(asked[0].contains("includeItemTypes=Movie%2CSeries&") || asked[0].contains("includeItemTypes=Movie,Series&") || asked[0].ends_with("includeItemTypes=Movie,Series"), "{}", asked[0]);
     assert!(!asked[0].contains("parentId") && !asked[0].contains("Episode"), "{}", asked[0]);
+    assert!(asked[0].contains("sortBy=DateCreated") && asked[0].contains("sortOrder=Descending"), "newest first: {}", asked[0]);
     assert!(asked[1].contains("parentId") && asked[1].contains("Episode"), "{}", asked[1]);
 }
 

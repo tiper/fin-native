@@ -101,16 +101,9 @@ pub fn favorite(d: Option<&Detail>) -> Option<bool> {
         .and_then(|d| plx_plex::plex::favorite_mark(&d.rk))
 }
 
-/// A press of the toggle: the mark flips at once, the server's answer arrives later, and a refusal flips
-/// it back.
-pub fn press(ctl: FinCtl, d: Option<&Detail>) {
-    if let Some(d) = d {
-        plx_plex::plex::set_favorite_mark(&d.rk, ctl == FinCtl::Favorite);
-    }
-}
-
 impl DetailScreen {
-    /// **A press of a FinNative control** (`activate_hero`'s one fork arm). The toggle is [`press`];
+    /// **A press of a FinNative control** (`activate_hero`'s one fork arm). The toggle asks the application
+    /// for the item menu's own write, which flips the mark at once and back if the server refuses;
     /// *Add to Playlist* asks the application for the playlists' picker with the item menu's own action
     /// (`ItemMenuAction::fin_add_to_playlist`, the row a card's menu commits), growing out of the control's
     /// disc, or out of the `…` button when the control was pressed from under it (`menu_anchor`), exactly as
@@ -123,11 +116,13 @@ impl DetailScreen {
         fx: &mut Effects<'_, H>,
         meta: plx_data::metadata::MetadataView<'_>,
     ) {
+        let Some(d) = self.detail(meta) else { return };
         if ctl != FinCtl::AddToPlaylist {
-            press(ctl, self.detail(meta));
+            let act = ItemMenuAction::fin_mark(&d.rk, ctl == FinCtl::Favorite);
+            let loaded_episode = d.kind == "episode";
+            fx.push(Fx::App(AppFx::ItemMenu(ItemMenuReq { act, sid: d.sid, item: None, season: None, loaded_episode, from_home: false })));
             return;
         }
-        let Some(d) = self.detail(meta) else { return };
         let set = self.hero_set(meta);
         let me = HeroCtl::Fin(ctl);
         let drawn = hero::index_of(set, me).map(|i| {

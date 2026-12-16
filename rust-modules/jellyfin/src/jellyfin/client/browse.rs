@@ -96,30 +96,31 @@ impl JfClient {
     }
 
     /// The episodes the user marked as favourites, by name: Home's Favorites row. Films and shows
-    /// are the Favorites page's ([`Self::favorite_titles`]).
+    /// are the Favorites tab's ([`Self::favorite_titles`]).
     pub fn favorites(&self, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(None, "Episode", start, size)
+        self.favorites_under(None, "Episode", SortBy::Title, start, size)
     }
 
-    /// The films and shows the user marked as favourites, across every library, by name: the
-    /// Favorites page's grid.
+    /// The films and shows the user marked as favourites, across every library, the newest
+    /// in the library first: the Favorites tab's grid.
     pub fn favorite_titles(&self, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(None, "Movie,Series", start, size)
+        self.favorites_under(None, "Movie,Series", SortBy::DateCreated, start, size)
     }
 
     /// [`Self::favorites`] of one library, with its films and shows too: a library's own Favorites row.
     pub fn favorites_in(&self, section_key: i64, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(Some(&self.section_guid(section_key)?), "Movie,Series,Episode", start, size)
+        self.favorites_under(Some(&self.section_guid(section_key)?), "Movie,Series,Episode", SortBy::Title, start, size)
     }
 
-    fn favorites_under(&self, parent: Option<&str>, item_types: &str, start: i64, size: i64) -> Option<MediaContainer> {
+    fn favorites_under(&self, parent: Option<&str>, item_types: &str, sort: SortBy, start: i64, size: i64) -> Option<MediaContainer> {
         let path = paths::items(
             self.user_id(),
             &ItemsQuery {
                 parent_id: parent,
                 include_item_types: Some(item_types),
                 recursive: true,
-                sort_by: Some(SortBy::Title),
+                sort_by: Some(sort),
+                descending: sort == SortBy::DateCreated,
                 filters: Some("IsFavorite"),
                 start_index: start,
                 limit: size,

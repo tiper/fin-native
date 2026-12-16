@@ -115,12 +115,17 @@ pub(crate) fn refetch_after_favourite(app: &mut super::App) {
 /// **FinNative's item-menu actions** (`input.rs`'s `apply_item_action`, its one `Action::Fin` arm): the
 /// favourite write, the playlists' picker (presented as a compact surface over the page, once) and the
 /// *Edit Playlist* page (pushed).
-pub(crate) fn item_action(fin: plx_screens::item_menu::finnative::FinAction, pages: &mut Dispatcher<AppHost>) {
+pub(crate) fn item_action(
+    fin: plx_screens::item_menu::finnative::FinAction, pages: &mut Dispatcher<AppHost>, bridge: &mut super::bridge::Bridge,
+) {
     use plx_screens::item_menu::finnative::FinAction;
     use plx_screens::playlists::{EditArg, FinArg, PickerArg};
     match fin {
         FinAction::Favorite(rk) => plx_plex::plex::set_favorite_mark(&rk, true),
-        FinAction::Unfavorite(rk) => plx_plex::plex::set_favorite_mark(&rk, false),
+        FinAction::Unfavorite(rk) => {
+            plx_plex::plex::set_favorite_mark(&rk, false);
+            bridge.favorite_removed(&rk, super::bridge::Bridge::watchlist_page_on_top(pages));
+        }
         // a second press while the first picker is opening would stack two: it is presented once
         FinAction::AddToPlaylist { rk, at: Some(at) } => super::bridge::present_once(
             pages,
@@ -150,28 +155,10 @@ pub(crate) fn sign_out(pages: &mut Dispatcher<AppHost>) {
     }
 }
 
-/// Whether the strip's Watchlist slot is the Favorites mark: where there is no plex.tv list.
+/// Whether the strip's Watchlist slot is the Favorites tab (`finnative/favorites/`), under a heart:
+/// where there is no plex.tv list.
 pub(crate) fn favorites_tab() -> bool {
     plx_plex::plex::alt_installed()
-}
-
-/// The strip's Watchlist press (`bridge.rs`'s `nav_tab`). A server behind another backend has no
-/// plex.tv list; the mark opens its Favorites page (the Collection page over the favourites'
-/// own key) and the press is taken. `false` leaves the press to the Watchlist.
-pub(crate) fn open_favorites(
-    d: &mut Dispatcher<AppHost>, directory: plx_data::stores::browse::DirectoryView<'_>,
-    ret: &mut Option<plx_ui::screen::ReturnState<u32, plx_screens::registry::PageMemory>>,
-) -> bool {
-    if !favorites_tab() { return false; }
-    // No library listed yet: the press is taken and waits for the next one.
-    let Some(sid) = directory.sections().iter().find_map(|section| section.sid) else { return true };
-    let page = plx_plex::plex::collections::CollectionRef::by_rk(sid, plx_jellyfin::jellyfin::translate::FAVORITES_PAGE_KEY, 0, "");
-    let page = AppArg::Content(plx_screens::registry::ContentArg::Collection(page));
-    match ret.take() {
-        Some(ret) => super::bridge::nav_push_with_return(d, page, ret),
-        None => super::bridge::nav_push(d, page),
-    }
-    true
 }
 
 /// The account chip's live name and avatar (`chrome.rs`'s `ChromeSnapshot`). An alternative
