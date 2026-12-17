@@ -295,10 +295,13 @@ fn lift_dys(
     // below Low sits under Low, so it ends at Low's limit) and, while a section is open, by the rise
     // that clears it, unless the group's own top would then cross the safe area (it overlaps the
     // section instead, at its own size). The one shared delta is the same for every region that moves.
+    // A boxed caption also rises by its box's padding below the line box (`TextStyle::box_lift`), so the
+    // box (its region) ends where an unboxed caption's line box would: on the same rest limit, which is
+    // what the clamp measures the box's height up from.
     let position = style.position;
     let height = (moving_bottom(regions, dys).unwrap_or(top) - top) as f32;
     let rise = HudBand::clear_rise(band.rise_for(position), band.rest_limit(position), height);
-    let lift = (band.lift_for(position) + rise).min(top.max(0) as f32);
+    let lift = (band.lift_for(position) + style.box_lift() + rise).min(top.max(0) as f32);
     for dy in dys.iter_mut().filter(|d| **d != 0.0) {
         *dy = -lift;
     }
@@ -554,6 +557,30 @@ mod tests {
         assert!((lifted - (plx_ui::consts::SAFE.y + text_style::INK_TRIM)).abs() < 1.0, "the block stops at the safe top: {lifted}");
         // …and nothing about the block's size changed: it is the same region, moved
         assert_eq!(dys.len(), 1);
+    }
+
+    /// A boxed caption's region is its box, which reaches its padding below the line box (#657). Lifted
+    /// with the HUD up, the box ends on the limit an unboxed line box ends on, and with a section open the
+    /// safe-area clamp stops the box's top where it stops an unboxed block's, not its padding lower.
+    #[test]
+    fn a_boxed_caption_stands_and_stops_where_an_unboxed_one_does() {
+        use plx_plex::plex::session::SubtitleBackground;
+        for position in [SubtitlePosition::LADDER[0], SubtitlePosition::LOW, SubtitlePosition::HIGH] {
+            let style = TextStyle { background: SubtitleBackground::Solid, ..style(SubtitleSize::Huge, position) };
+            assert!(style.box_lift() > 0.0, "{position:?}: the box rises past an unboxed caption");
+            let (top, bottom) = style.box_rows(text_style::CAPTION_ANCHOR_LINES).expect("a Solid background boxes");
+            let region = (top.round() as i32, (bottom.round() - top.round()) as i32);
+            // nothing open: the box's bottom stands on the limit an unboxed line box stands on
+            let dys = dys_in(HudBand::CLASSIC, text(style), true, &[region], BOTTOM);
+            let lifted_bottom = (region.0 + region.1) as f32 + dys[0] - text_style::INK_TRIM;
+            assert_eq!(lifted_bottom, HudBand::CLASSIC.rest_limit(position), "{position:?}: {dys:?}");
+            // a section 880 px tall: the box stops at the safe top, as the unboxed block does
+            let band = HudBand::CLASSIC.with_rise(HudBand::CLASSIC.rise_to_clear(200.0));
+            let dys = dys_in(band, text(style), true, &[region], BOTTOM);
+            let lifted = region.0 as f32 + dys[0];
+            let stop = plx_ui::consts::SAFE.y + text_style::INK_TRIM;
+            assert!((lifted - stop).abs() < 1.0, "{position:?}: the box stops at the safe top {stop}, not at {lifted}");
+        }
     }
 
     #[test]

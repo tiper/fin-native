@@ -272,6 +272,8 @@
   "widgets.live.entry_more": "Яшчэ +{count} · ▲ ▼ для пракруткі",
   "widgets.live.playing": "Цяпер",
   "widgets.tracks.style_font": "Шрыфт",
+  "widgets.tracks.style_edge": "Контур",
+  "widgets.tracks.style_background": "Фон",
   "widgets.tracks.style_font_fallback": "Няма літар для {language}: паказ у Noto",
   "widgets.tracks.style_font_fallback_note": "У гэтым шрыфце няма літар для {language}, таму яны паказваюцца шрыфтам Noto."
 }

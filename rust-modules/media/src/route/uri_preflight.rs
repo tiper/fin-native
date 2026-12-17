@@ -76,10 +76,11 @@ pub struct ProductEvidence {
 
 impl ProductEvidence {
     /// What the product's URI executor can call, whatever its display: the progressive and HLS
-    /// sources, pause, seek and track selection, but no packet feed and no track disable.
+    /// sources, pause, seek, track selection and subtitle disable, but no packet feed and no audio
+    /// disable.
     pub const CALLABLE: Capabilities = Capabilities { progressive_uri: true, hls_uri: true,
         packet_feed: false, pause: true, seek: true, audio_track: true, subtitle_track: true,
-        audio_off: false, subtitle_off: false };
+        audio_off: false, subtitle_off: true };
 
     /// What the product certifies for everyone: nothing.
     pub const UNCERTIFIED: Capabilities = Capabilities { progressive_uri: false, hls_uri: false,
@@ -97,10 +98,10 @@ impl ProductEvidence {
     }
 
     /// The capabilities a viewer's opt-in certifies on top of `certified`: the ones a URL carrier
-    /// needs (the progressive source, pause, seek and audio-track selection), where the executor
-    /// `callable`s them. Subtitle selection and converted outputs stay as they are. The URI driver
-    /// is configured with these, so the composition asks for them before there is a display to
-    /// report ([`opted_in`](Self::opted_in) is this over the evidence's own pair).
+    /// needs (the progressive source, pause, seek, audio-track selection and subtitle disable),
+    /// where the executor `callable`s them. Subtitle selection and converted outputs stay as they
+    /// are. The URI driver is configured with these, so the composition asks for them before there
+    /// is a display to report ([`opted_in`](Self::opted_in) is this over the evidence's own pair).
     pub fn opt_in_certifies(callable: Capabilities, certified: Capabilities) -> Capabilities {
         let carried = |certified: bool, callable: bool| certified || callable;
         Capabilities {
@@ -108,13 +109,14 @@ impl ProductEvidence {
             pause: carried(certified.pause, callable.pause),
             seek: carried(certified.seek, callable.seek),
             audio_track: carried(certified.audio_track, callable.audio_track),
+            subtitle_off: carried(certified.subtitle_off, callable.subtitle_off),
             ..certified }
     }
 
     /// This evidence for a viewer who turned on the URI engine in Settings: the capabilities a URL
     /// carrier needs ([`opt_in_certifies`](Self::opt_in_certifies)) are certified by that choice.
-    /// Subtitle selection and converted outputs stay uncertified, and the display path is the
-    /// driver's own, so a driver with no display path still offers nothing. The URI driver is
+    /// Selected subtitle rendering and converted outputs stay uncertified, and the display path is
+    /// the driver's own, so a driver with no display path still offers nothing. The URI driver is
     /// configured with these capabilities; no source reaches it without a qualification.
     pub fn opted_in(self) -> Self {
         Self { certified: Self::opt_in_certifies(self.callable, self.certified), ..self }
@@ -209,8 +211,8 @@ pub enum UriDecline {
     SubtitleBurn,
     /// The selected subtitle is an external file the app draws itself.
     ClientSubtitle,
-    /// The file has subtitle streams and none is selected: the TV's pipeline has no way to switch the
-    /// default one off.
+    /// The file has embedded subtitle streams and none is selected, and the driver or qualifier
+    /// does not certify disabling subtitles.
     SubtitleOff,
     /// The file carries Dolby Vision and Settings > Dolby Vision is Off.
     DolbyVisionOff,
@@ -237,9 +239,6 @@ pub enum UriDecline {
     StandardAudio,
     /// Standard hands the Part's container to the server to remux.
     StandardContainer,
-    /// The file has several audio tracks and the exported window's service can order them
-    /// differently from Plex.
-    ManyAudioTracksExported,
     /// The qualifier's certificate did not match this play (another selection, source, Dolby Vision
     /// record or track map) or had expired.
     CertificateMismatch,
@@ -285,7 +284,6 @@ impl UriDecline {
             Self::StandardDolbyVision => "Standard would not direct-play the Dolby Vision",
             Self::StandardAudio => "Standard would not direct-play the audio",
             Self::StandardContainer => "Standard would not direct-play the container",
-            Self::ManyAudioTracksExported => "several audio tracks on the exported window",
             Self::CertificateMismatch => "the certified source did not match this play",
             Self::SubtitleNotCarried =>
                 "subtitle streams keep a play in Standard today; try a file without subtitle streams",
@@ -360,7 +358,8 @@ pub struct OriginalRequest {
     /// states the stream's language, `audio_language`);
     /// `selection.audio_sid` stays the stream's identity, this is only where it sits.
     pub audio_ordinal: Option<i64>,
-    /// The exported-window service can enumerate multiple tracks in a different order from PMS.
+    /// Whether the Part carries more than one audio stream, so a driver whose native track order is
+    /// unproven must verify track identity against `sourceInfo` rather than assuming a sole stream.
     pub has_multiple_audio_tracks: bool,
     /// The selected audio stream's language as PMS states it (`languageCode`, ISO 639-2, e.g. `ger`); empty when no
     /// stream is selected or PMS states none. The identity evidence a driver whose native track order is unproven
@@ -368,12 +367,15 @@ pub struct OriginalRequest {
     ///
     /// [`audio_ordinal`]: Self::audio_ordinal
     pub audio_language: String,
+    /// The selected audio stream's channel count as PMS states it (`channels`); `0` when no stream is
+    /// selected or unknown.
+    pub audio_channels: i64,
     pub subtitle_source: Option<SourceSubtitle>,
     /// Every subtitle stream embedded in the Part, in PMS's order (external sidecars are not in the
     /// file and are not listed). Empty when the Part has none or the plan did not read them.
     pub subtitle_streams: SubtitleStreams,
-    /// Off is an actual viewer choice, distinct from no subtitle streams being present.
-    /// The current URI driver has no native disable operation.
+    /// Off is an actual viewer choice when embedded subtitles are present, distinct from no
+    /// embedded subtitle streams being present.
     pub subtitle_choice: TrackChoice,
     pub source_kbps: Option<u32>,
     pub raster: Option<(u32, u32)>,
@@ -806,8 +808,8 @@ impl ResolvePort {
         else if request.selection.audio_contract.any() { Some(UriDecline::AudioEnhancement) }
         else if request.requires_subtitle_burn { Some(UriDecline::SubtitleBurn) }
         else if request.requires_client_subtitle { Some(UriDecline::ClientSubtitle) }
-        // Off is refused only where the driver cannot carry it: a pipeline that shows a default
-        // subtitle by itself (the webOS one) states `subtitle_off: false`.
+        // Off is refused only where the driver or certificate cannot carry it: a driver that
+        // cannot disable a default subtitle states `subtitle_off: false`.
         else if request.subtitle_choice == TrackChoice::Off
             && !(evidence.callable.subtitle_off && evidence.certified.subtitle_off) {
             Some(UriDecline::SubtitleOff)
@@ -1006,15 +1008,16 @@ mod tests {
     }
 
     /// The capabilities the opt-in certifies are one function of what the executor can call and what
-    /// is already certified: the four a URL carrier needs, where callable, and nothing else, so the
-    /// composition can configure the driver with them before there is a display to report.
+    /// is already certified: the five a URL carrier needs (progressive, pause, seek, audio track,
+    /// subtitle off), where callable, and nothing else, so the composition can configure the driver
+    /// with them before there is a display to report.
     #[test]
     fn the_opt_in_certifies_the_url_carrier_where_the_executor_can_call_it_and_nothing_else() {
         let certified = ProductEvidence::opt_in_certifies(ProductEvidence::CALLABLE,
             ProductEvidence::UNCERTIFIED);
         assert_eq!(certified, Capabilities { progressive_uri: true, hls_uri: false, packet_feed: false,
             pause: true, seek: true, audio_track: true, subtitle_track: false, audio_off: false,
-            subtitle_off: false });
+            subtitle_off: true });
         assert_eq!(ProductEvidence::unqualified_on(READY).opted_in().certified, certified,
             "the evidence's own opt-in is the same function");
         assert_eq!(ProductEvidence::opt_in_certifies(uri_caps(false), ProductEvidence::UNCERTIFIED),
@@ -1274,7 +1277,7 @@ mod tests {
             video_codec: "h264".to_owned(), dolby_vision: plx_data::metadata::Dovi::NONE,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
             dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in,
-            standard: PLAYS, audio_codec: "aac".to_owned(), audio_ordinal: Some(1), has_multiple_audio_tracks: false, audio_language: String::new(),
+            standard: PLAYS, audio_codec: "aac".to_owned(), audio_ordinal: Some(1), has_multiple_audio_tracks: false, audio_language: String::new(), audio_channels: 0,
             subtitle_source: None, subtitle_streams: SubtitleStreams::default(), subtitle_choice: TrackChoice::Unspecified,
             source_kbps: Some(4000), raster: Some((1280, 720)),
             requested_rate_permille: plx_playback_contract::RATE_NORMAL, resume_ns: 0,
@@ -1454,7 +1457,7 @@ mod tests {
             video_codec: "hevc".to_owned(), dolby_vision: dovi,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
             dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in: false,
-            standard: PLAYS, audio_codec: "ac3".to_owned(), audio_ordinal: Some(0), has_multiple_audio_tracks: false, audio_language: String::new(),
+            standard: PLAYS, audio_codec: "ac3".to_owned(), audio_ordinal: Some(0), has_multiple_audio_tracks: false, audio_language: String::new(), audio_channels: 0,
             subtitle_source: None,
             subtitle_streams: SubtitleStreams::default(),
             subtitle_choice: TrackChoice::Unspecified,
@@ -1536,7 +1539,7 @@ mod tests {
         let p8 = plx_data::metadata::Dovi { present: true, profile: 8, bl_compat: 1,
             ..plx_data::metadata::Dovi::NONE };
         type Tweak = fn(&mut OriginalRequest);
-        let cases: [(&str, &str, Option<UriDecline>, Tweak); 19] = [
+        let cases: [(&str, &str, Option<UriDecline>, Tweak); 18] = [
             ("the control", "known", None, |_| {}),
             ("speed", "refused", Some(UriDecline::Rate),
                 |r| r.requested_rate_permille = plx_playback_contract::RATE_NORMAL + 250),
@@ -1551,8 +1554,6 @@ mod tests {
                 |r| r.requires_subtitle_burn = true),
             ("external subtitle", "refused", Some(UriDecline::ClientSubtitle),
                 |r| r.requires_client_subtitle = true),
-            ("no subtitle selected", "refused", Some(UriDecline::SubtitleOff),
-                |r| r.subtitle_choice = TrackChoice::Off),
             ("dolby vision off", "refused", Some(UriDecline::DolbyVisionOff), |r| {
                 r.dolby_vision = plx_data::metadata::Dovi { present: true, profile: 8, bl_compat: 1,
                     ..plx_data::metadata::Dovi::NONE };
@@ -1593,6 +1594,59 @@ mod tests {
         let mut dv = opt_in_request(true);
         dv.dolby_vision = p8;
         assert_eq!(answer(&port.qualify(&off, dv)).0, "known", "Dolby Vision on Auto");
+    }
+
+    #[test]
+    fn subtitle_off_qualifies_when_certified_and_declines_when_uncertified() {
+        let off = OffFrame::for_test();
+        let mut off_req = opt_in_request(true);
+        off_req.subtitle_choice = TrackChoice::Off;
+
+        // Production port with viewer opt-in certifies `subtitle_off: true` from `CALLABLE`.
+        assert_eq!(answer(&production_port(READY).qualify(&off, off_req)).0, "known");
+
+        // Without opt-in, `UNCERTIFIED` has `subtitle_off: false` (`SubtitleOff` on `Off`, `NotOptedIn` otherwise).
+        let mut no_opt_in_off = opt_in_request(false);
+        no_opt_in_off.subtitle_choice = TrackChoice::Off;
+        assert_eq!(
+            answer(&production_port(READY).qualify(&off, no_opt_in_off)),
+            ("refused", Some(UriDecline::SubtitleOff)),
+        );
+        assert_eq!(
+            answer(&production_port(READY).qualify(&off, opt_in_request(false))),
+            ("unknown", Some(UriDecline::NotOptedIn)),
+        );
+
+        // When `callable.subtitle_off == false` or `certified.subtitle_off == false`, `SubtitleOff` declines.
+        let no_off_callable = ResolvePort::new(
+            ProductEvidence {
+                display: READY,
+                callable: Capabilities { subtitle_off: false, ..ProductEvidence::CALLABLE },
+                certified: ProductEvidence::UNCERTIFIED,
+            },
+            Arc::new(CarrierQualifier),
+        );
+        let mut req_callable = opt_in_request(true);
+        req_callable.subtitle_choice = TrackChoice::Off;
+        assert_eq!(
+            answer(&no_off_callable.qualify(&off, req_callable)),
+            ("refused", Some(UriDecline::SubtitleOff)),
+        );
+
+        let no_off_certified = ResolvePort::new(
+            ProductEvidence {
+                display: READY,
+                callable: ProductEvidence::CALLABLE,
+                certified: Capabilities { subtitle_off: false, ..uri_caps(true) },
+            },
+            Arc::new(CarrierQualifier),
+        );
+        let mut req_certified = opt_in_request(false);
+        req_certified.subtitle_choice = TrackChoice::Off;
+        assert_eq!(
+            answer(&no_off_certified.qualify(&off, req_certified)),
+            ("refused", Some(UriDecline::SubtitleOff)),
+        );
     }
 
     /// The checks after a qualifier answered Known: each leaves the answer Unknown, and the one that
@@ -1734,7 +1788,7 @@ mod tests {
         let all = [NoPort, NotOffered, TrackPickUnresolved, Rate, QualityOrDirectPlay, Relay,
             AutoOnNonLocalLink, AudioEnhancement, SubtitleBurn, ClientSubtitle, SubtitleOff,
             DolbyVisionOff, DolbyVisionBaseLayer, PipelineNoDts, Preview, NoDurationOrUrl, NotCertified, NotOptedIn, StandardVideo,
-            StandardDolbyVision, StandardAudio, StandardContainer, ManyAudioTracksExported,
+            StandardDolbyVision, StandardAudio, StandardContainer,
             CertificateMismatch, SubtitleNotCarried, NoDisplayEvidence];
         let mut seen = std::collections::HashSet::new();
         for why in all {
@@ -1747,6 +1801,5 @@ mod tests {
         assert!(SubtitleOff.log_name().contains("subtitle streams and none is selected"));
         assert!(SubtitleNotCarried.log_name().contains("try a file without subtitle streams"));
         assert!(QualityOrDirectPlay.log_name().contains("Direct Play to Auto"));
-        assert!(ManyAudioTracksExported.log_name().contains("several audio tracks"));
     }
 }

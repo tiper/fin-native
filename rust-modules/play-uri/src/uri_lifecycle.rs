@@ -741,7 +741,7 @@ mod tests {
     #[test]
     fn uri_lifecycle_wrong_media_identity_cannot_drive_plane_or_acknowledge_requests() {
         let mut m = open();
-        let load = call_request(&mut m, UriCall::Load { window_id: None, bps: AbrBps::default() });
+        let load = call_request(&mut m, UriCall::Load { window_id: None, bps: AbrBps::default(), subtitle_show: None });
         reply(
             &mut m,
             load,
@@ -846,7 +846,7 @@ mod tests {
     #[test]
     fn uri_lifecycle_seekdone_is_attributed_only_to_the_one_sent_seek_of_the_loaded_media() {
         let mut m = open();
-        let load = call_request(&mut m, UriCall::Load { window_id: None, bps: AbrBps::default() });
+        let load = call_request(&mut m, UriCall::Load { window_id: None, bps: AbrBps::default(), subtitle_show: None });
         reply(&mut m, load, "load", r#"{"returnValue":true,"mediaId":"m"}"#);
         let sub = call_request(&mut m, UriCall::Subscribe { media_id: "m".into() });
         let landed = |fx: &[Fx]| match &fx[0] {
@@ -876,7 +876,7 @@ mod tests {
     #[test]
     fn uri_review_regression_wrong_media_refusal_cannot_affect_owner() {
         let mut m = open();
-        let load = call_request(&mut m, UriCall::Load { window_id: None, bps: AbrBps::default() });
+        let load = call_request(&mut m, UriCall::Load { window_id: None, bps: AbrBps::default(), subtitle_show: None });
         reply(
             &mut m,
             load,
@@ -960,7 +960,7 @@ mod tests {
         let video = |id: &str| format!(r#"{{"videoInfo":{{"mediaId":{id},"width":1280,"height":720,"frameRate":24,"bitRate":120,"mode3D":"2d","scanType":"progressive","pixelAspectRatio":"1:1","afd":16,"rotation":0,"hdrType":"none"}}}}"#);
         let delivered = |payload: &str| {
             let mut m = open();
-            let load = call_request(&mut m, UriCall::Load { window_id: None, bps: AbrBps::default() });
+            let load = call_request(&mut m, UriCall::Load { window_id: None, bps: AbrBps::default(), subtitle_show: None });
             reply(&mut m, load, "load", r#"{"returnValue":true,"mediaId":"owner"}"#);
             let sub = call_request(&mut m, UriCall::Subscribe { media_id: "owner".into() });
             reply(&mut m, sub, "subscribe", payload).into_iter().find_map(|fx| match fx {
@@ -981,7 +981,7 @@ mod tests {
     #[test]
     fn uri_acb_review_other_video_info_never_reaches_waiting_owner() {
         let mut m=open();
-        let load=call_request(&mut m,UriCall::Load{window_id:None,bps:AbrBps::default()});
+        let load=call_request(&mut m,UriCall::Load{window_id:None,bps:AbrBps::default(),subtitle_show:None});
         reply(&mut m,load,"load",r#"{"returnValue":true,"mediaId":"owner"}"#);
         let sub=call_request(&mut m,UriCall::Subscribe{media_id:"owner".into()});
         for payload in [
@@ -991,6 +991,141 @@ mod tests {
         ] {
             assert!(reply(&mut m,sub,"subscribe",payload).is_empty(),"foreign facts reached owner: {payload}");
         }
+    }
+
+    #[test]
+    fn uri_lifecycle_set_subtitle_enable_correlates_without_setting_confirmed_track() {
+        let mut m = open();
+        let load = call_request(
+            &mut m,
+            UriCall::Load {
+                window_id: None,
+                bps: AbrBps::default(),
+                subtitle_show: Some(false),
+            },
+        );
+        reply(&mut m, load, "load", r#"{"returnValue":true,"mediaId":"owner"}"#);
+
+        let sub = call_request(
+            &mut m,
+            UriCall::SetSubtitleEnable {
+                media_id: "owner".into(),
+                enable: false,
+            },
+        );
+        // Foreign media reply is dropped and cannot ack or deliver.
+        assert!(reply(
+            &mut m,
+            sub,
+            "setSubtitleEnable",
+            r#"{"returnValue":true,"mediaId":"other"}"#
+        )
+        .is_empty());
+
+        let delivered = reply(
+            &mut m,
+            sub,
+            "setSubtitleEnable",
+            r#"{"returnValue":true,"mediaId":"owner"}"#,
+        );
+        assert!(
+            matches!(
+                &delivered[..],
+                [Fx::Deliver {
+                    method: Method::SetSubtitleEnable,
+                    ok: true,
+                    message,
+                }] if message.accepted() == Some(true)
+                    && message.reply_request == Some(sub)
+                    && message.confirmed_track.is_none()
+            ),
+            "{delivered:?}"
+        );
+        step(&mut m, Event::Retire { request: sub });
+        assert!(reply(
+            &mut m,
+            sub,
+            "setSubtitleEnable",
+            r#"{"returnValue":true,"mediaId":"owner"}"#
+        )
+        .is_empty());
+
+        // Queue failure delivers ok: false with reply_request preserved.
+        let failed_queue = call_request(
+            &mut m,
+            UriCall::SetSubtitleEnable {
+                media_id: "owner".into(),
+                enable: false,
+            },
+        );
+        let queued_fail = step(
+            &mut m,
+            Event::CallQueued {
+                session: SID,
+                request: failed_queue,
+                ok: false,
+                message: Message::transport_failure("send failed"),
+            },
+        );
+        assert!(
+            matches!(
+                &queued_fail[..],
+                [Fx::Deliver {
+                    method: Method::SetSubtitleEnable,
+                    ok: false,
+                    message,
+                }] if message.reply_request == Some(failed_queue)
+            ),
+            "{queued_fail:?}"
+        );
+    }
+
+    #[test]
+    fn uri_lifecycle_delivers_source_info_only_for_loaded_media_identity() {
+        let mut m = open();
+        let load = call_request(
+            &mut m,
+            UriCall::Load {
+                window_id: None,
+                bps: AbrBps::default(),
+                subtitle_show: None,
+            },
+        );
+        reply(&mut m, load, "load", r#"{"returnValue":true,"mediaId":"owner"}"#);
+        let sub = call_request(&mut m, UriCall::Subscribe { media_id: "owner".into() });
+
+        // Foreign media sourceInfo is dropped.
+        assert!(reply(
+            &mut m,
+            sub,
+            "subscribe",
+            r#"{"sourceInfo":{"mediaId":"other","programInfo":[{"audioTrackInfo":[{"language":"eng","codec":"aac","channels":2}]}]}}"#
+        )
+        .is_empty());
+
+        // Conflicting outer vs sourceInfo mediaId is dropped.
+        assert!(reply(
+            &mut m,
+            sub,
+            "subscribe",
+            r#"{"mediaId":"owner","sourceInfo":{"mediaId":"other","programInfo":[{"audioTrackInfo":[{"language":"eng","codec":"aac","channels":2}]}]}}"#
+        )
+        .is_empty());
+
+        let fx = reply(
+            &mut m,
+            sub,
+            "subscribe",
+            r#"{"sourceInfo":{"mediaId":"owner","programInfo":[{"audioTrackInfo":[{"language":"eng","codec":"ac3","channels":6},{"language":"jpn","codec":"aac","channels":2}]}]}}"#,
+        );
+        assert!(
+            matches!(
+                &fx[..],
+                [Fx::Deliver { method: Method::Subscribe, ok: true, message }]
+                    if message.source_audio_tracks.as_ref().is_some_and(|t| t.len() == 2)
+            ),
+            "{fx:?}"
+        );
     }
 
 }

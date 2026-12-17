@@ -86,9 +86,21 @@ impl AbrBps {
 }
 
 /// The `load` payload: `{"uri":U,"type":"media","payload":{"option":{"appId":A[,"windowId":W]
-/// [,"adaptiveStreaming":{"bps":{"start":N,"maximum":N,"minimum":N}}]}}}`. Built with the JSON
-/// writer, never by formatting the URL into a string.
+/// [,"adaptiveStreaming":{"bps":{"start":N,"maximum":N,"minimum":N}}][,"subtitle":{"show":false}]}}}`.
+/// Built with the JSON writer, never by formatting the URL into a string.
 pub fn build_load(url: &str, app_id: &str, window_id: Option<&str>, bps: AbrBps) -> String {
+    build_load_with_subtitle(url, app_id, window_id, bps, None)
+}
+
+/// [`build_load`] with optional initial subtitle visibility (`"subtitle":{"show":false}` inside
+/// `payload.option` when `subtitle_show == Some(false)`).
+pub(crate) fn build_load_with_subtitle(
+    url: &str,
+    app_id: &str,
+    window_id: Option<&str>,
+    bps: AbrBps,
+    subtitle_show: Option<bool>,
+) -> String {
     let mut option = Map::new();
     option.insert("appId".to_owned(), json!(app_id));
     if let Some(window) = window_id {
@@ -96,6 +108,9 @@ pub fn build_load(url: &str, app_id: &str, window_id: Option<&str>, bps: AbrBps)
     }
     if let Some(bps) = bps.object() {
         option.insert("adaptiveStreaming".to_owned(), json!({ "bps": bps }));
+    }
+    if subtitle_show == Some(false) {
+        option.insert("subtitle".to_owned(), json!({ "show": false }));
     }
     json!({ "uri": url, "type": "media", "payload": { "option": Value::Object(option) } })
         .to_string()
@@ -150,10 +165,12 @@ pub fn build_acb_fixture_video(media_id: &MediaId, video: VideoFacts) -> Option<
 #[derive(Clone, PartialEq, Eq)]
 pub enum UriCall {
     /// `window_id` is the id to put in the payload (`Variant::AtLoad`/`Drive` with a window), else
-    /// `None`; `bps` the adaptive-streaming rates the probe was armed with (none in production).
+    /// `None`; `bps` the adaptive-streaming rates the probe was armed with (none in production);
+    /// `subtitle_show` when `Some(false)` writes `option.subtitle.show = false`.
     Load {
         window_id: Option<String>,
         bps: AbrBps,
+        subtitle_show: Option<bool>,
     },
     Subscribe {
         media_id: MediaId,
@@ -318,6 +335,16 @@ pub(crate) struct Seen {
     pub(crate) detail: String,
 }
 
+/// One native audio track entry reported in `sourceInfo.programInfo[0].audioTrackInfo` (or
+/// top-level `sourceInfo.audioTrackInfo`), in the service's own track-index order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SourceAudioTrack {
+    pub(crate) language: Option<String>,
+    pub(crate) codec: Option<String>,
+    pub(crate) channels: Option<i64>,
+    pub(crate) sample_rate: Option<i64>,
+}
+
 /// Opaque identity, normalized facts and a separate diagnostic projection. Debug excludes all
 /// service text and identity contents. The private ACB source envelope retains service text for
 /// the driver to forward; neither it nor the original message is diagnostic output.
@@ -343,6 +370,9 @@ pub struct Message {
     /// apart from `acb_source`: the backend writes the envelope (it knows whether the Load was
     /// adaptive) and the dev probe never sees it.
     pub(crate) ls2_video: Option<Ls2VideoInfo>,
+    /// Audio track list reported by `sourceInfo` (`Some(vec![])` when explicitly empty vs `None`
+    /// when absent or non-array).
+    pub(crate) source_audio_tracks: Option<Vec<SourceAudioTrack>>,
     pub(crate) selected_track: Option<(&'static str, i64)>,
     /// The audio track the service says is selected (`audioInfo.track`). The 4.5 service names it
     /// at load, before any selection, and sends no `trackSelected` for one that changes nothing.
@@ -481,6 +511,40 @@ pub fn parse_event(payload: &str) -> Message {
             message.acb_source = Some(AcbSource {media_id: id.into(), video, text: source.to_string(), derived: false});
             if message.video_info.is_none() { message.video_info = Some(video); }
         }
+        let audio_list = source
+            .get("programInfo")
+            .and_then(Value::as_array)
+            .and_then(|programs| programs.first())
+            .and_then(|p0| p0.get("audioTrackInfo"))
+            .and_then(Value::as_array)
+            .or_else(|| source.get("audioTrackInfo").and_then(Value::as_array));
+        if let Some(items) = audio_list {
+            let positive_int = |v: &Value| {
+                v.as_i64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                    .filter(|n| *n > 0)
+            };
+            message.source_audio_tracks = Some(
+                items
+                    .iter()
+                    .map(|item| SourceAudioTrack {
+                        language: item
+                            .get("language")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
+                        codec: item
+                            .get("codec")
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty()),
+                        channels: item.get("channels").and_then(positive_int),
+                        sample_rate: item.get("sampleRate").and_then(positive_int),
+                    })
+                    .collect(),
+            );
+        }
     }
     // Known event envelopes can carry the same opaque identity. The ACB bind reads only the
     // sourceInfo context and video facts and the videoInfo members above; streamingInfo remains
@@ -494,6 +558,7 @@ pub fn parse_event(payload: &str) -> Message {
         "paused",
         "endOfStream",
         "currentTime",
+        "sourceInfo",
         "videoInfo",
         "audioInfo",
         "seekDone",
@@ -633,6 +698,7 @@ pub fn parse_event(payload: &str) -> Message {
         message.video_info = None;
         message.acb_source = None;
         message.ls2_video = None;
+        message.source_audio_tracks = None;
         // Refusals still belong to an opaque identity and must pass the owner's check.
         if message.identity_conflict {
             message.media_id = None;
@@ -1062,6 +1128,117 @@ mod tests {
             assert!(message.video_info.is_none() && message.acb_source.is_none());
         }
 
+    }
+
+    #[test]
+    fn build_load_with_subtitle_emits_subtitle_show_false_only_when_requested() {
+        let none_payload: Value = serde_json::from_str(&build_load_with_subtitle(
+            "http://h/v",
+            "app",
+            Some("w"),
+            AbrBps::default(),
+            None,
+        ))
+        .unwrap();
+        let legacy_payload: Value =
+            serde_json::from_str(&build_load("http://h/v", "app", Some("w"), AbrBps::default()))
+                .unwrap();
+        assert_eq!(none_payload, legacy_payload);
+        assert!(none_payload["payload"]["option"].get("subtitle").is_none());
+
+        let show_true: Value = serde_json::from_str(&build_load_with_subtitle(
+            "http://h/v",
+            "app",
+            Some("w"),
+            AbrBps::default(),
+            Some(true),
+        ))
+        .unwrap();
+        assert_eq!(show_true, legacy_payload);
+
+        let show_false: Value = serde_json::from_str(&build_load_with_subtitle(
+            "http://h/v",
+            "app",
+            Some("w"),
+            AbrBps::default(),
+            Some(false),
+        ))
+        .unwrap();
+        assert_eq!(
+            show_false["payload"]["option"]["subtitle"],
+            json!({ "show": false })
+        );
+    }
+
+    #[test]
+    fn source_info_audio_track_info_parses_program_info_and_top_level_shapes() {
+        let program_msg = parse_event(
+            r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"language":" eng ","codec":"EC-3","channels":6,"sampleRate":48000},{"language":"","codec":"DTS-HD","channels":"8","sampleRate":"48"}]}]}}"#,
+        );
+        assert!(!program_msg.identity_conflict());
+        assert_eq!(program_msg.media_id().map(|id| &**id), Some("m1"));
+        assert_eq!(
+            program_msg.source_audio_tracks,
+            Some(vec![
+                SourceAudioTrack {
+                    language: Some("eng".into()),
+                    codec: Some("ec-3".into()),
+                    channels: Some(6),
+                    sample_rate: Some(48000),
+                },
+                SourceAudioTrack {
+                    language: None,
+                    codec: Some("dts-hd".into()),
+                    channels: Some(8),
+                    sample_rate: Some(48),
+                },
+            ])
+        );
+
+        let top_level_msg = parse_event(
+            r#"{"mediaId":"m1","sourceInfo":{"audioTrackInfo":[{"language":"jpn","codec":"AAC","channels":"2","sampleRate":0},{"channels":-1,"sampleRate":"bad"}]}}"#,
+        );
+        assert_eq!(
+            top_level_msg.source_audio_tracks,
+            Some(vec![
+                SourceAudioTrack {
+                    language: Some("jpn".into()),
+                    codec: Some("aac".into()),
+                    channels: Some(2),
+                    sample_rate: None,
+                },
+                SourceAudioTrack {
+                    language: None,
+                    codec: None,
+                    channels: None,
+                    sample_rate: None,
+                },
+            ])
+        );
+
+        // Non-array values (like "") stay None, whereas [] is Some(vec![]).
+        let string_audio = parse_event(
+            r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":""}]}}"#,
+        );
+        assert_eq!(string_audio.source_audio_tracks, None);
+        let empty_array = parse_event(
+            r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[]}]}}"#,
+        );
+        assert_eq!(empty_array.source_audio_tracks, Some(Vec::new()));
+
+        // Conflicting or non-string mediaId inside sourceInfo triggers identity_conflict and clears tracks.
+        for bad_id in [r#""other""#, "42", "null"] {
+            let payload = format!(
+                r#"{{"mediaId":"owner","sourceInfo":{{"mediaId":{bad_id},"audioTrackInfo":[{{"language":"eng","codec":"aac","channels":2}}]}}}}"#
+            );
+            let msg = parse_event(&payload);
+            assert!(msg.identity_conflict(), "{payload}");
+            assert_eq!(msg.source_audio_tracks, None, "{payload}");
+        }
+        let refused = parse_event(
+            r#"{"returnValue":false,"mediaId":"m1","sourceInfo":{"audioTrackInfo":[{"language":"eng"}]}}"#,
+        );
+        assert_eq!(refused.source_audio_tracks, None);
     }
 
 }

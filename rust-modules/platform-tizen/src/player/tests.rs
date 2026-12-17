@@ -961,6 +961,7 @@ fn request(standard: StandardDirectPlay, audio_sid: i64, audio_ordinal: Option<i
         audio_ordinal,
         has_multiple_audio_tracks: false,
         audio_language: String::new(),
+        audio_channels: 0,
         subtitle_source: None,
         subtitle_streams: Default::default(),
         subtitle_choice: TrackChoice::Unspecified,

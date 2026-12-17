@@ -5,12 +5,12 @@
 //!
 //! **The panel is the shared menu** ([`plx_ui::menu::Menu`], [`Host::Page`]): a standard table on the page's own
 //! picture as live glass, under the page's header (`‹ SUBTITLE STYLE`, whose back mark, like BACK, leaves the
-//! page). Its rows are steppers ([`RowKind::Stepper`]): Position, Size, Font and Color, the saved settings, then a
-//! **Preview** section with Scene and Aspect, which only change the picture and are never saved. New options
-//! (a background box, an edge style) are more rows, so the list grows downwards.
+//! page). Its rows are steppers ([`RowKind::Stepper`]): Position, Size, Font, Color, Edge and Background, the saved
+//! settings, then a **Preview** section with Scene and Aspect, which only change the picture and are never saved.
+//! A new option is one more row, so the list grows downwards.
 //!
 //! **Keys.** Up and Down move between the rows; Left and Right step the focused row's value (a held key walks it)
-//! and the picture follows at once; OK steps a row that is a list (Font, Color, Scene, Aspect) forward. Every
+//! and the picture follows at once; OK steps a row that is a list (Font, Color, Edge, Background, Scene, Aspect) forward. Every
 //! change of a saved setting is written as it is made, through the same local transaction the pickers use
 //! ([`Txn::save_local`], one write in flight at a time; whatever changed meanwhile is written after it lands),
 //! so the page has no save button: BACK leaves. A write that fails says so in a note under the saved settings
@@ -22,7 +22,7 @@
 //! instead ([`SCENES`]; "Neutral" is the plain ground drawn in code). The picture is letterboxed or pillarboxed to the aspect ratio chosen ([`RATIOS`], [`picture_rect`]): position is measured
 //! from the bottom of the SCREEN, so the bars show where a line lands against a scope film's picture.
 use super::*;
-use plx_plex::plex::session::{stored_effective, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref};
+use plx_plex::plex::session::{stored_effective, SubtitleBackgroundPref, SubtitleEdgePref, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref};
 use plx_ui::a11y::{A11y, A11yPath};
 use plx_ui::menu::{Class, Event, Host, Menu, Out, Page};
 use plx_ui::screen::{At, Dir, Focusable, GroupSpec, Placed, Step};
@@ -31,7 +31,7 @@ use plx_ui::theme;
 use plx_ui::widgets::Art;
 use std::convert::Infallible;
 
-pub const SHAPE: &str = "SubtitleStyleV1{field:u8,gap:u32,size:u32,font:u8,tone:u8,scene:u8,ratio:u8,selected:u32,busy:bool,status:str}";
+pub const SHAPE: &str = "SubtitleStyleV1{field:u8,gap:u32,size:u32,font:u8,tone:u8,edge:u8,background:u8,scene:u8,ratio:u8,selected:u32,busy:bool,status:str}";
 
 /// The panel's rows, in order (the first [`SAVED_FIELDS`] are saved settings, the rest only change the picture).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,13 +40,16 @@ enum Field {
     Size,
     Font,
     Color,
+    Edge,
+    Background,
     Scene,
     Aspect,
 }
 
-const FIELDS: [Field; 6] = [Field::Position, Field::Size, Field::Font, Field::Color, Field::Scene, Field::Aspect];
+const FIELDS: [Field; 8] =
+    [Field::Position, Field::Size, Field::Font, Field::Color, Field::Edge, Field::Background, Field::Scene, Field::Aspect];
 /// How many of [`FIELDS`] are in the first section (the saved settings).
-const SAVED_FIELDS: usize = 4;
+const SAVED_FIELDS: usize = 6;
 
 impl Field {
     fn index(self) -> usize {
@@ -64,6 +67,8 @@ impl Field {
             Field::Size => msg::widgets_tracks_style_size(),
             Field::Font => msg::widgets_tracks_style_font(),
             Field::Color => msg::widgets_tracks_color(),
+            Field::Edge => msg::widgets_tracks_style_edge(),
+            Field::Background => msg::widgets_tracks_style_background(),
             Field::Scene => msg::settings_subtitle_style_scene(),
             Field::Aspect => msg::settings_subtitle_style_aspect(),
         }
@@ -80,6 +85,8 @@ impl FormId for Field {
             Field::Color => 4,
             Field::Scene => 5,
             Field::Aspect => 6,
+            Field::Edge => 7,
+            Field::Background => 8,
         })
     }
 
@@ -89,6 +96,8 @@ impl FormId for Field {
             Field::Size => "size",
             Field::Font => "font",
             Field::Color => "color",
+            Field::Edge => "edge",
+            Field::Background => "background",
             Field::Scene => "scene",
             Field::Aspect => "aspect",
         })
@@ -195,6 +204,8 @@ struct StyleState {
     size: u16,
     font: u8,
     tone: u8,
+    edge: u8,
+    background: u8,
     /// The Scene row's choice (never saved): 0 is Auto, `n` is `SCENES[n - 1]` ([`SCENE_CHOICES`]).
     scene: u8,
     /// The aspect ratio shown, its index in [`RATIOS`] (never saved).
@@ -206,12 +217,12 @@ struct StyleState {
 
 impl LogicalState for StyleState {
     fn write(&self, c: &mut Canon) {
-        c.u8(self.field).u32(self.gap as u32).u32(self.size as u32).u8(self.font).u8(self.tone).u8(self.scene).u8(self.ratio)
-            .u32(self.selected).bool(self.io.busy).str(&self.io.status);
+        c.u8(self.field).u32(self.gap as u32).u32(self.size as u32).u8(self.font).u8(self.tone).u8(self.edge).u8(self.background)
+            .u8(self.scene).u8(self.ratio).u32(self.selected).bool(self.io.busy).str(&self.io.status);
     }
     fn probe(&self, out: &mut String) {
-        out.push_str(&format!("subtitle-style field={} gap={} size={} font={} tone={} scene={} ratio={} busy={}", self.field,
-            self.gap, self.size, self.font, self.tone, self.scene, self.ratio, self.io.busy));
+        out.push_str(&format!("subtitle-style field={} gap={} size={} font={} tone={} edge={} background={} scene={} ratio={} busy={}",
+            self.field, self.gap, self.size, self.font, self.tone, self.edge, self.background, self.scene, self.ratio, self.io.busy));
     }
 }
 
@@ -224,6 +235,8 @@ pub struct SubtitleStylePage {
     size: SubtitleSize,
     font: SubtitleFont,
     tone: SubtitleTone,
+    edge: SubtitleEdge,
+    background: SubtitleBackground,
     txn: Txn,
     /// Whose settings the page opened on: the seat and its publication's generation ([`Self::stale`]).
     opened_for: (plx_plex::plex::session::Seat, u32),
@@ -249,6 +262,8 @@ impl SubtitleStylePage {
         let size = inputs.preference::<SubtitleSizePref>();
         let font = inputs.preference::<SubtitleFontPref>();
         let tone = inputs.preference::<SubtitleTonePref>();
+        let edge = inputs.preference::<SubtitleEdgePref>();
+        let background = inputs.preference::<SubtitleBackgroundPref>();
         let mut page = Self {
             inputs: inputs.clone(),
             entry,
@@ -258,6 +273,8 @@ impl SubtitleStylePage {
                 size: size.px(),
                 font: font.index(),
                 tone: tone.index(),
+                edge: edge.index(),
+                background: background.index(),
                 scene: 0,
                 ratio: 0,
                 selected: Field::Position.key().0,
@@ -267,6 +284,8 @@ impl SubtitleStylePage {
             size,
             font,
             tone,
+            edge,
+            background,
             txn: Txn::new(true, &inputs.profile),
             opened_for: (inputs.profile.seat(), inputs.profile.generation),
             queue: Vec::new(),
@@ -328,6 +347,18 @@ impl SubtitleStylePage {
                 self.state.tone = i as u8;
                 true
             }
+            Field::Edge => {
+                let i = cycle(self.edge.index() as usize, SubtitleEdge::LADDER.len(), steps);
+                self.edge = SubtitleEdge::LADDER[i];
+                self.state.edge = i as u8;
+                true
+            }
+            Field::Background => {
+                let i = cycle(self.background.index() as usize, SubtitleBackground::LADDER.len(), steps);
+                self.background = SubtitleBackground::LADDER[i];
+                self.state.background = i as u8;
+                true
+            }
             Field::Scene => {
                 self.state.scene = cycle(self.state.scene as usize, SCENE_CHOICES, steps) as u8;
                 true
@@ -344,7 +375,7 @@ impl SubtitleStylePage {
         let can = |steps: i32| match field {
             Field::Position => self.position.stepped(steps) != self.position,
             Field::Size => self.size.stepped(steps) != self.size,
-            Field::Font | Field::Color | Field::Scene | Field::Aspect => true,
+            Field::Font | Field::Color | Field::Edge | Field::Background | Field::Scene | Field::Aspect => true,
         };
         Steps { back: can(-1), fwd: can(1) }
     }
@@ -367,6 +398,10 @@ impl SubtitleStylePage {
                 && stored_effective::<SubtitleFontPref>(session, &seat) == self.font, Value::SubtitleFont(self.font)),
             (inputs.preference::<SubtitleTonePref>() == self.tone
                 && stored_effective::<SubtitleTonePref>(session, &seat) == self.tone, Value::SubtitleTone(self.tone)),
+            (inputs.preference::<SubtitleEdgePref>() == self.edge
+                && stored_effective::<SubtitleEdgePref>(session, &seat) == self.edge, Value::SubtitleEdge(self.edge)),
+            (inputs.preference::<SubtitleBackgroundPref>() == self.background
+                && stored_effective::<SubtitleBackgroundPref>(session, &seat) == self.background, Value::SubtitleBackground(self.background)),
         ] {
             if !settled || overwritten(&value) {
                 out.push(value);
@@ -456,12 +491,28 @@ impl SubtitleStylePage {
             .then(|| plx_os::i18n::msg::widgets_tracks_style_font_fallback(plx_plex::plex::languages::label(code)))
     }
 
+    /// The picks the sample is drawn in. The font is the face as the subtitles draw it
+    /// (`text_style::drawn_font`): Inter where the set's own face is unread, as libass then draws, so
+    /// the sample's box is sized for the face the player shows, not for the one picked.
+    fn sample_picks(&self) -> plx_appkit::player_hud::SamplePicks {
+        plx_appkit::player_hud::SamplePicks {
+            size: self.size,
+            position: self.position,
+            tone: self.tone,
+            font: plx_media::player::text_style::drawn_font(self.font, self.inputs.system_face),
+            edge: self.edge,
+            background: self.background,
+        }
+    }
+
     fn value(&self, field: Field) -> String {
         match field {
             Field::Position => plx_appkit::track_menu::subtitle_gap_label(self.position),
             Field::Size => plx_appkit::track_menu::subtitle_size_px_label(self.size),
             Field::Font => font_readout(self.font).into(),
             Field::Color => plx_appkit::track_menu::subtitle_tone_label(self.tone).into(),
+            Field::Edge => plx_appkit::track_menu::subtitle_edge_label(self.edge).into(),
+            Field::Background => plx_appkit::track_menu::subtitle_background_label(self.background).into(),
             Field::Scene => self.scene().map_or_else(plx_os::i18n::msg::settings_subtitle_style_scene_auto, |s| (s.label)()).into(),
             Field::Aspect => self.ratio().label.into(),
         }
@@ -486,7 +537,7 @@ impl SubtitleStylePage {
                 }
             }
             // Position and Size are ranges, stepped with Left and Right only
-            Out::Picked(field @ (Field::Font | Field::Color | Field::Scene | Field::Aspect)) => {
+            Out::Picked(field @ (Field::Font | Field::Color | Field::Edge | Field::Background | Field::Scene | Field::Aspect)) => {
                 if self.step_field(field, 1) {
                     self.changed(field, fx);
                 }
@@ -601,7 +652,7 @@ impl Focusable<InnerHost> for SubtitleStylePage {
     fn seat(&self, _g: GroupId, _from: Placed, _cx: &Cx<'_, InnerHost>) -> FocusKey<u32> {
         self.menu.seat(self.entry)
     }
-    /// Each row is named by its field (`position`, `size`, `font`, `color`, `scene`, `aspect`).
+    /// Each row is named by its field (`position`, `size`, `font`, `color`, `edge`, `background`, `scene`, `aspect`).
     fn a11y(&self, key: &u32, _cx: &Cx<'_, InnerHost>) -> Option<A11y<'_>> {
         let form = self.menu.form();
         plx_ui::geom::table_a11y(&form.table, Some(form), form.index_of_key(RowKey(*key))?)
@@ -648,15 +699,8 @@ impl Screen<InnerHost> for SubtitleStylePage {
                 None => p.ambient(picture, 1.0, theme::SUBTITLE_SAMPLE_GROUND.map(|c| [c[0], c[1], c[2]]), false),
             },
         }
-        plx_appkit::player_hud::draw_caption_sample(
-            p,
-            plx_os::i18n::msg::settings_subtitle_style_sample(),
-            self.size,
-            self.position,
-            self.tone,
-            self.font,
-            f.cx.measure,
-        );
+        let picks = self.sample_picks();
+        plx_appkit::player_hud::draw_caption_sample(p, plx_os::i18n::msg::settings_subtitle_style_sample(), &picks, f.cx.measure);
         // the panel over the picture: its glass, its header, its rows and their stops
         self.menu.draw(f, self.entry);
     }
@@ -718,8 +762,8 @@ pub(super) mod tests {
         let namespaces = vec![plx_ui::a11y::conform::<InnerHost, _>(&page, &cx)];
         let mut keys = Vec::new();
         Focusable::<InnerHost>::a11y_elems(&page, GroupId(0), &cx, &mut keys);
-        assert_eq!(keys, [1, 2, 3, 4, 5, 6]);
-        for (key, id) in [(1, "position"), (2, "size"), (3, "font"), (4, "color"), (5, "scene"), (6, "aspect")] {
+        assert_eq!(keys, [1, 2, 3, 4, 7, 8, 5, 6], "in the rows' order: a key is the row's identity, never its place");
+        for (key, id) in [(1, "position"), (2, "size"), (3, "font"), (4, "color"), (7, "edge"), (8, "background"), (5, "scene"), (6, "aspect")] {
             let a = Focusable::<InnerHost>::a11y(&page, &key, &cx).expect("a row projects");
             let want = A11yPath::parse_relative(id).unwrap();
             assert_eq!((a.path.clone(), a.role), (want.clone(), Role::Row));
@@ -811,6 +855,13 @@ pub(super) mod tests {
         page.step_field(Field::Font, 1);
         assert_eq!(page.font, SubtitleFont::LADDER[0], "the fonts wrap");
         assert_eq!(page.steps(Field::Font), Steps::BOTH, "a list never ends");
+        page.edge = *SubtitleEdge::LADDER.last().unwrap();
+        page.step_field(Field::Edge, 1);
+        assert_eq!(page.edge, SubtitleEdge::LADDER[0], "the edges wrap");
+        page.background = SubtitleBackground::LADDER[0];
+        page.step_field(Field::Background, -1);
+        assert_eq!(page.background, *SubtitleBackground::LADDER.last().unwrap(), "and the backgrounds, both ways");
+        assert_eq!((page.steps(Field::Edge), page.steps(Field::Background)), (Steps::BOTH, Steps::BOTH));
 
         page.tone = SubtitleTone::LADDER[0];
         page.step_field(Field::Color, -1);
@@ -1103,17 +1154,45 @@ pub(super) mod tests {
         }
     }
 
+    /// The sample is drawn in the face the subtitles draw, so its box is sized for the face libass draws
+    /// (#657): the set's own face while it has been read, Inter while it has not; a bundled face either way.
+    #[test]
+    fn the_sample_draws_the_face_the_subtitles_draw() {
+        use plx_media::player::text_style::Drawn;
+        let mut page = page();
+        page.font = SubtitleFont::LgDisplay;
+        page.background = SubtitleBackground::Solid;
+        page.inputs.system_face = None;
+        let unread = page.sample_picks();
+        assert_eq!(unread.font, SubtitleFont::Inter, "the set's face unread: libass draws Inter");
+        assert_eq!(unread.background, SubtitleBackground::Solid, "every other pick is the page's own");
+        page.inputs.system_face = Some(Drawn { scripts: 0, cjk: false });
+        assert_eq!(page.sample_picks().font, SubtitleFont::LgDisplay, "the set's face as read");
+        for system_face in [None, Some(Drawn { scripts: 0, cjk: false })] {
+            page.inputs.system_face = system_face;
+            page.font = SubtitleFont::Arimo;
+            assert_eq!(page.sample_picks().font, SubtitleFont::Arimo, "{system_face:?}: a bundled face draws itself");
+        }
+    }
+
     /// A profile's own pick that differs from the legacy install-wide key is what the page opens on.
     #[test]
     fn the_page_opens_on_the_profiles_own_pick() {
         use plx_plex::plex::session::ProfilePrefs;
         let own = SubtitleSize::from_px(48);
         let inputs = crate::registry::ScreenInputs {
-            preferences: Some(ProfilePrefs { subtitle_size: Some(own), subtitle_font: Some(SubtitleFont::Arimo), ..Default::default() }),
+            preferences: Some(ProfilePrefs {
+                subtitle_size: Some(own),
+                subtitle_font: Some(SubtitleFont::Arimo),
+                subtitle_edge: Some(SubtitleEdge::DropShadow),
+                subtitle_background: Some(SubtitleBackground::Translucent),
+                ..Default::default()
+            }),
             ..crate::registry::capture_fixture()
         };
         let page = SubtitleStylePage::new(EntryId(1), &inputs);
         assert_eq!((page.size, page.font), (own, SubtitleFont::Arimo));
+        assert_eq!((page.edge, page.background), (SubtitleEdge::DropShadow, SubtitleBackground::Translucent));
     }
 
     /// **Every row, value and note of the panel fits it in every shipped language**, through the real builder
@@ -1146,6 +1225,19 @@ pub(super) mod tests {
                                 out.push(e);
                             }
                         }
+                    }
+                }
+            }
+            // every edge and background name
+            for (i, edge) in SubtitleEdge::LADDER.iter().enumerate() {
+                page.edge = *edge;
+                page.background = SubtitleBackground::LADDER[i % SubtitleBackground::LADDER.len()];
+                let readouts = page.readouts();
+                let mut menu: Menu<Infallible, Field, Field> = Menu::new(Host::Page, Class::Picker, BAND);
+                menu.step(Event::ReplaceRoot { slide: None }, &mut |p: Option<Infallible>| p.is_none().then(|| style_page(&readouts)));
+                for e in menu.form().table.app_fit_failures_hugged(language.tag()) {
+                    if !out.contains(&e) {
+                        out.push(e);
                     }
                 }
             }

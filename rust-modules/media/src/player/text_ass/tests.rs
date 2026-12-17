@@ -1,5 +1,5 @@
 use super::*;
-use plx_plex::plex::session::{SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleBackground, SubtitleEdge, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 const ZW: char = '\u{200B}';
 
@@ -529,6 +529,51 @@ fn header_primary_colour_follows_the_colour_pick_and_keeps_the_outline() {
         assert!(line.contains(",&H00FFFFFF,&H00FFFFFF,&H26000000,&HFF000000,"), "{line}");
     }
     assert_eq!(yellow.replace("&H001AE6FF", "&H00FFFFFF"), white, "the colour is the only difference");
+}
+
+/// **The Edge and Background picks are the styles' border fields** (#657): `BorderStyle`, `Outline`,
+/// `Shadow` and the back colour, on every alignment's style. The default (Outline, no box) is byte for
+/// byte the header every build before the two picks drew; a drop shadow is the outline's black; a box is
+/// `BorderStyle=4` in its own black, padded by Outline + Shadow.
+#[test]
+fn header_border_fields_follow_the_edge_and_background_picks() {
+    let fields = |edge, background| -> Vec<(String, String, String, String, String)> {
+        let h = header(&TextStyle { edge, background, ..TextStyle::default() });
+        style_lines(&h)
+            .iter()
+            .map(|line| {
+                let f: Vec<&str> = line.trim_start_matches("Style: ").split(',').collect();
+                (f[5].into(), f[6].into(), f[15].into(), f[16].into(), f[17].into())
+            })
+            .collect()
+    };
+    let want = |back: &str, border: &str, outline: &str, shadow: &str| {
+        vec![("&H26000000".to_string(), back.to_string(), border.to_string(), outline.to_string(), shadow.to_string()); 9]
+    };
+    use SubtitleBackground as B;
+    use SubtitleEdge as E;
+    assert_eq!(header(&TextStyle { edge: E::Outline, background: B::Off, ..TextStyle::default() }), header(&TextStyle::default()));
+    assert_eq!(fields(E::Outline, B::Off), want("&HFF000000", "1", "2", "0"));
+    assert_eq!(fields(E::None, B::Off), want("&HFF000000", "1", "0", "0"));
+    assert_eq!(fields(E::ThickOutline, B::Off), want("&HFF000000", "1", "4", "0"));
+    assert_eq!(fields(E::DropShadow, B::Off), want("&H26000000", "1", "0", "3"));
+    assert_eq!(fields(E::OutlineShadow, B::Off), want("&H26000000", "1", "2", "3"));
+    assert_eq!(fields(E::Outline, B::Translucent), want("&H66000000", "4", "2", "7"));
+    assert_eq!(fields(E::None, B::Solid), want("&H00000000", "4", "0", "9"));
+    assert_eq!(fields(E::DropShadow, B::Solid), want("&H00000000", "4", "0", "9"), "under a box the shadow is the padding");
+    assert_eq!(fields(E::ThickOutline, B::Solid), want("&H00000000", "4", "4", "5"));
+}
+
+/// A box at the lowest Position stands on its padding rather than reach past the bottom edge.
+#[test]
+fn a_boxed_caption_at_the_lowest_position_keeps_its_box_on_screen() {
+    let lowest = SubtitlePosition::LADDER[0];
+    let margin_v = |background| {
+        let h = header(&TextStyle { size: SubtitleSize::ExtraLarge, position: lowest, background, ..TextStyle::default() });
+        let line = style_lines(&h)[0].to_string();
+        line.trim_start_matches("Style: ").split(',').nth(21).unwrap().to_string()
+    };
+    assert_eq!((margin_v(SubtitleBackground::Off), margin_v(SubtitleBackground::Solid)), ("7".to_string(), "14".to_string()));
 }
 
 #[test]

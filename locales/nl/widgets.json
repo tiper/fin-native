@@ -264,6 +264,8 @@
   "widgets.live.entry_more": "+{count} meer · ▲ ▼ om te scrollen",
   "widgets.live.playing": "Speelt",
   "widgets.tracks.style_font": "Lettertype",
+  "widgets.tracks.style_edge": "Rand",
+  "widgets.tracks.style_background": "Achtergrond",
   "widgets.tracks.style_font_fallback": "Geen letters voor {language}, getoond in Noto",
   "widgets.tracks.style_font_fallback_note": "Dit lettertype heeft geen letters voor {language}, die worden in Noto getoond."
 }

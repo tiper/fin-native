@@ -949,8 +949,12 @@ pub(crate) fn drain_uri_track_fallbacks(ps: &mut plx_media::route::PlaybackSessi
         }
         (Some((sid, memo)), None) => { let _ = reconfigure_uri_audio(ps, pa, meta, sid, memo); }
         (None, Some((sid, memo))) => {
-            let _ = reconfigure_uri_subtitle(ps, pa, meta, sid,
-                plx_media::route::SubMode::Track, None, memo);
+            let mode = if sid == 0 {
+                plx_media::route::SubMode::Off
+            } else {
+                plx_media::route::SubMode::Track
+            };
+            let _ = reconfigure_uri_subtitle(ps, pa, meta, sid, mode, None, memo);
         }
         (None, None) => {}
     }
@@ -1014,9 +1018,9 @@ pub(crate) fn commit_track(
         // (`route::commit_subtitle_and_sidecar`): the sidecar policy lives beside the track memory's.
         TrackCommit::Subtitle { render_ordinal, stream_id, sidecar_key, sidecar_codec, memo } => {
             if ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri) {
-                // Off names no native track: a driver that hands its cues to the app carries it (`select_uri_subtitle`:
-                // the app no longer draws them), and only a refusal re-resolves it. Any other driver re-resolves Off.
-                let off = stream_id == 0 && sidecar_key.is_none() && pa.uri_delivers_captions();
+                // Off names no native track: a driver that supports subtitle disable carries it
+                // (`select_uri_subtitle`), and only a refusal re-resolves it. Any other driver re-resolves Off.
+                let off = stream_id == 0 && sidecar_key.is_none() && pa.uri_supports_subtitle_off();
                 if (!off && (render_ordinal < 0 || sidecar_key.is_some()
                     || pa.uri_maps_track(ps, plx_playback_contract::TrackKind::Subtitle,
                         stream_id) == Some(false)))
@@ -1049,6 +1053,8 @@ pub(crate) fn commit_track(
         TrackCommit::SubtitleSize(size) => plx_media::route::select_subtitle_size(size, None),
         TrackCommit::SubtitlePosition(position) => plx_media::route::select_subtitle_position(position, None),
         TrackCommit::SubtitleFont(font) => plx_media::route::select_subtitle_font(font, None),
+        TrackCommit::SubtitleEdge(edge) => plx_media::route::select_subtitle_edge(edge, None),
+        TrackCommit::SubtitleBackground(background) => plx_media::route::select_subtitle_background(background, None),
         TrackCommit::SubtitleOffset(offset) => {
             plx_media::player::set_subtitle_offset(offset);
             plx_media::route::persist_subtitle_offset(ps, offset);
@@ -1127,7 +1133,7 @@ pub(crate) fn commit_track_pair(
                 carried.sid,
             ) == Some(false)
                 || plx_media::route::cur_sub_mode(ps) == plx_media::route::SubMode::ForcedOnly;
-            let off = *stream_id == 0 && sidecar_key.is_none() && pa.uri_delivers_captions();
+            let off = *stream_id == 0 && sidecar_key.is_none() && pa.uri_supports_subtitle_off();
             let sub_needs_sync = !off
                 && (*render_ordinal < 0
                     || sidecar_key.is_some()
@@ -2883,6 +2889,28 @@ mod uri_subtitle_off_tests {
         assert_eq!(pa.backend_snapshot().phase, plx_playback_contract::Phase::Active, "the play goes on");
         plx_media::route::reset_player_control_for_test(&ps);
     }
+
+    #[test]
+    fn off_on_a_subtitle_off_uri_driver_without_captions_is_asked_of_the_driver_not_re_resolved() {
+        let _serial = plx_base::testlock::serial();
+        let subtitle = TrackSelection { kind: TrackKind::Subtitle, id: 77 };
+        let (mut ps, mut pa, handle, route) = plx_media::player::adapter::open_fake_uri_for_test(CAPTIONING,
+            vec![NativeTrackIndex { selection: subtitle, index: 0 }]);
+        assert!(!pa.uri_delivers_captions());
+        assert!(pa.uri_supports_subtitle_off());
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+
+        assert!(super::commit_track(&mut ps, &mut pa, &mut meta, TrackCommit::Subtitle { render_ordinal: -1,
+            stream_id: 0, sidecar_key: None, sidecar_codec: String::new(),
+            memo: Some(plx_plex::plex::session::prefs::SubtitleMemo::Off) }), "the Off pick is accepted");
+        let offs: Vec<_> = handle.dispatched().into_iter().filter(|(attempt, _, operation)|
+            *attempt == route.contract_id() && *operation == Operation::SelectTrack { kind: TrackKind::Subtitle,
+                choice: TrackChoice::Off }).collect();
+        assert_eq!(offs.len(), 1, "Off reached the driver once: {:?}", handle.dispatched());
+        assert!(!plx_media::route::play_pending(), "nothing was re-resolved");
+        assert_eq!(pa.backend_snapshot().phase, plx_playback_contract::Phase::Active, "the play goes on");
+        plx_media::route::reset_player_control_for_test(&ps);
+    }
 }
 
 #[cfg(test)]
@@ -3288,18 +3316,33 @@ mod commit_track_pair_tests {
         subtitle_off: true,
     };
 
-    fn pms_handler(path: &str) -> (&'static str, String) {
+    fn pms_handler_with_subs(path: &str) -> (&'static str, String) {
+        pms_handler_with(path, true)
+    }
+
+    fn pms_handler_without_subs(path: &str) -> (&'static str, String) {
+        pms_handler_with(path, false)
+    }
+
+    fn pms_handler_with(path: &str, include_subs: bool) -> (&'static str, String) {
+        let subs = if include_subs {
+            r#",{"id":81,"streamType":3,"codec":"srt"},{"id":82,"streamType":3,"codec":"srt"}"#
+        } else {
+            ""
+        };
         if path.starts_with("/video/:/transcode/universal/decision") {
             (
                 "200 OK",
-                r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"id":7,"key":"/library/parts/7/file.mkv","decision":"directplay","Stream":[{"id":1,"streamType":1,"codec":"h264"},{"id":71,"streamType":2,"codec":"aac","channels":2,"selected":true},{"id":72,"streamType":2,"codec":"aac","channels":2},{"id":81,"streamType":3,"codec":"srt"},{"id":82,"streamType":3,"codec":"srt"}]}]}]}]}}"#
-                    .into(),
+                format!(
+                    r#"{{"MediaContainer":{{"Metadata":[{{"Media":[{{"Part":[{{"id":7,"key":"/library/parts/7/file.mkv","decision":"directplay","Stream":[{{"id":1,"streamType":1,"codec":"h264"}},{{"id":71,"streamType":2,"codec":"aac","channels":2,"selected":true}},{{"id":72,"streamType":2,"codec":"aac","channels":2}}{subs}]}}]}}]}}]}}}}"#
+                ),
             )
         } else if path.starts_with("/library/metadata/") || path.starts_with("/playQueues") {
             (
                 "200 OK",
-                r#"{"MediaContainer":{"machineIdentifier":"pair-pms","size":1,"playQueueID":1,"playQueueSelectedItemID":11,"playQueueTotalCount":1,"Metadata":[{"ratingKey":"42","playQueueItemID":11,"type":"movie","title":"Film","duration":60000,"Media":[{"videoCodec":"h264","audioCodec":"aac","width":1280,"height":720,"Part":[{"id":7,"key":"/library/parts/7/file.mkv","Stream":[{"id":1,"streamType":1,"codec":"h264"},{"id":71,"streamType":2,"codec":"aac","channels":2,"selected":true},{"id":72,"streamType":2,"codec":"aac","channels":2},{"id":81,"streamType":3,"codec":"srt"},{"id":82,"streamType":3,"codec":"srt"}]}]}]}]}}"#
-                    .into(),
+                format!(
+                    r#"{{"MediaContainer":{{"machineIdentifier":"pair-pms","size":1,"playQueueID":1,"playQueueSelectedItemID":11,"playQueueTotalCount":1,"Metadata":[{{"ratingKey":"42","playQueueItemID":11,"type":"movie","title":"Film","duration":60000,"Media":[{{"videoCodec":"h264","audioCodec":"aac","width":1280,"height":720,"Part":[{{"id":7,"key":"/library/parts/7/file.mkv","Stream":[{{"id":1,"streamType":1,"codec":"h264"}},{{"id":71,"streamType":2,"codec":"aac","channels":2,"selected":true}},{{"id":72,"streamType":2,"codec":"aac","channels":2}}{subs}]}}]}}]}}]}}}}"#
+                ),
             )
         } else {
             ("200 OK", "{}".into())
@@ -3360,11 +3403,27 @@ mod commit_track_pair_tests {
         plx_data::stores::metadata::MetadataStore,
         std::sync::Arc<std::sync::Mutex<Vec<(i64, i64)>>>,
     ) {
+        setup_uri_with(mapped, CAPS, true)
+    }
+
+    fn setup_uri_with(
+        mapped: Vec<NativeTrackIndex>,
+        caps: Capabilities,
+        pms_subs: bool,
+    ) -> (
+        Pms,
+        plx_media::route::PlaybackSession,
+        plx_media::player::adapter::PlayerAdapter,
+        plx_playback_contract::test_support::FakeUriHandle,
+        plx_media::route::RouteStartAttempt,
+        plx_data::stores::metadata::MetadataStore,
+        std::sync::Arc<std::sync::Mutex<Vec<(i64, i64)>>>,
+    ) {
         use plx_media::route::uri_preflight::{ProductEvidence, ResolvePort};
         use plx_playback_contract::test_support::FakeUriDriver;
         use plx_playback_contract::uri::DisplayEvidence;
 
-        let pms = Pms::serve(pms_handler);
+        let pms = Pms::serve(if pms_subs { pms_handler_with_subs } else { pms_handler_without_subs });
         plx_plex::plex::reset_servers_for_test();
         let sid = plx_plex::plex::register_for_test("pair-pms", "127.0.0.1", pms.port, "t", "c-pair");
         plx_plex::plex::client_for(sid)
@@ -3376,8 +3435,8 @@ mod commit_track_pair_tests {
         ps.install_backends(plx_playback_contract::BackendSet::BOTH);
         let evidence = ProductEvidence {
             display: DisplayEvidence::ready("test"),
-            callable: CAPS,
-            certified: CAPS,
+            callable: caps,
+            certified: caps,
         };
         let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         ps.install_uri_preflight_port(Some(ResolvePort::new(
@@ -3390,7 +3449,7 @@ mod commit_track_pair_tests {
 
         let mut pa =
             plx_media::player::adapter::PlayerAdapter::new(unsafe { plx_base::task::MainThread::assume() });
-        let (driver, handle) = FakeUriDriver::new(CAPS);
+        let (driver, handle) = FakeUriDriver::new(caps);
         for track in &mapped {
             handle.map_track(track.selection);
         }
@@ -3460,29 +3519,31 @@ mod commit_track_pair_tests {
         let at = pa.backend_tick();
         let _ = pa.backend_poll_session_at(&mut ps, at);
 
-        let sub_cmd = handle
-            .dispatched()
-            .into_iter()
-            .rev()
-            .find_map(|(a, cmd, op)| match (a == attempt, op) {
-                (
-                    true,
-                    Operation::SelectTrack {
-                        kind: TrackKind::Subtitle,
-                        choice: TrackChoice::Off,
-                    },
-                ) => Some(cmd),
-                _ => None,
-            })
-            .expect("startup subtitle Off SelectTrack command");
-        handle.queue([DriverEvent::TrackSettled {
-            attempt,
-            command: sub_cmd,
-            kind: TrackKind::Subtitle,
-            choice: TrackChoice::Off,
-        }]);
-        let at = pa.backend_tick();
-        let _ = pa.backend_poll_session_at(&mut ps, at);
+        if pms_subs {
+            let sub_cmd = handle
+                .dispatched()
+                .into_iter()
+                .rev()
+                .find_map(|(a, cmd, op)| match (a == attempt, op) {
+                    (
+                        true,
+                        Operation::SelectTrack {
+                            kind: TrackKind::Subtitle,
+                            choice: TrackChoice::Off,
+                        },
+                    ) => Some(cmd),
+                    _ => None,
+                })
+                .expect("startup subtitle Off SelectTrack command");
+            handle.queue([DriverEvent::TrackSettled {
+                attempt,
+                command: sub_cmd,
+                kind: TrackKind::Subtitle,
+                choice: TrackChoice::Off,
+            }]);
+            let at = pa.backend_tick();
+            let _ = pa.backend_poll_session_at(&mut ps, at);
+        }
 
         handle.queue([
             DriverEvent::Observation {
@@ -3537,13 +3598,15 @@ mod commit_track_pair_tests {
         let _session = plx_plex::plex::session::TempSession::new("commit-pair-sync");
         assert!(plx_net::net::global_init() && plx_net::net::available());
 
-        // 1. Mapped audio (72) + subtitle Off (needs sync when driver doesn't deliver captions).
+        // 1. Mapped audio (72) + subtitle Off (needs sync when driver lacks subtitle_off).
         let mapped_case1 = vec![
             NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 71 }, index: 0 },
             NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 72 }, index: 1 },
             NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Subtitle, id: 81 }, index: 0 },
         ];
-        let (_pms, mut ps, mut pa, handle, _route, mut meta, _recorded) = setup_uri(mapped_case1);
+        let no_subtitle_off = Capabilities { subtitle_off: false, ..CAPS };
+        let (_pms, mut ps, mut pa, handle, _route, mut meta, _recorded) =
+            setup_uri_with(mapped_case1, no_subtitle_off, false);
         let before = handle.dispatched().len();
         assert!(commit_track_pair(&mut ps, &mut pa, &mut meta, Some(audio_commit(72)), Some(sub_commit(-1, 0))));
         let after = &handle.dispatched()[before..];
@@ -3580,6 +3643,79 @@ mod commit_track_pair_tests {
             ps.attempt_origin(),
             plx_media::player::attempt_metrics::Origin::ViewerReconfigure
         );
+        assert!(plx_media::route::wait_resolve_workers_for_test(Duration::from_secs(5)));
+        plx_media::route::cancel_play(&mut ps);
+        plx_media::route::reset_player_control_for_test(&ps);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn dispatches_mapped_audio_and_subtitle_off_in_place_when_subtitle_off_supported() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("commit-pair-sub-off-inplace");
+        assert!(plx_net::net::global_init() && plx_net::net::available());
+
+        let mapped = vec![
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 71 }, index: 0 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 72 }, index: 1 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Subtitle, id: 81 }, index: 0 },
+        ];
+        let (_pms, mut ps, mut pa, handle, route, mut meta, _recorded) = setup_uri(mapped);
+        assert!(!pa.uri_delivers_captions());
+        assert!(pa.uri_supports_subtitle_off());
+        let before = handle.dispatched().len();
+        assert!(commit_track_pair(&mut ps, &mut pa, &mut meta, Some(audio_commit(72)), Some(sub_commit(-1, 0))));
+        let selects: Vec<_> = handle.dispatched()[before..]
+            .iter()
+            .filter_map(|(attempt, _, op)| match (*attempt == route.contract_id(), *op) {
+                (true, Operation::SelectTrack { kind, choice }) => Some((kind, choice)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            selects,
+            vec![
+                (TrackKind::Audio, TrackChoice::Selected(72)),
+                (TrackKind::Subtitle, TrackChoice::Off),
+            ]
+        );
+        assert!(!plx_media::route::play_pending());
+        plx_media::route::reset_player_control_for_test(&ps);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn drain_uri_track_fallbacks_with_sid_zero_invokes_sub_mode_off_reconfigure() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("uri-fallback-sub-off");
+        assert!(plx_net::net::global_init() && plx_net::net::available());
+
+        let mapped = vec![
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 71 }, index: 0 },
+        ];
+        let (_pms, mut ps, mut pa, handle, route, mut meta, _recorded) = setup_uri(mapped);
+        let attempt = route.contract_id();
+        let before = handle.dispatched().len();
+        assert!(commit_track(&mut ps, &mut pa, &mut meta, sub_commit(-1, 0)));
+        let cmd = handle.dispatched()[before..]
+            .iter()
+            .find_map(|(a, cmd, op)| match (*a == attempt, *op) {
+                (true, Operation::SelectTrack { kind: TrackKind::Subtitle, choice: TrackChoice::Off }) => Some(*cmd),
+                _ => None,
+            })
+            .expect("dispatched Off SelectTrack command");
+        handle.queue([plx_playback_contract::DriverEvent::ControlRefused {
+            attempt,
+            command: cmd,
+            operation: Operation::SelectTrack { kind: TrackKind::Subtitle, choice: TrackChoice::Off },
+            failure: plx_playback_contract::Failure::Refused,
+        }]);
+        let at = pa.backend_tick();
+        let _ = pa.backend_poll_session_at(&mut ps, at);
+        drain_uri_track_fallbacks(&mut ps, &mut pa, &mut meta);
+
+        assert!(plx_media::route::play_pending(), "refused Off fallback must trigger viewer reconfigure");
+        assert_eq!(plx_media::route::cur_sub_mode(&ps), plx_media::route::SubMode::Off);
         assert!(plx_media::route::wait_resolve_workers_for_test(Duration::from_secs(5)));
         plx_media::route::cancel_play(&mut ps);
         plx_media::route::reset_player_control_for_test(&ps);

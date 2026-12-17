@@ -783,7 +783,7 @@ impl UriProbe {
                                 self.phase = Phase::Loading { deadline: now_ms + LOAD_TIMEOUT_MS };
                                 let window_id = if self.config.variant.acb() { Some(super::acb_bind::DUMMY_WINDOW_ID.to_owned()) }
                                 else if self.config.variant.binds_at_load() { self.config.window_id.clone() } else { None };
-                                fx.push(UriEffect::Call(UriCall::Load { window_id, bps: self.config.bps }));
+                                fx.push(UriEffect::Call(UriCall::Load { window_id, bps: self.config.bps, subtitle_show: None }));
                             } else {
                                 fx.push(self.line(now_ms, &format!("register shape={shape} refused({})", message.why())));
                                 work = Work::NextShape { end: End::Refused("register") }; continue 'reduce;
@@ -1367,7 +1367,7 @@ mod tests {
         logs(fx).into_iter().find(|l| l.contains(" summary ")).expect("a summary line")
     }
     fn load(window: Option<&str>) -> UriEffect {
-        call(UriCall::Load { window_id: window.map(str::to_owned), bps: AbrBps::default() })
+        call(UriCall::Load { window_id: window.map(str::to_owned), bps: AbrBps::default(), subtitle_show: None })
     }
     fn media(id: &str) -> MediaId {
         id.into()
@@ -2057,7 +2057,7 @@ mod tests {
             let got: Value = serde_json::from_str(&call.payload().unwrap()).unwrap();
             assert_eq!((call.method(), got), (method, want));
         }
-        let load = UriCall::Load { window_id: None, bps: AbrBps::default() };
+        let load = UriCall::Load { window_id: None, bps: AbrBps::default(), subtitle_show: None };
         assert_eq!((load.method(), load.payload()), ("load", None));
     }
 
@@ -2129,7 +2129,7 @@ mod tests {
         let fx = rig.start();
         assert_eq!(logs(&fx), ["uriprobe: t=0 armed variant=at-load scheme=https kind=direct window=exported app=com.test.app fw=5.4.2 build=5.4.2-12 bpsstart=320000 bpsmax=720000"]);
         let fx = rig.msg("register", "");
-        assert!(fx.contains(&call(UriCall::Load { window_id: Some(WINDOW.to_owned()), bps })), "{fx:?}");
+        assert!(fx.contains(&call(UriCall::Load { window_id: Some(WINDOW.to_owned()), bps, subtitle_show: None })), "{fx:?}");
     }
 
     #[test]

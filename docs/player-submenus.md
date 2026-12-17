@@ -24,13 +24,13 @@ where every caption setting is stepped in a list panel over sample pictures.
   chevron; it hands off to the timing capsule) and Style. **Other languages:** one row per
   language A-Z; a single-track language is a direct pick row, a multi-track one is a "French, 3
   tracks" drill-in. **Language page:** Full / SDH / Forced / Commentary ranked, identical ones
-  numbered. **Style:** Size, Position, Color and Font drill into picker pages with checkmarks; a size or
+  numbered. **Style:** Size, Position, Color, Font, Edge and Background drill into picker pages with checkmarks; a size or
   position set between the named rungs in the editor reads its px ("40 px") on the Style page and adds
   its own checked row at the foot of its picker. The last row, **Style editor**, is a button (no
   chevron): OK closes the panel, pauses the playback (the page covers the picture) and opens Settings'
   **Subtitle style** page (`TrackOk::OpenStyle`; `screens::player::overlay` asks the loop for
   `SettingsPage::SubtitleStyle`). **A font that lacks the playing subtitle's letters says so**
-  (`text_style::falls_back`, from the subtitle's language): under the Style page's rows as a wrapped
+  (`text_style::falls_back`, from the subtitle's language): under the Style page's Font row as a wrapped
   note ("This font has no Arabic letters, so they are shown in Noto."), and under each such font in the
   Font picker ("No Arabic letters, shown in Noto"). libass draws those letters in the bundled Noto faces,
   so picking the font changes nothing for them. Inter's and Arimo's letters are known from their shipped
@@ -71,7 +71,7 @@ where every caption setting is stepped in a list panel over sample pictures.
   conservative 30 Mbit/s Part ceiling where nothing was measured): the side reader
   (`plx_play_feed::side_reader`) reads the track from the film's own Part beside the stream, and a pick, a switch
   or Off changes nothing about the stream itself.
-- Per active renderer: image -> Size, Position and Font disabled ("Image subtitles keep their
+- Per active renderer: image -> Size, Position, Font, Edge and Background disabled ("Image subtitles keep their
   look; gray only dims."); native ASS/SSA -> the same ("Styled subtitles keep
   ..."). Color stays pickable under every renderer: a gray tints any renderer's pixels
   (`player_hud::subtitle_tint`); Yellow reaches a synthesized text track and the client's own drawn

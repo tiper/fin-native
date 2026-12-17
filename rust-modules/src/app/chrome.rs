@@ -6,6 +6,7 @@ use plx_machine::machine::{FocusKey, Measure};
 use plx_ui::icons::Icon;
 use plx_ui::fmt::Wall;
 use plx_ui::widgets::{self, ChromeRead, ClockRead, ProfileChipRead, TabFace, TabLabels, TopFocus};
+use plx_ui::widgets::room_button::{self, RoomRead, RoomRide};
 use plx_data::stores::browse::{DirectoryView, SecKind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -93,6 +94,23 @@ pub(crate) struct ChromeSnapshot {
     clock_key: Option<(i64, i32)>,
     /// The bar's clock, worded and measured for `clock_key`; `None` without a wall time.
     clock: Option<ClockFace>,
+    room: Option<RoomFace>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BarRoom {
+    pub(crate) count: usize,
+    pub(crate) waiting: bool,
+}
+
+struct RoomFace {
+    room: BarRoom,
+    count_text: std::ffi::CString,
+    count_w: f32,
+    label: std::ffi::CString,
+    label_full_w: f32,
+    label_w: f32,
+    budget: f32,
 }
 
 /// The instant `stillclock` holds the bar's clock at: 2025-01-01 10:10:00 UTC, in UTC (the watch-shop
@@ -176,9 +194,50 @@ impl ChromeSnapshot {
     /// profile changes and when the strip does (a library kind appearing or leaving changes the
     /// track), because the budget is a function of both and drawing measures nothing.
     fn elide_chip_name(&mut self, measure: &dyn Measure) {
-        let budget = widgets::chip_name_budget(widgets::tab_track_w(&self.widths));
+        let budget = widgets::chip_name_budget(widgets::tab_track_w(&self.widths), self.room.is_some());
         (self.initial, self.name, self.name_w) =
             widgets::profile_chip_text(&self.label, &self.initial_text, budget, measure);
+        if let Some(room) = self.room.as_mut() {
+            room.label_w = room_button::label_w_within(room.label_full_w, budget);
+            room.budget = budget;
+        }
+    }
+
+    pub(crate) fn set_room(&mut self, room: Option<BarRoom>, measure: &dyn Measure) -> bool {
+        if self.room() == room { return false; }
+        self.room = room.map(|room| {
+            let count_text = std::ffi::CString::new(room.count.to_string()).unwrap_or_default();
+            let count_w = measure.width(&count_text, room_button::COUNT_SIZE, true);
+            let label = std::ffi::CString::new(plx_os::i18n::msg::watch_party_people(room.count as i64)).unwrap_or_default();
+            let label_full_w = measure.width(&label, room_button::LABEL_SIZE, true);
+            RoomFace { room, count_text, count_w, label, label_full_w, label_w: 0.0, budget: 0.0 }
+        });
+        self.elide_chip_name(measure);
+        true
+    }
+
+    pub(crate) fn room(&self) -> Option<BarRoom> {
+        self.room.as_ref().map(|face| face.room)
+    }
+
+    pub(crate) fn room_waiting(&self) -> bool {
+        self.room().is_some_and(|room| room.waiting)
+    }
+
+    #[cfg(test)]
+    fn room_read(&self) -> Option<RoomRead<'_>> {
+        self.room_read_riding(RoomRide::on_chip(0.0))
+    }
+
+    fn room_read_riding(&self, ride: RoomRide) -> Option<RoomRead<'_>> {
+        self.room.as_ref().map(|face| RoomRead {
+            count: face.room.count,
+            count_text: &face.count_text,
+            count_w: face.count_w,
+            label: &face.label,
+            label_w: room_button::label_w_standing(face.label_w, face.budget, ride, self.name_w),
+            waiting: face.room.waiting,
+        })
     }
 
     pub(crate) fn labels(&self) -> TabLabels<'_> {
@@ -198,8 +257,13 @@ impl ChromeSnapshot {
             initial: &self.initial, name: &self.name, name_w: self.name_w }
     }
 
-    pub(crate) fn read(&self, chip_expand: f32) -> ChromeRead<'_> {
-        ChromeRead { profile: self.profile(), labels: self.labels(), chip_expand, clock: self.clock_read() }
+    pub(crate) fn read(&self, chip_expand: f32, room_expand: f32) -> ChromeRead<'_> {
+        self.read_riding(chip_expand, room_expand, RoomRide::on_chip(chip_expand))
+    }
+
+    pub(crate) fn read_riding(&self, chip_expand: f32, room_expand: f32, room_ride: RoomRide) -> ChromeRead<'_> {
+        ChromeRead { profile: self.profile(), labels: self.labels(), chip_expand, clock: self.clock_read(),
+            room: self.room_read_riding(room_ride), room_expand, room_ride: room_ride.pos }
     }
 
     /// **Capture the bar's clock for this frame's wall time** (the loop's one clock publication,
@@ -234,6 +298,7 @@ impl ChromeSnapshot {
     pub(crate) fn focus(&self, focus: Option<FocusKey<u32>>) -> TopFocus {
         match focus.map(|focus| focus.elem) {
             Some(key) if key == widgets::TAB_KEY_CHIP => TopFocus::Chip,
+            Some(key) if key == widgets::TAB_KEY_ROOM && self.room.is_some() => TopFocus::Room,
             Some(key) => self.keys.iter().position(|&id| id == key).map(TopFocus::Pill).unwrap_or(TopFocus::Away),
             None => TopFocus::Away,
         }
@@ -241,10 +306,16 @@ impl ChromeSnapshot {
 
     /// `scroll` is the shared strip's current offset (`StripRender::scroll_pos`, owned by
     /// `app::bridge::Bridge`) — a parameter because this snapshot holds no `StripRender` of its
-    /// own; the `Bridge` methods that call this are the one place both live.
-    pub(crate) fn members(&self, selected: i32, focus: Option<FocusKey<u32>>, scroll: f32, out: &mut Vec<StripMember<u32>>) {
+    /// own; the `Bridge` methods that call this are the one place both live. `room_ride` is where the
+    /// room button stands on the chip's unfurl (`StripRender::room_ride`).
+    pub(crate) fn members(&self, selected: i32, focus: Option<FocusKey<u32>>, scroll: f32, room_ride: f32,
+        out: &mut Vec<StripMember<u32>>) {
         out.clear();
         out.push(StripMember::new(widgets::TAB_KEY_CHIP, widgets::CHIP_FRAME));
+        if self.room.is_some() {
+            let chip = widgets::chip_cap(room_ride.clamp(0.0, 1.0), self.name_w);
+            out.push(StripMember::new(widgets::TAB_KEY_ROOM, room_button::room_frame(chip)));
+        }
         widgets::tab_members(&self.widths, &self.keys, selected, self.focus(focus), scroll, out);
     }
 
@@ -327,7 +398,7 @@ mod tests {
         snapshot.tabs_generation = None;
         snapshot.refresh(&plx_ui::fixture::FixtureMeasure, directory.view(), true);
         let roomy = snapshot.name_w;
-        let budget = widgets::chip_name_budget(widgets::tab_track_w(&snapshot.widths));
+        let budget = widgets::chip_name_budget(widgets::tab_track_w(&snapshot.widths), false);
         assert!(budget > 0.0, "the ordinary strip leaves the chip a name");
         assert!(roomy > 0.0 && roomy <= budget, "name {roomy} against a budget of {budget}");
         assert!(snapshot.name.to_str().unwrap().ends_with('\u{2026}'), "a long name is elided");
@@ -335,8 +406,8 @@ mod tests {
         // the strip is rebuilt with wider pills; the profile generation does not move
         snapshot.tabs_generation = None;
         snapshot.refresh(&Wide, directory.view(), true);
-        assert!(widgets::tab_track_w(&snapshot.widths) > 1300.0, "the fixture strip must fill the bar (the viewport yields to the clock, 1404 at most)");
-        assert_eq!(widgets::chip_name_budget(widgets::tab_track_w(&snapshot.widths)), 0.0);
+        assert!(widgets::tab_track_w(&snapshot.widths) > 1300.0, "the fixture strip must fill the bar (1360 at most)");
+        assert_eq!(widgets::chip_name_budget(widgets::tab_track_w(&snapshot.widths), false), 0.0);
         assert!(snapshot.name.as_bytes().is_empty() && snapshot.name_w == 0.0,
             "no room, no name: {:?} ({})", snapshot.name, snapshot.name_w);
         assert_eq!(widgets::chip_cap(1.0, snapshot.name_w), widgets::chip_cap(0.0, 0.0),
@@ -393,10 +464,10 @@ mod tests {
         let mut snapshot = ChromeSnapshot::default();
         snapshot.refresh(&plx_ui::fixture::FixtureMeasure, directory.view(), true);
         let mut without = Vec::new();
-        snapshot.members(0, None, 0.0, &mut without);
+        snapshot.members(0, None, 0.0, 0.0, &mut without);
         snapshot.set_clock(Some(Wall::from_secs(AT, 3_600)), &plx_ui::fixture::FixtureMeasure);
         let mut with = Vec::new();
-        snapshot.members(0, None, 0.0, &mut with);
+        snapshot.members(0, None, 0.0, 0.0, &mut with);
         assert_eq!(with.iter().map(|m| m.elem).collect::<Vec<_>>(), without.iter().map(|m| m.elem).collect::<Vec<_>>());
         assert!(snapshot.clock_read().is_some(), "premise: the clock is there");
     }
@@ -454,7 +525,7 @@ mod tests {
         assert_eq!(snapshot.faces[snapshot.faces.len() - 2], TabFace::Icon(Icon::Bookmark),
             "the Watchlist bookmark sits just before Search");
         let mut members = Vec::new();
-        snapshot.members(0, None, 0.0, &mut members);
+        snapshot.members(0, None, 0.0, 0.0, &mut members);
         assert_eq!(members.iter().map(|member| member.elem).collect::<Vec<_>>(),
             vec![widgets::TAB_KEY_CHIP, widgets::TAB_KEY_HOME, widgets::TAB_KEY_MOVIES,
                 widgets::TAB_KEY_SHOWS, widgets::TAB_KEY_LIVETV, widgets::TAB_KEY_WATCHLIST, widgets::TAB_KEY_SEARCH]);
@@ -581,6 +652,135 @@ mod tests {
         for forbidden in ["plx_data::browse::", "plx_plex::plex::session::", "plx_screens::"] {
             assert!(!live.contains(forbidden),
                 "shared widgets must consume captured app projections, found {forbidden}");
+        }
+    }
+
+    fn bar() -> ChromeSnapshot {
+        let directory = directory(&[SecKind::Movie, SecKind::Show]);
+        let mut snapshot = ChromeSnapshot::default();
+        snapshot.refresh(&plx_ui::fixture::FixtureMeasure, directory.view(), true);
+        snapshot
+    }
+
+    fn elems(snapshot: &ChromeSnapshot, chip_expand: f32) -> Vec<StripMember<u32>> {
+        let mut members = Vec::new();
+        snapshot.members(0, None, 0.0, chip_expand, &mut members);
+        members
+    }
+
+    fn people(count: usize) -> Option<BarRoom> {
+        Some(BarRoom { count, waiting: false })
+    }
+
+    #[test]
+    fn a_room_that_starts_or_stops_reconnecting_is_a_change_and_reads_as_waiting() {
+        let measure = &plx_ui::fixture::FixtureMeasure;
+        let mut snapshot = bar();
+        snapshot.set_room(people(3), measure);
+        assert!(!snapshot.room_waiting() && !snapshot.room_read().unwrap().waiting, "premise: connected");
+        let waiting = Some(BarRoom { count: 3, waiting: true });
+        assert!(snapshot.set_room(waiting, measure), "the room dropping is a change");
+        assert!(!snapshot.set_room(waiting, measure), "still reconnecting is none");
+        assert!(snapshot.room_waiting());
+        let room = snapshot.room_read().unwrap();
+        assert!(room.waiting);
+        assert_eq!((room.count, room.count_text.to_str().unwrap()), (3, "3"), "the last count stays");
+        assert!(snapshot.set_room(people(3), measure), "the room coming back is a change");
+        assert!(!snapshot.room_waiting());
+        snapshot.set_room(None, measure);
+        assert!(!snapshot.room_waiting(), "outside a room nothing waits");
+    }
+
+    #[test]
+    fn the_room_button_is_a_stop_between_the_chip_and_the_strip_only_in_a_room() {
+        let measure = &plx_ui::fixture::FixtureMeasure;
+        let mut snapshot = bar();
+        let outside: Vec<u32> = elems(&snapshot, 0.0).iter().map(|m| m.elem).collect();
+        let at = |elem| Some(FocusKey { entry: EntryId(1), elem });
+        assert_eq!(snapshot.focus(at(widgets::TAB_KEY_ROOM)), TopFocus::Away);
+        assert!(snapshot.set_room(people(3), measure), "entering a room is a change");
+        assert!(!snapshot.set_room(people(3), measure), "the same count again is none");
+        let inside = elems(&snapshot, 0.0);
+        let mut expected = vec![widgets::TAB_KEY_CHIP, widgets::TAB_KEY_ROOM];
+        expected.extend(&outside[1..]);
+        assert_eq!(inside.iter().map(|m| m.elem).collect::<Vec<_>>(), expected);
+        assert_eq!(inside[1].drawn, room_button::room_frame(widgets::chip_cap(0.0, 0.0)));
+        assert_eq!(snapshot.focus(at(widgets::TAB_KEY_ROOM)), TopFocus::Room);
+        let unfurled = elems(&snapshot, 1.0);
+        let chip = widgets::chip_cap(1.0, snapshot.name_w);
+        assert_eq!(unfurled[1].drawn, room_button::room_frame(chip), "the button rides right of the unfurled chip");
+        assert!(unfurled[1].drawn.x > inside[1].drawn.x);
+        assert!(snapshot.set_room(people(4), measure), "someone came in");
+        assert!(snapshot.set_room(None, measure), "leaving is a change");
+        assert_eq!(elems(&snapshot, 0.0).iter().map(|m| m.elem).collect::<Vec<_>>(), outside);
+        assert!(snapshot.room_read().is_none());
+    }
+
+    #[test]
+    fn a_room_reads_its_count_and_the_menu_rows_words() {
+        let measure = &plx_ui::fixture::FixtureMeasure;
+        let mut snapshot = bar();
+        snapshot.set_room(people(12), measure);
+        let room = snapshot.room_read().expect("in a room");
+        assert_eq!(room.count, 12);
+        assert_eq!(room.count_text.to_str().unwrap(), "12");
+        assert_eq!(room.count_w, measure.width(c"12", room_button::COUNT_SIZE, true));
+        let words = plx_os::i18n::msg::watch_party_people(12);
+        assert_eq!(room.label.to_str().unwrap(), words);
+        assert_eq!(room.label_w, measure.width_str(&words, room_button::LABEL_SIZE, true));
+        assert_eq!(snapshot.read(0.0, 0.25).room_expand, 0.25);
+        assert_eq!(snapshot.read(0.0, 0.0).room.map(|room| room.count), Some(12));
+    }
+
+    #[test]
+    fn in_a_room_the_name_and_the_buttons_label_share_the_budget_the_bar_leaves() {
+        let _serial = plx_base::testlock::serial();
+        let measure = &plx_ui::fixture::FixtureMeasure;
+        let directory = directory(&[SecKind::Movie, SecKind::Show]);
+        let mut snapshot = bar();
+        snapshot.label = "A profile name long enough to overflow any budget the bar could leave it".into();
+        snapshot.tabs_generation = None;
+        snapshot.refresh(measure, directory.view(), true);
+        let track = widgets::tab_track_w(&snapshot.widths);
+        let outside = snapshot.name_w;
+        snapshot.set_room(people(3), measure);
+        let budget = widgets::chip_name_budget(track, true);
+        assert!(snapshot.name_w <= budget && snapshot.name_w < outside, "name {} against {budget}, {outside} outside", snapshot.name_w);
+        snapshot.set_room(None, measure);
+        assert_eq!(snapshot.name_w, outside, "leaving gives the name its room back");
+
+        snapshot.tabs_generation = None;
+        snapshot.refresh(&Wide, directory.view(), true);
+        snapshot.set_room(people(3), &Wide);
+        assert_eq!(widgets::chip_name_budget(widgets::tab_track_w(&snapshot.widths), true), 0.0);
+        let room = snapshot.room_read().unwrap();
+        assert_eq!(room.label_w, 0.0, "a label the bar has no room for is not shown");
+        assert!(snapshot.room.as_ref().unwrap().label_full_w > 0.0);
+    }
+
+    #[test]
+    fn a_button_standing_off_the_chip_is_a_stop_where_it_stands_and_its_label_stays_clear_of_the_tabs() {
+        let _serial = plx_base::testlock::serial();
+        let measure = &plx_ui::fixture::FixtureMeasure;
+        let directory = directory(&[SecKind::Movie, SecKind::Show]);
+        let standing = RoomRide { pos: 1.0, reach: Some(1.0) };
+        for (name, opens) in [("Sam", true), ("A profile name long enough to overflow any budget the bar could leave it", false)] {
+            let mut snapshot = bar();
+            snapshot.label = name.into();
+            snapshot.tabs_generation = None;
+            snapshot.refresh(measure, directory.view(), true);
+            snapshot.set_room(people(3), measure);
+            let priced = snapshot.read(0.0, 1.0).room.unwrap().label_w;
+            assert!(priced > 0.0, "{name}: premise: beside the folded chip the bar has room for the label");
+            let read = snapshot.read_riding(0.0, 1.0, standing);
+            assert_eq!(read.room_ride, 1.0);
+            let label_w = read.room.unwrap().label_w;
+            assert_eq!(label_w, if opens { priced } else { 0.0 }, "{name}: the label beside the name the button stands past");
+            let cap = room_button::room_cap(widgets::chip_cap(read.room_ride, snapshot.name_w), read.room_expand, label_w);
+            let tabs = (plx_ui::consts::SCR_W - widgets::tab_track_w(&snapshot.widths)) * 0.5 - plx_ui::theme::space::SM;
+            assert!(cap.x + cap.w <= tabs + 1e-3, "{name}: the button ends at {} against the tabs at {tabs}", cap.x + cap.w);
+            assert_eq!(elems(&snapshot, read.room_ride)[1].drawn, room_button::room_frame(widgets::chip_cap(1.0, snapshot.name_w)),
+                "{name}: the stop is where the button stands");
         }
     }
 }

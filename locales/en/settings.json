@@ -703,16 +703,48 @@
     "value": "Arimo (Arial style)",
     "description": "Subtitle font option (the Font row of the Subtitle style page and the player's Font picker): the Arimo typeface, shaped like Arial (the classic subtitle look)."
   },
+  "settings.subtitle_style.edge.none": {
+    "value": "None",
+    "description": "Subtitle edge option (the Edge row of the Subtitle style page, between its step arrows, and the player's Edge picker): no outline and no shadow around the letters. Agrees with the word for Edge where the language has gender. Short."
+  },
+  "settings.subtitle_style.edge.outline": {
+    "value": "Outline",
+    "description": "Subtitle edge option (the Edge row of the Subtitle style page, between its step arrows, and the player's Edge picker): a thin dark outline around the letters, the default. Short."
+  },
+  "settings.subtitle_style.edge.thick_outline": {
+    "value": "Thick outline",
+    "description": "Subtitle edge option (the Edge row of the Subtitle style page, between its step arrows, and the player's Edge picker): a thicker dark outline around the letters. Short."
+  },
+  "settings.subtitle_style.edge.drop_shadow": {
+    "value": "Drop shadow",
+    "description": "Subtitle edge option (the Edge row of the Subtitle style page, between its step arrows, and the player's Edge picker): a dark shadow falling down and to the right of the letters, with no outline. Short."
+  },
+  "settings.subtitle_style.edge.outline_shadow": {
+    "value": "Outline + shadow",
+    "description": "Subtitle edge option (the Edge row of the Subtitle style page, between its step arrows, and the player's Edge picker): the thin outline and the drop shadow together. Short."
+  },
+  "settings.subtitle_style.background.off": {
+    "value": "Off",
+    "description": "Subtitle background option (the Background row of the Subtitle style page, between its step arrows, and the player's Background picker): no box behind the subtitle, the default. Agrees with the word for Background where the language has gender. Short."
+  },
+  "settings.subtitle_style.background.translucent": {
+    "value": "Translucent",
+    "description": "Subtitle background option (the Background row of the Subtitle style page, between its step arrows, and the player's Background picker): a see-through black box behind the subtitle (the picture shows dimly through it). Agrees with the word for Background where the language has gender. Short."
+  },
+  "settings.subtitle_style.background.solid": {
+    "value": "Solid",
+    "description": "Subtitle background option (the Background row of the Subtitle style page, between its step arrows, and the player's Background picker): an opaque black box behind the subtitle. Agrees with the word for Background where the language has gender. Short."
+  },
   "settings.subtitle_style.title": {
     "value": "Subtitle style",
-    "description": "The Subtitle style page's title and the header of its list panel (drawn in capitals with a back mark): the one page where the position, size, font and color of text subtitles are set over sample pictures. Opened by the Style editor row in Settings and in the player's Subtitles > Style page."
+    "description": "The Subtitle style page's title and the header of its list panel (drawn in capitals with a back mark): the one page where the position, size, font, color, edge and background of text subtitles are set over sample pictures. Opened by the Style editor row in Settings and in the player's Subtitles > Style page."
   },
   "settings.subtitle_style.editor": {
     "value": "Style editor",
     "description": "The button that opens the Subtitle style page, where every caption setting is set over sample pictures (fine steps between the named sizes and positions, aspect-ratio previews): the last row of the player's Subtitles > Style page, and the one row of the Style group on Settings > Audio & subtitles. Short."
   },
   "settings.subtitle_style.copy": {
-    "value": "Position, size, font and color of text subtitles, set on one page over sample pictures of several aspect ratios. Picture and styled subtitles keep their own look, though a gray dims them too. Also under Style in the player's Subtitles menu.",
+    "value": "Position, size, font, color, edge and background of text subtitles, set on one page over sample pictures of several aspect ratios. Picture and styled subtitles keep their own look, though a gray dims them too. Also under Style in the player's Subtitles menu.",
     "description": "The sentence beside the Subtitle style row (Settings > Audio & Subtitles). 'Picture subtitles' are image-based ones (PGS, VobSub), 'styled' ones are scripts that set their own look (ASS/SSA). No jargon."
   },
   "settings.playback.subtitle_size.small": {
@@ -781,7 +813,7 @@
   },
   "settings.subtitle_style.sample": {
     "value": "This is how your subtitles will look.\nMove them to where they read best.",
-    "description": "The two-line sample subtitle drawn over the sample picture in the chosen position, size, font and color. Keep it two short lines (it is drawn at up to twice the normal subtitle size)."
+    "description": "The two-line sample subtitle drawn over the sample picture in the chosen position, size, font, color, edge and background. Keep it two short lines (it is drawn at up to twice the normal subtitle size)."
   },
   "settings.playback.hdr_overlay": {
     "value": "HDR overlay brightness",

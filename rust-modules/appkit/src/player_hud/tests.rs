@@ -2366,11 +2366,18 @@ mod caption_rise_pins {
 /// or uploaded for it: the walk records the sample's text as Inter's lines, the text it warms.
 #[test]
 fn a_recording_walk_asks_no_line_of_a_subtitle_face() {
-    use plx_plex::plex::session::{SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
+    use plx_plex::plex::session::{SubtitleBackground, SubtitleEdge, SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
     let before = plx_gfx::caption_run::asked();
+    let picks = super::SamplePicks {
+        size: SubtitleSize::Medium,
+        position: SubtitlePosition::LOW,
+        tone: SubtitleTone::White,
+        font: SubtitleFont::Arimo,
+        edge: SubtitleEdge::Outline,
+        background: SubtitleBackground::Off,
+    };
     let runs = plx_ui::draw_census::capture_runs(|| {
-        super::draw_caption_sample(plx_ui::Painter::recording(), "This is how subtitles look", SubtitleSize::Medium,
-            SubtitlePosition::LOW, SubtitleTone::White, SubtitleFont::Arimo, &plx_ui::fixture::FixtureMeasure)
+        super::draw_caption_sample(plx_ui::Painter::recording(), "This is how subtitles look", &picks, &plx_ui::fixture::FixtureMeasure)
     });
     assert_eq!(plx_gfx::caption_run::asked(), before, "no line is asked of the face");
     assert!(runs.iter().any(|r| r.text.contains("subtitles")), "the walk records the sample's text: {runs:?}");

@@ -798,10 +798,12 @@ fn hud_model(
     let playpos_ns = position_ns.unwrap_or(0);
     let duration_ns = plx_media::player::duration_ns(ps);
     let loading = plx_media::player::loading(ps);
-    let seeking = plx_media::player::state(ps) == plx_media::player::PlaybackState::Seeking
+    let state = plx_media::player::state(ps);
+    let seeking = state == plx_media::player::PlaybackState::Seeking
         || plx_media::player::seek_pending(ps).is_some();
     let scrub_ns = plx_media::player::TX.scrub_ns.load(Relaxed);
-    let advancing = plx_media::player::state(ps) == plx_media::player::PlaybackState::Playing;
+    let advancing = state == plx_media::player::PlaybackState::Playing;
+    let paused_state = state == plx_media::player::PlaybackState::Paused;
     let is_live = plx_media::route::is_live(ps);
     let (is_episode, is_movie) = if is_live { (false, false) } else {
         meta.now_playing().map_or((false, false), |n| (n.is_real_episode, n.is_movie))
@@ -812,7 +814,7 @@ fn hud_model(
             is_movie_or_episode: is_episode || is_movie,
             is_preview: plx_media::route::is_preview(ps),
             advancing,
-            viewer_paused,
+            paused: paused_state,
             seeking,
             loading,
             scrubbing: scrub_ns >= 0,
@@ -4232,8 +4234,11 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
             // Player/Detail frames was pure waste on the A53. Scoped, because the page can be the
             // one UNDER the account popover and its glass backdrop is refreshed off the
             // underlay's motion.
+            let pointer = !app.ptr.dpad_mode;
             let (_, moving) = plx_machine::motion::report::scoped_motion(|| {
-                app.runtime.bridge(&mut app.bridge).update_home_chrome(&mut app.pages, &mut app.glass, fr.dt);
+                let mut bridge = app.runtime.bridge(&mut app.bridge);
+                bridge.bar_pointer_mode(pointer);
+                bridge.update_home_chrome(&mut app.pages, &mut app.glass, fr.dt);
             });
             fr.underlay_moving |= moving;
         }
@@ -7602,6 +7607,83 @@ pub(in crate::app) mod lifecycle_regression_tests {
         clock::unpin_for_test();
     }
 
+    #[test]
+    fn a_room_that_starts_or_ends_owes_the_settled_bar_one_frame_and_the_same_room_none() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        let pump = |app: &mut App, now: u32| super::super::watch_party_ui::pump(app, now);
+        pump(&mut app, 1000);
+        let first = app.pages.present.damage_epoch();
+        pump(&mut app, 1000);
+        assert_eq!(app.pages.present.damage_epoch(), first, "outside a room: no damage");
+        app.runtime.watch_party.driver = crate::app::watch_party::WatchParty::in_room_for_test();
+        pump(&mut app, 1000);
+        assert_eq!(app.runtime.bridge(&mut app.bridge).bar_room(&app.pages).map(|room| room.count), Some(2), "premise: Home's bar shows the room of two");
+        let entered = app.pages.present.damage_epoch();
+        assert!(entered > first, "entering a room: one frame owed");
+        pump(&mut app, 1500);
+        assert_eq!(app.pages.present.damage_epoch(), entered, "the same room later: no damage");
+        app.runtime.watch_party.driver.leave(2000);
+        pump(&mut app, 2000);
+        assert_eq!(app.runtime.bridge(&mut app.bridge).bar_room(&app.pages), None, "premise: the room is left");
+        assert!(app.pages.present.damage_epoch() > entered, "leaving: one frame owed");
+    }
+
+    #[test]
+    fn a_room_that_drops_owes_the_settled_bar_one_frame() {
+        use crate::app::chrome::BarRoom;
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        let pump = |app: &mut App, now: u32| super::super::watch_party_ui::pump(app, now);
+        let shown = |app: &mut App| app.runtime.bridge(&mut app.bridge).bar_room(&app.pages);
+        app.runtime.watch_party.driver = crate::app::watch_party::WatchParty::in_room_for_test();
+        pump(&mut app, 1000);
+        assert_eq!(shown(&mut app), Some(BarRoom { count: 2, waiting: false }), "premise: Home's bar shows the room of two");
+        let connected = app.pages.present.damage_epoch();
+        app.runtime.watch_party.driver.drop_connection_for_test(1500);
+        pump(&mut app, 1500);
+        assert_eq!(shown(&mut app), Some(BarRoom { count: 2, waiting: true }), "the dropped room keeps its count and waits");
+        assert!(app.pages.present.damage_epoch() > connected, "the drop owes the settled bar a frame");
+    }
+
+    #[test]
+    fn a_room_change_under_an_open_menu_retakes_the_page_the_menu_froze() {
+        use crate::app::chrome::BarRoom;
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        super::super::bridge::open_account_menu(&mut app.pages);
+        for i in 40..80 { frame(&mut app, i * 16); }
+        assert_eq!(app.pages.input_scope(), plx_machine::present::Scope::Surface, "premise: the menu holds input");
+        let page = app.pages.present.page_damage_epoch();
+        app.runtime.watch_party.driver = crate::app::watch_party::WatchParty::in_room_for_test();
+        super::super::watch_party_ui::pump(&mut app, 1300);
+        assert_eq!(app.runtime.bridge(&mut app.bridge).bar_room(&app.pages), Some(BarRoom { count: 2, waiting: false }),
+            "premise: the bar under the menu shows the room");
+        assert!(app.pages.present.page_damage_epoch() > page, "the page under the menu is drawn again with its room");
+    }
+
+    #[test]
+    fn the_bar_hears_each_frame_whether_the_pointer_or_the_d_pad_moves_focus() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        for i in 0..40 { frame(&mut app, i * 16); }
+        for (i, dpad) in [false, true, false].into_iter().enumerate() {
+            app.ptr.dpad_mode = dpad;
+            let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+            fr.now = (40 + i as u32) * 16;
+            fr.dt = 0.016;
+            unsafe { update(&mut app, &mut fr); }
+            assert_eq!(app.runtime.bridge(&mut app.bridge).bar_pointer_mode_for_test(), !dpad, "D-pad mode {dpad}");
+        }
+    }
+
     /// **The dev fps counter and the bar's clock do not collide.** The counter's right digit ends
     /// where the clock does (the margin, 1824); with a clock on the bar it steps left of the clock by
     /// at least the bar's own 16 px rung, whatever the face's width, and with none it has not moved.
@@ -8300,6 +8382,94 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(model.sub_position, SubtitlePosition::HIGH, "subtitle_position()");
         assert_eq!(model.sub_tone, SubtitleTone::Charcoal, "subtitle_tone()");
         assert!((model.bitmap_by_key)(1).is_none(), "the lookup is the media function, over an empty store");
+    }
+
+    /// **Paused movies and episodes keep projecting a finish time and update once per minute**, on
+    /// both Feed (`PlaybackState::Playing` + `viewer_paused`) and URI (`PlaybackState::Paused` +
+    /// `viewer_paused`), while busy/scrubbing states still suppress it.
+    #[test]
+    fn hud_model_projects_end_time_while_paused_and_ticks_each_minute() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        let prev_end_time = plx_media::route::hud_end_time();
+        plx_media::route::restore_hud_end_time(true);
+        assert!(app.runtime.bridge(&mut app.bridge).metadata_run(
+            plx_data::stores::metadata::MetadataCmd::SetNowPlaying(Some(plx_data::metadata::NowPlaying {
+                is_episode: false,
+                is_real_episode: false,
+                is_movie: true,
+                title: "Fixture Movie".into(),
+                ep_title: String::new(),
+                season: 0,
+                index: 0,
+                summary: String::new(),
+                year: 2026,
+                dur_ms: 45 * 60_000,
+                rating: String::new(),
+                thumb: String::new(),
+                detail_rk: "1".into(),
+            })),
+        ));
+        const BASE_S: i64 = 1_795_640_400; // 21:00:00 UTC
+        let wall_at = |s: i64| plx_ui::fmt::Wall::from_secs(s, 0);
+        let pos_ns = 10 * 60 * 1_000_000_000i64;
+        let dur_ns = 45 * 60 * 1_000_000_000i64; // 35m remaining
+
+        // Feed paused after first frame: state is Playing, viewer_paused is true.
+        let feed_attempt = plx_media::route::RouteStartAttempt::fixture();
+        app.player.session.begin_attempt_view(feed_attempt, plx_media::player::attempt_view::Backend::Feed);
+        assert!(app.player.session.ingest_attempt_facts(
+            feed_attempt,
+            plx_media::player::attempt_view::Backend::Feed,
+            plx_media::player::attempt_view::AttemptFacts {
+                position_ns: Some(pos_ns),
+                duration_ns: Some(dur_ns),
+                ..Default::default()
+            },
+        ));
+        plx_media::player::swap_state_for_test(&mut app.player.session, plx_media::player::PlaybackState::Playing);
+        let feed_m0 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S)), plx_appkit::player_hud::RoomAllows::ALL);
+        let feed_m30 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S + 30)), plx_appkit::player_hud::RoomAllows::ALL);
+        let feed_m60 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S + 60)), plx_appkit::player_hud::RoomAllows::ALL);
+
+        // URI paused: state is Paused, viewer_paused is true.
+        let uri_attempt = plx_media::route::RouteStartAttempt::fixture();
+        app.player.session.begin_attempt_view(uri_attempt, plx_media::player::attempt_view::Backend::Uri);
+        assert!(app.player.session.ingest_attempt_facts(
+            uri_attempt,
+            plx_media::player::attempt_view::Backend::Uri,
+            plx_media::player::attempt_view::AttemptFacts {
+                status: Some(plx_media::player::PlaybackState::Paused),
+                position_ns: Some(pos_ns),
+                duration_ns: Some(dur_ns),
+                ..Default::default()
+            },
+        ));
+        let uri_m0 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S)), plx_appkit::player_hud::RoomAllows::ALL);
+        let uri_m60 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S + 60)), plx_appkit::player_hud::RoomAllows::ALL);
+
+        // Buffering still suppresses the estimate even if paused.
+        assert!(app.player.session.ingest_attempt_facts(
+            uri_attempt,
+            plx_media::player::attempt_view::Backend::Uri,
+            plx_media::player::attempt_view::AttemptFacts {
+                status: Some(plx_media::player::PlaybackState::Buffering),
+                position_ns: Some(pos_ns),
+                duration_ns: Some(dur_ns),
+                ..Default::default()
+            },
+        ));
+        let buffering = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S)), plx_appkit::player_hud::RoomAllows::ALL);
+
+        plx_media::route::restore_hud_end_time(prev_end_time);
+
+        assert!(feed_m0.paused);
+        assert_eq!(feed_m0.end_time, feed_m30.end_time, "steady within the minute on Feed pause");
+        assert!(feed_m0.end_time.is_some(), "Feed pause shows a finish time");
+        assert_ne!(feed_m0.end_time, feed_m60.end_time, "Feed pause ticks after one minute");
+        assert_eq!(uri_m0.end_time, feed_m0.end_time, "URI pause matches Feed pause");
+        assert_eq!(uri_m60.end_time, feed_m60.end_time, "URI pause ticks after one minute");
+        assert_eq!(buffering.end_time, None, "buffering still suppresses end time");
     }
 
     /// **An app-side write to the player's ring is paired with an engine re-seat.** `nav.focus` is

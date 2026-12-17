@@ -127,3 +127,88 @@ fn a_short_list_is_one_request_that_keeps_every_card() {
     assert_eq!(server.requests, 1);
     assert_eq!(cards(&build), HOLD_ROWS * CARDS);
 }
+
+fn hub_json(id: &str, key: &str, title: &str, library: &str, rk: u32) -> serde_json::Value {
+    serde_json::json!({
+        "hubIdentifier": id,
+        "title": title,
+        "type": "movie",
+        "key": key,
+        "more": false,
+        "size": 1,
+        "totalSize": 1,
+        "Metadata": [{
+            "ratingKey": rk.to_string(),
+            "type": "movie",
+            "title": format!("Item {rk}"),
+            "thumb": "/poster",
+            "librarySectionTitle": library,
+        }]
+    })
+}
+
+/// Regression: duplicate `(hub_identifier, key)` hubs in an unpaged response (`len > HUB_WINDOW`)
+/// must be deduplicated without inflating `counts` (preserving the unique per-type title), while
+/// distinct keys sharing the same `hub_identifier` must both be kept with per-library titles.
+#[test]
+fn duplicate_hubs_in_unpaged_response_are_deduplicated_without_inflating_counts() {
+    let mut hubs = Vec::new();
+    // Duplicate (hub_identifier, key) pair, separated across a HUB_WINDOW chunk boundary.
+    hubs.push(hub_json("home.movies.recent", "/hubs/sections/1/recentlyAdded", "Recently Added Movies", "Films", 1));
+    // Two distinct keys sharing one hub_identifier: both must stay and disambiguate by library.
+    hubs.push(hub_json("home.television.recent", "/hubs/sections/2/recentlyAdded", "Recently Added TV", "Anime", 2));
+    hubs.push(hub_json("home.television.recent", "/hubs/sections/3/recentlyAdded", "Recently Added TV", "Series", 3));
+    for i in 0..HUB_WINDOW {
+        hubs.push(hub_json(&format!("movie.pad.{i}"), &format!("/hubs/sections/1/pad/{i}"), &format!("Pad {i}"), "Films", 100 + i as u32));
+    }
+    // Repeat the exact same (hub_identifier, key) as hubs[0] in a later chunk.
+    hubs.push(hub_json("home.movies.recent", "/hubs/sections/1/recentlyAdded", "Recently Added Movies", "Films", 1));
+    assert!(hubs.len() > HUB_WINDOW, "premise: triggers unpaged whole-list path");
+
+    let page = serde_json::json!({ "Hub": hubs, "totalSize": hubs.len(), "offset": 0 });
+    let build = project_hubs(sid(), &[], |_| serde_json::from_value(page.clone()).ok()).unwrap();
+
+    let movies_recent: Vec<&Shelf> = build.shelves.iter().filter(|s| s.hub_id == "home.movies.recent").collect();
+    assert_eq!(movies_recent.len(), 1, "duplicate (hub_identifier, key) must appear once");
+    assert_eq!(
+        movies_recent[0].title, "Recently Added Movies",
+        "deduplicated hub must not inflate counts into the per-library title"
+    );
+
+    let tv_recent: Vec<&Shelf> = build.shelves.iter().filter(|s| s.hub_id == "home.television.recent").collect();
+    assert_eq!(tv_recent.len(), 2, "distinct keys under the same hub_identifier must both be kept");
+    assert_eq!(tv_recent[0].title, "Recently Added in Anime");
+    assert_eq!(tv_recent[1].title, "Recently Added in Series");
+}
+
+/// Regression: when a paged response repeats a `(hub_identifier, key)` so `read_hub_list` falls
+/// back to the unpaged `read(None)` request, `Projection::take` must still deduplicate it and
+/// preserve `counts`.
+#[test]
+fn duplicate_hubs_in_read_none_fallback_are_deduplicated_without_inflating_counts() {
+    let hubs = vec![
+        hub_json("home.movies.recent", "/hubs/sections/1/recentlyAdded", "Recently Added Movies", "Films", 1),
+        hub_json("home.movies.recent", "/hubs/sections/1/recentlyAdded", "Recently Added Movies", "Films", 1),
+        hub_json("home.television.recent", "/hubs/sections/2/recentlyAdded", "Recently Added TV", "Anime", 2),
+        hub_json("home.television.recent", "/hubs/sections/3/recentlyAdded", "Recently Added TV", "Series", 3),
+    ];
+    let page = serde_json::json!({ "Hub": hubs, "totalSize": hubs.len(), "offset": 0 });
+    let mut saw_none = false;
+    let build = project_hubs(sid(), &[], |req| {
+        if req.is_none() { saw_none = true; }
+        serde_json::from_value(page.clone()).ok()
+    }).unwrap();
+
+    assert!(saw_none, "premise: duplicate in paged window triggered read(None) fallback");
+    let movies_recent: Vec<&Shelf> = build.shelves.iter().filter(|s| s.hub_id == "home.movies.recent").collect();
+    assert_eq!(movies_recent.len(), 1, "duplicate (hub_identifier, key) in read(None) fallback must appear once");
+    assert_eq!(
+        movies_recent[0].title, "Recently Added Movies",
+        "deduplicated hub in read(None) fallback must not inflate counts"
+    );
+
+    let tv_recent: Vec<&Shelf> = build.shelves.iter().filter(|s| s.hub_id == "home.television.recent").collect();
+    assert_eq!(tv_recent.len(), 2, "distinct keys under the same hub_identifier must both be kept");
+    assert_eq!(tv_recent[0].title, "Recently Added in Anime");
+    assert_eq!(tv_recent[1].title, "Recently Added in Series");
+}

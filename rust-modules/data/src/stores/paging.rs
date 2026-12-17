@@ -888,8 +888,24 @@ pub fn read_hub_list<S>(
     }
     let mc = read(None)?;
     let mut state = fresh();
-    for run in mc.hub.chunks(HUB_WINDOW) { take(&mut state, run); }
+    take_unique_hubs(&mut state, mc.hub, &mut take);
     Some(state)
+}
+
+fn take_unique_hubs<S>(
+    state: &mut S,
+    hubs: Vec<plx_plex::plex::Hub>,
+    take: &mut impl FnMut(&mut S, &[plx_plex::plex::Hub]),
+) {
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let unique: Vec<_> = hubs
+        .into_iter()
+        .filter(|hub| {
+            (hub.hub_identifier.is_empty() && hub.key.is_empty())
+                || seen.insert((hub.hub_identifier.clone(), hub.key.clone()))
+        })
+        .collect();
+    for run in unique.chunks(HUB_WINDOW) { take(state, run); }
 }
 
 fn read_hub_windows<S>(
@@ -905,7 +921,7 @@ fn read_hub_windows<S>(
         let Some(mc) = read(Some(PageReq { start, size: HUB_WINDOW })) else { return HubListRead::Failed };
         if start == 0 && mc.hub.len() > HUB_WINDOW {
             // the server ignored the window and sent the whole list
-            for run in mc.hub.chunks(HUB_WINDOW) { take(&mut state, run); }
+            take_unique_hubs(&mut state, mc.hub, take);
             return HubListRead::Done(state);
         }
         if start > 0 && mc.offset != start as i64 { return HubListRead::Moved; }
@@ -918,7 +934,11 @@ fn read_hub_windows<S>(
             return if total.is_some_and(|total| seen.len() < total) { HubListRead::Moved } else { HubListRead::Done(state) };
         }
         for hub in &mc.hub {
-            if !seen.insert((hub.hub_identifier.clone(), hub.key.clone())) { return HubListRead::Moved; }
+            if (!hub.hub_identifier.is_empty() || !hub.key.is_empty())
+                && !seen.insert((hub.hub_identifier.clone(), hub.key.clone()))
+            {
+                return HubListRead::Moved;
+            }
         }
         take(&mut state, &mc.hub);
         start += mc.hub.len();

@@ -7,11 +7,13 @@ use crate::register_ladder::{self, Outcome, Step};
 use crate::session_io;
 use crate::uri_lifecycle::{Event as LifeEvent, Fx as LifeFx, Lifecycle, Phase};
 use crate::acb_envelope::Ls2VideoInfo;
-use crate::uri_protocol::{AbrBps, AcbSource, Ev, Message, Method, UriCall};
+use crate::uri_protocol::{AbrBps, AcbSource, Ev, Message, Method, SourceAudioTrack, UriCall};
 use plx_base::task::MainThread;
+use plx_os::devcaps::audio_codec_id;
 use plx_os::tv::plane::{Refusal, Shown};
 use plx_os::tv::sink::{DisplaySink, VP_ACB, VP_EXPORTED};
 use plx_os::tv::uri::{Shape, UriMedia};
+use plx_playback_contract::tracks::lang_matches;
 use plx_playback_contract::uri::DisplayEvidence;
 use plx_playback_contract::{AttemptId, BackendEvent, BackendKind, Capabilities, CommandId,
     ContentTime, DispatchResult, DriverEvent, DriverSet, EvidenceSource, ExitDisposition,
@@ -135,9 +137,9 @@ pub const EXPORTED_STRATA: &[u32] = &[
     // a placed, correctly letterboxed picture with sound; (c) the drive probe on that build printed
     // pause=froze (pause_basis=paused_event_and_resume), seek=hit and audio_at_load=0, and the
     // product run's pause, seek and sound answered, so amendment (1) is not used. The earlier
-    // four-audio-track run's audio-track switch failed; such a file now starts in Standard (#1314,
-    // amendment (2); the application's `exported_uri_leaves_multi_audio_originals_on_standard` pins
-    // the route).
+    // four-audio-track run's audio-track switch failed; #1665 now matches multi-audio tracks by
+    // `sourceInfo` in URI mode (failing closed to Standard when `sourceInfo` is absent, unmatched,
+    // or ambiguous).
     5,
     // Firmware major 6 (the 6.5.3 image): `docs/uri-mode.md` Results row "webOS 6.5.3 (firmware major
     // 6)", #1064. Bracketed, no tester run. (a) the 6.5.3 image (HE_DTV_W21O_AFABATAA, libplayerAPIs
@@ -217,15 +219,36 @@ pub struct Config {
 }
 
 pub use plx_playback_contract::uri::{NativeTrackIndex, UriSource};
-use plx_playback_contract::uri::{native_index, UriNotReady};
+use plx_playback_contract::uri::{native_index, NativeTrackCheck, UriNotReady};
 
 struct StagedSource { attempt: AttemptId, key: SourceKey, source: UriSource, deadline_ms: u64 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlKind {
+    Transport,
+    Seek,
+    Track(TrackSelection),
+    SubtitleOff,
+}
+
+impl ControlKind {
+    fn is_track_kind(self, kind: TrackKind) -> bool {
+        match (self, kind) {
+            (Self::Track(selection), target) => selection.kind == target,
+            (Self::SubtitleOff, TrackKind::Subtitle) => true,
+            (Self::SubtitleOff, TrackKind::Audio) | (Self::Transport | Self::Seek, _) => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-enum ControlKind { Transport, Track(TrackSelection), Seek }
-#[derive(Clone, Copy)]
-struct PendingControl { command: CommandId, operation: Operation, kind: ControlKind,
-    deadline_ms: u64 }
+struct PendingControl {
+    command: CommandId,
+    operation: Operation,
+    kind: ControlKind,
+    native_index: Option<i64>,
+    deadline_ms: u64,
+}
 
 /// The adaptive-streaming rates the production `load` carries: none. The one place they are named,
 /// so the `adaptive` member of a derived envelope is judged against the Load that was sent.
@@ -241,6 +264,8 @@ pub struct UriBackend {
     last_started: Option<AttemptId>,
     url: Option<String>,
     tracks: Vec<NativeTrackIndex>,
+    checks: Vec<(TrackSelection, NativeTrackCheck)>,
+    native_audio_tracks: Option<Vec<SourceAudioTrack>>,
     /// The audio track the service last reported selected (`audioInfo.track`, or a
     /// `trackSelected`): a selection of exactly that track changes nothing, so the service never
     /// confirms it and none is sent.
@@ -252,6 +277,8 @@ pub struct UriBackend {
     window_coded: Option<(u32, u32)>,
     start_deadline_ms: Option<u64>,
     loaded: bool,
+    ready_held: bool,
+    subtitle_off_at_load: bool,
     play_sent: bool,
     played_once: bool,
     subscribed: bool,
@@ -288,12 +315,14 @@ pub struct UriBackend {
 impl UriBackend {
     pub fn new(config: Config) -> Self {
         assert!(!config.capabilities.packet_feed, "URI transport cannot accept packet feeds");
-        assert!(!config.capabilities.audio_off && !config.capabilities.subtitle_off,
-            "URI transport has no confirmed track-disable operation");
+        assert!(!config.capabilities.audio_off,
+            "URI transport has no confirmed audio-disable operation");
         Self { config, lifecycle: Lifecycle::new(), staged: None, active: None,
-            last_started: None, url: None, tracks: Vec::new(), audio_current: None,
+            last_started: None, url: None, tracks: Vec::new(), checks: Vec::new(),
+            native_audio_tracks: None, audio_current: None,
             window: false, window_id: None, window_coded: None,
-            start_deadline_ms: None, loaded: false, play_sent: false, played_once: false,
+            start_deadline_ms: None, loaded: false, ready_held: false,
+            subtitle_off_at_load: false, play_sent: false, played_once: false,
             subscribed: false,
             dispatching: None, controls: BTreeMap::new(),
             pending: VecDeque::new(), close_reported: false, quarantine_reported: false,
@@ -418,13 +447,18 @@ impl UriBackend {
         };
         self.last_started = Some(attempt);
         self.active = Some(attempt);
+        let checks = staged.source.checks().to_vec();
         let (url, tracks) = staged.source.into_parts();
         self.url = Some(url);
         self.tracks = tracks;
+        self.checks = checks;
+        self.native_audio_tracks = None;
         self.audio_current = None;
         self.window_id = window_id;
         self.start_deadline_ms = Some(self.config.clock.now_ms().saturating_add(self.config.startup_timeout_ms));
         self.loaded = false;
+        self.ready_held = false;
+        self.subtitle_off_at_load = requirements.subtitle_track == TrackChoice::Off;
         self.play_sent = false;
         self.played_once = false;
         self.subscribed = false;
@@ -456,6 +490,7 @@ impl UriBackend {
         self.acb_source = None;
         self.url = None;
         self.start_deadline_ms = None;
+        self.ready_held = false;
         self.dispatching = None;
         self.controls.clear();
         if self.active.is_none() || matches!(self.lifecycle.phase(), Phase::Closing | Phase::Quarantined) {
@@ -582,7 +617,8 @@ impl UriBackend {
                         (Method::Pause, ControlKind::Transport) if pending.operation == Operation::Pause)
                     || matches!((method, pending.kind),
                         (Method::Seek, ControlKind::Seek)
-                            | (Method::SelectTrack, ControlKind::Track(_)));
+                            | (Method::SelectTrack, ControlKind::Track(_))
+                            | (Method::SetSubtitleEnable, ControlKind::SubtitleOff));
                 if matches_method && denied {
                     self.controls.remove(&request);
                     self.retire_control(request);
@@ -604,6 +640,24 @@ impl UriBackend {
                     }
                     self.mirror_transport(pending.operation, mt);
                 }
+                if method == Method::SetSubtitleEnable
+                    && pending.kind == ControlKind::SubtitleOff
+                    && message.accepted() == Some(true) {
+                    self.controls.remove(&request);
+                    self.retire_control(request);
+                    self.observe(Observation::TrackOff(Observed {
+                        value: TrackKind::Subtitle,
+                        from: EvidenceSource::BackendReport,
+                    }));
+                    if let Some(attempt) = self.active {
+                        self.pending.push_back(DriverEvent::TrackSettled {
+                            attempt,
+                            command: pending.command,
+                            kind: TrackKind::Subtitle,
+                            choice: TrackChoice::Off,
+                        });
+                    }
+                }
             }
         }
         if let Some((request, acknowledged)) = message.landed_seek {
@@ -616,7 +670,7 @@ impl UriBackend {
                 if let Some(kind) = kind {
                     let matches: Vec<_> = self.controls.iter().filter_map(|(request, pending)| {
                         let ControlKind::Track(selected) = pending.kind else { return None };
-                        (selected.kind == kind && native_index(&self.tracks, selected) == Some(index))
+                        (selected.kind == kind && pending.native_index == Some(index))
                             .then_some(*request)
                     }).collect();
                     if let [request] = matches.as_slice() {
@@ -676,7 +730,7 @@ impl UriBackend {
         let denied = !ok || message.accepted() == Some(false);
         let refused_control = self.control_message(method, denied, &message, mt);
         if denied {
-            if matches!(method, Method::Play | Method::Pause | Method::Seek | Method::SelectTrack) {
+            if matches!(method, Method::Play | Method::Pause | Method::Seek | Method::SelectTrack | Method::SetSubtitleEnable) {
                 if refused_control && method == Method::Play { self.play_sent = false; }
                 return;
             }
@@ -689,7 +743,11 @@ impl UriBackend {
             return;
         }
         if method == Method::Register {
-            self.feed(LifeEvent::Call(UriCall::Load { window_id: self.window_id.clone(), bps: LOAD_BPS }), mt, now_ms);
+            self.feed(LifeEvent::Call(UriCall::Load {
+                window_id: self.window_id.clone(),
+                bps: LOAD_BPS,
+                subtitle_show: self.subtitle_off_at_load.then_some(false),
+            }), mt, now_ms);
             return;
         }
         if method == Method::Load {
@@ -711,21 +769,37 @@ impl UriBackend {
         } else if let Some(("audio", track)) = message.selected_track {
             self.audio_current = Some(track);
         }
+        if let Some(tracks) = message.source_audio_tracks.as_ref() {
+            self.native_audio_tracks = Some(tracks.clone());
+            if self.ready_held {
+                self.ready_held = false;
+                self.start_deadline_ms = None;
+                self.observe(Observation::Playback(Observed {
+                    value: Playback::ReadyAwaitPlay,
+                    from: EvidenceSource::BackendReport,
+                }));
+            }
+        }
         let mut ended = false;
         for event in &message.normalized {
             let playback = match event {
                 Ev::LoadCompleted => {
                     self.loaded = true;
-                    self.start_deadline_ms = None;
                     if self.config.binding == Binding::Acb {
                         if let Some(media_id) = self.lifecycle.media_id().cloned() {
                             self.acb_step(AcbEvent::Loaded { media_id }, mt, now_ms);
                         }
                     }
-                    Some(Playback::ReadyAwaitPlay)
+                    if self.needs_source_info() && self.native_audio_tracks.is_none() {
+                        self.ready_held = true;
+                        None
+                    } else {
+                        self.start_deadline_ms = None;
+                        Some(Playback::ReadyAwaitPlay)
+                    }
                 }
                 Ev::Playing => {
-                    if !self.play_sent || self.controls.values().any(|pending| matches!(pending.kind, ControlKind::Track(_))) {
+                    if !self.play_sent || self.controls.values().any(|pending| matches!(pending.kind, ControlKind::Track(_) | ControlKind::SubtitleOff)) {
                         self.observe(Observation::Failed(Failure::Backend));
                         ended = true;
                         None
@@ -924,7 +998,8 @@ impl UriBackend {
                             (UriCall::Play { .. }, ControlKind::Transport)
                                 | (UriCall::Pause { .. }, ControlKind::Transport)
                                 | (UriCall::Seek { .. }, ControlKind::Seek)
-                                | (UriCall::SelectTrack { .. }, ControlKind::Track(_)));
+                                | (UriCall::SelectTrack { .. }, ControlKind::Track(_))
+                                | (UriCall::SetSubtitleEnable { enable: false, .. }, ControlKind::SubtitleOff));
                         if matches { self.controls.insert(*request, pending); }
                     }
                     // The select the service is about to be asked for: the one place the native index
@@ -934,6 +1009,10 @@ impl UriBackend {
                         kind: ControlKind::Track(track), .. })) = (call, self.dispatching) {
                         plx_base::eventlog::log(&format!(
                             "uri: selectTrack sent kind=audio index={index} stream={}", track.id));
+                    }
+                    if let (UriCall::SetSubtitleEnable { enable: false, .. }, Some(PendingControl {
+                        kind: ControlKind::SubtitleOff, .. })) = (call, self.dispatching) {
+                        plx_base::eventlog::log("uri: setSubtitleEnable sent enable=false");
                     }
                 }
                 if let Some(answer) = session_io::transport_answer(
@@ -959,10 +1038,14 @@ impl UriBackend {
                         self.url = None;
                         self.acb_source = None;
                         self.tracks.clear();
+                        self.checks.clear();
+                        self.native_audio_tracks = None;
                         self.audio_current = None;
                         self.dispatching = None;
                         self.controls.clear();
                         self.loaded = false;
+                        self.ready_held = false;
+                        self.subtitle_off_at_load = false;
                         self.play_sent = false;
                         self.played_once = false;
                         self.subscribed = false;
@@ -1002,7 +1085,147 @@ impl UriBackend {
     }
 }
 
+fn names_language(code: &str) -> bool {
+    let trimmed = code.trim();
+    !trimmed.is_empty()
+        && !["und", "mul", "mis", "zxx"]
+            .iter()
+            .any(|none| trimmed.eq_ignore_ascii_case(none))
+}
+
+fn canonical_audio_codec(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "mp4a"
+        || lower.starts_with("mp4a.")
+        || matches!(lower.as_str(), "mp4a-latm" | "he-aac" | "heaac" | "aac-lc")
+    {
+        return "aac".to_owned();
+    }
+    if matches!(lower.as_str(), "dca" | "dts-hd" | "dtshd" | "dts-ma" | "dts:x") {
+        return "dts".to_owned();
+    }
+    if matches!(lower.as_str(), "true-hd" | "mlp") {
+        return "truehd".to_owned();
+    }
+    if matches!(lower.as_str(), "ec-3" | "e-ac3" | "e-ac-3") {
+        return "eac3".to_owned();
+    }
+    if lower == "ac-3" {
+        return "ac3".to_owned();
+    }
+    let mapped = audio_codec_id(&lower);
+    mapped.chars().filter(|c| !matches!(c, '.' | '-')).collect()
+}
+
+fn choose_audio_index(
+    stream_id: u64,
+    ordinal: i64,
+    language: &str,
+    codec: &str,
+    channels: i64,
+    native: &[SourceAudioTrack],
+) -> Result<i64, String> {
+    let mut candidates: Vec<usize> = (0..native.len()).collect();
+    if names_language(language) {
+        candidates.retain(|&i| {
+            native[i]
+                .language
+                .as_deref()
+                .filter(|l| names_language(l))
+                .map_or(true, |l| lang_matches(language, l))
+        });
+        if !candidates.iter().any(|&i| {
+            native[i]
+                .language
+                .as_deref()
+                .is_some_and(|l| names_language(l) && lang_matches(language, l))
+        }) {
+            return Err(format!(
+                "no sourceInfo audio track matches language {language:?}"
+            ));
+        }
+    }
+    if !codec.trim().is_empty() && candidates.iter().any(|&i| native[i].codec.is_some()) {
+        let want = canonical_audio_codec(codec);
+        candidates.retain(|&i| {
+            native[i]
+                .codec
+                .as_deref()
+                .map_or(true, |nc| canonical_audio_codec(nc) == want)
+        });
+        if candidates.is_empty() {
+            return Err(format!("no sourceInfo audio track matches codec {codec:?}"));
+        }
+    }
+    if candidates.len() > 1
+        && channels > 0
+        && candidates.iter().any(|&i| native[i].channels.is_some())
+    {
+        candidates.retain(|&i| native[i].channels.map_or(true, |ch| ch == channels));
+        if candidates.is_empty() {
+            return Err(format!(
+                "no sourceInfo audio track matches channels={channels}"
+            ));
+        }
+    }
+    match candidates.as_slice() {
+        &[only] => {
+            if names_language(language)
+                && !native[only]
+                    .language
+                    .as_deref()
+                    .is_some_and(|l| names_language(l) && lang_matches(language, l))
+            {
+                return Err(format!(
+                    "no sourceInfo audio track matches language {language:?}"
+                ));
+            }
+            let matched = i64::try_from(only).map_err(|_| "native audio index overflow".to_owned())?;
+            if matched != ordinal {
+                plx_base::eventlog::log(&format!(
+                    "uri: audio stream {stream_id} matched native index {matched} (ordinal={ordinal})"
+                ));
+            }
+            Ok(matched)
+        }
+        [] => Err("no matching audio track in sourceInfo".to_owned()),
+        _ => Err("ambiguous audio track match in sourceInfo".to_owned()),
+    }
+}
+
 impl UriBackend {
+    fn needs_source_info(&self) -> bool {
+        self.checks.iter().any(|(_, check)| {
+            matches!(check, NativeTrackCheck::Language(_) | NativeTrackCheck::Audio { .. })
+        })
+    }
+
+    fn resolve_audio_native_index(&self, track: TrackSelection, ordinal: i64) -> Result<i64, String> {
+        let check = self.checks.iter().find(|(sel, _)| *sel == track).map(|(_, check)| check);
+        match check {
+            None => Ok(ordinal),
+            Some(NativeTrackCheck::Sole) => {
+                if ordinal == 0 {
+                    Ok(0)
+                } else {
+                    Err(format!("a sole stream cannot sit at ordinal {ordinal}"))
+                }
+            }
+            Some(NativeTrackCheck::Language(language)) => {
+                let Some(native) = self.native_audio_tracks.as_deref().filter(|l| !l.is_empty()) else {
+                    return Err("no sourceInfo audioTrackInfo received".to_owned());
+                };
+                choose_audio_index(track.id, ordinal, language, "", 0, native)
+            }
+            Some(NativeTrackCheck::Audio { language, codec, channels }) => {
+                let Some(native) = self.native_audio_tracks.as_deref().filter(|l| !l.is_empty()) else {
+                    return Err("no sourceInfo audioTrackInfo received".to_owned());
+                };
+                choose_audio_index(track.id, ordinal, language, codec, *channels, native)
+            }
+        }
+    }
+
     fn dispatch(&mut self, mt: &MainThread, attempt: AttemptId,
         command: CommandId, operation: Operation) -> DispatchResult {
         if let Operation::Start { source, requirements } = operation {
@@ -1021,56 +1244,95 @@ impl UriBackend {
             return DispatchResult::Refused(Failure::Busy);
         }
         let Some(media_id) = self.lifecycle.media_id().cloned() else { return DispatchResult::Refused(Failure::Busy); };
-        let (call, control) = match operation {
+        let (call, control, native_index) = match operation {
             Operation::Play if self.config.capabilities.pause => {
-                if self.controls.values().any(|pending| matches!(pending.kind, ControlKind::Track(_))) {
+                if self.controls.values().any(|pending| matches!(pending.kind, ControlKind::Track(_) | ControlKind::SubtitleOff)) {
                     return DispatchResult::Refused(Failure::Busy);
                 }
                 self.play_sent = true;
-                (UriCall::Play { media_id }, Some(ControlKind::Transport))
+                (UriCall::Play { media_id }, Some(ControlKind::Transport), None)
             }
             Operation::Pause if self.config.capabilities.pause =>
-                (UriCall::Pause { media_id }, Some(ControlKind::Transport)),
+                (UriCall::Pause { media_id }, Some(ControlKind::Transport), None),
             Operation::Seek(time) if self.config.capabilities.seek => {
                 let Ok(position) = i64::try_from(time.as_millis()) else { return DispatchResult::Refused(Failure::Unsupported); };
-                (UriCall::Seek { media_id, position }, Some(ControlKind::Seek))
+                (UriCall::Seek { media_id, position }, Some(ControlKind::Seek), None)
             }
             Operation::SelectTrack { kind, choice } => {
-                let enabled = match kind {
-                    TrackKind::Audio => self.config.capabilities.audio_track,
-                    TrackKind::Subtitle => self.config.capabilities.subtitle_track,
-                };
-                if !enabled { return DispatchResult::Refused(Failure::Unsupported); }
-                let TrackChoice::Selected(id) = choice else {
+                if !self.config.capabilities.supports_track(kind, choice) {
                     return DispatchResult::Refused(Failure::Unsupported);
-                };
-                let track = TrackSelection { kind, id };
-                if self.controls.values().any(|pending| matches!(pending.kind,
-                    ControlKind::Track(previous) if previous.kind == kind)) {
-                    return DispatchResult::Refused(Failure::Busy);
                 }
-                let Some(index) = native_index(&self.tracks, track) else {
-                    return DispatchResult::Refused(Failure::Unsupported);
-                };
-                if kind == TrackKind::Audio && self.audio_current == Some(index) {
-                    // The service reported this very track selected: it will confirm nothing (a
-                    // selection that changes nothing sends no `trackSelected`), and the startup
-                    // plan holds the first Play behind this command. It is settled here, with
-                    // the evidence that settles it, and no native call is made.
-                    plx_base::eventlog::log(&format!(
-                        "uri: audio index={index} is already selected (audioInfo); no selectTrack sent"));
-                    self.observe(Observation::TrackSelected(Observed {
-                        value: track, from: EvidenceSource::BackendReport }));
-                    self.pending.push_back(DriverEvent::TrackSettled { attempt, command, kind,
-                        choice: TrackChoice::Selected(id) });
-                    return DispatchResult::Queued;
+                match (kind, choice) {
+                    (TrackKind::Subtitle, TrackChoice::Off) => {
+                        if self.controls.values().any(|pending| pending.kind.is_track_kind(TrackKind::Subtitle)) {
+                            return DispatchResult::Refused(Failure::Busy);
+                        }
+                        (
+                            UriCall::SetSubtitleEnable { media_id, enable: false },
+                            Some(ControlKind::SubtitleOff),
+                            None,
+                        )
+                    }
+                    (TrackKind::Audio, TrackChoice::Off) | (_, TrackChoice::Unspecified) => {
+                        return DispatchResult::Refused(Failure::Unsupported);
+                    }
+                    (_, TrackChoice::Selected(id)) => {
+                        let track = TrackSelection { kind, id };
+                        if self.controls.values().any(|pending| pending.kind.is_track_kind(kind)) {
+                            return DispatchResult::Refused(Failure::Busy);
+                        }
+                        let Some(ordinal) = native_index(&self.tracks, track) else {
+                            return DispatchResult::Refused(Failure::Unsupported);
+                        };
+                        let index = match kind {
+                            TrackKind::Audio => match self.resolve_audio_native_index(track, ordinal) {
+                                Ok(matched) => matched,
+                                Err(reason) => {
+                                    plx_base::eventlog::log(&format!(
+                                        "uri: audio stream {id} at ordinal {ordinal} refused: {reason}"
+                                    ));
+                                    return DispatchResult::Refused(Failure::Unsupported);
+                                }
+                            },
+                            TrackKind::Subtitle => ordinal,
+                        };
+                        if kind == TrackKind::Audio && self.audio_current == Some(index) {
+                            // The service reported this very track selected: it will confirm nothing (a
+                            // selection that changes nothing sends no `trackSelected`), and the startup
+                            // plan holds the first Play behind this command. It is settled here, with
+                            // the evidence that settles it, and no native call is made.
+                            plx_base::eventlog::log(&format!(
+                                "uri: audio index={index} is already selected (audioInfo); no selectTrack sent"));
+                            self.observe(Observation::TrackSelected(Observed {
+                                value: track, from: EvidenceSource::BackendReport }));
+                            self.pending.push_back(DriverEvent::TrackSettled { attempt, command, kind,
+                                choice: TrackChoice::Selected(id) });
+                            return DispatchResult::Queued;
+                        }
+                        (
+                            UriCall::SelectTrack {
+                                media_id,
+                                kind: match kind {
+                                    TrackKind::Audio => "audio",
+                                    TrackKind::Subtitle => "text",
+                                },
+                                index,
+                            },
+                            Some(ControlKind::Track(track)),
+                            Some(index),
+                        )
+                    }
                 }
-                (UriCall::SelectTrack { media_id, kind: match kind { TrackKind::Audio => "audio", TrackKind::Subtitle => "text" }, index }, Some(ControlKind::Track(track)))
             }
             _ => return DispatchResult::Refused(Failure::Unsupported),
         };
-        self.dispatching = control.map(|kind| PendingControl { command, operation, kind,
-            deadline_ms: now_ms.saturating_add(self.config.startup_timeout_ms) });
+        self.dispatching = control.map(|kind| PendingControl {
+            command,
+            operation,
+            kind,
+            native_index,
+            deadline_ms: now_ms.saturating_add(self.config.startup_timeout_ms),
+        });
         self.feed(LifeEvent::Call(call), mt, now_ms);
         self.dispatching = None;
         DispatchResult::Queued
@@ -3014,5 +3276,519 @@ mod tests {
         rig.opened();
         rig.subscription_says(CAPTURED_VIDEO_INFO);
         assert!(sink.calls().is_empty(), "{:?}", sink.calls());
+    }
+
+    const CAPS_SUB_OFF: Capabilities = Capabilities { subtitle_off: true, ..CAPS };
+
+    impl Rig {
+        fn with_caps(caps: Capabilities) -> Self {
+            let clock = std::sync::Arc::new(AtomicU64::new(0));
+            let bus = Box::leak(Box::new(Bus::new()));
+            let plane = Box::leak(Box::new(plx_os::tv::plane::PlaneOwner::new()));
+            let driver = UriBackend::new(Config {
+                transport: bus,
+                display: Box::leak(Box::new(NoSink)),
+                plane,
+                clock: Box::new(Clock(clock.clone())),
+                app_id: "app.test".into(),
+                authorize_url: |_| true,
+                binding: Binding::Unbound,
+                capabilities: caps,
+                startup_timeout_ms: 500,
+                release_allowance_ms: 100,
+                source_ttl_ms: 50,
+            });
+            Self {
+                driver,
+                clock,
+                bus,
+                mt: unsafe { MainThread::assume() },
+                command: CommandId::for_test(1),
+            }
+        }
+
+        fn start_with_source(&mut self, req: Requirements, source: UriSource) -> DispatchResult {
+            self.driver.stage_source(A, KEY, source).unwrap();
+            self.driver.dispatch(&self.mt, A, self.command, Operation::Start { source: KEY, requirements: req })
+        }
+
+        fn open_with(&mut self, source_info_msg: Option<&str>) -> Vec<DriverEvent> {
+            self.bus.say("register", "");
+            assert!(self.driver.poll(&self.mt).is_empty());
+            assert_eq!(self.bus.calls("load"), 1);
+            self.bus.say("load", r#"{"returnValue":true,"mediaId":"m1"}"#);
+            assert!(self.driver.poll(&self.mt).is_empty());
+            if let Some(msg) = source_info_msg {
+                self.bus.say("subscribe", msg);
+            }
+            self.bus.say("subscribe", r#"{"loadCompleted":{"mediaId":"m1"}}"#);
+            self.driver.poll(&self.mt)
+        }
+    }
+
+    #[test]
+    fn subtitle_off_sends_load_option_and_set_subtitle_enable_false_pre_play_and_mid_play() {
+        plx_base::eventlog::with_private_log(|| {
+            let mut rig = Rig::with_caps(CAPS_SUB_OFF);
+            let req = Requirements { subtitle_track: TrackChoice::Off, ..REQ };
+            assert_eq!(
+                rig.start_with_source(req, UriSource::new(URL.into(), vec![])),
+                DispatchResult::Queued
+            );
+            rig.bus.say("register", "");
+            assert!(rig.driver.poll(&rig.mt).is_empty());
+            let load_payload = rig.bus.0.lock().unwrap().calls.iter()
+                .find(|(m, _, _)| *m == "load")
+                .map(|(_, _, p)| serde_json::from_str::<serde_json::Value>(p).unwrap())
+                .unwrap();
+            assert_eq!(
+                load_payload["payload"]["option"]["subtitle"],
+                serde_json::json!({ "show": false })
+            );
+
+            rig.bus.say("load", r#"{"returnValue":true,"mediaId":"m1","loadCompleted":true}"#);
+            assert_eq!(
+                rig.driver.poll(&rig.mt),
+                [DriverEvent::Observation {
+                    attempt: A,
+                    observation: Observation::Playback(Observed {
+                        value: Playback::ReadyAwaitPlay,
+                        from: EvidenceSource::BackendReport,
+                    }),
+                }]
+            );
+
+            // Pre-Play SubtitleOff gates Play until setSubtitleEnable(false) is accepted.
+            let sub_off = Operation::SelectTrack { kind: TrackKind::Subtitle, choice: TrackChoice::Off };
+            assert_eq!(rig.driver.dispatch(&rig.mt, A, rig.command, sub_off), DispatchResult::Queued);
+            assert_eq!(rig.bus.calls("setSubtitleEnable"), 1);
+            let call_payload = rig.bus.0.lock().unwrap().calls.iter()
+                .rfind(|(m, _, _)| *m == "setSubtitleEnable")
+                .map(|(_, _, p)| serde_json::from_str::<serde_json::Value>(p).unwrap())
+                .unwrap();
+            assert_eq!(call_payload, serde_json::json!({ "mediaId": "m1", "enable": false }));
+            assert_eq!(
+                rig.driver.dispatch(&rig.mt, A, rig.command, Operation::Play),
+                DispatchResult::Refused(Failure::Busy),
+                "Play must wait for pending SubtitleOff"
+            );
+            assert_eq!(
+                rig.driver.dispatch(&rig.mt, A, rig.command, sub_off),
+                DispatchResult::Refused(Failure::Busy),
+                "second subtitle command busy while SubtitleOff is pending"
+            );
+
+            rig.bus.say("setSubtitleEnable", r#"{"returnValue":true,"mediaId":"m1"}"#);
+            assert_eq!(
+                rig.driver.poll(&rig.mt),
+                [
+                    DriverEvent::Observation {
+                        attempt: A,
+                        observation: Observation::TrackOff(Observed {
+                            value: TrackKind::Subtitle,
+                            from: EvidenceSource::BackendReport,
+                        }),
+                    },
+                    DriverEvent::TrackSettled {
+                        attempt: A,
+                        command: rig.command,
+                        kind: TrackKind::Subtitle,
+                        choice: TrackChoice::Off,
+                    },
+                ]
+            );
+
+            assert_eq!(rig.driver.dispatch(&rig.mt, A, rig.command, Operation::Play), DispatchResult::Queued);
+            rig.bus.say("play", r#"{"returnValue":true,"mediaId":"m1","playing":true}"#);
+            assert!(rig.driver.poll(&rig.mt).contains(&DriverEvent::Observation {
+                attempt: A,
+                observation: Observation::Playback(Observed {
+                    value: Playback::Playing,
+                    from: EvidenceSource::BackendReport,
+                }),
+            }));
+
+            // Mid-play SubtitleOff + denial leaves playback alive and reports ControlRefused.
+            let mid_cmd = CommandId::for_test(2);
+            assert_eq!(rig.driver.dispatch(&rig.mt, A, mid_cmd, sub_off), DispatchResult::Queued);
+            assert_eq!(rig.bus.calls("setSubtitleEnable"), 2);
+            rig.bus.say("setSubtitleEnable", r#"{"returnValue":false,"errorCode":-1,"mediaId":"m1"}"#);
+            let events = rig.driver.poll(&rig.mt);
+            assert_eq!(
+                events,
+                [DriverEvent::ControlRefused {
+                    attempt: A,
+                    command: mid_cmd,
+                    operation: sub_off,
+                    failure: Failure::Refused,
+                }]
+            );
+            assert_eq!(rig.bus.calls("unload"), 0, "control refusal must not close attempt");
+            let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+            assert!(log.contains("uri: setSubtitleEnable sent enable=false"), "{log}");
+        });
+    }
+
+    #[test]
+    fn load_omits_subtitle_show_when_subtitle_track_is_not_off() {
+        let mut rig = Rig::with_caps(CAPS_SUB_OFF);
+        assert_eq!(
+            rig.start_with_source(REQ, UriSource::new(URL.into(), vec![])),
+            DispatchResult::Queued
+        );
+        rig.bus.say("register", "");
+        rig.driver.poll(&rig.mt);
+        let load_payload = rig.bus.0.lock().unwrap().calls.iter()
+            .find(|(m, _, _)| *m == "load")
+            .map(|(_, _, p)| serde_json::from_str::<serde_json::Value>(p).unwrap())
+            .unwrap();
+        assert!(load_payload["payload"]["option"].get("subtitle").is_none());
+    }
+
+    #[test]
+    fn deferred_source_info_holds_ready_await_play_until_received_or_times_out() {
+        let audio = TrackSelection { kind: TrackKind::Audio, id: 10 };
+        let req = Requirements { audio_track: TrackChoice::Selected(audio.id), ..REQ };
+        let source = || {
+            UriSource::new(
+                URL.into(),
+                vec![NativeTrackIndex { selection: audio, index: 1 }],
+            )
+            .with_check(
+                audio,
+                NativeTrackCheck::Audio {
+                    language: "eng".into(),
+                    codec: "ac3".into(),
+                    channels: 6,
+                },
+            )
+        };
+
+        // Case 1: loadCompleted arrives in poll N, sourceInfo in poll N+1.
+        let mut rig = Rig::with_caps(CAPS);
+        assert_eq!(rig.start_with_source(req, source()), DispatchResult::Queued);
+        let events = rig.open_with(None);
+        assert!(events.is_empty(), "ReadyAwaitPlay held while sourceInfo is missing: {events:?}");
+
+        rig.at(200);
+        rig.bus.say(
+            "subscribe",
+            r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"language":"jpn","codec":"aac","channels":2},{"language":"eng","codec":"ac3","channels":6}]}]}}"#,
+        );
+        let events = rig.driver.poll(&rig.mt);
+        assert_eq!(
+            events,
+            [DriverEvent::Observation {
+                attempt: A,
+                observation: Observation::Playback(Observed {
+                    value: Playback::ReadyAwaitPlay,
+                    from: EvidenceSource::BackendReport,
+                }),
+            }]
+        );
+        // Past startup deadline after sourceInfo cleared start_deadline_ms: no timeout!
+        rig.at(600);
+        assert!(rig.driver.poll(&rig.mt).is_empty());
+
+        // Case 2: sourceInfo never arrives -> start_deadline_ms fires TimedOut.
+        let mut timeout_rig = Rig::with_caps(CAPS);
+        assert_eq!(timeout_rig.start_with_source(req, source()), DispatchResult::Queued);
+        assert!(timeout_rig.open_with(None).is_empty());
+        timeout_rig.at(499);
+        assert!(timeout_rig.driver.poll(&timeout_rig.mt).is_empty());
+        timeout_rig.at(500);
+        let timed_out = timeout_rig.driver.poll(&timeout_rig.mt);
+        assert!(
+            timed_out.contains(&DriverEvent::Observation {
+                attempt: A,
+                observation: Observation::Failed(Failure::TimedOut),
+            }),
+            "{timed_out:?}"
+        );
+    }
+
+    #[test]
+    fn reordered_audio_matches_native_index_and_correlates_track_selected_and_audio_info() {
+        let audio = TrackSelection { kind: TrackKind::Audio, id: 72 };
+        let req = Requirements { audio_track: TrackChoice::Selected(audio.id), ..REQ };
+        let select = Operation::SelectTrack {
+            kind: TrackKind::Audio,
+            choice: TrackChoice::Selected(audio.id),
+        };
+        let source_info = r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"language":"eng","codec":"ac3","channels":6},{"language":"jpn","codec":"aac","channels":2}]}]}}"#;
+
+        for confirm_payload in [
+            r#"{"mediaId":"m1","trackSelected":{"type":"audio","index":0}}"#,
+            r#"{"mediaId":"m1","audioInfo":{"track":0}}"#,
+        ] {
+            let mut rig = Rig::with_caps(CAPS);
+            // Container ordinal is 1, while com.webos.media reordered eng/ac3/6ch to native index 0!
+            let source = UriSource::new(
+                URL.into(),
+                vec![NativeTrackIndex { selection: audio, index: 1 }],
+            )
+            .with_check(
+                audio,
+                NativeTrackCheck::Audio {
+                    language: "eng".into(),
+                    codec: "ac3".into(),
+                    channels: 6,
+                },
+            );
+            assert_eq!(rig.start_with_source(req, source), DispatchResult::Queued);
+            let open_events = rig.open_with(Some(source_info));
+            assert_eq!(
+                open_events,
+                [DriverEvent::Observation {
+                    attempt: A,
+                    observation: Observation::Playback(Observed {
+                        value: Playback::ReadyAwaitPlay,
+                        from: EvidenceSource::BackendReport,
+                    }),
+                }]
+            );
+            assert_eq!(rig.driver.dispatch(&rig.mt, A, rig.command, select), DispatchResult::Queued);
+            let sent_payload = rig.bus.0.lock().unwrap().calls.iter()
+                .rfind(|(m, _, _)| *m == "selectTrack")
+                .map(|(_, _, p)| serde_json::from_str::<serde_json::Value>(p).unwrap())
+                .unwrap();
+            assert_eq!(
+                sent_payload,
+                serde_json::json!({ "mediaId": "m1", "type": "audio", "index": 0 })
+            );
+
+            rig.bus.say("selectTrack", r#"{"returnValue":true,"mediaId":"m1"}"#);
+            assert!(rig.driver.poll(&rig.mt).is_empty());
+            rig.bus.say("subscribe", confirm_payload);
+            assert_eq!(
+                rig.driver.poll(&rig.mt),
+                [
+                    DriverEvent::Observation {
+                        attempt: A,
+                        observation: Observation::TrackSelected(Observed {
+                            value: audio,
+                            from: EvidenceSource::BackendReport,
+                        }),
+                    },
+                    DriverEvent::TrackSettled {
+                        attempt: A,
+                        command: rig.command,
+                        kind: TrackKind::Audio,
+                        choice: TrackChoice::Selected(audio.id),
+                    },
+                ],
+                "confirm payload: {confirm_payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_current_skip_checks_matched_native_index_for_reordered_track() {
+        let audio = TrackSelection { kind: TrackKind::Audio, id: 72 };
+        let req = Requirements { audio_track: TrackChoice::Selected(audio.id), ..REQ };
+        let mut rig = Rig::with_caps(CAPS);
+        let source = UriSource::new(
+            URL.into(),
+            vec![NativeTrackIndex { selection: audio, index: 1 }],
+        )
+        .with_check(
+            audio,
+            NativeTrackCheck::Audio {
+                language: "eng".into(),
+                codec: "eac3".into(),
+                channels: 6,
+            },
+        );
+        assert_eq!(rig.start_with_source(req, source), DispatchResult::Queued);
+        rig.open_with(Some(
+            r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"language":"eng","codec":"ec-3","channels":6},{"language":"jpn","codec":"aac","channels":2}]}]},"audioInfo":{"track":0}}"#,
+        ));
+
+        assert_eq!(
+            rig.driver.dispatch(
+                &rig.mt,
+                A,
+                rig.command,
+                Operation::SelectTrack { kind: TrackKind::Audio, choice: TrackChoice::Selected(audio.id) }
+            ),
+            DispatchResult::Queued
+        );
+        assert_eq!(rig.bus.calls("selectTrack"), 0, "matched native index 0 == audio_current");
+        assert_eq!(
+            rig.driver.poll(&rig.mt),
+            [
+                DriverEvent::Observation {
+                    attempt: A,
+                    observation: Observation::TrackSelected(Observed {
+                        value: audio,
+                        from: EvidenceSource::BackendReport,
+                    }),
+                },
+                DriverEvent::TrackSettled {
+                    attempt: A,
+                    command: rig.command,
+                    kind: TrackKind::Audio,
+                    choice: TrackChoice::Selected(audio.id),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_audio_handles_codec_aliases_channels_disambiguation_and_sole_tolerance() {
+        assert_eq!(canonical_audio_codec("dca"), "dts");
+        assert_eq!(canonical_audio_codec("dts-hd"), "dts");
+        assert_eq!(canonical_audio_codec("dtshd"), "dts");
+        assert_eq!(canonical_audio_codec("dts-ma"), "dts");
+        assert_eq!(canonical_audio_codec("dts:x"), "dts");
+        assert_eq!(canonical_audio_codec("ec-3"), "eac3");
+        assert_eq!(canonical_audio_codec("e-ac3"), "eac3");
+        assert_eq!(canonical_audio_codec("e-ac-3"), "eac3");
+        assert_eq!(canonical_audio_codec("ac-3"), "ac3");
+        assert_eq!(canonical_audio_codec("mp4a.40.2"), "aac");
+        assert_eq!(canonical_audio_codec("mp4a-latm"), "aac");
+        assert_eq!(canonical_audio_codec("he-aac"), "aac");
+        assert_eq!(canonical_audio_codec("aac-lc"), "aac");
+        assert_eq!(canonical_audio_codec("true-hd"), "truehd");
+        assert_eq!(canonical_audio_codec("mlp"), "truehd");
+        assert_eq!(canonical_audio_codec("lpcm"), "pcm");
+        assert_eq!(canonical_audio_codec("pcm_s24le"), "pcm");
+
+        // Alias matching across all documented families + channels disambiguation.
+        let tracks = vec![
+            SourceAudioTrack { language: Some("en".into()), codec: Some("ec-3".into()), channels: Some(2), sample_rate: Some(48) },
+            SourceAudioTrack { language: Some("eng".into()), codec: Some("e-ac-3".into()), channels: Some(6), sample_rate: Some(48) },
+            SourceAudioTrack { language: Some("jpn".into()), codec: Some("mp4a.40.2".into()), channels: Some(2), sample_rate: Some(48) },
+            SourceAudioTrack { language: Some("fre".into()), codec: Some("dts-hd".into()), channels: Some(8), sample_rate: Some(48) },
+            SourceAudioTrack { language: Some("deu".into()), codec: Some("true-hd".into()), channels: Some(6), sample_rate: Some(48) },
+            SourceAudioTrack { language: Some("ita".into()), codec: Some("lpcm".into()), channels: Some(2), sample_rate: Some(48) },
+        ];
+        assert_eq!(choose_audio_index(1, 0, "eng", "eac3", 6, &tracks), Ok(1));
+        assert_eq!(choose_audio_index(2, 0, "ja", "aac", 2, &tracks), Ok(2));
+        assert_eq!(choose_audio_index(3, 0, "fra", "dca", 8, &tracks), Ok(3));
+        // Sole candidate tolerance: PMS says 8ch TrueHD, firmware reports 6ch bed on true-hd -> still matches!
+        assert_eq!(choose_audio_index(4, 0, "ger", "truehd", 8, &tracks), Ok(4));
+        assert_eq!(choose_audio_index(5, 0, "ita", "pcm_s24le", 2, &tracks), Ok(5));
+
+        // Untagged PMS stream ("und") falls back to codec + channels.
+        assert_eq!(choose_audio_index(6, 0, "und", "eac3", 6, &tracks), Ok(1));
+
+        // Missing native codec/channels stay possible matches rather than letting a sibling win.
+        let missing_codec = vec![
+            SourceAudioTrack { language: Some("eng".into()), codec: None, channels: Some(2), sample_rate: None },
+            SourceAudioTrack { language: Some("eng".into()), codec: Some("aac".into()), channels: Some(2), sample_rate: None },
+        ];
+        assert!(choose_audio_index(7, 0, "eng", "aac", 2, &missing_codec).is_err());
+
+        let missing_channels = vec![
+            SourceAudioTrack { language: Some("eng".into()), codec: Some("aac".into()), channels: None, sample_rate: None },
+            SourceAudioTrack { language: Some("eng".into()), codec: Some("aac".into()), channels: Some(6), sample_rate: None },
+        ];
+        assert!(choose_audio_index(8, 0, "eng", "aac", 6, &missing_channels).is_err());
+
+        // A sibling ruled out by a known non-matching codec still leaves the single possible track.
+        let ruled_out_sibling = vec![
+            SourceAudioTrack { language: Some("eng".into()), codec: None, channels: Some(2), sample_rate: None },
+            SourceAudioTrack { language: Some("eng".into()), codec: Some("ac3".into()), channels: Some(6), sample_rate: None },
+        ];
+        assert_eq!(choose_audio_index(9, 0, "eng", "aac", 2, &ruled_out_sibling), Ok(0));
+
+        // Unknown native language (None or "und") stays a competing candidate so a sibling cannot win.
+        let missing_lang = vec![
+            SourceAudioTrack { language: None, codec: Some("ac3".into()), channels: Some(6), sample_rate: None },
+            SourceAudioTrack { language: Some("eng".into()), codec: Some("ac3".into()), channels: Some(6), sample_rate: None },
+        ];
+        assert!(choose_audio_index(10, 0, "eng", "ac3", 6, &missing_lang).is_err());
+
+        let und_lang = vec![
+            SourceAudioTrack { language: Some("und".into()), codec: Some("ac3".into()), channels: Some(6), sample_rate: None },
+            SourceAudioTrack { language: Some("eng".into()), codec: Some("ac3".into()), channels: Some(6), sample_rate: None },
+        ];
+        assert!(choose_audio_index(11, 0, "eng", "ac3", 6, &und_lang).is_err());
+
+        // Unknown-language track ruled out by codec still lets a confirmed language+codec track match.
+        let unknown_lang_wrong_codec = vec![
+            SourceAudioTrack { language: None, codec: Some("aac".into()), channels: Some(2), sample_rate: None },
+            SourceAudioTrack { language: Some("eng".into()), codec: Some("ac3".into()), channels: Some(6), sample_rate: None },
+        ];
+        assert_eq!(choose_audio_index(12, 0, "eng", "ac3", 6, &unknown_lang_wrong_codec), Ok(1));
+
+        // If the only language-confirmed track is ruled out by codec, an unconfirmed-language track must not win.
+        let confirmed_lang_wrong_codec = vec![
+            SourceAudioTrack { language: None, codec: Some("aac".into()), channels: Some(2), sample_rate: None },
+            SourceAudioTrack { language: Some("eng".into()), codec: Some("ac3".into()), channels: Some(6), sample_rate: None },
+        ];
+        assert!(choose_audio_index(13, 0, "eng", "aac", 2, &confirmed_lang_wrong_codec).is_err());
+    }
+
+    #[test]
+    fn multi_audio_refuses_fail_closed_on_ambiguity_missing_language_or_empty_source_info() {
+        let audio = TrackSelection { kind: TrackKind::Audio, id: 55 };
+        let req = Requirements { audio_track: TrackChoice::Selected(audio.id), ..REQ };
+        let select = Operation::SelectTrack {
+            kind: TrackKind::Audio,
+            choice: TrackChoice::Selected(audio.id),
+        };
+
+        let cases = [
+            (
+                "empty audioTrackInfo",
+                NativeTrackCheck::Audio { language: "eng".into(), codec: "ac3".into(), channels: 6 },
+                r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[]}]}}"#,
+            ),
+            (
+                "missing language in sourceInfo when PMS names language",
+                NativeTrackCheck::Audio { language: "eng".into(), codec: "ac3".into(), channels: 6 },
+                r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"codec":"ac3","channels":6},{"codec":"aac","channels":2}]}]}}"#,
+            ),
+            (
+                "wrong language in sourceInfo",
+                NativeTrackCheck::Audio { language: "eng".into(), codec: "ac3".into(), channels: 6 },
+                r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"language":"jpn","codec":"ac3","channels":6}]}]}}"#,
+            ),
+            (
+                "wrong codec in sourceInfo",
+                NativeTrackCheck::Audio { language: "eng".into(), codec: "dts".into(), channels: 6 },
+                r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"language":"eng","codec":"aac","channels":2}]}]}}"#,
+            ),
+            (
+                "ambiguous identical siblings",
+                NativeTrackCheck::Audio { language: "eng".into(), codec: "ac3".into(), channels: 6 },
+                r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"language":"eng","codec":"ac3","channels":6},{"language":"en","codec":"ac-3","channels":6}]}]}}"#,
+            ),
+            (
+                "ambiguous channels mismatch when multiple candidates match language+codec",
+                NativeTrackCheck::Audio { language: "eng".into(), codec: "ac3".into(), channels: 8 },
+                r#"{"sourceInfo":{"mediaId":"m1","programInfo":[{"audioTrackInfo":[{"language":"eng","codec":"ac3","channels":6},{"language":"eng","codec":"ac3","channels":2}]}]}}"#,
+            ),
+        ];
+
+        for (label, check, source_info) in cases {
+            let mut rig = Rig::with_caps(CAPS);
+            let source = UriSource::new(
+                URL.into(),
+                vec![NativeTrackIndex { selection: audio, index: 0 }],
+            )
+            .with_check(audio, check);
+            assert_eq!(rig.start_with_source(req, source), DispatchResult::Queued, "{label}");
+            let events = rig.open_with(Some(source_info));
+            assert_eq!(
+                events,
+                [DriverEvent::Observation {
+                    attempt: A,
+                    observation: Observation::Playback(Observed {
+                        value: Playback::ReadyAwaitPlay,
+                        from: EvidenceSource::BackendReport,
+                    }),
+                }],
+                "{label}"
+            );
+            assert_eq!(
+                rig.driver.dispatch(&rig.mt, A, rig.command, select),
+                DispatchResult::Refused(Failure::Unsupported),
+                "{label}"
+            );
+            assert_eq!(rig.bus.calls("selectTrack"), 0, "{label}");
+        }
     }
 }

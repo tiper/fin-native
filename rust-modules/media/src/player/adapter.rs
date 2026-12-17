@@ -986,6 +986,11 @@ impl PlayerAdapter {
     #[inline(always)]
     pub fn uri_delivers_captions(&self) -> bool { false }
 
+    pub fn uri_supports_subtitle_off(&self) -> bool {
+        self.physical.uri().is_some_and(|driver|
+            driver.capabilities(BackendKind::Uri).is_some_and(|caps| caps.subtitle_off))
+    }
+
     /// Forget the caption source of the subtitle the app draws for the URI driver (a pick, Off, a new attempt).
     #[cfg(not(feature = "uri-captions"))]
     fn clear_uri_captions(&mut self) {}
@@ -1011,14 +1016,12 @@ impl PlayerAdapter {
         ordinal: i32, stream_id: i64, has_sidecar: bool,
         memo: Option<plx_plex::plex::session::prefs::SubtitleMemo>) -> Option<bool> {
         if ps.attempt_view().backend() != Some(super::attempt_view::Backend::Uri) { return None; }
-        // An external sidecar has no native operation in this transport. Off has one only on a driver whose pipeline
-        // draws nothing of its own and hands its cues to the app: there Off is the app no longer drawing them.
+        // An external sidecar has no native operation in this transport. Off has one whenever the
+        // driver supports disabling subtitles (`subtitle_off`).
         let Ok(id) = u64::try_from(stream_id) else { return Some(false); };
         if has_sidecar { return Some(false); }
         let choice = if id == 0 {
-            let off_carried = self.uri_delivers_captions() && self.physical.uri().is_some_and(|driver|
-                driver.capabilities(BackendKind::Uri).is_some_and(|caps| caps.subtitle_off));
-            if !off_carried { return Some(false); }
+            if !self.uri_supports_subtitle_off() { return Some(false); }
             plx_playback_contract::TrackChoice::Off
         } else if ordinal < 0 {
             return Some(false);
@@ -1667,9 +1670,6 @@ impl PlayerAdapter {
                         }
                     }
                 }
-                // Only a driver that hands its cues over carries Off (`select_uri_subtitle`), so only a build with one has
-                // an Off to settle.
-                #[cfg(feature = "uri-captions")]
                 plx_playback_contract::Fx::AcceptedTrackSettled {
                     backend: BackendKind::Uri, attempt, command,
                     kind: plx_playback_contract::TrackKind::Subtitle,
