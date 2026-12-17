@@ -924,6 +924,8 @@ pub(crate) unsafe fn construct(
     #[cfg(feature = "devtriggers")]
     crate::dev::scenarios::toast_probe::arm_at_boot();
     #[cfg(feature = "devtriggers")]
+    crate::dev::scenarios::updater_probe::arm_at_boot();
+    #[cfg(feature = "devtriggers")]
     crate::dev::scenarios::arm_hud_text_metrics();
     // dev: /tmp/plxnative-clockfact=nokey|keychanged|engaged[:<year>] — plants a wrong-clock fact
     // (`net::keypin`) so the Home/Library read-out and the toast can be looked at with no

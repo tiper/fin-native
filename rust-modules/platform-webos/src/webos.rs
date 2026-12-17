@@ -44,6 +44,8 @@ use plx_os::tv::device::{Hardware, Info, NyxFile, Platform, WebosDetail};
 
 #[cfg(not(feature = "hosted-entry"))]
 pub mod jail_repair;
+#[cfg(not(feature = "hosted-entry"))]
+pub mod updater;
 pub mod caps;
 pub mod toast;
 #[cfg(not(test))]
