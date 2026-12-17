@@ -538,7 +538,7 @@ pub(crate) mod tests {
         let tex = 9_745;
         let field = latched(tex);
         let sources = std::rc::Rc::new(std::cell::RefCell::new(Sources::default()));
-        let profile = crate::widgets::ProfileChipRead { src: 0, thumb: "", initial: c"G", name: c"Guest", name_w: 60.0 };
+        let profile = crate::widgets::ProfileChipRead { src: 0, thumb: "", initial: c"G", name: c"Guest", name_w: 60.0, notice: false };
         let face = crate::widgets::chip_face(FACE, 1.0);
         let lift = |ground: &crate::underlay::UnderlayField| layer_dim(|| {
             crate::widgets::lift_profile_chip(Painter::root(), profile, 0.0, Some(face), ground)
@@ -589,7 +589,7 @@ pub(crate) mod tests {
         let tex = 9_746;
         let field = latched(tex);
         let unlatched = crate::underlay::UnderlayField::new();
-        let profile = crate::widgets::ProfileChipRead { src: 0, thumb: "", initial: c"G", name: c"Guest", name_w: 60.0 };
+        let profile = crate::widgets::ProfileChipRead { src: 0, thumb: "", initial: c"G", name: c"Guest", name_w: 60.0, notice: false };
         let face = crate::widgets::chip_face(FACE, 1.0);
 
         assert_eq!(lift_ground(&field, Some(1)), LiftGround::Field(tex), "the latched field wins over the snapshot");

@@ -21,6 +21,8 @@ pub const CHECK_INTERVAL_S: i64 = 12 * 60 * 60;
 pub const CHECK_INTERVAL_MS: u64 = 12 * 60 * 60 * 1000;
 /// Clock jitter tolerance before a backwards wall-clock jump forces an immediate re-check.
 pub const BACKWARDS_CLOCK_SLACK_S: i64 = 5 * 60;
+/// Retry delay in milliseconds after a failed persistence attempt (`Persisted { ok: false }`).
+pub const PERSIST_RETRY_MS: u32 = 30_000;
 /// Maximum accepted HTTP response payload size for `latest.json` (4 KiB).
 pub const FEED_BYTE_LIMIT: usize = 4 * 1024;
 /// Maximum accepted local `update-check.json` file size (4 KiB).
@@ -326,6 +328,13 @@ pub enum UpdateEffect {
     Toast { latest: AppVersion },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PersistState {
+    Clean,
+    InFlight { tag: u64 },
+    Retry { wait_ms: u32 },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Phase {
     Loading {
@@ -337,6 +346,7 @@ enum Phase {
         in_flight_fetch: Option<u64>,
         last_attempt_uptime_ms: Option<u64>,
         last_attempt_s: Option<i64>,
+        persist: PersistState,
     },
 }
 
@@ -503,8 +513,27 @@ impl UpdateCheck {
 
     fn transition(&mut self, ev: Event, fx: &mut Vec<UpdateEffect>) {
         match ev {
-            Event::Booted | Event::Resumed => {
+            Event::Booted => {
                 self.state.check_wanted = true;
+            }
+            Event::Resumed => {
+                self.state.check_wanted = true;
+                if let Phase::Ready {
+                    stored,
+                    in_flight_fetch,
+                    last_attempt_uptime_ms,
+                    last_attempt_s,
+                    persist: PersistState::Retry { .. },
+                } = &self.state.phase
+                {
+                    self.state.phase = Phase::Ready {
+                        stored: stored.clone(),
+                        in_flight_fetch: *in_flight_fetch,
+                        last_attempt_uptime_ms: *last_attempt_uptime_ms,
+                        last_attempt_s: *last_attempt_s,
+                        persist: PersistState::Retry { wait_ms: 0 },
+                    };
+                }
             }
             Event::MainUi { shown, playing } => {
                 self.state.main_ui_shown = shown;
@@ -514,6 +543,7 @@ impl UpdateCheck {
                     in_flight_fetch,
                     last_attempt_uptime_ms,
                     last_attempt_s,
+                    persist: _,
                 } = &self.state.phase
                 {
                     if let Some(latest) = needs_toast(
@@ -540,6 +570,7 @@ impl UpdateCheck {
                             in_flight_fetch: in_flight,
                             last_attempt_uptime_ms: last_up,
                             last_attempt_s: last_s,
+                            persist: PersistState::InFlight { tag },
                         };
                     }
                 }
@@ -578,33 +609,66 @@ impl UpdateCheck {
                     fx.push(UpdateEffect::Toast { latest });
                     should_persist = true;
                 }
-                if should_persist {
+                let persist = if should_persist {
                     self.state.next_tag = self.state.next_tag.wrapping_add(1);
                     let tag = self.state.next_tag;
                     fx.push(UpdateEffect::Persist {
                         tag,
                         stored: resolved.clone(),
                     });
-                }
+                    PersistState::InFlight { tag }
+                } else {
+                    PersistState::Clean
+                };
                 self.state.phase = Phase::Ready {
                     stored: resolved,
                     in_flight_fetch: None,
                     last_attempt_uptime_ms: None,
                     last_attempt_s: None,
+                    persist,
                 };
             }
             Event::Tick { dt_ms, now_s } => {
                 self.state.uptime_ms = self.state.uptime_ms.saturating_add(u64::from(dt_ms));
-                if !self.state.check_wanted {
-                    return;
-                }
-                if let Phase::Ready {
+                let Phase::Ready {
                     stored,
                     in_flight_fetch,
                     last_attempt_uptime_ms,
                     last_attempt_s,
+                    persist,
                 } = &self.state.phase
-                {
+                else {
+                    return;
+                };
+                let mut next_persist = *persist;
+                let mut persist_changed = false;
+                let mut next_in_flight = *in_flight_fetch;
+                let mut next_last_up = *last_attempt_uptime_ms;
+                let mut next_last_s = *last_attempt_s;
+                let next_stored = stored.clone();
+
+                match next_persist {
+                    PersistState::Clean | PersistState::InFlight { .. } => {}
+                    PersistState::Retry { wait_ms } => {
+                        let remaining = wait_ms.saturating_sub(dt_ms);
+                        if remaining == 0 {
+                            self.state.next_tag = self.state.next_tag.wrapping_add(1);
+                            let tag = self.state.next_tag;
+                            next_persist = PersistState::InFlight { tag };
+                            persist_changed = true;
+                            fx.push(UpdateEffect::Persist {
+                                tag,
+                                stored: next_stored.clone(),
+                            });
+                        } else {
+                            next_persist = PersistState::Retry { wait_ms: remaining };
+                            persist_changed = true;
+                        }
+                    }
+                }
+
+                let mut fetch_started = false;
+                if self.state.check_wanted {
                     let should_fetch = stored.enabled
                         && self.state.policy.checks
                         && in_flight_fetch.is_none()
@@ -615,39 +679,53 @@ impl UpdateCheck {
                             *last_attempt_s,
                             now_s,
                         );
-                    let next_stored = should_fetch.then(|| stored.clone());
                     self.state.check_wanted = false;
-                    if let Some(next_stored) = next_stored {
+                    if should_fetch {
                         self.state.next_tag = self.state.next_tag.wrapping_add(1);
                         let tag = self.state.next_tag;
-                        self.state.phase = Phase::Ready {
-                            stored: next_stored,
-                            in_flight_fetch: Some(tag),
-                            last_attempt_uptime_ms: Some(self.state.uptime_ms),
-                            last_attempt_s: now_s,
-                        };
+                        next_in_flight = Some(tag);
+                        next_last_up = Some(self.state.uptime_ms);
+                        next_last_s = now_s;
+                        fetch_started = true;
                         fx.push(UpdateEffect::Fetch {
                             tag,
                             url: self.state.policy.endpoint.clone(),
                         });
                     }
                 }
+
+                if persist_changed || fetch_started {
+                    self.state.phase = Phase::Ready {
+                        stored: next_stored,
+                        in_flight_fetch: next_in_flight,
+                        last_attempt_uptime_ms: next_last_up,
+                        last_attempt_s: next_last_s,
+                        persist: next_persist,
+                    };
+                }
             }
             Event::Fetched { tag, now_s, result } => {
-                let (mut next_stored, last_up, mut next_last_s) = match &self.state.phase {
-                    Phase::Loading { .. } => return,
-                    Phase::Ready {
-                        stored,
-                        in_flight_fetch,
-                        last_attempt_uptime_ms,
-                        last_attempt_s,
-                    } => {
-                        if *in_flight_fetch != Some(tag) || tag <= self.state.min_valid_tag {
-                            return;
+                let (mut next_stored, last_up, mut next_last_s, current_persist) =
+                    match &self.state.phase {
+                        Phase::Loading { .. } => return,
+                        Phase::Ready {
+                            stored,
+                            in_flight_fetch,
+                            last_attempt_uptime_ms,
+                            last_attempt_s,
+                            persist,
+                        } => {
+                            if *in_flight_fetch != Some(tag) || tag <= self.state.min_valid_tag {
+                                return;
+                            }
+                            (
+                                stored.clone(),
+                                *last_attempt_uptime_ms,
+                                *last_attempt_s,
+                                *persist,
+                            )
                         }
-                        (stored.clone(), *last_attempt_uptime_ms, *last_attempt_s)
-                    }
-                };
+                    };
                 let mut changed = false;
                 if let Some(t) = now_s {
                     next_last_s = Some(t);
@@ -687,19 +765,23 @@ impl UpdateCheck {
                     fx.push(UpdateEffect::Toast { latest });
                     changed = true;
                 }
-                if changed {
+                let next_persist = if changed {
                     self.state.next_tag = self.state.next_tag.wrapping_add(1);
                     let persist_tag = self.state.next_tag;
                     fx.push(UpdateEffect::Persist {
                         tag: persist_tag,
                         stored: next_stored.clone(),
                     });
-                }
+                    PersistState::InFlight { tag: persist_tag }
+                } else {
+                    current_persist
+                };
                 self.state.phase = Phase::Ready {
                     stored: next_stored,
                     in_flight_fetch: None,
                     last_attempt_uptime_ms: last_up,
                     last_attempt_s: next_last_s,
+                    persist: next_persist,
                 };
             }
             Event::MenuShown => {
@@ -713,6 +795,7 @@ impl UpdateCheck {
                         in_flight_fetch,
                         last_attempt_uptime_ms,
                         last_attempt_s,
+                        persist: _,
                     } => {
                         if !stored.enabled {
                             return;
@@ -746,6 +829,7 @@ impl UpdateCheck {
                     in_flight_fetch: in_flight,
                     last_attempt_uptime_ms: last_up,
                     last_attempt_s: last_s,
+                    persist: PersistState::InFlight { tag },
                 };
             }
             Event::Enabled(on) => match &self.state.phase {
@@ -761,6 +845,7 @@ impl UpdateCheck {
                     in_flight_fetch,
                     last_attempt_uptime_ms,
                     last_attempt_s,
+                    persist: _,
                 } => {
                     if stored.enabled == on {
                         return;
@@ -798,6 +883,7 @@ impl UpdateCheck {
                         in_flight_fetch: next_in_flight,
                         last_attempt_uptime_ms: last_up,
                         last_attempt_s: last_s,
+                        persist: PersistState::InFlight { tag },
                     };
                 }
             },
@@ -815,12 +901,39 @@ impl UpdateCheck {
                         in_flight_fetch: None,
                         last_attempt_uptime_ms: None,
                         last_attempt_s: None,
+                        persist: PersistState::Clean,
                     };
                     self.state.min_valid_tag = self.state.next_tag;
                     self.state.check_wanted = false;
                 }
             },
-            Event::Persisted { tag: _, ok: _ } => {}
+            Event::Persisted { tag, ok } => {
+                if let Phase::Ready {
+                    stored,
+                    in_flight_fetch,
+                    last_attempt_uptime_ms,
+                    last_attempt_s,
+                    persist: PersistState::InFlight { tag: cur },
+                } = &self.state.phase
+                {
+                    if *cur == tag {
+                        let next_persist = if ok {
+                            PersistState::Clean
+                        } else {
+                            PersistState::Retry {
+                                wait_ms: PERSIST_RETRY_MS,
+                            }
+                        };
+                        self.state.phase = Phase::Ready {
+                            stored: stored.clone(),
+                            in_flight_fetch: *in_flight_fetch,
+                            last_attempt_uptime_ms: *last_attempt_uptime_ms,
+                            last_attempt_s: *last_attempt_s,
+                            persist: next_persist,
+                        };
+                    }
+                }
+            }
         }
     }
 }
@@ -1667,5 +1780,63 @@ mod tests {
             &mut fx,
         );
         assert!(matches!(fx.as_slice(), [UpdateEffect::Fetch { .. }]));
+    }
+
+    #[test]
+    fn failed_persist_retries_unsaved_opt_out_after_backoff_until_ok() {
+        let mut m = boot_ready("0.10.0", true, Stored::default());
+        let mut fx = Vec::new();
+        m.step(Event::Enabled(false), &mut fx);
+        assert_eq!(fx.len(), 1);
+        let first_tag = match &fx[0] {
+            UpdateEffect::Persist { tag, stored } => {
+                assert!(!stored.enabled);
+                *tag
+            }
+            other @ (UpdateEffect::Load
+            | UpdateEffect::Fetch { .. }
+            | UpdateEffect::Toast { .. }) => panic!("unexpected effect: {other:?}"),
+        };
+        fx.clear();
+
+        // Stale tag is ignored; real failure starts backoff retry timer even with check_wanted = false.
+        m.step(Event::Persisted { tag: first_tag + 99, ok: false }, &mut fx);
+        m.step(Event::Tick { dt_ms: PERSIST_RETRY_MS, now_s: None }, &mut fx);
+        assert!(fx.is_empty());
+
+        m.step(Event::Persisted { tag: first_tag, ok: false }, &mut fx);
+        m.step(Event::Tick { dt_ms: PERSIST_RETRY_MS - 1, now_s: None }, &mut fx);
+        assert!(fx.is_empty(), "must wait full backoff before retrying");
+        m.step(Event::Tick { dt_ms: 1, now_s: None }, &mut fx);
+        let retry_tag = match fx.as_slice() {
+            [UpdateEffect::Persist { tag, stored }] => {
+                assert!(!stored.enabled);
+                *tag
+            }
+            other => panic!("expected retry Persist, got {other:?}"),
+        };
+        fx.clear();
+
+        // Once retry succeeds, no more Persist retries fire.
+        m.step(Event::Persisted { tag: retry_tag, ok: true }, &mut fx);
+        m.step(Event::Tick { dt_ms: PERSIST_RETRY_MS, now_s: None }, &mut fx);
+        assert!(fx.is_empty());
+
+        // Resumed accelerates an active Retry to the next Tick, while Erased cancels any retry.
+        m.step(Event::Enabled(true), &mut fx);
+        let tag_on = match fx.as_slice() {
+            [UpdateEffect::Persist { tag, .. }] => *tag,
+            other => panic!("expected Persist, got {other:?}"),
+        };
+        fx.clear();
+        m.step(Event::Persisted { tag: tag_on, ok: false }, &mut fx);
+        m.step(Event::Resumed, &mut fx);
+        m.step(Event::Tick { dt_ms: 16, now_s: None }, &mut fx);
+        assert!(fx.iter().any(|e| matches!(e, UpdateEffect::Persist { stored, .. } if stored.enabled)));
+        fx.clear();
+
+        m.step(Event::Erased, &mut fx);
+        m.step(Event::Tick { dt_ms: PERSIST_RETRY_MS, now_s: None }, &mut fx);
+        assert!(fx.is_empty());
     }
 }

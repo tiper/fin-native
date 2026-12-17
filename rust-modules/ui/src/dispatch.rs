@@ -1159,6 +1159,14 @@ where
         })
     }
 
+    /// Whether any parked navigation/modal operation satisfies `which`.
+    pub fn has_parked_nav(&self, which: impl Fn(&NavOp<H::Arg>) -> bool) -> bool {
+        self.parked.iter().any(|(item, _)| match &item.fx {
+            Fx::Nav(op) => which(op),
+            _ => false,
+        })
+    }
+
     pub fn request_with_return(&mut self, from: MachineId, op: NavOp<H::Arg>, ret: ReturnState<H::Elem, H::Memory>) {
         // A `ret` handed in from outside was captured by an earlier `return_state()`, which stamped the
         // entry that held input then (`ret.captured`); the owner now is not a stand-in for it.

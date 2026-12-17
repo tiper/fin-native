@@ -2115,7 +2115,13 @@ pub(crate) fn delete_all_local_data(meta: &mut plx_data::stores::metadata::Metad
             .chain(plx_base::paths::telemetry_candidates())
             .chain(plx_base::paths::telemetry_spool_candidates())
             .chain(plx_base::paths::telemetry_crashmark_candidates())
-            .chain(plx_base::paths::telemetry_session_candidates()),
+            .chain(plx_base::paths::telemetry_session_candidates())
+            .chain(plx_base::paths::update_check_dirs().into_iter().flat_map(|d| {
+                [
+                    d.join(super::adapters::update::STATE_FILE_NAME),
+                    d.join(super::adapters::update::STATE_TEMP_FILE_NAME),
+                ]
+            })),
         plx_base::paths::runtime_dir(),
     ));
     meta.run(plx_data::stores::metadata::MetadataCmd::Clear);
@@ -2230,6 +2236,30 @@ mod delete_all_tests {
         assert!(!diagnostics.exists());
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn update_check_state_and_temp_files_join_the_local_erasure_sweep() {
+        let _serial = plx_base::testlock::serial();
+        let tv = Tv::new("update-check");
+        let dir = tv.0.join("update");
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join(crate::app::adapters::update::STATE_FILE_NAME);
+        let temp = dir.join(crate::app::adapters::update::STATE_TEMP_FILE_NAME);
+        std::fs::write(&state, b"{\"version\":1}").unwrap();
+        std::fs::write(&temp, b"{}").unwrap();
+
+        let leftovers = sweep_local_files([state.clone(), temp.clone()], &tv.runtime());
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        assert!(!state.exists() && !temp.exists());
+
+        // Under a read-only parent mount, surviving update files are still reported as leftovers.
+        std::fs::write(&state, b"{\"version\":1}").unwrap();
+        std::fs::write(&temp, b"{}").unwrap();
+        let _erofs = plx_os::storage::UnlinkFaultForTest::install(&tv.0, libc::EROFS);
+        let leftovers = sweep_local_files([state.clone(), temp.clone()], &tv.runtime());
+        assert_eq!(leftovers.len(), 2, "{leftovers:?}");
+        assert!(state.exists() && temp.exists());
     }
 }
 

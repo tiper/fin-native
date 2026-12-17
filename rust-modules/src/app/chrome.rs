@@ -93,6 +93,7 @@ pub(crate) struct ChromeSnapshot {
     /// The bar's clock, worded and measured for `clock_key`; `None` without a wall time.
     clock: Option<ClockFace>,
     room: Option<RoomFace>,
+    update_notice: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +215,17 @@ impl ChromeSnapshot {
         self.room.as_ref().map(|face| face.room)
     }
 
+    pub(crate) fn set_update_notice(&mut self, notice: bool) -> bool {
+        if self.update_notice == notice { return false; }
+        self.update_notice = notice;
+        true
+    }
+
+    #[cfg(all(test, feature = "sim"))]
+    pub(crate) fn update_notice(&self) -> bool {
+        self.update_notice
+    }
+
     pub(crate) fn room_waiting(&self) -> bool {
         self.room().is_some_and(|room| room.waiting)
     }
@@ -248,7 +260,7 @@ impl ChromeSnapshot {
         // The avatar is drawn against the BROWSED server, which is read where the chrome is
         // published: the library does not ask which server is current.
         ProfileChipRead { src: plx_plex::plex::current_server().raw(), thumb: &self.thumb,
-            initial: &self.initial, name: &self.name, name_w: self.name_w }
+            initial: &self.initial, name: &self.name, name_w: self.name_w, notice: self.update_notice }
     }
 
     pub(crate) fn read(&self, chip_expand: f32, room_expand: f32) -> ChromeRead<'_> {

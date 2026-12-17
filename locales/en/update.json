@@ -1,0 +1,9 @@
+{
+  "update.toast": {
+    "value": "Plyn {version} is available.",
+    "args": {
+      "version": "str"
+    },
+    "description": "System toast shown once on the TV when a newer release of Plyn is available. Keep Plyn and {version} unchanged; keep the message short."
+  }
+}

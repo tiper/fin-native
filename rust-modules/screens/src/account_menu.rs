@@ -313,6 +313,7 @@ pub struct AccountMenuScreen {
     switch_refused: bool,
     extension_watch: Option<crate::registry::ExtensionMenuRow>,
     party: Option<Option<usize>>,
+    seen_dot_version: Option<plx_data::update_check::AppVersion>,
     built: bool,
 }
 
@@ -327,6 +328,7 @@ impl AccountMenuScreen {
             switch_refused: false,
             extension_watch: None,
             party: None,
+            seen_dot_version: None,
         }
     }
 
@@ -356,6 +358,22 @@ impl AccountMenuScreen {
     #[cfg(test)]
     fn frame(&self, measure: &dyn plx_machine::machine::Measure) -> Rect {
         self.menu.panel_rect(measure)
+    }
+
+    fn note_dot_seen<H: AppLike>(&mut self, inputs: &crate::registry::ScreenInputs, fx: &mut Effects<'_, H>) {
+        if !self.built {
+            return;
+        }
+        match inputs.update.offer.as_ref().filter(|o| o.dot) {
+            Some(offer) if self.seen_dot_version != Some(offer.latest) => {
+                self.seen_dot_version = Some(offer.latest);
+                fx.push(Fx::App(AppFx::Loop(LoopReq::UpdateNoticeSeen)));
+            }
+            Some(_) => {}
+            None => {
+                self.seen_dot_version = None;
+            }
+        }
     }
 
     /// Perform what the menu answered. **Every action dismisses**, exactly as the legacy `on_ok` did by
@@ -419,12 +437,14 @@ impl<H: AuthLike> Machine<H> for AccountMenuScreen {
                 self.build(inputs, switch_refused);
                 if self.built { fx.invalidate(plx_machine::present::Provenance::Landing(plx_machine::machine::MachineId::Session)); }
             }
+            self.note_dot_seen(inputs, fx);
         }
         // all the rest is the menu's (`Menu::on_screen`): the morph out of the chip at the mount and back into it at
         // the close, the cursor following the engine's focus, OK and a click picking a row, BACK closing it
         let glued = self.menu.on_screen(ev, cx, self.entry, fx, &mut no_pages);
         if matches!(ev, ScreenEvent::Mount) {
             self.build(inputs, switch_refused);
+            self.note_dot_seen(inputs, fx);
         }
         match glued {
             Some(glued) => {
@@ -636,7 +656,7 @@ pub(crate) mod tests {
     }
 
     /// A host whose only view is the Session publication — the one fact the menu reads off it.
-    struct MenuHost;
+    pub(super) struct MenuHost;
     impl plx_machine::machine::Host for MenuHost {
         type Arg = super::super::family::SettingsPage;
         type Fx = AppFx;
@@ -1305,5 +1325,68 @@ mod retained_input_tests {
         assert!(menu.built);
         assert!(menu.menu.form().index_of(&Action::SignIn).is_some());
         assert!(menu.menu.form().index_of(&Action::SignOut).is_none());
+    }
+
+    #[test]
+    fn opening_the_menu_emits_update_notice_seen_once_per_dotted_version() {
+        use plx_data::update_check::{AppVersion, Offer, UpdateView};
+        use plx_machine::machine::{InputOwner, MachineId, Tick};
+        let v = |s: &str| AppVersion::parse(s).unwrap();
+        let snap = plx_session::auth::owner::SessionSnapshot {
+            flow_epoch: 0, phase: plx_session::auth::Phase::Ready, qr_generation: 0,
+            code: std::sync::Arc::from(""), png: std::sync::Arc::from(Vec::<u8>::new()),
+            code_replaced: false, users: std::sync::Arc::from(Vec::new()),
+            seated: std::sync::Arc::from(""), error: std::sync::Arc::from(""),
+            pin_denied: false, profile: None,
+            scope: plx_session::auth::owner::ProfileScope(0), delete_leftovers: 0,
+            persistence_warning: None, incident: None, link_trouble: false,
+            discovery_retry: None, plaintext: None, account: None,
+            switch_refused: false, readout_back_resumes: false,
+            picker: plx_session::auth::Picker::Boot, dev_session: false,
+        };
+        let run_step = |menu: &mut AccountMenuScreen, inputs: &crate::registry::ScreenInputs, ev: ScreenEvent<tests::MenuHost>| {
+            let cx = Cx::<tests::MenuHost> {
+                views: (snap.read(), inputs),
+                tick: Tick::default(), measure: &plx_ui::fixture::FixtureMeasure,
+                press: Default::default(), focus: Default::default(),
+                modal: Default::default(), page_image: Default::default(), hold_hint: Default::default(),
+                owner: InputOwner::Entry(EntryId(0)),
+            };
+            let mut out = Vec::new();
+            let mut present = plx_machine::present::Present::new();
+            let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
+            menu.step(&ev, &cx, &mut fx);
+            out.into_iter().filter_map(|e| match e.fx {
+                Fx::App(AppFx::Loop(req)) => Some(req),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+
+        let mut quiet = crate::registry::ScreenInputs::default();
+        quiet.settled = true;
+        let mut menu = AccountMenuScreen::new(EntryId(0));
+        assert!(run_step(&mut menu, &quiet, ScreenEvent::Mount).is_empty(), "no offer emits nothing");
+
+        let mut dotted = quiet.clone();
+        dotted.update = UpdateView {
+            enabled: true,
+            offer: Some(Offer {
+                current: v("0.11.0"),
+                latest: v("0.12.0"),
+                dot: true,
+                release_url: None,
+            }),
+        };
+        let mut menu = AccountMenuScreen::new(EntryId(0));
+        assert_eq!(run_step(&mut menu, &dotted, ScreenEvent::Mount), vec![LoopReq::UpdateNoticeSeen]);
+        assert!(run_step(&mut menu, &dotted, ScreenEvent::Tick(Tick::default())).is_empty(), "same version emits once");
+
+        let mut cleared = dotted.clone();
+        cleared.update.offer.as_mut().unwrap().dot = false;
+        assert!(run_step(&mut menu, &cleared, ScreenEvent::Tick(Tick::default())).is_empty());
+
+        let mut newer = dotted;
+        newer.update.offer.as_mut().unwrap().latest = v("0.13.0");
+        assert_eq!(run_step(&mut menu, &newer, ScreenEvent::Tick(Tick::default())), vec![LoopReq::UpdateNoticeSeen]);
     }
 }

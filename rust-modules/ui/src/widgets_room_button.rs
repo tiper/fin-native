@@ -15,7 +15,7 @@
 use std::ffi::CStr;
 use std::os::raw::c_int;
 
-use super::{band_cap_w, band_capsule, band_label_alpha, chip_cap, BAND_AIR, BAND_CAP_CLOSED, CHIP_D, CHIP_NAME_GAP, CHIP_NAME_MAX, TAB_TRACK_PAD};
+use super::{band_cap_w, band_capsule, band_corner_badge, band_label_alpha, chip_cap, BAND_AIR, BAND_BADGE_OUT, BAND_CAP_CLOSED, CHIP_D, CHIP_NAME_GAP, CHIP_NAME_MAX, TAB_TRACK_PAD};
 use crate::{theme, Painter, Rect};
 
 #[derive(Clone, Copy)]
@@ -32,7 +32,7 @@ pub const LABEL_SIZE: c_int = theme::size::BODY;
 pub const COUNT_SIZE: c_int = theme::size::MICRO;
 pub const COUNT_PLATE_H: f32 = 28.0;
 const COUNT_PLATE_PAD: f32 = 7.0;
-const COUNT_PLATE_OUT: f32 = 4.0;
+const COUNT_PLATE_OUT: f32 = BAND_BADGE_OUT;
 const GLYPH_INSET: f32 = 14.0;
 pub const WAIT_PULSE_S: f32 = 1.6;
 pub const WAIT_PULSE_MIN_A: f32 = 0.6;
@@ -64,7 +64,7 @@ pub fn count_plate_w(count_w: f32) -> f32 {
 }
 
 pub const fn count_plate(cap: Rect, w: f32) -> Rect {
-    Rect::new(cap.x + BAND_CAP_CLOSED + COUNT_PLATE_OUT - w, cap.y, w, COUNT_PLATE_H)
+    band_corner_badge(cap, w, COUNT_PLATE_H)
 }
 
 pub fn shows_count(count: usize) -> bool {

@@ -108,6 +108,8 @@ fn build_privacy_policy(provider: Option<StorePrivacyProvider>) -> String {
         plx_os::i18n::msg::settings_legal_privacy_servers_body(),
         plx_os::i18n::msg::settings_legal_privacy_watch_party(),
         plx_os::i18n::msg::settings_legal_privacy_watch_party_body(),
+        plx_os::i18n::msg::settings_legal_privacy_updates(),
+        plx_os::i18n::msg::settings_legal_privacy_updates_body(),
         plx_os::i18n::msg::settings_legal_privacy_local(),
         plx_os::i18n::msg::settings_legal_privacy_local_body(),
         plx_os::i18n::msg::settings_legal_privacy_plaintext_body(),
@@ -641,6 +643,40 @@ mod tests {
             }
             let stored = plx_os::i18n::msg::settings_legal_privacy_local_body_in(&locale);
             assert!(stored.contains("Watch Party"), "{preference:?} does not say the notice answer is kept");
+        }
+    }
+
+    #[test]
+    fn the_policy_discloses_update_checks_in_every_language() {
+        use plx_os::i18n::{LocaleContext, SHIPPED};
+        let policy = privacy_policy();
+        let watch_party = policy
+            .find(plx_os::i18n::msg::settings_legal_privacy_watch_party_body())
+            .expect("the Watch Party section");
+        let updates = policy
+            .find(plx_os::i18n::msg::settings_legal_privacy_updates_body())
+            .expect("the Update checks section");
+        let local = policy
+            .find(plx_os::i18n::msg::settings_legal_privacy_local_body())
+            .expect("the local storage section");
+        assert!(watch_party < updates && updates < local, "update checks follow Watch Party before local storage");
+        for preference in SHIPPED {
+            let locale = LocaleContext::resolve(preference, None, None, None, None);
+            let body = plx_os::i18n::msg::settings_legal_privacy_updates_body_in(&locale);
+            let settings_word = plx_os::i18n::msg::settings_account_settings_in(&locale);
+            for kept in [
+                "plyn.tv/releases/latest.json",
+                "12",
+                "GitHub Pages",
+                "User-Agent",
+                "LG webOS TV",
+                "IP",
+                settings_word,
+            ] {
+                assert!(body.contains(kept), "{preference:?} updates_body drops {kept:?}");
+            }
+            let stored = plx_os::i18n::msg::settings_legal_privacy_local_body_in(&locale);
+            assert!(stored.contains("update-check.json"), "{preference:?} does not name update-check.json");
         }
     }
 

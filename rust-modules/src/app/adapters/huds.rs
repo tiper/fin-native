@@ -179,34 +179,24 @@ fn verdict(bytes: &[u8], app_version: &str) -> Verdict {
     }
 }
 
-/// A root in a directory anyone can write ([`plx_base::paths::hud_dir_is_private`]) is ours alone: not a
-/// symlink and owned by this uid. The store trusts the `source` an `installed.json` claims, so it may
-/// not read one a stranger could have written. Every other root keeps the mode it has.
+use super::install_files;
+
+fn to_read_error(err: install_files::ReadErr) -> ReadError {
+    match err {
+        install_files::ReadErr::Missing => ReadError::Missing,
+        install_files::ReadErr::TooLarge => ReadError::TooLarge,
+        install_files::ReadErr::Failed => ReadError::Failed,
+    }
+}
+
+/// [`install_files::root_is_trusted`] for `at.root`.
 fn root_is_trusted(root: &Path) -> bool {
-    root_trusted_as(root, plx_base::paths::hud_dir_is_private(root))
+    install_files::root_is_trusted(root)
 }
 
-/// [`root_is_trusted`] for a root known to be `private` or not. A private root that does not exist yet is
-/// trusted (there is nothing of a stranger's to read, and creating it checks it again afterwards); one that
-/// exists must be a real directory of ours that no one else can write.
+#[cfg(test)]
 fn root_trusted_as(root: &Path, private: bool) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    if !private {
-        return true;
-    }
-    match std::fs::symlink_metadata(root) {
-        Ok(meta) => meta.is_dir() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o022 == 0,
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
-}
-
-/// Whether `file` (already known to be a regular file, not a link) is one this process may believe: under a
-/// private root it must be ours; the drop folder is written by whoever copies a file in, so it is not held to it.
-fn file_is_trusted(at: &Loc, meta: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    !plx_base::paths::hud_dir_is_private(&at.root)
-        || at.rel.starts_with("drop/")
-        || meta.uid() == unsafe { libc::geteuid() }
+    install_files::root_trusted_as(root, private)
 }
 
 fn classify(error: &std::io::Error) -> ReadError {
@@ -238,84 +228,21 @@ fn scan_dir(at: &Loc) -> Result<Vec<String>, ReadError> {
 }
 
 fn read_file(at: &Loc, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
-    if !root_is_trusted(&at.root) {
-        return Err(ReadError::Failed);
-    }
-    let path = at.path();
-    let meta = std::fs::symlink_metadata(&path).map_err(|e| classify(&e))?;
-    if !meta.is_file() || !file_is_trusted(at, &meta) {
-        return Err(ReadError::Failed);
-    }
-    if meta.len() > max_bytes as u64 {
-        return Err(ReadError::TooLarge);
-    }
-    let mut bytes = Vec::new();
-    // Never follow a link swapped in after the check, and never block on a FIFO swapped in for the file.
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&path)
-        .map_err(|e| classify(&e))?;
-    if !file.metadata().map_err(|e| classify(&e))?.is_file() {
-        return Err(ReadError::Failed);
-    }
-    // One byte over the bound proves a file that grew after the check.
-    file.take(max_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|e| classify(&e))?;
-    if bytes.len() > max_bytes {
-        return Err(ReadError::TooLarge);
-    }
-    Ok(bytes)
-}
-
-/// Create the directory (owner-only when the root must be private) and every folder to the file.
-fn make_dirs(at: &Loc) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    if plx_base::paths::hud_dir_is_private(&at.root) {
-        builder.mode(0o700);
-    }
-    let path = at.path();
-    builder.create(path.parent().unwrap_or(&at.root))?;
-    if root_is_trusted(&at.root) {
-        Ok(())
-    } else {
-        Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "the store's root is not ours"))
-    }
+    // The drop folder is written by whoever copies a pack in, so it admits unowned files under a private root.
+    install_files::read_bounded(&at.root, &at.path(), at.rel.starts_with("drop/"), max_bytes)
+        .map_err(to_read_error)
 }
 
 /// Beside the file, then renamed over it: a reader sees the old file or the whole new one.
 fn write_file(at: &Loc, bytes: &[u8]) -> WriteOutcome {
-    use std::io::Write;
-    if make_dirs(at).is_err() {
-        return WriteOutcome::Refused;
-    }
-    let path = at.path();
-    // One name per target, so a write that died leaves a file the next write overwrites.
-    let mut temp = path.clone().into_os_string();
-    temp.push(".tmp");
-    let temp = PathBuf::from(temp);
-    let written = (|| {
-        let mut file = std::fs::File::create(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temp, &path)
-    })();
-    match written {
+    match install_files::write_atomic(&at.root, &at.path(), bytes) {
         Ok(()) => WriteOutcome::Done,
-        Err(_) => {
-            let _ = std::fs::remove_file(&temp);
-            WriteOutcome::Refused
-        }
+        Err(_) => WriteOutcome::Refused,
     }
 }
 
 fn delete_file(at: &Loc) {
-    if root_is_trusted(&at.root) {
-        let _ = std::fs::remove_file(at.path());
-    }
+    install_files::delete_if_trusted(&at.root, &at.path());
 }
 
 /// The bytes of the pack `sha` from the first candidate that holds a copy whose hash is `sha`: what the

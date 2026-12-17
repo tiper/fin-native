@@ -76,7 +76,7 @@ pub(crate) mod framedump;
 // `test` as well as the feature: `any_trigger_present` is the only caller and it is cfg'd out of a
 // release build, but the test below asserts this list's contents and runs with default features.
 #[cfg(any(feature = "devtriggers", test))]
-const DIAG: [&str; 58] = [
+const DIAG: [&str; 59] = [
     "plxnative-diag.log",
     "plxnative-hud-text-metrics",
     "plxnative-hud-text-metrics.json",
@@ -228,6 +228,9 @@ const DIAG: [&str; 58] = [
     // DIAG so arming it never suppresses the profile picker, and so release package audits verify
     // it stays out of shipping builds.
     "plxnative-updater",
+    // The update-check feed URL override (`plxnative-update-feed=<url>`), read once at boot by
+    // `app::adapters::update` to point dev/sim/TV runs at a local mock without touching `plyn.tv`.
+    "plxnative-update-feed",
 ];
 
 /// **Turn on the TELEVISION'S OWN GStreamer logging** — `/tmp/plxnative-gstlog`.
@@ -1549,6 +1552,11 @@ mod tests {
     #[test]
     fn updater_trigger_is_diagnostic() {
         assert!(super::DIAG.contains(&"plxnative-updater"));
+    }
+
+    #[test]
+    fn update_feed_trigger_is_diagnostic() {
+        assert!(super::DIAG.contains(&"plxnative-update-feed"));
     }
 
     #[test]

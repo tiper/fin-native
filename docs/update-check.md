@@ -1,6 +1,6 @@
 # Update check (`plyn.tv/releases/latest.json`)
 
-Status: **Workstream A (static feed & CI refresh)** is implemented here; the client-side update check state machine, device settings, native toast, profile badge, and fallback panel follow in separate PRs for [discussion #1607](https://github.com/plyn-tv/plyn/discussions/1607).
+Status: **Workstreams A–E** (static feed & CI refresh, core `UpdateCheck` machine, native LG toast seam, `UpdateDriver` runtime wiring, profile chip badge, device Settings toggle, Privacy Policy disclosures, and `mock_pms.py` feed endpoint) are implemented for [discussion #1607](https://github.com/plyn-tv/plyn/discussions/1607); the AccountMenu update row, Homebrew Channel launch, and `Style::Alert` + QR fallback panel follow in the final PR.
 
 ## Feed endpoint & schema
 
