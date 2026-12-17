@@ -15,8 +15,8 @@ use plx_os::devcaps::AudioStack;
 ///
 /// | Stack | Sets | Effective lip-sync offset | Per-output part |
 /// |---|---|---|---|
-/// | `liblxa` | 2019-2021 LG chips (dev set W19H 4.10.2), 2022/23 OLEDs before webOS 11 (inferred from the `tools/fwcompat.py` inventories, not from an image read) | 4.5: 505 with a +105 app bias = 400 (MEASURED); W21O 6.5.3: template 400 raw, no +105, effective 400 by the same convention | wireless 150 => Bluetooth 250 (MEASURED) |
-/// | `lgaudiosink` | 2022/23 OLEDs on webOS 11 (W22O 11.2.0-74, W23O 11.2.0-3711), 2024 (W24G 9.2.4), 2025 (W25G 10.3.1) | template `{150,150,400,5000,5000}`, 400 raw, no bias | none: 400 on every output |
+/// | `liblxa` | 2019-2021 LG chips (dev set W19H 4.10.2, W20O 5.6.2, W21O 6.5.3) | 4.5: 505 with a +105 app bias = 400 (MEASURED); W21O 6.5.3: template 400 raw, no +105, effective 400 by the same convention | wireless 150 => Bluetooth 250 (MEASURED) |
+/// | `lgaudiosink` | 2022/23 OLEDs from webOS 23 (8.x) on (unpacked: W23O 8.3.1, W22O 11.2.0-74, W23O 11.2.0-3711; #1757 plugin checks: W22O 8.3.0, W23O 8.3.1/9.2.2; webOS 22 / 7.x and W22O 9.x unchecked), 2024 (W24G 9.2.4), 2025 (W25G 10.3.1) | template `{150,150,400,5000,5000}`, 400 raw, no bias (verified on W23O 8.3.1, W24G 9.2.4, W22O/W23O 11.2.0) | none: 400 on every output |
 /// | `audiosink_new` | 2018 (OLED C8 W18O, LCD SK8500 W18H, 4.4.3) | `libkadaptor` default 475 with a +75 app bias = 400 (4.5 inherits it), hand-verified | decoder-only -150 for a wireless output (decompile only) => Bluetooth 250 |
 /// | `adecsink` | 2016 (W16M 3.4.3, element `audio_sink`), 2017 (W17H 3.9.2, element `adecsink`) | 2016: default 550, AUTO/mixer rule not in the plugin (not determined). 2017: default 442/472 ms, bias unknown, so differential and DSP bias cannot be split | 2017: decoder only, -100 DD / -150 wireless (a measurement must be per output); 2016: none found |
 /// | `other` | Realtek, MStar | their lip sync is NOT decoder-only: no mixer-off rule | none |
@@ -33,24 +33,29 @@ use plx_os::devcaps::AudioStack;
 /// 0.4 s late. `pcmavoffset` is how such a chip gets measured, and it wins on any stack.
 ///
 /// **`lgaudiosink`: 400 ms on every output, Bluetooth included, no output read.** The offset is the
-/// template's 400 raw (webOS 4.5 had 505 with +105; webOS 11 dropped both), and the sink's own 475 ms
-/// render delay is applied on both paths and cancels. libpf's `CustomPipeline` never sets the sink's
-/// `lipsync` property: CONFIRMED on webOS 11 (in W22O libpf every cross-reference of the string is
-/// inside `GenericPipeline::deepElementAddedCallback`). That the per-output table
-/// (`LIPSYNC_OFFSET_VALUES`) is unreferenced is checked in part, not proven: on W22O it has no
-/// relocation and no `movw`/`movt` pair for its address and its getter `lgao_get_delay` has no direct
-/// call site (W24G the same); a pc-relative reference was not ruled out. If it were read after all,
-/// Bluetooth would need 250 as on `liblxa` and this gives it 400, about 150 ms late. Per-output
-/// adjustment moved to the VIDEO plane (avSync keys by `soundOutput`), which moves both paths equally.
+/// template's 400 raw (webOS 4.5 had 505 with +105; W21O 6.5.3 and `lgaudiosink` from webOS 8.3.1
+/// on dropped both), and the sink's own 475 ms render delay is applied on both paths and cancels.
+/// libpf's `CustomPipeline` never sets the sink's `lipsync` property: CONFIRMED on webOS 11 (in W22O
+/// libpf every cross-reference of the string is inside `GenericPipeline::deepElementAddedCallback`).
+/// That the per-output table (`LIPSYNC_OFFSET_VALUES`) is unreferenced is checked in part, not
+/// proven: on W22O 11.2.0 and W25G 10.3.1 `lgao_get_delay` has no call sites; on W23O 8.3.1 and
+/// W24G 9.2.4 `gst_lg_audio_render_callback_task` still calls `lgao_get_delay@plt` and the stubbed
+/// `lgao_ischanged_output_connect@plt` (returns 0), but the delay field it reads (`ao+0xa0` on W23O
+/// 8.3.1, `ao+0xa8` on W24G 9.2.4) is only ever written `0` in `lgao_open`, and
+/// `LIPSYNC_OFFSET_VALUES` has no base relocation and no `movw`/`movt` pair (a pc-relative reference
+/// was not ruled out). If it were read after all, Bluetooth would need 250 as on `liblxa` and this
+/// gives it 400, about 150 ms late. Per-output adjustment moved to the VIDEO plane (avSync keys by
+/// `soundOutput`), which moves both paths equally.
 ///
-/// **The one link NOT proven on webOS 11: the `audio-port` value the `PCMMC` resource reaches the sink
-/// with.** The sink's rule is `audio-port == -1` and `mixer-port >= 0` => mixer path. In W22O
+/// **The one link NOT proven on `lgaudiosink`: the `audio-port` value the `PCMMC` resource reaches the
+/// sink with.** The sink's rule is `audio-port == -1` and `mixer-port >= 0` => mixer path. In W22O
 /// libplayerAPIs `acquireResources` retypes the ADEC entry to `"PCMMC"` in place and libpf
-/// `CustomPipeline::setResource` forwards ports verbatim, so the decision and the sink's rule are the
-/// same as on 4.5, where the measurement shows the mixer path; the literal value was not read. If the
-/// port were 0 or 1 the sink would stay off the mixer path, AUTO would resolve to ON, app PCM would
-/// get the decoder's own 400 ms and be in step, and this lead would make it 0.4 s late. Settled on a
-/// set by the sink's own log: `mixer mode changing %s -> %s` and `mixer-port is %d`.
+/// `CustomPipeline::setResource` forwards ports verbatim (W23O 8.3.1 carries the same `lgao_set_port`
+/// rule and `convert ADEC to PCMMC` string), so the decision and the sink's rule are the same as on
+/// 4.5, where the measurement shows the mixer path; the literal value was not read. If the port were
+/// 0 or 1 the sink would stay off the mixer path, AUTO would resolve to ON, app PCM would get the
+/// decoder's own 400 ms and be in step, and this lead would make it 0.4 s late. Settled on a set by
+/// the sink's own log: `mixer mode changing %s -> %s` and `mixer-port is %d`.
 ///
 /// **`liblxa` on newer firmware** (2021 OLED, 6.5.3): the template is 400 raw with no +105 (effective
 /// 400 by the same convention) and its per-output table walk is still there; that the mixer channel is
