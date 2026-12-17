@@ -159,6 +159,10 @@ impl std::fmt::Debug for Sha {
 
 /// A package's `version`: numeric `MAJOR.MINOR.PATCH` (the format admits no pre-release or build
 /// metadata), ordered field by field. It only orders updates of one id.
+///
+/// For app/release update comparisons where `-dev` / `-nightly-*` / `-rc.*` pre-release order
+/// matters, use `crate::update_check::AppVersion` instead; `Semver::app_release` deliberately
+/// strips those suffixes so HUD compatibility compares targeted release triples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Semver(u64, u64, u64);
 
