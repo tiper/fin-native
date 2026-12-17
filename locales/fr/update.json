@@ -1,3 +1,8 @@
 {
-  "update.toast": "Plyn {version} est disponible."
+  "update.toast": "Plyn {version} est disponible.",
+  "update.row": "Mise à jour disponible",
+  "update.panel.eyebrow": "MISE À JOUR DISPONIBLE",
+  "update.panel.versions": "Plyn {current} → {latest}",
+  "update.panel.body": "Ouvrez Homebrew Channel sur votre téléviseur pour mettre à jour Plyn, ou scannez le code QR pour télécharger la version.",
+  "update.panel.qr_caption": "Page de publication"
 }

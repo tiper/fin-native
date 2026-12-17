@@ -1,3 +1,8 @@
 {
-  "update.toast": "已有新版本 Plyn {version} 可用。"
+  "update.toast": "已有新版本 Plyn {version} 可用。",
+  "update.row": "有可用更新",
+  "update.panel.eyebrow": "有可用更新",
+  "update.panel.versions": "Plyn {current} → {latest}",
+  "update.panel.body": "在电视上打开 Homebrew Channel 以更新 Plyn，或扫描二维码下载该版本。",
+  "update.panel.qr_caption": "发布页面"
 }

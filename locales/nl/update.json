@@ -1,3 +1,8 @@
 {
-  "update.toast": "Plyn {version} is beschikbaar."
+  "update.toast": "Plyn {version} is beschikbaar.",
+  "update.row": "Update beschikbaar",
+  "update.panel.eyebrow": "UPDATE BESCHIKBAAR",
+  "update.panel.versions": "Plyn {current} → {latest}",
+  "update.panel.body": "Open Homebrew Channel op je tv om Plyn bij te werken, of scan de QR-code om de uitgave te downloaden.",
+  "update.panel.qr_caption": "Uitgavepagina"
 }

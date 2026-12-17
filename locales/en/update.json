@@ -5,5 +5,29 @@
       "version": "str"
     },
     "description": "System toast shown once on the TV when a newer release of Plyn is available. Keep Plyn and {version} unchanged; keep the message short."
+  },
+  "update.row": {
+    "value": "Update available",
+    "description": "Account menu row label shown when a newer Plyn release is available. Keep short so the version number fits on the right."
+  },
+  "update.panel.eyebrow": {
+    "value": "UPDATE AVAILABLE",
+    "description": "All-caps eyebrow heading on the update instructions alert panel."
+  },
+  "update.panel.versions": {
+    "value": "Plyn {current} → {latest}",
+    "args": {
+      "current": "str",
+      "latest": "str"
+    },
+    "description": "Version comparison heading inside the update panel. Keep Plyn, {current}, and {latest} unchanged."
+  },
+  "update.panel.body": {
+    "value": "Open Homebrew Channel on your TV to update Plyn, or scan the QR code to download the release.",
+    "description": "Instructions inside the update panel when Homebrew Channel cannot be launched automatically. Keep Homebrew Channel and Plyn unchanged."
+  },
+  "update.panel.qr_caption": {
+    "value": "Release page",
+    "description": "Short caption under the QR code in the update panel."
   }
 }

@@ -1896,6 +1896,18 @@ impl Bridge<'_> {
         self.update.erased();
     }
 
+    pub(crate) fn update_request_open(&mut self) -> bool {
+        self.update.request_open()
+    }
+
+    pub(crate) fn update_poll_open(&mut self) -> Option<plx_os::tv::updater::Opened> {
+        self.update.poll_open()
+    }
+
+    pub(crate) fn update_view(&self) -> plx_data::update_check::UpdateView {
+        self.update.view()
+    }
+
     fn capture_screen_inputs(&mut self) -> bool {
         self.capture_screen_inputs_with(plx_plex::plex::session::screen_input_revision)
     }
@@ -5817,6 +5829,12 @@ pub(crate) fn open_account_menu(d: &mut Dispatcher<AppHost>) {
 /// Is the profile menu up (any phase)?
 pub(crate) fn account_menu_up(d: &Dispatcher<AppHost>) -> bool {
     surface_up(d, |a| matches!(a, AppArg::AccountMenu))
+}
+
+/// Is the fallback update panel up or already queued for presentation?
+pub(crate) fn update_panel_up(d: &Dispatcher<AppHost>) -> bool {
+    surface_up(d, |a| matches!(a, AppArg::UpdatePanel))
+        || d.has_parked_nav(|op| matches!(op, NavOp::Present(AppArg::UpdatePanel)))
 }
 
 /// The profile menu's own cursor, for the focus probe — the surface's state, read where the

@@ -1,3 +1,8 @@
 {
-  "update.toast": "Plyn {version} është i disponueshëm."
+  "update.toast": "Plyn {version} është i disponueshëm.",
+  "update.row": "Ka përditësim",
+  "update.panel.eyebrow": "KA PËRDITËSIM",
+  "update.panel.versions": "Plyn {current} → {latest}",
+  "update.panel.body": "Hap Homebrew Channel në TV për të përditësuar Plyn, ose skano kodin QR për të shkarkuar versionin.",
+  "update.panel.qr_caption": "Faqja e versionit"
 }

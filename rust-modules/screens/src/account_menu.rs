@@ -28,6 +28,8 @@
 //! `profile_chip`'s standalone re-derivation when the frame plan lands (phase 11).
 
 
+pub mod update_panel;
+
 use std::borrow::Cow;
 
 use std::convert::Infallible;
@@ -50,6 +52,7 @@ pub enum Action {
     ChangeProfile,
     WatchParty,
     SignIn,
+    Update,
     SignOut,
     /// **Settings** — the reachable owner of Home sources, Privacy, Legal notices and About
     /// ([`crate::registry::AppArg::Settings`]). Offered in EVERY build and in **both**
@@ -81,6 +84,7 @@ impl FormId for Action {
             Action::SendDiagnostics => 5,
             Action::WatchParty => 6,
             Action::Extension(_) => 7,
+            Action::Update => 8,
         })
     }
     fn a11y(&self) -> Option<&'static str> {
@@ -88,6 +92,7 @@ impl FormId for Action {
             Action::ChangeProfile => "change_profile",
             Action::WatchParty => "watch_party",
             Action::SignIn => "sign_in",
+            Action::Update => "update",
             Action::SignOut => "sign_out",
             Action::Settings => "settings",
             Action::SendDiagnostics => "send_diagnostics",
@@ -123,6 +128,7 @@ struct AccountInputs {
     /// Optional host-provided product extension menu row.
     extension_row: Option<crate::registry::ExtensionMenuRow>,
     party: Option<Option<usize>>,
+    update_latest: Option<plx_data::update_check::AppVersion>,
 }
 
 fn request_of(act: Action) -> LoopReq {
@@ -130,6 +136,7 @@ fn request_of(act: Action) -> LoopReq {
         Action::ChangeProfile => LoopReq::AccountChangeProfile,
         Action::WatchParty => LoopReq::OpenSettings(crate::registry::SettingsPage::WatchParty),
         Action::SignIn => LoopReq::AccountSignIn,
+        Action::Update => LoopReq::OpenUpdate,
         Action::SignOut => LoopReq::AccountSignOut,
         Action::Settings => LoopReq::OpenSettings(crate::registry::SettingsPage::Root),
         Action::SendDiagnostics => LoopReq::AccountSendDiagnostics,
@@ -157,6 +164,7 @@ impl AccountInputs {
             lab: plx_os::labcfg::menu_row_enabled(),
             extension_row: None,
             party: None,
+            update_latest: None,
         }
     }
 
@@ -201,6 +209,7 @@ fn label(a: Action) -> &'static str {
         Action::ChangeProfile => plx_os::i18n::msg::settings_account_change_profile(),
         Action::WatchParty => plx_os::i18n::msg::watch_party_title(),
         Action::SignIn => plx_os::i18n::msg::settings_account_sign_in(),
+        Action::Update => plx_os::i18n::msg::update_row(),
         Action::SignOut => plx_os::i18n::msg::settings_account_sign_out(),
         Action::Settings => plx_os::i18n::msg::settings_account_settings(),
         Action::SendDiagnostics => plx_os::i18n::msg::settings_account_diagnostics(),
@@ -234,12 +243,14 @@ fn account_form(inputs: &AccountInputs) -> (String, Form<Action, Action, Infalli
         (Action::ChangeProfile, signed_in && inputs.can_switch),
         (Action::WatchParty, signed_in && inputs.party.is_some()),
         (Action::SignIn, !signed_in),
+        (Action::Update, inputs.update_latest.is_some()),
         (Action::Settings, true),
         (Action::SendDiagnostics, inputs.lab),
     ];
     for (action, offered) in rows {
-        let row = match (action, inputs.party) {
-            (Action::WatchParty, Some(Some(count))) => action_row(action).value(plx_os::i18n::msg::watch_party_people(count as i64)),
+        let row = match (action, inputs.party, inputs.update_latest) {
+            (Action::WatchParty, Some(Some(count)), _) => action_row(action).value(plx_os::i18n::msg::watch_party_people(count as i64)),
+            (Action::Update, _, Some(latest)) => action_row(action).value(latest.to_string()),
             _ => action_row(action),
         };
         sec = sec.item_if(offered, action, RowKind::Button, action, row);
@@ -258,6 +269,20 @@ fn account_form(inputs: &AccountInputs) -> (String, Form<Action, Action, Infalli
     (header, Form::new().section(sec))
 }
 
+/// Preserve Settings as the opening seat when Update leads a signed-in menu that has neither
+/// Change profile nor Watch Party, so an immediate OK still opens Settings.
+fn opening_row(inputs: &AccountInputs) -> Option<Action> {
+    if inputs.signed_in && inputs.can_switch {
+        Some(Action::ChangeProfile)
+    } else if inputs.signed_in && inputs.party.is_some() {
+        Some(Action::WatchParty)
+    } else if !inputs.signed_in {
+        Some(Action::SignIn)
+    } else {
+        Some(Action::Settings)
+    }
+}
+
 /// One action's row. Rows that leave for another screen carry the drill-in chevron ("Sign out"
 /// acts in place); rows whose action ends something in place are destructive and so never where
 /// the menu's focus starts ([`plx_ui::table::TableView::opening_row`]): with *Change profile*
@@ -265,7 +290,15 @@ fn account_form(inputs: &AccountInputs) -> (String, Form<Action, Action, Infalli
 /// anyone out.
 fn action_row(a: Action) -> Row {
     Row::new(label(a))
-        .chevron(matches!(a, Action::ChangeProfile | Action::WatchParty | Action::SignIn | Action::Settings | Action::Extension(_)))
+        .chevron(matches!(
+            a,
+            Action::ChangeProfile
+                | Action::WatchParty
+                | Action::SignIn
+                | Action::Update
+                | Action::Settings
+                | Action::Extension(_)
+        ))
         .destructive(matches!(a, Action::SignOut))
 }
 
@@ -287,14 +320,15 @@ fn resting_chip() -> Rect {
 }
 
 /// The panel at its TALLEST, for the overscan audit ([`plx_ui::consts::SAFE`]): the widest width and a height
-/// no five rows and a header reach, since the audit grades the widest state a surface can be in and the height
-/// comes from a `TableView` no host test can measure.
+/// covering the full header + rows (ChangeProfile, WatchParty, Update, Settings, SendDiagnostics, Extension,
+/// separator, SignOut), since the audit grades the widest state a surface can be in and the height comes from a
+/// `TableView` no host test can measure.
 #[cfg(any(test, feature = "test-support"))]
 pub fn overscan_rects(out: &mut Vec<(&'static str, plx_ui::Rect)>) {
-    let r = account_host(resting_chip()).grown((plx_ui::table::MENU_MAX_W, 440.0)).unwrap_or_default();
+    let r = account_host(resting_chip()).grown((plx_ui::table::MENU_MAX_W, 540.0)).unwrap_or_default();
     out.push((
         "account menu panel",
-        plx_ui::Rect::new(r.x, r.y, plx_ui::table::MENU_MAX_W, 440.0),
+        plx_ui::Rect::new(r.x, r.y, plx_ui::table::MENU_MAX_W, 540.0),
     ));
 }
 
@@ -313,6 +347,7 @@ pub struct AccountMenuScreen {
     switch_refused: bool,
     extension_watch: Option<crate::registry::ExtensionMenuRow>,
     party: Option<Option<usize>>,
+    update_watch: Option<plx_data::update_check::AppVersion>,
     seen_dot_version: Option<plx_data::update_check::AppVersion>,
     built: bool,
 }
@@ -328,6 +363,7 @@ impl AccountMenuScreen {
             switch_refused: false,
             extension_watch: None,
             party: None,
+            update_watch: None,
             seen_dot_version: None,
         }
     }
@@ -343,15 +379,23 @@ impl AccountMenuScreen {
         self.switch_refused = switch_refused;
         self.extension_watch = inputs.extension_menu_row.clone();
         self.party = party_row(&inputs.watch_party);
+        self.update_watch = inputs.update.offer.as_ref().map(|o| o.latest);
         let account = AccountInputs {
             party: self.party,
+            update_latest: self.update_watch,
             ..AccountInputs::of(&acc, switch_refused).with_extension_row(self.extension_watch.clone())
         };
         let (header, form) = account_form(&account);
         self.header = header;
+        let opening = opening_row(&account);
         // the first build installs the root, as the Watchlist's options do
         let mut form = Some(form);
-        self.menu.step(Event::ReplaceRoot { slide: None }, &mut |page| page.is_none().then(|| form.take()).flatten().map(plx_ui::menu::Page::root));
+        self.menu.step(Event::ReplaceRoot { slide: None }, &mut |page| {
+            page.is_none()
+                .then(|| form.take())
+                .flatten()
+                .map(|built| plx_ui::menu::Page::root(built).initial(opening))
+        });
     }
 
     /// The panel as laid this frame (over the chip's live rect).
@@ -424,13 +468,16 @@ impl<H: AuthLike> Machine<H> for AccountMenuScreen {
         if matches!(ev, ScreenEvent::Tick(_)) {
             // a visible session landing, or a switch verdict, rebuilds the rows under the open menu
             let party = party_row(&inputs.watch_party);
+            let update_latest = inputs.update.offer.as_ref().map(|o| o.latest);
             if self.session_watch != Some(inputs.session_key())
                 || switch_refused != self.switch_refused
                 || party != self.party
                 || self.extension_watch != inputs.extension_menu_row
+                || update_latest != self.update_watch
             {
                 self.session_watch = Some(inputs.session_key());
                 self.party = party;
+                self.update_watch = update_latest;
                 self.built = false;
             }
             if !self.built {
@@ -653,6 +700,51 @@ pub(crate) mod tests {
         assert_eq!(menu_rows(&menu), [Action::Settings, Action::SignOut], "rig: the rows this test names");
         let cx = cx_of(&read);
         read_menu(&menu, &cx)
+    }
+
+    #[test]
+    fn opening_focus_stays_on_settings_when_update_leads_the_menu() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("account-menu-update-opening");
+        plx_plex::plex::session::save(&local(Session { account_token: "acct".into(), ..Default::default() }));
+
+        let v = |s: &str| plx_data::update_check::AppVersion::parse(s).unwrap();
+        let read = published(true);
+        let mut inputs = crate::registry::publication_fixture().clone();
+        inputs.update = plx_data::update_check::UpdateView {
+            enabled: true,
+            offer: Some(plx_data::update_check::Offer {
+                current: v("0.11.0"),
+                latest: v("0.12.0"),
+                dot: false,
+                release_url: None,
+            }),
+        };
+
+        let mut menu = AccountMenuScreen::new(EntryId(0));
+        let cx = Cx::<MenuHost> {
+            views: (read.read(), &inputs),
+            tick: plx_machine::machine::Tick::default(),
+            measure: &plx_ui::fixture::FixtureMeasure,
+            press: Default::default(),
+            focus: Default::default(),
+            modal: Default::default(),
+            page_image: Default::default(),
+            hold_hint: Default::default(),
+            owner: plx_machine::machine::InputOwner::Entry(EntryId(0)),
+        };
+        let mut out = Vec::new();
+        let mut present = plx_machine::present::Present::new();
+        let mut fx = Effects::new(&mut out, plx_machine::machine::MachineId::Session, &mut present);
+        menu.step(&ScreenEvent::Mount, &cx, &mut fx);
+
+        assert_eq!(menu_rows(&menu), [Action::Update, Action::Settings, Action::SignOut]);
+        assert_eq!(
+            menu.menu.form().selected_id(),
+            Some(&Action::Settings),
+            "Update leads the menu visually while opening focus stays on Settings"
+        );
+        assert_eq!(menu.sel(), 1);
     }
 
     /// A host whose only view is the Session publication — the one fact the menu reads off it.
@@ -1185,6 +1277,39 @@ impl AuthLike for MenuHost {
             [Action::ChangeProfile, Action::Settings, Action::SignOut]);
         assert_eq!(rows_of(&local(Session::default()).account(None), false),
             [Action::Settings, Action::SignOut]);
+
+        let latest = plx_data::update_check::AppVersion::parse("0.12.0").unwrap();
+        let with_update = |acc: &Account| {
+            let mut t = FormTable::<Action, Action, Infallible>::new(crate::registry::BAND);
+            t.set(
+                account_form(&AccountInputs {
+                    update_latest: Some(latest),
+                    ..AccountInputs::of(acc, false)
+                })
+                .1,
+                None,
+            );
+            let rows: Vec<Action> = (0..t.table.n_rows() as usize)
+                .filter_map(|i| t.id_at(i).copied())
+                .collect();
+            let update_idx = rows.iter().position(|a| *a == Action::Update).unwrap();
+            assert_eq!(rows[update_idx + 1], Action::Settings);
+            let vals: Vec<_> = t.table.sections.iter()
+                .flat_map(|sec| sec.rows.iter())
+                .filter(|r| r.value.is_some())
+                .map(|r| r.value.clone().unwrap())
+                .collect();
+            assert_eq!(vals, ["0.12.0"]);
+            rows
+        };
+        assert_eq!(
+            with_update(&Session::default().account(None)),
+            [Action::SignIn, Action::Update, Action::Settings]
+        );
+        assert_eq!(
+            with_update(&s.account(None)),
+            [Action::ChangeProfile, Action::Update, Action::Settings, Action::SignOut]
+        );
     }
 
     /// **The menu does not head itself with what the chip above it already says** (N-c: "DEMO" over the
@@ -1240,7 +1365,7 @@ impl AuthLike for MenuHost {
     fn a_reordered_menu_resolves_every_key_to_the_same_action() {
         let table = |reverse: bool| {
             let mut sec = FormSection::new("");
-            let mut rows = vec![Action::ChangeProfile, Action::SignOut, Action::Settings];
+            let mut rows = vec![Action::ChangeProfile, Action::Update, Action::SignOut, Action::Settings];
             if reverse { rows.reverse(); }
             for a in rows { sec = sec.item(a, RowKind::Button, a, action_row(a)); }
             let mut t = FormTable::<Action, Action, Infallible>::new(crate::registry::BAND);
@@ -1248,7 +1373,7 @@ impl AuthLike for MenuHost {
             t
         };
         let (fwd, rev) = (table(false), table(true));
-        for a in [Action::ChangeProfile, Action::SignOut, Action::Settings] {
+        for a in [Action::ChangeProfile, Action::Update, Action::SignOut, Action::Settings] {
             let act = |t: &FormTable<Action, Action, Infallible>| {
                 match t.activate(t.index_of_key(a.key()).unwrap()) {
                     Some(Activation::Action(x)) => x,
@@ -1291,7 +1416,13 @@ impl AuthLike for MenuHost {
                     }),
                 ] {
                     let (_, form) = account_form(&AccountInputs {
-                        name: name.map(str::to_string), signed_in, can_switch: true, lab: true, extension_row, party: Some(Some(32)),
+                        name: name.map(str::to_string),
+                        signed_in,
+                        can_switch: true,
+                        lab: true,
+                        extension_row,
+                        party: Some(Some(32)),
+                        update_latest: Some(plx_data::update_check::AppVersion::parse("0.99.99-rc.12").unwrap()),
                     });
                     let mut form_table = FormTable::<Action, Action, Infallible>::with_class(crate::registry::BAND, Class::Action);
                     form_table.set(form, None);
@@ -1388,5 +1519,80 @@ mod retained_input_tests {
         let mut newer = dotted;
         newer.update.offer.as_mut().unwrap().latest = v("0.13.0");
         assert_eq!(run_step(&mut menu, &newer, ScreenEvent::Tick(Tick::default())), vec![LoopReq::UpdateNoticeSeen]);
+    }
+
+    #[test]
+    fn update_row_rebuilds_on_tick_and_ok_emits_open_update() {
+        use plx_data::update_check::{AppVersion, Offer, UpdateView};
+        use plx_machine::machine::{InputOwner, MachineId, NavOp, Tick};
+        let v = |s: &str| AppVersion::parse(s).unwrap();
+        let snap = plx_session::auth::owner::SessionSnapshot {
+            flow_epoch: 0, phase: plx_session::auth::Phase::Ready, qr_generation: 0,
+            code: std::sync::Arc::from(""), png: std::sync::Arc::from(Vec::<u8>::new()),
+            code_replaced: false, users: std::sync::Arc::from(Vec::new()),
+            seated: std::sync::Arc::from(""), error: std::sync::Arc::from(""),
+            pin_denied: false, profile: None,
+            scope: plx_session::auth::owner::ProfileScope(0), delete_leftovers: 0,
+            persistence_warning: None, incident: None, link_trouble: false,
+            discovery_retry: None, plaintext: None, account: None,
+            switch_refused: false, readout_back_resumes: false,
+            picker: plx_session::auth::Picker::Boot, dev_session: false,
+        };
+        let step_ev = |menu: &mut AccountMenuScreen, inputs: &crate::registry::ScreenInputs, ev: ScreenEvent<tests::MenuHost>| {
+            let cx = Cx::<tests::MenuHost> {
+                views: (snap.read(), inputs),
+                tick: Tick::default(), measure: &plx_ui::fixture::FixtureMeasure,
+                press: Default::default(), focus: Default::default(),
+                modal: Default::default(), page_image: Default::default(), hold_hint: Default::default(),
+                owner: InputOwner::Entry(EntryId(0)),
+            };
+            let mut out = Vec::new();
+            let mut present = plx_machine::present::Present::new();
+            let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
+            menu.step(&ev, &cx, &mut fx);
+            out
+        };
+
+        let mut base = crate::registry::ScreenInputs::default();
+        base.settled = true;
+        let mut menu = AccountMenuScreen::new(EntryId(0));
+        step_ev(&mut menu, &base, ScreenEvent::Mount);
+        assert!(menu.menu.form().index_of(&Action::Update).is_none());
+
+        let mut offered = base.clone();
+        offered.update = UpdateView {
+            enabled: true,
+            offer: Some(Offer {
+                current: v("0.11.0"),
+                latest: v("0.12.0"),
+                dot: false,
+                release_url: None,
+            }),
+        };
+        step_ev(&mut menu, &offered, ScreenEvent::Tick(Tick::default()));
+        assert!(menu.menu.form().index_of(&Action::Update).is_some(), "offer adds Update row on tick");
+
+        step_ev(
+            &mut menu,
+            &offered,
+            ScreenEvent::FocusMoved {
+                from: None,
+                to: FocusKey {
+                    entry: EntryId(0),
+                    elem: Action::Update.focus_key(),
+                },
+                by: plx_ui::screen::By::Dir,
+            },
+        );
+        let out = step_ev(
+            &mut menu,
+            &offered,
+            ScreenEvent::Activate(Action::Update.focus_key()),
+        );
+        assert!(out.iter().any(|s| matches!(s.fx, Fx::App(AppFx::Loop(LoopReq::OpenUpdate)))));
+        assert!(out.iter().any(|s| matches!(s.fx, Fx::Nav(NavOp::Dismiss(_)))));
+
+        step_ev(&mut menu, &base, ScreenEvent::Tick(Tick::default()));
+        assert!(menu.menu.form().index_of(&Action::Update).is_none(), "cleared offer removes Update row on tick");
     }
 }

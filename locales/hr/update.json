@@ -1,3 +1,8 @@
 {
-  "update.toast": "Dostupna je verzija Plyn {version}."
+  "update.toast": "Dostupna je verzija Plyn {version}.",
+  "update.row": "Dostupno ažuriranje",
+  "update.panel.eyebrow": "DOSTUPNO AŽURIRANJE",
+  "update.panel.versions": "Plyn {current} → {latest}",
+  "update.panel.body": "Otvorite Homebrew Channel na TV-u za ažuriranje Plyn-a ili skenirajte QR kod za preuzimanje izdanja.",
+  "update.panel.qr_caption": "Stranica izdanja"
 }

@@ -241,6 +241,7 @@ pub(crate) mod content;
 pub(crate) mod deeplink;
 pub(crate) mod reread;
 pub(crate) mod theme_music;
+pub(crate) mod update_ui;
 pub(crate) mod watch_party;
 pub(crate) mod watch_party_feed;
 pub(crate) mod watch_party_follow;

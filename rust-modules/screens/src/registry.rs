@@ -2026,6 +2026,8 @@ pub enum LoopReq {
     SetUpdateCheck(bool),
     /// Mark the currently offered update notice dot as seen when opening the Account menu.
     UpdateNoticeSeen,
+    /// User chose "Update available" in the Account menu: try HBC first, else open `UpdatePanel`.
+    OpenUpdate,
     /// Open a host-provided extension screen (`AppArg::Extension(kind)`).
     OpenExtension(u32),
     /// An action emitted by an active extension screen (`ExtensionScreen::step`).
@@ -2063,6 +2065,7 @@ pub mod word {
     /// `route=` word (`Route::Account`) while the menu was a legacy popover with a route of its
     /// own, and `tests/manifest.json`'s `home-acct-glass` scene was re-keyed with it.
     pub const ACCOUNT: &str = "account";
+    pub const UPDATE_PANEL: &str = "update_panel";
     /// The item context menu (`screens::item_menu`). An `overlay=` word since phase 10 — it was a
     /// `route=` word (`Route::ItemMenu { over }`) while the menu was a legacy popover with a route
     /// of its own, and `tests/manifest.json`'s `item-menu` scene was re-keyed with it. The
@@ -2556,6 +2559,8 @@ pub enum AppArg {
     /// The Collection page's summary sheet — the About panel over `collection::current()`. **It
     /// carries nothing**, for `PersonBio`'s reasons.
     CollectionAbout,
+    /// Fallback update instructions Alert sheet when Homebrew Channel cannot be launched automatically.
+    UpdatePanel,
     /// plex.tv sign-in (QR) — shown when there is no usable session.
     Login,
     /// The "who's watching" Plex Home picker.
@@ -2643,7 +2648,7 @@ impl AppArg {
             Self::Settings(_) | Self::FirstRunConsent(_) | Self::LibraryMenu(_)
             | Self::AccountMenu | Self::WatchlistMenu(_) | Self::ItemMenu(_)
             | Self::PlayerOverlay(_) | Self::AltSources(_) | Self::VersionsPanel(_)
-            | Self::PreplayPanel(_) | Self::ChannelEntry(_) | Self::LiveTvFilter(_) | Self::TracksPanel(_) | Self::AboutPanel | Self::PersonBio | Self::CollectionAbout => ("", Surface),
+            | Self::PreplayPanel(_) | Self::ChannelEntry(_) | Self::LiveTvFilter(_) | Self::TracksPanel(_) | Self::AboutPanel | Self::PersonBio | Self::CollectionAbout | Self::UpdatePanel => ("", Surface),
         };
         RouteProbe { word, kind }
     }
@@ -2675,7 +2680,7 @@ pub const ARG_SHAPE: &str = "AppArg{Login,Profiles,Onboard,Home,Library,LibraryC
      PreplayPanel{host:u32,sid:u32,rk:str,anchor:[u32;4],opener:Option<{entry:u32,elem:u32}>,source:{Page,Failed{part_id:u64}}},\
      ChannelEntry{host:u32,digits:str,playing:Option<{sid:u32,dvr:str,channel:str}>},\
      LiveTvFilter{host:u32,chosen:u32,anchor:[u32;4],opener:{entry:u32,elem:u32}},\
-     TracksPanel{page:i32},AboutPanel,PersonBio,CollectionAbout,AccountMenu,\
+     TracksPanel{page:i32},AboutPanel,PersonBio,CollectionAbout,UpdatePanel,AccountMenu,\
      ItemMenu{sid:u32,rk:str,kind:{Card{from_deck:bool,type:u32},Episode{mark:u32},Season{mark:u32},Catalog{state:u32},WatchlistAdd{hex:str},HeroOverflow{rows:len,delete:Option<{kind:u32,rk:str,title:str,show_rk:str}>}},\
      host:u32,focus:Option<{entry:u32,elem:u32}>,anchor:[u32;4],loaded_episode:bool,from_home:bool,catalog:Option<{guid:str}>},\
      WatchlistMenu{host:u32,options:{type:u32,sort:u32,descending:bool,show:u32},anchor:[u32;4]},\
@@ -2729,6 +2734,8 @@ impl LogicalState for AppArg {
             Self::ChannelEntry(arg) => { c.u32(16); arg.write(c); }
             // 17, forward of number entry's 16.
             Self::LiveTvFilter(arg) => { c.u32(17); arg.write(c); }
+            // 18, forward of LiveTvFilter's 17.
+            Self::UpdatePanel => { c.u32(18); }
             // The seven PAGE variants keep the canon bytes `Legacy(Route)` wrote — a `0` tag and
             // then the route's own — so a recording taken before the fold and one taken after are
             // byte-comparable at every page frame. Only the SHAPE STRING moved, which is what the
@@ -2788,6 +2795,7 @@ impl plx_ui::screen::ScreenArg for AppArg {
             | AppArg::AboutPanel
             | AppArg::PersonBio
             | AppArg::CollectionAbout
+            | AppArg::UpdatePanel
             | AppArg::Extension(_) => Chrome::None,
         }
     }
@@ -2850,6 +2858,8 @@ impl plx_ui::screen::ScreenArg for AppArg {
             AppArg::ChannelEntry(_) => 33,
             // 34, forward of number entry's 33.
             AppArg::LiveTvFilter(_) => 34,
+            // 35, forward of LiveTvFilter's 34.
+            AppArg::UpdatePanel => 35,
             // Product extension screens: distinct ScreenId per kind so same_instance never conflates them.
             AppArg::Extension(kind) => 1000u32.saturating_add(*kind),
         })
@@ -2999,6 +3009,9 @@ where
             ),
             AppArg::CollectionAbout => Box::new(
                 crate::about_panel::AboutPanelScreen::collection(entry),
+            ),
+            AppArg::UpdatePanel => Box::new(
+                crate::account_menu::update_panel::UpdatePanelScreen::new(entry),
             ),
             AppArg::Content(ContentArg::Detail { sid, rk }) => {
                 let mut page = crate::detail::DetailScreen::new(entry, *sid, rk.clone(), H::hubs(cx));
@@ -3266,6 +3279,7 @@ pub fn every_surface_arg() -> Vec<AppArg> {
         AppArg::AboutPanel,
         AppArg::PersonBio,
         AppArg::CollectionAbout,
+        AppArg::UpdatePanel,
     ];
     // The player's panels are ONE screen with several kinds, and each answers a different
     // `Screen::name` — so every kind is listed, not one representative.
@@ -3286,6 +3300,7 @@ pub fn every_surface_arg() -> Vec<AppArg> {
             | AppArg::AboutPanel
             | AppArg::PersonBio
             | AppArg::CollectionAbout
+            | AppArg::UpdatePanel
             | AppArg::PlayerOverlay(_)
             | AppArg::Settings(_)
             | AppArg::FirstRunConsent(_) => {}
@@ -3374,6 +3389,7 @@ pub const SCREEN_SHAPES: &[&str] = &[
     crate::channel_entry_panel::SHAPE,
     crate::livetv::filter_menu::SHAPE,
     "Extension{kind:u32}",
+    crate::account_menu::update_panel::SHAPE,
 ];
 
 /// The pin over [`SCREEN_SHAPES`] — bump it in the same edit that adds an entry, and say why.
@@ -3615,7 +3631,9 @@ pub const SCREEN_SHAPES: &[&str] = &[
 // Re-record incompatible replay anchors.
 // Store Paywall & Distribution (M1.1): add `AppArg::Extension(u32)` (`ARG_SHAPE`) and `"Extension{kind:u32}"` (`SCREEN_SHAPES`).
 // Previous pin: 0x4987_1f2b_9eb5_3126.
-const SCREEN_SHAPES_PIN: u64 = 0x7170_e872_96a3_c48a;
+// In-app update fallback sheet (#1607): add `AppArg::UpdatePanel` (`ARG_SHAPE`) and `account_menu::update_panel::SHAPE` (`SCREEN_SHAPES`).
+// Previous pin: 0x7170_e872_96a3_c48a.
+const SCREEN_SHAPES_PIN: u64 = 0x93aa_44dc_567d_ab42;
 
 #[cfg(test)]
 mod arg_tests {
@@ -4000,6 +4018,7 @@ mod a11y_coverage_tests {
             AppArg::AboutPanel => Covered("AboutPanel", crate::about_panel::tests::about_panel_conforms),
             AppArg::PersonBio => Covered("PersonBio", crate::person_bio::tests::person_bio_conforms),
             AppArg::CollectionAbout => Covered("CollectionAbout", crate::about_panel::tests::collection_about_conforms),
+            AppArg::UpdatePanel => Covered("UpdatePanel", crate::account_menu::update_panel::tests::update_panel_conforms),
             AppArg::Login => Covered("Login", crate::login::tests::login_conforms),
             AppArg::Profiles => Covered("Profiles", crate::profiles::selection_tests::profiles_conforms),
             AppArg::Onboard => Covered("Onboard", crate::onboard::tests::onboard_first_run_conforms),
@@ -4058,7 +4077,7 @@ mod a11y_coverage_tests {
     /// How many leaf arms the table has: the length of the census `every_arm()` builds, one entry per leaf arm of
     /// [`coverage`]. A new arm fails [`coverage`] to compile, and then this to pass until the census
     /// below holds it too.
-    const ARMS: usize = 58;
+    const ARMS: usize = 59;
 
     /// **A value of every leaf arm** the table names: the registry's own page and surface censuses, plus
     /// the arms those leave out (Filmography and every Settings page).

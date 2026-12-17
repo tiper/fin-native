@@ -891,13 +891,21 @@ fn publish_product_frame(app: &mut App, was_player: bool) {
         || matches!(app.pages.nav.tabs.stack.pending_dest(), Some(AppArg::Player))
         || plx_media::player::state(&app.player.session) != plx_media::player::PlaybackState::Idle
         || plx_media::route::play_pending();
-    let update_changed = {
+    let (update_changed, opened, has_offer) = {
         let mut bridge = app.runtime.bridge(&mut app.bridge);
         bridge.update_pump(clock::now(), main_ui, playing);
-        bridge.publish_update()
+        let changed = bridge.publish_update();
+        let opened = bridge.update_poll_open();
+        let has_offer = bridge.update_view().offer.is_some();
+        (changed, opened, has_offer)
     };
     if update_changed {
         app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
+    }
+    if let Some(outcome) = opened {
+        if super::update_ui::handle_opened(&mut app.pages, has_offer, main_ui, playing, outcome) {
+            app.note_presentation_damage(plx_machine::present::Provenance::Lifecycle);
+        }
     }
     publish_player_model(app);
 }
@@ -3708,6 +3716,9 @@ pub(super) fn execute_loop_command(
                         plx_machine::present::PresentEvent::Damage(plx_machine::present::Provenance::Lifecycle),
                     );
                 }
+            }
+            plx_screens::registry::LoopReq::OpenUpdate => {
+                super::update_ui::open_update(bridge);
             }
             plx_screens::registry::LoopReq::OpenExtension(kind) => {
                 super::bridge::dismiss_surfaces(pages);
@@ -8044,6 +8055,165 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert!(request_local_erasure(&mut app.rec, &mut app.runtime.bridge(&mut app.bridge), &mut app.pages));
         assert!(app.runtime.bridge(&mut app.bridge).views().inputs.update.offer.is_none());
         assert!(app.runtime.bridge(&mut app.bridge).views().inputs.update.enabled);
+    }
+
+    #[test]
+    fn open_update_launches_silently_on_launched_and_presents_alert_panel_on_absent_or_unsupported() {
+        use plx_data::update_check::{AppVersion, DEFAULT_ENDPOINT, Init, Policy};
+        use plx_net::net::{RequestFailure, Resp};
+        use plx_os::tv::updater::Opened;
+
+        fn get_feed(_url: &str, _max: usize) -> Result<Resp, RequestFailure> {
+            Ok(Resp {
+                status: 200,
+                body: br#"{"schema":1,"channel":"stable","version":"0.12.0","release_url":"https://plyn.tv/install/"}"#.to_vec(),
+                peer_pin: None,
+                etag: None,
+            })
+        }
+        fn noop_toast(_msg: &str) {}
+        fn open_launched() -> Opened { Opened::Launched }
+        fn open_unsupported() -> Opened { Opened::Unsupported }
+
+        let _serial = plx_base::testlock::serial();
+        let _sess = plx_plex::plex::session::TempSession::new("run-update-open");
+        _sess.seated("", "acct");
+
+        let mut app = app();
+        app.runtime.update.driver = crate::app::adapters::update::UpdateDriver::inline_for_test(
+            Init {
+                current: AppVersion::parse("0.11.0").unwrap(),
+                policy: Policy { checks: true, endpoint: DEFAULT_ENDPOINT.to_owned() },
+            },
+            Vec::new(),
+            true,
+            get_feed,
+            noop_toast,
+        )
+        .with_opener(open_launched);
+
+        let run_open = |app: &mut App| {
+            let App {
+                runtime, bridge, pages, player, adapters, menu_play_await, repause_at,
+                refresh_hubs, ptr, rec, boot_initial, theme_music, ..
+            } = app;
+            let mut b = runtime.bridge(bridge);
+            let mut res = super::super::content::CommandResources {
+                player, adapters, menu_play_await, playback: &mut super::super::playback::LivePlaybackResources,
+                repause_at, refresh_hubs, ptr, rec, boot_initial, theme_music,
+            };
+            execute_loop_command(plx_screens::registry::LoopReq::OpenUpdate, pages, &mut b, &mut res)
+        };
+
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        frame(&mut app, 16);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 32);
+        publish_product_frame(&mut app, false);
+
+        run_open(&mut app);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 48);
+        assert!(!super::super::bridge::update_panel_up(&app.pages), "Launched opens HBC without fallback panel");
+
+        app.runtime.update.driver = std::mem::replace(
+            &mut app.runtime.update.driver,
+            crate::app::adapters::update::UpdateDriver::disabled(),
+        )
+        .with_opener(open_unsupported);
+
+        run_open(&mut app);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 64);
+        assert!(super::super::bridge::update_panel_up(&app.pages), "Unsupported presents fallback UpdatePanel");
+        assert!(
+            app.pages.nav.modals.surfaces.iter().any(|s| {
+                matches!(s.entry.arg, AppArg::UpdatePanel)
+                    && matches!(s.style, plx_ui::containers::modal::Style::Alert)
+            }),
+            "UpdatePanel must mount as Style::Alert"
+        );
+    }
+
+    #[test]
+    fn open_update_is_single_flight_and_skips_panel_if_playback_starts_or_offer_disappears() {
+        use plx_data::update_check::{AppVersion, DEFAULT_ENDPOINT, Init, Policy};
+        use plx_net::net::{RequestFailure, Resp};
+        use plx_os::tv::updater::Opened;
+
+        fn get_feed(_url: &str, _max: usize) -> Result<Resp, RequestFailure> {
+            Ok(Resp {
+                status: 200,
+                body: br#"{"schema":1,"channel":"stable","version":"0.12.0","release_url":"https://plyn.tv/install/"}"#.to_vec(),
+                peer_pin: None,
+                etag: None,
+            })
+        }
+        fn noop_toast(_msg: &str) {}
+        fn open_absent() -> Opened { Opened::Absent }
+
+        let _serial = plx_base::testlock::serial();
+        let _sess = plx_plex::plex::session::TempSession::new("run-update-open-guards");
+        _sess.seated("", "acct");
+
+        let mut app = app();
+        app.runtime.update.driver = crate::app::adapters::update::UpdateDriver::inline_for_test(
+            Init {
+                current: AppVersion::parse("0.11.0").unwrap(),
+                policy: Policy { checks: true, endpoint: DEFAULT_ENDPOINT.to_owned() },
+            },
+            Vec::new(),
+            true,
+            get_feed,
+            noop_toast,
+        )
+        .with_opener(open_absent);
+
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        frame(&mut app, 16);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 32);
+        publish_product_frame(&mut app, false);
+
+        // If playback starts while open is in flight, fallback panel does not interrupt Player.
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.runtime.update.driver.park_pending_open_for_test(rx);
+        assert!(!app.runtime.update.driver.request_open(), "single-flight rejects duplicate request");
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Player);
+        frame(&mut app, 48);
+        tx.send(Opened::Absent).unwrap();
+        publish_product_frame(&mut app, true);
+        frame(&mut app, 64);
+        assert!(!super::super::bridge::update_panel_up(&app.pages), "panel skipped during playback");
+
+        // If the offer disappears before open settles, fallback panel is skipped.
+        super::super::bridge::nav_root(&mut app.pages, AppArg::Home);
+        frame(&mut app, 80);
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        app.runtime.update.driver.park_pending_open_for_test(rx2);
+        app.runtime.bridge(&mut app.bridge).update_set_enabled(false);
+        tx2.send(Opened::Unsupported).unwrap();
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 96);
+        assert!(!super::super::bridge::update_panel_up(&app.pages), "panel skipped once offer disappeared");
+
+        // Re-enable, land offer, and confirm double open mounts only one panel.
+        app.runtime.bridge(&mut app.bridge).update_set_enabled(true);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 112);
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 128);
+        let _ = app.runtime.bridge(&mut app.bridge).update_request_open();
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 144);
+        let count_panels = |app: &App| {
+            app.pages.nav.modals.surfaces.iter().filter(|s| matches!(s.entry.arg, AppArg::UpdatePanel)).count()
+        };
+        assert_eq!(count_panels(&app), 1);
+        let _ = app.runtime.bridge(&mut app.bridge).update_request_open();
+        publish_product_frame(&mut app, false);
+        frame(&mut app, 160);
+        assert_eq!(count_panels(&app), 1, "already open UpdatePanel never stacks a second copy");
     }
 
     #[test]

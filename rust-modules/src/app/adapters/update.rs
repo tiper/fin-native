@@ -30,6 +30,7 @@ pub(crate) const STATE_TEMP_FILE_NAME: &str = "update-check.json.tmp";
 
 type GetFn = fn(&str, usize) -> Result<Resp, RequestFailure>;
 type ToastFn = fn(&str);
+type OpenFn = fn() -> plx_os::tv::updater::Opened;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExecMode {
@@ -257,6 +258,7 @@ pub(crate) struct UpdateDriver {
     exec: ExecMode,
     get: GetFn,
     toast: ToastFn,
+    opener: OpenFn,
     prev_ms: Option<u32>,
     last_ui: Option<(bool, bool)>,
     written_rung: Option<usize>,
@@ -264,6 +266,7 @@ pub(crate) struct UpdateDriver {
     load_slot: Option<Slot<LoadedState>>,
     fetch_slots: Vec<(u64, Slot<Result<FeedAnswer, FetchFailure>>)>,
     persist_slots: VecDeque<(u64, Slot<Option<usize>>)>,
+    open_slot: Option<Slot<plx_os::tv::updater::Opened>>,
     erase_epoch: Arc<AtomicU64>,
 }
 
@@ -309,6 +312,7 @@ impl UpdateDriver {
             exec: ExecMode::Worker,
             get: plx_net::net::https_get_public_bounded,
             toast: deliver_toast_live,
+            opener: plx_os::tv::updater::open,
             prev_ms: None,
             last_ui: None,
             written_rung: None,
@@ -316,6 +320,7 @@ impl UpdateDriver {
             load_slot: None,
             fetch_slots: Vec::new(),
             persist_slots: VecDeque::new(),
+            open_slot: None,
             erase_epoch: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -338,6 +343,7 @@ impl UpdateDriver {
             exec,
             get,
             toast,
+            opener: plx_os::tv::updater::open,
             prev_ms: None,
             last_ui: None,
             written_rung: None,
@@ -345,6 +351,7 @@ impl UpdateDriver {
             load_slot: None,
             fetch_slots: Vec::new(),
             persist_slots: VecDeque::new(),
+            open_slot: None,
             erase_epoch: Arc::new(AtomicU64::new(0)),
         };
         driver.execute_effects(fx);
@@ -360,6 +367,74 @@ impl UpdateDriver {
         toast: ToastFn,
     ) -> Self {
         Self::start(init, dirs, offered, ExecMode::Inline, get, toast)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_opener(mut self, opener: OpenFn) -> Self {
+        self.opener = opener;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn park_pending_open_for_test(
+        &mut self,
+        rx: Receiver<plx_os::tv::updater::Opened>,
+    ) {
+        self.open_slot = Some(Slot::Waiting(rx));
+    }
+
+    pub(crate) fn request_open(&mut self) -> bool {
+        if self.disabled {
+            return false;
+        }
+        if self.open_slot.is_some() {
+            plx_base::eventlog::log("update: open ignored (already in flight)");
+            return false;
+        }
+        let opener = self.opener;
+        let slot = match self.exec {
+            ExecMode::Worker => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                if !plx_base::task::spawn_small("update-open", move || {
+                    let _ = tx.send(opener());
+                    plx_machine::present::wake_from_worker();
+                }) {
+                    plx_base::eventlog::log("update: open IGNORED — worker thread refused");
+                    let (rtx, rrx) = std::sync::mpsc::channel();
+                    let _ = rtx.send(plx_os::tv::updater::Opened::Bus {
+                        stage: "worker",
+                        code: None,
+                        detail: "worker thread refused".to_owned(),
+                    });
+                    Slot::Waiting(rrx)
+                } else {
+                    Slot::Waiting(rx)
+                }
+            }
+            #[cfg(test)]
+            ExecMode::Inline => Slot::Ready(Some(opener())),
+        };
+        self.open_slot = Some(slot);
+        true
+    }
+
+    pub(crate) fn poll_open(&mut self) -> Option<plx_os::tv::updater::Opened> {
+        if self.disabled {
+            return None;
+        }
+        let mut slot = self.open_slot.take()?;
+        match slot.poll() {
+            None => {
+                self.open_slot = Some(slot);
+                None
+            }
+            Some(Some(outcome)) => Some(outcome),
+            Some(None) => Some(plx_os::tv::updater::Opened::Bus {
+                stage: "worker",
+                code: None,
+                detail: "worker disconnected".to_owned(),
+            }),
+        }
     }
 
     pub(crate) fn view(&self) -> UpdateView {
@@ -498,6 +573,7 @@ impl UpdateDriver {
         // still completes the Loading->Ready transition and honours pending_erased.
         self.fetch_slots.clear();
         self.persist_slots.clear();
+        self.open_slot = None;
         self.written_rung = None;
         self.execute_effects(fx);
     }
@@ -1020,5 +1096,40 @@ mod tests {
             }
             assert!(lines <= LINES, "{tag}: wraps to {lines} lines at {LINE}: {text}");
         }
+    }
+
+    #[test]
+    fn request_open_is_single_flight_and_clears_on_erase() {
+        use plx_os::tv::updater::Opened;
+        fn open_absent() -> Opened {
+            Opened::Absent
+        }
+        let init = Init {
+            current: v("0.11.0"),
+            policy: Policy {
+                checks: true,
+                endpoint: DEFAULT_ENDPOINT.to_owned(),
+            },
+        };
+        let mut driver = UpdateDriver::inline_for_test(
+            init,
+            Vec::new(),
+            true,
+            get_new,
+            record_toast,
+        )
+        .with_opener(open_absent);
+
+        assert!(driver.request_open());
+        assert!(!driver.request_open(), "in-flight open refuses second request");
+        assert_eq!(driver.poll_open(), Some(Opened::Absent));
+        assert_eq!(driver.poll_open(), None);
+
+        let (_tx, rx) = std::sync::mpsc::channel::<Opened>();
+        driver.park_pending_open_for_test(rx);
+        assert!(!driver.request_open());
+        driver.erased();
+        assert_eq!(driver.poll_open(), None, "erased clears pending open slot");
+        assert!(driver.request_open(), "open works again after erase");
     }
 }
