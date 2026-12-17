@@ -3943,6 +3943,25 @@ pub(crate) mod step_ladder_tests {
         assert_eq!(a, b);
     }
 
+    /// **A paused playback's finish time ticking a minute owes one frame.** While paused, the HUD
+    /// stays up and the playhead is still; `clock_fingerprint` must stay identical within the
+    /// minute and move when `end_time` advances to the next minute.
+    #[test]
+    fn a_paused_end_time_minute_tick_changes_the_clock_fingerprint() {
+        let _g = plx_base::testlock::serial();
+        let ps = plx_media::route::idle_session_for_test();
+        let mut page = PlayerScreen::new(ENTRY, plx_appkit::player_hud::loaded::classic_for_test());
+        page.set_model(HudModel { paused: true, end_time: Some([21, 35]), ..Default::default() });
+        assert!(page.hud_up(ps, 1_000), "paused transport keeps the HUD up");
+        let first = page.clock_fingerprint(ps, 1_000);
+        // Same minute: no extra frame owed.
+        page.set_model(HudModel { paused: true, end_time: Some([21, 35]), ..Default::default() });
+        assert_eq!(first, page.clock_fingerprint(ps, 1_000), "steady within the minute");
+        // Next minute: one frame owed to update the finish time.
+        page.set_model(HudModel { paused: true, end_time: Some([21, 36]), ..Default::default() });
+        assert_ne!(first, page.clock_fingerprint(ps, 1_000), "minute rollover moves the fingerprint");
+    }
+
     /// The wall time arrives on the model the app sends and is what the screen keeps: it has no second
     /// route to it, so a model without one leaves the screen with none.
     #[test]

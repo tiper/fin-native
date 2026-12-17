@@ -797,10 +797,12 @@ fn hud_model(
     let playpos_ns = position_ns.unwrap_or(0);
     let duration_ns = plx_media::player::duration_ns(ps);
     let loading = plx_media::player::loading(ps);
-    let seeking = plx_media::player::state(ps) == plx_media::player::PlaybackState::Seeking
+    let state = plx_media::player::state(ps);
+    let seeking = state == plx_media::player::PlaybackState::Seeking
         || plx_media::player::seek_pending(ps).is_some();
     let scrub_ns = plx_media::player::TX.scrub_ns.load(Relaxed);
-    let advancing = plx_media::player::state(ps) == plx_media::player::PlaybackState::Playing;
+    let advancing = state == plx_media::player::PlaybackState::Playing;
+    let paused_state = state == plx_media::player::PlaybackState::Paused;
     let is_live = plx_media::route::is_live(ps);
     let (is_episode, is_movie) = if is_live { (false, false) } else {
         meta.now_playing().map_or((false, false), |n| (n.is_real_episode, n.is_movie))
@@ -811,7 +813,7 @@ fn hud_model(
             is_movie_or_episode: is_episode || is_movie,
             is_preview: plx_media::route::is_preview(ps),
             advancing,
-            viewer_paused,
+            paused: paused_state,
             seeking,
             loading,
             scrubbing: scrub_ns >= 0,
@@ -8373,6 +8375,94 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(model.sub_position, SubtitlePosition::HIGH, "subtitle_position()");
         assert_eq!(model.sub_tone, SubtitleTone::Charcoal, "subtitle_tone()");
         assert!((model.bitmap_by_key)(1).is_none(), "the lookup is the media function, over an empty store");
+    }
+
+    /// **Paused movies and episodes keep projecting a finish time and update once per minute**, on
+    /// both Feed (`PlaybackState::Playing` + `viewer_paused`) and URI (`PlaybackState::Paused` +
+    /// `viewer_paused`), while busy/scrubbing states still suppress it.
+    #[test]
+    fn hud_model_projects_end_time_while_paused_and_ticks_each_minute() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        let prev_end_time = plx_media::route::hud_end_time();
+        plx_media::route::restore_hud_end_time(true);
+        assert!(app.runtime.bridge(&mut app.bridge).metadata_run(
+            plx_data::stores::metadata::MetadataCmd::SetNowPlaying(Some(plx_data::metadata::NowPlaying {
+                is_episode: false,
+                is_real_episode: false,
+                is_movie: true,
+                title: "Fixture Movie".into(),
+                ep_title: String::new(),
+                season: 0,
+                index: 0,
+                summary: String::new(),
+                year: 2026,
+                dur_ms: 45 * 60_000,
+                rating: String::new(),
+                thumb: String::new(),
+                detail_rk: "1".into(),
+            })),
+        ));
+        const BASE_S: i64 = 1_795_640_400; // 21:00:00 UTC
+        let wall_at = |s: i64| plx_ui::fmt::Wall::from_secs(s, 0);
+        let pos_ns = 10 * 60 * 1_000_000_000i64;
+        let dur_ns = 45 * 60 * 1_000_000_000i64; // 35m remaining
+
+        // Feed paused after first frame: state is Playing, viewer_paused is true.
+        let feed_attempt = plx_media::route::RouteStartAttempt::fixture();
+        app.player.session.begin_attempt_view(feed_attempt, plx_media::player::attempt_view::Backend::Feed);
+        assert!(app.player.session.ingest_attempt_facts(
+            feed_attempt,
+            plx_media::player::attempt_view::Backend::Feed,
+            plx_media::player::attempt_view::AttemptFacts {
+                position_ns: Some(pos_ns),
+                duration_ns: Some(dur_ns),
+                ..Default::default()
+            },
+        ));
+        plx_media::player::swap_state_for_test(&mut app.player.session, plx_media::player::PlaybackState::Playing);
+        let feed_m0 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S)), plx_appkit::player_hud::RoomAllows::ALL);
+        let feed_m30 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S + 30)), plx_appkit::player_hud::RoomAllows::ALL);
+        let feed_m60 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S + 60)), plx_appkit::player_hud::RoomAllows::ALL);
+
+        // URI paused: state is Paused, viewer_paused is true.
+        let uri_attempt = plx_media::route::RouteStartAttempt::fixture();
+        app.player.session.begin_attempt_view(uri_attempt, plx_media::player::attempt_view::Backend::Uri);
+        assert!(app.player.session.ingest_attempt_facts(
+            uri_attempt,
+            plx_media::player::attempt_view::Backend::Uri,
+            plx_media::player::attempt_view::AttemptFacts {
+                status: Some(plx_media::player::PlaybackState::Paused),
+                position_ns: Some(pos_ns),
+                duration_ns: Some(dur_ns),
+                ..Default::default()
+            },
+        ));
+        let uri_m0 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S)), plx_appkit::player_hud::RoomAllows::ALL);
+        let uri_m60 = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S + 60)), plx_appkit::player_hud::RoomAllows::ALL);
+
+        // Buffering still suppresses the estimate even if paused.
+        assert!(app.player.session.ingest_attempt_facts(
+            uri_attempt,
+            plx_media::player::attempt_view::Backend::Uri,
+            plx_media::player::attempt_view::AttemptFacts {
+                status: Some(plx_media::player::PlaybackState::Buffering),
+                position_ns: Some(pos_ns),
+                duration_ns: Some(dur_ns),
+                ..Default::default()
+            },
+        ));
+        let buffering = hud_model(&app.player.session, app.runtime.metadata_view(), true, true, Some(wall_at(BASE_S)), plx_appkit::player_hud::RoomAllows::ALL);
+
+        plx_media::route::restore_hud_end_time(prev_end_time);
+
+        assert!(feed_m0.paused);
+        assert_eq!(feed_m0.end_time, feed_m30.end_time, "steady within the minute on Feed pause");
+        assert!(feed_m0.end_time.is_some(), "Feed pause shows a finish time");
+        assert_ne!(feed_m0.end_time, feed_m60.end_time, "Feed pause ticks after one minute");
+        assert_eq!(uri_m0.end_time, feed_m0.end_time, "URI pause matches Feed pause");
+        assert_eq!(uri_m60.end_time, feed_m60.end_time, "URI pause ticks after one minute");
+        assert_eq!(buffering.end_time, None, "buffering still suppresses end time");
     }
 
     /// **An app-side write to the player's ring is paired with an engine re-seat.** `nav.focus` is
