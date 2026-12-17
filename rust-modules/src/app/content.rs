@@ -1101,6 +1101,7 @@ pub(crate) fn watchlist_request(
     request: plx_screens::watchlist::page::WatchlistOut, ret: ReturnState<u32, PageMemory>,
 ) {
     use plx_screens::watchlist::page::WatchlistOut;
+    let Some((request, ret)) = rig.favorites_request(pages, entry, request, ret) else { return }; // FinNative
     match request {
         WatchlistOut::SetOptions(options) => {
             if pages.nav.tabs.stack.entries.iter().any(|e| e.arg == AppArg::Watchlist) {

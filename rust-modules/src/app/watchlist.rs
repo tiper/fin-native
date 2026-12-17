@@ -40,6 +40,9 @@ use plx_screens::watchlist::page::{ListState, MatchedFacts, WatchTile, Watchlist
 
 use super::*;
 
+#[path = "finnative/favorites/mod.rs"]
+pub(super) mod favorites; // the tab on a Jellyfin server: the user's favourites
+
 /// Publication admission belongs to the observing dispatcher's page, not to a store worker.
 fn note_feed_landing(d: &mut Dispatcher<AppHost>, store: StoreId) {
     d.present.note_in_scope(plx_machine::present::Scope::Page,
@@ -148,6 +151,7 @@ impl Bridge<'_> {
     /// Once a frame, route-unconditional: open the store for a page that just mounted, hand the
     /// page what changed, keep the hold window on the focus, and spend an owed re-read.
     pub(crate) fn watchlist_feed(&mut self, d: &mut Dispatcher<AppHost>) {
+        if self.favorites_feed(d) { return; } // FinNative
         let store = &mut self.stores.watchlist;
         let feed = &mut self.retained.watchlist;
         let now = crate::app::clock::now();

@@ -790,6 +790,8 @@ pub(crate) struct BridgeRetained {
         plx_machine::machine::AppCommandOutcome)>,
     /// What the Watchlist page was last handed from the store (`watchlist::Feed`).
     watchlist: watchlist::Feed,
+    /// The user's favourites in the Watchlist's place, on a server that keeps them (FinNative).
+    favorites: Option<watchlist::favorites::Favorites>,
     /// The catalog page instance the store was last opened for (`watchlist::catalog_feed`).
     catalog_seat: Option<InstanceId>,
     /// The scratch session a Watchlist rig seated for the account it scripts ([`Bridge::seat_watchlist_account_for_test`]).
@@ -1180,6 +1182,7 @@ impl BridgeRetained {
             #[cfg(test)]
             screen_command_receipts: Vec::new(),
             watchlist: watchlist::Feed::default(),
+            favorites: watchlist::favorites::Favorites::when_offered(),
             catalog_seat: None,
             #[cfg(test)]
             watchlist_session: None,
@@ -5028,6 +5031,7 @@ fn frame_ingest_ext(
         &mut ext_rig, tick, inputs, results, tap, false));
     drop(ext_rig);
     rig.library_page_committed(d, previous, d.nav.top_page().map(|entry| entry.id));
+    rig.favorites_mounted(d); // FinNative
     d.prune(&report.unmounted);
 
     // The dispatcher owns the product's one Present. Read its pending events and

@@ -187,7 +187,7 @@ fn home_has_one_recent_shelf_per_video_library_and_leaves_the_deck_to_its_own_re
     );
 }
 
-/// The user's favourites are a Home shelf of their own, before the libraries; their playlists one
+/// The user's favourite episodes are a Home shelf of their own, before the libraries; their playlists one
 /// after them.
 #[test]
 fn home_has_a_favorites_shelf_before_the_libraries() {
@@ -220,8 +220,27 @@ fn home_has_a_favorites_shelf_before_the_libraries() {
     assert!(playlists.contains("mediaTypes=Video"), "music playlists are left out: {playlists}");
     let asked = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.starts_with("/Items?") && p.contains("filters=")).expect("favourites asked for");
     assert!(asked.contains("filters=IsFavorite"), "{asked}");
-    assert!(asked.contains("includeItemTypes=Movie%2CSeries%2CEpisode") || asked.contains("includeItemTypes=Movie,Series,Episode"), "{asked}");
+    assert!(asked.contains("includeItemTypes=Episode"), "Home's row holds the favourite episodes only: {asked}");
+    assert!(!asked.contains("Movie"), "{asked}");
     assert!(asked.contains("recursive=true"), "{asked}");
+}
+
+/// The Favorites page lists the films and shows marked as favourites across every library, and a
+/// library's own row keeps all three kinds.
+#[test]
+fn favorite_titles_are_films_and_shows_from_every_library() {
+    let (c, fake) = signed_in(vec![
+        ("/UserViews", 200, VIEWS),
+        ("/Items?userId=u1", 200, r#"{"Items":[{"Id":"m9","Name":"Loved","Type":"Movie","UserData":{"IsFavorite":true}}],"TotalRecordCount":1}"#),
+    ]);
+    let page = c.favorite_titles(0, 24).unwrap();
+    assert_eq!((page.metadata.len(), page.metadata[0].kind.as_str()), (1, "movie"));
+    assert!(c.favorites_in(1, 0, 24).is_some());
+    let log = fake.log.lock().unwrap();
+    let asked: Vec<_> = log.iter().map(|(p, ..)| p.as_str()).filter(|p| p.contains("filters=IsFavorite")).collect();
+    assert!(asked[0].contains("includeItemTypes=Movie%2CSeries&") && !asked[0].contains("parentId"), "{}", asked[0]);
+    assert!(asked[0].contains("sortBy=DateCreated") && asked[0].contains("sortOrder=Descending"), "newest first: {}", asked[0]);
+    assert!(asked[1].contains("parentId") && asked[1].contains("Episode"), "{}", asked[1]);
 }
 
 /// Home follows the user's Jellyfin settings: `OrderedViews` orders the Latest shelves,
@@ -852,6 +871,15 @@ fn an_items_favourite_mark_is_recorded_as_it_is_read() {
     let (c, _) = signed_in(vec![("/Items/fav9", 200, r#"{"Id":"fav9","Name":"Film","Type":"Movie","UserData":{"IsFavorite":true}}"#)]);
     c.metadata("fav9").unwrap();
     assert!(crate::jellyfin::favorites::state(c.user_id(), "fav9"));
+}
+
+/// The single item's answer can be older than the listing's: the mark held stands.
+#[test]
+fn an_items_own_answer_does_not_undo_the_mark_a_listing_gave() {
+    let (c, _) = signed_in(vec![("/Items/fav10", 200, r#"{"Id":"fav10","Name":"Film","Type":"Movie","UserData":{"IsFavorite":false}}"#)]);
+    crate::jellyfin::favorites::note(c.user_id(), "fav10", true);
+    c.metadata("fav10").unwrap();
+    assert!(crate::jellyfin::favorites::state(c.user_id(), "fav10"));
 }
 
 #[test]

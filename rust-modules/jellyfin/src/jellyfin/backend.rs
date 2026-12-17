@@ -620,7 +620,7 @@ pub fn display_address(base: &str) -> String {
     }
 }
 
-/// Shelf keys: [`translate::SHELF_KEY_PREFIX`] then `deck`, `resume`, `nextup`, `favorites`, `playlists`, or the
+/// Shelf keys: [`translate::SHELF_KEY_PREFIX`] then `deck`, `resume`, `nextup`, `favorites`, `favorites/titles`, `playlists`, or the
 /// per-library `latest/{section}`, `resume/{section}`, `nextup/{section}` and `favorites/{section}`;
 /// or an item's own children key (`/jf/items/{id}/children`).
 #[derive(Debug, PartialEq, Eq)]
@@ -629,7 +629,10 @@ pub enum HubKey<'a> {
     Deck,
     Resume,
     NextUp,
+    /// The favourite episodes (Home's row).
     Favorites,
+    /// The favourite movies and shows (the Favorites tab).
+    FavoriteTitles,
     Playlists,
     ResumeIn(i64),
     NextUpIn(i64),
@@ -652,6 +655,7 @@ pub fn hub_key(key: &str) -> Option<HubKey<'_>> {
         ["playlists"] => Some(HubKey::Playlists),
         ["resume", k] => k.parse().ok().map(HubKey::ResumeIn),
         ["nextup", k] => k.parse().ok().map(HubKey::NextUpIn),
+        ["favorites", "titles"] => Some(HubKey::FavoriteTitles),
         ["favorites", k] => k.parse().ok().map(HubKey::FavoritesIn),
         ["latest", k] => k.parse().ok().map(HubKey::Latest),
         _ => None,
@@ -819,6 +823,7 @@ impl Backend for Shared {
             HubKey::Deck => self.continue_watching_page(start, size),
             HubKey::NextUp => c.next_up(start, size),
             HubKey::Favorites => c.favorites(start, size),
+            HubKey::FavoriteTitles => c.favorite_titles(start, size),
             HubKey::Playlists => c.playlist_shelf(start, size),
             HubKey::ResumeIn(k) => c.continue_watching_in(k, start, size),
             HubKey::NextUpIn(k) => c.next_up_in(k, start, size),
@@ -1004,10 +1009,10 @@ impl Backend for Shared {
         super::remote::allow(allowed);
     }
     fn scrobble(&self, rating_key: &str) -> bool {
-        self.0.client().is_some_and(|c| c.mark_played(rating_key))
+        favorites::moving(self.0.client().is_some_and(|c| c.mark_played(rating_key)))
     }
     fn unscrobble(&self, rating_key: &str) -> bool {
-        self.0.client().is_some_and(|c| c.mark_unplayed(rating_key))
+        favorites::moving(self.0.client().is_some_and(|c| c.mark_unplayed(rating_key)))
     }
     fn media_deletion_allowed(&self) -> Option<Option<bool>> {
         // Always this backend's answer: `GET /` is a Plex server's description, which Jellyfin
@@ -1017,7 +1022,9 @@ impl Backend for Shared {
     }
     fn delete_item(&self, rating_key: &str, admitted: &mut dyn FnMut() -> bool) -> Option<DeleteResult> {
         let Some(c) = self.0.client() else { return Some(DeleteResult::Unavailable) };
-        Some(c.delete_media(rating_key, admitted))
+        let answer = c.delete_media(rating_key, admitted);
+        favorites::moved(); // a delete that went unanswered may still have been done
+        Some(answer)
     }
 
     // ---- artwork, subtitles, playback ----
@@ -1303,6 +1310,7 @@ mod tests {
         assert_eq!(hub_key("/hubs/jf/resume/3"), Some(HubKey::ResumeIn(3)));
         assert_eq!(hub_key("/hubs/jf/nextup/4"), Some(HubKey::NextUpIn(4)));
         assert_eq!(hub_key("/hubs/jf/favorites/5"), Some(HubKey::FavoritesIn(5)));
+        assert_eq!(hub_key(&translate::shelf_key(translate::FAVORITE_TITLES)), Some(HubKey::FavoriteTitles));
         assert_eq!(hub_key("/hubs/jf/latest/12?x=1"), Some(HubKey::Latest(12)));
         assert_eq!(hub_key("/jf/items/abc/children"), Some(HubKey::Children("abc")));
         assert_eq!(hub_key("/jf/latest/12"), None, "a shelf key sits under the shelf prefix");

@@ -1,0 +1,7 @@
+{
+  "watchlist.page.title": "Favoriti",
+  "watchlist.empty.list": "Još nema favorita",
+  "watchlist.empty.list_body": "Ovdje će se prikazati filmovi i serije koje označite kao favorite na bilo kojem uređaju.",
+  "watchlist.empty.filtered_body": "Promijenite sortiranje i filtre da biste vidjeli ostale favorite.",
+  "watchlist.empty.unreachable": "Nije moguće pristupiti favoritima"
+}

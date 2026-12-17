@@ -64,6 +64,9 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
 - Link order (`media-codecs/src/ffi.rs`): `libswresample` sits between avcodec and avutil in the load order.
 - Profile switch (`Account`, `plex/src/plex/session.rs`): a backend with no plex.tv account cannot switch
   profiles until two of its users are saved (`can_switch_profiles`).
+- The Watchlist page (`app/watchlist.rs`, `chrome.rs`, `screens/src/watchlist/`): on a Jellyfin server the strip's
+  slot is a heart, `app/finnative/favorites/` feeds the page instead of the Watchlist store, and OK arrives as
+  `OpenCatalog` and opens Detail.
 - Picture subtitles: `on_cue_span` reports how long an image set stayed up, and a server whose conversion
   keeps the file's timestamps anchors on its first keyframe (`anchored_disp_base`, `conversion_keeps_file_time`).
 - Embedded subtitles (`transcode.rs`, `route/decision/finnative.rs`): a remux of a file whose embedded track

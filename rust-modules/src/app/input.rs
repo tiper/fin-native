@@ -1328,7 +1328,7 @@ pub(super) unsafe fn apply_item_action<R: super::playback::PlaybackResources>(
     // (`ItemMenuScreen::activate`): a row with no target never becomes a request at all.
     match act {
         // FinNative's rows: the favourite mark, the playlists' picker and the Edit Playlist page.
-        Action::Fin(fin) => super::finnative::item_action(fin, pages),
+        Action::Fin(fin) => super::finnative::item_action(fin, pages, bridge),
         Action::GoToItem(rk) => {
             let _ = from_home; // see the note below `apply_item_action`
             super::bridge::open_detail(pages, bridge, sid, &rk, None, None);

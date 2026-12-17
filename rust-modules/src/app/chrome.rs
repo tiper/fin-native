@@ -28,7 +28,7 @@ fn strip_keys(directory: DirectoryView<'_>, live_tv: bool) -> Vec<u32> {
         SecKind::Show => widgets::TAB_KEY_SHOWS,
     }));
     if live_tv { keys.push(widgets::TAB_KEY_LIVETV); }
-    if super::finnative::watchlist_tab() { keys.push(widgets::TAB_KEY_WATCHLIST); }
+    keys.push(widgets::TAB_KEY_WATCHLIST);
     keys.push(widgets::TAB_KEY_SEARCH);
     keys
 }
@@ -159,6 +159,7 @@ impl ChromeSnapshot {
                 widgets::TAB_KEY_MOVIES => TabFace::Label(plx_os::i18n::msg::browse_kind_movies().into()),
                 widgets::TAB_KEY_SHOWS => TabFace::Label(plx_os::i18n::msg::browse_kind_tv_shows().into()),
                 widgets::TAB_KEY_LIVETV => TabFace::Label(plx_os::i18n::msg::browse_chrome_live_tv().into()),
+                widgets::TAB_KEY_WATCHLIST if super::finnative::favorites_tab() => TabFace::Icon(Icon::Heart),
                 widgets::TAB_KEY_WATCHLIST => TabFace::Icon(Icon::Bookmark),
                 _ => TabFace::Icon(Icon::Search),
             }).collect();

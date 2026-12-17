@@ -33,7 +33,12 @@ impl JfClient {
                 _ => (None, None),
             },
         );
-        let dto = dto?;
+        let mut dto = dto?;
+        // Asked for one item, a server can answer with a favourite mark older than the one it lists: the
+        // mark held, from a listing, a press or the socket, stands.
+        if let (Some(data), Some(mark)) = (&mut dto.user_data, crate::jellyfin::favorites::held(self.user_id(), &normalize(item_id))) {
+            data.is_favorite = mark;
+        }
         let (segs, deck) = beside.unwrap_or_default();
         let segs = segs.map(|page| page.items);
         *self.recent_item.lock().unwrap_or_else(|p| p.into_inner()) =
@@ -300,14 +305,15 @@ impl JfClient {
     /// Make the item a favourite or not (`Client::set_favorite`): the current route, else the
     /// older `/Users/{userId}/FavoriteItems/{itemId}` on a server that answers 404 to it.
     pub fn set_favorite(&self, item_id: &str, favourite: bool) -> bool {
-        self.forget_recent();
         let verb = if favourite { Verb::Post } else { Verb::Delete };
-        match self.send(verb, &paths::favorite(self.user_id(), item_id), None) {
+        let took = match self.send(verb, &paths::favorite(self.user_id(), item_id), None) {
             Some(a) if a.status == 404 => self
                 .send(verb, &paths::favorite_legacy(self.user_id(), item_id), None)
                 .is_some_and(|a| a.ok()),
             other => other.is_some_and(|a| a.ok()),
-        }
+        };
+        self.forget_recent(); // a read made meanwhile may hold the old mark
+        took
     }
 
     /// May the signed-in user delete media? The user's policy as the server has it now; `None`

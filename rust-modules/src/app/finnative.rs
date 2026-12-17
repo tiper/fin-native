@@ -6,6 +6,7 @@
 //! did when it sat at that site. The exceptions are [`scrub_thumbs`], the HUD's scrubbing pictures,
 //! which starts its own worker as the art cache's source does, and `syncplay`'s IO, which runs Watch
 //! Party's SyncPlay requests and item lookups on workers and returns them as addressed `Arrival`s.
+//! (`finnative/favorites/`, which reads the Favorites tab's list on a worker, is `app/watchlist.rs`'s child.)
 
 use plx_screens::registry::AppArg;
 use plx_ui::dispatch::Dispatcher;
@@ -115,12 +116,17 @@ pub(crate) fn refetch_after_favourite(app: &mut super::App) {
 /// **FinNative's item-menu actions** (`input.rs`'s `apply_item_action`, its one `Action::Fin` arm): the
 /// favourite write, the playlists' picker (presented as a compact surface over the page, once) and the
 /// *Edit Playlist* page (pushed).
-pub(crate) fn item_action(fin: plx_screens::item_menu::finnative::FinAction, pages: &mut Dispatcher<AppHost>) {
+pub(crate) fn item_action(
+    fin: plx_screens::item_menu::finnative::FinAction, pages: &mut Dispatcher<AppHost>, bridge: &mut super::bridge::Bridge,
+) {
     use plx_screens::item_menu::finnative::FinAction;
     use plx_screens::playlists::{EditArg, FinArg, PickerArg};
     match fin {
         FinAction::Favorite(rk) => plx_plex::plex::set_favorite_mark(&rk, true),
-        FinAction::Unfavorite(rk) => plx_plex::plex::set_favorite_mark(&rk, false),
+        FinAction::Unfavorite(rk) => {
+            plx_plex::plex::set_favorite_mark(&rk, false);
+            bridge.favorite_removed(&rk, super::bridge::Bridge::watchlist_page_on_top(pages));
+        }
         // a second press while the first picker is opening would stack two: it is presented once
         FinAction::AddToPlaylist { rk, at: Some(at) } => super::bridge::present_once(
             pages,
@@ -150,10 +156,10 @@ pub(crate) fn sign_out(pages: &mut Dispatcher<AppHost>) {
     }
 }
 
-/// Whether the top strip offers the Watchlist (`chrome.rs`'s `strip_keys`). The Watchlist is a
-/// plex.tv list, so a server behind another backend has none.
-pub(crate) fn watchlist_tab() -> bool {
-    !plx_plex::plex::alt_installed()
+/// Whether the strip's Watchlist slot is the Favorites tab (`finnative/favorites/`), under a heart:
+/// where there is no plex.tv list.
+pub(crate) fn favorites_tab() -> bool {
+    plx_plex::plex::alt_installed()
 }
 
 /// The account chip's live name and avatar (`chrome.rs`'s `ChromeSnapshot`). An alternative

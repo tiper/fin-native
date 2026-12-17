@@ -132,6 +132,9 @@ pub fn genre_rows(page: &QueryResult<BaseItemDto>) -> MediaContainer {
     MediaContainer { size: directory.len() as i64, total_size: directory.len() as i64, directory, ..Default::default() }
 }
 
+/// The Favorites tab's listing, as [`shelf_key`] takes it: the user's favourite movies and shows.
+pub const FAVORITE_TITLES: &str = "favorites/titles";
+
 /// A bare array (`/Items/Latest`, `/Items/{id}/SpecialFeatures`) as a container.
 pub fn container_of(items: &[BaseItemDto], ctx: &Ctx<'_>) -> MediaContainer {
     let metadata: Vec<Metadata> = items.iter().filter_map(|i| metadata(i, ctx)).collect();
@@ -196,7 +199,7 @@ pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
     // The favourite mark travels beside the model (`super::favorites`): recorded here, where
     // every item read passes, and only when the answer carried the user's data at all.
     if let Some(u) = &i.user_data {
-        super::favorites::note(ctx.user_id, &id, u.is_favorite);
+        super::favorites::listed(ctx.user_id, &id, u.is_favorite, std::time::Instant::now());
     }
     note_image_tags(i, &id);
     image_tags::note_kind(&id, kind);

@@ -1,0 +1,22 @@
+{
+  "watchlist.page.title": {
+    "value": "Favorites",
+    "description": "Title of the Favorites page (the heart in the top navigation)."
+  },
+  "watchlist.empty.list": {
+    "value": "No favorites yet",
+    "description": "Full-screen verdict on the Favorites page when the user has no favourite movies or shows."
+  },
+  "watchlist.empty.list_body": {
+    "value": "Movies and shows you mark as a favorite on any device show up here.",
+    "description": "Line under the empty-Favorites verdict."
+  },
+  "watchlist.empty.filtered_body": {
+    "value": "Change Sort & Filter to see the rest of your favorites.",
+    "description": "Line under the verdict shown when the sort and filter choices leave no favourite."
+  },
+  "watchlist.empty.unreachable": {
+    "value": "Can’t reach your favorites",
+    "description": "Full-screen verdict on the Favorites page when the server could not be read and no list had loaded yet; it carries a Try again button."
+  }
+}
