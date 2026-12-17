@@ -1460,3 +1460,77 @@ fn the_sort_filter_menu_follows_its_pill_as_the_page_moves() {
     Screen::<WatchHost>::opener_rect(&mut menu, plate);
     assert_eq!(menu.glass_opener(), Some(plx_ui::widgets::focus_pill(plate)), "the glass grows out of the control where it is drawn now");
 }
+
+/// The page's image, as the route dip holds it up.
+fn dip_image() -> plx_machine::machine::PageImageRead {
+    plx_machine::machine::PageImageRead::held(super::cards_harness::ENTRY, plx_machine::machine::InstanceId(9))
+}
+
+/// **The first card of a page that opens lifts in view**: it rests under the route dip's image, which shows
+/// it so, and rises over frames once the page is live, as on the Library.
+#[test]
+fn the_first_card_of_an_opened_page_rises_once_the_dips_image_is_let_go() {
+    use plx_ui::cards::conformance::CardHarness;
+    use plx_ui::screen::ScreenEvent;
+    let mut h = Harness::new(tiles(12));
+    let first = h.screen.elem_at(0).unwrap();
+    h.page_image = dip_image();
+    h.step(ScreenEvent::Mount);
+    h.focus_index(0);
+    for frame in 0..40 {
+        h.run(1);
+        assert_eq!(h.scale(first), Some(1.0), "at rest under the image, frame {frame}");
+    }
+    h.page_image = Default::default();
+    let grown: Vec<f32> = (0..60).map(|_| { h.run(1); h.scale(first).unwrap() }).collect();
+    assert!(grown[0] < h.focus_scale() - 1.0e-3, "not lifted whole on the first frame: {grown:?}");
+    assert!((grown[59] - h.focus_scale()).abs() < 1.0e-3, "and it gets there: {grown:?}");
+}
+
+/// **A page that is left and returned to keeps its card lifted** under both dips' images: the rest is for a
+/// page that opens.
+#[test]
+fn the_card_of_a_page_left_and_returned_to_stays_lifted_under_the_dips_images() {
+    use plx_machine::machine::Enter;
+    use plx_ui::cards::conformance::CardHarness;
+    use plx_ui::screen::{By, ScreenEvent};
+    let mut h = Harness::new(tiles(12));
+    let first = h.screen.elem_at(0).unwrap();
+    h.step(ScreenEvent::Mount);
+    h.focus_index(0);
+    h.run(120);
+    let lifted = |h: &mut Harness, leg: &str| {
+        for frame in 0..20 {
+            h.run(1);
+            assert!((h.scale(first).unwrap() - h.focus_scale()).abs() < 1.0e-3, "{leg}, frame {frame}");
+        }
+    };
+    h.page_image = dip_image();
+    lifted(&mut h, "left");
+    h.step(ScreenEvent::Enter(Enter::Restored));
+    h.focus_elem(first, By::Restore);
+    lifted(&mut h, "returned to");
+    h.page_image = Default::default();
+    lifted(&mut h, "live");
+}
+
+/// **A page that returns and seats another card is not taken for one that opens**: the seat is the page's own
+/// `Enter(Fresh)`, and the card it names lifts under the image.
+#[test]
+fn a_returned_page_that_seats_another_card_lifts_it_under_the_dips_image() {
+    use plx_machine::machine::{Enter, FocusTarget};
+    use plx_ui::cards::conformance::CardHarness;
+    use plx_ui::screen::{By, ScreenEvent};
+    let mut h = Harness::new(tiles(12));
+    let [first, next] = [0, 1].map(|i| h.screen.elem_at(i).unwrap());
+    h.focus_index(0);
+    h.run(120);
+    h.page_image = dip_image();
+    h.step(ScreenEvent::Mount); // a page evicted while it was covered is built again on the way back
+    h.step(ScreenEvent::Enter(Enter::Restored));
+    h.focus_elem(first, By::Restore);
+    h.step(ScreenEvent::Enter(Enter::Fresh { focus: FocusTarget::Elem(h.key(next)) }));
+    h.focus_index(1);
+    h.run(120);
+    assert!((h.scale(next).unwrap() - h.focus_scale()).abs() < 1.0e-3, "{:?}", h.scale(next));
+}
