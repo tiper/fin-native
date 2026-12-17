@@ -636,6 +636,21 @@ class CheckScenarioTests(unittest.TestCase):
         # nothing readable: the tail of the output is all there is
         self.assertIn("no failed step or test could be read", bb.check_failure_summary(2, "make: *** [x] Error 2"))
 
+    def test_timeout_banners_match_step_and_branch_failure_parsers(self):
+        text = (f"==== step: python3 ci/slow.py {DASH} FAILED, exit 124 (2100.0s, cpu 1.2s) ====\n"
+                f"check-parallel: TIMED OUT after 2100s (PLX_CHECK_STEP_TIMEOUT raises it, 0 disables)\n"
+                f"partial step output\n"
+                f"==== check: cargo {DASH} FAILED, exit 124: TIMED OUT after 9300s, output so far is partial (9300s) ====\n"
+                f"==== check: python {DASH} ALSO FAILED, exit 124: TIMED OUT after 9300s; its output follows (9300s) ====\n")
+        self.assertEqual(
+            bb.failed_steps(text),
+            [("python3 ci/slow.py", 124,
+              "check-parallel: TIMED OUT after 2100s (PLX_CHECK_STEP_TIMEOUT raises it, 0 disables)\npartial step output")],
+        )
+        summary = bb.check_failure_summary(124, text)
+        self.assertEqual(summary, "check: the gate exited 124: 1 step(s) failed: python3 ci/slow.py"
+                                  " | branch(es) failed: cargo, python")
+
     def test_a_gate_that_passed_but_printed_no_branch_banner_is_recorded_as_a_total(self):
         # Exit 0 is the verdict. A banner that cannot be read costs the two branch rows, nothing else.
         with Sandbox() as sb:

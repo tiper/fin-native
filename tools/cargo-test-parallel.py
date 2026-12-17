@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the per-crate `cargo test --lib` binaries CONCURRENTLY and keep `make check` honest about it.
 
-    tools/cargo-test-parallel.py [--jobs N] [--filter NAME ...] [--require-match] -- cargo [+tc] test --lib -p a -p b ...
+    tools/cargo-test-parallel.py [--jobs N] [--timeout SECONDS] [--filter NAME ...] [--require-match] -- cargo [+tc] test --lib -p a -p b ...
 
 Why this exists. The workspace is 14 crates, so `cargo test --lib -p ... -p ...` builds 14 test
 binaries and RUNS THEM ONE AFTER ANOTHER (cargo has no parallel test execution). Before the split
@@ -39,7 +39,10 @@ What it does, in order:
 4. Prints each binary's output WHOLE, under a cargo-style `Running` line, in the order they
    finish -- never interleaved -- so every binary's literal `test result:` line is in the log.
    It does not stop at the first failing binary (cargo would): every binary runs, every failure
-   is printed, then the exit status is 101 if any binary failed, else 0.
+   is printed, then the exit status is 101 if any binary failed, else 0. While a binary runs,
+   libtest `has been running for over N seconds` lines are forwarded to stderr immediately, and
+   each binary is bounded by `--timeout` (`PLX_TEST_TIMEOUT`, default 1200 s; 0 disables) plus a
+   5 s post-exit grace if a new-session descendant keeps stdout open (failing with exit 124 / 1).
 
 `--filter NAME` (repeatable) is the TESTNAME filter cargo takes positionally; it is passed to each
 binary. A binary with no match prints `0 passed ... N filtered out` and succeeds, as under cargo.
@@ -57,8 +60,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
+import selectors
 import signal
 import subprocess
 import sys
@@ -69,6 +74,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 HEARTBEAT = 60.0
 EX_TESTFAIL = 101  # cargo's own status for "a test failed"
+EX_TIMEOUT = 124   # coreutils timeout convention
+# 2x worst legitimate binary pass (492.1 s, F17) rounded up to 5 min; 0 disables.
+DEFAULT_TIMEOUT = 1200.0
+PIPE_GRACE = 5.0
+TERM_GRACE = 5.0
+SLOW_TEST_LINE = re.compile(r"has been running for over \d+ seconds")
 
 
 def default_jobs() -> int:
@@ -195,6 +206,7 @@ class Run:
         self.started = 0.0
         self.elapsed = 0.0
         self.code: int | None = None
+        self.timed_out = False
         self.output = b""
 
     def size(self) -> int:
@@ -218,11 +230,26 @@ class Run:
             subprocess.run(["rm", "-rf", os.path.join(self.tmpdir, name)])
 
 
+def resolve_timeout(cli_value: str | None, env_value: str | None, error_fn) -> float:
+    raw = cli_value if cli_value is not None else env_value
+    if raw is None or raw == "":
+        return DEFAULT_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        error_fn(f"--timeout / PLX_TEST_TIMEOUT must be a non-negative number of seconds, got {raw!r}")
+    if not math.isfinite(value) or value < 0:
+        error_fn(f"--timeout / PLX_TEST_TIMEOUT must be a non-negative finite number, got {raw!r}")
+    return value
+
+
 def main() -> int:
-    ap = argparse.ArgumentParser(usage="%(prog)s [--jobs N] [--filter NAME ...] -- cargo ... test ...",
+    ap = argparse.ArgumentParser(usage="%(prog)s [--jobs N] [--timeout SECONDS] [--filter NAME ...] -- cargo ... test ...",
                                  description=__doc__.split("\n\n")[0])
     ap.add_argument("--jobs", type=int, default=int(os.environ.get("PLX_TEST_JOBS") or default_jobs()),
                     help="binaries run at once (default PLX_TEST_JOBS, else min(6, CPUs), at least 2)")
+    ap.add_argument("--timeout", default=None,
+                    help="per-binary wall-clock limit in seconds (default PLX_TEST_TIMEOUT, else 1200; 0 disables)")
     ap.add_argument("--filter", action="append", default=[])
     ap.add_argument("--require-match", action="store_true",
                     help="fail when a --filter was given and no binary ran a test")
@@ -230,6 +257,7 @@ def main() -> int:
                     help="RUST_TEST_THREADS for each binary (0: an even share of the CPUs, at least 2)")
     ap.add_argument("cargo", nargs=argparse.REMAINDER)
     args = ap.parse_args()
+    timeout_secs = resolve_timeout(args.timeout, os.environ.get("PLX_TEST_TIMEOUT"), ap.error)
     cargo = args.cargo[1:] if args.cargo[:1] == ["--"] else args.cargo
     if not cargo or args.jobs < 1:
         ap.error("need a cargo command after `--` and --jobs >= 1")
@@ -268,6 +296,94 @@ def main() -> int:
     stopping = threading.Event()
     t0 = time.monotonic()
 
+    def terminate_group(proc: subprocess.Popen) -> None:
+        pid = proc.pid
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except OSError:
+            return
+        deadline = time.monotonic() + TERM_GRACE
+        while time.monotonic() < deadline:
+            proc.poll()  # reap leader if exited so its zombie does not keep the pgid alive
+            try:
+                os.killpg(pid, 0)
+            except ProcessLookupError:
+                return
+            except OSError:
+                break
+            time.sleep(0.05)
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    def drain_run(r: Run) -> tuple[bytes, int, bool, bool]:
+        assert r.proc is not None and r.proc.stdout is not None
+        fd = r.proc.stdout.fileno()
+        os.set_blocking(fd, False)
+        sel = selectors.DefaultSelector()
+        sel.register(fd, selectors.EVENT_READ)
+        buf = bytearray()
+        line_buf = bytearray()
+        timed_out = False
+        pipe_leaked = False
+        exited_at: float | None = None
+        eof = False
+        try:
+            while not eof:
+                now = time.monotonic()
+                if r.proc.poll() is None:
+                    if timeout_secs > 0 and not timed_out and (now - r.started) >= timeout_secs:
+                        timed_out = True
+                        terminate_group(r.proc)
+                elif exited_at is None:
+                    exited_at = now
+                if exited_at is not None and (now - exited_at) >= PIPE_GRACE:
+                    pipe_leaked = True
+                    break
+                events = sel.select(timeout=0.2)
+                for _key, _mask in events:
+                    while True:
+                        try:
+                            chunk = os.read(fd, 65536)
+                        except BlockingIOError:
+                            break
+                        except OSError:
+                            eof = True
+                            break
+                        if not chunk:
+                            eof = True
+                            break
+                        buf.extend(chunk)
+                        line_buf.extend(chunk)
+                        while b"\n" in line_buf:
+                            nl = line_buf.index(b"\n")
+                            line = bytes(line_buf[:nl]).decode(errors="replace").rstrip("\r")
+                            del line_buf[:nl + 1]
+                            if SLOW_TEST_LINE.search(line):
+                                with print_lock:
+                                    print(f"cargo-test-parallel: [{r.name}] {line}",
+                                          file=sys.stderr, flush=True)
+        finally:
+            sel.close()
+            try:
+                r.proc.stdout.close()
+            except OSError:
+                pass
+        if r.proc.poll() is None:
+            if timeout_secs > 0:
+                remaining = max(0.0, (r.started + timeout_secs) - time.monotonic())
+                try:
+                    r.proc.wait(timeout=remaining)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    terminate_group(r.proc)
+                    r.proc.wait()
+            else:
+                r.proc.wait()
+        code = EX_TIMEOUT if timed_out else r.proc.returncode
+        return bytes(buf), code, timed_out, pipe_leaked
+
     def run_one(r: Run) -> None:
         if stopping.is_set():
             return
@@ -282,9 +398,17 @@ def main() -> int:
         else:
             with print_lock:
                 live.add(r)
-            r.output, _ = r.proc.communicate()
-            r.code = r.proc.returncode
+            r.output, r.code, r.timed_out, pipe_leaked = drain_run(r)
             r.elapsed = time.monotonic() - r.started
+            if r.timed_out:
+                r.output += (f"\ncargo-test-parallel: TIMED OUT after {timeout_secs:g}s "
+                             f"(process group {r.proc.pid} killed; PLX_TEST_TIMEOUT={timeout_secs:g} "
+                             f"raises it, 0 disables)\n").encode()
+            if pipe_leaked:
+                r.output += (f"\ncargo-test-parallel: pipe stayed open {PIPE_GRACE:g}s after {r.name} exited "
+                             f"(a descendant started in its own session still holds stdout); closed our end\n").encode()
+                if r.code == 0:
+                    r.code = 1
             r.sweep_tmpdir()
             if r.leaked:
                 r.output += ("\ncargo-test-parallel: this binary left " + str(len(r.leaked)) +
@@ -322,9 +446,13 @@ def main() -> int:
 
     def heartbeat() -> None:
         while not done.wait(HEARTBEAT):
+            now = time.monotonic()
             with print_lock:
-                names = ", ".join(sorted(r.name for r in live))
-            print(f"cargo-test-parallel: {time.monotonic() - t0:.0f}s, still running: {names or '(none)'}",
+                names = ", ".join(
+                    f"{r.name} ({now - r.started:.0f}s)"
+                    for r in sorted(live, key=lambda item: item.name)
+                )
+            print(f"cargo-test-parallel: {now - t0:.0f}s, still running: {names or '(none)'}",
                   file=sys.stderr, flush=True)
 
     threading.Thread(target=heartbeat, daemon=True).start()
@@ -345,7 +473,10 @@ def main() -> int:
           f"(sum of binaries {sum(r.elapsed for r in runs):.1f}s)")
     if failed:
         for r in failed:
-            print(f"cargo-test-parallel: FAILED {r.name} (exit {r.code})")
+            if r.timed_out:
+                print(f"cargo-test-parallel: FAILED {r.name} (TIMED OUT after {timeout_secs:g}s, exit {r.code})")
+            else:
+                print(f"cargo-test-parallel: FAILED {r.name} (exit {r.code})")
         print("error: test failed, to rerun pass `--lib` for the failing package(s) with the same flags")
         return EX_TESTFAIL
     if args.require_match and args.filter:
