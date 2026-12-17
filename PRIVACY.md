@@ -12,10 +12,11 @@ for the data FinNative stores on this television.
 
 To sign you in, browse and play your media and keep your watch progress, FinNative talks only to
 the Jellyfin server you sign in to, and, while you sign in, looks for Jellyfin servers on your home
-network. It tells that server this app's name and version, the device name “LG TV” and a random
-device identifier, and reports what you play and how far you got, so the server can keep your
-progress and list this television among its devices. Those requests are handled by the server and
-whoever runs it, under their own terms. FinNative's developer does not receive them.
+network. It tells that server this app's name and version, the device name “LG TV” with this
+television's model and a random device identifier, and reports what you play and how far you got,
+so the server can keep your progress and list this television among its devices. Those requests are
+handled by the server and whoever runs it, under their own terms. FinNative's developer does not
+receive them.
 
 ## SyncPlay
 

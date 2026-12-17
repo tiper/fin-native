@@ -506,13 +506,22 @@ fn audio_encode_target(caps: &plx_os::devcaps::Caps) -> &'static str {
     ["ac3", "eac3", "aac", "dts"].into_iter().find(|c| caps.audio_has(c)).unwrap_or("aac")
 }
 
-/// How FinNative names itself to the server (the Dashboard's device list).
+/// How FinNative names itself to the server: the Dashboard's device list, and the cast targets
+/// other clients offer, which tell two televisions apart by the model the boot probe read.
 pub fn identity(device_id: &str) -> ClientIdentity {
     ClientIdentity {
         client: "FinNative".into(),
-        device: "LG TV".into(),
+        device: device_name(&plx_os::tv::device::device().model),
         device_id: if device_id.is_empty() { "finnative".into() } else { device_id.into() },
         version: plx_plex::plex::identity::version().into(),
+    }
+}
+
+/// `"LG TV (OLED55C1)"`, or `"LG TV"` when the probe read no model.
+fn device_name(model: &str) -> String {
+    match model.trim() {
+        "" => "LG TV".into(),
+        model => format!("LG TV ({model})"),
     }
 }
 
@@ -1233,6 +1242,16 @@ impl Backend for Shared {
 mod tests {
     use super::*;
     use crate::jellyfin::client::deck_of;
+
+    /// The device name carries the probed model, so two televisions on one server read apart; an
+    /// unread model leaves the plain name.
+    #[test]
+    fn device_name_names_the_probed_model() {
+        assert_eq!(device_name("OLED55C1"), "LG TV (OLED55C1)");
+        assert_eq!(device_name("  49SM9000PLA  "), "LG TV (49SM9000PLA)");
+        assert_eq!(device_name(""), "LG TV");
+        assert_eq!(device_name("  "), "LG TV");
+    }
 
     /// The profile states the table's own ceilings for the codecs the set decodes, except a DTS row that holds the core: the app is
     /// fed the core of any DTS-HD, so the server may send every DTS width (#1537).
