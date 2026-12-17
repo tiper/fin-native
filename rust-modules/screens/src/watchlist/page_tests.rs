@@ -216,17 +216,38 @@ fn a_committed_press_on_the_strip_is_a_tab_request() {
     assert_eq!((pushes, requests(fx)), (1, vec![]), "the matched tile opens its Detail once, and nothing else");
 }
 
-/// **BACK leaves the page as a request** (the application takes it to Home), not a content pop.
-#[test]
-fn back_is_a_request() {
+fn back_key() -> plx_ui::screen::ScreenEvent<super::cards_harness::WatchHost> {
     use plx_machine::machine::{Edge, InputEvent, InputKind, Key, Source, Tick};
-    let mut h = Harness::new(tiles(3));
-    let (fx, _) = h.step_fx(plx_ui::screen::ScreenEvent::Input(InputEvent {
+    plx_ui::screen::ScreenEvent::Input(InputEvent {
         at: Tick { ms: 0, dt_us: 0 },
         source: Source::Script,
         kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
-    }));
+    })
+}
+
+/// **BACK leaves the page as a request** (the application takes it to Home), not a content pop.
+#[test]
+fn back_is_a_request() {
+    let mut h = Harness::new(tiles(3));
+    let (fx, _) = h.step_fx(back_key());
     assert_eq!(requests(fx), vec![WatchlistOut::Back]);
+}
+
+/// **BACK from down the list raises the first-row card from rest**, as UP does, though the seat it makes is
+/// delivered as a restore.
+#[test]
+fn back_to_the_top_raises_the_first_row_card_over_frames() {
+    use plx_ui::cards::conformance::CardHarness;
+    let mut h = Harness::new(tiles(40));
+    h.focus_index(20);
+    h.run(120);
+    let top = h.screen.elem_at(2).unwrap();
+    h.step(back_key());
+    h.run(1); // the app ticks between the key and the seat it asks for
+    h.focus_elem(top, plx_ui::screen::By::Restore);
+    let grown: Vec<f32> = (0..12).map(|_| { h.run(1); h.scale(top).unwrap() }).collect();
+    assert!(grown[0] < h.focus_scale() - 1.0e-3, "not lifted whole on the first frame: {grown:?}");
+    assert!(grown.windows(2).all(|w| w[1] >= w[0] - 1.0e-3), "and only ever grows: {grown:?}");
 }
 
 /// **The read-out follows the list's state, never the tile count alone.**
