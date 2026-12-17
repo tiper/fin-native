@@ -1495,6 +1495,30 @@ mod prime_livelock_tests {
         assert!(eng.eos_pushed, "pushEOS must follow the EOF release once the video lane drains");
     }
 
+    /// Issue #1746: when the demuxer exits early for a route handoff (`aq_set_stopped`, e.g. Auto
+    /// Original -> HLS), draining the remaining buffered video AUs must NOT push Starfish EOS.
+    #[test]
+    fn a_stopped_producer_for_route_handoff_drains_without_pushing_eos() {
+        let _serial = plx_base::testlock::serial();
+        let _rig = StallRig::arm();
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let mut eng = engine_in_a_stall_hold(&mt);
+
+        let au = [0u8; 64];
+        let qv = &mut **eng.aq_video.as_mut().unwrap() as *mut plx_play_feed::aq::AuQueue;
+        let base = eng.max_fed_video_pts + V_STEP_NS;
+        for i in 0..5 {
+            plx_play_feed::aq::aq_push(qv, au.as_ptr(), au.len() as c_int, base + i * V_STEP_NS, c_int::from(i == 0), 1);
+        }
+        plx_play_feed::aq::aq_set_stopped(qv);
+        for _ in 0..20 {
+            tick(&mt, &mut eng);
+        }
+        assert!(!eng.prime_play, "stopped producer must still release the stall hold");
+        assert_eq!(plx_play_feed::aq::aq_bytes(qv), 0, "remaining video AUs must actually drain");
+        assert!(!eng.eos_pushed, "route handoff stop must not push EOS when the video lane drains");
+    }
+
     /// The video queue at its byte cap parks the demuxer: the stream is back to the reserve it
     /// played with when healthy, and nothing more can be read until the clock plays. That releases
     /// the hold, naming why.

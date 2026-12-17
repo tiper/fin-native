@@ -528,7 +528,7 @@ impl PlayerReadout {
                 } else {
                     PlaybackState::Playing
                 };
-                if p.tick.eos_pushed && !self.ended
+                if p.nothing_in_flight && p.tick.eos_pushed && !self.ended
                     && stream_ended(self.raw.playpos_ns, p.duration_ns, self.raw.pipeline_eos) {
                     self.ended = true;
                 }
@@ -882,6 +882,31 @@ mod tests {
         assert!(r.ended(), "a later frame without the EOS does not un-end it");
         r.step(tap(1));
         assert!(!r.ended());
+    }
+
+    /// Issue #1746: an in-flight route transition (e.g. Auto Original -> HLS) must not be
+    /// preempted by an EOS latch while the replacement route is still preparing.
+    #[test]
+    fn a_route_flight_in_progress_prevents_eos_from_ending_the_stream() {
+        let mut said = FeedRaw::IDLE;
+        said.frames = 3;
+        said.pipeline_eos = true;
+        let in_flight = Presentation {
+            tick: tick(Stage::Streaming, true),
+            nothing_in_flight: false,
+            ..pres(Stage::Streaming)
+        };
+        let mut r = stepped(&[
+            ReadoutEvent::FactsIngested(said.clone()),
+            ReadoutEvent::Presented(in_flight),
+        ]);
+        assert!(!r.ended(), "an in-flight route switch must not latch ended");
+        r.step(ReadoutEvent::Presented(Presentation {
+            tick: tick(Stage::Streaming, true),
+            nothing_in_flight: true,
+            ..pres(Stage::Streaming)
+        }));
+        assert!(r.ended(), "once nothing is in flight, genuine EOS still latches ended");
     }
 
     // ---- the seek family: the requested epoch, the derived `seeking` (L3b step 1) ----
