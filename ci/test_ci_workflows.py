@@ -1438,11 +1438,13 @@ class SiteVideoRelease(unittest.TestCase):
         self.assertNotIn("--ref main", hook)
         self.assertIn("actions: write", hook)
         self.assertNotIn("contents: write", hook)
-        # Only the two post-publication dispatch jobs, and `publish` (which starts CI on the pull
-        # request forwarding the completed audit to main), may hold Actions write permission.
-        self.assertEqual(code("release.yml").count("actions: write"), 3)
+        # Only the three post-publication dispatch jobs (`site-video`, `hud-simulator`, `pages`),
+        # and `publish` (which starts CI on the pull request forwarding the completed audit to main),
+        # may hold Actions write permission.
+        self.assertEqual(code("release.yml").count("actions: write"), 4)
         self.assertEqual(job_body("release.yml", "publish").count("actions: write"), 1)
         self.assertEqual(job_body("release.yml", "hud-simulator").count("actions: write"), 1)
+        self.assertEqual(job_body("release.yml", "pages").count("actions: write"), 1)
         self.assertEqual(code("site-video.yml").count("actions: write"), 1)
         # candidates and nightlies never refresh the film
         for name in ("rc.yml", "nightly.yml"):
@@ -1450,6 +1452,31 @@ class SiteVideoRelease(unittest.TestCase):
         # `publish` is the job that creates the release; the hook must come after it, never gate it
         self.assertNotIn("site-video", job_body("release.yml", "publish"))
         self.assertNotIn("site-video", job_body("release.yml", "build"))
+
+
+class StableLatestFeed(unittest.TestCase):
+    def test_pages_stages_stable_releases_latest_json(self):
+        pages = code("pages.yml")
+        self.assertIn("mkdir -p _site/releases", pages)
+        self.assertIn(
+            'python3 ci/release_latest.py latest-json --repo "${{ github.repository }}" > _site/releases/latest.json',
+            pages,
+        )
+        self.assertIn("python3 -m json.tool _site/releases/latest.json", pages)
+        self.assertIn('"ci/release_latest.py"', pages)
+
+    def test_release_dispatches_pages_on_main_without_deploying_pages_directly(self):
+        hook = job_body("release.yml", "pages")
+        self.assertIn("needs: [guard, publish]", hook)
+        self.assertIn("needs.publish.result == 'success' || needs.publish.result == 'failure'", hook)
+        self.assertIn("gh release view", hook)
+        self.assertIn("continue-on-error: true", hook)
+        self.assertIn("actions: write", hook)
+        self.assertIn('gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main', hook)
+        self.assertNotIn("uses: ./.github/workflows/pages.yml", hook)
+        self.assertNotIn("pages: write", hook)
+        self.assertNotIn("contents: write", hook)
+        self.assertNotIn("release_latest", code("rc.yml"))
 
 
 class HudSimulatorRelease(unittest.TestCase):

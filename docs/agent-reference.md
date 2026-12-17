@@ -1456,7 +1456,7 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
   sha256 per platform, and what the app writes, reads and reaches on your television.
 - `site/` — the landing page (`index.html`/`styles.css`/`site.js`/`CNAME`); `.github/workflows/
   pages.yml` stages its screenshots, logo and fonts from their existing README/app locations
-  rather than copying them into `site/`. The close-up stills `site/media/closeup-*.jpg` and the
+  rather than copying them into `site/`. The published stable-release update feed at `plyn.tv/releases/latest.json` is generated alongside `nightly/latest.json` by `ci/release_latest.py` (see `docs/update-check.md`). The close-up stills `site/media/closeup-*.jpg` and the
   link-preview card `site/media/og-card.jpg` are `make screenshots` outputs (the page shows `closeup-glass` and `closeup-tiles` in its Features look panels; phones crop the wide `closeup-glass` rather than use `closeup-glass-narrow`; `closeup-player` and the narrow glass cut are no longer referenced, though still rendered and staged; the page's four app screenshots are `docs/screenshots/{home,library,search,player}.jpg`, staged by `pages.yml`) (`ui-sim` skill,
   "Documentation screenshots"): the card is `site/og/card.html` (not deployed) rendered around
   the home figure by `tools/render-og-card.sh`; re-render after editing the card. Their WebP and

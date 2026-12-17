@@ -15,6 +15,7 @@ on:
       - "docs/nightly-builds.md"
       - "docs/samsung-nightly.md"
       - "ci/nightly.py"
+      - "ci/release_latest.py"
       - "tools/render-doc-page.py"
       - "tools/requirements-docs.txt"
       - "pkg/appfont.ttf"
@@ -61,6 +62,7 @@ jobs:
           mkdir -p _site/docs/screenshots
           mkdir -p _site/fonts
           mkdir -p _site/nightly/samsung
+          mkdir -p _site/releases
           mkdir -p _site/ci
           mkdir -p _site/install
           mkdir -p _site/troubleshooting
@@ -168,6 +170,16 @@ jobs:
           python3 ci/nightly.py latest-json --repo "${{ github.repository }}" > _site/nightly/latest.json
           cat _site/nightly/latest.json
 
+      - name: Stage releases/latest.json
+        # `{"schema": 1, "available": false}` when no stable release exists yet — the site must
+        # build without failing if no published stable release is found.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 ci/release_latest.py latest-json --repo "${{ github.repository }}" > _site/releases/latest.json
+          python3 -m json.tool _site/releases/latest.json
+
       - name: Stage the nightly Homebrew Channel repository
         # `repo.json`, the newest nightly's manifest and its description page — what a user's
         # Homebrew Channel fetches after adding `https://plyn.tv/nightly/repo.json`. An empty
@@ -183,8 +195,8 @@ jobs:
           python3 -c "import json;json.load(open('_site/nightly/repo.json'))"
 
       - name: Check PlxAppFont subset covers the staged site
-        # _site/nightly/latest.json is JSON data, not rendered text (site.js pulls only ASCII
-        # version/date fields from it today), so it is deliberately outside this check's scan.
+        # `_site/nightly/latest.json` and `_site/releases/latest.json` are JSON data, not rendered
+        # text (containing only ASCII metadata fields), so they are deliberately outside this check's scan.
         run: python3 tools/subset-site-fonts.py check --site-dir _site
 
       - name: Check for missing assets
