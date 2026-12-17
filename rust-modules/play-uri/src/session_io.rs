@@ -1,7 +1,7 @@
 //! Shared URI transport and exported-window actuator. Both the persistent backend and the
 //! diagnostic script feed answers into the same ownership reducer; this module owns no state.
 use crate::uri_lifecycle::{Event, Fx};
-use crate::uri_protocol::{build_load, Message};
+use crate::uri_protocol::{build_load_with_subtitle, Message};
 use plx_base::task::MainThread;
 use plx_os::tv::sink::DisplaySink;
 use plx_os::tv::uri::UriMedia;
@@ -21,8 +21,14 @@ pub(crate) fn transport_answer(
         }
         Fx::Call { session, request, call } => {
             let result = match call {
-                crate::uri_protocol::UriCall::Load { window_id, bps } => {
-                    let payload = build_load(url, app_id, window_id.as_deref(), *bps);
+                crate::uri_protocol::UriCall::Load { window_id, bps, subtitle_show } => {
+                    let payload = build_load_with_subtitle(
+                        url,
+                        app_id,
+                        window_id.as_deref(),
+                        *bps,
+                        *subtitle_show,
+                    );
                     let url = url.to_owned();
                     transport.call_guarded(*session, *request, call.method(), &payload,
                         Box::new(move || authorize_url(&url)))

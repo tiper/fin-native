@@ -2530,18 +2530,18 @@ impl Drop for FallbackWaitHookGuard {
 }
 
 #[cfg(test)]
-static POST_PERFORM_HOOK: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>> =
-    std::sync::Mutex::new(None);
+thread_local! {
+    static POST_PERFORM_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
 
 #[cfg(test)]
 struct PostPerformHookGuard;
 
 #[cfg(test)]
 impl PostPerformHookGuard {
-    fn install(hook: impl FnOnce() + Send + 'static) -> Self {
-        *POST_PERFORM_HOOK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(hook));
+    fn install(hook: impl FnOnce() + 'static) -> Self {
+        POST_PERFORM_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
         Self
     }
 }
@@ -2549,9 +2549,7 @@ impl PostPerformHookGuard {
 #[cfg(test)]
 impl Drop for PostPerformHookGuard {
     fn drop(&mut self) {
-        *POST_PERFORM_HOOK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+        POST_PERFORM_HOOK.with(|slot| *slot.borrow_mut() = None);
     }
 }
 
@@ -2949,12 +2947,11 @@ fn request_tls_sink_guarded(
             *perform_entered = true;
             let mut rc = curl_easy_perform(easy.0);
             #[cfg(test)]
-            if let Some(hook) = POST_PERFORM_HOOK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
             {
-                hook();
+                let hook = POST_PERFORM_HOOK.with(|slot| slot.borrow_mut().take());
+                if let Some(hook) = hook {
+                    hook();
+                }
             }
             let mut code: c_long = 0;
             let info_rc = curl_easy_getinfo_long(easy.0, CURLINFO_RESPONSE_CODE, &mut code as *mut c_long);
@@ -5383,6 +5380,57 @@ mod request_tests {
             }
             other => panic!("completed 200 response must not be discarded when still_valid flips false: {other:?}"),
         }
+    }
+
+    #[test]
+    fn post_perform_hook_is_not_stolen_by_another_thread() {
+        use std::sync::Arc;
+        let _serial = plx_base::testlock::serial();
+        if !global_init() {
+            return;
+        }
+        let fired = Arc::new(AtomicBool::new(false));
+        let fired_hook = Arc::clone(&fired);
+        let _post_perform = PostPerformHookGuard::install(move || {
+            fired_hook.store(true, Ordering::Release);
+        });
+        let probe_timeouts = Timeouts {
+            connect_s: 1,
+            total_s: 2,
+            ..API
+        };
+        std::thread::spawn(move || {
+            let _ = request_result(
+                "http://127.0.0.1:1/",
+                &[],
+                "GET",
+                None,
+                probe_timeouts,
+                false,
+                None,
+                None,
+            );
+        })
+        .join()
+        .unwrap();
+        assert!(
+            !fired.load(Ordering::Acquire),
+            "another thread's curl_easy_perform must not steal this thread's PostPerformHookGuard"
+        );
+        let _ = request_result(
+            "http://127.0.0.1:1/",
+            &[],
+            "GET",
+            None,
+            probe_timeouts,
+            false,
+            None,
+            None,
+        );
+        assert!(
+            fired.load(Ordering::Acquire),
+            "PostPerformHookGuard must still fire on the installing thread's curl_easy_perform"
+        );
     }
 
     #[test]

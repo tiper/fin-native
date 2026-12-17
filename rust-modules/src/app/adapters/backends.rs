@@ -52,9 +52,9 @@ use plx_media::route::uri_preflight::{KnownSource, OriginalQualifier, OriginalRe
 #[cfg(feature = "play-uri")]
 use plx_play_uri::backend::{Binding as UriBinding, Config as UriConfig, MonotonicClock, UriBackend};
 #[cfg(feature = "play-uri")]
-use plx_playback_contract::uri::{DisplayEvidence, DisplayReadiness, UriDriver};
+use plx_playback_contract::uri::{DisplayEvidence, DisplayReadiness, NativeTrackCheck, UriDriver};
 #[cfg(feature = "play-uri")]
-use plx_playback_contract::Capabilities;
+use plx_playback_contract::{Capabilities, TrackKind, TrackSelection};
 #[cfg(feature = "play-uri")]
 use std::sync::Arc;
 
@@ -428,18 +428,17 @@ fn uri_product_binding(display: &dyn DisplaySink, firmware_major: u32, strata: &
 /// Standard does not stream. The same port is run by every real resolve and can consume a future
 /// certified provider without changing route policy.
 ///
-/// The one rule of its own is its display's: the exported window's carrier assumes Plex order, so a
-/// Part with several audio tracks is left to Standard there. It lives here, beside the display path
-/// the composition chose ([`UriBinding`]), and not in the route, which knows a display only as the
-/// evidence the driver reports ([`DisplayEvidence`]).
+/// For audio track selection, single-audio sources attach [`NativeTrackCheck::Sole`] and
+/// multi-audio sources attach [`NativeTrackCheck::Audio`] (language, codec, channels) across all
+/// display bindings (`Exported` and `Acb`), so `UriBackend` matches against `sourceInfo` and
+/// fails closed to Standard when `sourceInfo` is absent, unmatched, or ambiguous.
 #[cfg(feature = "play-uri")]
-pub(crate) struct ProductQualifier { binding: UriBinding }
+pub(crate) struct ProductQualifier;
 
 #[cfg(feature = "play-uri")]
 impl ProductQualifier {
-    /// The qualifier for a driver composed with `binding`: the binding the driver is built with, so
-    /// the rule and the display it guards cannot disagree.
-    pub(crate) fn new(binding: UriBinding) -> Self { Self { binding } }
+    /// The qualifier for a driver composed with `binding`.
+    pub(crate) fn new(_binding: UriBinding) -> Self { Self }
 }
 
 #[cfg(feature = "play-uri")]
@@ -447,13 +446,27 @@ impl OriginalQualifier for ProductQualifier {
     fn qualify(&self, _off: &plx_base::task::OffFrame, request: OriginalRequest) -> Verdict {
         if !request.uri_opt_in { return Verdict::Unknown(UriDecline::NotOptedIn); }
         if let Some(gap) = request.standard.first_gap() { return Verdict::Unknown(gap); }
-        // The product carrier assumes Plex order. Explicitly certified providers may supply
-        // their own track map, so this restriction belongs to this qualifier.
-        if request.has_multiple_audio_tracks && matches!(self.binding, UriBinding::Exported { .. }) {
-            return Verdict::Refused(UriDecline::ManyAudioTracksExported);
+        if request.selection.audio_sid > 0 && request.audio_ordinal.is_none_or(|o| o < 0) {
+            return Verdict::Unknown(UriDecline::NotCertified);
         }
         let url = request.source_url.clone();
-        Verdict::Known(KnownSource::url_carrier(&request, url, SOURCE_VERDICT_TTL))
+        let mut known = KnownSource::url_carrier(&request, url, SOURCE_VERDICT_TTL);
+        if let Some(id) = u64::try_from(request.selection.audio_sid).ok().filter(|id| *id > 0) {
+            let check = if !request.has_multiple_audio_tracks {
+                NativeTrackCheck::Sole
+            } else {
+                NativeTrackCheck::Audio {
+                    language: request.audio_language.clone(),
+                    codec: request.audio_codec.clone(),
+                    channels: request.audio_channels,
+                }
+            };
+            known.source = known.source.with_check(
+                TrackSelection { kind: TrackKind::Audio, id },
+                check,
+            );
+        }
+        Verdict::Known(known)
     }
 }
 
@@ -564,7 +577,7 @@ pub(crate) fn install_and_publish_uri_product(adapter: &mut PlayerAdapter,
 
 /// Build the URI driver from `settings` over the captured platform ports and install it into
 /// `adapter`; the display path the installed driver reports ([`UriDriver::display`]), or `None`
-/// when the settings are not a URI driver's (it cannot take a packet feed or a track-disable), or
+/// when the settings are not a URI driver's (it cannot take a packet feed or audio-disable), or
 /// the adapter will not take one now (a driver is already installed, or a native attempt still owns
 /// the player). Installation supplies no source-specific qualification and therefore does not
 /// change the route's default Feed choice. A host rig can pass the same interfaces without a
@@ -574,8 +587,7 @@ pub(crate) fn install_uri_backend_with_ports(adapter: &mut PlayerAdapter,
     settings: UriDriverSettings, transport: &'static dyn plx_os::tv::uri::UriMedia,
     display: &'static dyn DisplaySink) -> Option<DisplayEvidence> {
     // `UriBackend::new` asserts these; a refusal must come first.
-    if settings.capabilities.packet_feed || settings.capabilities.audio_off
-        || settings.capabilities.subtitle_off {
+    if settings.capabilities.packet_feed || settings.capabilities.audio_off {
         return None;
     }
     let driver = UriBackend::new(UriConfig {
@@ -961,7 +973,7 @@ mod tests {
             dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in,
             standard: plx_media::route::uri_preflight::StandardDirectPlay { video: true,
                 dolby_vision: true, audio: true, container: true },
-            audio_codec: "aac".to_owned(), audio_ordinal: Some(1), has_multiple_audio_tracks: false, audio_language: String::new(),
+            audio_codec: "aac".to_owned(), audio_ordinal: Some(1), has_multiple_audio_tracks: false, audio_language: String::new(), audio_channels: 0,
             subtitle_source: None, subtitle_streams: Default::default(),
             subtitle_choice: plx_playback_contract::TrackChoice::Unspecified,
             source_kbps: Some(4000), raster: Some((1280, 720)),
@@ -1002,27 +1014,28 @@ mod tests {
             ("unknown", Some(UriDecline::StandardAudio)));
         assert_eq!(ask(exported, &|r| r.standard.container = false),
             ("unknown", Some(UriDecline::StandardContainer)));
-        assert_eq!(ask(exported, &|r| r.has_multiple_audio_tracks = true),
-            ("refused", Some(UriDecline::ManyAudioTracksExported)));
-        for binding in [UriBinding::Acb, UriBinding::Unbound] {
+        assert_eq!(ask(exported, &|r| r.audio_ordinal = None),
+            ("unknown", Some(UriDecline::NotCertified)));
+        for binding in [exported, UriBinding::Acb, UriBinding::Unbound] {
             assert_eq!(ask(binding, &|r| r.has_multiple_audio_tracks = true).0, "known",
-                "several tracks are only a problem on the exported window");
+                "multi-audio qualifies with NativeTrackCheck::Audio on all bindings");
         }
         // Not opted in is named before what Standard would do, and the first gap before the rest.
         assert_eq!(ask(exported, &|r| { r.uri_opt_in = false; r.standard.video = false }),
             ("unknown", Some(UriDecline::NotOptedIn)));
         assert_eq!(ask(exported, &|r| { r.standard.audio = false; r.standard.container = false }),
             ("unknown", Some(UriDecline::StandardAudio)));
-        // A gap in Standard's verdicts is named before the exported window's rule.
-        assert_eq!(ask(exported, &|r| { r.has_multiple_audio_tracks = true; r.standard.container = false }),
+        // A gap in Standard's verdicts is named before the missing-ordinal check.
+        assert_eq!(ask(exported, &|r| { r.audio_ordinal = None; r.standard.container = false }),
             ("unknown", Some(UriDecline::StandardContainer)));
     }
 
-    /// The exported window's carrier assumes Plex order, so a Part with several audio tracks stays on
-    /// Standard there, through the port a real resolve runs; an ACB display takes it.
+    /// Both Exported and Acb qualify multi-audio originals for opted-in viewers, attaching
+    /// `NativeTrackCheck::Audio` (and `Sole` for single-audio) so `UriBackend` matches against
+    /// `sourceInfo` and fails closed if missing or ambiguous.
     #[cfg(feature = "play-uri")]
     #[test]
-    fn exported_uri_leaves_multi_audio_originals_on_standard() {
+    fn product_qualifier_attaches_native_track_checks_for_single_and_multi_audio() {
         let off = plx_base::task::OffFrame::for_test();
         let exported = UriBinding::Exported { canvas: (1920, 1080) };
         let port = |binding, mode| ResolvePort::new(ProductEvidence {
@@ -1030,45 +1043,86 @@ mod tests {
             callable: ProductEvidence::CALLABLE, certified: ProductEvidence::UNCERTIFIED },
             Arc::new(ProductQualifier::new(binding)));
         let exported_port = port(exported, VP_EXPORTED);
+        let acb_port = port(UriBinding::Acb, VP_ACB);
         let request = |ordinal, multiple| {
             let mut request = opt_in_request(true);
-            request.audio_ordinal = Some(ordinal);
+            request.audio_ordinal = ordinal;
             request.has_multiple_audio_tracks = multiple;
+            request.audio_language = "ger".to_owned();
+            request.audio_codec = "eac3".to_owned();
+            request.audio_channels = 6;
             request
         };
-        assert!(matches!(exported_port.qualify(&off, request(0, false)), Verdict::Known(_)));
-        for ordinal in [0, 1] {
-            assert!(matches!(exported_port.qualify(&off, request(ordinal, true)),
-                Verdict::Refused(UriDecline::ManyAudioTracksExported)));
-        }
-        let acb = port(UriBinding::Acb, VP_ACB);
-        assert!(matches!(acb.qualify(&off, request(1, true)), Verdict::Known(_)));
-        // The opt-in stays the product's own: without it the port answers nothing, on either display.
-        for port in [&exported_port, &acb] {
-            assert!(matches!(port.qualify(&off, opt_in_request(false)),
-                Verdict::Unknown(UriDecline::NotOptedIn)));
+        let audio_42 = TrackSelection { kind: TrackKind::Audio, id: 42 };
+
+        for active_port in [&exported_port, &acb_port] {
+            let Verdict::Known(single) = active_port.qualify(&off, request(Some(0), false)) else {
+                panic!("single-audio must qualify");
+            };
+            assert_eq!(single.source.check_of(audio_42), Some(&NativeTrackCheck::Sole));
+
+            for ordinal in [0, 1] {
+                let Verdict::Known(multi) = active_port.qualify(&off, request(Some(ordinal), true)) else {
+                    panic!("multi-audio must qualify at ordinal {ordinal}");
+                };
+                assert_eq!(
+                    multi.source.check_of(audio_42),
+                    Some(&NativeTrackCheck::Audio {
+                        language: "ger".to_owned(),
+                        codec: "eac3".to_owned(),
+                        channels: 6,
+                    }),
+                );
+            }
+
+            assert!(matches!(
+                active_port.qualify(&off, request(None, true)),
+                Verdict::Unknown(UriDecline::NotCertified)
+            ));
+            assert!(matches!(
+                active_port.qualify(&off, request(Some(-1), false)),
+                Verdict::Unknown(UriDecline::NotCertified)
+            ));
+            assert!(matches!(
+                active_port.qualify(&off, opt_in_request(false)),
+                Verdict::Unknown(UriDecline::NotOptedIn)
+            ));
         }
     }
 
-    /// The qualifier is built from the binding the composition ends with, so the exported window's
-    /// rule applies to a display a tester's override bound (`dev::uri_exported`) exactly as it does to
-    /// one the table bound: composing the override first and the qualifier second is the order.
+    #[cfg(feature = "play-uri")]
+    #[test]
+    fn install_uri_backend_accepts_subtitle_off_and_refuses_audio_off_or_packet_feed() {
+        let ports = (&plx_os::tv::uri::NoUriMedia, &sink::NoSink);
+        let mut with_sub_off = settings(false);
+        with_sub_off.capabilities.subtitle_off = true;
+        let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
+        assert!(install_uri_backend_with_ports(&mut adapter, with_sub_off, ports.0, ports.1).is_some());
+
+        let mut with_audio_off = settings(false);
+        with_audio_off.capabilities.audio_off = true;
+        let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
+        assert!(install_uri_backend_with_ports(&mut adapter, with_audio_off, ports.0, ports.1).is_none());
+    }
+
+    /// The qualifier builds cleanly for any binding composed by `dev::uri_exported` and carries
+    /// `NativeTrackCheck::Audio` for multi-audio sources.
     #[cfg(all(feature = "play-uri", feature = "devtriggers"))]
     #[test]
     fn the_qualifier_follows_the_binding_the_exported_override_composes() {
         let off = plx_base::task::OffFrame::for_test();
         let several = || { let mut request = opt_in_request(true); request.has_multiple_audio_tracks = true; request };
-        for (armed, want) in [(true, "refused"), (false, "known")] {
+        for armed in [true, false] {
             let binding = crate::dev::uri_exported::compose(UriBinding::Unbound, VP_EXPORTED, armed);
             let product = UriProduct::production(binding);
             assert_eq!(product.binding, binding);
-            assert_eq!(answer(&product.qualifier.qualify(&off, several())).0, want, "armed: {armed}");
+            assert_eq!(answer(&product.qualifier.qualify(&off, several())).0, "known", "armed: {armed}");
         }
     }
 
     /// Production certifies nothing for everyone and configures the driver with what an opted-in
     /// viewer certifies, which is exactly the evidence's own opt-in, and a driver (`UriBackend::new`
-    /// asserts) never claims the packet feed or a track disable.
+    /// asserts) never claims the packet feed or audio-disable.
     #[cfg(feature = "play-uri")]
     #[test]
     fn the_production_product_certifies_nothing_and_configures_the_driver_with_the_opt_in_set() {
@@ -1076,8 +1130,9 @@ mod tests {
         assert_eq!(product.certified, ProductEvidence::UNCERTIFIED);
         let driver = product.driver_capabilities();
         assert_eq!(driver, ProductEvidence::unqualified_on(DisplayEvidence::ready("any")).opted_in().certified);
-        assert!(driver.progressive_uri && driver.pause && driver.seek && driver.audio_track);
-        assert!(!driver.packet_feed && !driver.audio_off && !driver.subtitle_off && !driver.hls_uri);
+        assert!(driver.progressive_uri && driver.pause && driver.seek && driver.audio_track
+            && driver.subtitle_off);
+        assert!(!driver.packet_feed && !driver.audio_off && !driver.hls_uri);
     }
 
     /// The boot log names the display the installed driver reports, so a television's log shows it

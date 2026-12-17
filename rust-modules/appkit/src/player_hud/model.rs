@@ -144,10 +144,10 @@ pub struct EndTimeEligibility {
     pub is_movie_or_episode: bool,
     /// The player is showing a preview/trailer transport.
     pub is_preview: bool,
-    /// The playback state reports that media time is advancing.
+    /// The playback state reports active playback (`Playing`, including a paused Feed with a frame).
     pub advancing: bool,
-    /// The viewer's pause goal is active.
-    pub viewer_paused: bool,
+    /// The playback state reports a settled pause (`Paused`, e.g. URI pause or Feed before first frame).
+    pub paused: bool,
     /// A seek is pending or resolving.
     pub seeking: bool,
     /// The player is loading or rebuilding the current item.
@@ -157,14 +157,14 @@ pub struct EndTimeEligibility {
 }
 
 /// Whether the projected finish is meaningful for the current playback frame.
-/// Scrubbing, seeking, loading and pauses deliberately suppress the estimate rather than
-/// presenting a prediction based on a position or transport state that is not advancing.
+/// Both active playback and settled pauses project a finish time (while paused, the projection
+/// advances with the wall clock and updates once per minute); scrubbing, seeking and loading
+/// suppress the estimate while the position or transport is in flight.
 pub fn end_time_is_eligible(state: EndTimeEligibility) -> bool {
     state.enabled
         && state.is_movie_or_episode
         && !state.is_preview
-        && state.advancing
-        && !state.viewer_paused
+        && (state.advancing || state.paused)
         && !state.seeking
         && !state.loading
         && !state.scrubbing
@@ -273,15 +273,56 @@ mod end_time_tests {
     fn end_time_visibility_requires_a_reliable_movie_or_episode_playback() {
         use super::EndTimeEligibility as E;
         let playing = E { enabled: true, is_movie_or_episode: true, advancing: true, ..E::default() };
+        let paused = E { enabled: true, is_movie_or_episode: true, paused: true, ..E::default() };
         assert!(end_time_is_eligible(playing));
+        assert!(end_time_is_eligible(paused), "settled pause");
         assert!(!end_time_is_eligible(E { enabled: false, ..playing }), "preference off");
         assert!(!end_time_is_eligible(E { is_movie_or_episode: false, ..playing }), "other content");
         assert!(!end_time_is_eligible(E { is_preview: true, ..playing }), "preview/trailer");
-        assert!(!end_time_is_eligible(E { advancing: false, ..playing }), "not advancing");
-        assert!(!end_time_is_eligible(E { viewer_paused: true, ..playing }), "viewer pause");
+        assert!(!end_time_is_eligible(E { advancing: false, ..playing }), "neither advancing nor paused");
         assert!(!end_time_is_eligible(E { seeking: true, ..playing }), "seek");
         assert!(!end_time_is_eligible(E { loading: true, ..playing }), "loading");
         assert!(!end_time_is_eligible(E { scrubbing: true, ..playing }), "scrub");
+        assert!(!end_time_is_eligible(E { seeking: true, ..paused }), "paused seek");
+        assert!(!end_time_is_eligible(E { loading: true, ..paused }), "paused loading");
+        assert!(!end_time_is_eligible(E { scrubbing: true, ..paused }), "paused scrub");
+        assert!(!end_time_is_eligible(E { enabled: false, ..paused }), "paused preference off");
+        assert!(!end_time_is_eligible(E { is_preview: true, ..paused }), "paused preview/trailer");
+    }
+
+    /// **While paused, the finish time advances once per minute as wall time passes.**
+    /// Because the playhead is frozen, `wall + remaining / rate` crosses one minute boundary every
+    /// 60 wall seconds regardless of playback speed, so the HUD label stays quiet between minutes
+    /// and ticks forward once per minute.
+    #[test]
+    fn a_paused_playback_advances_the_finish_time_once_per_minute() {
+        const BASE_S: i64 = 1_795_640_400; // 21:00:00 UTC
+        let pos_ns = 10 * 60 * 1_000_000_000i64;
+        let dur_ns = 45 * 60 * 1_000_000_000i64; // 35m remaining
+        let wall_at = |s: i64| plx_ui::fmt::Wall::from_secs(s, 0);
+        // At 1x: 35m remaining -> 21:35 for seconds 0..60, 21:36 for 60..120, 21:37 for 120..180.
+        let mut transitions = Vec::new();
+        let mut prev = None;
+        for elapsed_s in 0..180 {
+            let cur = projected_end_clock(wall_at(BASE_S + elapsed_s), pos_ns, dur_ns, Some(1000), |_| Some(0));
+            if prev.is_some() && cur != prev {
+                transitions.push((elapsed_s, cur));
+            }
+            prev = cur;
+        }
+        assert_eq!(transitions, vec![(60, Some([21, 36])), (120, Some([21, 37]))]);
+
+        // At 1.5x: 35m / 1.5 = 23m20s remaining -> 21:23 for 0..40, 21:24 for 40..100, 21:25 for 100..160.
+        let mut fast_transitions = Vec::new();
+        let mut prev = None;
+        for elapsed_s in 0..160 {
+            let cur = projected_end_clock(wall_at(BASE_S + elapsed_s), pos_ns, dur_ns, Some(1500), |_| Some(0));
+            if prev.is_some() && cur != prev {
+                fast_transitions.push((elapsed_s, cur));
+            }
+            prev = cur;
+        }
+        assert_eq!(fast_transitions, vec![(40, Some([21, 24])), (100, Some([21, 25]))]);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! mirror the maths `player_hud::caption_geometry_for`/`caption_layout` use, kept with hard-coded
 //! constants so a tie test in appkit can pin that the two cannot drift apart.
 
-use plx_plex::plex::session::{SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleBackground, SubtitleEdge, SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
 
 /// The logical canvas a text-origin subtitle frame is rendered into (`PlayResX/Y` of the header).
 /// `plx_base::surface::LOGICAL_*` is the one definition of the canvas; they are whole numbers.
@@ -76,7 +76,8 @@ pub const SUB_BASE_Y: f32 = SCR_H - BOTTOM_GAP;
 /// needs: the top of the control row (`controls_top_y`), the ceiling a lifted caption is held
 /// under (`ceil_y`, clear of the row's top by [`CAPTION_INK_CLEARANCE`]), the fixed distance a
 /// text caption moves up while the HUD is up (`lift`, `SUB_BASE_Y - ceil_y`, the same at every
-/// Position and size: plan §2.4) and, while a player section is open, how much further a caption
+/// Position and size: plan §2.4; a boxed caption also rises by its box's padding, [`TextStyle::box_lift`])
+/// and, while a player section is open, how much further a caption
 /// has risen to clear it (`rise`). It is a value the layout reports, never a global: the readers
 /// (`caption_geometry_for`, `hud_lift`, `today_baseline`, the libass lift) take it as an argument.
 ///
@@ -246,6 +247,10 @@ pub struct FontFace {
     pub files: FaceFiles,
     /// `(usWinAscent + usWinDescent) / unitsPerEm` of the face libass draws.
     pub win_em: f64,
+    /// `usWinDescent / unitsPerEm` of that face: libass sets a line's baseline this many ems above the
+    /// bottom of its line box (`ass_font_get_asc_desc`), so each face stands at its own height in the box
+    /// ([`baseline_rise`]).
+    pub win_descent_em: f64,
     /// `sCapHeight / unitsPerEm` of that face.
     pub cap_em: f64,
     /// What a face the package ships maps (read from its file by
@@ -261,6 +266,7 @@ pub const INTER_CAP_EM: f64 = 1490.0 / 2048.0;
 // head tables; `text_style::tests::subtitle_face_metrics_match_the_shipped_files` reads the file.
 /// Arimo Bold (Arial's metrics): upm 2048, win 2136 + 797, cap height 1409.
 pub const ARIMO_WIN_EM: f64 = (2136.0 + 797.0) / 2048.0;
+pub const ARIMO_WIN_DESCENT_EM: f64 = 797.0 / 2048.0;
 pub const ARIMO_CAP_EM: f64 = 1409.0 / 2048.0;
 
 impl FontFace {
@@ -272,6 +278,7 @@ impl FontFace {
                 bold: false,
                 files: FaceFiles::Builtin,
                 win_em: INTER_BOLD_WIN_EM,
+                win_descent_em: INTER_BOLD_WIN_DESCENT_EM,
                 cap_em: INTER_CAP_EM,
                 // the Noto faces were cut for exactly what Inter lacks
                 drawn: Some(Drawn::named(&[], false)),
@@ -287,6 +294,7 @@ impl FontFace {
                 bold: false,
                 files: FaceFiles::System("/usr/share/fonts/LG_Display-Regular.ttf"),
                 win_em: 1170.0 / 1000.0,
+                win_descent_em: 220.0 / 1000.0,
                 cap_em: 711.0 / 1000.0,
                 drawn: None,
             },
@@ -295,6 +303,7 @@ impl FontFace {
                 bold: true,
                 files: FaceFiles::Bundled(&["subfont-arimo-bold.ttf"]),
                 win_em: ARIMO_WIN_EM,
+                win_descent_em: ARIMO_WIN_DESCENT_EM,
                 cap_em: ARIMO_CAP_EM,
                 drawn: Some(Drawn::named(&["Hebrew"], false)),
             },
@@ -307,6 +316,18 @@ impl FontFace {
 pub fn font_size_for(scale: f32, font: SubtitleFont) -> f64 {
     let face = FontFace::of(font);
     CAPTION_FACE as f64 * scale as f64 * (INTER_CAP_EM / face.cap_em) * face.win_em
+}
+
+/// **How much higher libass sets `font`'s baseline than Inter Bold's** in the same line box, in canvas px
+/// (negative: lower). A bottom-aligned line box ends where the style's margin puts it whatever the face,
+/// and libass stands the baseline the face's win descent above that (`ass_font_get_asc_desc`), at the em
+/// that gives Inter Bold's cap height ([`font_size_for`]): Arimo's deeper descent stands it higher, LG
+/// Display's shallower one lower. The subtitle style page's sample lifts a face's letters by it, so they sit
+/// in the box where libass draws them (#657).
+pub fn baseline_rise(scale: f32, font: SubtitleFont) -> f32 {
+    let face = FontFace::of(font);
+    let em = CAPTION_FACE as f64 * scale as f64;
+    (em * (INTER_CAP_EM / face.cap_em) * face.win_descent_em - em * INTER_BOLD_WIN_DESCENT_EM) as f32
 }
 
 /// [`line_spacing`] for the face of `font`: the pitch stays `CAPTION_LINE_PITCH * scale`.
@@ -505,11 +526,23 @@ pub struct TextStyle {
     /// The viewer's typeface pick as it draws ([`drawn_font`]): the family the header's styles name
     /// ([`FontFace::of`]).
     pub font: SubtitleFont,
+    /// The viewer's edge pick: with [`Self::background`], the header's outline, shadow and box
+    /// ([`CaptionEdges::of`]).
+    pub edge: SubtitleEdge,
+    /// The viewer's background pick: the box behind each cue ([`CaptionEdges::of`]).
+    pub background: SubtitleBackground,
 }
 
 impl Default for TextStyle {
     fn default() -> Self {
-        Self { size: SubtitleSize::Medium, position: SubtitlePosition::LOW, tone: SubtitleTone::White, font: SubtitleFont::Inter }
+        Self {
+            size: SubtitleSize::Medium,
+            position: SubtitlePosition::LOW,
+            tone: SubtitleTone::White,
+            font: SubtitleFont::Inter,
+            edge: SubtitleEdge::Outline,
+            background: SubtitleBackground::Off,
+        }
     }
 }
 
@@ -518,6 +551,77 @@ impl Default for TextStyle {
 pub fn header_tone(tone: SubtitleTone) -> SubtitleTone {
     if tone.text_rgb8().is_some() { tone } else { SubtitleTone::White }
 }
+
+/// The width of the thin dark outline, in px of the 1920x1080 canvas: Edge's default, and what every
+/// build before the Edge preference drew. Like every width here it does not grow with the size pick.
+pub const OUTLINE_PX: f64 = 2.0;
+/// The width of the Thick outline.
+pub const THICK_OUTLINE_PX: f64 = 4.0;
+/// How far the drop shadow falls, down and to the right.
+pub const SHADOW_PX: f64 = 3.0;
+/// The opacity of the outline and the drop shadow: the outline's `&H26` alpha (`header`), the
+/// preview's `scrim_black(0.85)`.
+pub const EDGE_OPACITY: f32 = 0.85;
+/// The box's padding around the cue's line boxes, over the caption's em, to the whole px (libass rounds
+/// the `Shadow` that carries it, `add_background`): it grows with the size pick, so a Huge caption is not
+/// boxed tighter than a Small one.
+pub const BOX_PAD_EM: f64 = 0.25;
+/// The opacity of the Translucent box.
+pub const TRANSLUCENT_BOX_OPACITY: f32 = 0.6;
+
+/// The box behind a cue: how far it reaches past the cue's line boxes (its padding, the outline
+/// included) and how opaque its black is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptionBox {
+    pub pad: f64,
+    pub opacity: f32,
+}
+
+/// **What the viewer's Edge and Background picks draw**, the one definition the synthesized header
+/// ([`super::text_ass::header`]) and the subtitle style page's preview are both built from.
+///
+/// libass draws a box only as `BorderStyle=4`: one rectangle per event, the event's line boxes (each a
+/// face's win height) grown by the outline and then by `Shadow`, in the style's back colour, and the
+/// shadow it would draw is not drawn (`ass_render.c`: `render_text` skips the shadow bitmaps and
+/// `add_background` pads by the shadow). So under a box the shadow is the box's padding: Drop shadow
+/// draws the box alone and Outline + shadow the outline in the box, as the maintainer agreed (#657).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptionEdges {
+    /// The outline's width in canvas px; 0 for none.
+    pub outline: f64,
+    /// How far the drop shadow falls; 0 for none, and always 0 under a box.
+    pub shadow: f64,
+    /// The box behind each cue, or none.
+    pub boxed: Option<CaptionBox>,
+}
+
+impl CaptionEdges {
+    pub fn of(edge: SubtitleEdge, background: SubtitleBackground, scale: f32) -> CaptionEdges {
+        let (outline, shadow) = match edge {
+            SubtitleEdge::None => (0.0, 0.0),
+            SubtitleEdge::Outline => (OUTLINE_PX, 0.0),
+            SubtitleEdge::ThickOutline => (THICK_OUTLINE_PX, 0.0),
+            SubtitleEdge::DropShadow => (0.0, SHADOW_PX),
+            SubtitleEdge::OutlineShadow => (OUTLINE_PX, SHADOW_PX),
+        };
+        let opacity = match background {
+            SubtitleBackground::Off => return CaptionEdges { outline, shadow, boxed: None },
+            SubtitleBackground::Translucent => TRANSLUCENT_BOX_OPACITY,
+            SubtitleBackground::Solid => 1.0,
+        };
+        let pad = (BOX_PAD_EM * CAPTION_FACE as f64 * scale as f64).round().max(outline);
+        CaptionEdges { outline, shadow: 0.0, boxed: Some(CaptionBox { pad, opacity }) }
+    }
+
+    /// The style's `Shadow`: the drop shadow's fall, or under a box the box's padding past the outline.
+    pub fn style_shadow(&self) -> f64 {
+        match self.boxed {
+            Some(b) => b.pad - self.outline,
+            None => self.shadow,
+        }
+    }
+}
+
 
 /// The header's `PrimaryColour`/`SecondaryColour` value for `tone` (ASS `&HAABBGGRR`, opaque): white
 /// for every tone that is not a colour, so today's header is byte for byte what it was.
@@ -534,6 +638,8 @@ impl TextStyle {
             position: crate::route::subtitle_position(),
             tone: header_tone(crate::player::subtitle_tone()),
             font: drawn_font(crate::route::subtitle_font(), system_face_letters()),
+            edge: crate::route::subtitle_edge(),
+            background: crate::route::subtitle_background(),
         }
     }
 
@@ -544,11 +650,55 @@ impl TextStyle {
     /// A number that differs for every distinct set of picks, so a stored copy is stale exactly
     /// when the header it was built for no longer matches.
     pub fn generation(&self) -> u32 {
-        ((self.size.px() as u32 * SubtitlePosition::LADDER.len() as u32 + self.position.index() as u32)
+        ((((self.size.px() as u32 * SubtitlePosition::LADDER.len() as u32 + self.position.index() as u32)
             * SubtitleTone::LADDER.len() as u32
             + self.tone.index() as u32)
             * SubtitleFont::LADDER.len() as u32
-            + self.font.index() as u32
+            + self.font.index() as u32)
+            * SubtitleEdge::LADDER.len() as u32
+            + self.edge.index() as u32)
+            * SubtitleBackground::LADDER.len() as u32
+            + self.background.index() as u32
+    }
+
+    /// The outline, shadow and box the header's styles draw (and the style page's preview).
+    pub fn edges(&self) -> CaptionEdges {
+        CaptionEdges::of(self.edge, self.background, self.scale())
+    }
+
+    /// The `MarginV` of the bottom-aligned styles: [`bottom_margin_v`], except that a box never leaves
+    /// the screen: at the lowest Positions its padding would reach past the bottom edge, so there the
+    /// margin is the padding and the boxed caption stands on its box.
+    pub fn bottom_margin_v(&self) -> u32 {
+        let margin = bottom_margin_v(self.position);
+        match self.edges().boxed {
+            Some(b) => margin.max(b.pad.ceil() as u32),
+            None => margin,
+        }
+    }
+
+    /// The rows libass's box covers behind a bottom-aligned cue of `lines` lines with the HUD down, top and
+    /// bottom in canvas px, or `None` without a box: the cue's line boxes (`(lines - 1)` pitches and one
+    /// face height, `Fontsize`, up from `PlayResY - MarginV`) and the padding above and below
+    /// (`ass_render_event`'s event rectangle, grown by `add_background`). Horizontally it reaches the
+    /// padding past the widest line's advance on each side. The subtitle style page's preview draws it.
+    pub fn box_rows(&self, lines: usize) -> Option<(f32, f32)> {
+        let pad = self.edges().boxed?.pad;
+        let bottom = SCR_H as f64 - f64::from(self.bottom_margin_v());
+        let pitch = CAPTION_LINE_PITCH as f64 * self.scale() as f64;
+        let height = lines.saturating_sub(1) as f64 * pitch + font_size_for(self.scale(), self.font);
+        Some(((bottom - height - pad) as f32, (bottom + pad) as f32))
+    }
+
+    /// How much further than [`HudBand::lift_for`] a bottom-aligned caption rises while the HUD is up:
+    /// a box reaches its padding below the last line box, so a boxed caption rises by that padding (less
+    /// what [`Self::bottom_margin_v`] already raised it), and its box ends where an unboxed caption's line
+    /// box would, clear of the control row. Nothing without a box.
+    pub fn box_lift(&self) -> f32 {
+        match self.edges().boxed {
+            Some(b) => (b.pad - f64::from(self.bottom_margin_v() - bottom_margin_v(self.position))) as f32,
+            None => 0.0,
+        }
     }
 }
 
@@ -887,6 +1037,92 @@ mod tests {
             .map(|font| TextStyle { font, ..TextStyle::default() }.generation())
             .collect();
         assert_eq!(fonts.len(), plx_plex::plex::session::SubtitleFont::LADDER.len(), "the font pick is part of the generation");
+        let looks: std::collections::HashSet<u32> = SubtitleEdge::LADDER
+            .into_iter()
+            .flat_map(|edge| SubtitleBackground::LADDER.into_iter().map(move |background| (edge, background)))
+            .map(|(edge, background)| TextStyle { edge, background, ..TextStyle::default() }.generation())
+            .collect();
+        assert_eq!(looks.len(), SubtitleEdge::LADDER.len() * SubtitleBackground::LADDER.len(), "the edge and background picks are part of the generation");
+    }
+
+    /// **The Edge and Background table** (#657): each edge's outline and shadow, and under a box the
+    /// shadow given up to the box's padding (libass's `BorderStyle=4`), which grows with the size pick
+    /// and is never less than the outline.
+    #[test]
+    fn edges_are_the_pick_table() {
+        use SubtitleBackground as B;
+        use SubtitleEdge as E;
+        let of = |edge, background| CaptionEdges::of(edge, background, 1.0);
+        let open = |outline, shadow| CaptionEdges { outline, shadow, boxed: None };
+        assert_eq!(of(E::None, B::Off), open(0.0, 0.0));
+        assert_eq!(of(E::Outline, B::Off), open(2.0, 0.0), "the default is every earlier build's outline");
+        assert_eq!(of(E::ThickOutline, B::Off), open(4.0, 0.0));
+        assert_eq!(of(E::DropShadow, B::Off), open(0.0, 3.0));
+        assert_eq!(of(E::OutlineShadow, B::Off), open(2.0, 3.0));
+        let translucent = CaptionBox { pad: 9.0, opacity: 0.6 };
+        for (edge, outline) in [(E::None, 0.0), (E::Outline, 2.0), (E::ThickOutline, 4.0), (E::DropShadow, 0.0), (E::OutlineShadow, 2.0)] {
+            let edges = of(edge, B::Translucent);
+            assert_eq!(edges, CaptionEdges { outline, shadow: 0.0, boxed: Some(translucent) }, "{edge:?}: the box takes the shadow");
+            assert_eq!(edges.style_shadow(), 9.0 - outline, "{edge:?}: libass pads the box by Outline + Shadow");
+            assert_eq!(of(edge, B::Solid).boxed, Some(CaptionBox { pad: 9.0, opacity: 1.0 }));
+        }
+        assert_eq!(of(E::DropShadow, B::Off).style_shadow(), 3.0);
+        let huge = CaptionEdges::of(E::Outline, B::Solid, size_scale(SubtitleSize::ExtraLarge));
+        assert_eq!(huge.boxed.map(|b| b.pad), Some(14.0), "the padding grows with the size pick, to the whole px (13.5)");
+    }
+
+    /// A box never reaches past the bottom edge (at the lowest Positions the margin is its padding), and
+    /// with the HUD up a boxed caption rises by the padding the margin left, so the box ends where an
+    /// unboxed caption's line box would: the lifted ground of both is the same.
+    #[test]
+    fn a_box_stays_on_screen_and_rises_clear_of_the_controls() {
+        let lowest = SubtitlePosition::LADDER[0];
+        for size in SubtitleSize::LADDER {
+            for position in [lowest, SubtitlePosition::LOW, SubtitlePosition::HIGH] {
+                let open = TextStyle { size, position, ..TextStyle::default() };
+                assert_eq!((open.bottom_margin_v(), open.box_lift()), (bottom_margin_v(position), 0.0), "no box changes nothing");
+                for background in [SubtitleBackground::Translucent, SubtitleBackground::Solid] {
+                    let boxed = TextStyle { background, ..open };
+                    let pad = boxed.edges().boxed.expect("a box").pad;
+                    let line_bottom = SCR_H as f64 - boxed.bottom_margin_v() as f64;
+                    assert!(line_bottom + pad <= SCR_H as f64, "{size:?} {position:?}: the box ends on screen");
+                    let lifted_box = line_bottom + pad - (HudBand::CLASSIC.lift_for(position) + boxed.box_lift()) as f64;
+                    let lifted_line = bottom_anchor_y(position) as f64 - HudBand::CLASSIC.lift_for(position) as f64;
+                    assert!((lifted_box - lifted_line).abs() < 1e-4, "{size:?} {position:?}: {lifted_box} vs {lifted_line}");
+                }
+            }
+        }
+        let huge = TextStyle { size: SubtitleSize::ExtraLarge, position: lowest, background: SubtitleBackground::Solid, ..TextStyle::default() };
+        assert_eq!((bottom_margin_v(lowest), huge.bottom_margin_v()), (7, 14), "14 px of padding needs a 14 px margin");
+        assert_eq!(huge.box_lift(), 14.0 - 7.0);
+    }
+
+    /// The box's rows are libass's: one face height per cue plus a pitch per further line, padded, from
+    /// the line box's bottom at `PlayResY - MarginV`.
+    #[test]
+    fn the_box_rows_are_the_line_boxes_and_the_padding() {
+        assert_eq!(TextStyle::default().box_rows(2), None);
+        let boxed = TextStyle { background: SubtitleBackground::Solid, ..TextStyle::default() };
+        let (top, bottom) = boxed.box_rows(1).expect("a box");
+        assert_eq!(bottom, 1080.0 - 97.0 + 9.0);
+        assert!((top - (983.0 - font_size(1.0) as f32 - 9.0)).abs() < 1e-3, "{top}");
+        let (top2, bottom2) = boxed.box_rows(2).expect("a box");
+        assert_eq!(bottom2, bottom);
+        assert!((top - top2 - CAPTION_LINE_PITCH).abs() < 1e-3, "a second line adds one pitch");
+    }
+
+    /// Each face's baseline stands its own win descent above the line box's bottom, as libass sets it:
+    /// Inter's is the reference, Arimo's (797/2048 at a larger em) stands about 3 px higher at Medium,
+    /// LG Display's (220/1000) about 3.5 px lower, and the difference grows with the size (#657).
+    #[test]
+    fn each_face_stands_at_its_own_height_in_the_line_box() {
+        use plx_plex::plex::session::SubtitleFont;
+        assert_eq!(baseline_rise(1.0, SubtitleFont::Inter), 0.0);
+        let arimo = baseline_rise(1.0, SubtitleFont::Arimo);
+        let lg = baseline_rise(1.0, SubtitleFont::LgDisplay);
+        assert!((arimo - 3.2).abs() < 0.1, "Arimo stands higher: {arimo}");
+        assert!((lg + 3.5).abs() < 0.1, "LG Display stands lower: {lg}");
+        assert!((baseline_rise(1.8, SubtitleFont::Arimo) - 1.8 * arimo).abs() < 1e-3, "it scales with the size");
     }
 
     /// The metrics each shipped alternative face is sized by are the ones its file carries.
@@ -907,6 +1143,8 @@ mod tests {
             let upm = u16_at(&b, table(&b, b"head") + 18) as f64;
             let os2 = table(&b, b"OS/2");
             let win = (u16_at(&b, os2 + 74) + u16_at(&b, os2 + 76)) as f64 / upm;
+            let descent = u16_at(&b, os2 + 76) as f64 / upm;
+            assert!((descent - face.win_descent_em).abs() < 1e-9, "{font:?} win descent {descent} vs {}", face.win_descent_em);
             let cap = u16_at(&b, os2 + 88) as f64 / upm;
             assert!((win - face.win_em).abs() < 1e-9, "{font:?} win {win} vs {}", face.win_em);
             assert!((cap - face.cap_em).abs() < 1e-9, "{font:?} cap {cap} vs {}", face.cap_em);

@@ -361,6 +361,10 @@ fn strip_and_profile_use_home_requests_and_back_at_the_top_selects_home() {
         let out = step(&mut screen, store.view(), Some(elem), &ScreenEvent::Activate(elem));
         assert!(out.iter().any(|s| matches!(&s.fx, Fx::App(AppFx::Home(req)) if *req == expected)));
     }
+    let room = plx_ui::widgets::TAB_KEY_ROOM;
+    let out = step(&mut screen, store.view(), Some(room), &ScreenEvent::Activate(room));
+    assert!(out.iter().any(|s| matches!(&s.fx,
+        Fx::App(AppFx::Loop(crate::registry::LoopReq::OpenSettings(crate::registry::SettingsPage::WatchParty))))));
     assert_eq!(LiveTvScreen::strip_press(TAB_KEY_LIVETV), Some(None));
     let back = ScreenEvent::Input(InputEvent { at: Tick::default(), source: plx_machine::machine::Source::Script,
         kind: InputKind::Key { key: Key::Back, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false } });

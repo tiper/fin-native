@@ -66,10 +66,10 @@
 //! reason ([`track_rows::SubtitleRoute::memory_note`], `route::cur_memory_note`), absent everywhere else.
 //!
 //! **Style is a drill-in, and the Subtitles tab is a page stack** (`docs/player-submenus.md`). The
-//! Style row is a [`RowKind::Nav`] onto [`TrackPage::Style`], whose Size, Position, Color and Font rows
+//! Style row is a [`RowKind::Nav`] onto [`TrackPage::Style`], whose field rows ([`StyleField::ALL`])
 //! each read out their current value and push a picker page ([`TrackPage::Picker`]) of
 //! [`RowKind::Choice`] rows with the current rung checked: the named sizes, the three named positions,
-//! the colours and the fonts. A size or position set on Settings' subtitle style page that is none of
+//! the colours, the fonts, the edges and the backgrounds. A size or position set on Settings' subtitle style page that is none of
 //! the named ones is one more rung, its px, checked. Under them the Style editor row (a
 //! [`RowKind::Button`], [`TrackOk::OpenStyle`]) hands the viewer to that page, for a value between the
 //! rungs and the aspect-ratio previews. A push remembers the opener's id and the
@@ -81,8 +81,8 @@
 //! open ([`TrackOk::Commit`]'s `keep_open`), so a run of picks is felt at once.
 //!
 //! **What Style can reach depends on the active renderer** ([`SubRenderer`]): only the client's
-//! plain-text caption follows Size, Position and Font, so under an image (PGS/VobSub) or native ASS/SSA
-//! subtitle those three rows are dim, focusable and inert, with a separate note each. Color stays
+//! plain-text caption follows every style row but Color, so under an image (PGS/VobSub) or native ASS/SSA
+//! subtitle those rows are dim, focusable and inert, with a separate note each. Color stays
 //! pickable under every renderer: a gray tints any of them (the bitmap tint,
 //! `player_hud::subtitle_tint`); Yellow is the colour of a synthesized text header and of the
 //! client's own drawn text, and in an authored ASS/SSA script it replaces the pure-white primary of
@@ -117,7 +117,7 @@
 //! single track stays open, and popping it lands on that track's direct row.
 use plx_data::metadata;
 use plx_data::metadata::sub_layout::{self, LangId, OtherLang, RowTarget, SubModel, SubRow};
-use plx_plex::plex::session::{SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
+use plx_plex::plex::session::{SubtitleBackground, SubtitleEdge, SubtitleFont, SubtitlePosition, SubtitleSize, SubtitleTone};
 use plx_ui::a11y::{A11y, A11yPath};
 use plx_ui::geom::IndexElem;
 use plx_machine::machine::{Canon, GroupId};
@@ -206,6 +206,18 @@ impl From<RowTarget> for TrackRow {
     }
 }
 
+/// The seated profile's caption preferences the Style page reads out, as the player screen hands them
+/// over ([`TrackMenuState::new_with_preferences`]); the colour is the player's own
+/// (`plx_media::player::subtitle_tone`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StylePrefs {
+    pub size: SubtitleSize,
+    pub position: SubtitlePosition,
+    pub font: SubtitleFont,
+    pub edge: SubtitleEdge,
+    pub background: SubtitleBackground,
+}
+
 /// One caption style field: the Style page lists one drill-in per field, and each opens a picker
 /// page of that field's ladder with the current rung checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,10 +226,13 @@ pub enum StyleField {
     Position,
     Color,
     Font,
+    Edge,
+    Background,
 }
 
 impl StyleField {
-    pub const ALL: [StyleField; 4] = [StyleField::Size, StyleField::Position, StyleField::Color, StyleField::Font];
+    pub const ALL: [StyleField; 6] =
+        [StyleField::Size, StyleField::Position, StyleField::Color, StyleField::Font, StyleField::Edge, StyleField::Background];
 
     fn ordinal(self) -> u32 {
         self as u32
@@ -230,6 +245,8 @@ impl StyleField {
             Self::Position => "position",
             Self::Color => "color",
             Self::Font => "font",
+            Self::Edge => "edge",
+            Self::Background => "background",
         }
     }
 
@@ -240,17 +257,21 @@ impl StyleField {
             Self::Position => msg::widgets_tracks_style_position(),
             Self::Color => msg::widgets_tracks_color(),
             Self::Font => msg::widgets_tracks_style_font(),
+            Self::Edge => msg::widgets_tracks_style_edge(),
+            Self::Background => msg::widgets_tracks_style_background(),
         }
     }
 
     /// How many named rungs this field's picker lists: the five named sizes, the three named
-    /// positions, every colour and every font.
+    /// positions, and every colour, font, edge and background.
     fn rungs(self) -> usize {
         match self {
             Self::Size => SubtitleSize::LADDER.len(),
             Self::Position => SubtitlePosition::PRESETS.len(),
             Self::Color => SubtitleTone::LADDER.len(),
             Self::Font => SubtitleFont::LADDER.len(),
+            Self::Edge => SubtitleEdge::LADDER.len(),
+            Self::Background => SubtitleBackground::LADDER.len(),
         }
     }
 
@@ -261,6 +282,8 @@ impl StyleField {
             Self::Position => subtitle_position_label(SubtitlePosition::PRESETS.get(i).copied().unwrap_or_default()),
             Self::Color => subtitle_tone_label(SubtitleTone::from_index(i as u8)).into(),
             Self::Font => subtitle_font_label(SubtitleFont::from_index(i as u8)).into(),
+            Self::Edge => subtitle_edge_label(SubtitleEdge::from_index(i as u8)).into(),
+            Self::Background => subtitle_background_label(SubtitleBackground::from_index(i as u8)).into(),
         }
     }
 }
@@ -269,8 +292,8 @@ impl StyleField {
 /// page stack, not a value of this type (`docs/player-submenus.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackPage {
-    /// Size, Position, Color and Font, each a drill-in showing its current value, then the Style editor
-    /// row ([`TrackRow::StyleEditor`]), which opens Settings' subtitle style page.
+    /// Size, Position, Color, Font, Edge and Background, each a drill-in showing its current value, then
+    /// the Style editor row ([`TrackRow::StyleEditor`]), which opens Settings' subtitle style page.
     Style,
     /// One field's picker: a checked [`TrackRow::Choice`] per rung.
     Picker(StyleField),
@@ -570,6 +593,10 @@ pub struct TrackCore {
     position: SubtitlePosition,
     /// The caption typeface the Font rows read out and check.
     font: SubtitleFont,
+    /// The edge around the caption's letters the Edge rows read out and check.
+    edge: SubtitleEdge,
+    /// The box behind the caption the Background rows read out and check.
+    background: SubtitleBackground,
     /// What the television's own face draws, as the host captured it
     /// (`plx_media::player::text_style::system_face_letters`): what the font note says of LG Display.
     /// `None` says nothing of that face.
@@ -709,6 +736,10 @@ pub enum TrackCommit {
     SubtitlePosition(SubtitlePosition),
     /// The caption's typeface, picked on the Style > Font page (`route::select_subtitle_font`).
     SubtitleFont(SubtitleFont),
+    /// The edge around the caption's letters, picked on the Style > Edge page (`route::select_subtitle_edge`).
+    SubtitleEdge(SubtitleEdge),
+    /// The box behind the caption, picked on the Style > Background page (`route::select_subtitle_background`).
+    SubtitleBackground(SubtitleBackground),
     /// The caption's timing offset in ms (`player::set_subtitle_offset`) — produced by the Timing
     /// capsule overlay (plan §4), not by this panel: the Timing ROW here only opens that capsule
     /// ([`TrackOk::OpenTiming`]). The variant stays here because `TrackCommit` is the one
@@ -1136,6 +1167,8 @@ impl TrackCore {
             StyleField::Position => SubtitlePosition::PRESETS.iter().position(|p| *p == self.position).unwrap_or(field.rungs()),
             StyleField::Color => self.tone.index() as usize,
             StyleField::Font => self.font.index() as usize,
+            StyleField::Edge => self.edge.index() as usize,
+            StyleField::Background => self.background.index() as usize,
         }
     }
 
@@ -1145,7 +1178,7 @@ impl TrackCore {
         match field {
             StyleField::Size => subtitle_size_label(self.size),
             StyleField::Position => subtitle_position_label(self.position),
-            StyleField::Color | StyleField::Font => field.rung_label(self.current_rung(field)),
+            StyleField::Color | StyleField::Font | StyleField::Edge | StyleField::Background => field.rung_label(self.current_rung(field)),
         }
     }
 
@@ -1306,8 +1339,8 @@ impl TrackCore {
     }
 
     /// The Style page: one drill-in per field, each reading out its current value, then the Style editor
-    /// row. Under an image or styled subtitle Size, Position and Font are disabled (dim, focusable, inert)
-    /// and one note names why. Color stays pickable under every renderer: a gray tints any of them
+    /// row. Under an image or styled subtitle Size, Position, Edge, Background and Font are disabled (dim,
+    /// focusable, inert) and one note names why: they are the synthesized text style's. Color stays pickable under every renderer: a gray tints any of them
     /// (`player_hud::subtitle_tint`); Yellow reaches a synthesized text track and the pure-white
     /// primaries of an authored ASS/SSA script (`plx_media::player::ass_ink`), never a picture. Where the
     /// media fact `takes_colour` says it cannot reach, [`Self::picker_form`] disables the Yellow rung and
@@ -1343,14 +1376,29 @@ impl TrackCore {
                 field_row(StyleField::Font),
             )
             .disabled(!reaches);
-        if let Some(note) = self.renderer.note(self.takes_colour) {
-            sec = sec.note(note);
-        }
-        // The picked face lacks the subtitle's letters: said under the Font row (the section's last)
-        // as a wrapped note, not a sub-line the row's value would cut, and not left to look broken.
-        // Only a plain-text subtitle reaches the face, and its renderer has no note of its own.
+        // The picked face lacks the subtitle's letters: said right under the Font row as a wrapped
+        // note, not a sub-line the row's value would cut, and not left to look broken. Only a
+        // plain-text subtitle reaches the face, and its renderer has no note of its own.
         if let Some(language) = self.fallback_language(self.font).filter(|_| reaches) {
             sec = sec.note(plx_os::i18n::msg::widgets_tracks_style_font_fallback_note(language));
+        }
+        sec = sec
+            .item(
+                TrackRow::OpenField(StyleField::Edge),
+                RowKind::Nav(TrackPage::Picker(StyleField::Edge)),
+                (),
+                field_row(StyleField::Edge),
+            )
+            .disabled(!reaches)
+            .item(
+                TrackRow::OpenField(StyleField::Background),
+                RowKind::Nav(TrackPage::Picker(StyleField::Background)),
+                (),
+                field_row(StyleField::Background),
+            )
+            .disabled(!reaches);
+        if let Some(note) = self.renderer.note(self.takes_colour) {
+            sec = sec.note(note);
         }
         // The page where every setting is set over a still, a value between the rungs included: under
         // every renderer, since its Color reaches them all.
@@ -1588,8 +1636,7 @@ impl TrackMenuState {
         yours: Vec<String>,
         offer_search: bool,
     ) -> Self {
-        Self::new_with_preferences(ps, meta, tab, yours, offer_search,
-            SubtitleSize::Medium, SubtitlePosition::LOW, SubtitleFont::Inter, None,
+        Self::new_with_preferences(ps, meta, tab, yours, offer_search, StylePrefs::default(), None,
             crate::player_hud::classic::ctrl_row_hit_rect())
     }
 
@@ -1603,12 +1650,11 @@ impl TrackMenuState {
         tab: c_int,
         yours: Vec<String>,
         offer_search: bool,
-        size: SubtitleSize,
-        position: SubtitlePosition,
-        font: SubtitleFont,
+        prefs: StylePrefs,
         system_face: Option<plx_media::player::text_style::Drawn>,
         anchor: Rect,
     ) -> Self {
+        let StylePrefs { size, position, font, edge, background } = prefs;
         let core = TrackCore {
             tab,
             active_audio: 0,
@@ -1621,6 +1667,8 @@ impl TrackMenuState {
             size,
             position,
             font,
+            edge,
+            background,
             system_face,
             renderer: SubRenderer::Text,
             takes_colour: true,
@@ -1989,6 +2037,22 @@ impl TrackMenuState {
                 }
                 self.font = font;
                 TrackCommit::SubtitleFont(font)
+            }
+            StyleField::Edge => {
+                let edge = SubtitleEdge::from_index(rung as u8);
+                if edge == self.edge {
+                    return TrackOk::Inert;
+                }
+                self.edge = edge;
+                TrackCommit::SubtitleEdge(edge)
+            }
+            StyleField::Background => {
+                let background = SubtitleBackground::from_index(rung as u8);
+                if background == self.background {
+                    return TrackOk::Inert;
+                }
+                self.background = background;
+                TrackCommit::SubtitleBackground(background)
             }
             StyleField::Color => {
                 let tone = SubtitleTone::from_index(rung as u8);
@@ -2441,6 +2505,28 @@ pub fn subtitle_font_label(font: SubtitleFont) -> &'static str {
         SubtitleFont::Inter => msg::settings_subtitle_style_font_inter(),
         SubtitleFont::LgDisplay => msg::settings_subtitle_style_font_lg_display(),
         SubtitleFont::Arimo => msg::settings_subtitle_style_font_arimo(),
+    }
+}
+
+/// The name of a subtitle edge, shared like [`subtitle_tone_label`].
+pub fn subtitle_edge_label(edge: SubtitleEdge) -> &'static str {
+    use plx_os::i18n::msg;
+    match edge {
+        SubtitleEdge::None => msg::settings_subtitle_style_edge_none(),
+        SubtitleEdge::Outline => msg::settings_subtitle_style_edge_outline(),
+        SubtitleEdge::ThickOutline => msg::settings_subtitle_style_edge_thick_outline(),
+        SubtitleEdge::DropShadow => msg::settings_subtitle_style_edge_drop_shadow(),
+        SubtitleEdge::OutlineShadow => msg::settings_subtitle_style_edge_outline_shadow(),
+    }
+}
+
+/// The name of a subtitle background, shared like [`subtitle_tone_label`].
+pub fn subtitle_background_label(background: SubtitleBackground) -> &'static str {
+    use plx_os::i18n::msg;
+    match background {
+        SubtitleBackground::Off => msg::settings_subtitle_style_background_off(),
+        SubtitleBackground::Translucent => msg::settings_subtitle_style_background_translucent(),
+        SubtitleBackground::Solid => msg::settings_subtitle_style_background_solid(),
     }
 }
 
@@ -5402,6 +5488,8 @@ mod focus_tests {
             size: SubtitleSize::Medium,
             position: SubtitlePosition::LOW,
             font: SubtitleFont::Inter,
+            edge: SubtitleEdge::Outline,
+            background: SubtitleBackground::Off,
             system_face: None,
             renderer: SubRenderer::Text,
             takes_colour: true,
@@ -5956,6 +6044,49 @@ mod style_page_tests {
         teardown(&ps);
     }
 
+    /// **Edge and Background are pickers like the rest**: each lists its whole ladder in order, opens
+    /// on the profile's pick, and a pick commits its own setting live with the page kept.
+    #[test]
+    fn edge_and_background_pick_their_own_settings() {
+        let _g = plx_base::testlock::serial();
+        let (ps, _sid) = enhancement_test_session(EnhTestFixture {
+            remux: None,
+            subtitle_effect: SubtitleEffect::Sidecar,
+            ..Default::default()
+        });
+        let store = store_with(vec![stream(999, 0, "English", "eng", "")]);
+        let prefs = StylePrefs { edge: SubtitleEdge::DropShadow, background: SubtitleBackground::Translucent, ..StylePrefs::default() };
+        let mut menu = TrackMenuState::new_with_preferences(&ps, store.view(), 1, vec!["eng".into()], false, prefs, None,
+            crate::player_hud::classic::ctrl_row_hit_rect());
+        assert_eq!(StyleField::Edge.rungs(), SubtitleEdge::LADDER.len());
+        assert_eq!(StyleField::Background.rungs(), SubtitleBackground::LADDER.len());
+        assert_eq!(menu.current_label(StyleField::Edge), subtitle_edge_label(SubtitleEdge::DropShadow));
+        assert_eq!(menu.current_label(StyleField::Background), subtitle_background_label(SubtitleBackground::Translucent));
+
+        menu.push(TrackPage::Style);
+        menu.push(TrackPage::Picker(StyleField::Edge));
+        let rungs: Vec<String> = (0..StyleField::Edge.rungs()).map(|i| row_of(&menu, TrackRow::Choice(StyleField::Edge, i)).label.clone()).collect();
+        assert_eq!(rungs, SubtitleEdge::LADDER.map(|e| subtitle_edge_label(e).to_string()), "the whole ladder, in order");
+        assert!(row_of(&menu, TrackRow::Choice(StyleField::Edge, SubtitleEdge::DropShadow.index() as usize)).checked);
+        focus_id(&mut menu, TrackRow::Choice(StyleField::Edge, SubtitleEdge::ThickOutline.index() as usize));
+        assert_eq!(
+            menu.on_ok(store.view()),
+            TrackOk::Commit { commit: TrackCommit::SubtitleEdge(SubtitleEdge::ThickOutline), keep_open: true }
+        );
+        assert_eq!(menu.current_label(StyleField::Edge), subtitle_edge_label(SubtitleEdge::ThickOutline));
+        assert!(menu.pop(&ps, store.view()));
+
+        menu.push(TrackPage::Picker(StyleField::Background));
+        assert!(row_of(&menu, TrackRow::Choice(StyleField::Background, SubtitleBackground::Translucent.index() as usize)).checked);
+        focus_id(&mut menu, TrackRow::Choice(StyleField::Background, SubtitleBackground::Solid.index() as usize));
+        assert_eq!(
+            menu.on_ok(store.view()),
+            TrackOk::Commit { commit: TrackCommit::SubtitleBackground(SubtitleBackground::Solid), keep_open: true }
+        );
+        assert_eq!(menu.page_path(), [TrackPage::Style, TrackPage::Picker(StyleField::Background)], "the page stays");
+        teardown(&ps);
+    }
+
     /// The Style page reads the current value of each field on its Nav row.
     #[test]
     fn the_style_page_shows_each_fields_current_value() {
@@ -5986,7 +6117,7 @@ mod style_page_tests {
         s.codec = "srt".into();
         let store = store_with(vec![s]);
         let mut menu = TrackMenuState::new_with_preferences(&ps, store.view(), 1, vec!["ara".into()], false,
-            SubtitleSize::Medium, SubtitlePosition::LOW, SubtitleFont::Arimo, None, crate::player_hud::classic::ctrl_row_hit_rect());
+            StylePrefs { font: SubtitleFont::Arimo, ..StylePrefs::default() }, None, crate::player_hud::classic::ctrl_row_hit_rect());
         focus_id(&mut menu, TrackRow::Style);
         menu.on_ok(store.view());
         let page_notes = |menu: &TrackMenuState| -> Vec<String> {
@@ -6020,7 +6151,7 @@ mod style_page_tests {
             s.codec = "srt".into();
             let store = store_with(vec![s]);
             let mut menu = TrackMenuState::new_with_preferences(&ps, store.view(), 1, vec!["ara".into()], false,
-                SubtitleSize::Medium, SubtitlePosition::LOW, SubtitleFont::Inter, None, crate::player_hud::classic::ctrl_row_hit_rect());
+                StylePrefs::default(), None, crate::player_hud::classic::ctrl_row_hit_rect());
             focus_id(&mut menu, TrackRow::Style);
             menu.on_ok(store.view());
             let mut judge = |menu: &TrackMenuState| {
@@ -7504,8 +7635,8 @@ mod classic_placement_tests {
             [
                 ("audio root (3 dubs)", [1824.0, 764.0, 468.0, 334.0]),
                 ("subtitles root (3 dubs)", [1824.0, 764.0, 447.0, 466.0]),
-                // Size, Position, Color and Font, then the Style editor row in its own section
-                ("style page (3 dubs)", [1824.0, 764.0, 440.0, 406.0]),
+                // Size, Position, Color, Font, Edge and Background, then the Style editor row in its own section
+                ("style page (3 dubs)", [1824.0, 764.0, 440.0, 526.0]),
             ],
         );
     }
@@ -7537,8 +7668,7 @@ mod classic_placement_tests {
         let ps = plx_media::route::PlaybackSession::IDLE;
         let store = item(3);
         let st = TrackMenuState::new_with_preferences(&ps, store.view(), tab, vec!["eng".into()], false,
-            plx_plex::plex::session::SubtitleSize::Medium, plx_plex::plex::session::SubtitlePosition::LOW,
-            plx_plex::plex::session::SubtitleFont::Inter, None, anchor);
+            StylePrefs::default(), None, anchor);
         (st, store)
     }
 
@@ -7616,9 +7746,9 @@ mod classic_placement_tests {
         let ps = plx_media::route::PlaybackSession::IDLE;
         let meta = plx_data::stores::metadata::MetadataStore::default();
         let mut a = TrackMenuState::new_with_preferences(&ps, meta.view(), 0, Vec::new(), false,
-            SubtitleSize::Large, SubtitlePosition::LOW, SubtitleFont::Arimo, None, crate::player_hud::classic::ctrl_row_hit_rect());
+            StylePrefs { size: SubtitleSize::Large, font: SubtitleFont::Arimo, ..StylePrefs::default() }, None, crate::player_hud::classic::ctrl_row_hit_rect());
         let b = TrackMenuState::new_with_preferences(&ps, meta.view(), 0, Vec::new(), false,
-            SubtitleSize::Small, SubtitlePosition::LOW, SubtitleFont::Inter, None, crate::player_hud::classic::ctrl_row_hit_rect());
+            StylePrefs { size: SubtitleSize::Small, ..StylePrefs::default() }, None, crate::player_hud::classic::ctrl_row_hit_rect());
         a.update(0.016, &plx_ui::fixture::FixtureMeasure, &ps, meta.view());
         assert_eq!(a.size, SubtitleSize::Large);
         assert_eq!(b.size, SubtitleSize::Small);
