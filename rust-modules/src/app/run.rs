@@ -2517,8 +2517,9 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         #[cfg(feature = "play-feed")]
         park_on_decoder_release(app);
         app.adapters.player.sync_request_metrics(&mut app.player.session);
-        // The starts the engine confirmed (`route::settle_route_start`, whichever backend) spend the pick held
-        // for their file: the session has no handle on the metadata owner, so the effect is drained here.
+        // The starts the engine confirmed (`route::settle_route_start`, whichever backend) mark the item
+        // played since page load and spend the pick held for their file: the session has no handle on
+        // the metadata owner, so the effect is drained here.
         plx_media::route::spend_confirmed_picks(&mut app.player.session, app.runtime.metadata_mut());
         // The subtitle registries' colour fact, delivered to the session's readout for the Subtitles
         // menu to read (a field, not a registry): whichever backend plays.
@@ -12093,6 +12094,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert!(!plx_media::route::url(&rig.app.player.session).is_empty(), "setup: the plan landed playable");
         loop_tick(&mut rig, 16);
         assert_eq!(rig.app.runtime.metadata_mut().view().picks_of(sid, "1"), [off], "a landed plan has not started");
+        assert!(rig.app.runtime.metadata_mut().view().has_preplay_tracks(sid, "1", None), "a landed plan has not started");
         let transaction = plx_media::route::begin_route_start().unwrap();
         assert!(plx_media::route::prepare_route_start(transaction));
         let attempt = plx_media::route::claim_route_start_attempt(transaction).unwrap();
@@ -12100,8 +12102,10 @@ pub(in crate::app) mod lifecycle_regression_tests {
             &mut rig.app.player.session, attempt, plx_media::route::RouteStartResult::Started,
         ));
         assert_eq!(rig.app.runtime.metadata_mut().view().picks_of(sid, "1"), [off], "the drain is the loop's, next tick");
+        assert!(rig.app.runtime.metadata_mut().view().has_preplay_tracks(sid, "1", None), "the drain is the loop's, next tick");
         loop_tick(&mut rig, 32);
         assert!(rig.app.runtime.metadata_mut().view().picks_of(sid, "1").is_empty(), "the confirmed start spent the pick");
+        assert!(!rig.app.runtime.metadata_mut().view().has_preplay_tracks(sid, "1", None), "the confirmed start marked the item played");
     }
 
     #[test]

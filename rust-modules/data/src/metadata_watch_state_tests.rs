@@ -501,10 +501,13 @@ fn the_playing_item_cache_round_trips_the_kind() {
 /// playback is a fresh read and is a cache again.
 #[test]
 fn the_playing_item_cache_is_not_trusted_once_the_item_has_played() {
+    use crate::stores::metadata::MetadataCmd;
     let _serial = plx_base::testlock::serial();
+    reset(test_state(), test_adapter());
     let page = |subs: Vec<Stream>| Detail {
         sid: SRV_A,
         rk: "42".into(),
+        part: "/library/parts/7/1/f.mkv".into(),
         audio: vec![Stream { id: 7, ..Default::default() }],
         subs,
         ..Default::default()
@@ -512,23 +515,35 @@ fn the_playing_item_cache_is_not_trusted_once_the_item_has_played() {
     let embedded = Stream { id: 5, selected: true, ..Default::default() };
     set_current_for_test(test_state(), Some(page(vec![embedded.clone()])));
     assert!(cached_playing(test_state(), SRV_A, "42").is_some(), "precondition: a page nobody played from is a cache");
+    assert!(has_preplay_tracks(test_state(), SRV_A, "42", None), "precondition: pre-play tracks are offered");
 
-    install_playing(test_state(), cached_playing(test_state(), SRV_A, "42"));
+    let playing = cached_playing(test_state(), SRV_A, "42");
+    assert!(super::run(test_state(), test_adapter(), MetadataCmd::InstallPlaying(playing)));
+    assert!(cached_playing(test_state(), SRV_A, "42").is_some(), "InstallPlaying alone (e.g. a refused plan) does not mark the item played");
+    assert!(has_preplay_tracks(test_state(), SRV_A, "42", None), "InstallPlaying alone keeps pre-play tracks on Detail");
+
+    assert!(!super::run(test_state(), test_adapter(), MetadataCmd::MarkPlayed { sid: SRV_A, rk: String::new() }), "empty rating key is ignored");
+    assert!(super::run(test_state(), test_adapter(), MetadataCmd::MarkPlayed { sid: SRV_A, rk: "42".into() }));
+    assert!(!super::run(test_state(), test_adapter(), MetadataCmd::MarkPlayed { sid: SRV_A, rk: "42".into() }), "repeated MarkPlayed for the same item is a no-op");
     assert!(
         cached_playing(test_state(), SRV_A, "42").is_none(),
         "the item played since this page was read: its stream list may be stale — fetch it"
     );
+    assert!(!has_preplay_tracks(test_state(), SRV_A, "42", None), "the item played since this page was read: pre-play tracks wait for a fresh page read");
 
     // another item's playback does not spoil this page
     set_current_for_test(test_state(), Some(Detail { rk: "43".into(), ..page(vec![embedded.clone()]) }));
     assert!(cached_playing(test_state(), SRV_A, "43").is_some());
+    assert!(has_preplay_tracks(test_state(), SRV_A, "43", None));
 
     // a fresh landing of the played item is a fresh read
     set_current_for_test(test_state(), Some(page(vec![embedded.clone()])));
-    install_playing(test_state(), cached_playing(test_state(), SRV_A, "42"));
+    assert!(cached_playing(test_state(), SRV_A, "42").is_none(), "still marked played before the fresh landing");
     assert!(install_landed_detail(test_state(), test_adapter(), Some(page(vec![embedded])), &plx_plex::plex::ClientKeys::default(), false));
     assert!(cached_playing(test_state(), SRV_A, "42").is_some(), "read after the playback: trusted again");
-    clear(test_state(), test_adapter());
+    assert!(has_preplay_tracks(test_state(), SRV_A, "42", None), "read after the playback: pre-play tracks offered again");
+    assert!(super::run(test_state(), test_adapter(), MetadataCmd::MarkPlayed { sid: SRV_A, rk: "42".into() }), "fresh landing cleared played_since_load");
+    reset(test_state(), test_adapter());
 }
 
 /// The season-scope watched rule. Pure (no crate global, so no `testlock` here) and worth its

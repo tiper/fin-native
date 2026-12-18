@@ -5882,6 +5882,38 @@ fn the_audio_and_subtitles_disc_follows_the_pages_tracks_and_opens_the_picker() 
     clear();
 }
 
+/// Installing a playing item (such as a refused playback plan) must not hide the Detail hero's
+/// Audio & Subtitles control (#1664).
+#[test]
+fn installing_a_playing_item_without_a_started_playback_keeps_audio_and_subtitles_on_detail() {
+    use plx_data::stores::metadata::MetadataCmd;
+    let d = Detail { audio: vec![stream(1, true), stream(2, false)], subs: vec![stream(3, false)], ..versioned("movie", 1) };
+    let _guard = install(d.clone());
+    let screen = bare(&_guard, ServerId::UNSET, "leaf");
+    let playing = test_store().view().cached_playing(ServerId::UNSET, "leaf").expect("initial page provides cached playing item");
+    assert!(test_store().run(MetadataCmd::InstallPlaying(Some(playing))));
+    let set = screen.hero_set(test_store().view());
+    assert!(set.tracks, "InstallPlaying alone must not hide pre-play tracks");
+    let (row, n) = hero::hero_ctls(set);
+    assert!(row[..n].contains(&hero::HeroCtl::AudioSubtitles), "Audio & Subtitles remains in hero controls after InstallPlaying");
+
+    assert!(test_store().run(MetadataCmd::MarkPlayed { sid: ServerId::UNSET, rk: "leaf".into() }));
+    let set_after_start = screen.hero_set(test_store().view());
+    assert!(!set_after_start.tracks, "MarkPlayed hides stale pre-play tracks until Detail re-reads");
+    let (row_after, n_after) = hero::hero_ctls(set_after_start);
+    assert!(!row_after[..n_after].contains(&hero::HeroCtl::AudioSubtitles));
+
+    let keys = plx_plex::plex::ClientKeys::default();
+    assert!(test_store().run(MetadataCmd::RequestDetail { sid: ServerId::UNSET, rk: "leaf".into() }));
+    let _ = test_store().take_jobs();
+    let gen = plx_data::metadata::detail_generation_for_test(test_store().adapter_ref());
+    let (state, adapter) = test_store().split_for_test();
+    assert!(plx_data::metadata::land_detail_for_test(&keys, false, state, adapter, ServerId::UNSET, "leaf", gen, Some(d)));
+    assert!(screen.hero_set(test_store().view()).tracks, "fresh Detail landing restores Audio & Subtitles");
+    test_store().run(MetadataCmd::Reset);
+    clear();
+}
+
 /// **The picker follows the file Play starts** (`taken_version`, the Select Version check mark's rule),
 /// not only the viewer's explicit choice: a two-version item whose first file the set cannot decode
 /// plays the second with no choice made, and the disc shows and the panel's rows and PUT part are

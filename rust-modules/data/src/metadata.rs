@@ -254,10 +254,12 @@ pub struct MetadataState {
     /// Segments the user has already skipped in THIS playback — see the retired `SKIPPED` static's
     /// doc.
     skipped: Vec<(MarkerKind, i64)>,
-    /// The item a playback was installed for since the loaded page was read. The page's stream list
-    /// (and the selection flags on it) describes the server BEFORE that playback, which can move
-    /// both — a subtitle downloaded mid-playback is installed and selected on the part — so
-    /// [`cached_playing`] refuses it for this item until a page read after the playback lands.
+    /// The item a playback has STARTED for since the loaded page was read (set by
+    /// `MetadataCmd::MarkPlayed` on engine confirmation, not by `install_playing`). The page's
+    /// stream list (and the selection flags on it) describes the server BEFORE that playback, which
+    /// can move both — a subtitle downloaded mid-playback is installed and selected on the part —
+    /// so [`cached_playing`] and [`preplay_source`] refuse it for this item until a page read
+    /// after the playback lands.
     played_since_load: Option<(plx_plex::plex::ServerId, String)>,
     /// **The one pre-play pick** ([`PreplayPick`]): what the viewer chose in the Audio & Subtitles
     /// panel for an item before it plays, one per file (`part_id`). The resolve snapshots it
@@ -3501,7 +3503,6 @@ fn append_playing_sub(state: &mut MetadataState, sid: plx_plex::plex::ServerId, 
 fn install_playing(state: &mut MetadataState, pt: Option<PlayingItem>) {
     state.skipped.clear(); // a different leaf's markers, so a fresh slate
     if let Some(pt) = &pt {
-        state.played_since_load = Some((pt.sid, pt.rk.clone()));
         plx_base::eventlog::log(&format!(
             "playing item: rk={} audio={} subs={} markers={} chapters={}",
             pt.rk,
@@ -3512,6 +3513,19 @@ fn install_playing(state: &mut MetadataState, pt: Option<PlayingItem>) {
         ));
     }
     state.playing = pt;
+}
+
+/// MAIN THREAD: record that a confirmed playback of `(sid, rk)` has started since the loaded page
+/// was read. Returns whether the marker changed.
+fn mark_played(state: &mut MetadataState, sid: plx_plex::plex::ServerId, rk: String) -> bool {
+    if rk.is_empty() {
+        return false;
+    }
+    if state.played_since_load.as_ref().is_some_and(|(s, r)| plx_plex::plex::same_item((*s, r), (sid, &rk))) {
+        return false;
+    }
+    state.played_since_load = Some((sid, rk));
+    true
 }
 
 // ---- list-position → demuxer-ordinal conversion --------------------------------------------
@@ -4557,6 +4571,7 @@ pub fn run_with_keys(state: &mut MetadataState, adapter: &std::sync::Arc<Metadat
         MetadataCmd::AppendPlayingSub { sid, rk, stream } => append_playing_sub(state, sid, &rk, stream),
         MetadataCmd::PatchTracks { sid, rk, pick } => pick_step(state, PickEvent::Chose { sid, rk: &rk, pick }),
         MetadataCmd::SpendPick { sid, rk, part_id } => pick_step(state, PickEvent::Started { sid, rk: &rk, part_id }),
+        MetadataCmd::MarkPlayed { sid, rk } => mark_played(state, sid, rk),
         MetadataCmd::MarkSkipped(m) => {
             mark_skipped(state, m);
             true

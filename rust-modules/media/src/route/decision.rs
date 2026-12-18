@@ -13367,9 +13367,10 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
         uri_offer })
 }
 
-/// One start the engine confirmed, for the pre-play pick held for that file: what
-/// `MetadataCmd::SpendPick` is sent with. Built by [`apply_plan`] for a playable, non-preview plan,
-/// released by [`settle_route_start`]'s `Started` edge, drained by [`spend_confirmed_picks`].
+/// One start the engine confirmed, for a playable, non-preview playback: what
+/// `MetadataCmd::MarkPlayed` and `MetadataCmd::SpendPick` are sent with. Built by [`apply_plan`]
+/// for a playable, non-preview plan, released by [`settle_route_start`]'s `Started` edge, drained
+/// by [`spend_confirmed_picks`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickSpend {
     pub sid: plx_plex::plex::ServerId,
@@ -13377,11 +13378,14 @@ pub struct PickSpend {
     pub part_id: i64,
 }
 
-/// The loop's half of the hand-off: send each confirmed start's `SpendPick` to the metadata owner,
+/// The loop's half of the hand-off: mark the item played since the loaded page was read
+/// (`MetadataCmd::MarkPlayed`) and send each confirmed start's `SpendPick` to the metadata owner,
 /// the session having no handle on it. The ONE place a pick is spent (`metadata::pick_step`
-/// `PickEvent::Started` stays its only writer).
+/// `PickEvent::Started` stays its only writer) and the ONE place a playback marks the Detail
+/// page's pre-play cache as stale.
 pub fn spend_confirmed_picks(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore) {
     for PickSpend { sid, rk, part_id } in ps.take_confirmed_pick_spends() {
+        meta.run(plx_data::stores::metadata::MetadataCmd::MarkPlayed { sid, rk: rk.clone() });
         meta.run(plx_data::stores::metadata::MetadataCmd::SpendPick { sid, rk, part_id });
     }
 }
@@ -13458,10 +13462,11 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     // and the pick must not outlive it to be applied to a later Resume. `source_ready` is the same
     // predicate that says the plan has a source to start.
     //
-    // **The spend is on the engine's confirmation, not on this landing**: the plan only NAMES the pair here
-    // (`pick_spend_on_start`, below, once the landing has its route transaction), and
-    // [`settle_route_start`]'s `Started` edge releases it as one effect the loop drains
-    // ([`spend_confirmed_picks`]). An engine that then fails to start spent nothing.
+    // **The spend and the played marker are on the engine's confirmation, not on this landing**: the
+    // plan only NAMES the pair here (`pick_spend_on_start`, below, once the landing has its route
+    // transaction), and [`settle_route_start`]'s `Started` edge releases it as one effect the loop
+    // drains ([`spend_confirmed_picks`]). A refused plan, a hero preview, or an engine that fails
+    // to start spends nothing and keeps Detail's pre-play tracks intact.
     let preview = ps.request.as_ref().is_some_and(|r| r.preview);
     let pick_to_spend = plan.playing.as_ref().filter(|_| source_ready && !preview)
         .map(|item| PickSpend { sid: item.sid, rk: item.rk.clone(), part_id: plan.part_id });
