@@ -1,6 +1,6 @@
 # Płyń Privacy Policy
 
-Applies to Płyń (formerly PlxNative) 0.6.0. Last updated 17 December 2026.
+Applies to Płyń (formerly PlxNative) 0.6.0 and later. Last updated 18 December 2026.
 
 ## Who is responsible for Płyń data
 
@@ -32,6 +32,23 @@ by changing the app’s language. Płyń’s developer does not receive these re
 To browse and play media, update watch progress and use server features, Płyń communicates
 directly with the Plex Media Servers you select. Those requests are handled by the selected server
 and its operator. Płyń’s developer does not receive them.
+
+## Remote control (Plex Companion)
+
+When signed in and Settings → Playback → **Remote control** is set to **On** (the default,
+reversible per profile), Płyń lets other Plex apps discover this television and control playback:
+
+- **On your local network:** Płyń announces its app name, client identifier, and local HTTP port
+  via Plex GDM multicast (`239.0.0.250`, UDP ports `32412` and `32414`) and listens on a local
+  TCP HTTP port (`32500` preferred on stable and Store installs, falling back to an OS-assigned
+  ephemeral port) for playback and navigation commands from Plex apps on your LAN.
+- **Through Plex services and owned servers:** Płyń opens a TLS WebSocket to Plex Cloud PubSub
+  (`wss://pubsub.plex.tv`) carrying your Plex user identifier, client identifier, and account
+  token, and polls owned Plex Media Servers (`/player/proxy/poll`, `/player/proxy/response`,
+  `/player/proxy/timeline`) for cast commands and timeline updates.
+
+Switching **Remote control** to **Off** closes the local listeners, sends a GDM disconnect notice,
+and disconnects PubSub and proxy polling. Płyń’s developer receives none of this traffic.
 
 ## Watch Party
 

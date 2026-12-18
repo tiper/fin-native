@@ -1662,5 +1662,44 @@ class FuzzWorkflow(unittest.TestCase):
         self.assertEqual(sorted(p.stem for p in (ROOT / "fuzz/fuzz_targets").glob("*.rs")), sorted(listed))
 
 
+class StorePackageWorkflow(unittest.TestCase):
+    """Store package builds (`tv.plyn.webos`) must keep full release gate parity with build-package.yml."""
+
+    NAME = "store-package.yml"
+
+    def test_every_action_is_pinned_to_a_commit(self):
+        for line in code(self.NAME).splitlines():
+            m = re.match(r"\s*(?:- )?uses: (\S+)", line)
+            if m and not m.group(1).startswith("./"):
+                self.assertRegex(m.group(1), r"@[0-9a-f]{40}$", line)
+
+    def test_builds_with_store_release_feed_symbols_and_production_telemetry(self):
+        body = job_body(self.NAME, "store-package")
+        self.assertIn('STORE: "1"', body)
+        self.assertIn('RELEASE: "1"', body)
+        self.assertIn("PLAYBACK_BACKENDS: feed", body)
+        self.assertIn('SYMBOLS: "1"', body)
+        self.assertIn("PLX_SENTRY_DSN: ${{ vars.PLX_SENTRY_DSN || '' }}", body)
+        self.assertIn("PLX_POSTHOG_KEY: ${{ vars.PLX_POSTHOG_KEY || '' }}", body)
+        self.assertIn("make -j\"$(nproc)\" STORE=1 RELEASE=1 PLAYBACK_BACKENDS=feed SYMBOLS=1 ipk symbols symbols-libs", body)
+        self.assertIn("grep -qF \"$PLX_SENTRY_DSN\"", body)
+        self.assertIn("grep -qF \"$PLX_POSTHOG_KEY\"", body)
+
+    def test_runs_elf_package_acg_debug_files_and_fwcompat_gates(self):
+        body = job_body(self.NAME, "store-package")
+        self.assertIn("./ci/check-elf.sh pkg/plxnative feed", body)
+        self.assertIn("STORE=1 RELEASE=1 REQUIRE_PACKAGE=1 python3 ci/check-package.py", body)
+        self.assertIn("python3 ci/check-ls2-acg.py", body)
+        self.assertIn("python3 ci/check-debug-files.py pkg/plxnative.debug pkg/symbols/*.debug", body)
+        self.assertIn("webosbrew-ipk-verify --details --format markdown", body)
+        self.assertIn("./tools/fwcompat.py --db /usr/share/webosbrew/compat-checker/data --min-release 4.4.2 pkg/plxnative", body)
+        self.assertIn("./tools/fwcompat.py --db /usr/share/webosbrew/compat-checker/data --min-release 4.4.2 pkg/plxnative-storage", body)
+
+    def test_sentry_upload_defaults_on_for_tags_and_honours_false_dispatch_input(self):
+        body = job_body(self.NAME, "store-package")
+        self.assertIn("UPLOAD: ${{ github.event_name != 'workflow_dispatch' || inputs.upload-debug-files }}", body)
+        self.assertNotIn("inputs.upload-debug-files || 'true'", body)
+
+
 if __name__ == "__main__":
     unittest.main()
