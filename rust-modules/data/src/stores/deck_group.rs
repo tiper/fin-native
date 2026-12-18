@@ -117,19 +117,24 @@ pub(crate) fn winner<'a>(group: &[u8; 12], roster: &[Source<'a>], pins: &[(Serve
     candidates.find(|c| c.has_media()).or(Some(first))
 }
 
+/// Whether `card` is kept by the one-tile-per-show rule: a card is kept if and only if it is
+/// its group's winner (or belongs to no group, or no eligible server holds a copy).
+pub(crate) fn keeps(card: &CwItem, roster: &[Source<'_>], pins: &[(ServerId, i64, bool)]) -> bool {
+    if roster.len() < 2 { return true; }
+    let Some(group) = key_of(&card.m) else { return true };
+    match winner(&group, roster, pins) {
+        Some(win) => win.is(card),
+        None => true,
+    }
+}
+
 /// The merged deck with each show once. A card is kept if and only if it is its group's winner;
 /// everything else passes through unchanged, in order. A group whose copies no eligible server
 /// holds hides nothing.
 pub(crate) fn present<'a, T>(cards: Vec<(T, &'a CwItem)>, roster: &[Source<'_>], pins: &[(ServerId, i64, bool)])
     -> Vec<(T, &'a CwItem)> {
     if roster.len() < 2 { return cards; }
-    cards.into_iter().filter(|(_, card)| {
-        let Some(group) = key_of(&card.m) else { return true };
-        match winner(&group, roster, pins) {
-            Some(win) => win.is(card),
-            None => true,
-        }
-    }).collect()
+    cards.into_iter().filter(|(_, card)| keeps(card, roster, pins)).collect()
 }
 
 #[cfg(test)]

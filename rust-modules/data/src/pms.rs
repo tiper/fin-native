@@ -1574,10 +1574,31 @@ enum DeckMove {
     End,
 }
 
+fn deck_edges(
+    lanes: &[&deck::Lane],
+    roster: &[crate::stores::deck_group::Source<'_>],
+    pins: &[(ServerId, i64, bool)],
+    before: bool,
+    after: bool,
+) -> (bool, bool) {
+    let row_visible = |card: &CwItem| {
+        item_pinned(pins, &card.m) && crate::stores::deck_group::keeps(card, roster, pins)
+    };
+    let before = before && (lanes.iter().any(|lane| lane.has_before()) || lanes.iter().any(|lane| {
+        lane.rows.iter().any(|row| row.position < lane.lo && row_visible(row))
+    }));
+    let after = after && (!lanes.iter().all(|lane| lane.done) || lanes.iter().any(|lane| {
+        lane.rows.iter().any(|row| row.position >= lane.hi && row_visible(row))
+    }));
+    (before, after)
+}
+
 fn deck_after(srcs: &[Src], scope: &BrowseScope, before: bool, pages: usize) -> DeckMove {
     let live: Vec<&Src> = srcs.iter().filter(|s| s.last.is_some()).collect();
     let mut lanes: Vec<deck::Lane> = live.iter().filter_map(|s| s.last.as_ref().map(|b| b.lane.clone())).collect();
-    deck::advance(&mut lanes, !before, pages * deck::PAGE);
+    if deck::advance(&mut lanes, !before, pages * deck::PAGE) == 0 {
+        return DeckMove::End;
+    }
     let held: Vec<crate::stores::deck_group::Held> = live.iter().zip(&lanes).map(|(s, lane)| {
         let mut held = s.copies.clone();
         held.feed(lane, &[]);
@@ -1587,6 +1608,7 @@ fn deck_after(srcs: &[Src], scope: &BrowseScope, before: bool, pages: usize) -> 
         .map(|(s, held)| crate::stores::deck_group::Source { held, eligible: s.deck_eligible() }).collect();
     let refs: Vec<&deck::Lane> = lanes.iter().collect();
     let (cards, behind, ahead) = deck::merge_deck(&refs);
+    let (behind, ahead) = deck_edges(&refs, &roster, &scope.pins, behind, ahead);
     let cards = cards.into_iter().map(|(i, c)| (live[i].handle.as_str(), c))
         .filter(|(_, c)| item_pinned(&scope.pins, &c.m)).collect();
     if !crate::stores::deck_group::present(cards, &roster, &scope.pins).is_empty() { DeckMove::Visible }
@@ -1633,8 +1655,13 @@ fn ask_deck(state: &mut PmsState, adapter: &PmsAdapter, before: bool, mut pages:
             // nothing more can be read now (a server that fails or is out): move on what is held
             let moved = if pages == 1 || short.is_empty() { move_deck(&mut srcs, scope, before, pages) } else { Some(false) };
             match moved {
-                Some(_) => {
+                Some(moved) => {
                     let mut build = merge_with_scope(&srcs, scope);
+                    let deck_meta = |hubs: &[HubRow]| hubs.iter().find(|h| h.hub_id == DECK_ID).map(|h| (h.offset, h.more));
+                    if !moved && deck_meta(&published_home(state).hubs) == deck_meta(&build.1) {
+                        state.srcs = srcs;
+                        return endpoints;
+                    }
                     let live_tv_at = live_tv_slot(&srcs, scope, &build.1);
                     state.srcs = srcs;
                     state.deck_epoch = state.deck_epoch.wrapping_add(1);
@@ -2677,6 +2704,7 @@ fn merge_with_scope(srcs: &[Src], scope: &BrowseScope) -> HubBuild {
     let (mut cw, deck_offset, deck_more): (Vec<(&str, &CwItem)>, usize, bool) =
         if !lanes.is_empty() && lanes.iter().all(|lane| lane.placed) {
             let (cards, before, after) = deck::merge_deck(&lanes);
+            let (before, after) = deck_edges(&lanes, &roster, pins, before, after);
             let offset = if before { lanes.iter().map(|lane| lane.lo).sum::<usize>().max(1) } else { 0 };
             let cards = cards.into_iter().map(|(i, c)| (live[i].0, c)).filter(|(_, c)| item_pinned(pins, &c.m)).collect();
             (crate::stores::deck_group::present(cards, &roster, pins), offset, after)
@@ -4239,22 +4267,35 @@ fn step_landings_with_scope(state: &mut PmsState, adapter: &PmsAdapter, dt: Opti
                     refreshed = true;
                 }
             }
-            None => { endpoints.insert(landed_fail(s)); }
+            None => {
+                let was_eligible = s.deck_eligible();
+                endpoints.insert(landed_fail(s));
+                if was_eligible && !s.deck_eligible() {
+                    dirty = true;
+                }
+            }
         }
     }
     if state.deck_ask.as_ref().is_some_and(|ask| deck_ready(ask, &srcs)) {
         if let Some(ask) = state.deck_ask.take() {
             // a window with no card to show asks on, by the same path, a page further
-            if move_deck(&mut srcs, scope, ask.before, ask.pages).is_none() {
-                state.srcs = srcs;
-                endpoints.merge(ask_deck(state, adapter, ask.before, ask.pages + 1, scope, &mut *launch));
-                srcs = std::mem::take(&mut state.srcs);
-            } else {
-                state.deck_epoch = state.deck_epoch.wrapping_add(1);
+            match move_deck(&mut srcs, scope, ask.before, ask.pages) {
+                None => {
+                    state.srcs = srcs;
+                    endpoints.merge(ask_deck(state, adapter, ask.before, ask.pages + 1, scope, &mut *launch));
+                    srcs = std::mem::take(&mut state.srcs);
+                    dirty = true;
+                    paged = true;
+                }
+                Some(moved) => {
+                    if moved || dirty {
+                        state.deck_epoch = state.deck_epoch.wrapping_add(1);
+                        dirty = true;
+                        paged = true;
+                    }
+                }
             }
         }
-        dirty = true;
-        paged = true;
     }
     // Anything but Ready with nothing in flight is a state only a fetch can leave: Failed (with a
     // backoff owed) or a Loading whose worker landed stale and was dropped — the latter owes

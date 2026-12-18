@@ -515,6 +515,148 @@ fn a_window_of_only_hidden_copies_keeps_the_row() {
     plx_plex::plex::reset_servers_for_test();
 }
 
+/// Three servers where duplicate shows collapse each 24-raw-card window to 22 grouped cards
+/// (`<= 23`), leaving trailing duplicates after the last visible item on all servers read to `done`:
+/// every unique show is reached once on the forward walk and back to `offset == 0`, and once all
+/// servers are read to `done` with only hidden copies remaining ahead, `more` becomes `false` so
+/// neither the data layer nor UI loops at the tail.
+#[test]
+fn a_three_server_deck_collapsing_to_22_cards_clears_more_when_only_hidden_copies_remain_ahead() {
+    let _guard = plx_base::testlock::serial();
+    // Server 0: 36 shows (shows 0..36).
+    // Server 1: shows 10 and 11 duplicated inside window 0, plus shows 36..40 (4 unique) and
+    //           16 trailing duplicates of shows 0..15.
+    // Server 2: shows 24 and 25 duplicated inside window 1, plus 14 trailing duplicates of shows 16..29.
+    let mut a = Listing::new(0, (0..36).map(|i| 9000 - i * 20));
+    for i in 0..36 { a = a.episode(i, i as u8, true); }
+
+    let mut b_times = vec![8795, 8775]; // duplicates of show 10, 11 inside 0..24 raw
+    b_times.extend((0..4).map(|i| 8200 - i * 20)); // unique shows 36..40
+    b_times.extend((0..16).map(|i| 5000 - i * 20)); // 16 trailing duplicates of shows 0..15
+    let mut b = Listing::new(1, b_times.into_iter())
+        .episode(0, 10, true)
+        .episode(1, 11, true);
+    for i in 0..4 { b = b.episode(2 + i, (36 + i) as u8, true); }
+    for i in 0..16 { b = b.episode(6 + i, i as u8, true); }
+
+    let mut c_times = vec![8515, 8495]; // duplicates of show 24, 25 inside 12..36 raw
+    c_times.extend((0..14).map(|i| 4000 - i * 20)); // 14 trailing duplicates of shows 16..29
+    let mut c = Listing::new(2, c_times.into_iter())
+        .episode(0, 24, true)
+        .episode(1, 25, true);
+    for i in 0..14 { c = c.episode(2 + i, (16 + i) as u8, true); }
+
+    let listings = [&a, &b, &c];
+    let mut owner = deck_owner(&listings);
+    // Window 0: 24 raw cards (22 from A + 2 duplicates from B) -> 22 grouped cards.
+    assert_eq!(hub_len(&owner.state, 0), 22, "initial window collapsed to 22 grouped cards");
+    assert_eq!(hubs(&owner.state)[0].offset, 0);
+    assert!(hubs(&owner.state)[0].more);
+
+    // Move forward to Window 1: 24 raw cards -> still <= 23 grouped cards with offset > 0 and more = true.
+    move_deck(&mut owner, &listings, false, None);
+    assert!(hub_len(&owner.state, 0) <= 23 && hub_len(&owner.state, 0) > 0,
+        "window 1 is also <= 23 grouped cards, got {}", hub_len(&owner.state, 0));
+    assert!(hubs(&owner.state)[0].offset > 0);
+    assert!(hubs(&owner.state)[0].more);
+
+    // Finish walking forward: `walk_forward` must reach all 40 unique shows and terminate with `more == false`.
+    let mut shown = rks(&owner.state, 0);
+    let mut steps = 0usize;
+    while hubs(&owner.state)[0].more {
+        steps += 1;
+        assert!(steps < 20, "deck did not reach more == false: offset={}, len={}",
+            hubs(&owner.state)[0].offset, hub_len(&owner.state, 0));
+        let prev_epoch = hubs(&owner.state)[0].epoch;
+        move_deck(&mut owner, &listings, false, None);
+        assert_ne!(hubs(&owner.state)[0].epoch, prev_epoch, "every forward landing advances deck_epoch");
+        for key in rks(&owner.state, 0) {
+            if !shown.contains(&key) { shown.push(key); }
+        }
+    }
+    assert!(!hubs(&owner.state)[0].more, "more must be false once only hidden copies remain ahead");
+    // Walk back to head: every unique show (0..40) was seen across the forward walk from head.
+    for _ in 0..20 {
+        if hubs(&owner.state)[0].offset == 0 { break; }
+        move_deck(&mut owner, &listings, true, None);
+        for key in rks(&owner.state, 0) {
+            if !shown.contains(&key) { shown.push(key); }
+        }
+    }
+    assert_eq!(hubs(&owner.state)[0].offset, 0, "backward walk returns to offset 0");
+    assert_eq!(hub_len(&owner.state, 0), 22);
+    assert_eq!(shown.len(), 40, "all 40 unique shows reached: {shown:?}");
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// When all items behind `lo` on a moved deck are hidden (unpinned library or losing duplicate
+/// copies) and every lane has read back to its start (`!has_before()`), `offset` must clear to `0`
+/// instead of publishing `offset > 0` forever and causing `Before` to loop at the head.
+#[test]
+fn a_deck_with_only_hidden_items_behind_clears_offset_when_read_back() {
+    let _guard = plx_base::testlock::serial();
+    let a = Listing::new(0, (0..26).map(|i| 8000 - i * 20)); // sec 0 (pinned by default)
+    // Server 1 has 12 newest items in an unpinned section `sec = 9` (sorting before Server 0's items).
+    let mut b = Listing::new(1, (0..12).map(|i| 9500 - i * 20));
+    let mut srcs = {
+        plx_plex::plex::reset_servers_for_test();
+        let s0 = plx_plex::plex::register_for_test("own", "127.0.0.1", 9, "synthetic", "fixture").raw();
+        let s1 = plx_plex::plex::register_for_test("unpinned", "127.0.0.1", 10, "synthetic", "fixture").raw();
+        let src0 = a.source(s0);
+        let mut src1 = b.source(s1);
+        for item in &mut src1.last.as_mut().unwrap().cw { Arc::make_mut(&mut item.m).sec = 9; }
+        for item in &mut src1.last.as_mut().unwrap().lane.rows { Arc::make_mut(&mut item.m).sec = 9; }
+        vec![src0, src1]
+    };
+    settle_deck(&mut srcs, false);
+    let pins = [(sid(0), 0, true), (sid(1), 1, true), (sid(1), 9, false)];
+    let scope = BrowseScope {
+        pins: &pins,
+        ..BrowseScope::standalone()
+    };
+    let mut owner = Owner::default();
+    for s in &mut srcs { s.ledger = owner.state.ledger.clone(); s.feed_copies(); }
+    let build = merge_with_scope(&srcs, &scope);
+    owner.state.srcs = srcs;
+    remember_roster(&mut owner.state, &scope);
+    owner.state.seen_facts = facts_key(&scope);
+    commit(&mut owner.state, build, None);
+
+    // Move forward past the 12 unpinned items (`lo = 12` on Server 1, `a[0..24]` shown).
+    let mut held = Vec::new();
+    let _ = request_deck_page(&mut owner.state, &owner.adapter, false, &scope, &mut |r| held.push(r));
+    assert!(held.is_empty());
+    assert_eq!(hub_len(&owner.state, 0), 24);
+    assert!(hubs(&owner.state)[0].offset > 0, "premise: Server 1 lo > 0 before read-back");
+
+    // Walk backward: read_behind discovers all 12 behind items on Server 1 are unpinned (`hidden`).
+    b.shows.clear();
+    let page_of = |slot: usize, s: usize, n: usize| -> Option<Container> {
+        let mut mc = if slot == 0 { a.page(s, n)? } else { b.page(s, n)? };
+        if slot == 1 {
+            for item in &mut mc.metadata { item.library_section_id = 9; }
+        }
+        Some(mc)
+    };
+    let mut steps = 0usize;
+    while hubs(&owner.state)[0].offset > 0 {
+        steps += 1;
+        assert!(steps < 10, "offset stayed > 0 even though only unpinned items lie behind");
+        let mut reqs = Vec::new();
+        let _ = request_deck_page(&mut owner.state, &owner.adapter, true, &scope, &mut |r| reqs.push(r));
+        for req in reqs {
+            let at = owner.state.srcs.iter().position(|s| s.sid == req.sid).unwrap();
+            let (mut lane, hidden) = req.lane.clone().unwrap();
+            deck::read_behind(req.sid, &mut lane, deck::PAGE, &hidden, |s, n| page_of(at, s, n), |_| None).unwrap();
+            let landing = req.complete_for_test(Some(SourceBuild { lane, ..SourceBuild::default() }));
+            let _ = step_landings_with_scope(&mut owner.state, &owner.adapter, None, || vec![landing], &scope, &mut |_| {});
+        }
+    }
+    assert_eq!(hubs(&owner.state)[0].offset, 0, "offset clears to 0 once behind items are known hidden");
+    assert_eq!(hub_len(&owner.state, 0), 24);
+    plx_plex::plex::reset_servers_for_test();
+}
+
 /// A loopback PMS for one source's refresh: `/hubs` answers per `hubs_ok`, the dedicated Continue
 /// Watching hub holds twenty cards with more behind them (so a read-ahead is owed), and its
 /// `/items` page is the read-ahead. Records every path asked.
@@ -599,4 +741,42 @@ fn a_failing_hub_list_costs_no_read_ahead() {
             assert_eq!(read_ahead, 0, "and pays no read-ahead pages for it: {paths:?}");
         }
     }
+}
+
+#[test]
+fn a_failed_server_at_deck_end_does_not_spin_deck_epoch_on_repeated_page_asks() {
+    let _guard = plx_base::testlock::serial();
+    let a = Listing::new(0, (0..20).map(|i| 9000 - i * 20));
+    let b = Listing::new(1, (0..20).map(|i| 8990 - i * 20));
+    let listings = [&a, &b];
+    let mut owner = deck_owner(&listings);
+    // Advance until A is at its end (`done`) and put B into Failed (`!done`, `ahead = 0` after exhausting).
+    while hubs(&owner.state)[0].more {
+        move_deck(&mut owner, &listings, false, None);
+        if owner.state.srcs[0].last.as_ref().is_some_and(|l| l.lane.done && l.lane.rows.iter().all(|r| r.position < l.lane.hi)) {
+            break;
+        }
+    }
+    // Simulate B failing with no held ahead rows left and !done.
+    owner.state.srcs[1].state = HubState::Failed;
+    owner.state.srcs[1].retry_n = 1;
+    owner.state.srcs[1].retry_s = 2.0;
+    if let Some(build) = owner.state.srcs[1].last.as_mut() {
+        build.lane.rows.retain(|r| r.position < build.lane.hi);
+        build.lane.done = false;
+    }
+    let build = merge_with_scope(&owner.state.srcs, &BrowseScope::standalone());
+    commit(&mut owner.state, build, None);
+    assert!(hubs(&owner.state)[0].more, "premise: failed server leaves more = true");
+
+    let epoch_before = hubs(&owner.state)[0].epoch;
+    let gen_before = owner.state.catalog_gen;
+    let mut launched = 0usize;
+    let _ = request_deck_page(&mut owner.state, &owner.adapter, false, &BrowseScope::standalone(), &mut |_| {
+        launched += 1;
+    });
+    assert_eq!(launched, 0, "failed server cannot launch");
+    assert_eq!(hubs(&owner.state)[0].epoch, epoch_before, "no-op refusal must not advance deck_epoch");
+    assert_eq!(owner.state.catalog_gen, gen_before, "and must not republish unchanged catalog");
+    plx_plex::plex::reset_servers_for_test();
 }
