@@ -2993,6 +2993,11 @@ struct TimelineSnapshot {
     subtitle_stream_id: i64,
     /// [`PlayerControl::reported_session_of`] as the sample saw it.
     reported_session: Option<String>,
+    /// Sampled engine lease and active route identity, checked again after the POST returns so a
+    /// server stop for a session the client already retired in flight is ignored.
+    engine_epoch: u64,
+    route_epoch: u64,
+    active_id: String,
 }
 
 impl TimelineSnapshot {
@@ -16321,7 +16326,40 @@ fn timeline_snapshot(
         audio_stream_id: projection.audio_stream_id,
         subtitle_stream_id: projection.subtitle_stream_id,
         reported_session: control.reported_session_of(projection.sid, &projection.rating_key),
+        engine_epoch: control.engine_epoch,
+        route_epoch: control.active.epoch,
+        active_id: control.active.id.clone(),
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimelineAnswerRouteState {
+    Current,
+    RouteMoved,
+    LeaseRetired,
+}
+
+/// Re-check under [`PLAYER_CONTROL`] (releasing the guard before any IO) whether the session
+/// sampled for an in-flight `/:/timeline` POST is still the active route and Engine lease.
+fn timeline_answer_route_state(report: &TimelineSnapshot) -> TimelineAnswerRouteState {
+    let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+    let lease_active = control.engine_epoch == report.engine_epoch
+        && control.timeline.as_ref().is_some_and(|t| {
+            t.sid == report.sid
+                && t.rating_key == report.rating_key
+                && t.logical_session == report.playback
+        })
+        && !matches!(
+            control.phase,
+            ControlPhase::Idle | ControlPhase::Stopping | ControlPhase::Failed(_)
+        );
+    if !lease_active {
+        return TimelineAnswerRouteState::LeaseRetired;
+    }
+    if control.active.epoch != report.route_epoch || control.active.id != report.active_id {
+        return TimelineAnswerRouteState::RouteMoved;
+    }
+    TimelineAnswerRouteState::Current
 }
 
 /// **Which session id must be told `stopped` before a report goes out under `current`.** Every id
@@ -16370,8 +16408,11 @@ fn take_reported_session(sid: ServerId, rating_key: &str) -> Option<String> {
 /// commit, a seek's retranscode, a fallback replaced the encoder in between), the previous id is
 /// first sent a `stopped` with `continuing=1` at this report's position
 /// ([`retired_report_session`]), then this report goes out and its id is recorded
-/// ([`ReportedTimeline`]). On termination the reporter publishes the stop, retires its row,
-/// and exits. All POSTs and their record updates are ordered inside one `TIMELINE_EFFECT` hold.
+/// ([`ReportedTimeline`]). On termination while the sampled route and lease are still current,
+/// the reporter publishes the stop, retires its row, and exits; a termination returned after the
+/// client has already moved off that route or retired the lease is ignored so a locally stopped
+/// encoder (`2005`) cannot fail the replacement route. All POSTs and their record updates are
+/// ordered inside one `TIMELINE_EFFECT` hold.
 pub(crate) fn report_timeline_detailed(
     lease: &TimelineLease,
     state: plx_plex::plex::TimelineState,
@@ -16417,17 +16458,35 @@ pub(crate) fn report_timeline_detailed(
     let ok = answer.taken;
     note_reported_session(report.sid, &report.rating_key, &report.session);
     if let Some(stop) = answer.stop {
-        // Playback ends as soon as we know. Dashboard cleanup can wait on the network.
-        crate::player::note_server_stop(&report.playback, &report.session, &stop.reason, report.time_ms);
-        plx_base::eventlog::log(&format!(
-            "timeline: the server ended this session rk={} code={}",
-            report.rating_key, stop.code,
-        ));
-        if c.timeline(&report.wire(&report.session, plx_plex::plex::TimelineState::Stopped, true)) {
-            // The effect lane orders this retirement with a reload's reporter and the final stop.
-            drop(take_reported_session(report.sid, &report.rating_key));
+        match timeline_answer_route_state(&report) {
+            TimelineAnswerRouteState::Current => {
+                // Playback ends as soon as we know. Dashboard cleanup can wait on the network.
+                crate::player::note_server_stop(&report.playback, &report.session, &stop.reason, report.time_ms);
+                plx_base::eventlog::log(&format!(
+                    "timeline: the server ended this session rk={} code={}",
+                    report.rating_key, stop.code,
+                ));
+                if c.timeline(&report.wire(&report.session, plx_plex::plex::TimelineState::Stopped, true)) {
+                    // The effect lane orders this retirement with a reload's reporter and the final stop.
+                    drop(take_reported_session(report.sid, &report.rating_key));
+                }
+                return TimelineReportOutcome::Retired;
+            }
+            TimelineAnswerRouteState::RouteMoved => {
+                plx_base::eventlog::log(&format!(
+                    "timeline: ignoring stop for retired session rk={} code={}",
+                    report.rating_key, stop.code,
+                ));
+                return TimelineReportOutcome::Sent;
+            }
+            TimelineAnswerRouteState::LeaseRetired => {
+                plx_base::eventlog::log(&format!(
+                    "timeline: ignoring stop after lease retired rk={} code={}",
+                    report.rating_key, stop.code,
+                ));
+                return TimelineReportOutcome::Retired;
+            }
         }
-        return TimelineReportOutcome::Retired;
     }
     // FAILURES ONLY. The reporter thread logs `timeline <state> t=…s/…s` for every tick whichever
     // way the POST went (`player::threads`), so a report the server never took looks exactly like
