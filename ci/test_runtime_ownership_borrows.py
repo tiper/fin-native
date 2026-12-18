@@ -28,7 +28,7 @@ def actual_constructor_source() -> str:
     owners = (APP / "runtime_owners.rs").read_text()
     physical = "\n".join(declaration(owners, f"pub(crate) struct {name} {{")
                          for name in ("SessionOwner", "ConsentOwner", "StoreOwners",
-                                      "MounterIo", "HudRuntimeOwner", "WatchPartyOwner", "RuntimeOwners"))
+                                      "MounterIo", "HudRuntimeOwner", "WatchPartyOwner", "UpdateOwner", "RuntimeOwners"))
     loan = declaration(owners, "pub(crate) fn bridge<'a>")
     borrowed = declaration(bridge, "pub(crate) struct Bridge<'a> {")
     return """
@@ -43,6 +43,7 @@ mod app {
         pub mod stores { pub struct StoreRunner; }
         pub mod huds { pub struct HudDriver; }
         pub mod companion { pub struct CompanionOwner; }
+        pub mod update { pub struct UpdateDriver; }
     }
     pub mod watch_party { pub struct WatchParty; }
     pub mod bridge {

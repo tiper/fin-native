@@ -30,7 +30,7 @@
 //! - **Motion canon.** [`Stack::write`] is the page's motion state: the scroll's spring and every
 //!   section's pop, bands and scroll.
 
-use plx_machine::machine::{Canon, Cx, Effects, EntryId, FocusKey, GroupId, Host, ScreenEvent};
+use plx_machine::machine::{Canon, Cx, Effects, Enter, EntryId, FocusKey, GroupId, Host, ScreenEvent};
 use plx_machine::present::PresentEvent;
 
 use super::{CardEvent, CardSource, Grid, GridSpec, SectionFrame, Shelf};
@@ -366,6 +366,8 @@ pub struct Stack<K> {
     /// The element focus was last on: the last answer of a `seat` nothing else can answer.
     last_elem: u32,
     restore: Option<StackMemory<K>>,
+    /// The page was opened ([`ScreenEvent::Mount`]) and has not been live since.
+    opening: bool,
     /// The standing "Hold OK for options" hint, on the pages that opted in
     /// ([`Stack::hold_hint`]). Paint-only: never written to the canon.
     hint: Option<crate::hold_hint::HoldHint>,
@@ -393,6 +395,7 @@ impl<K: Copy + Eq> Stack<K> {
             tops: Vec::new(),
             last_elem: 0,
             restore: None,
+            opening: false,
             hint: None,
             #[cfg(test)]
             rebuilds: 0,
@@ -496,6 +499,16 @@ impl<K: Copy + Eq> Stack<K> {
         match self.bodies.get(self.index(k)?) {
             Some(Body::Grid(g)) => Some(g),
             _ => None,
+        }
+    }
+
+    /// The owner is seating section `k`'s focus as the page's own arrival ([`Grid::arrive`],
+    /// [`Shelf::arrive`]).
+    pub fn arrive(&mut self, k: K) {
+        match self.index(k).and_then(|i| self.bodies.get_mut(i)) {
+            Some(Body::Grid(g)) => g.arrive(),
+            Some(Body::Shelf(s)) => s.arrive(),
+            Some(Body::Plain) | None => {}
         }
     }
 
@@ -781,13 +794,28 @@ impl<K: Copy + Eq> Stack<K> {
             }
         }
         self.sync_pages(p, cx);
+        // Nobody sees a card lift under the route dip's image, so an opened page's cards rest until it is live.
+        // The page being left, and one that returns, stay as they are.
+        match ev {
+            ScreenEvent::Mount => self.opening = true, // not `Enter(Fresh)`: a page seats itself with one too
+            ScreenEvent::Enter(Enter::Restored) => self.opening = false,
+            ScreenEvent::Tick(_) => self.opening &= cx.page_image.is_held(),
+            _ => {}
+        }
+        let unseen = self.opening && cx.page_image.is_held();
         let mut reported = None;
         for i in 0..self.bodies.len() {
             let k = self.specs[i].key;
             let Some(src) = p.cards(cx, k) else { continue };
             let got = match &mut self.bodies[i] {
-                Body::Shelf(s) => s.on(ev, cx, &src, fx),
-                Body::Grid(g) => g.on(ev, cx, &src, fx),
+                Body::Shelf(s) => {
+                    s.dormant(unseen);
+                    s.on(ev, cx, &src, fx)
+                }
+                Body::Grid(g) => {
+                    g.dormant(unseen);
+                    g.on(ev, cx, &src, fx)
+                }
                 Body::Plain => None,
             };
             match got {

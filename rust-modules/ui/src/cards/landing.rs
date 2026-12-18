@@ -66,7 +66,8 @@
 //! arrives while the page IS an image starts at once, so its first live frame shows the start
 //! state (the old slots and a full-alpha ghost), but it does not step while the image is held
 //! (`Cx::page_image`, derived from this owner's page capture); the stepping begins on
-//! the first tick after the image is released.
+//! the first tick after the image is released. A dormant section has no landing to hold: it adopts the
+//! change whole, as above.
 //!
 //! The springs step on the frame's own `dt` through [`Spring::step`](crate::Spring::step); the
 //! Remove lands on the first feed after the hold menu's veil drops below `CLOSING_GONE`; no timer counts

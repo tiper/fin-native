@@ -1262,7 +1262,11 @@ impl WatchlistScreen {
             BackStep::Top => {
                 let column = focus.and_then(|key| self.page.cell_of(key.elem)).map_or(0, |index| index % COLS);
                 match self.page.cells.get(column).or_else(|| self.page.cells.last()) {
-                    Some(cell) => self.seat_own(FocusTarget::Elem(FocusKey { entry: self.page.entry, elem: cell.elem }), fx),
+                    Some(cell) => {
+                        let to = FocusKey { entry: self.page.entry, elem: cell.elem };
+                        self.stack.arrive(Sec::Items); // the first-row card rises from rest as on UP
+                        self.seat_own(FocusTarget::Elem(to), fx);
+                    }
                     None => self.seat_own(FocusTarget::ContainerGroup(HEADER_GROUP), fx),
                 }
             }

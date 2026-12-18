@@ -930,20 +930,30 @@ pub fn image_cache_dir_is_private(path: &Path) -> bool {
 ///
 /// `in_app_dir` is never a candidate: the jailed uid cannot write there.
 pub fn hud_candidates() -> Vec<PathBuf> {
-    hud_candidate_list(ENV_STEERABLE, app_id(), in_runtime_dir("huds"))
+    install_dir_candidates(ENV_STEERABLE, app_id(), "huds", in_runtime_dir("huds"))
 }
 
-/// [`hud_candidates`] for a given build kind, install id and runtime-root directory: the order lives
-/// here so a test pins both build kinds and several flavours in one build.
-fn hud_candidate_list(steerable: bool, id: &str, runtime: PathBuf) -> Vec<PathBuf> {
+/// Where device-level update-check state (`update-check.json`) lives, best first — the same
+/// install-scoped ladder as [`hud_candidates`], keyed by [`app_id`] and `"update"`, so it
+/// survives sign-out and never collides across app flavours (`com.beb.plxnative` vs `.debug`).
+///
+/// `in_app_dir` is never a candidate: the jailed uid cannot write there.
+pub fn update_check_dirs() -> Vec<PathBuf> {
+    install_dir_candidates(ENV_STEERABLE, app_id(), "update", in_runtime_dir("update"))
+}
+
+/// Install-scoped storage candidate ladder for `kind` (`"huds"`, `"update"`), parameterised on
+/// build kind, install id, and runtime-root directory so tests pin both build kinds and flavours
+/// in one build.
+fn install_dir_candidates(steerable: bool, id: &str, kind: &str, runtime: PathBuf) -> Vec<PathBuf> {
     let mut v = Vec::new();
     if steerable {
         v.push(runtime.clone());
     }
     v.extend([
-        PathBuf::from(format!("/media/developer/{id}-huds")),
-        PathBuf::from(format!("/media/internal/.{id}-huds")),
-        PathBuf::from(format!("/media/developer/temp/{id}-huds")),
+        PathBuf::from(format!("/media/developer/{id}-{kind}")),
+        PathBuf::from(format!("/media/internal/.{id}-{kind}")),
+        PathBuf::from(format!("/media/developer/temp/{id}-{kind}")),
     ]);
     if !steerable {
         v.push(runtime);
@@ -951,20 +961,35 @@ fn hud_candidate_list(steerable: bool, id: &str, runtime: PathBuf) -> Vec<PathBu
     v
 }
 
-/// Whether the HUD store's runner must create this candidate owner-only, and refuse one it finds that
-/// another uid owns or that is a symlink: it sits directly in a directory anyone can write. That is
-/// the shared `/media/developer/temp` and, on a device, the runtime root (`/tmp`, or the 1777
-/// `/tmp/<id>`), where the last-resort candidate would otherwise be a name another process could
-/// pre-create. The store trusts the `source` an index claims, so a candidate it reads must be ours.
-/// The other candidates keep the mode they are given.
-pub fn hud_dir_is_private(path: &Path) -> bool {
-    hud_dir_is_private_in(ENV_STEERABLE, runtime_dir(), path)
+#[cfg(test)]
+fn hud_candidate_list(steerable: bool, id: &str, runtime: PathBuf) -> Vec<PathBuf> {
+    install_dir_candidates(steerable, id, "huds", runtime)
 }
 
-/// [`hud_dir_is_private`] for a given build kind and runtime root. A simulator's runtime root has one
-/// writer and is not widened, so only a device's counts.
-fn hud_dir_is_private_in(steerable: bool, runtime: &Path, path: &Path) -> bool {
+/// Whether an install-scoped store runner must create this candidate owner-only, and refuse one it
+/// finds that another uid owns or that is a symlink: it sits directly in a directory anyone can
+/// write. That is the shared `/media/developer/temp` and, on a device, the runtime root (`/tmp`, or
+/// the 1777 `/tmp/<id>`), where the last-resort candidate would otherwise be a name another process
+/// could pre-create.
+/// The other candidates keep the mode they are given.
+pub fn install_dir_is_private(path: &Path) -> bool {
+    install_dir_is_private_in(ENV_STEERABLE, runtime_dir(), path)
+}
+
+/// [`install_dir_is_private`] for a given build kind and runtime root. A simulator's runtime root
+/// has one writer and is not widened, so only a device's counts.
+fn install_dir_is_private_in(steerable: bool, runtime: &Path, path: &Path) -> bool {
     path.parent() == Some(Path::new("/media/developer/temp")) || (!steerable && path.parent() == Some(runtime))
+}
+
+/// Legacy alias for [`install_dir_is_private`].
+pub fn hud_dir_is_private(path: &Path) -> bool {
+    install_dir_is_private(path)
+}
+
+#[cfg(test)]
+fn hud_dir_is_private_in(steerable: bool, runtime: &Path, path: &Path) -> bool {
+    install_dir_is_private_in(steerable, runtime, path)
 }
 
 /// The spool, beside the decision that authorised it.
@@ -1157,6 +1182,46 @@ mod tests {
         let c = super::hud_candidates();
         let here: Vec<_> = c.iter().filter(|p| super::hud_dir_is_private(p)).collect();
         assert_eq!(here.len(), if super::ENV_STEERABLE { 1 } else { 2 }, "{c:?}");
+    }
+
+    /// The install-scoped directory ladder serves `"update"` beside `"huds"` with the exact same
+    /// steerable-first / device-last ordering, install-id isolation, and private-root classification.
+    #[test]
+    fn install_dir_candidates_and_update_check_dirs_follow_the_shared_ladder() {
+        use std::path::{Path, PathBuf};
+        let rt_update = super::in_runtime_dir("update");
+        let live = super::update_check_dirs();
+        assert_eq!(
+            live,
+            super::install_dir_candidates(super::ENV_STEERABLE, super::app_id(), "update", rt_update.clone())
+        );
+        assert_eq!(live.len(), 4, "{live:?}");
+        assert!(!live.contains(&super::in_app_dir("update")), "{live:?}");
+        let expected_idx = if super::ENV_STEERABLE { 0 } else { live.len() - 1 };
+        assert_eq!(live[expected_idx], rt_update);
+
+        let rt = PathBuf::from("/tmp/com.beb.plxnative.debug/update");
+        let dev = super::install_dir_candidates(false, "com.beb.plxnative.debug", "update", rt.clone());
+        assert_eq!(
+            dev,
+            vec![
+                PathBuf::from("/media/developer/com.beb.plxnative.debug-update"),
+                PathBuf::from("/media/internal/.com.beb.plxnative.debug-update"),
+                PathBuf::from("/media/developer/temp/com.beb.plxnative.debug-update"),
+                rt.clone(),
+            ]
+        );
+        let steerable = super::install_dir_candidates(true, "com.beb.plxnative.debug", "update", rt.clone());
+        assert_eq!(steerable[0], rt);
+        assert_eq!(steerable[1..], dev[..3]);
+
+        let priv_count = dev
+            .iter()
+            .filter(|p| super::install_dir_is_private_in(false, Path::new("/tmp/com.beb.plxnative.debug"), p))
+            .count();
+        assert_eq!(priv_count, 2);
+        let live_priv = live.iter().filter(|p| super::install_dir_is_private(p)).count();
+        assert_eq!(live_priv, if super::ENV_STEERABLE { 1 } else { 2 });
     }
 
     /// The runtime root is a path in the shared, sticky `/tmp`, and `ensure_runtime_dir` chmods it

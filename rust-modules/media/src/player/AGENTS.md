@@ -849,7 +849,7 @@ something.
   reloads; `applied_rate_permille` is the current pipeline's and is reset by `reset_session`. The feed throttle's run-on reads the applied one (`FeedPace::reference_at`).
 - **A Load that declares `"audio":"PCM"` on one of LG's audio stacks has its audio fed later than the
   picture it belongs with, by an amount the stack decides; a set with no lead (`adecsink` on 2016/2017, not
-  determined; Realtek; MStar; an unknown stack) gets none at all** (#1086, #1088, #1092, #1093; FLAC and every other app-decoded codec (a DTS the app decodes under the lossy gate
+  determined; Realtek; MStar; an unknown stack) gets none at all** (#1086, #1088, #1092, #1093, #1757; FLAC and every other app-decoded codec (a DTS the app decodes under the lossy gate
   included: `plx_play_feed::native_executor::load_audio` plans the lead from the name the Load declares, which is PCM for it), and a speed
   session at any speed other than 1x; a compressed Load, DTS the set decodes itself included, gets none).
   App-decoded DTS, TrueHD, MP3 and Vorbis get the lead of the set's stack exactly as FLAC does, but none of them
@@ -858,35 +858,41 @@ something.
   *Which stack:* `devcaps::audio_stack()` fingerprints it at boot (`devcaps::probe`, the `devcaps:` line's
   `audio stack=`) by the GStreamer sink PLUGIN, because each LG generation has its own sink plugin family in `/usr/lib/gstreamer-1.0/`
   (a 2018 image also ships the 2016/2017 one, so the probe order decides), no Realtek or MStar image has
-  any of the four, and in the firmware images read directly (the 19 unpacked images, 2016 to 2025; LG
-  chips, Realtek, MStar) `liblxa.so.2` itself is under the image's `/usr/lib` on none (it is in the BSP
-  partition, `/mnt/bsppart/bsp/usr/lib`, found through `ld.so.conf`; the dev set's own firmware too,
-  although its runtime stat of `/usr/lib/liblxa.so.2` answered yes: the runtime layout is not the
-  image's). Each probe step is a stat, never a symbol lookup (our build links LG's libraries through stub
+  any of the four, and in the firmware images read directly (locally unpacked images from 2016 to
+  2025, including W23O 8.3.1, W24G 9.2.4, W25G 10.3.1 and W22O/W23O 11.2.0, plus the #1757 OTA
+  checks on W22O 8.3.0, W23O 8.3.1/9.2.2 and W24G 9.2.4 BSP; LG chips, Realtek, MStar) `liblxa.so.2` itself
+  is under the image's `/usr/lib` on none: it lives in the BSP partition (`bsp/usr/lib/`), which
+  `mount-bsp` overlays onto rootfs at boot (`mount-bsp.conf` on webOS 4.x: `overlay -olowerdir=/mnt/bsppart/bsp:/`
+  + `pivot_root`; `mount-bsp.service` + `/usr/sbin/mount-bsp` on newer webOS:
+  `overlay -olowerdir=/overlay/bsppart/bsp/%s:/%s /%s`), so `/usr/lib/liblxa.so.2` answers yes at
+  runtime on both `liblxa` sets and 2022–2024 OLEDs on webOS 8.x/9.x that play through
+  `libgstlgaudiosink.so`. Each probe step is a stat, never a symbol lookup (our build links LG's libraries through stub
   `.so` files that define every symbol) and never a `dlopen` (it would run LG's initialisation in the
   app). The first present file decides, in this order (OTA IDs and releases are firmware read by hand and
   by decompile passes, cited as reasoning, never pasted): `libgstlxaudiosink.so` (`Liblxa`),
   `libgstlgaudiosink.so` (`LgAudioSink`), `/usr/lib/liblxa.so.2` (`Liblxa`), `libgstaudiosink_new-1.0.so`
   (`AudioSinkNew`), `libgstaudiosink-1.0.so` (`AdecSink`), none (`Other`). The bare `liblxa.so.2` stat is a
-  fallback checked AFTER the webOS 11 plugin because its runtime meaning is not understood (no image has it
-  under `/usr/lib`, yet the dev set answers yes): a 2022/23 OLED updated to webOS 11 that kept a
-  `liblxa.so.2` plays through `lgaudiosink`, and reading it as `Liblxa` would give Bluetooth 250 instead of
+  fallback checked AFTER `libgstlgaudiosink.so` because `mount-bsp` overlays the BSP partition onto
+  `/usr` at boot, so 2022–2024 OLEDs on webOS 8.x/9.x expose `/usr/lib/liblxa.so.2` at runtime while
+  playing through `lgaudiosink` (#1757); reading them as `Liblxa` would give Bluetooth 250 instead of
   400, a needless bus read and a log naming the wrong stack.
 
   | Stack (label) | Present | Sets | The lead (`plx_play_feed::pcm_lead::pcm_output_lead`) | Evidence |
   |---|---|---|---|---|
-  | `Liblxa` (`liblxa`) | `libgstlxaudiosink.so` (first), or `/usr/lib/liblxa.so.2` (third, after `libgstlgaudiosink.so`) | 2019-2021 LG chips (dev set W19H 4.10.2), 2022/23 OLEDs before webOS 11 (INFERRED from the `tools/fwcompat.py` inventories, which carry `liblxa.so.2.0.0` for W22O 7.4.0 and W23O 8.3.0 / 9.2.0 and hold no plugin; no such image was unpacked) | `tv_speaker` 400 and `bt_soundbar` 250 (both MEASURED), any other output or none 400 (not measured) | dev set 505 with +105 = 400; W21O 6.5.3: template 400 raw, no +105, effective 400 by the same convention, its per-output walk still there |
-  | `LgAudioSink` (`lgaudiosink`) | `libgstlgaudiosink.so` | 2022/23 OLEDs on webOS 11 (W22O 11.2.0-74, W23O 11.2.0-3711), 2024 OLED (W24G 9.2.4), 2025 OLED (W25G 10.3.1) | 400 on every output, no read (not measured) | template `{150,150,400,5000,5000}`, 400 raw, no bias |
+  | `Liblxa` (`liblxa`) | `libgstlxaudiosink.so` (first), or `/usr/lib/liblxa.so.2` (third, after `libgstlgaudiosink.so`) | 2019-2021 LG chips (dev set W19H 4.10.2, W20O 5.6.2, W21O 6.5.3) | `tv_speaker` 400 and `bt_soundbar` 250 (both MEASURED), any other output or none 400 (not measured) | dev set 505 with +105 = 400; W21O 6.5.3: template 400 raw, no +105, effective 400 by the same convention, its per-output walk still there |
+  | `LgAudioSink` (`lgaudiosink`) | `libgstlgaudiosink.so` | 2022/23 OLEDs from webOS 23 (8.x) on (unpacked: W23O 8.3.1, W22O 11.2.0-74, W23O 11.2.0-3711; #1757 plugin checks: W22O 8.3.0, W23O 8.3.1/9.2.2; webOS 22 / 7.x and W22O 9.x unchecked), 2024 OLED (W24G 9.2.4), 2025 OLED (W25G 10.3.1) | 400 on every output, no read (not measured) | template `{150,150,400,5000,5000}`, 400 raw, no bias (W23O 8.3.1, W24G 9.2.4, W22O/W23O 11.2.0) |
   | `AudioSinkNew` (`audiosink_new`) | `libgstaudiosink_new-1.0.so` | 2018 LG chips, webOS 4.4.3 (OLED C8 W18O, LCD SK8500 W18H) | follows the output like `Liblxa` (400 / `bt_soundbar` 250 / else 400), ALL cells not measured | `libkadaptor`: default DSP offset 475 with a +75 app bias = 400 (hand-verified; 4.5: 505 with +105, also 400); AUTO plus a mixer channel turns lip sync off (hand); a decoder-only -150 ms for a wireless output (decompile only) => Bluetooth 250 |
   | `AdecSink` (`adecsink`) | `libgstaudiosink-1.0.so`, checked AFTER `_new` (2018 ships both) | 2016 OLED 3.4.3 (W16M: element `audio_sink`, rank 256), 2017 OLED 3.9.2 (W17H: element `adecsink`) | NO lead (0, no read), logged `not measured on this chip` | 2016: default DSP offset 550, no per-output part found, the AUTO/mixer rule is not in the plugin (not determined). 2017: default 442/472 ms, app-offset bias unknown (so differential and DSP bias cannot be split), and a decoder-only per-output part (-100 DD, -150 WIRELESS). A 2017 measurement with `pcmavoffset` must therefore be taken per output: Bluetooth should differ by about 150 ms |
   | `Other` (`other`) | none of them | Realtek, MStar | none | see below |
 
   The label `adecsink` exists so a tester's log names the stack and `pcmavoffset` can measure it.
   `Unknown` is before `probe` (hosts, hostsim, tests). The `tools/fwcompat.py` inventories
-  (`~/.cache/plxnative/fwsym/data`) are per-library symbol tables: they carry `liblxa.so.2.0.0` on 7.4, 8.3
-  and 9.2 and hold no GStreamer plugin (`/usr/lib/gstreamer-1.0/*.so`), which is why the stack is
-  fingerprinted from the plugin files and the firmware images are the evidence. One webOS version spans several stacks (the 2022/23 OLEDs are `liblxa` up to webOS 9
-  and `lgaudiosink` on 11), so the firmware version cannot decide it.
+  (`~/.cache/plxnative/fwsym/data`) are per-library symbol tables: they carry `liblxa.so.2.0.0` (from the
+  BSP overlay) on 7.4, 8.3 and 9.2 and hold no GStreamer plugin (`/usr/lib/gstreamer-1.0/*.so`), and both
+  `lxaudiosink` (W21O 6.5.3) and `lgaudiosink` (W23O 8.3.1) carry `libaabase` and `libaudcommon`, so
+  webOS 22 (7.x) cannot be settled from the inventory alone and the plugin files are what fingerprint the
+  stack. One webOS version spans several stacks (webOS 4.x spans `AudioSinkNew`, `Liblxa` and `Other`,
+  and webOS 8–10 span `LgAudioSink` and `Other`), so the firmware version cannot decide it.
   *Why Realtek and MStar get none:* their lip sync is NOT decoder-only (no mixer-off rule), so there is no
   decoder-only compensation for the lead to match; it is not that they use one sink for both paths (the
   `lgaudiosink` stack uses one sink for both too). What was read: Realtek's PCM path is in step on the
@@ -894,21 +900,26 @@ something.
   floor, the RTC path not verified by hand). A stack whose PCM path was already in step would be made 0.4 s
   late by 400 ms, so these get 0 ms (the behaviour before #1087) and the log says `not measured on this
   chip`.
-  *The `lgaudiosink` stack (firmware, NOT filmed, no webOS 11 set exists here):* the same rule as `liblxa`
+  *The `lgaudiosink` stack (firmware, NOT filmed, no `lgaudiosink` set exists here):* the same rule as `liblxa`
   (lip-sync mode AUTO is ON for the decoder and OFF for a mixer channel), and libpf's `CustomPipeline` never
   sets the sink's `lipsync` property (CONFIRMED on webOS 11: in W22O libpf every cross-reference of the
   string is inside `GenericPipeline::deepElementAddedCallback`). The template's 400 ms is raw (4.5 was 505
-  with a +105 bias; webOS 11 dropped both), and the sink's own 475 ms render delay is applied on both
-  paths and cancels. That the per-output table (`LIPSYNC_OFFSET_VALUES`) is unreferenced is checked in
-  part only: on W22O it has no relocation and no `movw`/`movt` pair for its address and its getter
-  `lgao_get_delay` has no direct call site (W24G the same); a pc-relative reference was not ruled out.
+  with a +105 bias; W21O 6.5.3 and `lgaudiosink` from webOS 8.3.1 on dropped both), and the sink's own
+  475 ms render delay is applied on both paths and cancels. That the per-output table
+  (`LIPSYNC_OFFSET_VALUES`) is unreferenced is checked in part only: on W22O 11.2.0 and W25G 10.3.1
+  `lgao_get_delay` has no call sites; on W23O 8.3.1 and W24G 9.2.4 `gst_lg_audio_render_callback_task`
+  still calls `lgao_get_delay@plt` and the stubbed `lgao_ischanged_output_connect@plt` (returns 0), but
+  the delay field it reads (`ao+0xa0` on W23O 8.3.1, `ao+0xa8` on W24G 9.2.4) is only ever written `0` in
+  `lgao_open`, and `LIPSYNC_OFFSET_VALUES` has no base relocation and no `movw`/`movt` pair (a
+  pc-relative reference was not ruled out).
   Per-output adjustment moved to the VIDEO plane (avSync keys by `soundOutput`), which moves both paths
   equally. So the lead is 400 ms on every output, Bluetooth included, and the output is not read. If the
   table were read after all, Bluetooth would need 250 and this gives it about 150 ms too late.
-  *The one link not proven on webOS 11: the `audio-port` value the `PCMMC` resource reaches the sink with.*
+  *The one link not proven on `lgaudiosink`: the `audio-port` value the `PCMMC` resource reaches the sink with.*
   The sink's rule is `audio-port == -1` and `mixer-port >= 0` => mixer. In W22O libplayerAPIs
   `acquireResources` retypes the ADEC entry to `"PCMMC"` in place and libpf `CustomPipeline::setResource`
-  forwards ports verbatim, so the decision and the rule are the same as on 4.5, where the measurement
+  forwards ports verbatim (W23O 8.3.1 has the same `lgao_set_port` rule and `convert ADEC to PCMMC`
+  string), so the decision and the rule are the same as on 4.5, where the measurement
   shows the mixer path; the literal value was not read. If it were 0 or 1 the sink would stay off the
   mixer path, AUTO would resolve to ON, app PCM would get the decoder's own 400 ms and already be in
   step, and this lead would make every such set 0.4 s late. Check on a set: the sink logs `mixer mode
@@ -980,8 +991,9 @@ something.
   *Filmed only on the dev set* (webOS 4.10.2, a `liblxa` set); nothing else was filmed. *Not determined:*
   the `audio-port` value the `PCMMC` resource reaches the `lgaudiosink` sink with (above: the sink's
   `mixer mode changing %s -> %s` / `mixer-port is %d` log lines settle it); the whole `lgaudiosink` stack
-  (webOS 11, 2024, 2025: its 400 ms is read from the template and the 4.5 measurement, never measured there,
-  and its per-output table is only partly checked as unreferenced); the whole `audiosink_new` stack (2018:
+  (2022/23 OLEDs from webOS 23 (8.x) on, 2024, 2025: its 400 ms is read from the template and the 4.5 measurement, never measured there,
+  and its per-output table is only partly checked as unreferenced); webOS 22 (7.x) was not unpacked
+  (at runtime the plugin probe decides); the whole `audiosink_new` stack (2018:
   every cell not measured, its Bluetooth 250 from a decompile only); 2016/2017's `adecsink` (no lead: the
   2017 offset cannot be split into differential and DSP bias and 2017 has a decoder-only per-output part
   (-100 DD, -150 wireless), so a `pcmavoffset` measurement there must be per output, Bluetooth about

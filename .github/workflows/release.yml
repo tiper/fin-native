@@ -702,3 +702,34 @@ jobs:
               raise SystemExit(probe.stderr)
           subprocess.run(['gh','workflow','run','hud-simulator.yml','--repo',repo,'--ref',tag,'-f',f'release_tag={tag}'],check=True)
           PY
+
+  pages:
+    name: refresh plyn.tv/releases/latest.json (separate run, never blocks the release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    needs: [guard, publish]
+    # Run on publish failure too: GitHub Actions drops job outputs on failed jobs, so if a
+    # post-release step (e.g. the audit push) fails after the release is already public, the step
+    # below verifies `$TAG` via `gh release view` and still refreshes the feed.
+    if: always() && (needs.publish.result == 'success' || needs.publish.result == 'failure')
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch pages.yml on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.guard.outputs.tag }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+        run: |
+          set -euo pipefail
+          if [ "$PUBLISH_RESULT" != "success" ]; then
+            published=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease --jq '(.isDraft | not) and (.isPrerelease | not)' 2>/dev/null || echo false)
+            if [ "$published" != "true" ]; then
+              echo "skipping pages.yml dispatch: publish failed before $TAG became a public stable release" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+          echo "dispatched pages.yml on main after $TAG to refresh plyn.tv/releases/latest.json" | tee -a "$GITHUB_STEP_SUMMARY"

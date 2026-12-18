@@ -793,3 +793,11 @@ overflow's `delete` subject, which moved `SCREEN_SHAPES_PIN` again (`0x0c73_d7b2
 `plxnative-rec rerecord`, `anchor: true` preserved; shape `1138700787614915019`). `make check-replay` replays them SAME
 in Targets and Resolve (962 and 1292 frames, every difference counter zero); the four historical fixtures keep their
 expected refusal. `docs/ui-replay-v13-anchor.md` has the record.
+
+In-app update fallback sheet (#1607) added `AppArg::UpdatePanel` (`ARG_SHAPE`) and
+`account_menu::update_panel::SHAPE` (`SCREEN_SHAPES`), which moved `SCREEN_SHAPES_PIN`
+(`0x7170_e872_96a3_c48a` -> `0x93aa_44dc_567d_ab42`), so the two current anchors were recorded afresh
+(`tests/focusfp.sh --rec --only 12,13`, `plxnative-rec rerecord`, `anchor: true` preserved; shape
+`3772608885829533727`). `make check-replay` replays them SAME in Targets and Resolve (975 and 1315 frames, every
+difference counter zero); the four historical fixtures keep their expected refusal. `ALPHABET.json`'s owner-word
+pattern gained `update_panel`. `docs/ui-replay-v13-anchor.md` has the record.

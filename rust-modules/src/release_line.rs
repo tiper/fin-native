@@ -105,6 +105,34 @@ mod tests {
         assert!(!is_rc_number("12345"));
     }
 
+    #[test]
+    fn predicates_agree_with_update_check_version() {
+        let rc_cases = ["", "0", "01", "1", "9", "12", "9999", "0001", "12345", "-1", "1a"];
+        for case in rc_cases {
+            assert_eq!(
+                is_rc_number(case),
+                plx_data::update_check::version::is_rc_number(case),
+                "is_rc_number drifted on {case:?}"
+            );
+        }
+        let date_cases = [
+            "",
+            "20261215",
+            "00000000",
+            "2026919",
+            "202609190",
+            "2026-09-19",
+            "2026091x",
+        ];
+        for case in date_cases {
+            assert_eq!(
+                is_nightly_date(case),
+                plx_data::update_check::version::is_nightly_date(case),
+                "is_nightly_date drifted on {case:?}"
+            );
+        }
+    }
+
     /// Read the same `RELEASE_LINE` marker `build.rs::release_line` reads, so this test's
     /// expectation tracks that function's behavior instead of assuming trunk unconditionally.
     /// `None` on trunk (no marker); `Some((major, minor))` on a maintenance branch.

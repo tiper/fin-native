@@ -3027,6 +3027,33 @@ pub const CHIP_FRAME: Rect = Rect::new(
 /// with no name (`name_w == 0`) has nothing to unfurl for: it stays the closed circle at every
 /// `e`**, the gap and the tail being the name's air and not the capsule's own width — which is what
 /// a bar too wide to leave the name any room asks of it ([`chip_name_budget`]).
+/// Corner badge overhang past a closed band capsule's right edge, shared by the Watch Party count
+/// plate (`room_button::count_plate`) and the profile chip update `notice_dot`.
+pub const BAND_BADGE_OUT: f32 = 4.0;
+/// Diameter of the update notification dot on the closed profile chip.
+pub const NOTICE_DOT_D: f32 = 14.0;
+
+/// Position a corner badge at a closed band capsule's upper-right corner (`y = cap.y`, right edge
+/// extending [`BAND_BADGE_OUT`] past the closed capsule).
+pub const fn band_corner_badge(cap: Rect, w: f32, h: f32) -> Rect {
+    Rect::new(cap.x + BAND_CAP_CLOSED + BAND_BADGE_OUT - w, cap.y, w, h)
+}
+
+/// Geometry of [`notice_dot`] on a band capsule `cap`.
+pub const fn notice_dot_rect(cap: Rect) -> Rect {
+    band_corner_badge(cap, NOTICE_DOT_D, NOTICE_DOT_D)
+}
+
+/// Small white `ACCENT` disc (no rim, no glyph) at the upper-right corner of a band capsule.
+pub fn notice_dot(p: Painter, cap: Rect, alpha: f32) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.004 {
+        return;
+    }
+    let r = notice_dot_rect(cap);
+    p.alpha(a).rrect(r, r.h * 0.5, r.h * 0.5, theme::ACCENT);
+}
+
 pub const fn chip_cap(e: f32, name_w: f32) -> Rect {
     Rect::new(
         CHIP_FRAME.x - TAB_TRACK_PAD,
@@ -3247,6 +3274,7 @@ pub struct ProfileChipRead<'a> {
     pub initial: &'a CStr,
     pub name: &'a CStr,
     pub name_w: f32,
+    pub notice: bool,
 }
 
 /// The bar's clock as the application captured it: the wall-clock face already worded in the
@@ -3425,6 +3453,9 @@ fn profile_chip_on(
                 1,
             );
         }
+    }
+    if data.notice {
+        notice_dot(p, chip_cap(0.0, 0.0), 1.0 - e);
     }
 }
 
@@ -10351,4 +10382,62 @@ fn a_channel_logo_is_requested_as_a_png_and_every_other_card_art_as_a_jpeg() {
     let thumb = card_art_request(&Art::Thumb { sid: 3, key: "/t/1", res: (10, 10) }).unwrap();
     assert!(!thumb.png);
     assert_eq!(card_art_request(&Art::Poster(None)), None);
+}
+
+#[cfg(test)]
+#[test]
+fn profile_chip_notice_dot_sits_on_top_right_corner_and_fades_with_unfurl() {
+    let cap = chip_cap(0.0, 0.0);
+    let dot_rect = notice_dot_rect(cap);
+    assert_eq!(dot_rect.y, crate::consts::MARGIN_Y);
+    assert_eq!(dot_rect.x + dot_rect.w, cap.x + cap.w + BAND_BADGE_OUT);
+    assert_eq!((dot_rect.w, dot_rect.h), (NOTICE_DOT_D, NOTICE_DOT_D));
+
+    let chip = |notice: bool| ProfileChipRead {
+        src: 0,
+        thumb: "",
+        initial: c"G",
+        name: c"Guest",
+        name_w: 60.0,
+        notice,
+    };
+
+    let off = crate::draw_census::capture_rrects(|| {
+        profile_chip_with(Painter::recording(), chip(false), 0.0, None);
+    });
+    assert!(
+        off.iter().all(|f| f.rect != dot_rect),
+        "no dot when notice is false"
+    );
+
+    let rest = crate::draw_census::capture_rrects(|| {
+        profile_chip_with(Painter::recording(), chip(true), 0.0, None);
+    });
+    let fill = rest
+        .iter()
+        .find(|f| f.rect == dot_rect)
+        .expect("dot drawn on resting chip");
+    assert_eq!(fill.col, theme::ACCENT);
+
+    let open = crate::draw_census::capture_rrects(|| {
+        profile_chip_with(Painter::recording(), chip(true), 1.0, None);
+    });
+    assert!(
+        open.iter().all(|f| f.rect != dot_rect),
+        "dot fades out once chip unfurls"
+    );
+
+    let lifted = crate::draw_census::capture_rrects(|| {
+        lift_profile_chip_on(
+            Painter::recording(),
+            chip(true),
+            0.0,
+            None,
+            LiftGround::Flat,
+        );
+    });
+    assert!(
+        lifted.iter().any(|f| f.rect == dot_rect && f.col == theme::ACCENT),
+        "lifted opener chip keeps the same dot"
+    );
 }

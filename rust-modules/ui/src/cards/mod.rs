@@ -67,7 +67,8 @@
 //!   holds it, `card_row::line_reveal_for`), so it never stands at full strength under a tile that
 //!   has not lifted. An owner seating its page's ARRIVAL later (a
 //!   listing that answered after the dissolve lands its first poster) says so with
-//!   [`Grid::arrive`], and that one `FocusMoved` grows from rest like a deliberate move, band and all.
+//!   [`Grid::arrive`], and that one `FocusMoved` grows from rest like a deliberate move, band and all
+//!   ([`Shelf::arrive`] is the shelf's).
 //! - **One frame convention.** A [`SectionFrame`]'s `y` is screen space; the painter handed to
 //!   `draw` may carry any translate (see [`SectionFrame`]). It also says how far the heading under
 //!   the shelf is drawn above its place (`below_rise`), which a caption line stops short of.

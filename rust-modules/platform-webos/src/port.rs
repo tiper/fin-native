@@ -55,6 +55,10 @@ static SERVICES: plx_os::tv::Services = plx_os::tv::Services {
         go_home: crate::webos::go_home,
         poll_home: crate::webos::poll_home,
         deliver_toast: crate::webos::toast::deliver,
+        #[cfg(not(feature = "hosted-entry"))]
+        open_updater: crate::webos::updater::open,
+        #[cfg(feature = "hosted-entry")]
+        open_updater: plx_os::tv::SystemHooks::NONE.open_updater,
     },
     storage: plx_os::tv::StorageHooks { authority: plx_os::tv::authority::Authority::Helper },
     // The derivation, with the one thing only webOS knows: the Developer Mode install directory, the

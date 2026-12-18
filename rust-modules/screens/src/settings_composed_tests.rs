@@ -518,14 +518,14 @@ fn a_real_push_seats_the_new_page_fresh_and_a_pop_restores_the_row_that_opened_i
         path(&d, id)
     );
 
-    // Mounting the surface already seats row 0 (its own `Enter::Fresh`); four real DOWNs
-    // move focus — and the engine's remembered cursor for `(id, GroupId(0))` — to row 4,
-    // Legal notices (Settings v2: Diagnostics is the root's own row, between Privacy & data and it).
-    for i in 1..=4u32 {
+    // Mounting the surface already seats row 0 (its own `Enter::Fresh`); five real DOWNs
+    // move focus — and the engine's remembered cursor for `(id, GroupId(0))` — to row 5,
+    // Legal notices (Settings v2 + #1607: Check for updates sits in System, Diagnostics between Privacy & data and it).
+    for i in 1..=5u32 {
         frame(&mut d, &mut rig, 16 * i, vec![key(Key::Down, tick(16 * i))]);
     }
     let legal_row = d.focus().expect("a row is focused after a real DOWN");
-    assert_eq!(legal_row.elem, root_key(RootId::Legal), "the fourth DOWN is Legal notices in the signed-out fixture");
+    assert_eq!(legal_row.elem, root_key(RootId::Legal), "the fifth DOWN is Legal notices in the signed-out fixture");
 
     frame(&mut d, &mut rig, 96, vec![key(Key::Ok, tick(96))]);
     assert!(
@@ -541,14 +541,14 @@ fn a_real_push_seats_the_new_page_fresh_and_a_pop_restores_the_row_that_opened_i
     );
 
     // The leak, when present, survives an idle frame too — the seat is not a one-frame fluke.
-    frame(&mut d, &mut rig, 80, vec![]);
+    frame(&mut d, &mut rig, 112, vec![]);
     assert_eq!(
         d.focus().map(|k| k.elem),
         Some(0),
         "…and the fresh seat holds after an idle frame"
     );
 
-    frame(&mut d, &mut rig, 96, vec![key(Key::Back, tick(96))]);
+    frame(&mut d, &mut rig, 128, vec![key(Key::Back, tick(128))]);
     let p = path(&d, id);
     assert!(!p.contains("/legal:"), "BACK popped the index off the surface's stack: {p}");
     assert!(
@@ -814,9 +814,9 @@ fn a_sign_out_that_drops_the_focused_row_lands_the_engine_on_the_next_survivor()
     assert_eq!(d.focus().map(|k| k.elem), Some(root_key(RootId::DetailAutoplay)), "premise: signed in, on Detail page autoplay");
     sign_out();
     settle_frames(&mut d, &mut rig, ms);
-    assert_eq!(d.focus().map(|k| k.elem), Some(root_key(RootId::Privacy)),
+    assert_eq!(d.focus().map(|k| k.elem), Some(root_key(RootId::UpdateCheck)),
         "the engine follows the page's identity landing (next survivor), not row 0");
-    assert_eq!(sel_of(&d, id), root_key(RootId::Privacy), "the page and the engine agree");
+    assert_eq!(sel_of(&d, id), root_key(RootId::UpdateCheck), "the page and the engine agree");
 }
 
 #[test]

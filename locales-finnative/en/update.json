@@ -1,0 +1,21 @@
+{
+  "update.toast": {
+    "value": "FinNative {version} is available.",
+    "args": {
+      "version": "str"
+    },
+    "description": "System toast shown once on the TV when a newer release of FinNative is available. Keep FinNative and {version} unchanged; keep the message short."
+  },
+  "update.panel.versions": {
+    "value": "FinNative {current} → {latest}",
+    "args": {
+      "current": "str",
+      "latest": "str"
+    },
+    "description": "Version comparison heading inside the update panel. Keep FinNative, {current}, and {latest} unchanged."
+  },
+  "update.panel.body": {
+    "value": "Open Homebrew Channel on your TV to update FinNative, or scan the QR code to download the release.",
+    "description": "Instructions inside the update panel when Homebrew Channel cannot be launched automatically. Keep Homebrew Channel and FinNative unchanged."
+  }
+}

@@ -77,7 +77,12 @@ static SERVICES: Services = Services {
         device_id,
     },
     secure: SecureHooks::NONE,
-    system: SystemHooks { go_home, poll_home: SystemHooks::NONE.poll_home, deliver_toast },
+    system: SystemHooks {
+        go_home,
+        poll_home: SystemHooks::NONE.poll_home,
+        deliver_toast,
+        open_updater: SystemHooks::NONE.open_updater,
+    },
     storage: StorageHooks::NONE,
     layout: Layout::DERIVED,
     // One crate serves the Mac (libcurl in the dyld shared cache: `libcurl.4.dylib`) and Linux/WSLg (`.so.4`),
