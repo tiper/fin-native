@@ -388,6 +388,10 @@ pub(crate) struct MenuPlayAwait {
     /// Existing server-side PlayQueue id to adopt for Companion `playMedia`.
     play_queue_id: Option<i64>,
     version: Option<plx_plex::plex::MediaId>,
+    /// `version` came from a launch link's `media`, from outside the app: [`menu_play_tick`] keeps
+    /// it only if the landed item lists it. A Watch Party room's version is the room's and passes
+    /// unchecked, as it always has.
+    version_from_link: bool,
     /// Stay on Home without opening Detail when a loaded item has nothing playable (Companion
     /// `playMedia`), whereas ordinary launcher `for_link` keeps the `open_detail` fallback.
     suppress_unplayable_detail: bool,
@@ -418,6 +422,7 @@ impl MenuPlayAwait {
         Self {
             sid, expect, season_index, hud_ms, deadline: now.wrapping_add(12_000), phase: MenuPlayPhase::Detail,
             open: false, stay_on_miss: false, offset_ns: None, play_queue_id: None, version: None,
+            version_from_link: false,
             suppress_unplayable_detail: false,
             from_companion: false,
             outlasts_player: false,
@@ -456,6 +461,14 @@ impl MenuPlayAwait {
 
     pub(crate) fn with_version(mut self, version: Option<plx_plex::plex::MediaId>) -> Self {
         self.version = version;
+        self
+    }
+
+    /// The version a launch link's `media` names: held to the landed item's own versions by
+    /// [`menu_play_tick`], since the id came from outside the app.
+    pub(crate) fn with_link_version(mut self, version: Option<plx_plex::plex::MediaId>) -> Self {
+        self.version = version;
+        self.version_from_link = version.is_some();
         self
     }
 
@@ -571,6 +584,8 @@ pub(crate) unsafe fn activate_card(
                         play_queue_id: None,
                         is_companion: false,
                         stay_on_miss: false,
+                        version: None,
+                        version_from_link: false,
                     })
                 }) {
                     return;
@@ -664,6 +679,34 @@ pub(crate) unsafe fn menu_play_tick(
     menu_play_tick_with(ps, pa, pages, bridge, menu_play_await, &mut ignored, now);
 }
 
+/// A launch link's version (`media`), held to the item that landed as `expect`: an id it does not
+/// list, or any id on an item without a choice of versions, names nothing and is dropped (the item
+/// starts as its Play would), so a wrong id is never remembered as this profile's choice; the event
+/// log says which. A version from elsewhere (a Watch Party room's, `from_link` false) passes as it
+/// is.
+pub(crate) fn link_version_kept(
+    bridge: &super::bridge::Bridge,
+    expect: &str,
+    version: Option<plx_plex::plex::MediaId>,
+    from_link: bool,
+) -> Option<plx_plex::plex::MediaId> {
+    if !from_link {
+        return version;
+    }
+    version.filter(|&media| {
+        // (the item offers a choice, the id is one of its versions), read in one expression so
+        // the metadata view's borrow ends with it.
+        let (choice, listed) = bridge.metadata_view().current()
+            .and_then(|d| d.versions_known(expect))
+            .map_or((false, false), |versions| (true, versions.iter().any(|v| v.id == media)));
+        if !listed {
+            let why = if choice { "is not one of its versions" } else { "names no choice: it offers none" };
+            plx_base::eventlog::log(&format!("deeplink: version {} of rk={expect} {why}, ignored", media.0));
+        }
+        listed
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn menu_play_tick_with(
     ps: &mut plx_media::route::PlaybackSession,
@@ -690,6 +733,7 @@ pub(crate) unsafe fn menu_play_tick_with(
         offset_ns,
         play_queue_id,
         version,
+        version_from_link,
         suppress_unplayable_detail,
         ..
     } = wait;
@@ -756,6 +800,8 @@ pub(crate) unsafe fn menu_play_tick_with(
                 play_queue_id,
                 is_companion,
                 stay_on_miss,
+                version,
+                version_from_link,
             })
         }) {
             *menu_play_await = None;
@@ -796,11 +842,16 @@ pub(crate) unsafe fn menu_play_tick_with(
         super::bridge::open_detail(pages, bridge, sid, expect, None, None);
         return;
     }
+    let version = link_version_kept(bridge, expect, version, version_from_link);
     if open {
         *menu_play_await = None;
         if plx_plex::plex::is_ephemeral_server(sid) {
             super::playback::retire_ephemeral_if_live(sid);
         } else {
+            // Chosen, not played: the page's Play and Resume start it, as after Select Version.
+            if let Some(media) = version.filter(|_| version_from_link) {
+                plx_media::route::choose_version(plx_media::route::item_sid(sid), expect, media);
+            }
             super::bridge::open_detail(pages, bridge, sid, expect, None, None);
         }
         return;
@@ -838,12 +889,20 @@ pub(crate) unsafe fn menu_play_tick_with(
             play_queue_id,
             is_companion,
             stay_on_miss,
+            version,
+            version_from_link,
         })
     }) {
         *menu_play_await = None;
         return;
     }
     if !play_door_open(ps, pa, pages, bridge, menu_play_await, (sid, expect, stay_on_miss), expired) {
+        // The wait goes on with the version already checked, so the frames it waits through do
+        // not check and log it again.
+        if let Some(armed) = menu_play_await.as_mut() {
+            armed.version = version;
+            armed.version_from_link = false;
+        }
         return;
     }
     *menu_play_await = None;

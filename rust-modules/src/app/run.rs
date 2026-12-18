@@ -4093,6 +4093,8 @@ impl App {
                 play_queue_id,
                 is_companion,
                 stay_on_miss,
+                version,
+                version_from_link,
             } => {
                 return drain_show_season_hero(
                     &mut self.player.session,
@@ -4109,6 +4111,8 @@ impl App {
                     play_queue_id,
                     is_companion,
                     stay_on_miss,
+                    version,
+                    version_from_link,
                     now_ms,
                 );
             }
@@ -4178,6 +4182,8 @@ pub(crate) fn drain_show_season_hero(
     play_queue_id: Option<i64>,
     is_companion: bool,
     stay_on_miss: bool,
+    version: Option<plx_plex::plex::MediaId>,
+    version_from_link: bool,
     now_ms: u32,
 ) -> bool {
     let sid = if let Some(target) = transient {
@@ -4209,12 +4215,13 @@ pub(crate) fn drain_show_season_hero(
         })
     });
     if cur_matches && !needs_season_load {
+        let version = super::input::link_version_kept(bridge, &expect, version, version_from_link);
         if let Some(resume_ns) = super::playback::request_loaded_hero_with(
             ps,
             bridge.metadata_mut(),
             play_queue_id,
             offset_ns,
-            None,
+            version,
         ) {
             start_playback(ps, pa, resume_ns, Origin::Here, hud_ms, None, pages, bridge);
             return true;
@@ -4251,6 +4258,12 @@ pub(crate) fn drain_show_season_hero(
             hud_ms,
             now_ms,
         )
+    };
+    // The resumed wait carries the version the parked one did, checked the same way.
+    let await_wait = if version_from_link {
+        await_wait.with_link_version(version)
+    } else {
+        await_wait.with_version(version)
     };
     *menu_play_await = Some(await_wait);
     true

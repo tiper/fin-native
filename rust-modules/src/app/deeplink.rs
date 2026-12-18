@@ -11,6 +11,11 @@
 //! - `server` (optional): the server's `machineIdentifier`. Without it, the signed-in current server.
 //! - `action` (optional): `open` (the default) lands on the item's detail page; `play` starts it
 //!   where Resume would. Anything else is `open`.
+//! - `media` (optional): the version to use, PMS's `Media.id` (a string or a number, digits only).
+//!   `play` starts that version, which (as any play of a named version does) makes it this
+//!   profile's chosen version for the item; `open` only chooses it, as Select Version does. Either
+//!   way the page's Play and Resume start it from then on. An id the item does not have, an item
+//!   with no choice of versions, or a malformed value is ignored: the item starts as its Play would.
 //! - Companion remote-control launches (`Link::for_companion_play`) additionally carry optional
 //!   `offset_ns` (explicit start/resume override), `play_queue_id` (server PlayQueue adoption),
 //!   `preflight` (`TransientPreflight` for an unknown server reachable over HTTPS `/identity`
@@ -102,6 +107,9 @@ pub(crate) struct Link {
     pub(crate) preflight: Option<TransientPreflight>,
     pub(crate) dismiss_non_consent_modals: bool,
     pub(crate) from_companion: bool,
+    /// The version the caller named (`media`), checked against the item's versions only once its
+    /// metadata has landed (`input::menu_play_tick`).
+    pub(crate) version: Option<plx_plex::plex::MediaId>,
 }
 
 impl Link {
@@ -115,6 +123,7 @@ impl Link {
             preflight: None,
             dismiss_non_consent_modals: false,
             from_companion: false,
+            version: None,
         }
     }
 
@@ -149,6 +158,7 @@ impl Link {
             preflight,
             dismiss_non_consent_modals,
             from_companion: true,
+            version: None,
         })
     }
 
@@ -166,6 +176,7 @@ impl Link {
             preflight: None,
             dismiss_non_consent_modals: true,
             from_companion: true,
+            version: None,
         })
     }
 }
@@ -199,7 +210,26 @@ pub(crate) fn parse(raw: &str) -> Parsed {
         Some("play") => Action::Play,
         _ => Action::Open,
     };
-    Parsed::Link(Link::simple(server, rk, action))
+    let mut link = Link::simple(server, rk, action);
+    link.version = plex.get("media").and_then(media_id);
+    Parsed::Link(link)
+}
+
+/// A link's `media`: a positive whole number, written as a number or as a string of digits.
+/// Anything else names no version: the item starts as its Play would.
+fn media_id(v: &serde_json::Value) -> Option<plx_plex::plex::MediaId> {
+    let id = match v {
+        serde_json::Value::String(s) => {
+            let s = s.trim();
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            s.parse::<i64>().ok()?
+        }
+        serde_json::Value::Number(n) => n.as_i64()?,
+        _ => return None,
+    };
+    (id > 0).then_some(plx_plex::plex::MediaId(id))
 }
 
 /// How long a link waits for its server to appear in the roster once Home is up: shared servers
@@ -293,6 +323,7 @@ pub(crate) struct LinkArm {
     pub(crate) offset_ns: Option<i64>,
     pub(crate) play_queue_id: Option<i64>,
     pub(crate) from_companion: bool,
+    pub(crate) version: Option<plx_plex::plex::MediaId>,
 }
 
 /// What a step asks for: existing effect values, plus the app-loop outputs.
@@ -567,6 +598,7 @@ impl DeepLink {
                 offset_ns: link.offset_ns,
                 play_queue_id: link.play_queue_id,
                 from_companion: link.from_companion,
+                version: link.version,
             });
         } else {
             out.arm = Some(LinkArm {
@@ -576,6 +608,7 @@ impl DeepLink {
                 offset_ns: link.offset_ns,
                 play_queue_id: link.play_queue_id,
                 from_companion: link.from_companion,
+                version: link.version,
             });
         }
         out
@@ -853,6 +886,8 @@ pub(crate) fn perform_with_driver(
                     play_queue_id: arm.play_queue_id,
                     is_companion: arm.from_companion,
                     stay_on_miss: true,
+                    version: arm.version,
+                    version_from_link: arm.version.is_some(),
                 })
             })
         {
@@ -899,7 +934,8 @@ pub(crate) fn perform_with_driver(
                 arm.from_companion,
                 now,
             )
-            .with_companion(arm.from_companion),
+            .with_companion(arm.from_companion)
+            .with_link_version(arm.version),
         );
     }
 }
@@ -972,6 +1008,34 @@ mod tests {
         assert_eq!(p(r#"{"ratingKey":"9","action":"rewind"}"#), link(None, "9", Action::Open));
         // The params object itself, outside `parameters`, is not where SAM puts it.
         assert_eq!(parse(r#"{"plex":{"ratingKey":"9"}}"#), Parsed::None);
+    }
+
+    #[test]
+    fn reads_the_version_a_link_names_and_ignores_a_malformed_one() {
+        let p = |plex: &str| parse(&format!(r#"{{"parameters":{{"plex":{plex}}}}}"#));
+        let with = |media: Option<i64>| {
+            let mut l = Link::simple(None, "9".into(), Action::Play);
+            l.version = media.map(plx_plex::plex::MediaId);
+            Parsed::Link(l)
+        };
+        assert_eq!(p(r#"{"ratingKey":"9","action":"play","media":"502"}"#), with(Some(502)));
+        assert_eq!(p(r#"{"ratingKey":"9","action":"play","media":502}"#), with(Some(502)));
+        assert_eq!(p(r#"{"ratingKey":"9","action":"play","media":" 7 "}"#), with(Some(7)));
+        // A malformed version is not a malformed link: the version is ignored.
+        for bad in [r#""""#, r#""5a""#, r#""+5""#, "0", "-3", "1.5", r#""99999999999999999999""#, "null", "[1]"] {
+            assert_eq!(p(&format!(r#"{{"ratingKey":"9","action":"play","media":{bad}}}"#)), with(None), "{bad}");
+        }
+    }
+
+    /// The step carries the version to the landing it arms.
+    #[test]
+    fn the_armed_landing_carries_the_links_version() {
+        let mut dl = DeepLink::default();
+        let mut l = Link::simple(None, "7".into(), Action::Open);
+        l.version = Some(plx_plex::plex::MediaId(502));
+        let out = dl.step(LinkEvent::Arrived(Parsed::Link(l)), &env(&KNOWN));
+        assert!(matches!(out.arm, Some(LinkArm { ref rk, open: true, version: Some(plx_plex::plex::MediaId(502)), .. }) if rk == "7"),
+            "{:?}", out.arm);
     }
 
     #[test]
@@ -1318,11 +1382,11 @@ mod tests {
 
         // Step rejects absent/mismatched server, Action::Open, non-TLS, and non-transient token on arrival.
         for bad in [
-            Link { server: None, rk: "7".into(), action: Action::Play, offset_ns: None, play_queue_id: None, preflight: Some(target.clone()), dismiss_non_consent_modals: true, from_companion: true },
-            Link { server: Some("other".into()), rk: "7".into(), action: Action::Play, offset_ns: None, play_queue_id: None, preflight: Some(target.clone()), dismiss_non_consent_modals: true, from_companion: true },
-            Link { server: Some("m-guest".into()), rk: "7".into(), action: Action::Open, offset_ns: None, play_queue_id: None, preflight: Some(target.clone()), dismiss_non_consent_modals: true, from_companion: true },
-            Link { server: Some("m-guest".into()), rk: "7".into(), action: Action::Play, offset_ns: None, play_queue_id: None, preflight: Some(non_tls), dismiss_non_consent_modals: true, from_companion: true },
-            Link { server: Some("m-guest".into()), rk: "7".into(), action: Action::Play, offset_ns: None, play_queue_id: None, preflight: Some(bad_tok), dismiss_non_consent_modals: true, from_companion: true },
+            Link { server: None, rk: "7".into(), action: Action::Play, offset_ns: None, play_queue_id: None, preflight: Some(target.clone()), dismiss_non_consent_modals: true, from_companion: true, version: None },
+            Link { server: Some("other".into()), rk: "7".into(), action: Action::Play, offset_ns: None, play_queue_id: None, preflight: Some(target.clone()), dismiss_non_consent_modals: true, from_companion: true, version: None },
+            Link { server: Some("m-guest".into()), rk: "7".into(), action: Action::Open, offset_ns: None, play_queue_id: None, preflight: Some(target.clone()), dismiss_non_consent_modals: true, from_companion: true, version: None },
+            Link { server: Some("m-guest".into()), rk: "7".into(), action: Action::Play, offset_ns: None, play_queue_id: None, preflight: Some(non_tls), dismiss_non_consent_modals: true, from_companion: true, version: None },
+            Link { server: Some("m-guest".into()), rk: "7".into(), action: Action::Play, offset_ns: None, play_queue_id: None, preflight: Some(bad_tok), dismiss_non_consent_modals: true, from_companion: true, version: None },
         ] {
             let mut dl = DeepLink::default();
             let out = dl.step(LinkEvent::Arrived(Parsed::Link(bad)), &standing(&EMPTY));
@@ -1342,7 +1406,7 @@ mod tests {
         assert!(out.preflight.is_none(), "known machine must bypass caller preflight");
         assert!(matches!(
             out.arm,
-            Some(LinkArm { target: ArmTarget::Server(_), ref rk, open: false, offset_ns: Some(0), play_queue_id: Some(11), from_companion: true }) if rk == "42"
+            Some(LinkArm { target: ArmTarget::Server(_), ref rk, open: false, offset_ns: Some(0), play_queue_id: Some(11), from_companion: true, version: None }) if rk == "42"
         ));
         assert!(dl.is_idle());
     }
@@ -1384,6 +1448,7 @@ mod tests {
                 offset_ns: Some(0),
                 play_queue_id: Some(55),
                 from_companion: true,
+                version: None,
             })
         );
         assert!(dl.is_idle());
@@ -1654,6 +1719,7 @@ mod tests {
                 offset_ns: Some(12_000),
                 play_queue_id: Some(777),
                 from_companion: true,
+                version: None,
             }),
             ..Default::default()
         };
@@ -1689,6 +1755,7 @@ mod tests {
                 offset_ns: None,
                 play_queue_id: None,
                 from_companion: false,
+                version: None,
             }),
             ..Default::default()
         };
@@ -1714,6 +1781,7 @@ mod tests {
                 offset_ns: None,
                 play_queue_id: None,
                 from_companion: false,
+                version: None,
             }),
             ..Default::default()
         };
