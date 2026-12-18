@@ -176,6 +176,14 @@ fn the_first_tick_seats_focus_on_the_first_row_once() {
     assert_eq!(seats(&second), 0, "the seat is made once");
 }
 
+fn back_key() -> ScreenEvent<HostFixture> {
+    ScreenEvent::Input(plx_machine::machine::InputEvent {
+        at: Tick::default(), source: plx_machine::machine::Source::Script,
+        kind: plx_machine::machine::InputKind::Key { key: plx_machine::machine::Key::Back, sym: 0, wcode: 0,
+            edge: plx_machine::machine::Edge::Down, at_edge: false },
+    })
+}
+
 /// BACK pops an unscrolled page whatever has focus: the return state captured at the Recommended
 /// press puts focus on that control again. (A scrolled page returns to its top first.)
 #[test]
@@ -184,12 +192,7 @@ fn back_pops_the_page() {
     let fixture = Fixture::shelves(&["movie.inprogress.1"], 6);
     let mut page = fixture.screen();
     let engine = FocusEngine::new();
-    let back = ScreenEvent::Input(plx_machine::machine::InputEvent {
-        at: Tick::default(), source: plx_machine::machine::Source::Script,
-        kind: plx_machine::machine::InputKind::Key { key: plx_machine::machine::Key::Back, sym: 0, wcode: 0,
-            edge: plx_machine::machine::Edge::Down, at_edge: false },
-    });
-    let fx = effects_of(&mut page, &fixture, &engine, back);
+    let fx = effects_of(&mut page, &fixture, &engine, back_key());
     assert!(fx.iter().any(|fx| matches!(fx, Fx::App(AppFx::Content(ContentReq::Back)))), "BACK is the page's own pop");
 }
 
@@ -455,4 +458,41 @@ fn recommended_damages_the_page_when_the_under_posters_setting_moved_under_a_cov
     assert!(!uncover_under(UnderPosters::DEFAULT), "control: an unchanged setting damages nothing");
     assert!(uncover_under(FIXTURE_TITLE_ON), "the Title switch moved the caption policy");
     assert!(!uncover_under(FIXTURE_TITLE_ON), "...once");
+}
+
+/// **BACK from down the page raises the first row's card from rest**, as UP does, though the seat it
+/// makes is delivered as a restore.
+#[test]
+fn back_to_the_top_raises_the_first_rows_card_over_frames() {
+    let _guard = plx_base::testlock::serial();
+    let fixture = Fixture::shelves(&["movie.inprogress.1", "movie.recentlyadded.1", "movie.genre.1", "movie.topunwatched.1"], 6);
+    let mut page = fixture.screen();
+    let mut engine = FocusEngine::new();
+    let mut ms = 0;
+    let mut tick = |page: &mut RecommendedScreen, engine: &mut FocusEngine<u32>| {
+        ms += 16;
+        deliver(page, engine, &fixture, ScreenEvent::Tick(Tick { ms, dt_us: 16_667 }));
+    };
+    let first = page.shelves[0].elems[0];
+    let low = page.shelves[3].elems[0];
+    let seat = |page: &mut RecommendedScreen, engine: &mut FocusEngine<u32>, elem: u32| {
+        let target = plx_machine::machine::FocusTarget::Elem(FocusKey { entry: ENTRY, elem });
+        let cx = fixture.cx(engine.current(OWNER));
+        let outcome = engine.enter(OWNER, page, target, None, &cx);
+        if let Outcome::Moved { from, to, by } = outcome {
+            deliver(page, engine, &fixture, ScreenEvent::FocusMoved { from, to, by });
+        }
+    };
+    seat(&mut page, &mut engine, low);
+    for _ in 0..120 { tick(&mut page, &mut engine); }
+    assert!(page.probe_scroll_target() > 0.5, "premise: the page is scrolled");
+    deliver(&mut page, &mut engine, &fixture, back_key());
+    tick(&mut page, &mut engine); // the app ticks between the key and the seat it asks for
+    seat(&mut page, &mut engine, first);
+    let grown: Vec<f32> = (0..20).map(|_| {
+        tick(&mut page, &mut engine);
+        page.probe_card_pops(engine.current(OWNER))[0][0]
+    }).collect();
+    assert!(grown[0] < grown[19] - 1.0e-3, "not lifted whole on the first frame: {grown:?}");
+    assert!(grown.windows(2).all(|w| w[1] >= w[0] - 1.0e-3), "and only ever grows: {grown:?}");
 }

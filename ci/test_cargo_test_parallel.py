@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -56,7 +58,9 @@ for i, a in enumerate(args):
 
 # Behaviour by package name: `fail_*` exits 101 after printing a failing result, `kill_*` SIGKILLs
 # itself, `leak_*` passes but leaves a per-pid directory (with a read-only subdirectory) in its
-# TMPDIR, `nomatch_*` passes having run nothing (what libtest prints when the filter matches no
+# TMPDIR, `hang_*` prints a libtest slow-test warning, spawns a background sleep, and hangs,
+# `slow2s_*` sleeps 2s and passes, `orphan_*` leaves a new-session child holding stdout and exits 0,
+# `nomatch_*` passes having run nothing (what libtest prints when the filter matches no
 # test in the binary), `ignored_*` matched only an #[ignore]d test, anything else passes. It records
 # cwd/runtime/tmpdir/args so the tests can read them back.
 FAKE_BIN = """#!/bin/sh
@@ -67,6 +71,32 @@ case "$name" in
   fail_*) echo "test result: FAILED. 0 passed; 1 failed; 0 ignored"; exit 101;;
   kill_*) kill -9 $$;;
   leak_*) mkdir -p "$TMPDIR/plxnative-fixture-$$/sealed"; : > "$TMPDIR/plxnative-fixture-$$/sealed/f"; chmod 500 "$TMPDIR/plxnative-fixture-$$/sealed";;
+  hang_*)
+    echo "running 1 test"
+    echo "test app::hang_test has been running for over 60 seconds"
+    sleep 600 &
+    echo $! > "$FAKE_HOME/hang_child.pid"
+    sleep 600
+    exit 0;;
+  closeout_*)
+    sleep 600 &
+    echo $! > "$FAKE_HOME/hang_child.pid"
+    exec >/dev/null 2>&1
+    sleep 600
+    exit 0;;
+  slow2s_*)
+    sleep 2
+    echo "running 1 test"
+    echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.00s"
+    exit 0;;
+  orphan_*)
+    python3 -c 'import os, subprocess, sys, time
+p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"], start_new_session=True, stdout=sys.stdout)
+open(os.environ["FAKE_HOME"] + "/orphan.pid", "w").write(str(p.pid))
+'
+    echo "running 1 test"
+    echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    exit 0;;
   nomatch_*) echo "running 0 tests"; echo "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; finished in 0.00s"; exit 0;;
   ignored_*) echo "running 1 test"; echo "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 40 filtered out; finished in 0.00s"; exit 0;;
 esac
@@ -87,6 +117,13 @@ class Fixture:
         return self
 
     def __exit__(self, *exc):
+        for name in ("hang_child.pid", "orphan.pid"):
+            pid_file = self.home / name
+            if pid_file.exists():
+                try:
+                    os.kill(int(pid_file.read_text().strip()), signal.SIGKILL)
+                except (OSError, ValueError):
+                    pass
         self.tmp.cleanup()
 
     def binary(self, name):
@@ -309,6 +346,76 @@ class RealCargoJson(unittest.TestCase):
         self.assertEqual(link, {"x#a@0": ["native=/opt/lib"]})
         self.assertEqual(mod.requested_packages(["cargo", "test", "-p", "a", "--package", "b", "--package=c"]),
                          ["a", "b", "c"])
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+class Timeouts(unittest.TestCase):
+    def test_hung_binary_times_out_kills_group_surfaces_slow_test_and_runs_sibling(self):
+        with Fixture() as f:
+            out = f.run(["hang_a", "plx_b"], "--timeout", "1", "--jobs", "2")
+            self.assertEqual(out.returncode, 101, out.stdout + out.stderr)
+            self.assertIn("TIMED OUT", out.stdout)
+            self.assertIn("FAILED hang_a (TIMED OUT", out.stdout)
+            self.assertIn("test app::hang_test has been running for over 60 seconds", out.stdout)
+            self.assertIn("cargo-test-parallel: [hang_a] test app::hang_test has been running for over 60 seconds",
+                          out.stderr)
+            self.assertIn("test result: ok. 1 passed", out.stdout)
+            pid = int((f.home / "hang_child.pid").read_text().strip())
+            deadline = time.monotonic() + 5.0
+            while _pid_alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(_pid_alive(pid), f"child sleep pid {pid} survived timeout killpg")
+
+    def test_env_override_and_zero_disables(self):
+        with Fixture() as f:
+            out_fail = f.run(["slow2s_a"], env={"PLX_TEST_TIMEOUT": "0.5"})
+            self.assertEqual(out_fail.returncode, 101, out_fail.stdout + out_fail.stderr)
+            self.assertIn("TIMED OUT", out_fail.stdout)
+
+            out_pass = f.run(["slow2s_a"], "--timeout", "0", env={"PLX_TEST_TIMEOUT": "0.5"})
+            self.assertEqual(out_pass.returncode, 0, out_pass.stdout + out_pass.stderr)
+            self.assertIn("test result: ok. 1 passed", out_pass.stdout)
+
+    def test_orphan_holding_stdout_fails_within_grace_instead_of_hanging(self):
+        with Fixture() as f:
+            out = f.run(["orphan_a"], "--timeout", "30")
+            self.assertEqual(out.returncode, 101, out.stdout + out.stderr)
+            self.assertIn("pipe stayed open", out.stdout)
+            self.assertIn("FAILED orphan_a (exit 1)", out.stdout)
+
+    def test_closing_stdout_early_still_enforces_deadline(self):
+        with Fixture() as f:
+            out = f.run(["closeout_a"], "--timeout", "1")
+            self.assertEqual(out.returncode, 101, out.stdout + out.stderr)
+            self.assertIn("TIMED OUT after 1s", out.stdout)
+            self.assertIn("FAILED closeout_a (TIMED OUT", out.stdout)
+            pid = int((f.home / "hang_child.pid").read_text().strip())
+            deadline = time.monotonic() + 5.0
+            while _pid_alive(pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(_pid_alive(pid), f"child sleep pid {pid} survived post-EOF timeout")
+
+    def test_invalid_or_negative_timeout_exits_2(self):
+        with Fixture() as f:
+            for args, env in [
+                (["--timeout", "abc"], None),
+                (["--timeout", "-1"], None),
+                (["--timeout", "nan"], None),
+                ([], {"PLX_TEST_TIMEOUT": "nope"}),
+                ([], {"PLX_TEST_TIMEOUT": "-5"}),
+            ]:
+                with self.subTest(args=args, env=env):
+                    out = f.run(["plx_a"], *args, env=env)
+                    self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
 
 
 if __name__ == "__main__":

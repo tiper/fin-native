@@ -1,0 +1,5 @@
+{
+  "update.toast": "FinNative {version} ja està disponible.",
+  "update.panel.versions": "FinNative {current} → {latest}",
+  "update.panel.body": "Obre Homebrew Channel al televisor per actualitzar FinNative, o escaneja el codi QR per baixar la versió."
+}

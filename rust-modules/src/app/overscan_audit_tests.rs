@@ -71,6 +71,7 @@ fn no_required_content_enters_the_safe_area_exclusion_zone() {
 
     // ---- the panels, each at the widest/tallest state its own clamp admits ---------------
     probe("account_menu", &plx_screens::account_menu::overscan_rects);
+    probe("update_panel", &plx_screens::account_menu::update_panel::overscan_rects);
     probe("track_menu", &plx_appkit::track_menu::overscan_rects);
     probe("more_menu", &plx_appkit::more_menu::overscan_rects);
     probe("stats", &crate::app::diagnostics::overscan_rects);

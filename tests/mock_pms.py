@@ -3468,6 +3468,9 @@ class MockPms:
         # `POST /_mock/config {"plex_pass": false}` flips it live.
         self.allow_media_deletion = False
         self.refuse_media_deletion = False
+        # #1607: `--update-latest VERSION` (or `"none"`) serves `/releases/latest.json`.
+        self.update_latest = None
+        self.update_release_url = None
         self.fail_media_deletion = False
         self.plex_pass = True
         # Viewer capabilities are independent of the connected server owner's subscription.
@@ -3804,6 +3807,14 @@ class MockPms:
                     self.request_log.clear()
                 return j({"ok": True})
             return j({"error": "method not allowed"}, 405)
+        if p == "/releases/latest.json" and method in ("GET", "HEAD"):
+            if self.update_latest is None:
+                return j({"error": "not found"}, 404)
+            if self.update_latest == "none":
+                return j({"schema": 1, "available": False})
+            ver = self.update_latest
+            url = self.update_release_url or f"https://github.com/plyn-tv/plyn/releases/tag/v{ver}"
+            return j({"schema": 1, "channel": "stable", "version": ver, "tag": f"v{ver}", "release_url": url})
         if p == "/_mock/notify":
             # One `playing` notification, as another client's session would cause it, to every open
             # feed. `{"ratingKey": N, "state": "playing|paused|stopped", "viewOffset": ms}`; a
@@ -4844,7 +4855,8 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
           caption_edge_cases=False, multi_version=False, band_fixture=False, extra_media_audio=None,
           extra_media_subtitle=None, cw_art_fixture=None, cw_art_twin=(), extra_media_video_only=False,
           livetv_fixture=False,
-          livetv_busy=False, livetv_segment=None, theme_fixture=False):
+          livetv_busy=False, livetv_segment=None, theme_fixture=False,
+          update_latest=None, update_release_url=None):
     """Start a mock PMS in a daemon thread; returns (server, pms). Loopback only by default: the
     app on the simulator is on this machine, and a LAN-facing listener would be one more thing
     the outbound guard has to reason about. `catalog` serves the demo library instead of a seed.
@@ -4939,6 +4951,8 @@ def serve(port, seed=1, host="127.0.0.1", verbose=False, movies=48, rail_fixture
     pms.authorize_after = authorize_after
     pms.home_users = home_users
     pms.second_account = second_account
+    pms.update_latest = update_latest
+    pms.update_release_url = update_release_url
     srv = Server((host, port), Handler)
     srv.pms = pms
     srv.verbose = verbose
@@ -5339,7 +5353,50 @@ def selftest():
     _selftest_paging()
     _selftest_link()
     _selftest_theme_fixture()
+    _selftest_update_feed()
     print("mock_pms selftest: ok")
+
+
+def _selftest_update_feed():
+    """#1607 update feed: 404 by default, `{available: false}` for `"none"`, valid JSON for `--update-latest`."""
+    import urllib.error
+    import urllib.request
+
+    srv, pms = serve(0, seed=9)
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            urllib.request.urlopen(base + "/releases/latest.json", timeout=5)
+            raise AssertionError("/releases/latest.json must 404 when unconfigured")
+        except urllib.error.HTTPError as e:
+            assert e.code == 404, e.code
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    srv, pms = serve(0, seed=9, update_latest="none")
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        with urllib.request.urlopen(base + "/releases/latest.json", timeout=5) as r:
+            assert json.load(r) == {"schema": 1, "available": False}
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    srv, pms = serve(0, seed=9, update_latest="0.12.0")
+    try:
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        with urllib.request.urlopen(base + "/releases/latest.json", timeout=5) as r:
+            assert json.load(r) == {
+                "schema": 1,
+                "channel": "stable",
+                "version": "0.12.0",
+                "tag": "v0.12.0",
+                "release_url": "https://github.com/plyn-tv/plyn/releases/tag/v0.12.0",
+            }
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def _teardown(srv):
@@ -5952,6 +6009,10 @@ def main():
     ap.add_argument("--theme-fixture", action="store_true",
                     help="attach theme / grandparentTheme paths to items and serve valid MPEG-1 Layer III "
                          "theme music plus a playable trailer clip in extras. Default off.")
+    ap.add_argument("--update-latest", default=None, metavar="VERSION",
+                    help="serve GET /releases/latest.json on the mock for update-check tests: VERSION (e.g. 9.9.9) or \"none\" for {\"schema\":1,\"available\":false}.")
+    ap.add_argument("--update-release-url", default=None, metavar="URL",
+                    help="with --update-latest VERSION: override release_url in /releases/latest.json.")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
@@ -6000,6 +6061,8 @@ def main():
         ap.error("--authorize-after must be at least 1")
     if a.livetv_segment is not None and not a.livetv_segment.is_file():
         ap.error(f"--livetv-segment file is missing: {a.livetv_segment}")
+    if a.update_release_url is not None and a.update_latest is None:
+        ap.error("--update-release-url needs --update-latest")
     if a.selftest:
         selftest()
         return
@@ -6034,7 +6097,9 @@ def main():
                          band_fixture=a.band_fixture, cw_art_fixture=a.cw_art_fixture,
                          cw_art_twin=a.cw_art_twin, livetv_fixture=a.livetv_fixture,
                          livetv_busy=a.livetv_busy, livetv_segment=a.livetv_segment,
-                         theme_fixture=a.theme_fixture)
+                         theme_fixture=a.theme_fixture,
+                         update_latest=a.update_latest,
+                         update_release_url=a.update_release_url)
     except ValueError as e:
         ap.error(str(e))
     what = f"catalog={a.catalog}" if a.catalog else f"seed={a.seed}"

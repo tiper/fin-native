@@ -66,6 +66,10 @@ pub struct ScreenInputs {
     /// then nothing is said of that face.
     pub system_face: Option<plx_media::player::text_style::Drawn>,
     pub watch_party: Arc<plx_appkit::watch_party::PartyView>,
+    /// Current update-check view (toggle state + optional offer/dot) pushed by `UpdateDriver`.
+    pub update: plx_data::update_check::UpdateView,
+    /// Whether the platform/install offers automatic update checks (false on store builds and inert hosts).
+    pub update_check_offered: bool,
 }
 impl Default for ScreenInputs {
     fn default() -> Self {
@@ -75,7 +79,8 @@ impl Default for ScreenInputs {
             grant_generation: 0, resolution_offered: false, backends: plx_media::route::BackendSet::FEED, runtime_policy: RuntimePolicy::default(), preferences: None,
             install_language: Default::default(), running_language: Default::default(), player_presentation: Default::default(),
             allow_preview: true, extension_menu_row: None,
-            system_face: None, watch_party: Default::default() }
+            system_face: None, watch_party: Default::default(),
+            update: Default::default(), update_check_offered: false }
     }
 }
 /// **Did a setting a page draws from move since the page last held it?** Settings changes a
@@ -120,6 +125,8 @@ impl ScreenInputs {
             && self.extension_menu_row == other.extension_menu_row
             && self.system_face == other.system_face
             && self.grant_generation == other.grant_generation
+            && self.update == other.update
+            && self.update_check_offered == other.update_check_offered
             && self.profile.generation == other.profile.generation
             && self.profile.stamp == other.profile.stamp
             && match (&self.profile.user, &other.profile.user) {
@@ -165,6 +172,8 @@ pub(crate) fn capture_fixture() -> ScreenInputs {
         extension_menu_row: None,
         system_face: None,
         watch_party: Default::default(),
+        update: Default::default(),
+        update_check_offered: !plx_base::paths::is_store_install(),
         preferences: crate::registry::captions::TEST_UNDER_POSTERS.with(|cell| cell.get()).map(|setting|
             session::ProfilePrefs { under_posters: Some(setting), ..Default::default() }) }
 }

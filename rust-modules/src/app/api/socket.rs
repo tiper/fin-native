@@ -313,10 +313,15 @@ fn bind_private(path: &std::path::Path) -> std::io::Result<UnixListener> {
 }
 
 // A peer can close its writing half and still be able to receive replies.
+// Poll with POLLOUT (not 0, POLLIN, or POLLHUP): on macOS (XNU), poll(2)
+// registers kqueue filters from `events`, so events=0 registers no filter and
+// never reports POLLHUP, while read filters report EV_EOF on a SHUT_WR
+// half-close too; POLLOUT reports POLLHUP on full close and plain POLLOUT on
+// SHUT_WR, and Linux reports POLLHUP regardless of `events`.
 fn peer_disconnected(conn: &UnixStream) -> bool {
     let mut fd = libc::pollfd {
         fd: conn.as_raw_fd(),
-        events: 0,
+        events: libc::POLLOUT,
         revents: 0,
     };
     // SAFETY: fd is live through conn, and poll reads/writes exactly one pollfd.
@@ -783,8 +788,11 @@ mod tests {
     fn a_client_can_close_its_writing_half_and_still_read_an_outcome() {
         let (mut client, server) = UnixStream::pair().unwrap();
         let (send, requests) = mpsc::channel();
-        let handler =
-            std::thread::spawn(move || serve(server, |request| send.send(request).is_ok()));
+        let (done_tx, done_rx) = mpsc::channel();
+        let handler = std::thread::spawn(move || {
+            serve(server, |request| send.send(request).is_ok());
+            let _ = done_tx.send(());
+        });
         client
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
@@ -797,6 +805,9 @@ mod tests {
         drop(request);
         assert!(read_line(&client).contains("\"kind\":\"stopped\""));
         assert!(read_line(&client).is_empty());
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("half-closed handler did not exit within 5s");
         handler.join().unwrap();
     }
 
@@ -804,18 +815,27 @@ mod tests {
     fn a_late_reply_cannot_reach_a_new_connection_reusing_the_id() {
         let (mut previous, server) = UnixStream::pair().unwrap();
         let (send, old_requests) = mpsc::channel();
-        let old_handler =
-            std::thread::spawn(move || serve(server, |request| send.send(request).is_ok()));
+        let (old_done_tx, old_done_rx) = mpsc::channel();
+        let old_handler = std::thread::spawn(move || {
+            serve(server, |request| send.send(request).is_ok());
+            let _ = old_done_tx.send(());
+        });
         let request = b"{\"id\":7,\"req\":{\"kind\":\"state\"}}\n";
         previous.write_all(request).unwrap();
         let old = old_requests.recv_timeout(Duration::from_secs(2)).unwrap();
         drop(previous);
+        old_done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("previous connection handler did not exit within 5s after peer closed");
         old_handler.join().unwrap();
 
         let (client, server) = UnixStream::pair().unwrap();
         let (send, receive) = mpsc::channel();
-        let handler =
-            std::thread::spawn(move || serve(server, |request| send.send(request).is_ok()));
+        let (done_tx, done_rx) = mpsc::channel();
+        let handler = std::thread::spawn(move || {
+            serve(server, |request| send.send(request).is_ok());
+            let _ = done_tx.send(());
+        });
         let mut client = client;
         client
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -827,6 +847,25 @@ mod tests {
         let line = read_line(&client);
         assert!(line.contains("\"kind\":\"resumed\""), "{line}");
         drop(client);
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("new connection handler did not exit within 5s after peer closed");
         handler.join().unwrap();
+    }
+
+    #[test]
+    fn peer_disconnected_reports_a_full_close_but_not_a_half_close() {
+        let (client, server) = UnixStream::pair().unwrap();
+        assert!(!peer_disconnected(&server), "open peer must stay connected");
+        client.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(
+            !peer_disconnected(&server),
+            "half-closed peer can still receive replies"
+        );
+        drop(client);
+        assert!(
+            peer_disconnected(&server),
+            "fully closed peer must report disconnected"
+        );
     }
 }

@@ -428,7 +428,7 @@
         ],
         "edition": "2021",
         "lib": "data/src/lib.rs",
-        "lib_sha256": "f50e94e241c5869250a73583f009041abaf4879a7544bd5a3d95936a9f42a29a"
+        "lib_sha256": "969171d5b720810156f14d050ffffa04ca38a1c01524743f4721e198c566aba9"
       },
       "jellyfin/Cargo.toml": {
         "dependency": [

@@ -201,7 +201,11 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   the lab-diagnostics type-check and the ci/ self-tests that drive cargo) and `check-python` (every
   Python/shell/C gate, including `tests/test_harness.py`; it never invokes cargo and modifies no
   source or build input; only Python bytecode caches may appear). Each branch's output is held and printed whole in that order, so the log
-  never interleaves; a failing branch is printed first and stops the other. `make check-cargo` and
+  never interleaves; a failing branch is printed first and stops the other. While running, a 2-minute
+  heartbeat prints each active branch/step with the last non-empty line of its log (read with
+  `os.pread`), and `--timeout` bounds both modes (`PLX_CHECK_BRANCH_TIMEOUT` default 9300 s in
+  branch mode, `PLX_CHECK_STEP_TIMEOUT` default 2100 s in `--steps` mode; `0` disables; exit 124
+  with partial output). `make check-cargo` and
   `make check-python` run one half alone (`ci/*.py` gates require Python 3.11+ for `tomllib`, so on
   macOS ensure Homebrew Python is ahead of `/usr/bin/python3` in `PATH`). `check-cargo` is itself the serial union of
   `check-cargo-lint` (clippy + the lab-diagnostics type-check), `check-cargo-unit-default` and
@@ -257,7 +261,10 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   including its literal `test result:` line.
   It keeps the gate honest: every binary runs even after a failure (exit 101 if any failed), a
   package that produced no test executable, or a build that reported none, is an error, and a
-  failed build returns cargo's status. The opt-in `--require-match` (only `test-hostsim` passes it)
+  failed build returns cargo's status. Each binary is drained non-blockingly so libtest slow-test
+  warnings surface immediately to stderr, bounded by `PLX_TEST_TIMEOUT` / `--timeout` (default
+  1200 s; `0` disables; process group killed on timeout), and guarded by a 5 s post-exit pipe
+  grace if a `setsid` descendant holds stdout open. The opt-in `--require-match` (only `test-hostsim` passes it)
   also fails a run whose filter ran no test in any binary, because libtest prints `0 passed ...
   filtered out` and exits 0 for a mistyped name. `ci/test_cargo_test_parallel.py` pins those. CI is
   unchanged: its unit jobs call the same make targets. Measured the same day on the 10-core Mac
@@ -1459,7 +1466,7 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
   them; `docs/troubleshooting-finnative.md` is FinNative's troubleshooting guide.
 - `site/` — the landing page (`index.html`/`styles.css`/`site.js`/`CNAME`); `.github/workflows/
   pages.yml` stages its screenshots, logo and fonts from their existing README/app locations
-  rather than copying them into `site/`. The close-up stills `site/media/closeup-*.jpg` and the
+  rather than copying them into `site/`. The published stable-release update feed at `plyn.tv/releases/latest.json` is generated alongside `nightly/latest.json` by `ci/release_latest.py` (see `docs/update-check.md`). The close-up stills `site/media/closeup-*.jpg` and the
   link-preview card `site/media/og-card.jpg` are `make screenshots` outputs (the page shows `closeup-glass` and `closeup-tiles` in its Features look panels; phones crop the wide `closeup-glass` rather than use `closeup-glass-narrow`; `closeup-player` and the narrow glass cut are no longer referenced, though still rendered and staged; the page's four app screenshots are `docs/screenshots/{home,library,search,player}.jpg`, staged by `pages.yml`) (`ui-sim` skill,
   "Documentation screenshots"): the card is `site/og/card.html` (not deployed) rendered around
   the home figure by `tools/render-og-card.sh`; re-render after editing the card. Their WebP and

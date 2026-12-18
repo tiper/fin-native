@@ -203,6 +203,8 @@ Stable builds refuse token-bearing plaintext HTTP, with one exception that is yo
 
 **Only if you switch them on**, the app also reaches Sentry and PostHog in the European Union. They have separate switches, both are off by default, and both are reversible. [`PRIVACY.md`](https://github.com/plyn-tv/plyn/blob/main/PRIVACY.md) describes them in full.
 
+**On direct installs of stable and release-candidate builds**, the app checks for a newer release by fetching `https://plyn.tv/releases/latest.json` over HTTPS (hosted on GitHub Pages) at most once every 12 hours at launch (including before sign-in) and when returning from the background. That request carries only `User-Agent: Plyn/<version> (LG webOS TV)` — no Plex tokens, profile names, account data, or device identifiers — and Settings → **Check for updates** turns it off at any time; builds installed through the LG Content Store keep update checks off and never connect.
+
 Nothing is sent anywhere else. A build carries an endpoint only if one was compiled into it, so `strings` on the binary answers the question directly, and each release audit reports what it found there.
 
 ### What listens

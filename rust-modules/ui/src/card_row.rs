@@ -61,6 +61,7 @@ pub struct RowStyle {
     /// **A seat grows from rest**: a focused card the shelf is handed without a deliberate move (a restore, a reconcile,
     /// the seat an opening page makes) is adopted at full pop for every row but a strip that OPENS with its seat
     /// ([`with_growing_seat`](Self::with_growing_seat)), which pops it in from 1.0 like a deliberate move does.
+    /// A seat made while the shelf sleeps ([`Shelf::dormant`](crate::cards::Shelf::dormant)) grows from rest on every row.
     pub seat_grows: bool,
     /// **A label block that hangs `Some(d)` px under the card's UNSCALED bottom edge and is whole from
     /// the first frame**, `None` for every row but the HUD's chapter strip (`docs/hud-plugins.md` D11):

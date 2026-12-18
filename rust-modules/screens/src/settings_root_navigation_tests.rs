@@ -704,6 +704,7 @@ fn inputs_for(signed_in: bool) -> RootInputs {
     RootInputs {
         trace: plx_os::playback_trace::Status::Off,
         signed_in, multi_user: true, library_count: 3, auto_sign_in: false, detail_autoplay: plx_plex::plex::session::DetailAutoplay::Trailers, resolution: UiResolution::Auto, resolution_offered: true,
+        update_check_offered: false, update_check: true,
         language: plx_os::i18n::Preference::System,
         under_posters: plx_plex::plex::session::UnderPosters::DEFAULT, plaintext: Vec::new(),
         library_order: plx_os::i18n::msg::library_order_value_server().to_string(),
@@ -1129,4 +1130,74 @@ pub(crate) fn settings_page_conforms(page: SettingsPage) -> plx_ui::a11y::Namesp
     let mut s = RouteSurface::new(EntryId(0), InstanceId(0), Family::Settings, page);
     step(&mut s, ScreenEvent::Mount, None);
     vec![plx_ui::a11y::conform::<InnerHost, _>(&s, &cx(None))]
+}
+
+#[test]
+fn the_update_check_row_respects_store_gate_and_emits_toggle_without_pushing() {
+    use plx_data::update_check::UpdateView;
+    use plx_machine::machine::MachineId;
+    use plx_machine::present::Present;
+
+    let _g = plx_base::testlock::serial();
+    for signed_in in [false, true] {
+        let mut offered = FormTable::<RootId, Action, SettingsPage>::new(super::super::registry::BAND);
+        offered.set(root_form(&RootInputs { update_check_offered: true, ..inputs_for(signed_in) }), None);
+        assert!(offered.index_of(&RootId::UpdateCheck).is_some(), "offered on direct install (signed_in={signed_in})");
+
+        let mut hidden = FormTable::<RootId, Action, SettingsPage>::new(super::super::registry::BAND);
+        hidden.set(root_form(&RootInputs { update_check_offered: false, ..inputs_for(signed_in) }), None);
+        assert!(hidden.index_of(&RootId::UpdateCheck).is_none(), "hidden when unoffered (signed_in={signed_in})");
+    }
+
+    let _sess = scratch_session("root-update-check-toggle");
+    let mut inputs = crate::registry::ScreenInputs::default();
+    inputs.settled = true;
+    inputs.update_check_offered = true;
+    inputs.update = UpdateView { enabled: true, offer: None };
+    let leaked: &'static crate::registry::ScreenInputs = Box::leak(Box::new(inputs.clone()));
+    let dir = plx_data::stores::browse::DirectorySnapshot::default();
+    let measure = plx_ui::fixture::FixtureMeasure;
+    let cx_for = |inp: &'static crate::registry::ScreenInputs| Cx::<InnerHost> {
+        views: crate::registry::InnerViews::new(dir.view(), inp),
+        tick: Tick::default(),
+        measure: &measure,
+        press: Default::default(),
+        modal: Default::default(),
+        page_image: Default::default(),
+        hold_hint: Default::default(),
+        focus: Default::default(),
+        owner: plx_machine::machine::InputOwner::Entry(EntryId(0)),
+    };
+
+    let mut page = RootPage::new(EntryId(0), dir.view(), leaked);
+    assert!(page.form.index_of(&RootId::UpdateCheck).is_some());
+
+    let mut out = Vec::new();
+    let mut present = Present::new();
+    let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
+    page.step(&ScreenEvent::Activate(root_key(RootId::UpdateCheck)), &cx_for(leaked), &mut fx);
+    assert!(
+        out.iter().any(|s| matches!(s.fx, Fx::App(AppFx::Loop(crate::registry::LoopReq::SetUpdateCheck(false))))),
+        "activating Check for updates emits SetUpdateCheck(false)"
+    );
+    assert!(!page.state.update_check, "Check for updates toggle rebuilds immediately on Activate without waiting for Tick");
+    let row_idx = page.form.index_of(&RootId::UpdateCheck).unwrap();
+    assert_eq!(
+        plx_ui::table::row_mut_in(&mut page.form.table.sections, row_idx).unwrap().toggle,
+        Some(false),
+        "visible row switches to Off on the Activate frame"
+    );
+
+    let mut off = inputs;
+    off.update.enabled = false;
+    let off_leaked: &'static crate::registry::ScreenInputs = Box::leak(Box::new(off));
+    out.clear();
+    let mut fx = Effects::new(&mut out, MachineId::Session, &mut present);
+    page.step(&ScreenEvent::Tick(Tick::default()), &cx_for(off_leaked), &mut fx);
+    assert!(!page.state.update_check, "tick landing syncs RootState::update_check");
+    page.step(&ScreenEvent::Activate(root_key(RootId::UpdateCheck)), &cx_for(off_leaked), &mut fx);
+    assert!(
+        out.iter().any(|s| matches!(s.fx, Fx::App(AppFx::Loop(crate::registry::LoopReq::SetUpdateCheck(true))))),
+        "activating when off emits SetUpdateCheck(true)"
+    );
 }

@@ -1,0 +1,5 @@
+{
+  "update.toast": "Elérhető a FinNative {version} verzió.",
+  "update.panel.versions": "FinNative {current} → {latest}",
+  "update.panel.body": "Nyissa meg a Homebrew Channelt a tévén a FinNative frissítéséhez, vagy olvassa be a QR-kódot a kiadás letöltéséhez."
+}

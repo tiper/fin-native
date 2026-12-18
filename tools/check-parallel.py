@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run a few independent `make check` branches at once, with deterministic output.
 
-    tools/check-parallel.py [--jobs N] NAME=COMMAND [NAME=COMMAND ...]
+    tools/check-parallel.py [--jobs N] [--timeout SECONDS] NAME=COMMAND [NAME=COMMAND ...]
 
 `make check` used to be one serial chain, so the Python and shell gates (which never touch
 `cargo` or `target/`) waited behind a quarter-hour of compiling, and the compiler sat idle behind
@@ -21,8 +21,12 @@ them. Each NAME=COMMAND is a branch; this runs them concurrently and keeps their
 * SIGINT, SIGTERM, SIGHUP and SIGQUIT stop every branch's whole process group, wait for it, print
   what each branch had buffered so far under a "partial" banner, and exit with 128 + the signal.
 
-A heartbeat on stderr every two minutes says which branches are still running; nothing else is
-written while they run.
+A heartbeat on stderr every two minutes says which branches are still running along with the last
+non-empty line of each private log (up to 160 chars, read via `os.pread`); nothing else is
+written while they run. Both modes bound wall-clock execution with `--timeout` (default 9300 s
+via `PLX_CHECK_BRANCH_TIMEOUT` in branch mode and 2100 s via `PLX_CHECK_STEP_TIMEOUT` in `--steps`
+mode; 0 disables): a timed-out item stops its whole process group, prints `FAILED, exit 124` with
+its partial output, and exits 124.
 
 STEP MODE: `tools/check-parallel.py [--jobs N|auto] --steps FILE` runs a MANIFEST of independent
 commands (one per line, `#` comments and blank lines ignored, each line is one command split like
@@ -46,6 +50,8 @@ below: the cores, bounded, because `make check` runs beside cargo and a second `
 from __future__ import annotations
 
 import argparse
+import fcntl
+import math
 import os
 import shlex
 import signal
@@ -55,6 +61,13 @@ import tempfile
 import time
 
 HEARTBEAT = 120.0
+HEARTBEAT_TAIL_BYTES = 4096
+HEARTBEAT_TAIL_CHARS = 160
+EX_TIMEOUT = 124
+# WS0 / F18: 2x worst legitimate step pass (988.0 s) rounded up to 5 min; 0 disables.
+DEFAULT_STEP_TIMEOUT = 2100.0
+# WS0 / F19: 2x worst legitimate branch pass (4538 s) rounded up to 5 min; 0 disables.
+DEFAULT_BRANCH_TIMEOUT = 9300.0
 STEP_JOBS_CAP = 4  # lone `make check` at 2/3/4/6 steps: python branch 123/99-124/97/109 s, cargo unaffected at 4; see docs/agent-reference.md
 
 
@@ -63,11 +76,15 @@ class Branch:
         self.name = name
         self.argv = shlex.split(command)
         self.log = tempfile.TemporaryFile(mode="w+b")
+        fd = self.log.fileno()
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_APPEND)
         self.proc: subprocess.Popen | None = None
         self.code: int | None = None  # set only for a branch that could not be started at all
         self.started = 0.0
         self.elapsed = 0.0
         self.stopped = False  # killed by us because a sibling failed
+        self.timed_out = False
         self.cpu: float | None = None  # user+system seconds of the whole process tree, once reaped
 
     def start(self) -> None:
@@ -100,20 +117,60 @@ class Branch:
             self.elapsed = time.monotonic() - self.started
         return code
 
-    def stop(self) -> None:
+    def stop(self, *, by_sibling: bool = True) -> None:
         if self.proc is not None and self.proc.poll() is None:
-            self.stopped = True
+            if by_sibling:
+                self.stopped = True
+            pgid = self.proc.pid
             for sig in (signal.SIGTERM, signal.SIGKILL):
+                deadline = time.monotonic() + 10.0
                 try:
-                    os.killpg(self.proc.pid, sig)
+                    os.killpg(pgid, sig)
                 except ProcessLookupError:
                     break
+                except PermissionError:
+                    if self.proc.poll() is not None:
+                        break
+                    # On macOS, killpg on an exiting/zombie group can return EPERM before wait().
+                    try:
+                        self.proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+                remaining = max(0.0, deadline - time.monotonic())
                 try:
-                    self.proc.wait(timeout=10)
-                    break
+                    self.proc.wait(timeout=remaining)
                 except subprocess.TimeoutExpired:
                     continue
+                while time.monotonic() < deadline:
+                    try:
+                        os.killpg(pgid, 0)
+                    except (ProcessLookupError, PermissionError):
+                        break
+                    time.sleep(0.05)
+                else:
+                    continue
+                break
+            self.reap()
         self.elapsed = self.elapsed or time.monotonic() - self.started
+
+    def tail(self, limit: int = HEARTBEAT_TAIL_CHARS) -> str:
+        """Last non-empty line from the private log without touching its file offset."""
+        try:
+            fd = self.log.fileno()
+            size = os.fstat(fd).st_size
+            if size <= 0:
+                return ""
+            offset = max(0, size - HEARTBEAT_TAIL_BYTES)
+            chunk = os.pread(fd, min(HEARTBEAT_TAIL_BYTES, size), offset)
+        except OSError:
+            return ""
+        text = chunk.decode("utf-8", "replace")
+        for line in reversed(text.splitlines()):
+            stripped = line.strip()
+            if stripped:
+                return stripped[:limit]
+        return ""
 
     def text(self) -> str:
         self.log.flush()
@@ -187,11 +244,47 @@ def report_interrupted(branches: list[Branch], codes: dict[str, int]) -> None:
         pass
 
 
-def run(branches: list[Branch], jobs: int) -> int:
+def heartbeat_interval() -> float:
+    raw = os.environ.get("PLX_CHECK_HEARTBEAT")
+    if not raw:
+        return HEARTBEAT
+    try:
+        value = float(raw)
+    except ValueError:
+        return HEARTBEAT
+    return value if math.isfinite(value) and value > 0 else HEARTBEAT
+
+
+def format_heartbeat(items: list[Branch], now: float) -> str:
+    parts = []
+    for item in items:
+        entry = f"{item.name} ({now - item.started:.0f}s)"
+        last = item.tail()
+        if last:
+            entry += f" [{last}]"
+        parts.append(entry)
+    return "check: still running: " + ", ".join(parts)
+
+
+def resolve_timeout(cli_value: str | None, env_name: str, default: float, error_fn) -> float:
+    raw = cli_value if cli_value is not None else os.environ.get(env_name)
+    if raw is None or raw == "":
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        error_fn(f"--timeout / {env_name} must be a non-negative number of seconds, got {raw!r}")
+    if not math.isfinite(value) or value < 0:
+        error_fn(f"--timeout / {env_name} must be a non-negative finite number, got {raw!r}")
+    return value
+
+
+def run(branches: list[Branch], jobs: int, timeout: float = DEFAULT_BRANCH_TIMEOUT) -> int:
     pending = list(branches)
     running: list[Branch] = []
     codes: dict[str, int] = {}
     failed = False
+    beat = heartbeat_interval()
     last_beat = time.monotonic()
     try:
         while pending or running:
@@ -205,19 +298,27 @@ def run(branches: list[Branch], jobs: int) -> int:
                     running.remove(branch)
                     codes[branch.name] = code
                     failed = failed or code != 0
+            if not failed and timeout > 0:
+                now = time.monotonic()
+                for branch in list(running):
+                    if now - branch.started >= timeout:
+                        branch.stop(by_sibling=False)
+                        branch.timed_out = True
+                        running.remove(branch)
+                        codes[branch.name] = EX_TIMEOUT
+                        failed = True
             if failed:
                 for branch in running:
-                    branch.stop()
+                    branch.stop(by_sibling=True)
                 break
-            if time.monotonic() - last_beat >= HEARTBEAT:
-                last_beat = time.monotonic()
-                print("check: still running: " + ", ".join(
-                    f"{b.name} ({time.monotonic() - b.started:.0f}s)" for b in running),
-                    file=sys.stderr, flush=True)
+            now = time.monotonic()
+            if running and now - last_beat >= beat:
+                last_beat = now
+                print(format_heartbeat(running, now), file=sys.stderr, flush=True)
             time.sleep(0.2)
     except BaseException as error:
         for branch in running:
-            branch.stop()
+            branch.stop(by_sibling=False)
         if isinstance(error, KeyboardInterrupt):
             report_interrupted(branches, codes)
         raise
@@ -235,7 +336,11 @@ def run(branches: list[Branch], jobs: int) -> int:
             sys.stdout.flush()
         return 0
     first = next(b for b in branches if codes.get(b.name, 0) != 0 and not b.stopped)
-    print(banner(first, f"FAILED, exit {codes[first.name]}"))
+    if first.timed_out:
+        first_verdict = f"FAILED, exit {codes[first.name]}: TIMED OUT after {timeout:g}s, output so far is partial"
+    else:
+        first_verdict = f"FAILED, exit {codes[first.name]}"
+    print(banner(first, first_verdict))
     sys.stdout.write(first.text())
     for branch in branches:
         if branch is first:
@@ -243,7 +348,11 @@ def run(branches: list[Branch], jobs: int) -> int:
         if branch.stopped or branch.name not in codes:
             print(banner(branch, "stopped, a sibling branch failed" if branch.stopped else "not started"))
         elif codes[branch.name] != 0:
-            print(banner(branch, f"ALSO FAILED, exit {codes[branch.name]}; its output follows"))
+            if branch.timed_out:
+                verdict = f"ALSO FAILED, exit {codes[branch.name]}: TIMED OUT after {timeout:g}s; its output follows"
+            else:
+                verdict = f"ALSO FAILED, exit {codes[branch.name]}; its output follows"
+            print(banner(branch, verdict))
             sys.stdout.write(branch.text())
         else:
             print(banner(branch, "ok"))
@@ -256,19 +365,20 @@ def step_banner(step: Branch, verdict: str) -> str:
     return f"==== step: {step.name} — {verdict} ({step.elapsed:.1f}s{cpu}) ===="
 
 
-def print_step(step: Branch, verdict: str) -> None:
+def print_step(step: Branch, verdict: str, *, prefix: str = "") -> None:
     """One step's banner and whole output, as a single burst: the step ran against a private file, and
     only this thread prints, so two steps' lines can never interleave."""
-    text = step.text()
+    text = prefix + step.text()
     sys.stdout.write(step_banner(step, verdict) + "\n" + text + ("" if not text or text.endswith("\n") else "\n"))
     sys.stdout.flush()
 
 
-def run_steps(steps: list[Branch], jobs: int) -> int:
+def run_steps(steps: list[Branch], jobs: int, timeout: float = DEFAULT_STEP_TIMEOUT) -> int:
     """Run every step, at most `jobs` at once, printing each when it ends; none is skipped when one fails."""
     pending = list(steps)
     running: list[Branch] = []
     codes: dict[Branch, int] = {}
+    beat = heartbeat_interval()
     began = last_beat = time.monotonic()
     try:
         while pending or running:
@@ -282,15 +392,25 @@ def run_steps(steps: list[Branch], jobs: int) -> int:
                     running.remove(step)
                     codes[step] = code
                     print_step(step, "ok" if code == 0 else f"FAILED, exit {code}")
-            if time.monotonic() - last_beat >= HEARTBEAT:
-                last_beat = time.monotonic()
-                print("check: still running: " + ", ".join(
-                    f"{s.name} ({time.monotonic() - s.started:.0f}s)" for s in running),
-                    file=sys.stderr, flush=True)
+            if timeout > 0:
+                now = time.monotonic()
+                for step in list(running):
+                    if now - step.started >= timeout:
+                        step.stop(by_sibling=False)
+                        step.timed_out = True
+                        running.remove(step)
+                        codes[step] = EX_TIMEOUT
+                        note = (f"check-parallel: TIMED OUT after {timeout:g}s "
+                                f"(PLX_CHECK_STEP_TIMEOUT raises it, 0 disables)\n")
+                        print_step(step, f"FAILED, exit {EX_TIMEOUT}", prefix=note)
+            now = time.monotonic()
+            if running and now - last_beat >= beat:
+                last_beat = now
+                print(format_heartbeat(running, now), file=sys.stderr, flush=True)
             time.sleep(0.05)
     except BaseException as error:
         for step in running:
-            step.stop()
+            step.stop(by_sibling=False)
         if isinstance(error, KeyboardInterrupt):
             try:
                 for step in running:
@@ -322,6 +442,9 @@ def main() -> int:
     parser.add_argument("--jobs", default=None,
                         help="how many to run at once: a number, or `auto` (step mode's default). "
                              "Default 2 for branches")
+    parser.add_argument("--timeout", default=None,
+                        help="per-step or per-branch wall-clock limit in seconds "
+                             "(default PLX_CHECK_STEP_TIMEOUT / PLX_CHECK_BRANCH_TIMEOUT, else 2100 / 9300; 0 disables)")
     parser.add_argument("--steps", metavar="FILE", help="run the commands of this manifest (step mode)")
     parser.add_argument("branch", nargs="*", metavar="NAME=COMMAND")
     args = parser.parse_args()
@@ -339,14 +462,16 @@ def main() -> int:
     if jobs < 1:
         parser.error("--jobs must be at least 1")
     if args.steps:
+        timeout = resolve_timeout(args.timeout, "PLX_CHECK_STEP_TIMEOUT", DEFAULT_STEP_TIMEOUT, parser.error)
         commands = read_steps(args.steps)
         if not commands:
             sys.exit(f"check-parallel: {args.steps} lists no steps")
         if len(set(commands)) != len(commands):
             sys.exit(f"check-parallel: {args.steps} lists a step twice: "
                      f"{sorted({c for c in commands if commands.count(c) > 1})}")
-        return run_steps([Branch(command, command) for command in commands], jobs)
-    return run(parse(args.branch), jobs)
+        return run_steps([Branch(command, command) for command in commands], jobs, timeout)
+    timeout = resolve_timeout(args.timeout, "PLX_CHECK_BRANCH_TIMEOUT", DEFAULT_BRANCH_TIMEOUT, parser.error)
+    return run(parse(args.branch), jobs, timeout)
 
 
 def raise_interrupted(signum, _frame):
