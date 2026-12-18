@@ -775,8 +775,14 @@ impl SessionAdapter {
                     if readable && !plan.expected_disk.matches(&resources.disk) {
                         return permit.reply(CommitAdmission::StaleAuthority);
                     }
+                    let simulated_failure = plan.writes_durable && matches!(
+                        resources.next_completion_outcome,
+                        Some(plx_plex::plex::session::async_persistence::CompletionOutcome::Failed(_))
+                    );
                     if readable || fresh {
-                        resources.disk = patch.merge_into(&resources.disk);
+                        if !simulated_failure {
+                            resources.disk = patch.merge_into(&resources.disk);
+                        }
                         admitted = Some(CommitAdmission::Admitted {
                             revision: 0, purpose: plan.purpose,
                         });
@@ -1076,6 +1082,14 @@ impl SessionAdapter {
             Resources::Live { publisher } => Some(publisher.snapshot()),
             #[cfg(test)]
             Resources::Fixture(_) => None,
+        }
+    }
+
+    pub(crate) fn publishes_globally(&self) -> bool {
+        match &self.resources {
+            Resources::Live { publisher } => !publisher.is_scoped(),
+            #[cfg(test)]
+            Resources::Fixture(_) => false,
         }
     }
 

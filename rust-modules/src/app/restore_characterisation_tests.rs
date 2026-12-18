@@ -1205,3 +1205,158 @@ fn trailer_off_on_profile_a_is_not_seen_by_b() {
     assert!(!hero_may_autoplay(), "A finds its own off");
     assert!(session::load().prefs.trailer_autoplay, "and the TV's key is still what it was");
 }
+
+/// **Greptile P1 (#1025): a failed Discovery write leaves `session::peek()` unloaded when
+/// `ProfileReady` publishes the profile, then `TakeReady` settles the cache.**
+///
+/// `ProfileReady` emits `PublishProfile` before `TakeReady` writes credentials. When a failed
+/// Discovery save called `drop_cache_locked()`, `SeatWatch::arrive` at `ProfileReady` sees an
+/// empty `session::peek()` and falls back to defaults. Once `TakeReady` saves and settles the
+/// cache (merging the profile's own settings, trailer autoplay, and HUD from disk), `SessionFx::Ready`
+/// / `follow_auth_landing` must re-restore those profile settings instead of leaving them at defaults.
+#[test]
+fn failed_discovery_save_restores_profile_settings_when_take_ready_settles_cache() {
+    use plx_plex::plex::session::prefs::put_own_hud;
+    use plx_session::auth::LoginProgress;
+    use std::os::unix::fs::PermissionsExt;
+
+    let _serial = plx_base::testlock::serial();
+    let _cell = TrailerCell;
+
+    let mut prior = with_own_trailer(
+        with_own_values(record("profile-a", &["profile-b"]), "profile-b", OTHER),
+        "profile-b",
+        false,
+        true,
+    );
+    prior.home_users[0].id = 1;
+    prior.home_users[0].admin = true;
+    prior.home_users[1].id = 2;
+    let stamp = stamp_of(&prior.account_token);
+    assert!(put_own_hud(&mut prior.prefs.profile_prefs, "profile-b", &stamp, "com.example.hud"));
+
+    let fixture = Fixture::new("a0c-failed-discovery-p1", &prior);
+    let auth_file = fixture._session.path();
+    let session_dir = auth_file.parent().unwrap().to_path_buf();
+    struct DirModeGuard {
+        dir: std::path::PathBuf,
+        file: std::path::PathBuf,
+    }
+    impl Drop for DirModeGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::set_permissions(&self.file, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+    let _dir_guard = DirModeGuard { dir: session_dir.clone(), file: auth_file.clone() };
+    let mt = unsafe { plx_base::task::MainThread::assume() };
+    struct PublishReset<'a>(&'a plx_base::task::MainThread);
+    impl Drop for PublishReset<'_> {
+        fn drop(&mut self) {
+            plx_plex::plex::reset_servers_for_test();
+            session::ProfilePublisher::new(self.0).publish(None, 0, String::new());
+        }
+    }
+    let _pub_reset = PublishReset(&mt);
+
+    let (runtime, retained) = crate::app::bridge::BridgeRetained::for_session_test(
+        SessionInit::captured(prior.clone()),
+    );
+    let mut harness = crate::app::runtime_owners::Harness::from_parts(runtime, retained);
+    let mut rig = harness.bridge();
+    *rig.session_adapter = crate::app::adapters::session::SessionAdapter::live_resources_for_test(&mt, false);
+    let classic = plx_appkit::player_hud::loaded::load_classic(
+        "0.10.0", plx_os::i18n::english(), &plx_ui::fixture::FixtureMeasure,
+    );
+    *rig.huds = crate::app::adapters::huds::HudDriver::started_in(session_dir.join("huds"), classic, "0.10.0");
+    let mut d = Dispatcher::<AppHost>::new();
+
+    let login_req = rig.session.snapshot_init().next_req.checked_add(1).unwrap();
+    let login_epoch = rig.auth_read().0.flow_epoch + 1;
+    let login_users = vec![
+        plx_session::auth::UserTile { id: 1, uuid: "profile-a".into(), title: "A".into(), admin: true, ..Default::default() },
+        plx_session::auth::UserTile { id: 2, uuid: "profile-b".into(), title: "B".into(), ..Default::default() },
+    ];
+    rig.session_adapter.inject_fixture_work(login_req, move |output, _| {
+        output.progress(LoginProgress::CodeReady {
+            epoch: login_epoch, code: "WXYZ".into(), qr_png: vec![1, 2, 3],
+        }.into()).unwrap();
+        output.progress(LoginProgress::Authorized {
+            epoch: login_epoch, token: "fresh-account".into(),
+        }.into()).unwrap();
+        output.complete(LoginProgress::SignedIn {
+            epoch: login_epoch,
+            server: server("fresh-server-token"),
+            sources: vec![source("fresh-server-token")],
+            users: login_users,
+        }.into()).unwrap();
+    });
+
+    execute_session_command(&mut d, SessionCmd::StartLogin);
+    d.frame_with(&mut rig, tick(1), Vec::new(), Vec::new(), &mut NoTap, false);
+    let mut records = rig.session_adapter.take_results();
+    let code = records.remove(0);
+    drain(&mut rig, &mut d, vec![code], 2);
+
+    // Lock storage (read-only dir + unreadable file) while Discovery & ProfileReady land so `session::peek()` stays empty.
+    std::fs::set_permissions(&auth_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::set_permissions(&session_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    drain(&mut rig, &mut d, records, 10);
+    plx_base::storage_worker::drain_for_test();
+
+    assert_eq!(rig.auth_read().0.phase, Phase::Profiles);
+    assert!(rig.auth_read().0.persistence_warning.is_some(), "Discovery save failure raised warning");
+    assert!(
+        session::peek_settled().is_none_or(|s| s.client_id.is_empty())
+            && session::peek().client_id.is_empty(),
+        "failed Discovery left cache without a settled non-empty session"
+    );
+
+    // Pick profile-b: ProfileReady emits PublishProfile while `session::peek()` is empty.
+    let sw_req = rig.session.snapshot_init().next_req.checked_add(1).unwrap();
+    let sw_epoch = rig.auth_read().0.flow_epoch + 1;
+    rig.session_adapter.inject_fixture_work(sw_req, move |output, input| {
+        let SessionWork::ProfileSwitch { session, tile, pin, recently_unreachable, .. } = input
+            else { panic!("wrong worker") };
+        let expected = plx_session::auth::SessionIdentity::of(&session);
+        plx_session::auth::profile_switch_worker_with_io(
+            sw_epoch, expected, session, tile, pin, recently_unreachable, &output, &mut OfflineIo,
+        );
+    });
+    execute_session_command(&mut d, SessionCmd::SelectProfile { index: 1, pin: None });
+    d.frame_with(&mut rig, tick(20), Vec::new(), Vec::new(), &mut NoTap, false);
+    let sw_records = rig.session_adapter.take_results();
+    drain(&mut rig, &mut d, sw_records, 21);
+    assert_eq!(rig.auth_read().0.phase, Phase::Ready);
+    let expected_seat = plx_plex::plex::session::Seat::Seated {
+        user: "profile-b".into(),
+        stamp: plx_plex::plex::session::account_stamp(&prior),
+    };
+    assert_eq!(rig.retained.seat_watch.restored, expected_seat);
+    assert_eq!(cells(), DEFAULTS, "before TakeReady settles the cache, defaults were loaded from empty peek");
+    assert_eq!(rig.huds.store().selected(), "builtin:classic", "before TakeReady settles the cache, HUD fell back to builtin:classic");
+
+    // Acknowledge Discovery warning and restore storage permissions right before TakeReady: TakeReady restores disk cache + prefs.
+    let warning_key = rig.auth_read().0.persistence_warning.unwrap().key;
+    execute_session_command(&mut d, SessionCmd::AcknowledgePersistenceWarning { key: warning_key });
+    drain(&mut rig, &mut d, Vec::new(), 30);
+    std::fs::set_permissions(&session_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&auth_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    execute_session_command(&mut d, SessionCmd::TakeReady);
+    drain(&mut rig, &mut d, Vec::new(), 40);
+    follow_auth_landing(&mut d, &mut rig);
+
+    assert!(
+        session::peek_settled().is_some_and(|s| !s.client_id.is_empty()),
+        "TakeReady settled the cache"
+    );
+    assert_eq!(cells(), OTHER, "profile-b's non-default settings must be restored once TakeReady settles the cache");
+    assert!(!hero_may_autoplay(), "profile-b's trailer autoplay preference must be restored");
+    assert_eq!(rig.huds.store().selected(), "com.example.hud", "profile-b's HUD selection must be restored");
+
+    // Once settled, a subsequent live pick is never clobbered by a same-seat republication.
+    plx_media::route::select_subtitle_size(SubtitleSize::ExtraLarge, None);
+    plx_base::storage_worker::drain_for_test();
+    assert!(!rig.retained.seat_watch.arrive(expected_seat), "settled same-seat republication is a no-op");
+    assert_eq!(plx_media::route::subtitle_size(), SubtitleSize::ExtraLarge);
+}

@@ -132,6 +132,7 @@ mod tests {
 
     #[test]
     fn a_worker_observation_is_inert_until_the_main_thread_applies_it() {
+        let _serial = plx_base::testlock::serial();
         // Refused must not use valid cached credentials, even for the correct cached PIN.
         // The real policy deliberately separates a PIN flash (empty banner) and connection banner.
         for pin in [None, Some("4821".to_string())] {
@@ -417,5 +418,183 @@ mod tests {
         assert!(rig.take_session_ready().is_some());
         assert!(rig.take_session_ready().is_none());
         assert_eq!(rig.session_adapter.fixture_resources().disk.user.uuid, "synthetic-kid");
+    }
+
+    #[test]
+    fn profile_switch_ready_publishes_before_take_ready_and_moves_store_session_immediately() {
+        let _serial = plx_base::testlock::serial();
+        for online in [false, true] {
+            plx_plex::plex::reset_servers_for_test();
+            let sid = plx_plex::plex::register_for_test(
+                "synthetic-server", "127.0.0.1", 32400, "synthetic-admin-token", "synthetic-client",
+            );
+            let mut stored = cached_fixture();
+            stored.home_users = vec![
+                plx_plex::plex::session::HomeUserRef { uuid: "synthetic-kid".into(), title: "Kid".into(), ..Default::default() },
+                plx_plex::plex::session::HomeUserRef { uuid: "synthetic-admin".into(), title: "Admin".into(), ..Default::default() },
+            ];
+            let mut init = plx_session::auth::SessionInit::captured(stored);
+            init.epoch = u64::from(u32::MAX) + 20;
+            let (runtime, retained) = crate::app::bridge::BridgeRetained::for_session_test(init);
+            let mut harness = crate::app::runtime_owners::Harness::from_parts(runtime, retained);
+            let mut rig = harness.bridge();
+            let mut d = Dispatcher::<AppHost>::new();
+            // Seat synthetic-admin initially via StartSwitch(Boot) so ViewState holds an admin write.
+            command(&mut rig, &mut d, SessionCmd::StartSwitch(plx_session::auth::Picker::Boot));
+            assert_eq!(rig.auth_read().0.phase, Phase::Profiles);
+            assert_eq!(rig.session.snapshot_init().profile_scope.0, 1);
+            assert_eq!(rig.session_adapter.fixture_resources().profile.as_ref().unwrap().scope.0, 1);
+            rig.stores.viewstate.borrow_mut().hold_inflight_for_test(sid, "held");
+            assert!(rig.viewstate_run(plx_data::stores::viewstate::ViewStateCmd::Request {
+                sid, rk: "10".into(), write: plx_data::viewstate::Write::Watched,
+                scope: plx_data::viewstate::Scope::Leaf, guid: String::new(),
+            }).changed);
+            assert_eq!(rig.stores.view_ledger.since(0).len(), 1);
+
+            let initial_disk = resources(&mut rig)["disk"].clone();
+            let sw_req = rig.session.snapshot_init().next_req.checked_add(1).unwrap();
+            let sw_epoch = rig.auth_read().0.flow_epoch + 1;
+            rig.session_adapter.inject_fixture_work(sw_req, move |output, input| {
+                std::thread::spawn(move || {
+                    let SessionWork::ProfileSwitch { session, tile, pin, recently_unreachable, .. } = input
+                        else { panic!("wrong worker family") };
+                    let expected = plx_session::auth::SessionIdentity::of(&session);
+                    if online {
+                        plx_session::auth::profile_switch_worker_with_io(sw_epoch, expected, session, tile, pin,
+                            recently_unreachable, &output, &mut OnlineIo { probes: 0 });
+                    } else {
+                        plx_session::auth::profile_switch_worker_with_io(sw_epoch, expected, session, tile, pin,
+                            recently_unreachable, &output, &mut OfflineIo);
+                    }
+                }).join().expect("profile worker panicked");
+            });
+            command(&mut rig, &mut d, SessionCmd::SelectProfile { index: 0, pin: None });
+            let records = rig.session_adapter.take_results();
+            let ready_only = if online { vec![records[0].clone()] } else { records };
+            frame(&mut rig, &mut d, ready_only);
+
+            // ProfileReady (`RosterCommit::Switch`) must publish profile and advance scope BEFORE TakeReady,
+            // while keeping disk credentials unsaved and take_session_ready() None until TakeReady.
+            assert_eq!(rig.auth_read().0.phase, Phase::Ready);
+            assert_eq!(rig.session.snapshot_init().profile_scope.0, 2,
+                "ProfileReady must advance profile_scope before TakeReady (online={online})");
+            assert_eq!(rig.session.snapshot_init().active_profile.as_ref().map(|u| u.uuid.as_str()), Some("synthetic-kid"));
+            let pub_before_take = rig.session_adapter.fixture_resources().profile.clone().expect("profile published at ProfileReady");
+            assert_eq!(pub_before_take.scope.0, 2);
+            assert_eq!(pub_before_take.profile.as_ref().map(|u| u.uuid.as_str()), Some("synthetic-kid"));
+            assert_eq!(resources(&mut rig)["disk"], initial_disk, "Ready must not save credentials before TakeReady");
+            assert!(rig.take_session_ready().is_none(), "take_session_ready() stays None until TakeReady");
+
+            // Bridge::viewstate_pump must observe the moved profile_generation immediately on the Switch frame
+            // (dropping and retiring the queued admin write before TakeReady ever runs).
+            let land_held = rig.stores.viewstate.borrow().late_completion_for_test();
+            land_held();
+            let _ = rig.viewstate_pump();
+            assert!(rig.stores.viewstate.borrow_mut().take_jobs().is_empty(),
+                "queued write from old profile must not kick on ProfileReady frame (online={online})");
+            assert!(!rig.stores.viewstate.borrow().is_busy_for_test());
+            assert!(rig.stores.view_ledger.since(0).is_empty(),
+                "dropped write ledger entry must retire on ProfileReady frame (online={online})");
+
+            command(&mut rig, &mut d, SessionCmd::TakeReady);
+            assert_eq!(rig.session.snapshot_init().profile_scope.0, 2, "TakeReady must not double-bump profile_scope");
+            assert_eq!(rig.session_adapter.fixture_resources().profile.as_ref().unwrap().scope.0, 2,
+                "TakeReady must not re-publish profile for already-seated switch");
+            assert_eq!(rig.session_adapter.fixture_resources().disk.user.uuid, "synthetic-kid");
+            assert!(rig.take_session_ready().is_some());
+            assert!(rig.take_session_ready().is_none());
+            plx_plex::plex::reset_servers_for_test();
+        }
+    }
+
+    #[test]
+    fn profile_switch_ready_publishes_while_persistence_warning_blocks_take_ready() {
+        use plx_plex::plex::session::async_persistence::{CompletionOutcome, Failure, PersistOutcome};
+        use plx_session::auth::{AuthProgress, LoginProgress};
+        let _serial = plx_base::testlock::serial();
+        let init = plx_session::auth::SessionInit::captured(plx_plex::plex::session::Session {
+            client_id: "synthetic-client".into(),
+            ..Default::default()
+        });
+        let (runtime, retained) = crate::app::bridge::BridgeRetained::for_session_test(init);
+        let mut harness = crate::app::runtime_owners::Harness::from_parts(runtime, retained);
+        let mut rig = harness.bridge();
+        let mut d = Dispatcher::<AppHost>::new();
+
+        let login_req = rig.session.snapshot_init().next_req.checked_add(1).unwrap();
+        let login_epoch = rig.auth_read().0.flow_epoch + 1;
+        let primary = plx_plex::plex::session::SourceRef {
+            machine_id: "synthetic-server".into(), address: "127.0.0.1".into(), port: 32400,
+            origin_url: "http://127.0.0.1:32400".into(), token: "tok-owner".into(),
+            owned: true, ..Default::default()
+        };
+        let server = plx_plex::plex::session::ServerRef {
+            machine_id: primary.machine_id.clone(), address: primary.address.clone(),
+            port: primary.port, origin_url: primary.origin_url.clone(), token: primary.token.clone(),
+            ..Default::default()
+        };
+        rig.session_adapter.inject_fixture_work(login_req, move |output, _| {
+            output.progress(LoginProgress::CodeReady {
+                epoch: login_epoch, code: "ABCD".into(), qr_png: vec![1, 2, 3],
+            }.into()).unwrap();
+            output.progress(LoginProgress::Authorized {
+                epoch: login_epoch, token: "synthetic-account".into(),
+            }.into()).unwrap();
+            output.complete(LoginProgress::SignedIn {
+                epoch: login_epoch, server, sources: vec![primary],
+                users: vec![
+                    plx_session::auth::UserTile { uuid: "u-a".into(), title: "A".into(), ..Default::default() },
+                    plx_session::auth::UserTile { uuid: "u-b".into(), title: "B".into(), ..Default::default() },
+                ],
+            }.into()).unwrap();
+        });
+        command(&mut rig, &mut d, SessionCmd::StartLogin);
+        let mut records = rig.session_adapter.take_results();
+        let code = records.remove(0);
+        frame(&mut rig, &mut d, vec![code]);
+        rig.session_adapter.fixture_resources().next_completion_outcome =
+            Some(CompletionOutcome::Failed(Failure::Persistence(PersistOutcome::WriteFailed)));
+        frame(&mut rig, &mut d, records);
+        assert_eq!(rig.auth_read().0.phase, Phase::Profiles);
+        assert!(rig.auth_read().0.persistence_warning.is_some());
+
+        let sw_epoch = rig.auth_read().0.flow_epoch + 1;
+        let sw_req = rig.session.snapshot_init().next_req.checked_add(1).unwrap();
+        rig.session_adapter.inject_fixture_work(sw_req, move |output, input| {
+            let SessionWork::ProfileSwitch { session, .. } = input else { panic!("wrong work") };
+            let payload = serde_json::from_value(serde_json::json!({
+                "epoch": sw_epoch,
+                "expected": plx_session::auth::SessionIdentity::of(&session),
+                "outcome": { "Ready": {
+                    "delta": {
+                        "server": { "machine_id": "synthetic-server", "address": "127.0.0.1", "port": 32400, "origin": "http://127.0.0.1:32400", "token": "tok-b" },
+                        "sources": [{ "machine_id": "synthetic-server", "address": "127.0.0.1", "port": 32400, "origin": "http://127.0.0.1:32400", "token": "tok-b", "owned": true }],
+                        "user": { "uuid": "u-b", "title": "B", "token": "tok-b" },
+                        "cache": null
+                    },
+                    "probes": []
+                } }
+            })).unwrap();
+            output.complete(AuthProgress::ProfileSwitch(payload)).unwrap();
+        });
+        command(&mut rig, &mut d, SessionCmd::SelectProfile { index: 1, pin: None });
+        let records = rig.session_adapter.take_results();
+        frame(&mut rig, &mut d, records);
+        assert!(rig.auth_read().0.persistence_warning.is_some());
+        assert_eq!(rig.auth_read().0.phase, Phase::Ready);
+        assert_eq!(rig.session.snapshot_init().profile_scope.0, 1,
+            "ProfileReady must advance profile_scope even while persistence_warning blocks TakeReady");
+        assert_eq!(rig.session_adapter.fixture_resources().profile.as_ref().unwrap().scope.0, 1);
+        assert_eq!(rig.session_adapter.fixture_resources().profile.as_ref().unwrap().profile.as_ref().unwrap().uuid, "u-b");
+        command(&mut rig, &mut d, SessionCmd::TakeReady);
+        assert!(rig.take_session_ready().is_none(), "TakeReady is blocked while persistence_warning is showing");
+
+        let warning_key = rig.auth_read().0.persistence_warning.unwrap().key;
+        command(&mut rig, &mut d, SessionCmd::AcknowledgePersistenceWarning { key: warning_key });
+        command(&mut rig, &mut d, SessionCmd::TakeReady);
+        assert_eq!(rig.session.snapshot_init().profile_scope.0, 1, "TakeReady must not double-bump profile_scope");
+        assert_eq!(rig.session_adapter.fixture_resources().profile.as_ref().unwrap().scope.0, 1);
+        assert!(rig.take_session_ready().is_some());
+        assert!(rig.take_session_ready().is_none());
     }
 }

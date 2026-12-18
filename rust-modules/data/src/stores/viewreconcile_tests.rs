@@ -21,6 +21,8 @@ struct Truth {
     scrobbles: AtomicUsize,
     /// Every request that reached the server, whatever it asked.
     requests: AtomicUsize,
+    /// Every `/:/scrobble` path+query that reached the server.
+    scrobble_paths: Mutex<Vec<String>>,
     /// The `viewOffset` a read answers with (0: none), whatever the watched state.
     view_offset: AtomicI64,
 }
@@ -44,6 +46,9 @@ fn serve_connection(mut conn: std::net::TcpStream, truth: Arc<Truth>) {
     truth.requests.fetch_add(1, Ordering::SeqCst);
     if path.starts_with("/:/scrobble") || path.starts_with("/:/unscrobble") {
         truth.scrobbles.fetch_add(1, Ordering::SeqCst);
+        if path.starts_with("/:/scrobble") {
+            truth.scrobble_paths.lock().unwrap().push(path.clone());
+        }
         if path.starts_with("/:/scrobble") && truth.refuse_scrobble.load(Ordering::SeqCst) {
             return reply(&mut conn, "500 Internal Server Error", "{}");
         }
@@ -562,33 +567,65 @@ fn a_fanout_target_whose_key_moved_after_the_step_gets_no_request() {
     drop(stores);
 }
 
-/// **A token swap under a profile that still reads as the old one is dropped too.** A profile
-/// switch swaps the registry's tokens in the frame the session adopts them, but the new profile's
-/// identity (`Bridge::profile_scope`) is published by a LATER commit, so for a few frames a real
-/// switch looks to the step like a same-profile refresh: the key moved, the profile did not. The
-/// step cannot tell the two apart, so a key that moved since the press drops the write and retires
-/// its ledger entry, and nothing is sent under the next profile's token.
+/// **Same-profile token refresh (`set_token` in place) vs real profile switch.**
+///
+/// (a) A live-to-live `set_token` preserves `grant_epoch` and stays under the same profile, so a
+/// queued press behind an in-flight write survives, re-keys, and sends **exactly 1** scrobble under
+/// the refreshed token.
+/// (b) A real switch commit revokes grants (`revoke_for_profile_switch`) and/or moves the profile
+/// identity (`profile` moves before `TakeReady`), so a queued press is dropped, sends **0**
+/// scrobbles, and retires its ledger entry.
 #[test]
-fn a_write_whose_client_was_re_tokened_while_the_profile_still_reads_the_old_one_is_dropped_and_retired() {
+fn a_write_whose_client_was_re_tokened_for_same_profile_rekeys_and_switch_commit_drops() {
     let _g = plx_base::testlock::serial();
-    let pms = serve();
-    let (mut stores, sid) = library_holding_item(&pms);
-    stores.viewstate.borrow_mut().hold_inflight_for_test(sid, "held");
-    press_as(&mut stores, sid, Write::Watched, 5);
-    assert_eq!(stores.view_ledger.since(0).len(), 1, "the press is in the ledger until its fate is known");
-    // the swap has landed, the new profile's identity has not: same slot, new token, same profile
-    plx_plex::plex::client_for(sid).unwrap().set_token("the-next-profiles-token");
-    let land_held = stores.viewstate.borrow().late_completion_for_test();
-    land_held();
-    let directory = DirectorySnapshot::default();
-    for _ in 0..200 {
-        let _ = stores.viewstate_pump(directory.view(), &crate::pms::registry_keys_for_test(), 5);
-        super::rig::frame(&mut stores, &directory);
-        if settled(&stores) { break; }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    // (a) Queued press behind in-flight write + same-profile `set_token` sends 1 scrobble under new key.
+    {
+        let pms = serve();
+        let (mut stores, sid) = library_holding_item(&pms);
+        stores.viewstate.borrow_mut().hold_inflight_for_test(sid, "held");
+        press_as(&mut stores, sid, Write::Watched, 5);
+        assert_eq!(stores.view_ledger.since(0).len(), 1, "the press is in the ledger until its fate is known");
+        plx_plex::plex::client_for(sid).unwrap().set_token("refreshed-tok");
+        let land_held = stores.viewstate.borrow().late_completion_for_test();
+        land_held();
+        let directory = DirectorySnapshot::default();
+        for _ in 0..200 {
+            let _ = stores.viewstate_pump(directory.view(), &crate::pms::registry_keys_for_test(), 5);
+            super::rig::frame(&mut stores, &directory);
+            if settled(&stores) && pms.truth.reads.load(Ordering::SeqCst) >= 1 { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(settled(&stores), "the queue emptied");
+        assert_eq!(pms.truth.scrobbles.load(Ordering::SeqCst), 1, "same-profile token refresh re-keys and sends 1 scrobble");
+        let paths = pms.truth.scrobble_paths.lock().unwrap().clone();
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].contains("X-Plex-Token=refreshed-tok"), "scrobble used refreshed token: {paths:?}");
+        assert_eq!(stores.view_ledger.since(0).len(), 1, "taken write remains in the ledger");
+        drop(stores);
     }
-    assert!(settled(&stores), "the queue emptied");
-    assert_eq!(pms.truth.scrobbles.load(Ordering::SeqCst), 0, "nothing was sent under the moved token");
-    assert!(stores.view_ledger.since(0).is_empty(), "the dropped press was retired");
-    drop(stores);
+
+    // (b) Real switch commit: both grant revocation alone (even if profile still read 5) and
+    // profile identity moving (5 -> 6 at Switch commit before TakeReady) send 0 scrobbles and retire.
+    for next_profile in [5, 6] {
+        let pms = serve();
+        let (mut stores, sid) = library_holding_item(&pms);
+        stores.viewstate.borrow_mut().hold_inflight_for_test(sid, "held");
+        press_as(&mut stores, sid, Write::Watched, 5);
+        assert_eq!(stores.view_ledger.since(0).len(), 1, "the press is in the ledger until its fate is known");
+        plx_plex::plex::revoke_for_profile_switch();
+        plx_plex::plex::client_for(sid).unwrap().set_token("the-next-profiles-token");
+        let land_held = stores.viewstate.borrow().late_completion_for_test();
+        land_held();
+        let directory = DirectorySnapshot::default();
+        for _ in 0..200 {
+            let _ = stores.viewstate_pump(directory.view(), &crate::pms::registry_keys_for_test(), next_profile);
+            super::rig::frame(&mut stores, &directory);
+            if settled(&stores) { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(settled(&stores), "the queue emptied (next_profile={next_profile})");
+        assert_eq!(pms.truth.scrobbles.load(Ordering::SeqCst), 0, "switch commit must send 0 scrobbles (next_profile={next_profile})");
+        assert!(stores.view_ledger.since(0).is_empty(), "the dropped press was retired (next_profile={next_profile})");
+        drop(stores);
+    }
 }

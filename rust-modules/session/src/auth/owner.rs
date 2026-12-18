@@ -321,7 +321,12 @@ impl PersistenceWarning {
 /// confirmed NOT durable and awaiting the user's acknowledgement. Nothing is emitted for it until
 /// `release_held_handoff` runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HeldHandoff { pub epoch: u64, pub req: u32 }
+pub struct HeldHandoff {
+    pub epoch: u64,
+    pub req: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_profile_publish: bool,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CommitPlan {
@@ -867,6 +872,11 @@ pub struct SessionInit {
     /// only: a relaunch asks plex.tv again.
     #[serde(default)]
     pub switch_refused_for: Option<Identity>,
+    /// True when the active `Ready` handoff already published its profile at `ProfileReady`
+    /// (`RosterCommit::Switch`), so `TakeReady` announces `Ready` and writes credentials without
+    /// double-bumping `profile_scope` or re-emitting `PublishProfile`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ready_profile_published: bool,
 }
 
 impl SessionInit {
@@ -885,7 +895,7 @@ impl SessionInit {
             active_profile: None, profile_scope: ProfileScope(0),
             delete_leftovers: 0, incident: None, incidents_seen: Vec::new(), next_incident: 0,
             link_trouble: false, discovery_retry: None, plaintext: None, signin_account: None,
-            switch_refused_for: None }
+            switch_refused_for: None, ready_profile_published: false }
     }
 
     pub fn captured_boot(saved: PersistedSession, primary: Option<plx_plex::plex::session::ServerRef>,
@@ -1046,6 +1056,7 @@ struct LegacyV5Projection<'a> {
     switch_refused_for: &'a Option<Identity>,
     plaintext: &'a Option<super::PlaintextVerdict>,
     discovery_retry: Option<super::DiscoveryRetryProgress>,
+    ready_profile_published: bool,
 }
 
 impl<'a> LegacyV5Projection<'a> {
@@ -1090,6 +1101,7 @@ impl<'a> LegacyV5Projection<'a> {
             switch_refused_for: &init.switch_refused_for,
             plaintext: &init.plaintext,
             discovery_retry: init.discovery_retry,
+            ready_profile_published: init.ready_profile_published,
         }
     }
 
@@ -1158,7 +1170,10 @@ impl<'a> LegacyV5Projection<'a> {
             w.option(warning.helper, |w, helper| { w.str(&serde_json::to_string(&helper).unwrap()); });
             for errno in warning.candidate_errnos { w.option(errno, |w, n| { w.u32(n as u32); }); }
         });
-        w.option(self.held_handoff.as_ref(), |w, held| { w.u64(held.epoch).u32(held.req); });
+        w.option(self.held_handoff.as_ref(), |w, held| {
+            w.u64(held.epoch).u32(held.req);
+            if held.skip_profile_publish { w.u8(1); }
+        });
         w.bool(self.persistence_warning_answered);
         w.option(self.pending_commit.as_ref(), |w, commit| {
             w.u32(commit.req).u64(commit.epoch).u64(commit.arrival).bool(commit.terminal)
@@ -1210,6 +1225,9 @@ impl<'a> LegacyV5Projection<'a> {
                 super::DiscoveryRetryRun::Resources => 0,
                 super::DiscoveryRetryRun::HomeUsers => 1,
             }).u32(retry.misses).u32(retry.elapsed_ms);
+        }
+        if self.ready_profile_published {
+            w.u8(1);
         }
     }
 }
@@ -2500,6 +2518,7 @@ let (req, arrival, terminal, plan, delta,): (u32, u64, bool, CommitPlan, CommitD
         // Consumed exactly once: a discovery/rediscovery retry only PEEKS this flag
         // (`apply_resource_observation`), so it cannot spend the authority the final write needs.
         let fresh = self.state.fresh_authority();
+        let publish_profile = self.state.ready_needs_profile_publication();
         { let event = AttemptEvent::BeginReadyCommit { req }; let exit = ExitFx::attempt(self.view(), &event); let entry = EntryFx::attempt(self.view(), &event); if let Some(notice) = signin_notice(&event) { self.common.signin_notice = notice; } exit.emit(&mut |effect| fx.push(effect)); let attempt = std::mem::replace(&mut self.state, attempt::Attempt::placeholder()); self.state = next_attempt(attempt, event); entry.emit(&mut |effect| fx.push(effect)); true };
         let authority = if fresh {
             plx_plex::plex::session::SaveAuthority::FreshReauthentication
@@ -2512,7 +2531,7 @@ let (req, arrival, terminal, plan, delta,): (u32, u64, bool, CommitPlan, CommitD
         'begin_commit: {
 let (req, arrival, terminal, plan, delta,): (u32, u64, bool, CommitPlan, CommitDelta,) = (req, 0, true, plan, CommitDelta {
             destination: CommitDestination::ReadyCommitted,
-            credentials: Some(patch), activate_profile: true, ready: Some(false),
+            credentials: Some(patch), activate_profile: publish_profile, ready: Some(false),
             ..Default::default()
         },);
 
@@ -2541,23 +2560,20 @@ let (key,): (PersistenceWarningKey,) = (*key,);
         // entry a second time for it (AUTH-03's field bug). A later failure — Discovery then
         // Final, or a retry — releases the handoff itself instead of asking again.
         self.common.persistence_warning_answered = true;
-        if self.common.held_handoff.is_some() {
+        if let Some(held) = self.common.held_handoff.take() {
             {
+        if !held.skip_profile_publish {
+            let (profile,): (Option<UserRef>,) = (Some(self.common.persisted.user.clone()),);
 
-        self.common.held_handoff = None;
-        {
-let (profile,): (Option<UserRef>,) = (Some(self.common.persisted.user.clone()),);
-
-        // This is the sole scope allocator. Resource publication will store this explicit value
-        // rather than independently incrementing another generation.
-        self.common.profile_scope.0 = self.common.profile_scope.0.wrapping_add(1);
-        self.common.active_profile = profile;
-        fx.push(SessionFx::PublishProfile(ProfilePublication {
-            epoch: self.common.epoch, profile: self.common.active_profile.clone(), scope: self.common.profile_scope,
-            stamp: plx_plex::plex::session::account_stamp(&self.common.persisted),
-        }));
-
-};
+            // This is the sole scope allocator. Resource publication will store this explicit value
+            // rather than independently incrementing another generation.
+            self.common.profile_scope.0 = self.common.profile_scope.0.wrapping_add(1);
+            self.common.active_profile = profile;
+            fx.push(SessionFx::PublishProfile(ProfilePublication {
+                epoch: self.common.epoch, profile: self.common.active_profile.clone(), scope: self.common.profile_scope,
+                stamp: plx_plex::plex::session::account_stamp(&self.common.persisted),
+            }));
+        }
         if self.state.phase() == Phase::Ready {
             EntryFx::Ready { announcement: Some(ReadyEntry { epoch: self.common.epoch, scope: self.common.profile_scope,
                 server: self.common.persisted.server.clone(), token: self.common.persisted.pms_token().into(),
@@ -3397,13 +3413,25 @@ let (retained,): (u32,) = (reply.req,);
         if !receipts.is_empty() { fx.push(SessionFx::Acknowledge(receipts)); }
 
 };
+            // `RosterCommit::Switch` already swapped the registry's tokens in this commit, so
+            // publish the new profile and advance `profile_scope` right here (even while an
+            // unacknowledged Discovery warning blocks `TakeReady`) rather than waiting for `TakeReady`.
+            self.common.profile_scope.0 = self.common.profile_scope.0.wrapping_add(1);
+            self.common.active_profile = Some(self.common.persisted.user.clone());
+            fx.push(SessionFx::PublishProfile(ProfilePublication {
+                epoch: self.common.epoch, profile: self.common.active_profile.clone(), scope: self.common.profile_scope,
+                stamp: plx_plex::plex::session::account_stamp(&self.common.persisted),
+            }));
         }
-        if delta.activate_profile {
+        let announce_ready = matches!(delta.destination, CommitDestination::ReadyCommitted | CommitDestination::StoredReady);
+        if delta.activate_profile || announce_ready {
             if commit.fresh && admit_revision.is_some() && !self.common.persistence_warning_answered {
                 // The fresh write is admitted but not yet confirmed durable: hold the handoff
                 // rather than announce Ready/publish the profile until a completion (or an
                 // acknowledged warning) releases it — the AUTH-03 gate.
-                self.common.held_handoff = Some(HeldHandoff { epoch: commit.epoch, req: commit.req });
+                self.common.held_handoff = Some(HeldHandoff {
+                    epoch: commit.epoch, req: commit.req, skip_profile_publish: !delta.activate_profile,
+                });
             } else if self.common.persistence_warning.is_none() {
                 // `persistence_warning_answered` true means this authorization already spent its
                 // one Continue: nothing is left to wait for, so a fresh write lands here exactly
@@ -3417,7 +3445,7 @@ let (retained,): (u32,) = (reply.req,);
                 {
 
         self.common.held_handoff = None;
-        {
+        if delta.activate_profile {
 let (profile,): (Option<UserRef>,) = (Some(self.common.persisted.user.clone()),);
 
         // This is the sole scope allocator. Resource publication will store this explicit value
@@ -3522,11 +3550,12 @@ let (completion,): (plx_plex::plex::session::async_persistence::PersistenceCompl
             }
             // Release only the handoff THIS completion is for — a routine completion arriving
             // while an unrelated fresh handoff is held must not free it.
-            let released = self.common.held_handoff == Some(HeldHandoff { epoch: completion.epoch, req: completion.req });
-            if released { {
+            let released = self.common.held_handoff
+                .filter(|held| held.epoch == completion.epoch && held.req == completion.req);
+            if let Some(held) = released { {
 
         self.common.held_handoff = None;
-        {
+        if !held.skip_profile_publish {
 let (profile,): (Option<UserRef>,) = (Some(self.common.persisted.user.clone()),);
 
         // This is the sole scope allocator. Resource publication will store this explicit value
@@ -3549,18 +3578,19 @@ let (profile,): (Option<UserRef>,) = (Some(self.common.persisted.user.clone()),)
         }
 
 }; }
-            if superseded || released { { publish = true; }; }
+            if superseded || released.is_some() { { publish = true; }; }
         } else if admitted.fresh {
             if self.common.persistence_warning_answered {
                 // This authorization already had its one unsaved-login question answered
                 // (AUTH-03's field bug: a device unwritable on BOTH Discovery and Final used to
                 // ask it twice). Storage failing again must not ask it a second time — release
                 // whatever handoff this completion was holding so entry proceeds regardless.
-                let released = self.common.held_handoff == Some(HeldHandoff { epoch: completion.epoch, req: completion.req });
-                if released { {
+                let released = self.common.held_handoff
+                    .filter(|held| held.epoch == completion.epoch && held.req == completion.req);
+                if let Some(held) = released { {
 
         self.common.held_handoff = None;
-        {
+        if !held.skip_profile_publish {
 let (profile,): (Option<UserRef>,) = (Some(self.common.persisted.user.clone()),);
 
         // This is the sole scope allocator. Resource publication will store this explicit value
@@ -7840,6 +7870,437 @@ mod tests {
         let effects = step(&mut owner, SessionEvent::Command(Command::BackAtRoot { reply }));
         assert!(effects.iter().any(|fx| matches!(fx, SessionFx::BackReply { resumed: false, .. })),
             "the published fact and BACK's own decision are one answer");
+    }
+
+    #[test]
+    fn profile_ready_publishes_before_take_ready_and_take_ready_does_not_double_bump() {
+        use plx_plex::plex::session::async_persistence::{
+            CompletionOutcome, Failure, PersistOutcome, PersistenceCompletion,
+        };
+        let _g = plx_base::testlock::serial();
+        // Case 1: Routine profile switch (via ChangeProfile -> ProfileSwitch Ready -> TakeReady).
+        let mut init = local_session();
+        init.persisted.home_users = vec![plx_plex::plex::session::HomeUserRef {
+            uuid: "synthetic-other".into(), title: "Other".into(), ..Default::default()
+        }];
+        let mut owner = SessionMachine::from_init(SessionInit::captured(init.persisted));
+        let fx = step(&mut owner, SessionEvent::Command(Command::StartSwitch(Picker::ChangeProfile)));
+        settle_picker_commit(&mut owner, &fx);
+        let scope_after_detach = owner.common.profile_scope.0;
+        assert_eq!(scope_after_detach, 1);
+        assert!(owner.common.active_profile.is_none());
+
+        command_in_test(&mut owner, Command::SelectProfile { index: 0, pin: None });
+        let req = owner.common.next_req;
+        let epoch = owner.common.epoch;
+        step(&mut owner, SessionEvent::Read(SessionReadReply {
+            addr: Addr { to: MachineId::Session, req: plx_machine::machine::RequestId(req) }, epoch,
+            value: SessionReadValue::ProfilePolicy { recently_unreachable: false },
+        }));
+        let primary = plx_plex::plex::session::SourceRef {
+            machine_id: "synthetic-server".into(), address: "127.0.0.1".into(), port: 32400,
+            token: "synthetic-kid-token".into(), owned: true, ..Default::default()
+        };
+        let expected = super::super::SessionIdentity::of(&owner.common.persisted);
+        let ready_env = SessionEnvelope {
+            addr: Addr { to: MachineId::Session, req: plx_machine::machine::RequestId(req) },
+            key: SessionWorkKey { epoch, op: SessionOp::ProfileSwitch },
+            admission: AdmissionId(req), arrival: 1, terminal: true, lifecycle: None,
+            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ProfileSwitch(
+                super::super::ProfileSwitchProgress {
+                    epoch, expected,
+                    outcome: super::super::ProfileSwitchOutcomeProgress::Ready {
+                        delta: super::super::ProfileDelta {
+                            server: super::super::server_ref(&primary),
+                            sources: vec![primary.clone()],
+                            user: UserRef { uuid: "synthetic-other".into(), token: primary.token.clone(), ..Default::default() },
+                            cache: None,
+                        },
+                        probes: Vec::new(),
+                    },
+                }))),
+        };
+        let fx = step(&mut owner, SessionEvent::Result(ready_env));
+        let commit_req = fx.iter().find_map(|f| match f {
+            SessionFx::Commit { req, epoch: e, arrival, .. } => Some(CommitReply {
+                req: *req, epoch: *e, arrival: *arrival, admission: CommitAdmission::RegistryOnly,
+            }),
+            SessionFx::Pump | SessionFx::Acknowledge(_) | SessionFx::Retire { .. }
+            | SessionFx::Ready { .. } | SessionFx::Capture { .. } | SessionFx::Work { .. }
+            | SessionFx::Cancel { .. } | SessionFx::PublishProfile(_) | SessionFx::Erase { .. }
+            | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
+            | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
+            | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
+        }).expect("ProfileSwitch Ready commits RosterCommit::Switch");
+        let fx = step(&mut owner, SessionEvent::Commit(commit_req));
+        assert_eq!(owner.read().0.phase, Phase::Ready);
+        assert_eq!(owner.common.profile_scope.0, 2, "ProfileReady must advance profile_scope at Switch commit");
+        assert_eq!(owner.common.active_profile.as_ref().map(|u| u.uuid.as_str()), Some("synthetic-other"));
+        assert!(fx.iter().any(|f| matches!(f, SessionFx::PublishProfile(p)
+            if p.scope.0 == 2 && p.profile.as_ref().map(|u| u.uuid.as_str()) == Some("synthetic-other"))),
+            "ProfileReady must emit PublishProfile before TakeReady");
+        assert!(!fx.iter().any(|f| matches!(f, SessionFx::Ready { .. })),
+            "ProfileReady must not announce SessionFx::Ready before TakeReady");
+
+        let fx = step(&mut owner, SessionEvent::Command(Command::TakeReady));
+        let take_reply = fx.iter().find_map(|f| match f {
+            SessionFx::Commit { req, epoch: e, arrival, plan } => {
+                assert!(plan.writes_durable && plan.credentials.is_some());
+                Some(CommitReply { req: *req, epoch: *e, arrival: *arrival, admission: CommitAdmission::RegistryOnly })
+            }
+            SessionFx::Pump | SessionFx::Acknowledge(_) | SessionFx::Retire { .. }
+            | SessionFx::Ready { .. } | SessionFx::Capture { .. } | SessionFx::Work { .. }
+            | SessionFx::Cancel { .. } | SessionFx::PublishProfile(_) | SessionFx::Erase { .. }
+            | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
+            | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
+            | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
+        }).expect("TakeReady commits credentials");
+        let fx = step(&mut owner, SessionEvent::Commit(take_reply));
+        assert_eq!(owner.common.profile_scope.0, 2, "TakeReady must NOT double-bump profile_scope");
+        assert!(!fx.iter().any(|f| matches!(f, SessionFx::PublishProfile(_))),
+            "TakeReady must NOT re-emit PublishProfile for an already-published ProfileReady switch");
+        assert!(fx.iter().any(|f| matches!(f, SessionFx::Ready { scope, .. } if scope.0 == 2)),
+            "TakeReady still emits EntryFx::Ready with the already-published scope");
+
+        // Case 2: Fresh login -> SignInProfiles -> ProfileReady -> TakeReady -> Final persistence warning -> Acknowledge.
+        let mut owner = SessionMachine::from_init(discovering_after_authorization());
+        let disc_req = owner.common.next_req;
+        let epoch = owner.common.epoch;
+        let signed_in = qr_event(&owner, disc_req, 1, super::super::LoginProgress::SignedIn {
+            epoch, server: local_server(), sources: Vec::new(),
+            users: vec![
+                UserTile { uuid: "u-a".into(), title: "A".into(), ..Default::default() },
+                UserTile { uuid: "u-b".into(), title: "B".into(), ..Default::default() },
+            ],
+        }, true);
+        let fx = step(&mut owner, SessionEvent::Result(signed_in));
+        let disc_reply = fx.iter().find_map(|f| match f {
+            SessionFx::Commit { req, epoch: e, arrival, .. } => Some(CommitReply {
+                req: *req, epoch: *e, arrival: *arrival,
+                admission: CommitAdmission::Admitted { revision: 1, purpose: PersistencePurpose::Discovery },
+            }),
+            SessionFx::Pump | SessionFx::Acknowledge(_) | SessionFx::Retire { .. }
+            | SessionFx::Ready { .. } | SessionFx::Capture { .. } | SessionFx::Work { .. }
+            | SessionFx::Cancel { .. } | SessionFx::PublishProfile(_) | SessionFx::Erase { .. }
+            | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
+            | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
+            | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
+        }).unwrap();
+        step(&mut owner, SessionEvent::Commit(disc_reply));
+        step(&mut owner, SessionEvent::Persistence(PersistenceCompletion {
+            req: disc_reply.req, epoch, arrival: 1, revision: 1,
+            purpose: PersistencePurpose::Discovery,
+            outcome: CompletionOutcome::Durable(plx_plex::plex::session::async_persistence::Operation::Write {
+                outcome: PersistOutcome::PersistedPlaintext, verified: true, protection: None,
+            }),
+        }));
+        step(&mut owner, SessionEvent::Command(Command::SelectProfile { index: 1, pin: None }));
+        let sw_req = owner.common.next_req;
+        let sw_epoch = owner.common.epoch;
+        step(&mut owner, SessionEvent::Read(SessionReadReply {
+            addr: Addr { to: MachineId::Session, req: plx_machine::machine::RequestId(sw_req) }, epoch: sw_epoch,
+            value: SessionReadValue::ProfilePolicy { recently_unreachable: false },
+        }));
+        let ready_env = SessionEnvelope {
+            addr: Addr { to: MachineId::Session, req: plx_machine::machine::RequestId(sw_req) },
+            key: SessionWorkKey { epoch: sw_epoch, op: SessionOp::ProfileSwitch },
+            admission: AdmissionId(sw_req), arrival: 1, terminal: true, lifecycle: None,
+            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ProfileSwitch(
+                super::super::ProfileSwitchProgress {
+                    epoch: sw_epoch,
+                    expected: super::super::SessionIdentity::of(&owner.common.persisted),
+                    outcome: super::super::ProfileSwitchOutcomeProgress::Ready {
+                        delta: super::super::ProfileDelta {
+                            server: super::super::server_ref(&primary),
+                            sources: vec![primary],
+                            user: UserRef { uuid: "u-b".into(), token: "tok-b".into(), ..Default::default() },
+                            cache: None,
+                        },
+                        probes: Vec::new(),
+                    },
+                }))),
+        };
+        let fx = step(&mut owner, SessionEvent::Result(ready_env));
+        let sw_reply = fx.iter().find_map(|f| match f {
+            SessionFx::Commit { req, epoch: e, arrival, .. } => Some(CommitReply {
+                req: *req, epoch: *e, arrival: *arrival, admission: CommitAdmission::RegistryOnly,
+            }),
+            SessionFx::Pump | SessionFx::Acknowledge(_) | SessionFx::Retire { .. }
+            | SessionFx::Ready { .. } | SessionFx::Capture { .. } | SessionFx::Work { .. }
+            | SessionFx::Cancel { .. } | SessionFx::PublishProfile(_) | SessionFx::Erase { .. }
+            | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
+            | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
+            | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
+        }).unwrap();
+        let fx = step(&mut owner, SessionEvent::Commit(sw_reply));
+        assert_eq!(owner.common.profile_scope.0, 1);
+        assert!(fx.iter().any(|f| matches!(f, SessionFx::PublishProfile(p) if p.scope.0 == 1)));
+
+        let fx = step(&mut owner, SessionEvent::Command(Command::TakeReady));
+        let final_reply = fx.iter().find_map(|f| match f {
+            SessionFx::Commit { req, epoch: e, arrival, .. } => Some(CommitReply {
+                req: *req, epoch: *e, arrival: *arrival,
+                admission: CommitAdmission::Admitted { revision: 2, purpose: PersistencePurpose::Final },
+            }),
+            SessionFx::Pump | SessionFx::Acknowledge(_) | SessionFx::Retire { .. }
+            | SessionFx::Ready { .. } | SessionFx::Capture { .. } | SessionFx::Work { .. }
+            | SessionFx::Cancel { .. } | SessionFx::PublishProfile(_) | SessionFx::Erase { .. }
+            | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
+            | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
+            | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
+        }).unwrap();
+        let fx = step(&mut owner, SessionEvent::Commit(final_reply));
+        assert!(owner.common.held_handoff.is_some());
+        assert!(!fx.iter().any(|f| matches!(f, SessionFx::PublishProfile(_) | SessionFx::Ready { .. })));
+        step(&mut owner, SessionEvent::Persistence(PersistenceCompletion {
+            req: final_reply.req, epoch: sw_epoch, arrival: 0, revision: 2,
+            purpose: PersistencePurpose::Final,
+            outcome: CompletionOutcome::Failed(Failure::Persistence(PersistOutcome::WriteFailed)),
+        }));
+        let key = owner.common.persistence_warning.unwrap().key;
+        let fx = step(&mut owner, SessionEvent::Command(Command::AcknowledgePersistenceWarning { key }));
+        assert_eq!(owner.common.profile_scope.0, 1, "releasing held handoff after ProfileReady must not double-bump");
+        assert!(!fx.iter().any(|f| matches!(f, SessionFx::PublishProfile(_))),
+            "releasing held handoff after ProfileReady must not re-publish profile");
+        assert!(fx.iter().any(|f| matches!(f, SessionFx::Ready { scope, .. } if scope.0 == 1)));
+    }
+
+    #[test]
+    fn profile_ready_publishes_even_while_persistence_warning_blocks_take_ready() {
+        use plx_plex::plex::session::async_persistence::{
+            CompletionOutcome, Failure, PersistOutcome, PersistenceCompletion,
+        };
+        let _g = plx_base::testlock::serial();
+        let mut owner = SessionMachine::from_init(discovering_after_authorization());
+        let disc_req = owner.common.next_req;
+        let epoch = owner.common.epoch;
+        let signed_in = qr_event(&owner, disc_req, 1, super::super::LoginProgress::SignedIn {
+            epoch, server: local_server(), sources: Vec::new(),
+            users: vec![
+                UserTile { uuid: "u-a".into(), title: "A".into(), ..Default::default() },
+                UserTile { uuid: "u-b".into(), title: "B".into(), ..Default::default() },
+            ],
+        }, true);
+        let fx = step(&mut owner, SessionEvent::Result(signed_in));
+        let disc_reply = fx.iter().find_map(|f| match f {
+            SessionFx::Commit { req, epoch: e, arrival, .. } => Some(CommitReply {
+                req: *req, epoch: *e, arrival: *arrival,
+                admission: CommitAdmission::Admitted { revision: 1, purpose: PersistencePurpose::Discovery },
+            }),
+            SessionFx::Pump | SessionFx::Acknowledge(_) | SessionFx::Retire { .. }
+            | SessionFx::Ready { .. } | SessionFx::Capture { .. } | SessionFx::Work { .. }
+            | SessionFx::Cancel { .. } | SessionFx::PublishProfile(_) | SessionFx::Erase { .. }
+            | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
+            | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
+            | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
+        }).unwrap();
+        step(&mut owner, SessionEvent::Commit(disc_reply));
+        // User selects profile while Discovery write is still in flight; then Discovery fails.
+        step(&mut owner, SessionEvent::Command(Command::SelectProfile { index: 1, pin: None }));
+        let sw_req = owner.common.next_req;
+        let sw_epoch = owner.common.epoch;
+        step(&mut owner, SessionEvent::Read(SessionReadReply {
+            addr: Addr { to: MachineId::Session, req: plx_machine::machine::RequestId(sw_req) }, epoch: sw_epoch,
+            value: SessionReadValue::ProfilePolicy { recently_unreachable: false },
+        }));
+        step(&mut owner, SessionEvent::Persistence(PersistenceCompletion {
+            req: disc_req, epoch, arrival: 1, revision: 1,
+            purpose: PersistencePurpose::Discovery,
+            outcome: CompletionOutcome::Failed(Failure::Persistence(PersistOutcome::WriteFailed)),
+        }));
+        assert!(owner.common.persistence_warning.is_some());
+
+        let primary = plx_plex::plex::session::SourceRef {
+            machine_id: "synthetic-server".into(), address: "127.0.0.1".into(), port: 32400,
+            token: "tok-b".into(), owned: true, ..Default::default()
+        };
+        let ready_env = SessionEnvelope {
+            addr: Addr { to: MachineId::Session, req: plx_machine::machine::RequestId(sw_req) },
+            key: SessionWorkKey { epoch: sw_epoch, op: SessionOp::ProfileSwitch },
+            admission: AdmissionId(sw_req), arrival: 1, terminal: true, lifecycle: None,
+            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ProfileSwitch(
+                super::super::ProfileSwitchProgress {
+                    epoch: sw_epoch,
+                    expected: super::super::SessionIdentity::of(&owner.common.persisted),
+                    outcome: super::super::ProfileSwitchOutcomeProgress::Ready {
+                        delta: super::super::ProfileDelta {
+                            server: super::super::server_ref(&primary),
+                            sources: vec![primary],
+                            user: UserRef { uuid: "u-b".into(), token: "tok-b".into(), ..Default::default() },
+                            cache: None,
+                        },
+                        probes: Vec::new(),
+                    },
+                }))),
+        };
+        let fx = step(&mut owner, SessionEvent::Result(ready_env));
+        let sw_reply = fx.iter().find_map(|f| match f {
+            SessionFx::Commit { req, epoch: e, arrival, .. } => Some(CommitReply {
+                req: *req, epoch: *e, arrival: *arrival, admission: CommitAdmission::RegistryOnly,
+            }),
+            SessionFx::Pump | SessionFx::Acknowledge(_) | SessionFx::Retire { .. }
+            | SessionFx::Ready { .. } | SessionFx::Capture { .. } | SessionFx::Work { .. }
+            | SessionFx::Cancel { .. } | SessionFx::PublishProfile(_) | SessionFx::Erase { .. }
+            | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
+            | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
+            | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
+        }).unwrap();
+        let fx = step(&mut owner, SessionEvent::Commit(sw_reply));
+        assert_eq!(owner.read().0.phase, Phase::Ready);
+        assert_eq!(owner.common.profile_scope.0, 1, "ProfileReady must publish even while persistence_warning blocks TakeReady");
+        assert_eq!(owner.common.active_profile.as_ref().map(|u| u.uuid.as_str()), Some("u-b"));
+        assert!(fx.iter().any(|f| matches!(f, SessionFx::PublishProfile(p) if p.scope.0 == 1)));
+        assert!(!owner.needs_ready_commit());
+        assert!(step(&mut owner, SessionEvent::Command(Command::TakeReady)).is_empty(), "TakeReady remains blocked by persistence_warning");
+
+        let key = owner.common.persistence_warning.unwrap().key;
+        let fx = step(&mut owner, SessionEvent::Command(Command::AcknowledgePersistenceWarning { key }));
+        assert!(fx.is_empty(), "no held_handoff yet until TakeReady runs");
+        assert!(owner.needs_ready_commit());
+        let fx = step(&mut owner, SessionEvent::Command(Command::TakeReady));
+        let final_reply = fx.iter().find_map(|f| match f {
+            SessionFx::Commit { req, epoch: e, arrival, .. } => Some(CommitReply {
+                req: *req, epoch: *e, arrival: *arrival,
+                admission: CommitAdmission::Admitted { revision: 2, purpose: PersistencePurpose::Final },
+            }),
+            SessionFx::Pump | SessionFx::Acknowledge(_) | SessionFx::Retire { .. }
+            | SessionFx::Ready { .. } | SessionFx::Capture { .. } | SessionFx::Work { .. }
+            | SessionFx::Cancel { .. } | SessionFx::PublishProfile(_) | SessionFx::Erase { .. }
+            | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
+            | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
+            | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
+        }).unwrap();
+        let fx = step(&mut owner, SessionEvent::Commit(final_reply));
+        assert_eq!(owner.common.profile_scope.0, 1, "TakeReady after acknowledged Discovery warning must not double-bump profile_scope");
+        assert!(!fx.iter().any(|f| matches!(f, SessionFx::PublishProfile(_))));
+        assert!(fx.iter().any(|f| matches!(f, SessionFx::Ready { scope, .. } if scope.0 == 1)));
+    }
+
+    #[test]
+    fn same_profile_refresh_preserves_profile_scope_and_roundtrip_switch_is_monotonic() {
+        let _g = plx_base::testlock::serial();
+        let users = vec![
+            plx_plex::plex::session::HomeUserRef { id: 1, uuid: "u-owner".into(), title: "Owner".into(), protected: true, admin: true, ..Default::default() },
+            plx_plex::plex::session::HomeUserRef { id: 2, uuid: "u-b".into(), title: "B".into(), protected: true, ..Default::default() },
+        ];
+        let mut owner = roster_refresh_fixture("u-owner", users);
+        let initial_scope = owner.common.profile_scope.0;
+        let req = owner.allocate(SessionOp::ServerRoster, None).unwrap();
+        owner.common.pending.get_mut(&req).unwrap().admission = AdmissionState::Accepted(AdmissionId(req));
+        let epoch = owner.common.epoch;
+        let expected = super::super::SessionIdentity::of(&owner.common.persisted);
+        let refreshed = plx_plex::plex::session::SourceRef {
+            machine_id: "profile-machine".into(), name: "Profile server".into(), owned: true,
+            token: "refreshed-same-profile-token".into(), address: "10.0.0.8".into(), port: 32400,
+            origin_url: "https://10-0-0-8.example.plex.direct:32400".into(),
+            tier: Some(plx_plex::plex::probe::Location::Local), ..Default::default()
+        };
+        let env = SessionEnvelope {
+            addr: Addr { to: MachineId::Session, req: plx_machine::machine::RequestId(req) },
+            key: SessionWorkKey { epoch, op: SessionOp::ServerRoster }, admission: AdmissionId(req),
+            arrival: 1, terminal: true, lifecycle: None,
+            outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ServerRoster(
+                super::super::ServerRosterProgress {
+                    epoch, expected,
+                    outcome: super::super::ServerRosterOutcome::Reconcile {
+                        resources: vec![plx_plex::plex::account::Resource {
+                            name: refreshed.name.clone(), client_identifier: refreshed.machine_id.clone(),
+                            provides: "server".into(), owned: true, access_token: refreshed.token.clone(),
+                            ..Default::default()
+                        }],
+                        found: vec![refreshed.clone()],
+                        admitted_machine_id: refreshed.machine_id.clone(),
+                        household: vec![1], settled: Vec::new(),
+                    },
+                }))),
+        };
+        let fx = step(&mut owner, SessionEvent::Result(env));
+        let reply = fx.iter().find_map(|f| match f {
+            SessionFx::Commit { req, epoch: e, arrival, .. } => Some(CommitReply {
+                req: *req, epoch: *e, arrival: *arrival, admission: CommitAdmission::RegistryOnly,
+            }),
+            SessionFx::Pump | SessionFx::Acknowledge(_) | SessionFx::Retire { .. }
+            | SessionFx::Ready { .. } | SessionFx::Capture { .. } | SessionFx::Work { .. }
+            | SessionFx::Cancel { .. } | SessionFx::PublishProfile(_) | SessionFx::Erase { .. }
+            | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
+            | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
+            | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
+        }).unwrap();
+        let fx = step(&mut owner, SessionEvent::Commit(reply));
+        assert!(!fx.iter().any(|f| matches!(f, SessionFx::PublishProfile(_))), "same-profile refresh must not emit PublishProfile");
+        assert_eq!(owner.common.profile_scope.0, initial_scope, "same-profile refresh must not move profile_scope");
+
+        // A -> B -> A switch moves profile_scope strictly monotonically.
+        let mut scopes = vec![initial_scope];
+        for (target_uuid, target_tok) in [("u-b", "tok-b"), ("u-owner", "tok-a-2")] {
+            let fx = step(&mut owner, SessionEvent::Command(Command::StartSwitch(Picker::ChangeProfile)));
+            settle_picker_commit(&mut owner, &fx);
+            let detach_scope = owner.common.profile_scope.0;
+            assert!(detach_scope > *scopes.last().unwrap(), "detach must advance profile_scope");
+            scopes.push(detach_scope);
+            let index = owner.state.picker_data().users.iter().position(|u| u.uuid == target_uuid).unwrap();
+            step(&mut owner, SessionEvent::Command(Command::SelectProfile { index, pin: Some("1234".into()) }));
+            let sw_req = owner.common.next_req;
+            let sw_epoch = owner.common.epoch;
+            step(&mut owner, SessionEvent::Read(SessionReadReply {
+                addr: Addr { to: MachineId::Session, req: plx_machine::machine::RequestId(sw_req) }, epoch: sw_epoch,
+                value: SessionReadValue::ProfilePolicy { recently_unreachable: false },
+            }));
+            let ready_env = SessionEnvelope {
+                addr: Addr { to: MachineId::Session, req: plx_machine::machine::RequestId(sw_req) },
+                key: SessionWorkKey { epoch: sw_epoch, op: SessionOp::ProfileSwitch },
+                admission: AdmissionId(sw_req), arrival: 1, terminal: true, lifecycle: None,
+                outcome: SessionArrival::Data(Arc::new(super::super::observation::Observation::ProfileSwitch(
+                    super::super::ProfileSwitchProgress {
+                        epoch: sw_epoch,
+                        expected: super::super::SessionIdentity::of(&owner.common.persisted),
+                        outcome: super::super::ProfileSwitchOutcomeProgress::Ready {
+                            delta: super::super::ProfileDelta {
+                                server: super::super::server_ref(&refreshed),
+                                sources: vec![refreshed.clone()],
+                                user: UserRef { uuid: target_uuid.into(), token: target_tok.into(), ..Default::default() },
+                                cache: None,
+                            },
+                            probes: Vec::new(),
+                        },
+                    }))),
+            };
+            let fx = step(&mut owner, SessionEvent::Result(ready_env));
+            let sw_reply = fx.iter().find_map(|f| match f {
+                SessionFx::Commit { req, epoch: e, arrival, .. } => Some(CommitReply {
+                    req: *req, epoch: *e, arrival: *arrival, admission: CommitAdmission::RegistryOnly,
+                }),
+                SessionFx::Pump | SessionFx::Acknowledge(_) | SessionFx::Retire { .. }
+                | SessionFx::Ready { .. } | SessionFx::Capture { .. } | SessionFx::Work { .. }
+                | SessionFx::Cancel { .. } | SessionFx::PublishProfile(_) | SessionFx::Erase { .. }
+                | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
+                | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
+                | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
+            }).unwrap();
+            step(&mut owner, SessionEvent::Commit(sw_reply));
+            let seated_scope = owner.common.profile_scope.0;
+            assert!(seated_scope > *scopes.last().unwrap(), "ProfileReady for {target_uuid} must advance profile_scope");
+            scopes.push(seated_scope);
+            let fx = step(&mut owner, SessionEvent::Command(Command::TakeReady));
+            let take_reply = fx.iter().find_map(|f| match f {
+                SessionFx::Commit { req, epoch: e, arrival, .. } => Some(CommitReply {
+                    req: *req, epoch: *e, arrival: *arrival, admission: CommitAdmission::RegistryOnly,
+                }),
+                SessionFx::Pump | SessionFx::Acknowledge(_) | SessionFx::Retire { .. }
+                | SessionFx::Ready { .. } | SessionFx::Capture { .. } | SessionFx::Work { .. }
+                | SessionFx::Cancel { .. } | SessionFx::PublishProfile(_) | SessionFx::Erase { .. }
+                | SessionFx::Coordinator(_) | SessionFx::RestartReply { .. } | SessionFx::Incident { .. }
+                | SessionFx::SelectionReply { .. } | SessionFx::BackReply { .. }
+                | SessionFx::PlaintextAnswer { .. } | SessionFx::RefreshCache { .. } => None,
+            }).unwrap();
+            step(&mut owner, SessionEvent::Commit(take_reply));
+            assert_eq!(owner.common.profile_scope.0, seated_scope, "TakeReady must not double-bump");
+        }
+        assert!(scopes.windows(2).all(|w| w[0] < w[1]), "profile_scope must move strictly monotonically: {scopes:?}");
+    }
+
+    fn command_in_test(owner: &mut SessionMachine, cmd: Command) {
+        step(owner, SessionEvent::Command(cmd));
     }
 }
 

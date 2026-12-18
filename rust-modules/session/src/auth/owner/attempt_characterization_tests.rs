@@ -503,7 +503,7 @@ fn profile_seating_revokes_once_and_late_roster_is_same_identity_refresh() {
         if matches!(plan.registry.as_slice(), [RegistryPlan::Install { commit: RosterCommit::Switch, .. }])));
     let reply = commit_reply(&fx, CommitAdmission::RegistryOnly);
     let fx = step(&mut owner, SessionEvent::Commit(reply));
-    assert!(matches!(fx.as_slice(), [SessionFx::Acknowledge(rs)] if rs == &vec![Receipt::of(&e)]));
+    assert!(matches!(fx.as_slice(), [SessionFx::PublishProfile(_), SessionFx::Acknowledge(rs)] if rs == &vec![Receipt::of(&e)]));
     assert_eq!(owner.read().0.phase, Phase::Ready);
     assert!(owner.common.pending[&req].phase == StreamPhase::ProfileSeated);
     let expected = super::super::SessionIdentity::of(&owner.common.persisted);
