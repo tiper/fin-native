@@ -437,7 +437,7 @@ pub(super) fn add_user(next: &mut plx_plex::plex::session::Session, committed: &
     }
     keep(&mut users, added.clone());
     next.user = added.user;
-    next.home_users = users.iter().map(|p| tile(p, None).to_ref()).collect();
+    next.home_users = users.iter().map(|p| tile(p, committed.home_users.iter().find(|h| h.uuid == p.uuid)).to_ref()).collect();
     next.profiles = users;
 }
 
@@ -562,7 +562,7 @@ fn keep(users: &mut Vec<ProfileCreds>, user: ProfileCreds) {
 
 /// `user`'s picker tile, named as its saved tile `home` names it when it has one: a server-side
 /// edit reaches that copy, and the roster's commit keeps it. The avatar is addressed on the user's
-/// own server as that server is saved now, so one that moved is drawn from where it is.
+/// own server as that server is saved now, so the roster draws one that moved from where it is.
 fn tile(user: &ProfileCreds, home: Option<&plx_plex::plex::session::HomeUserRef>) -> super::UserTile {
     let (title, thumb) = home.map_or((&user.user.title, &user.user.thumb), |h| (&h.title, &h.thumb));
     super::UserTile {
