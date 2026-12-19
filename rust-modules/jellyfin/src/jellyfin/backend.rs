@@ -1051,7 +1051,7 @@ impl Backend for Shared {
         }
         // A user's picture on the picker names its own server.
         if paths::is_user_image_url(src_path) {
-            return super::client::sized(src_path, w, h);
+            return super::client::sized(src_path.to_owned(), w, h);
         }
         // Asked by the poster pipeline while it draws. An image path is the server's address and
         // the image's, so before a client is made it comes from the saved sign-in alone: making

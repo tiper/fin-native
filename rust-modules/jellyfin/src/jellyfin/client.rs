@@ -600,12 +600,11 @@ pub fn normalize_base(base: &str) -> String {
 /// poster pipeline asks before the sign-in has made a client.
 pub fn image_path(base: &str, model_path: &str, w: i64, h: i64) -> String {
     let model_path = plex_image_path(model_path).unwrap_or_else(|| model_path.to_string());
-    sized(&format!("{}{model_path}", base_path(base)), w, h)
+    sized(format!("{}{model_path}", base_path(base)), w, h)
 }
 
 /// `path` with the server asked to scale the picture to fill `w`×`h` (either may be 0 to leave it free).
-pub fn sized(path: &str, w: i64, h: i64) -> String {
-    let mut path = path.to_owned();
+pub fn sized(mut path: String, w: i64, h: i64) -> String {
     if w > 0 {
         paths::append_param(&mut path, "fillWidth", &w.to_string());
     }
