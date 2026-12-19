@@ -429,7 +429,8 @@ fn named_by(tiles: &mut [super::UserTile], home: &[plx_plex::plex::session::Home
     for tile in tiles {
         if let Some(h) = home.iter().find(|h| h.uuid == tile.uuid) {
             tile.title.clone_from(&h.title);
-            if !tile.thumb.is_empty() {
+            // A roster saved before other servers' users had an avatar holds none for them.
+            if !h.thumb.is_empty() {
                 tile.thumb.clone_from(&h.thumb);
             }
         }
@@ -574,12 +575,12 @@ fn keep(users: &mut Vec<ProfileCreds>, user: ProfileCreds) {
     }
 }
 
-/// `user`'s picker tile, its avatar still a path (the roster gives it the server's address).
+/// `user`'s picker tile, its avatar the picture's address on the user's own server.
 fn tile(user: &ProfileCreds) -> super::UserTile {
     super::UserTile {
         id: 0,
         title: user.user.title.clone(),
-        thumb: user.user.thumb.clone(),
+        thumb: backend::SavedUser::url_on(&user.server, &user.user.thumb),
         uuid: user.uuid.clone(),
         protected: false,
         admin: false,
@@ -753,8 +754,9 @@ mod tests {
         assert_eq!((a.user.token.as_str(), a.server.machine_id.as_str()), ("tok-a", SERVER), "its own server and token");
         assert!(next.cached_profile("a1").is_some() && next.cached_profile("b2").is_some(), "both seat offline");
         let tiles: Vec<(String, String)> = next.home_users.iter().map(|u| (u.uuid.clone(), u.thumb.clone())).collect();
-        assert_eq!(tiles, [("a1".to_owned(), "/Users/a1/Images/Primary?quality=90&tag=tag".to_owned()),
-            ("b2".to_owned(), "/Users/b2/Images/Primary?quality=90&tag=tag".to_owned())]);
+        assert_eq!(tiles, [("a1".to_owned(), "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=tag".to_owned()),
+            ("b2".to_owned(), "http://192.168.1.21:8096/Users/b2/Images/Primary?quality=90&tag=tag".to_owned())],
+            "each user's avatar is on its own server, for the boot's first draw too");
         assert!(next.boot_shows_picker(false), "two users: the boot asks who is watching");
     }
 
@@ -788,6 +790,9 @@ mod tests {
         assert_eq!(tiles.iter().map(|t| (t.uuid.as_str(), t.thumb.as_str(), t.protected)).collect::<Vec<_>>(),
             [("a1", "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=tag", false),
              ("b2", "http://192.168.1.21:8096/Users/b2/Images/Primary?quality=90&tag=tag", false)]);
+        // A roster saved before other servers' users had an avatar holds an empty one for them.
+        two.home_users[0].thumb.clear();
+        assert_eq!(roster(&two)[0].thumb, "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=tag");
         // A seat moves its user's record to the end of the cache; the picker keeps its order.
         two.profiles.rotate_left(1);
         assert_eq!(roster(&two).iter().map(|t| t.uuid.as_str()).collect::<Vec<_>>(), ["a1", "b2"]);

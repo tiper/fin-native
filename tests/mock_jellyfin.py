@@ -469,6 +469,8 @@ class MockJellyfin:
             self.user["Configuration"].update(payload)
             return none()
         if len(low) == 4 and low[0] == "users" and low[2:] == ["images", "primary"]:
+            if seg[1] != self.user["Id"]:
+                return 404, "text/plain", b"mock_jellyfin: no such user"
             return 200, "image/png", png(self.colour(self.user["Id"]))
         if low and low[0] == "sessions":
             return self.session_report(low, payload)
