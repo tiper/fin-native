@@ -645,7 +645,7 @@ pub fn user_image_path(thumb: &str) -> &str {
     thumb.rfind("/Users/").map_or(thumb, |at| &thumb[at..])
 }
 
-/// Whether `path` is an address (`http://host/…`) rather than a path on a server.
+/// Whether `path` is an address (`http(s)://host/…`) rather than a path on a server.
 pub fn is_url(path: &str) -> bool {
     path.starts_with("http://") || path.starts_with("https://")
 }
