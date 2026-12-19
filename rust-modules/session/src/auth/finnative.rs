@@ -431,7 +431,7 @@ fn named_by(tiles: &mut [super::UserTile], home: &[plx_plex::plex::session::Home
             tile.title.clone_from(&h.title);
             // Only a path is a newer word than the profile's: a roster saved before other servers'
             // users had an avatar holds none, and its saved address may be of a server's old one.
-            if !h.thumb.is_empty() && !h.thumb.starts_with("http") {
+            if !h.thumb.is_empty() && !plx_jellyfin::jellyfin::paths::is_url(&h.thumb) {
                 tile.thumb.clone_from(&h.thumb);
             }
         }

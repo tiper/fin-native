@@ -640,10 +640,15 @@ pub fn is_user_image(path: &str) -> bool {
     path.find("/Users/").is_some_and(|at| path[at..].contains("/Images/Primary"))
 }
 
-/// Whether `path` is [`user_image`] under a server's address (`http://host/…`): a picture that
-/// names its own server, so it needs neither the seated user's client nor a credential.
+/// Whether `path` is an address (`http://host/…`) rather than a path on a server.
+pub fn is_url(path: &str) -> bool {
+    path.starts_with("http")
+}
+
+/// Whether `path` is [`user_image`] under a server's address: a picture that names its own
+/// server, so it needs neither the seated user's client nor a credential.
 pub fn is_user_image_url(path: &str) -> bool {
-    path.starts_with("http") && is_user_image(path)
+    is_url(path) && is_user_image(path)
 }
 
 /// An image, scaled by the server to fill `w`×`h` (either may be 0 to leave it free).

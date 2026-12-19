@@ -379,7 +379,11 @@ impl SavedUser {
     /// without that server's client (a who's-watching tile of a user on another server than the
     /// seated one). `thumb` is the avatar's path ([`Self::thumb`]); empty stays empty.
     pub fn url_on(server: &plx_plex::plex::session::ServerRef, thumb: &str) -> String {
-        if thumb.is_empty() || thumb.starts_with("http") { thumb.to_owned() } else { format!("{}{thumb}", saved_base(server)) }
+        if thumb.is_empty() || paths::is_url(thumb) {
+            thumb.to_owned()
+        } else {
+            format!("{}{thumb}", super::client::normalize_base(&saved_base(server)))
+        }
     }
 
     /// The avatar's image path, empty for a user without one.
