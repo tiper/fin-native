@@ -1,7 +1,7 @@
 //! **`HudModel`: the per-frame, read-only snapshot of every value the HUD's presentation reads.**
 //!
 //! Before the split the draw path read process globals in the middle of drawing: `FEED_TX.paused`, the
-//! scrub target, `playpos_ns()`, `seek_display_ns()`, `duration_ns()`, `loading(ps)` and the
+//! scrub target, `playbar_pos_ns(ps)`, `seek_display_ns()`, `duration_ns()`, `playhead_frozen(ps)` and the
 //! subtitle picks and bitmap cue. The player screen is a machine and reads no global
 //! (`docs/sans-io.md`), so those reads become fields of this value. `src/app/run.rs` publishes it
 //! before input/Tick and refreshes it before drawing, alongside `busy` and `transport`. The renderer
@@ -49,9 +49,10 @@ pub struct HudModel {
     /// `plx_media::player::TX.scrub_ns.load(Relaxed)`: the live scrub preview's target, -1 when no
     /// scrub is in progress.
     pub scrub_ns: i64,
-    /// `plx_media::player::playpos_ns(ps)`: the published playhead, with unknown mapped at the widget boundary.
+    /// `plx_media::player::playbar_pos_ns(ps)`: the published playhead, else the resume target until
+    /// the first report, else 0 (unknown, mapped at the widget boundary).
     pub playpos_ns: i64,
-    /// The player has not reported a position yet, so `playpos_ns` is 0 by default, not by fact.
+    /// The player has not reported a position yet, so `playpos_ns` is a resume target or 0, not a report.
     pub position_unreported: bool,
     /// `plx_media::player::seek_display_ns(ps)`: the target a loading seek freezes the playhead at,
     /// -1 when none.

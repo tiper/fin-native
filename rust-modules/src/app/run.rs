@@ -8939,6 +8939,33 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert!((model.bitmap_by_key)(1).is_none(), "the lookup is the media function, over an empty store");
     }
 
+    /// **A landed URI seek keeps the bar on its target** until the first position report: the state is
+    /// Playing again but `position_ns` still reads the spot the viewer left, and `loading` (what
+    /// the bar freezes on) must stay up for that window.
+    #[test]
+    fn the_hud_model_holds_a_landed_uri_seek_until_a_position_arrives() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        let attempt = plx_media::route::RouteStartAttempt::fixture();
+        let backend = plx_media::player::attempt_view::Backend::Uri;
+        app.player.session.begin_attempt_view(attempt, backend);
+        let facts = |position_ns, seek_display_ns| plx_media::player::attempt_view::AttemptFacts {
+            status: Some(plx_media::player::PlaybackState::Playing),
+            position_ns: Some(position_ns),
+            seek_display_ns,
+            duration_ns: Some(600_000_000_000),
+            ..Default::default()
+        };
+        let model = |app: &mut App| hud_model(&app.player.session, app.runtime.metadata_view(), false, false, None,
+            plx_appkit::player_hud::RoomAllows::ALL);
+        assert!(app.player.session.ingest_attempt_facts(attempt, backend, facts(60_000_000_000, Some(300_000_000_000))));
+        let held = model(&mut app);
+        assert!(held.loading, "landed, no post-seek position yet: the bar still freezes on the target");
+        assert_eq!((held.seek_display_ns, held.playpos_ns), (300_000_000_000, 60_000_000_000));
+        assert!(app.player.session.ingest_attempt_facts(attempt, backend, facts(300_500_000_000, None)));
+        assert!(!model(&mut app).loading, "the first post-seek position releases the bar");
+    }
+
     /// **Paused movies and episodes keep projecting a finish time and update once per minute**, on
     /// both Feed (`PlaybackState::Playing` + `viewer_paused`) and URI (`PlaybackState::Paused` +
     /// `viewer_paused`), while busy/scrubbing states still suppress it.
