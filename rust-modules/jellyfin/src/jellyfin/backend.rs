@@ -375,6 +375,17 @@ impl SavedUser {
         (!id.is_empty()).then(|| Self { id, name: text("name").to_owned(), avatar: text("avatar").to_owned() })
     }
 
+    /// The avatar's address on `server`, the one the user is saved on: the full URL, which draws
+    /// without that server's client (a who's-watching tile of a user on another server than the
+    /// seated one). `thumb` is the avatar's path ([`Self::thumb`]); empty stays empty.
+    pub fn url_on(server: &plx_plex::plex::session::ServerRef, thumb: &str) -> String {
+        if thumb.is_empty() || paths::is_url(thumb) {
+            thumb.to_owned()
+        } else {
+            format!("{}{thumb}", super::client::normalize_base(&saved_base(server)))
+        }
+    }
+
     /// The avatar's image path, empty for a user without one.
     pub fn thumb(&self) -> String {
         if self.avatar.is_empty() { String::new() } else { paths::user_image(&self.id, &self.avatar) }
@@ -1042,6 +1053,10 @@ impl Backend for Shared {
         if let Some(url) = super::tmdb::sized_poster(src_path, w) {
             return url;
         }
+        // A user's picture on the picker names its own server.
+        if paths::is_user_image_url(src_path) {
+            return super::client::sized(src_path.to_owned(), w, h);
+        }
         // Asked by the poster pipeline while it draws. An image path is the server's address and
         // the image's, so before a client is made it comes from the saved sign-in alone: making
         // the client resumes the sign-in, a request that, with the server not answering, held the
@@ -1060,7 +1075,7 @@ impl Backend for Shared {
         paths::is_user_image(path) || super::tmdb::is_image(path)
     }
     fn fetch_art(&self, path: &str) -> Option<plx_plex::plex::ArtFetch> {
-        super::tmdb::is_image(path).then(|| super::tmdb::fetch_image(path))
+        (super::tmdb::is_image(path) || paths::is_user_image_url(path)).then(|| super::tmdb::fetch_image(path))
     }
     fn sidecar_subtitle_detailed(&self, key: &str, _codec: &str) -> Result<Vec<u8>, String> {
         self.0.client().ok_or_else(|| "not signed in".to_string())?.get_bytes(key)
@@ -1423,7 +1438,9 @@ mod tests {
 
 #[cfg(test)]
 mod resume_tests {
-    use super::{saved_user, user_record, with_user, SignedIn, USER_KEY};
+    use super::{paths, saved_user, user_record, with_user, JfBackend, SavedUser, Shared, SignedIn, BASE_KEY, USER_KEY};
+    use std::sync::Arc;
+    use plx_plex::plex::backend::Backend as _;
     use plx_plex::plex::session::{ServerRef, Session, SourceRef};
 
     const SERVER: &str = "0123456789abcdef0123456789abcdef";
@@ -1484,6 +1501,24 @@ mod resume_tests {
         let renamed = SignedIn { user_name: "new name".into(), avatar_tag: Some("tag2".into()), ..user() };
         let next = with_user(&saved, SERVER, &user_record(&renamed)).expect("changed: written");
         assert_eq!(saved_user(&next.server, "token"), Some(renamed));
+    }
+
+    /// A who's-watching tile draws a user of another server from that server's address, sized for
+    /// the tile and fetched without a credential, whether or not a client is signed in.
+    #[test]
+    fn a_users_avatar_on_the_picker_names_its_own_server() {
+        let mut server = plx_plex::plex::session::ServerRef::default();
+        server.extensions.0.insert(BASE_KEY.into(), "http://10.0.0.2:8096/jf".into());
+        let path = paths::user_image("5f0a", "t1");
+        let url = SavedUser::url_on(&server, &path);
+        assert_eq!(url, format!("http://10.0.0.2:8096/jf{path}"));
+        assert_eq!(SavedUser::url_on(&server, &url), url, "an address stays as it is");
+        assert_eq!(SavedUser::url_on(&server, ""), "", "no avatar stays none");
+
+        let backend = Shared(Arc::new(JfBackend::default()));
+        assert_eq!(backend.image_transcode_path(&url, 300, 300, false), format!("{url}&fillWidth=300&fillHeight=300"));
+        assert!(backend.art_outlives_grant(&url));
+        assert!(backend.fetch_art("/Items/5f0a/Images/Primary").is_none(), "an item's picture is the server's to fetch");
     }
 
     /// The copies the screens read (the seated user, the who's-watching tile, the saved profile)

@@ -640,6 +640,17 @@ pub fn is_user_image(path: &str) -> bool {
     path.find("/Users/").is_some_and(|at| path[at..].contains("/Images/Primary"))
 }
 
+/// Whether `path` is an address (`http(s)://host/…`) rather than a path on a server.
+pub fn is_url(path: &str) -> bool {
+    path.starts_with("http://") || path.starts_with("https://")
+}
+
+/// Whether `path` is [`user_image`] under a server's address: a picture that names its own
+/// server, so it needs neither the seated user's client nor a credential.
+pub fn is_user_image_url(path: &str) -> bool {
+    is_url(path) && is_user_image(path)
+}
+
 /// An image, scaled by the server to fill `w`×`h` (either may be 0 to leave it free).
 pub fn image(item_id: &str, kind: ImageKind, tag: Option<&str>, w: i64, h: i64) -> String {
     let mut p = format!("/Items/{}/Images/{}?quality=90", enc(item_id), kind.as_str());
@@ -768,6 +779,14 @@ pub fn append_param(path: &mut String, key: &str, value: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_users_picture_under_a_server_address_names_its_server() {
+        let url = format!("http://10.0.0.2:8096/jf{}", user_image("5f0a", "t1"));
+        assert!(is_user_image_url(&url));
+        assert!(!is_user_image_url(&user_image("5f0a", "t1")), "a path is the seated server's");
+        assert!(!is_user_image_url("http://10.0.0.2:8096/Items/5f0a/Images/Primary"));
+    }
+
     #[test]
     fn only_a_users_picture_is_a_user_image() {
         assert!(is_user_image(&format!("{}&fillWidth=300&ApiKey=k", user_image("5f0a", "t1"))));
