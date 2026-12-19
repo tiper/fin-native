@@ -778,7 +778,7 @@ mod tests {
         // Each user keeps an avatar, the seated server's or another's (the backend draws it from there).
         assert_eq!(tiles.iter().map(|t| (t.uuid.as_str(), t.thumb.clone(), t.protected)).collect::<Vec<_>>(),
             [("a1", avatar("a1", "tag"), false), ("b2", avatar("b2", "tag"), false)]);
-        // A server-side edit (the stored session's tile) names the tile: a new avatar, or none.
+        // A server-side edit (the stored session's tile) names the tile, a new avatar included.
         let mut stored = two.clone();
         stored.home_users[0].thumb = avatar("a1", "tag2");
         adopt_stored_names(&mut two, &stored);
