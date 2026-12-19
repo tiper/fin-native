@@ -351,7 +351,38 @@ impl<R: Rpc> Backend<R> {
             Request::LoadDeviceBlob {} => self.load_device_blob(),
             Request::SaveDeviceBlob { payload } => self.save_device_blob(payload),
             Request::ClearDeviceBlob {} => self.clear_device_blob(),
+            Request::CreateToast { message } => Ok(self.create_toast(message)),
             Request::Hello { .. } => Err(ErrorCode::Protocol),
+        }
+    }
+
+    /// Forward a system toast through this helper's named LS2 identity (`<app_id>.storage`).
+    ///
+    /// On webOS 4.5, the app process cannot call `LSCallFromApplicationOneReply` (-1031) and
+    /// anonymous `LSCallOneReply` is rejected by `notificationmgr` as `"Unknown Source"`. This
+    /// helper holds `<app_id>.storage`, which satisfies `callerId.find(sourceId)` while keeping
+    /// `sourceId` equal to `<app_id>` (derived from `self.service`, never caller-supplied) so the
+    /// toast carries the app's own icon.
+    pub fn create_toast(&mut self, message: String) -> Response {
+        if message.trim().is_empty() || message.len() > TOAST_MESSAGE_BYTES {
+            return Response::Error { code: ErrorCode::Invalid };
+        }
+        let source_id = self.service.strip_suffix(".storage").unwrap_or(&self.service);
+        let payload = json!({
+            "sourceId": source_id,
+            "noaction": true,
+            "message": message,
+        });
+        match self.rpc.call("luna://com.webos.notification/createToast", &payload) {
+            Ok(reply) => {
+                let text = reply.to_string();
+                if text.len() > TOAST_REPLY_BYTES {
+                    Response::Error { code: ErrorCode::Invalid }
+                } else {
+                    Response::ToastReply { reply: text }
+                }
+            }
+            Err(code) => Response::Error { code },
         }
     }
 
@@ -3875,5 +3906,37 @@ mod tests {
                 Response::Error { code: ErrorCode::Corrupt }
             ));
         }
+    }
+
+    #[test]
+    fn create_toast_sends_app_source_id_and_rejects_invalid_message() {
+        let mut b = backend(vec![Ok(json!({"returnValue":true,"toastId":"1"}))]);
+        let Response::ToastReply { reply } =
+            b.create_toast("Update 9.9.9 available".to_owned())
+        else {
+            panic!("expected ToastReply");
+        };
+        assert_eq!(reply, r#"{"returnValue":true,"toastId":"1"}"#);
+        assert_eq!(b.rpc.calls.len(), 1);
+        let (uri, payload) = &b.rpc.calls[0];
+        assert_eq!(uri, "luna://com.webos.notification/createToast");
+        assert_eq!(payload["sourceId"], "com.beb.plxnative");
+        assert_eq!(payload["noaction"], true);
+        assert_eq!(payload["message"], "Update 9.9.9 available");
+
+        let mut b = backend(vec![]);
+        for bad in ["".to_owned(), "   ".to_owned(), "x".repeat(TOAST_MESSAGE_BYTES + 1)] {
+            assert!(matches!(
+                b.create_toast(bad),
+                Response::Error { code: ErrorCode::Invalid }
+            ));
+        }
+        assert!(b.rpc.calls.is_empty());
+
+        let mut b = backend(vec![Ok(json!({"returnValue":true,"toastId":"x".repeat(TOAST_REPLY_BYTES)}))]);
+        assert!(matches!(
+            b.create_toast("hi".to_owned()),
+            Response::Error { code: ErrorCode::Invalid }
+        ));
     }
 }

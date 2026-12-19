@@ -14,6 +14,10 @@ pub const PROTOCOL: u32 = 1;
 pub const MAX_FRAME: usize = 2 * super::state::MAX_ENCODED_BYTES + 4096;
 /// Bound on one opaque sealed Store blob stored under `_id: "plyn.ent"`.
 pub const DEVICE_BLOB_BYTES: usize = 8192;
+/// Bound on one system toast message forwarded to `com.webos.notification/createToast`.
+pub const TOAST_MESSAGE_BYTES: usize = 512;
+/// Bound on the serialized JSON reply returned by `com.webos.notification/createToast`.
+pub const TOAST_REPLY_BYTES: usize = 4096;
 pub const SOCKET_NAME: &str = "storage.sock";
 pub const DESCRIPTOR_NAME: &str = "rendezvous.json";
 
@@ -110,6 +114,9 @@ pub enum Request {
         payload: String,
     },
     ClearDeviceBlob {},
+    CreateToast {
+        message: String,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -276,6 +283,9 @@ pub enum Response {
     },
     DeviceBlobSaved {},
     DeviceBlobCleared {},
+    ToastReply {
+        reply: String,
+    },
 }
 impl Response {
     /// Shared service publication and client retention policy for helper diagnostics.

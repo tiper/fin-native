@@ -3027,11 +3027,23 @@ pub const CHIP_FRAME: Rect = Rect::new(
 /// with no name (`name_w == 0`) has nothing to unfurl for: it stays the closed circle at every
 /// `e`**, the gap and the tail being the name's air and not the capsule's own width — which is what
 /// a bar too wide to leave the name any room asks of it ([`chip_name_budget`]).
-/// Corner badge overhang past a closed band capsule's right edge, shared by the Watch Party count
-/// plate (`room_button::count_plate`) and the profile chip update `notice_dot`.
+/// Corner badge overhang past a closed band capsule's right edge, used by the Watch Party count
+/// plate (`room_button::count_plate`).
 pub const BAND_BADGE_OUT: f32 = 4.0;
-/// Diameter of the update notification dot on the closed profile chip.
-pub const NOTICE_DOT_D: f32 = 14.0;
+/// Diameter of the update notification dot anchored on the profile chip's upper-right glass rim.
+/// Measured from `ref-closed.png` / `ref-open.png`: `D_dot / D_avatar ≈ 0.213–0.223`
+/// (`12.8–13.4 px` at `CHIP_D = 60`).
+pub const NOTICE_DOT_D: f32 = 13.0;
+/// Radial padding of the circular cutout around [`notice_dot`] (`~6.9 px` in the reference
+/// mockup, `~3.3 px` at `CHIP_D = 60`), punching through the avatar disc/hairline and (when closed)
+/// the outer glass rim to reveal what lies underneath.
+pub const NOTICE_DOT_CUTOUT_PAD: f32 = 3.0;
+/// Center offset of [`notice_dot`] from the circular avatar center, as fractions of avatar size
+/// (`+23.5, -21.5 px` at `CHIP_D = 60`, `r ≈ 31.85 px`, `θ ≈ 42.5°`), keeping the white disc flush
+/// with the outer glass rim (`38.35` vs `38.0`) while the cutout straddles it (`41.35`).
+/// Aligns both the dot and cutout to exact integer pixels on [`CHIP_FRAME`].
+const NOTICE_DOT_DX: f32 = 23.5 / CHIP_D;
+const NOTICE_DOT_DY: f32 = 21.5 / CHIP_D;
 
 /// Position a corner badge at a closed band capsule's upper-right corner (`y = cap.y`, right edge
 /// extending [`BAND_BADGE_OUT`] past the closed capsule).
@@ -3039,18 +3051,70 @@ pub const fn band_corner_badge(cap: Rect, w: f32, h: f32) -> Rect {
     Rect::new(cap.x + BAND_CAP_CLOSED + BAND_BADGE_OUT - w, cap.y, w, h)
 }
 
-/// Geometry of [`notice_dot`] on a band capsule `cap`.
-pub const fn notice_dot_rect(cap: Rect) -> Rect {
-    band_corner_badge(cap, NOTICE_DOT_D, NOTICE_DOT_D)
+/// Geometry of [`notice_dot`] anchored on the upper-right glass-rim shoulder (~42.5° / ~1:35
+/// o'clock) of a circular avatar frame `avatar`.
+pub const fn notice_dot_rect(avatar: Rect) -> Rect {
+    let half = NOTICE_DOT_D * 0.5;
+    let cx = avatar.x + avatar.w * 0.5;
+    let cy = avatar.y + avatar.h * 0.5;
+    Rect::new(
+        cx + avatar.w * NOTICE_DOT_DX - half,
+        cy - avatar.h * NOTICE_DOT_DY - half,
+        NOTICE_DOT_D,
+        NOTICE_DOT_D,
+    )
 }
 
-/// Small white `ACCENT` disc (no rim, no glyph) at the upper-right corner of a band capsule.
-pub fn notice_dot(p: Painter, cap: Rect, alpha: f32) {
+/// Geometry of the true circular cutout punched behind [`notice_dot`] through the avatar disc
+/// (and closed glass rim).
+pub const fn notice_dot_cutout_rect(avatar: Rect) -> Rect {
+    let r = notice_dot_rect(avatar);
+    Rect::new(
+        r.x - NOTICE_DOT_CUTOUT_PAD,
+        r.y - NOTICE_DOT_CUTOUT_PAD,
+        r.w + 2.0 * NOTICE_DOT_CUTOUT_PAD,
+        r.h + 2.0 * NOTICE_DOT_CUTOUT_PAD,
+    )
+}
+
+struct CutScope {
+    active: bool,
+    prev: Option<plx_gfx::gfx::RCut>,
+}
+
+impl CutScope {
+    fn enter(p: Painter, cut: Rect, strength: f32) -> Self {
+        if p.records() || strength <= 0.004 {
+            return Self { active: false, prev: None };
+        }
+        let prev = plx_gfx::gfx::rcut();
+        let m = p.place(cut);
+        plx_gfx::gfx::rcut_set(Some(plx_gfx::gfx::RCut {
+            cx: m.x + m.w * 0.5,
+            cy: m.y + m.h * 0.5,
+            radius: m.h * 0.5,
+            strength,
+        }));
+        Self { active: true, prev }
+    }
+}
+
+impl Drop for CutScope {
+    fn drop(&mut self) {
+        if self.active {
+            plx_gfx::gfx::rcut_set(self.prev);
+        }
+    }
+}
+
+/// Small white `ACCENT` disc (no rim, no glyph) sitting inside the cutout punched by
+/// [`profile_chip_on`] on the upper-right glass rim of the profile chip.
+pub fn notice_dot(p: Painter, avatar: Rect, alpha: f32) {
     let a = alpha.clamp(0.0, 1.0);
     if a <= 0.004 {
         return;
     }
-    let r = notice_dot_rect(cap);
+    let r = notice_dot_rect(avatar);
     p.alpha(a).rrect(r, r.h * 0.5, r.h * 0.5, theme::ACCENT);
 }
 
@@ -3357,6 +3421,18 @@ fn band_label_alpha(e: f32) -> f32 {
     ((e - 0.55) / 0.45).clamp(0.0, 1.0)
 }
 
+/// Capsule cutout strength for the profile chip's notice dot: punches cleanly through the closed
+/// outer glass rim (`1.0`), fading out only as the capsule actually widens to hold a profile name
+/// (`name_w > 0.0`) so focusing a closed chip (`name_w == 0.0`, e.g. signed out or tight bar)
+/// keeps its outer rim punched behind the dot's crescent gap.
+fn capsule_cut_strength(expand: f32, name_w: f32) -> f32 {
+    if name_w > 0.0 {
+        1.0 - expand.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
 /// [`profile_chip_with`] on a chosen ground for its capsule: `stand` is what the chip is lifted over
 /// ([`lift_profile_chip`]), `None` the live tab-strip glass.
 fn profile_chip_on(
@@ -3382,13 +3458,20 @@ fn profile_chip_on(
     // band's grab is the union of both surfaces at rest, measured on the set with the surround up:
     // `home-hero` and `home-fold` both clear 50.
     let e = expand.clamp(0.0, 1.0);
+    let cut = data.notice.then(|| notice_dot_cutout_rect(r));
     {
         // The rect comes from [`chip_cap`] rather than being built here, because it is also what
         // [`chip_name_budget`] keeps clear of the track — see there.
         let cap = chip_cap(e, name_w);
-        // the tab track's own material — literally the same material: glass when the track
-        // resolved glass this frame, the flat capsule when it did not.
-        band_capsule(p, cap, bar_material, stand);
+        // Punch through the closed capsule's outer glass rim to show the pure page backdrop; fade
+        // the capsule cutout out only while the pill actually widens (`name_w > 0.0`) so the pill
+        // body stays unbroken under the crescent biting into the avatar (`ref-closed.png` / `ref-open.png`).
+        {
+            let _cap_cut = cut.map(|c| CutScope::enter(p, c, capsule_cut_strength(e, name_w)));
+            // the tab track's own material — literally the same material: glass when the track
+            // resolved glass this frame, the flat capsule when it did not.
+            band_capsule(p, cap, bar_material, stand);
+        }
         // the name rides in on the TAIL of the widening, so the glyphs land in a capsule that has
         // already made room for them instead of smearing across the grow
         let na = band_label_alpha(e);
@@ -3405,6 +3488,8 @@ fn profile_chip_on(
             );
         }
     }
+    // Always punch the notice-dot cutout through the avatar's shadow, disc, and hairline stroke.
+    let _av_cut = cut.map(|c| CutScope::enter(p, c, 1.0));
     // resting shadow + perimeter stroke always; lift the shadow with the focus (same as shelf tiles)
     p.focus_shadow(r, d * 0.5, e);
     let mut drew = false;
@@ -3454,8 +3539,9 @@ fn profile_chip_on(
             );
         }
     }
+    drop(_av_cut);
     if data.notice {
-        notice_dot(p, chip_cap(0.0, 0.0), 1.0 - e);
+        notice_dot(p, r, 1.0);
     }
 }
 
@@ -10386,12 +10472,66 @@ fn a_channel_logo_is_requested_as_a_png_and_every_other_card_art_as_a_jpeg() {
 
 #[cfg(test)]
 #[test]
-fn profile_chip_notice_dot_sits_on_top_right_corner_and_fades_with_unfurl() {
+fn profile_chip_notice_dot_sits_on_avatar_rim_and_stays_when_unfurled() {
+    let avatar = CHIP_FRAME;
     let cap = chip_cap(0.0, 0.0);
-    let dot_rect = notice_dot_rect(cap);
-    assert_eq!(dot_rect.y, crate::consts::MARGIN_Y);
-    assert_eq!(dot_rect.x + dot_rect.w, cap.x + cap.w + BAND_BADGE_OUT);
+    let dot_rect = notice_dot_rect(avatar);
+    let cut_rect = notice_dot_cutout_rect(avatar);
+    let avatar_r = avatar.h * 0.5;
+    let glass_r = cap.h * 0.5;
+    let dot_cx = dot_rect.x + dot_rect.w * 0.5;
+    let dot_cy = dot_rect.y + dot_rect.h * 0.5;
+    let dx = dot_cx - avatar.cx();
+    let dy = dot_cy - avatar.cy();
     assert_eq!((dot_rect.w, dot_rect.h), (NOTICE_DOT_D, NOTICE_DOT_D));
+    assert_eq!(
+        (cut_rect.w, cut_rect.h),
+        (
+            NOTICE_DOT_D + 2.0 * NOTICE_DOT_CUTOUT_PAD,
+            NOTICE_DOT_D + 2.0 * NOTICE_DOT_CUTOUT_PAD
+        )
+    );
+    assert!(dx > 0.0 && dy < 0.0, "dot sits in the upper-right quadrant: dx={dx}, dy={dy}");
+    assert!(
+        (dx - 23.5).abs() < 1e-4 && (dy + 21.5).abs() < 1e-4,
+        "unexpected dot offset: dx={dx}, dy={dy}"
+    );
+    let dist = (dx * dx + dy * dy).sqrt();
+    let theta_deg = (-dy).atan2(dx).to_degrees();
+    assert!((theta_deg - 42.46).abs() < 0.1, "dot angle matches reference: theta={theta_deg}");
+    assert!(
+        dist > avatar_r && dist < glass_r,
+        "dot center sits between avatar rim and outer glass rim: dist={dist}, r_av={avatar_r}, r_glass={glass_r}"
+    );
+    assert_eq!(
+        capsule_cut_strength(0.0, 80.0),
+        1.0,
+        "resting capsule punches through outer glass rim"
+    );
+    assert_eq!(
+        capsule_cut_strength(1.0, 80.0),
+        0.0,
+        "unfurled pill with a name keeps its glass capsule unbroken"
+    );
+    assert_eq!(
+        capsule_cut_strength(1.0, 0.0),
+        1.0,
+        "focused chip with no name stays closed and keeps the outer glass rim punched"
+    );
+    let dot_outer_r = dist + NOTICE_DOT_D * 0.5;
+    let cut_outer_r = dist + cut_rect.h * 0.5;
+    assert!(
+        (dot_outer_r - glass_r).abs() < 0.5,
+        "white dot stays flush with the outer glass rim: dot_outer={dot_outer_r}, r_glass={glass_r}"
+    );
+    assert!(
+        cut_outer_r > glass_r && dist - cut_rect.h * 0.5 < avatar_r,
+        "cutout straddles the outer glass rim and avatar rim"
+    );
+    assert!(
+        cut_rect.x + cut_rect.w < avatar.x + avatar.w + CHIP_NAME_GAP,
+        "cutout and dot clear the unfurled profile name"
+    );
 
     let chip = |notice: bool| ProfileChipRead {
         src: 0,
@@ -10406,38 +10546,51 @@ fn profile_chip_notice_dot_sits_on_top_right_corner_and_fades_with_unfurl() {
         profile_chip_with(Painter::recording(), chip(false), 0.0, None);
     });
     assert!(
-        off.iter().all(|f| f.rect != dot_rect),
-        "no dot when notice is false"
+        off.iter().all(|f| f.rect != dot_rect && f.rect != cut_rect),
+        "no dot or cutout rect when notice is false"
     );
 
     let rest = crate::draw_census::capture_rrects(|| {
         profile_chip_with(Painter::recording(), chip(true), 0.0, None);
     });
-    let fill = rest
-        .iter()
-        .find(|f| f.rect == dot_rect)
-        .expect("dot drawn on resting chip");
-    assert_eq!(fill.col, theme::ACCENT);
+    assert!(
+        rest.iter().all(|f| f.rect != cut_rect),
+        "cutout uses shader alpha mask, never a painted dark ring"
+    );
+    assert!(
+        rest.iter().any(|f| f.rect == dot_rect && f.col == theme::ACCENT),
+        "dot drawn on resting chip"
+    );
 
     let open = crate::draw_census::capture_rrects(|| {
         profile_chip_with(Painter::recording(), chip(true), 1.0, None);
     });
     assert!(
-        open.iter().all(|f| f.rect != dot_rect),
-        "dot fades out once chip unfurls"
+        open.iter().all(|f| f.rect != cut_rect),
+        "cutout uses shader alpha mask when unfurled too"
+    );
+    assert!(
+        open.iter().any(|f| f.rect == dot_rect && f.col == theme::ACCENT),
+        "dot stays visible when chip unfurls"
     );
 
-    let lifted = crate::draw_census::capture_rrects(|| {
-        lift_profile_chip_on(
-            Painter::recording(),
-            chip(true),
-            0.0,
-            None,
-            LiftGround::Flat,
+    for expand in [0.0, 1.0] {
+        let lifted = crate::draw_census::capture_rrects(|| {
+            lift_profile_chip_on(
+                Painter::recording(),
+                chip(true),
+                expand,
+                None,
+                LiftGround::Flat,
+            );
+        });
+        assert!(
+            lifted.iter().all(|f| f.rect != cut_rect),
+            "lifted opener chip paints no dark ring at expand={expand}"
         );
-    });
-    assert!(
-        lifted.iter().any(|f| f.rect == dot_rect && f.col == theme::ACCENT),
-        "lifted opener chip keeps the same dot"
-    );
+        assert!(
+            lifted.iter().any(|f| f.rect == dot_rect && f.col == theme::ACCENT),
+            "lifted opener chip keeps the same dot at expand={expand}"
+        );
+    }
 }

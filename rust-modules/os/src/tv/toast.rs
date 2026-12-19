@@ -14,7 +14,8 @@ pub enum Identity {
     /// A plain anonymous call: no application id, no service name. The probe's control leg only.
     #[cfg(any(feature = "devtriggers", test, feature = "test-support"))]
     Anonymous,
-    /// `LSCallFromApplication…` carrying this app's id — what `luna-send -a <id>` does.
+    /// Forwarded through the packaged `<app_id>.storage` service's named LS2 identity, with
+    /// `sourceId` derived from the helper's service name (`<app_id>`).
     AsApp,
 }
 

@@ -167,7 +167,11 @@ void main(){
   float ramp = u_still_col.a * clamp(v_still_ramp, 0.0, 1.0);
   if (u_card.z < 0.5) { gl_FragColor = stillOver(tex, ta, 1.0, ramp); return; }
 #else
+#ifdef PLX_RCUT
+  if (u_card.z < 0.5) { gl_FragColor = rcut_out(vec4(tex, ta)); return; }
+#else
   if (u_card.z < 0.5) { gl_FragColor = vec4(tex, ta); return; }
+#endif
 #endif
 #ifdef PLX_FOCUS
   // `vp` is the CARD-centred coordinate: raw `v_p` shifted back up by the shadow's own downward
@@ -194,7 +198,11 @@ void main(){
 #ifdef PLX_STILL_GROUND
     gl_FragColor = stillOver(tex, ta, 1.0, ramp);
 #else
+#ifdef PLX_RCUT
+    gl_FragColor = rcut_out(vec4(tex, ta));
+#else
     gl_FragColor = vec4(tex, ta);
+#endif
 #endif
     return;
   }
@@ -203,7 +211,11 @@ void main(){
 #ifdef PLX_STILL_GROUND
     gl_FragColor = stillOver(tex, ta, 1.0, ramp);
 #else
+#ifdef PLX_RCUT
+    gl_FragColor = rcut_out(vec4(tex, ta));
+#else
     gl_FragColor = vec4(tex, ta);
+#endif
 #endif
     return;
   }
@@ -221,7 +233,11 @@ void main(){
 #ifdef PLX_STILL_GROUND
     gl_FragColor = stillOver(tex, ta, 1.0, ramp);
 #else
+#ifdef PLX_RCUT
+    gl_FragColor = rcut_out(vec4(tex, ta));
+#else
     gl_FragColor = vec4(tex, ta);
+#endif
 #endif
     return;
   }
@@ -230,7 +246,11 @@ void main(){
 #ifdef PLX_STILL_GROUND
     gl_FragColor = stillOver(tex, ta, 1.0, ramp);
 #else
+#ifdef PLX_RCUT
+    gl_FragColor = rcut_out(vec4(tex, ta));
+#else
     gl_FragColor = vec4(tex, ta);
+#endif
 #endif
     return;
   }
@@ -309,6 +329,10 @@ void main(){
 #ifdef PLX_STILL_GROUND
   gl_FragColor = stillOver(tex*m, ta*m + sh, m, ramp);
 #else
+#ifdef PLX_RCUT
+  gl_FragColor = rcut_out(vec4(tex*m, ta*m + sh));
+#else
   gl_FragColor = vec4(tex*m, ta*m + sh);
+#endif
 #endif
 }
