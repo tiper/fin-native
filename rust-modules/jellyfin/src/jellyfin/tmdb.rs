@@ -32,8 +32,7 @@ pub fn combined_credits_url(tmdb_person_id: &str, key: &str, language: &str) -> 
     format!("{HOST}/3/person/{}/combined_credits?api_key={}&language={}", enc(tmdb_person_id), enc(key), enc(language))
 }
 
-/// Is `url` one of TMDB's pictures: the one address outside the server this client fetches a
-/// picture from.
+/// Is `url` one of TMDB's pictures.
 pub fn is_image(url: &str) -> bool {
     url.starts_with(IMAGES)
 }
