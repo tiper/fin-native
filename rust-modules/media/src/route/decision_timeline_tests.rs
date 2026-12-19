@@ -2966,3 +2966,21 @@ fn repointed_permanent_server_after_snapshot_uses_new_client_in_build_stream_and
         "superseded old_client origin must receive no requests"
     );
 }
+
+/// A resume's first frames have no position report yet: the playbar reads the resume target, not 0.
+#[test]
+fn the_playbar_reads_the_resume_target_until_a_position_is_reported() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    ps.install_backends(plx_playback_contract::BackendSet::FEED);
+    let attempt = RouteStartAttempt::fixture();
+    ps.begin_attempt_view(attempt, crate::player::attempt_view::Backend::Feed);
+    ps.requested_resume_ns = 755_000_000_000;
+    assert_eq!(crate::player::playbar_pos_ns(&ps), 755_000_000_000, "no report yet: the resume point, never 0");
+    assert!(ps.ingest_attempt_facts(
+        attempt,
+        crate::player::attempt_view::Backend::Feed,
+        crate::player::attempt_view::AttemptFacts { position_ns: Some(754_960_000_000), ..Default::default() },
+    ));
+    assert_eq!(crate::player::playbar_pos_ns(&ps), 754_960_000_000, "a report wins");
+}

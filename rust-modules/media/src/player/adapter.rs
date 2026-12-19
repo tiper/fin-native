@@ -2844,6 +2844,11 @@ mod uri_stop_refusal_tests {
         assert_eq!(playing_readout.state, crate::route::ExternalPlaybackState::Playing);
         assert_eq!(playing_readout.time_ms, 300_000);
         assert_eq!(super::super::intended_pos_known_ns(&ps), Some(300_000_000_000));
+        assert!(!super::super::loading(&ps), "the seek has landed: the state is no longer busy");
+        assert!(
+            super::super::playhead_frozen(&ps),
+            "…but the playbar keeps the target until a post-seek position arrives, not the stale 60 s"
+        );
 
         handle.queue([DriverEvent::Observation {
             attempt,
@@ -2857,6 +2862,7 @@ mod uri_stop_refusal_tests {
         assert_eq!(adapter.uri_seek_awaiting_position, None);
         assert_eq!(ps.attempt_view().facts().seek_display_ns, None);
         assert_eq!(ps.attempt_view().facts().position_ns, Some(300_500_000_000));
+        assert!(!super::super::playhead_frozen(&ps), "the first post-seek position releases the bar");
         let live_snap = adapter.uri_timeline_snapshot(&ps, route).expect("live clock timeline");
         assert!(live_snap.state == plx_plex::plex::TimelineState::Playing);
         assert_eq!((live_snap.time_ms, live_snap.duration_ms), (300_500, 600_000));

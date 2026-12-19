@@ -795,9 +795,9 @@ fn hud_model(
     room: plx_appkit::player_hud::RoomAllows,
 ) -> plx_appkit::player_hud::model::HudModel {
     let position_ns = plx_media::player::playpos_ns(ps);
-    let playpos_ns = position_ns.unwrap_or(0);
+    let playpos_ns = plx_media::player::playbar_pos_ns(ps);
     let duration_ns = plx_media::player::duration_ns(ps);
-    let loading = plx_media::player::loading(ps);
+    let loading = plx_media::player::playhead_frozen(ps);
     let state = plx_media::player::state(ps);
     let seeking = state == plx_media::player::PlaybackState::Seeking
         || plx_media::player::seek_pending(ps).is_some();

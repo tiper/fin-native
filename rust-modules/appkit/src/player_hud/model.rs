@@ -58,7 +58,8 @@ pub struct HudModel {
     pub seek_display_ns: i64,
     /// `plx_media::player::duration_ns(ps)`, with unknown mapped at the widget boundary.
     pub duration_ns: i64,
-    /// `plx_media::player::loading(ps)`: a seek is resolving (the playbar shows `seek_display_ns`).
+    /// `plx_media::player::playhead_frozen(ps)`: a seek is resolving, or has landed and awaits its first
+    /// position report (the playbar shows `seek_display_ns`).
     pub loading: bool,
     /// `plx_media::route::subtitle_size()`: the viewer's caption size pick.
     pub sub_size: SubtitleSize,

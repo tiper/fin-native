@@ -845,6 +845,22 @@ pub(super) fn rebase_transcode(ps: &mut crate::route::PlaybackSession, pa: &mut 
 pub fn loading(ps: &crate::route::PlaybackSession) -> bool {
     state(ps).is_busy()
 }
+/// The playhead the playbar draws when nothing is frozen: the published position, else where the
+/// viewer is about to be (a resume's target) until the first report arrives. Zero is not a position:
+/// drawing it flashes the start of the film before a resume's own point.
+pub fn playbar_pos_ns(ps: &crate::route::PlaybackSession) -> i64 {
+    playpos_ns(ps).or_else(|| intended_pos_known_ns(ps)).unwrap_or(0)
+}
+/// true while the playbar must keep showing `seek_display_ns` rather than the published position:
+/// [`loading`], and on the URI backend also the window after the seek landed (the state is
+/// Playing again) until the first position report from after it arrives. That report is the only
+/// thing that replaces the pre-seek (or, on a resume, the absent) position, so drawing the published
+/// one earlier flashes the old spot, or 0, between the target and the landing.
+pub fn playhead_frozen(ps: &crate::route::PlaybackSession) -> bool {
+    loading(ps)
+        || (ps.attempt_view().backend() == Some(attempt_view::Backend::Uri)
+            && ps.attempt_view().facts().seek_display_ns.is_some())
+}
 /// Runtime rebuffering, distinct from the brief Buffering state after seek priming.
 pub fn rebuffering(ps: &crate::route::PlaybackSession) -> Option<bool> {
     ps.attempt_view().facts().rebuffering
