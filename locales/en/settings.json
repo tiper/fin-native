@@ -1767,6 +1767,22 @@
     "value": "Disabled hides Skip Credits. Manual keeps the current credit controls. Automatic skips after five seconds unless you choose Watch Credits. Next episode settings still control what plays next; their Up Next countdown is independent.",
     "description": "Playback marker skipping preference or cancellation action."
   },
+  "settings.playback.receiver_audio": {
+    "value": "Receiver audio passthrough",
+    "description": "Playback settings row for sending DTS 5.1 core audio to a compatible receiver."
+  },
+  "settings.playback.receiver_audio.copy": {
+    "value": "For compatible receivers on webOS 5 and 6. Uses ARC or optical with Direct Play Auto and the Standard engine. Playback stops and reopens if the TV's sound output changes.",
+    "description": "Explanation shown for the receiver audio passthrough setting."
+  },
+  "settings.playback.receiver_audio.off": {
+    "value": "Off",
+    "description": "Disables receiver audio passthrough."
+  },
+  "settings.playback.receiver_audio.core": {
+    "value": "DTS 5.1 core",
+    "description": "Enables DTS 5.1 core passthrough."
+  },
   "settings.support.section": {
     "value": "Support",
     "description": "Settings root group: privacy, diagnostics, legal notices and About."

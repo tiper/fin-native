@@ -1993,6 +1993,7 @@ impl Bridge<'_> {
             next_episode_mode: Some(plx_media::route::next_episode_mode()),
             skip_interval: Some(plx_media::route::skip_interval()),
             uri_engine: Some(plx_media::route::uri_engine()),
+            receiver_audio: Some(plx_media::route::receiver_audio()),
             dolby_vision_mode: Some(plx_media::route::dolby_vision_mode()),
             ..Default::default()
         });
@@ -2014,6 +2015,8 @@ impl Bridge<'_> {
         } else { Vec::new() };
         if *next.deletable != deletable { next.deletable = std::sync::Arc::new(deletable); }
         next.resolution_offered = plx_os::tv::device::ui_resolution_offered();
+        next.receiver_offer = plx_os::tv::sound::current_offer();
+        plx_media::route::set_receiver_offer(next.receiver_offer);
         next.system_face = plx_media::player::text_style::system_face_letters();
         if self.retained.screen_grant_key != Some(key) {
             let session = &grant_session;

@@ -36,7 +36,7 @@
 //! frozen top-level keys: no pick in this module ever writes one.
 use super::plan::{supported_quality, Quality, QUALITY_LADDER};
 use plx_plex::plex::session::{
-    DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, RemoteControl, RemoteControlPref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
+    DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, ReceiverAudio, ReceiverAudioPref, RemoteControl, RemoteControlPref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
     ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleBackground, SubtitleBackgroundPref, SubtitleEdge, SubtitleEdgePref, SubtitleFont, SubtitleFontPref, SubtitlePosition,
     SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
@@ -143,7 +143,7 @@ macro_rules! packed_by_index {
         }
     )*};
 }
-packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, SubtitleEdge = 1, SubtitleBackground = 0, HdrOverlayBrightness = 1);
+packed_by_index!(DetailAutoplay = 0, MarkerSkipMode = 1, DolbyVisionMode = 0, InstantDpadSeeking = 0, ReceiverAudio = 0, RemoteControl = 0, UriEngine = 0, NextEpisodeMode = 0, SkipInterval = 1, DeckPress = 0, SubtitleTone = 0, SubtitleFont = 0, SubtitleEdge = 1, SubtitleBackground = 0, HdrOverlayBrightness = 1);
 
 /// Packed as its px, so any size round-trips; its seed is Medium's.
 impl Packed for SubtitleSize {
@@ -249,6 +249,7 @@ impl Packed for AudioEnhancements {
 live_cell!(pub(super) INSTANT_DPAD_SEEKING: InstantDpadSeeking, "instant D-pad seeking");
 live_cell!(pub(super) REMOTE_CONTROL: RemoteControl, "remote control");
 live_cell!(pub(super) URI_ENGINE: UriEngine, "playback engine");
+live_cell!(pub(super) RECEIVER_AUDIO: ReceiverAudio, "receiver audio");
 live_cell!(pub(super) INTRO_SKIP: MarkerSkipMode, "intro skip");
 live_cell!(pub(super) CREDITS_SKIP: MarkerSkipMode, "credits skip");
 live_cell!(pub(super) DOLBY_VISION_MODE: DolbyVisionMode, "Dolby Vision mode");
@@ -382,6 +383,7 @@ impl LiveSetting for RemoteControlPref {
     fn log_label() -> &'static str { "remote control" }
 }
 live_setting!(UriEnginePref, URI_ENGINE, "playback engine");
+live_setting!(ReceiverAudioPref, RECEIVER_AUDIO, "receiver audio");
 live_setting!(IntroSkipPref, INTRO_SKIP, "intro skip");
 live_setting!(CreditsSkipPref, CREDITS_SKIP, "credits skip");
 live_setting!(DolbyVisionModePref, DOLBY_VISION_MODE, "Dolby Vision mode");
@@ -466,6 +468,7 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<InstantDpadSeekingPref>(),
     LiveRow::of::<RemoteControlPref>(),
     LiveRow::of::<UriEnginePref>(),
+    LiveRow::of::<ReceiverAudioPref>(),
     LiveRow::of::<DolbyVisionModePref>(),
     LiveRow::of::<IntroSkipPref>(),
     LiveRow::of::<CreditsSkipPref>(),
@@ -906,6 +909,7 @@ choices! {
     InstantDpadSeeking => InstantDpadSeekingPref,
     RemoteControl => RemoteControlPref,
     UriEngine => UriEnginePref,
+    ReceiverAudio => ReceiverAudioPref,
     DolbyVision => DolbyVisionModePref,
     IntroSkip => IntroSkipPref,
     CreditsSkip => CreditsSkipPref,
@@ -1043,6 +1047,28 @@ pub fn restore_remote_control(mode: RemoteControl) { restore_live::<RemoteContro
 /// owner snapshots it into `ResolveEnv` at the press, as the quality and the direct-play mode.
 pub fn uri_engine() -> UriEngine { UriEnginePref::live() }
 pub fn restore_uri_engine(engine: UriEngine) { restore_live::<UriEnginePref>(engine) }
+
+pub fn receiver_audio() -> ReceiverAudio { ReceiverAudioPref::live() }
+pub fn restore_receiver_audio(mode: ReceiverAudio) { restore_live::<ReceiverAudioPref>(mode) }
+
+static RECEIVER_OFFER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Published by the Bridge after device/capability probing so the resolve press snapshot reads it
+/// without reading process globals inside a machine.
+pub fn set_receiver_offer(offer: plx_os::tv::sound::ReceiverOffer) {
+    let v = match offer {
+        plx_os::tv::sound::ReceiverOffer::None => 0,
+        plx_os::tv::sound::ReceiverOffer::DtsCore => 1,
+    };
+    RECEIVER_OFFER.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn receiver_offer() -> plx_os::tv::sound::ReceiverOffer {
+    match RECEIVER_OFFER.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => plx_os::tv::sound::ReceiverOffer::DtsCore,
+        _ => plx_os::tv::sound::ReceiverOffer::None,
+    }
+}
 
 pub fn dolby_vision_mode() -> DolbyVisionMode { DolbyVisionModePref::live() }
 pub fn restore_dolby_vision_mode(mode: DolbyVisionMode) { restore_live::<DolbyVisionModePref>(mode) }

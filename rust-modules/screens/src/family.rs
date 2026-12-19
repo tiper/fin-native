@@ -114,6 +114,8 @@ pub enum PickerKind {
     CreditsSkip = 19,
     /// Whether Plex Companion remote-control listeners and remote commands are enabled.
     RemoteControl = 20,
+    /// Opt-in receiver audio passthrough (Off / DTS 5.1 core).
+    ReceiverAudio = 21,
 }
 
 impl SettingsPage {
@@ -187,7 +189,7 @@ impl PickerKind {
     /// The page that lists this field (its picker is pushed from there and returns there).
     pub fn parent(self) -> SettingsPage {
         match self {
-            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
+            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::ReceiverAudio | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles => SettingsPage::AudioSubtitles,
             PickerKind::UiResolution | PickerKind::DetailAutoplay => SettingsPage::Root,
         }

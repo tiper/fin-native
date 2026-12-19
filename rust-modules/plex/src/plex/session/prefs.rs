@@ -37,7 +37,7 @@
 //! [`RecentChannelEntry`]) are the other tenants of the door and are declared the same way
 //! ([`SubtitleOffsetsPref`], [`VersionChoicesPref`], [`RecentChannelsPref`]).
 use super::{
-    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NextEpisodeMode, OpaqueExtensions,
+    DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, ReceiverAudio, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, LastLibrary, LibraryOrder, LibraryViews, NextEpisodeMode, OpaqueExtensions,
     PlaintextConsent, HoldHintTaught, PlaybackQuality, ServerKeyPin, Session, SkipInterval, SubtitleBackground, SubtitleEdge, SubtitleFont, SubtitleOffsetEntry, SubtitleOffsets, SubtitlePosition,
     SubtitleSize, SubtitleTone, UiResolution, UnderPosters, VersionChoiceEntry, VersionChoices,
 };
@@ -151,6 +151,9 @@ pub struct Preferences {
     /// Opt-in to the URI engine (`On`); `Off` by default, the Feed engine every build had.
     #[serde(default, deserialize_with = "de_soft_uri_engine", skip_serializing_if = "UriEngine::is_default")]
     pub uri_engine: UriEngine,
+    /// Opt-in receiver audio passthrough (`DtsCore`); `Off` by default.
+    #[serde(default, deserialize_with = "de_soft_receiver_audio", skip_serializing_if = "ReceiverAudio::is_default")]
+    pub receiver_audio: ReceiverAudio,
     /// Dolby Vision override (`Auto` or `Off`); `Auto` by default.
     #[serde(default, deserialize_with = "de_soft_dolby_vision_mode", skip_serializing_if = "DolbyVisionMode::is_default")]
     pub dolby_vision_mode: DolbyVisionMode,
@@ -596,6 +599,8 @@ setting!(InstantDpadSeekingPref: InstantDpadSeeking = instant_dpad_seeking, "ins
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(UriEnginePref: UriEngine = uri_engine, "uri_engine", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
+setting!(ReceiverAudioPref: ReceiverAudio = receiver_audio, "receiver_audio", Profile fallback LegacyInstallKey,
+    account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(IntroSkipPref: MarkerSkipMode = intro_skip, "intro_skip", Profile fallback LegacyInstallKey,
     account false, live true, settings Some(SettingsWrite::Confirm), parse Soft);
 setting!(CreditsSkipPref: MarkerSkipMode = credits_skip, "credits_skip", Profile fallback LegacyInstallKey,
@@ -790,6 +795,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<SkipIntervalPref>(),
     Descriptor::of::<InstantDpadSeekingPref>(),
     Descriptor::of::<UriEnginePref>(),
+    Descriptor::of::<ReceiverAudioPref>(),
     Descriptor::of::<DolbyVisionModePref>(),
     Descriptor::of::<IntroSkipPref>(),
     Descriptor::of::<CreditsSkipPref>(),
@@ -1802,6 +1808,17 @@ where
         return Ok(UriEngine::default());
     };
     Ok(serde_json::from_value::<UriEngine>(v).unwrap_or_default())
+}
+
+/// Receiver audio passthrough is a preference too: unknown/future spellings degrade to Off.
+fn de_soft_receiver_audio<'de, D>(d: D) -> Result<ReceiverAudio, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Ok(v) = serde_json::Value::deserialize(d) else {
+        return Ok(ReceiverAudio::default());
+    };
+    Ok(serde_json::from_value::<ReceiverAudio>(v).unwrap_or_default())
 }
 
 /// Dolby Vision mode is a preference too: a spelling this build does not know degrades to Auto.

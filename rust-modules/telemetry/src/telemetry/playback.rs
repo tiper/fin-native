@@ -1421,7 +1421,7 @@ mod tests {
     /// is never renamed or renumbered (production dashboards group on them), only appended.
     #[test]
     fn demux_exit_codes_are_unique_and_the_latch_mapping_is_pinned() {
-        let pinned: [(u8, DemuxExitClass, &str); 18] = [
+        let pinned: [(u8, DemuxExitClass, &str); 19] = [
             (0, DemuxExitClass::None, "none"),
             (1, DemuxExitClass::HttpsReserveFailed, "https_reserve_failed"),
             (2, DemuxExitClass::HttpsOpenFailed, "https_open_failed"),
@@ -1440,6 +1440,7 @@ mod tests {
             (15, DemuxExitClass::NoAccessUnits, "no_access_units"),
             (16, DemuxExitClass::LoadRefused, "load_refused"),
             (17, DemuxExitClass::Other, "other"),
+            (18, DemuxExitClass::ReceiverPackRefused, "receiver_pack_refused"),
         ];
         for (n, class, code) in pinned {
             assert_eq!(class.latch(), n, "{code}");

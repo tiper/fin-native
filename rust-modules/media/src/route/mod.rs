@@ -24,6 +24,7 @@ pub use link_probe::{PartProbe, PartThroughput, SideLinkPort};
 mod flight;
 mod plan;
 mod prefs;
+pub mod receiver;
 mod server_selection;
 pub use server_selection::{settle_start_selection, start_selection_pending};
 #[cfg(any(test, feature = "test-support"))]

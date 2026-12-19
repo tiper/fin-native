@@ -45,6 +45,8 @@ use plx_os::tv::device::{Hardware, Info, NyxFile, Platform, WebosDetail};
 #[cfg(not(feature = "hosted-entry"))]
 pub mod jail_repair;
 #[cfg(not(feature = "hosted-entry"))]
+pub mod sound_watch;
+#[cfg(not(feature = "hosted-entry"))]
 pub mod updater;
 pub mod caps;
 pub mod toast;
@@ -813,6 +815,10 @@ pub mod ls2 {
     #[cfg(feature = "uri-transport")]
     pub(super) mod uri;
 
+    /// Generic worker-owned LS2 subscription (`LSCall`).
+    #[cfg(not(feature = "hosted-entry"))]
+    pub(super) mod subscription;
+
     /// How long [`call_once`] waits for SAM's reply.
     ///
     /// **Be honest about what this costs when it is SPENT**: the call runs on the SDL main thread,
@@ -856,8 +862,8 @@ pub mod ls2 {
             error: *mut LSError,
         ) -> bool;
         /// `LSCall`: the call that keeps its token and delivers EVERY message the callee sends on
-        /// it. The URI transport's subscription needs that; every other caller wants one reply.
-        #[cfg(feature = "uri-transport")]
+        /// it. Used by the URI transport and the generic LS2 subscription worker; every other caller
+        /// wants one reply.
         fn LSCall(
             handle: *mut c_void,
             uri: *const c_char,

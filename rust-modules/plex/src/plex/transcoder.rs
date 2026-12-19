@@ -302,7 +302,14 @@ fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, dts_f
             caps.vp9_bit_depth
         ));
     }
-    let dp_audio = caps.audio.split(',').map(profile_codec_name).collect::<Vec<_>>().join(",");
+    let mut dp_audio = caps.audio.split(',').map(profile_codec_name).collect::<Vec<_>>().join(",");
+    let receiver_only_dts = dts_fed_as_core && caps.receiver.dts_core && !caps.audio_has("dts");
+    if receiver_only_dts {
+        if !dp_audio.is_empty() {
+            dp_audio.push(',');
+        }
+        dp_audio.push_str("dca");
+    }
     // ac3 first — the preferred ENCODE target — then the rest of the caps subset as copy lanes.
     // opus is only ever a copy lane: last, so it can never be the encode head. The fixed HLS
     // rendition is AAC whatever the caps list, so its rate bound below must not depend on them.
@@ -333,7 +340,7 @@ fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, dts_f
     // PCM codecs are not in it: the app resamples a faster FLAC, ALAC or LPCM track to the PCM
     // input's top rate (`devcaps::pcm_load_rate`), so only their channel limit above is sent, and a
     // PCM rate under the ceiling that is not in the PCM table is refused by the planner instead.
-    let audio_limits = audio_limits
+    let mut audio_limits = audio_limits
         + &plx_os::devcaps::PCM_AUDIO_CODECS
             .split(',')
             .filter(|c| caps.audio_has(c))
@@ -342,6 +349,15 @@ fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, dts_f
             .filter(|c| plx_os::devcaps::audio_rate_bounded(c))
             .map(|codec| audio_limit(codec, "audio.samplingRate", plx_os::devcaps::AUDIO_RATE_CEILING))
             .collect::<String>();
+    // Direct-play-only DTS 5.1 core passthrough: admit 48 kHz DTS up to 8 ch in `profile_for`
+    // without adding `dca` to `add-transcode-target` (`profile_for_delivery` never enters here).
+    if receiver_only_dts {
+        audio_limits.push_str(&audio_limit("dca", "audio.channels", plx_os::devcaps::DTS_HD_CHANNELS));
+        audio_limits.push_str(&format!(
+            "+add-limitation(scope=videoAudioCodec&scopeName=dca&type=match&name=audio.samplingRate&value={}&replace=true)",
+            plx_os::devcaps::AUDIO_RATE_CEILING
+        ));
+    }
     let target = match delivery {
         TranscodeDelivery::ProgressiveMkv => format!(
             "add-transcode-target(type=videoProfile&context=streaming&protocol=http\
@@ -1319,6 +1335,7 @@ mod tests {
             dv_first_picture: plx_os::devcaps::DvFirstPicture::AnyIrap,
             dv_matroska: false,
             dts_restored: false,
+            receiver: plx_os::devcaps::ReceiverAdmission::NONE,
             },
             s.contract.delivery,
         );
@@ -1754,6 +1771,7 @@ mod tests {
             dv_first_picture: plx_os::devcaps::DvFirstPicture::AnyIrap,
             dv_matroska: false,
             dts_restored: false,
+            receiver: plx_os::devcaps::ReceiverAdmission::NONE,
         };
         let p = super::profile_for(&caps);
         assert!(!p.contains("hevc"), "hevc must not appear anywhere in {p}");
@@ -1792,6 +1810,7 @@ mod tests {
                 dv_first_picture: plx_os::devcaps::DvFirstPicture::AnyIrap,
                 dv_matroska: false,
                 dts_restored: false,
+                receiver: plx_os::devcaps::ReceiverAdmission::NONE,
             },
         ] {
             let p = super::profile_for(&caps);
@@ -1827,6 +1846,7 @@ mod tests {
             dv_first_picture: plx_os::devcaps::DvFirstPicture::AnyIrap,
             dv_matroska: false,
             dts_restored: false,
+            receiver: plx_os::devcaps::ReceiverAdmission::NONE,
         };
         let p = super::profile_for(&caps);
         let dp = p.split("add-transcode-target").next().unwrap();
@@ -2226,5 +2246,24 @@ mod tests {
         for p in [auto, forced, hls] {
             assert!(p.contains("+add-settings(DirectPlayStreamSelection=true)"), "{p}");
         }
+    }
+
+    #[test]
+    fn receiver_dts_core_admits_48k_dca_only_in_direct_play_profile() {
+        let base = Caps::assumed();
+        let admitted = base.clone().with_receiver_admission(plx_os::devcaps::ReceiverAdmission { dts_core: true });
+        let dp = super::profile_for(&admitted);
+        let delivery = super::profile_for_delivery(&admitted, super::TranscodeDelivery::ProgressiveMkv);
+        let forced = super::forced_direct_profile_for(&admitted);
+
+        assert!(dp.contains("audioCodec=aac,ac3,eac3,dca&"), "direct play profile should include dca: {dp}");
+        assert!(dp.contains("scopeName=dca&type=upperBound&name=audio.channels&value=8"), "{dp}");
+        assert!(dp.contains("scopeName=dca&type=match&name=audio.samplingRate&value=48000"), "{dp}");
+        let target_part = dp.split("add-transcode-target(").nth(1).expect("transcode target");
+        assert!(!target_part.contains("dca"), "transcode target must never advertise receiver-only dca: {target_part}");
+
+        assert_eq!(delivery, super::profile_for_delivery(&base, super::TranscodeDelivery::ProgressiveMkv));
+        assert_eq!(forced, super::forced_direct_profile_for(&base));
+        assert!(!super::is_session_audio_track_with(&admitted, "dts", 6, 48_000));
     }
 }

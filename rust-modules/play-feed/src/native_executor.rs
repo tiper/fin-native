@@ -2296,6 +2296,7 @@ pub fn prepare_native_open(
     // the pipeline is scaled by it (`shared::to_sink_ns`). After any `reset_session`, which puts
     // it back to 1x.
     shared.applied_rate_permille.store(session_rate, Ordering::Relaxed);
+    crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
     if session_rate != crate::shared::RATE_NORMAL {
         plx_base::eventlog::log(&format!("speed: this Load plays at {session_rate} (audio decoded in the app, fed as PCM)"));
     }
@@ -2359,14 +2360,27 @@ pub fn prepare_native_open(
                 shared.fail_demux_latch(hooks.load_refusal_latch);
                 return Err(PrepareRefusal::Refused);
             };
+            let active_receiver = if session_rate == crate::shared::RATE_NORMAL {
+                &open.receiver
+            } else {
+                &plx_playback_contract::feed::ReceiverAudioPlan::Standard
+            };
+            crate::ff::set_receiver_plan(active_receiver);
             crate::set_pcm_out(
                 pcm.map(|f| crate::ff_pcm::PcmOut {
                     rate: f.sample_rate, bits: f.bits, channels: f.channels, source_rate: f.source_rate,
                 }),
-                pcm.is_some() && open.pcm_is_lossy,
+                pcm.is_some() && open.pcm_is_lossy && !active_receiver.is_passthrough(),
             );
             if let Some(f) = pcm {
-                plx_base::eventlog::log(&crate::pcm_decode_line(&codec, &f));
+                if open.receiver.is_passthrough() {
+                    plx_base::eventlog::log(&format!(
+                        "receiver passthrough: {} ({} -> PCM {}Hz {}bit {}ch)",
+                        open.receiver.label(), codec, f.sample_rate, f.bits, f.channels
+                    ));
+                } else {
+                    plx_base::eventlog::log(&crate::pcm_decode_line(&codec, &f));
+                }
             }
             shared.dg_load_a.store(audio.diagnostic, Ordering::Relaxed);
             // App-decoded audio (`pcm`) and a speed session (`ff::SpeedDecoder`) both declare PCM;
@@ -2719,5 +2733,345 @@ mod progressive_stall_tests {
             ["full", "eof"],
             "the names the resume line prints and the field checks grep for"
         );
+    }
+}
+
+#[cfg(test)]
+mod receiver_open_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::ffi::{CStr, c_long, c_uint};
+
+    thread_local! {
+        static FED_AUDIO: RefCell<Vec<(c_int, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    struct CapturingSink;
+    static CAPTURING_SINK: CapturingSink = CapturingSink;
+
+    impl plx_os::tv::sink::DisplaySink for CapturingSink {
+        fn window_mode(&self) -> c_int { plx_os::tv::sink::NoSink.window_mode() }
+        fn window_id(&self) -> &'static CStr { plx_os::tv::sink::NoSink.window_id() }
+        unsafe fn create_window(&self, mt: &MainThread) -> *const c_char { plx_os::tv::sink::NoSink.create_window(mt) }
+        unsafe fn place_window(&self, mt: &MainThread, sw: c_int, sh: c_int, dx: c_int, dy: c_int, dw: c_int, dh: c_int) -> c_int {
+            plx_os::tv::sink::NoSink.place_window(mt, sw, sh, dx, dy, dw, dh)
+        }
+        unsafe fn destroy_window(&self, mt: &MainThread) { plx_os::tv::sink::NoSink.destroy_window(mt) }
+        unsafe fn plane_create(&self, mt: &MainThread, app_id: *const c_char, player_type: c_int) -> c_long {
+            plx_os::tv::sink::NoSink.plane_create(mt, app_id, player_type)
+        }
+        unsafe fn plane_initialized(&self, mt: &MainThread) -> bool { plx_os::tv::sink::NoSink.plane_initialized(mt) }
+        #[cfg(feature = "devtriggers")]
+        unsafe fn plane_probe_dass_available(&self, mt: &MainThread) -> bool {
+            plx_os::tv::sink::NoSink.plane_probe_dass_available(mt)
+        }
+        unsafe fn plane_media_id(&self, mt: &MainThread, media_id: *const c_char) -> c_int {
+            plx_os::tv::sink::NoSink.plane_media_id(mt, media_id)
+        }
+        unsafe fn plane_loaded(&self, mt: &MainThread) -> c_int { plx_os::tv::sink::NoSink.plane_loaded(mt) }
+        #[cfg(feature = "devtriggers")]
+        unsafe fn plane_probe_connect_dass(&self, mt: &MainThread) -> c_int {
+            plx_os::tv::sink::NoSink.plane_probe_connect_dass(mt)
+        }
+        unsafe fn plane_finish(&self, mt: &MainThread) -> plx_os::tv::sink::PlaneFinish {
+            plx_os::tv::sink::NoSink.plane_finish(mt)
+        }
+        unsafe fn plane_bind(&self, mt: &MainThread, media_id: *const c_char) {
+            plx_os::tv::sink::NoSink.plane_bind(mt, media_id)
+        }
+        unsafe fn plane_send_video_data(&self, mt: &MainThread, source_info: *const c_char) -> c_int {
+            plx_os::tv::sink::NoSink.plane_send_video_data(mt, source_info)
+        }
+        unsafe fn plane_send_atmos(&self, mt: &MainThread, media_id: *const c_char) -> c_int {
+            plx_os::tv::sink::NoSink.plane_send_atmos(mt, media_id)
+        }
+        unsafe fn plane_start(&self, mt: &MainThread, x: c_long, y: c_long, w: c_long, h: c_long) {
+            plx_os::tv::sink::NoSink.plane_start(mt, x, y, w, h)
+        }
+        unsafe fn plane_unload(&self, mt: &MainThread) -> plx_os::tv::sink::PlaneUnload {
+            plx_os::tv::sink::NoSink.plane_unload(mt)
+        }
+        fn plane_completions(&self, mt: &MainThread) -> Vec<plx_os::tv::sink::PlaneCompletion> {
+            plx_os::tv::sink::NoSink.plane_completions(mt)
+        }
+        unsafe fn plane_pause(&self, mt: &MainThread) { plx_os::tv::sink::NoSink.plane_pause(mt) }
+        unsafe fn plane_resume(&self, mt: &MainThread) { plx_os::tv::sink::NoSink.plane_resume(mt) }
+    }
+
+    impl VideoSink for CapturingSink {
+        fn lacks_video_path(&self) -> bool { false }
+        unsafe fn load(&self, _: *const c_char, _: u32) -> c_int { 1 }
+        unsafe fn ready(&self, _: &MainThread) -> c_int { 1 }
+        unsafe fn is_load_completed(&self, _: &MainThread) -> c_int { 1 }
+        unsafe fn play(&self, _: &MainThread) -> c_int { 1 }
+        unsafe fn pause(&self, _: &MainThread) -> c_int { 1 }
+        unsafe fn set_volume(&self, _: &MainThread, _: c_int) -> c_int { 1 }
+        unsafe fn flush(&self, _: &MainThread) -> c_int { 1 }
+        unsafe fn push_eos(&self, _: &MainThread) -> c_int { 1 }
+        unsafe fn set_time_to_decode(&self, _: &MainThread, _: i64) -> c_int { 1 }
+        unsafe fn set_content_info(&self, _: &MainThread, _: i64) -> c_int { 1 }
+        unsafe fn send_segment(&self, _: &MainThread) -> c_int { 1 }
+        unsafe fn seek(&self, _: &MainThread, _: i64) -> c_int { 1 }
+        fn feed_abi_is_cow(&self) -> bool { false }
+        unsafe fn feed(
+            &self,
+            _: &MainThread,
+            p: *const u8,
+            size: c_uint,
+            _pts: i64,
+            es_data: c_int,
+        ) -> c_char {
+            if !p.is_null() && size > 0 {
+                let bytes = std::slice::from_raw_parts(p, size as usize).to_vec();
+                FED_AUDIO.with(|slot| slot.borrow_mut().push((es_data, bytes)));
+            }
+            b'O' as c_char
+        }
+        unsafe fn unload(&self, _: &UnloadTicket) {}
+        unsafe fn callback_gate_retire(&self, _: &MainThread) -> c_int { 1 }
+        unsafe fn callback_intercepts(&self, _: &MainThread) -> u32 { 0 }
+        unsafe fn destroy(&self, _: &MainThread) -> c_int { 1 }
+        unsafe fn quarantine(&self, _: &MainThread) {}
+    }
+
+    struct NoSideJob;
+    impl plx_playback_contract::subtitle::SideReaderJobPort for NoSideJob {
+        fn read_once(
+            &self, _: &plx_playback_contract::subtitle::ReadCfg,
+            _: &std::sync::Arc<crate::side_reader::SideStop>,
+            _: &plx_playback_contract::subtitle::Anchor, _: &mut Option<i64>,
+            _: &dyn Fn(i64) -> i64, _: &dyn Fn() -> i64, _: &dyn Fn() -> (i64, i64),
+            _: &dyn Fn() -> plx_playback_contract::subtitle::CaptionRetention,
+            _: &dyn Fn(i64), _: &dyn Fn(i64),
+        ) -> crate::side_reader::RunEnd { crate::side_reader::RunEnd::Stopped }
+        fn desired_sub_idx(&self) -> i32 { -1 }
+        fn request_subtitle(&self, _: i32) {}
+        fn clear_bitmaps(&self) {}
+    }
+
+    struct NoSideReader;
+    impl SideReaderPort for NoSideReader {
+        fn embedded_owner(&self) -> bool { false }
+        fn start_after_load_spawn(&mut self) {}
+        fn stop_before_demux_join(&mut self, _: &str) {}
+    }
+
+    static NO_SIDE_JOB: NoSideJob = NoSideJob;
+    static TEST_SHARED: PhysicalShared = PhysicalShared::new();
+
+    fn capturing_sink() -> &'static dyn VideoSink { &CAPTURING_SINK }
+    fn no_window() {}
+    fn no_mirror(_: &MainThread, _: Stage, _: bool) {}
+    fn no_mute(_: &MainThread) {}
+    fn zero_clock_us() -> u64 { 0 }
+
+    fn dts_core_open() -> PhysicalOpen {
+        let plan = plx_playback_contract::feed::ReceiverAudioPlan::DtsCore { output: "external_arc".into() };
+        let pcm = crate::PcmFormat {
+            sample_rate: 48_000,
+            bits: 16,
+            channels: 2,
+            source_rate: 48_000,
+        };
+        PhysicalOpen {
+            origin: plx_net::net::origin::Origin::new(
+                plx_net::net::origin::Scheme::Http,
+                "127.0.0.1",
+                32400,
+            ),
+            path: "/library/parts/1/file.mkv".into(),
+            video_codec: "hevc".into(),
+            audio_codec: "dca".into(),
+            pcm_is_lossy: false,
+            receiver: plan.clone(),
+            audio_channels: 6,
+            feed_payload: crate::PayloadFacts {
+                pcm: Some(Ok(pcm)),
+                receiver: plan,
+                max_raster: (3840, 2160),
+                fps: 23.976,
+                dv: None,
+                immersive: false,
+                force_direct_play: false,
+            },
+            payload_options: crate::PayloadOptions {
+                with_fps: true,
+                suppress_dv_node: false,
+            },
+            original_dv: crate::open::OriginalDvFacts {
+                present: false,
+                profile: 0,
+                bl_compat: 0,
+                el_present: false,
+            },
+            session: None,
+            hls_abr: None,
+            auto_original: None,
+        }
+    }
+
+    #[test]
+    fn dts_core_receiver_open_declares_48k_stereo_pcm_and_feeds_2048b_iec61937_bursts_to_sink() {
+        let _serial = plx_base::testlock::serial();
+        FED_AUDIO.with(|slot| slot.borrow_mut().clear());
+        let mt = unsafe { MainThread::assume() };
+        let prepare_hooks = PrepareHooks {
+            sink: capturing_sink,
+            on_exported_window_create: no_window,
+            load_refusal_latch: 0,
+            side_reader_job: &NO_SIDE_JOB,
+        };
+
+        let prepared = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(dts_core_open()),
+            None,
+            true,
+            crate::shared::RATE_NORMAL,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &prepare_hooks,
+        )
+        .expect("DtsCore receiver open prepares cleanly");
+
+        let load_json = prepared.payload_c.to_str().expect("UTF-8 Load JSON");
+        let parsed: serde_json::Value = serde_json::from_str(load_json).expect("valid Load JSON");
+        let contents = &parsed["args"][0]["option"]["externalStreamingInfo"]["contents"];
+        assert_eq!(contents["codec"]["audio"], "PCM");
+        let pcm_info = &contents["pcmInfo"];
+        assert_eq!(pcm_info["format"], "S16LE");
+        assert_eq!(pcm_info["channelMode"], "stereo");
+        assert_eq!(pcm_info["layout"], "interleaved");
+        assert_eq!(pcm_info["bitsPerSample"], 16);
+        assert_eq!(pcm_info["sampleRate"], 48);
+        assert!(contents.get("dtsInfo").is_none());
+
+        assert!(crate::ff::receiver_is_dts_core(), "demuxer armed for receiver DTS core passthrough");
+        assert_eq!(
+            crate::ff::pcm_out(),
+            Some(crate::ff_pcm::PcmOut::exact(48_000, 16, 2))
+        );
+        assert!(!crate::ff::pcm_lossy(), "passthrough must not arm app lossy DTS decode");
+
+        // Pack both a plain DTS 5.1 core frame and a DTS-HD MA frame (core + HD extension)
+        // through the demuxer packer and push them through the audio lane into the sink.
+        let frame = include_bytes!("../../../tests/fixtures/dts-core-frame.dts");
+        let mut hd_frame = frame.to_vec();
+        hd_frame.extend_from_slice(&[0x64, 0x58, 0x20, 0x25, 0xAA, 0xBB, 0xCC, 0xDD]);
+        let burst_core = crate::ff::pack_receiver_dts_core_packet(frame, false).expect("core burst");
+        let burst_hd = crate::ff::pack_receiver_dts_core_packet(&hd_frame, false).expect("hd burst");
+
+        let mut aqa = aq::aq_new(64 * 1024);
+        let aqa_p: *mut aq::AuQueue = &mut *aqa;
+        assert_eq!(
+            aq::aq_push(aqa_p, burst_core.as_ptr(), burst_core.len() as c_int, 0, 1, 2),
+            0
+        );
+        assert_eq!(
+            aq::aq_push(aqa_p, burst_hd.as_ptr(), burst_hd.len() as c_int, 10_666_667, 1, 2),
+            0
+        );
+
+        TEST_SHARED.pts_shift.store(0, Ordering::Relaxed);
+        TEST_SHARED.pres_fed.store(0, Ordering::Relaxed);
+        TEST_SHARED.first_audio_pts.store(0, Ordering::Release);
+        TEST_SHARED.applied_rate_permille.store(crate::shared::RATE_NORMAL, Ordering::Relaxed);
+        let mut eng = Engine {
+            shared: &TEST_SHARED,
+            attempt: plx_playback_contract::AttemptId::new(1, 1),
+            native_epoch: prepared.native_start.epoch(),
+            stage: Stage::Streaming,
+            video_info_sent: true,
+            bound_at_frames: None,
+            placed_src: (0, 0),
+            eos_pushed: false,
+            rebase_pending: false,
+            rebase_drops: 0,
+            seek_armed_at: 0,
+            segment_landing: None,
+            seek_retries: 0,
+            flushed: false,
+            presentation_rearm_pending: false,
+            progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_video_headroom_granted: false,
+            max_fed_video_pts: 1_000_000_000,
+            max_fed_audio_pts: 0,
+            audio_start_fp: None,
+            audio_stale_dropped: 0,
+            pcm_sink_lead_ns: 0,
+            pcm_lead_pending: false,
+            feed_pace: FeedPace::default(),
+            seek_base_pts: 0,
+            prime_play: false,
+            startup_controlled: false,
+            startup_user_held: false,
+            startup_play_commanded: true,
+            startup_first_play_done: true,
+            startup_play_refused: false,
+            startup_immediate_play: false,
+            aq_video: None,
+            aq_audio: Some(aqa),
+            hs: plx_net::stream::http_stream_boxed(),
+            pending_video: None,
+            pending_audio: None,
+            payload: prepared.payload_c.clone(),
+            source: crate::feed_state::Source::Stream,
+            stream_th: None,
+            load_th: None,
+            side_reader: Box::new(NoSideReader),
+            preview_abandon: false,
+            era_watch: crate::era_callbacks::Watch::new(),
+            dv_start: crate::dv_start::Guard::from_plan(
+                plx_playback_contract::feed::DvLandingPlan::INERT,
+                None,
+            ),
+        };
+        let feed_hooks = FeedHooks {
+            sink: capturing_sink,
+            mirror_playstate: no_mirror,
+            mute_for_preroll: no_mute,
+            feed_clock_us: zero_clock_us,
+        };
+        feed_audio_lane(&mt, &mut eng, &feed_hooks);
+
+        let fed = FED_AUDIO.with(|slot| slot.borrow().clone());
+        assert_eq!(fed.len(), 2, "both IEC 61937 bursts must reach the sink");
+        let expected_pd = ((frame.len() * 8) as u16).to_le_bytes();
+        for (es, burst) in &fed {
+            assert_eq!(*es, 2, "audio elementary stream");
+            assert_eq!(burst.len(), 2048, "512-sample DTS IEC 61937 burst = 2048 bytes");
+            assert_eq!(&burst[..6], &[0x72, 0xF8, 0x1F, 0x4E, 0x0B, 0x00], "Pa/Pb/Pc Type-11 LE");
+            assert_eq!(&burst[6..8], &expected_pd, "Pd length in bits LE");
+            assert!(burst[8 + frame.len()..].iter().all(|&b| b == 0), "zero-padded to 2048 B");
+        }
+        assert_eq!(fed[0].1, fed[1].1, "HD extension stripping produces identical burst bytes");
+
+        // Drop `prepared` cleanly to release clock/native epoch guards, and verify off-1x speed
+        // disables receiver passthrough even if a plan carried it.
+        drop(prepared);
+        let speed_prepared = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(dts_core_open()),
+            None,
+            true,
+            1250,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &prepare_hooks,
+        )
+        .expect("speed open prepares");
+        assert!(!crate::ff::receiver_is_dts_core(), "non-1x playback must force Standard audio");
+        drop(speed_prepared);
+        crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
+        crate::set_pcm_out(None, false);
     }
 }

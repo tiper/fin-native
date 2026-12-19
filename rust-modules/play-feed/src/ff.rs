@@ -19,6 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 pub use plx_media_codecs::ffi::*;
 
+#[path = "receiver.rs"]
+pub(crate) mod receiver;
+
 fn audio_declaration_mismatch(declared: u8, actual: u8) -> bool {
     // PCM describes decoded output; the container still carries the compressed input.
     declared != 0 && declared != 5 && actual != 0 && declared != actual
@@ -83,10 +86,10 @@ pub fn set_pcm_out(f: Option<crate::ff_pcm::PcmOut>, lossy: bool) {
     });
     PCM_OUT.store(v, Ordering::Relaxed);
 }
-fn pcm_lossy() -> bool {
+pub(crate) fn pcm_lossy() -> bool {
     PCM_OUT.load(Ordering::Relaxed) & PCM_LOSSY_BIT != 0
 }
-fn pcm_out() -> Option<crate::ff_pcm::PcmOut> {
+pub(crate) fn pcm_out() -> Option<crate::ff_pcm::PcmOut> {
     let v = PCM_OUT.load(Ordering::Relaxed);
     (v != 0).then(|| crate::ff_pcm::PcmOut {
         channels: (v & 0xff) as u32,
@@ -94,6 +97,24 @@ fn pcm_out() -> Option<crate::ff_pcm::PcmOut> {
         rate: ((v >> 16) & 0xffff) as u32,
         source_rate: (v >> PCM_SOURCE_SHIFT) as u32,
     })
+}
+
+/// Receiver passthrough lane for the current Load: 0 = Standard, 1 = DtsCore.
+static RECEIVER_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const RECEIVER_STANDARD: u8 = 0;
+const RECEIVER_DTS_CORE: u8 = 1;
+
+/// Set by `start_bufferfeed` beside the Load, before the demuxer is spawned.
+pub fn set_receiver_plan(plan: &plx_playback_contract::feed::ReceiverAudioPlan) {
+    let v = match plan {
+        plx_playback_contract::feed::ReceiverAudioPlan::Standard => RECEIVER_STANDARD,
+        plx_playback_contract::feed::ReceiverAudioPlan::DtsCore { .. } => RECEIVER_DTS_CORE,
+    };
+    RECEIVER_MODE.store(v, Ordering::Relaxed);
+}
+
+pub(crate) fn receiver_is_dts_core() -> bool {
+    RECEIVER_MODE.load(Ordering::Relaxed) == RECEIVER_DTS_CORE
 }
 
 /// PURE: read an [`AVDOVIDecoderConfigurationRecord`] out of the raw side-data bytes.
@@ -3213,6 +3234,27 @@ pub unsafe fn packet_to_annexb(
 
 static DIAG_FIRST: AtomicBool = AtomicBool::new(true);
 
+/// Open-time gate for receiver DTS 5.1 core passthrough: requires an actual DTS audio track
+/// running at 1x speed; any other codec or playback speed fails with `ReceiverPackRefused`.
+fn receiver_dts_core_open_ok(codec_name: &str, speed_permille: i32) -> bool {
+    codec_name == "dts" && speed_permille == crate::shared::RATE_NORMAL
+}
+
+/// Pack a single demuxed DTS audio access unit into an IEC 61937 Type-11 burst for receiver
+/// passthrough (stripping any DTS-HD extension via [`dts_core_packet`]).
+pub(crate) fn pack_receiver_dts_core_packet(
+    raw: &[u8],
+    forced_refusal: bool,
+) -> Result<Vec<u8>, &'static str> {
+    if forced_refusal {
+        return Err("ff: receiver DTS core packing refused (devtrigger)");
+    }
+    dts_core_packet(raw)
+        .as_deref()
+        .and_then(receiver::dts_iec61937)
+        .ok_or("ff: receiver DTS core packing refused — missing or unsupported 48 kHz core")
+}
+
 /// Extract one DTS core access unit, dropping the DTS-HD extension substream. Matroska and
 /// MOV demux return the complete packet; our bundled FFmpeg 9.0 has neither the dca parser nor
 /// dca_core BSF enabled. The core size is the 14-bit FSIZE + 1 from its normalized header
@@ -3336,6 +3378,30 @@ mod dts_core_tests {
         invalid[6] = 0;
         invalid[7] = 0;
         assert!(dts_core_packet(&invalid).is_none());
+    }
+
+    #[test]
+    fn receiver_dts_core_packet_packing_handles_core_hd_and_refusals() {
+        assert!(super::receiver_dts_core_open_ok("dts", crate::shared::RATE_NORMAL));
+        assert!(!super::receiver_dts_core_open_ok("ac3", crate::shared::RATE_NORMAL));
+        assert!(!super::receiver_dts_core_open_ok("dts", 1250));
+
+        let frame = include_bytes!("../../../tests/fixtures/dts-core-frame.dts");
+        let burst = super::pack_receiver_dts_core_packet(frame, false).expect("valid 48 kHz core");
+        assert_eq!(burst.len(), 2048);
+        assert_eq!(&burst[..6], &[0x72, 0xF8, 0x1F, 0x4E, 0x0B, 0x00]);
+        let pd = u16::from_le_bytes([burst[6], burst[7]]);
+        assert_eq!(pd as usize, frame.len() * 8);
+
+        let mut hd = frame.to_vec();
+        hd.extend_from_slice(&[0x64, 0x58, 0x20, 0x25, 0x11, 0x22, 0x33, 0x44]);
+        let hd_burst = super::pack_receiver_dts_core_packet(&hd, false)
+            .expect("DTS-HD core extracted and packed");
+        assert_eq!(hd_burst, burst, "HD extension must be stripped before IEC 61937 packing");
+
+        assert!(super::pack_receiver_dts_core_packet(frame, true).is_err(), "devtrigger refusal");
+        assert!(super::pack_receiver_dts_core_packet(&[0x64, 0x58, 0x20, 0x25], false).is_err());
+        assert!(super::pack_receiver_dts_core_packet(&frame[..frame.len() - 1], false).is_err());
     }
 
     #[test]
@@ -7491,24 +7557,42 @@ pub fn demux(
                 } else {
                     None
                 };
+                // Playback speed: this session's Load declared PCM, so the audio must be decoded,
+                // stretched and fed as PCM. A stream with no bundled decoder cannot honour it — the
+                // engine refused the speed at Load (`player::session_rate`), so this is a guard.
+                let speed_permille = session.clock().applied_rate_permille();
+                let receiver_dts_core = receiver_is_dts_core();
+                if receiver_dts_core && ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) {
+                    let name = std::ffi::CStr::from_ptr(avcodec_get_name(
+                        (*stream_codecpar(*streams.add(ai as usize))).codec_id
+                    )).to_string_lossy();
+                    if !receiver_dts_core_open_ok(name.as_ref(), speed_permille) {
+                        session.media().record(&format!(
+                            "ff: receiver DTS core refused — stream codec is {name} at rate {speed_permille}"
+                        ));
+                        session.media().publish(DemuxEffect::FailFault(DemuxFault::ReceiverPackRefused));
+                        session.media().publish(DemuxEffect::IoFailed);
+                        avformat_close_input(&mut fmt);
+                        free_avio(avio);
+                        break;
+                    }
+                    session.media().record("ff: receiver DTS core IEC 61937 packing on (DTS-HD extensions discarded)");
+                }
                 // Native DTS: the set's own decoder takes the core. Not when the Load declared the lossy PCM,
-                // which is the app decoding DTS itself (`pcm_dec` below, `Caps::app_decodes_lossy_track`).
-                let dts_audio = ai >= 0 && !pcm_lossy() && std::ffi::CStr::from_ptr(avcodec_get_name(
+                // which is the app decoding DTS itself (`pcm_dec` below, `Caps::app_decodes_lossy_track`),
+                // and not when receiver DTS core passthrough owns the lane.
+                let dts_audio = ai >= 0 && !pcm_lossy() && !receiver_dts_core && std::ffi::CStr::from_ptr(avcodec_get_name(
                     (*stream_codecpar(*streams.add(ai as usize))).codec_id
                 )).to_bytes() == b"dts";
                 if dts_audio {
                     session.media().record("ff: DTS core extraction on (DTS-HD extensions discarded)");
                 }
-                // Playback speed: this session's Load declared PCM, so the audio must be decoded,
-                // stretched and fed as PCM. A stream with no bundled decoder cannot honour it — the
-                // engine refused the speed at Load (`player::session_rate`), so this is a guard.
-                let speed_permille = session.clock().applied_rate_permille();
                 // App-decoded audio (FLAC, ALAC, LPCM, and the lossy rows of `devcaps::APP_DECODED` the attempt decodes in the app): decode to the PCM the
                 // Load declared, or refuse the stream — the Load and the file must agree, or the
                 // panel plays the wrong pitch. Not at a speed: that session's Load declares the
                 // speed decoder's own PCM (`engine::app_pcm_for_rate`), `SpeedDecoder` below decodes
                 // it too, and the two must never both decode one stream.
-                let app_decoded = if ai >= 0 {
+                let app_decoded = if ai >= 0 && !receiver_dts_core {
                     let name = std::ffi::CStr::from_ptr(avcodec_get_name(
                         (*stream_codecpar(*streams.add(ai as usize))).codec_id
                     )).to_string_lossy();
@@ -7524,7 +7608,7 @@ pub fn demux(
                 // PMS's `pcm`): refuse it the way an open refusal ends. Fed raw, the TV would play
                 // it as the declared S16/S32 — noise, with no error to recover from.
                 if ai >= 0 && pcm_load_feeds_raw(
-                    pcm_out().is_some(), FEED_AUDIO.load(Ordering::Relaxed), app_decoded.is_some(),
+                    pcm_out().is_some(), FEED_AUDIO.load(Ordering::Relaxed), app_decoded.is_some() || receiver_dts_core,
                 ) {
                     let name = std::ffi::CStr::from_ptr(avcodec_get_name(
                         (*stream_codecpar(*streams.add(ai as usize))).codec_id
@@ -8213,6 +8297,26 @@ pub fn demux(
                                     || state.drain_wire(),
                                 ),
                             }
+                        } else if receiver_dts_core {
+                            let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
+                            #[cfg(feature = "devtriggers")]
+                            let forced_refusal = plx_base::devtrig::flag("receiverpackrefuse");
+                            #[cfg(not(feature = "devtriggers"))]
+                            let forced_refusal = false;
+                            let burst = match pack_receiver_dts_core_packet(raw, forced_refusal) {
+                                Ok(burst) => burst,
+                                Err(msg) => {
+                                    session.media().record(msg);
+                                    session.media().publish(DemuxEffect::FailFault(DemuxFault::ReceiverPackRefused));
+                                    session.media().publish(DemuxEffect::IoFailed);
+                                    av_packet_unref(pkt);
+                                    break;
+                                }
+                            };
+                            crate::aq::aq_push_gated(
+                                aqa_p, burst.as_ptr(), burst.len() as c_int, pts, 1, 2, gate,
+                                || state.drain_wire(),
+                            )
                         } else if dts_audio {
                             let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
                             let Some(core) = dts_core_packet(raw) else {

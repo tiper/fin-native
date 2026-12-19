@@ -769,3 +769,25 @@ fn remote_control_is_omitted_at_default_and_round_trips_off() {
         assert!(legacy_key(&parsed, "remote_control").is_none());
     }
 }
+
+#[test]
+fn receiver_audio_is_omitted_at_default_and_soft_parses_unknown_values() {
+    use super::ReceiverAudio;
+    assert_eq!(Preferences::default().receiver_audio, ReceiverAudio::Off);
+    assert!(legacy(&Session::default()).get("receiver_audio").is_none());
+    assert!(public(&Session::default())["preferences"].get("receiver_audio").is_none());
+
+    let mut core_session = Session::default();
+    core_session.prefs.receiver_audio = ReceiverAudio::DtsCore;
+    assert_eq!(legacy_key(&core_session, "receiver_audio"), Some(json!("dts_core")));
+    assert_eq!(canonical_key(&core_session, "receiver_audio"), Some(json!("dts_core")));
+
+    let parsed_core: Session = legacy_from(json!({ "receiver_audio": "dts_core" }));
+    assert_eq!(parsed_core.prefs.receiver_audio, ReceiverAudio::DtsCore);
+
+    for bad in [json!("hbr"), json!("both"), json!("future"), json!(null), json!(42), json!(false)] {
+        let parsed: Session = legacy_from(json!({ "receiver_audio": bad }));
+        assert_eq!(parsed.prefs.receiver_audio, ReceiverAudio::Off);
+        assert!(legacy_key(&parsed, "receiver_audio").is_none());
+    }
+}

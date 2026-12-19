@@ -1518,6 +1518,10 @@ pub struct ResolveEnv {
     /// [`OriginalRequest::uri_opt_in`](super::uri_preflight::OriginalRequest::uri_opt_in), so a
     /// viewer who has not turned it on is never routed to URI.
     pub uri_engine: plx_plex::plex::session::UriEngine,
+    /// Opt-in receiver audio passthrough preference, captured at the press like `uri_engine`.
+    pub receiver_audio: plx_plex::plex::session::ReceiverAudio,
+    /// Platform receiver passthrough offer published by the Bridge, captured at the press.
+    pub receiver_offer: plx_os::tv::sound::ReceiverOffer,
     /// The set's Dolby Vision answer (`devcaps::dv::capability`), read once at the request beside
     /// the mode so the worker never reads the process cache. A regression sets it directly: no
     /// test mutates the production `OnceLock` or makes the whole host a DV set.
@@ -1917,6 +1921,9 @@ pub struct Plan {
     pub track_ctx: Option<TrackContext>,
     pub client: Option<&'static plx_plex::plex::Client>,
     pub token_hold: Option<plx_plex::plex::TeardownTokenHold>,
+    /// Resolved session receiver passthrough state (carrying the active sound-output watch token
+    /// inside `Planned`, installed into `PlaybackSession::receiver` by `apply_plan`).
+    pub receiver_state: super::receiver::ReceiverState,
 }
 
 /// What a remembered choice would write to the server (`PUT /library/parts`): an audio stream id
@@ -4178,6 +4185,7 @@ pub(super) fn audio_direct_plays_with(
 ) -> bool {
     audio_natively_plays_with(caps, mode, codec, channels, sample_rate)
         || caps.app_decodes_lossy_track(codec, channels, sample_rate, mode == DirectPlayMode::Forced)
+        || (mode == DirectPlayMode::Auto && caps.receiver_takes(codec, channels, sample_rate))
 }
 
 /// [`audio_direct_plays_with`] for the set's own decoder only: the Forced pick's first pass and last

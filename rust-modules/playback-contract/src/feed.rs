@@ -78,9 +78,37 @@ pub struct DolbyHdrInfo {
     pub encryption_type: &'static str,
 }
 
+/// Receiver passthrough plan decided once by `route::receiver` and executed by `play-feed`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ReceiverAudioPlan {
+    /// Normal pipeline playback (hardware decode or app PCM decode).
+    #[default]
+    Standard,
+    /// Wrap the 48 kHz DTS core into IEC 61937 type-I bursts inside a 48 kHz S16 stereo PCM Load.
+    DtsCore { output: String },
+}
+
+impl ReceiverAudioPlan {
+    pub fn is_passthrough(&self) -> bool {
+        !matches!(self, Self::Standard)
+    }
+
+    pub fn is_dts_core(&self) -> bool {
+        matches!(self, Self::DtsCore { .. })
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::DtsCore { .. } => "dts_core",
+        }
+    }
+}
+
 /// Facts frozen by the common route adapter before native Load construction.
 pub struct PayloadFacts {
     pub pcm: Option<Result<PcmFormat, String>>,
+    pub receiver: ReceiverAudioPlan,
     pub max_raster: (u16, u16),
     pub fps: f64,
     pub dv: Option<DolbyHdrInfo>,
@@ -182,6 +210,7 @@ pub struct OpenStream {
     pub video_codec: String,
     pub audio_codec: String,
     pub pcm_is_lossy: bool,
+    pub receiver: ReceiverAudioPlan,
     pub audio_channels: i64,
     pub feed_payload: PayloadFacts,
     pub payload_options: PayloadOptions,
