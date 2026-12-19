@@ -507,8 +507,9 @@ pub struct Playbar {
 }
 
 impl Playbar {
-    /// The player route's bar: the live scrub preview and seek target over the published
-    /// playhead, the knob from the HUD's own focus ring, and the four-state read-out.
+    /// The player route's bar: the position [`HudModel::shown_pos_ns`] resolves (never the raw published
+    /// playhead, which lags a landed resume or seek), the knob from the HUD's own focus ring, and the
+    /// four-state read-out.
     pub(super) fn live(
         model: &HudModel,
         busy: Busy,
@@ -521,10 +522,8 @@ impl Playbar {
         // between the displayed position and the PUBLISHED one, and two loads of a live atomic can
         // straddle a tick.
         let scrub = model.scrub_ns;
-        // while a seek is loading, freeze the playhead at the target (no wobble through the reopen);
-        // else follow the live scrub preview, else the real playhead.
         let livepos = model.playpos_ns;
-        let dispos = display_pos_ns(model.loading, model.seek_display_ns, scrub, livepos);
+        let dispos = model.shown_pos_ns();
         let knob = if focus == GROUP_SCRUB {
             Knob::Focused
         } else if scrub >= 0 {
@@ -537,7 +536,7 @@ impl Playbar {
         let paused = model.paused;
         Self {
             pos_ns: dispos,
-            dur_ns: model.duration_ns,
+            dur_ns: model.bar_duration_ns(),
             knob,
             mark: transport_mark(paused, busy, scrub >= 0, dispos, livepos, since_play_ms),
             end_time: model.end_time,

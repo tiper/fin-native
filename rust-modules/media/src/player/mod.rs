@@ -2134,10 +2134,6 @@ pub fn seek_display_ns(ps: &crate::route::PlaybackSession) -> Option<i64> {
 /// PUBLISHED position is the point: the re-pause gate (already behind `seek_pending() < 0`) and the
 /// heartbeat's `pos=`, which `tests/run.py` grades real playback progress from — feeding it an
 /// intended position would let a seek that never lands read as playback that climbed.
-///
-/// `appkit/player_hud/state.rs::display_pos_ns` deliberately does NOT call this: it needs the same
-/// outer two rungs with the live scrub preview between them, so its expression is a superset
-/// rather than a caller.
 pub fn intended_pos_ns(ps: &crate::route::PlaybackSession) -> i64 {
     intended_pos_known_ns(ps).unwrap_or(0)
 }
@@ -2145,6 +2141,10 @@ pub fn intended_pos_ns(ps: &crate::route::PlaybackSession) -> i64 {
 /// An addressed intended playhead for operations that must not restart a film at zero when the
 /// backend has not yet reported a position. UI widgets may use their existing zero placeholder;
 /// a viewer reconfiguration requires this proof before replacing the current executor.
+///
+/// The playbar reads it as its last rung (`HudModel::intended_ns`, behind a loading seek's target and
+/// the live scrub preview, the published playhead when `None`), so the bar holds a landed resume or
+/// seek until the backend reports its next position.
 pub fn intended_pos_known_ns(ps: &crate::route::PlaybackSession) -> Option<i64> {
     if ps.attempt_view().backend() == Some(attempt_view::Backend::Uri) {
         if let Some(seek_ns) = seek_display_ns(ps).or_else(|| seek_pending(ps)) {

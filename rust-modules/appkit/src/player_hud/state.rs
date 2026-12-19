@@ -11,19 +11,6 @@ use plx_ui::widgets::StatusKind;
 use std::ffi::CString;
 use std::os::raw::c_int;
 
-/// The position the playbar SHOWS: a loading seek's target, else the live scrub preview, else the
-/// real playhead. One function because the draw ([`Playbar::live`]) and the clock prewarm
-/// ([`ClockWarm::queue`](super::motion::ClockWarm::queue)) must resolve the same value, or the prewarm warms the wrong string.
-pub(super) fn display_pos_ns(loading: bool, seekdisp: i64, scrub: i64, livepos: i64) -> i64 {
-    if loading && seekdisp >= 0 {
-        seekdisp
-    } else if scrub >= 0 {
-        scrub
-    } else {
-        livepos
-    }
-}
-
 /// Stable slots: Previous, Next, Subtitles, Audio, More. The first pair can be absent.
 pub const BTN_N: i32 = 5;
 pub const BTN_PREVIOUS: i32 = 0;

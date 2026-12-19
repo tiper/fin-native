@@ -794,6 +794,8 @@ fn hud_model(
     room: plx_appkit::player_hud::RoomAllows,
 ) -> plx_appkit::player_hud::model::HudModel {
     let position_ns = plx_media::player::playpos_ns(ps);
+    // where the viewer is: what the bar shows and the finish time is projected from, so the two agree
+    let intended_ns = plx_media::player::intended_pos_known_ns(ps);
     let playpos_ns = position_ns.unwrap_or(0);
     let duration_ns = plx_media::player::duration_ns(ps);
     let loading = plx_media::player::loading(ps);
@@ -822,7 +824,7 @@ fn hud_model(
         let rate = plx_media::player::effective_playback_rate(ps);
         // The frame's published wall time (a replay has none) gives the second; the zone is read AT THE
         // FINISH (`clock::utc_offset_at`), since a clock change may fall between now and then.
-        wall.and_then(|wall| plx_appkit::player_hud::model::projected_end_clock(wall, position_ns?, duration_ns?, rate, clock::utc_offset_at))
+        wall.and_then(|wall| plx_appkit::player_hud::model::projected_end_clock(wall, intended_ns?, duration_ns?, rate, clock::utc_offset_at))
     } else {
         None
     };
@@ -842,8 +844,10 @@ fn hud_model(
         scrub_ns,
         playpos_ns,
         position_unreported: position_ns.is_none(),
+        intended_ns,
         seek_display_ns: plx_media::player::seek_display_ns(ps).unwrap_or(-1),
         duration_ns: duration_ns.unwrap_or(0),
+        runtime_ns: meta.playing().and_then(plx_data::metadata::PlayingItem::duration_ns).unwrap_or(0),
         loading,
         sub_size: plx_media::route::subtitle_size(),
         sub_position: plx_media::route::subtitle_position(),
@@ -5885,6 +5889,28 @@ pub(in crate::app) mod lifecycle_regression_tests {
         app.running = true;
         unsafe { drain_sdl(&mut app, &mut fr) };
         assert!(!app.running, "the delivered quit ended the loop");
+    }
+
+    /// **The bar has a length before the backend reports one.** The Feed learns the duration only from
+    /// the demuxer, after the resolve and the Load, so a resume drew its bar at 0 for that whole stretch; the
+    /// server's runtime for the played item (`PlayingItem::duration_ms`, the value the URI backend starts
+    /// from) gives the bar its length until the backend's own arrives, which then wins. A seek, which acts
+    /// on the duration, still waits for the backend's.
+    #[test]
+    fn the_bar_takes_the_servers_duration_until_the_backend_reports_its_own() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = app();
+        let attempt = plx_media::route::RouteStartAttempt::fixture();
+        app.player.session.begin_attempt_view(attempt, plx_media::player::attempt_view::Backend::Feed);
+        plx_data::metadata::set_playing_duration_for_test(app.runtime.metadata_mut().state_mut(), Some(1_500_000));
+        let model = |app: &App| hud_model(&app.player.session, app.runtime.metadata_view(), false, false, None,
+            plx_appkit::player_hud::RoomAllows::ALL);
+        assert_eq!(model(&app).bar_duration_ns(), 1_500_000_000_000, "no backend duration yet: the server's");
+        assert_eq!(model(&app).duration_ns, 0, "a seek still waits for the backend's own");
+        assert!(app.player.session.ingest_attempt_facts(attempt, plx_media::player::attempt_view::Backend::Feed,
+            plx_media::player::attempt_view::AttemptFacts { duration_ns: Some(1_499_000_000_000), ..Default::default() }));
+        assert_eq!(model(&app).bar_duration_ns(), 1_499_000_000_000, "the backend's own duration wins once reported");
+        plx_data::metadata::set_playing_duration_for_test(app.runtime.metadata_mut().state_mut(), None);
     }
 
     fn frame(app: &mut App, now: u32) {

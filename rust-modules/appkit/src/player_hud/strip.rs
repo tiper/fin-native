@@ -144,12 +144,11 @@ pub fn cards_for<'a, E>(
 }
 
 /// **The chapter that holds the position the HUD shows** (D6: opening Chapters seats focus there): the last
-/// chapter that has started at the model's displayed playhead (the scrub preview, a loading seek's target, else
-/// the playhead), the first when none has. From the frame's `HudModel`, not the global, so what the seat reads
+/// chapter that has started at the position the bar shows ([`HudModel::shown_pos_ns`]), the first when none
+/// has. From the frame's `HudModel`, not the global, so what the seat reads
 /// is what the playbar draws.
 pub fn chapter_at_shown(chapters: &[Chapter], model: &HudModel) -> usize {
-    let shown = super::state::display_pos_ns(model.loading, model.seek_display_ns, model.scrub_ns, model.playpos_ns);
-    let ms = shown / 1_000_000;
+    let ms = model.shown_pos_ns() / 1_000_000;
     chapters.iter().rposition(|c| c.start_ms <= ms).unwrap_or(0)
 }
 

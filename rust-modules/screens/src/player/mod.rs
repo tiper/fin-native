@@ -551,7 +551,8 @@ impl PlayerScreen {
     /// whole page instead of a dozen hand-placed calls with nothing keeping them in step.
     ///
     /// The terms, and the animator class each stands for (the inventory this replaces):
-    /// * `playpos_ns` / `seek_display_ns` / `scrub_ns`, WHILE THE TRANSPORT IS UP — the scrub bar,
+    /// * `playpos_ns` / `seek_display_ns` / `scrub_ns`, and the model's `shown_pos_ns` / `bar_duration_ns`
+    ///   (the position and length the bar draws), WHILE THE TRANSPORT IS UP — the scrub bar,
     ///   the playhead knob, both clocks and the accelerating hold-to-scrub ramp: the MEDIA CLOCK
     ///   class. Conditional because none of it is drawn with the HUD hidden, which is ~99% of a
     ///   playback; reporting it there would present every frame for a picture nobody draws.
@@ -586,6 +587,10 @@ impl PlayerScreen {
             mix(self.model.end_time.map_or(0, |[hour, minute]| 1 + (hour * 60 + minute) as u64));
             mix(plx_media::player::seek_display_ns(ps).unwrap_or(-1) as u64);
             mix(plx_media::player::TX.scrub_ns.load(Relaxed) as u64);
+            // what the bar draws: where the viewer is, and its length, which move on their own while a resume is held
+            // or the server's runtime stands in for a duration the backend has not reported
+            mix(self.model.shown_pos_ns() as u64);
+            mix(self.model.bar_duration_ns() as u64);
             // the scrub's fades, card and knob clock: a frame is owed for as long as one runs
             if self.row.scrub_motion_animating(now) {
                 mix(u64::from(now));
@@ -3905,6 +3910,30 @@ pub(crate) mod step_ladder_tests {
         assert_ne!(expired, shown, "the notice lapsing is a change");
         assert_eq!(expired, quiet, "and nothing else moved");
         plx_media::player::sidecar::reset();
+    }
+
+    /// **What the bar draws from owes a frame.** The bar shows where the viewer is
+    /// (`HudModel::shown_pos_ns`) against its length (`HudModel::bar_duration_ns`), and either can move
+    /// while the published playhead and seek target stand still: the resume a Feed play holds until its
+    /// first frame, and the server's runtime landing before the demuxer reports a duration.
+    #[test]
+    fn the_bars_position_and_length_change_the_clock_fingerprint() {
+        let _g = plx_base::testlock::serial();
+        let mut page = PlayerScreen::new(ENTRY, plx_appkit::player_hud::loaded::classic_for_test());
+        page.hud.until = 5_000;
+        let cx = cx();
+        let ps = TestHost::session(&cx);
+        assert!(page.hud_up(ps, 1_000));
+        let at = |page: &mut PlayerScreen, model: HudModel| {
+            page.set_model(model);
+            page.clock_fingerprint(ps, 1_000)
+        };
+        let idle = at(&mut page, HudModel::default());
+        assert_ne!(idle, at(&mut page, HudModel { intended_ns: Some(12_000_000_000), ..Default::default() }),
+            "the held resume is a change");
+        assert_ne!(idle, at(&mut page, HudModel { runtime_ns: 1_500_000_000_000, ..Default::default() }),
+            "the server's runtime giving the bar its length is a change");
+        assert_eq!(idle, at(&mut page, HudModel::default()), "and nothing else moved");
     }
 
     /// **A live airing's words changing owes a frame.** The banner's "22m left" is worded at draw
