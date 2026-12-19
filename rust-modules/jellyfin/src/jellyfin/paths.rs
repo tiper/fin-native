@@ -640,7 +640,8 @@ pub fn is_user_image(path: &str) -> bool {
     path.find("/Users/").is_some_and(|at| path[at..].contains("/Images/Primary"))
 }
 
-/// The user whose picture `path` is ([`user_image`]).
+/// The user whose picture `path` is ([`user_image`]): a path on a server, never an address
+/// ([`is_user_image`] reads both).
 pub fn user_image_id(path: &str) -> Option<&str> {
     let (id, rest) = path.strip_prefix("/Users/")?.split_once('/')?;
     rest.starts_with("Images/Primary").then_some(id)

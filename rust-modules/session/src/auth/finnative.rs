@@ -402,7 +402,7 @@ pub(super) fn roster(session: &plx_plex::plex::session::Session) -> Vec<super::U
     let place = |p: &ProfileCreds| session.home_users.iter().position(|u| u.uuid == p.uuid).unwrap_or(usize::MAX);
     users.sort_by_key(place);
     users.iter().filter(|p| !p.uuid.is_empty())
-        .map(|p| tile(p, &session.home_users))
+        .map(|p| tile(p, session.home_users.iter().find(|h| h.uuid == p.uuid)))
         .collect()
 }
 
@@ -435,7 +435,7 @@ pub(super) fn add_user(next: &mut plx_plex::plex::session::Session, committed: &
     keep(&mut users, added.clone());
     next.user = added.user;
     // The new sign-in names its own tile; the others keep their saved ones.
-    let saved = |p: &ProfileCreds| if p.uuid == added.uuid { &[][..] } else { &committed.home_users[..] };
+    let saved = |p: &ProfileCreds| committed.home_users.iter().find(|h| h.uuid == p.uuid && h.uuid != added.uuid);
     next.home_users = users.iter().map(|p| tile(p, saved(p)).to_ref()).collect();
     next.profiles = users;
 }
@@ -559,12 +559,11 @@ fn keep(users: &mut Vec<ProfileCreds>, user: ProfileCreds) {
     }
 }
 
-/// `user`'s picker tile, named as its saved tile in `home` names it when it has one: a server-side
+/// `user`'s picker tile, named as its `saved` tile names it when it has one: a server-side
 /// edit reaches that copy, and the roster's commit keeps it (it writes the owner's older profiles).
 /// A saved tile without an avatar takes the profile's: older builds saved none for a user on
 /// another server, and an avatar removed since only asks for a tag its server no longer has.
-fn tile(user: &ProfileCreds, home: &[plx_plex::plex::session::HomeUserRef]) -> super::UserTile {
-    let saved = home.iter().find(|h| h.uuid == user.uuid);
+fn tile(user: &ProfileCreds, saved: Option<&plx_plex::plex::session::HomeUserRef>) -> super::UserTile {
     let title = saved.map_or(&user.user.title, |h| &h.title);
     let thumb = saved.map(|h| &h.thumb).filter(|t| !t.is_empty()).unwrap_or(&user.user.thumb);
     super::UserTile { id: 0, title: title.clone(), thumb: thumb.clone(), uuid: user.uuid.clone(), protected: false, admin: false }
@@ -719,10 +718,7 @@ mod tests {
         Saved { account_token: ACCOUNT_MARKER.into(), server, sources, ..Default::default() }
     }
 
-    /// `user`'s picture path as a sign-in saves it.
-    fn avatar(user: &str, tag: &str) -> String {
-        plx_jellyfin::jellyfin::paths::user_image(user, tag)
-    }
+    use plx_jellyfin::jellyfin::paths::user_image as avatar;
 
     fn uuids(s: &Saved) -> Vec<String> {
         s.profiles.iter().map(|p| p.uuid.clone()).collect()

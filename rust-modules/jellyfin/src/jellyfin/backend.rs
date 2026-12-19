@@ -565,13 +565,12 @@ pub fn saved_base(server: &plx_plex::plex::session::ServerRef) -> String {
     base_of(&server.extensions, &server.origin())
 }
 
-/// A user's picture `path` ([`paths::user_image`]) at its address on the user's own server, sized
+/// User `id`'s picture `path` ([`paths::user_image`]) at its address on the user's own server, sized
 /// to fill `w`×`h`, when that user is saved on another server than the seated one: a who's-watching
 /// tile, since the one client builds every path on the seated server's base. It is fetched without
-/// a credential ([`fetch_address`]). `None` for any other picture.
-fn other_server_image(saved: &plx_plex::plex::session::Session, path: &str, w: i64, h: i64) -> Option<String> {
-    let id = paths::user_image_id(path)?;
-    let user = saved.profiles.iter().find(|p| p.uuid == id && p.server.machine_id != saved.server.machine_id)?;
+/// a credential ([`fetch_address`]). `None` for a user of the seated server.
+fn other_server_image(saved: &plx_plex::plex::session::Session, id: &str, path: &str, w: i64, h: i64) -> Option<String> {
+    let user = saved.cached_profile(id).filter(|p| p.server.machine_id != saved.server.machine_id)?;
     Some(super::client::sized(format!("{}{path}", saved_base(&user.server)), w, h))
 }
 
@@ -1063,8 +1062,8 @@ impl Backend for Shared {
         if let Some(url) = super::tmdb::sized_poster(src_path, w) {
             return url;
         }
-        let saved = plx_plex::plex::session::peek();
-        if let Some(url) = other_server_image(&saved, src_path, w, h) {
+        let other = |id| other_server_image(&plx_plex::plex::session::peek(), id, src_path, w, h);
+        if let Some(url) = paths::user_image_id(src_path).and_then(other) {
             return url;
         }
         // Asked by the poster pipeline while it draws. An image path is the server's address and
@@ -1074,14 +1073,15 @@ impl Backend for Shared {
         if let Some(c) = self.0.installed() {
             return c.image_path(src_path, w, h);
         }
+        let saved = plx_plex::plex::session::peek();
         if saved.pms_token().is_empty() {
             return String::new();
         }
         super::client::image_path(&super::client::normalize_base(&saved_base(&saved.server)), src_path, w, h)
     }
     fn art_outlives_grant(&self, path: &str) -> bool {
-        // A TMDB poster carries no credential either.
-        paths::is_user_image(path) || super::tmdb::is_image(path)
+        // Nor does a picture at its own address (a TMDB poster, another server's avatar).
+        paths::is_user_image(path) || paths::is_url(path)
     }
     fn fetch_art(&self, path: &str) -> Option<plx_plex::plex::ArtFetch> {
         paths::is_url(path).then(|| fetch_address(path))
@@ -1520,13 +1520,19 @@ mod resume_tests {
         let mut other = ServerRef { machine_id: "other".into(), ..Default::default() };
         other.extensions.0.insert(BASE_KEY.into(), "http://10.0.0.2:8096/jf".into());
         let mut saved = signed_in();
-        saved.profiles = vec![ProfileCreds { uuid: "5f0a".into(), server: other, ..Default::default() },
-            ProfileCreds { uuid: "seated".into(), server: saved.server.clone(), ..Default::default() }];
+        other.origin_url = "http://10.0.0.2:8096".into();
+        let profile = |uuid: &str, server: &ServerRef| {
+            let mut p = ProfileCreds { uuid: uuid.into(), server: server.clone(), ..Default::default() };
+            p.user.token = "tok".into();
+            p
+        };
+        saved.server.origin_url = "http://10.0.0.1:8096".into();
+        saved.profiles = vec![profile("5f0a", &other), profile("seated", &saved.server)];
         let path = paths::user_image("5f0a", "t1");
-        let url = other_server_image(&saved, &path, 300, 300).expect("another server's user");
+        let url = other_server_image(&saved, "5f0a", &path, 300, 300).expect("another server's user");
         assert_eq!(url, format!("http://10.0.0.2:8096/jf{path}&fillWidth=300&fillHeight=300"));
-        assert_eq!(other_server_image(&saved, &paths::user_image("seated", "t1"), 300, 300), None, "the seated server's user");
-        assert_eq!(other_server_image(&saved, "/Items/5f0a/Images/Primary", 300, 300), None, "an item's picture");
+        let seated = paths::user_image("seated", "t1");
+        assert_eq!(other_server_image(&saved, "seated", &seated, 300, 300), None, "the seated server's user");
 
         // That address outlives a switch's grant and is fetched without a credential.
         let backend = Shared(Arc::new(JfBackend::default()));
