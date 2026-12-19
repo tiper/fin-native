@@ -561,9 +561,12 @@ fn keep(users: &mut Vec<ProfileCreds>, user: ProfileCreds) {
 
 /// `user`'s picker tile, named as its saved tile in `home` names it when it has one: a server-side
 /// edit reaches that copy, and the roster's commit keeps it (it writes the owner's older profiles).
+/// A saved tile without an avatar takes the profile's: older builds saved none for a user on
+/// another server, and an avatar removed since only asks for a tag its server no longer has.
 fn tile(user: &ProfileCreds, home: &[plx_plex::plex::session::HomeUserRef]) -> super::UserTile {
-    let (title, thumb) = home.iter().find(|h| h.uuid == user.uuid)
-        .map_or((&user.user.title, &user.user.thumb), |h| (&h.title, &h.thumb));
+    let saved = home.iter().find(|h| h.uuid == user.uuid);
+    let title = saved.map_or(&user.user.title, |h| &h.title);
+    let thumb = saved.map(|h| &h.thumb).filter(|t| !t.is_empty()).unwrap_or(&user.user.thumb);
     super::UserTile { id: 0, title: title.clone(), thumb: thumb.clone(), uuid: user.uuid.clone(), protected: false, admin: false }
 }
 
@@ -787,9 +790,9 @@ mod tests {
         // The roster's commit saves its tiles over the owner's older profiles; the next roster keeps the edit.
         two.home_users = roster(&two).iter().map(super::super::UserTile::to_ref).collect();
         assert_eq!(roster(&two)[0].thumb, avatar("a1", "tag2"));
-        stored.home_users[0].thumb.clear();
-        adopt_stored_names(&mut two, &stored);
-        assert_eq!(roster(&two)[0].thumb, "", "an avatar removed on the server");
+        // A tile an older build saved without an avatar (a user on another server) takes the profile's.
+        two.home_users[1].thumb.clear();
+        assert_eq!(roster(&two)[1].thumb, avatar("b2", "tag"));
         // A seat moves its user's record to the end of the cache; the picker keeps its order.
         two.profiles.rotate_left(1);
         assert_eq!(roster(&two).iter().map(|t| t.uuid.as_str()).collect::<Vec<_>>(), ["a1", "b2"]);
