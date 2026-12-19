@@ -1539,3 +1539,72 @@ fn a_home_row_of_episodes_is_landscape_and_a_mixed_row_is_portrait() {
     let (_, hubs, _) = merge(&[src(0, "", HubState::Ready, Some(released_build))]);
     assert_eq!(hubs.iter().map(|h| h.landscape).collect::<Vec<_>>(), [true, false, false, false]);
 }
+
+/// **A quiet refresh that changes a shelf's `landscape` shape is structural** — even when its
+/// retained window or placeholder slots stay unchanged (and even if listing metadata such as
+/// `total` also changed): `publish_staged` must wait while Home is visible rather than dropping
+/// the shape change (`Shift::None`) or resizing rows under the viewer (`Shift::Meta`), and commit
+/// it once Home is covered.
+#[test]
+fn a_quiet_refresh_shape_change_waits_while_home_is_visible_and_commits_when_covered() {
+    let _g = plx_base::testlock::serial();
+    let mut o = Owner::default();
+    reset(&mut o.state, &o.adapter);
+    let scope = BrowseScope::standalone();
+
+    // Initial catalog: a released shelf with 2 placeholder slots, currently Portrait.
+    let mut initial_shelf = shelf(0, "Custom Row", "custom.collection.2", &[]);
+    initial_shelf.key = "/library/collections/2/children".into();
+    initial_shelf.shown = 2;
+    initial_shelf.total = 2;
+    initial_shelf.shape = ShelfShape::Portrait;
+    let mut source = src(0, "", HubState::Ready, Some(SourceBuild {
+        cw: Vec::new(),
+        lane: Default::default(),
+        shelves: vec![initial_shelf.clone()],
+    }));
+
+    // 1. Shape-only change (identical total and identical placeholder cards): must be Structural
+    //    (not Shift::None, which would drop the update even when Home is covered).
+    let mut shape_only = initial_shelf.clone();
+    shape_only.shape = ShelfShape::Landscape;
+    source.staged = Some(SourceBuild {
+        cw: Vec::new(),
+        lane: Default::default(),
+        shelves: vec![shape_only],
+    });
+    o.state.srcs = vec![source];
+    let initial = merge_with_scope(&o.state.srcs, &scope);
+    commit(&mut o.state, initial, None);
+    assert!(!published_home(&o.state).hubs[0].landscape, "premise: published row starts portrait");
+
+    // While Home is visible, the structural shape change waits.
+    publish_staged(&mut o.state, &scope, true, Some(0), false);
+    assert!(has_staged(&o.state), "shape-only landscape change must wait while Home is visible");
+    assert!(!published_home(&o.state).hubs[0].landscape, "row height must not shift under visible Home");
+
+    // Once Home is covered, the shape-only change commits (not silently dropped as Shift::None).
+    publish_staged(&mut o.state, &scope, false, Some(0), false);
+    assert!(!has_staged(&o.state), "staged shape-only change commits once Home is covered");
+    assert!(published_home(&o.state).hubs[0].landscape, "published catalog now reflects landscape shape");
+
+    // 2. Shape change + metadata change (`total` bumped): must still be Structural (not Shift::Meta,
+    //    which would otherwise land while Home is visible and resize the row under the viewer).
+    let mut shape_and_meta = initial_shelf;
+    shape_and_meta.shape = ShelfShape::Portrait;
+    shape_and_meta.total = 4;
+    o.state.srcs[0].staged = Some(SourceBuild {
+        cw: Vec::new(),
+        lane: Default::default(),
+        shelves: vec![shape_and_meta],
+    });
+    o.state.staged_gen = o.state.staged_gen.wrapping_add(1);
+    publish_staged(&mut o.state, &scope, true, Some(0), false);
+    assert!(has_staged(&o.state), "landscape + meta change must wait while Home is visible");
+    assert!(published_home(&o.state).hubs[0].landscape, "row must not resize under visible Home");
+
+    publish_staged(&mut o.state, &scope, false, Some(0), false);
+    assert!(!has_staged(&o.state), "staged shape + meta change commits once Home is covered");
+    assert!(!published_home(&o.state).hubs[0].landscape, "published catalog now reflects portrait shape");
+    reset(&mut o.state, &o.adapter);
+}

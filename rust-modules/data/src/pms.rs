@@ -2251,7 +2251,7 @@ enum Shift {
     None,
     /// Only what a row says about itself (its listing total, its window), not what it shows.
     Meta,
-    /// A row added, removed or moved: the ground itself shifts.
+    /// A row added, removed, moved, or changed between portrait and landscape: the ground itself shifts.
     Structural,
     /// These rows hold different cards.
     Rows(Vec<usize>),
@@ -2262,7 +2262,9 @@ fn shift(old: &HomeCatalog, new: &HubBuild) -> Shift {
     let mut rows = Vec::new();
     let mut meta = false;
     for (k, (was, now)) in old.hubs.iter().zip(&new.1).enumerate() {
-        if (&was.hub_id, &was.key, &was.title, &was.source) != (&now.hub_id, &now.key, &now.title, &now.source) {
+        if (&was.hub_id, &was.key, &was.title, &was.source, was.landscape)
+            != (&now.hub_id, &now.key, &now.title, &now.source, now.landscape)
+        {
             return Shift::Structural;
         }
         fn cards<'a>(items: &'a [Arc<PmsMovie>], row: &HubRow) -> Option<&'a [Arc<PmsMovie>]> {
