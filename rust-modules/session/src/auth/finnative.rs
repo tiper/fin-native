@@ -424,7 +424,8 @@ pub fn adopt_stored_names(session: &mut plx_plex::plex::session::Session, stored
     }
 }
 
-/// `tiles` named as `home` names them (the roster's order and ids stay the saved users').
+/// `tiles` named as `home` names them (the roster's order and ids stay the saved users'). A saved
+/// avatar path is a newer word than the profile's; a saved address is not, a server may have moved.
 fn named_by(tiles: &mut [super::UserTile], home: &[plx_plex::plex::session::HomeUserRef]) {
     for tile in tiles {
         if let Some(h) = home.iter().find(|h| h.uuid == tile.uuid) {

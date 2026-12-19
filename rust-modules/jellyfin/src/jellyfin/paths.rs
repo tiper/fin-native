@@ -640,9 +640,9 @@ pub fn is_user_image(path: &str) -> bool {
     path.find("/Users/").is_some_and(|at| path[at..].contains("/Images/Primary"))
 }
 
-/// Whether `path` is an address (`http://host/…`) rather than a path on a server.
+/// Whether `path` is an address (`http(s)://host/…`) rather than a path on a server.
 pub fn is_url(path: &str) -> bool {
-    path.starts_with("http")
+    path.starts_with("http://") || path.starts_with("https://")
 }
 
 /// Whether `path` is [`user_image`] under a server's address: a picture that names its own
