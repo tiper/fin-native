@@ -145,7 +145,8 @@ pub trait Backend: Send + Sync {
     }
 
     // ---- artwork, subtitles, playback ----
-    /// A fetchable path (relative to the client's origin) for a model image path sized `w`×`h`.
+    /// A fetchable path (relative to the client's origin) for a model image path sized `w`×`h`; a
+    /// picture that names its own server (a who's-watching avatar) keeps its full address.
     fn image_transcode_path(&self, src_path: &str, w: i64, h: i64, png: bool) -> String {
         String::new()
     }

@@ -420,7 +420,7 @@ fn with_user(session: &plx_plex::plex::session::Session, machine_id: &str, recor
     for tile in next.home_users.iter_mut().filter(|u| u.uuid == id) {
         tile.title = name.to_owned();
         if !tile.thumb.is_empty() || next.user.uuid == id {
-            tile.thumb.clone_from(&thumb);
+            tile.thumb = SavedUser::url_on(&next.server, &thumb);
         }
     }
     for profile in next.profiles.iter_mut().filter(|p| p.uuid == id) {
@@ -1540,7 +1540,9 @@ mod resume_tests {
         let next = with_user(&session, SERVER, &user_record(&renamed)).expect("the copies are stale: written");
         let fresh = paths::user_image(&id, "tag2");
         assert_eq!((next.user.title.as_str(), next.user.thumb.as_str()), ("new name", fresh.as_str()));
-        assert_eq!((next.home_users[0].title.as_str(), next.home_users[0].thumb.as_str()), ("new name", fresh.as_str()));
+        // The saved roster's avatar is the picture's address on the user's server.
+        let address = SavedUser::url_on(&next.server, &fresh);
+        assert_eq!((next.home_users[0].title.as_str(), next.home_users[0].thumb.as_str()), ("new name", address.as_str()));
         assert_eq!((next.profiles[0].user.title.as_str(), next.profiles[0].user.thumb.as_str()), ("new name", fresh.as_str()));
         assert!(with_user(&next, SERVER, &user_record(&renamed)).is_none(), "everything current: nothing to write");
     }
