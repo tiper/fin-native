@@ -56,8 +56,10 @@
 //! Switching reads only: it reports no playback and writes no watch state.
 //!
 //! A picker tile's avatar is the full address of the picture on the user's own server
-//! ([`backend::SavedUser::url_on`]): the Jellyfin backend has one client, which builds every image
-//! path on its own base, and a path would draw a user of another server from the seated one's.
+//! ([`backend::image_url`]): the Jellyfin backend has one client, which builds every image path
+//! on its own base, and a path would draw a user of another server from the seated one's. The saved
+//! profiles keep the paths, the tiles saved beside them (`home_users`) the addresses, so a boot's
+//! first picker draw needs nothing worked out.
 
 use super::owner;
 use super::{output_failed, AuthProgress, LoginProgress, RegistryProgress};
@@ -393,8 +395,8 @@ fn live_grant(ask: &PlaintextAsk, machine_id: &str, origin: &Origin) -> Result<(
 }
 
 /// The users saved on this set, as picker tiles, in the order they were added: the saved roster's
-/// order, since a seat moves its user's cached sign-in to the end of `profiles`. Each avatar is
-/// its address on the user's own server (see the module doc).
+/// order, since a seat moves its user's cached sign-in to the end of `profiles`. Each name and avatar
+/// is its profile's, the avatar addressed on the user's own server (see the module doc).
 pub(super) fn roster(session: &plx_plex::plex::session::Session) -> Vec<super::UserTile> {
     let mut users = session.profiles.clone();
     if let Some(seated) = signed_in(&session.server, &session.sources) {
@@ -402,38 +404,18 @@ pub(super) fn roster(session: &plx_plex::plex::session::Session) -> Vec<super::U
     }
     let place = |p: &ProfileCreds| session.home_users.iter().position(|u| u.uuid == p.uuid).unwrap_or(usize::MAX);
     users.sort_by_key(place);
-    let users: Vec<_> = users.iter().filter(|p| !p.uuid.is_empty()).collect();
-    let mut tiles: Vec<_> = users.iter().map(|p| tile(p)).collect();
-    named_by(&mut tiles, &session.home_users);
-    for (tile, user) in tiles.iter_mut().zip(users) {
-        tile.thumb = backend::SavedUser::url_on(&user.server, &tile.thumb);
-    }
-    tiles
+    users.iter().filter(|p| !p.uuid.is_empty()).map(tile).collect()
 }
 
-/// The roster work's session with each user's name and avatar taken from `stored`: the backend
-/// saves a server-side edit (`UserUpdated`) there, and the owner's copy the roster is listed from
-/// has not seen it. The runner calls this, since the owner reads no registry. (The deeper fix is
-/// the owner re-reading the stored session when the backend saves an edit.)
+/// The roster work's session with each saved user's name and avatar taken from `stored`: the
+/// backend saves a server-side edit (`UserUpdated`) there, and the owner's copy the roster is listed
+/// from has not seen it. The runner calls this, since the owner reads no registry. (The deeper fix
+/// is the owner re-reading the stored session when the backend saves an edit.)
 pub fn adopt_stored_names(session: &mut plx_plex::plex::session::Session, stored: &plx_plex::plex::session::Session) {
-    for home in &mut session.home_users {
-        if let Some(u) = stored.home_users.iter().find(|u| u.uuid == home.uuid) {
-            home.title.clone_from(&u.title);
-            home.thumb.clone_from(&u.thumb);
-        }
-    }
-}
-
-/// `tiles` named as `home` names them (the roster's order and ids stay the saved users').
-fn named_by(tiles: &mut [super::UserTile], home: &[plx_plex::plex::session::HomeUserRef]) {
-    for tile in tiles {
-        if let Some(h) = home.iter().find(|h| h.uuid == tile.uuid) {
-            tile.title.clone_from(&h.title);
-            // Only a path is a newer word than the profile's: a roster saved before other servers'
-            // users had an avatar holds none, and its saved address may be of a server's old one.
-            if !h.thumb.is_empty() && !plx_jellyfin::jellyfin::paths::is_url(&h.thumb) {
-                tile.thumb.clone_from(&h.thumb);
-            }
+    for profile in &mut session.profiles {
+        if let Some(p) = stored.profiles.iter().find(|p| p.uuid == profile.uuid) {
+            profile.user.title.clone_from(&p.user.title);
+            profile.user.thumb.clone_from(&p.user.thumb);
         }
     }
 }
@@ -581,7 +563,7 @@ fn tile(user: &ProfileCreds) -> super::UserTile {
     super::UserTile {
         id: 0,
         title: user.user.title.clone(),
-        thumb: backend::SavedUser::url_on(&user.server, &user.user.thumb),
+        thumb: backend::image_url(&user.server, &user.user.thumb),
         uuid: user.uuid.clone(),
         protected: false,
         admin: false,
@@ -791,13 +773,16 @@ mod tests {
         assert_eq!(tiles.iter().map(|t| (t.uuid.as_str(), t.thumb.as_str(), t.protected)).collect::<Vec<_>>(),
             [("a1", "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=tag", false),
              ("b2", "http://192.168.1.21:8096/Users/b2/Images/Primary?quality=90&tag=tag", false)]);
-        // A roster saved before other servers' users had an avatar holds an empty one for them.
+        // The profiles name the tiles: a roster saved before other servers' users had an avatar
+        // holds none for them, and a server that moved is drawn from where it is now.
         two.home_users[0].thumb.clear();
-        assert_eq!(roster(&two)[0].thumb, "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=tag");
-        // A server that moved is drawn from where it is now, not from the address saved with the roster.
-        two.home_users[0].thumb = "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=tag".into();
         two.profiles[0].server.extensions.0.insert(backend::BASE_KEY.into(), "http://192.168.1.30:8096".into());
         assert_eq!(roster(&two)[0].thumb, "http://192.168.1.30:8096/Users/a1/Images/Primary?quality=90&tag=tag");
+        // An avatar removed on the server (the stored session's edit) leaves the tile without one.
+        let mut stored = two.clone();
+        stored.profiles[0].user.thumb.clear();
+        adopt_stored_names(&mut two, &stored);
+        assert_eq!(roster(&two)[0].thumb, "");
         // A seat moves its user's record to the end of the cache; the picker keeps its order.
         two.profiles.rotate_left(1);
         assert_eq!(roster(&two).iter().map(|t| t.uuid.as_str()).collect::<Vec<_>>(), ["a1", "b2"]);

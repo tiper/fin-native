@@ -375,17 +375,6 @@ impl SavedUser {
         (!id.is_empty()).then(|| Self { id, name: text("name").to_owned(), avatar: text("avatar").to_owned() })
     }
 
-    /// The avatar's address on `server`, the one the user is saved on: the full URL, which draws
-    /// without that server's client (a who's-watching tile of a user on another server than the
-    /// seated one). `thumb` is the avatar's path ([`Self::thumb`]); empty stays empty.
-    pub fn url_on(server: &plx_plex::plex::session::ServerRef, thumb: &str) -> String {
-        if thumb.is_empty() || paths::is_url(thumb) {
-            thumb.to_owned()
-        } else {
-            format!("{}{thumb}", super::client::normalize_base(&saved_base(server)))
-        }
-    }
-
     /// The avatar's image path, empty for a user without one.
     pub fn thumb(&self) -> String {
         if self.avatar.is_empty() { String::new() } else { paths::user_image(&self.id, &self.avatar) }
@@ -417,11 +406,10 @@ fn with_user(session: &plx_plex::plex::session::Session, machine_id: &str, recor
         next.user.title = name.to_owned();
         next.user.thumb.clone_from(&thumb);
     }
+    let address = image_url(&next.server, &thumb);
     for tile in next.home_users.iter_mut().filter(|u| u.uuid == id) {
         tile.title = name.to_owned();
-        if !tile.thumb.is_empty() || next.user.uuid == id {
-            tile.thumb.clone_from(&thumb);
-        }
+        tile.thumb.clone_from(&address);
     }
     for profile in next.profiles.iter_mut().filter(|p| p.uuid == id) {
         profile.user.title = name.to_owned();
@@ -434,6 +422,19 @@ fn with_user(session: &plx_plex::plex::session::Session, machine_id: &str, recor
         }
     }
     (serde_json::to_value(&next).ok()? != serde_json::to_value(session).ok()?).then_some(next)
+}
+
+/// A picture's bytes at its own address (a TMDB poster, or an avatar on its user's server,
+/// [`image_url`]), fetched like the server's artwork (no time limit while it arrives, no larger
+/// than the disk cache keeps) and without a credential.
+fn fetch_address(url: &str) -> plx_plex::plex::ArtFetch {
+    use plx_net::net;
+    use plx_plex::plex::ArtFetch;
+    match net::request(url, &[], "GET", None, net::BULK, false, Some(plx_os::imgcache::MAX_FILE), None) {
+        Some(r) if (200..300).contains(&r.status) => ArtFetch::Bytes(r.body),
+        Some(r) => ArtFetch::Status(r.status.into()),
+        None => ArtFetch::NoResponse,
+    }
 }
 
 /// Why [`prove_grant`] granted nothing.
@@ -563,6 +564,17 @@ pub const BASE_KEY: &str = "jellyfinBase";
 /// saved before the key existed, which was always at the root).
 pub fn saved_base(server: &plx_plex::plex::session::ServerRef) -> String {
     base_of(&server.extensions, &server.origin())
+}
+
+/// `path`, a picture on the server `server` saves (such as [`SavedUser::thumb`]), as its full
+/// address: it draws without that server's client, as a who's-watching tile of a user on another
+/// server than the seated one does. An address, or no picture, stays as it is.
+pub fn image_url(server: &plx_plex::plex::session::ServerRef, path: &str) -> String {
+    if path.is_empty() || paths::is_url(path) {
+        path.to_owned()
+    } else {
+        format!("{}{path}", super::client::normalize_base(&saved_base(server)))
+    }
 }
 
 /// [`saved_base`] for any saved record: its [`BASE_KEY`] in `ext`, else `origin`'s base.
@@ -1053,8 +1065,8 @@ impl Backend for Shared {
         if let Some(url) = super::tmdb::sized_poster(src_path, w) {
             return url;
         }
-        // A user's picture on the picker names its own server.
-        if paths::is_user_image_url(src_path) {
+        // Any other address names its own Jellyfin server ([`image_url`]), which scales it.
+        if paths::is_url(src_path) {
             return super::client::sized(src_path.to_owned(), w, h);
         }
         // Asked by the poster pipeline while it draws. An image path is the server's address and
@@ -1075,7 +1087,7 @@ impl Backend for Shared {
         paths::is_user_image(path) || super::tmdb::is_image(path)
     }
     fn fetch_art(&self, path: &str) -> Option<plx_plex::plex::ArtFetch> {
-        (super::tmdb::is_image(path) || paths::is_user_image_url(path)).then(|| super::tmdb::fetch_image(path))
+        paths::is_url(path).then(|| fetch_address(path))
     }
     fn sidecar_subtitle_detailed(&self, key: &str, _codec: &str) -> Result<Vec<u8>, String> {
         self.0.client().ok_or_else(|| "not signed in".to_string())?.get_bytes(key)
@@ -1438,7 +1450,7 @@ mod tests {
 
 #[cfg(test)]
 mod resume_tests {
-    use super::{paths, saved_user, user_record, with_user, JfBackend, SavedUser, Shared, SignedIn, BASE_KEY, USER_KEY};
+    use super::{image_url, paths, saved_user, user_record, with_user, JfBackend, Shared, SignedIn, BASE_KEY, USER_KEY};
     use std::sync::Arc;
     use plx_plex::plex::backend::Backend as _;
     use plx_plex::plex::session::{ServerRef, Session, SourceRef};
@@ -1507,13 +1519,13 @@ mod resume_tests {
     /// the tile and fetched without a credential, whether or not a client is signed in.
     #[test]
     fn a_users_avatar_on_the_picker_names_its_own_server() {
-        let mut server = plx_plex::plex::session::ServerRef::default();
+        let mut server = ServerRef::default();
         server.extensions.0.insert(BASE_KEY.into(), "http://10.0.0.2:8096/jf".into());
         let path = paths::user_image("5f0a", "t1");
-        let url = SavedUser::url_on(&server, &path);
+        let url = image_url(&server, &path);
         assert_eq!(url, format!("http://10.0.0.2:8096/jf{path}"));
-        assert_eq!(SavedUser::url_on(&server, &url), url, "an address stays as it is");
-        assert_eq!(SavedUser::url_on(&server, ""), "", "no avatar stays none");
+        assert_eq!(image_url(&server, &url), url, "an address stays as it is");
+        assert_eq!(image_url(&server, ""), "", "no avatar stays none");
 
         let backend = Shared(Arc::new(JfBackend::default()));
         assert_eq!(backend.image_transcode_path(&url, 300, 300, false), format!("{url}&fillWidth=300&fillHeight=300"));
@@ -1540,7 +1552,9 @@ mod resume_tests {
         let next = with_user(&session, SERVER, &user_record(&renamed)).expect("the copies are stale: written");
         let fresh = paths::user_image(&id, "tag2");
         assert_eq!((next.user.title.as_str(), next.user.thumb.as_str()), ("new name", fresh.as_str()));
-        assert_eq!((next.home_users[0].title.as_str(), next.home_users[0].thumb.as_str()), ("new name", fresh.as_str()));
+        let address = image_url(&next.server, &fresh);
+        assert_eq!((next.home_users[0].title.as_str(), next.home_users[0].thumb.as_str()), ("new name", address.as_str()),
+            "the tile names the server it is drawn from");
         assert_eq!((next.profiles[0].user.title.as_str(), next.profiles[0].user.thumb.as_str()), ("new name", fresh.as_str()));
         assert!(with_user(&next, SERVER, &user_record(&renamed)).is_none(), "everything current: nothing to write");
     }

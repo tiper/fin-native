@@ -642,13 +642,7 @@ pub fn is_user_image(path: &str) -> bool {
 
 /// Whether `path` is an address (`http://host/…`) rather than a path on a server.
 pub fn is_url(path: &str) -> bool {
-    path.starts_with("http")
-}
-
-/// Whether `path` is [`user_image`] under a server's address: a picture that names its own
-/// server, so it needs neither the seated user's client nor a credential.
-pub fn is_user_image_url(path: &str) -> bool {
-    is_url(path) && is_user_image(path)
+    path.starts_with("http://") || path.starts_with("https://")
 }
 
 /// An image, scaled by the server to fill `w`×`h` (either may be 0 to leave it free).
@@ -780,11 +774,9 @@ pub fn append_param(path: &mut String, key: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_users_picture_under_a_server_address_names_its_server() {
-        let url = format!("http://10.0.0.2:8096/jf{}", user_image("5f0a", "t1"));
-        assert!(is_user_image_url(&url));
-        assert!(!is_user_image_url(&user_image("5f0a", "t1")), "a path is the seated server's");
-        assert!(!is_user_image_url("http://10.0.0.2:8096/Items/5f0a/Images/Primary"));
+    fn only_a_scheme_makes_an_address() {
+        assert!(is_url("http://10.0.0.2:8096/jf/Users/5f0a/Images/Primary") && is_url("https://image.tmdb.org/t/p/w342/a.jpg"));
+        assert!(!is_url(&user_image("5f0a", "t1")) && !is_url("httpd/Images/Primary"));
     }
 
     #[test]
