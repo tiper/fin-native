@@ -4,6 +4,7 @@ use super::*;
 use crate::jellyfin::livetv;
 use plx_plex::plex::livetv::{LivePlay, LiveSession};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How long one read of the channel list answers the questions of a single discovery.
 const RECENT_CHANNELS: Duration = Duration::from_secs(5);
@@ -14,6 +15,8 @@ pub(super) struct LiveTv {
     channels: Recent<Arc<Vec<BaseItemDto>>, ()>,
     /// Channels tuned and not yet closed: the playlist path each stream (by its id) is read from.
     parts: Mutex<HashMap<String, String>>,
+    /// Is the lineup narrowed to the user's favourite channels ([`JfClient::set_live_favourites_only`])?
+    favourites_only: AtomicBool,
 }
 
 impl JfClient {
@@ -25,10 +28,46 @@ impl JfClient {
             .channels
             .get(RECENT_CHANNELS, || {
                 self.get::<QueryResult<BaseItemDto>>(&livetv::channels_path(self.user_id()))
-                    .map(|r| Arc::new(r.items))
+                    .map(|r| {
+                        livetv::note_favourites(self.user_id(), &r.items);
+                        Arc::new(r.items)
+                    })
                     .ok_or(())
             })
             .ok()
+    }
+
+    /// The channels the lineup offers: every channel, or only the user's favourites while
+    /// [`Self::set_live_favourites_only`] holds that and the user has any: with none the lineup is whole and the
+    /// switch is off again, so the lineup is never emptied by it. `None` when the server could not be asked.
+    pub fn live_lineup(&self) -> Option<Arc<Vec<BaseItemDto>>> {
+        let all = self.live_channels()?;
+        if !self.live_favourites_only() {
+            return Some(all);
+        }
+        let favourites = livetv::favourites(self.user_id(), &all);
+        if favourites.is_empty() {
+            self.set_live_favourites_only(false);
+            return Some(all);
+        }
+        Some(Arc::new(favourites))
+    }
+
+    /// Narrow the lineup to the favourite channels (or widen it again).
+    pub fn set_live_favourites_only(&self, only: bool) {
+        self.live.favourites_only.store(only, Ordering::Relaxed);
+    }
+
+    /// Is the lineup narrowed to the favourite channels?
+    pub fn live_favourites_only(&self) -> bool {
+        self.live.favourites_only.load(Ordering::Relaxed)
+    }
+
+    /// The switch's state, once a lineup with channels has been read; `None` before, and for a server with none.
+    /// Reads nothing from the server, so the frame thread may ask it.
+    pub fn live_favourites_switch(&self) -> Option<bool> {
+        let read = self.live.channels.within(Duration::MAX);
+        read.is_some_and(|r| r.is_ok_and(|all| !all.is_empty())).then(|| self.live_favourites_only())
     }
 
     /// The guide's programmes from the window `now` falls in to `until` (unix seconds) on every channel
