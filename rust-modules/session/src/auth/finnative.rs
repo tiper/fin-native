@@ -429,8 +429,9 @@ fn named_by(tiles: &mut [super::UserTile], home: &[plx_plex::plex::session::Home
     for tile in tiles {
         if let Some(h) = home.iter().find(|h| h.uuid == tile.uuid) {
             tile.title.clone_from(&h.title);
-            // A roster saved before other servers' users had an avatar holds none for them.
-            if !h.thumb.is_empty() {
+            // Only a path is a newer word than the profile's: a roster saved before other servers'
+            // users had an avatar holds none, and its saved address may be of a server's old one.
+            if !h.thumb.is_empty() && !h.thumb.starts_with("http") {
                 tile.thumb.clone_from(&h.thumb);
             }
         }
@@ -793,6 +794,10 @@ mod tests {
         // A roster saved before other servers' users had an avatar holds an empty one for them.
         two.home_users[0].thumb.clear();
         assert_eq!(roster(&two)[0].thumb, "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=tag");
+        // A server that moved is drawn from where it is now, not from the address saved with the roster.
+        two.home_users[0].thumb = "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=tag".into();
+        two.profiles[0].server.extensions.0.insert(backend::BASE_KEY.into(), "http://192.168.1.30:8096".into());
+        assert_eq!(roster(&two)[0].thumb, "http://192.168.1.30:8096/Users/a1/Images/Primary?quality=90&tag=tag");
         // A seat moves its user's record to the end of the cache; the picker keeps its order.
         two.profiles.rotate_left(1);
         assert_eq!(roster(&two).iter().map(|t| t.uuid.as_str()).collect::<Vec<_>>(), ["a1", "b2"]);
