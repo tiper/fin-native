@@ -553,11 +553,12 @@ pub fn saved_base(server: &plx_plex::plex::session::ServerRef) -> String {
 }
 
 /// User `id`'s picture `path` ([`paths::user_image`]) at its address on the user's own server, sized
-/// to fill `w`×`h`, when that user is saved on another server than the seated one: a who's-watching
-/// tile, since the one client builds every path on the seated server's base. It is fetched without
-/// a credential ([`fetch_address`]). `None` for a user of the seated server.
-fn other_server_image(saved: &plx_plex::plex::session::Session, id: &str, path: &str, w: i64, h: i64) -> Option<String> {
-    let user = saved.cached_profile(id).filter(|p| p.server.machine_id != saved.server.machine_id)?;
+/// to fill `w`×`h`, when that user is saved on another server than `drawn_on`, the one whose base
+/// the path would otherwise be drawn on: a who's-watching tile, since the one client builds every
+/// path on its own server's base. It is fetched without a credential ([`fetch_address`]). `None`
+/// for a user of `drawn_on`.
+fn other_server_image(saved: &plx_plex::plex::session::Session, drawn_on: &str, id: &str, path: &str, w: i64, h: i64) -> Option<String> {
+    let user = saved.cached_profile(id).filter(|p| p.server.machine_id != drawn_on)?;
     Some(super::client::sized(format!("{}{path}", saved_base(&user.server)), w, h))
 }
 
@@ -1062,7 +1063,13 @@ impl Backend for Shared {
         if let Some(url) = super::tmdb::sized_poster(src_path, w) {
             return url;
         }
-        let other = |id| other_server_image(&plx_plex::plex::session::peek(), id, src_path, w, h);
+        // Against the server the poster pipeline draws a path on, the registry's current one: a
+        // switch moves it before the saved record and the client catch up.
+        let other = |id| {
+            let saved = plx_plex::plex::session::peek();
+            let current = plx_plex::plex::client_opt().map(|c| c.machine_id()).filter(|m| !m.is_empty());
+            other_server_image(&saved, current.unwrap_or(&saved.server.machine_id), id, src_path, w, h)
+        };
         if let Some(url) = paths::user_image_id(src_path).and_then(other) {
             return url;
         }
@@ -1512,8 +1519,8 @@ mod resume_tests {
         assert_eq!(saved_user(&next.server, "token"), Some(renamed));
     }
 
-    /// A who's-watching tile draws a user of another server from that server, at its saved base;
-    /// the seated server's users, and every other picture, stay the seated client's.
+    /// A who's-watching tile draws a user of another server than the current one from that server,
+    /// at its saved base; the current server's users stay its client's.
     #[test]
     fn a_users_avatar_on_the_picker_is_drawn_from_its_own_server() {
         use plx_plex::plex::session::ProfileCreds;
@@ -1529,10 +1536,14 @@ mod resume_tests {
         saved.server.origin_url = "http://10.0.0.1:8096".into();
         saved.profiles = vec![profile("5f0a", &other), profile("seated", &saved.server)];
         let path = paths::user_image("5f0a", "t1");
-        let url = other_server_image(&saved, "5f0a", &path, 300, 300).expect("another server's user");
+        let url = other_server_image(&saved, SERVER, "5f0a", &path, 300, 300).expect("another server's user");
         assert_eq!(url, format!("http://10.0.0.2:8096/jf{path}&fillWidth=300&fillHeight=300"));
         let seated = paths::user_image("seated", "t1");
-        assert_eq!(other_server_image(&saved, "seated", &seated, 300, 300), None, "the seated server's user");
+        assert_eq!(other_server_image(&saved, SERVER, "seated", &seated, 300, 300), None, "the seated server's user");
+        // A switch makes the other server current while the saved record still names the one left.
+        assert_eq!(other_server_image(&saved, "other", "5f0a", &path, 300, 300), None, "the current server's user");
+        let left = other_server_image(&saved, "other", "seated", &seated, 300, 300).expect("the server left");
+        assert_eq!(left, format!("http://10.0.0.1:8096{seated}&fillWidth=300&fillHeight=300"));
 
         // That address outlives a switch's grant and is fetched without a credential.
         let backend = Shared(Arc::new(JfBackend::default()));
