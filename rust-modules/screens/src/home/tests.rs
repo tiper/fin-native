@@ -1678,6 +1678,7 @@ fn down_from_the_first_shelf_chooses_the_next_shelf_not_the_folded_hero() {
         group: GroupId(FIRST_HUB_GROUP + 1),
         elems: vec![second_elem],
         placeholders: false,
+        landscape: false,
         link: None,
         title: String::new(),
         cards: Vec::new(),
@@ -4356,7 +4357,7 @@ fn assert_shelves_laid_out(s: &HomeScreen) {
     for (row, shelf) in s.grid.shelves.iter().enumerate() {
         let want = top + flow - s.grid.scroll_y.pos * s.snap.pos;
         assert_eq!(shelf.base_y(), want, "row {row} is not where the layout puts it");
-        flow += style_of(&s.rows[row].identity).pitch_fixed() + shelf.under_band();
+        flow += s.row_style(row).pitch_fixed() + shelf.under_band();
     }
 }
 
@@ -8928,4 +8929,141 @@ fn recent_channels_row_draws_channel_plates_live_caption_and_places_at_bottom_by
     assert_eq!(label.title.as_deref(), Some(c"On now: Morning Show"));
     let expected_line = plx_ui::fmt::airing_line(plx_ui::fmt::Airing::Tile, 1_000, 4_600, wall).unwrap();
     assert_eq!(label.caption.as_ref().map(|s| s.to_str().unwrap()), Some(expected_line.as_str()));
+}
+
+/// **An all-episodes Home shelf (e.g. "Recently Watched Episodes") renders as landscape episode
+/// stills (`RowStyle::EPISODE`), never repeated portrait show posters**: each card draws its own
+/// 16:9 still (`Art::Still`, without deck show-cover opt-in), carries the episode's title and air
+/// date in the legacy 114 px band (off the Under posters policy), leaves its bottom-edge progress
+/// bar to `StillFooter::Shelf`, and rebuilds its `Shelf` if a later publication flips its shape.
+#[test]
+fn an_all_episodes_home_row_renders_as_landscape_episode_stills() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
+    let body = r#"{"MediaContainer":{"Hub":[
+        {"type":"movie","hubIdentifier":"home.movies.recent",
+         "title":"Recently Added Movies","key":"/hubs/home/recentlyAdded?type=1",
+         "Metadata":[
+             {"ratingKey":"101","librarySectionID":"1","type":"movie","title":"A Film",
+              "thumb":"/film/101.jpg","art":"/film/101-art.jpg","year":2024}
+         ]},
+        {"type":"episode","hubIdentifier":"tv.recentlyviewedepisodes.2",
+         "title":"Recently Watched Episodes","key":"/hubs/sections/2/recentlyViewedEpisodes",
+         "Metadata":[
+             {"ratingKey":"201","librarySectionID":"2","type":"episode","title":"Red Alert",
+              "grandparentTitle":"The Mentalist","grandparentRatingKey":"50",
+              "grandparentThumb":"/show/50/poster.jpg","thumb":"/ep/201/still.jpg",
+              "art":"/show/50/art.jpg","parentIndex":3,"index":13,
+              "originallyAvailableAt":"2011-02-03","duration":2580000,"viewOffset":600000},
+             {"ratingKey":"202","librarySectionID":"2","type":"episode","title":"Bloodhounds",
+              "grandparentTitle":"The Mentalist","grandparentRatingKey":"50",
+              "grandparentThumb":"/show/50/poster.jpg","thumb":"/ep/202/still.jpg",
+              "art":"/show/50/art.jpg","parentIndex":3,"index":12,
+              "originallyAvailableAt":"2011-01-20","viewCount":1}
+         ]}
+    ]}}"#;
+    let mc = serde_json::from_str::<plx_plex::plex::Envelope>(body).unwrap().media_container;
+    plx_data::pms::seed_hubs_response_for_test(&mut state, &adapter, &mc);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let view = snapshot.view();
+    assert!(!view.hub(0).unwrap().landscape, "movies row is portrait");
+    assert!(view.hub(1).unwrap().landscape, "all-episodes row is landscape");
+
+    let mut s = screen(view);
+    s.layout_grid();
+    let st0 = s.row_style(0);
+    let st1 = s.row_style(1);
+    assert_eq!((st0.w, st0.h, st0.gap), (RowStyle::HOME.w, RowStyle::HOME.h, RowStyle::HOME.gap));
+    assert_eq!((st1.w, st1.h, st1.gap), (RowStyle::EPISODE.w, RowStyle::EPISODE.h, RowStyle::EPISODE.gap));
+    assert_eq!(s.grid.shelves[1].style().w, RowStyle::EPISODE.w);
+    assert_eq!(s.grid.shelves[1].band_h(), ui_cards::LEGACY_BAND_H,
+        "landscape episode shelves stay off the Under posters policy and keep the legacy band");
+
+    let cards = s.cards(view, 1);
+    match CardSource::<TestHost>::art(&cards, 0) {
+        Art::Still(Some(facts)) => {
+            assert_eq!(facts.still, "/ep/201/still.jpg", "draws the episode's own 16:9 still");
+            assert!(facts.deck.is_none(), "never opts into Continue Watching's show cover art");
+        }
+        other => panic!("expected Art::Still for an episode shelf, got {:?}", std::mem::discriminant(&other)),
+    }
+    assert_eq!(CardSource::<TestHost>::progress(&cards, 0), None,
+        "StillFooter::Shelf draws the resume bar on the still's own bottom edge");
+    let label = CardSource::<TestHost>::label(&cards, 0);
+    assert_eq!(label.title.as_deref(), Some(c"Red Alert"));
+    assert!(label.caption.is_some(), "air date is shown in the landscape episode block");
+
+    // Flipping the same row back to portrait (e.g. a mixed refresh) rebuilds the Shelf to HOME style.
+    let flipped = r#"{"MediaContainer":{"Hub":[
+        {"type":"movie","hubIdentifier":"home.movies.recent",
+         "title":"Recently Added Movies","key":"/hubs/home/recentlyAdded?type=1",
+         "Metadata":[
+             {"ratingKey":"101","librarySectionID":"1","type":"movie","title":"A Film",
+              "thumb":"/film/101.jpg","art":"/film/101-art.jpg","year":2024}
+         ]},
+        {"type":"mixed","hubIdentifier":"tv.recentlyviewedepisodes.2",
+         "title":"Recently Watched Episodes","key":"/hubs/sections/2/recentlyViewedEpisodes",
+         "Metadata":[
+             {"ratingKey":"203","librarySectionID":"2","type":"season","title":"Season 3",
+              "parentTitle":"The Mentalist","thumb":"/season/203.jpg","art":"/show/50/art.jpg"}
+         ]}
+    ]}}"#;
+    let mc2 = serde_json::from_str::<plx_plex::plex::Envelope>(flipped).unwrap().media_container;
+    plx_data::pms::seed_hubs_response_for_test(&mut state, &adapter, &mc2);
+    let snapshot2 = plx_data::pms::hubs_snapshot(&state);
+    let view2 = snapshot2.view();
+    let cx2 = cx(view2, None);
+    s.sync_catalog(&cx2);
+    assert_eq!(s.grid.shelves[1].style().w, RowStyle::HOME.w,
+        "a shelf whose shape flips on refresh rebuilds with the new RowStyle");
+}
+
+/// **Rebuilding a scrolled shelf whose shape flips keeps the focused card on screen** (never
+/// resetting scroll to 0 and stranding focus beyond the first screenful).
+#[test]
+fn flipping_a_scrolled_shelf_shape_keeps_the_focused_card_visible() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
+    let ep_meta = |i: usize| format!(
+        r#"{{"ratingKey":"{}","librarySectionID":"2","type":"episode","title":"Ep {i}","grandparentTitle":"Show","grandparentRatingKey":"50","grandparentThumb":"/show/poster.jpg","thumb":"/ep/{i}.jpg","art":"/show/art.jpg","parentIndex":1,"index":{i}}}"#,
+        300 + i
+    );
+    let ten_eps = (1..=10).map(&ep_meta).collect::<Vec<_>>().join(",");
+    let body1 = format!(r#"{{"MediaContainer":{{"Hub":[{{"type":"episode","hubIdentifier":"tv.recentlyviewedepisodes.2","title":"Recently Watched Episodes","key":"/hubs/sections/2/recentlyViewedEpisodes","Metadata":[{ten_eps}]}}]}}}}"#);
+    let mc1 = serde_json::from_str::<plx_plex::plex::Envelope>(&body1).unwrap().media_container;
+    plx_data::pms::seed_hubs_response_for_test(&mut state, &adapter, &mc1);
+    let snap1 = plx_data::pms::hubs_snapshot(&state);
+    let view1 = snap1.view();
+    let mut s = screen(view1);
+    s.snap.jump(1.0);
+    s.snap_target = 1.0;
+    s.layout_grid();
+    assert_eq!(s.grid.shelves[0].style().w, RowStyle::EPISODE.w);
+
+    // Focus card 8 (well past the first screenful of 420 px landscape tiles) and scroll to it.
+    let col = 8;
+    let key = FocusKey { entry: s.entry, elem: s.rows[0].elems[col] };
+    let initial_scroll = ui_cards::scroll_into_view(0.0, col, 10, RowStyle::EPISODE.w, RowStyle::EPISODE.gap, SCR_W - 2.0 * MARGIN_X);
+    assert!(initial_scroll > 0.0, "premise: card {col} is beyond the first screenful");
+    s.grid.shelves[0].restore_scroll(initial_scroll, 10);
+
+    // Refresh adds a season at the end of the same hub -> flips from Episode (landscape) to Poster (portrait) while card 8 stays focused.
+    let season = r#"{"ratingKey":"399","librarySectionID":"2","type":"season","title":"Season 1","parentTitle":"Show","thumb":"/season/399.jpg","art":"/show/art.jpg"}"#;
+    let body2 = format!(r#"{{"MediaContainer":{{"Hub":[{{"type":"mixed","hubIdentifier":"tv.recentlyviewedepisodes.2","title":"Recently Watched Episodes","key":"/hubs/sections/2/recentlyViewedEpisodes","Metadata":[{ten_eps},{season}]}}]}}}}"#);
+    let mc2 = serde_json::from_str::<plx_plex::plex::Envelope>(&body2).unwrap().media_container;
+    plx_data::pms::seed_hubs_response_for_test(&mut state, &adapter, &mc2);
+    let snap2 = plx_data::pms::hubs_snapshot(&state);
+    let view2 = snap2.view();
+    let cx2 = cx(view2, Some(key));
+    s.sync_catalog(&cx2);
+    assert_eq!(s.grid.shelves[0].style().w, RowStyle::HOME.w);
+    let scroll_after = s.grid.shelves[0].scroll();
+    let left = card_x(&RowStyle::HOME, col, scroll_after);
+    let right = left + RowStyle::HOME.w;
+    assert!(
+        left >= MARGIN_X - 1.0 && right <= SCR_W - MARGIN_X + 1.0,
+        "focused card {col} must stay on screen after shape-flip rebuild (left={left}, right={right}, scroll={scroll_after})"
+    );
 }

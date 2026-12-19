@@ -770,6 +770,11 @@ struct HubRow {
     offset: usize,
     #[serde(default)]
     more: bool,
+    /// **This row is EPISODES, so Home draws it as landscape stills** (`RowStyle::EPISODE`) rather
+    /// than portrait posters (`RowStyle::HOME`) — matching the Library Recommended page's rule
+    /// (`browse::section_hubs::Shelf::landscape`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    landscape: bool,
     /// The row's landing count ([`Shelf::epoch`]); not recorded.
     #[serde(skip)]
     epoch: u32,
@@ -898,6 +903,9 @@ pub struct HubRef<'a> {
     /// Server offset of the current window, used to request an earlier page.
     pub offset: usize,
     pub more: bool,
+    /// **This row is EPISODES, so Home draws it as landscape stills** rather than portrait posters
+    /// (`RowStyle::EPISODE` + `StillFooter::Shelf`), matching `browse::section_hubs::Shelf::landscape`.
+    pub landscape: bool,
     /// Page reads landed on this row, one that changed nothing included: what tells the screen an
     /// ask was answered when `items` and `more` did not move (`plx_ui::cards::CardSource::page_epoch`).
     pub epoch: u32,
@@ -989,7 +997,7 @@ impl<'a> HubsView<'a> {
             return Some(HubRef {
                 identity: Some(HubIdentity::Identifier { sid: ServerId::UNSET, id: extra.id, key: "" }),
                 title: extra.title, source: "", total: extra.items.len(), items: extra.items,
-                offset: 0, more: false, epoch: extra.revision,
+                offset: 0, more: false, landscape: false, epoch: extra.revision,
             });
         }
         let row = self.data.hubs.get(self.catalog_hub_index(index)?.index())?;
@@ -997,7 +1005,7 @@ impl<'a> HubsView<'a> {
         Some(HubRef {
             identity: stable_hub_identity(row, &self.data.items),
             title: &row.title, source: &row.source, total: row.total,
-            offset: row.offset, more: row.more, epoch: row.epoch,
+            offset: row.offset, more: row.more, landscape: row.landscape, epoch: row.epoch,
             items: self.data.items.get(row.start..end)?,
         })
     }
@@ -1272,6 +1280,61 @@ struct Shelf {
     /// ([`admit`] decides it).
     #[serde(default, skip_serializing_if = "ShelfLibrary::is_unknown")]
     library: ShelfLibrary,
+    /// Whether this row is an all-episodes shelf drawn as landscape stills ([`ShelfShape`]).
+    /// Decided at projection from the first page's items (before the ring can release the row) and
+    /// preserved across ring release and page reads, like [`Self::library`].
+    #[serde(default, skip_serializing_if = "ShelfShape::is_unknown")]
+    shape: ShelfShape,
+}
+
+/// **Whether a Home row is EPISODES (landscape stills) or portrait posters**: three states, not a
+/// bare `bool`, so a recording that predates the field (`Unknown`) is distinguished from a row
+/// projection decided is portrait (`Portrait`) and never re-decided from a paged window.
+///
+/// Decided by the shared [`is_episode_hub`] rule (which `browse::section_hubs::is_episode_shelf`
+/// also delegates to): `Recently Added` hubs are kept `Portrait` by hub identifier even when page 1
+/// holds only episodes, and every other non-empty hub is `Landscape` iff all of its first-page
+/// items are episodes (`KIND_EPISODE`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum ShelfShape {
+    #[default]
+    Unknown,
+    Portrait,
+    Landscape,
+}
+
+/// **Is this hub an episode-only shelf (drawn as 16:9 landscape stills)?**
+///
+/// Shared by Home (`pms`) and Library > Recommended (`browse::section_hubs`):
+/// - `Recently Added` hubs (`home.television.recent`, `tv.recentlyadded.<id>`, …) stay portrait
+///   even when their first page happens to hold only single episodes, because PMS mixes shows,
+///   seasons and single episodes in them — a season on page 2 would otherwise land in a 16:9
+///   episode slot, and adding a season later would flip the row's shape.
+/// - Every other hub is landscape iff it is non-empty and ALL of its items are episodes
+///   (`KIND_EPISODE`), so a mixed row never puts a movie or season poster in a landscape slot.
+pub(crate) fn is_episode_hub<'a>(hub_id: &str, items: impl IntoIterator<Item = &'a PmsMovie>) -> bool {
+    if plx_plex::plex::hub_title::is_recently_added_hub(hub_id) {
+        return false;
+    }
+    let mut any = false;
+    for m in items {
+        any = true;
+        if m.kind != KIND_EPISODE {
+            return false;
+        }
+    }
+    any
+}
+
+impl ShelfShape {
+    fn projected(hub_id: &str, items: &[Arc<PmsMovie>]) -> Self {
+        if is_episode_hub(hub_id, items.iter().map(|m| &**m)) {
+            Self::Landscape
+        } else {
+            Self::Portrait
+        }
+    }
+    fn is_unknown(&self) -> bool { *self == Self::Unknown }
 }
 
 /// **Which library a Home row belongs to**: three states, not a number with a sentinel.
@@ -1333,6 +1396,18 @@ impl Shelf {
     fn decide_library(&mut self) {
         if self.library == ShelfLibrary::Unknown {
             self.library = ShelfLibrary::projected(&self.hub_id, &self.key, &self.items);
+        }
+    }
+    fn decide_shape(&mut self) {
+        if self.shape == ShelfShape::Unknown && !self.items.is_empty() {
+            self.shape = ShelfShape::projected(&self.hub_id, &self.items);
+        }
+    }
+    fn is_landscape(&self) -> bool {
+        match self.shape {
+            ShelfShape::Landscape => true,
+            ShelfShape::Portrait => false,
+            ShelfShape::Unknown => is_episode_hub(&self.hub_id, self.items.iter().map(|m| &**m)),
         }
     }
 }
@@ -1493,7 +1568,7 @@ fn fetch_row(sid: ServerId, page: &PageQuery, current: Option<&Shelf>, minimum_e
     let state = current.map(|shelf| shelf.row.clone()).unwrap_or_default();
     let (rows, info, state) = paging::read_row(sid, &ask, current.map(shelf_window), state, minimum_end, list, many)?;
     let (positions, items) = rows.into_iter().unzip();
-    Some(SourceBuild { cw: Vec::new(), lane: Default::default(), shelves: vec![Shelf { library: ShelfLibrary::Unknown, epoch: 0,
+    Some(SourceBuild { cw: Vec::new(), lane: Default::default(), shelves: vec![Shelf { library: ShelfLibrary::Unknown, shape: ShelfShape::Unknown, epoch: 0,
         title: String::new(), hub_id: page.id.clone(), key: page.key.clone(), items, positions,
         total: info.total, offset: info.offset, end: info.end, more: info.more, shown: 0, row: state,
     }] })
@@ -1505,7 +1580,7 @@ fn fetch_kept(sid: ServerId, page: &PageQuery, shelf: &Shelf,
     many: &mut impl FnMut(&[String]) -> Option<plx_plex::plex::MediaContainer>) -> Option<SourceBuild> {
     let items = paging::kept_cards(sid, &shelf.row.kept, &page.hidden, many)?;
     let positions = (shelf.offset..shelf.offset + items.len()).collect();
-    Some(SourceBuild { cw: Vec::new(), lane: Default::default(), shelves: vec![Shelf { library: ShelfLibrary::Unknown, epoch: 0,
+    Some(SourceBuild { cw: Vec::new(), lane: Default::default(), shelves: vec![Shelf { library: ShelfLibrary::Unknown, shape: ShelfShape::Unknown, epoch: 0,
         title: String::new(), hub_id: page.id.clone(), key: page.key.clone(), items, positions,
         total: shelf.total, offset: shelf.offset, end: shelf.end, more: shelf.more, shown: 0,
         row: paging::RowState { kept: Vec::new(), ..shelf.row.clone() },
@@ -1522,7 +1597,7 @@ fn fetch_window(sid: ServerId, page: &PageQuery, current: Option<&Shelf>, minimu
     let (rows, info) = paging::fetch_window(sid, &ask, current.as_ref().map(|(rows, info)| (rows.as_slice(), *info)),
         minimum_end, fetch)?;
     let (positions, items) = rows.into_iter().unzip();
-    Some(SourceBuild { cw: Vec::new(), lane: Default::default(), shelves: vec![Shelf { library: ShelfLibrary::Unknown, epoch: 0,
+    Some(SourceBuild { cw: Vec::new(), lane: Default::default(), shelves: vec![Shelf { library: ShelfLibrary::Unknown, shape: ShelfShape::Unknown, epoch: 0,
         title: String::new(), hub_id: page.id.clone(), key: page.key.clone(), items, positions,
         total: info.total, offset: info.offset, end: info.end, more: info.more, shown: 0, row: Default::default(),
     }] })
@@ -1784,6 +1859,7 @@ fn adopt_window(shelf: &mut Shelf, mut refreshed: Shelf, old: &Shelf) {
         refreshed.row.ledger = Some(ledger);
     }
     refreshed.library = shelf.library;
+    refreshed.shape = shelf.shape;
     *shelf = refreshed;
 }
 
@@ -1795,7 +1871,10 @@ fn adopt_window(shelf: &mut Shelf, mut refreshed: Shelf, old: &Shelf) {
 /// whatever the ring released in between. Then what the build replaces hands its rows' descriptors on
 /// ([`carry_descriptors`]); a row's library is the fresh projection's.
 fn admit(old: Option<&SourceBuild>, new: &mut SourceBuild) {
-    for shelf in &mut new.shelves { shelf.decide_library(); }
+    for shelf in &mut new.shelves {
+        shelf.decide_library();
+        shelf.decide_shape();
+    }
     if let Some(old) = old { carry_descriptors(old, new); }
 }
 
@@ -2518,6 +2597,7 @@ impl<'a> Projection<'a> {
                 hub_id: hub.hub_identifier.clone(),
                 key: hub.key.clone(),
                 library: ShelfLibrary::projected(&hub.hub_identifier, &hub.key, &items),
+                shape: ShelfShape::projected(&hub.hub_identifier, &items),
                 items, positions,
                 total: hub.total(),
                 offset: 0,
@@ -2734,7 +2814,7 @@ fn merge_with_scope(srcs: &[Src], scope: &BrowseScope) -> HubBuild {
             total: 0,
             start: 0,
             len: new_cat.len(),
-            offset: deck_offset, more: deck_more, epoch: 0,
+            offset: deck_offset, more: deck_more, landscape: false, epoch: 0,
         });
     }
 
@@ -2787,7 +2867,7 @@ fn merge_with_scope(srcs: &[Src], scope: &BrowseScope) -> HubBuild {
             total: sh.total,
             start,
             len: new_cat.len() - start,
-            offset: sh.offset, more: sh.more, epoch: sh.epoch,
+            offset: sh.offset, more: sh.more, landscape: sh.is_landscape(), epoch: sh.epoch,
         });
     }
     // Row indices in the SERVER's order: the pool must not move with the profile's Library order.
@@ -3205,10 +3285,11 @@ impl HubRequest {
                         // A random hub's sample is new on every read and a ledger's positions are not
                         // listing offsets, so neither can be reloaded where it stood. The row keeps
                         // its window, which is also what keeps the user's card where it is.
-                        let (title, library) = (shelf.title.clone(), shelf.library);
+                        let (title, library, shape) = (shelf.title.clone(), shelf.library, shelf.shape);
                         *shelf = old.clone();
                         shelf.title = title;
                         shelf.library = library; // this refresh's projection decided it, as for every row
+                        shelf.shape = shape;
                         continue;
                     }
                     // `/hubs` itself answered: a failed window reload keeps the first-page shelf.
@@ -4371,7 +4452,7 @@ fn build_test(n: usize) -> SourceBuild {
     SourceBuild {
         cw: Vec::new(),
         lane: Default::default(),
-        shelves: vec![Shelf { library: ShelfLibrary::Unknown, epoch: 0,
+        shelves: vec![Shelf { library: ShelfLibrary::Unknown, shape: ShelfShape::Unknown, epoch: 0,
             title: "Continue Watching".into(),
             hub_id: "home.continue".into(),
             key: String::new(),
@@ -4445,7 +4526,7 @@ pub fn seed_two_library_home_for_test(
     source.last = Some(SourceBuild {
         cw: Vec::new(),
         lane: Default::default(),
-        shelves: vec![Shelf { library: ShelfLibrary::Unknown, epoch: 0,
+        shelves: vec![Shelf { library: ShelfLibrary::Unknown, shape: ShelfShape::Unknown, epoch: 0,
             title: "Recent".into(),
             hub_id: "home.movies.recent".into(),
             key: String::new(),

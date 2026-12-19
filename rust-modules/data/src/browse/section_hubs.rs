@@ -121,7 +121,9 @@ pub struct Shelf {
     /// `pms`'s whole-server id and does not appear here — see [`shelf_is_continue`].
     pub is_continue: bool,
     /// **This row is EPISODES, so it is drawn as landscape stills** rather than portrait posters —
-    /// see [`is_episode_shelf`] for why that is decided from the items and not from the hub.
+    /// see [`is_episode_shelf`] (which delegates to [`crate::pms::is_episode_hub`]) for why all
+    /// items must be episodes and why `Recently Added` hubs are still kept portrait by hub
+    /// identifier.
     pub landscape: bool,
     /// The window of the hub's listing the row holds: at most [`MAX_SHELF_ITEMS`] cards. Empty for a
     /// row the ring has given up (`shown > 0`), which the page draws as that many placeholders.
@@ -1537,7 +1539,7 @@ fn parse_window(out: &mut Vec<Shelf>, hubs: &[plx_plex::plex::Hub], sid: ServerI
         }
         out.push(Shelf { epoch: 0,
             is_continue: shelf_is_continue(&hub.hub_identifier, &hub.key),
-            landscape: is_episode_shelf(&items),
+            landscape: is_episode_shelf(&hub.hub_identifier, &items),
             id: hub.hub_identifier.clone(),
             key: hub.key.clone(),
             link: plx_plex::plex::collections::promoted_collection_link(
@@ -1608,20 +1610,12 @@ impl std::fmt::Debug for Shelf {
     }
 }
 
-/// **Is this row EPISODES?** — decided from the ITEMS, never from the hub.
-///
-/// A TV section's `Recently Released Episodes` row is the case this exists for: every item is an
-/// episode, and an episode's `thumb` is deliberately substituted with its SHOW's poster
-/// (`pms::parse_item`, so a portrait card is not filled with a 16:9 still). Drawn as posters, four
-/// recent episodes of one show are four identical tiles — which answers "which show" and cannot
-/// answer "which episode" at all. Drawn as stills they are four different pictures.
-///
-/// From the items because a hub's own `type` can be `mixed` and its identifier is not a promise
-/// about its contents — the same reason `parse_hubs` reads each item's own `type`. ALL of them must
-/// be episodes: one film in the row would be letterboxed into a landscape slot, and a row that
-/// changes shape when a single item lands is worse than one that is consistently portrait.
-fn is_episode_shelf(items: &[PmsMovie]) -> bool {
-    !items.is_empty() && items.iter().all(|m| m.kind == 3)
+/// **Is this row EPISODES?** — delegates to the shared [`crate::pms::is_episode_hub`] rule so
+/// Recommended and Home classify episode shelves identically: all items must be episodes, and
+/// `Recently Added` hubs (`tv.recentlyadded.<id>`, `home.television.recent`) stay portrait because
+/// PMS mixes shows, seasons and episodes in them across pages.
+fn is_episode_shelf(hub_id: &str, items: &[PmsMovie]) -> bool {
+    crate::pms::is_episode_hub(hub_id, items.iter())
 }
 
 /// Is this the section's own Continue Watching row?
@@ -2015,20 +2009,25 @@ mod tests {
             ..Default::default()
         };
         // several episodes of ONE show — the hard case, and the one that looks broken today
-        assert!(is_episode_shelf(&[
-            ep("Caminandes"),
-            ep("Caminandes"),
-            ep("Caminandes")
-        ]));
+        assert!(is_episode_shelf(
+            "tv.recentlyreleased.2",
+            &[ep("Caminandes"), ep("Caminandes"), ep("Caminandes")]
+        ));
         // …and of different shows
-        assert!(is_episode_shelf(&[ep("A"), ep("B")]));
+        assert!(is_episode_shelf("tv.recentlyviewedepisodes.2", &[ep("A"), ep("B")]));
+
+        // Recently Added TV stays portrait even when page 1 happens to be all single episodes:
+        // PMS mixes shows, seasons and episodes in it, so page 2 (or the next season added) would
+        // otherwise land in a 16:9 slot or flip the row's shape.
+        assert!(!is_episode_shelf("tv.recentlyadded.2", &[ep("A"), ep("B")]));
+        assert!(!is_episode_shelf("home.television.recent", &[ep("A"), ep("B")]));
 
         // ALL of them, though: one film in the row would be letterboxed into a landscape slot, and
         // a row that changes shape when a single item lands is worse than a consistently portrait one
-        assert!(!is_episode_shelf(&[ep("A"), film.clone()]));
-        assert!(!is_episode_shelf(&[film.clone()]));
+        assert!(!is_episode_shelf("tv.recentlyreleased.2", &[ep("A"), film.clone()]));
+        assert!(!is_episode_shelf("tv.recentlyreleased.2", &[film.clone()]));
         // …and an empty row is not a landscape row, it is a row that gets dropped
-        assert!(!is_episode_shelf(&[]));
+        assert!(!is_episode_shelf("tv.recentlyreleased.2", &[]));
     }
 
     // ---- the publication machine, on the pure struct -----------------------------------------
