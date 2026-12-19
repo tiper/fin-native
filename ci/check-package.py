@@ -15,7 +15,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from mkipk import STORE_ACG, STORE_ID, storage_archive_errors
+from mkipk import (STORE_ACG, STORE_CONTROL_DESCRIPTION, STORE_DESCRIPTION, STORE_HOMEPAGE, STORE_ID,
+                   storage_archive_errors, store_control)
 import deps  # noqa: E402  — ci/deps.py, the manifest reader (ci/dependencies.json pins the FFmpeg tarball)
 import flavor  # noqa: E402  — ci/flavor.py, which DECIDES a flavour's id and title
 import rust_toolchain  # noqa: E402  — ci/rust_toolchain.py, the Makefile's feature flags, asked rather than restated
@@ -1179,7 +1180,7 @@ appinfo = json.loads((PAYLOAD / "appinfo.json").read_text())
 # `mkipk.py` at package time (as `Installed-Size` already was). Grade through the same transform,
 # rather than widening the equality into something that cannot fail.
 if IS_STORE:
-    _raw_ctl = re.sub(r"(?m)^Package: .*$", f"Package: {STORE_ID}", (ROOT / "ipkroot/ctl/control").read_text(), count=1)
+    _raw_ctl = store_control((ROOT / "ipkroot/ctl/control").read_text())
 else:
     _raw_ctl = flavor.control_for((ROOT / "ipkroot/ctl/control").read_text(), FLAVOR or "stable", _NIGHTLY_DATE)
 control = dict(
@@ -1847,7 +1848,11 @@ for loc in staged_locales:
     # `Plyn` in Korean is two installs that cannot be told apart on a Korean set.
     check(staged_loc.get("title") == appinfo["title"],
           f'staged {loc}/appinfo.json title == the staged top-level title ({appinfo["title"]!r})')
-    if loc in tracked_locales:
+    if IS_STORE:
+        check(staged_loc.get("appDescription") == STORE_DESCRIPTION
+              and staged_loc.get("appDescription") == appinfo.get("appDescription"),
+              f'staged {loc}/appinfo.json appDescription matches Store description ({STORE_DESCRIPTION!r})')
+    elif loc in tracked_locales:
         tracked_loc = json.loads((ROOT / "pkg/resources" / loc / "appinfo.json").read_text(encoding="utf-8"))
         check(staged_loc.get("appDescription") == tracked_loc.get("appDescription"),
               f"staged {loc}/appinfo.json appDescription is the tracked translation, unchanged")
@@ -1875,15 +1880,36 @@ expected = {
 if IS_STORE:
     expected.add("plyn-roots.pem")
 data_blob = None
+ctl_blob = None
 if built:
     archive = built[0].read_bytes()
     offset = 8
     while offset + 60 <= len(archive):
         header = archive[offset:offset + 60]
         size = int(header[48:58].decode("latin-1").strip() or 0)
-        if header[:16].decode("latin-1").strip() == "data.tar.gz":
+        member_name = header[:16].decode("latin-1").strip()
+        if member_name == "data.tar.gz":
             data_blob = archive[offset + 60:offset + 60 + size]
+        elif member_name == "control.tar.gz":
+            ctl_blob = archive[offset + 60:offset + 60 + size]
         offset += 60 + size + size % 2
+if IS_STORE and ctl_blob is not None:
+    import tarfile
+    with tarfile.open(fileobj=io.BytesIO(ctl_blob), mode="r:gz") as t:
+        ctl_member = next((m for m in t.getmembers() if m.isfile() and m.name.lstrip("./") == "control"), None)
+        check(ctl_member is not None, "store control.tar.gz carries control")
+        if ctl_member is not None:
+            pkg_ctl = dict(
+                line.split(": ", 1)
+                for line in t.extractfile(ctl_member).read().decode("utf-8").splitlines()
+                if ": " in line
+            )
+            check(pkg_ctl.get("Package") == STORE_ID,
+                  f"store control Package == {STORE_ID!r} (got {pkg_ctl.get('Package')!r})")
+            check(pkg_ctl.get("Homepage") == STORE_HOMEPAGE,
+                  f"store control Homepage == {STORE_HOMEPAGE!r} (got {pkg_ctl.get('Homepage')!r})")
+            check(pkg_ctl.get("Description") == STORE_CONTROL_DESCRIPTION,
+                  f"store control Description == {STORE_CONTROL_DESCRIPTION!r} (got {pkg_ctl.get('Description')!r})")
 if data_blob is not None:
     import tarfile
     errors = storage_archive_errors(data_blob, appinfo["id"])

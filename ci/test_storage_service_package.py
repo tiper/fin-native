@@ -135,6 +135,10 @@ class StorageServicePackage(unittest.TestCase):
             ctl.write_text((repo / "ipkroot/ctl/control").read_text())
             ctl_text, _ = mkipk.control_with_size(ctl, data, "store", is_store=True)
             self.assertIn("Package: tv.plyn.webos\n", ctl_text)
+            self.assertIn("Homepage: https://plyn.tv\n", ctl_text)
+            self.assertIn("Description: Plyn — native client for Plex on LG webOS\n", ctl_text)
+            self.assertNotIn("unofficial", ctl_text.lower())
+            self.assertNotIn("not affiliated", ctl_text.lower())
             archive = root / "data.tar.gz"
             mkipk.write_targz(archive, data, "")
             self.assertEqual(mkipk.storage_archive_errors(archive.read_bytes(), "tv.plyn.webos"), [])
@@ -161,6 +165,44 @@ class StorageServicePackage(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertIn("id=tv.plyn.webos", proc.stdout)
             self.assertEqual(json.loads(emitted.read_text()), app)
+
+    def test_store_stage_resources_aligns_localized_title_and_description(self):
+        repo = Path(__file__).resolve().parent.parent
+        tracked = sorted(p.parent.name for p in (repo / "pkg/resources").glob("*/appinfo.json"))
+        self.assertGreaterEqual(len(tracked), 18)
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            store_app = mkipk.store_appinfo(repo)
+            staged_store = mkipk.stage_resources(repo, data, store_app)
+            self.assertEqual(staged_store, tracked)
+            for loc in staged_store:
+                doc = json.loads((data / "usr/palm/applications/tv.plyn.webos/resources" / loc / "appinfo.json").read_text(encoding="utf-8"))
+                self.assertEqual(set(doc), {"title", "appDescription"})
+                self.assertEqual(doc["title"], "Plyn")
+                self.assertEqual(doc["appDescription"], "Native client for Plex")
+
+            # Non-store flavors keep the tracked localized descriptions untouched.
+            stable_app = mkipk.flavor.appinfo_for("stable")
+            staged_stable = mkipk.stage_resources(repo, data, stable_app)
+            self.assertEqual(staged_stable, tracked)
+            for loc in staged_stable:
+                orig = json.loads((repo / "pkg/resources" / loc / "appinfo.json").read_text(encoding="utf-8"))
+                doc = json.loads((data / "usr/palm/applications" / stable_app["id"] / "resources" / loc / "appinfo.json").read_text(encoding="utf-8"))
+                self.assertEqual(doc, orig)
+
+    def test_store_control_preserves_other_fields_and_requires_target_lines(self):
+        repo = Path(__file__).resolve().parent.parent
+        raw = (repo / "ipkroot/ctl/control").read_text()
+        transformed = mkipk.store_control(raw)
+        self.assertIn("Package: tv.plyn.webos\n", transformed)
+        self.assertIn("Homepage: https://plyn.tv\n", transformed)
+        self.assertIn("Description: Plyn — native client for Plex on LG webOS\n", transformed)
+        self.assertIn("License: GPL-3.0-or-later\n", transformed)
+        self.assertIn("Maintainer: Gleb Linnik <support@plyn.tv>\n", transformed)
+        for missing_key in ("Package:", "Homepage:", "Description:"):
+            broken = "\n".join(ln for ln in raw.splitlines() if not ln.startswith(missing_key)) + "\n"
+            with self.assertRaises(SystemExit):
+                mkipk.store_control(broken)
 
     def test_store_archive_checker_rejects_missing_or_mismatched_required_acg(self):
         repo = Path(__file__).resolve().parent.parent
