@@ -360,7 +360,8 @@ class MockJellyfin:
         w = self.lib.w
         self.server_id = w.id("server")
         self.server_name = w.word("server")
-        self.user = {"Id": w.id("user"), "Name": username, "ServerId": self.server_id, "HasPassword": True,
+        self.user = {"Id": w.id(f"user:{username}"), "Name": username, "ServerId": self.server_id, "HasPassword": True,
+                     "PrimaryImageTag": w._hex("user:avatar", 8),
                      "Configuration": {"AudioLanguagePreference": "", "PlayDefaultAudioTrack": True,
                                        "SubtitleLanguagePreference": "", "SubtitleMode": "Default",
                                        "OrderedViews": [], "LatestItemsExcludes": [], "MyMediaExcludes": [],
@@ -468,7 +469,7 @@ class MockJellyfin:
             self.user["Configuration"].update(payload)
             return none()
         if len(low) == 4 and low[0] == "users" and low[2:] == ["images", "primary"]:
-            return 404, "text/plain", b"mock_jellyfin: no user image"
+            return 200, "image/png", png(self.colour(self.user["Id"]))
         if low and low[0] == "sessions":
             return self.session_report(low, payload)
         if low == ["socket"]:

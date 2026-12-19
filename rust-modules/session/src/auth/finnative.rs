@@ -55,9 +55,9 @@
 //! a server that does not answer seats the user from the cache, as an offline Plex pick does.
 //! Switching reads only: it reports no playback and writes no watch state.
 //!
-//! A user on another server than the seated one has no avatar on the picker: the poster pipeline
-//! draws a tile's image through the seated user's server (`Art::Thumb` names it), and
-//! the Jellyfin backend has one client, which builds every image path on its own base.
+//! A picker tile's avatar is the full address of the picture on the user's own server
+//! ([`backend::SavedUser::url_on`]): the Jellyfin backend has one client, which builds every image
+//! path on its own base, and a path would draw a user of another server from the seated one's.
 
 use super::owner;
 use super::{output_failed, AuthProgress, LoginProgress, RegistryProgress};
@@ -393,8 +393,8 @@ fn live_grant(ask: &PlaintextAsk, machine_id: &str, origin: &Origin) -> Result<(
 }
 
 /// The users saved on this set, as picker tiles, in the order they were added: the saved roster's
-/// order, since a seat moves its user's cached sign-in to the end of `profiles`. A user on another
-/// server than the seated one has no avatar (see the module doc).
+/// order, since a seat moves its user's cached sign-in to the end of `profiles`. Each avatar is
+/// its address on the user's own server (see the module doc).
 pub(super) fn roster(session: &plx_plex::plex::session::Session) -> Vec<super::UserTile> {
     let mut users = session.profiles.clone();
     if let Some(seated) = signed_in(&session.server, &session.sources) {
@@ -402,8 +402,12 @@ pub(super) fn roster(session: &plx_plex::plex::session::Session) -> Vec<super::U
     }
     let place = |p: &ProfileCreds| session.home_users.iter().position(|u| u.uuid == p.uuid).unwrap_or(usize::MAX);
     users.sort_by_key(place);
-    let mut tiles: Vec<_> = users.iter().filter(|p| !p.uuid.is_empty()).map(|p| tile(p, &session.server.machine_id)).collect();
+    let users: Vec<_> = users.iter().filter(|p| !p.uuid.is_empty()).collect();
+    let mut tiles: Vec<_> = users.iter().map(|p| tile(p)).collect();
     named_by(&mut tiles, &session.home_users);
+    for (tile, user) in tiles.iter_mut().zip(users) {
+        tile.thumb = backend::SavedUser::url_on(&user.server, &tile.thumb);
+    }
     tiles
 }
 
@@ -447,7 +451,7 @@ pub(super) fn add_user(next: &mut plx_plex::plex::session::Session, committed: &
     }
     keep(&mut users, added.clone());
     next.user = added.user;
-    next.home_users = users.iter().map(|p| tile(p, &next.server.machine_id).to_ref()).collect();
+    next.home_users = users.iter().map(|p| tile(p).to_ref()).collect();
     next.profiles = users;
 }
 
@@ -570,12 +574,12 @@ fn keep(users: &mut Vec<ProfileCreds>, user: ProfileCreds) {
     }
 }
 
-/// `user`'s picker tile: its avatar only when it is on `seated_server` (see the module doc).
-fn tile(user: &ProfileCreds, seated_server: &str) -> super::UserTile {
+/// `user`'s picker tile, its avatar still a path (the roster gives it the server's address).
+fn tile(user: &ProfileCreds) -> super::UserTile {
     super::UserTile {
         id: 0,
         title: user.user.title.clone(),
-        thumb: if user.server.machine_id == seated_server { user.user.thumb.clone() } else { String::new() },
+        thumb: user.user.thumb.clone(),
         uuid: user.uuid.clone(),
         protected: false,
         admin: false,
@@ -719,8 +723,8 @@ mod tests {
 
     /// A server record with `user` signed in on it with `token`, as a sign-in saves it.
     fn signed_on(machine_id: &str, user: &str, token: &str) -> (ServerRef, Vec<SourceRef>) {
-        let mut source = SourceRef { machine_id: machine_id.into(), origin_url: "http://192.168.1.20:8096".into(),
-            token: token.into(), ..Default::default() };
+        let origin = if machine_id == OTHER { "http://192.168.1.21:8096" } else { "http://192.168.1.20:8096" };
+        let mut source = SourceRef { machine_id: machine_id.into(), origin_url: origin.into(), token: token.into(), ..Default::default() };
         source.extensions.0.insert(backend::USER_KEY.into(),
             serde_json::json!({ "id": user, "name": format!("name {user}"), "avatar": "tag" }));
         (super::super::server_ref(&source), vec![source])
@@ -749,8 +753,8 @@ mod tests {
         assert_eq!((a.user.token.as_str(), a.server.machine_id.as_str()), ("tok-a", SERVER), "its own server and token");
         assert!(next.cached_profile("a1").is_some() && next.cached_profile("b2").is_some(), "both seat offline");
         let tiles: Vec<(String, String)> = next.home_users.iter().map(|u| (u.uuid.clone(), u.thumb.clone())).collect();
-        assert_eq!(tiles, [("a1".to_owned(), String::new()), ("b2".to_owned(), "/Users/b2/Images/Primary?quality=90&tag=tag".to_owned())],
-            "no avatar for the user on another server");
+        assert_eq!(tiles, [("a1".to_owned(), "/Users/a1/Images/Primary?quality=90&tag=tag".to_owned()),
+            ("b2".to_owned(), "/Users/b2/Images/Primary?quality=90&tag=tag".to_owned())]);
         assert!(next.boot_shows_picker(false), "two users: the boot asks who is watching");
     }
 
@@ -780,8 +784,10 @@ mod tests {
         let mut two = session_on(OTHER, "b2", "tok-b");
         add_user(&mut two, &owner::CredentialPatch::of(&single));
         let tiles = roster(&two);
-        assert_eq!(tiles.iter().map(|t| (t.uuid.as_str(), t.thumb.is_empty(), t.protected)).collect::<Vec<_>>(),
-            [("a1", true, false), ("b2", false, false)]);
+        // Each user is drawn from its own server, the seated one's or another.
+        assert_eq!(tiles.iter().map(|t| (t.uuid.as_str(), t.thumb.as_str(), t.protected)).collect::<Vec<_>>(),
+            [("a1", "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=tag", false),
+             ("b2", "http://192.168.1.21:8096/Users/b2/Images/Primary?quality=90&tag=tag", false)]);
         // A seat moves its user's record to the end of the cache; the picker keeps its order.
         two.profiles.rotate_left(1);
         assert_eq!(roster(&two).iter().map(|t| t.uuid.as_str()).collect::<Vec<_>>(), ["a1", "b2"]);

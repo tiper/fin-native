@@ -47,8 +47,9 @@ pub fn sized_poster(url: &str, w: i64) -> Option<String> {
     Some(format!("{IMAGES}w{width}/{path}"))
 }
 
-/// A TMDB picture's bytes, fetched like the server's artwork (no time limit while it arrives, no
-/// larger than the disk cache keeps) and without a credential.
+/// A picture's bytes at its own address (a TMDB poster, or a user's avatar under their server's),
+/// fetched like the server's artwork (no time limit while it arrives, no larger than the disk
+/// cache keeps) and without a credential.
 pub fn fetch_image(url: &str) -> ArtFetch {
     use plx_net::net;
     match net::request(url, &[], "GET", None, net::BULK, false, Some(plx_os::imgcache::MAX_FILE), None) {
