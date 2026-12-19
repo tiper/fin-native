@@ -1925,6 +1925,11 @@ impl HomeScreen {
         fx: &mut Effects<'_, H>, t: Tick) {
         let dt = t.dt();
         let focused = self.focused_grid(cx.focus.current);
+        let focus_elem = cx.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
+        let active_focus = focus_elem.and_then(|elem| {
+            let act = self.activation_elem(elem);
+            self.focused_grid(Some(FocusKey { entry: self.entry, elem: act }))
+        });
         // Until the dive has reached the shelves the engine's card is not the picture's focus: the
         // shelves read none (they let go) and keep what the moves said, so the card grows from
         // rest when they wake rather than being adopted whole.
@@ -1950,6 +1955,8 @@ impl HomeScreen {
                 }
             }
             let mut src = self.cards_with(cx, view, row);
+            src.known_elem = focus_elem.map(|elem| (elem, focused.filter(|&(r, _)| r == row).map(|(_, c)| c)));
+            src.known_focus = focus_elem.map(|elem| (elem, active_focus.filter(|&(r, _)| r == row).map(|(_, c)| c)));
             src.paging = visible && focused.is_some_and(|(r, col)|
                 r == row && col.saturating_add(ui_cards::PAGE_EDGE_CARDS) >= self.rows[row].elems.len());
             // The shelf skips a row at exact rest with nothing focused, and parks one that has
@@ -2827,7 +2834,10 @@ impl HomeScreen {
 
     /// Row `row`'s cards as `cards::Shelf` reads them.
     fn cards<'a>(&'a self, view: HubsView<'a>, row: usize) -> HomeCards<'a, 'a, 'a> {
-        HomeCards { paging: false, home: self, view, live: None, wall: None, row, hover: Hover::Focus }
+        HomeCards {
+            paging: false, home: self, view, live: None, wall: None, row, hover: Hover::Focus,
+            known_elem: None, known_focus: None,
+        }
     }
 
     /// Row `row`'s cards with live TV channel facts and wall clock from `cx`.
@@ -2840,6 +2850,8 @@ impl HomeScreen {
             wall: H::home_wall(cx),
             row,
             hover: Hover::Focus,
+            known_elem: None,
+            known_focus: None,
         }
     }
 
@@ -3158,8 +3170,9 @@ impl<H: HomeLike> Focusable<H> for HomeScreen {
             elem: ElemKind::Control,
         });
         let band_row = self.band_row(cx.focus.current, 0);
+        let mut tops = ui_cards::SettledTops::new(band_row, self.band_open_at(band_row));
         for (row, projection) in self.rows.iter().enumerate() {
-            let top = GRID_TOP_Y + self.shelf_top(row, band_row, self.band_open_at(band_row)) - self.grid.scroll_target;
+            let top = GRID_TOP_Y + tops.next(kind_style(projection.kind()).pitch_fixed()) - self.grid.scroll_target;
             let linked = self.linked(row).is_some();
             if linked {
                 if let Some(rect) =
@@ -3553,9 +3566,16 @@ impl HomeScreen {
     /// page's own `activate` and `emit_item_menu`, on the element the engine holds.
     fn feed_shelves<H: HomeLike>(&mut self, ev: &ScreenEvent<H>, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
         let view = H::hubs(cx);
+        let known_key = match ev {
+            ScreenEvent::FocusMoved { to, .. } if to.entry == self.entry => Some(*to),
+            _ => cx.focus.current.filter(|k| k.entry == self.entry),
+        };
+        let known_grid = self.focused_grid(known_key);
         let mut shelves = std::mem::take(&mut self.grid.shelves);
         for (row, shelf) in shelves.iter_mut().enumerate() {
-            shelf.on(ev, cx, &self.cards_with(cx, view, row), fx);
+            let mut src = self.cards_with(cx, view, row);
+            src.known_elem = known_key.map(|k| (k.elem, known_grid.filter(|&(r, _)| r == row).map(|(_, c)| c)));
+            shelf.on(ev, cx, &src, fx);
         }
         self.grid.shelves = shelves;
     }
@@ -4845,6 +4865,10 @@ struct HomeCards<'s, 'v, 'l> {
     /// How the row's stops treat a passing pointer (one answer for the row, it shares one y).
     hover: Hover,
     paging: bool,
+    /// Precomputed `(elem, Option<col_in_this_row>)` for O(1) `index_of` / `focus_index` across
+    /// multi-row sweeps (`update_grid`, `feed_shelves`).
+    known_elem: Option<(u32, Option<usize>)>,
+    known_focus: Option<(u32, Option<usize>)>,
 }
 
 impl<'s, 'v, 'l> HomeCards<'s, 'v, 'l> {
@@ -4933,6 +4957,9 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
     }
 
     fn index_of(&self, e: &u32) -> Option<usize> {
+        if let Some((known, col)) = self.known_elem {
+            if *e == known { return col; }
+        }
         self.home.item_col(self.row, *e)
     }
 
@@ -4951,6 +4978,9 @@ impl<H: HomeLike> CardSource<H> for HomeCards<'_, '_, '_> {
     fn focus_index(&self, e: &u32) -> Option<usize> {
         if self.home.snap.pos <= 0.5 && !self.home.holds_page(self.row) {
             return None;
+        }
+        if let Some((known, col)) = self.known_focus {
+            if *e == known { return col; }
         }
         self.home.item_col(self.row, self.home.activation_elem(*e))
     }

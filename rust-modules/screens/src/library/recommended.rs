@@ -852,11 +852,12 @@ impl RecommendedScreen {
         let mut asks = Vec::new();
         let mut withdrawn = Vec::new();
         let seen = hubs.revision().unwrap_or_default();
+        let deck_press = H::screen_inputs(cx).preference::<plx_plex::plex::session::DeckPressPref>();
         for (index, row) in self.shelves.iter_mut().enumerate() {
             let shelf = hubs.shelves().get(index);
             let at = focus.and_then(|elem| row.elems.iter().position(|key| *key == elem));
             let paging = at.is_some_and(|col| col.saturating_add(ui_cards::PAGE_EDGE_CARDS) >= row.elems.len());
-            let src = HubSrc { policy: self.caption_policy, elems: &row.elems, shelf, paging, deck: Some(&row.basis), deck_press: H::screen_inputs(cx).preference::<plx_plex::plex::session::DeckPressPref>() };
+            let src = HubSrc { policy: self.caption_policy, elems: &row.elems, shelf, paging, deck: Some(&row.basis), deck_press };
             row.cards.dormant(unseen);
             let want = row.cards.on(ev, cx, &src, fx);
             if !ticking && at.is_none() { row.cards.reset_page_requests(); }

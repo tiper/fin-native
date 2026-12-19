@@ -2584,7 +2584,7 @@ fn captured_caption_independent_hosts_keep_labels_bands_and_document_geometry_co
             let policy = crate::registry::caption_policy_of(setting);
             let expected = plx_ui::caption_policy::band_h(&policy);
             assert_eq!(page.grid.shelves[row].band_h(), expected, "independent owner band");
-            let source = HomeCards { home: page, view: snapshot.view(), live: None, wall: None, row, hover: Hover::Focus, paging: false };
+            let source = HomeCards { home: page, view: snapshot.view(), live: None, wall: None, row, hover: Hover::Focus, paging: false, known_elem: None, known_focus: None };
             let label = <HomeCards<'_, '_, '_> as CardSource<TestHost>>::label(&source, 0);
             assert_eq!(label.title.is_some(), setting.title, "label and band use the same capture");
             let open = page.band_open_at(Some(row));
@@ -2618,7 +2618,7 @@ fn captured_caption_controlled_home_ignores_ambient_label_and_band_changes() {
         page.layout_grid();
         let row = page.rows.iter().position(|r| r.identity != HomeHubIdentity::ContinueWatching).unwrap();
         assert_eq!(page.grid.shelves[row].band_h(), 0.0, "controlled owner, not ambient policy");
-        let source = HomeCards { home: &page, view: snapshot.view(), live: None, wall: None, row, hover: Hover::Focus, paging: false };
+        let source = HomeCards { home: &page, view: snapshot.view(), live: None, wall: None, row, hover: Hover::Focus, paging: false, known_elem: None, known_focus: None };
         let label = <HomeCards<'_, '_, '_> as CardSource<TestHost>>::label(&source, 0);
         assert!(label.title.is_none() && label.caption.is_none());
     }
@@ -3784,7 +3784,7 @@ fn down_from_a_collection_heading_recovers_a_pruned_slot() {
     rows[target_row] = COLLECTION_ROWS[1];
 
     plx_data::pms::seed_named_hubs_for_test(&mut state, &adapter, 12, &rows);
-    assert!(plx_data::pms::hold_for_test(&mut state, 0, 7));
+    assert!(plx_data::pms::release_outside_hold_for_test(&mut state, 0, 7));
     let first = plx_data::pms::hubs_snapshot(&state);
     let mut home = screen(first.view());
     on_grid(&mut home);
@@ -3821,7 +3821,7 @@ fn down_from_a_collection_heading_recovers_a_pruned_slot() {
         Outcome::Moved { to, by: By::Dir, .. } if to.elem == recovered),
         "a recoverable key keeps its original column before pruning");
     // Enough keys leave on the next hold to sweep the old slot out of Home's registry.
-    assert!(plx_data::pms::hold_for_test(&mut state, 16, 26));
+    assert!(plx_data::pms::release_outside_hold_for_test(&mut state, 16, 26));
     let settled = plx_data::pms::hubs_snapshot(&state);
     home.sync_catalog(&Cx { focus: engine.read(owner), ..cx(settled.view(), None) });
     assert_eq!(home.locate(slot.elem), None);
@@ -4482,7 +4482,7 @@ fn ring_step_cost(rows: usize, items: usize) -> SyncCost {
         let before = s.cost;
         // The press moves the band: the row that left gives its cards up (one publication) and the
         // read of the row that entered lands (another), each a StoreChanged for the page.
-        assert!(plx_data::pms::hold_for_test(&mut state, step, step + 5));
+        assert!(plx_data::pms::release_outside_hold_for_test(&mut state, step, step + 5));
         s.sync_catalog(&cx(plx_data::pms::hubs_snapshot(&state).view(), None));
         assert!(plx_data::pms::land_ring_rows_for_test(&mut state, items, &|_| 0), "step {step} of {rows} rows");
         s.sync_catalog(&cx(plx_data::pms::hubs_snapshot(&state).view(), None));
@@ -4524,7 +4524,7 @@ fn the_key_table_is_swept_once_per_batch_of_departed_keys() {
     s.sync_catalog(&cx(plx_data::pms::hubs_snapshot(&state).view(), None));
     let before = s.cost;
     for step in 1..=presses {
-        assert!(plx_data::pms::hold_for_test(&mut state, step, step + 5));
+        assert!(plx_data::pms::release_outside_hold_for_test(&mut state, step, step + 5));
         s.sync_catalog(&cx(plx_data::pms::hubs_snapshot(&state).view(), None));
         assert!(plx_data::pms::land_ring_rows_for_test(&mut state, items, &|_| 0));
         s.sync_catalog(&cx(plx_data::pms::hubs_snapshot(&state).view(), None));
@@ -9066,4 +9066,155 @@ fn flipping_a_scrolled_shelf_shape_keeps_the_focused_card_visible() {
         left >= MARGIN_X - 1.0 && right <= SCR_W - MARGIN_X + 1.0,
         "focused card {col} must stay on screen after shape-flip rebuild (left={left}, right={right}, scroll={scroll_after})"
     );
+}
+
+/// **Precomputed focus lookups on `HomeCards` match the uncached fallback across hero <-> grid moves.**
+/// During tick/draw, `HomeScreen` precomputes `(known_elem, known_focus)` once per frame instead of
+/// running `item_col` / `activation_elem` per row. Every row and focus state (hero, grid card,
+/// hero<->grid transition while `visible_activation` remaps the picture's focus, and non-matching
+/// probe elements) must produce the exact same `index_of` and `focus_index` as the uncached path.
+#[test]
+fn cached_focus_lookups_match_fallback_across_hero_and_grid_moves() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
+    plx_data::pms::seed_grid_for_test(&mut state, &adapter, 4, 5);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let view = snapshot.view();
+    let mut s = screen(view);
+
+    let hero = FocusKey { entry: s.entry, elem: HERO_PLAY_ELEM };
+    let r0c1 = FocusKey { entry: s.entry, elem: s.rows[0].elems[1] };
+    let r2c3 = FocusKey { entry: s.entry, elem: s.rows[2].elems[3] };
+    let other_elem = s.rows[3].elems[0];
+
+    let check_all_rows = |s: &HomeScreen, focus: Option<FocusKey<u32>>, label: &str| {
+        let context = cx(view, focus);
+        let focus_elem = focus.map(|k| k.elem);
+        let focused = s.focused_grid(focus);
+        let active_focus = focus_elem.and_then(|elem| {
+            let act = s.activation_elem(elem);
+            s.focused_grid(Some(FocusKey { entry: s.entry, elem: act }))
+        });
+        for row in 0..s.rows.len() {
+            let uncached = s.cards_with(&context, view, row);
+            let mut cached = s.cards_with(&context, view, row);
+            cached.known_elem = focus_elem.map(|e| (e, focused.filter(|&(r, _)| r == row).map(|(_, c)| c)));
+            cached.known_focus = focus_elem.map(|e| (e, active_focus.filter(|&(r, _)| r == row).map(|(_, c)| c)));
+            for probe in [HERO_PLAY_ELEM, r0c1.elem, r2c3.elem, other_elem] {
+                assert_eq!(
+                    CardSource::<TestHost>::index_of(&cached, &probe),
+                    CardSource::<TestHost>::index_of(&uncached, &probe),
+                    "{label}: row {row} index_of mismatch for elem {probe}"
+                );
+                assert_eq!(
+                    CardSource::<TestHost>::focus_index(&cached, &probe),
+                    CardSource::<TestHost>::focus_index(&uncached, &probe),
+                    "{label}: row {row} focus_index mismatch for elem {probe}"
+                );
+            }
+        }
+    };
+
+    // 1. At rest on the hero.
+    check_all_rows(&s, Some(hero), "at rest on hero");
+
+    // 2. Dir key from hero -> grid card: picture still on hero (`snap.pos < 0.5`, `visible_activation = Some(hero)`).
+    step(&mut s, view, Some(r0c1), &ScreenEvent::FocusMoved { from: Some(hero), to: r0c1, by: By::Dir });
+    check_all_rows(&s, Some(r0c1), "hero->grid mid-dive");
+
+    // 3. Settled on the grid shelves, then moved to a lower row/column.
+    s.snap.jump(1.0);
+    s.snap_target = 1.0;
+    s.visible_activation = None;
+    check_all_rows(&s, Some(r2c3), "settled on grid row 2 col 3");
+
+    // 4. Dir key from grid -> hero while the picture is still on the shelves (`snap.pos > 0.5`,
+    //    `visible_activation = Some(r2c3.elem)` remapping focus_index back to the shelf card).
+    step(&mut s, view, Some(hero), &ScreenEvent::FocusMoved { from: Some(r2c3), to: hero, by: By::Dir });
+    check_all_rows(&s, Some(hero), "grid->hero mid-dive");
+    assert_eq!(
+        CardSource::<TestHost>::focus_index(&s.cards_with(&cx(view, Some(hero)), view, 2), &hero.elem),
+        Some(3),
+        "premise: grid->hero mid-dive remaps hero focus_index to the departing card"
+    );
+
+    // 5. No focus at all.
+    check_all_rows(&s, None, "unfocused");
+}
+
+/// **`HomeScreen::groups()` places every shelf at the exact same settled Y as `ui_cards::settled_top_by`**
+/// for mixed row kinds (Continue Watching deck, poster movie shelf, landscape episode shelf) and
+/// across different focused rows / caption band openings.
+#[test]
+fn groups_positions_match_settled_top_by_for_mixed_row_kinds() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = plx_data::pms::PmsState::default();
+    let adapter = std::sync::Arc::new(plx_data::pms::PmsAdapter::default());
+    let body = r#"{"MediaContainer":{"Hub":[
+        {"type":"movie","hubIdentifier":"home.movies.recent",
+         "title":"Recently Added Movies","key":"/hubs/home/recentlyAdded?type=1",
+         "Metadata":[
+             {"ratingKey":"101","librarySectionID":"1","type":"movie","title":"Poster Film",
+              "thumb":"/film/101.jpg","art":"/film/101-art.jpg","year":2025}
+         ]},
+        {"type":"episode","hubIdentifier":"tv.recentlyviewedepisodes.2",
+         "title":"Recently Watched Episodes","key":"/hubs/sections/2/recentlyViewedEpisodes",
+         "Metadata":[
+             {"ratingKey":"201","librarySectionID":"2","type":"episode","title":"Red Alert",
+              "grandparentTitle":"The Mentalist","grandparentRatingKey":"50",
+              "grandparentThumb":"/show/50/poster.jpg","thumb":"/ep/201/still.jpg",
+              "art":"/show/50/art.jpg","parentIndex":3,"index":13}
+         ]},
+        {"type":"movie","hubIdentifier":"home.movies.top",
+         "title":"Top Rated Movies","key":"/hubs/home/top?type=1",
+         "Metadata":[
+             {"ratingKey":"102","librarySectionID":"1","type":"movie","title":"Second Poster Film",
+              "thumb":"/film/102.jpg","art":"/film/102-art.jpg","year":2024}
+         ]}
+    ]}}"#;
+    let mc = serde_json::from_str::<plx_plex::plex::Envelope>(body).unwrap().media_container;
+    plx_data::pms::seed_hubs_response_for_test(&mut state, &adapter, &mc);
+    plx_data::pms::land_deck_lane_for_test(&mut state, &adapter, 0, &[("1", 5000)]);
+    let snapshot = plx_data::pms::hubs_snapshot(&state);
+    let view = snapshot.view();
+    let mut s = screen(view);
+    s.snap.jump(1.0);
+    s.snap_target = 1.0;
+    s.grid.scroll_target = 120.0;
+    s.layout_grid();
+    assert_eq!(s.rows.len(), 4);
+    assert!(matches!(s.rows[0].kind(), HomeRowKind::Deck));
+    assert!(matches!(s.rows[1].kind(), HomeRowKind::Poster));
+    assert!(matches!(s.rows[2].kind(), HomeRowKind::Episode));
+    assert!(matches!(s.rows[3].kind(), HomeRowKind::Poster));
+
+    for focused_row in 0..s.rows.len() {
+        let focus = Some(FocusKey { entry: s.entry, elem: s.rows[focused_row].elems[0] });
+        let context = cx(view, focus);
+        let mut groups = Vec::new();
+        Focusable::<TestHost>::groups(&s, &context, &mut groups);
+        let band_row = s.band_row(focus, 0);
+        let band_open = s.band_open_at(band_row);
+        for (row, projection) in s.rows.iter().enumerate() {
+            let expected_top = GRID_TOP_Y
+                + ui_cards::settled_top_by(
+                    row,
+                    band_row,
+                    band_open,
+                    |r| kind_style(s.rows[r].kind()).pitch_fixed(),
+                )
+                - s.grid.scroll_target;
+            let spec = groups
+                .iter()
+                .find(|g| g.id == projection.group)
+                .expect("every shelf row has a GroupSpec");
+            assert!(
+                (spec.extent.y - (expected_top + CARD_DY)).abs() < 1e-3,
+                "focused_row={focused_row} row={row}: groups() y={} != settled_top_by y={}",
+                spec.extent.y,
+                expected_top + CARD_DY
+            );
+        }
+    }
 }

@@ -2193,9 +2193,11 @@ where
         report.underlay_moving = self.present.page_moving();
         let f = self.frame;
         frame_tap(rig, tap).focus(f, self.focus_record());
-        let hash = self.state_hash();
-        report.state_hash = Some(hash);
-        frame_tap(rig, tap).state(f, &mut || hash);
+        let mut hashed = None;
+        frame_tap(rig, tap).state(f, &mut || {
+            *hashed.get_or_insert_with(|| plx_base::diag::spans::span("dhash", || self.state_hash()))
+        });
+        report.state_hash = hashed;
         let demand = self.present.peek(self.last_tick.ms) || self.budget.has_queued_work();
         frame_tap(rig, tap).present(f, demand, self.present.why());
         frame_tap(rig, tap).frame_done(f);

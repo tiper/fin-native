@@ -207,16 +207,17 @@ fn a_row_with_a_key_the_pager_does_not_admit_keeps_its_preview() {
     assert!(!hubs.committed[0].more, "and there is nothing to ask for");
     assert!(!hubs.want_page(hubs.revision, "test.section.unadmitted", "/playlists/9/items", false));
     hubs.set_hold(300, 310);
-    assert!(hubs.committed[0].released(), "a row with no key to page by gives its cards up all the same");
-    assert_eq!(hubs.committed[0].row.kept.len(), 12, "and keeps the rating keys it showed");
+    assert!(!hubs.committed[0].released(), "an unpaged row retains its preview cards outside hold");
+    assert_eq!(hubs.committed[0].items.len(), 12, "and keeps all twelve cards in memory");
 }
 
 #[test]
-fn a_400_row_section_is_all_there_and_holds_at_most_16_rows_of_cards() {
+fn a_400_row_section_is_all_there_and_stays_bounded_by_arc() {
     let rows = 400;
     let mut hubs = published(&hub_list(rows));
     assert_eq!(hubs.committed.len(), rows, "no row is left off");
-    assert!(held_cards(&hubs) <= HOLD_ROWS * MAX_SHELF_ITEMS);
+    assert!(hubs.retention.resident_rows() <= RETAIN_ROWS_MAX);
+    assert!(held_cards(&hubs) <= RETAIN_ROWS_MAX * MAX_SHELF_ITEMS);
     let mut reached = vec![false; rows];
     let listing = |key: &str, start: usize, size: usize| {
         let row: usize = key.trim_start_matches("/hubs/sections/1/row").parse().unwrap();
@@ -228,7 +229,8 @@ fn a_400_row_section_is_all_there_and_holds_at_most_16_rows_of_cards() {
             let Some(ask) = hubs.next_ask() else { break };
             let key = ask.key.clone();
             step(hubs, &ask, |start, size| listing(&key, start, size));
-            assert!(held_cards(hubs) <= HOLD_ROWS * MAX_SHELF_ITEMS, "held cards stay within the ring");
+            assert!(hubs.retention.resident_rows() <= RETAIN_ROWS_MAX, "resident rows stay within ARC");
+            assert!(held_cards(hubs) <= RETAIN_ROWS_MAX * MAX_SHELF_ITEMS, "held cards stay within ARC");
         }
         let (lo, hi) = hubs.held();
         for row in lo..=hi.min(rows - 1) {
@@ -243,7 +245,7 @@ fn a_400_row_section_is_all_there_and_holds_at_most_16_rows_of_cards() {
 }
 
 #[test]
-fn a_row_the_ring_took_comes_back_at_the_offset_it_left() {
+fn a_walked_row_outside_hold_retains_its_cards_and_offset_without_reloading() {
     let mut hubs = published(&hub_list(40));
     let listing = |key: &str, start: usize, size: usize| {
         let row: usize = key.trim_start_matches("/hubs/sections/1/row").parse().unwrap();
@@ -258,15 +260,10 @@ fn a_row_the_ring_took_comes_back_at_the_offset_it_left() {
     let (offset, first) = (hubs.committed[2].offset, hubs.committed[2].items[0].rk.clone());
     assert!(offset > 0);
     hubs.set_hold(20, 30);
-    assert!(hubs.committed[2].released(), "row 2 gave its cards up");
-    assert_eq!(hubs.committed[2].slots(), hubs.committed[2].shown, "and keeps its card count as slots");
+    assert!(!hubs.committed[2].released(), "row 2 retains its cards outside hold");
+    assert_eq!(hubs.committed[2].offset, offset, "and keeps its walked offset");
     hubs.set_hold(0, 6);
-    // every held row is read again, one at a time, in order
-    while let Some(ask) = hubs.next_ask() {
-        assert!(ask.reload);
-        let row_key = ask.key.clone();
-        step(&mut hubs, &ask, |start, size| listing(&row_key, start, size));
-    }
+    assert!(hubs.next_ask().is_none(), "returning to row 2 issues zero reloads");
     assert_eq!((hubs.committed[2].offset, hubs.committed[2].items[0].rk.clone()), (offset, first));
 }
 
@@ -294,7 +291,7 @@ fn unpaged_hub_list(rows: usize) -> Container {
 }
 
 #[test]
-fn a_400_row_section_of_unpaged_rows_holds_at_most_16_rows_and_each_row_returns_with_its_cards() {
+fn a_400_row_section_of_unpaged_rows_stays_bounded_by_arc_and_each_row_returns_with_its_cards() {
     let rows = 400;
     let mut hubs = published(&unpaged_hub_list(rows));
     assert_eq!(hubs.committed.len(), rows, "no row is left off");
@@ -307,9 +304,9 @@ fn a_400_row_section_of_unpaged_rows_holds_at_most_16_rows_and_each_row_returns_
         while let Some(ask) = hubs.next_ask() {
             assert!(ask.reload, "an unpaged row is only ever read again");
             step(hubs, &ask, |_, _| panic!("a row with no key to page by never reads a listing"));
-            assert!(held_cards(hubs) <= HOLD_ROWS * MAX_SHELF_ITEMS, "held cards stay within the ring");
+            assert!(hubs.retention.resident_rows() <= RETAIN_ROWS_MAX, "resident rows stay within ARC");
+            assert!(held_cards(hubs) <= RETAIN_ROWS_MAX * 12, "held cards stay within ARC");
         }
-        assert!(held_cards(hubs) <= HOLD_ROWS * 12, "at most 16 rows of cards are held");
         let (lo, hi) = hubs.held();
         for row in lo..=hi.min(rows - 1) {
             assert_eq!(keys(&hubs.committed[row]), shown[row], "row {row} shows the cards it showed");
@@ -317,18 +314,17 @@ fn a_400_row_section_of_unpaged_rows_holds_at_most_16_rows_and_each_row_returns_
     };
     for top in (0..rows).step_by(3) { hold(&mut hubs, top); }
     for top in (0..rows).step_by(3).rev() { hold(&mut hubs, top); }
-    assert!(hubs.committed.iter().filter(|shelf| shelf.released()).count() >= rows - HOLD_ROWS);
+    assert!(hubs.retention.resident_rows() <= RETAIN_ROWS_MAX);
 }
 
 #[test]
-fn a_random_row_the_ring_took_comes_back_with_the_cards_it_showed() {
+fn a_random_row_keeps_the_cards_it_showed_across_hold_moves_with_zero_reloads() {
     let preview = [41, 7, 63, 2, 88, 19, 50, 33, 71, 5, 26, 80];
     let mut hubs = published(&one_row(&preview, 90));
     hubs.set_hold(20, 30);
-    assert!(hubs.committed[0].released(), "an unprobed row gives its cards up");
+    assert!(!hubs.committed[0].released(), "an unprobed row retains its preview cards");
     hubs.set_hold(0, 6);
-    let ask = hubs.next_ask().unwrap();
-    step(&mut hubs, &ask, |_, _| panic!("a sample is read by its keys, never by its listing"));
+    assert!(hubs.next_ask().is_none(), "returning to the row issues zero reloads");
     assert_eq!(keys(&hubs.committed[0]), preview.iter().map(usize::to_string).collect::<Vec<_>>());
 }
 
@@ -336,12 +332,13 @@ fn a_random_row_the_ring_took_comes_back_with_the_cards_it_showed() {
 fn a_refresh_gives_an_unpaged_row_the_cards_it_now_shows() {
     let mut hubs = published(&unpaged_hub_list(30));
     hubs.set_hold(20, 26);
-    assert!(hubs.committed[0].released());
+    assert!(!hubs.committed[0].released());
     let mut fresh = parse_hubs(&unpaged_hub_list(30), sid(), 1).shelves;
     fresh[0].items.truncate(5);
     hubs.land_ok(fresh);
     assert!(hubs.commit_staged(true));
-    assert_eq!(hubs.committed[0].row.kept.len(), 5, "the refresh's own preview is what the row shows now");
+    assert_eq!(hubs.committed[0].items.len(), 5, "the refresh's own preview is what the row shows now");
+    assert!(!hubs.committed[0].released());
 }
 
 /// A frame captures its views before its landings are delivered, so the tick that follows a
@@ -480,8 +477,7 @@ mod windows {
     use crate::stores::paging::hub_list_tests::HubServer;
     use crate::stores::paging::HUB_WINDOW;
 
-    /// The held rows and one window of previews: what a read may hold at once, however long the list.
-    const PEAK_MAX: usize = (HOLD_ROWS + HUB_WINDOW) * 12;
+    const PEAK_MAX: usize = (RETAIN_ROWS_MAX + HUB_WINDOW) * 12;
 
     fn read(server: &mut HubServer, hold: (usize, usize)) -> Vec<Shelf> {
         PEAK_CARDS.with(|peak| peak.set(0));
@@ -493,24 +489,30 @@ mod windows {
     fn cards_of(shelves: &[Shelf]) -> usize { shelves.iter().map(|shelf| shelf.items.len()).sum() }
 
     #[test]
-    fn a_400_row_section_is_read_in_windows_and_holds_only_the_ring_and_one_window() {
+    fn a_400_row_section_is_read_in_windows_and_bounded_by_arc_budget() {
         let mut server = HubServer::new(400);
         let shelves = read(&mut server, (0, HOLD_ROWS - 1));
         assert!(server.widest <= HUB_WINDOW, "no response carries more than one window of hubs");
         assert_eq!(server.requests, 400usize.div_ceil(HUB_WINDOW));
         assert!(peak() <= PEAK_MAX, "peak held cards {} stay within {PEAK_MAX}", peak());
         assert_eq!(shelves.len(), 400);
-        assert_eq!(cards_of(&shelves), HOLD_ROWS * 12);
+        assert_eq!(cards_of(&shelves), RETAIN_ROWS_MAX * 12);
     }
 
     #[test]
-    fn every_row_is_reachable_and_a_released_row_keeps_what_it_needs_to_come_back() {
+    fn every_row_is_reachable_and_excess_rows_fall_back_to_descriptors() {
         let mut server = HubServer::new(400);
         let shelves = read(&mut server, (0, HOLD_ROWS - 1));
         for (row, shelf) in shelves.iter().enumerate() {
             assert_eq!(shelf.id, format!("movie.row{row}"));
             assert_eq!(shelf.key, format!("/hubs/sections/1/row{row}"));
-            assert_eq!(shelf.released(), row >= HOLD_ROWS, "row {row}");
+            if row < RETAIN_ROWS_MAX {
+                assert!(!shelf.released(), "row {row}");
+                assert_eq!(shelf.items.len(), 12, "row {row}");
+            } else {
+                assert!(shelf.released(), "row {row} past RETAIN_ROWS_MAX drops to descriptor");
+                assert_eq!(shelf.shown, 12, "row {row}");
+            }
         }
         let last = &shelves[399];
         assert_eq!((last.shown, last.total, last.more), (12, 500, true), "a descriptor keeps what it showed and its listing");
@@ -531,8 +533,9 @@ mod windows {
         assert_eq!(hubs.committed[200].id, "movie.row200");
         assert_eq!((hubs.committed[200].offset, hubs.committed[200].end), (24, 48), "the window stays where it was");
         assert!(!hubs.committed[200].released());
-        assert!(hubs.committed[0].released());
-        assert!(held_cards(&hubs) <= HOLD_ROWS * MAX_SHELF_ITEMS);
+        assert!(!hubs.committed[0].released(), "row 0 stays retained within ARC budget");
+        assert!(hubs.retention.resident_rows() <= RETAIN_ROWS_MAX);
+        assert!(held_cards(&hubs) <= RETAIN_ROWS_MAX * MAX_SHELF_ITEMS);
     }
 
     #[test]
@@ -542,7 +545,7 @@ mod windows {
         server.reports = false;
         let shelves = read(&mut server, (0, HOLD_ROWS - 1));
         assert_eq!((server.requests, shelves.len()), (1, 400));
-        assert_eq!(cards_of(&shelves), HOLD_ROWS * 12);
+        assert_eq!(cards_of(&shelves), RETAIN_ROWS_MAX * 12);
         assert!(peak() <= PEAK_MAX);
     }
 
@@ -558,7 +561,7 @@ mod windows {
         let ids: Vec<String> = shelves.iter().map(|shelf| shelf.id.clone()).collect();
         let want: Vec<String> = server.rows.iter().map(|r| format!("movie.row{r}")).collect();
         assert_eq!(ids, want);
-        assert_eq!(cards_of(&shelves), HOLD_ROWS * 12, "and the restart left no cards from the first read");
+        assert_eq!(cards_of(&shelves), want.len() * 12, "every row of the restarted list keeps its cards");
     }
 
     #[test]
@@ -597,4 +600,169 @@ fn a_withdrawn_ask_is_discarded_when_its_read_lands() {
     hubs.inflight = Some((ask.clone(), false));
     assert!(step(&mut hubs, &ask, listing));
     assert_ne!(keys(&hubs.committed[0]), window);
+}
+
+#[test]
+fn walking_a_170_row_section_past_hold_rows_and_back_issues_zero_reloads_and_keeps_original_cards() {
+    let rows = 170;
+    let mut hubs = published(&hub_list(rows));
+    assert_eq!(hubs.committed.len(), rows);
+    let expected: Vec<Vec<String>> = (0..rows)
+        .map(|r| (0..12).map(|i| (r * 1000 + i).to_string()).collect())
+        .collect();
+    for top in (0..rows).step_by(3).chain((0..rows).step_by(3).rev()) {
+        hubs.set_hold(top.saturating_sub(2), (top + 4).min(rows - 1));
+        assert!(hubs.next_ask().is_none(), "top {top}: retained section rows within ARC budget must trigger zero reload asks");
+        let (lo, hi) = hubs.held();
+        for row in lo..=hi.min(rows - 1) {
+            assert!(!hubs.committed[row].released(), "row {row} must stay loaded with no placeholders");
+            assert_eq!(keys(&hubs.committed[row]), expected[row], "row {row} must keep its original cards");
+        }
+    }
+}
+
+#[test]
+fn hostile_padded_section_hubs_drop_to_descriptors_within_byte_budget() {
+    let pad = "Z".repeat(80 * 1024); // ~960 KiB per 12-card row (> RETAIN_ROW_BYTES_MAX)
+    let hubs_json: Vec<_> = (0..40).map(|r| serde_json::json!({
+        "hubIdentifier": format!("movie.pad{r}"), "title": format!("Pad {r}"), "type": "movie",
+        "key": format!("/hubs/sections/1/pad{r}"), "more": true, "size": 12, "totalSize": 500,
+        "Metadata": (0..12).map(|i| serde_json::json!({
+            "ratingKey": (r * 1000 + i).to_string(), "type": "movie", "title": "Padded",
+            "thumb": "/poster", "summary": pad,
+        })).collect::<Vec<_>>()
+    })).collect();
+    let mc: Container = serde_json::from_value(serde_json::json!({"Hub": hubs_json})).unwrap();
+    let parsed = parse_hubs_held(&mc, sid(), 1, (0, 3));
+    assert_eq!(parsed.shelves.len(), 40, "every row stays addressable");
+    for r in 0..=3 {
+        assert!(!parsed.shelves[r].released(), "active hold band row {r} stays loaded");
+    }
+    for r in 4..40 {
+        assert!(parsed.shelves[r].released(), "oversized unheld row {r} drops straight to descriptor");
+    }
+
+    // Same guard when the server pads SortInfo strings (`ratingImage` / `audienceRatingImage`).
+    let img_pad = "Q".repeat(45 * 1024);
+    let sort_json: Vec<_> = (0..10).map(|r| serde_json::json!({
+        "hubIdentifier": format!("movie.sortpad{r}"), "title": format!("SortPad {r}"), "type": "movie",
+        "key": format!("/hubs/sections/1/sortpad{r}"), "more": true, "size": 12, "totalSize": 500,
+        "Metadata": (0..12).map(|i| serde_json::json!({
+            "ratingKey": (r * 1000 + i).to_string(), "type": "movie", "title": "SortPadded",
+            "thumb": "/poster", "ratingImage": img_pad, "audienceRatingImage": img_pad,
+        })).collect::<Vec<_>>()
+    })).collect();
+    let mc2: Container = serde_json::from_value(serde_json::json!({"Hub": sort_json})).unwrap();
+    let parsed2 = parse_hubs_held(&mc2, sid(), 1, (0, 1));
+    assert_eq!(parsed2.shelves.len(), 10);
+    for r in 2..10 {
+        assert!(parsed2.shelves[r].released(), "SortInfo-padded unheld row {r} must drop to descriptor");
+    }
+}
+
+#[test]
+fn foreground_resume_while_scrolled_away_queues_watch_readback_when_returning_to_retained_rows() {
+    let mut hubs = published(&hub_list(60));
+    // User scrolls down to rows 40..46.
+    hubs.set_hold(40, 46);
+    assert!(hubs.take_pending_reread_keys().is_empty());
+    // Foreground resume / cover re-read reads back held_items() (rows 40..46) and marks outside rows stale.
+    hubs.mark_watch_stale();
+    assert!(hubs.take_pending_reread_keys().is_empty(), "nothing queued until user scrolls back");
+    // User scrolls back up to retained rows 0..4: cards stay loaded (0 blanks, 0 /hubs reloads)
+    // AND watch-state read-back keys are queued for those newly-entered retained rows!
+    hubs.set_hold(0, 4);
+    assert!(hubs.next_ask().is_none(), "cached cards stay loaded with zero /hubs reloads");
+    for row in 0..=4 {
+        assert!(!hubs.committed[row].released(), "row {row} has zero blanks");
+    }
+    let reread = hubs.take_pending_reread_keys();
+    assert_eq!(reread.len(), 5 * 12, "all 5 newly-entered retained rows queued for watch-state read-back");
+    assert!(reread.iter().any(|(_, rk)| rk == "0") && reread.iter().any(|(_, rk)| rk == "4011"));
+    // Scrolling within already-refreshed rows does not re-queue them.
+    hubs.set_hold(1, 4);
+    assert!(hubs.take_pending_reread_keys().is_empty(), "already refreshed rows are not re-queued");
+}
+
+#[test]
+fn commit_staged_refresh_preserves_fetched_rows_outside_hold_rows() {
+    let mut server = crate::stores::paging::hub_list_tests::HubServer::new(60);
+    let mut hubs = SecHubs { armed: true, ..Default::default() };
+    let initial = parse_hub_list(sid(), 1, (0, HOLD_ROWS - 1), |req| server.answer(req))
+        .expect("initial list reads")
+        .shelves;
+    hubs.land_ok(initial);
+    assert!(hubs.commit_staged(true));
+    assert!(hubs.committed.iter().all(|shelf| !shelf.released() && shelf.items.len() == 12),
+        "initial commit must retain all rows outside HOLD_ROWS");
+
+    // Move hold deep into the section and stage a refresh.
+    hubs.set_hold(40, 55);
+    let mut refreshed = parse_hub_list(sid(), 1, (40, 55), |req| server.answer(req))
+        .expect("refresh list reads")
+        .shelves;
+    // Even if a staged row outside HOLD_ROWS arrives as a released descriptor, committing must
+    // preserve the already-fetched cards for that row.
+    refreshed[3].shown = refreshed[3].items.len();
+    refreshed[3].items.clear();
+    refreshed[3].positions.clear();
+    hubs.land_ok(refreshed);
+    assert!(hubs.commit_staged(true));
+    assert!(hubs.committed.iter().all(|shelf| !shelf.released() && shelf.items.len() == 12),
+        "commit_staged must preserve fetched rows outside HOLD_ROWS");
+    assert!(hubs.next_ask().is_none(), "no reload asks after refresh commit");
+}
+
+#[test]
+fn deep_section_row_page_request_does_not_stall_behind_eviction_reloads() {
+    let rows = 170;
+    let mut hubs = published(&hub_list(rows));
+    hubs.set_hold(148, 152);
+    assert!(hubs.next_ask().is_none(), "moving hold to row 150 must not queue eviction reloads");
+    assert!(!hubs.committed[150].released(), "row 150 must already hold its cards");
+    assert!(hubs.want_page(hubs.revision, "movie.row150", "/hubs/sections/1/row150", false));
+    let ask = hubs.next_ask().expect("deep row page ask is due immediately");
+    assert_eq!(ask.id, "movie.row150");
+    assert!(!ask.reload, "next ask must be the user's page request, not an eviction reload");
+}
+
+/// Regression (Greptile P1 #4989898009): after a deep walk in a 400-row section, a refresh bringing
+/// fresh head rows while carrying deep rows must preserve an exact 1:1 bijection between
+/// `hubs.retention.contains_resident` and `!shelf.released()` (no empty descriptor counted resident).
+#[test]
+fn section_refresh_preserves_exact_bijection_between_arc_and_loaded_shelves() {
+    let rows = 400;
+    let mut hubs = published(&hub_list(rows));
+    // Walk deep so tail rows are loaded and early rows are evicted.
+    for top in (16..rows).step_by(8) {
+        hubs.set_hold(top.saturating_sub(2), (top + 2).min(rows - 1));
+        while let Some(ask) = hubs.next_ask() {
+            hubs.inflight = Some((ask.clone(), false));
+            let row: usize = ask.id.trim_start_matches("movie.row").parse().unwrap();
+            let base = row * 1000;
+            let _ = step(&mut hubs, &ask, move |start, size| Some(container(start, 500, (base + start)..(base + start + size))));
+        }
+    }
+    // Stage a refresh with fresh head rows 0..RETAIN_ROWS_MAX and released tail rows (carried over).
+    let mut refreshed = parse_hubs_held(&hub_list(rows), sid(), 1, (0, HOLD_ROWS - 1)).shelves;
+    for shelf in &mut refreshed[RETAIN_ROWS_MAX..] {
+        let _ = release_shelf(shelf);
+    }
+    hubs.land_ok(refreshed);
+    assert!(hubs.commit_staged(true));
+
+    let mut loaded_count = 0usize;
+    for shelf in hubs.committed.iter() {
+        let key: SecRowKey = (shelf.id.clone(), shelf.key.clone());
+        let resident = hubs.retention.contains_resident(&key);
+        let loaded = !shelf.released();
+        assert_eq!(
+            resident, loaded,
+            "ARC residency ({resident}) must match shelf loaded state ({loaded}) for {}",
+            shelf.id
+        );
+        if loaded { loaded_count += 1; }
+    }
+    assert_eq!(loaded_count, hubs.retention.resident_rows());
+    assert!(loaded_count <= RETAIN_ROWS_MAX);
 }

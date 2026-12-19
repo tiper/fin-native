@@ -328,6 +328,8 @@ fn home_orders_the_roster_by_slot_number_whatever_order_the_registry_listed_them
 fn a_refresh_decides_a_released_row_from_its_fresh_first_page() {
     let mut was = shelf_in(0, 2, "Mixed", "mock.shelf.0", &["m0", "m1"]);
     was.library = ShelfLibrary::One(2);
+    was.offset = 12;
+    was.end = 24;
     was.shown = was.items.len();
     was.items = Vec::new();
     let old = built(0, &[], vec![was]);

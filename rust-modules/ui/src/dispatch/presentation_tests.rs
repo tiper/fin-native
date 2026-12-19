@@ -190,3 +190,24 @@ fn numerically_identical_foreign_receipt_cannot_forge_this_runtime_authority() {
     r.d.emit(MachineId::Present, Fx::Deliver(MachineId::Instance(instance), Delivery::Screen(ScreenEvent::Presented(foreign))));
     r.step_only(); assert_eq!(r.apps(), 1, "foreign seal is rejected even with the same frame and numeric IDs");
 }
+
+#[test]
+fn finish_product_turn_hashes_state_lazily_only_when_a_tap_asks() {
+    let _serial = plx_base::testlock::serial();
+    let mut r = Runtime::new();
+    r.d.begin_product_turn();
+    let mut report = r.d.frame_with(&mut r.rig, Tick { ms: 16, dt_us: 16_000 }, vec![], vec![], &mut NoTap, false);
+    r.d.finish_product_turn(&mut r.rig, &mut report, &mut NoTap);
+    assert_eq!(report.state_hash, None, "no tap asked for the hash, so finish_product_turn must not pay for state_hash()");
+
+    struct WantState(Option<u64>);
+    impl Tap<FixtureHost> for WantState {
+        fn state(&mut self, _: u64, hash: &mut dyn FnMut() -> u64) { self.0 = Some(hash()); }
+    }
+    let mut tap = WantState(None);
+    r.d.begin_product_turn();
+    let mut report = r.d.frame_with(&mut r.rig, Tick { ms: 32, dt_us: 16_000 }, vec![], vec![], &mut tap, false);
+    r.d.finish_product_turn(&mut r.rig, &mut report, &mut tap);
+    assert_eq!(report.state_hash, tap.0, "a tap that requests the state hash receives it and records it on report");
+    assert_eq!(report.state_hash, Some(r.d.state_hash()));
+}
