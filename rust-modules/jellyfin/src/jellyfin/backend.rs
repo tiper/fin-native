@@ -423,19 +423,6 @@ fn with_user(session: &plx_plex::plex::session::Session, machine_id: &str, recor
     (serde_json::to_value(&next).ok()? != serde_json::to_value(session).ok()?).then_some(next)
 }
 
-/// A picture's bytes at its own address (a TMDB poster, or the avatar of a user on another server,
-/// [`other_server_image`]), fetched like the server's artwork (no time limit while it arrives, no
-/// larger than the disk cache keeps) and without a credential.
-fn fetch_address(url: &str) -> plx_plex::plex::ArtFetch {
-    use plx_net::net;
-    use plx_plex::plex::ArtFetch;
-    match net::request(url, &[], "GET", None, net::BULK, false, Some(plx_os::imgcache::MAX_FILE), None) {
-        Some(r) if (200..300).contains(&r.status) => ArtFetch::Bytes(r.body),
-        Some(r) => ArtFetch::Status(r.status.into()),
-        None => ArtFetch::NoResponse,
-    }
-}
-
 /// Why [`prove_grant`] granted nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Unproved {
@@ -572,6 +559,19 @@ pub fn saved_base(server: &plx_plex::plex::session::ServerRef) -> String {
 fn other_server_image(saved: &plx_plex::plex::session::Session, id: &str, path: &str, w: i64, h: i64) -> Option<String> {
     let user = saved.cached_profile(id).filter(|p| p.server.machine_id != saved.server.machine_id)?;
     Some(super::client::sized(format!("{}{path}", saved_base(&user.server)), w, h))
+}
+
+/// A picture's bytes at its own address (a TMDB poster, or the avatar of a user on another server,
+/// [`other_server_image`]), fetched like the server's artwork (no time limit while it arrives, no
+/// larger than the disk cache keeps) and without a credential.
+fn fetch_address(url: &str) -> plx_plex::plex::ArtFetch {
+    use plx_net::net;
+    use plx_plex::plex::ArtFetch;
+    match net::request(url, &[], "GET", None, net::BULK, false, Some(plx_os::imgcache::MAX_FILE), None) {
+        Some(r) if (200..300).contains(&r.status) => ArtFetch::Bytes(r.body),
+        Some(r) => ArtFetch::Status(r.status.into()),
+        None => ArtFetch::NoResponse,
+    }
 }
 
 /// [`saved_base`] for any saved record: its [`BASE_KEY`] in `ext`, else `origin`'s base.

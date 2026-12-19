@@ -637,7 +637,7 @@ pub fn user_image(user_id: &str, tag: &str) -> String {
 
 /// Whether `path` addresses a user's avatar ([`user_image`]), under any query or prefix.
 pub fn is_user_image(path: &str) -> bool {
-    path.find("/Users/").is_some_and(|at| path[at..].contains("/Images/Primary"))
+    path.find("/Users/").is_some_and(|at| user_image_id(&path[at..]).is_some())
 }
 
 /// The user whose picture `path` is ([`user_image`]): a path on a server, never an address
