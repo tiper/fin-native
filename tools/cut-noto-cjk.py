@@ -33,8 +33,9 @@ a reader will otherwise assume is an omission:
 
   4. **No second weight.** The `wght` 700 instance is another ~13 MB in a package that is
      currently ~5 MB, which is not a trade this app can make for a fallback face. `text.rs` opens
-     THIS face for bold runs too, without synthetic emboldening — see `text.rs::link_font` for why
-     smearing a 20-stroke ideograph is worse than a weight mismatch beside it.
+     THIS face for bold runs too and adds the weight itself, as a one-pixel rightward union of the
+     run (see `text.rs::run_weight`): a heavier ideograph beside bold Inter, where
+     `TTF_STYLE_BOLD`'s ppem/10 expansion smears a 20-stroke ideograph into a block.
 
 **What IS dropped, and why it is not "narrowing the subset".** The codepoint set is untouched —
 all 44810 of them ship, with the cmap format-14 (UVS) subtable. What goes is, first, tables this
