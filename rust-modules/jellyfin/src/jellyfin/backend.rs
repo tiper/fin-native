@@ -423,9 +423,9 @@ fn with_user(session: &plx_plex::plex::session::Session, machine_id: &str, recor
     (serde_json::to_value(&next).ok()? != serde_json::to_value(session).ok()?).then_some(next)
 }
 
-/// A picture's bytes at its own address (a TMDB poster, or an avatar on its user's server,
-/// [`image_url`]), fetched like the server's artwork (no time limit while it arrives, no larger
-/// than the disk cache keeps) and without a credential.
+/// A picture's bytes at its own address (a TMDB poster, or the avatar of a user on another server,
+/// [`other_server_image`]), fetched like the server's artwork (no time limit while it arrives, no
+/// larger than the disk cache keeps) and without a credential.
 fn fetch_address(url: &str) -> plx_plex::plex::ArtFetch {
     use plx_net::net;
     use plx_plex::plex::ArtFetch;
