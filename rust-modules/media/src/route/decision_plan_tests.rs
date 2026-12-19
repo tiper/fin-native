@@ -1877,6 +1877,8 @@ fn a_refused_plan_keeps_the_pick_and_the_started_one_spends_it() {
     assert!(rig.land(refused).is_none(), "a refused plan has no start to wait for");
     spend_confirmed_picks(&mut rig.ps, &mut rig.store);
     assert_eq!(rig.picks(), [off], "a refused first attempt spent nothing");
+    assert!(rig.store.view().has_preplay_tracks(rig.sid, "m1", None), "a refused plan leaves pre-play tracks available");
+    assert!(rig.store.view().cached_playing(rig.sid, "m1").is_some(), "a refused plan leaves the page cache valid");
     rig.ps.request = Some(PlaybackRequest {
         sid: rig.sid, rk: "m1".into(), part: "/library/parts/9001/1/file.mkv".into(), vcodec: "h264".into(),
         acodec: "ac3".into(), title: "Film".into(), ctx: String::new(), preview: true, live: None, version: None,
@@ -1885,12 +1887,16 @@ fn a_refused_plan_keeps_the_pick_and_the_started_one_spends_it() {
     let previewed = rig.land(preview).expect("a preview's plan is playable");
     assert!(rig.settle(previewed, RouteStartResult::Started));
     assert_eq!(rig.picks(), [off], "a hero preview is not the viewer's playback");
+    assert!(rig.store.view().has_preplay_tracks(rig.sid, "m1", None), "a hero preview leaves pre-play tracks available");
     rig.ps.request = None;
     let attempt = rig.land(playable).expect("a playable plan");
     spend_confirmed_picks(&mut rig.ps, &mut rig.store);
     assert_eq!(rig.picks(), [off], "the plan's landing is not the start");
+    assert!(rig.store.view().has_preplay_tracks(rig.sid, "m1", None), "a plan landing before start confirmation keeps pre-play tracks");
     assert!(rig.settle(attempt, RouteStartResult::Started));
     assert!(rig.picks().is_empty(), "the playback that started under the pick spent it");
+    assert!(!rig.store.view().has_preplay_tracks(rig.sid, "m1", None), "a confirmed start marks the page's tracks stale until re-read");
+    assert!(rig.store.view().cached_playing(rig.sid, "m1").is_none(), "a confirmed start invalidates cached_playing");
 
     // the retry that carries the failure screen's pair is planned under no pick (`picks_in_force`), yet
     // its start is the start the pick was waiting for
@@ -1908,24 +1914,27 @@ fn a_refused_plan_keeps_the_pick_and_the_started_one_spends_it() {
 
 /// **An engine that fails to start spends nothing**: the viewer picks subtitles Off and presses Play, the
 /// plan lands, the engine then fails (`StartFailed`, and `NoRoute` is the same edge), and the failure screen
-/// shows. BACK and Play is a fresh launch: it must find the pick, be planned under it, and spend it only
-/// when THAT start is confirmed.
+/// shows. BACK and Play is a fresh launch: it must find the pick, keep pre-play tracks on Detail, be
+/// planned under the pick, and spend/mark played only when THAT start is confirmed.
 #[test]
 fn a_plan_that_lands_and_then_fails_to_start_keeps_the_pick_for_the_next_launch() {
     for failure in [RouteStartResult::StartFailed, RouteStartResult::NoRoute] {
         let mut rig = PickRig::new();
         let off = rig.off;
-        // the plans are resolved at their presses; the first install marks the page's copy as played
-        let (first, second) = (rig.plan(PickRig::URL), rig.plan(PickRig::URL));
+        let first = rig.plan(PickRig::URL);
         let attempt = rig.land(first).expect("a playable plan");
         assert!(rig.settle(attempt, failure));
         assert_eq!(rig.picks(), [off], "{failure:?}: the viewer's Off outlives a start that never happened");
+        assert!(rig.store.view().has_preplay_tracks(rig.sid, "m1", None), "{failure:?}: pre-play tracks stay on Detail after a failed start");
+        assert!(rig.store.view().cached_playing(rig.sid, "m1").is_some(), "{failure:?}: cached_playing stays valid after a failed start");
         // BACK, Play: the resolve snapshots the picks of a launch with no retry pair
         let env = ResolveEnv::snapshot(&rig.ps, rig.store.view(), rig.sid, "m1");
         assert_eq!(env.picks_in_force(), [off], "{failure:?}: the fresh launch is planned under the pick");
+        let second = rig.plan(PickRig::URL);
         let attempt = rig.land(second).expect("the second launch's plan");
         assert!(rig.settle(attempt, RouteStartResult::Started));
         assert!(rig.picks().is_empty(), "{failure:?}: the launch that started spent it");
+        assert!(!rig.store.view().has_preplay_tracks(rig.sid, "m1", None), "{failure:?}: confirmed start marks the item played");
     }
 }
 
@@ -2011,7 +2020,6 @@ fn a_cancelled_request_keeps_the_restored_plans_pick_to_spend() {
 fn a_landing_for_another_item_or_part_replaces_the_pair_and_spends_nothing_of_the_first() {
     let mut rig = PickRig::new();
     let off = rig.off;
-    // resolved at their presses: the first install marks the page's copy as played
     let (plan_a, mut other, mut other_part) = (rig.plan(PickRig::URL), rig.plan(PickRig::URL), rig.plan(PickRig::URL));
     other.part_id = 9002;
     other.playing.as_mut().expect("the plan carries its item").rk = "m2".into();
@@ -2029,12 +2037,14 @@ fn a_landing_for_another_item_or_part_replaces_the_pair_and_spends_nothing_of_th
     assert!(rig.settle(attempt, RouteStartResult::Started));
     assert!(rig.ps.pick_spend_on_start.is_none(), "B's confirmation released its own pair");
     assert_eq!(rig.picks(), [off], "B spent nothing of A's");
+    assert!(rig.store.view().has_preplay_tracks(rig.sid, "m1", None), "B's start on m2 did not mark m1 played");
 
     // B', another file of the same item: the pair is (m1, 9002), not A's (m1, 9001)
     let attempt = rig.land(other_part).expect("plan B' is playable");
     assert_eq!(spend_of(&rig), Some(("m1".to_string(), 9002)), "the landing replaced the pair");
     assert!(rig.settle(attempt, RouteStartResult::Started));
     assert_eq!(rig.picks(), [off], "another file's start spent nothing of the pick held for 9001");
+    assert!(!rig.store.view().has_preplay_tracks(rig.sid, "m1", None), "a confirmed start on m1 marks m1 played");
 }
 
 /// **The failure screen's pick survives a retry whose request is cancelled** (`held_pick` follows the rule
@@ -2046,7 +2056,6 @@ fn a_landing_for_another_item_or_part_replaces_the_pair_and_spends_nothing_of_th
 fn a_cancelled_retry_request_keeps_the_failure_screens_held_pick_until_a_landing_consumes_it() {
     use plx_data::metadata::{PreplayPick, SubPick};
     let mut rig = PickRig::new();
-    // resolved at their presses: the first install marks the page's copy as played
     let (first_plan, retry_plan) = (rig.plan(PickRig::URL), rig.plan(PickRig::URL));
     rig.ps.request = Some(rig.request("m1"));
     let first = rig.land(first_plan).expect("a playable plan");

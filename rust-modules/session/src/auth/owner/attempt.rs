@@ -103,11 +103,13 @@ impl PickerStage { fn owns(self, req: u32) -> bool { matches!(self, Self::Instal
 #[derive(Clone, Copy)]
 enum FinalCommitStage { Unrequested, Committing { req: u32 } }
 #[derive(Clone, Copy)]
-enum Handoff { Available, Pending { authorization: Authorization, commit: FinalCommitStage } }
+enum ReadySeat { Unpublished, PublishedAtSwitch }
+#[derive(Clone, Copy)]
+enum Handoff { Available, Pending { authorization: Authorization, commit: FinalCommitStage, seat: ReadySeat } }
 impl Handoff {
     fn authorization(self) -> Authorization { match self { Self::Available => Authorization::Stored, Self::Pending { authorization, .. } => authorization } }
-    fn routine(self) -> Self { match self { Self::Available => Self::Available, Self::Pending { commit, .. } => Self::Pending { authorization: Authorization::Stored, commit } } }
-    fn cancelled(self) -> Self { match self { Self::Available => Self::Available, Self::Pending { authorization, .. } => Self::Pending { authorization, commit: FinalCommitStage::Unrequested } } }
+    fn routine(self) -> Self { match self { Self::Available => Self::Available, Self::Pending { commit, seat, .. } => Self::Pending { authorization: Authorization::Stored, commit, seat } } }
+    fn cancelled(self) -> Self { match self { Self::Available => Self::Available, Self::Pending { authorization, seat, .. } => Self::Pending { authorization, commit: FinalCommitStage::Unrequested, seat } } }
     fn owns(self, req: u32) -> bool { matches!(self, Self::Pending { commit: FinalCommitStage::Committing { req: owned }, .. } if owned == req) }
 }
 #[derive(Clone, Copy)]
@@ -139,7 +141,7 @@ pub(super) struct Partition { pub(super) common: Common, pub(super) attempt: Att
 struct PresentationRef<'a> { phase: Phase, qr: &'a QrHistory, picker: &'a PickerPresentation, apply_pending: bool, pending_erase: Option<(u64, bool)> }
 impl Partition {
     pub(super) fn from_init(init: SessionInit) -> Self {
-        let SessionInit { authority, disk_identity, phase, picker, persisted, committed_credentials, pin_code, qr_png, users, error, pin_denied, authorized_in_flow, signin_active, apply_pending, code_replaced, qr_gen, next_qr, epoch, next_req, pending, mut pending_commit, persistence_purpose, commit_phase, admitted_persistence, persistence_warning, held_handoff, persistence_warning_answered, unconfirmed_fresh_prior, pending_erase, inbox, pump_pending, active_profile, profile_scope, delete_leftovers, incident, incidents_seen, next_incident, link_trouble, discovery_retry, plaintext, signin_account, switch_refused_for } = init;
+        let SessionInit { authority, disk_identity, phase, picker, persisted, committed_credentials, pin_code, qr_png, users, error, pin_denied, authorized_in_flow, signin_active, apply_pending, code_replaced, qr_gen, next_qr, epoch, next_req, pending, mut pending_commit, persistence_purpose, commit_phase, admitted_persistence, persistence_warning, held_handoff, persistence_warning_answered, unconfirmed_fresh_prior, pending_erase, inbox, pump_pending, active_profile, profile_scope, delete_leftovers, incident, incidents_seen, next_incident, link_trouble, discovery_retry, plaintext, signin_account, switch_refused_for, ready_profile_published } = init;
         if let Some(commit) = pending_commit.as_mut() { commit.delta.destination = CommitDestination::from_init(&commit.delta); }
         let authorization = if authorized_in_flow && !persisted.account_token.is_empty() { Authorization::Fresh } else { Authorization::Stored };
         let owned = |op: SessionOp| pending.iter().rev().find_map(|(&req, p)| (p.key.op == op && p.key.epoch == epoch && p.expected.matches(&persisted)).then_some(req));
@@ -159,7 +161,8 @@ impl Partition {
         let commit = if pending_commit.as_ref().is_some_and(|c| matches!(c.delta.destination, CommitDestination::ReadyCommitted)) {
             commit_req(SessionOp::Ready).map_or(FinalCommitStage::Unrequested, |req| FinalCommitStage::Committing { req })
         } else { FinalCommitStage::Unrequested };
-        let handoff = if apply_pending && persisted.can_go_local() { Handoff::Pending { authorization, commit } } else { Handoff::Available };
+        let seat = if ready_profile_published { ReadySeat::PublishedAtSwitch } else { ReadySeat::Unpublished };
+        let handoff = if apply_pending && persisted.can_go_local() { Handoff::Pending { authorization, commit, seat } } else { Handoff::Available };
         let creating = pending_commit.as_ref().and_then(|c| if let Some(DevCommitDelta::StartAccount { login_req }) = c.delta.dev { Some(LoginStage::Preparing { boundary_req: c.req, login_req }) } else { None }).unwrap_or(login);
         let signin_notice = if signin_active { SignInNotice::Owed } else { SignInNotice::Settled };
         let common = Common { authority, disk_identity, persisted, committed_credentials, signin_notice, next_qr, epoch, next_req, pending, pending_commit, persistence_purpose, commit_phase, admitted_persistence, persistence_warning, held_handoff, persistence_warning_answered, unconfirmed_fresh_prior, inbox, pump_pending, active_profile, profile_scope, delete_leftovers, incident, incidents_seen, next_incident, switch_refused_for };
@@ -247,6 +250,7 @@ impl PartitionView<'_> {
             plaintext: self.attempt.plaintext().cloned(),
             signin_account: self.attempt.signin_account().map(str::to_owned),
             switch_refused_for: self.common.switch_refused_for.clone(),
+            ready_profile_published: self.attempt.ready_profile_published(),
         }
     }
 }
@@ -302,6 +306,8 @@ impl Attempt {
     }
     pub(super) fn fresh_authority(&self) -> bool { self.authorization().is_fresh() }
     pub(super) fn handoff_pending(&self) -> bool { matches!(self, Self::Ready(d) if matches!(d.handoff, Handoff::Pending { .. })) }
+    pub(super) fn ready_profile_published(&self) -> bool { matches!(self, Self::Ready(d) if matches!(d.handoff, Handoff::Pending { seat: ReadySeat::PublishedAtSwitch, .. })) }
+    pub(super) fn ready_needs_profile_publication(&self) -> bool { matches!(self, Self::Ready(d) if matches!(d.handoff, Handoff::Pending { seat: ReadySeat::Unpublished, .. })) }
     #[cfg(test)]
     pub(super) fn active_signin(&self) -> bool {
         match self {
@@ -495,7 +501,7 @@ impl Attempt {
             qr.code.clear(); qr.png.clear(); qr.generation = 0; qr.replaced = false;
             picker.users.clear(); picker.error.clear(); picker.pin_denied = false; residue.0 = true;
             signin.authorization = HistoricalAuthorization::Stored;
-            Attempt::Ready(ReadyData { handoff: Handoff::Pending { authorization: Authorization::Stored, commit: FinalCommitStage::Unrequested }, roster: None, history: HistoricalPresentation { qr, picker }, intent: HandoffIntent(residue.0), signin })
+            Attempt::Ready(ReadyData { handoff: Handoff::Pending { authorization: Authorization::Stored, commit: FinalCommitStage::Unrequested, seat: ReadySeat::Unpublished }, roster: None, history: HistoricalPresentation { qr, picker }, intent: HandoffIntent(residue.0), signin })
         }
         match self {
             Self::Idle(d) => destination(d.history.qr, d.history.picker, d.residue, d.signin),
@@ -722,7 +728,7 @@ impl Attempt {
         let authorization = self.authorization();
         fn destination(qr: QrHistory, mut picker: PickerPresentation, mut residue: ImportedIntent, signin: SignInHistory, authorization: Authorization) -> Attempt {
             picker.error.clear(); residue.0 = true;
-            Attempt::Ready(ReadyData { handoff: Handoff::Pending { authorization, commit: FinalCommitStage::Unrequested }, roster: None, history: HistoricalPresentation { qr, picker }, intent: HandoffIntent(residue.0), signin })
+            Attempt::Ready(ReadyData { handoff: Handoff::Pending { authorization, commit: FinalCommitStage::Unrequested, seat: ReadySeat::Unpublished }, roster: None, history: HistoricalPresentation { qr, picker }, intent: HandoffIntent(residue.0), signin })
         }
         match self {
             Self::Idle(d) => destination(d.history.qr, d.history.picker, d.residue, d.signin, authorization),
@@ -839,7 +845,7 @@ impl Attempt {
         fn destination(qr: QrHistory, picker: PickerPresentation, mut residue: ImportedIntent, signin: SignInHistory, authorization: Authorization) -> Attempt {
             residue.0 = true;
 
-            Attempt::Ready(ReadyData { handoff: Handoff::Pending { authorization, commit: FinalCommitStage::Unrequested }, roster: None, history: HistoricalPresentation { qr, picker }, intent: HandoffIntent(residue.0), signin })
+            Attempt::Ready(ReadyData { handoff: Handoff::Pending { authorization, commit: FinalCommitStage::Unrequested, seat: ReadySeat::Unpublished }, roster: None, history: HistoricalPresentation { qr, picker }, intent: HandoffIntent(residue.0), signin })
         }
         match self {
             Self::Idle(d) => destination(d.history.qr, d.history.picker, d.residue, d.signin, authorization),
@@ -862,7 +868,7 @@ impl Attempt {
         let authorization = self.authorization();
         fn destination(qr: QrHistory, mut picker: PickerPresentation, mut residue: ImportedIntent, signin: SignInHistory, authorization: Authorization, req: u32) -> Attempt {
             residue.0 = true; picker.error.clear(); picker.pin_denied = false;
-            Attempt::Ready(ReadyData { handoff: Handoff::Pending { authorization, commit: FinalCommitStage::Unrequested }, roster: Some(ProfileStream { req }), history: HistoricalPresentation { qr, picker }, intent: HandoffIntent(residue.0), signin })
+            Attempt::Ready(ReadyData { handoff: Handoff::Pending { authorization, commit: FinalCommitStage::Unrequested, seat: ReadySeat::PublishedAtSwitch }, roster: Some(ProfileStream { req }), history: HistoricalPresentation { qr, picker }, intent: HandoffIntent(residue.0), signin })
         }
         match self {
             Self::Idle(d) => destination(d.history.qr, d.history.picker, d.residue, d.signin, authorization, req),
@@ -1115,7 +1121,7 @@ impl Attempt {
     }
     pub(super) fn begin_ready_commit(self, req: u32) -> Self {
         match self.consume_authorization() {
-            Self::Ready(mut d) => { if let Handoff::Pending { authorization, .. } = d.handoff { d.handoff = Handoff::Pending { authorization, commit: FinalCommitStage::Committing { req } }; } Self::Ready(d) },
+            Self::Ready(mut d) => { if let Handoff::Pending { authorization, seat, .. } = d.handoff { d.handoff = Handoff::Pending { authorization, commit: FinalCommitStage::Committing { req }, seat }; } Self::Ready(d) },
             Self::Idle(d) => Self::Idle(d),
             Self::Creating(d) => Self::Creating(d),
             Self::Waiting(d) => Self::Waiting(d),
@@ -1252,6 +1258,7 @@ impl<'a> LegacyV5Projection<'a> {
             switch_refused_for: &c.switch_refused_for,
             plaintext: &attempt.retained_signin().plaintext,
             discovery_retry: attempt.discovery_retry(),
+            ready_profile_published: attempt.ready_profile_published(),
         }
     }
 }
@@ -1304,6 +1311,7 @@ mod tests {
             serde_json::to_value(&p.switch_refused_for).unwrap(),
             serde_json::to_value(&p.plaintext).unwrap(),
             serde_json::to_value(&p.discovery_retry).unwrap(),
+            serde_json::to_value(&p.ready_profile_published).unwrap(),
         ]
     }
 
@@ -1644,6 +1652,7 @@ mod tests {
                             AttemptEvent::SigninProfiles { users } }
                         11 => { expected.phase = Phase::Ready; expected.apply_pending = true; expected.signin_active = false; AttemptEvent::SigninReady }
                         12 => { expected.phase = Phase::Ready; expected.apply_pending = true; expected.error.clear(); expected.pin_denied = false;
+                            if erase.is_none() { expected.ready_profile_published = true; }
                             AttemptEvent::ProfileReady { req: 29 } }
                         13 => { expected.phase = Phase::Ready; expected.apply_pending = false; AttemptEvent::StoredReady }
                         14 => { expected.users = users.clone(); AttemptEvent::RosterArrived { users } }

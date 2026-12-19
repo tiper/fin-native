@@ -134,6 +134,13 @@ on the left, `gfx/src/text.rs` and
 `ui/src/text_view.rs`), but the interface layout itself is left-to-right throughout, so an Arabic
 or Hebrew UI language needs a mirrored layout before it can be offered.
 
+Chinese, Japanese and Korean are drawn through the bundled `appfont-cjk.ttf` fallback, and their
+text wraps the way the script requires: `ui/src/text_view.rs` breaks between characters (honouring
+the line-start and line-end rules of kinsoku shori) instead of only at spaces, so a space-less
+synopsis gets the same number of lines a Latin one does. That face ships at one weight, so a bold
+CJK run is emboldened by one raster pixel (`gfx/src/text.rs`, `run_weight`) rather than by a
+second 13 MB cut or by SDL_ttf's counter-filling synthetic bold.
+
 ## Runtime behavior
 
 Settings → Language defaults to the television's UI language. Explicit English, Spanish, French, Italian,

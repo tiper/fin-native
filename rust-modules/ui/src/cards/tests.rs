@@ -1422,6 +1422,206 @@ fn page_ask_after_landing_does_not_immediately_repeat_on_the_next_frame() {
     assert_eq!(page_frame(&mut r, 0, true), None, "the very next frame (+16 ms) must not repeat prematurely");
 }
 
+#[test]
+fn page_ask_does_not_bounce_to_before_after_an_after_landing_on_a_short_window() {
+    let mut r = settled::<Shelf>(22);
+    r.src.more = true;
+    // Focus card 17 (`17 + PAGE_EDGE_CARDS(6) >= 22`), ask After.
+    r.land_focus(117, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After));
+    // After landing slides 12 cards forward to another 22-card window (`offset = 12, more = true`):
+    // card 117 now sits at index 5 (`5 < PAGE_EDGE_CARDS(6)`).
+    r.src.elems.drain(0..12);
+    r.src.elems.extend(122..134);
+    assert_eq!(r.src.elems.len(), 22);
+    assert_eq!(r.src.elems[5], 117);
+    r.src.epoch += 1;
+    // Must NOT autonomously ask Before on landing (nor after store-change rearm / modal cover).
+    for frame in 0..120 {
+        if frame == 10 {
+            r.sect.reset_page_requests();
+        }
+        if frame == 20 {
+            r.sect.drop_page_flight();
+        }
+        assert_eq!(cancel_frame(&mut r, 12, true), None, "frame {frame}: no flight to cancel");
+        assert_eq!(page_frame(&mut r, 12, true), None, "frame {frame}: must not bounce to Before without user movement");
+    }
+    // Moving Right into index 6 leaves the Before zone without firing Before; returning Left asks Before.
+    r.land_focus(118, By::Dir);
+    assert_eq!(page_frame(&mut r, 12, true), None);
+    r.land_focus(117, By::Dir);
+    assert_eq!(page_frame(&mut r, 12, true), Some(PageEdge::Before), "deliberate Left back into zone pages Before");
+}
+
+#[test]
+fn page_ask_does_not_bounce_to_after_after_a_before_landing_on_a_short_window() {
+    let mut r = settled::<Shelf>(22);
+    r.src.elems = (112..134).collect();
+    r.src.more = true;
+    // Focus card 4 (`116`) with offset = 12, ask Before.
+    r.land_focus(116, By::Dir);
+    assert_eq!(page_frame(&mut r, 12, true), Some(PageEdge::Before));
+    // Before landing slides 12 cards back (`offset = 0, more = true, len = 22`):
+    // card 116 now sits at index 16 (`16 + PAGE_EDGE_CARDS(6) >= 22`).
+    r.src.elems.splice(0..0, 100..112);
+    r.src.elems.truncate(22);
+    assert_eq!(r.src.elems.len(), 22);
+    assert_eq!(r.src.elems[16], 116);
+    r.src.epoch += 1;
+    // Must NOT autonomously ask After on landing.
+    for frame in 0..120 {
+        if frame == 10 {
+            r.sect.reset_page_requests();
+        }
+        assert_eq!(cancel_frame(&mut r, 0, true), None, "frame {frame}: no flight to cancel");
+        assert_eq!(page_frame(&mut r, 0, true), None, "frame {frame}: must not bounce to After without user movement");
+    }
+    // Moving Left from 16 -> 15 leaves the After zone silently; moving Right back to 16 asks After.
+    r.land_focus(115, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), None);
+    r.land_focus(116, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After), "deliberate Right back into zone pages After");
+}
+
+#[test]
+fn page_ask_stays_suppressed_when_moving_away_from_the_opposite_edge_and_unblocks_when_moving_toward_it() {
+    let mut r = settled::<Shelf>(20);
+    r.src.more = true;
+    // Focus card 14 (`14 + 6 >= 20`), ask After -> slides 12 -> focus on `114` at index 2 (`2 < 6`).
+    r.land_focus(114, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After));
+    r.src.elems.drain(0..12);
+    r.src.elems.extend(120..132);
+    assert_eq!(r.src.elems.len(), 20);
+    assert_eq!(r.src.elems[2], 114);
+    r.src.epoch += 1;
+    assert_eq!(page_frame(&mut r, 12, true), None);
+    // Moving Right (`2 -> 3 -> 4`) moves AWAY from Before and stays inside `< 6`: must NOT ask Before.
+    r.land_focus(115, By::Dir);
+    assert_eq!(page_frame(&mut r, 12, true), None, "moving Right inside <6 must not ask Before");
+    r.land_focus(116, By::Dir);
+    assert_eq!(page_frame(&mut r, 12, true), None, "continuing Right inside <6 must not ask Before");
+    // Reversing Left (`4 -> 3`) deliberately approaches Before: must ask Before immediately.
+    r.land_focus(115, By::Dir);
+    assert_eq!(page_frame(&mut r, 12, true), Some(PageEdge::Before), "deliberate Left toward Before unblocks and asks");
+    // Before landing slides back (`offset = 0, len = 20`, `115` now at index 15, `15 + 6 >= 20`):
+    r.src.elems.splice(0..0, 100..112);
+    r.src.elems.truncate(20);
+    r.src.epoch += 1;
+    assert_eq!(page_frame(&mut r, 0, true), None, "Before landing must not bounce to After");
+    // Moving Left (`15 -> 14`) stays in `>= 14` (`14 + 6 >= 20`), moving AWAY from After: must NOT ask After.
+    r.land_focus(114, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), None, "moving Left inside >=len-6 must not ask After");
+    // Reversing Right (`14 -> 15`) deliberately approaches After: must ask After.
+    r.land_focus(115, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After), "deliberate Right toward After unblocks and asks");
+}
+
+#[test]
+fn page_ask_unblocks_on_edge_key_press_and_pointer_or_different_card_reentry_while_reconcile_stays_calm() {
+    use plx_machine::machine::{Edge, InputEvent, InputKind, Key, Source};
+    // 1. After landing at index 0 (`len = 12, offset = 12`): stays quiet under Reconcile & Up/Down
+    //    back to the same card, and unblocks on Left at edge 0.
+    let mut r = settled::<Shelf>(12);
+    r.src.more = true;
+    r.land_focus(106, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After));
+    r.src.elems.drain(0..6);
+    r.src.elems.extend(112..118); // 106..118 (`106` is now at index 0)
+    r.src.epoch += 1;
+    // Simulate Reconcile landing: must stay suppressed.
+    r.land_focus(106, By::Reconcile);
+    assert_eq!(page_frame(&mut r, 12, true), None);
+    // Simulate leaving the shelf (`Up` to Hero), ticking while Hero is focused, and returning (`Down` back to 106): must stay quiet.
+    let hero = FocusKey { entry: EntryId(99), elem: 1 };
+    let prev = r.focus;
+    r.focus = Some(hero);
+    r.feed(ScreenEvent::FocusMoved { from: prev, to: hero, by: By::Dir });
+    for _ in 0..10 {
+        assert_eq!(page_frame(&mut r, 12, true), None);
+    }
+    r.focus = Some(r.key(106));
+    r.feed(ScreenEvent::FocusMoved { from: Some(hero), to: r.key(106), by: By::Dir });
+    assert_eq!(page_frame(&mut r, 12, true), None, "returning to the same landing card stays quiet");
+    // Pressing Left at col 0 clears suppression and asks Before.
+    r.feed(ScreenEvent::Input(InputEvent {
+        at: Tick::default(),
+        source: Source::Sdl,
+        kind: InputKind::Key { key: Key::Left, sym: 0, wcode: 0, edge: Edge::Down, at_edge: true },
+    }));
+    assert_eq!(page_frame(&mut r, 12, true), Some(PageEdge::Before), "Left at col 0 unblocks Before");
+
+    // 2. Entering from outside onto a DIFFERENT card in the suppressed zone unblocks immediately.
+    let mut r2 = settled::<Shelf>(22);
+    r2.src.more = true;
+    r2.land_focus(117, By::Dir);
+    assert_eq!(page_frame(&mut r2, 0, true), Some(PageEdge::After));
+    r2.src.elems.drain(0..12);
+    r2.src.elems.extend(122..134); // 117 is at index 5
+    r2.src.epoch += 1;
+    assert_eq!(page_frame(&mut r2, 12, true), None);
+    r2.focus = Some(hero);
+    r2.feed(ScreenEvent::FocusMoved { from: Some(r2.key(117)), to: hero, by: By::Dir });
+    r2.focus = Some(r2.key(114)); // index 2 (!= 117)
+    r2.feed(ScreenEvent::FocusMoved { from: Some(hero), to: r2.key(114), by: By::Pointer });
+    assert_eq!(page_frame(&mut r2, 12, true), Some(PageEdge::Before), "entering onto another card in zone asks Before");
+}
+
+#[test]
+fn page_ask_short_overlapping_window_stays_calm_and_pages_on_deliberate_direction() {
+    use plx_machine::machine::{Edge, InputEvent, InputKind, Key, Source};
+    let mut r = settled::<Shelf>(5);
+    r.src.more = true;
+    // Focus card 2 (`offset = 0`): ask After -> slides to another 5-card window (`offset = 12, more = true`).
+    r.land_focus(102, By::Dir);
+    assert_eq!(page_frame(&mut r, 0, true), Some(PageEdge::After));
+    r.src.elems = (110..115).collect(); // 5 cards; every card 0..5 satisfies both before and after
+    r.src.epoch += 1;
+    r.land_focus(112, By::Reconcile);
+    // (a) After landing: must neither bounce to Before nor autonomously chain After.
+    for frame in 0..60 {
+        assert_eq!(cancel_frame(&mut r, 12, true), None, "frame {frame}: no flight to cancel");
+        assert_eq!(page_frame(&mut r, 12, true), None, "frame {frame}: short <=6 window must settle after landing");
+    }
+    // (b) Moving Right (`112 -> 113 -> 114`) triggers After even though before is still true.
+    r.land_focus(113, By::Dir);
+    assert_eq!(page_frame(&mut r, 12, true), Some(PageEdge::After), "moving Right on <=6 window triggers After");
+    // Land another After onto 5 cards, move to last card (`119`), settle, and test Key::Right at len - 1.
+    r.src.elems = (115..120).collect();
+    r.src.epoch += 1;
+    r.land_focus(119, By::Reconcile);
+    for frame in 0..10 {
+        assert_eq!(page_frame(&mut r, 24, true), None, "frame {frame}: must settle at last card after landing");
+    }
+    r.feed(ScreenEvent::Input(InputEvent {
+        at: Tick::default(),
+        source: Source::Sdl,
+        kind: InputKind::Key { key: Key::Right, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
+    }));
+    assert_eq!(page_frame(&mut r, 24, true), Some(PageEdge::After), "Key::Right at len - 1 triggers After");
+
+    // Land After -> move Left (`117 -> 116`) triggers Before, then Before landing settles calmly too.
+    r.src.elems = (115..120).collect();
+    r.src.epoch += 1;
+    r.land_focus(117, By::Reconcile);
+    assert_eq!(page_frame(&mut r, 24, true), None);
+    r.land_focus(116, By::Dir);
+    assert_eq!(page_frame(&mut r, 24, true), Some(PageEdge::Before), "moving Left on <=6 window triggers Before");
+    r.src.elems = (110..115).collect();
+    r.src.epoch += 1;
+    r.land_focus(110, By::Reconcile);
+    for frame in 0..30 {
+        assert_eq!(page_frame(&mut r, 12, true), None, "frame {frame}: must settle after Before landing");
+    }
+    r.feed(ScreenEvent::Input(InputEvent {
+        at: Tick::default(),
+        source: Source::Sdl,
+        kind: InputKind::Key { key: Key::Left, sym: 0, wcode: 0, edge: Edge::Down, at_edge: false },
+    }));
+    assert_eq!(page_frame(&mut r, 12, true), Some(PageEdge::Before), "Key::Left at col 0 triggers Before");
+}
+
 // ---- the loading edge: placeholders where the list goes on ------------------------------------
 
 /// How many skeleton cards the shelf paints that are not real cards: every card draws through the

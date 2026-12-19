@@ -10,6 +10,11 @@ on:
         type: string
         required: false
         default: ''
+      upload-debug-files:
+        description: 'Upload debug symbols to Sentry (leave true for real Store builds; false for dry runs).'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -56,17 +61,113 @@ jobs:
           STORE: "1"
           RELEASE: "1"
           PLAYBACK_BACKENDS: feed
+          SYMBOLS: "1"
           REQUIRE_PACKAGE: "1"
+          PLX_SENTRY_DSN: ${{ vars.PLX_SENTRY_DSN || '' }}
+          PLX_POSTHOG_KEY: ${{ vars.PLX_POSTHOG_KEY || '' }}
+          PLX_SENTRY_DSN_DEV: ''
+          PLX_POSTHOG_KEY_DEV: ''
         run: |
           set -euo pipefail
-          make -j"$(nproc)" STORE=1 RELEASE=1 PLAYBACK_BACKENDS=feed ipk
-          STORE=1 RELEASE=1 python3 ci/check-package.py
+          [ -n "$PLX_SENTRY_DSN" ] \
+            || { echo "::error::PLX_SENTRY_DSN is unset — refusing to ship a Store build that cannot report a crash."; exit 1; }
+          [ -n "$PLX_POSTHOG_KEY" ] \
+            || { echo "::error::PLX_POSTHOG_KEY is unset — refusing to ship a Store build without production analytics configuration."; exit 1; }
+
+          make -j"$(nproc)" STORE=1 RELEASE=1 PLAYBACK_BACKENDS=feed SYMBOLS=1 ipk symbols symbols-libs
+
+          [ "$(python3 ci/check-package.py --print-build-config pkg/.build-config)" = release ] \
+            || { echo "::error::RELEASE=1 did not take — pkg/.build-config says [$(cat pkg/.build-config)]"; exit 1; }
+          grep -q '+symbols' pkg/.build-config \
+            || { echo "::error::SYMBOLS=1 did not take — pkg/.build-config says [$(cat pkg/.build-config)]"; exit 1; }
+          grep -q '+store' pkg/.build-config \
+            || { echo "::error::STORE=1 did not take — pkg/.build-config says [$(cat pkg/.build-config)]"; exit 1; }
+          grep -q '+tel:' pkg/.build-config \
+            || { echo "::error::production telemetry endpoints did not reach the build — pkg/.build-config says [$(cat pkg/.build-config)]"; exit 1; }
+
+          strings pkg/plxnative > "$RUNNER_TEMP/plxnative.strings"
+          grep -qF "$PLX_SENTRY_DSN" "$RUNNER_TEMP/plxnative.strings" \
+            || { echo "::error::the packaged Store binary does not carry the production Sentry DSN"; exit 1; }
+          grep -qF "$PLX_POSTHOG_KEY" "$RUNNER_TEMP/plxnative.strings" \
+            || { echo "::error::the packaged Store binary does not carry the production PostHog key"; exit 1; }
+          echo "telemetry fingerprints (sha256, first 16):"
+          printf '  sentry  %s\n' "$(printf %s "$PLX_SENTRY_DSN"  | sha256sum | cut -c1-16)"
+          printf '  posthog %s\n' "$(printf %s "$PLX_POSTHOG_KEY" | sha256sum | cut -c1-16)"
+
+          test -s pkg/plxnative.debug \
+            || { echo "::error::pkg/plxnative.debug is missing or empty"; exit 1; }
+          for lib in pkg/lib*-plx.so.*; do
+            case "$lib" in *.link.*) continue ;; esac
+            test -s "pkg/symbols/$(basename "$lib").debug" \
+              || { echo "::error::no symbol file for the bundled $lib (make symbols-libs)"; exit 1; }
+          done
+          for dbg in pkg/symbols/*.debug; do
+            test -f "pkg/$(basename "$dbg" .debug)" \
+              || { echo "::error::$dbg is a symbol file for nothing that ships"; exit 1; }
+          done
+          idof() { readelf -n "$1" | awk '/Build ID/{print $3}'; }
+          [ "$(idof pkg/plxnative)" = "$(idof pkg/plxnative.debug)" ] \
+            || { echo "::error::build id mismatch between the shipped Store binary and its .debug"; exit 1; }
+          echo "build-id $(idof pkg/plxnative)"
+
+          ./ci/check-elf.sh pkg/plxnative feed
+          STORE=1 RELEASE=1 REQUIRE_PACKAGE=1 python3 ci/check-package.py
+          python3 ci/check-ls2-acg.py
+
           version=$(python3 -c 'import json; print(json.load(open("pkg/appinfo.json"))["version"])')
           ipk_name="tv.plyn.webos_${version}_arm.ipk"
           test -s "pkg/${ipk_name}" || { echo "::error::missing pkg/${ipk_name}"; exit 1; }
           ( cd pkg && sha256sum "$ipk_name" > ipk.sha256 )
           echo "STORE_VERSION=$version" >> "$GITHUB_ENV"
           echo "STORE_IPK=pkg/${ipk_name}" >> "$GITHUB_ENV"
+
+      - name: Upload debug files to Sentry
+        env:
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG || 'gleb-linnik' }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT || 'plx-native' }}
+          UPLOAD: ${{ github.event_name != 'workflow_dispatch' || inputs.upload-debug-files }}
+        run: |
+          set -euo pipefail
+          if [ "$UPLOAD" = true ] && [ -z "$SENTRY_AUTH_TOKEN" ]; then
+            echo "::error::SENTRY_AUTH_TOKEN is not set — refusing to ship unsymbolicatable Store crash reports."
+            exit 1
+          fi
+          npm ci --prefix tools
+          SENTRY_CLI="$PWD/tools/node_modules/.bin/sentry-cli" \
+            python3 ci/check-debug-files.py pkg/plxnative.debug pkg/symbols/*.debug
+          if [ "$UPLOAD" != true ]; then
+            echo "Skipping the Sentry upload: upload-debug-files is '$UPLOAD' (dry-run dispatch)."
+            exit 0
+          fi
+          tools/node_modules/.bin/sentry-cli debug-files upload \
+            --include-sources pkg/plxnative.debug pkg/plxnative
+          tools/node_modules/.bin/sentry-cli debug-files upload pkg/symbols
+
+      - name: webosbrew tooling
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          debs=$(python3 ci/deps.py fetch webosbrew-toolbox --asset fw-symbols --asset ipk-verify)
+          sudo apt-get install -y $debs
+
+      - name: Firmware compatibility gates
+        run: |
+          set -euo pipefail
+          webosbrew-ipk-verify --details --format markdown \
+            --fw-releases '>=4.0' "$STORE_IPK" | tee pkg/ipk-verify.md | tee -a "$GITHUB_STEP_SUMMARY"
+          ./tools/fwcompat.py --db /usr/share/webosbrew/compat-checker/data --min-release 4.4.2 pkg/plxnative | tee -a "$GITHUB_STEP_SUMMARY"
+          ./tools/fwcompat.py --db /usr/share/webosbrew/compat-checker/data --min-release 4.4.2 pkg/plxnative-storage | tee -a "$GITHUB_STEP_SUMMARY"
+          matrix=$(mktemp)
+          {
+            echo 'Bundled libraries (tools/fwcompat.py --shipped pkg):'
+            for lib in pkg/lib*-plx.so.*; do
+              case "$lib" in *.link.*) continue ;; esac
+              ./tools/fwcompat.py --db /usr/share/webosbrew/compat-checker/data --min-release 4.4.2 --shipped pkg "$lib"
+            done
+          } > "$matrix"
+          { echo; cat "$matrix"; } >> pkg/ipk-verify.md
+          { echo; echo '```'; cat "$matrix"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Prepare GPLv3 Store source archive
         env:
@@ -95,5 +196,6 @@ jobs:
           path: |
             pkg/tv.plyn.webos_*_arm.ipk
             pkg/ipk.sha256
+            pkg/ipk-verify.md
             pkg/plyn-store-v*-source.tar.gz*
           if-no-files-found: error

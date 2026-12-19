@@ -218,7 +218,7 @@ def parse_uri_protocol_methods(text: str) -> list[str]:
 def scan_source_uris(root: Path) -> list[tuple[str, str]]:
     """Return sorted (relative_path, uri_without_scheme) pairs from non-test Rust/C sources."""
     hits: list[tuple[str, str]] = []
-    for base in (root / "rust-modules", root / "src"):
+    for base in (root / "rust-modules", root / "src", root / "store"):
         if not base.is_dir():
             continue
         for path in sorted(base.rglob("*")):

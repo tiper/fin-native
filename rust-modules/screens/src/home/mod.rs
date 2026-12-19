@@ -3524,7 +3524,7 @@ impl HomeScreen {
         self.elem_at.get(&elem).filter(|&&(r, _)| r as usize == row).map(|&(_, c)| c as usize)
     }
 
-    /// Tell every row's shelf what moved (`FocusMoved`): it keeps no focus of its own and reads
+    /// Tell every row's shelf what moved (`FocusMoved`) and key input (`Input`): it keeps no focus of its own and reads
     /// the engine's at the next tick. Presses and holds are NOT routed through it; they stay the
     /// page's own `activate` and `emit_item_menu`, on the element the engine holds.
     fn feed_shelves<H: HomeLike>(&mut self, ev: &ScreenEvent<H>, cx: &Cx<'_, H>, fx: &mut Effects<'_, H>) {
@@ -3695,6 +3695,7 @@ impl<H: HomeLike> Machine<H> for HomeScreen {
         }
         if let ScreenEvent::Input(InputEvent { kind: InputKind::Key { .. }, .. }) = ev {
             self.reveal_press = None;
+            self.feed_shelves(ev, cx, fx);
         }
         // A click brings the page to what it clicked, the way a key's move does; a click on a
         // card the screen shows only part of does only that (`reveal_press`).

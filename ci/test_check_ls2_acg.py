@@ -88,6 +88,24 @@ class CheckLs2AcgTests(unittest.TestCase):
             errors = check_ls2_acg.check_repo(root, store_acg=["displaypanel.query"])
             self.assertEqual(errors, [])
 
+    def test_scans_store_submodule_when_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p = root / "store/src"
+            p.mkdir(parents=True)
+            (p / "entitlement.rs").write_text(
+                'const ALLOWED: &str = "luna://com.webos.service.sm/deviceid/getIDs";\n'
+                'const FORBIDDEN: &str = "luna://com.webos.storeonly/secretMethod";\n'
+                '#[cfg(test)]\n'
+                'mod tests {\n'
+                '    const T: &str = "luna://com.webos.storetest/ignored";\n'
+                '}\n'
+            )
+            errors = check_ls2_acg.check_repo(root, store_acg=["displaypanel.query", "deviceinfo.query"])
+            self.assertTrue(any("store/src/entitlement.rs" in e and "com.webos.storeonly/secretMethod" in e for e in errors), errors)
+            self.assertFalse(any("com.webos.storetest/ignored" in e for e in errors), errors)
+            self.assertFalse(any("com.webos.service.sm/deviceid/getIDs" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()

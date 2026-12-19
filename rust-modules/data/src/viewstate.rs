@@ -42,15 +42,14 @@
 //! * **A refused launch is a retry, never a panic and never a fallback to blocking.** The runner
 //!   declines a write when the OS is out of threads or the origin's client no longer carries the
 //!   job's key; that is the job's `refused` answer, and the pump judges it again
-//!   ([`ViewStateState::restart_refused`]): a moved profile, a vanished server or a re-tokened client
-//!   drops it, and a write that survives that keeps its head and [`pump`] tries again after
-//!   [`RETRY_FRAMES`], the same degradation `search.rs` and `browse.rs` apply to a refused fetch.
+//!   ([`ViewStateState::restart_refused`]): a moved profile, a vanished server or a changed grant
+//!   drops it; a write whose client refreshed in place or re-pointed under the same grant adopts
+//!   the new key and retries at once, while a stationary refusal waits out [`RETRY_FRAMES`], the same
+//!   degradation `search.rs` and `browse.rs` apply to a refused fetch.
 //!
 //! ## The job lane
 //!
-//! The step starts no worker and reads no `client_for`; the one registry read left in it is
-//! `fan_out_origin_watched`'s `server_ids()` (the one-server short-circuit), as the Person and
-//! Search steps still read theirs. [`ViewStateState::kick`] decides from its
+//! The step starts no worker and reads no `client_for`; [`ViewStateState::kick`] decides from its
 //! inputs, the borrowed [`ClientKeys`] and the `profile` the Bridge read from the session, and
 //! emits one [`StoreJob::ViewWrite`] on the owner's outbox ([`ViewStateState::take_jobs`]); the
 //! app's `StoreRunner` starts it, through the origin's client only if the registry still holds the
@@ -58,15 +57,17 @@
 //! answer, [`finish_view_write_job`]'s write result or a refusal.
 //!
 //! * **The profile and the key are inputs.** [`Req`] captures both at the press. A profile switch
-//!   re-tokens the registry's clients IN PLACE, so a queued write's slot still answers, under the
-//!   next profile's credential; a write is one household member's statement, so at the kick and
-//!   when a refusal lands ([`ViewStateState::admit`]) a write whose profile moved, or whose client
-//!   carries another key than the press named, is dropped and its ledger entry retired. The key
-//!   compare is what covers the frames in which a switch has swapped the tokens and the new
-//!   profile's identity is not published yet: there the profile still reads as the press's, and a
-//!   switch looks like a refresh. So a genuine same-profile token refresh drops a press too (the
-//!   read-back restores what the server holds); sending it on would need an identity that moves
-//!   with the token swap, which is a Session owner change.
+//!   re-tokens the registry's clients IN PLACE after revoking their grants (`grant_epoch`), so a
+//!   queued write's slot still answers, under the next profile's credential; a write is one
+//!   household member's statement, so at the kick and when a refusal lands
+//!   ([`ViewStateState::admit`]) a write whose profile moved, whose server left, or whose client
+//!   carries another `grant` than the press named is dropped and its ledger entry retired. Comparing
+//!   `grant` (rather than `token`) pairs with `ProfileReady` publishing the moved profile
+//!   immediately on the `RosterCommit::Switch` commit: any grant revocation (switch revocation,
+//!   foreign retoken, or withdrawn plaintext grant) drops the write fail-closed even independently
+//!   of `profile`, without dropping a genuine same-profile token refresh or live-to-live same-server
+//!   re-point — both preserve `grant`, so the write re-keys to the current [`ClientKey`] and goes
+//!   out under the refreshed credential.
 //! * **The fan-out reaches other servers through the snapshot.** The job carries the whole
 //!   [`ClientKeys`] the step decided under, and the worker builds [`KeyedClients`] from it: a source
 //!   whose client no longer carries the key is neither asked for its copy nor written to.
@@ -441,8 +442,9 @@ struct Req {
     seq: crate::viewledger::Stamp,
     sid: ServerId,
     /// The client the step chose for `sid` when the write was queued, as the borrowed
-    /// [`ClientKeys`] named it. [`ViewStateState::admit`] re-reads the slot from its own keys and
-    /// drops the write when the client carries another key by then, whatever [`Req::profile`] says.
+    /// [`ClientKeys`] named it. [`ViewStateState::admit`] re-reads the slot from its own keys:
+    /// it drops the write when the client's `grant` moved (whatever [`Req::profile`] says), and
+    /// updates `key` in place when only `token` or `instance` refreshed under the same `grant`.
     key: ClientKey,
     /// The profile the press was made under (`Bridge::profile_scope`, the Session owner's scope
     /// counter), an input to the step like the keys. A write whose profile has moved by the time it
@@ -862,18 +864,15 @@ impl ViewStateState {
     /// May `req` still go out, judged from the step's inputs? `None`: it was dropped, its ledger
     /// entry retired (it never left, so nothing will ever confirm it), and the log says why.
     ///
-    /// - A profile other than the one it was pressed under: DROPPED. A profile switch re-tokens the
-    ///   registry's clients in place, so the slot still answers, under the NEW profile's credential;
-    ///   a write is a statement about one household member's viewing record and is never sent as
-    ///   another's.
+    /// - A profile other than the one it was pressed under: DROPPED. A profile switch detaches or
+    ///   replaces the active profile, and a write is a statement about one household member's
+    ///   viewing record — never sent as another's.
     /// - A server that holds no client now: DROPPED, with a line, so no PMS write goes unrecorded.
-    /// - A client that carries another key than the press named (re-tokened since): DROPPED, with a
-    ///   line, even when `profile` still reads as the press's. A switch swaps the tokens in the
-    ///   frame the session adopts them and publishes the new profile's identity by a LATER commit,
-    ///   so in between it is indistinguishable from a same-profile refresh, and sending then would
-    ///   write one household member's press into the next one's record. The cost is a press dropped
-    ///   on a genuine refresh; the read-back restores what the server holds.
-    fn admit(&mut self, req: Req, keys: &ClientKeys, profile: u32) -> Option<Req> {
+    /// - A client whose `grant` moved since the press (profile switch revocation, foreign retoken,
+    ///   or lost plaintext grant): DROPPED, with a line, fail-closed even if `profile` has not moved.
+    ///   A same-profile token refresh or live-to-live same-server re-point preserves `grant`, so the
+    ///   write survives and adopts the refreshed `key`.
+    fn admit(&mut self, mut req: Req, keys: &ClientKeys, profile: u32) -> Option<Req> {
         if req.profile != profile {
             self.drop_queued(&req, "the profile changed while it was queued");
             return None;
@@ -882,10 +881,11 @@ impl ViewStateState {
             self.drop_queued(&req, &format!("server {} left the registry while queued", req.sid.raw()));
             return None;
         };
-        if key != req.key {
-            self.drop_queued(&req, &format!("server {} was re-tokened while it was queued", req.sid.raw()));
+        if key.grant != req.key.grant {
+            self.drop_queued(&req, &format!("server {} changed grant while it was queued", req.sid.raw()));
             return None;
         }
+        req.key = key;
         Some(req)
     }
 
@@ -899,18 +899,23 @@ impl ViewStateState {
     /// A write the runner never started ([`Outcome::NotStarted`]): nothing left the device. It goes
     /// back to the HEAD of the queue — dropping it would silently lose a press the user has already
     /// seen take effect on screen — after the same judgment [`Self::admit`] makes of any queued
-    /// write: a moved profile, a vanished server or a re-tokened client drops it. A write that
-    /// survives it met a client that did not move, so the refusal was the system's (the thread
-    /// ceiling) and the retry waits out the ladder, exactly as `search.rs`/`browse.rs` do.
+    /// write: a moved profile, a vanished server or a changed grant drops it. A write that survives
+    /// with the SAME key met a client that did not move, so the refusal was the system's (the thread
+    /// ceiling) and the retry waits out the ladder (`RETRY_FRAMES`); one whose `token` or `instance`
+    /// refreshed under the same grant adopts the new key and retries on the next kick without delay.
     fn restart_refused(&mut self, req: Req, keys: &ClientKeys, profile: u32) {
         plx_base::eventlog::log(&format!(
             "viewstate: rk={} {} not started by the runner",
             req.rk,
             req.w.name()
         ));
+        let prev_key = req.key;
         let Some(req) = self.admit(req, keys, profile) else { return };
+        let rekeyed = req.key != prev_key;
         self.queue.insert(0, req);
-        self.retry_cd = RETRY_FRAMES;
+        if !rekeyed {
+            self.retry_cd = RETRY_FRAMES;
+        }
     }
 
     /// Take the writes the step has sent since the last take, in order. The caller OWES each one to
@@ -1920,27 +1925,6 @@ mod tests {
         assert_eq!(again[0].1.rk, "5");
     }
 
-    /// A refusal is judged again like any queued write. A client re-tokened meanwhile is dropped
-    /// and retired even though the profile still reads as the press's: a switch swaps the tokens
-    /// before it publishes the new profile, so the two cannot be told apart. As the refusal was
-    /// not the system's either, no ladder is armed.
-    #[test]
-    fn a_refused_job_whose_client_was_retokened_while_the_profile_read_the_same_is_dropped_and_retired() {
-        let mut state = ViewStateState::default();
-        let adapter = Arc::new(ViewStateAdapter::default());
-        press(&mut state, SRV_A, key(1, 1), "5", Write::Watched);
-        state.kick(&adapter, &keys_of(&[(SRV_A, key(1, 1))]), PROFILE);
-        let (addr, _, port) = sent_jobs(&mut state).remove(0);
-
-        port.refused(addr);
-        let moved = keys_of(&[(SRV_A, key(1, 2))]);
-        let _ = frame(&mut state, &adapter, &moved, PROFILE);
-
-        assert!(!state.has_jobs() && !state.is_busy(), "the write is dropped, not sent under the new key");
-        assert_eq!(state.retry_cd, 0, "and no ladder is armed for it");
-        assert!(state.ledger.since(0).is_empty(), "and the optimistic edit is taken back");
-    }
-
     /// A write is one household member's statement. A profile that moved drops the write and
     /// retires its ledger entry (queued, refused and about to be sent alike) on the profile alone:
     /// the keys here are the ones the press saw, so the key compare cannot be what drops it.
@@ -1970,7 +1954,8 @@ mod tests {
     }
 
     /// A server that left the registry while the write waited has no client to send it through: it
-    /// is dropped with a line, never sent to whatever now occupies the slot.
+    /// is dropped with a line, never sent to whatever now occupies the slot (both at kick and when
+    /// a runner refusal lands).
     #[test]
     fn a_write_whose_server_left_the_registry_is_dropped_and_retired() {
         let mut state = ViewStateState::default();
@@ -1979,20 +1964,122 @@ mod tests {
         state.kick(&adapter, &keys_of(&[(SRV_B, key(2, 1))]), PROFILE);
         assert!(!state.has_jobs() && !state.is_busy());
         assert!(state.ledger.since(0).is_empty());
-    }
 
-    /// A client re-tokened while the write waited, the profile still reading as the press's: the
-    /// frames in which a profile switch has swapped the tokens and not yet published the new
-    /// profile look exactly like this, so the write is dropped and retired, never sent under the
-    /// key the registry holds now.
-    #[test]
-    fn a_queued_write_whose_client_was_retokened_while_the_profile_read_the_same_is_dropped_and_retired() {
         let mut state = ViewStateState::default();
         let adapter = Arc::new(ViewStateAdapter::default());
         press(&mut state, SRV_A, key(1, 1), "5", Write::Watched);
-        state.kick(&adapter, &keys_of(&[(SRV_A, key(1, 2))]), PROFILE);
-        assert!(!state.has_jobs() && state.sent.is_none() && !state.is_busy(), "nothing is sent");
-        assert!(state.ledger.since(0).is_empty(), "and the optimistic edit is taken back");
+        state.kick(&adapter, &keys_of(&[(SRV_A, key(1, 1))]), PROFILE);
+        let (addr, _, port) = sent_jobs(&mut state).remove(0);
+        port.refused(addr);
+        let _ = frame(&mut state, &adapter, &keys_of(&[(SRV_B, key(2, 1))]), PROFILE);
+        assert!(!state.has_jobs() && !state.is_busy());
+        assert_eq!(state.retry_cd, 0);
+        assert!(state.ledger.since(0).is_empty());
+    }
+
+    fn key_with_grant(instance: u32, token: u32, grant: u32) -> ClientKey {
+        ClientKey { instance, token, grant }
+    }
+
+    /// Issue #1025: a same-profile token refresh rotates `token` in place without advancing `grant`,
+    /// and a live-to-live same-server re-point advances `instance` and `token` while preserving
+    /// `grant`. Queued writes must survive both, re-key to the current `ClientKey`, and carry the
+    /// fresh `ClientKeys` snapshot.
+    #[test]
+    fn a_queued_write_survives_a_same_grant_token_refresh_and_repoint_and_rekeys_before_send() {
+        for next_key in [key_with_grant(1, 2, 10), key_with_grant(2, 3, 10)] {
+            let mut state = ViewStateState::default();
+            let adapter = Arc::new(ViewStateAdapter::default());
+            let initial_key = key_with_grant(1, 1, 10);
+            let initial_keys = keys_of(&[(SRV_A, initial_key)]);
+            press(&mut state, SRV_A, initial_key, "1", Write::Watched);
+            state.kick(&adapter, &initial_keys, PROFILE);
+            let (first_addr, _, first_port) = sent_jobs(&mut state).remove(0);
+
+            // Second press queues behind the in-flight write under the initial key.
+            press(&mut state, SRV_A, initial_key, "5", Write::Watched);
+            let queued_entries = state.ledger.since(0);
+            assert_eq!(queued_entries.len(), 2);
+
+            // Same-profile refresh or live-to-live re-point occurs while press 1 is in flight.
+            let refreshed_keys = keys_of(&[(SRV_A, next_key)]);
+            first_port.done(first_addr, Done { ok: true, also: Vec::new() });
+            let _ = frame(&mut state, &adapter, &refreshed_keys, PROFILE);
+
+            let jobs = sent_jobs(&mut state);
+            assert_eq!(jobs.len(), 1, "queued write must survive and kick with {next_key:?}");
+            let (addr, job, port) = &jobs[0];
+            assert_eq!(job.server(), (SRV_A, next_key), "job carries the refreshed ClientKey");
+            assert_eq!(job.keys, refreshed_keys, "job carries the refreshed ClientKeys snapshot");
+            assert_eq!(state.sent.as_ref().map(|r| r.key), Some(next_key));
+            assert_eq!(state.ledger.since(0).len(), 2, "queued press stays in the ledger");
+
+            port.done(*addr, Done { ok: true, also: Vec::new() });
+            let _ = frame(&mut state, &adapter, &refreshed_keys, PROFILE);
+            assert!(!state.is_busy());
+        }
+    }
+
+    /// Issue #1025: if `StoreRunner` refuses a `ViewWrite` because a same-grant token refresh or
+    /// live-to-live re-point raced between `kick` and `launch`, `restart_refused` must re-admit the
+    /// write under the fresh key and re-kick it immediately rather than dropping it or waiting out
+    /// the 120-frame thread-ceiling ladder. A subsequent stationary refusal still arms `RETRY_FRAMES`.
+    #[test]
+    fn a_refused_job_whose_client_refreshed_with_the_same_grant_survives_and_rekeys_immediately() {
+        for next_key in [key_with_grant(1, 2, 10), key_with_grant(2, 3, 10)] {
+            let mut state = ViewStateState::default();
+            let adapter = Arc::new(ViewStateAdapter::default());
+            let initial_key = key_with_grant(1, 1, 10);
+            press(&mut state, SRV_A, initial_key, "5", Write::Watched);
+            state.kick(&adapter, &keys_of(&[(SRV_A, initial_key)]), PROFILE);
+            let (addr, _, port) = sent_jobs(&mut state).remove(0);
+
+            port.refused(addr);
+            let refreshed = keys_of(&[(SRV_A, next_key)]);
+            let _ = frame(&mut state, &adapter, &refreshed, PROFILE);
+
+            assert_eq!(state.retry_cd, 0, "a key refresh is not a thread-ceiling wait");
+            assert!(!state.ledger.since(0).is_empty(), "the optimistic edit stands");
+            let again = sent_jobs(&mut state);
+            assert_eq!(again.len(), 1, "re-admitted and re-kicked on the same pump");
+            assert_eq!(again[0].1.server(), (SRV_A, next_key));
+            assert_eq!(again[0].1.keys, refreshed);
+
+            // If that re-keyed launch is refused without any further key move (thread ceiling),
+            // the standard retry ladder arms rather than spinning.
+            again[0].2.refused(again[0].0);
+            let _ = frame(&mut state, &adapter, &refreshed, PROFILE);
+            assert!(sent_jobs(&mut state).is_empty());
+            assert_eq!(state.retry_cd, RETRY_FRAMES);
+        }
+    }
+
+    /// When `grant` moves (profile switch revocation, foreign retoken, or lost grant) while
+    /// `profile` still reads as the press's, both queued and runner-refused writes are dropped and
+    /// retired rather than sent under the replacement identity's credential.
+    #[test]
+    fn a_write_whose_grant_moved_while_the_profile_read_the_same_is_dropped_and_retired() {
+        let initial = key_with_grant(1, 1, 10);
+        let regranted = key_with_grant(1, 2, 11);
+
+        // queued, judged at the kick
+        let mut state = ViewStateState::default();
+        let adapter = Arc::new(ViewStateAdapter::default());
+        press(&mut state, SRV_A, initial, "5", Write::Watched);
+        state.kick(&adapter, &keys_of(&[(SRV_A, regranted)]), PROFILE);
+        assert!(!state.has_jobs() && state.sent.is_none() && !state.is_busy());
+        assert!(state.ledger.since(0).is_empty());
+
+        // refused, judged at the landing of the refusal
+        let mut state = ViewStateState::default();
+        press(&mut state, SRV_A, initial, "5", Write::Watched);
+        state.kick(&adapter, &keys_of(&[(SRV_A, initial)]), PROFILE);
+        let (addr, _, port) = sent_jobs(&mut state).remove(0);
+        port.refused(addr);
+        let _ = frame(&mut state, &adapter, &keys_of(&[(SRV_A, regranted)]), PROFILE);
+        assert!(!state.has_jobs() && !state.is_busy());
+        assert_eq!(state.retry_cd, 0);
+        assert!(state.ledger.since(0).is_empty());
     }
 
     /// A reset drops the queue and what is in flight, not the outbox: a job already sent answers

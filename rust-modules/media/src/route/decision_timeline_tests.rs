@@ -900,6 +900,194 @@ fn server_stop_is_visible_while_dashboard_cleanup_waits_and_retires_the_row_once
     assert!(remaining[1].contains("/transcode/universal/stop"));
 }
 
+/// Issue #1702: an in-flight `/:/timeline` POST for an encoder the client has already replaced
+/// (ABR commit or transcode reload) can be answered by PMS with `terminationCode: 2005`
+/// ("Client stopped playback") because the client's own stop raced ahead of the answer. A stop
+/// returned for a locally retired route must not fail the replacement route.
+#[test]
+fn a_retired_session_termination_in_flight_does_not_stop_the_replacement_route() {
+    use std::time::Duration;
+
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    drain_scrobble();
+    crate::player::SHARED.reset_session();
+    let (port, rx, release, _server) = held_pms_answering(
+        1,
+        r#"{"MediaContainer":{"size":0,"terminationCode":2005,"terminationText":"Client stopped playback"}}"#,
+    );
+    let lease = playing_on_port(&mut ps, "logical-1702-abr-1", port);
+    let reporter = std::thread::spawn(move || {
+        report_timeline_detailed(&lease, plx_plex::plex::TimelineState::Playing, 10_000, 60_000)
+    });
+    let first = rx.recv_timeout(Duration::from_secs(5)).expect("playing(abr-1)");
+    commit_hls_encoder("logical-1702-abr-2");
+
+    release.send(()).unwrap();
+    let first_outcome = reporter.join().unwrap();
+    let stop_applied_after_first = crate::player::server_stop_applies(&ps);
+    let shape_after_first = crate::player::error_for_test(&ps);
+    let encoder_after_first = active_encoder();
+
+    let next_outcome =
+        report_timeline_detailed(&lease, plx_plex::plex::TimelineState::Playing, 20_000, 60_000);
+    let remaining = requests_until_quiet(&rx);
+    let stop_applied_after_second = crate::player::server_stop_applies(&ps);
+    let encoder_after_second = active_encoder();
+    leave_recording_pms_case(&mut ps);
+    crate::player::SHARED.reset_session();
+
+    assert!(
+        first.contains("state=playing")
+            && first.contains("X-Plex-Session-Identifier=logical-1702-abr-1"),
+        "first request must target abr-1: {first}"
+    );
+    assert_eq!(
+        first_outcome,
+        TimelineReportOutcome::Sent,
+        "a stale 2005 for retired abr-1 must keep the active lease alive"
+    );
+    assert!(!stop_applied_after_first, "stale 2005 must not apply a server stop");
+    assert_ne!(
+        shape_after_first.kind,
+        crate::player::FailureKind::ServerStopped,
+        "stale 2005 must not fail playback as ServerStopped: {:?}",
+        shape_after_first
+    );
+    assert_eq!(encoder_after_first, "logical-1702-abr-2");
+    assert_eq!(next_outcome, TimelineReportOutcome::Sent);
+    assert!(!stop_applied_after_second);
+    assert_eq!(encoder_after_second, "logical-1702-abr-2");
+    assert_eq!(
+        remaining.len(),
+        2,
+        "next report must send stopped(abr-1, continuing=1) then playing(abr-2): {remaining:#?}"
+    );
+    assert!(
+        remaining[0].contains("state=stopped")
+            && remaining[0].contains("continuing=1")
+            && remaining[0].contains("X-Plex-Session-Identifier=logical-1702-abr-1")
+            && remaining[0].contains("time=20000"),
+        "retired session must still be retired with continuing=1: {}",
+        remaining[0]
+    );
+    assert!(
+        remaining[1].contains("state=playing")
+            && !remaining[1].contains("continuing")
+            && remaining[1].contains("X-Plex-Session-Identifier=logical-1702-abr-2"),
+        "replacement route must resume timeline reporting: {}",
+        remaining[1]
+    );
+}
+
+/// Issue #1702 reload variant: when a transcode seek/reload replaces both the active encoder and
+/// the Engine lease (`begin_engine_teardown(true)`) while the old lease's POST is in flight, a
+/// `2005` termination on that POST retires the old reporter without failing the replacement route,
+/// and the replacement reporter still retires `abr-1` with `continuing=1` before `playing(abr-2)`.
+#[test]
+fn a_retired_session_termination_during_reload_exits_old_reporter_without_stopping_replacement() {
+    use std::time::Duration;
+
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    drain_scrobble();
+    crate::player::SHARED.reset_session();
+    let (port, rx, release, _server) = held_pms_answering(
+        1,
+        r#"{"MediaContainer":{"size":0,"terminationCode":2005,"terminationText":"Client stopped playback"}}"#,
+    );
+    let old_lease = playing_on_port(&mut ps, "logical-1702-abr-1", port);
+    let old_reporter = std::thread::spawn(move || {
+        report_timeline_detailed(&old_lease, plx_plex::plex::TimelineState::Playing, 10_000, 60_000)
+    });
+    let first = rx.recv_timeout(Duration::from_secs(5)).expect("playing(abr-1)");
+    commit_hls_encoder("logical-1702-abr-2");
+    begin_engine_teardown(true);
+
+    release.send(()).unwrap();
+    let old_outcome = old_reporter.join().unwrap();
+    let stop_applied = crate::player::server_stop_applies(&ps);
+    let shape = crate::player::error_for_test(&ps);
+    let encoder = active_encoder();
+
+    let new_lease = begin_timeline_reporting(&ps).expect("replacement reporter lease");
+    let new_outcome =
+        report_timeline_detailed(&new_lease, plx_plex::plex::TimelineState::Playing, 20_000, 60_000);
+    let remaining = requests_until_quiet(&rx);
+    leave_recording_pms_case(&mut ps);
+    crate::player::SHARED.reset_session();
+
+    assert!(first.contains("state=playing") && first.contains("logical-1702-abr-1"));
+    assert_eq!(
+        old_outcome,
+        TimelineReportOutcome::Retired,
+        "old lease ended at teardown, so its reporter exits after ignoring the stale stop"
+    );
+    assert!(!stop_applied, "stale 2005 on old lease must not fail the replacement");
+    assert_ne!(shape.kind, crate::player::FailureKind::ServerStopped);
+    assert_eq!(encoder, "logical-1702-abr-2");
+    assert_eq!(new_outcome, TimelineReportOutcome::Sent);
+    assert_eq!(remaining.len(), 2, "stopped(abr-1, continuing=1) then playing(abr-2): {remaining:#?}");
+    assert!(
+        remaining[0].contains("state=stopped")
+            && remaining[0].contains("continuing=1")
+            && remaining[0].contains("X-Plex-Session-Identifier=logical-1702-abr-1"),
+        "{}",
+        remaining[0]
+    );
+    assert!(
+        remaining[1].contains("state=playing")
+            && !remaining[1].contains("continuing")
+            && remaining[1].contains("X-Plex-Session-Identifier=logical-1702-abr-2"),
+        "{}",
+        remaining[1]
+    );
+}
+
+/// Positive control: a `2006` server-admin stop returned while the same route/session is still
+/// current (even if an un-committed claim entered `Applying` in flight) still ends playback.
+#[test]
+fn an_admin_termination_while_the_same_route_is_still_current_still_ends_playback() {
+    use std::time::Duration;
+
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    drain_scrobble();
+    crate::player::SHARED.reset_session();
+    let (port, rx, release, _server) = held_pms_answering(
+        1,
+        r#"{"MediaContainer":{"size":0,"terminationCode":2006,"terminationText":"stopped by the admin"}}"#,
+    );
+    let lease = playing_on_port(&mut ps, "logical-1702-admin-1", port);
+    let reporter = std::thread::spawn(move || {
+        report_timeline_detailed(&lease, plx_plex::plex::TimelineState::Playing, 10_000, 60_000)
+    });
+    let first = rx.recv_timeout(Duration::from_secs(5)).expect("playing(admin-1)");
+    force_applying_for_test(99);
+
+    release.send(()).unwrap();
+    let outcome = reporter.join().unwrap();
+    let lines = requests_until_quiet(&rx);
+    let stop_applied = crate::player::server_stop_applies(&ps);
+    let shape = crate::player::error_for_test(&ps);
+    leave_recording_pms_case(&mut ps);
+    crate::player::SHARED.reset_session();
+
+    assert!(first.contains("state=playing"));
+    assert_eq!(outcome, TimelineReportOutcome::Retired);
+    assert!(stop_applied);
+    assert_eq!(shape.kind, crate::player::FailureKind::ServerStopped);
+    assert_eq!(shape.detail, "stopped by the admin");
+    assert_eq!(lines.len(), 1, "retired continuing=1 stopped must be sent: {lines:#?}");
+    assert!(
+        lines[0].contains("state=stopped")
+            && lines[0].contains("continuing=1")
+            && lines[0].contains("X-Plex-Session-Identifier=logical-1702-admin-1"),
+        "{}",
+        lines[0]
+    );
+}
+
 fn leave_recording_pms_case(ps: &mut crate::route::PlaybackSession) {
     plx_plex::plex::reset_servers_for_test();
     reset_session(ps);
