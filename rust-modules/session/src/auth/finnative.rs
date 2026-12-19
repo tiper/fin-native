@@ -55,11 +55,9 @@
 //! a server that does not answer seats the user from the cache, as an offline Plex pick does.
 //! Switching reads only: it reports no playback and writes no watch state.
 //!
-//! A picker tile's avatar is the full address of the picture on the user's own server
-//! ([`backend::image_url`]): the Jellyfin backend has one client, which builds every image path
-//! on its own base, and a path would draw a user of another server from the seated one's. The saved
-//! profiles keep the paths, the tiles saved beside them (`home_users`) the addresses, so a boot's
-//! first picker draw needs nothing worked out.
+//! A picker tile's avatar is its user's picture path, as every saved copy keeps it. The Jellyfin
+//! backend has one client, which builds every image path on the seated server's base, so it draws
+//! the picture of a user saved on another server from that server, at its saved base.
 
 use super::owner;
 use super::{output_failed, AuthProgress, LoginProgress, RegistryProgress};
@@ -395,8 +393,7 @@ fn live_grant(ask: &PlaintextAsk, machine_id: &str, origin: &Origin) -> Result<(
 }
 
 /// The users saved on this set, as picker tiles, in the order they were added: the saved roster's
-/// order, since a seat moves its user's cached sign-in to the end of `profiles`. Each avatar is
-/// addressed on the user's own server (see the module doc).
+/// order, since a seat moves its user's cached sign-in to the end of `profiles`.
 pub(super) fn roster(session: &plx_plex::plex::session::Session) -> Vec<super::UserTile> {
     let mut users = session.profiles.clone();
     if let Some(seated) = signed_in(&session.server, &session.sources) {
@@ -405,7 +402,7 @@ pub(super) fn roster(session: &plx_plex::plex::session::Session) -> Vec<super::U
     let place = |p: &ProfileCreds| session.home_users.iter().position(|u| u.uuid == p.uuid).unwrap_or(usize::MAX);
     users.sort_by_key(place);
     users.iter().filter(|p| !p.uuid.is_empty())
-        .map(|p| tile(p, session.home_users.iter().find(|h| h.uuid == p.uuid)))
+        .map(|p| tile(p, &session.home_users))
         .collect()
 }
 
@@ -437,7 +434,9 @@ pub(super) fn add_user(next: &mut plx_plex::plex::session::Session, committed: &
     }
     keep(&mut users, added.clone());
     next.user = added.user;
-    next.home_users = users.iter().map(|p| tile(p, committed.home_users.iter().find(|h| h.uuid == p.uuid)).to_ref()).collect();
+    // The new sign-in names its own tile; the others keep their saved ones.
+    let saved = |p: &ProfileCreds| if p.uuid == added.uuid { &[][..] } else { &committed.home_users[..] };
+    next.home_users = users.iter().map(|p| tile(p, saved(p)).to_ref()).collect();
     next.profiles = users;
 }
 
@@ -560,19 +559,12 @@ fn keep(users: &mut Vec<ProfileCreds>, user: ProfileCreds) {
     }
 }
 
-/// `user`'s picker tile, named as its saved tile `home` names it when it has one: a server-side
-/// edit reaches that copy, and the roster's commit keeps it. The avatar is addressed on the user's
-/// own server as that server is saved now, so the roster draws one that moved from where it is.
-fn tile(user: &ProfileCreds, home: Option<&plx_plex::plex::session::HomeUserRef>) -> super::UserTile {
-    let (title, thumb) = home.map_or((&user.user.title, &user.user.thumb), |h| (&h.title, &h.thumb));
-    super::UserTile {
-        id: 0,
-        title: title.clone(),
-        thumb: backend::image_url(&user.server, plx_jellyfin::jellyfin::paths::user_image_path(thumb)),
-        uuid: user.uuid.clone(),
-        protected: false,
-        admin: false,
-    }
+/// `user`'s picker tile, named as its saved tile in `home` names it when it has one: a server-side
+/// edit reaches that copy, and the roster's commit keeps it (it writes the owner's older profiles).
+fn tile(user: &ProfileCreds, home: &[plx_plex::plex::session::HomeUserRef]) -> super::UserTile {
+    let (title, thumb) = home.iter().find(|h| h.uuid == user.uuid)
+        .map_or((&user.user.title, &user.user.thumb), |h| (&h.title, &h.thumb));
+    super::UserTile { id: 0, title: title.clone(), thumb: thumb.clone(), uuid: user.uuid.clone(), protected: false, admin: false }
 }
 
 /// The server to sign in to: `FINNATIVE_SERVER` (a typed address, for the desktop simulator and
@@ -712,8 +704,8 @@ mod tests {
 
     /// A server record with `user` signed in on it with `token`, as a sign-in saves it.
     fn signed_on(machine_id: &str, user: &str, token: &str) -> (ServerRef, Vec<SourceRef>) {
-        let origin = if machine_id == OTHER { "http://192.168.1.21:8096" } else { "http://192.168.1.20:8096" };
-        let mut source = SourceRef { machine_id: machine_id.into(), origin_url: origin.into(), token: token.into(), ..Default::default() };
+        let mut source = SourceRef { machine_id: machine_id.into(), origin_url: "http://192.168.1.20:8096".into(),
+            token: token.into(), ..Default::default() };
         source.extensions.0.insert(backend::USER_KEY.into(),
             serde_json::json!({ "id": user, "name": format!("name {user}"), "avatar": "tag" }));
         (super::super::server_ref(&source), vec![source])
@@ -722,6 +714,11 @@ mod tests {
     fn session_on(machine_id: &str, user: &str, token: &str) -> Saved {
         let (server, sources) = signed_on(machine_id, user, token);
         Saved { account_token: ACCOUNT_MARKER.into(), server, sources, ..Default::default() }
+    }
+
+    /// `user`'s picture path as a sign-in saves it.
+    fn avatar(user: &str, tag: &str) -> String {
+        plx_jellyfin::jellyfin::paths::user_image(user, tag)
     }
 
     fn uuids(s: &Saved) -> Vec<String> {
@@ -742,9 +739,8 @@ mod tests {
         assert_eq!((a.user.token.as_str(), a.server.machine_id.as_str()), ("tok-a", SERVER), "its own server and token");
         assert!(next.cached_profile("a1").is_some() && next.cached_profile("b2").is_some(), "both seat offline");
         let tiles: Vec<(String, String)> = next.home_users.iter().map(|u| (u.uuid.clone(), u.thumb.clone())).collect();
-        assert_eq!(tiles, [("a1".to_owned(), "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=tag".to_owned()),
-            ("b2".to_owned(), "http://192.168.1.21:8096/Users/b2/Images/Primary?quality=90&tag=tag".to_owned())],
-            "each user's avatar is on its own server, for the boot's first draw too");
+        assert_eq!(tiles, [("a1".to_owned(), avatar("a1", "tag")), ("b2".to_owned(), avatar("b2", "tag"))],
+            "each user keeps an avatar, the one on another server too");
         assert!(next.boot_shows_picker(false), "two users: the boot asks who is watching");
     }
 
@@ -759,6 +755,12 @@ mod tests {
         assert_eq!(uuids(&again), ["a1", "b2"]);
         assert_eq!(again.profiles[0].user.token, "tok-a2");
         assert_eq!(again.user.uuid, "a1");
+        // The sign-in names its own tile, a server-side edit since the last one included.
+        let mut renamed = session_on(SERVER, "a1", "tok-a3");
+        renamed.sources[0].extensions.0.insert(backend::USER_KEY.into(), serde_json::json!({ "id": "a1", "name": "new", "avatar": "tag2" }));
+        renamed.server = super::super::server_ref(&renamed.sources[0]);
+        add_user(&mut renamed, &owner::CredentialPatch::of(&again));
+        assert_eq!((renamed.home_users[0].title.as_str(), renamed.home_users[0].thumb.as_str()), ("new", avatar("a1", "tag2").as_str()));
 
         let mut fresh = session_on(SERVER, "c3", "tok-c");
         add_user(&mut fresh, &owner::CredentialPatch::of(&Saved::default()));
@@ -774,21 +776,17 @@ mod tests {
         let mut two = session_on(OTHER, "b2", "tok-b");
         add_user(&mut two, &owner::CredentialPatch::of(&single));
         let tiles = roster(&two);
-        // Each user is drawn from its own server, the seated one's or another.
-        assert_eq!(tiles.iter().map(|t| (t.uuid.as_str(), t.thumb.as_str(), t.protected)).collect::<Vec<_>>(),
-            [("a1", "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=tag", false),
-             ("b2", "http://192.168.1.21:8096/Users/b2/Images/Primary?quality=90&tag=tag", false)]);
-        // A server that moved is drawn from where it is now, not from the address its tile saved.
-        two.profiles[0].server.extensions.0.insert(backend::BASE_KEY.into(), "http://192.168.1.30:8096".into());
-        assert_eq!(roster(&two)[0].thumb, "http://192.168.1.30:8096/Users/a1/Images/Primary?quality=90&tag=tag");
+        // Each user keeps an avatar, the seated server's or another's (the backend draws it from there).
+        assert_eq!(tiles.iter().map(|t| (t.uuid.as_str(), t.thumb.clone(), t.protected)).collect::<Vec<_>>(),
+            [("a1", avatar("a1", "tag"), false), ("b2", avatar("b2", "tag"), false)]);
         // A server-side edit (the stored session's tile) names the tile: a new avatar, or none.
         let mut stored = two.clone();
-        stored.home_users[0].thumb = "/Users/a1/Images/Primary?quality=90&tag=tag2".into();
+        stored.home_users[0].thumb = avatar("a1", "tag2");
         adopt_stored_names(&mut two, &stored);
-        assert_eq!(roster(&two)[0].thumb, "http://192.168.1.30:8096/Users/a1/Images/Primary?quality=90&tag=tag2");
+        assert_eq!(roster(&two)[0].thumb, avatar("a1", "tag2"));
         // The roster's commit saves its tiles over the owner's older profiles; the next roster keeps the edit.
         two.home_users = roster(&two).iter().map(super::super::UserTile::to_ref).collect();
-        assert_eq!(roster(&two)[0].thumb, "http://192.168.1.30:8096/Users/a1/Images/Primary?quality=90&tag=tag2");
+        assert_eq!(roster(&two)[0].thumb, avatar("a1", "tag2"));
         stored.home_users[0].thumb.clear();
         adopt_stored_names(&mut two, &stored);
         assert_eq!(roster(&two)[0].thumb, "", "an avatar removed on the server");

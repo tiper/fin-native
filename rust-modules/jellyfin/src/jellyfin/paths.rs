@@ -640,9 +640,10 @@ pub fn is_user_image(path: &str) -> bool {
     path.find("/Users/").is_some_and(|at| path[at..].contains("/Images/Primary"))
 }
 
-/// The server path of a user's picture ([`user_image`]), given that path or its full address.
-pub fn user_image_path(thumb: &str) -> &str {
-    thumb.rfind("/Users/").map_or(thumb, |at| &thumb[at..])
+/// The user whose picture `path` is ([`user_image`]).
+pub fn user_image_id(path: &str) -> Option<&str> {
+    let (id, rest) = path.strip_prefix("/Users/")?.split_once('/')?;
+    rest.starts_with("Images/Primary").then_some(id)
 }
 
 /// Whether `path` is an address (`http(s)://host/…`) rather than a path on a server.
@@ -779,11 +780,10 @@ pub fn append_param(path: &mut String, key: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_users_picture_keeps_its_path_under_any_address() {
-        let path = user_image("5f0a", "t1");
-        assert_eq!(user_image_path(&format!("http://10.0.0.2:8096/jf{path}")), path);
-        assert_eq!(user_image_path(&path), path);
-        assert_eq!(user_image_path(""), "");
+    fn a_users_picture_names_its_user() {
+        assert_eq!(user_image_id(&user_image("5f0a", "t1")), Some("5f0a"));
+        assert_eq!(user_image_id("/Items/5f0a/Images/Primary"), None);
+        assert_eq!(user_image_id("/Users/5f0a/Views"), None);
     }
 
     #[test]
