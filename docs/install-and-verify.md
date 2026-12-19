@@ -199,6 +199,10 @@ The television's codec table at `/etc/umediaserver/device_codec_capability_confi
 
 `plex.tv` and `discover.provider.plex.tv` over TLS, and the Plex Media Servers your account can reach — your own and any shared with you — over HTTPS whenever a token is present, except the home-network exception below.
 
+While signed in with Settings → Playback → **Remote control** set to **On** (the default), the app also connects over TLS WebSocket to Plex Cloud PubSub (`wss://pubsub.plex.tv`) and polls your owned Plex Media Servers (`/player/proxy/poll`) so Plex apps can cast to and control the television. Switching **Remote control** to **Off** closes those connections.
+
+**Only when you open or join a Watch Party** (after accepting the on-screen Watch Party notice), the app connects to public [Open Watch Party](https://openwatch.party) relays listed at `https://openwatch.party/relays.json`.
+
 Stable builds refuse token-bearing plaintext HTTP, with one exception that is yours to make: when a server answers only unencrypted on your home network — every secure route to it, Plex's relay included, failed — the app asks **Connect without encryption?**: on the sign-in screen, on the Home or library read-out that reports the failure, or when you switch the server on in Settings → **Unencrypted connections**. It is offered only for a numeric private address plex.tv lists as local and on the same network as the television, never for a remote address or the relay, and never for a server set to require secure connections. The answer is remembered per server for the Plex account that gave it, so another account signing in is asked again. The permission it grants is never stored: it holds only while each fresh check of that server still reaches the same address, and it ends when you sign in or out, switch to a profile that does not use that server at that address, or bring the app back from the background — the app cannot see the television change network, so those are the points where it proves eligibility again. While it is in use the app keeps retrying HTTPS and switches back as soon as a secure route verifies, and Settings → **Unencrypted connections** turns it off at once. Developer-trigger builds may enable plaintext for a local lab and log that exception.
 
 **Only if you switch them on**, the app also reaches Sentry and PostHog in the European Union. They have separate switches, both are off by default, and both are reversible. [`PRIVACY.md`](https://github.com/plyn-tv/plyn/blob/main/PRIVACY.md) describes them in full.
@@ -209,7 +213,9 @@ Nothing is sent anywhere else. A build carries an endpoint only if one was compi
 
 ### What listens
 
-Nothing. A release build compiles out the whole `/tmp` trigger surface, the remote-control FIFO, and the TCP capture listener that exist in a development build. Each audit measures this on the shipped bytes rather than asserting it.
+While signed in with Settings → Playback → **Remote control** set to **On** (the default), the app runs Plex Companion listeners on the local network so Plex apps on your LAN can discover and control playback: a TCP HTTP receiver (preferred port `32500` on stable and Store installs, `32501` on debug, `32502` on nightly, falling back to an OS-assigned ephemeral port) and UDP multicast discovery (`239.0.0.250`, ports `32412` and `32414`). Switching **Remote control** to **Off** closes those sockets.
+
+No developer inbound surface ships in a release build: `RELEASE=1` compiles out the whole `/tmp` trigger surface, the remote-control FIFO, and the `:8910` TCP capture listener that exist in a development build. Each audit measures this on the shipped bytes rather than asserting it.
 
 ## Scope
 

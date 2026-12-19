@@ -3001,6 +3001,11 @@ struct TimelineSnapshot {
     subtitle_stream_id: i64,
     /// [`PlayerControl::reported_session_of`] as the sample saw it.
     reported_session: Option<String>,
+    /// Sampled engine lease and active route identity, checked again after the POST returns so a
+    /// server stop for a session the client already retired in flight is ignored.
+    engine_epoch: u64,
+    route_epoch: u64,
+    active_id: String,
 }
 
 impl TimelineSnapshot {
@@ -13385,9 +13390,10 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
         uri_offer })
 }
 
-/// One start the engine confirmed, for the pre-play pick held for that file: what
-/// `MetadataCmd::SpendPick` is sent with. Built by [`apply_plan`] for a playable, non-preview plan,
-/// released by [`settle_route_start`]'s `Started` edge, drained by [`spend_confirmed_picks`].
+/// One start the engine confirmed, for a playable, non-preview playback: what
+/// `MetadataCmd::MarkPlayed` and `MetadataCmd::SpendPick` are sent with. Built by [`apply_plan`]
+/// for a playable, non-preview plan, released by [`settle_route_start`]'s `Started` edge, drained
+/// by [`spend_confirmed_picks`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PickSpend {
     pub sid: plx_plex::plex::ServerId,
@@ -13395,11 +13401,14 @@ pub struct PickSpend {
     pub part_id: i64,
 }
 
-/// The loop's half of the hand-off: send each confirmed start's `SpendPick` to the metadata owner,
+/// The loop's half of the hand-off: mark the item played since the loaded page was read
+/// (`MetadataCmd::MarkPlayed`) and send each confirmed start's `SpendPick` to the metadata owner,
 /// the session having no handle on it. The ONE place a pick is spent (`metadata::pick_step`
-/// `PickEvent::Started` stays its only writer).
+/// `PickEvent::Started` stays its only writer) and the ONE place a playback marks the Detail
+/// page's pre-play cache as stale.
 pub fn spend_confirmed_picks(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::MetadataStore) {
     for PickSpend { sid, rk, part_id } in ps.take_confirmed_pick_spends() {
+        meta.run(plx_data::stores::metadata::MetadataCmd::MarkPlayed { sid, rk: rk.clone() });
         meta.run(plx_data::stores::metadata::MetadataCmd::SpendPick { sid, rk, part_id });
     }
 }
@@ -13477,10 +13486,11 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     // and the pick must not outlive it to be applied to a later Resume. `source_ready` is the same
     // predicate that says the plan has a source to start.
     //
-    // **The spend is on the engine's confirmation, not on this landing**: the plan only NAMES the pair here
-    // (`pick_spend_on_start`, below, once the landing has its route transaction), and
-    // [`settle_route_start`]'s `Started` edge releases it as one effect the loop drains
-    // ([`spend_confirmed_picks`]). An engine that then fails to start spent nothing.
+    // **The spend and the played marker are on the engine's confirmation, not on this landing**: the
+    // plan only NAMES the pair here (`pick_spend_on_start`, below, once the landing has its route
+    // transaction), and [`settle_route_start`]'s `Started` edge releases it as one effect the loop
+    // drains ([`spend_confirmed_picks`]). A refused plan, a hero preview, or an engine that fails
+    // to start spends nothing and keeps Detail's pre-play tracks intact.
     let preview = ps.request.as_ref().is_some_and(|r| r.preview);
     let pick_to_spend = plan.playing.as_ref().filter(|_| source_ready && !preview)
         .map(|item| PickSpend { sid: item.sid, rk: item.rk.clone(), part_id: plan.part_id });
@@ -16343,7 +16353,40 @@ fn timeline_snapshot(
         audio_stream_id: projection.audio_stream_id,
         subtitle_stream_id: projection.subtitle_stream_id,
         reported_session: control.reported_session_of(projection.sid, &projection.rating_key),
+        engine_epoch: control.engine_epoch,
+        route_epoch: control.active.epoch,
+        active_id: control.active.id.clone(),
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimelineAnswerRouteState {
+    Current,
+    RouteMoved,
+    LeaseRetired,
+}
+
+/// Re-check under [`PLAYER_CONTROL`] (releasing the guard before any IO) whether the session
+/// sampled for an in-flight `/:/timeline` POST is still the active route and Engine lease.
+fn timeline_answer_route_state(report: &TimelineSnapshot) -> TimelineAnswerRouteState {
+    let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+    let lease_active = control.engine_epoch == report.engine_epoch
+        && control.timeline.as_ref().is_some_and(|t| {
+            t.sid == report.sid
+                && t.rating_key == report.rating_key
+                && t.logical_session == report.playback
+        })
+        && !matches!(
+            control.phase,
+            ControlPhase::Idle | ControlPhase::Stopping | ControlPhase::Failed(_)
+        );
+    if !lease_active {
+        return TimelineAnswerRouteState::LeaseRetired;
+    }
+    if control.active.epoch != report.route_epoch || control.active.id != report.active_id {
+        return TimelineAnswerRouteState::RouteMoved;
+    }
+    TimelineAnswerRouteState::Current
 }
 
 /// **Which session id must be told `stopped` before a report goes out under `current`.** Every id
@@ -16392,8 +16435,11 @@ fn take_reported_session(sid: ServerId, rating_key: &str) -> Option<String> {
 /// commit, a seek's retranscode, a fallback replaced the encoder in between), the previous id is
 /// first sent a `stopped` with `continuing=1` at this report's position
 /// ([`retired_report_session`]), then this report goes out and its id is recorded
-/// ([`ReportedTimeline`]). On termination the reporter publishes the stop, retires its row,
-/// and exits. All POSTs and their record updates are ordered inside one `TIMELINE_EFFECT` hold.
+/// ([`ReportedTimeline`]). On termination while the sampled route and lease are still current,
+/// the reporter publishes the stop, retires its row, and exits; a termination returned after the
+/// client has already moved off that route or retired the lease is ignored so a locally stopped
+/// encoder (`2005`) cannot fail the replacement route. All POSTs and their record updates are
+/// ordered inside one `TIMELINE_EFFECT` hold.
 pub(crate) fn report_timeline_detailed(
     lease: &TimelineLease,
     state: plx_plex::plex::TimelineState,
@@ -16439,17 +16485,35 @@ pub(crate) fn report_timeline_detailed(
     let ok = answer.taken;
     note_reported_session(report.sid, &report.rating_key, &report.session);
     if let Some(stop) = answer.stop {
-        // Playback ends as soon as we know. Dashboard cleanup can wait on the network.
-        crate::player::note_server_stop(&report.playback, &report.session, &stop.reason, report.time_ms);
-        plx_base::eventlog::log(&format!(
-            "timeline: the server ended this session rk={} code={}",
-            report.rating_key, stop.code,
-        ));
-        if c.timeline(&report.wire(&report.session, plx_plex::plex::TimelineState::Stopped, true)) {
-            // The effect lane orders this retirement with a reload's reporter and the final stop.
-            drop(take_reported_session(report.sid, &report.rating_key));
+        match timeline_answer_route_state(&report) {
+            TimelineAnswerRouteState::Current => {
+                // Playback ends as soon as we know. Dashboard cleanup can wait on the network.
+                crate::player::note_server_stop(&report.playback, &report.session, &stop.reason, report.time_ms);
+                plx_base::eventlog::log(&format!(
+                    "timeline: the server ended this session rk={} code={}",
+                    report.rating_key, stop.code,
+                ));
+                if c.timeline(&report.wire(&report.session, plx_plex::plex::TimelineState::Stopped, true)) {
+                    // The effect lane orders this retirement with a reload's reporter and the final stop.
+                    drop(take_reported_session(report.sid, &report.rating_key));
+                }
+                return TimelineReportOutcome::Retired;
+            }
+            TimelineAnswerRouteState::RouteMoved => {
+                plx_base::eventlog::log(&format!(
+                    "timeline: ignoring stop for retired session rk={} code={}",
+                    report.rating_key, stop.code,
+                ));
+                return TimelineReportOutcome::Sent;
+            }
+            TimelineAnswerRouteState::LeaseRetired => {
+                plx_base::eventlog::log(&format!(
+                    "timeline: ignoring stop after lease retired rk={} code={}",
+                    report.rating_key, stop.code,
+                ));
+                return TimelineReportOutcome::Retired;
+            }
         }
-        return TimelineReportOutcome::Retired;
     }
     // FAILURES ONLY. The reporter thread logs `timeline <state> t=…s/…s` for every tick whichever
     // way the POST went (`player::threads`), so a report the server never took looks exactly like

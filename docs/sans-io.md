@@ -993,14 +993,16 @@ worker start and the `client_for` read inside that worker are gone too. The hous
     under (`Bridge::profile_scope()`, which is `plex::session::current_gen()`: the Session owner's
     profile-scope counter, allocated only when a profile is seated, detached or signed out, and
     never moved by a same-profile token refresh). `Req` captures both at the press. At the kick, and
-    when a refusal lands, a write whose profile moved, or whose client carries another key than the
-    press named, is dropped and its ledger entry retired: a profile switch re-tokens the registry's
-    clients in place, so the slot still answers, under the next profile's credential, and a write
-    is one household member's statement. The key compare is not optional: a switch swaps the tokens
-    in the frame the session adopts them and the new scope is published by a later commit, so for
-    those frames the profile still reads as the press's. A genuine same-profile token refresh drops
-    a press too (the read-back restores what the server holds); keeping it would take an identity
-    that moves with the token swap.
+    when a refusal lands, a write whose profile moved, whose server left, or whose client carries
+    another `grant` (`Client::grant_epoch`) than the press named is dropped and its ledger entry
+    retired: a profile switch revokes grants before re-tokening the registry's clients in place
+    (`revoke_for_profile_switch`), and `ProfileReady` publishes the moved profile immediately on
+    the `RosterCommit::Switch` commit itself (before `TakeReady`), so both `profile` and `grant`
+    reject any queued write from the prior profile fail-closed (and a foreign retoken or withdrawn
+    plaintext grant still drops on `grant` even if `profile` did not move). A genuine same-profile
+    token refresh (`RosterCommit::Refresh { same_identity: true }`) or live-to-live same-server
+    re-point preserves `grant`, so the write survives, updates its `key` to the step's current
+    `ClientKey`, and goes out under the current `ClientKeys` snapshot.
   - **The fan-out reaches other servers through the snapshot.** The job carries the whole
     `ClientKeys` the step decided under, and the worker (`finish_view_write_job`) builds
     `plx_plex::plex::KeyedClients` from it, with the registry read the runner passes in as a `fn`
@@ -1013,9 +1015,11 @@ worker start and the `client_for` read inside that worker are gone too. The hous
     (or by the time a parked job runs), or whose thread the system refused, and the port posts
     `NotStarted` into the owner's mailbox. Nothing left the device, so the pump changes no ledger
     entry and owes no read-back or hub refresh: it judges the write again like any queued write (a
-    moved profile, a vanished server or a re-tokened client drops it) and puts it back at the head
-    of the queue, and waits out the retry ladder. A worker that panics answers with a failed write, never `NotStarted`: the origin write
-    may already be on the server, and a second scrobble would add a second viewCount.
+    moved profile, a vanished server or a changed grant drops it); a write whose `token` or
+    `instance` refreshed under the same `grant` adopts the new key and retries on the same pump,
+    while a stationary refusal puts it back at the head of the queue and waits out the retry ladder.
+    A worker that panics answers with a failed write, never `NotStarted`: the origin write may
+    already be on the server, and a second scrobble would add a second viewCount.
   - **One outbox, two fill lists.** ViewState sits in `Stores::VIEWSTATE_FILLS` at its `StoreId`
     position, and `Stores::RECONCILE_FILLS` is what `Bridge::reconcile_pump` drains. A reset keeps
     the outbox: a job already sent answers into the adapter it was emitted under, which the owning

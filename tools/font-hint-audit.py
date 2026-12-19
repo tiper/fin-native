@@ -6,8 +6,9 @@ weights for the INTER faces we ship (`FONTS` below).
 Scope, because further faces ship and are deliberately NOT audited here: `pkg/appfont-emoji.ttf` and `pkg/appfont-cjk.ttf`
 (Noto Sans CJK KR, the fallback chain's link 2 — see rust-modules/gfx/src/text.rs) never draws Latin
 in this app, the ladder was tuned on Inter's stems, and SDL_ttf's synthetic bold is never applied
-to it. A CJK re-cut is graded by rust-modules/base/src/fontcov.rs's coverage gate and by a device
-capture, not by this script.
+to it (a bold CJK run gets one pixel of union in the run compositor instead). A CJK re-cut is
+graded by rust-modules/base/src/fontcov.rs's coverage gate and by a device capture, not by this
+script.
 
 Why this exists: TrueType hinting grid-fits strokes to whole pixels, and the rounding is
 size- and font-specific. Under FreeType's default NORMAL hinting, Arial's own bytecode

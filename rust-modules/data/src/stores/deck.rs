@@ -117,10 +117,12 @@ impl Lane {
     }
 
     /// Whether the lane has anything before its earliest held row.
-    fn has_before(&self) -> bool {
+    pub(crate) fn has_before(&self) -> bool {
         if self.scan.is_none() { return self.head.position > 0; }
-        self.rows.first().and_then(|first| self.seen.iter().position(|key| *key == first.m.rk))
-            .is_some_and(|at| at > 0)
+        match self.rows.first() {
+            Some(first) => self.seen.iter().position(|key| *key == first.m.rk).is_some_and(|at| at > 0),
+            None => !self.seen.is_empty(),
+        }
     }
 
     /// Every position the lane holds moves by `by`; `None` if one would leave the listing.
@@ -137,16 +139,22 @@ impl Lane {
     /// Lets go of every row the deck has moved past on the side it came from, so a lane holds only
     /// its shown rows and the lookahead in the direction of travel.
     fn trim(&mut self, forward: bool) {
+        let had = !self.rows.is_empty();
         if forward {
             self.rows.retain(|row| row.position >= self.lo);
             if let Some(first) = self.rows.first() {
                 self.head = Anchor { position: first.position, key: first.m.rk.clone() };
+            } else if had && self.lo > 0 && self.scan.is_none() {
+                self.head = Anchor { position: self.lo, key: String::new() };
             }
         } else {
             self.rows.retain(|row| row.position < self.hi);
             if let Some(last) = self.rows.last() {
                 self.tail = Anchor { position: last.position, key: last.m.rk.clone() };
                 if self.scan.is_none() { self.done = false; }
+            } else if had && !self.tail.key.is_empty() && self.hi <= self.tail.position && self.scan.is_none() {
+                self.tail = Anchor { position: self.hi, key: String::new() };
+                self.done = false;
             }
         }
     }
@@ -215,7 +223,7 @@ pub(crate) fn merge_deck<'a>(lanes: &[&'a Lane]) -> (Vec<(usize, &'a CwItem)>, b
     let mut cards: Vec<(usize, &CwItem)> = lanes.iter().enumerate()
         .flat_map(|(i, lane)| lane.shown().map(move |row| (i, row))).collect();
     cards.sort_by(|a, b| order(a.1, b.1));
-    let before = lanes.iter().any(|lane| lane.lo > 0 || lane.has_before());
+    let before = lanes.iter().any(|lane| (lane.scan.is_none() && lane.lo > 0) || lane.behind() > 0 || lane.has_before());
     let after = lanes.iter().any(|lane| !lane.done || lane.ahead() > 0);
     (cards, before, after)
 }
@@ -476,20 +484,23 @@ pub(crate) fn read_behind(sid: ServerId, lane: &mut Lane, n: usize, hidden: &[i6
             continue;
         }
         let start = lane.head.position.saturating_sub(PAGE);
-        let count = lane.head.position - start + 1;
+        let anchor_in_page = !lane.head.key.is_empty();
+        let count = lane.head.position - start + usize::from(anchor_in_page);
         let mc = list(start, count).filter(|mc| mc.offset == start as i64).ok_or(Fail::Server)?;
-        match paging::find_key(&mc, &lane.head.key) {
-            Some(j) if j + 1 == mc.metadata.len().min(count) => {}
-            Some(j) => lane.shift((start + j) as isize - lane.head.position as isize).ok_or(Fail::Lost)?,
-            None => {
-                // The edge is ahead of where it was read: one page on that side.
-                let far = lane.head.position + 1;
-                let page = list(far, PAGE).filter(|mc| mc.offset == far as i64).ok_or(Fail::Server)?;
-                match paging::find_key(&page, &lane.head.key) {
-                    Some(j) => lane.shift((far + j) as isize - lane.head.position as isize).ok_or(Fail::Lost)?,
-                    None => lane.to_ledger()?,
+        if anchor_in_page {
+            match paging::find_key(&mc, &lane.head.key) {
+                Some(j) if j + 1 == mc.metadata.len().min(count) => {}
+                Some(j) => lane.shift((start + j) as isize - lane.head.position as isize).ok_or(Fail::Lost)?,
+                None => {
+                    // The edge is ahead of where it was read: one page on that side.
+                    let far = lane.head.position + 1;
+                    let page = list(far, PAGE).filter(|mc| mc.offset == far as i64).ok_or(Fail::Server)?;
+                    match paging::find_key(&page, &lane.head.key) {
+                        Some(j) => lane.shift((far + j) as isize - lane.head.position as isize).ok_or(Fail::Lost)?,
+                        None => lane.to_ledger()?,
+                    }
+                    continue;
                 }
-                continue;
             }
         }
         let anchor = lane.head.position;
@@ -513,12 +524,13 @@ pub(crate) fn read_behind(sid: ServerId, lane: &mut Lane, n: usize, hidden: &[i6
 /// A ledger lane reads back the keys just before its earliest held row.
 fn read_back(sid: ServerId, lane: &mut Lane, hidden: &[i64],
     many: &mut impl FnMut(&[String]) -> Option<MediaContainer>) -> Result<(), Fail> {
-    let Some(first) = lane.rows.first() else { return Err(Fail::Lost) };
-    let at = lane.seen.iter().position(|key| *key == first.m.rk).ok_or(Fail::Lost)?;
+    let (at, base) = match lane.rows.first() {
+        Some(first) => (lane.seen.iter().position(|key| *key == first.m.rk).ok_or(Fail::Lost)?, first.position),
+        None => (lane.seen.len(), lane.lo),
+    };
     let from = at.saturating_sub(PAGE);
     let keys = lane.seen[from..at].to_vec();
     let mc = many(&keys).ok_or(Fail::Server)?;
-    let base = first.position;
     let mut back = Vec::new();
     for (i, key) in keys.iter().enumerate() {
         let Some(item) = mc.metadata.iter().find(|item| clean(&item.rating_key) == *key) else { continue };
@@ -527,8 +539,16 @@ fn read_back(sid: ServerId, lane: &mut Lane, hidden: &[i64],
     }
     back.append(&mut lane.rows);
     lane.rows = back;
-    // A key the server no longer has is not asked for again.
-    lane.seen.drain(from..at);
+    // Keys recovered into `back` stay in `seen` so `has_before()` and subsequent `read_back`s
+    // still locate `rows.first()`; keys the server no longer has are not asked for again.
+    let mut keep = from;
+    for idx in from..at {
+        if lane.rows.iter().any(|c| c.m.rk == lane.seen[idx]) {
+            lane.seen.swap(keep, idx);
+            keep += 1;
+        }
+    }
+    lane.seen.drain(keep..at);
     Ok(())
 }
 
@@ -1056,5 +1076,82 @@ mod tests {
     fn a_lane_nobody_has_touched_is_the_default_and_costs_a_recording_nothing() {
         assert!(Lane::default().is_default());
         assert_eq!(serde_json::to_string(&Lane::default()).unwrap().contains("seen"), false);
+    }
+
+    #[test]
+    fn a_lane_emptied_by_forward_trim_recovers_all_items_on_backward_walk() {
+        // Server A has 12 newest items (total 12), Server B has 36 older items.
+        // Moving forward past all 12 of A's items empties A's `rows`; walking back must recover all 12 of A.
+        let a = Server::new(1, &viewed(12, 10, 9000));
+        let b = Server::new(2, &viewed(36, 10, 5000));
+        let refs = [&a, &b];
+        let mut lanes = deck(&refs);
+        let initial = keys(&lanes);
+        assert_eq!(initial.len(), MAX_SHELF_ITEMS);
+        ask(&mut lanes, &refs, true);
+        assert!(lanes[0].rows.is_empty(), "premise: A's rows emptied by forward trim past its 12 items");
+        assert!(lanes[0].has_before(), "A still knows it has items before lo={}", lanes[0].lo);
+        ask(&mut lanes, &refs, false);
+        assert_eq!(keys(&lanes), initial, "backward walk recovers all 12 items of A");
+        let refs_view: Vec<&Lane> = lanes.iter().collect();
+        assert!(!merge_deck(&refs_view).1);
+    }
+
+    #[test]
+    fn a_lane_emptied_by_backward_trim_recovers_all_items_on_forward_walk() {
+        // Server A has 36 newest items, Server B has 12 oldest items.
+        // Forward past A, then back into A empties B's `rows` (hi == 0); walking forward again must recover B.
+        let a = Server::new(1, &viewed(36, 10, 9000));
+        let b = Server::new(2, &viewed(12, 10, 5000));
+        let refs = [&a, &b];
+        let mut lanes = deck(&refs);
+        let walked_first = walk_forward(&mut lanes, &refs);
+        assert_eq!(walked_first.len(), 48);
+        for _ in 0..10 {
+            if ask(&mut lanes, &refs, false) == 0 { break; }
+        }
+        assert!(lanes[1].rows.is_empty(), "premise: B's rows emptied by backward trim");
+        assert!(!lanes[1].done, "B is no longer marked done after its held rows were trimmed");
+        let walked_again = walk_forward(&mut lanes, &refs);
+        assert_eq!(walked_again, sorted(&refs), "forward walk recovers all of B's items");
+    }
+
+    #[test]
+    fn a_ledger_lane_emptied_by_forward_trim_recovers_all_items_across_multiple_pages_on_backward_walk() {
+        let mut a = Server::new(1, &viewed(24, 10, 9000));
+        let b = Server::new(2, &viewed(36, 10, 5000));
+        let mut lanes = deck(&[&a, &b]);
+        // Force A onto its ledger after advancing past all 24 of A's items.
+        ask(&mut lanes, &[&a, &b], true);
+        ask(&mut lanes, &[&a, &b], true);
+        assert!(lanes[0].rows.is_empty(), "premise: A's rows emptied by forward trim past its 24 items");
+        a.items.truncate(24); // ensure no more ahead on A
+        lanes[0].to_ledger().unwrap();
+        assert!(lanes[0].scan.is_some());
+        assert!(lanes[0].has_before(), "ledger lane knows it has 24 seen items behind");
+        let refs = [&a, &b];
+        for _ in 0..10 {
+            if ask(&mut lanes, &refs, false) == 0 { break; }
+        }
+        assert_eq!(keys(&lanes), sorted(&refs)[..MAX_SHELF_ITEMS], "backward walk recovers all 24 items of A across two pages");
+        let refs_view: Vec<&Lane> = lanes.iter().collect();
+        assert!(!merge_deck(&refs_view).1);
+    }
+
+    #[test]
+    fn an_already_empty_lane_is_not_rearmed_by_subsequent_trims() {
+        let mut lane = Lane::default();
+        lane.placed = true;
+        lane.lo = 12;
+        lane.head = Anchor { position: 0, key: String::new() };
+        lane.trim(true);
+        assert!(!lane.has_before(), "already-empty lane with head=0 must not re-arm has_before");
+
+        let mut hidden_done = Lane::default();
+        hidden_done.placed = true;
+        hidden_done.tail = Anchor { position: 11, key: "h11".into() };
+        hidden_done.done = true;
+        hidden_done.trim(false);
+        assert!(hidden_done.done, "already-empty done lane must stay done on backward trim");
     }
 }

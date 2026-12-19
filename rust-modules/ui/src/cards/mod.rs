@@ -14,8 +14,8 @@
 //!   consumes Tick and FocusMoved and reports Activate / Hold / Want; a screen that skips the call
 //!   gets no motion at all, which is visible, not subtle. It never says "handled": a screen still
 //!   observes `FocusMoved` itself for whatever else it keeps.
-//!   Three screens are exceptions to "reports Activate / Hold / Want": Home feeds `Tick` and
-//!   `FocusMoved` only and keeps its own press paths, because a Continue Watching press is
+//!   Three screens are exceptions to "reports Activate / Hold / Want": Home feeds `Tick`,
+//!   `FocusMoved` and key `Input` only and keeps its own press paths, because a Continue Watching press is
 //!   account-affecting; Library and Detail do feed every event but discard the returned
 //!   [`CardEvent`] and keep their own `Activate` / `PressCommit` / `PressHold` handling (Library's
 //!   item menu and review flow, Detail's section-aware activation). The `cards::Stack` pages

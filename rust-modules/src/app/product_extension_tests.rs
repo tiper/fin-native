@@ -770,6 +770,8 @@ fn show_season_hero_drain_fetches_detail_instead_of_playing_wrong_loaded_item() 
         None,
         false,
         false,
+        None,
+        false,
         50,
     );
     assert!(started);
@@ -799,6 +801,8 @@ fn show_season_hero_drain_fetches_detail_instead_of_playing_wrong_loaded_item() 
         None,
         None,
         false,
+        false,
+        None,
         false,
         60,
     );
@@ -854,6 +858,7 @@ fn transient_deeplink_gates_before_registration_and_drains_by_registering_and_fe
             offset_ns: Some(12_000),
             play_queue_id: Some(777),
             from_companion: true,
+            version: Some(plx_plex::plex::MediaId(9)),
         }),
         ..Default::default()
     };
@@ -900,11 +905,15 @@ fn transient_deeplink_gates_before_registration_and_drains_by_registering_and_fe
         play_queue_id,
         is_companion,
         stay_on_miss,
+        version,
+        version_from_link,
     }) = pending_play.take()
     else {
         panic!("expected parked ShowSeasonHero");
     };
     assert!(!sid.is_set(), "blocked transient deeplink must park ServerId::UNSET");
+    assert_eq!((version, version_from_link), (Some(plx_plex::plex::MediaId(9)), true),
+        "a parked link play keeps the version its link named");
     assert!(transient.is_some(), "blocked transient deeplink must preserve TransientPreflight");
 
     let mut ps = plx_media::route::PlaybackSession::default();
@@ -925,6 +934,8 @@ fn transient_deeplink_gates_before_registration_and_drains_by_registering_and_fe
         play_queue_id,
         is_companion,
         stay_on_miss,
+        version,
+        version_from_link,
         50,
     );
     assert!(drained);

@@ -131,6 +131,163 @@ fn line_overlaps_band(row_y: f32, lh: f32, band: Option<(f32, f32)>) -> Option<(
     band.filter(|&(y0, y1)| row_y + lh > y0 && row_y < y1)
 }
 
+// ------------------------------------------------------------------------------------------------
+// Break opportunities. Latin prose wraps at its spaces; Chinese and Japanese prose has none, so a
+// space-delimited word is one unbreakable run and the over-wide safety net ellipsizes it to a
+// single line where Latin gets several (docs/ui-framework-improvements.md, B9). The wrapper
+// therefore places ATOMS, not words: a word is one atom unless it is cut at the break
+// opportunities its own characters declare.
+//
+// The rule is UAX #14's simple CJK case plus the two kinsoku rules a reader notices immediately:
+//
+//   * a break is possible where at least one side of it is a CJK character — between two
+//     ideographs/kana/Hangul syllables, and between a CJK run and a neighbouring Latin or digit
+//     run;
+//   * a line never OPENS with closing punctuation, a small kana or a prolonged-sound mark
+//     (`no_line_start`: those glue to the character before them);
+//   * a line never ENDS with opening punctuation (`no_line_end`: those glue to the character after
+//     them).
+//
+// This is not the full UAX #14 table (no pair table for dashes, no numeric grouping, no
+// dictionary-based Thai/Lao/Khmer breaking): it is the class of break a CJK line actually needs,
+// decided per character pair, with no table to load and no allocation beyond the atom list the
+// wrapper already builds for Latin.
+// ------------------------------------------------------------------------------------------------
+
+/// One indivisible piece of a paragraph: a Latin/Cyrillic word, a run of CJK glued together by the
+/// rules below, or a single ideograph. `space` says a space stands before it — true for the first
+/// atom of every word but the first, false for an atom cut out of the middle of a word (CJK puts
+/// no space at a line break, and inventing one would change the text).
+struct Atom<'a> {
+    text: &'a str,
+    space: bool,
+}
+
+/// The paragraph's atoms, in order, with the space that precedes each.
+fn atoms(text: &str) -> Vec<Atom<'_>> {
+    let mut out: Vec<Atom<'_>> = Vec::new();
+    // Whitespace except U+00A0 separates words, exactly as before: a no-break space is the
+    // typographic instruction "these two words are one atom" and must not become one either.
+    for word in text.split(|c: char| c.is_whitespace() && c != '\u{a0}') {
+        if word.is_empty() {
+            continue;
+        }
+        let space = !out.is_empty();
+        // The overwhelmingly common case: no CJK at all, so the word is its own atom and the
+        // kinsoku checks below never run.
+        if !word.chars().any(is_cjk) {
+            out.push(Atom { text: word, space });
+            continue;
+        }
+        let first = out.len();
+        let mut start = 0;
+        let mut prev: Option<char> = None;
+        for (at, c) in word.char_indices() {
+            if prev.is_some_and(|p| break_between(p, c)) {
+                out.push(Atom {
+                    text: &word[start..at],
+                    space: space && out.len() == first,
+                });
+                start = at;
+            }
+            prev = Some(c);
+        }
+        out.push(Atom {
+            text: &word[start..],
+            space: space && out.len() == first,
+        });
+    }
+    out
+}
+
+/// May a line break between `before` and `after`? True at a CJK/Latin boundary and between two
+/// CJK characters, false where kinsoku forbids it, and false on either side of a no-break space
+/// (U+00A0) — that character is the caller saying "keep these two together", which a CJK
+/// neighbour must not turn into a break opportunity.
+fn break_between(before: char, after: char) -> bool {
+    if before == '\u{a0}' || after == '\u{a0}' {
+        return false;
+    }
+    !no_line_start(after) && !no_line_end(before) && (is_cjk(before) || is_cjk(after))
+}
+
+/// Characters a line may not BEGIN with: closing brackets and closing punctuation (both the
+/// fullwidth CJK forms and their ASCII counterparts in mixed script), the small kana and
+/// prolonged-sound marks that belong to the character before them, the combining marks, variation
+/// selectors and halfwidth voiced marks that modify it, the trailing Hangul Jamo of a decomposed
+/// syllable, and the suffix units. Chinese and Japanese share the set.
+fn no_line_start(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200d}'                                 // ZWJ: an emoji sequence is one cluster
+            | '\u{3001}'..='\u{3002}'              // 、。
+            | '\u{3005}' | '\u{301c}' | '\u{303b}' // 々 〜 〻
+            | '\u{302a}'..='\u{302f}'              // combining pinyin tone marks
+            | '\u{3041}' | '\u{3043}' | '\u{3045}' | '\u{3047}' | '\u{3049}' // small ぁぃぅぇぉ
+            | '\u{3063}' | '\u{3083}' | '\u{3085}' | '\u{3087}' | '\u{308e}' // っゃゅょゎ
+            | '\u{3095}' | '\u{3096}' | '\u{3099}'..='\u{309e}' // ゕゖ combining ゛゜ ゝゞ
+            | '\u{30a1}' | '\u{30a3}' | '\u{30a5}' | '\u{30a7}' | '\u{30a9}' // small ァィゥェォ
+            | '\u{30c3}' | '\u{30e3}' | '\u{30e5}' | '\u{30e7}' | '\u{30ee}' // ッャュョヮ
+            | '\u{30f5}' | '\u{30f6}' | '\u{30fb}' | '\u{30fc}' | '\u{30fd}' | '\u{30fe}' // ヵヶ・ーヽヾ
+            | '\u{00b0}' | '\u{2019}' | '\u{201d}' // ° ’ ”
+            | '\u{2030}' | '\u{2032}' | '\u{2033}' | '\u{2103}' // ‰ ′ ″ ℃
+            | '\u{3009}' | '\u{300b}' | '\u{300d}' | '\u{300f}' | '\u{3011}' // 〉》」』】
+            | '\u{3015}' | '\u{3017}' | '\u{3019}' | '\u{301f}' // 〕〗〙〟
+            | '\u{fe00}'..='\u{fe0f}' // variation selectors
+            | '\u{e0100}'..='\u{e01ef}' // variation selectors supplement
+            | '\u{ff01}' | '\u{ff05}' | '\u{ff09}' | '\u{ff0c}' | '\u{ff0e}' // ！％），．
+            | '\u{ff1a}' | '\u{ff1b}' | '\u{ff1f}' | '\u{ff3d}' | '\u{ff5d}' // ：；？］｝
+            | '\u{ff60}' | '\u{ff63}' | '\u{ff65}' | '\u{ff70}' // ｠｣･ｰ
+            | '\u{ffe0}'
+            | ')' | ']' | '}' | '.' | ',' | '!' | '?' | ':' | ';' | '%' // ASCII closing punctuation
+            | '\u{ff9e}' | '\u{ff9f}' // halfwidth voiced / semi-voiced sound marks
+            | '\u{1160}'..='\u{11ff}' // Hangul Jamo vowels and trailing consonants
+            | '\u{d7b0}'..='\u{d7ff}' // Hangul Jamo Extended-B vowels and trailing consonants
+    )
+}
+
+/// Characters a line may not END with: the opening brackets and prefixes (fullwidth and ASCII)
+/// that belong to whatever follows them.
+fn no_line_end(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ab}' | '\u{2018}' | '\u{201c}' | '\u{2039}' // « ‘ “ ‹
+            | '\u{3008}' | '\u{300a}' | '\u{300c}' | '\u{300e}' | '\u{3010}' // 〈《「『【
+            | '\u{3014}' | '\u{3016}' | '\u{3018}' | '\u{301d}' // 〔〖〘〝
+            | '\u{ff04}' | '\u{ff08}' | '\u{ff3b}' | '\u{ff5b}' | '\u{ff5f}' // ＄（［｛｟
+            | '\u{ffe1}' | '\u{ffe5}' // ￡￥
+            | '(' | '[' | '{' | '$' // ASCII opening brackets and currency prefix
+    )
+}
+
+/// Is `c` a character of a CJK script, or CJK punctuation — a character a line may break around?
+/// Hangul syllables are included because Korean word-processes the same way the rest of UAX #14
+/// does: breaks are allowed between them even though Korean also spaces its words.
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x1100..=0x11ff      // Hangul Jamo
+            | 0x2e80..=0x2eff // CJK Radicals Supplement
+            | 0x3000..=0x303f // CJK Symbols and Punctuation
+            | 0x3040..=0x309f // Hiragana
+            | 0x30a0..=0x30ff // Katakana
+            | 0x3100..=0x312f // Bopomofo
+            | 0x3130..=0x318f // Hangul Compatibility Jamo
+            | 0x3190..=0x319f // Kanbun
+            | 0x31a0..=0x31bf // Bopomofo Extended
+            | 0x31f0..=0x31ff // Katakana Phonetic Extensions
+            | 0x3400..=0x4dbf // CJK Unified Ideographs Extension A
+            | 0x4e00..=0x9fff // CJK Unified Ideographs
+            | 0xa960..=0xa97f // Hangul Jamo Extended-A
+            | 0xac00..=0xd7af // Hangul Syllables
+            | 0xd7b0..=0xd7ff // Hangul Jamo Extended-B
+            | 0xf900..=0xfaff // CJK Compatibility Ideographs
+            | 0xfe30..=0xfe4f // CJK Compatibility Forms
+            | 0xff00..=0xffef // Halfwidth and Fullwidth Forms
+            | 0x20000..=0x2fa1f // CJK Ext. B .. Compatibility Ideographs Supplement
+    )
+}
+
 impl<'a> TextView<'a> {
     pub fn new(text: &'a str, sz: c_int, col: [f32; 4]) -> Self {
         Self {
@@ -411,22 +568,18 @@ impl<'a> TextView<'a> {
         wrap_memo(h.finish(), || self.wrap_uncached(width))
     }
 
-    /// greedy word-wrap to `width` px; the last line is ellipsized if `max_lines` truncates the text.
+    /// greedy atom-wrap to `width` px; the last line is ellipsized if `max_lines` truncates the text.
+    ///
+    /// An atom is a whole word in Latin prose and one break opportunity in CJK prose — see the
+    /// "Break opportunities" section above. Nothing else about the wrap changed: the greedy
+    /// placement, the lead run on line 0, the ellipsis and the over-wide safety net are as they
+    /// were, and a paragraph with no CJK in it produces exactly the atoms `split_whitespace` did.
     fn wrap_uncached(&self, width: f32) -> Wrapped {
-        // Split on whitespace EXCEPT U+00A0. A no-break space is the typographic instruction
-        // "these two words are one atom", and `split_whitespace` honours the Unicode White_Space
-        // property, which includes it — so the standard glue character silently did nothing.
-        // `detail`'s people column is the case: the atoms of "Starring A B, C D" are the PEOPLE,
-        // and a break inside one puts a surname alone on the next line.
-        let words: Vec<&str> = self
-            .text
-            .split(|c: char| c.is_whitespace() && c != '\u{a0}')
-            .filter(|w| !w.is_empty())
-            .collect();
+        let atoms = atoms(self.text);
         let mut lines: Vec<String> = Vec::new();
         let mut cur = String::new();
         let mut i = 0;
-        let mut word_offset = 0;
+        let mut atom_offset = 0;
         // line 0 shares its row with the bold lead run, so it wraps into the column MINUS that run;
         // every later line gets the whole column back
         let lead_w = self.lead_w();
@@ -437,47 +590,48 @@ impl<'a> TextView<'a> {
                 width
             }
         };
-        while i < words.len() {
-            let word = &words[i][word_offset..];
-            if self.break_long_words && cur.is_empty() && self.measure(word) > avail(lines.len()) {
+        while i < atoms.len() {
+            let atom = &atoms[i];
+            let piece = &atom.text[atom_offset..];
+            if self.break_long_words && cur.is_empty() && self.measure(piece) > avail(lines.len()) {
                 // Keep progress even in a degenerate column narrower than one glyph. The final
                 // safety elision below remains responsible for that impossible-to-fit case.
-                let mut end = word.chars().next().map(char::len_utf8).unwrap_or(0);
-                for (at, c) in word.char_indices() {
+                let mut end = piece.chars().next().map(char::len_utf8).unwrap_or(0);
+                for (at, c) in piece.char_indices() {
                     let next = at + c.len_utf8();
-                    if self.measure(&word[..next]) > avail(lines.len()) { break; }
+                    if self.measure(&piece[..next]) > avail(lines.len()) { break; }
                     end = next;
                 }
-                lines.push(word[..end].to_string());
-                word_offset += end;
-                if word_offset == words[i].len() {
+                lines.push(piece[..end].to_string());
+                atom_offset += end;
+                if atom_offset == atom.text.len() {
                     i += 1;
-                    word_offset = 0;
+                    atom_offset = 0;
                 }
                 if self.max_lines > 0 && lines.len() == self.max_lines { break; }
                 continue;
             }
-            let trial = if cur.is_empty() {
-                word.to_string()
-            } else {
-                format!("{cur} {word}")
+            let trial = match (cur.is_empty(), atom.space && atom_offset == 0) {
+                (true, _) => piece.to_string(),
+                (false, true) => format!("{cur} {piece}"),
+                (false, false) => format!("{cur}{piece}"),
             };
             if !cur.is_empty() && self.measure(&trial) > avail(lines.len()) {
                 lines.push(std::mem::take(&mut cur));
                 if self.max_lines > 0 && lines.len() == self.max_lines {
-                    break; // out of line budget; `i` still points at unplaced words → truncated
+                    break; // out of line budget; `i` still points at unplaced atoms → truncated
                 }
-                continue; // reconsider the word in a fresh, full-width line
+                continue; // reconsider the atom in a fresh, full-width line
             }
             cur = trial;
             i += 1;
-            word_offset = 0;
+            atom_offset = 0;
         }
         if !cur.is_empty() && (self.max_lines == 0 || lines.len() < self.max_lines) {
             lines.push(cur);
-            i = words.len();
+            i = atoms.len();
         }
-        let truncated = i < words.len(); // unplaced words remain → the block was cut off
+        let truncated = i < atoms.len(); // unplaced atoms remain → the block was cut off
         if truncated {
             // more text than fits — ellipsize the last placed line to width
             let li = lines.len().saturating_sub(1);
@@ -1297,5 +1451,132 @@ mod tests {
         let w = tight.wrap(35.0);
         assert_eq!(w.lines.len(), 1, "40 - 3 gaps * 2 = 34 fits 35");
         assert!((w.widths[0] - 34.0).abs() < 1e-4);
+    }
+
+    // --- Break opportunities: CJK prose has no spaces to wrap at (issue #1725) ------------------
+
+    fn wrapped(text: &str, width: f32) -> Vec<String> {
+        let _guard = ForbidLive::enter();
+        lines_of(&TextView::new(text, theme::size::BODY, theme::TEXT_PRIMARY).with_measure(&TenPx), width)
+    }
+
+    /// **A space-less CJK paragraph wraps instead of becoming one ellipsized line.** The golden
+    /// case: a Chinese synopsis had no break opportunity at all before this, so the over-wide
+    /// safety net cut it to a single line where an English synopsis got several.
+    #[test]
+    fn a_space_less_cjk_paragraph_wraps_between_its_characters() {
+        let text = "这是一个没有空格的句子";
+        let lines = wrapped(text, 80.0);
+        assert!(lines.len() > 1, "one 110 px line does not fit 80: {lines:?}");
+        assert!(lines.iter().all(|l| l.chars().count() <= 8), "each line fits the column: {lines:?}");
+        assert_eq!(lines.concat(), text, "no character is lost or reordered");
+    }
+
+    /// The one case that used to be silently wrong: a Latin word stays whole, and the spaces
+    /// between words are still spaces (a CJK break must not join words together).
+    #[test]
+    fn latin_words_are_still_one_atom_and_keep_their_spaces() {
+        assert_eq!(wrapped("one two three", 70.0), ["one two", "three"]);
+        // a word is never cut between two Latin letters: it fits its column only as a whole
+        assert_eq!(wrapped("abcdefgh ij", 80.0), ["abcdefgh", "ij"]);
+        // …but a CJK run beside it may break, and the space before the Latin word survives
+        assert_eq!(wrapped("中文 English", 80.0), ["中文", "English"]);
+    }
+
+    /// Kinsoku: a line never opens with closing punctuation, a small kana or a prolonged-sound
+    /// mark, and never ends with an opening bracket — those glue to the character beside them.
+    #[test]
+    fn a_line_never_opens_with_closing_punctuation_nor_ends_with_an_opening_bracket() {
+        let text = "彼は「これは長い引用文です。」と言った。";
+        let lines = wrapped(text, 40.0);
+        assert!(lines.len() > 2, "the sentence wraps: {lines:?}");
+        assert_eq!(lines.concat(), text);
+        for line in &lines {
+            assert!(
+                !line.starts_with(['。', '、', '」', '）', '！', '？']),
+                "a line opened with closing punctuation: {line:?} in {lines:?}"
+            );
+            assert!(
+                !line.ends_with(['「', '（', '『', '【']),
+                "a line ended with an opening bracket: {line:?} in {lines:?}"
+            );
+        }
+    }
+
+    /// Korean is written with spaces, which still separate words; a syllable run that does not fit
+    /// nevertheless breaks, as UAX #14 allows, rather than being ellipsized to one line.
+    #[test]
+    fn a_long_hangul_word_breaks_between_syllables() {
+        let lines = wrapped("안녕하세요반갑습니다", 60.0);
+        assert!(lines.len() > 1, "{lines:?}");
+        assert_eq!(lines.concat(), "안녕하세요반갑습니다");
+        assert_eq!(wrapped("안녕하세요 반갑습니다", 60.0), ["안녕하세요", "반갑습니다"]);
+    }
+
+    /// A combining mark, a variation selector or a joiner belongs to the character before it: it is
+    /// break-adjacent to that character but may never open a line.
+    #[test]
+    fn a_combining_mark_never_starts_a_line() {
+        assert!(!break_between('漢', '\u{3099}'), "combining voiced sound mark");
+        assert!(!break_between('葛', '\u{fe0f}'), "variation selector");
+        assert!(!break_between('葛', '\u{e0100}'), "variation selector supplement");
+        assert!(!break_between('あ', '\u{200d}'), "zero-width joiner");
+        assert!(break_between('漢', '字'), "two ideographs do break between");
+    }
+
+    /// Halfwidth voiced marks and the trailing Jamo of a decomposed Hangul syllable are part of
+    /// the character cluster before them; a line break may not open between the two.
+    #[test]
+    fn halfwidth_sound_marks_and_hangul_jamo_stay_with_their_base() {
+        assert!(!break_between('ｶ', '\u{ff9e}'), "halfwidth voiced sound mark");
+        assert!(!break_between('ｶ', '\u{ff9f}'), "halfwidth semi-voiced sound mark");
+        assert!(!break_between('\u{1100}', '\u{1161}'), "Hangul Jamo leading + vowel");
+        assert!(!break_between('\u{1161}', '\u{11a8}'), "Hangul Jamo vowel + trailing");
+        assert!(!break_between('\u{d7b0}', '\u{d7cb}'), "Hangul Jamo Extended-B vowel + trailing");
+        // Two complete kana still break between each other.
+        assert!(break_between('ｶ', 'ﾀ'), "two halfwidth kana break between");
+    }
+
+    /// U+00A0 is the caller's explicit "keep these together": a CJK neighbour must not turn
+    /// either side of it into a break opportunity, so no atom boundary may land on it.
+    #[test]
+    fn a_no_break_space_is_never_a_break_opportunity() {
+        assert!(!break_between('김', '\u{a0}'), "before the no-break space");
+        assert!(!break_between('\u{a0}', '민'), "after the no-break space");
+        let atoms = atoms("김\u{a0}민수");
+        assert_eq!(
+            atoms.iter().map(|a| a.text).collect::<String>(),
+            "김\u{a0}민수"
+        );
+        assert!(
+            atoms.iter().all(|a| !a.text.starts_with('\u{a0}') && !a.text.ends_with('\u{a0}')),
+            "a no-break space landed on an atom boundary: {:?}",
+            atoms.iter().map(|a| a.text).collect::<Vec<_>>()
+        );
+    }
+
+    /// The bracket and punctuation rules cover ASCII forms too: mixed CJK/ASCII text must not
+    /// open a line with `)`/`]`/`}` or close one with `(`/`[`/`{`.
+    #[test]
+    fn ascii_brackets_obey_the_line_edge_rules() {
+        for close in [')', ']', '}', '.', ',', '!', '?', ':', ';'] {
+            assert!(!break_between('文', close), "a line may not open with {close:?}");
+        }
+        for open in ['(', '[', '{'] {
+            assert!(!break_between(open, '文'), "a line may not end with {open:?}");
+        }
+        let text = "测试(中文)结束";
+        let lines = wrapped(text, 50.0);
+        assert_eq!(lines.concat(), text);
+        for line in &lines {
+            assert!(
+                !line.starts_with([')', ']', '}', '.', ',', '!', '?', ':', ';']),
+                "a line opened with ASCII closing punctuation: {line:?} in {lines:?}"
+            );
+            assert!(
+                !line.ends_with(['(', '[', '{']),
+                "a line ended with an ASCII opening bracket: {line:?} in {lines:?}"
+            );
+        }
     }
 }

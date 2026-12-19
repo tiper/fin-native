@@ -1022,7 +1022,8 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
     /// run refuses every write before it reaches the store, `viewstate_controlled_tests`). A launch
     /// that did not happen is refused, and the refusal is the write's answer: nothing left the
     /// device, so the pump that takes it judges the write again from its own inputs (a moved profile,
-    /// a vanished server or a re-tokened client drops it) and puts it back at the head of the queue.
+    /// a vanished server or a changed grant drops it) and puts a surviving one back at the head of
+    /// the queue.
     fn start_view_write(&mut self, job: Job<ViewWriteReq>, port: ViewWritePort) {
         let addr = job.addr;
         let refusal = port.clone();
@@ -2656,14 +2657,17 @@ mod tests {
         assert!(stores.take_jobs_of(plx_data::stores::StoreId::ViewState).is_empty(), "and no write is sent again");
     }
 
-    /// The registry moved on between the step and the launch (a retoken here): the runner does not
-    /// start a write through a credential the step never decided on, and nothing leaves the device.
-    /// The refusal is the write's answer, and the next pump drops the write rather than sending it
-    /// under the credential the registry holds now (it cannot tell a switch from a refresh).
+    /// The registry moved on between the step and the launch: the runner never starts a write
+    /// through a stale credential, and nothing leaves the device on that job. On a same-grant
+    /// token rotation (`set_token` in place), the next pump re-admits the write with the refreshed
+    /// key and sends it; on a revocation (`revoke_for_profile_switch`), the next pump drops and
+    /// retires it.
     #[test]
     fn a_view_write_whose_origin_key_moved_is_not_started() {
         let _serial = plx_base::testlock::serial();
         let _rig = CollectionRig;
+
+        // Same-grant rotation: refused on the stale job, then re-keyed and sent on the next pump.
         let sink = Sink::new();
         let (sid, mut stores, job) = view_write_request(&sink);
         plx_plex::plex::client_for(sid).expect("registered").set_token("rotated");
@@ -2674,7 +2678,27 @@ mod tests {
         assert_eq!(sink.settled_hits(), 0, "nothing was sent through the credential the step never asked with");
         assert!(!view_idle(&stores), "the refusal is the next pump's to take");
         view_pump(&mut stores, VIEW_PROFILE);
-        assert_dropped_not_sent_again(&mut stores);
+        let mut rekeyed = stores.take_jobs_of(plx_data::stores::StoreId::ViewState);
+        assert_eq!(rekeyed.len(), 1, "same-grant refresh re-admits and re-emits the write");
+        StoreRunner::live().start(rekeyed.remove(0));
+        plx_base::task::drain_workers_for_test();
+        assert_eq!(sink.wait_for_a_hit(), 1, "the re-keyed write left the device once");
+        view_pump(&mut stores, VIEW_PROFILE);
+        assert!(view_idle(&stores));
+
+        // Grant revocation (profile switch): refused on the stale job, then dropped and retired.
+        let sink_revoked = Sink::new();
+        let (_, mut stores_revoked, job_revoked) = view_write_request(&sink_revoked);
+        plx_plex::plex::revoke_for_profile_switch();
+        let _ = plx_plex::plex::register_for_test("runner", "127.0.0.1", sink_revoked.port, "next-profile", "cid");
+
+        StoreRunner::live().start(job_revoked);
+        plx_base::task::drain_workers_for_test();
+
+        assert_eq!(sink_revoked.settled_hits(), 0, "nothing was sent under the next profile's credential");
+        assert!(!view_idle(&stores_revoked));
+        view_pump(&mut stores_revoked, VIEW_PROFILE);
+        assert_dropped_not_sent_again(&mut stores_revoked);
     }
 
     /// `Held` parks the write without running it, and a newer DETAIL request retires only the
@@ -2722,11 +2746,13 @@ mod tests {
     }
 
     /// A parked write runs later, and the registry may have moved on by then: the held runner
-    /// refuses it as the launch would have, so nothing is sent and the next pump drops the write.
+    /// refuses the stale job, and the next pump either re-keys (same grant) or drops (revoked).
     #[test]
     fn a_parked_view_write_whose_origin_key_moved_before_it_runs_is_refused() {
         let _serial = plx_base::testlock::serial();
         let _rig = CollectionRig;
+
+        // Same-grant rotation: held refusal leads to immediate re-key and execution on next run.
         let sink = Sink::new();
         let (sid, mut stores, job) = view_write_request(&sink);
         let mut runner = StoreRunner::held();
@@ -2735,10 +2761,263 @@ mod tests {
         plx_plex::plex::client_for(sid).expect("registered").set_token("rotated");
         assert_eq!(runner.run_held(), 1);
 
-        assert_eq!(sink.settled_hits(), 0, "the parked write was not sent through the moved credential");
+        assert_eq!(sink.settled_hits(), 0, "the parked write was not sent through the stale key");
         view_pump(&mut stores, VIEW_PROFILE);
-        assert_dropped_not_sent_again(&mut stores);
+        let mut rekeyed = stores.take_jobs_of(plx_data::stores::StoreId::ViewState);
+        assert_eq!(rekeyed.len(), 1, "same-grant refresh re-admits the parked write");
+        runner.start(rekeyed.remove(0));
+        assert_eq!(runner.run_held(), 1);
+        assert_eq!(sink.wait_for_a_hit(), 1, "the re-keyed write ran once");
+        view_pump(&mut stores, VIEW_PROFILE);
+        assert!(view_idle(&stores));
+
+        // Grant revocation while parked: held refusal drops and retires the write.
+        let sink_revoked = Sink::new();
+        let (_, mut stores_revoked, job_revoked) = view_write_request(&sink_revoked);
+        runner.start(job_revoked);
+        plx_plex::plex::revoke_for_profile_switch();
+        let _ = plx_plex::plex::register_for_test("runner", "127.0.0.1", sink_revoked.port, "next-profile", "cid");
+        assert_eq!(runner.run_held(), 1);
+
+        assert_eq!(sink_revoked.settled_hits(), 0, "the parked write was not sent through the moved grant");
+        view_pump(&mut stores_revoked, VIEW_PROFILE);
+        assert_dropped_not_sent_again(&mut stores_revoked);
     }
+
+    struct RecordingHttpServer {
+        port: i32,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl RecordingHttpServer {
+        fn new() -> Self {
+            use std::io::{Read, Write};
+            use std::sync::atomic::Ordering;
+            use std::sync::{Arc, Mutex};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+            listener.set_nonblocking(true).expect("nonblocking");
+            let port = listener.local_addr().expect("bound").port() as i32;
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (log, halt) = (Arc::clone(&requests), Arc::clone(&stop));
+            let thread = std::thread::spawn(move || {
+                while !halt.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                            let mut buf = Vec::new();
+                            let mut chunk = [0u8; 1024];
+                            while let Ok(n) = stream.read(&mut chunk) {
+                                if n == 0 { break; }
+                                buf.extend_from_slice(&chunk[..n]);
+                                if buf.windows(4).any(|w| w == b"\r\n\r\n") { break; }
+                            }
+                            log.lock().unwrap().push(String::from_utf8_lossy(&buf).into_owned());
+                            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            let _ = stream.flush();
+                        }
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                    }
+                }
+            });
+            Self { port, requests, stop, thread: Some(thread) }
+        }
+
+        fn take_requests(&self) -> Vec<String> {
+            std::mem::take(&mut *self.requests.lock().unwrap())
+        }
+    }
+
+    impl Drop for RecordingHttpServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() { let _ = thread.join(); }
+        }
+    }
+
+    fn source_at(machine_id: &str, port: i32, token: &str) -> plx_plex::plex::session::SourceRef {
+        plx_plex::plex::session::SourceRef {
+            machine_id: machine_id.into(),
+            name: "Runner server".into(),
+            owned: true,
+            token: token.into(),
+            address: "127.0.0.1".into(),
+            port: i64::from(port),
+            origin_url: format!("http://127.0.0.1:{port}"),
+            tier: Some(plx_plex::plex::probe::Location::Local),
+            ..Default::default()
+        }
+    }
+
+    fn install_session_roster(
+        sources: Vec<plx_plex::plex::session::SourceRef>,
+        commit: plx_session::auth::owner::RosterCommit,
+    ) {
+        let plan = plx_session::auth::owner::RegistryPlan::Install {
+            sources,
+            primary: Some(0),
+            commit,
+        };
+        assert!(plx_session::auth::execute_session_registry(&plan, "cid"));
+    }
+
+    /// Issue #1025: a ViewState press queued behind an in-flight write survives both a same-profile
+    /// token refresh (`RosterCommit::Refresh { same_identity: true }`) and a live-to-live
+    /// same-server re-point, then goes out under the refreshed credential/client and lands `ok`.
+    #[test]
+    fn queued_view_write_survives_same_identity_refresh_and_repoint_and_sends_new_token() {
+        use plx_data::stores::viewstate::ViewStateCmd;
+        use plx_data::viewstate::{Scope, Write};
+        use plx_session::auth::owner::RosterCommit;
+
+        let _serial = plx_base::testlock::serial();
+        let _rig = CollectionRig;
+        plx_plex::plex::grant::reset_for_test();
+        let s1 = RecordingHttpServer::new();
+        let s2 = RecordingHttpServer::new();
+
+        install_session_roster(vec![source_at("runner-m", s1.port, "tok-1")], RosterCommit::Merge);
+        let sid = plx_plex::plex::id_of_machine("runner-m").expect("registered");
+        let mut stores = plx_data::stores::Stores::default();
+        let directory = DirectorySnapshot::default();
+
+        // Press 1 leaves; Press 2 queues behind it with `tok-1`'s key.
+        assert!(stores.viewstate_run(
+            ViewStateCmd::Request { sid, rk: "1".into(), write: Write::Watched, scope: Scope::Leaf, guid: String::new() },
+            directory.view(), &registry_keys(), VIEW_PROFILE).changed);
+        let mut jobs = stores.take_jobs_of(plx_data::stores::StoreId::ViewState);
+        assert_eq!(jobs.len(), 1);
+        assert!(stores.viewstate_run(
+            ViewStateCmd::Request { sid, rk: "2".into(), write: Write::Watched, scope: Scope::Leaf, guid: String::new() },
+            directory.view(), &registry_keys(), VIEW_PROFILE).changed);
+        assert!(stores.take_jobs_of(plx_data::stores::StoreId::ViewState).is_empty(), "press 2 is queued");
+
+        // Same-profile token refresh in place after press 1 ran with `tok-1` while press 2 is queued.
+        StoreRunner::live().start(jobs.remove(0));
+        plx_base::task::drain_workers_for_test();
+        install_session_roster(vec![source_at("runner-m", s1.port, "tok-2")], RosterCommit::Refresh { same_identity: true });
+
+        view_pump(&mut stores, VIEW_PROFILE);
+        let mut next = stores.take_jobs_of(plx_data::stores::StoreId::ViewState);
+        assert_eq!(next.len(), 1, "queued press 2 must survive same-identity refresh and kick");
+        StoreRunner::live().start(next.remove(0));
+        plx_base::task::drain_workers_for_test();
+        view_pump(&mut stores, VIEW_PROFILE);
+        assert!(view_idle(&stores));
+
+        let reqs1 = s1.take_requests();
+        assert_eq!(reqs1.len(), 2, "both writes reached the server");
+        assert!(reqs1[0].contains("key=1") && reqs1[0].contains("X-Plex-Token=tok-1"), "{}", reqs1[0]);
+        assert!(reqs1[1].contains("key=2") && reqs1[1].contains("X-Plex-Token=tok-2"), "{}", reqs1[1]);
+        assert_eq!(stores.view_ledger.since(0).len(), 2, "both presses remain in the ledger as landed");
+
+        // Now queue press 4 behind press 3, and perform a live-to-live same-server re-point (`s1` -> `s2`).
+        assert!(stores.viewstate_run(
+            ViewStateCmd::Request { sid, rk: "3".into(), write: Write::Watched, scope: Scope::Leaf, guid: String::new() },
+            directory.view(), &registry_keys(), VIEW_PROFILE).changed);
+        let mut jobs3 = stores.take_jobs_of(plx_data::stores::StoreId::ViewState);
+        assert!(stores.viewstate_run(
+            ViewStateCmd::Request { sid, rk: "4".into(), write: Write::Watched, scope: Scope::Leaf, guid: String::new() },
+            directory.view(), &registry_keys(), VIEW_PROFILE).changed);
+        StoreRunner::live().start(jobs3.remove(0));
+        plx_base::task::drain_workers_for_test();
+        install_session_roster(vec![source_at("runner-m", s2.port, "tok-3")], RosterCommit::Refresh { same_identity: true });
+
+        view_pump(&mut stores, VIEW_PROFILE);
+        let mut jobs4 = stores.take_jobs_of(plx_data::stores::StoreId::ViewState);
+        assert_eq!(jobs4.len(), 1, "queued press 4 must survive live-to-live re-point and kick on the new client");
+        StoreRunner::live().start(jobs4.remove(0));
+        plx_base::task::drain_workers_for_test();
+        view_pump(&mut stores, VIEW_PROFILE);
+        assert!(view_idle(&stores));
+
+        let reqs_after_repoint_s1 = s1.take_requests();
+        let reqs_s2 = s2.take_requests();
+        assert_eq!(reqs_after_repoint_s1.len(), 1);
+        assert!(reqs_after_repoint_s1[0].contains("key=3"));
+        assert_eq!(reqs_s2.len(), 1);
+        assert!(reqs_s2[0].contains("key=4") && reqs_s2[0].contains("X-Plex-Token=tok-3"), "{}", reqs_s2[0]);
+        assert_eq!(stores.view_ledger.since(0).len(), 4);
+        plx_plex::plex::grant::reset_for_test();
+    }
+
+    /// Profile switches (`RosterCommit::Switch`), foreign retokens (`same_identity: false`),
+    /// plaintext grant withdrawals (`grant::revoke`), and sign-outs (`revoke_all`) all move
+    /// `grant_epoch` or remove the slot, so a queued write is still dropped and retired even when
+    /// `profile` has not moved yet.
+    #[test]
+    fn queued_view_write_is_dropped_on_switch_foreign_retoken_grant_revoke_and_signout() {
+        use plx_data::stores::viewstate::ViewStateCmd;
+        use plx_data::viewstate::{Scope, Write};
+        use plx_session::auth::owner::RosterCommit;
+
+        let _serial = plx_base::testlock::serial();
+        let _rig = CollectionRig;
+        for kind in ["switch", "foreign", "grant", "signout"] {
+            plx_plex::plex::reset_servers_for_test();
+            plx_plex::plex::grant::reset_for_test();
+            let server = RecordingHttpServer::new();
+            install_session_roster(vec![source_at("runner-m", server.port, "tok-a")], RosterCommit::Merge);
+            let sid = plx_plex::plex::id_of_machine("runner-m").expect("registered");
+            let queued_sid = if kind == "grant" {
+                let lan_origin = plx_plex::plex::Origin::http("192.168.0.10", 32400);
+                plx_plex::plex::grant::mint(
+                    plx_plex::plex::grant::scope(), "lan-m", &lan_origin,
+                    &plx_plex::plex::grant::eligible_evidence_for_test(),
+                ).unwrap();
+                plx_plex::plex::register_pinned_with_client_id_and_policy(
+                    "lan-m", &lan_origin, "tok-lan", None, "cid",
+                    plx_plex::plex::ConnectionFacts::default(),
+                    plx_plex::plex::CredentialPolicy::HttpsOnly,
+                )
+            } else {
+                sid
+            };
+            let mut stores = plx_data::stores::Stores::default();
+            let directory = DirectorySnapshot::default();
+
+            assert!(stores.viewstate_run(
+                ViewStateCmd::Request {
+                    sid, rk: "1".into(), write: Write::Watched, scope: Scope::Leaf,
+                    guid: "plex://movie/1".into(),
+                },
+                directory.view(), &registry_keys(), VIEW_PROFILE).changed);
+            let mut jobs = stores.take_jobs_of(plx_data::stores::StoreId::ViewState);
+            assert!(stores.viewstate_run(
+                ViewStateCmd::Request { sid: queued_sid, rk: "2".into(), write: Write::Watched, scope: Scope::Leaf, guid: String::new() },
+                directory.view(), &registry_keys(), VIEW_PROFILE).changed);
+
+            if kind == "grant" {
+                assert!(plx_plex::plex::grant::revoke("lan-m"));
+            }
+            StoreRunner::live().start(jobs.remove(0));
+            plx_base::task::drain_workers_for_test();
+
+            match kind {
+                "switch" => install_session_roster(vec![source_at("runner-m", server.port, "tok-b")], RosterCommit::Switch),
+                "foreign" => install_session_roster(vec![source_at("runner-m", server.port, "tok-foreign")], RosterCommit::Refresh { same_identity: false }),
+                "grant" => {}
+                "signout" => {
+                    assert!(plx_session::auth::execute_session_registry(&plx_session::auth::owner::RegistryPlan::Revoke, "cid"));
+                }
+                _ => unreachable!(),
+            }
+
+            view_pump(&mut stores, VIEW_PROFILE);
+            assert!(stores.take_jobs_of(plx_data::stores::StoreId::ViewState).is_empty(), "{kind}: queued press 2 must be dropped");
+            assert!(view_idle(&stores), "{kind}: viewstate must be idle");
+            let reqs = server.take_requests();
+            let scrobbles: Vec<_> = reqs.iter().filter(|r| r.contains("/:/scrobble")).collect();
+            assert_eq!(scrobbles.len(), 1, "{kind}: only press 1 scrobbled: {reqs:?}");
+            assert!(scrobbles[0].contains("key=1"));
+            assert!(reqs.iter().all(|r| !r.contains("key=2")), "{kind}: press 2 must never leave: {reqs:?}");
+            assert_eq!(stores.view_ledger.since(0).len(), 1, "{kind}: press 2 retired from ledger");
+        }
+        plx_plex::plex::grant::reset_for_test();
+    }
+
 
     // ---- the Bridge's drain, which feeds the runner ----
 
