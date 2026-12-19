@@ -402,8 +402,13 @@ pub(super) fn roster(session: &plx_plex::plex::session::Session) -> Vec<super::U
     }
     let place = |p: &ProfileCreds| session.home_users.iter().position(|u| u.uuid == p.uuid).unwrap_or(usize::MAX);
     users.sort_by_key(place);
-    let mut tiles: Vec<_> = users.iter().filter(|p| !p.uuid.is_empty()).map(tile).collect();
+    let users: Vec<_> = users.iter().filter(|p| !p.uuid.is_empty()).collect();
+    let mut tiles: Vec<_> = users.iter().map(|p| tile(p)).collect();
     named_by(&mut tiles, &session.home_users);
+    // Whatever form the saved roster holds an avatar in, it is drawn from the user's server as saved now.
+    for (tile, user) in tiles.iter_mut().zip(users) {
+        tile.thumb = backend::SavedUser::url_on(&user.server, &tile.thumb);
+    }
     tiles
 }
 
@@ -450,8 +455,10 @@ pub(super) fn add_user(next: &mut plx_plex::plex::session::Session, committed: &
     }
     keep(&mut users, added.clone());
     next.user = added.user;
+    // The saved roster speaks for the users it holds; the user who just signed in is the newer word.
+    let saved: Vec<_> = committed.home_users.iter().filter(|h| h.uuid != added.uuid).cloned().collect();
     let mut tiles: Vec<_> = users.iter().map(tile).collect();
-    named_by(&mut tiles, &committed.home_users);
+    named_by(&mut tiles, &saved);
     next.home_users = tiles.iter().map(super::UserTile::to_ref).collect();
     next.profiles = users;
 }
@@ -761,6 +768,18 @@ mod tests {
         assert!(next.boot_shows_picker(false), "two users: the boot asks who is watching");
     }
 
+    /// The user who just signed in is the newer word: a stale saved name for it does not override.
+    #[test]
+    fn an_added_user_is_named_by_its_sign_in_not_the_stale_saved_roster() {
+        let mut committed = owner::CredentialPatch::of(&session_on(SERVER, "a1", "tok-a"));
+        committed.home_users.push(plx_plex::plex::session::HomeUserRef { uuid: "b2".into(), title: "stale".into(), thumb: "/stale".into(), ..Default::default() });
+        let mut next = session_on(OTHER, "b2", "tok-b");
+        add_user(&mut next, &committed);
+        let b = next.home_users.iter().find(|u| u.uuid == "b2").unwrap();
+        assert_eq!(b.title, "name b2");
+        assert!(b.thumb.starts_with("http://192.168.1.21:8096/Users/b2/"));
+    }
+
     /// Signing in again as a saved user replaces its record where it was; a sign-in after a sign-out
     /// has nobody saved beside it.
     #[test]
@@ -799,6 +818,12 @@ mod tests {
         two.profiles[0].user.thumb = "/Users/a1/Images/Primary?quality=90&tag=old".into();
         two.home_users[0].thumb = "http://192.168.1.20:8096/Users/a1/Images/Primary?quality=90&tag=new".into();
         assert!(roster(&two)[0].thumb.ends_with("tag=new"));
+        // A path saved before avatars carried their server is drawn from the user's own server, and
+        // an address saved before the server moved is re-addressed to where the profile is now.
+        two.home_users[1].thumb = "/Users/b2/Images/Primary?quality=90&tag=tag".into();
+        assert_eq!(roster(&two)[1].thumb, "http://192.168.1.21:8096/Users/b2/Images/Primary?quality=90&tag=tag");
+        two.home_users[1].thumb = "http://10.0.0.9:8096/Users/b2/Images/Primary?quality=90&tag=tag".into();
+        assert_eq!(roster(&two)[1].thumb, "http://192.168.1.21:8096/Users/b2/Images/Primary?quality=90&tag=tag");
         // A seat moves its user's record to the end of the cache; the picker keeps its order.
         two.profiles.rotate_left(1);
         assert_eq!(roster(&two).iter().map(|t| t.uuid.as_str()).collect::<Vec<_>>(), ["a1", "b2"]);

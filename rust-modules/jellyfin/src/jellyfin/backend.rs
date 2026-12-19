@@ -377,12 +377,14 @@ impl SavedUser {
 
     /// The avatar's address on `server`, the one the user is saved on: the full URL, which draws
     /// without that server's client (a who's-watching tile of a user on another server than the
-    /// seated one). `thumb` is the avatar's path ([`Self::thumb`]); empty stays empty.
+    /// seated one). `thumb` is the avatar's path ([`Self::thumb`]) or an address saved earlier,
+    /// which is re-addressed (the server may have moved); empty stays empty.
     pub fn url_on(server: &plx_plex::plex::session::ServerRef, thumb: &str) -> String {
-        if thumb.is_empty() || paths::is_url(thumb) {
-            thumb.to_owned()
+        let path = if paths::is_url(thumb) { thumb.find("/Users/").map_or(thumb, |at| &thumb[at..]) } else { thumb };
+        if path.is_empty() || paths::is_url(path) {
+            path.to_owned()
         } else {
-            format!("{}{thumb}", super::client::normalize_base(&saved_base(server)))
+            format!("{}{path}", super::client::normalize_base(&saved_base(server)))
         }
     }
 
