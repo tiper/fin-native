@@ -56,8 +56,9 @@
 //! Switching reads only: it reports no playback and writes no watch state.
 //!
 //! A picker tile's avatar is its user's picture path, as every saved copy keeps it. The Jellyfin
-//! backend has one client, which builds every image path on the seated server's base, so it draws
-//! the picture of a user saved on another server from that server, at its saved base.
+//! backend has one client, which builds every image path on the current server's base, so it draws
+//! the picture of a user saved on another server than the current one from that server, at its
+//! saved base.
 
 use super::owner;
 use super::{output_failed, AuthProgress, LoginProgress, RegistryProgress};
