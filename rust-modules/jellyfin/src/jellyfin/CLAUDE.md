@@ -36,7 +36,9 @@ Under Settings > Playback > Convert audio "On the TV", the demuxer emits AC3 fra
 encodes from a TrueHD/FLAC/ALAC/Opus/Vorbis/PCM track the pipeline cannot take, or from a DTS or Opus
 track the set's own table refuses (DTS decoded core-only; the demuxer refuses that AC3 declaration
 over an E-AC3 or AAC source). The Load declares AC3 from the same `devcaps::track_converted` answer
-that tells the demuxer to convert.
+that tells the demuxer to convert. A track receiver passthrough takes as it is (`Caps::receiver_takes`:
+48 kHz DTS, admitted for the attempt) is the receiver's to decode: never converted, and offered to a
+Jellyfin server for direct play; the app converts it only once the receiver is withdrawn.
 
 An audio refusal on open normally rebuilds the route with the audio planned as the server's to
 convert. When the stream is a direct play and "On the TV" covers the refused codec under the

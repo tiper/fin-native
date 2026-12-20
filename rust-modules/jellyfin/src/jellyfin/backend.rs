@@ -496,6 +496,7 @@ fn this_device(caps: &plx_os::devcaps::Caps) -> playback_info::Device<'_> {
             .map(|(codec, &limit)| (codec.as_str(), plx_os::devcaps::profile_audio_channels(codec, limit)))
             .collect(),
         converted_audio: if plx_os::devcaps::tv_audio_conversion() { playback_info::converted_audio() } else { "" },
+        receiver_dts: caps.receiver.dts_core,
         audio_target: audio_encode_target(caps),
     }
 }
@@ -1068,7 +1069,8 @@ impl Backend for Shared {
     fn theme_bytes(&self, path: &str) -> Result<Vec<u8>, String> {
         self.0.client().ok_or_else(|| "not signed in".to_string())?.theme_bytes(path)
     }
-    fn mde_decision(&self, rating_key: &str, media_index: usize, _session: &str, audio: i64, subtitle: i64, forced: bool)
+    fn mde_decision(&self, rating_key: &str, media_index: usize, _session: &str, audio: i64, subtitle: i64,
+        caps: &plx_os::devcaps::Caps, forced: bool)
         -> Option<MediaContainer> {
         // The server decides, from a profile of this device (`playback_info`): it knows the
         // Dashboard's bitrate limits and which subtitles it must burn in. Forced direct play (the
@@ -1079,7 +1081,7 @@ impl Backend for Shared {
         let chosen = m.media.get_mut(media_index)?;
         chosen.selected = true;
         let source = chosen.part.first().and_then(|p| transcode::media_source_of(&p.key)).map(str::to_string);
-        let profile = playback_info::device_profile(&this_device(&plx_os::devcaps::caps()));
+        let profile = playback_info::device_profile(&this_device(caps));
         let verdict = if forced {
             None
         } else {
