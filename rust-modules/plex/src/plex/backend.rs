@@ -169,9 +169,10 @@ pub trait Backend: Send + Sync {
     }
     /// The server's direct-play verdict for the version at `media_index` of an item
     /// (`Client::mde_decision`): a container whose `selected` version's first part carries
-    /// `decision` (`directplay` when the file may be played as it is).
+    /// `decision` (`directplay` when the file may be played as it is). `caps` are the attempt's, as
+    /// the Plex ask reads them (receiver passthrough admission included).
     fn mde_decision(&self, rating_key: &str, media_index: usize, session: &str, audio_stream_id: i64, subtitle_stream_id: i64,
-        forced: bool) -> Option<MediaContainer> {
+        caps: &plx_os::devcaps::Caps, forced: bool) -> Option<MediaContainer> {
         None
     }
     fn direct_play_url(&self, part_key: &str, session: &str) -> Option<StreamUrl> {

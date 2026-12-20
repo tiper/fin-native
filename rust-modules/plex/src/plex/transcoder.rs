@@ -657,7 +657,7 @@ impl Client {
         caps: &plx_os::devcaps::Caps,
         forced: bool,
     ) -> Option<MediaContainer> {
-        crate::alt!(b => b.mde_decision(rating_key, media_index, session, audio_stream_id, subtitle_stream_id, forced));
+        crate::alt!(b => b.mde_decision(rating_key, media_index, session, audio_stream_id, subtitle_stream_id, caps, forced));
         let q = QueryBuilder::new("/video/:/transcode/universal/decision")
             .str("path", &format!("/library/metadata/{rating_key}"))
             .int("mediaIndex", media_index as i64)

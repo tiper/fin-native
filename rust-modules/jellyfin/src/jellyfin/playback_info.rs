@@ -66,6 +66,10 @@ pub struct Device<'a> {
     /// names, or empty while that is off. Offered for direct play only: the server never has to
     /// encode to them.
     pub converted_audio: &'a str,
+    /// Receiver passthrough is admitted for this attempt (`Caps::receiver`): the receiver takes
+    /// 48 kHz DTS as it is (`Caps::receiver_takes`), so DTS is offered for direct play even where
+    /// the TV refuses it.
+    pub receiver_dts: bool,
     /// The audio codec the server should encode to.
     pub audio_target: &'a str,
 }
@@ -106,6 +110,9 @@ pub fn device_profile(d: &Device<'_>) -> Value {
         direct_audio.push(',');
         direct_audio.push_str(codec);
     }
+    if receiver_only_dts(d) {
+        direct_audio.push_str(",dts");
+    }
     let mut subtitles: Vec<Value> = Vec::new();
     for f in TEXT_SUBTITLES {
         subtitles.push(json!({"Format": f, "Method": "Embed"}));
@@ -131,6 +138,12 @@ pub fn device_profile(d: &Device<'_>) -> Value {
     })
 }
 
+/// DTS reaches the profile only through the receiver: neither the TV nor the app takes it, so its
+/// row holds it to what the receiver admits (48 kHz, up to `DTS_HD_CHANNELS`).
+fn receiver_only_dts(d: &Device<'_>) -> bool {
+    d.receiver_dts && !lists(d.audio, "dts") && !lists(d.converted_audio, "dts")
+}
+
 /// Is `codec` in the comma-separated `list`?
 fn lists(list: &str, codec: &str) -> bool {
     list.split(',').any(|c| c == codec)
@@ -139,11 +152,12 @@ fn lists(list: &str, codec: &str) -> bool {
 /// The frame bound for every codec, then a codec-scoped profile for each listed codec whose row is
 /// strictly tighter (never roomier than the shared bound), VP9's bit depth where it is below
 /// 10, the depth the shared profile otherwise leaves open, and the channel ceiling of each audio
-/// codec the TV takes itself.
+/// codec the TV takes itself, and the receiver's DTS row when only the receiver takes DTS.
 fn codec_profiles(d: &Device<'_>) -> Vec<Value> {
-    let le = |property: &str, value: u32| {
-        json!({"Condition": "LessThanEqual", "Property": property, "Value": value.to_string(), "IsRequired": false})
+    let cond = |condition: &str, property: &str, value: u32| {
+        json!({"Condition": condition, "Property": property, "Value": value.to_string(), "IsRequired": false})
     };
+    let le = |property: &str, value: u32| cond("LessThanEqual", property, value);
     let mut out = vec![json!({"Type": "Video", "Conditions": [le("Width", d.max_w), le("Height", d.max_h)]})];
     for &(codec, w, h) in &d.rows {
         if !d.video.contains(&codec) {
@@ -169,6 +183,13 @@ fn codec_profiles(d: &Device<'_>) -> Vec<Value> {
         if channels > 0 && !lists(d.converted_audio, codec) {
             out.push(json!({"Type": "VideoAudio", "Codec": codec, "Conditions": [le("AudioChannels", channels)]}));
         }
+    }
+    // The limits of `Caps::receiver_takes`.
+    if receiver_only_dts(d) {
+        out.push(json!({"Type": "VideoAudio", "Codec": "dts", "Conditions": [
+            le("AudioChannels", plx_os::devcaps::DTS_HD_CHANNELS),
+            cond("Equals", "AudioSampleRate", plx_os::devcaps::AUDIO_RATE_CEILING),
+        ]}));
     }
     out
 }
@@ -298,7 +319,29 @@ mod tests {
             audio: "aac,ac3,eac3",
             audio_channels: vec![],
             converted_audio: "",
+            receiver_dts: false,
             audio_target: "aac",
+        }
+    }
+
+    /// Receiver passthrough offers DTS for direct play at 48 kHz only, and adds nothing where the
+    /// TV or the app already takes DTS at any rate.
+    #[test]
+    fn receiver_offers_48k_dts_only_where_nothing_else_takes_it() {
+        let p = device_profile(&Device { receiver_dts: true, ..device() });
+        assert_eq!(p["DirectPlayProfiles"][0]["AudioCodec"], "aac,ac3,eac3,dts");
+        assert!(p["TranscodingProfiles"][0]["AudioCodec"].as_str().unwrap().split(',').all(|c| c != "dts"));
+        let row = p["CodecProfiles"].as_array().unwrap().iter().find(|r| r["Codec"] == "dts").expect("a dts row");
+        assert_eq!(row["Conditions"][0]["Value"], "8");
+        assert_eq!(row["Conditions"][1]["Property"], "AudioSampleRate");
+        assert_eq!(row["Conditions"][1]["Value"], "48000");
+        for d in [Device { receiver_dts: true, audio: "aac,ac3,eac3,dts", ..device() },
+                  Device { receiver_dts: true, converted_audio: converted_audio(), ..device() }] {
+            let p = device_profile(&d);
+            let listed = p["DirectPlayProfiles"][0]["AudioCodec"].as_str().unwrap().to_string();
+            assert_eq!(listed.split(',').filter(|c| *c == "dts").count(), 1, "{listed}");
+            assert!(!p["CodecProfiles"].as_array().unwrap().iter()
+                .any(|r| r["Codec"] == "dts" && r["Conditions"].to_string().contains("AudioSampleRate")));
         }
     }
 

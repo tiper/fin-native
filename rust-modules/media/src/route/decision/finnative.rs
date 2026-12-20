@@ -285,6 +285,26 @@ mod tests {
         }
     }
 
+    /// Receiver passthrough owns the DTS lane it planned: the app converts nothing there, and once
+    /// the receiver is withdrawn the same track converts again.
+    #[test]
+    fn receiver_passthrough_wins_over_conversion() {
+        use plx_plex::plex::session::ReceiverAudio;
+        use plx_os::tv::sound::ReceiverOffer;
+        use plx_playback_contract::feed::ReceiverAudioPlan;
+        let mut ps = playing(c1(), "dts", 6);
+        crate::route::set_receiver_state_for_test(&mut ps, crate::route::receiver::ReceiverState::Planned {
+            plan: ReceiverAudioPlan::DtsCore { output: "external_optical".into() },
+            output: "external_optical".into(),
+            pref: ReceiverAudio::DtsCore,
+            offer: ReceiverOffer::DtsCore,
+            watch_token: None,
+        });
+        assert!(!audio_converts_on_tv_with(&ps, true), "the receiver decodes the DTS");
+        crate::route::withdraw_receiver(&mut ps, "switched to tv_speaker");
+        assert!(audio_converts_on_tv_with(&ps, true), "withdrawn, the app converts");
+    }
+
     /// After a refusal the attempt no longer lists the native codec: the app converts the stereo
     /// Opus the boot caps still call the set's own.
     #[test]

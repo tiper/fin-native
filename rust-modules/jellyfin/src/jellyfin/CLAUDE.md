@@ -36,7 +36,9 @@ Under Settings > Playback > Convert audio "On the TV", the demuxer emits AC3 fra
 encodes from a TrueHD/FLAC/ALAC/Opus/Vorbis/PCM track the pipeline cannot take, or from a DTS or Opus
 track the set's own table refuses (DTS decoded core-only; the demuxer refuses that AC3 declaration
 over an E-AC3 or AAC source). The Load declares AC3 from the same `devcaps::track_converted` answer
-that tells the demuxer to convert.
+that tells the demuxer to convert. A track receiver passthrough takes as it is (`Caps::receiver_takes`:
+48 kHz DTS, admitted for the attempt) is the receiver's to decode: never converted, and offered to a
+Jellyfin server for direct play; the app converts it only once the receiver is withdrawn.
 
 An audio refusal on open normally rebuilds the route with the audio planned as the server's to
 convert. When the stream is a direct play and "On the TV" covers the refused codec under the
@@ -67,6 +69,10 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
 - The Watchlist page (`app/watchlist.rs`, `chrome.rs`, `screens/src/watchlist/`): on a Jellyfin server the strip's
   slot is a heart, `app/finnative/favorites/` feeds the page instead of the Watchlist store, and OK arrives as
   `OpenCatalog` and opens Detail.
+- Receiver passthrough (`Caps::receiver_takes`, `os/src/devcaps.rs`): upstream says it is consulted only for
+  Feed Auto direct play. In FinNative `devcaps::converted_with` consults it too, and that rule also feeds the
+  session-copy guess (`is_session_audio_track_with`) and Force Direct Play's audio line, so under an admitted
+  attempt 48 kHz DTS counts as neither converted nor copied.
 - Picture subtitles: `on_cue_span` reports how long an image set stayed up, and a server whose conversion
   keeps the file's timestamps anchors on its first keyframe (`anchored_disp_base`, `conversion_keeps_file_time`).
 - Embedded subtitles (`transcode.rs`, `route/decision/finnative.rs`): a remux of a file whose embedded track
