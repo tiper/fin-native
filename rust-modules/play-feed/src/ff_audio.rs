@@ -6,8 +6,10 @@
 //! PCM) is a server transcode by default — the whole file re-muxed or re-encoded so its audio
 //! arrives as one of those four. With Settings > Playback > Convert audio on the TV the profile
 //! offers those codecs for direct play instead (`devcaps::tv_audio_conversion`, `devcaps::tv_convertible`). DTS (and Opus) are
-//! also converted when the set's own table does not take the track (`devcaps::converted_with`);
-//! DTS is decoded core-only. The Load declares AC3,
+//! also converted when the set's own table does not take the track (`devcaps::converted_with`),
+//! except a track receiver passthrough takes as it is (`Caps::receiver_takes`: 48 kHz DTS while the
+//! attempt is admitted), which reaches the receiver untouched until it is withdrawn; DTS is decoded
+//! core-only. The Load declares AC3,
 //! and the demuxer hands each packet of the selected track to an [`AudioConverter`]: the bundled
 //! libavcodec decodes it, libswresample converts it to planar float at an AC3 rate and folds it to
 //! the AC3 layout, and the bundled `ac3` encoder produces the frames the audio lane carries.

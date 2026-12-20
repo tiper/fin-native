@@ -69,6 +69,10 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
 - The Watchlist page (`app/watchlist.rs`, `chrome.rs`, `screens/src/watchlist/`): on a Jellyfin server the strip's
   slot is a heart, `app/finnative/favorites/` feeds the page instead of the Watchlist store, and OK arrives as
   `OpenCatalog` and opens Detail.
+- Receiver passthrough (`Caps::receiver_takes`, `os/src/devcaps.rs`): upstream says it is consulted only for
+  Feed Auto direct play. In FinNative `devcaps::converted_with` consults it too, and that rule also feeds the
+  session-copy guess (`is_session_audio_track_with`) and Force Direct Play's audio line, so under an admitted
+  attempt 48 kHz DTS counts as neither converted nor copied.
 - Picture subtitles: `on_cue_span` reports how long an image set stayed up, and a server whose conversion
   keeps the file's timestamps anchors on its first keyframe (`anchored_disp_base`, `conversion_keeps_file_time`).
 - Embedded subtitles (`transcode.rs`, `route/decision/finnative.rs`): a remux of a file whose embedded track
