@@ -386,6 +386,35 @@ pub fn save_user(ext: &mut plx_plex::plex::session::OpaqueExtensions, record: &s
     ext.0.insert(USER_KEY.into(), record.clone());
 }
 
+/// `session` with every user record `stored` saves (each saved profile's and its seated user's),
+/// where `session` holds the same sign-in: the backend saves a server-side edit there, so it is
+/// the newer record, except for the user `session` seats on another sign-in than `stored`'s: a
+/// profile switch has just read that one from the server. `None` when nothing would change.
+pub fn with_stored_users(session: &plx_plex::plex::session::Session, stored: &plx_plex::plex::session::Session)
+    -> Option<plx_plex::plex::session::Session> {
+    // The seated user's record last: it is the one the backend writes as it learns of an edit.
+    let saved = stored.profiles.iter().map(|p| (&p.server, false)).chain([(&stored.server, true)]);
+    saved.fold(None, |next, (server, seated)| {
+        let edited = with_saved_user(next.as_ref().unwrap_or(session), server, seated);
+        edited.or(next)
+    })
+}
+
+/// `session` with the user record saved on `server` (the stored session's `seated` user's, or a
+/// saved profile's), where `session` holds that sign-in (the same server and token): as one of its
+/// saved profiles, or as its seated user when the record is the stored seated user's too.
+fn with_saved_user(session: &plx_plex::plex::session::Session, server: &plx_plex::plex::session::ServerRef,
+    seated: bool) -> Option<plx_plex::plex::session::Session> {
+    let record = server.extensions.0.get(USER_KEY)?;
+    let same = |s: &plx_plex::plex::session::ServerRef| s.machine_id == server.machine_id && s.token == server.token;
+    if same(&session.server) {
+        return seated.then(|| with_user(session, &server.machine_id, record))?;
+    }
+    let id = SavedUser::of(record)?.id;
+    session.profiles.iter().any(|p| p.uuid == id && same(&p.server))
+        .then(|| saved_as(session, &server.machine_id, record, false))?
+}
+
 /// `session` with `record` saved as the user of `machine_id`: on the server record and on that
 /// server's source, and in the copies the screens read (the seated user, the who's-watching
 /// tiles, the saved profiles), so a changed name or avatar shows everywhere it is drawn. `None`
@@ -395,12 +424,20 @@ fn with_user(session: &plx_plex::plex::session::Session, machine_id: &str, recor
     if machine_id.is_empty() || session.server.machine_id != machine_id {
         return None;
     }
+    saved_as(session, machine_id, record, true)
+}
+
+/// [`with_user`]'s edit, on the signed-in server's own records only when the user is `seated`.
+fn saved_as(session: &plx_plex::plex::session::Session, machine_id: &str, record: &serde_json::Value, seated: bool)
+    -> Option<plx_plex::plex::session::Session> {
     let user = SavedUser::of(record)?;
     let (id, name, thumb) = (user.id.as_str(), user.name.as_str(), user.thumb());
     let mut next = session.clone();
-    save_user(&mut next.server.extensions, record);
-    for source in next.sources.iter_mut().filter(|s| s.machine_id == machine_id) {
-        save_user(&mut source.extensions, record);
+    if seated {
+        save_user(&mut next.server.extensions, record);
+        for source in next.sources.iter_mut().filter(|s| s.machine_id == machine_id) {
+            save_user(&mut source.extensions, record);
+        }
     }
     if next.user.uuid == id {
         next.user.title = name.to_owned();

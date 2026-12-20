@@ -209,13 +209,13 @@ fn write_credentials(plan: &CommitPlan, cancelled: &AtomicBool) -> DiskCommit {
     let Some(patch) = &plan.credentials else { return Ok(None); };
     if plan.authority == plx_plex::plex::session::SaveAuthority::FreshReauthentication {
         plx_plex::plex::session::replace_after_reauthentication_guarded_with_outcome(
-            |disk| plan.expected_disk.matches(disk), |disk| patch.merge_into(disk),
+            |disk| plan.expected_disk.matches(disk), |disk| plx_session::auth::finnative::commit_merge(patch, disk, plan.authority),
             || !cancelled.load(Ordering::Acquire))
     } else {
         let mut stale = false;
         let write = plx_plex::plex::session::update_guarded_with_outcome(|disk| {
             stale = !plan.expected_disk.matches(disk);
-            (!stale).then(|| patch.merge_into(disk))
+            (!stale).then(|| plx_session::auth::finnative::commit_merge(patch, disk, plan.authority))
         }, || !cancelled.load(Ordering::Acquire));
         if stale { Err(()) } else { Ok(write) }
     }
@@ -781,7 +781,7 @@ impl SessionAdapter {
                     );
                     if readable || fresh {
                         if !simulated_failure {
-                            resources.disk = patch.merge_into(&resources.disk);
+                            resources.disk = plx_session::auth::finnative::commit_merge(patch, &resources.disk, plan.authority);
                         }
                         admitted = Some(CommitAdmission::Admitted {
                             revision: 0, purpose: plan.purpose,
@@ -1097,9 +1097,7 @@ impl SessionAdapter {
     pub(crate) fn start_work(&mut self, req: RequestId, key: SessionWorkKey, admission: AdmissionId,
         mut input: plx_session::auth::owner::SessionWork) -> Result<(), AdmissionReply> {
         use plx_session::auth::owner::SessionOp;
-        if let plx_session::auth::owner::SessionWork::HomeRoster { session, .. } = &mut input {
-            plx_session::auth::finnative::adopt_stored_names(session, &plx_plex::plex::session::peek());
-        }
+        plx_session::auth::finnative::adopt_stored_users(&mut input, &plx_plex::plex::session::peek());
         let (name, stream) = match key.op {
             SessionOp::Login => ("login", true),
             SessionOp::Rediscover => ("rediscover", true),
