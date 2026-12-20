@@ -637,7 +637,19 @@ pub fn user_image(user_id: &str, tag: &str) -> String {
 
 /// Whether `path` addresses a user's avatar ([`user_image`]), under any query or prefix.
 pub fn is_user_image(path: &str) -> bool {
-    path.find("/Users/").is_some_and(|at| path[at..].contains("/Images/Primary"))
+    path.find("/Users/").is_some_and(|at| user_image_id(&path[at..]).is_some())
+}
+
+/// The user whose picture `path` is ([`user_image`]): a path on a server, never an address
+/// ([`is_user_image`] reads both).
+pub fn user_image_id(path: &str) -> Option<&str> {
+    let (id, rest) = path.strip_prefix("/Users/")?.split_once('/')?;
+    rest.starts_with("Images/Primary").then_some(id)
+}
+
+/// Whether `path` is an address (`http(s)://host/…`) rather than a path on a server.
+pub fn is_url(path: &str) -> bool {
+    path.starts_with("http://") || path.starts_with("https://")
 }
 
 /// An image, scaled by the server to fill `w`×`h` (either may be 0 to leave it free).
@@ -768,6 +780,19 @@ pub fn append_param(path: &mut String, key: &str, value: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_users_picture_names_its_user() {
+        assert_eq!(user_image_id(&user_image("5f0a", "t1")), Some("5f0a"));
+        assert_eq!(user_image_id("/Items/5f0a/Images/Primary"), None);
+        assert_eq!(user_image_id("/Users/5f0a/Views"), None);
+    }
+
+    #[test]
+    fn only_a_scheme_makes_an_address() {
+        assert!(is_url("http://10.0.0.2:8096/jf/Users/5f0a/Images/Primary") && is_url("https://image.tmdb.org/t/p/w342/a.jpg"));
+        assert!(!is_url(&user_image("5f0a", "t1")) && !is_url("httpd/Images/Primary"));
+    }
+
     #[test]
     fn only_a_users_picture_is_a_user_image() {
         assert!(is_user_image(&format!("{}&fillWidth=300&ApiKey=k", user_image("5f0a", "t1"))));

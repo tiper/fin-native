@@ -408,9 +408,7 @@ fn with_user(session: &plx_plex::plex::session::Session, machine_id: &str, recor
     }
     for tile in next.home_users.iter_mut().filter(|u| u.uuid == id) {
         tile.title = name.to_owned();
-        if !tile.thumb.is_empty() || next.user.uuid == id {
-            tile.thumb.clone_from(&thumb);
-        }
+        tile.thumb.clone_from(&thumb);
     }
     for profile in next.profiles.iter_mut().filter(|p| p.uuid == id) {
         profile.user.title = name.to_owned();
@@ -552,6 +550,34 @@ pub const BASE_KEY: &str = "jellyfinBase";
 /// saved before the key existed, which was always at the root).
 pub fn saved_base(server: &plx_plex::plex::session::ServerRef) -> String {
     base_of(&server.extensions, &server.origin())
+}
+
+/// Saved user `id`'s picture `path` ([`paths::user_image`]), sized to fill `w`×`h`, built on the
+/// base the user is saved at rather than the client's (a who's-watching tile; a switch moves the
+/// client last). On `drawn_on`, the server a path is fetched from, it is a path; on another server
+/// it is the picture's address there, fetched without a credential ([`fetch_address`]). `None` for
+/// a user with no saved sign-in.
+fn saved_user_image(saved: &plx_plex::plex::session::Session, drawn_on: &str, id: &str, path: &str, w: i64, h: i64) -> Option<String> {
+    let user = saved.cached_profile(id)?;
+    let base = super::client::normalize_base(&saved_base(&user.server));
+    Some(if user.server.machine_id == drawn_on {
+        super::client::image_path(&base, path, w, h)
+    } else {
+        super::client::sized(format!("{base}{path}"), w, h)
+    })
+}
+
+/// A picture's bytes at its own address (a TMDB poster, or the avatar of a user on another server,
+/// [`saved_user_image`]), fetched like the server's artwork (no time limit while it arrives, no
+/// larger than the disk cache keeps) and without a credential.
+fn fetch_address(url: &str) -> plx_plex::plex::ArtFetch {
+    use plx_net::net;
+    use plx_plex::plex::ArtFetch;
+    match net::request(url, &[], "GET", None, net::BULK, false, Some(plx_os::imgcache::MAX_FILE), None) {
+        Some(r) if (200..300).contains(&r.status) => ArtFetch::Bytes(r.body),
+        Some(r) => ArtFetch::Status(r.status.into()),
+        None => ArtFetch::NoResponse,
+    }
 }
 
 /// [`saved_base`] for any saved record: its [`BASE_KEY`] in `ext`, else `origin`'s base.
@@ -1042,6 +1068,16 @@ impl Backend for Shared {
         if let Some(url) = super::tmdb::sized_poster(src_path, w) {
             return url;
         }
+        // Against the server the poster pipeline draws a path on, the registry's current one: a
+        // switch moves it before the saved record and the client catch up.
+        let saved_user = |id| {
+            let saved = plx_plex::plex::session::peek();
+            let current = plx_plex::plex::client_opt().map(|c| c.machine_id()).filter(|m| !m.is_empty());
+            saved_user_image(&saved, current.unwrap_or(&saved.server.machine_id), id, src_path, w, h)
+        };
+        if let Some(url) = paths::user_image_id(src_path).and_then(saved_user) {
+            return url;
+        }
         // Asked by the poster pipeline while it draws. An image path is the server's address and
         // the image's, so before a client is made it comes from the saved sign-in alone: making
         // the client resumes the sign-in, a request that, with the server not answering, held the
@@ -1056,11 +1092,11 @@ impl Backend for Shared {
         super::client::image_path(&super::client::normalize_base(&saved_base(&saved.server)), src_path, w, h)
     }
     fn art_outlives_grant(&self, path: &str) -> bool {
-        // A TMDB poster carries no credential either.
-        paths::is_user_image(path) || super::tmdb::is_image(path)
+        // Nor does a picture at its own address (a TMDB poster, another server's avatar).
+        paths::is_user_image(path) || paths::is_url(path)
     }
     fn fetch_art(&self, path: &str) -> Option<plx_plex::plex::ArtFetch> {
-        super::tmdb::is_image(path).then(|| super::tmdb::fetch_image(path))
+        paths::is_url(path).then(|| fetch_address(path))
     }
     fn sidecar_subtitle_detailed(&self, key: &str, _codec: &str) -> Result<Vec<u8>, String> {
         self.0.client().ok_or_else(|| "not signed in".to_string())?.get_bytes(key)
@@ -1423,7 +1459,9 @@ mod tests {
 
 #[cfg(test)]
 mod resume_tests {
-    use super::{saved_user, user_record, with_user, SignedIn, USER_KEY};
+    use super::{paths, saved_user_image, saved_user, user_record, with_user, JfBackend, Shared, SignedIn, BASE_KEY, USER_KEY};
+    use std::sync::Arc;
+    use plx_plex::plex::backend::Backend as _;
     use plx_plex::plex::session::{ServerRef, Session, SourceRef};
 
     const SERVER: &str = "0123456789abcdef0123456789abcdef";
@@ -1484,6 +1522,42 @@ mod resume_tests {
         let renamed = SignedIn { user_name: "new name".into(), avatar_tag: Some("tag2".into()), ..user() };
         let next = with_user(&saved, SERVER, &user_record(&renamed)).expect("changed: written");
         assert_eq!(saved_user(&next.server, "token"), Some(renamed));
+    }
+
+    /// A who's-watching tile draws each saved user at the base it is saved at: a path on the current
+    /// server, the picture's address on another.
+    #[test]
+    fn a_users_avatar_on_the_picker_is_drawn_from_its_own_server() {
+        use plx_plex::plex::session::ProfileCreds;
+        let mut other = ServerRef { machine_id: "other".into(), ..Default::default() };
+        other.extensions.0.insert(BASE_KEY.into(), "http://10.0.0.2:8096/jf".into());
+        let mut saved = signed_in();
+        other.origin_url = "http://10.0.0.2:8096".into();
+        let profile = |uuid: &str, server: &ServerRef| {
+            let mut p = ProfileCreds { uuid: uuid.into(), server: server.clone(), ..Default::default() };
+            p.user.token = "tok".into();
+            p
+        };
+        saved.server.origin_url = "http://10.0.0.1:8096".into();
+        saved.profiles = vec![profile("5f0a", &other), profile("seated", &saved.server)];
+        let path = paths::user_image("5f0a", "t1");
+        let url = saved_user_image(&saved, SERVER, "5f0a", &path, 300, 300).expect("another server's user");
+        assert_eq!(url, format!("http://10.0.0.2:8096/jf{path}&fillWidth=300&fillHeight=300"));
+        let seated = paths::user_image("seated", "t1");
+        let own = saved_user_image(&saved, SERVER, "seated", &seated, 300, 300);
+        assert_eq!(own.as_deref(), Some(format!("{seated}&fillWidth=300&fillHeight=300").as_str()), "the current server's user: a path");
+        assert_eq!(saved_user_image(&saved, SERVER, "unsaved", &seated, 300, 300), None, "no saved sign-in: the client's");
+        // A switch makes the other server current while the saved record still names the one left;
+        // each user keeps its own server's base, not the client's.
+        let own = saved_user_image(&saved, "other", "5f0a", &path, 300, 300);
+        assert_eq!(own.as_deref(), Some(format!("/jf{path}&fillWidth=300&fillHeight=300").as_str()));
+        let left = saved_user_image(&saved, "other", "seated", &seated, 300, 300).expect("the server left");
+        assert_eq!(left, format!("http://10.0.0.1:8096{seated}&fillWidth=300&fillHeight=300"));
+
+        // That address outlives a switch's grant and is fetched without a credential.
+        let backend = Shared(Arc::new(JfBackend::default()));
+        assert!(backend.art_outlives_grant(&url));
+        assert!(backend.fetch_art("/Items/5f0a/Images/Primary").is_none(), "an item's picture is the server's to fetch");
     }
 
     /// The copies the screens read (the seated user, the who's-watching tile, the saved profile)

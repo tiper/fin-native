@@ -55,9 +55,10 @@
 //! a server that does not answer seats the user from the cache, as an offline Plex pick does.
 //! Switching reads only: it reports no playback and writes no watch state.
 //!
-//! A user on another server than the seated one has no avatar on the picker: the poster pipeline
-//! draws a tile's image through the seated user's server (`Art::Thumb` names it), and
-//! the Jellyfin backend has one client, which builds every image path on its own base.
+//! A picker tile's avatar is its user's picture path, as every saved copy keeps it. The Jellyfin
+//! backend has one client, which builds every image path on its own server's base, so it draws a
+//! saved user's picture at the base that user is saved at: a path on the current server, the
+//! picture's address on another.
 
 use super::owner;
 use super::{output_failed, AuthProgress, LoginProgress, RegistryProgress};
@@ -393,8 +394,7 @@ fn live_grant(ask: &PlaintextAsk, machine_id: &str, origin: &Origin) -> Result<(
 }
 
 /// The users saved on this set, as picker tiles, in the order they were added: the saved roster's
-/// order, since a seat moves its user's cached sign-in to the end of `profiles`. A user on another
-/// server than the seated one has no avatar (see the module doc).
+/// order, since a seat moves its user's cached sign-in to the end of `profiles`.
 pub(super) fn roster(session: &plx_plex::plex::session::Session) -> Vec<super::UserTile> {
     let mut users = session.profiles.clone();
     if let Some(seated) = signed_in(&session.server, &session.sources) {
@@ -402,9 +402,9 @@ pub(super) fn roster(session: &plx_plex::plex::session::Session) -> Vec<super::U
     }
     let place = |p: &ProfileCreds| session.home_users.iter().position(|u| u.uuid == p.uuid).unwrap_or(usize::MAX);
     users.sort_by_key(place);
-    let mut tiles: Vec<_> = users.iter().filter(|p| !p.uuid.is_empty()).map(|p| tile(p, &session.server.machine_id)).collect();
-    named_by(&mut tiles, &session.home_users);
-    tiles
+    users.iter().filter(|p| !p.uuid.is_empty())
+        .map(|p| tile(p, session.home_users.iter().find(|h| h.uuid == p.uuid)))
+        .collect()
 }
 
 /// The roster work's session with each user's name and avatar taken from `stored`: the backend
@@ -416,18 +416,6 @@ pub fn adopt_stored_names(session: &mut plx_plex::plex::session::Session, stored
         if let Some(u) = stored.home_users.iter().find(|u| u.uuid == home.uuid) {
             home.title.clone_from(&u.title);
             home.thumb.clone_from(&u.thumb);
-        }
-    }
-}
-
-/// `tiles` named as `home` names them (the roster's order and ids stay the saved users').
-fn named_by(tiles: &mut [super::UserTile], home: &[plx_plex::plex::session::HomeUserRef]) {
-    for tile in tiles {
-        if let Some(h) = home.iter().find(|h| h.uuid == tile.uuid) {
-            tile.title.clone_from(&h.title);
-            if !tile.thumb.is_empty() {
-                tile.thumb.clone_from(&h.thumb);
-            }
         }
     }
 }
@@ -447,7 +435,9 @@ pub(super) fn add_user(next: &mut plx_plex::plex::session::Session, committed: &
     }
     keep(&mut users, added.clone());
     next.user = added.user;
-    next.home_users = users.iter().map(|p| tile(p, &next.server.machine_id).to_ref()).collect();
+    // The new sign-in names its own tile; the others keep their saved ones.
+    let saved = |p: &ProfileCreds| committed.home_users.iter().find(|h| h.uuid == p.uuid && h.uuid != added.uuid);
+    next.home_users = users.iter().map(|p| tile(p, saved(p)).to_ref()).collect();
     next.profiles = users;
 }
 
@@ -570,16 +560,14 @@ fn keep(users: &mut Vec<ProfileCreds>, user: ProfileCreds) {
     }
 }
 
-/// `user`'s picker tile: its avatar only when it is on `seated_server` (see the module doc).
-fn tile(user: &ProfileCreds, seated_server: &str) -> super::UserTile {
-    super::UserTile {
-        id: 0,
-        title: user.user.title.clone(),
-        thumb: if user.server.machine_id == seated_server { user.user.thumb.clone() } else { String::new() },
-        uuid: user.uuid.clone(),
-        protected: false,
-        admin: false,
-    }
+/// `user`'s picker tile, named as its `saved` tile names it when it has one: a server-side
+/// edit reaches that copy, and the roster's commit keeps it (it writes the owner's older profiles).
+/// A saved tile without an avatar takes the profile's: older builds saved none for a user on
+/// another server, and an avatar removed since only asks for a tag its server no longer has.
+fn tile(user: &ProfileCreds, saved: Option<&plx_plex::plex::session::HomeUserRef>) -> super::UserTile {
+    let title = saved.map_or(&user.user.title, |h| &h.title);
+    let thumb = saved.map(|h| &h.thumb).filter(|t| !t.is_empty()).unwrap_or(&user.user.thumb);
+    super::UserTile { id: 0, title: title.clone(), thumb: thumb.clone(), uuid: user.uuid.clone(), protected: false, admin: false }
 }
 
 /// The server to sign in to: `FINNATIVE_SERVER` (a typed address, for the desktop simulator and
@@ -731,6 +719,8 @@ mod tests {
         Saved { account_token: ACCOUNT_MARKER.into(), server, sources, ..Default::default() }
     }
 
+    use plx_jellyfin::jellyfin::paths::user_image as avatar;
+
     fn uuids(s: &Saved) -> Vec<String> {
         s.profiles.iter().map(|p| p.uuid.clone()).collect()
     }
@@ -749,8 +739,8 @@ mod tests {
         assert_eq!((a.user.token.as_str(), a.server.machine_id.as_str()), ("tok-a", SERVER), "its own server and token");
         assert!(next.cached_profile("a1").is_some() && next.cached_profile("b2").is_some(), "both seat offline");
         let tiles: Vec<(String, String)> = next.home_users.iter().map(|u| (u.uuid.clone(), u.thumb.clone())).collect();
-        assert_eq!(tiles, [("a1".to_owned(), String::new()), ("b2".to_owned(), "/Users/b2/Images/Primary?quality=90&tag=tag".to_owned())],
-            "no avatar for the user on another server");
+        assert_eq!(tiles, [("a1".to_owned(), avatar("a1", "tag")), ("b2".to_owned(), avatar("b2", "tag"))],
+            "each user keeps an avatar, the one on another server too");
         assert!(next.boot_shows_picker(false), "two users: the boot asks who is watching");
     }
 
@@ -765,6 +755,12 @@ mod tests {
         assert_eq!(uuids(&again), ["a1", "b2"]);
         assert_eq!(again.profiles[0].user.token, "tok-a2");
         assert_eq!(again.user.uuid, "a1");
+        // The sign-in names its own tile, a server-side edit since the last one included.
+        let mut renamed = session_on(SERVER, "a1", "tok-a3");
+        renamed.sources[0].extensions.0.insert(backend::USER_KEY.into(), serde_json::json!({ "id": "a1", "name": "new", "avatar": "tag2" }));
+        renamed.server = super::super::server_ref(&renamed.sources[0]);
+        add_user(&mut renamed, &owner::CredentialPatch::of(&again));
+        assert_eq!((renamed.home_users[0].title.as_str(), renamed.home_users[0].thumb.as_str()), ("new", avatar("a1", "tag2").as_str()));
 
         let mut fresh = session_on(SERVER, "c3", "tok-c");
         add_user(&mut fresh, &owner::CredentialPatch::of(&Saved::default()));
@@ -780,8 +776,20 @@ mod tests {
         let mut two = session_on(OTHER, "b2", "tok-b");
         add_user(&mut two, &owner::CredentialPatch::of(&single));
         let tiles = roster(&two);
-        assert_eq!(tiles.iter().map(|t| (t.uuid.as_str(), t.thumb.is_empty(), t.protected)).collect::<Vec<_>>(),
-            [("a1", true, false), ("b2", false, false)]);
+        // Each user keeps an avatar, the seated server's or another's (the backend draws it from there).
+        assert_eq!(tiles.iter().map(|t| (t.uuid.as_str(), t.thumb.clone(), t.protected)).collect::<Vec<_>>(),
+            [("a1", avatar("a1", "tag"), false), ("b2", avatar("b2", "tag"), false)]);
+        // A server-side edit (the stored session's tile) names the tile, a new avatar included.
+        let mut stored = two.clone();
+        stored.home_users[0].thumb = avatar("a1", "tag2");
+        adopt_stored_names(&mut two, &stored);
+        assert_eq!(roster(&two)[0].thumb, avatar("a1", "tag2"));
+        // The roster's commit saves its tiles over the owner's older profiles; the next roster keeps the edit.
+        two.home_users = roster(&two).iter().map(super::super::UserTile::to_ref).collect();
+        assert_eq!(roster(&two)[0].thumb, avatar("a1", "tag2"));
+        // A tile an older build saved without an avatar (a user on another server) takes the profile's.
+        two.home_users[1].thumb.clear();
+        assert_eq!(roster(&two)[1].thumb, avatar("b2", "tag"));
         // A seat moves its user's record to the end of the cache; the picker keeps its order.
         two.profiles.rotate_left(1);
         assert_eq!(roster(&two).iter().map(|t| t.uuid.as_str()).collect::<Vec<_>>(), ["a1", "b2"]);

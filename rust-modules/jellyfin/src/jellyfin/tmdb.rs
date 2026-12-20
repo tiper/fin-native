@@ -12,7 +12,6 @@
 //! TMDB nothing and the page has no Filmography, as before.
 
 use plx_plex::plex::discover::{Credit, CreditGroup, CreditItem};
-use plx_plex::plex::ArtFetch;
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -33,8 +32,7 @@ pub fn combined_credits_url(tmdb_person_id: &str, key: &str, language: &str) -> 
     format!("{HOST}/3/person/{}/combined_credits?api_key={}&language={}", enc(tmdb_person_id), enc(key), enc(language))
 }
 
-/// Is `url` one of TMDB's pictures: the one address outside the server this client fetches a
-/// picture from.
+/// Is `url` one of TMDB's pictures.
 pub fn is_image(url: &str) -> bool {
     url.starts_with(IMAGES)
 }
@@ -45,17 +43,6 @@ pub fn sized_poster(url: &str, w: i64) -> Option<String> {
     let (_, path) = url.strip_prefix(IMAGES)?.split_once('/')?;
     let width = WIDTHS.iter().copied().find(|&s| s >= w).unwrap_or(780);
     Some(format!("{IMAGES}w{width}/{path}"))
-}
-
-/// A TMDB picture's bytes, fetched like the server's artwork (no time limit while it arrives, no
-/// larger than the disk cache keeps) and without a credential.
-pub fn fetch_image(url: &str) -> ArtFetch {
-    use plx_net::net;
-    match net::request(url, &[], "GET", None, net::BULK, false, Some(plx_os::imgcache::MAX_FILE), None) {
-        Some(r) if (200..300).contains(&r.status) => ArtFetch::Bytes(r.body),
-        Some(r) => ArtFetch::Status(r.status.into()),
-        None => ArtFetch::NoResponse,
-    }
 }
 
 /// `GET /3/person/{id}/combined_credits`.
