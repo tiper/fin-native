@@ -1769,10 +1769,10 @@
   },
   "settings.playback.receiver_audio": {
     "value": "Receiver audio passthrough",
-    "description": "Playback settings row for sending DTS 5.1 core audio to a compatible receiver."
+    "description": "Playback settings row for sending DTS 5.1 core or high-bitrate eARC audio to a compatible receiver."
   },
   "settings.playback.receiver_audio.copy": {
-    "value": "For compatible receivers on webOS 5 and 6. Uses ARC or optical with Direct Play Auto and the Standard engine. Playback stops and reopens if the TV's sound output changes.",
+    "value": "Requires Direct Play Auto and Standard. DTS 5.1 core: webOS 5/6 ARC or optical. High-bitrate eARC (DTS-HD MA/DTS:X, TrueHD/Atmos): rooted webOS 6 with earc_route. Stops and reopens if sound output changes.",
     "description": "Explanation shown for the receiver audio passthrough setting."
   },
   "settings.playback.receiver_audio.off": {
@@ -1782,6 +1782,10 @@
   "settings.playback.receiver_audio.core": {
     "value": "DTS 5.1 core",
     "description": "Enables DTS 5.1 core passthrough."
+  },
+  "settings.playback.receiver_audio.hbr": {
+    "value": "High-bitrate eARC",
+    "description": "Enables high-bitrate eARC passthrough (DTS-HD MA/DTS:X and TrueHD/Atmos) plus DTS 5.1 core."
   },
   "settings.support.section": {
     "value": "Support",

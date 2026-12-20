@@ -303,12 +303,20 @@ fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, dts_f
         ));
     }
     let mut dp_audio = caps.audio.split(',').map(profile_codec_name).collect::<Vec<_>>().join(",");
-    let receiver_only_dts = dts_fed_as_core && caps.receiver.dts_core && !caps.audio_has("dts");
+    let receiver_only_dts =
+        dts_fed_as_core && (caps.receiver.dts_core || caps.receiver.hbr) && !caps.audio_has("dts");
     if receiver_only_dts {
         if !dp_audio.is_empty() {
             dp_audio.push(',');
         }
         dp_audio.push_str("dca");
+    }
+    let receiver_only_truehd = dts_fed_as_core && caps.receiver.hbr && !caps.audio_has("truehd");
+    if receiver_only_truehd {
+        if !dp_audio.is_empty() {
+            dp_audio.push(',');
+        }
+        dp_audio.push_str("truehd");
     }
     // ac3 first — the preferred ENCODE target — then the rest of the caps subset as copy lanes.
     // opus is only ever a copy lane: last, so it can never be the encode head. The fixed HLS
@@ -349,14 +357,22 @@ fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, dts_f
             .filter(|c| plx_os::devcaps::audio_rate_bounded(c))
             .map(|codec| audio_limit(codec, "audio.samplingRate", plx_os::devcaps::AUDIO_RATE_CEILING))
             .collect::<String>();
-    // Direct-play-only DTS 5.1 core passthrough: admit 48 kHz DTS up to 8 ch in `profile_for`
-    // without adding `dca` to `add-transcode-target` (`profile_for_delivery` never enters here).
+    // Direct-play-only receiver passthrough: admit DTS (48 kHz for core-only, up to 192 kHz when
+    // HBR is admitted) and TrueHD (up to 8 ch when HBR is admitted) in `profile_for` without ever
+    // adding them to `add-transcode-target` (`profile_for_delivery` never enters here).
     if receiver_only_dts {
         audio_limits.push_str(&audio_limit("dca", "audio.channels", plx_os::devcaps::DTS_HD_CHANNELS));
-        audio_limits.push_str(&format!(
-            "+add-limitation(scope=videoAudioCodec&scopeName=dca&type=match&name=audio.samplingRate&value={}&replace=true)",
-            plx_os::devcaps::AUDIO_RATE_CEILING
-        ));
+        if caps.receiver.hbr {
+            audio_limits.push_str(&audio_limit("dca", "audio.samplingRate", 192_000));
+        } else {
+            audio_limits.push_str(&format!(
+                "+add-limitation(scope=videoAudioCodec&scopeName=dca&type=match&name=audio.samplingRate&value={}&replace=true)",
+                plx_os::devcaps::AUDIO_RATE_CEILING
+            ));
+        }
+    }
+    if receiver_only_truehd {
+        audio_limits.push_str(&audio_limit("truehd", "audio.channels", plx_os::devcaps::DTS_HD_CHANNELS));
     }
     let target = match delivery {
         TranscodeDelivery::ProgressiveMkv => format!(
@@ -2251,12 +2267,15 @@ mod tests {
     #[test]
     fn receiver_dts_core_admits_48k_dca_only_in_direct_play_profile() {
         let base = Caps::assumed();
-        let admitted = base.clone().with_receiver_admission(plx_os::devcaps::ReceiverAdmission { dts_core: true });
+        let admitted = base
+            .clone()
+            .with_receiver_admission(plx_os::devcaps::ReceiverAdmission { dts_core: true, hbr: false });
         let dp = super::profile_for(&admitted);
         let delivery = super::profile_for_delivery(&admitted, super::TranscodeDelivery::ProgressiveMkv);
         let forced = super::forced_direct_profile_for(&admitted);
 
         assert!(dp.contains("audioCodec=aac,ac3,eac3,dca&"), "direct play profile should include dca: {dp}");
+        assert!(!dp.contains("truehd"), "dts-core-only must not advertise truehd: {dp}");
         assert!(dp.contains("scopeName=dca&type=upperBound&name=audio.channels&value=8"), "{dp}");
         assert!(dp.contains("scopeName=dca&type=match&name=audio.samplingRate&value=48000"), "{dp}");
         let target_part = dp.split("add-transcode-target(").nth(1).expect("transcode target");
@@ -2265,5 +2284,28 @@ mod tests {
         assert_eq!(delivery, super::profile_for_delivery(&base, super::TranscodeDelivery::ProgressiveMkv));
         assert_eq!(forced, super::forced_direct_profile_for(&base));
         assert!(!super::is_session_audio_track_with(&admitted, "dts", 6, 48_000));
+    }
+
+    #[test]
+    fn receiver_hbr_admits_truehd_and_hbr_dca_only_in_direct_play_profile() {
+        let base = Caps::assumed();
+        let admitted = base
+            .clone()
+            .with_receiver_admission(plx_os::devcaps::ReceiverAdmission { dts_core: true, hbr: true });
+        let dp = super::profile_for(&admitted);
+        let delivery = super::profile_for_delivery(&admitted, super::TranscodeDelivery::ProgressiveMkv);
+        let forced = super::forced_direct_profile_for(&admitted);
+
+        assert!(dp.contains("audioCodec=aac,ac3,eac3,dca,truehd&"), "direct play profile should include dca and truehd: {dp}");
+        assert!(dp.contains("scopeName=dca&type=upperBound&name=audio.channels&value=8"), "{dp}");
+        assert!(dp.contains("scopeName=dca&type=upperBound&name=audio.samplingRate&value=192000"), "{dp}");
+        assert!(dp.contains("scopeName=truehd&type=upperBound&name=audio.channels&value=8"), "{dp}");
+        let target_part = dp.split("add-transcode-target(").nth(1).expect("transcode target");
+        assert!(!target_part.contains("dca"), "transcode target must never advertise receiver-only dca: {target_part}");
+        assert!(!target_part.contains("truehd"), "transcode target must never advertise receiver-only truehd: {target_part}");
+
+        assert_eq!(delivery, super::profile_for_delivery(&base, super::TranscodeDelivery::ProgressiveMkv));
+        assert_eq!(forced, super::forced_direct_profile_for(&base));
+        assert!(!super::is_session_audio_track_with(&admitted, "truehd", 8, 48_000));
     }
 }

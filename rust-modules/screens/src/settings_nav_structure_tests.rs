@@ -128,18 +128,23 @@ fn every_playback_field_pushes_its_picker() {
         "Video: quality, direct play, Dolby Vision, playback engine. Player: skip interval, D-pad seeking, HDR overlay, remote control, the HUD page. Up next: next episode, continue watching");
     assert_every_nav_item_pushes_exactly_its_dest("playback", &items, &|| consent_opened(SettingsPage::Playback));
 
-    // When the platform offers receiver audio passthrough, the row joins the Video group after UriEngine.
-    let offered_inputs = crate::registry::ScreenInputs {
-        receiver_offer: plx_os::tv::sound::ReceiverOffer::DtsCore,
-        ..Default::default()
-    };
-    let offered = super::super::preferences::nav_items_for_test_with_inputs(
-        super::super::preferences::Kind::Playback,
-        None,
-        &offered_inputs,
-    );
-    assert_eq!(offered.len(), items.len() + 1);
-    assert!(offered.iter().any(|(_, d)| *d == SettingsPage::Picker(PickerKind::ReceiverAudio)));
+    // When the platform offers receiver audio passthrough (core-only or HBR), the row joins the Video group after UriEngine.
+    for offer in [
+        plx_os::tv::sound::ReceiverOffer::DtsCore,
+        plx_os::tv::sound::ReceiverOffer::DtsCoreAndHbr,
+    ] {
+        let offered_inputs = crate::registry::ScreenInputs {
+            receiver_offer: offer,
+            ..Default::default()
+        };
+        let offered = super::super::preferences::nav_items_for_test_with_inputs(
+            super::super::preferences::Kind::Playback,
+            None,
+            &offered_inputs,
+        );
+        assert_eq!(offered.len(), items.len() + 1);
+        assert!(offered.iter().any(|(_, d)| *d == SettingsPage::Picker(PickerKind::ReceiverAudio)));
+    }
     assert!(!items.iter().any(|(_, d)| *d == SettingsPage::Picker(PickerKind::ReceiverAudio)));
 }
 

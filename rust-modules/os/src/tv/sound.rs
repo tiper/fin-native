@@ -89,8 +89,10 @@ pub enum ReceiverOffer {
     /// Receiver passthrough is not offered on this platform/firmware; Settings hides the row.
     #[default]
     None,
-    /// DTS 5.1 core passthrough over ARC/optical (webOS 5 & 6 `liblxa` ARM).
+    /// DTS 5.1 core passthrough over ARC/optical (webOS 5 `liblxa` ARM).
     DtsCore,
+    /// DTS 5.1 core + high-bitrate eARC (DTS-HD MA / DTS:X, TrueHD / Atmos) on webOS 6 `liblxa` ARM.
+    DtsCoreAndHbr,
 }
 
 impl ReceiverOffer {
@@ -99,26 +101,36 @@ impl ReceiverOffer {
     }
 
     pub const fn supports_dts_core(self) -> bool {
-        matches!(self, Self::DtsCore)
+        matches!(self, Self::DtsCore | Self::DtsCoreAndHbr)
+    }
+
+    pub const fn supports_hbr(self) -> bool {
+        matches!(self, Self::DtsCoreAndHbr)
     }
 }
 
 /// Pure offer decision from probed audio stack, firmware major, and target architecture.
-/// DTS 5.1 core passthrough is offered on webOS 5 and 6 `liblxa` ARM sets.
+/// webOS 5 `liblxa` ARM offers DTS 5.1 core; webOS 6 `liblxa` ARM adds high-bitrate eARC.
 pub const fn offer(stack: crate::devcaps::AudioStack, major: u32, arm: bool) -> ReceiverOffer {
-    if arm && matches!(stack, crate::devcaps::AudioStack::Liblxa) && matches!(major, 5 | 6) {
-        ReceiverOffer::DtsCore
-    } else {
-        ReceiverOffer::None
+    if !arm || !matches!(stack, crate::devcaps::AudioStack::Liblxa) {
+        return ReceiverOffer::None;
+    }
+    match major {
+        5 => ReceiverOffer::DtsCore,
+        6 => ReceiverOffer::DtsCoreAndHbr,
+        _ => ReceiverOffer::None,
     }
 }
 
 /// The offer for this television, computed once by the Bridge after device/capability probing.
-/// Debug builds honour the `receiveroffer` devtrigger (`core` / `none`) for host/W19H testing.
+/// Debug builds honour the `receiveroffer` devtrigger (`core` / `hbr` / `none`) for host/W19H testing.
 pub fn current_offer() -> ReceiverOffer {
     #[cfg(feature = "devtriggers")]
     if let Some(raw) = plx_base::devtrig::read("receiveroffer") {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "hbr" | "earc" | "dtscoreandhbr" | "dts_core_and_hbr" => {
+                return ReceiverOffer::DtsCoreAndHbr;
+            }
             "core" | "dtscore" | "dts_core" => return ReceiverOffer::DtsCore,
             "none" | "off" => return ReceiverOffer::None,
             _ => {}
@@ -129,6 +141,212 @@ pub fn current_offer() -> ReceiverOffer {
         crate::tv::device::info().major,
         cfg!(target_arch = "arm"),
     )
+}
+
+/// Device node exposed by the external `earc_route` kernel module inside the app jail.
+pub const EARC_ROUTE_DEV: &str = "/dev/earc_route";
+
+/// Jail-aware validation result for `/dev/earc_route` and its module parameters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EarcRouteStatus {
+    /// Valid `earc_route` char device; `params_verified` is true when all three
+    /// `es_ch=8`, `es_rate=192000`, `es_out=1` parameters were read and matched, and false when
+    /// `/sys/module/earc_route/parameters/*` was unreadable from the app sandbox.
+    Ready { params_verified: bool },
+    /// `/dev/earc_route` is absent, not a char device, or does not identify as `earc_route` in sysfs.
+    NodeInvalid(String),
+    /// A module parameter was positively read from sysfs and disagreed with the required HBR value.
+    WrongParams {
+        param: &'static str,
+        expected: &'static str,
+        actual: String,
+    },
+}
+
+impl EarcRouteStatus {
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+}
+
+fn uevent_names_earc_route(text: &str) -> bool {
+    text.lines().any(|line| line.trim() == "DEVNAME=earc_route")
+}
+
+/// Validate `(major, minor)` and opportunistic `es_*` module parameters against a sysfs root.
+///
+/// Checks `{sys_root}/dev/char/{major}:{minor}/uevent` first (mounted in `jail_native_devmode.conf`),
+/// falling back to `{sys_root}/devices/virtual/misc/earc_route/{dev,uevent}` when `/sys/dev` is not
+/// mounted (`jail_native.conf`). Module parameters under `{sys_root}/module/earc_route/parameters/*`
+/// refuse HBR only when positively read and wrong.
+pub fn validate_earc_route_sysfs(sys_root: &std::path::Path, major: u32, minor: u32) -> EarcRouteStatus {
+    let dev_id = format!("{major}:{minor}");
+    let dev_char_uevent = sys_root.join("dev").join("char").join(&dev_id).join("uevent");
+    let node_ok = match std::fs::read_to_string(&dev_char_uevent) {
+        Ok(text) => {
+            if uevent_names_earc_route(&text) {
+                true
+            } else {
+                return EarcRouteStatus::NodeInvalid(format!(
+                    "{EARC_ROUTE_DEV} ({dev_id}) is not DEVNAME=earc_route in /sys/dev/char"
+                ));
+            }
+        }
+        Err(_) => {
+            let misc_dir = sys_root.join("devices").join("virtual").join("misc").join("earc_route");
+            let dev_match = std::fs::read_to_string(misc_dir.join("dev"))
+                .ok()
+                .is_some_and(|text| text.trim() == dev_id);
+            let uevent_match = std::fs::read_to_string(misc_dir.join("uevent"))
+                .ok()
+                .is_some_and(|text| uevent_names_earc_route(&text));
+            dev_match && uevent_match
+        }
+    };
+    if !node_ok {
+        return EarcRouteStatus::NodeInvalid(format!(
+            "{EARC_ROUTE_DEV} ({dev_id}) could not be verified as earc_route in sysfs"
+        ));
+    }
+
+    let params_dir = sys_root.join("module").join("earc_route").join("parameters");
+    let mut verified = 0u8;
+    for (param, expected) in [("es_ch", "8"), ("es_rate", "192000"), ("es_out", "1")] {
+        if let Ok(raw) = std::fs::read_to_string(params_dir.join(param)) {
+            let actual = raw.trim();
+            if actual != expected {
+                return EarcRouteStatus::WrongParams {
+                    param,
+                    expected,
+                    actual: actual.to_string(),
+                };
+            }
+            verified += 1;
+        }
+    }
+    EarcRouteStatus::Ready { params_verified: verified == 3 }
+}
+
+/// Decode Linux `dev_t` major/minor numbers (matching glibc `sys/sysmacros.h` / kernel `new_decode_dev`).
+#[cfg(any(target_os = "linux", test))]
+fn linux_major_minor(rdev: u64) -> (u32, u32) {
+    let major = (((rdev >> 8) & 0xfff) | ((rdev >> 32) & !0xfff)) as u32;
+    let minor = ((rdev & 0xff) | ((rdev >> 12) & !0xff)) as u32;
+    (major, minor)
+}
+
+/// Probe `/dev/earc_route` and sysfs in the current runtime environment. Blocks briefly on local
+/// stat/read; call only from a worker thread (e.g. resolve worker or Load thread).
+pub fn probe_earc_route() -> EarcRouteStatus {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(mock) = earc_test_support::try_probe() {
+        return mock;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let meta = match std::fs::symlink_metadata(EARC_ROUTE_DEV) {
+            Ok(m) => m,
+            Err(e) => {
+                return EarcRouteStatus::NodeInvalid(format!("{EARC_ROUTE_DEV} unavailable: {e}"));
+            }
+        };
+        if !meta.file_type().is_char_device() {
+            return EarcRouteStatus::NodeInvalid(format!("{EARC_ROUTE_DEV} is not a char device"));
+        }
+        let (major, minor) = linux_major_minor(meta.rdev());
+        validate_earc_route_sysfs(std::path::Path::new("/sys"), major, minor)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        EarcRouteStatus::NodeInvalid("earc_route requires Linux webOS".into())
+    }
+}
+
+static LOGGED_SANDBOX_ES_PARAMS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Probe `/dev/earc_route` once for a playback resolve, emitting actionable diagnostics when the
+/// node is missing/invalid, module parameters disagree, or `es_*` cannot be read from the sandbox.
+pub fn probe_earc_route_logged() -> bool {
+    match probe_earc_route() {
+        EarcRouteStatus::Ready { params_verified: true } => true,
+        EarcRouteStatus::Ready { params_verified: false } => {
+            if !LOGGED_SANDBOX_ES_PARAMS.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                plx_base::eventlog::log(
+                    "receiver passthrough: es_* unverifiable from the app sandbox; proceeding with HBR",
+                );
+            }
+            true
+        }
+        EarcRouteStatus::NodeInvalid(why) => {
+            plx_base::eventlog::log(&format!(
+                "receiver passthrough: HBR unavailable — {why} (install with `earc-route-hbr.sh install <app id>`; see README)"
+            ));
+            false
+        }
+        EarcRouteStatus::WrongParams { param, expected, actual } => {
+            plx_base::eventlog::log(&format!(
+                "receiver passthrough: HBR refused — earc_route {param}={actual} (expected {expected}; reload with es_ch=8 es_rate=192000 es_out=1)"
+            ));
+            false
+        }
+    }
+}
+
+/// Acquire a live `earc_route` HBR kernel lease by validating `/dev/earc_route`, opening it
+/// without following symlinks, and writing `"2"`. Dropping the returned `File` releases the lease.
+pub fn hbr_lease() -> std::io::Result<std::fs::File> {
+    match probe_earc_route() {
+        EarcRouteStatus::Ready { .. } => {}
+        EarcRouteStatus::NodeInvalid(why) => {
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, why));
+        }
+        EarcRouteStatus::WrongParams { param, expected, actual } => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("earc_route {param}={actual}, expected {expected}"),
+            ));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(EARC_ROUTE_DEV)?;
+        let meta = file.metadata()?;
+        if !meta.file_type().is_char_device() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "earc_route fd is not a char device",
+            ));
+        }
+        let (major, minor) = linux_major_minor(meta.rdev());
+        match validate_earc_route_sysfs(std::path::Path::new("/sys"), major, minor) {
+            EarcRouteStatus::Ready { .. } => {}
+            EarcRouteStatus::NodeInvalid(why) => {
+                return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, why));
+            }
+            EarcRouteStatus::WrongParams { param, expected, actual } => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("earc_route {param}={actual}, expected {expected}"),
+                ));
+            }
+        }
+        file.write_all(b"2")?;
+        Ok(file)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "earc_route requires Linux webOS",
+        ))
+    }
 }
 
 /// Result of starting the active sound-output subscription (`start_watch`).
@@ -205,8 +423,82 @@ pub fn poll_watch() -> WatchStatus {
     (super::services().legacy_webos_media.poll_sound_output)()
 }
 
+/// Whether the Feed backend's `KADP_AUDIO_FeedRenderer` interposer resolved `libkadaptor.so.2`.
+pub fn kadp_feed_available() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(mock) = kadp_seam_test_support::try_available() {
+        return mock;
+    }
+    (super::services().legacy_webos_media.kadp_feed_available)()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub use earc_test_support::EarcRouteSpyGuard;
+#[cfg(any(test, feature = "test-support"))]
+pub use kadp_seam_test_support::KadpSeamSpyGuard;
 #[cfg(any(test, feature = "test-support"))]
 pub use watch_test_support::{PollMock, StartMock, WatchSpyGuard};
+
+#[cfg(any(test, feature = "test-support"))]
+mod kadp_seam_test_support {
+    use std::sync::Mutex;
+
+    static SPY: Mutex<Option<bool>> = Mutex::new(None);
+
+    pub struct KadpSeamSpyGuard {
+        _private: (),
+    }
+
+    impl KadpSeamSpyGuard {
+        /// Override [`super::kadp_feed_available`] until dropped. Callers must hold
+        /// `plx_base::testlock::serial()`.
+        pub fn install(available: bool) -> Self {
+            *SPY.lock().unwrap_or_else(|e| e.into_inner()) = Some(available);
+            Self { _private: () }
+        }
+    }
+
+    impl Drop for KadpSeamSpyGuard {
+        fn drop(&mut self) {
+            *SPY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    pub(super) fn try_available() -> Option<bool> {
+        *SPY.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+mod earc_test_support {
+    use super::EarcRouteStatus;
+    use std::sync::Mutex;
+
+    static SPY: Mutex<Option<EarcRouteStatus>> = Mutex::new(None);
+
+    pub struct EarcRouteSpyGuard {
+        _private: (),
+    }
+
+    impl EarcRouteSpyGuard {
+        /// Override [`super::probe_earc_route`] until dropped. Callers must hold
+        /// `plx_base::testlock::serial()`.
+        pub fn install(status: EarcRouteStatus) -> Self {
+            *SPY.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+            Self { _private: () }
+        }
+    }
+
+    impl Drop for EarcRouteSpyGuard {
+        fn drop(&mut self) {
+            *SPY.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    pub(super) fn try_probe() -> Option<EarcRouteStatus> {
+        SPY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
 
 #[cfg(any(test, feature = "test-support"))]
 mod watch_test_support {
@@ -412,9 +704,13 @@ mod tests {
     }
 
     #[test]
-    fn offer_only_enables_dts_core_on_webos_5_and_6_liblxa_arm() {
+    fn offer_gates_dts_core_on_webos_5_and_hbr_on_webos_6_liblxa_arm() {
         assert_eq!(offer(AudioStack::Liblxa, 5, true), ReceiverOffer::DtsCore);
-        assert_eq!(offer(AudioStack::Liblxa, 6, true), ReceiverOffer::DtsCore);
+        assert_eq!(offer(AudioStack::Liblxa, 6, true), ReceiverOffer::DtsCoreAndHbr);
+        assert!(ReceiverOffer::DtsCore.supports_dts_core());
+        assert!(!ReceiverOffer::DtsCore.supports_hbr());
+        assert!(ReceiverOffer::DtsCoreAndHbr.supports_dts_core());
+        assert!(ReceiverOffer::DtsCoreAndHbr.supports_hbr());
         assert_eq!(offer(AudioStack::Liblxa, 4, true), ReceiverOffer::None);
         assert_eq!(offer(AudioStack::Liblxa, 7, true), ReceiverOffer::None);
         assert_eq!(offer(AudioStack::Liblxa, 8, true), ReceiverOffer::None);
@@ -423,6 +719,84 @@ mod tests {
         assert_eq!(offer(AudioStack::LgAudioSink, 6, true), ReceiverOffer::None);
         assert_eq!(offer(AudioStack::AudioSinkNew, 5, true), ReceiverOffer::None);
         assert_eq!(offer(AudioStack::Unknown, 6, true), ReceiverOffer::None);
+    }
+
+    #[test]
+    fn earc_route_sysfs_validation_covers_both_jails_and_module_params() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let mk_root = |label: &str| {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "plx-earc-sysfs-{}-{n}-{label}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+
+        // 1. Dev Mode jail: /sys/dev/char/10:53/uevent present, /sys/module absent -> Ready(unverified)
+        let root = mk_root("devmode");
+        let char_dir = root.join("dev/char/10:53");
+        std::fs::create_dir_all(&char_dir).unwrap();
+        std::fs::write(char_dir.join("uevent"), "MAJOR=10\nMINOR=53\nDEVNAME=earc_route\n").unwrap();
+        assert_eq!(
+            validate_earc_route_sysfs(&root, 10, 53),
+            EarcRouteStatus::Ready { params_verified: false }
+        );
+        // Wrong DEVNAME under /sys/dev/char fails closed even if misc path exists.
+        std::fs::write(char_dir.join("uevent"), "MAJOR=10\nMINOR=53\nDEVNAME=null\n").unwrap();
+        assert!(matches!(
+            validate_earc_route_sysfs(&root, 10, 53),
+            EarcRouteStatus::NodeInvalid(_)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+
+        // 2. Homebrew jail: /sys/dev missing, /sys/devices/virtual/misc/earc_route/{dev,uevent} present.
+        let root = mk_root("hbjail");
+        let misc_dir = root.join("devices/virtual/misc/earc_route");
+        std::fs::create_dir_all(&misc_dir).unwrap();
+        std::fs::write(misc_dir.join("dev"), "10:53\n").unwrap();
+        std::fs::write(misc_dir.join("uevent"), "MAJOR=10\nMINOR=53\nDEVNAME=earc_route\n").unwrap();
+        assert_eq!(
+            validate_earc_route_sysfs(&root, 10, 53),
+            EarcRouteStatus::Ready { params_verified: false }
+        );
+        // Minor mismatch refuses.
+        assert!(matches!(
+            validate_earc_route_sysfs(&root, 10, 54),
+            EarcRouteStatus::NodeInvalid(_)
+        ));
+
+        // 3. Module params positively read: exact 8/192000/1 -> verified; wrong value -> WrongParams.
+        let params = root.join("module/earc_route/parameters");
+        std::fs::create_dir_all(&params).unwrap();
+        std::fs::write(params.join("es_ch"), "8\n").unwrap();
+        std::fs::write(params.join("es_rate"), "192000\n").unwrap();
+        std::fs::write(params.join("es_out"), "1\n").unwrap();
+        assert_eq!(
+            validate_earc_route_sysfs(&root, 10, 53),
+            EarcRouteStatus::Ready { params_verified: true }
+        );
+        std::fs::write(params.join("es_rate"), "48000\n").unwrap();
+        assert_eq!(
+            validate_earc_route_sysfs(&root, 10, 53),
+            EarcRouteStatus::WrongParams {
+                param: "es_rate",
+                expected: "192000",
+                actual: "48000".into(),
+            }
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        // 4. Empty sysfs fails closed.
+        let root = mk_root("empty");
+        assert!(matches!(
+            validate_earc_route_sysfs(&root, 10, 53),
+            EarcRouteStatus::NodeInvalid(_)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -459,5 +833,15 @@ mod tests {
         assert_eq!(start_watch(1), WatchStart::Unavailable);
         assert_eq!(poll_watch(), WatchStatus::Disconnected);
         stop_watch(1);
+    }
+
+    #[test]
+    fn linux_major_minor_decodes_misc_and_extended_dev_t() {
+        assert_eq!(linux_major_minor((10u64 << 8) | 53), (10, 53));
+        let ext = (300u64 & 0xff)
+            | ((4097u64 & 0xfff) << 8)
+            | ((300u64 & !0xff) << 12)
+            | ((4097u64 & !0xfff) << 32);
+        assert_eq!(linux_major_minor(ext), (4097, 300));
     }
 }

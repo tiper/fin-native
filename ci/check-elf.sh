@@ -85,6 +85,36 @@ else
   ok "exact hook exported GLOBAL/DEFAULT; Load-with-context has no loader dependency"
 fi
 
+echo "== KADP audio renderer interposer =="
+# src/kadp_feed.c defines LG's `KADP_AUDIO_FeedRenderer` on Feed builds so liblxa's R_ARM_JUMP_SLOT
+# binds here for high-bitrate eARC carrier substitution (and tail-forwards to libkadaptor.so.2 when
+# disarmed). Feed builds must export it exactly once (FUNC GLOBAL DEFAULT) and import no versioned
+# copy; URI builds must neither export nor relocate it.
+KADP_HOOK='KADP_AUDIO_FeedRenderer'
+KADP_ROWS=$(awk -v symbol="$KADP_HOOK" '$8 == symbol || index($8, symbol "@") == 1 { n++ } END { print n + 0 }' <<<"$DYN_SYMS")
+KADP_DEFINED=$(awk -v symbol="$KADP_HOOK" '$8 == symbol && $4 == "FUNC" && $5 == "GLOBAL" && $6 == "DEFAULT" && $7 != "UND" { n++ } \
+                    END { print n + 0 }' <<<"$DYN_SYMS")
+if [ "$PLAYBACK_MODE" = uri ]; then
+  [ "$KADP_ROWS" -eq 0 ] || fail "URI backend exports Feed KADP_AUDIO_FeedRenderer in .dynsym"
+  if grep -Fq "$KADP_HOOK" <<<"$RELOCS"; then
+    fail "URI backend has a Feed KADP_AUDIO_FeedRenderer relocation"
+  fi
+  ok "no Feed KADP_AUDIO_FeedRenderer hook or relocation"
+else
+  [ "$KADP_ROWS" -eq 1 ] && [ "$KADP_DEFINED" -eq 1 ] \
+    || fail "KADP_AUDIO_FeedRenderer interposer: .dynsym must define KADP_AUDIO_FeedRenderer exactly once (FUNC GLOBAL DEFAULT) and import no versioned copy (src/kadp_feed.c, SMP_INTERPOSER_LDFLAG)"
+  ok "KADP_AUDIO_FeedRenderer exported GLOBAL/DEFAULT"
+fi
+
+echo "== no libc ioctl interposer =="
+# Regression guard against exporting a global libc `ioctl` interposer: high-bitrate eARC
+# substitution interposes `KADP_AUDIO_FeedRenderer` directly (src/kadp_feed.c) and must never
+# define `ioctl` in the executable's .dynsym. Ordinary UND imports of glibc's `ioctl` are allowed.
+IOCTL_DEFINED=$(awk '($8 == "ioctl" || index($8, "ioctl@") == 1) && $7 != "UND" { n++ } END { print n + 0 }' <<<"$DYN_SYMS")
+[ "$IOCTL_DEFINED" -eq 0 ] \
+  || fail "libc ioctl interposer: .dynsym must never define ioctl (interpose KADP_AUDIO_FeedRenderer in src/kadp_feed.c instead)"
+ok "no ioctl definition in .dynsym"
+
 echo "== libc exit interposer =="
 # src/exit.c defines libc's `exit` in the executable so that an `exit()` made by a shared library
 # (SDL's SDLTimer thread made one in PLX-NATIVE-1P) ends the process through plx_exit_record

@@ -151,7 +151,7 @@ pub struct Preferences {
     /// Opt-in to the URI engine (`On`); `Off` by default, the Feed engine every build had.
     #[serde(default, deserialize_with = "de_soft_uri_engine", skip_serializing_if = "UriEngine::is_default")]
     pub uri_engine: UriEngine,
-    /// Opt-in receiver audio passthrough (`DtsCore`); `Off` by default.
+    /// Opt-in receiver audio passthrough (`DtsCore` / `Hbr`); `Off` by default.
     #[serde(default, deserialize_with = "de_soft_receiver_audio", skip_serializing_if = "ReceiverAudio::is_default")]
     pub receiver_audio: ReceiverAudio,
     /// Dolby Vision override (`Auto` or `Off`); `Auto` by default.

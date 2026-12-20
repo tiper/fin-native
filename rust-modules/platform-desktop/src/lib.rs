@@ -99,6 +99,7 @@ static SERVICES: Services = Services {
         start_sound_output_watch: LegacyWebosMedia::NONE.start_sound_output_watch,
         stop_sound_output_watch: LegacyWebosMedia::NONE.stop_sound_output_watch,
         poll_sound_output: LegacyWebosMedia::NONE.poll_sound_output,
+        kadp_feed_available: LegacyWebosMedia::NONE.kadp_feed_available,
     },
 };
 

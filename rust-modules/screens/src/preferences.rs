@@ -641,7 +641,10 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::InstantDpadSeeking => Value::InstantDpadSeeking(local.preference::<InstantDpadSeekingPref>()),
         PickerKind::RemoteControl => Value::RemoteControl(local.preference::<RemoteControlPref>()),
         PickerKind::UriEngine => Value::UriEngine(local.preference::<UriEnginePref>()),
-        PickerKind::ReceiverAudio => Value::ReceiverAudio(local.preference::<ReceiverAudioPref>()),
+        PickerKind::ReceiverAudio => Value::ReceiverAudio(effective_receiver_audio(
+            local.preference::<ReceiverAudioPref>(),
+            local.receiver_offer,
+        )),
         PickerKind::DolbyVision => Value::DolbyVision(local.preference::<DolbyVisionModePref>()),
         PickerKind::DetailAutoplay => Value::DetailAutoplay(local.preference::<DetailAutoplayPref>()),
         PickerKind::UiResolution => unreachable!("resolution requires the retained inputs"),
@@ -652,8 +655,20 @@ fn resolve_value(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::ForcedSubtitles => Value::Forced(prefs.map_or(0, |p| p.subtitle_forced)),
     }
 }
-/// `PickerKind`'s picker options.
-fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>) -> Vec<(String, Value)> {
+/// `PickerKind`'s picker options (unfiltered by receiver platform offer).
+#[cfg(test)]
+fn field_options(field: PickerKind, quality: Quality, direct_play: DirectPlayMode, prefs: Option<&AudioPreferences>) -> Vec<(String, Value)> {
+    field_options_with_offer(field, quality, direct_play, prefs, plx_os::tv::sound::ReceiverOffer::DtsCoreAndHbr)
+}
+
+/// `PickerKind`'s picker options, gating `ReceiverAudio::Hbr` to offers that support HBR.
+fn field_options_with_offer(
+    field: PickerKind,
+    _quality: Quality,
+    _direct_play: DirectPlayMode,
+    prefs: Option<&AudioPreferences>,
+    receiver_offer: plx_os::tv::sound::ReceiverOffer,
+) -> Vec<(String, Value)> {
     match field {
         PickerKind::IntroSkip | PickerKind::CreditsSkip => unreachable!("marker options require a frame publication"),
         PickerKind::Quality => plx_media::route::available_quality_ladder().iter()
@@ -672,7 +687,7 @@ fn field_options(field: PickerKind, _quality: Quality, _direct_play: DirectPlayM
             .map(|m| (remote_control_label(m).into(), Value::RemoteControl(m))).collect(),
         PickerKind::UriEngine => UriEngine::LADDER.into_iter()
             .map(|m| (uri_engine_label(m).into(), Value::UriEngine(m))).collect(),
-        PickerKind::ReceiverAudio => ReceiverAudio::LADDER.into_iter()
+        PickerKind::ReceiverAudio => receiver_audio_options(receiver_offer).iter().copied()
             .map(|m| (receiver_audio_label(m).into(), Value::ReceiverAudio(m))).collect(),
         PickerKind::DolbyVision => DolbyVisionMode::LADDER.into_iter()
             .map(|m| (dolby_vision_label(m).into(), Value::DolbyVision(m))).collect(),
@@ -713,10 +728,13 @@ fn field_readout(field: PickerKind, quality: Quality, direct_play: DirectPlayMod
         PickerKind::SubtitleMode if prefs.is_some_and(|p| p.subtitle_mode == 1) => plx_os::i18n::msg::settings_audio_foreign_short().into(),
         PickerKind::HdrOverlay => hdr_overlay_label(local.preference::<HdrOverlayBrightnessPref>()).into(),
         PickerKind::RemoteControl => remote_control_label(local.preference::<RemoteControlPref>()).into(),
-        PickerKind::ReceiverAudio => receiver_audio_label(local.preference::<ReceiverAudioPref>()).into(),
+        PickerKind::ReceiverAudio => receiver_audio_label(effective_receiver_audio(
+            local.preference::<ReceiverAudioPref>(),
+            local.receiver_offer,
+        )).into(),
         _ => {
             let current = resolve_value(field, quality, direct_play, prefs, local);
-            field_options(field, quality, direct_play, prefs).into_iter().find(|(_, v)| *v == current)
+            field_options_with_offer(field, quality, direct_play, prefs, local.receiver_offer).into_iter().find(|(_, v)| *v == current)
                 .map_or_else(|| plx_os::i18n::msg::settings_audio_not_set().into(), |(s, _)| s)
         }
     }
@@ -810,10 +828,27 @@ fn uri_engine_label(engine: UriEngine) -> &'static str {
         UriEngine::On => plx_os::i18n::msg::settings_playback_uri_engine_on(),
     }
 }
+fn effective_receiver_audio(
+    stored: ReceiverAudio,
+    offer: plx_os::tv::sound::ReceiverOffer,
+) -> ReceiverAudio {
+    match (stored, offer) {
+        (ReceiverAudio::Hbr, plx_os::tv::sound::ReceiverOffer::DtsCore) => ReceiverAudio::DtsCore,
+        _ => stored,
+    }
+}
+fn receiver_audio_options(offer: plx_os::tv::sound::ReceiverOffer) -> &'static [ReceiverAudio] {
+    match offer {
+        plx_os::tv::sound::ReceiverOffer::DtsCore => &[ReceiverAudio::Off, ReceiverAudio::DtsCore],
+        plx_os::tv::sound::ReceiverOffer::None
+        | plx_os::tv::sound::ReceiverOffer::DtsCoreAndHbr => &ReceiverAudio::LADDER,
+    }
+}
 fn receiver_audio_label(mode: ReceiverAudio) -> &'static str {
     match mode {
         ReceiverAudio::Off => plx_os::i18n::msg::settings_playback_receiver_audio_off(),
         ReceiverAudio::DtsCore => plx_os::i18n::msg::settings_playback_receiver_audio_core(),
+        ReceiverAudio::Hbr => plx_os::i18n::msg::settings_playback_receiver_audio_hbr(),
     }
 }
 fn instant_dpad_seeking_label(mode: InstantDpadSeeking) -> &'static str {
@@ -1025,7 +1060,7 @@ fn resolve_with_marker(field: PickerKind, quality: Quality, direct_play: DirectP
     }
 }
 fn options_with_marker(field: PickerKind, quality: Quality, direct_play: DirectPlayMode,
-    prefs: Option<&AudioPreferences>, marker: MarkerPrefsView) -> Vec<(String, Value)> {
+    prefs: Option<&AudioPreferences>, marker: MarkerPrefsView, receiver_offer: plx_os::tv::sound::ReceiverOffer) -> Vec<(String, Value)> {
     let kind = match field { PickerKind::IntroSkip => Some(plx_data::metadata::MarkerKind::Intro),
         PickerKind::CreditsSkip => Some(plx_data::metadata::MarkerKind::Credits), _ => None };
     if let Some(kind) = kind {
@@ -1034,7 +1069,7 @@ fn options_with_marker(field: PickerKind, quality: Quality, direct_play: DirectP
             if kind == plx_data::metadata::MarkerKind::Intro { Value::IntroSkip(mode, marker.scope) }
             else { Value::CreditsSkip(mode, marker.scope) })).collect();
     }
-    field_options(field, quality, direct_play, prefs)
+    field_options_with_offer(field, quality, direct_play, prefs, receiver_offer)
 }
 fn field_readout_with_marker(field: PickerKind, quality: Quality, direct_play: DirectPlayMode,
     prefs: Option<&AudioPreferences>, marker: MarkerPrefsView, local: &crate::registry::ScreenInputs) -> String {

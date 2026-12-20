@@ -205,6 +205,9 @@ pub struct CarriedAudio {
     /// above the table is resampled to 48 or 44.1 kHz, S32; `route::pcm_format_of`). 0 = not said, and the Load refuses.
     pub sample_rate: i64,
     pub bit_depth: i64,
+    /// Whether PMS `Stream.profile` / codec identifies a DTS-HD extension substream (`ma`, `hra`,
+    /// `dts:x`, etc.; [`plx_data::metadata::Stream::has_dts_extension`]).
+    pub dts_extension: bool,
 }
 
 impl CarriedAudio {
@@ -224,6 +227,7 @@ impl CarriedAudio {
             immersive: s.has_atmos(),
             sample_rate: s.sampling_rate,
             bit_depth: s.bit_depth,
+            dts_extension: s.has_dts_extension(),
         }
     }
 
@@ -242,6 +246,7 @@ impl CarriedAudio {
             immersive: false,
             sample_rate: 0,
             bit_depth: 0,
+            dts_extension: false,
         }
     }
 }
@@ -2507,16 +2512,19 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             //   cannot decode falls through to pass 3 or to the refusal), (3) only then today's native stand-in,
             //   any track at all. A native sibling therefore wins over the app decode, and a commentary or a dub
             //   never does.
-            let natively = |codec: &str, channels: i64, rate: i64| {
+            let natively = |codec: &str, channels: i64, rate: i64, _dts_ext: bool| {
                 audio_natively_plays_with(&env.caps, env.direct_play_mode, codec, channels, rate)
             };
-            let eligible = |codec: &str, channels: i64, rate: i64| {
-                audio_direct_plays_with(&env.caps, env.direct_play_mode, codec, channels, rate)
+            let eligible = |codec: &str, channels: i64, rate: i64, dts_ext: bool| {
+                audio_direct_plays_track_with(&env.caps, env.direct_play_mode, codec, channels, rate, dts_ext)
             };
             let copy_blocked = forced || no_video_copy;
-            let pick_audio = |stand_in: StandIn, plays: &dyn Fn(&str, i64, i64) -> bool| {
+            let pick_audio = |stand_in: StandIn, plays: &dyn Fn(&str, i64, i64, bool) -> bool| {
                 let exact = (env.audio_sid > 0).then(|| {
-                    tracks.iter().enumerate().find(|(_, t)| t.id == env.audio_sid && plays(&t.codec, t.channels, t.sampling_rate))
+                    tracks
+                        .iter()
+                        .enumerate()
+                        .find(|(_, t)| t.id == env.audio_sid && plays(&t.codec, t.channels, t.sampling_rate, t.has_dts_extension()))
                         .map(|(i, t)| (i as i32, t.codec.to_lowercase(), t.id))
                 }).flatten();
                 // A forced direct play has no server to convert an unplayable SESSION pick, and naming
@@ -2525,7 +2533,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 let session_pick_is_exact_only = forced && env.audio_sid > 0;
                 exact.or_else(|| {
                     (!rk.is_empty() && !session_pick_is_exact_only)
-                        .then(|| pick_dp_audio_eligible(
+                        .then(|| pick_dp_audio_eligible_ext(
                             tracks, acodec, audio_prefs, if forced { 0 } else { env.audio_sid }, stand_in, plays,
                         ))
                         .flatten()
@@ -4183,9 +4191,18 @@ pub(super) fn audio_direct_plays_with(
     caps: &plx_os::devcaps::Caps, mode: DirectPlayMode, codec: &str, channels: i64,
     sample_rate: i64,
 ) -> bool {
+    audio_direct_plays_track_with(caps, mode, codec, channels, sample_rate, false)
+}
+
+/// [`audio_direct_plays_with`] carrying `dts_extension` from PMS `Stream.profile` so HBR receiver
+/// admission can admit 96/192 kHz DTS-HD MA / DTS:X while keeping plain 96 kHz DTS refused.
+pub(super) fn audio_direct_plays_track_with(
+    caps: &plx_os::devcaps::Caps, mode: DirectPlayMode, codec: &str, channels: i64,
+    sample_rate: i64, dts_extension: bool,
+) -> bool {
     audio_natively_plays_with(caps, mode, codec, channels, sample_rate)
         || caps.app_decodes_lossy_track(codec, channels, sample_rate, mode == DirectPlayMode::Forced)
-        || (mode == DirectPlayMode::Auto && caps.receiver_takes(codec, channels, sample_rate))
+        || (mode == DirectPlayMode::Auto && caps.receiver_takes(codec, channels, sample_rate, dts_extension))
 }
 
 /// [`audio_direct_plays_with`] for the set's own decoder only: the Forced pick's first pass and last
@@ -4281,7 +4298,17 @@ fn pick_dp_audio_eligible(
     session_pick: i64, stand_in: StandIn,
     eligible: impl Fn(&str, i64, i64) -> bool,
 ) -> Option<(i32, String, i64)> {
-    let dp = |codec: &str| eligible(codec, 0, 0);
+    pick_dp_audio_eligible_ext(tracks, default_acodec, prefs, session_pick, stand_in, |c, n, r, _| {
+        eligible(c, n, r)
+    })
+}
+
+fn pick_dp_audio_eligible_ext(
+    tracks: &[plx_data::metadata::Stream], default_acodec: &str, prefs: AudioLangPrefs<'_>,
+    session_pick: i64, stand_in: StandIn,
+    eligible: impl Fn(&str, i64, i64, bool) -> bool,
+) -> Option<(i32, String, i64)> {
+    let dp = |codec: &str| eligible(codec, 0, 0, false);
     if tracks.is_empty() {
         // no track info — fall back to the codec-default (or transcode if that isn't DP)
         return if dp(default_acodec) {
@@ -4291,7 +4318,9 @@ fn pick_dp_audio_eligible(
         };
     }
     let pick = |i: usize| (i as i32, tracks[i].codec.to_lowercase(), tracks[i].id);
-    let dp_at = |s: &plx_data::metadata::Stream| eligible(&s.codec, s.channels, s.sampling_rate);
+    let dp_at = |s: &plx_data::metadata::Stream| {
+        eligible(&s.codec, s.channels, s.sampling_rate, s.has_dts_extension())
+    };
     if stand_in == StandIn::SameKind {
         return same_kind_pick(tracks, default_acodec, audio_intents(tracks, prefs, session_pick), dp_at).map(pick);
     }

@@ -3391,6 +3391,7 @@ mod tests {
                 immersive: false,
                 sample_rate: 48_000,
                 bit_depth: 0,
+                dts_extension: false,
             },
         );
         crate::route::set_receiver_state_for_test(
@@ -3400,6 +3401,7 @@ mod tests {
                 output: "external_arc".into(),
                 pref: ReceiverAudio::DtsCore,
                 offer: ReceiverOffer::DtsCore,
+                hbr_admitted: false,
                 watch_token: None,
             },
         );

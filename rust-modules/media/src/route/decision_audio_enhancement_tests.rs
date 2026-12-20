@@ -29,6 +29,7 @@ fn track(sid: i64, ordinal: i32, codec: &str, channels: i64, capable: bool, imme
         immersive,
         sample_rate: 0,
         bit_depth: 0,
+        dts_extension: false,
     }
 }
 fn a1() -> CarriedAudio { track(11, 1, "ac3", 2, true, false) }

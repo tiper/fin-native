@@ -293,17 +293,19 @@ impl DetailAutoplay {
 
 /// Opt-in receiver audio passthrough mode — one per profile, off by default.
 ///
-/// Unknown/future values (including PR 2's HBR mode) soft-parse to `Off`.
+/// `Hbr` implies DTS 5.1 core for plain DTS tracks and as the fallback when eARC/HBR is unavailable.
+/// Unknown/future values (such as `"both"`) soft-parse to `Off`.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ReceiverAudio {
     #[default]
     Off,
     DtsCore,
+    Hbr,
 }
 
 impl ReceiverAudio {
-    pub const LADDER: [Self; 2] = [Self::Off, Self::DtsCore];
+    pub const LADDER: [Self; 3] = [Self::Off, Self::DtsCore, Self::Hbr];
 
     pub fn from_index(i: u8) -> Self {
         Self::LADDER.get(i as usize).copied().unwrap_or_default()
@@ -322,7 +324,11 @@ impl ReceiverAudio {
     }
 
     pub const fn allows_dts_core(self) -> bool {
-        matches!(self, Self::DtsCore)
+        matches!(self, Self::DtsCore | Self::Hbr)
+    }
+
+    pub const fn allows_hbr(self) -> bool {
+        matches!(self, Self::Hbr)
     }
 }
 

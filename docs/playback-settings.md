@@ -81,10 +81,12 @@ For ordinary E-AC-3 and Atmos, passthrough is controlled by the television's Dig
 setting. If it sounds slow or deep on a soundbar, see [the troubleshooting note](troubleshooting.md#audio-is-slow-deep-or-drifting-out-of-sync-on-a-soundbar).
 
 [Receiver audio passthrough](../README.md#receiver-passthrough-experimental) separately opts into
-DTS 5.1 core passthrough for compatible receivers on webOS 5 and 6 (`liblxa`). Use Direct Play
-**Auto** and the **Standard** playback engine. The TV and receiver must be configured for
-passthrough; the app cannot enable it for them. If the TV's sound output changes or is not
-suitable during playback, playback stops and reopens on the regular audio path.
+DTS 5.1 core passthrough on webOS 5 and 6 (`liblxa`), or high-bitrate eARC (DTS-HD MA / DTS:X and
+TrueHD / Atmos, plus plain DTS 5.1 core) on rooted webOS 6 sets with the external `earc_route`
+module. Use Direct Play **Auto** and the **Standard** playback engine. The TV and receiver must be
+configured for passthrough; the app cannot enable it for them. If the TV's sound output changes or
+is not suitable during playback, or if the eARC lease or seam cannot be opened, playback steps
+down to DTS 5.1 core where supported or stops and reopens on the regular audio path.
 
 ## Playback engine
 

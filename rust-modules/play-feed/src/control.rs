@@ -384,6 +384,7 @@ pub(crate) mod tests {
     const HOOKS: NativeHooks = NativeHooks {
         prepare: PrepareHooks {
             sink, on_exported_window_create: || {}, load_refusal_latch: 0,
+            receiver_lease_refused_latch: 0, receiver_seam_unavailable_latch: 0,
             side_reader_job: &NoSideJob,
         },
         launch: LaunchHooks {

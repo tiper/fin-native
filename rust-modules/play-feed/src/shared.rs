@@ -612,6 +612,13 @@ pub struct Shared {
     /// teardown cascade that follows it must not overwrite it. Read by the handled playback error
     /// as a class. Cleared per session beside the other `dg_*` latches.
     pub dg_demux_exit: AtomicU8,
+    /// Native epoch that requested an HBR eARC carrier (`0` = none). Set in `launch_native_open`
+    /// before spawning `load_th` so `native_load::run` arms `/dev/earc_route` and the KADP seam
+    /// prior to `StarfishMediaAPIs::Load`.
+    pub hbr_carrier_epoch: AtomicU32,
+    /// Telemetry latch codes supplied by `PrepareHooks` for Load-thread HBR arming refusals.
+    pub receiver_lease_refused_latch: AtomicU8,
+    pub receiver_seam_unavailable_latch: AtomicU8,
     /// SDL ticks when `loadCompleted` landed, and when `frames` last CHANGED. A photograph has no
     /// time axis: "Load completed, 0 frames" is innocent at 2 s and damning at 4 minutes, and the
     /// panel cannot tell the difference without these. Stamped in the pump, never in `app::diagnostics` —
@@ -756,6 +763,9 @@ impl Shared {
             dg_transport_age_ms: AtomicI64::new(-1),
             dg_transport_reopen_failed: AtomicBool::new(false),
             dg_demux_exit: AtomicU8::new(0),
+            hbr_carrier_epoch: AtomicU32::new(0),
+            receiver_lease_refused_latch: AtomicU8::new(0),
+            receiver_seam_unavailable_latch: AtomicU8::new(0),
             dg_net_rx: AtomicI64::new(0),
             side_anchor: Mutex::new(None),
             side_subs_owner: AtomicBool::new(false),
@@ -1119,6 +1129,8 @@ impl Shared {
         self.dg_transport_age_ms.store(-1, Ordering::Relaxed);
         self.dg_transport_reopen_failed.store(false, Ordering::Relaxed);
         self.dg_demux_exit.store(0, Ordering::Relaxed);
+        self.hbr_carrier_epoch.store(0, Ordering::Release);
+        crate::ff::receiver_carrier::active_carrier().disarm();
         self.dg_net_rx.store(0, Ordering::Relaxed);
         self.dg_load_at.store(0, Ordering::Relaxed);
         self.dg_frame_at.store(0, Ordering::Relaxed);

@@ -109,6 +109,8 @@ pub struct LegacyWebosMedia {
     pub stop_sound_output_watch: fn(u64),
     /// Non-blocking poll of the running sound-output watch.
     pub poll_sound_output: fn() -> sound::WatchStatus,
+    /// Whether the Feed backend's `KADP_AUDIO_FeedRenderer` interposer resolved `libkadaptor.so.2`.
+    pub kadp_feed_available: fn() -> bool,
 }
 
 fn nothing() {}
@@ -159,6 +161,7 @@ impl LegacyWebosMedia {
         start_sound_output_watch: |_| sound::WatchStart::Unavailable,
         stop_sound_output_watch: |_| {},
         poll_sound_output: || sound::WatchStatus::Disconnected,
+        kadp_feed_available: || false,
     };
 }
 
@@ -236,6 +239,7 @@ mod tests {
                 start_sound_output_watch,
                 stop_sound_output_watch,
                 poll_sound_output,
+                kadp_feed_available,
             },
         } = Services::HOST_TEST;
 
@@ -262,6 +266,7 @@ mod tests {
         assert_eq!(start_sound_output_watch(1), sound::WatchStart::Unavailable);
         assert_eq!(poll_sound_output(), sound::WatchStatus::Disconnected);
         stop_sound_output_watch(1);
+        assert!(!kadp_feed_available());
         assert!(device_id().is_none());
 
         let sealed = secure::Sealed {

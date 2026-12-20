@@ -1047,6 +1047,7 @@ mod backend_offer_session_tests {
         session.cur_audio = Some(CarriedAudio {
             sid: 72, ordinal: 1, codec: "pcm".into(), channels: 2,
             can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0,
+            dts_extension: false,
         });
         session.cur_sub_sid = 81;
         let retry = current_retry_context(&session, 5_000_000_000);
@@ -2434,7 +2435,7 @@ impl PlaybackSession {
     /// The capability value the current attempt plans and profiles from (the
     /// [`recovery`](Self::recovery) machine's [`attempt`](crate::player::recovery::OpenRecovery::attempt)).
     /// A cheap `Arc` clone, so a worker or a flight can own it.
-    fn attempt_caps(&self) -> std::sync::Arc<plx_os::devcaps::Caps> {
+    pub(crate) fn attempt_caps(&self) -> std::sync::Arc<plx_os::devcaps::Caps> {
         let base = self.recovery.as_ref().map_or_else(plx_os::devcaps::assumed_shared, |r| r.attempt());
         // Receiver passthrough is 1x-only; off 1x, receiver-only DTS must not be treated as
         // direct-playable without native decoding or server conversion.
@@ -8625,8 +8626,12 @@ impl PcmFormat {
 /// `Some(Err(why))` when it IS, but the facts the Load needs are missing or outside the PCM path:
 /// the caller refuses the Load rather than declare a rate the decoder would contradict.
 pub fn stream_pcm(ps: &PlaybackSession) -> Option<Result<PcmFormat, String>> {
-    if receiver_plan(ps).is_dts_core() {
+    let rec = receiver_plan(ps);
+    if rec.is_dts_core() {
         return Some(Ok(PcmFormat::STEREO_48K));
+    }
+    if rec.declares_hbr_carrier() {
+        return None;
     }
     let id = plx_os::devcaps::audio_codec_id(&ps.stream_acodec);
     if plx_os::devcaps::PCM_AUDIO_CODECS.split(',').any(|c| c == id) {
@@ -8651,25 +8656,35 @@ pub fn stream_pcm_is_lossy(ps: &PlaybackSession) -> bool {
     ps.attempt_caps().app_decodes_lossy_track(&ps.stream_acodec, channels, rate, forced_direct_play(ps))
 }
 
+/// Outcome reported by [`step_receiver`] after executing any `StopWatch` side effects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReceiverStepOutcome {
+    Withdrawn { why: &'static str, was_passthrough: bool },
+    Downgraded { why: &'static str },
+}
+
 /// Drive [`PlaybackSession::receiver`] through one event, executing any emitted
 /// [`ReceiverEffect::StopWatch`] side effect and returning any [`ReceiverEffect::Withdrawn`]
-/// summary to the caller.
+/// or [`ReceiverEffect::Downgraded`] summary to the caller.
 fn step_receiver(
     ps: &mut PlaybackSession,
     ev: super::receiver::ReceiverEvent,
-) -> Option<(&'static str, bool)> {
-    let mut withdrawn = None;
+) -> Option<ReceiverStepOutcome> {
+    let mut outcome = None;
     for fx in ps.receiver.step(ev) {
         match fx {
             super::receiver::ReceiverEffect::StopWatch(token) => {
                 plx_os::tv::sound::stop_watch(token);
             }
             super::receiver::ReceiverEffect::Withdrawn { why, was_passthrough } => {
-                withdrawn = Some((why, was_passthrough));
+                outcome = Some(ReceiverStepOutcome::Withdrawn { why, was_passthrough });
+            }
+            super::receiver::ReceiverEffect::Downgraded { why } => {
+                outcome = Some(ReceiverStepOutcome::Downgraded { why });
             }
         }
     }
-    withdrawn
+    outcome
 }
 
 /// Current receiver passthrough plan for this session's active stream.
@@ -8695,14 +8710,96 @@ pub fn receiver_plan(ps: &PlaybackSession) -> plx_playback_contract::feed::Recei
     ps.receiver.plan()
 }
 
-/// Whether the session currently owns a live sound-output watch (`ReceiverState::Planned`).
+/// Whether the session currently owns a live sound-output watch (`Planned` or `PendingDowngrade`).
 pub fn receiver_watch_active(ps: &PlaybackSession) -> bool {
     ps.receiver.is_watch_active()
+}
+
+/// Whether the session currently carries active HBR admission (even if temporarily suspended off 1x).
+pub fn receiver_hbr_admitted(ps: &PlaybackSession) -> bool {
+    ps.receiver.hbr_admitted()
 }
 
 /// If a withdrawal was deferred while a native `Load` was still running, returns its reason.
 pub fn receiver_withdrawal_pending(ps: &PlaybackSession) -> Option<&'static str> {
     ps.receiver.pending_withdrawal()
+}
+
+/// If an HBR -> `DtsCore` downgrade was deferred while a native `Load` was still running, returns
+/// its reason and target output.
+pub fn receiver_downgrade_pending(ps: &PlaybackSession) -> Option<(&'static str, String)> {
+    ps.receiver
+        .pending_downgrade()
+        .map(|(why, out)| (why, out.to_string()))
+}
+
+/// Whether an HBR refusal or ARC -> optical switch while `Load` is still running can defer into
+/// `PendingDowngrade` (preserving the live watch for a `ReloadDtsCore` once `Load` returns).
+pub fn can_defer_hbr_downgrade(ps: &PlaybackSession, new_output: Option<&str>) -> bool {
+    if ps.receiver.pending_downgrade().is_some() {
+        return new_output.is_none_or(plx_os::tv::sound::receiver_output);
+    }
+    if !matches!(
+        receiver_plan(ps),
+        plx_playback_contract::feed::ReceiverAudioPlan::HbrDts { .. }
+    ) {
+        return false;
+    }
+    let Some((cur_output, pref, offer, true)) = ps.receiver.planned_config() else {
+        return false;
+    };
+    let target_output = new_output.unwrap_or(cur_output);
+    let (codec, channels, sample_rate, dts_extension) = carried_audio_of_stream(ps)
+        .or(ps.cur_audio.as_ref())
+        .map_or_else(
+            || (ps.stream_acodec.as_str(), stream_achannels(ps), 48_000, false),
+            |a| (a.codec.as_str(), a.channels, a.sample_rate, a.dts_extension),
+        );
+    let rate_permille = if ps.requested_rate_permille == plx_playback_contract::RATE_NORMAL {
+        ps.readout().play_rate_permille()
+    } else {
+        ps.requested_rate_permille
+    };
+    super::receiver::plan(super::receiver::PlanInput {
+        pref,
+        offer,
+        hbr_admitted: false,
+        output: Some(target_output),
+        feed_engine: ps.backends.feed,
+        direct_play: !is_transcoding(ps),
+        direct_play_mode: ps.direct_play_mode,
+        rate_permille,
+        codec,
+        channels,
+        sample_rate,
+        dts_extension,
+    })
+    .is_dts_core()
+}
+
+/// Defer an HBR -> `DtsCore` downgrade until an in-flight native `Load` finishes, keeping the
+/// sound-output watch alive while stripping HBR admission so no HBR carrier burst is fed.
+pub fn defer_receiver_downgrade(
+    ps: &mut PlaybackSession,
+    why: &'static str,
+    new_output: Option<String>,
+) {
+    let target_output = new_output.or_else(|| {
+        ps.receiver
+            .planned_config()
+            .map(|(o, _, _, _)| o.to_string())
+            .or_else(|| ps.receiver.pending_downgrade().map(|(_, o)| o.to_string()))
+    });
+    let Some(output) = target_output else {
+        return;
+    };
+    let _ = step_receiver(
+        ps,
+        super::receiver::ReceiverEvent::DeferDowngrade { why, output },
+    );
+    crate::player::log(&format!(
+        "receiver passthrough: deferring HBR downgrade to DtsCore until Load returns ({why})"
+    ));
 }
 
 /// Defer receiver withdrawal until an in-flight native `Load` thread finishes (`!load_thread_finished`),
@@ -8712,7 +8809,8 @@ pub fn defer_receiver_withdrawal(ps: &mut PlaybackSession, why: &'static str) {
     if !ps.receiver.is_watch_active() {
         return;
     }
-    let was_passthrough = receiver_plan(ps).is_passthrough();
+    let was_passthrough =
+        receiver_plan(ps).is_passthrough() || ps.receiver.pending_downgrade().is_some();
     let _ = step_receiver(
         ps,
         super::receiver::ReceiverEvent::DeferWithdraw { why, was_passthrough },
@@ -8735,14 +8833,18 @@ pub fn update_receiver_output(ps: &mut PlaybackSession, new_output: String) {
 }
 
 /// Re-run the pure receiver planner on the currently selected audio track (e.g. after a native
-/// AC-3 <-> DTS track switch).
+/// AC-3 <-> DTS/TrueHD track switch).
 fn replan_receiver_for_current_track(ps: &mut PlaybackSession) {
-    let Some((output, pref, offer)) = ps.receiver.planned_config().map(|(o, p, f)| (o.to_string(), p, f)) else {
+    let Some((output, pref, offer, hbr_admitted)) = ps
+        .receiver
+        .planned_config()
+        .map(|(o, p, f, h)| (o.to_string(), p, f, h))
+    else {
         return;
     };
-    let (codec, channels, sample_rate) = ps.cur_audio.as_ref().map_or_else(
-        || (ps.stream_acodec.as_str(), stream_achannels(ps), 0),
-        |a| (a.codec.as_str(), a.channels, a.sample_rate),
+    let (codec, channels, sample_rate, dts_extension) = ps.cur_audio.as_ref().map_or_else(
+        || (ps.stream_acodec.as_str(), stream_achannels(ps), 0, false),
+        |a| (a.codec.as_str(), a.channels, a.sample_rate, a.dts_extension),
     );
     let app_lossy_forced = !codec.is_empty()
         && ps
@@ -8760,6 +8862,7 @@ fn replan_receiver_for_current_track(ps: &mut PlaybackSession) {
         super::receiver::plan(super::receiver::PlanInput {
             pref,
             offer,
+            hbr_admitted,
             output: Some(&output),
             feed_engine: ps.backends.feed,
             direct_play: !is_transcoding(ps),
@@ -8768,6 +8871,7 @@ fn replan_receiver_for_current_track(ps: &mut PlaybackSession) {
             codec,
             channels,
             sample_rate,
+            dts_extension,
         })
     };
     let _ = step_receiver(ps, super::receiver::ReceiverEvent::SetPlan(next_plan));
@@ -8778,8 +8882,167 @@ fn replan_receiver_for_current_track(ps: &mut PlaybackSession) {
 /// watch. Handles both live `Planned` sessions and deferred `PendingWithdraw` sessions once their
 /// native `Load` has returned. Never touches `OpenRecovery` or refusal learning.
 pub fn withdraw_receiver(ps: &mut PlaybackSession, why: &'static str) -> super::receiver::ReceiverWithdrawal {
-    let was_passthrough_now = receiver_plan(ps).is_passthrough();
-    let Some((reason, was_passthrough)) = step_receiver(
+    withdraw_receiver_with_fallback(ps, why, None, false)
+}
+
+/// Withdraw or downgrade receiver passthrough. When `allow_dts_core_fallback` is true and the
+/// session is currently on `HbrDts` with a 48 kHz track over a receiver output (including after an
+/// ARC -> optical switch carried in `new_output`), strips `hbr` while keeping `dts_core` and the
+/// active sound-output watch so the caller reloads as `DtsCore` instead of dropping straight to a
+/// server transcode.
+pub fn withdraw_receiver_with_fallback(
+    ps: &mut PlaybackSession,
+    why: &'static str,
+    new_output: Option<String>,
+    allow_dts_core_fallback: bool,
+) -> super::receiver::ReceiverWithdrawal {
+    let current_plan = receiver_plan(ps);
+    let was_pending_downgrade = ps.receiver.pending_downgrade().is_some();
+    if allow_dts_core_fallback {
+        let downgrade_cfg = if let Some((orig_why, cur_output, pref, offer)) = ps
+            .receiver
+            .pending_downgrade_config()
+            .map(|(w, o, p, f)| (w, o.to_string(), p, f))
+        {
+            Some((orig_why, cur_output, pref, offer, true))
+        } else if let Some((cur_output, pref, offer, true)) = ps
+            .receiver
+            .planned_config()
+            .map(|(o, p, f, h)| (o.to_string(), p, f, h))
+        {
+            let hbr_dts_active = matches!(
+                current_plan,
+                plx_playback_contract::feed::ReceiverAudioPlan::HbrDts { .. }
+            );
+            let non_hbr_plan_with_hbr_admitted = !current_plan.declares_hbr_carrier();
+            if hbr_dts_active {
+                Some((why, cur_output, pref, offer, true))
+            } else if non_hbr_plan_with_hbr_admitted {
+                Some((why, cur_output, pref, offer, false))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some((reason_in, cur_output, pref, offer, reload_as_dts_core)) = downgrade_cfg {
+            let target_output = new_output.unwrap_or(cur_output);
+            let (codec, channels, sample_rate, dts_extension) = carried_audio_of_stream(ps)
+                .or(ps.cur_audio.as_ref())
+                .map_or_else(
+                    || (ps.stream_acodec.as_str(), stream_achannels(ps), 48_000, false),
+                    |a| (a.codec.as_str(), a.channels, a.sample_rate, a.dts_extension),
+                );
+            let rate_permille = if ps.requested_rate_permille == plx_playback_contract::RATE_NORMAL {
+                ps.readout().play_rate_permille()
+            } else {
+                ps.requested_rate_permille
+            };
+            if reload_as_dts_core {
+                let next_plan = super::receiver::plan(super::receiver::PlanInput {
+                    pref,
+                    offer,
+                    hbr_admitted: false,
+                    output: Some(&target_output),
+                    feed_engine: ps.backends.feed,
+                    direct_play: !is_transcoding(ps),
+                    direct_play_mode: ps.direct_play_mode,
+                    rate_permille,
+                    codec,
+                    channels,
+                    sample_rate,
+                    dts_extension,
+                });
+                if next_plan.is_dts_core() {
+                    if let Some(ReceiverStepOutcome::Downgraded { why: reason }) = step_receiver(
+                        ps,
+                        super::receiver::ReceiverEvent::DowngradeHbr {
+                            why: reason_in,
+                            output: target_output,
+                            next_plan,
+                        },
+                    ) {
+                        if let Some(audio) = ps.cur_audio.clone() {
+                            let dp = audio_track_direct_plays_ext(
+                                ps,
+                                &audio.codec,
+                                audio.channels,
+                                audio.sample_rate,
+                                audio.dts_extension,
+                            );
+                            if let Some(candidate) = ps.auto_original.as_mut() {
+                                if !candidate.retarget_audio(&audio, dp) {
+                                    ps.auto_original = None;
+                                    ps.original_declined = Some(OriginalDeclined::TrackPickDropped);
+                                }
+                            }
+                        }
+                        crate::player::log(&format!(
+                            "receiver passthrough: downgraded HBR to DtsCore ({reason})"
+                        ));
+                        return super::receiver::ReceiverWithdrawal::ReloadDtsCore;
+                    }
+                }
+            } else if plx_os::tv::sound::receiver_output(&target_output) {
+                // ARC -> optical while HBR was admitted on a `Standard` plan (either native AC-3
+                // or off-1x SpeedDecoder): keep `dts_core` + live watch quietly only if the track
+                // still plays at 1x without HBR (native or 48 kHz DtsCore). For TrueHD or 96 kHz
+                // DTS-HD off 1x, fall through to full withdrawal (`RebuildServer`) so returning to
+                // 1x later cannot open unplayable native `TRUEHD` / 96 kHz `DTS`.
+                let base_caps = ps
+                    .recovery
+                    .as_ref()
+                    .map_or_else(plx_os::devcaps::assumed_shared, |r| r.attempt());
+                let core_only_caps = (*base_caps)
+                    .clone()
+                    .with_receiver_admission(plx_os::devcaps::ReceiverAdmission {
+                        dts_core: true,
+                        hbr: false,
+                    });
+                let playable_without_hbr = audio_direct_plays_track_with(
+                    &core_only_caps,
+                    ps.direct_play_mode,
+                    codec,
+                    channels,
+                    sample_rate,
+                    dts_extension,
+                );
+                if is_transcoding(ps) || playable_without_hbr {
+                    if let Some(ReceiverStepOutcome::Downgraded { why: reason }) = step_receiver(
+                        ps,
+                        super::receiver::ReceiverEvent::DowngradeHbr {
+                            why: reason_in,
+                            output: target_output,
+                            next_plan: plx_playback_contract::feed::ReceiverAudioPlan::Standard,
+                        },
+                    ) {
+                        if let Some(audio) = ps.cur_audio.clone() {
+                            let dp = audio_track_direct_plays_ext(
+                                ps,
+                                &audio.codec,
+                                audio.channels,
+                                audio.sample_rate,
+                                audio.dts_extension,
+                            );
+                            if let Some(candidate) = ps.auto_original.as_mut() {
+                                if !candidate.retarget_audio(&audio, dp) {
+                                    ps.auto_original = None;
+                                    ps.original_declined = Some(OriginalDeclined::TrackPickDropped);
+                                }
+                            }
+                        }
+                        crate::player::log(&format!(
+                            "receiver passthrough: stripped HBR on optical output while keeping DtsCore ({reason})"
+                        ));
+                        return super::receiver::ReceiverWithdrawal::Quiet;
+                    }
+                }
+            }
+        }
+    }
+    let was_passthrough_now = current_plan.is_passthrough() || was_pending_downgrade;
+    let Some(ReceiverStepOutcome::Withdrawn { why: reason, was_passthrough }) = step_receiver(
         ps,
         super::receiver::ReceiverEvent::Withdraw {
             why,
@@ -8789,7 +9052,13 @@ pub fn withdraw_receiver(ps: &mut PlaybackSession, why: &'static str) -> super::
         return super::receiver::ReceiverWithdrawal::NotActive;
     };
     if let Some(audio) = ps.cur_audio.clone() {
-        let dp = audio_track_direct_plays(ps, &audio.codec, audio.channels, audio.sample_rate);
+        let dp = audio_track_direct_plays_ext(
+            ps,
+            &audio.codec,
+            audio.channels,
+            audio.sample_rate,
+            audio.dts_extension,
+        );
         if let Some(candidate) = ps.auto_original.as_mut() {
             if !candidate.retarget_audio(&audio, dp) {
                 ps.auto_original = None;
@@ -8798,16 +9067,18 @@ pub fn withdraw_receiver(ps: &mut PlaybackSession, why: &'static str) -> super::
         }
     }
     crate::player::log(&format!("receiver passthrough: withdrawn ({reason})"));
-    let (codec, channels, rate) = carried_audio_of_stream(ps).or(ps.cur_audio.as_ref()).map_or_else(
-        || (ps.stream_acodec.as_str(), stream_achannels(ps), 48_000),
-        |a| (a.codec.as_str(), a.channels, a.sample_rate),
-    );
-    let direct_playable = audio_track_direct_plays(ps, codec, channels, rate);
+    let (codec, channels, rate, dts_extension) = carried_audio_of_stream(ps)
+        .or(ps.cur_audio.as_ref())
+        .map_or_else(
+            || (ps.stream_acodec.as_str(), stream_achannels(ps), 48_000, false),
+            |a| (a.codec.as_str(), a.channels, a.sample_rate, a.dts_extension),
+        );
+    let direct_playable = audio_track_direct_plays_ext(ps, codec, channels, rate, dts_extension);
     if !was_passthrough {
         // Playing AC-3 (or a track that still direct-plays natively, or a stream already being
-        // transcoded/remuxed by the server) needs no reload; however, a receiver-only DTS track
-        // direct-playing off 1x via SpeedDecoder still needs a server rebuild so returning to 1x
-        // later cannot open unplayable native DTS.
+        // transcoded/remuxed by the server) needs no reload; however, a receiver-only DTS/TrueHD
+        // track direct-playing off 1x via SpeedDecoder still needs a server rebuild so returning
+        // to 1x later cannot open unplayable native DTS/TrueHD.
         return if is_transcoding(ps) || direct_playable {
             super::receiver::ReceiverWithdrawal::Quiet
         } else {
@@ -8895,6 +9166,7 @@ mod pcm_format_tests {
         CarriedAudio {
             sid: 7, ordinal: 4, codec: "flac".into(), channels,
             can_normalize_loudness: false, immersive: false, sample_rate: rate, bit_depth: bits,
+            dts_extension: false,
         }
     }
 
@@ -9043,6 +9315,7 @@ mod pcm_format_tests {
         let vorbis = |rate| CarriedAudio {
             sid: 5, ordinal: 1, codec: "vorbis".into(), channels: 2,
             can_normalize_loudness: false, immersive: false, sample_rate: rate, bit_depth: 0,
+            dts_extension: false,
         };
         set_carried_audio_for_test(&mut ps, vorbis(44_100));
         assert!(stream_pcm_is_lossy(&ps));
@@ -10727,7 +11000,24 @@ pub fn direct_play_disabled(ps: &PlaybackSession) -> bool {
 }
 
 pub fn audio_track_direct_plays(ps: &PlaybackSession, codec: &str, channels: i64, sample_rate: i64) -> bool {
-    audio_direct_plays_with(&ps.attempt_caps(), ps.direct_play_mode, codec, channels, sample_rate)
+    audio_track_direct_plays_ext(ps, codec, channels, sample_rate, false)
+}
+
+pub fn audio_track_direct_plays_ext(
+    ps: &PlaybackSession,
+    codec: &str,
+    channels: i64,
+    sample_rate: i64,
+    dts_extension: bool,
+) -> bool {
+    audio_direct_plays_track_with(
+        &ps.attempt_caps(),
+        ps.direct_play_mode,
+        codec,
+        channels,
+        sample_rate,
+        dts_extension,
+    )
 }
 
 /// **Would the server convert this track's audio if it played?** The track menu's "converted by
@@ -10740,7 +11030,18 @@ pub fn audio_track_direct_plays(ps: &PlaybackSession, codec: &str, channels: i64
 /// refuses reads as converted, as the attempt converts it. A setting changed mid-playback moves the
 /// mark at the next request, not before.
 pub fn audio_converted_by_server(ps: &PlaybackSession, codec: &str, channels: i64, sample_rate: i64) -> bool {
-    ps.direct_play_mode != DirectPlayMode::Forced && !audio_track_direct_plays(ps, codec, channels, sample_rate)
+    audio_converted_by_server_ext(ps, codec, channels, sample_rate, false)
+}
+
+pub fn audio_converted_by_server_ext(
+    ps: &PlaybackSession,
+    codec: &str,
+    channels: i64,
+    sample_rate: i64,
+    dts_extension: bool,
+) -> bool {
+    ps.direct_play_mode != DirectPlayMode::Forced
+        && !audio_track_direct_plays_ext(ps, codec, channels, sample_rate, dts_extension)
 }
 
 /// **Does the app decode this track itself, to stereo?** The track menu's "played in stereo" mark: a
@@ -11852,7 +12153,16 @@ fn playback_preview_with_capability<'d>(
     if mode == DirectPlayMode::Forced {
         return (part_is_streamable(part)
             && video_feed_supported(file.vcodec, presentation, &caps)
-            && audio.iter().any(|a| audio_direct_plays_with(&caps, mode, &a.codec, a.channels, a.sampling_rate)))
+            && audio.iter().any(|a| {
+                audio_direct_plays_track_with(
+                    &caps,
+                    mode,
+                    &a.codec,
+                    a.channels,
+                    a.sampling_rate,
+                    a.has_dts_extension(),
+                )
+            }))
             .then_some((Preview::DirectPlay, file));
     }
     let p = playback_preview_with_audio(
@@ -12095,12 +12405,13 @@ fn regrade_plan_original_without_receiver(caps: &plx_os::devcaps::Caps, plan: &m
         &stripped
     };
     if let Some(carried) = candidate.audio.clone() {
-        let dp = audio_direct_plays_with(
+        let dp = audio_direct_plays_track_with(
             non_receiver,
             plan.direct_play_mode,
             &carried.codec,
             carried.channels,
             carried.sample_rate,
+            carried.dts_extension,
         );
         if let Some(candidate) = plan.auto_original.as_mut() {
             if !candidate.retarget_audio(&carried, dp) {
@@ -12113,12 +12424,13 @@ fn regrade_plan_original_without_receiver(caps: &plx_os::devcaps::Caps, plan: &m
     // Server-default candidate (`candidate.audio == None`): grade the resolved audio track if
     // known, else fall back to `plan.src_acodec`.
     let dp = if let Some(carried) = plan.audio.as_ref().filter(|a| !a.codec.is_empty()) {
-        audio_direct_plays_with(
+        audio_direct_plays_track_with(
             non_receiver,
             plan.direct_play_mode,
             &carried.codec,
             carried.channels,
             carried.sample_rate,
+            carried.dts_extension,
         )
     } else if !plan.src_acodec.is_empty() {
         audio_direct_plays_with(non_receiver, plan.direct_play_mode, &plan.src_acodec, 0, 0)
@@ -12146,6 +12458,7 @@ fn finalize_resolve_receiver_watch(
     receiver_output_confirmed: Option<&str>,
     receiver_audio: plx_plex::plex::session::ReceiverAudio,
     receiver_offer: plx_os::tv::sound::ReceiverOffer,
+    receiver_hbr_admitted: bool,
     requested_rate_permille: i32,
     caps: &plx_os::devcaps::Caps,
     plan: &mut Plan,
@@ -12157,13 +12470,14 @@ fn finalize_resolve_receiver_watch(
     let feed_direct_play = !plan.url.is_empty() && plan.tsession.is_empty() && !plan.uri_source_ready;
     if is_current_resolve_gen(gen) && feed_direct_play {
         if let Some(output) = receiver_output_confirmed {
-            let (codec, channels, sample_rate) = plan.audio.as_ref().map_or_else(
-                || (plan.acodec.as_str(), 0, 0),
-                |a| (a.codec.as_str(), a.channels, a.sample_rate),
+            let (codec, channels, sample_rate, dts_extension) = plan.audio.as_ref().map_or_else(
+                || (plan.acodec.as_str(), 0, 0, false),
+                |a| (a.codec.as_str(), a.channels, a.sample_rate, a.dts_extension),
             );
             let rec_plan = super::receiver::plan(super::receiver::PlanInput {
                 pref: receiver_audio,
                 offer: receiver_offer,
+                hbr_admitted: receiver_hbr_admitted,
                 output: Some(output),
                 feed_engine: true,
                 direct_play: true,
@@ -12172,12 +12486,14 @@ fn finalize_resolve_receiver_watch(
                 codec,
                 channels,
                 sample_rate,
+                dts_extension,
             });
             plan.receiver_state = super::receiver::ReceiverState::Planned {
                 plan: rec_plan,
                 output: output.to_string(),
                 pref: receiver_audio,
                 offer: receiver_offer,
+                hbr_admitted: receiver_hbr_admitted,
                 watch_token: Some(token),
             };
             return;
@@ -13094,7 +13410,7 @@ fn request_play_with_queue(
         // Admit receiver passthrough (and start the active sound-output watch) BEFORE
         // `build_stream` so audio track selection and the MDE direct-play profile see the typed
         // `Caps.receiver` admission without mutating `Caps::audio`/`audio_channels`.
-        let receiver_gates = super::receiver::AdmissionGates {
+        let mut receiver_gates = super::receiver::AdmissionGates {
             pref: env.receiver_audio,
             offer: env.receiver_offer,
             uri_engine: env.uri_engine,
@@ -13104,20 +13420,32 @@ fn request_play_with_queue(
             direct_play_mode: env.direct_play_mode,
             quality: env.quality,
             rate_permille: env.requested_rate_permille,
+            hbr_ready: false,
         };
         let base_caps = std::sync::Arc::clone(&env.caps);
         let mut receiver_watch_token: Option<u64> = None;
         let mut receiver_output_confirmed: Option<String> = None;
+        let mut receiver_hbr_admitted = false;
         if live_ready
             && is_current_resolve_gen(gen)
             && super::receiver::eligible_for_admission(receiver_gates)
         {
             let (token, watch) = start_receiver_watch_for_gen(gen);
+            if super::receiver::eligible_for_hbr_probe(receiver_gates)
+                && matches!(
+                    &watch,
+                    plx_os::tv::sound::WatchStart::Active(o) if plx_os::tv::sound::arc_output(o)
+                )
+            {
+                receiver_gates.hbr_ready = plx_os::tv::sound::probe_earc_route_logged()
+                    && plx_os::tv::sound::kadp_feed_available();
+            }
             let (admission, output) = super::receiver::admit_from_watch(receiver_gates, &watch);
-            if admission.dts_core {
+            if admission.dts_core || admission.hbr {
                 env.caps = std::sync::Arc::new((*env.caps).clone().with_receiver_admission(admission));
                 receiver_watch_token = token;
                 receiver_output_confirmed = output;
+                receiver_hbr_admitted = admission.hbr;
             } else if let Some(tok) = token {
                 clear_in_flight_watch_if_token(tok);
                 plx_os::tv::sound::stop_watch(tok);
@@ -13158,6 +13486,7 @@ fn request_play_with_queue(
             receiver_output_confirmed.as_deref(),
             env.receiver_audio,
             env.receiver_offer,
+            receiver_hbr_admitted,
             env.requested_rate_permille,
             &base_caps,
             &mut plan,
@@ -15061,7 +15390,13 @@ pub(super) fn install_retranscode_outcome(ps: &mut PlaybackSession, applied: &Ap
 /// candidate can avoid the source's raster.
 pub(super) fn regrade_original(ps: &mut PlaybackSession) {
     if let Some(carried) = ps.auto_original.as_ref().and_then(|candidate| candidate.audio.clone()) {
-        let direct_plays = audio_track_direct_plays(ps, &carried.codec, carried.channels, carried.sample_rate);
+        let direct_plays = audio_track_direct_plays_ext(
+            ps,
+            &carried.codec,
+            carried.channels,
+            carried.sample_rate,
+            carried.dts_extension,
+        );
         if let Some(candidate) = ps.auto_original.as_mut() {
             if !candidate.retarget_audio(&carried, direct_plays) {
                 ps.auto_original = None;
@@ -15642,7 +15977,9 @@ pub enum LegacyAction {
 
 pub fn legacy_action(ps: &PlaybackSession) -> LegacyAction {
     match (live_family(ps), ps.cur_audio.as_ref()) {
-        (RouteFamily::Direct, Some(a)) if audio_track_direct_plays(ps, &a.codec, a.channels, a.sample_rate) => {
+        (RouteFamily::Direct, Some(a))
+            if audio_track_direct_plays_ext(ps, &a.codec, a.channels, a.sample_rate, a.dts_extension) =>
+        {
             LegacyAction::Native {
                 ordinal: a.ordinal,
                 codec: a.codec.clone(),
@@ -16264,6 +16601,7 @@ fn test_original_candidate(subtitle_ordinal: Option<i32>) -> AutoOriginalCandida
             immersive: true,
             sample_rate: 0,
             bit_depth: 0,
+            dts_extension: false,
         }),
         audio_converted: false,
         subtitle_ordinal,
@@ -16309,6 +16647,7 @@ pub fn enhancement_test_session(route: EnhTestFixture) -> (PlaybackSession, Serv
         immersive: false,
         sample_rate: 0,
         bit_depth: 0,
+        dts_extension: false,
     });
     // The candidate's record is the file's, as a resolve plans it.
     ps.src_dovi = if route.dv_base_unusable {
@@ -16415,7 +16754,15 @@ pub(super) fn commit_audio_selection_routed(ps: &mut PlaybackSession, audio: Car
 
 /// The route half of [`commit_audio_selection`]: which way the pick reloads, and what it displaces.
 fn commit_audio_route(ps: &mut PlaybackSession, audio: CarriedAudio) -> PickRoute {
-    if forced_direct_play(ps) && !audio_track_direct_plays(ps, &audio.codec, audio.channels, audio.sample_rate) {
+    if forced_direct_play(ps)
+        && !audio_track_direct_plays_ext(
+            ps,
+            &audio.codec,
+            audio.channels,
+            audio.sample_rate,
+            audio.dts_extension,
+        )
+    {
         let friendly = plx_data::metadata::friendly_codec(&audio.codec);
         crate::player::log(&format!(
             "playback_policy: Force Direct Play refused audio codec {} ({friendly})", audio.codec
@@ -16446,7 +16793,13 @@ fn commit_audio_route(ps: &mut PlaybackSession, audio: CarriedAudio) -> PickRout
     // A standing Burn is wire-shaped `Other`, but it is an Original-family route: the pick must
     // retarget the candidate the release returns to, exactly as on a remux.
     let family = enhancement_family(ps);
-    let direct_plays = audio_track_direct_plays(ps, &audio.codec, audio.channels, audio.sample_rate);
+    let direct_plays = audio_track_direct_plays_ext(
+        ps,
+        &audio.codec,
+        audio.channels,
+        audio.sample_rate,
+        audio.dts_extension,
+    );
     match family {
         // The recovery declaration captures one exact source/audio pairing. Once the user changes
         // that pairing while HLS is live, do not later resurrect the old track behind their back.
@@ -17277,6 +17630,7 @@ mod companion_coderabbit_tests {
             Some("external_arc"),
             ReceiverAudio::DtsCore,
             ReceiverOffer::DtsCore,
+            false,
             plx_playback_contract::RATE_NORMAL,
             &base_caps,
             &mut plan1,
@@ -17313,6 +17667,7 @@ mod companion_coderabbit_tests {
             Some("external_arc"),
             ReceiverAudio::DtsCore,
             ReceiverOffer::DtsCore,
+            false,
             plx_playback_contract::RATE_NORMAL,
             &base_caps,
             &mut plan2,
@@ -17351,6 +17706,7 @@ mod companion_coderabbit_tests {
                 immersive: false,
                 sample_rate: 48_000,
                 bit_depth: 0,
+                dts_extension: false,
             }),
             direct_play_mode: DirectPlayMode::Auto,
             ..Default::default()
@@ -17362,6 +17718,7 @@ mod companion_coderabbit_tests {
             Some("external_arc"),
             ReceiverAudio::DtsCore,
             ReceiverOffer::DtsCore,
+            false,
             plx_playback_contract::RATE_NORMAL,
             &base_caps,
             &mut plan1,
@@ -17395,6 +17752,7 @@ mod companion_coderabbit_tests {
             Some("external_arc"),
             ReceiverAudio::DtsCore,
             ReceiverOffer::DtsCore,
+            false,
             plx_playback_contract::RATE_NORMAL,
             &base_caps,
             &mut plan2,
@@ -17440,6 +17798,7 @@ mod companion_coderabbit_tests {
                 output: "external_arc".into(),
                 pref: plx_plex::plex::session::ReceiverAudio::DtsCore,
                 offer: plx_os::tv::sound::ReceiverOffer::DtsCore,
+                hbr_admitted: false,
                 watch_token: Some(tok1),
             },
         );
@@ -17473,6 +17832,7 @@ mod companion_coderabbit_tests {
             immersive: false,
             sample_rate: 48_000,
             bit_depth: 0,
+            dts_extension: false,
         };
         let dts_2 = CarriedAudio {
             sid: 11,
@@ -17487,6 +17847,7 @@ mod companion_coderabbit_tests {
                 output: "external_arc".into(),
                 pref: ReceiverAudio::DtsCore,
                 offer: ReceiverOffer::DtsCore,
+                hbr_admitted: false,
                 watch_token: None,
             },
         );
@@ -17544,7 +17905,7 @@ mod companion_coderabbit_tests {
         let base_caps = Caps::assumed();
         let admitted_caps = base_caps
             .clone()
-            .with_receiver_admission(ReceiverAdmission { dts_core: true });
+            .with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: false });
         assert!(audio_direct_plays_with(
             &admitted_caps,
             DirectPlayMode::Auto,
@@ -17569,6 +17930,7 @@ mod companion_coderabbit_tests {
             immersive: false,
             sample_rate: 48_000,
             bit_depth: 0,
+            dts_extension: false,
         };
 
         // Case 1: Auto starts on HLS (`!plan.tsession.is_empty()`) while holding a saved direct
@@ -17601,6 +17963,7 @@ mod companion_coderabbit_tests {
             Some("external_arc"),
             ReceiverAudio::DtsCore,
             ReceiverOffer::DtsCore,
+            false,
             plx_playback_contract::RATE_NORMAL,
             &admitted_caps,
             &mut hls_dts,
@@ -17655,6 +18018,7 @@ mod companion_coderabbit_tests {
             Some("external_arc"),
             ReceiverAudio::DtsCore,
             ReceiverOffer::DtsCore,
+            false,
             plx_playback_contract::RATE_NORMAL,
             &base_caps,
             &mut hls_dv5_dts,
@@ -17676,6 +18040,7 @@ mod companion_coderabbit_tests {
             immersive: false,
             sample_rate: 48_000,
             bit_depth: 0,
+            dts_extension: false,
         };
         let mut hls_ac3 = Plan {
             url: "https://example.invalid/hls/index.m3u8".into(),
@@ -17695,6 +18060,7 @@ mod companion_coderabbit_tests {
             Some("external_arc"),
             ReceiverAudio::DtsCore,
             ReceiverOffer::DtsCore,
+            false,
             plx_playback_contract::RATE_NORMAL,
             &base_caps,
             &mut hls_ac3,
@@ -17724,6 +18090,7 @@ mod companion_coderabbit_tests {
             Some("external_arc"),
             ReceiverAudio::DtsCore,
             ReceiverOffer::DtsCore,
+            false,
             plx_playback_contract::RATE_NORMAL,
             &base_caps,
             &mut hls_default_dts,
@@ -17761,6 +18128,7 @@ mod companion_coderabbit_tests {
             immersive: false,
             sample_rate: 48_000,
             bit_depth: 0,
+            dts_extension: false,
         };
         let dts_unanalyzed = CarriedAudio {
             sid: 21,
@@ -17771,6 +18139,7 @@ mod companion_coderabbit_tests {
             immersive: false,
             sample_rate: 48_000,
             bit_depth: 0,
+            dts_extension: false,
         };
 
         // Scenario 1 (Greptile P1): start on analyzed AC-3 with receiver passthrough enabled, move
@@ -17797,6 +18166,7 @@ mod companion_coderabbit_tests {
                 output: "external_arc".into(),
                 pref: ReceiverAudio::DtsCore,
                 offer: ReceiverOffer::DtsCore,
+                hbr_admitted: false,
                 watch_token: Some(tok),
             },
         );
@@ -17918,6 +18288,7 @@ mod companion_coderabbit_tests {
             immersive: false,
             sample_rate: 48_000,
             bit_depth: 0,
+            dts_extension: false,
         });
         set_receiver_state_for_test(
             &mut ps,
@@ -17926,6 +18297,7 @@ mod companion_coderabbit_tests {
                 output: "external_arc".into(),
                 pref: ReceiverAudio::DtsCore,
                 offer: ReceiverOffer::DtsCore,
+                hbr_admitted: false,
                 watch_token: Some(tok),
             },
         );
@@ -17947,5 +18319,296 @@ mod companion_coderabbit_tests {
         assert_eq!(ps.installed_feed_recipe(), crate::route::backend_policy::OfferId::FEED_APP_AUDIO);
         retire_stopped_playback(&mut ps, StopKind::Visit);
         reset_player_control_for_test(&ps);
+    }
+
+    #[test]
+    fn hbr_downgrade_reloads_dts_core_and_truehd_or_96k_dts_rebuilds_server() {
+        use plx_os::devcaps::{Caps, ReceiverAdmission};
+        use plx_os::tv::sound::{PollMock, ReceiverOffer, StartMock, WatchSpyGuard, WatchStart};
+        use plx_playback_contract::feed::ReceiverAudioPlan;
+        use plx_plex::plex::session::{DirectPlayMode, ReceiverAudio};
+
+        let _serial = plx_base::testlock::serial();
+        let spy = WatchSpyGuard::install(StartMock::Active("external_arc"), PollMock::Unchanged);
+        let tok1 = plx_os::tv::sound::next_watch_token();
+        assert_eq!(plx_os::tv::sound::start_watch(tok1), WatchStart::Active("external_arc".into()));
+
+        // Case 1: 48 kHz DTS-HD MA downgrades cleanly to DtsCore on runtime refusal or ARC -> optical,
+        // keeping the sound-output watch alive and flipping stream_pcm from None (AC3 PLUS carrier)
+        // to STEREO_48K (DTS core PCM).
+        let mut ps = PlaybackSession::IDLE;
+        retire_stopped_playback(&mut ps, StopKind::Visit);
+        reset_player_control_for_test(&ps);
+        begin_attempt_for_test(&mut ps, std::sync::Arc::new(Caps::assumed()));
+        ps.direct_play_mode = DirectPlayMode::Auto;
+        ps.src_acodec = "dca".into();
+        ps.stream_acodec = "dca".into();
+        ps.cur_audio = Some(CarriedAudio {
+            sid: 40,
+            ordinal: 0,
+            codec: "dca".into(),
+            channels: 8,
+            can_normalize_loudness: false,
+            immersive: false,
+            sample_rate: 48_000,
+            bit_depth: 0,
+            dts_extension: true,
+        });
+        set_receiver_state_for_test(
+            &mut ps,
+            crate::route::receiver::ReceiverState::Planned {
+                plan: ReceiverAudioPlan::HbrDts { output: "external_arc".into() },
+                output: "external_arc".into(),
+                pref: ReceiverAudio::Hbr,
+                offer: ReceiverOffer::DtsCoreAndHbr,
+                hbr_admitted: true,
+                watch_token: Some(tok1),
+            },
+        );
+        assert_eq!(stream_pcm(&ps), None, "HBR carrier declares AC3 PLUS without pcmInfo");
+        assert!(!stream_pcm_is_lossy(&ps));
+        assert_eq!(
+            withdraw_receiver_with_fallback(
+                &mut ps,
+                "sound output switched from ARC to optical",
+                Some("external_optical".into()),
+                true,
+            ),
+            crate::route::receiver::ReceiverWithdrawal::ReloadDtsCore
+        );
+        assert_eq!(
+            receiver_plan(&ps),
+            ReceiverAudioPlan::DtsCore { output: "external_optical".into() }
+        );
+        assert_eq!(
+            ps.attempt_caps().receiver,
+            ReceiverAdmission { dts_core: true, hbr: false }
+        );
+        assert_eq!(stream_pcm(&ps), Some(Ok(PcmFormat::STEREO_48K)));
+        assert_eq!(spy.counts(), (1, 0), "downgrade keeps watch active for optical");
+        retire_stopped_playback(&mut ps, StopKind::Visit);
+        assert_eq!(spy.counts(), (1, 1));
+
+        // Case 2: 96 kHz DTS-HD MA cannot fall back to 48 kHz DTS core, so HBR refusal withdraws
+        // completely and requests RebuildServer.
+        let tok2 = plx_os::tv::sound::next_watch_token();
+        assert_eq!(plx_os::tv::sound::start_watch(tok2), WatchStart::Active("external_arc".into()));
+        let mut ps96 = PlaybackSession::IDLE;
+        begin_attempt_for_test(&mut ps96, std::sync::Arc::new(Caps::assumed()));
+        ps96.direct_play_mode = DirectPlayMode::Auto;
+        ps96.src_acodec = "dca".into();
+        ps96.stream_acodec = "dca".into();
+        ps96.cur_audio = Some(CarriedAudio {
+            sid: 41,
+            ordinal: 0,
+            codec: "dca".into(),
+            channels: 8,
+            can_normalize_loudness: false,
+            immersive: false,
+            sample_rate: 96_000,
+            bit_depth: 0,
+            dts_extension: true,
+        });
+        set_receiver_state_for_test(
+            &mut ps96,
+            crate::route::receiver::ReceiverState::Planned {
+                plan: ReceiverAudioPlan::HbrDts { output: "external_arc".into() },
+                output: "external_arc".into(),
+                pref: ReceiverAudio::Hbr,
+                offer: ReceiverOffer::DtsCoreAndHbr,
+                hbr_admitted: true,
+                watch_token: Some(tok2),
+            },
+        );
+        assert_eq!(
+            withdraw_receiver_with_fallback(&mut ps96, "HBR earc_route lease refused", None, true),
+            crate::route::receiver::ReceiverWithdrawal::RebuildServer
+        );
+        assert_eq!(ps96.attempt_caps().receiver, ReceiverAdmission::NONE);
+        assert_eq!(spy.counts(), (2, 2));
+
+        // Case 3: TrueHD withdraws completely to RebuildServer.
+        let tok3 = plx_os::tv::sound::next_watch_token();
+        assert_eq!(plx_os::tv::sound::start_watch(tok3), WatchStart::Active("external_arc".into()));
+        let mut ps_thd = PlaybackSession::IDLE;
+        begin_attempt_for_test(&mut ps_thd, std::sync::Arc::new(Caps::assumed()));
+        ps_thd.direct_play_mode = DirectPlayMode::Auto;
+        ps_thd.src_acodec = "truehd".into();
+        ps_thd.stream_acodec = "truehd".into();
+        ps_thd.cur_audio = Some(CarriedAudio {
+            sid: 42,
+            ordinal: 0,
+            codec: "truehd".into(),
+            channels: 8,
+            can_normalize_loudness: false,
+            immersive: true,
+            sample_rate: 48_000,
+            bit_depth: 0,
+            dts_extension: false,
+        });
+        set_receiver_state_for_test(
+            &mut ps_thd,
+            crate::route::receiver::ReceiverState::Planned {
+                plan: ReceiverAudioPlan::HbrTrueHd { output: "external_arc".into() },
+                output: "external_arc".into(),
+                pref: ReceiverAudio::Hbr,
+                offer: ReceiverOffer::DtsCoreAndHbr,
+                hbr_admitted: true,
+                watch_token: Some(tok3),
+            },
+        );
+        assert_eq!(stream_pcm(&ps_thd), None);
+        assert_eq!(
+            withdraw_receiver_with_fallback(&mut ps_thd, "HBR earc_route lease refused", None, true),
+            crate::route::receiver::ReceiverWithdrawal::RebuildServer
+        );
+        assert_eq!(ps_thd.attempt_caps().receiver, ReceiverAdmission::NONE);
+        assert_eq!(spy.counts(), (3, 3));
+
+        // Case 4 (M1): Off-1x ARC -> optical switch on TrueHD must RebuildServer (not Quiet),
+        // while off-1x ARC -> optical on 48 kHz DTS-HD strips HBR quietly and returns to DtsCore
+        // when playback resumes at 1x.
+        let tok4 = plx_os::tv::sound::next_watch_token();
+        assert_eq!(plx_os::tv::sound::start_watch(tok4), WatchStart::Active("external_arc".into()));
+        let mut ps_thd_fast = PlaybackSession::IDLE;
+        begin_attempt_for_test(&mut ps_thd_fast, std::sync::Arc::new(Caps::assumed()));
+        ps_thd_fast.direct_play_mode = DirectPlayMode::Auto;
+        ps_thd_fast.src_acodec = "truehd".into();
+        ps_thd_fast.stream_acodec = "truehd".into();
+        ps_thd_fast.cur_audio = Some(CarriedAudio {
+            sid: 43,
+            ordinal: 0,
+            codec: "truehd".into(),
+            channels: 8,
+            can_normalize_loudness: false,
+            immersive: true,
+            sample_rate: 48_000,
+            bit_depth: 0,
+            dts_extension: false,
+        });
+        set_receiver_state_for_test(
+            &mut ps_thd_fast,
+            crate::route::receiver::ReceiverState::Planned {
+                plan: ReceiverAudioPlan::HbrTrueHd { output: "external_arc".into() },
+                output: "external_arc".into(),
+                pref: ReceiverAudio::Hbr,
+                offer: ReceiverOffer::DtsCoreAndHbr,
+                hbr_admitted: true,
+                watch_token: Some(tok4),
+            },
+        );
+        ps_thd_fast.accept_requested_rate(1250);
+        assert_eq!(receiver_plan(&ps_thd_fast), ReceiverAudioPlan::Standard);
+        assert!(receiver_hbr_admitted(&ps_thd_fast));
+        assert_eq!(
+            withdraw_receiver_with_fallback(
+                &mut ps_thd_fast,
+                "sound output switched from ARC to optical",
+                Some("external_optical".into()),
+                true,
+            ),
+            crate::route::receiver::ReceiverWithdrawal::RebuildServer,
+            "off-1x TrueHD cannot survive ARC -> optical without a server rebuild"
+        );
+        assert_eq!(ps_thd_fast.attempt_caps().receiver, ReceiverAdmission::NONE);
+        assert_eq!(spy.counts(), (4, 4));
+
+        let tok5 = plx_os::tv::sound::next_watch_token();
+        assert_eq!(plx_os::tv::sound::start_watch(tok5), WatchStart::Active("external_arc".into()));
+        let mut ps_dts_fast = PlaybackSession::IDLE;
+        begin_attempt_for_test(&mut ps_dts_fast, std::sync::Arc::new(Caps::assumed()));
+        ps_dts_fast.direct_play_mode = DirectPlayMode::Auto;
+        ps_dts_fast.src_acodec = "dca".into();
+        ps_dts_fast.stream_acodec = "dca".into();
+        ps_dts_fast.cur_audio = Some(CarriedAudio {
+            sid: 44,
+            ordinal: 0,
+            codec: "dca".into(),
+            channels: 8,
+            can_normalize_loudness: false,
+            immersive: false,
+            sample_rate: 48_000,
+            bit_depth: 0,
+            dts_extension: true,
+        });
+        set_receiver_state_for_test(
+            &mut ps_dts_fast,
+            crate::route::receiver::ReceiverState::Planned {
+                plan: ReceiverAudioPlan::HbrDts { output: "external_arc".into() },
+                output: "external_arc".into(),
+                pref: ReceiverAudio::Hbr,
+                offer: ReceiverOffer::DtsCoreAndHbr,
+                hbr_admitted: true,
+                watch_token: Some(tok5),
+            },
+        );
+        ps_dts_fast.accept_requested_rate(1250);
+        assert_eq!(
+            withdraw_receiver_with_fallback(
+                &mut ps_dts_fast,
+                "sound output switched from ARC to optical",
+                Some("external_optical".into()),
+                true,
+            ),
+            crate::route::receiver::ReceiverWithdrawal::Quiet,
+            "off-1x 48 kHz DTS-HD strips HBR quietly on optical and keeps watch for DtsCore at 1x"
+        );
+        assert!(!receiver_hbr_admitted(&ps_dts_fast));
+        assert_eq!(spy.counts(), (5, 4));
+        ps_dts_fast.accept_requested_rate(plx_playback_contract::RATE_NORMAL);
+        assert_eq!(
+            receiver_plan(&ps_dts_fast),
+            ReceiverAudioPlan::DtsCore { output: "external_optical".into() }
+        );
+        retire_stopped_playback(&mut ps_dts_fast, StopKind::Visit);
+        assert_eq!(spy.counts(), (5, 5));
+
+        // Case 5 (Greptile P1): On a set that ALSO decodes DTS natively, escalating
+        // PendingDowngrade -> PendingWithdraw (e.g. TV speaker switch while Load is running) must
+        // preserve `was_passthrough = true` so withdrawal returns `ReloadStandard` (NOT `Quiet`)
+        // and tears down the armed HBR engine.
+        let tok6 = plx_os::tv::sound::next_watch_token();
+        assert_eq!(plx_os::tv::sound::start_watch(tok6), WatchStart::Active("external_arc".into()));
+        let mut native_dts_caps = Caps::assumed();
+        native_dts_caps.audio.push_str(",dts");
+        native_dts_caps.audio_channels.insert("dts".into(), 8);
+        let mut ps_esc = PlaybackSession::IDLE;
+        begin_attempt_for_test(&mut ps_esc, std::sync::Arc::new(native_dts_caps));
+        ps_esc.direct_play_mode = DirectPlayMode::Auto;
+        ps_esc.src_acodec = "dca".into();
+        ps_esc.stream_acodec = "dca".into();
+        ps_esc.cur_audio = Some(CarriedAudio {
+            sid: 45,
+            ordinal: 0,
+            codec: "dca".into(),
+            channels: 8,
+            can_normalize_loudness: false,
+            immersive: false,
+            sample_rate: 48_000,
+            bit_depth: 0,
+            dts_extension: true,
+        });
+        set_receiver_state_for_test(
+            &mut ps_esc,
+            crate::route::receiver::ReceiverState::Planned {
+                plan: ReceiverAudioPlan::HbrDts { output: "external_arc".into() },
+                output: "external_arc".into(),
+                pref: ReceiverAudio::Hbr,
+                offer: ReceiverOffer::DtsCoreAndHbr,
+                hbr_admitted: true,
+                watch_token: Some(tok6),
+            },
+        );
+        defer_receiver_downgrade(&mut ps_esc, "missing EXSS", None);
+        assert!(receiver_downgrade_pending(&ps_esc).is_some());
+        assert_eq!(receiver_plan(&ps_esc), ReceiverAudioPlan::Standard);
+        defer_receiver_withdrawal(&mut ps_esc, "switched to tv_speaker");
+        assert_eq!(spy.counts(), (6, 6), "escalation stops watch immediately");
+        assert_eq!(
+            withdraw_receiver(&mut ps_esc, "after load"),
+            crate::route::receiver::ReceiverWithdrawal::ReloadStandard,
+            "escalated PendingDowngrade must reload Standard, never Quiet over an armed HBR engine"
+        );
+        reset_player_control_for_test(&ps_esc);
     }
 }

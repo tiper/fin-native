@@ -140,7 +140,7 @@ $(if $(filter $(FLAVOR),$(FLAVORS)),,$(error unknown FLAVOR "$(FLAVOR)" — one 
 # nothing reads under another platform, no recipe reads it: it labels and validates, and it REFUSES the goals
 # that build the webOS television package (`WEBOS_TV_GOALS` below) under any other value, so the default
 # `PLATFORM=webos` builds exactly what it built before the axis existed and `src/main.c`, `src/starfish.c`,
-# `src/video_plane.c`, `src/access.c`, `src/exit.c` and the storage helper are never built or packaged for
+# `src/kadp_feed.c`, `src/video_plane.c`, `src/access.c`, `src/exit.c` and the storage helper are never built or packaged for
 # another platform (docs/platform-ports.md, W8b).
 #
 # The simulators and the macOS app are desktop builds, so `sim`, `sim-*`, `macapp` and `macapp-zip` imply
@@ -165,7 +165,7 @@ endif
 PLATFORM    ?= webos
 $(if $(and $(filter 1,$(words $(PLATFORM))),$(filter $(PLATFORMS),$(PLATFORM))),,$(error unknown PLATFORM "$(PLATFORM)" — one of: $(PLATFORMS)))
 
-# The webOS television goals: what packages or compiles the television's C files (`main.c`, `starfish.c`, `video_plane.c`,
+# The webOS television goals: what packages or compiles the television's C files (`main.c`, `starfish.c`, `kadp_feed.c`, `video_plane.c`,
 # `access.c`, `exit.c`, `compat/getauxval.c`, the crash recorder), the storage helper and the ARM libraries the package
 # stages (`src/%.o` is the C unit pattern, `libass` and `sentry-native` the ARM libraries they link or stage). `SRCS` stays
 # one list and no file moves: the keying is HERE, at the goals, not in the source list, because the only C unit another
@@ -974,11 +974,11 @@ RUST_LIB    = rust-modules/$(RUST_TDIR)/$(RUST_TARGET)/$(ARM_PROFILE)/libplyn_st
 endif
 
 # Every ordinary C translation unit ships except `src/gpdebug.c` (an opt-in allocator guard) and, when
-# no Feed backend is built (`PLAYBACK_HAS_FEED` empty: `PLAYBACK_BACKENDS=uri|none`), `src/starfish.c`,
-# whose only callers are the Feed's.
+# no Feed backend is built (`PLAYBACK_HAS_FEED` empty: `PLAYBACK_BACKENDS=uri|none`), `src/starfish.c`
+# and `src/kadp_feed.c`, whose only callers are the Feed's.
 # ass.c, ass_fonts.c and ass_text.c belong to the privately bundled renderer, never the application
 # ELF (ci/test_renderer_sources.py holds this list to ci/build-libass.py's).
-SRCS = $(filter-out src/gpdebug.c src/ass.c src/ass_fonts.c src/ass_text.c $(if $(PLAYBACK_HAS_FEED),,src/starfish.c),$(wildcard src/*.c)) src/compat/getauxval.c
+SRCS = $(filter-out src/gpdebug.c src/ass.c src/ass_fonts.c src/ass_text.c $(if $(PLAYBACK_HAS_FEED),,src/starfish.c src/kadp_feed.c),$(wildcard src/*.c)) src/compat/getauxval.c
 OBJS = $(SRCS:.c=.o)
 
 all: pkg/plxnative pkg/plxnative-storage
@@ -988,6 +988,12 @@ all: pkg/plxnative pkg/plxnative-storage
 # (see CONFIG_LOCAL_STAMP above)
 src/%.o: src/%.c $(wildcard src/*.h) Makefile $(CONFIG_LOCAL_STAMP)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# Compile-time devtriggers flag for src/kadp_feed.c's read-only capture trigger. RELEASE=1 drops it
+# so shipped binaries carry neither the trigger name nor the capture path; depending on $(RUST_STAMP)
+# forces a rebuild whenever RELEASE (and thus RUST_CFG) changes.
+src/kadp_feed.o: CFLAGS += $(if $(RELEASE),,-DPLX_DEVTRIGGERS)
+src/kadp_feed.o: $(RUST_STAMP)
 
 # Rust staticlib (target armv7-unknown-linux-gnueabi = soft-float CALLING convention, matching the
 # NDK's softfp one). A staticlib needs no linker, so this needs only the STABLE compiler and the
@@ -1184,7 +1190,12 @@ pkg/plxnative-storage: LICENSE $(STORAGE_INPUTS) $(if $(filter 1,$(STORE)),$(wil
 # interposer resolves the firmware implementation with RTLD_NEXT before every Load. Do not widen
 # this to -E/--export-dynamic: no other executable-private symbol is part of the native ABI.
 SMP_CALLBACK_HOOK = _ZN17StarfishMediaAPIs20callbackFunctionHookEixPKc
-SMP_INTERPOSER_LDFLAG = $(if $(PLAYBACK_HAS_FEED),-Wl$(PLAYBACK_COMMA)--export-dynamic-symbol=$(SMP_CALLBACK_HOOK),)
+# liblxa calls libkadaptor's KADP_AUDIO_FeedRenderer through a preemptible R_ARM_JUMP_SLOT
+# (W19H 0x2bc7c, W20O 0x2ee60, W21O 0x2fe60). Export our C interposer (src/kadp_feed.c) on Feed
+# builds only so high-bitrate eARC passthrough can substitute carrier bursts without exporting libc
+# ioctl; disarmed calls tail-forward to libkadaptor.so.2 resolved via RTLD_NEXT / RTLD_NOLOAD.
+KADP_FEED_HOOK = KADP_AUDIO_FeedRenderer
+SMP_INTERPOSER_LDFLAG = $(if $(PLAYBACK_HAS_FEED),-Wl$(PLAYBACK_COMMA)--export-dynamic-symbol=$(SMP_CALLBACK_HOOK) -Wl$(PLAYBACK_COMMA)--export-dynamic-symbol=$(KADP_FEED_HOOK),)
 # The second symbol the executable exports: src/exit.c defines libc's `exit`, and this export makes
 # the `exit` of every shared library bind to it (PLX-NATIVE-1P shows one made on SDL's SDLTimer
 # thread), so the process ends through plx_exit_record (src/crashtrace.c), which ends it with the
@@ -1213,17 +1224,18 @@ ACCESS_INTERPOSER_LDFLAG = -Wl,--export-dynamic-symbol=access
 # it DOES use is kept) and 13.2 MB .text, and 62 libc/libm imports (posix_spawn, chroot, splice,
 # sinf, ...) that only dead code used.
 # Roots needed no extra KEEP/--undefined: the entry point and the .init_array/.fini_array
-# constructors are roots by construction, the Starfish interposer (Feed builds only), `exit` and `access` are
+# constructors are roots by construction, the Feed interposers (Starfish callbackFunctionHook and
+# KADP_AUDIO_FeedRenderer, Feed builds only), `exit` and `access` are
 # roots because --export-dynamic-symbol exports them, and everything else the app needs is reached by a relocation
 # (the ffmpeg/curl/ACB/Starfish entry points are dlsym'd out of OTHER libraries, never out of this
-# executable, whose .dynsym defines only _init, _fini, the Starfish interposer, `exit` and `access`; a
-# `PLAYBACK_BACKENDS=uri` binary has no interposer and no Starfish import, and `ci/check-elf.sh` uri
-# mode asserts the interposer is absent).
+# executable, whose .dynsym defines only _init, _fini, the Feed interposers, `exit` and `access`; a
+# `PLAYBACK_BACKENDS=uri` binary has no Feed interposers and no Starfish import, and `ci/check-elf.sh` uri
+# mode asserts both interposers are absent).
 # Nothing here uses `#[used]`/`link_section`/`__attribute__((constructor))`. If a future feature
 # needs a symbol that only `dlsym(RTLD_DEFAULT, ...)` reaches inside this binary, it must be
-# exported or KEEP()ed explicitly. `ci/check-elf.sh` only asserts that the Starfish interposer (a Feed build's),
-# `exit` and `access` are exported (and that Load-with-context is not a loader dependency); it does not assert
-# that nothing else is defined.
+# exported or KEEP()ed explicitly. `ci/check-elf.sh` asserts that the Feed interposers (a Feed build's),
+# `exit` and `access` are exported, that `ioctl` is never defined, and that Load-with-context is not a
+# loader dependency; it does not assert that nothing else is defined.
 GC_SECTIONS_LDFLAG = -Wl,--gc-sections
 # `-lm` AHEAD of $(RUST_LIB) as well as at the end: the prebuilt armv7 std's compiler_builtins
 # carries WEAK +soft-float definitions of roundf/floorf/ceilf/fmodf/cbrtf/sqrtf/... (roundf is a

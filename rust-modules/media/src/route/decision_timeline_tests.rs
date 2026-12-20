@@ -2410,6 +2410,7 @@ fn external_player_readout_maps_idle_preview_resolving_playing_paused_and_stoppe
         immersive: false,
         sample_rate: 0,
         bit_depth: 0,
+        dts_extension: false,
     });
     ps.cur_sub_sid = 301;
     ps.requested_rate_permille = 1250;

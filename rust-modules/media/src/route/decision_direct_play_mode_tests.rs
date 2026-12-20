@@ -123,7 +123,7 @@ fn force_retains_feed_limits_and_session_snapshot_across_retry_and_track_edits()
     assert!(fallback_auto_to_hls(&mut ps, 1000, 0).is_none());
     assert!(transcode_seek(&mut ps, 0).is_none());
     assert!(recover_auto_to_original(&mut ps, 0).is_none());
-    commit_audio_selection(&mut ps, CarriedAudio { sid: 9, ordinal: 0, codec: "truehd".into(), channels: 8, can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0 });
+    commit_audio_selection(&mut ps, CarriedAudio { sid: 9, ordinal: 0, codec: "truehd".into(), channels: 8, can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0, dts_extension: false });
     assert!(play_verdict(&ps).unwrap().contains("Force Direct Play is on"));
     assert_eq!(cur_audio_sid(&ps), 0, "refusing an unsupported track leaves the current selection intact");
     restore_direct_play_mode(DirectPlayMode::Auto);
@@ -191,6 +191,7 @@ fn a_96_khz_aac_is_converted_not_reloaded_natively_by_the_paths_that_skip_the_de
     let aac = |rate| CarriedAudio {
         sid: 31, ordinal: 2, codec: "aac".into(), channels: 2,
         can_normalize_loudness: false, immersive: false, sample_rate: rate, bit_depth: 0,
+        dts_extension: false,
     };
 
     assert!(audio_track_direct_plays(&ps, "aac", 2, 48_000));
@@ -233,6 +234,7 @@ fn a_forced_pick_of_an_app_decodable_track_is_accepted() {
     let dts = |channels| CarriedAudio {
         sid: 41, ordinal: 3, codec: "dca".into(), channels,
         can_normalize_loudness: false, immersive: false, sample_rate: 48_000, bit_depth: 0,
+        dts_extension: false,
     };
     ps.direct_play_mode = DirectPlayMode::Forced;
     restore_direct_play_mode(DirectPlayMode::Forced);

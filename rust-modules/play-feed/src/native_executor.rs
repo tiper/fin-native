@@ -123,6 +123,8 @@ pub struct PrepareHooks {
     pub sink: fn() -> &'static dyn VideoSink,
     pub on_exported_window_create: fn(),
     pub load_refusal_latch: u8,
+    pub receiver_lease_refused_latch: u8,
+    pub receiver_seam_unavailable_latch: u8,
     /// The common caption runner the side subtitle reader's thread calls back into: what each
     /// open's reader and every `FeedCommand::SyncSideReader` run over.
     pub side_reader_job: &'static dyn plx_playback_contract::subtitle::SideReaderJobPort,
@@ -228,6 +230,7 @@ pub struct NativePrepared {
     /// The route's half of the Dolby Vision landing guard, which the Engine's construction turns into
     /// its [`crate::dv_start::Guard`].
     pub(crate) dv_landing: plx_playback_contract::feed::DvLandingPlan,
+    pub(crate) hbr_carrier: bool,
 }
 
 impl NativePrepared {
@@ -242,6 +245,7 @@ impl NativePrepared {
         seek_preroll: bool,
         side_reader: Box<dyn SideReaderPort>,
         dv_landing: plx_playback_contract::feed::DvLandingPlan,
+        hbr_carrier: bool,
     ) -> Result<Self, PrepareRefusal> {
         let clock_start = ClockStartGuard::arm(shared, user_held, seek_preroll).ok_or_else(|| {
             plx_base::eventlog::log("start_bufferfeed: clock state is not idle (refusing overlapping start)");
@@ -253,7 +257,7 @@ impl NativePrepared {
         })?;
         Ok(Self {
             open, sample, stream, payload_c, audio_lead, clock_start, native_start,
-            user_held, side_reader, dv_landing,
+            user_held, side_reader, dv_landing, hbr_carrier,
         })
     }
 
@@ -367,7 +371,7 @@ pub fn launch_native_open(
     hooks: &LaunchHooks,
 ) -> Result<(), ()> {
     let NativePrepared { mut open, sample, stream, payload_c, audio_lead, clock_start, native_start,
-        user_held, mut side_reader, dv_landing } = prepared;
+        user_held, mut side_reader, dv_landing, hbr_carrier } = prepared;
     let shared = feed.shared();
     // fd = -1 (CLOSED) so a teardown before/without http_open doesn't close(0)
     let mut hs = plx_net::stream::http_stream_boxed();
@@ -389,7 +393,7 @@ pub fn launch_native_open(
         // Two-lane feed: the demuxer routes es=1 video to aq_video and es=2 audio to
         // aq_audio, each with its own cap + feeder.
         let mut qv = aq::aq_new(AQ_VIDEO_BYTES);
-        let mut qa = aq::aq_new(AQ_AUDIO_BYTES);
+        let mut qa = aq::aq_new(if hbr_carrier { AQ_AUDIO_BYTES * 4 } else { AQ_AUDIO_BYTES });
         let aqv_raw = &mut *qv as *mut AuQueue;
         let aqa_raw = &mut *qa as *mut AuQueue;
         let hs_raw = &mut *hs as *mut HttpStream;
@@ -435,6 +439,14 @@ pub fn launch_native_open(
     // the media thread constructs + loads + runs the loop (owns the GMainContext)
     let payload_ptr = SendPtr(payload_c.as_ptr() as *mut c_char);
     let native_epoch = native_start.epoch();
+    shared
+        .hbr_carrier_epoch
+        .store(if hbr_carrier { native_epoch } else { 0 }, Ordering::Release);
+    if hbr_carrier {
+        crate::ff::receiver_carrier::active_carrier().request_epoch(native_epoch);
+    } else {
+        crate::ff::receiver_carrier::active_carrier().disarm();
+    }
     let receipt = feed.load_receipt(attempt, native_epoch);
     let receipt_token = receipt.token();
     let load_thread = hooks.load_thread;
@@ -442,6 +454,8 @@ pub fn launch_native_open(
         load_thread(payload_ptr, native_epoch, Some(receipt), audio_lead)
     });
     if load_th.is_none() {
+        shared.hbr_carrier_epoch.store(0, Ordering::Release);
+        crate::ff::receiver_carrier::active_carrier().disarm_if_epoch(native_epoch);
         feed.cancel_load_receipt(receipt_token);
         // Without the media thread nothing is ever Loaded and nothing drains the AU queues, so the
         // demuxer would park in aq_push forever holding raw pointers into locals this return is
@@ -525,6 +539,7 @@ pub fn launch_native_open(
             let armed = shared.seek_to_ns.load(Ordering::Relaxed);
             (armed >= 0).then_some(armed)
         }),
+        hbr_carrier,
     };
     // Select this session's direct-play seek mode (`SeekMode`, seek.rs, whose SCOPE note argues why
     // it is per session). `feed_stream` can downgrade it to `Reload` mid-session (the pipeline was
@@ -533,7 +548,7 @@ pub fn launch_native_open(
     // about the TV, so it is re-selected here for every session. Placed HERE rather than at the
     // top of this function on purpose: the `engine_is_live` no-op return above must NOT re-select,
     // or a stray PLAY landing mid-session would cancel a downgrade that is still needed.
-    crate::seek::select_seek_mode_for_load((hooks.sink)());
+    crate::seek::select_seek_mode_for_load_with_receiver((hooks.sink)(), hbr_carrier);
     feed.install(eng);
     native_start.commit();
     clock_start.commit();
@@ -821,6 +836,8 @@ impl NativeStop {
     pub fn release_and_drain(&mut self, mt: &MainThread,
         feed: &mut FeedResources, for_reload: bool, hooks: &ReleaseHooks) {
         let shared = self.eng.shared;
+        shared.hbr_carrier_epoch.store(0, Ordering::Release);
+        crate::ff::receiver_carrier::active_carrier().disarm();
         if let Some(load_th) = self.abandoned_load.take() {
             if !shared.abandon_native_session(self.eng.native_epoch) {
                 plx_base::eventlog::log(&format!(
@@ -2074,7 +2091,31 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
             break;
         }
         let sink_pts = audio_sink_pts(fp, eng.pcm_sink_lead_ns, shared.applied_rate_permille.load(Ordering::Relaxed));
-        let r = plx_base::diag::spans::span("sfa", || unsafe { (hooks.sink)().feed(mt, data, len as u32, sink_pts, es) });
+        let (feed_ptr, feed_len, staged_seq) = if eng.hbr_carrier {
+            let chunk = unsafe { std::slice::from_raw_parts(data, len as usize) };
+            let Some(seq) = crate::ff::receiver_carrier::active_carrier().stage(
+                eng.native_epoch,
+                sink_pts.max(0) as u64,
+                chunk.to_vec(),
+            ) else {
+                break; // carrier queue full; keep pending_audio for next tick
+            };
+            (
+                crate::ff::receiver::SILENT_EAC3.as_ptr(),
+                crate::ff::receiver::SILENT_EAC3.len() as u32,
+                Some(seq),
+            )
+        } else {
+            (data, len as u32, None)
+        };
+        let r = plx_base::diag::spans::span("sfa", || unsafe {
+            (hooks.sink)().feed(mt, feed_ptr, feed_len, sink_pts, es)
+        });
+        if (r as u8) != b'O' {
+            if let Some(seq) = staged_seq {
+                crate::ff::receiver_carrier::active_carrier().reject(eng.native_epoch, seq);
+            }
+        }
         // Accepted only — see the video lane's note.
         if (r as u8) == b'O' && fp > eng.max_fed_audio_pts {
             eng.max_fed_audio_pts = fp;
@@ -2175,6 +2216,26 @@ pub fn load_audio(
         declared?
     };
     Some(LoadAudio { name, diagnostic, lead: pcm_lead_plan(name, lead_override_ms, stack) })
+}
+
+/// [`load_audio`] extended with HBR receiver carrier declaration: at 1x speed an HBR plan
+/// declares `"AC3 PLUS"` (code 2, no `pcmInfo`) as the ES timing carrier. PURE.
+pub fn load_audio_with_receiver(
+    codec: &str,
+    session_rate: i32,
+    app_pcm: bool,
+    hbr_carrier: bool,
+    lead_override_ms: Option<&str>,
+    stack: AudioStack,
+) -> Option<LoadAudio> {
+    if hbr_carrier && session_rate == crate::shared::RATE_NORMAL {
+        return Some(LoadAudio {
+            name: "AC3 PLUS",
+            diagnostic: 2,
+            lead: pcm_lead_plan("AC3 PLUS", lead_override_ms, stack),
+        });
+    }
+    load_audio(codec, session_rate, app_pcm, lead_override_ms, stack)
 }
 
 
@@ -2291,6 +2352,13 @@ pub fn prepare_native_open(
     // written ONCE (`LoadVideo`): the `load:` line below would otherwise re-read the route and
     // re-derive it.
     let mut video_declared: &str = "-";
+    let mut hbr_carrier = false;
+    shared
+        .receiver_lease_refused_latch
+        .store(hooks.receiver_lease_refused_latch, Ordering::Release);
+    shared
+        .receiver_seam_unavailable_latch
+        .store(hooks.receiver_seam_unavailable_latch, Ordering::Release);
     // Playback speed for THIS Load (`player::session_rate_for`), published before the demuxer is
     // spawned: it reads it to decide whether to decode the audio, and every timestamp crossing to
     // the pipeline is scaled by it (`shared::to_sink_ns`). After any `reset_session`, which puts
@@ -2339,31 +2407,41 @@ pub fn prepare_native_open(
             // wrong string leaves the audio ES unconfigured, and with audioSync the video
             // sink slaves to the dead audio clock and stalls (verified: video-only plays).
             let codec = &open.audio_codec;
-            // App-decoded audio: the Load must state the PCM shape, and the demuxer must produce
-            // exactly that. Missing facts refuse the Load — a guessed rate plays at the wrong pitch.
-            let pcm = match crate::app_pcm_for_rate(session_rate, open.feed_payload.pcm.clone()) {
-                Some(Ok(f)) => Some(f),
-                Some(Err(why)) => {
-                    plx_base::eventlog::log(&format!("start_bufferfeed: PCM audio refused — {why}"));
-                    shared.demux_failed.store(true, Ordering::Release);
-                    return Err(PrepareRefusal::Refused);
-                }
-                None => None,
-            };
-            // Dev trigger `pcmavoffset=<ms>` (debug builds, read per Load): how the lead is measured
-            // on an output the default was not filmed on.
-            let lead_override = plx_base::devtrig::read("pcmavoffset");
-            let Some(audio) = load_audio(
-                &codec, session_rate, pcm.is_some(), lead_override.as_deref(), plx_os::devcaps::audio_stack(),
-            ) else {
-                plx_base::eventlog::log(&format!("start_bufferfeed: unsupported audio codec {codec:?}; refusing incorrect Load declaration"));
-                shared.fail_demux_latch(hooks.load_refusal_latch);
-                return Err(PrepareRefusal::Refused);
-            };
             let active_receiver = if session_rate == crate::shared::RATE_NORMAL {
                 &open.receiver
             } else {
                 &plx_playback_contract::feed::ReceiverAudioPlan::Standard
+            };
+            hbr_carrier = active_receiver.declares_hbr_carrier();
+            // App-decoded audio: the Load must state the PCM shape, and the demuxer must produce
+            // exactly that. HBR carrier plans declare `"AC3 PLUS"` with no `pcmInfo`.
+            let pcm = if hbr_carrier {
+                None
+            } else {
+                match crate::app_pcm_for_rate(session_rate, open.feed_payload.pcm.clone()) {
+                    Some(Ok(f)) => Some(f),
+                    Some(Err(why)) => {
+                        plx_base::eventlog::log(&format!("start_bufferfeed: PCM audio refused — {why}"));
+                        shared.demux_failed.store(true, Ordering::Release);
+                        return Err(PrepareRefusal::Refused);
+                    }
+                    None => None,
+                }
+            };
+            // Dev trigger `pcmavoffset=<ms>` (debug builds, read per Load): how the lead is measured
+            // on an output the default was not filmed on.
+            let lead_override = plx_base::devtrig::read("pcmavoffset");
+            let Some(audio) = load_audio_with_receiver(
+                &codec,
+                session_rate,
+                pcm.is_some(),
+                hbr_carrier,
+                lead_override.as_deref(),
+                plx_os::devcaps::audio_stack(),
+            ) else {
+                plx_base::eventlog::log(&format!("start_bufferfeed: unsupported audio codec {codec:?}; refusing incorrect Load declaration"));
+                shared.fail_demux_latch(hooks.load_refusal_latch);
+                return Err(PrepareRefusal::Refused);
             };
             crate::ff::set_receiver_plan(active_receiver);
             crate::set_pcm_out(
@@ -2372,11 +2450,16 @@ pub fn prepare_native_open(
                 }),
                 pcm.is_some() && open.pcm_is_lossy && !active_receiver.is_passthrough(),
             );
-            if let Some(f) = pcm {
-                if open.receiver.is_passthrough() {
+            if hbr_carrier {
+                plx_base::eventlog::log(&format!(
+                    "receiver passthrough: {} ({} -> AC3 PLUS carrier)",
+                    active_receiver.label(), codec
+                ));
+            } else if let Some(f) = pcm {
+                if active_receiver.is_passthrough() {
                     plx_base::eventlog::log(&format!(
                         "receiver passthrough: {} ({} -> PCM {}Hz {}bit {}ch)",
-                        open.receiver.label(), codec, f.sample_rate, f.bits, f.channels
+                        active_receiver.label(), codec, f.sample_rate, f.bits, f.channels
                     ));
                 } else {
                     plx_base::eventlog::log(&crate::pcm_decode_line(&codec, &f));
@@ -2465,7 +2548,7 @@ pub fn prepare_native_open(
 
     NativePrepared::arm(
         shared, open, sample, stream, payload_c, audio_lead,
-        user_held, seek_preroll, side_reader, dv_landing,
+        user_held, seek_preroll, side_reader, dv_landing, hbr_carrier,
     )
 }
 
@@ -2919,6 +3002,8 @@ mod receiver_open_tests {
             sink: capturing_sink,
             on_exported_window_create: no_window,
             load_refusal_latch: 0,
+            receiver_lease_refused_latch: 0,
+            receiver_seam_unavailable_latch: 0,
             side_reader_job: &NO_SIDE_JOB,
         };
 
@@ -3030,6 +3115,7 @@ mod receiver_open_tests {
                 plx_playback_contract::feed::DvLandingPlan::INERT,
                 None,
             ),
+            hbr_carrier: false,
         };
         let feed_hooks = FeedHooks {
             sink: capturing_sink,
@@ -3073,5 +3159,171 @@ mod receiver_open_tests {
         drop(speed_prepared);
         crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
         crate::set_pcm_out(None, false);
+    }
+
+    #[test]
+    fn hbr_truehd_open_declares_ac3_plus_without_pcm_and_stages_rebased_carrier_chunks() {
+        let _serial = plx_base::testlock::serial();
+        FED_AUDIO.with(|slot| slot.borrow_mut().clear());
+        let mt = unsafe { MainThread::assume() };
+        let prepare_hooks = PrepareHooks {
+            sink: capturing_sink,
+            on_exported_window_create: no_window,
+            load_refusal_latch: 0,
+            receiver_lease_refused_latch: 19,
+            receiver_seam_unavailable_latch: 20,
+            side_reader_job: &NO_SIDE_JOB,
+        };
+        let mut hbr_open = dts_core_open();
+        hbr_open.audio_codec = "truehd".into();
+        hbr_open.audio_channels = 8;
+        hbr_open.receiver = plx_playback_contract::feed::ReceiverAudioPlan::HbrTrueHd {
+            output: "external_arc".into(),
+        };
+        hbr_open.feed_payload.pcm = None;
+        hbr_open.feed_payload.receiver = hbr_open.receiver.clone();
+
+        let prepared = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(hbr_open),
+            None,
+            true,
+            crate::shared::RATE_NORMAL,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &prepare_hooks,
+        )
+        .expect("HbrTrueHd receiver open prepares cleanly");
+        assert!(prepared.hbr_carrier);
+
+        let load_json = prepared.payload_c.to_str().expect("UTF-8 Load JSON");
+        let parsed: serde_json::Value = serde_json::from_str(load_json).expect("valid Load JSON");
+        let contents = &parsed["args"][0]["option"]["externalStreamingInfo"]["contents"];
+        assert_eq!(contents["codec"]["audio"], "AC3 PLUS");
+        assert!(contents.get("pcmInfo").is_none(), "HBR carrier must not declare pcmInfo");
+        assert_eq!(crate::ff::pcm_out(), None);
+        assert!(!crate::ff::pcm_lossy());
+        assert_eq!(crate::ff::receiver_mode(), crate::ff::ReceiverMode::HbrTrueHd);
+
+        // Select seek mode for HBR carrier: must always force Reload on main thread.
+        crate::seek::select_seek_mode_for_load_with_receiver(capturing_sink(), true);
+        assert_eq!(crate::seek::seek_mode(), SeekMode::Reload);
+
+        // Arm carrier with no kernel fd, push a rebased HBR chunk (raw pts = 60s, shift = -60s ->
+        // sink_pts = 0), and verify feed_audio_lane feeds SILENT_EAC3 and stages 98 304 B at 0 ns.
+        let epoch = prepared.native_start.epoch();
+        crate::ff::receiver_carrier::active_carrier().arm_with_lease(epoch, None);
+        let chunk = vec![0x5a; crate::ff::receiver::CARRIER_BYTES];
+        let mut aqa = aq::aq_new(256 * 1024);
+        let aqa_p: *mut aq::AuQueue = &mut *aqa;
+        assert_eq!(
+            aq::aq_push(
+                aqa_p,
+                chunk.as_ptr(),
+                chunk.len() as c_int,
+                60_000_000_000,
+                1,
+                2,
+            ),
+            0
+        );
+        TEST_SHARED.pts_shift.store(-60_000_000_000, Ordering::Relaxed);
+        TEST_SHARED.pres_fed.store(0, Ordering::Relaxed);
+        TEST_SHARED.first_audio_pts.store(60_000_000_000, Ordering::Release);
+        TEST_SHARED.applied_rate_permille.store(crate::shared::RATE_NORMAL, Ordering::Relaxed);
+        let mut eng = Engine {
+            shared: &TEST_SHARED,
+            attempt: plx_playback_contract::AttemptId::new(2, 1),
+            native_epoch: epoch,
+            stage: Stage::Streaming,
+            video_info_sent: true,
+            bound_at_frames: None,
+            placed_src: (0, 0),
+            eos_pushed: false,
+            rebase_pending: false,
+            rebase_drops: 0,
+            seek_armed_at: 0,
+            segment_landing: None,
+            seek_retries: 0,
+            flushed: false,
+            presentation_rearm_pending: false,
+            progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_video_headroom_granted: false,
+            max_fed_video_pts: 1_000_000_000,
+            max_fed_audio_pts: 0,
+            audio_start_fp: None,
+            audio_stale_dropped: 0,
+            pcm_sink_lead_ns: 0,
+            pcm_lead_pending: false,
+            feed_pace: FeedPace::default(),
+            seek_base_pts: 0,
+            prime_play: false,
+            startup_controlled: false,
+            startup_user_held: false,
+            startup_play_commanded: true,
+            startup_first_play_done: true,
+            startup_play_refused: false,
+            startup_immediate_play: false,
+            aq_video: None,
+            aq_audio: Some(aqa),
+            hs: plx_net::stream::http_stream_boxed(),
+            pending_video: None,
+            pending_audio: None,
+            payload: prepared.payload_c.clone(),
+            source: crate::feed_state::Source::Stream,
+            stream_th: None,
+            load_th: None,
+            side_reader: Box::new(NoSideReader),
+            preview_abandon: false,
+            era_watch: crate::era_callbacks::Watch::new(),
+            dv_start: crate::dv_start::Guard::from_plan(
+                plx_playback_contract::feed::DvLandingPlan::INERT,
+                None,
+            ),
+            hbr_carrier: true,
+        };
+        let feed_hooks = FeedHooks {
+            sink: capturing_sink,
+            mirror_playstate: no_mirror,
+            mute_for_preroll: no_mute,
+            feed_clock_us: zero_clock_us,
+        };
+        feed_audio_lane(&mt, &mut eng, &feed_hooks);
+
+        let fed = FED_AUDIO.with(|slot| slot.borrow().clone());
+        assert_eq!(fed.len(), 1);
+        assert_eq!(fed[0].0, 2);
+        assert_eq!(fed[0].1.as_slice(), crate::ff::receiver::SILENT_EAC3);
+        assert_eq!(crate::ff::receiver_carrier::active_carrier().queued_len(), 1);
+
+        // Verify KADP hook matches the staged chunk at rebased 0 ns timestamp.
+        let mut kadp = crate::ff::receiver_carrier::LxAudRenderFeed {
+            p_buffer: 0x1000,
+            reserved_04: 0,
+            buffer_size: crate::ff::receiver_carrier::EXPECTED_ES_CARRIER_BYTES,
+            buffer_status: 1,
+            timestamp: 0,
+            reserved_18: [0, 0],
+            data_type: crate::ff::receiver_carrier::ES_DATA_TYPE,
+            reserved_24: 0,
+        };
+        let mut saw_hbr_len = 0;
+        let rc = crate::ff::receiver_carrier::active_carrier().intercept_feed(0xdead, &mut kadp, |p| {
+            saw_hbr_len = p.buffer_size;
+            0
+        });
+        assert_eq!(rc, 0);
+        assert_eq!(saw_hbr_len, crate::ff::receiver::CARRIER_BYTES as u32);
+        assert_eq!(kadp.buffer_size, crate::ff::receiver_carrier::EXPECTED_ES_CARRIER_BYTES);
+        assert_eq!(crate::ff::receiver_carrier::active_carrier().queued_len(), 0);
+
+        crate::ff::receiver_carrier::active_carrier().disarm();
+        drop(prepared);
+        crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
     }
 }

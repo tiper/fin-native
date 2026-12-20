@@ -14,6 +14,11 @@ ROOT = Path(__file__).resolve().parent.parent
 HOOK = "_ZN17StarfishMediaAPIs20callbackFunctionHookEixPKc"
 LOAD = "_ZN17StarfishMediaAPIs4LoadEPKcPFvixS1_PvES2_"
 HOOK_ROW = f"1: 00000000 16 FUNC GLOBAL DEFAULT 1 {HOOK}\n"
+KADP_HOOK = "KADP_AUDIO_FeedRenderer"
+KADP_ROW = f"6: 00010480 64 FUNC GLOBAL DEFAULT 13 {KADP_HOOK}\n"
+KADP_IMPORT_ROW = f"7: 00000000 0 FUNC GLOBAL DEFAULT UND {KADP_HOOK}@LIBKADAPTOR (2)\n"
+IOCTL_ROW = "8: 000104c0 32 FUNC GLOBAL DEFAULT 13 ioctl\n"
+IOCTL_IMPORT_ROW = "9: 00000000 0 FUNC GLOBAL DEFAULT UND ioctl@GLIBC_2.4 (2)\n"
 # src/exit.c's `exit` as the executable's .dynsym shows it (a definition prints bare), and the import
 # it replaces (an import prints with its symbol version).
 EXIT_ROW = "2: 00010440 8 FUNC GLOBAL DEFAULT 13 exit\n"
@@ -66,7 +71,7 @@ def defaults():
     return {key: {"output": value} for key, value in {
         "readelf:-h": "Class: ELF32\nMachine: ARM\nFlags: soft-float\nType: EXEC\n",
         "readelf:-A": "Tag_CPU_arch: v7\n",
-        "readelf:--dyn-syms": HOOK_ROW + EXIT_ROW + ACCESS_ROW,
+        "readelf:--dyn-syms": HOOK_ROW + KADP_ROW + EXIT_ROW + ACCESS_ROW,
         "readelf:-rW": "No relocations\n",
         "readelf:-l": "  LOAD 0x000000 0x00010000 0x00010000\n",
         "readelf:-n": "Build ID: " + "a" * 40 + "\n",
@@ -149,6 +154,8 @@ class ElfGateTests(unittest.TestCase):
     def test_uri_mode_rejects_any_feed_hook_or_library(self):
         for label, change, diagnostic in [
             ("hook", lambda spec: spec["readelf:--dyn-syms"].update(output=HOOK_ROW + EXIT_ROW + ACCESS_ROW), "callbackFunctionHook"),
+            ("kadp", lambda spec: spec["readelf:--dyn-syms"].update(output=KADP_ROW + EXIT_ROW + ACCESS_ROW), "KADP_AUDIO_FeedRenderer"),
+            ("kadp reloc", lambda spec: spec["readelf:-rW"].update(output=KADP_HOOK + "\n"), "KADP_AUDIO_FeedRenderer"),
             ("player", lambda spec: spec["readelf:-d"].update(output="Shared library: [libalpha.so]\nShared library: [libplayerAPIs.so.1]\n"), "Feed library"),
             ("pipeline", lambda spec: spec["readelf:-d"].update(output="Shared library: [libalpha.so]\nShared library: [libpf-1.0.so.1]\n"), "Feed library"),
         ]:
@@ -272,13 +279,13 @@ class ElfGateTests(unittest.TestCase):
 
     def test_exit_interposer_must_be_defined_once_and_never_imported(self):
         for label, rows in [
-                ("missing", HOOK_ROW + ACCESS_ROW),
-                ("only imported", HOOK_ROW + EXIT_IMPORT_ROW + ACCESS_ROW),
-                ("defined and imported", HOOK_ROW + EXIT_ROW + EXIT_IMPORT_ROW + ACCESS_ROW),
-                ("defined twice", HOOK_ROW + EXIT_ROW + EXIT_ROW + ACCESS_ROW),
-                ("a data object", HOOK_ROW + "2: 00010440 8 OBJECT GLOBAL DEFAULT 13 exit\n" + ACCESS_ROW),
-                ("undefined without a version", HOOK_ROW + "2: 00000000 0 FUNC GLOBAL DEFAULT UND exit\n" + ACCESS_ROW),
-                ("local", HOOK_ROW + "2: 00010440 8 FUNC LOCAL DEFAULT 13 exit\n" + ACCESS_ROW)]:
+                ("missing", HOOK_ROW + KADP_ROW + ACCESS_ROW),
+                ("only imported", HOOK_ROW + KADP_ROW + EXIT_IMPORT_ROW + ACCESS_ROW),
+                ("defined and imported", HOOK_ROW + KADP_ROW + EXIT_ROW + EXIT_IMPORT_ROW + ACCESS_ROW),
+                ("defined twice", HOOK_ROW + KADP_ROW + EXIT_ROW + EXIT_ROW + ACCESS_ROW),
+                ("a data object", HOOK_ROW + KADP_ROW + "2: 00010440 8 OBJECT GLOBAL DEFAULT 13 exit\n" + ACCESS_ROW),
+                ("undefined without a version", HOOK_ROW + KADP_ROW + "2: 00000000 0 FUNC GLOBAL DEFAULT UND exit\n" + ACCESS_ROW),
+                ("local", HOOK_ROW + KADP_ROW + "2: 00010440 8 FUNC LOCAL DEFAULT 13 exit\n" + ACCESS_ROW)]:
             with self.subTest(label=label):
                 spec = defaults()
                 spec["readelf:--dyn-syms"]["output"] = rows
@@ -288,19 +295,53 @@ class ElfGateTests(unittest.TestCase):
 
     def test_access_interposer_must_be_defined_once_and_never_imported(self):
         for label, rows in [
-                ("missing", HOOK_ROW + EXIT_ROW),
-                ("only imported", HOOK_ROW + EXIT_ROW + ACCESS_IMPORT_ROW),
-                ("defined and imported", HOOK_ROW + EXIT_ROW + ACCESS_ROW + ACCESS_IMPORT_ROW),
-                ("defined twice", HOOK_ROW + EXIT_ROW + ACCESS_ROW + ACCESS_ROW),
-                ("a data object", HOOK_ROW + EXIT_ROW + "4: 00010460 120 OBJECT GLOBAL DEFAULT 13 access\n"),
-                ("undefined without a version", HOOK_ROW + EXIT_ROW + "4: 00000000 0 FUNC GLOBAL DEFAULT UND access\n"),
-                ("local", HOOK_ROW + EXIT_ROW + "4: 00010460 120 FUNC LOCAL DEFAULT 13 access\n")]:
+                ("missing", HOOK_ROW + KADP_ROW + EXIT_ROW),
+                ("only imported", HOOK_ROW + KADP_ROW + EXIT_ROW + ACCESS_IMPORT_ROW),
+                ("defined and imported", HOOK_ROW + KADP_ROW + EXIT_ROW + ACCESS_ROW + ACCESS_IMPORT_ROW),
+                ("defined twice", HOOK_ROW + KADP_ROW + EXIT_ROW + ACCESS_ROW + ACCESS_ROW),
+                ("a data object", HOOK_ROW + KADP_ROW + EXIT_ROW + "4: 00010460 120 OBJECT GLOBAL DEFAULT 13 access\n"),
+                ("undefined without a version", HOOK_ROW + KADP_ROW + EXIT_ROW + "4: 00000000 0 FUNC GLOBAL DEFAULT UND access\n"),
+                ("local", HOOK_ROW + KADP_ROW + EXIT_ROW + "4: 00010460 120 FUNC LOCAL DEFAULT 13 access\n")]:
             with self.subTest(label=label):
                 spec = defaults()
                 spec["readelf:--dyn-syms"]["output"] = rows
                 result = self.run_gate(spec)
                 self.assertNotEqual(result.returncode, 0, "access interposer drift was allowed: " + result.stdout)
                 self.assertIn("libc access interposer", result.stdout)
+
+    def test_kadp_interposer_must_be_defined_once_in_feed_builds(self):
+        for label, rows in [
+                ("missing", HOOK_ROW + EXIT_ROW + ACCESS_ROW),
+                ("only imported", HOOK_ROW + KADP_IMPORT_ROW + EXIT_ROW + ACCESS_ROW),
+                ("defined and imported", HOOK_ROW + KADP_ROW + KADP_IMPORT_ROW + EXIT_ROW + ACCESS_ROW),
+                ("defined twice", HOOK_ROW + KADP_ROW + KADP_ROW + EXIT_ROW + ACCESS_ROW),
+                ("a data object", HOOK_ROW + f"6: 00010480 64 OBJECT GLOBAL DEFAULT 13 {KADP_HOOK}\n" + EXIT_ROW + ACCESS_ROW),
+                ("undefined without a version", HOOK_ROW + f"6: 00000000 0 FUNC GLOBAL DEFAULT UND {KADP_HOOK}\n" + EXIT_ROW + ACCESS_ROW),
+                ("local", HOOK_ROW + f"6: 00010480 64 FUNC LOCAL DEFAULT 13 {KADP_HOOK}\n" + EXIT_ROW + ACCESS_ROW)]:
+            with self.subTest(label=label):
+                spec = defaults()
+                spec["readelf:--dyn-syms"]["output"] = rows
+                result = self.run_gate(spec)
+                self.assertNotEqual(result.returncode, 0, "kadp interposer drift was allowed: " + result.stdout)
+                self.assertIn("KADP_AUDIO_FeedRenderer interposer", result.stdout)
+
+    def test_ioctl_may_be_imported_but_must_never_be_defined(self):
+        for mode, base in (("both", defaults), ("feed", defaults), ("uri", uri_defaults)):
+            with self.subTest(mode=mode, case="imported"):
+                spec = base()
+                spec["readelf:--dyn-syms"]["output"] += IOCTL_IMPORT_ROW
+                result = self.run_gate(spec, extra_env={"PLAYBACK_BACKENDS": mode})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for label, row in [
+                    ("global func", IOCTL_ROW),
+                    ("weak func", "8: 000104c0 32 FUNC WEAK DEFAULT 13 ioctl\n"),
+                    ("versioned def", "8: 000104c0 32 FUNC GLOBAL DEFAULT 13 ioctl@@GLIBC_2.4\n")]:
+                with self.subTest(mode=mode, case=label):
+                    spec = base()
+                    spec["readelf:--dyn-syms"]["output"] += row
+                    result = self.run_gate(spec, extra_env={"PLAYBACK_BACKENDS": mode})
+                    self.assertNotEqual(result.returncode, 0, "ioctl definition was allowed: " + result.stdout)
+                    self.assertIn("libc ioctl interposer", result.stdout)
 
     def test_importing_faccessat_is_not_importing_access(self):
         spec = defaults()

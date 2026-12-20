@@ -82,11 +82,20 @@ is off by default, per profile. It applies to original files with Direct Play **
 
 - **DTS 5.1 core** sends 48 kHz DTS (up to 8 source channels, core extracted) to a compatible ARC
   or optical receiver without root. DTS-HD extensions are not sent in this mode.
+- **High-bitrate eARC** sends DTS-HD MA / DTS:X and TrueHD / Atmos over eARC on rooted webOS 6
+  `liblxa` sets, and also covers plain DTS 5.1 core. Set the TV to eARC with digital sound output
+  set to Pass Through and install [earc_route](https://github.com/Mokto/earc_route) separately on
+  the rooted TV: `earc-route-hbr.sh install <app id>` is the supported path (for example
+  `com.beb.plxnative` or `com.beb.plxnative.debug`). If you load the module manually with `insmod`,
+  pass `es_ch=8 es_rate=192000 es_out=1`. The lease device node must exist inside the app's sandbox
+  at `/var/palm/jail/<app id>/dev/earc_route` (`crw-rw-rw-`, `10:53`). Płyń never bundles,
+  downloads, installs or links `earc_route` or creates the jail device node.
 
 Płyń checks the TV's active sound output before playback and watches it while playing. If the
 output is not suitable (such as TV speakers or simultaneous speaker + optical/ARC output) or
-changes during playback, playback stops and reopens on the regular audio path so DTS core bursts
-are not sent to TV speakers.
+changes during playback, or if the eARC lease or seam is unavailable, playback steps down to
+DTS 5.1 core where supported or stops and reopens on the regular audio path so raw bitstream
+bursts are not sent to TV speakers.
 
 ## Will it work on my television?
 

@@ -1058,6 +1058,27 @@ impl Stream {
     pub fn has_atmos(&self) -> bool {
         self.profile.to_ascii_lowercase().contains("atmos")
     }
+
+    /// Whether this audio stream advertises a DTS-HD extension substream (DTS-HD MA, DTS-HD HRA,
+    /// or DTS:X) rather than core-only DTS (`dts`, `es`, `96/24`, `express`).
+    ///
+    /// Matches explicit HD codec ids (`dtshd`, `dtsma`) or exact lowercase profile tokens split on
+    /// whitespace, `+`, `-`, and `/` (`ma`, `hra`, `dts:x`, `dtsx`, `x`, `hd`) — never a bare
+    /// substring check (which would misclassify e.g. `"main"`). The demuxer still verifies the
+    /// EXSS syncword `0x64 0x58 0x20 0x25` on the packet bytes. See `docs/pms-api.md`.
+    pub fn has_dts_extension(&self) -> bool {
+        let codec = self.codec.to_ascii_lowercase();
+        if matches!(codec.as_str(), "dtshd" | "dtsma") {
+            return true;
+        }
+        if !matches!(codec.as_str(), "dts" | "dca") {
+            return false;
+        }
+        let profile = self.profile.to_ascii_lowercase();
+        profile
+            .split(|c: char| c.is_whitespace() || matches!(c, '+' | '-' | '/'))
+            .any(|tok| matches!(tok, "ma" | "hra" | "dts:x" | "dtsx" | "x" | "hd"))
+    }
 }
 
 #[derive(Default, Clone)]
@@ -7302,6 +7323,51 @@ mod alt_runtime_tests {
         }
         for k in ["show", "season", "artist", "album", "collection"] {
             assert!(!has_runtime(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn dts_extension_matches_exact_hd_profile_tokens_only() {
+        let stream = |codec: &str, profile: &str| Stream {
+            codec: codec.into(),
+            profile: profile.into(),
+            ..Stream::default()
+        };
+        for (codec, profile) in [
+            ("dca", "ma"),
+            ("dca", "MA"),
+            ("dca", "hra"),
+            ("dca", "ma + dts:x"),
+            ("dca", "x"),
+            ("dts", "dts-hd ma"),
+            ("dts", "dts-hd hra"),
+            ("dts", "dts-hd ma + dts:x"),
+            ("dts", "dts-hd ma + dts:x imax"),
+            ("dca", "dtsx"),
+            ("dtshd", ""),
+            ("dtsma", ""),
+        ] {
+            assert!(
+                stream(codec, profile).has_dts_extension(),
+                "({codec:?}, {profile:?}) should have DTS-HD extension"
+            );
+        }
+        for (codec, profile) in [
+            ("dca", ""),
+            ("dca", "dts"),
+            ("dca", "es"),
+            ("dca", "dts-es"),
+            ("dca", "96/24"),
+            ("dca", "dts 96/24"),
+            ("dca", "dts express"),
+            ("dca", "main"),
+            ("ac3", "ma"),
+            ("truehd", "ma"),
+        ] {
+            assert!(
+                !stream(codec, profile).has_dts_extension(),
+                "({codec:?}, {profile:?}) must not claim a DTS-HD extension"
+            );
         }
     }
 }
