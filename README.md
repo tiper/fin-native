@@ -74,6 +74,20 @@ itself. (In this capture the frame under it was decoded by the simulator.)
   tracks (including image subtitles), Skip Intro, Skip Credits, Up Next with auto-advance, and
   progress reported back to your server.
 
+### Receiver passthrough (experimental)
+
+On webOS 5 and 6 with the `liblxa` audio stack, **Settings → Video & playback → Receiver audio passthrough**
+is off by default, per profile. It applies to original files with Direct Play **Auto** on the
+**Standard** playback engine at 1×.
+
+- **DTS 5.1 core** sends 48 kHz DTS (up to 8 source channels, core extracted) to a compatible ARC
+  or optical receiver without root. DTS-HD extensions are not sent in this mode.
+
+Płyń checks the TV's active sound output before playback and watches it while playing. If the
+output is not suitable (such as TV speakers or simultaneous speaker + optical/ARC output) or
+changes during playback, playback stops and reopens on the regular audio path so DTS core bursts
+are not sent to TV speakers.
+
 ## Will it work on my television?
 
 **It needs webOS 4.0 or newer**, with two tested exceptions: a 2016 set on **webOS 3.4.3** signs

@@ -16,7 +16,7 @@ side. Its Rust entry points are `plex_run`, `plx_crash_write_image_marker`,
 | `stream` | HTTP/1.1 client | `repr(C)` `http_stream`; bounds-checked parsing |
 | `aq` | access-unit FIFO | `repr(C)` + libc pthread; flexible-array node |
 | `mkv` | Matroska/EBML demuxer | ~450 lines; `catch_unwind` entry points |
-| `pms` | Plex catalog fetch/parse | `serde_json` replaces the hand-scrape; builds Home's merged catalog of shared `Arc<PmsMovie>` cards, bounded by the 24-card sliding window per row and the 16-row ring (`HOLD_ROWS`) |
+| `pms` | Plex catalog fetch/parse | `serde_json` replaces the hand-scrape; builds Home's merged catalog of shared `Arc<PmsMovie>` cards, retaining fetched rows under a shared ARC budget (`RETAIN_ROWS_MAX = 256`, `RETAIN_BYTES_MAX = 8 MiB`, 24-card sliding window per row) with a 16-row active viewport hold band (`HOLD_ROWS`) pinned against eviction |
 | `posters` | async artwork store | idiomatic rewrite on `std::sync` Mutex/Condvar + threads |
 | `text` | SDL2_ttf rendering | font + glyph-texture caches |
 | `gfx` | GLES2 draw primitives | 3 shader programs, SDF cards, FPS digits |

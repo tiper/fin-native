@@ -2400,6 +2400,15 @@ pub fn set_playing_chapters_for_test(state: &mut MetadataState, chapters: Vec<Ch
     state.playing = Some(PlayingItem { chapters, ..PlayingItem::with_subs(Vec::new()) });
 }
 
+/// TEST-ONLY installer for the playing item's server duration (`PlayingItem::duration_ms`), what the HUD
+/// draws the bar against until the backend reports a duration of its own. Crate-global, so callers hold
+/// [`plx_base::testlock::serial`].
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_playing_duration_for_test(state: &mut MetadataState, duration_ms: Option<u64>) {
+    plx_base::testlock::assert_held("the playing store (set_playing_duration_for_test)");
+    state.playing = Some(PlayingItem { duration_ms, ..PlayingItem::with_subs(Vec::new()) });
+}
+
 /// A compact descriptor of the item currently *playing*, for the in-player Info card. Unlike
 /// `current()` (which stays on the detail page's show/movie), this always describes the playing
 /// **leaf**: an episode carries the show title + SxEy + episode name + its still; a movie carries the
@@ -3075,6 +3084,11 @@ pub struct PlayingItem {
 }
 
 impl PlayingItem {
+    /// [`duration_ms`](Self::duration_ms) in nanoseconds, `None` while unknown.
+    pub fn duration_ns(&self) -> Option<i64> {
+        i64::try_from(self.duration_ms?).ok()?.checked_mul(1_000_000)
+    }
+
     /// **Plan under the viewer's pre-play pick**: the one that is for this item's file, if any
     /// ([`PreplayPick::apply`], the only writer of `sub_choice`).
     pub fn apply_picks(&mut self, picks: &[PreplayPick], part_id: i64) {

@@ -620,6 +620,12 @@ mod uri_boot_tests {
     /// own reply: the seek stayed pending, no `play` for 15 s, then a refused control and a Feed
     /// fallback (the TV run of the `..._bound_collapse` case). The only fixture here that follows
     /// the device's order for a resume; the others inject events the real service never sends.
+    ///
+    /// The playbar then shows where the viewer is going from the moment the service lands a seek, not
+    /// the position it reported before: `seekDone` carries no clock and the next `currentTime` comes a
+    /// few frames later, so a bar that fell back to the last REPORTED position at the landing drew the
+    /// resume as 0 and every seek as the spot the viewer left (target, then old, then target again; a
+    /// C1 log of a stable build).
     #[test]
     fn product_uri_plays_after_a_resume_seek_the_service_reports_on_its_subscription() {
         let _serial = plx_base::testlock::serial();
@@ -674,6 +680,25 @@ mod uri_boot_tests {
         for _ in 0..3 { frame(&mut rig); }
         assert_eq!(bus.calls("play"), 1,
             "the service reported the seek done: the startup plan goes on to the first Play");
+        let shown = |rig: &mut Rig| player_model(&mut rig.app).shown_pos_ns();
+        assert_eq!(shown(&mut rig), 12_000_000_000, "the landed resume");
+        bus.say("play", r#"{"returnValue":true,"mediaId":"m1","playing":true}"#);
+        frame(&mut rig);
+        assert_eq!(shown(&mut rig), 12_000_000_000, "playing, before the service's first clock: not 0");
+        bus.say("subscribe", r#"{"currentTime":{"currentTime":12000,"mediaId":"m1"}}"#);
+        frame(&mut rig);
+        assert_eq!(shown(&mut rig), 12_000_000_000);
+        assert!(rig.app.adapters.player.request_seek(&mut rig.app.player.session, 60_000_000_000));
+        frame(&mut rig);
+        assert_eq!(bus.calls("seek"), 2, "the viewer's seek went out");
+        bus.say("seek", r#"{"returnValue":true,"mediaId":"m1"}"#);
+        bus.say("subscribe", r#"{"seekDone":{"mediaId":"m1"}}"#);
+        for _ in 0..3 { frame(&mut rig); }
+        assert_eq!(shown(&mut rig), 60_000_000_000,
+            "the landed seek, while the last clock still reads 12 s: not the spot the viewer left");
+        bus.say("subscribe", r#"{"currentTime":{"currentTime":59000,"mediaId":"m1"}}"#);
+        frame(&mut rig);
+        assert_eq!(shown(&mut rig), 59_000_000_000, "the service's next clock after the seek");
     }
 
     // ---- the URI dev route (`plxnative-uridev`): the production composition, ACB-bound ----

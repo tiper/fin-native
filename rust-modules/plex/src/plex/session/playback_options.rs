@@ -291,6 +291,41 @@ impl DetailAutoplay {
     }
 }
 
+/// Opt-in receiver audio passthrough mode — one per profile, off by default.
+///
+/// Unknown/future values (including PR 2's HBR mode) soft-parse to `Off`.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiverAudio {
+    #[default]
+    Off,
+    DtsCore,
+}
+
+impl ReceiverAudio {
+    pub const LADDER: [Self; 2] = [Self::Off, Self::DtsCore];
+
+    pub fn from_index(i: u8) -> Self {
+        Self::LADDER.get(i as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::LADDER.iter().position(|&m| m == self).unwrap_or(0) as u8
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub const fn is_on(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    pub const fn allows_dts_core(self) -> bool {
+        matches!(self, Self::DtsCore)
+    }
+}
+
 /// How a detected intro or credits segment is offered. Each kind has its own profile setting.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

@@ -7,11 +7,13 @@
 // stroke in its own pass - same fold as fs_img.frag, for the skeleton/chip tiles that have no
 // texture. Disabled by u_rimcol.a == 0 (the default from draw_rect/draw_rrect).
 //
-// ROUNDED CLIP. Linked a second time behind `#define PLX_RCLIP` (`gfx::FS_SRC_RC`, with `rclip.glsl` in front
-// of it), every `gl_FragColor` write becomes `rclip_out(..)`: the same fill with its alpha multiplied by the
-// coverage of the live rounded clip. Bound only while `gfx::rclip_set` holds one; every other draw runs the
-// plain program below with none of it (`dither.glsl` cost rule 1: a program per variant, never a branch).
-// The flat paths are masked too, because under a clip `gfx::rect_fill` sends flat and ramp rects here.
+// ROUNDED CLIP & CIRCULAR CUTOUT. Linked behind `#define PLX_RCLIP` (`gfx::FS_SRC_RC`, with
+// `rclip.glsl` in front of it) and behind `#define PLX_RCUT` (`gfx::FS_SRC_RCUT`, with `rcut.glsl`
+// in front of it): every `gl_FragColor` write becomes `rclip_out(..)` or `rcut_out(..)`, scaling
+// alpha by the live clip/cutout coverage. Bound only while `gfx::rclip_set` or `gfx::rcut_set`
+// holds one (`rcut` takes precedence); every other draw runs the plain program below with none of
+// it (`dither.glsl` cost rule 1: a program per variant, never a branch). The flat paths are masked
+// too, because under a clip or cutout `gfx::rect_fill` sends flat and ramp rects here.
 //
 // PRECISION (this file, fs_shadow.frag, fs_img.frag - and the texture UVs in fs_text*.frag): the
 // varying + every op that carries pixel COORDINATES must be `highp`. Midgard interpolates mediump
@@ -111,7 +113,11 @@ void main(){
 #ifdef PLX_RCLIP
     gl_FragColor = rclip_out(mix(u_colTop, u_colBot, vy));
 #else
+#ifdef PLX_RCUT
+    gl_FragColor = rcut_out(mix(u_colTop, u_colBot, vy));
+#else
     gl_FragColor = mix(u_colTop, u_colBot, vy);
+#endif
 #endif
     return;
   }
@@ -138,7 +144,11 @@ void main(){
 #ifdef PLX_RCLIP
     gl_FragColor = rclip_out(mix(u_colTop, u_colBot, vy));
 #else
+#ifdef PLX_RCUT
+    gl_FragColor = rcut_out(mix(u_colTop, u_colBot, vy));
+#else
     gl_FragColor = mix(u_colTop, u_colBot, vy);
+#endif
 #endif
     return;
   }
@@ -213,6 +223,10 @@ void main(){
 #ifdef PLX_RCLIP
   gl_FragColor = rclip_out(vec4(min(rgb, vec3(u_rgb_cap)), a));
 #else
+#ifdef PLX_RCUT
+  gl_FragColor = rcut_out(vec4(min(rgb, vec3(u_rgb_cap)), a));
+#else
   gl_FragColor = vec4(min(rgb, vec3(u_rgb_cap)), a);
+#endif
 #endif
 }

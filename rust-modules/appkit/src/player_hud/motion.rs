@@ -53,8 +53,7 @@ impl ClockWarm {
     /// [`HudModel`]: the same samples [`Playbar::live`](super::classic::Playbar) resolves its
     /// position from, so the prewarm and the draw agree.
     pub fn queue(&mut self, model: &HudModel) {
-        let pos = display_pos_ns(model.loading, model.seek_display_ns, model.scrub_ns, model.playpos_ns);
-        self.queue_at(pos, model.duration_ns, model.end_time);
+        self.queue_at(model.shown_pos_ns(), model.bar_duration_ns(), model.end_time);
     }
 
     /// The (elapsed, remaining) seconds the last queue was formatted for.

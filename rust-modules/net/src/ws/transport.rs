@@ -427,12 +427,14 @@ impl Pool {
     }
 
     fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
-        if self.at + N > self.bytes.len() {
+        if N > self.bytes.len() {
+            return None;
+        }
+        if N > self.bytes.len() - self.at {
             self.file.read_exact(&mut self.bytes).ok()?;
             self.at = 0;
         }
-        let mut out = [0u8; N];
-        out.copy_from_slice(&self.bytes[self.at..self.at + N]);
+        let out = self.bytes.get(self.at..self.at + N)?.try_into().ok()?;
         self.at += N;
         Some(out)
     }

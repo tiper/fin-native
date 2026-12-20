@@ -2139,10 +2139,6 @@ pub fn seek_display_ns(ps: &crate::route::PlaybackSession) -> Option<i64> {
 /// PUBLISHED position is the point: the re-pause gate (already behind `seek_pending() < 0`) and the
 /// heartbeat's `pos=`, which `tests/run.py` grades real playback progress from — feeding it an
 /// intended position would let a seek that never lands read as playback that climbed.
-///
-/// `appkit/player_hud/state.rs::display_pos_ns` deliberately does NOT call this: it needs the same
-/// outer two rungs with the live scrub preview between them, so its expression is a superset
-/// rather than a caller.
 pub fn intended_pos_ns(ps: &crate::route::PlaybackSession) -> i64 {
     intended_pos_known_ns(ps).unwrap_or(0)
 }
@@ -2150,6 +2146,10 @@ pub fn intended_pos_ns(ps: &crate::route::PlaybackSession) -> i64 {
 /// An addressed intended playhead for operations that must not restart a film at zero when the
 /// backend has not yet reported a position. UI widgets may use their existing zero placeholder;
 /// a viewer reconfiguration requires this proof before replacing the current executor.
+///
+/// The playbar reads it as its last rung (`HudModel::intended_ns`, behind a loading seek's target and
+/// the live scrub preview, the published playhead when `None`), so the bar holds a landed resume or
+/// seek until the backend reports its next position.
 pub fn intended_pos_known_ns(ps: &crate::route::PlaybackSession) -> Option<i64> {
     if ps.attempt_view().backend() == Some(attempt_view::Backend::Uri) {
         if let Some(seek_ns) = seek_display_ns(ps).or_else(|| seek_pending(ps)) {
@@ -2281,8 +2281,8 @@ pub fn set_play_rate(
         log(&format!("rate: {permille} not offered for this playback"));
         return false;
     }
-    ps.accept_requested_rate(permille);
     ps.step_readout(readout::ReadoutEvent::RateSelected { permille });
+    ps.accept_requested_rate(permille);
     log(&format!("rate: {permille} requested"));
     if is_started(ps) != Some(true) {
         return true; // nothing on screen: the next Load applies it
@@ -2395,7 +2395,10 @@ pub(crate) fn fall_back_from_speed(
 ) {
     log(&format!("speed: FALLING BACK to 1x — {why}; speed is off until the app restarts"));
     // One decision, one event: the latch, the viewer back at 1x and the reload that lands there.
+    // Step the readout first so `accept_requested_rate(RATE_NORMAL)` replans receiver passthrough
+    // with both the offered next-Load rate and the requested rate back at 1x.
     ps.step_readout(readout::ReadoutEvent::SpeedRefused);
+    ps.accept_requested_rate(RATE_NORMAL);
     let target = intended_pos_ns(ps).max(0);
     request_seek(ps, pa, target);
 }
@@ -2405,6 +2408,7 @@ pub(crate) fn fall_back_from_speed(
 /// pending reload; the latch outlives the item.
 pub fn reset_play_rate(ps: &mut crate::route::PlaybackSession) {
     ps.step_readout(readout::ReadoutEvent::NewItem);
+    ps.accept_requested_rate(RATE_NORMAL);
 }
 /// reset the subtitle selection to Off — called on a NEW item. Like desired_audio_idx, the
 /// subtitle selection PERSISTS across seeks/reloads (it is no longer cleared in reset_session),
@@ -3354,6 +3358,111 @@ mod tests {
         assert!(ps.readout().rate_reload(), "the reload that lands at 1x is armed");
         assert_eq!(FEED_TX.seek_to_ns.load(Relaxed), 42_000_000_000, "reloaded where the viewer is");
         assert!(speed_offer(&ps).is_empty(), "the menu offers no speed after a refusal");
+    }
+
+    #[test]
+    fn speed_fallback_from_off_1x_restores_receiver_dts_core_and_pcm_payload() {
+        use plx_os::devcaps::Caps;
+        use plx_os::tv::sound::ReceiverOffer;
+        use plx_playback_contract::feed::ReceiverAudioPlan;
+        use plx_plex::plex::session::ReceiverAudio;
+
+        let _serial = plx_base::testlock::serial();
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::player::reset_session_for_test();
+                FEED_TX.reset();
+                crate::ff::force_speed_decoder_for_test(false);
+            }
+        }
+        let _restore = Restore;
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        let mut pa = adapter::PlayerAdapter::new_fed(unsafe { plx_base::task::MainThread::assume() });
+        crate::player::reset_session_for_test();
+        FEED_TX.reset();
+        crate::ff::force_speed_decoder_for_test(true);
+
+        crate::route::begin_attempt_for_test(&mut ps, std::sync::Arc::new(Caps::assumed()));
+        crate::route::set_stream_acodec(&mut ps, "dca");
+        crate::route::set_carried_audio_for_test(
+            &mut ps,
+            crate::route::CarriedAudio {
+                sid: 40,
+                ordinal: 0,
+                codec: "dca".into(),
+                channels: 6,
+                can_normalize_loudness: false,
+                immersive: false,
+                sample_rate: 48_000,
+                bit_depth: 0,
+            },
+        );
+        crate::route::set_receiver_state_for_test(
+            &mut ps,
+            crate::route::receiver::ReceiverState::Planned {
+                plan: ReceiverAudioPlan::DtsCore { output: "external_arc".into() },
+                output: "external_arc".into(),
+                pref: ReceiverAudio::DtsCore,
+                offer: ReceiverOffer::DtsCore,
+                watch_token: None,
+            },
+        );
+        let attempt = crate::route::RouteStartAttempt::fixture();
+        ps.begin_attempt_view(attempt, attempt_view::Backend::Feed);
+        assert!(ps.ingest_attempt_facts(attempt, attempt_view::Backend::Feed, attempt_view::AttemptFacts {
+            position_ns: Some(42_000_000_000), ..Default::default()
+        }));
+
+        // Moving to 1.25x suspends receiver passthrough (SpeedDecoder runs off 1x).
+        assert!(set_play_rate(&mut ps, &mut pa, 1250));
+        assert_eq!(ps.requested_rate_permille(), 1250);
+        assert_eq!(ps.readout().play_rate_permille(), 1250);
+        assert_eq!(crate::route::receiver_plan(&ps), ReceiverAudioPlan::Standard);
+        assert!(!crate::route::audio_track_direct_plays(&ps, "dca", 6, 48_000));
+
+        // 1.25x speed audio fails and falls back to 1x: both rates reset to RATE_NORMAL and
+        // receiver passthrough immediately re-engages DtsCore so the 1x reload declares 48 kHz
+        // stereo PCM, never raw native "DTS".
+        fall_back_from_speed(&mut ps, &mut pa, "speed audio timeout");
+        assert!(ps.readout().speed_unsupported());
+        assert_eq!(ps.requested_rate_permille(), RATE_NORMAL);
+        assert_eq!(ps.readout().play_rate_permille(), RATE_NORMAL);
+        assert_eq!(
+            crate::route::receiver_plan(&ps),
+            ReceiverAudioPlan::DtsCore { output: "external_arc".into() }
+        );
+        assert!(crate::route::audio_track_direct_plays(&ps, "dca", 6, 48_000));
+
+        let facts = feed_open::PayloadFacts::capture(&ps);
+        assert_eq!(facts.pcm, Some(Ok(crate::route::PcmFormat::STEREO_48K)));
+        assert_eq!(
+            facts.receiver,
+            ReceiverAudioPlan::DtsCore { output: "external_arc".into() }
+        );
+        let feed_facts = facts.to_feed();
+        let (declared_audio, _) = plx_play_feed::native_executor::audio_declaration(
+            "dca",
+            feed_facts.pcm.is_some(),
+        )
+        .expect("1x receiver fallback must resolve audio declaration");
+        assert_eq!(declared_audio, "PCM");
+        let payload = plx_play_feed::native_executor::build_av_payload_from_facts(
+            &feed_facts,
+            "HEVC",
+            declared_audio,
+            plx_play_feed::ENVELOPE_UHD60,
+            RATE_NORMAL,
+            feed_open::payload_options(&feed_facts),
+        );
+        assert!(
+            payload.contains(r#""audio":"PCM""#),
+            "1x speed-fallback Load must declare 48 kHz stereo PCM: {payload}"
+        );
+        assert!(
+            !payload.contains(r#""audio":"DTS""#),
+            "1x speed-fallback Load must not declare raw native DTS: {payload}"
+        );
     }
 
     /// **A take clears the feed's gate and the player's target in the SAME call.** The feed's copy of

@@ -1,31 +1,51 @@
-//! The band of rows a paged store keeps cards for, and the one cut it applies to what a screen asks
+//! The active viewport hold band of a paged store, the one cut it applies to what a screen asks,
+//! and the shared Adaptive Replacement Cache ([`arc::ArcCache`]) that bounds retained row metadata
 //! (Home's hub rows and a Library section's Recommended page).
 //!
-//! A screen tells its store which rows it wants held (`ui::cards::HoldBand` decides when to say
-//! so); the store gives the cards of every other row up and keeps a descriptor in their place.
-//! The store keeps at most [`HOLD_ROWS`] rows of what it was asked, cut by [`clamp_hold`]. A screen
-//! that judges "is what I asked for still enough?" against its own request, and not against what
-//! the store KEPT, believes in rows the store released: Recommended's BACK from rows 20..23 asked
-//! for rows 0..27, the store kept 5..20, and rows 0..4 stayed placeholders with no read in flight.
+//! A screen tells its store which rows are in view (`ui::cards::HoldBand` decides when to say
+//! so). Fetched row metadata is retained in memory through [`arc::ArcCache`] up to
+//! [`RETAIN_ROWS_MAX`] rows and [`RETAIN_BYTES_MAX`] estimated metadata bytes so scrolling past
+//! [`HOLD_ROWS`] and back up is instant with zero reload requests on normal large libraries while
+//! strictly bounding memory against hostile or oversized servers (falling back to lightweight
+//! descriptors beyond the ARC budget). The clamped hold band ([`clamp_hold`], at most [`HOLD_ROWS`]
+//! rows) remains the pinned active viewport window used for ARC pin immunity, view-state re-reads
+//! (`held_keys`), quiet-refresh publish gating, and prioritizing any descriptor reload.
 //!
 //! It is defined here, in `base`, and not in `data` or `ui`: the store (`data`) applies the cut and
 //! the band (`ui`) must apply the same one to know what is held, and neither may name the other
 //! (the same reason as [`tile`](crate::tile)). Both call this function, so there is one cut.
 
-/// Rows of Home (and of a Library section's Recommended page) that hold cards at once: the rows in
-/// view plus a margin. Every other row keeps its descriptor (identity, title, key, total, window
-/// offset, ledger, the count of cards it last showed) and publishes that many placeholder slots, so
-/// every row stays reachable and nothing is left off.
+pub mod arc;
+
+/// Active viewport hold band of Home (and of a Library section's Recommended page): the rows in
+/// view plus a margin, bounded to at most 16 rows for ARC pin immunity, view-state re-reads
+/// (`held_keys`), quiet-publish gating, and descriptor reload priority.
 ///
-/// Bound on held cards: `HOLD_ROWS` x `MAX_SHELF_ITEMS` = 16 x 24 = 384, plus the merged
-/// Continue Watching row (one window of the deck, at most `MAX_SHELF_ITEMS`) and at most
-/// `HERO_MAX` retained heroes, however many rows the servers offer. Descriptors are a few hundred
-/// bytes each; they are the directory.
+/// Already-loaded row metadata is retained in memory via [`arc::ArcCache`] up to
+/// [`RETAIN_ROWS_MAX`] rows and [`RETAIN_BYTES_MAX`] estimated bytes (each row's horizontal window
+/// stays bounded to `MAX_SHELF_ITEMS`, and GPU textures stay bounded by `TexCache` residency and
+/// viewport culling). Rows evicted beyond the ARC budget drop back to lightweight descriptors and
+/// reload seamlessly on scroll-back.
 ///
 /// **The rule a screen's band has to keep:** the rows in view plus `2 * (HOLD_MARGIN + HOLD_SLACK)`
-/// (`ui::cards`) fit in `HOLD_ROWS`, or the store keeps less than the view needs.
+/// (`ui::cards`) fit in `HOLD_ROWS`, or the active band covers less than the view needs.
 /// `ui::cards` states it as a compile-time assertion against this constant.
 pub const HOLD_ROWS: usize = 16;
+
+/// Maximum number of hub rows whose card metadata is retained simultaneously in one ARC cache
+/// (globally across all Home sources, or per Library section). Rows beyond this cache budget drop
+/// back to lightweight descriptors and reload on demand, so every row remains reachable.
+pub const RETAIN_ROWS_MAX: usize = 256;
+
+/// Maximum estimated metadata byte weight retained simultaneously in one ARC cache (8 MiB),
+/// bounding server-supplied `PmsMovie` string allocations well below the TV's 160 MiB ceiling
+/// while comfortably holding normal large libraries (170 rows / 2,048 items ≈ 1.9 MiB).
+pub const RETAIN_BYTES_MAX: usize = 8 * 1024 * 1024;
+
+/// Maximum estimated metadata byte weight of a single unpinned row admitted into ARC residency
+/// (512 KiB). An adversarial padded row outside the active [`HOLD_ROWS`] band drops straight to a
+/// descriptor without evicting healthy retained rows.
+pub const RETAIN_ROW_BYTES_MAX: usize = 512 * 1024;
 
 /// The held range as the store keeps it: at most [`HOLD_ROWS`] rows, centred on what the screen
 /// asked for when it asked for more.

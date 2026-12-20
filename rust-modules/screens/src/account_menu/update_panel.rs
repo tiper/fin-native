@@ -1,10 +1,12 @@
 //! **Update available** — the fallback `Style::Alert` sheet when Homebrew Channel cannot be
 //! launched automatically (`Opened::Absent | Refused | Bus | Unsupported`).
 //!
-//! Shares the Alert family geometry with [`crate::about_panel`] (`PANEL_W = 1120`, `PAD = 48`,
+//! Shares the Alert family frame with [`crate::about_panel`] (`PANEL_W = 1120`, `PAD = 48`,
 //! `EDGE_CLEAR = 68`, `Ground::Sheet`, `DIM_PANEL`, closing on `BACK`/`OK` and swallowing every
-//! other key and click). Displays the installed and available versions, update instructions, a QR
-//! link to the release or download page, and the `KeyHint` footer.
+//! other key and click). Arranges the reading ladder (eyebrow, versions, instructions, release-page
+//! caption and URL) in a left reading column (`theme::layout::ROUTE_COPY_W`) opposite a
+//! right-aligned, integer-scaled rounded QR plate, closing with the Alert family's hairline and
+//! right-aligned `KeyHint` footer.
 
 use plx_data::update_check::Offer;
 use plx_machine::machine::{
@@ -13,11 +15,11 @@ use plx_machine::machine::{
 };
 use plx_ui::consts::{SCR_H, SCR_W};
 use plx_ui::hstack::Item;
-use plx_ui::qr::{QrCode, QrLink, QrLinkLayout};
+use plx_ui::qr::{QrCode, QrLink};
 use plx_ui::screen::{At, Dir, Focusable, GroupSpec, Placed, RenderStrategy, Screen, ScreenEvent, Step};
 use plx_ui::text_view::TextView;
 use plx_ui::theme;
-use plx_ui::vstack::{Anchor, VStack};
+use plx_ui::vstack::{AlertHead, Anchor, VStack};
 use plx_ui::widgets::{self, KeyHint};
 use plx_ui::{Painter, Rect};
 
@@ -30,27 +32,49 @@ const PANEL_W: f32 = 1120.0;
 const PAD: f32 = theme::alert::PAD;
 pub const CONTENT_W: f32 = PANEL_W - 2.0 * PAD;
 const EDGE_CLEAR: f32 = 68.0;
-const QR_BOX_H: f32 = 380.0;
+
+/// Left reading column matches the shared route-copy measure (`660 px`) so release URLs stay on
+/// one unbroken line and body prose balances across two lines.
+const LEFT_W: f32 = theme::layout::ROUTE_COPY_W;
+const COL_GAP: f32 = theme::space::XL;
+const QR_COL_W: f32 = CONTENT_W - LEFT_W - COL_GAP;
 
 const EYEBROW_LEAD: f32 = theme::alert::EYEBROW_LEAD;
 const TITLE_LEAD: f32 = theme::alert::TITLE_LEAD;
-const BODY_LEAD: f32 = theme::size::BODY as f32 * 1.45;
+/// Reading leading shared with [`crate::about_panel`]'s `SYN_LEAD` (`BODY × 1.5`).
+const BODY_LEAD: f32 = 42.0;
 
-const G_VERSIONS: f32 = theme::alert::GAP_EYEBROW_TITLE;
-const G_BODY: f32 = 16.0;
-const G_QR: f32 = 24.0;
-const G_RULE: f32 = 28.0;
-const G_FOOTER: f32 = 24.0;
+const G_BODY: f32 = theme::space::MD;
+const G_LINK: f32 = theme::space::LG;
+const G_RULE: f32 = 32.0;
+const G_FOOTER: f32 = theme::space::MD;
 
 fn display_address(url: &str) -> &str {
     url.strip_prefix("https://").unwrap_or(url)
 }
 
-/// Measured variable-height blocks inside the Update alert ladder.
+fn ink_height(view_h: f32, lead: f32, cap_h: f32) -> f32 {
+    if view_h <= 0.0 {
+        0.0
+    } else {
+        (view_h - lead + cap_h).max(0.0)
+    }
+}
+
+fn link_block<'a>(caption: &'a str, addr: &'a str) -> QrLink<'a> {
+    QrLink::new(caption, addr)
+        .align(theme::alert::TEXT_ALIGN)
+        .caption_color(theme::TEXT_TERTIARY)
+        .gap(theme::space::SM)
+        .wrap_slashes()
+}
+
+/// Measured variable-height blocks inside the Update alert's two-column body.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Blocks {
     pub versions: f32,
     pub body: f32,
+    pub link: f32,
     pub qr: f32,
 }
 
@@ -60,6 +84,7 @@ pub struct Stack {
     pub eyebrow: f32,
     pub versions: f32,
     pub body: f32,
+    pub link: f32,
     pub qr: f32,
     pub rule: f32,
     pub footer: f32,
@@ -69,24 +94,44 @@ pub struct Stack {
 /// Compute vertical layout positions for the Update alert panel.
 pub fn stack(b: Blocks) -> Stack {
     let present = |h: f32, gap: f32| if h > 0.0 { Item::new(h).before(gap) } else { Item::absent() };
-    let items = [
-        Item::new(EYEBROW_LEAD),
-        present(b.versions, G_VERSIONS),
+    let head = AlertHead::new(0.0, b.versions, None);
+    let left_items = [
+        Item::new(head.h),
         present(b.body, G_BODY),
-        present(b.qr, G_QR),
+        present(b.link, G_LINK),
+    ];
+    let left = VStack::new(&left_items, 0.0, Anchor::Top(0.0));
+    let left_h = (0..left_items.len())
+        .rev()
+        .find_map(|i| left.span(i).map(|(y, h)| y + h))
+        .unwrap_or(0.0);
+
+    let body_h = left_h.max(b.qr);
+    let left_top = PAD + (body_h - left_h) * 0.5;
+    let qr_top = if b.qr > 0.0 {
+        PAD + (body_h - b.qr) * 0.5
+    } else {
+        0.0
+    };
+    let left_y = |i: usize| left.span(i).map_or(0.0, |(y, _)| left_top + y);
+
+    let outer_items = [
+        Item::new(body_h),
         Item::new(widgets::HAIRLINE_H).before(G_RULE),
         Item::new(KeyHint::height()).before(G_FOOTER),
     ];
-    let v = VStack::new(&items, 0.0, Anchor::Top(PAD));
-    let y_of = |i: usize| v.span(i).map_or(0.0, |(y, _)| y);
-    let footer_end = v.span(5).map_or(PAD, |(y, h)| y + h);
+    let outer = VStack::new(&outer_items, 0.0, Anchor::Top(PAD));
+    let outer_y = |i: usize| outer.span(i).map_or(0.0, |(y, _)| y);
+    let footer_end = outer.span(2).map_or(PAD, |(y, h)| y + h);
+
     Stack {
-        eyebrow: y_of(0),
-        versions: y_of(1),
-        body: y_of(2),
-        qr: y_of(3),
-        rule: y_of(4),
-        footer: y_of(5),
+        eyebrow: left_top + head.eyebrow.y,
+        versions: if b.versions > 0.0 { left_top + head.title.y } else { 0.0 },
+        body: left_y(1),
+        link: left_y(2),
+        qr: qr_top,
+        rule: outer_y(1),
+        footer: outer_y(2),
         h: footer_end + KeyHint::pad_below(),
     }
 }
@@ -112,21 +157,22 @@ fn fit_display_address(
     versions: f32,
     body: f32,
     caption: &str,
+    text_w: f32,
+    qr: f32,
     measure: &dyn Measure,
-) -> (Stack, String, QrLinkLayout) {
-    let qr_frame = Rect::new(0.0, 0.0, CONTENT_W, QR_BOX_H);
+) -> (Stack, String) {
     let measure_with = |addr: &str| {
-        let qr_layout = QrLink::new(caption, addr).layout(qr_frame, measure);
-        let s = stack(Blocks {
+        let link_h = link_block(caption, addr).text_layout(text_w, measure).height;
+        stack(Blocks {
             versions,
             body,
-            qr: qr_layout.height,
-        });
-        (s, qr_layout)
+            link: link_h,
+            qr,
+        })
     };
-    let (s, qr_layout) = measure_with(raw);
+    let s = measure_with(raw);
     if s.h <= max_panel_h() {
-        return (s, raw.to_owned(), qr_layout);
+        return (s, raw.to_owned());
     }
 
     let boundaries: Vec<usize> = raw.char_indices().map(|(i, _)| i).collect();
@@ -135,7 +181,7 @@ fn fit_display_address(
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
         let candidate = format!("{}…", &raw[..boundaries[mid]]);
-        if measure_with(&candidate).0.h <= max_panel_h() {
+        if measure_with(&candidate).h <= max_panel_h() {
             lo = mid;
         } else {
             hi = mid - 1;
@@ -143,22 +189,32 @@ fn fit_display_address(
     }
     let addr = if lo > 0 {
         format!("{}…", &raw[..boundaries[lo]])
-    } else if measure_with("…").0.h <= max_panel_h() {
+    } else if measure_with("…").h <= max_panel_h() {
         "…".to_owned()
     } else {
         String::new()
     };
-    let (s, qr_layout) = measure_with(&addr);
-    (s, addr, qr_layout)
+    (measure_with(&addr), addr)
 }
 
-fn measure_panel(offer: &Offer, measure: &dyn Measure) -> (Stack, String, String, QrLinkLayout) {
+struct PanelLayout {
+    stack: Stack,
+    versions_text: String,
+    addr: String,
+    text_w: f32,
+    qr_side: f32,
+}
+
+fn measure_panel(offer: &Offer, qr: Option<&QrCode>, measure: &dyn Measure) -> PanelLayout {
     let url = offer.url_or_fallback();
     let raw_addr = display_address(url);
     let versions_text =
         plx_os::i18n::msg::update_panel_versions(&offer.current.to_string(), &offer.latest.to_string());
     let body_text = plx_os::i18n::msg::update_panel_body();
-    let caption = plx_os::i18n::msg::update_panel_qr_caption();
+    let caption_text = plx_os::i18n::msg::update_panel_qr_caption();
+
+    let qr_side = qr.map_or(0.0, |code| code.pixel_side(QR_COL_W));
+    let text_w = if qr_side > 0.0 { LEFT_W } else { CONTENT_W };
 
     let versions_view = TextView::new(&versions_text, theme::size::TITLE, theme::TEXT_PRIMARY)
         .with_measure(measure)
@@ -169,14 +225,38 @@ fn measure_panel(offer: &Offer, measure: &dyn Measure) -> (Stack, String, String
         .with_measure(measure)
         .h(theme::alert::TEXT_ALIGN)
         .leading(BODY_LEAD);
-    let (s, addr, qr_layout) = fit_display_address(
+
+    let versions_h = ink_height(
+        versions_view.measure_h(text_w),
+        TITLE_LEAD,
+        measure.cap_h(theme::size::TITLE),
+    );
+    let body_h = ink_height(
+        body_view.measure_h(text_w),
+        BODY_LEAD,
+        measure.cap_h(theme::size::BODY),
+    );
+
+    let (stack, addr) = fit_display_address(
         raw_addr,
-        versions_view.measure_h(CONTENT_W),
-        body_view.measure_h(CONTENT_W),
-        caption,
+        versions_h,
+        body_h,
+        caption_text,
+        text_w,
+        qr_side,
         measure,
     );
-    (s, versions_text, addr, qr_layout)
+    PanelLayout {
+        stack,
+        versions_text,
+        addr,
+        text_w,
+        qr_side,
+    }
+}
+
+fn qr_prepare_rect() -> Rect {
+    Rect::new(0.0, 0.0, QR_COL_W, QR_COL_W)
 }
 
 /// Modal `Style::Alert` sheet displaying update instructions and a QR link.
@@ -297,11 +377,8 @@ impl<H: crate::registry::AppLike + ScreenInputsLike> Screen<H> for UpdatePanelSc
         };
         let url = offer.url_or_fallback();
         self.ensure_qr(url);
-        let addr = display_address(url);
-        let layout = QrLink::new(plx_os::i18n::msg::update_panel_qr_caption(), addr)
-            .layout(Rect::new(0.0, 0.0, CONTENT_W, QR_BOX_H), cx.measure);
         if let Some((_, qr)) = self.qr.as_mut() {
-            qr.prepare(layout.code);
+            qr.prepare(qr_prepare_rect());
         }
     }
     fn scrim(&self) -> plx_ui::screen::Scrim {
@@ -316,7 +393,9 @@ impl<H: crate::registry::AppLike + ScreenInputsLike> Screen<H> for UpdatePanelSc
 
         let appear = f.page_alpha;
         let measure = f.measure;
-        let (s, versions_text, addr, _) = measure_panel(&offer, measure);
+        let qr_ref = self.qr.as_ref().map(|(_, code)| code);
+        let layout = measure_panel(&offer, qr_ref, measure);
+        let s = layout.stack;
         let r = panel_rect(s.h);
         let p = Painter::root()
             .alpha(appear)
@@ -331,6 +410,7 @@ impl<H: crate::registry::AppLike + ScreenInputsLike> Screen<H> for UpdatePanelSc
         );
 
         let cx = r.x + PAD;
+        let text_w = layout.text_w;
         TextView::new(
             plx_os::i18n::msg::update_panel_eyebrow(),
             theme::size::CAPTION,
@@ -340,30 +420,46 @@ impl<H: crate::registry::AppLike + ScreenInputsLike> Screen<H> for UpdatePanelSc
         .h(theme::alert::TEXT_ALIGN)
         .leading(EYEBROW_LEAD)
         .max_lines(1)
-        .draw(p, Rect::new(cx, r.y + s.eyebrow, CONTENT_W, 0.0));
+        .draw(p, Rect::new(cx, r.y + s.eyebrow, text_w, 0.0));
 
-        TextView::new(&versions_text, theme::size::TITLE, theme::TEXT_PRIMARY)
+        if s.versions > 0.0 {
+            TextView::new(&layout.versions_text, theme::size::TITLE, theme::TEXT_PRIMARY)
+                .with_measure(measure)
+                .bold()
+                .h(theme::alert::TEXT_ALIGN)
+                .leading(TITLE_LEAD)
+                .draw(p, Rect::new(cx, r.y + s.versions, text_w, 0.0));
+        }
+
+        if s.body > 0.0 {
+            TextView::new(
+                plx_os::i18n::msg::update_panel_body(),
+                theme::size::BODY,
+                theme::TEXT_READING,
+            )
             .with_measure(measure)
-            .bold()
             .h(theme::alert::TEXT_ALIGN)
-            .leading(TITLE_LEAD)
-            .draw(p, Rect::new(cx, r.y + s.versions, CONTENT_W, 0.0));
+            .leading(BODY_LEAD)
+            .draw(p, Rect::new(cx, r.y + s.body, text_w, 0.0));
+        }
 
-        TextView::new(
-            plx_os::i18n::msg::update_panel_body(),
-            theme::size::BODY,
-            theme::TEXT_READING,
-        )
-        .with_measure(measure)
-        .h(theme::alert::TEXT_ALIGN)
-        .leading(BODY_LEAD)
-        .draw(p, Rect::new(cx, r.y + s.body, CONTENT_W, 0.0));
+        if s.link > 0.0 {
+            link_block(plx_os::i18n::msg::update_panel_qr_caption(), &layout.addr).draw_text(
+                p,
+                (cx, r.y + s.link),
+                text_w,
+                measure,
+            );
+        }
 
-        let qr_frame = Rect::new(cx, r.y + s.qr, CONTENT_W, QR_BOX_H);
-        let link_layout = QrLink::new(plx_os::i18n::msg::update_panel_qr_caption(), &addr)
-            .draw(p, qr_frame, measure);
         if let Some((_, qr)) = self.qr.as_ref() {
-            qr.draw(p, link_layout.code);
+            if layout.qr_side > 0.0 {
+                // Flush-right on the content padding edge so the QR plate aligns with the
+                // hairline and KeyHint right margin, vertically centered against the body band.
+                let qr_x = (r.x + r.w - PAD - layout.qr_side).round();
+                let qr_y = (r.y + s.qr).round();
+                qr.draw(p, Rect::new(qr_x, qr_y, layout.qr_side, layout.qr_side));
+            }
         }
 
         widgets::hairline(p, cx, r.y + s.rule, CONTENT_W);
@@ -638,18 +734,20 @@ pub(crate) mod tests {
         ];
         let measure = plx_base::fontcov::advances::ShippedMeasure;
         for offer in &offers {
+            let qr = QrCode::new(offer.url_or_fallback()).ok();
             for language in SHIPPED {
                 let _guard = language_on_this_thread_for_test(language);
-                let (s, _, addr, qr) = measure_panel(offer, &measure);
-                assert!(qr.height > 0.0);
-                assert!(!addr.is_empty());
+                let layout = measure_panel(offer, qr.as_ref(), &measure);
+                let s = layout.stack;
+                assert!(layout.qr_side > 0.0);
+                assert!(!layout.addr.is_empty());
                 assert!(
                     s.h <= max_panel_h(),
                     "{} UpdatePanel height {} exceeds max_panel_h {} (addr len {})",
                     language.tag(),
                     s.h,
                     max_panel_h(),
-                    addr.len()
+                    layout.addr.len()
                 );
                 let rect = panel_rect(s.h);
                 assert_eq!(rect.h, s.h);
@@ -660,5 +758,41 @@ pub(crate) mod tests {
         let mut rects = Vec::new();
         overscan_rects(&mut rects);
         assert_eq!(rects.len(), 1);
+    }
+
+    #[test]
+    fn release_url_stays_single_line_and_missing_qr_reserves_no_column() {
+        let measure = plx_base::fontcov::advances::ShippedMeasure;
+        let standard = plx_ui::qr::pack_url_lines(
+            "github.com/plyn-tv/plyn/releases/tag/v9.9.9",
+            LEFT_W,
+            theme::alert::TEXT_ALIGN,
+            &measure,
+        );
+        assert_eq!(
+            standard,
+            vec!["github.com/plyn-tv/plyn/releases/tag/v9.9.9"],
+            "standard release URL must sit on one unbroken line inside LEFT_W"
+        );
+
+        let long = plx_ui::qr::pack_url_lines(
+            "github.com/plyn-tv/plyn/releases/tag/v0.99.99-rc.12/very-long-release-artifact-name-here",
+            LEFT_W,
+            theme::alert::TEXT_ALIGN,
+            &measure,
+        );
+        assert_eq!(
+            long,
+            vec![
+                "github.com/plyn-tv/plyn/releases/tag/v0.99.99-rc.12/",
+                "very-long-release-artifact-name-here",
+            ],
+            "multi-segment URL should break cleanly on a slash without splitting the version tag"
+        );
+
+        let offer = sample_offer(Some("https://github.com/plyn-tv/plyn/releases/tag/v9.9.9"));
+        let no_qr = measure_panel(&offer, None, &measure);
+        assert_eq!(no_qr.qr_side, 0.0, "missing QR must not reserve an empty 300 px square");
+        assert_eq!(no_qr.text_w, CONTENT_W, "missing QR expands reading column to CONTENT_W");
     }
 }

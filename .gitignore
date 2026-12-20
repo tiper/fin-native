@@ -255,6 +255,7 @@ tools/node_modules/
 rust-modules/target*-uri/
 rust-modules/target*-feed/
 rust-modules/target*-none/
+rust-modules/target*-store/
 
 # Empryo local workspace state, reviews and scratch artifacts.
 /.empryo/

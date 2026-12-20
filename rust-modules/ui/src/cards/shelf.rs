@@ -498,13 +498,15 @@ impl Shelf {
             ScreenEvent::Tick(t) => {
                 self.observe_page_landing(cx, src);
                 self.paging.tick(t.ms);
-                self.tick(t.dt(), cx, src, held);
+                let focused = super::focused_index(&cx.focus, self.entry, src);
+                let seated = held.filter(|&i| i < src.len()).or(focused);
+                self.tick(t.dt(), cx, src, seated);
                 if self.landing.held(cx.page_image) {
                     // a landing waits under a held page image: a frame must follow its release
                     fx.invalidate(Provenance::Lifecycle);
                 }
-                self.warm_ahead(cx, src);
-                self.want(cx, src)
+                self.warm_ahead(src, focused);
+                self.want(src, focused)
             }
             ScreenEvent::FocusMoved { from, to, by } => {
                 let here = |e: &H::Elem| src.index_of(e);
@@ -589,7 +591,7 @@ impl Shelf {
                         key,
                         edge: plx_machine::machine::Edge::Down | plx_machine::machine::Edge::Repeat,
                         ..
-                    } => {
+                    } if matches!(key, plx_machine::machine::Key::Left | plx_machine::machine::Key::Right) => {
                         let focus = self.engine_focus(cx, src);
                         let edge = if *key == plx_machine::machine::Key::Left && focus == Some(0) {
                             Some(PageEdge::Before)
@@ -618,8 +620,7 @@ impl Shelf {
         super::focused_index(&cx.focus, self.entry, src).map(|i| (i, src.elem(i)))
     }
 
-    fn tick<H: Host, S: CardSource<H>>(&mut self, dt: f32, cx: &Cx<'_, H>, src: &S, held: Option<usize>) {
-        let seated = held.filter(|&i| i < src.len()).or_else(|| super::focused_index(&cx.focus, self.entry, src));
+    fn tick<H: Host, S: CardSource<H>>(&mut self, dt: f32, cx: &Cx<'_, H>, src: &S, seated: Option<usize>) {
         if !self.dormant {
             self.returning = false;
         }
@@ -726,13 +727,17 @@ impl Shelf {
             self.landing.observe(src, &Scene { shift: (scroll - sx0, 0.0), slot: &slot, was: &slot, on: &on, lifted });
             self.landing.step(dt, (self.style.k_scroll, self.style.k_scale), None, cx.modal, cx.page_image);
         }
-        if focus.is_some() || !self.row.at_exact_rest() {
+        let at_rest = if focus.is_some() || !self.row.at_exact_rest() {
             self.row.update(src.len(), focus, &self.style, dt);
-            if focus.is_none() {
-                self.row.park();
-            }
+            focus.is_none() && self.row.park()
+        } else {
+            true
+        };
+        if at_rest {
+            self.pool.clear();
+        } else {
+            self.pool.admit(&self.row, src, focus);
         }
-        self.pool.admit(&self.row, src, focus);
         self.anchor = pool::anchor_of(src, focus);
     }
 
@@ -798,6 +803,11 @@ impl Shelf {
         active: bool,
     ) -> Option<PageEdge> {
         self.observe_page_landing(cx, src);
+        if !active {
+            self.paging.asked_before = None;
+            self.paging.asked_after = None;
+            return None;
+        }
         let focus = self.engine_focus(cx, src);
         let before = self.near(PageEdge::Before, focus, src, offset);
         let after = self.near(PageEdge::After, focus, src, offset);
@@ -899,13 +909,15 @@ impl Shelf {
     }
 
     /// The paging rule: the window's last card plus look-ahead (or the focused card's, if further).
-    fn want<H: Host, S: CardSource<H>>(&mut self, cx: &Cx<'_, H>, src: &S) -> Option<CardEvent<H::Elem>> {
-        self.observe_page_landing(cx, src);
+    fn want<H: Host, S: CardSource<H>>(&mut self, src: &S, focused: Option<usize>) -> Option<CardEvent<H::Elem>> {
+        if !src.more() {
+            return None;
+        }
         let pitch = self.style.w + self.style.gap;
         let window = ((self.row.scroll_x() + SCR_W - self.style.margin_x) / pitch).ceil().max(0.0) as usize;
-        let focus = super::focused_index(&cx.focus, self.entry, src).map_or(0, |i| i + 1);
+        let focus = focused.map_or(0, |i| i + 1);
         let end = window.max(focus).saturating_add(LOOK_AHEAD);
-        self.paging.want_after(src.len(), end, src.more()).map(CardEvent::Want)
+        self.paging.want_after(src.len(), end, true).map(CardEvent::Want)
     }
 
     /// Request the artwork of the cards the focus is travelling toward, before they scroll in.
@@ -920,8 +932,7 @@ impl Shelf {
     ///
     /// Bounded work: one claim per tick, nearest card first, at most `2 * WARM_AHEAD_CARDS`
     /// lookups, and none at all once the walk for this view of the row is complete.
-    fn warm_ahead<H: Host, S: CardSource<H>>(&mut self, cx: &Cx<'_, H>, src: &S) {
-        let seated = super::focused_index(&cx.focus, self.entry, src);
+    fn warm_ahead<H: Host, S: CardSource<H>>(&mut self, src: &S, seated: Option<usize>) {
         let focus = seated.filter(|&i| !self.asleep(seated) && i < src.len());
         let Some(focus) = focus else {
             self.warm = Warm { last: None, forward: self.warm.forward, walk: None };

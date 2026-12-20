@@ -91,16 +91,23 @@ pub fn run() -> Result<(), ErrorCode> {
                     continue;
                 }
                 if db8 { wire::failure::clear(); }
-                let reply = match wire::read_frame::<Request>(&mut stream) {
-                    Ok(request) if db8 => backend.dispatch(request),
-                    Ok(_) => Response::Error {
-                        code: ErrorCode::Unavailable,
-                    },
-                    Err(_) => Response::Error {
-                        code: ErrorCode::Protocol,
-                    },
+                let (reply, is_toast) = match wire::read_frame::<Request>(&mut stream) {
+                    Ok(Request::CreateToast { message }) => (backend.create_toast(message), true),
+                    Ok(request) if db8 => (backend.dispatch(request), false),
+                    Ok(_) => (
+                        Response::Error {
+                            code: ErrorCode::Unavailable,
+                        },
+                        false,
+                    ),
+                    Err(_) => (
+                        Response::Error {
+                            code: ErrorCode::Protocol,
+                        },
+                        false,
+                    ),
                 };
-                if reply.failure_code().is_some() {
+                if !is_toast && reply.failure_code().is_some() {
                     runtime.record_failure(crate::backend::last_error_stage());
                 }
                 let _ = wire::write_frame(&mut stream, &reply);

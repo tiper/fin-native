@@ -53,11 +53,19 @@ pub struct HudModel {
     pub playpos_ns: i64,
     /// The player has not reported a position yet, so `playpos_ns` is 0 by default, not by fact.
     pub position_unreported: bool,
+    /// `plx_media::player::intended_pos_known_ns(ps)`: where the viewer is, ahead of the published
+    /// playhead while a landed resume or seek awaits the backend's first report past it. `None` (the
+    /// default) falls back to `playpos_ns`.
+    pub intended_ns: Option<i64>,
     /// `plx_media::player::seek_display_ns(ps)`: the target a loading seek freezes the playhead at,
     /// -1 when none.
     pub seek_display_ns: i64,
     /// `plx_media::player::duration_ns(ps)`, with unknown mapped at the widget boundary.
     pub duration_ns: i64,
+    /// `PlayingItem::duration_ms` in ns: the server's runtime for the played item, 0 when unknown. Only the bar's
+    /// length reads it ([`bar_duration_ns`](HudModel::bar_duration_ns)); everything that acts on a duration (a seek,
+    /// the scrub) waits for the backend's own, `duration_ns`.
+    pub runtime_ns: i64,
     /// `plx_media::player::loading(ps)`: a seek is resolving (the playbar shows `seek_display_ns`).
     pub loading: bool,
     /// `plx_media::route::subtitle_size()`: the viewer's caption size pick.
@@ -96,6 +104,29 @@ fn no_bitmap(_key: i64) -> Option<(i32, i32, Vec<plx_media::player::SubRect>)> {
 }
 
 impl HudModel {
+    /// The bar's length: the backend's duration, else the server's runtime for the played item. The Feed reports a
+    /// duration only once its demuxer has opened the stream, after the Load, and a bar with no length draws a resume
+    /// at 0 meanwhile. The draw ([`Playbar::live`](super::classic::Playbar)) and the clock prewarm
+    /// ([`ClockWarm::queue`](super::motion::ClockWarm::queue)) read it, so the bar and its clocks agree.
+    pub fn bar_duration_ns(&self) -> i64 {
+        if self.duration_ns > 0 { self.duration_ns } else { self.runtime_ns }
+    }
+
+    /// The position the playbar SHOWS: a loading seek's target (which outranks a scrub moved during
+    /// the load), else the live scrub preview, else where the viewer is ([`intended_ns`](Self::intended_ns)).
+    /// One method because the draw ([`Playbar::live`](super::classic::Playbar)), the clock
+    /// prewarm ([`ClockWarm::queue`](super::motion::ClockWarm::queue)) and the chapter seat
+    /// ([`chapter_at_shown`](super::strip::chapter_at_shown)) must resolve the same value.
+    pub fn shown_pos_ns(&self) -> i64 {
+        if self.loading && self.seek_display_ns >= 0 {
+            self.seek_display_ns
+        } else if self.scrub_ns >= 0 {
+            self.scrub_ns
+        } else {
+            self.intended_ns.unwrap_or(self.playpos_ns)
+        }
+    }
+
     /// The playhead the player has reported, `None` until it has: `playpos_ns` alone cannot say.
     pub fn reported_pos_ns(&self) -> Option<i64> {
         (!self.position_unreported).then_some(self.playpos_ns)
@@ -116,8 +147,10 @@ impl Default for HudModel {
             scrub_ns: -1,
             playpos_ns: 0,
             position_unreported: false,
+            intended_ns: None,
             seek_display_ns: -1,
             duration_ns: 0,
+            runtime_ns: 0,
             loading: false,
             sub_size: SubtitleSize::default(),
             sub_position: SubtitlePosition::default(),

@@ -16,11 +16,19 @@ varying highp vec2 v_dither_nc;
 // is linked behind `gfx::VS_SRC_RC` and bound only while a rounded clip is live.
 varying highp vec2 v_px;
 #endif
+#ifdef PLX_RCUT
+// The authored px of this fragment, for the circular cutout (`shaders/rcut.glsl`): bound only
+// while a cutout is live.
+varying highp vec2 v_cut_px;
+#endif
 void main(){
   v_uv = a_pos;
   vec2 px = u_rect.xy + a_pos * u_rect.zw;
 #ifdef PLX_RCLIP
   v_px = px;
+#endif
+#ifdef PLX_RCUT
+  v_cut_px = px;
 #endif
 #ifdef PLX_DITHER_NC
   v_dither_nc = px * (1.0 / 256.0);

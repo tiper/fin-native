@@ -52,6 +52,8 @@ pub struct ScreenInputs {
     /// A host-local semantic revision, independent of server-roster changes.
     pub grant_generation: u64,
     pub resolution_offered: bool,
+    /// Which receiver audio passthrough tier this platform offers (`None` hides the Settings row).
+    pub receiver_offer: plx_os::tv::sound::ReceiverOffer,
     /// The playback backends the platform composed, as the session was told them at boot. A host
     /// that never publishes the set (a cold or controlled one) keeps today's `FEED`, so nothing a
     /// screen draws changes unless a live host says no driver is composed.
@@ -76,7 +78,7 @@ impl Default for ScreenInputs {
         Self { session: Arc::new(Session::default()), settled: false, visible_generation: 0, revision: 0,
             profile: Arc::new(CurrentProfile { user: None, generation: 0, stamp: String::new() }),
             current_server: ServerId::UNSET, servers: Default::default(), deletable: Default::default(), grants: Arc::new(GrantInputs::default()),
-            grant_generation: 0, resolution_offered: false, backends: plx_media::route::BackendSet::FEED, runtime_policy: RuntimePolicy::default(), preferences: None,
+            grant_generation: 0, resolution_offered: false, receiver_offer: plx_os::tv::sound::ReceiverOffer::None, backends: plx_media::route::BackendSet::FEED, runtime_policy: RuntimePolicy::default(), preferences: None,
             install_language: Default::default(), running_language: Default::default(), player_presentation: Default::default(),
             allow_preview: true, extension_menu_row: None,
             system_face: None, watch_party: Default::default(),
@@ -120,6 +122,7 @@ impl ScreenInputs {
             && self.servers == other.servers
             && self.deletable == other.deletable
             && self.resolution_offered == other.resolution_offered
+            && self.receiver_offer == other.receiver_offer
             && self.backends == other.backends
             && self.allow_preview == other.allow_preview
             && self.extension_menu_row == other.extension_menu_row
@@ -165,7 +168,7 @@ pub(crate) fn capture_fixture() -> ScreenInputs {
         revision: { let (cache, profile) = session::screen_input_revision(); cache.wrapping_add(profile) },
         profile: session::current_snapshot(),
         current_server: plx_plex::plex::current_server(), servers: Arc::new(servers), deletable: Default::default(), grant_generation: grant::revision(),
-        resolution_offered: plx_os::tv::device::ui_resolution_offered(), runtime_policy: RuntimePolicy::default(),
+        resolution_offered: plx_os::tv::device::ui_resolution_offered(), receiver_offer: plx_os::tv::sound::current_offer(), runtime_policy: RuntimePolicy::default(),
         install_language: plx_os::i18n::saved_preference(), running_language: plx_os::i18n::current().preference(), player_presentation: Default::default(),
         backends: plx_media::route::BackendSet::FEED,
         allow_preview: true,

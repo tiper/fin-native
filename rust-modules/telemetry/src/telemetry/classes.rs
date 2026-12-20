@@ -806,10 +806,12 @@ pub enum DemuxExitClass {
     LoadRefused = 16,
     /// Any other exit.
     Other = 17,
+    /// Receiver passthrough lane refused to pack audio (missing/unsupported core, wrong source codec).
+    ReceiverPackRefused = 18,
 }
 
 impl DemuxExitClass {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::None,
         Self::HttpsReserveFailed,
         Self::HttpsOpenFailed,
@@ -828,6 +830,7 @@ impl DemuxExitClass {
         Self::NoAccessUnits,
         Self::LoadRefused,
         Self::Other,
+        Self::ReceiverPackRefused,
     ];
 
     pub const fn code(self) -> &'static str {
@@ -850,6 +853,7 @@ impl DemuxExitClass {
             Self::NoAccessUnits => "no_access_units",
             Self::LoadRefused => "load_refused",
             Self::Other => "other",
+            Self::ReceiverPackRefused => "receiver_pack_refused",
         }
     }
 
@@ -878,6 +882,8 @@ impl DemuxExitClass {
             14 => Self::DemuxPanicked,
             15 => Self::NoAccessUnits,
             16 => Self::LoadRefused,
+            17 => Self::Other,
+            18 => Self::ReceiverPackRefused,
             _ => Self::Other,
         }
     }

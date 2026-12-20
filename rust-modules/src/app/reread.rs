@@ -164,7 +164,7 @@ pub(super) fn run(
                 let _ = bridge.hubs_run(plx_data::stores::hubs::HubsCmd::RefetchSourceQuiet { sid });
             },
             Action::ReadBack => {
-                let keys = bridge.held_keys(&arg);
+                let keys = bridge.reread_held_keys(&arg);
                 bridge.owe_read_back(keys);
             }
             Action::WatchlistRead => {

@@ -85,6 +85,8 @@ STORAGE_PERMISSIONS = ["database.operation", "securitykey.operation"]
 STORE_ID = "tv.plyn.webos"
 STORE_TITLE = "Plyn"
 STORE_DESCRIPTION = "Native client for Plex"
+STORE_HOMEPAGE = "https://plyn.tv"
+STORE_CONTROL_DESCRIPTION = f"{STORE_TITLE} — {STORE_DESCRIPTION[0].lower()}{STORE_DESCRIPTION[1:]} on LG webOS"
 STORE_ACG = [
     "application.launcher",
     "database.operation",
@@ -94,6 +96,20 @@ STORE_ACG = [
     "settings.query",
     "systemconfig.query",
 ]
+
+
+def store_control(text: str) -> str:
+    """Transform the tracked control file text for the LG Content Store (`tv.plyn.webos`)."""
+    out, n = re.subn(r"(?m)^Package: .*$", f"Package: {STORE_ID}", text, count=1)
+    if n != 1:
+        raise SystemExit("control file has no Package: line to re-point")
+    out, n = re.subn(r"(?m)^Homepage: .*$", f"Homepage: {STORE_HOMEPAGE}", out, count=1)
+    if n != 1:
+        raise SystemExit("control file has no Homepage: line to re-point")
+    out, n = re.subn(r"(?m)^Description: .*$", f"Description: {STORE_CONTROL_DESCRIPTION}", out, count=1)
+    if n != 1:
+        raise SystemExit("control file has no Description: line to re-point")
+    return out
 
 
 def store_appinfo(repo: Path | None = None) -> dict:
@@ -264,6 +280,8 @@ def stage_resources(repo: Path, data: Path, app: dict) -> list:
     The suffix is read off the transform's OUTPUT rather than re-derived from `flavor.FLAVORS`,
     so there is still only one place that decides what a flavoured title looks like. If that rule
     ever stops being a suffix, the assertion below fails loudly instead of silently mislabelling.
+    For the Store build (`tv.plyn.webos`), `title` and `appDescription` are aligned to
+    `STORE_TITLE` and `STORE_DESCRIPTION` (matching `store_appinfo`).
     """
     src = repo / "pkg" / "resources"
     dest = data / "usr" / "palm" / "applications" / app["id"] / "resources"
@@ -297,9 +315,11 @@ def stage_resources(repo: Path, data: Path, app: dict) -> list:
         # Rewritten rather than copied, so the staged bytes are this script's output on every host:
         # `ensure_ascii=False` keeps the translations readable in the archive, UTF-8 with no BOM is
         # LG's stated requirement for non-Latin text, and the key order is the input file's.
-        out_title = STORE_TITLE if app["id"] == STORE_ID else (loc["title"] + suffix)
-        body = json.dumps({**loc, "title": out_title},
-                          ensure_ascii=False, indent=2) + "\n"
+        is_store_app = app["id"] == STORE_ID
+        staged_loc = {**loc, "title": STORE_TITLE if is_store_app else (loc["title"] + suffix)}
+        if is_store_app:
+            staged_loc["appDescription"] = STORE_DESCRIPTION
+        body = json.dumps(staged_loc, ensure_ascii=False, indent=2) + "\n"
         (out_dir / "appinfo.json").write_bytes(body.encode("utf-8"))
         locales.append(loc_dir.name)
     return locales
@@ -318,9 +338,7 @@ def control_with_size(ctl: Path, data: Path, flav: str, is_store: bool = False) 
     # `Package:` is re-pointed here for exactly the same reason and by the same rule — a flavoured
     # package must declare its own id, and the tracked file must stay the stable one.
     if is_store or flav == "store":
-        raw_ctl, n = re.subn(r"(?m)^Package: .*$", f"Package: {STORE_ID}", ctl.read_text(), count=1)
-        if n != 1:
-            raise SystemExit("control file has no Package: line to re-point")
+        raw_ctl = store_control(ctl.read_text())
     else:
         raw_ctl = flavor.control_for(ctl.read_text(), flav)
     lines = [ln for ln in raw_ctl.splitlines()

@@ -21,81 +21,270 @@ pub struct QrLinkLayout {
     pub height: f32,
 }
 
-fn link_text<'a>(text: &'a str, measure: &'a dyn Measure) -> TextView<'a> {
-    TextView::new(text, theme::size::CAPTION, theme::TEXT_READING)
+/// Measured caption and address blocks for [`QrLink::text_layout`] / [`QrLink::draw_text`],
+/// relative to the caller's top-left origin (`0.0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QrLinkTextLayout {
+    pub caption_y: f32,
+    pub caption_h: f32,
+    pub address_y: f32,
+    pub address_h: f32,
+    pub height: f32,
+}
+
+fn styled_text<'a>(
+    text: &'a str,
+    color: [f32; 4],
+    align: HAlign,
+    measure: &'a dyn Measure,
+) -> TextView<'a> {
+    TextView::new(text, theme::size::CAPTION, color)
         .with_measure(measure)
-        .h(HAlign::Center)
+        .h(align)
         .leading(LINK_LINE_H)
         .break_long_words()
 }
 
+fn ink_height_from_pitches(pitches: f32, measure: &dyn Measure) -> f32 {
+    if pitches <= 0.0 {
+        0.0
+    } else {
+        // TextView reserves a full pitch after its final line; inter-block gaps start at the ink.
+        (pitches - LINK_LINE_H + measure.cap_h(theme::size::CAPTION)).max(0.0)
+    }
+}
+
+/// Pack a URL into lines that fit `width`, breaking cleanly after `/` boundaries before falling
+/// back to character wrapping for any single segment wider than `width`.
+pub fn pack_url_lines(addr: &str, width: f32, align: HAlign, measure: &dyn Measure) -> Vec<String> {
+    if addr.is_empty() {
+        return Vec::new();
+    }
+    let w = width.max(1.0);
+    let fits_one = |s: &str| styled_text(s, theme::TEXT_READING, align, measure).measure_h(w) <= LINK_LINE_H;
+    let mut lines: Vec<String> = Vec::new();
+    for raw_line in addr.lines() {
+        if raw_line.is_empty() || fits_one(raw_line) {
+            lines.push(raw_line.to_owned());
+            continue;
+        }
+        let mut current = String::new();
+        for seg in raw_line.split_inclusive('/') {
+            if current.is_empty() {
+                current.push_str(seg);
+                continue;
+            }
+            let mut candidate = String::with_capacity(current.len() + seg.len());
+            candidate.push_str(&current);
+            candidate.push_str(seg);
+            if fits_one(&candidate) {
+                current = candidate;
+            } else {
+                lines.push(std::mem::take(&mut current));
+                current.push_str(seg);
+            }
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        }
+    }
+    lines
+}
+
+fn block_lines(text: &str, width: f32, align: HAlign, wrap_slashes: bool, measure: &dyn Measure) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if wrap_slashes {
+        pack_url_lines(text, width, align, measure)
+    } else {
+        text.lines().map(str::to_owned).collect()
+    }
+}
+
 /// Explicit newlines belong to the address's presentation. TextView wraps each requested line
 /// as necessary, while this block preserves those breaks without inserting paragraph spacing.
-fn text_block_height(text: &str, width: f32, measure: &dyn Measure) -> f32 {
-    if text.is_empty() { return 0.0; }
-    let pitches: f32 = text.lines()
-        .map(|line| link_text(line, measure).measure_h(width.max(1.0)))
+fn text_block_height(
+    text: &str,
+    width: f32,
+    color: [f32; 4],
+    align: HAlign,
+    wrap_slashes: bool,
+    measure: &dyn Measure,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let w = width.max(1.0);
+    let lines = block_lines(text, w, align, wrap_slashes, measure);
+    let pitches: f32 = lines
+        .iter()
+        .map(|line| styled_text(line, color, align, measure).measure_h(w))
         .sum();
-    // TextView reserves a full pitch after its final line; inter-block gaps start at the ink.
-    (pitches - LINK_LINE_H + measure.cap_h(theme::size::CAPTION)).max(0.0)
+    ink_height_from_pitches(pitches, measure)
 }
 
 impl QrLinkLayout {
     pub fn new(frame: Rect, caption: &str, address: &str, measure: &dyn Measure) -> Self {
-        let side = frame.w.min(frame.h * 0.60).max(0.0);
-        let code = Rect::new(frame.cx() - side / 2.0, frame.y, side, side);
-        // The code, then the caption and the address, each an absent item when it measures nothing
-        // (absence is read off the height, as it always was; the text is measured either way): an
-        // absent block takes no room and no gap. One flow, one gap ([`theme::space::MD`]) between
-        // the blocks that are there.
-        let mut flow = VFlow::new(code.y, theme::space::MD);
-        flow.push(Item::new(code.h));
-        let block = |flow: &mut VFlow, text: &str| {
-            let h = text_block_height(text, code.w, measure);
-            let span = flow.push(if h > 0.0 { Item::new(h) } else { Item::absent() });
-            (span.map_or_else(|| flow.next_y(), |s| s.y), h)
-        };
-        let (caption_y, caption_h) = block(&mut flow, caption);
-        let (address_y, address_h) = block(&mut flow, address);
-        Self {
-            code,
-            caption: Rect::new(code.x, caption_y, code.w, caption_h),
-            address: Rect::new(code.x, address_y, code.w, address_h),
-            // The bottom of the last block that is there, or of the code when neither is.
-            height: flow.end() - frame.y,
-        }
+        QrLink::new(caption, address).layout(frame, measure)
     }
 }
 
 /// Passive caption/address composition for a QR link. The owner keeps its encoded QrCode and
-/// passes `layout.code` to prepare/draw; this component owns the shared text rhythm and styling.
+/// passes `layout.code` (or its own QR column rect) to prepare/draw; this component owns the
+/// shared caption/address text rhythm, ink-height measurement, URL slash-wrapping, and styling.
 pub struct QrLink<'a> {
     caption: &'a str,
     address: &'a str,
+    align: HAlign,
+    caption_color: [f32; 4],
+    gap: f32,
+    wrap_slashes: bool,
 }
 
 impl<'a> QrLink<'a> {
     pub fn new(caption: &'a str, address: &'a str) -> Self {
-        Self { caption, address }
+        Self {
+            caption,
+            address,
+            align: HAlign::Center,
+            caption_color: theme::TEXT_READING,
+            gap: theme::space::MD,
+            wrap_slashes: false,
+        }
+    }
+
+    /// Horizontal text alignment for caption and address (default: centered under the QR square).
+    pub fn align(mut self, align: HAlign) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Ink colour for the caption line above the address (default: [`theme::TEXT_READING`]).
+    pub fn caption_color(mut self, color: [f32; 4]) -> Self {
+        self.caption_color = color;
+        self
+    }
+
+    /// Vertical gap between caption ink and address ink (default: [`theme::space::MD`]).
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
+    /// Break overflowing URLs cleanly after `/` boundaries before falling back to character wrapping.
+    pub fn wrap_slashes(mut self) -> Self {
+        self.wrap_slashes = true;
+        self
+    }
+
+    /// Measure only the caption + address text stack inside `width` (for two-column sheets where
+    /// the QR plate sits beside the text rather than directly above it).
+    pub fn text_layout(&self, width: f32, measure: &dyn Measure) -> QrLinkTextLayout {
+        let mut flow = VFlow::new(0.0, self.gap);
+        let push = |flow: &mut VFlow, h: f32| {
+            let span = flow.push(if h > 0.0 { Item::new(h) } else { Item::absent() });
+            span.map_or_else(|| flow.next_y(), |s| s.y)
+        };
+        let caption_h = text_block_height(
+            self.caption,
+            width,
+            self.caption_color,
+            self.align,
+            false,
+            measure,
+        );
+        let caption_y = push(&mut flow, caption_h);
+        let address_h = text_block_height(
+            self.address,
+            width,
+            theme::TEXT_READING,
+            self.align,
+            self.wrap_slashes,
+            measure,
+        );
+        let address_y = push(&mut flow, address_h);
+        QrLinkTextLayout {
+            caption_y,
+            caption_h,
+            address_y,
+            address_h,
+            height: flow.end(),
+        }
+    }
+
+    /// Draw the caption + address text stack starting at `origin` inside `width`.
+    pub fn draw_text(
+        &self,
+        painter: Painter,
+        origin: (f32, f32),
+        width: f32,
+        measure: &dyn Measure,
+    ) -> QrLinkTextLayout {
+        let layout = self.text_layout(width, measure);
+        if layout.height <= 0.0 {
+            return layout;
+        }
+        let w = width.max(1.0);
+        for (text, y_off, h, color, slash_wrap) in [
+            (self.caption, layout.caption_y, layout.caption_h, self.caption_color, false),
+            (self.address, layout.address_y, layout.address_h, theme::TEXT_READING, self.wrap_slashes),
+        ] {
+            if h <= 0.0 {
+                continue;
+            }
+            let mut y = origin.1 + y_off;
+            for line in block_lines(text, w, self.align, slash_wrap, measure) {
+                let view = styled_text(&line, color, self.align, measure);
+                let line_h = view.measure_h(w);
+                view.draw(painter, Rect::new(origin.0, y, w, line_h));
+                y += line_h;
+            }
+        }
+        layout
     }
 
     pub fn layout(&self, frame: Rect, measure: &dyn Measure) -> QrLinkLayout {
-        QrLinkLayout::new(frame, self.caption, self.address, measure)
+        let side = frame.w.min(frame.h * 0.60).max(0.0);
+        let code = Rect::new(frame.cx() - side / 2.0, frame.y, side, side);
+        let text = self.text_layout(code.w, measure);
+        let mut flow = VFlow::new(code.y, theme::space::MD);
+        flow.push(Item::new(code.h));
+        let text_top = flow
+            .push(if text.height > 0.0 { Item::new(text.height) } else { Item::absent() })
+            .map_or_else(|| flow.next_y(), |s| s.y);
+        let caption_y = if text.caption_h > 0.0 { text_top + text.caption_y } else { text_top };
+        let address_y = if text.address_h > 0.0 { text_top + text.address_y } else { flow.next_y() };
+        QrLinkLayout {
+            code,
+            caption: Rect::new(code.x, caption_y, code.w, text.caption_h),
+            address: Rect::new(code.x, address_y, code.w, text.address_h),
+            height: flow.end() - frame.y,
+        }
     }
 
-    /// Both runs are centred on the QR square, inside its allocated width.
-    /// Measuring and painting share the same text view, explicit line breaks, and line pitch.
+    /// Draw caption and address under the QR square inside its allocated width, using the
+    /// configured alignment (`Center` by default). Measuring and painting share the same text
+    /// view, explicit line breaks, and line pitch.
     pub fn draw(&self, painter: Painter, frame: Rect, measure: &dyn Measure) -> QrLinkLayout {
         let layout = self.layout(frame, measure);
-        if layout.height <= 0.0 { return layout; }
-        for (text, block) in [(self.caption, layout.caption), (self.address, layout.address)] {
+        if layout.height <= 0.0 {
+            return layout;
+        }
+        for (text, block, color, slash_wrap) in [
+            (self.caption, layout.caption, self.caption_color, false),
+            (self.address, layout.address, theme::TEXT_READING, self.wrap_slashes),
+        ] {
+            if block.h <= 0.0 {
+                continue;
+            }
             let mut y = block.y;
-            for line in text.lines() {
-                let view = link_text(line, measure);
-                let width = block.w.max(1.0);
-                let height = view.measure_h(width);
-                view.draw(painter, Rect::new(block.x, y, width, height));
-                y += height;
+            let w = block.w.max(1.0);
+            for line in block_lines(text, w, self.align, slash_wrap, measure) {
+                let view = styled_text(&line, color, self.align, measure);
+                let line_h = view.measure_h(w);
+                view.draw(painter, Rect::new(block.x, y, w, line_h));
+                y += line_h;
             }
         }
         layout
@@ -106,12 +295,29 @@ pub struct QrCode {
     code: qrcodegen::QrCode,
     texture: u32,
     pixels: i32,
+    scale: i32,
 }
 
 impl QrCode {
     pub fn new(text: &str) -> Result<Self, qrcodegen::DataTooLong> {
         qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium)
-            .map(|code| Self { code, texture: 0, pixels: 0 })
+            .map(|code| Self { code, texture: 0, pixels: 0, scale: 0 })
+    }
+
+    /// Exact integer-scaled texture side (in px) this code renders at inside `max_side`.
+    pub fn pixel_side(&self, max_side: f32) -> f32 {
+        let modules = self.code.size() + 8;
+        let scale = (max_side / modules as f32).floor() as i32;
+        if scale < 1 { 0.0 } else { (modules * scale) as f32 }
+    }
+
+    /// Corner radius for the QR plate, capped strictly to the ISO 4-module quiet zone so the
+    /// rounded corners never clip a finder pattern at any version or module scale.
+    pub fn corner_radius(scale: i32) -> f32 {
+        if scale <= 0 {
+            return 0.0;
+        }
+        theme::CARD_RING_RAD.min(4.0 * scale as f32)
     }
 
     /// Main-thread GL preparation, like the sign-in screen's downloaded QR image.
@@ -133,13 +339,14 @@ impl QrCode {
         plx_gfx::gfx::delete_tex(self.texture);
         self.texture = plx_gfx::img::img_upload_rgba(rgba.as_ptr(), side, side);
         self.pixels = side;
+        self.scale = scale;
     }
 
     pub fn draw(&self, painter: Painter, frame: Rect) {
         if self.texture == 0 { return; }
         let side = self.pixels as f32;
         let square = Rect::new((frame.cx() - side / 2.0).round(), (frame.cy() - side / 2.0).round(), side, side);
-        painter.tex(self.texture, square, 0.0, theme::SURFACE_QR_PLATE);
+        painter.tex(self.texture, square, Self::corner_radius(self.scale), theme::SURFACE_QR_PLATE);
     }
 }
 
@@ -234,5 +441,44 @@ mod tests {
         assert_eq!(no_address.height, no_address.caption.y + no_address.caption.h - frame.y);
         let code_only = QrLinkLayout::new(frame, "", "", &CaptionMetrics);
         assert_eq!(code_only.height, code_bottom(&code_only) - frame.y);
+    }
+
+    #[test]
+    fn qr_code_corner_radius_stays_within_four_module_quiet_zone() {
+        assert_eq!(QrCode::corner_radius(0), 0.0);
+        assert_eq!(QrCode::corner_radius(2), 8.0);
+        assert_eq!(QrCode::corner_radius(3), 12.0);
+        assert_eq!(QrCode::corner_radius(7), theme::CARD_RING_RAD);
+        let qr = QrCode::new("https://github.com/plyn-tv/plyn/releases/tag/v9.9.9").unwrap();
+        let side = qr.pixel_side(300.0);
+        assert!(side > 250.0 && side <= 300.0, "expected crisp integer side near 300, got {side}");
+    }
+
+    #[test]
+    fn qr_link_text_layout_packs_urls_on_slashes_and_uses_custom_gap() {
+        let link = QrLink::new("Release page", "github.com/plyn-tv/plyn/releases/tag/v0.99.99-rc.12/very-long-artifact")
+            .align(HAlign::Left)
+            .caption_color(theme::TEXT_TERTIARY)
+            .gap(theme::space::SM)
+            .wrap_slashes();
+        let lines = pack_url_lines(
+            "github.com/plyn-tv/plyn/releases/tag/v0.99.99-rc.12/very-long-artifact",
+            660.0,
+            HAlign::Left,
+            &CaptionMetrics,
+        );
+        assert_eq!(
+            lines,
+            vec![
+                "github.com/plyn-tv/plyn/releases/tag/v0.99.99-rc.12/",
+                "very-long-artifact",
+            ]
+        );
+        let layout = link.text_layout(660.0, &CaptionMetrics);
+        assert_eq!(layout.caption_y, 0.0);
+        assert_eq!(layout.caption_h, 18.0);
+        assert_eq!(layout.address_y, 18.0 + theme::space::SM);
+        assert_eq!(layout.address_h, 50.0);
+        assert_eq!(layout.height, layout.address_y + layout.address_h);
     }
 }

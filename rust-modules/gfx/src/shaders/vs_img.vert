@@ -51,6 +51,11 @@ varying mediump float v_still_ramp;
 // `gfx::VS_IMG_RC` with `fs_tex.frag` and bound only while a rounded clip is live.
 varying highp vec2 v_px;
 #endif
+#ifdef PLX_RCUT
+// The authored px of this fragment, for the circular cutout (`shaders/rcut.glsl`): bound only
+// while a cutout is live.
+varying highp vec2 v_cut_px;
+#endif
 #ifdef PLX_ROTATED
 uniform vec2 u_rot; // (cos(angle), sin(angle)) for rotated poster-wall cards
 #endif
@@ -78,6 +83,9 @@ void main(){
 #endif
 #ifdef PLX_RCLIP
   v_px = px;
+#endif
+#ifdef PLX_RCUT
+  v_cut_px = px;
 #endif
 #ifdef PLX_DITHER_NC
   v_dither_nc = px * (1.0 / 256.0);
