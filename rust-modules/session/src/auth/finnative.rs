@@ -407,17 +407,37 @@ pub(super) fn roster(session: &plx_plex::plex::session::Session) -> Vec<super::U
         .collect()
 }
 
-/// The roster work's session with each user's name and avatar taken from `stored`: the backend
-/// saves a server-side edit (`UserUpdated`) there, and the owner's copy the roster is listed from
-/// has not seen it. The runner calls this, since the owner reads no registry. (The deeper fix is
-/// the owner re-reading the stored session when the backend saves an edit.)
-pub fn adopt_stored_names(session: &mut plx_plex::plex::session::Session, stored: &plx_plex::plex::session::Session) {
-    for home in &mut session.home_users {
-        if let Some(u) = stored.home_users.iter().find(|u| u.uuid == home.uuid) {
-            home.title.clone_from(&u.title);
-            home.thumb.clone_from(&u.thumb);
-        }
+/// `work`'s session, the session owner's copy, with the user records `stored` saves for the same
+/// sign-ins ([`backend::with_stored_users`]): the backend saves a server-side edit there
+/// (`UserUpdated`, or a launch's refresh), and the owner's copy has not seen it. The runner calls
+/// this as it starts a work, since the owner reads no registry, so the picker lists and an offline
+/// switch seats what the store holds; [`commit_merge`] does the same where a commit is saved.
+pub fn adopt_stored_users(work: &mut owner::SessionWork, stored: &plx_plex::plex::session::Session) {
+    use owner::SessionWork::{Endpoint, HomeRoster, ProfileSwitch, ServerRoster};
+    if let HomeRoster { session, .. } | ServerRoster { session, .. } | ProfileSwitch { session, .. }
+        | Endpoint { session, .. } = work {
+        adopt_stored_user(session, stored);
     }
+}
+
+fn adopt_stored_user(session: &mut plx_plex::plex::session::Session, stored: &plx_plex::plex::session::Session) {
+    if let Some(next) = backend::with_stored_users(session, stored) {
+        *session = next;
+    }
+}
+
+/// The session a commit of `patch` saves over `stored`. A routine commit keeps the user records
+/// `stored` holds ([`backend::with_stored_users`]): the patch is the owner's copy, so a roster commit would
+/// otherwise save the older name and avatar over a server-side edit, and a removed avatar would
+/// come back through [`tile`]'s fallback to the saved profile's. A fresh sign-in's patch is the
+/// newer one.
+pub fn commit_merge(patch: &owner::CredentialPatch, stored: &plx_plex::plex::session::Session,
+    authority: plx_plex::plex::session::SaveAuthority) -> plx_plex::plex::session::Session {
+    let mut next = patch.merge_into(stored);
+    if authority == plx_plex::plex::session::SaveAuthority::Routine {
+        adopt_stored_user(&mut next, stored);
+    }
+    next
 }
 
 /// **Lay a new sign-in beside the saved users** (the session owner's `SignedIn`, under FinNative):
@@ -560,10 +580,9 @@ fn keep(users: &mut Vec<ProfileCreds>, user: ProfileCreds) {
     }
 }
 
-/// `user`'s picker tile, named as its `saved` tile names it when it has one: a server-side
-/// edit reaches that copy, and the roster's commit keeps it (it writes the owner's older profiles).
-/// A saved tile without an avatar takes the profile's: older builds saved none for a user on
-/// another server, and an avatar removed since only asks for a tag its server no longer has.
+/// `user`'s picker tile, named as its `saved` tile names it when it has one. A saved tile without
+/// an avatar takes the profile's: older builds saved none for a user on another server. An avatar
+/// removed on the server leaves both without one ([`adopt_stored_users`], [`commit_merge`]).
 fn tile(user: &ProfileCreds, saved: Option<&plx_plex::plex::session::HomeUserRef>) -> super::UserTile {
     let title = saved.map_or(&user.user.title, |h| &h.title);
     let thumb = saved.map(|h| &h.thumb).filter(|t| !t.is_empty()).unwrap_or(&user.user.thumb);
@@ -779,17 +798,15 @@ mod tests {
         // Each user keeps an avatar, the seated server's or another's (the backend draws it from there).
         assert_eq!(tiles.iter().map(|t| (t.uuid.as_str(), t.thumb.clone(), t.protected)).collect::<Vec<_>>(),
             [("a1", avatar("a1", "tag"), false), ("b2", avatar("b2", "tag"), false)]);
-        // A server-side edit (the stored session's tile) names the tile, a new avatar included.
+        // A server-side edit (the record the stored session keeps of the seated user) changes its tile's avatar.
         let mut stored = two.clone();
-        stored.home_users[0].thumb = avatar("a1", "tag2");
-        adopt_stored_names(&mut two, &stored);
-        assert_eq!(roster(&two)[0].thumb, avatar("a1", "tag2"));
-        // The roster's commit saves its tiles over the owner's older profiles; the next roster keeps the edit.
-        two.home_users = roster(&two).iter().map(super::super::UserTile::to_ref).collect();
-        assert_eq!(roster(&two)[0].thumb, avatar("a1", "tag2"));
+        stored.server.extensions.0.insert(backend::USER_KEY.into(),
+            serde_json::json!({ "id": "b2", "name": "name b2", "avatar": "tag2" }));
+        adopt_stored_user(&mut two, &stored);
+        assert_eq!(roster(&two)[1].thumb, avatar("b2", "tag2"));
         // A tile an older build saved without an avatar (a user on another server) takes the profile's.
-        two.home_users[1].thumb.clear();
-        assert_eq!(roster(&two)[1].thumb, avatar("b2", "tag"));
+        two.home_users[0].thumb.clear();
+        assert_eq!(roster(&two)[0].thumb, avatar("a1", "tag"));
         // A seat moves its user's record to the end of the cache; the picker keeps its order.
         two.profiles.rotate_left(1);
         assert_eq!(roster(&two).iter().map(|t| t.uuid.as_str()).collect::<Vec<_>>(), ["a1", "b2"]);
@@ -799,6 +816,53 @@ mod tests {
         let mut two = session_on(OTHER, "b2", "tok-b");
         add_user(&mut two, &owner::CredentialPatch::of(&session_on(SERVER, "a1", "tok-a")));
         two
+    }
+
+    /// An avatar removed on the server leaves its tile without one, and the roster's commit, which
+    /// saves the owner's older copy of the session with the tiles, keeps it removed.
+    #[test]
+    fn a_removed_avatar_stays_removed() {
+        use plx_plex::plex::session::SaveAuthority::{FreshReauthentication, Routine};
+        let owned = two_users();
+        // The backend's edit: b2's record saved without an avatar.
+        let mut stored = owned.clone();
+        stored.server.extensions.0.insert(backend::USER_KEY.into(), serde_json::json!({ "id": "b2", "name": "name b2" }));
+        let mut work = owned.clone();
+        adopt_stored_user(&mut work, &stored);
+        let tiles = roster(&work);
+        assert_eq!(tiles[1].thumb, "", "the removed avatar is not drawn from the owner's older copy");
+
+        let mut committed = owned.clone();
+        committed.home_users = tiles.iter().map(super::super::UserTile::to_ref).collect();
+        let patch = owner::CredentialPatch::of(&committed);
+        let saved = commit_merge(&patch, &stored, Routine);
+        assert_eq!(saved.user.thumb, "", "the seated user's saved avatar stays removed");
+        let next = commit_merge(&patch, &saved, Routine);
+        assert_eq!(roster(&next)[1].thumb, "", "the next roster keeps it removed");
+        assert_eq!(roster(&next)[0].thumb, avatar("a1", "tag"), "the other user keeps its own");
+        // A switch to a1 seats another sign-in; b2's saved profile still keeps the removal.
+        let mut switched = owned.clone();
+        let a1 = switched.profiles.iter().find(|p| p.uuid == "a1").expect("a1").clone();
+        (switched.server, switched.sources, switched.user) = (a1.server, a1.sources, a1.user);
+        let saved = commit_merge(&owner::CredentialPatch::of(&switched), &saved, Routine);
+        assert_eq!(tile_of(&saved, "b2").thumb, "", "a switch keeps it removed");
+        let again = commit_merge(&owner::CredentialPatch::of(&switched), &saved, Routine);
+        assert_eq!(tile_of(&again, "b2").thumb, "", "and so does the switched-to user's next commit");
+        // An offline switch back to b2 seats it from the work's session, which takes the stored records.
+        let mut work = owner::SessionWork::ProfileSwitch { session: switched.clone(),
+            expected: owner::Identity::of(&switched), tile: tile_of(&again, "b2"), pin: None, recently_unreachable: false };
+        adopt_stored_users(&mut work, &again);
+        let owner::SessionWork::ProfileSwitch { session, .. } = &work else { unreachable!() };
+        assert_eq!(session.profiles.iter().find(|p| p.uuid == "b2").expect("b2").user.thumb, "");
+        // A switch back to b2 saves the record it has just read from the server over b2's saved one.
+        let mut back = owned.clone();
+        back.server.extensions.0.insert(backend::USER_KEY.into(),
+            serde_json::json!({ "id": "b2", "name": "name b2", "avatar": "tag3" }));
+        let saved = commit_merge(&owner::CredentialPatch::of(&back), &again, Routine);
+        assert_eq!(saved.server.extensions.0.get(backend::USER_KEY), back.server.extensions.0.get(backend::USER_KEY),
+            "the switch's own record is saved");
+        assert_eq!(commit_merge(&patch, &stored, FreshReauthentication).user.thumb, owned.user.thumb,
+            "a fresh sign-in's own record is saved as it is");
     }
 
     fn tile_of(s: &Saved, uuid: &str) -> super::super::UserTile {
