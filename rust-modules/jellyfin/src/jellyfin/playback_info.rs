@@ -110,8 +110,7 @@ pub fn device_profile(d: &Device<'_>) -> Value {
         direct_audio.push(',');
         direct_audio.push_str(codec);
     }
-    let receiver_only_dts = receiver_only_dts(d);
-    if receiver_only_dts {
+    if receiver_only_dts(d) {
         direct_audio.push_str(",dts");
     }
     let mut subtitles: Vec<Value> = Vec::new();
@@ -132,7 +131,7 @@ pub fn device_profile(d: &Device<'_>) -> Value {
              "VideoCodec": video, "AudioCodec": audio_targets.join(","), "CopyTimestamps": COPY_TIMESTAMPS,
              "EnableSubtitlesInManifest": false}
         ],
-        "CodecProfiles": codec_profiles(d, receiver_only_dts),
+        "CodecProfiles": codec_profiles(d),
         "SubtitleProfiles": subtitles,
         "ContainerProfiles": [],
         "ResponseProfiles": []
@@ -154,7 +153,7 @@ fn lists(list: &str, codec: &str) -> bool {
 /// strictly tighter (never roomier than the shared bound), VP9's bit depth where it is below
 /// 10, the depth the shared profile otherwise leaves open, and the channel ceiling of each audio
 /// codec the TV takes itself, and the receiver's DTS row when only the receiver takes DTS.
-fn codec_profiles(d: &Device<'_>, receiver_only_dts: bool) -> Vec<Value> {
+fn codec_profiles(d: &Device<'_>) -> Vec<Value> {
     let cond = |condition: &str, property: &str, value: u32| {
         json!({"Condition": condition, "Property": property, "Value": value.to_string(), "IsRequired": false})
     };
@@ -186,7 +185,7 @@ fn codec_profiles(d: &Device<'_>, receiver_only_dts: bool) -> Vec<Value> {
         }
     }
     // The limits of `Caps::receiver_takes`.
-    if receiver_only_dts {
+    if receiver_only_dts(d) {
         out.push(json!({"Type": "VideoAudio", "Codec": "dts", "Conditions": [
             le("AudioChannels", plx_os::devcaps::DTS_HD_CHANNELS),
             cond("Equals", "AudioSampleRate", plx_os::devcaps::AUDIO_RATE_CEILING),
