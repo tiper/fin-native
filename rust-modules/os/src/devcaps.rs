@@ -3445,7 +3445,7 @@ mod tests {
 
         let hbr = base
             .clone()
-            .with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: true });
+            .with_receiver_admission(ReceiverAdmission { dts_core: false, hbr: true });
         assert_eq!(hbr.audio, base.audio, "Caps::audio must not be mutated");
         assert!(hbr.receiver_takes("truehd", 8, 48_000, false));
         assert!(hbr.receiver_takes("truehd", 6, 96_000, false));
@@ -3457,7 +3457,7 @@ mod tests {
         assert_eq!(audio_codec_id("dtshd"), "dts");
         assert_eq!(audio_codec_id("DTSMA"), "dts");
         assert!(!hbr.receiver_takes("dca", 8, 96_000, false), "96 kHz plain DTS without EXSS stays refused");
-        assert!(hbr.receiver_takes("dca", 6, 48_000, false), "plain 48 kHz DTS falls back to core");
+        assert!(!hbr.receiver_takes("dca", 6, 48_000, false), "plain 48 kHz DTS is not admitted when dts_core is off (#1784)");
         assert!(!hbr.receiver_takes("ac3", 6, 48_000, false));
 
         let stripped = hbr.without_receiver_admission();

@@ -1785,7 +1785,7 @@
   },
   "settings.playback.receiver_audio.hbr": {
     "value": "High-bitrate eARC",
-    "description": "Enables high-bitrate eARC passthrough (DTS-HD MA/DTS:X and TrueHD/Atmos) plus DTS 5.1 core."
+    "description": "Enables high-bitrate eARC passthrough (DTS-HD MA/DTS:X and TrueHD/Atmos), and DTS 5.1 core when not on HBR eARC."
   },
   "settings.support.section": {
     "value": "Support",

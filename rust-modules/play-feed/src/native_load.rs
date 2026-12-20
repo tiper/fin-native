@@ -154,7 +154,7 @@ pub fn run(
                 }
             }
             // Mark Load returned BEFORE publishing the refusal latch so the frame thread sees
-            // `load_thread_finished` alongside the fault and can downgrade immediately.
+            // `load_thread_finished` alongside the fault and can withdraw immediately.
             let elapsed_ms = port.mark_load_returned(native_epoch, None).map(|elapsed| {
                 let elapsed_ms = load_alone(elapsed, read_took).as_millis() as u64;
                 port.mirror_elapsed_ms(elapsed_ms);

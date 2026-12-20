@@ -2291,7 +2291,7 @@ mod tests {
         let base = Caps::assumed();
         let admitted = base
             .clone()
-            .with_receiver_admission(plx_os::devcaps::ReceiverAdmission { dts_core: true, hbr: true });
+            .with_receiver_admission(plx_os::devcaps::ReceiverAdmission { dts_core: false, hbr: true });
         let dp = super::profile_for(&admitted);
         let delivery = super::profile_for_delivery(&admitted, super::TranscodeDelivery::ProgressiveMkv);
         let forced = super::forced_direct_profile_for(&admitted);
