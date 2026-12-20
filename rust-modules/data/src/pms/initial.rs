@@ -115,6 +115,9 @@ impl Initial {
             deck_ask: None,
             deck_epoch: 0,
             hold: (0, super::HOLD_ROWS - 1),
+            retention: Default::default(),
+            stale_watch: Default::default(),
+            pending_reread: Default::default(),
             staged_gen: 0,
             publish_memo: None,
             jobs: Vec::new(),
@@ -129,7 +132,7 @@ impl Initial {
     #[cfg(any(test, feature = "test-support"))]
     pub fn capture(state: &PmsState, adapter: &PmsAdapter) -> Self {
         let sources = state.srcs.iter().map(|s| {
-            let Src { sid, key, handle, state, fetching, seq, retry_s, retry_n, last, page, deferred: _, abandoned: _, adoptable: _, stalled: _, ledger: _, stamp: _, staged: _, quiet: _, quiet_owed: _, quiet_after: _, quiet_fails: _, copies: _, deck_read: _ } = s;
+            let Src { sid, key, handle, state, fetching, seq, retry_s, retry_n, last, page, deferred: _, abandoned: _, adoptable: _, stalled: _, ledger: _, stamp: _, staged: _, staged_carried: _, quiet: _, quiet_owed: _, quiet_after: _, quiet_fails: _, copies: _, deck_read: _, pinned: _ } = s;
             Source { sid: *sid, client: key.map(|k| k.instance), token_gen: key.map_or(0, |k| k.token),
                 handle: handle.clone(), state: match state { HubState::Loading => 0, HubState::Ready => 1, HubState::Failed => 2 },
                 fetching: *fetching, seq: *seq, retry_bits: retry_s.to_bits(), retry_n: *retry_n, last: last.clone(), page: page.clone() }
@@ -165,7 +168,7 @@ impl Initial {
         movies(items, w);
         w.u64(hubs.len() as u64);
         for h in hubs {
-            let HubRow { title, hub_id, key, source, total, start, len, offset, more, epoch: _ } = h;
+            let HubRow { title, hub_id, key, source, total, start, len, offset, more, landscape: _, epoch: _ } = h;
             for text in [title, hub_id, key, source] { w.text(text); }
             w.u64(*total as u64); w.u64(*start as u64); w.u64(*len as u64); w.u64(*offset as u64); w.boolean(*more);
         }
@@ -182,7 +185,7 @@ fn source_build(b: &SourceBuild, w: &mut impl Sink) {
     for shelf in shelves {
         // `row` is paging state a row only has after a user asked for more; a boot capture has none,
         // so the canonical encoding (and every recorded hash) stays what it was.
-        let Shelf { title, hub_id, key, items, positions, total, offset, end, more, shown: _, row: _, epoch: _, library: _ } = shelf;
+        let Shelf { title, hub_id, key, items, positions, total, offset, end, more, shown: _, row: _, epoch: _, library: _, shape: _ } = shelf;
         for text in [title, hub_id, key] { w.text(text); }
         movies(items, w);
         w.u64(positions.len() as u64); for position in positions { w.u64(*position as u64); }

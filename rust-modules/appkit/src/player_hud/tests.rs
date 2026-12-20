@@ -1970,6 +1970,33 @@ fn chapters_seat_on_the_chapter_that_holds_the_position_the_bar_shows() {
     assert_eq!(at(HudModel { playpos_ns: -5, ..base }), 0, "before the first chapter: the first");
 }
 
+/// What the player route's bar receives: the position and the length [`super::classic::Playbar::live`] hands the draw.
+fn drawn(model: &HudModel) -> (i64, i64) {
+    let bar = super::classic::Playbar::live(model, Busy::None, GROUP_SCRUB, None, 0);
+    (bar.pos_ns, bar.dur_ns)
+}
+
+#[test]
+fn the_bar_shows_where_the_viewer_is_not_a_published_playhead_that_lags_a_landed_seek() {
+    // a landed seek the backend has reported no position past: the published clock still reads 12 s
+    let landed = HudModel { scrub_ns: -1, seek_display_ns: -1, playpos_ns: 12 * S, intended_ns: Some(60 * S),
+        ..HudModel::default() };
+    assert_eq!(drawn(&landed).0, 60 * S, "where the viewer is, not the spot they left");
+    assert_eq!(drawn(&HudModel { scrub_ns: 30 * S, ..landed }).0, 30 * S, "a live scrub outranks it");
+    let loading = HudModel { loading: true, seek_display_ns: 90 * S, scrub_ns: 30 * S, ..landed };
+    assert_eq!(drawn(&loading).0, 90 * S, "a loading seek's target outranks both");
+    assert_eq!(drawn(&HudModel { intended_ns: None, ..landed }).0, 12 * S, "none known: the published playhead");
+}
+
+#[test]
+fn the_bar_takes_the_servers_runtime_until_the_backend_reports_a_duration() {
+    let loading = HudModel { duration_ns: 0, runtime_ns: 1500 * S, ..HudModel::default() };
+    assert_eq!(drawn(&loading).1, 1500 * S, "the server's runtime gives the bar its length");
+    assert!(!super::command::HudCommand::Seek(super::command::SeekBy::Secs(core::num::NonZeroI32::new(10).unwrap())).enabled(&loading),
+        "a seek waits for the backend's own duration");
+    assert_eq!(drawn(&HudModel { duration_ns: 1499 * S, ..loading }).1, 1499 * S, "the backend's wins");
+}
+
 /// **The captions rise clear of an open section** (`docs/hud-plugins.md`, "Captions: the band a HUD occupies"):
 /// the limit is `min(P, S - 12)`, kept as a rise per Position, moved on the sections' own spring, and only
 /// ever raised while a section stays open.

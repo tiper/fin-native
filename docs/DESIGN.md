@@ -139,7 +139,7 @@ Library > Recommended page's landscape Continue Watching row are both a row of `
 with **no label block under them** (`captions::NOTHING_UNDER_STILLS`, band 0, one policy both screens
 hand their shelf; Recommended's `Row::still_deck` picks it, `hub_style` the style and `shelf_pitch` the
 pitch from it, `tile_facts::deck_overlay` draws the footer for both): everything a still says it says on
-itself. The Recommended page's other landscape rows (Recently Released Episodes) are not decks and keep
+itself. Home's and Recommended's other landscape rows (Recently Watched Episodes, Recently Released Episodes) are not decks and keep
 the episode strip's `EPISODE` look, its caption band and `StillFooter::Shelf`.
 
 - **Clean art, one footer line off it.** The deck's tile has no scrim (`card_named_led` skips

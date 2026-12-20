@@ -205,7 +205,7 @@ fn back_to_the_top_from_deep_rows_leaves_the_top_rows_held_not_placeholders() {
         let asked = holds(&works(&mut page, &engine, &fixture, ms));
         settle_holds(&mut page, &mut engine, &mut fixture, &asked);
     }
-    assert!(fixture.hubs.view().shelves()[0].released(), "premise: the top of the page was given up");
+    assert!(!fixture.hubs.view().shelves()[0].released(), "premise: already-loaded top rows stay retained");
     assert!(!fixture.hubs.view().shelves()[21].released(), "premise: the rows in view are held");
     // BACK: focus seats on row 0 and the view glides up on the scroll spring
     focus_shelf_card(&mut page, &mut engine, &fixture, 0, 0);
@@ -234,17 +234,20 @@ fn a_row_the_store_gave_its_cards_up_is_laid_out_as_placeholders_and_keeps_its_l
     let _guard = plx_base::testlock::serial();
     let rows: Vec<_> = (0..30).map(|i| (format!("movie.row{i}"), format!("/hubs/sections/1/row{i}"), format!("Row {i}"))).collect();
     let mut fixture = Fixture::named_shelves(&rows, 12);
+    // Synthesize released descriptors outside the initial band to verify placeholder layout.
+    let stores = fixture.stores.take().unwrap();
+    stores.browse.borrow_mut().release_outside_hold_for_test(0, 0, plx_base::hold::HOLD_ROWS - 1);
+    let publication = stores.capture_seeded_browse_for_test(&mut fixture.directory, plx_plex::plex::current_server());
+    fixture.listing = publication.listing;
+    fixture.hubs = publication.section_hubs;
+    fixture.stores = Some(stores);
     let page = fixture.screen();
     assert_eq!(page.shelves.len(), 30, "every row is there");
     let shelves = fixture.hubs.view().shelves();
     assert!(!shelves[0].released() && shelves[20].released(), "only the first sixteen rows hold cards");
     assert_eq!(page.shelves[20].elems.len(), 12, "a released row keeps its card count as slots");
-    let id = fixture.listing.view().id().unwrap();
     let stores = fixture.stores.take().unwrap();
-    stores.browse_run_for_test(BrowseCmd::Addressed {
-        target: plx_data::stores::browse::SectionAddress { epoch: id.epoch, sid: id.sid, section: id.section },
-        work: LibraryWork::HubHold { lo: 20, hi: 25 },
-    });
+    stores.browse.borrow_mut().release_outside_hold_for_test(0, 20, 25);
     let publication = stores.capture_seeded_browse_for_test(&mut fixture.directory, plx_plex::plex::current_server());
     fixture.listing = publication.listing;
     fixture.hubs = publication.section_hubs;
@@ -266,6 +269,13 @@ fn holding_down_onto_a_row_whose_cards_have_not_landed_keeps_row_and_column_when
     let _guard = plx_base::testlock::serial();
     let rows: Vec<_> = (0..30).map(|i| (format!("movie.row{i}"), format!("/hubs/sections/1/row{i}"), format!("Row {i}"))).collect();
     let mut fixture = Fixture::named_shelves(&rows, 12);
+    // Synthesize released rows past HOLD_ROWS to verify placeholder-to-loaded focus reconciliation.
+    let stores = fixture.stores.take().unwrap();
+    stores.browse.borrow_mut().release_outside_hold_for_test(0, 0, plx_base::hold::HOLD_ROWS - 1);
+    let publication = stores.capture_seeded_browse_for_test(&mut fixture.directory, plx_plex::plex::current_server());
+    fixture.listing = publication.listing;
+    fixture.hubs = publication.section_hubs;
+    fixture.stores = Some(stores);
     let mut page = fixture.screen();
     page.initial = false;
     let mut engine = FocusEngine::new();

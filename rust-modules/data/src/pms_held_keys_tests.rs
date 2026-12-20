@@ -45,6 +45,30 @@ fn held_keys_follow_the_clamped_hold() {
 }
 
 #[test]
+fn held_keys_still_bound_to_hold_window_when_all_rows_are_retained() {
+    let _guard = plx_base::testlock::serial();
+    let mut state = PmsState::default();
+    let adapter = Arc::new(PmsAdapter::default());
+    seed_grid_for_test(&mut state, &adapter, ROWS, CARDS);
+    // Give each row distinct rating keys (seed_grid_for_test reuses 1..=CARDS per row).
+    let sid = state.srcs[0].sid;
+    for (row, shelf) in state.srcs[0].last.as_mut().unwrap().shelves.iter_mut().enumerate() {
+        for (c, item) in shelf.items.iter_mut().enumerate() {
+            Arc::make_mut(item).rk = format!("7-{row}-{c}");
+        }
+    }
+    let build = merge(&state.srcs);
+    commit(&mut state, build, None);
+    assert!(hold_for_test(&mut state, 10, 12));
+    assert_eq!(held_keys(&state), row_keys(sid, 10..=12),
+        "only the 3 rows in the active hold band are reported for view-state re-read");
+    assert!(hold_for_test(&mut state, 0, ROWS - 1));
+    let (lo, hi) = clamp_hold((0, ROWS - 1));
+    assert_eq!(held_keys(&state), row_keys(sid, lo..=hi),
+        "clamped to HOLD_ROWS even when all rows retain cards");
+}
+
+#[test]
 fn an_empty_home_holds_nothing() {
     assert!(held_keys(&PmsState::default()).is_empty());
 }

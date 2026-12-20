@@ -100,6 +100,15 @@ pub struct LegacyWebosMedia {
     /// The URI media pipe; a platform without one provides `NoUriMedia`.
     /// Read only by [`uri::installed`].
     pub uri_media: &'static dyn uri::UriMedia,
+    /// Start watching the television's active sound output under `token` (blocks up to 300 ms for
+    /// the initial reply; fails closed). If `stop_sound_output_watch(token)` or a newer
+    /// `start_sound_output_watch` arrives while waiting, the started handle is dropped immediately.
+    pub start_sound_output_watch: fn(u64) -> sound::WatchStart,
+    /// Stop the running (or in-flight starting) sound-output watch ONLY if it belongs to `token`
+    /// (non-blocking; never touches a newer token's watch).
+    pub stop_sound_output_watch: fn(u64),
+    /// Non-blocking poll of the running sound-output watch.
+    pub poll_sound_output: fn() -> sound::WatchStatus,
 }
 
 fn nothing() {}
@@ -143,7 +152,14 @@ impl SystemHooks {
 
 impl LegacyWebosMedia {
     /// No Starfish, no ACB and no URI pipe: every verb is refused.
-    pub const NONE: Self = Self { sink: &sink::NoSink, display_sink: &sink::NoSink, uri_media: &uri::NoUriMedia };
+    pub const NONE: Self = Self {
+        sink: &sink::NoSink,
+        display_sink: &sink::NoSink,
+        uri_media: &uri::NoUriMedia,
+        start_sound_output_watch: |_| sound::WatchStart::Unavailable,
+        stop_sound_output_watch: |_| {},
+        poll_sound_output: || sound::WatchStatus::Disconnected,
+    };
 }
 
 impl Services {
@@ -197,14 +213,30 @@ mod tests {
     #[test]
     fn the_host_test_services_answer_nothing_and_say_so() {
         let Services {
-            identity: IdentityHooks { probe_device, start_capability_probe, repair_native_video, packet_probe, device_files, system_locale, sound_output, device_id },
+            identity: IdentityHooks {
+                probe_device,
+                start_capability_probe,
+                repair_native_video,
+                packet_probe,
+                device_files,
+                system_locale,
+                sound_output,
+                device_id,
+            },
             secure: SecureHooks { seal, open, remove, mode },
             system: SystemHooks { go_home, poll_home, deliver_toast, open_updater },
             storage: StorageHooks { authority },
             layout: Layout { payload_dir, state_root, fallback_dir },
             libraries: Libraries { curl, egl },
             crash_capture: crash_capture::Hooks { start, stop, set_user, record_window },
-            legacy_webos_media: LegacyWebosMedia { sink, display_sink, uri_media },
+            legacy_webos_media: LegacyWebosMedia {
+                sink,
+                display_sink,
+                uri_media,
+                start_sound_output_watch,
+                stop_sound_output_watch,
+                poll_sound_output,
+            },
         } = Services::HOST_TEST;
 
         assert!(start.is_none());
@@ -227,6 +259,9 @@ mod tests {
         assert!(!(device_files.exists)("/"), "and nothing exists");
         assert!(matches!(system_locale(), LocaleReply::NoPlatform));
         assert!(matches!(sound_output(), sound::Reply::NoPlatform));
+        assert_eq!(start_sound_output_watch(1), sound::WatchStart::Unavailable);
+        assert_eq!(poll_sound_output(), sound::WatchStatus::Disconnected);
+        stop_sound_output_watch(1);
         assert!(device_id().is_none());
 
         let sealed = secure::Sealed {

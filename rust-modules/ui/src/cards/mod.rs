@@ -112,7 +112,7 @@ pub use avatars::AvatarRow;
 // those modules can stay `pub(crate)`).
 pub use crate::card_row::{
     column_near_x, credit_role_dy, draw_credit_label, draw_heading, draw_heading_c, draw_label, heading_ink_drop, HEADING_LINE_BOX, cw_caption, heading_flow, heading_parts, HeadingPart, HEADING_SOURCE_PAD, heading_lift_max, heading_lift_of, label_band, paint_visible,
-    most_painted_at_rest, resume_bar, reveal, scroll_into_view, settled_top, settled_top_by, settled_top_for, tile_rect, under_band, under_band_for, LabelFace, Rim, RowStyle, SortValue, TileLabel,
+    most_painted_at_rest, resume_bar, reveal, scroll_into_view, settled_top, settled_top_by, settled_top_for, tile_rect, under_band, under_band_for, LabelFace, Rim, RowStyle, SettledTops, SortValue, TileLabel,
     band_open_for, BAND_OPEN, CREDIT_ROLE_LEADING, LABEL_BAND_COLLAPSED, LABEL_EDGE_FADE, LEGACY_BAND_H, MAX_ROW_ITEMS, ROW_PITCH_FIXED, SORT_VALUE_BAND_H, SORT_VALUE_PLUS, SORT_VALUE_REACH, SORT_VALUE_ROW_GAP, UNDER_LABEL_H,
 };
 pub use crate::poster_grid::{
@@ -163,10 +163,10 @@ pub fn hold_band((lo, hi): (usize, usize), len: usize) -> (usize, usize) {
     (lo.saturating_sub(HOLD_MARGIN), (hi + HOLD_MARGIN).min(len - 1))
 }
 
-/// The hold band a screen sends its store (`HubsCmd::Hold`, `LibraryWork::HubHold`), with
-/// hysteresis. The store gives the cards of every row outside the band up and reads the ones that
-/// enter it again, so a band that follows the view row by row costs a release, a rebuild of the
-/// catalog and a read per press. This one speaks only when the rows the store KEPT of the band it
+/// The active viewport hold band a screen sends its store (`HubsCmd::Hold`, `LibraryWork::HubHold`),
+/// with hysteresis. The store retains already-loaded row metadata in memory and uses this clamped
+/// band for view-state re-reads (`held_keys`), quiet-publish gating, and prioritizing any descriptor
+/// reload. This type speaks only when the rows the store kept of the band it
 /// last sent no longer cover [`hold_band`] of the rows in view, and then asks for [`HOLD_SLACK`]
 /// rows more each side, so a walk down a long page sends one band per [`HOLD_SLACK`] rows. The rows
 /// in view have [`HOLD_MARGIN`] held beyond them whenever they fit the store's bound (the rule

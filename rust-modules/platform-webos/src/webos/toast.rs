@@ -1,15 +1,23 @@
 //! A message through the television's OWN notification UI: `luna://com.webos.notification/createToast`.
 //!
 //! The service takes the caller's identity from the message's application id, else from the sender's
-//! service name, and answers "Unknown Source" when both are empty; for a non-privileged caller the
-//! payload's `sourceId` must equal that identity (webosose `notificationmgr`, `cb_createToast`).
-//! This process holds no service name — the app-id name belongs to ACB, and an anonymous
-//! `LSRegister(NULL)` is the one shape the hub accepts (see [`super::ls2`]) — so the candidate is
-//! the application-id call, `LSCallFromApplicationOneReply`, on that same anonymous handle. Whether
-//! the hub lets a jailed app say so about itself is what the `toast` dev trigger measures.
+//! service name, and answers "Unknown Source" when both are empty; for a non-privileged caller it
+//! requires `callerId.find(sourceId) != npos` (verified in webOS 4.10.2 `notificationmgr`,
+//! `LSUtils::getCallerId` / `cb_createToast`). Inside the app process, ACB already holds the app-id
+//! name, an anonymous `LSRegister(NULL)` has no caller id (`"Unknown Source"`), and
+//! `LSCallFromApplicationOneReply` fails inside `libluna-service2` with `-1031` (not privileged).
+//! The packaged dynamic service `<app_id>.storage` holds its named LS2 identity with `"outbound":
+//! ["*"]` and `"public"` access to `createToast`, so `Identity::AsApp` forwards through
+//! `plx_os::storage::client::create_toast` with `sourceId` set to `<app_id>` (matching the prefix
+//! and preserving the app icon in `AppList::getIcon`). `Identity::Anonymous` remains a direct
+//! anonymous LS2 probe for `devtriggers`.
 //!
-//! **Blocking.** One LS2 round trip, so [`plx_os::tv::toast::toast`] must run on a worker, never on
-//! the frame thread; `plx_os::tv::toast::send` asserts that itself (`plx_base::task::assert_may_block`).
+//! **Blocking.** `Identity::AsApp` blocks on a `storage.sock` IPC round trip to `<app_id>.storage`
+//! (which may cold-start the helper, `START_DEADLINE` = 12 s, `IO_DEADLINE` = 8 s) plus the
+//! helper's LS2 `createToast` call; `Identity::Anonymous` (`devtriggers`) blocks on one direct
+//! LS2 round trip (`BUDGET` = 3 s). [`plx_os::tv::toast::toast`] must therefore run on a worker,
+//! never on the frame thread; `plx_os::tv::toast::send` asserts that itself
+//! (`plx_base::task::assert_may_block`).
 //!
 //! **Off-device** there is no bus and nothing here touches one: `go_home`'s precedent, a log line
 //! and [`Outcome::NoBus`].
@@ -20,16 +28,18 @@
 use plx_os::tv::toast::{Identity, Outcome, Sent};
 
 /// The service method every call here targets.
+#[cfg(any(feature = "devtriggers", test))]
 const CREATE_TOAST: &str = "luna://com.webos.notification/createToast";
 
 /// How long one round trip may take. Off the UI thread, so generous next to `ls2::BUDGET`.
-#[cfg(not(test))]
+#[cfg(all(feature = "devtriggers", not(test)))]
 const BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The `createToast` payload for `message`, attributed to `source_id`. `noaction` removes the
 /// launch arrow so the card is a notice, not a shortcut. Built with `serde_json` so every quote,
 /// backslash, newline and non-ASCII character is escaped by the same writer the rest of the crate
 /// trusts.
+#[cfg(any(feature = "devtriggers", test))]
 pub fn payload(source_id: &str, message: &str) -> String {
     serde_json::json!({ "sourceId": source_id, "noaction": true, "message": message }).to_string()
 }
@@ -61,37 +71,49 @@ pub fn deliver(_message: &str, identity: Identity) -> Sent {
 /// The on-device arm of [`deliver`] above.
 #[cfg(not(test))]
 pub fn deliver(message: &str, identity: Identity) -> Sent {
-    use super::ls2::{self, Fail};
-    let payload = payload(plx_base::paths::app_id(), message);
-    let bus = |fail: Fail| match fail {
-        Fail::Timeout => Outcome::Bus { stage: "timeout", code: None, detail: String::new() },
-        Fail::Setup { stage, code, detail } => Outcome::Bus { stage, code, detail },
-    };
-    let registration = match ls2::register() {
-        Ok(r) => r,
-        Err(e) => return Sent { reply: None, outcome: bus(e.into()) },
-    };
-    let called = match identity {
+    match identity {
+        Identity::AsApp => match plx_os::storage::client::create_toast(message) {
+            Ok(reply) => Sent {
+                outcome: grade(&reply),
+                reply: Some(reply),
+            },
+            Err(err) => Sent {
+                reply: None,
+                outcome: Outcome::Bus {
+                    stage: "storage-helper",
+                    code: None,
+                    detail: format!("{err:?}"),
+                },
+            },
+        },
         #[cfg(any(feature = "devtriggers", test))]
-        Identity::Anonymous => registration.call(CREATE_TOAST, &payload, BUDGET),
-        Identity::AsApp => registration.call_as_app(CREATE_TOAST, &payload, plx_base::paths::app_id(), BUDGET),
+        Identity::Anonymous => {
+            use super::ls2::{self, Fail};
+            let payload = payload(plx_base::paths::app_id(), message);
+            let bus = |fail: Fail| match fail {
+                Fail::Timeout => Outcome::Bus { stage: "timeout", code: None, detail: String::new() },
+                Fail::Setup { stage, code, detail } => Outcome::Bus { stage, code, detail },
+            };
+            let registration = match ls2::register() {
+                Ok(r) => r,
+                Err(e) => return Sent { reply: None, outcome: bus(e.into()) },
+            };
+            match registration.call(CREATE_TOAST, &payload, BUDGET) {
+                Ok(reply) => {
+                    let outcome = grade(&reply);
+                    Sent { reply: Some(reply), outcome }
+                }
+                Err(fail) => Sent { reply: None, outcome: bus(fail) },
+            }
+        }
         #[cfg(not(any(feature = "devtriggers", test)))]
         #[allow(unreachable_patterns)]
-        _ => {
-            return Sent {
-                reply: None,
-                outcome: Outcome::Refused {
-                    error_text: "Anonymous toast probe requires devtriggers".into(),
-                },
-            };
-        }
-    };
-    match called {
-        Ok(reply) => {
-            let outcome = grade(&reply);
-            Sent { reply: Some(reply), outcome }
-        }
-        Err(fail) => Sent { reply: None, outcome: bus(fail) },
+        _ => Sent {
+            reply: None,
+            outcome: Outcome::Refused {
+                error_text: "Anonymous toast probe requires devtriggers".into(),
+            },
+        },
     }
 }
 

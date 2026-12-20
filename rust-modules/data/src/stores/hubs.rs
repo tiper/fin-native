@@ -328,6 +328,12 @@ impl HubsStore {
         answer
     }
 
+    /// Drain any bounded watch-state read-back keys queued when stale retained Home rows entered
+    /// the active hold band.
+    pub fn take_reread_keys(&mut self) -> super::HeldKeys {
+        crate::pms::take_pending_reread_keys(&mut self.state)
+    }
+
     /// Synchronous command path with the Browse owner publication captured by the application.
     /// Reset rotates the adapter before clearing state, so an old worker can only finish into the
     /// retired mailbox it captured.

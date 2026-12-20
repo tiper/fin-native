@@ -45,6 +45,8 @@ use plx_os::tv::device::{Hardware, Info, NyxFile, Platform, WebosDetail};
 #[cfg(not(feature = "hosted-entry"))]
 pub mod jail_repair;
 #[cfg(not(feature = "hosted-entry"))]
+pub mod sound_watch;
+#[cfg(not(feature = "hosted-entry"))]
 pub mod updater;
 pub mod caps;
 pub mod toast;
@@ -813,6 +815,10 @@ pub mod ls2 {
     #[cfg(feature = "uri-transport")]
     pub(super) mod uri;
 
+    /// Generic worker-owned LS2 subscription (`LSCall`).
+    #[cfg(not(feature = "hosted-entry"))]
+    pub(super) mod subscription;
+
     /// How long [`call_once`] waits for SAM's reply.
     ///
     /// **Be honest about what this costs when it is SPENT**: the call runs on the SDL main thread,
@@ -856,8 +862,8 @@ pub mod ls2 {
             error: *mut LSError,
         ) -> bool;
         /// `LSCall`: the call that keeps its token and delivers EVERY message the callee sends on
-        /// it. The URI transport's subscription needs that; every other caller wants one reply.
-        #[cfg(feature = "uri-transport")]
+        /// it. Used by the URI transport and the generic LS2 subscription worker; every other caller
+        /// wants one reply.
         fn LSCall(
             handle: *mut c_void,
             uri: *const c_char,
@@ -871,19 +877,6 @@ pub mod ls2 {
             handle: *mut c_void,
             uri: *const c_char,
             payload: *const c_char,
-            callback: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> bool,
-            context: *mut c_void,
-            token: *mut libc::c_ulong,
-            error: *mut LSError,
-        ) -> bool;
-        /// `LSCallOneReply` with `applicationID` attached to the message — `luna-send -a <id>`'s
-        /// call. Signature from `luna-service2/lunaservice.h`; exported by the NDK's
-        /// `libluna-service2.so.3`.
-        fn LSCallFromApplicationOneReply(
-            handle: *mut c_void,
-            uri: *const c_char,
-            payload: *const c_char,
-            application_id: *const c_char,
             callback: extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> bool,
             context: *mut c_void,
             token: *mut libc::c_ulong,
@@ -1091,32 +1084,6 @@ pub mod ls2 {
         /// `Err` never means "the method said no" — a refusal comes back as the platform's own JSON
         /// in the `Ok`, for the caller to grade.
         pub fn call(&self, uri: &str, payload: &str, budget: Duration) -> Result<String, Fail> {
-            self.call_with(uri, payload, None, budget)
-        }
-
-        /// [`call`](Self::call) with `app_id` attached to the message as its application id
-        /// (`LSCallFromApplicationOneReply`) — what a service that attributes by caller identity
-        /// (the notification service's `sourceId` check) reads when this handle has no service
-        /// name. Whether the hub honours that from a jailed app is the question
-        /// [`crate::webos::toast`]'s probe asks.
-        pub fn call_as_app(
-            &self,
-            uri: &str,
-            payload: &str,
-            app_id: &str,
-            budget: Duration,
-        ) -> Result<String, Fail> {
-            self.call_with(uri, payload, Some(app_id), budget)
-        }
-
-        /// The one reply-slot / timeout / cancel path both public calls share.
-        fn call_with(
-            &self,
-            uri: &str,
-            payload: &str,
-            app_id: Option<&str>,
-            budget: Duration,
-        ) -> Result<String, Fail> {
             let _block = plx_base::task::assert_may_block(const { &plx_base::task::BlockingLabel::new("LS2 round trip") });
             let setup = |stage| Fail::Setup {
                 stage,
@@ -1124,9 +1091,6 @@ pub mod ls2 {
             };
             let uri = CString::new(uri).map_err(|_| setup("uri"))?;
             let payload = CString::new(payload).map_err(|_| setup("payload"))?;
-            let app_id = app_id
-                .map(|id| CString::new(id).map_err(|_| setup("app-id")))
-                .transpose()?;
             let mut error: LSError = unsafe { std::mem::zeroed() };
             unsafe { LSErrorInit(&mut error) };
             // The reply slot lives on the HEAP, not this frame: a registration can outlive this
@@ -1136,27 +1100,15 @@ pub mod ls2 {
             let slot: *mut Option<String> = Box::into_raw(Box::new(None));
             let mut token = 0;
             let called = unsafe {
-                match &app_id {
-                    None => LSCallOneReply(
-                        self.handle,
-                        uri.as_ptr(),
-                        payload.as_ptr(),
-                        on_reply,
-                        slot as *mut c_void,
-                        &mut token,
-                        &mut error,
-                    ),
-                    Some(app_id) => LSCallFromApplicationOneReply(
-                        self.handle,
-                        uri.as_ptr(),
-                        payload.as_ptr(),
-                        app_id.as_ptr(),
-                        on_reply,
-                        slot as *mut c_void,
-                        &mut token,
-                        &mut error,
-                    ),
-                }
+                LSCallOneReply(
+                    self.handle,
+                    uri.as_ptr(),
+                    payload.as_ptr(),
+                    on_reply,
+                    slot as *mut c_void,
+                    &mut token,
+                    &mut error,
+                )
             };
             if !called {
                 let code = Some(error.error_code);

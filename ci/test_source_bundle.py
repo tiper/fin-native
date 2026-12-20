@@ -845,6 +845,18 @@ class RepositoryTreeScan(unittest.TestCase):
             'ci/source_bundle.py PKG_FILES names files that are not git-tracked under pkg/',
         )
 
+    def test_store_cargo_target_dir_is_gitignored(self):
+        root = Path(__file__).resolve().parents[1]
+        for sample in (
+            'rust-modules/target-release-sym-feed-store/.lib-artifacts.json',
+            'rust-modules/target-feed-store/armv7-unknown-linux-gnueabi/release/libplyn_store_webos.a',
+        ):
+            with self.subTest(sample=sample):
+                result = subprocess.run(
+                    ['git', '-C', str(root), 'check-ignore', '-q', sample],
+                )
+                self.assertEqual(result.returncode, 0, f'{sample} must be ignored by .gitignore')
+
 
 if __name__ == '__main__':
     unittest.main()

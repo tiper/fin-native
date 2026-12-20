@@ -1056,6 +1056,7 @@ fn helper_commit_with(
                 Response::DeviceBlob { .. } => "device_blob",
                 Response::DeviceBlobSaved {} => "device_blob_saved",
                 Response::DeviceBlobCleared {} => "device_blob_cleared",
+                Response::ToastReply { .. } => "toast_reply",
             };
             plx_base::eventlog::log(&format!(
                 "session: storage helper returned incomplete response shape={shape}"

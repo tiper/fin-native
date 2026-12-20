@@ -92,7 +92,7 @@ pub enum SettingsPage {
 /// are set on [`SettingsPage::SubtitleStyle`] now), and removing them renumbers nothing else.
 pub enum PickerKind {
     Quality = 0,
-    DirectPlay,
+    DirectPlay = 1,
     /// FinNative's Convert audio picker: a number of its own, clear of upstream's.
     AudioConversion = 200,
     HdrOverlay = 5,
@@ -116,6 +116,8 @@ pub enum PickerKind {
     CreditsSkip = 19,
     /// Whether Plex Companion remote-control listeners and remote commands are enabled.
     RemoteControl = 20,
+    /// Opt-in receiver audio passthrough (Off / DTS 5.1 core).
+    ReceiverAudio = 21,
 }
 
 impl SettingsPage {
@@ -190,7 +192,7 @@ impl PickerKind {
     pub fn parent(self) -> SettingsPage {
         match self {
             PickerKind::AudioConversion => SettingsPage::Playback, // FinNative
-            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
+            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::ReceiverAudio | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles => SettingsPage::AudioSubtitles,
             PickerKind::UiResolution | PickerKind::DetailAutoplay => SettingsPage::Root,
         }

@@ -1744,14 +1744,43 @@ pub fn settled_top_for(r: usize, focus: Option<usize>, pitch_fixed: f32, band_op
     settled_top_by(r, focus, band_open, |_| pitch_fixed)
 }
 
+/// Incremental cursor for [`settled_top_by`] across consecutive rows `0..n` in O(n) time.
+/// Both [`settled_top_by`] and multi-row callers (`HomeScreen::groups`) advance through this one
+/// helper so row pitch and collapsed/open band spacing stay defined in one place.
+#[derive(Clone, Copy, Debug)]
+pub struct SettledTops {
+    above: f32,
+    row: usize,
+    focus: Option<usize>,
+    band_open: f32,
+}
+
+impl SettledTops {
+    pub const fn new(focus: Option<usize>, band_open: f32) -> Self {
+        Self { above: 0.0, row: 0, focus, band_open }
+    }
+
+    /// The settled top of the next row, advancing the cursor by `pitch_fixed`.
+    pub fn next(&mut self, pitch_fixed: f32) -> f32 {
+        let r = self.row;
+        let top = self.above + if self.focus.is_some_and(|f| f < r) { self.band_open } else { 0.0 };
+        self.above += pitch_fixed + LABEL_BAND_COLLAPSED;
+        self.row = r + 1;
+        top
+    }
+}
+
 /// [`settled_top_for`] for a column whose shelves have pitches of their OWN: `pitch_fixed(i)` is
 /// shelf `i`'s fixed pitch ([`RowStyle::pitch_fixed`]; a row of stills is shorter than a poster
 /// shelf). Every shelf above `r` adds its fixed pitch and the collapsed band, and the focused shelf's
 /// open band (`band_open`) carries every shelf below it down. This is the one rule: the uniform
 /// [`settled_top_for`] is this with one pitch for every row.
 pub fn settled_top_by(r: usize, focus: Option<usize>, band_open: f32, pitch_fixed: impl Fn(usize) -> f32) -> f32 {
-    let above: f32 = (0..r).map(|i| pitch_fixed(i) + LABEL_BAND_COLLAPSED).sum();
-    above + if focus.is_some_and(|f| f < r) { band_open } else { 0.0 }
+    let mut cursor = SettledTops::new(focus, band_open);
+    for i in 0..r {
+        let _ = cursor.next(pitch_fixed(i));
+    }
+    cursor.next(0.0)
 }
 
 // ---- The focused single-line title's marquee (item 10) ---------------------------------------
@@ -2365,6 +2394,16 @@ mod tests {
             BAND_OPEN,
             "an open band above carries the shelf down"
         );
+        for focus in [None, Some(0), Some(1), Some(3)] {
+            let mut cursor = super::SettledTops::new(focus, BAND_OPEN);
+            for r in 0..6 {
+                assert_eq!(
+                    cursor.next(short(r)),
+                    super::settled_top_by(r, focus, BAND_OPEN, short),
+                    "SettledTops cursor must agree bit-for-bit with settled_top_by at row {r} (focus {focus:?})"
+                );
+            }
+        }
     }
 
     /// A card draw takes its press from the frame: an idle `PressRead` (scale 0.0 before any press

@@ -271,7 +271,7 @@ household's own is credited after its details line, `CaptionFacts::source`), **t
 collection shelves** and **the Collection screen's members** (an episode member's poster already prints its "S3 · E4" mark, so its caption names the show instead: `CaptionFacts::address_on_art`). The Library's movie, TV show, season and episode grids are the exception while they show their sort value (Sort value On, sorted by something that has a value for that kind of row): it draws the one value line described below instead. A grid page otherwise hands its grid the policy through `StackPage::caption_policy`
 (Stack hands it to a `Body::Shelf` as well as a `Body::Grid`); Detail owns its shelves and sets the policy on Related and the
 collection each step. **Landscape tiles and headshots are not posters and do not read it**: the Library's Episodes listing, Search's Episode stills and Person
-headshots, Detail's Extras and Cast, and Recommended's landscape EPISODE rows (not its Continue Watching deck, below) keep the legacy block under every setting (the Episodes listing's grid is handed
+headshots, Detail's Extras and Cast, and Home's and Recommended's landscape EPISODE rows (not their Continue Watching decks, below) keep the legacy block under every setting (the Episodes listing's grid is handed
 `None` for its policy, so its band is the legacy 114 px one the two-line label needs; the one thing that replaces that block is the Episodes view's
 sort value line while it shows one, below; every landscape block is made by `captions::still_block`: `still_label` words an episode's, Extras hand theirs in). A shelf is
 handed the policy (`Shelf::set_caption_policy`) and reserves,

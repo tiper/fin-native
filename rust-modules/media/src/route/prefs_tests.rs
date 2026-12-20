@@ -84,7 +84,8 @@ fn stored_prefs() -> Preferences {
         .with_pref::<HdrOverlayBrightnessPref>(HdrOverlayBrightness::Half)
         .with_pref::<AudioEnhancementsPref>(AudioEnhancements { boost_dialog: true, normalize_loudness: true })
         .with_pref::<TrailerAutoplayPref>(false)
-        .with_pref::<RemoteControlPref>(RemoteControl::Off);
+        .with_pref::<RemoteControlPref>(RemoteControl::Off)
+        .with_pref::<ReceiverAudioPref>(ReceiverAudio::DtsCore);
     s.prefs
 }
 
@@ -123,22 +124,24 @@ fn restore(record: &session::Session, seat: &Seat, ov: Overrides) {
 
 #[derive(Debug, PartialEq)]
 struct Cells(Quality, DirectPlayMode, SubtitleSize, SubtitlePosition, NextEpisodeMode, SkipInterval, DeckPress,
-    SubtitleTone, AudioEnhancements, HdrOverlayBrightness, bool, DetailAutoplay, RemoteControl);
+    SubtitleTone, AudioEnhancements, HdrOverlayBrightness, bool, DetailAutoplay, RemoteControl, ReceiverAudio);
 
 fn cells() -> Cells {
     Cells(quality(), direct_play_mode(), subtitle_size(), subtitle_position(), next_episode_mode(), skip_interval(),
         deck_press(), crate::player::subtitle_tone(), crate::player::audio_enhancements(),
-        hdr_overlay_brightness(), crate::player::preview::TRAILER_AUTOPLAY.get(), detail_autoplay(), remote_control())
+        hdr_overlay_brightness(), crate::player::preview::TRAILER_AUTOPLAY.get(), detail_autoplay(), remote_control(),
+        receiver_audio())
 }
 
-/// The eleven legacy values of [`stored_prefs`], as the cells hold them once they are restored.
+/// The legacy values of [`stored_prefs`], as the cells hold them once they are restored.
 fn legacy_cells() -> Cells {
     Cells(Quality::P1080High, DirectPlayMode::Forced, SubtitleSize::Large, SubtitlePosition::HIGH,
         NextEpisodeMode::AfterCredits, SkipInterval::Seconds30, DeckPress::Play, SubtitleTone::Silver,
-        AudioEnhancements { boost_dialog: true, normalize_loudness: true }, HdrOverlayBrightness::Half, false, DetailAutoplay::Off, RemoteControl::Off)
+        AudioEnhancements { boost_dialog: true, normalize_loudness: true }, HdrOverlayBrightness::Half, false, DetailAutoplay::Off, RemoteControl::Off,
+        ReceiverAudio::DtsCore)
 }
 
-/// Put the eleven cells back to what they held, and the mirrors to never-seeded, on drop. Declared
+/// Put the cells back to what they held, and the mirrors to never-seeded, on drop. Declared
 /// AFTER `serial()` so it drops first, while the lock `restore_*` asserts is still held.
 struct Put(Option<Cells>);
 impl Put {
@@ -149,7 +152,7 @@ impl Put {
 impl Drop for Put {
     fn drop(&mut self) {
         unseed_profile_prefs_for_test();
-        let Some(Cells(q, dpm, size, position, next, skip, deck, tone, enh, hdr, trailer, detail_ap, rc)) = self.0.take() else { return };
+        let Some(Cells(q, dpm, size, position, next, skip, deck, tone, enh, hdr, trailer, detail_ap, rc, ra)) = self.0.take() else { return };
         restore_quality(q);
         restore_direct_play_mode(dpm);
         restore_subtitle_size(size);
@@ -163,6 +166,7 @@ impl Drop for Put {
         restore_detail_autoplay(detail_ap);
         crate::player::preview::restore_trailer_autoplay(trailer);
         restore_remote_control(rc);
+        restore_receiver_audio(ra);
     }
 }
 
@@ -180,6 +184,7 @@ fn scramble() {
     restore_detail_autoplay(DetailAutoplay::ThemeMusic);
     crate::player::preview::restore_trailer_autoplay(true);
     restore_remote_control(RemoteControl::Off);
+    restore_receiver_audio(ReceiverAudio::DtsCore);
 }
 
 /// **Unseated restores the legacy keys, and never an own value.** Nobody is seated, so nobody owns
@@ -209,7 +214,7 @@ fn restore_profile_rows_unseated_reads_the_legacy_keys_and_never_an_own_value() 
         cells(),
         Cells(Quality::Original, DirectPlayMode::Auto, SubtitleSize::Medium, SubtitlePosition::LOW,
             NextEpisodeMode::Countdown, SkipInterval::Seconds10, DeckPress::Details, SubtitleTone::White,
-            AudioEnhancements::NONE, HdrOverlayBrightness::ThreeQuarters, false, DetailAutoplay::Off, RemoteControl::On),
+            AudioEnhancements::NONE, HdrOverlayBrightness::ThreeQuarters, false, DetailAutoplay::Off, RemoteControl::On, ReceiverAudio::Off),
         "a record that chose nothing restores every default (an absent quality is Original; the derived \
          `Preferences::default()` has trailers off: a PARSED record reads them on, see below)"
     );
@@ -234,10 +239,10 @@ fn restore_profile_rows_seated_reads_the_own_value_and_falls_back_per_setting() 
 
     scramble();
     restore(&rec, &seat("u1"), Overrides::default());
-    let Cells(q, dpm, _, position, next, _, deck, tone, enh, hdr, _, _, rc) = legacy_cells();
+    let Cells(q, dpm, _, position, next, _, deck, tone, enh, hdr, _, _, rc, ra) = legacy_cells();
     assert_eq!(
         cells(),
-        Cells(q, dpm, SubtitleSize::ExtraLarge, position, next, SkipInterval::Seconds60, deck, tone, enh, hdr, true, DetailAutoplay::Trailers, rc),
+        Cells(q, dpm, SubtitleSize::ExtraLarge, position, next, SkipInterval::Seconds60, deck, tone, enh, hdr, true, DetailAutoplay::Trailers, rc, ra),
         "u1: its three picks (trailers ON over the TV's off) over the TV's seven"
     );
 
@@ -402,6 +407,7 @@ fn every_live_setting_is_picked_into_the_seated_profiles_record() {
     assert!(confirm::<DetailAutoplayPref>(DetailAutoplay::ThemeMusic), "over the TV's off: an own value, theme music");
     assert!(confirm::<TrailerAutoplayPref>(true), "over the TV's off: an own value, on");
     assert!(confirm::<RemoteControlPref>(RemoteControl::Off));
+    assert!(confirm::<ReceiverAudioPref>(ReceiverAudio::DtsCore));
 
     let after = session::load();
     assert_eq!(top_level(&after), before, "the TV's keys are untouched: no pick writes a legacy key");
@@ -413,7 +419,7 @@ fn every_live_setting_is_picked_into_the_seated_profiles_record() {
         cells(),
         Cells(Quality::P480, DirectPlayMode::Disabled, SubtitleSize::ExtraLarge, SubtitlePosition::MIDDLE,
             NextEpisodeMode::Off, SkipInterval::Seconds60, DeckPress::Details, SubtitleTone::Yellow,
-            AudioEnhancements::NONE, HdrOverlayBrightness::ThreeQuarters, true, DetailAutoplay::ThemeMusic, RemoteControl::Off)
+            AudioEnhancements::NONE, HdrOverlayBrightness::ThreeQuarters, true, DetailAutoplay::ThemeMusic, RemoteControl::Off, ReceiverAudio::DtsCore)
     );
 }
 
@@ -944,4 +950,29 @@ fn remote_control_confirm_is_durable_and_isolated_per_profile() {
         identity::PROVIDES_PUBSUB,
         "Put::drop must restore X-Plex-Provides alongside REMOTE_CONTROL"
     );
+}
+
+#[test]
+fn receiver_audio_confirm_is_durable_and_isolated_per_profile() {
+    let _g = plx_base::testlock::serial();
+    let session = session::TempSession::new("pick-receiver-audio");
+    let _restore = Put::back(cells());
+    let mut legacy = record(Preferences::default(), vec![]);
+    legacy.client_id = "cid-test".into();
+    session.seated("u1", TOKEN);
+    session::save(&legacy);
+    seed_profile_prefs_for_test(&session::peek());
+    restore_profile_rows(&session::peek(), &seat("u1"), Overrides::default());
+    assert_eq!(receiver_audio(), ReceiverAudio::Off, "default is Off");
+    assert!(matches!(How::settings::<ReceiverAudioPref>(std::sync::mpsc::channel().0), How::Confirm(_)));
+
+    assert!(confirm::<ReceiverAudioPref>(ReceiverAudio::DtsCore));
+    assert_eq!(receiver_audio(), ReceiverAudio::DtsCore);
+    let records = session::load().prefs.profile_prefs;
+    assert_eq!(own_of::<ReceiverAudioPref>(&records, "u1"), Some(ReceiverAudio::DtsCore));
+    assert_eq!(own_of::<ReceiverAudioPref>(&records, "u2"), None);
+
+    session.seated("u2", TOKEN);
+    restore_profile_rows(&session::peek(), &seat("u2"), Overrides::default());
+    assert_eq!(receiver_audio(), ReceiverAudio::Off, "u2 keeps the default Off");
 }

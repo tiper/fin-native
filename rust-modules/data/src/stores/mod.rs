@@ -569,12 +569,42 @@ pub fn person_pump(&mut self, input: &crate::person::PersonInput<'_>) -> bool {
         self.reconcile.enqueue(keys);
     }
 
-        /// What the Library page now on the current section holds (its shelves in the hold window, the
+    /// What the Library page now on the current section holds (its shelves in the hold window, the
     /// grid rows in the wanted window), or nothing before a listing exists.
     pub fn library_held_keys(&self) -> HeldKeys {
         let mut browse = self.browse.borrow_mut();
         let Some(id) = browse.listing_snapshot().view().id() else { return HeldKeys::new() };
         browse.held_keys(browse::SectionAddress { epoch: id.epoch, sid: id.sid, section: id.section })
+    }
+
+    /// [`Self::library_held_keys`] for a foreground resume or cover re-read: returns the currently
+    /// held keys to read back now AND marks retained shelves outside the hold band as stale so
+    /// scrolling back to them schedules a bounded watch-state read-back without blanking their cards.
+    pub fn library_reread_held_keys(&mut self) -> HeldKeys {
+        let mut browse = self.browse.borrow_mut();
+        let Some(id) = browse.listing_snapshot().view().id() else { return HeldKeys::new() };
+        let addr = browse::SectionAddress { epoch: id.epoch, sid: id.sid, section: id.section };
+        let keys = browse.held_keys(addr);
+        browse.mark_hubs_watch_stale(addr);
+        keys
+    }
+
+    /// Drain any watch-state read-back keys queued when stale retained Recommended rows entered
+    /// the active hold band, and enqueue them on the reconcile worker when re-reads are allowed.
+    pub fn drain_browse_reread_keys(&mut self) {
+        let keys = self.browse.borrow_mut().take_hubs_reread_keys();
+        if !keys.is_empty() && self.reread_allowed() {
+            self.owe_read_back(keys);
+        }
+    }
+
+    /// Drain any watch-state read-back keys queued when stale retained Home rows entered the
+    /// active hold band, and enqueue them on the reconcile worker when re-reads are allowed.
+    pub fn drain_hubs_reread_keys(&mut self) {
+        let keys = self.hubs.take_reread_keys();
+        if !keys.is_empty() && self.reread_allowed() {
+            self.owe_read_back(keys);
+        }
     }
 
     /// Playbacks that stopped. Each gets an immediate resume patch ([`crate::viewstate::ViewFact::Offset`])

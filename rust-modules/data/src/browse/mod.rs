@@ -1543,6 +1543,27 @@ impl BrowseState {
         }
         keys
     }
+    /// Mark every retained shelf outside the active hold band of `target` as having missed a
+    /// watch-state read-back (foreground resume or cover re-read).
+    pub fn mark_hubs_watch_stale(&mut self, target: crate::stores::browse::SectionAddress) {
+        let Some(index) = self.resolve_section(target.epoch, target.sid, target.section) else {
+            return;
+        };
+        if let Some(st) = self.states.get_mut(index) {
+            st.hubs.mark_watch_stale();
+        }
+    }
+    /// Drain any watch-state read-back keys queued when stale retained shelves entered a section's
+    /// active hold band.
+    pub fn take_hubs_reread_keys(&mut self) -> crate::stores::HeldKeys {
+        let mut keys = crate::stores::HeldKeys::new();
+        for st in &mut self.states {
+            for (sid, rk) in st.hubs.take_pending_reread_keys() {
+                crate::stores::push_held(&mut keys, sid, &rk);
+            }
+        }
+        keys
+    }
     /// Is any shelf of the section addressed by `target` committed (drawn)? A section whose first
     /// publication has not happened, or whose address no longer names a section, has none.
     pub fn hubs_committed(&self, target: crate::stores::browse::SectionAddress) -> bool {

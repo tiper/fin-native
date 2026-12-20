@@ -57,5 +57,9 @@ void main(){
   // Undithered, like `fs_src.frag`: this runs under every card on every shelf, and the shared
   // dither's per-fragment branch was measured on the hero paging scene at a cost the penumbra's
   // 1-code treads (a 60px blur carrying 0.28 of alpha steps a code every ~9 rows) never earned back.
+#ifdef PLX_RCUT
+  gl_FragColor = rcut_out(vec4(u_col.rgb, a));
+#else
   gl_FragColor = vec4(u_col.rgb, a);
+#endif
 }

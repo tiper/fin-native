@@ -329,7 +329,11 @@ void main(){
     vec4 fsc = mix(u_scrim_top, u_scrim_bot, clamp(pb.y / u_ch.y * 0.5 + 0.5, 0.0, 1.0));
     flat_rgb = mix(flat_rgb, fsc.rgb, fsc.a * (1.0 - u_clear));
     if (u_mrg_tint.a > 0.0) flat_rgb = mix(flat_rgb, u_mrg_tint.rgb, u_mrg_tint.a * (1.0 - hb));
+#ifdef PLX_RCUT
+    gl_FragColor = rcut_out(vec4(plx_dither(flat_rgb), u_tint.a));
+#else
     gl_FragColor = vec4(plx_dither(flat_rgb), u_tint.a);
+#endif
     return;
   }
   highp float t = clamp(1.0 + d / u_bevel, 0.0, 1.0); // 0 at the bevel's inner edge, 1 at the rim
@@ -416,5 +420,9 @@ void main(){
   // Raising the alpha is what the old second surface did with `a = max(a, rim)`; this is the same
   // rule, now inside the one surface.
   float cov = 1.0 - smoothstep(-1.0, 1.0, d);
+#ifdef PLX_RCUT
+  gl_FragColor = rcut_out(vec4(plx_dither(rgb), max(u_tint.a * cov, clamp(rimw, 0.0, 1.0))));
+#else
   gl_FragColor = vec4(plx_dither(rgb), max(u_tint.a * cov, clamp(rimw, 0.0, 1.0)));
+#endif
 }

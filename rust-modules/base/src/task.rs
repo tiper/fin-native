@@ -148,7 +148,9 @@ impl MainThread {
 /// Stack for the short network workers — one HTTP round trip and a decode. The platform default
 /// (2 MB) is pure reserved address space on a 32-bit target, and several of these run at once.
 /// Deliberately NOT used for the demux/decode/encode threads: libavformat wants a real stack.
-const SMALL_STACK: usize = 256 * 1024;
+/// Doubled in unoptimised builds, whose frames are several times larger: a resolve that parses
+/// a whole item reached 234 KiB of its 256 KiB in the host tests.
+const SMALL_STACK: usize = 256 * 1024 * if cfg!(debug_assertions) { 2 } else { 1 };
 
 fn refused(what: &str, e: &io::Error) {
     crate::eventlog::log(&format!(
