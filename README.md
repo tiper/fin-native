@@ -80,11 +80,16 @@ On webOS 5 and 6 with the `liblxa` audio stack, **Settings → Video & playback 
 is off by default, per profile. It applies to original files with Direct Play **Auto** on the
 **Standard** playback engine at 1×.
 
-- **DTS 5.1 core** sends 48 kHz DTS (up to 8 source channels, core extracted) to a compatible ARC
-  or optical receiver without root. DTS-HD extensions are not sent in this mode.
+- **DTS 5.1 core** sends 48 kHz DTS (up to 8 source channels, core extracted) as 48 kHz stereo
+  PCM bursts to a compatible optical or legacy HDMI ARC receiver without root. DTS-HD extensions
+  are not sent in this mode. Over eARC, webOS 6 flags PCM output as linear PCM, so eARC receivers
+  or extractors may treat it as 2-channel PCM rather than DTS bitstream.
 - **High-bitrate eARC** sends DTS-HD MA / DTS:X and TrueHD / Atmos over eARC on rooted webOS 6
-  `liblxa` sets, and also covers plain DTS 5.1 core. Set the TV to eARC with digital sound output
-  set to Pass Through and install [earc_route](https://github.com/Mokto/earc_route) separately on
+  `liblxa` sets. While HBR is active over eARC, plain DTS 5.1 stays on the regular audio path
+  (native TV decode where restored, or server conversion on stock codecs) instead of PCM-wrapped
+  DTS 5.1 core; optical output and ARC without `earc_route` still use DTS 5.1 core. Set the TV to
+  eARC with digital sound output set to Pass Through and install
+  [earc_route](https://github.com/Mokto/earc_route) separately on
   the rooted TV: `earc-route-hbr.sh install <app id>` is the supported path (for example
   `com.beb.plxnative` or `com.beb.plxnative.debug`). If you load the module manually with `insmod`,
   pass `es_ch=8 es_rate=192000 es_out=1`. The lease device node must exist inside the app's sandbox
@@ -94,7 +99,7 @@ is off by default, per profile. It applies to original files with Direct Play **
 Płyń checks the TV's active sound output before playback and watches it while playing. If the
 output is not suitable (such as TV speakers or simultaneous speaker + optical/ARC output) or
 changes during playback, or if the eARC lease or seam is unavailable, playback steps down to
-DTS 5.1 core where supported or stops and reopens on the regular audio path so raw bitstream
+DTS 5.1 core on optical or stops and reopens on the regular audio path so raw bitstream
 bursts are not sent to TV speakers.
 
 ## Will it work on my television?

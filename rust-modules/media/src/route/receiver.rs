@@ -53,7 +53,11 @@ pub fn eligible_for_hbr_probe(gates: AdmissionGates) -> bool {
 /// Combine the press gates with the sound-output watch's initial reply to produce the
 /// session's typed [`ReceiverAdmission`] and confirmed receiver output name.
 /// Fails closed on any non-receiver output or watch failure/refusal; HBR requires `arc_output`
-/// plus `hbr_ready` (optical and unready HBR still admit `dts_core` for plain DTS / fallback).
+/// plus `hbr_ready`. When HBR is active over eARC, `dts_core` is left off (`!hbr`) because
+/// webOS 6 outputs `PCM`-declared bursts over eARC as LPCM (`ct(1), cn(2)`), which eARC
+/// receivers/extractors treat as 2-channel PCM rather than DTS bitstream (#1784); plain DTS
+/// stays on `Standard` (native TV decode where restored, or server conversion on stock codecs).
+/// Optical and non-HBR outputs still admit `dts_core`.
 pub fn admit_from_watch(
     gates: AdmissionGates,
     watch: &WatchStart,
@@ -67,7 +71,7 @@ pub fn admit_from_watch(
                 && gates.offer.supports_hbr()
                 && gates.hbr_ready
                 && arc_output(output);
-            (ReceiverAdmission { dts_core: true, hbr }, Some(output.clone()))
+            (ReceiverAdmission { dts_core: !hbr, hbr }, Some(output.clone()))
         }
         WatchStart::Active(_)
         | WatchStart::Refused
@@ -125,7 +129,10 @@ pub fn plan(input: PlanInput<'_>) -> ReceiverAudioPlan {
     {
         return ReceiverAudioPlan::HbrDts { output: output.to_string() };
     }
-    if id == "dts" && input.sample_rate == i64::from(AUDIO_RATE_CEILING) {
+    // When HBR is active over eARC, do not wrap plain DTS in 48 kHz PCM (`DtsCore`): webOS 6
+    // marks PCM output over eARC as LPCM (`ct(1), cn(2)`), so plain DTS stays on `Standard`
+    // (native TV decode where restored, or server conversion on stock codecs; #1784).
+    if !hbr_allowed && id == "dts" && input.sample_rate == i64::from(AUDIO_RATE_CEILING) {
         ReceiverAudioPlan::DtsCore { output: output.to_string() }
     } else {
         ReceiverAudioPlan::Standard
@@ -151,10 +158,11 @@ pub enum ReceiverState {
         watch_token: Option<u64>,
     },
     /// HBR downgrade to `DtsCore` deferred while a native `Load` thread is still running
-    /// (`!load_thread_finished`). Keeps the sound-output watch alive and strips HBR admission
-    /// (keeping `dts_core` only) so once `Load` returns, the pump downgrades to `DtsCore`
-    /// (`ReloadDtsCore`) — or escalates to `PendingWithdraw` if the watch leaves receiver output
-    /// before `Load` finishes.
+    /// (`!load_thread_finished`) after an ARC -> optical output switch. Keeps the sound-output
+    /// watch alive, strips HBR admission, and enables `dts_core` on optical so once `Load`
+    /// returns, the pump downgrades to `DtsCore` (`ReloadDtsCore`) — or escalates to
+    /// `PendingWithdraw` if the watch leaves optical (e.g. TV speakers or back to ARC) before
+    /// `Load` finishes.
     PendingDowngrade {
         why: &'static str,
         output: String,
@@ -179,12 +187,15 @@ pub enum ReceiverState {
 impl ReceiverState {
     pub fn admission(&self) -> ReceiverAdmission {
         match self {
-            Self::Planned { output, hbr_admitted, .. } => ReceiverAdmission {
-                dts_core: true,
-                hbr: *hbr_admitted && arc_output(output),
-            },
-            Self::PendingDowngrade { .. } => ReceiverAdmission {
-                dts_core: true,
+            Self::Planned { output, hbr_admitted, .. } => {
+                let hbr = *hbr_admitted && arc_output(output);
+                ReceiverAdmission {
+                    dts_core: !hbr,
+                    hbr,
+                }
+            }
+            Self::PendingDowngrade { output, .. } => ReceiverAdmission {
+                dts_core: !arc_output(output),
                 hbr: false,
             },
             Self::Off | Self::PendingWithdraw { .. } | Self::Refused { .. } => {
@@ -262,8 +273,9 @@ pub enum ReceiverEvent {
     UpdateOutput(String),
     /// Update the per-track plan (`HbrTrueHd` / `HbrDts` / `DtsCore` / `Standard`) while `Planned`.
     SetPlan(ReceiverAudioPlan),
-    /// Strip HBR admission while keeping `dts_core` and the live sound-output watch (e.g.
-    /// runtime HBR refusal on a 48 kHz DTS-HD track or ARC -> optical output switch).
+    /// Strip HBR admission while enabling `dts_core` on a non-ARC receiver output and keeping
+    /// the live sound-output watch (ARC -> optical output switch; runtime HBR refusals while
+    /// still on ARC/eARC withdraw instead).
     DowngradeHbr {
         why: &'static str,
         output: String,
@@ -721,6 +733,8 @@ mod tests {
         assert_eq!(out_opt.as_deref(), Some("external_optical"));
 
         // HBR requires pref==Hbr, offer==DtsCoreAndHbr, hbr_ready, and arc_output (not optical).
+        // When HBR is active over eARC, dts_core is left off (#1784) so plain DTS stays on
+        // Standard instead of PCM-wrapped DtsCore; optical and non-HBR outputs still admit dts_core.
         let hbr_gates = AdmissionGates {
             pref: ReceiverAudio::Hbr,
             offer: ReceiverOffer::DtsCoreAndHbr,
@@ -729,7 +743,7 @@ mod tests {
         };
         assert!(eligible_for_hbr_probe(hbr_gates));
         let (admit_hbr, _) = admit_from_watch(hbr_gates, &WatchStart::Active("external_arc_sound_alive".into()));
-        assert_eq!(admit_hbr, ReceiverAdmission { dts_core: true, hbr: true });
+        assert_eq!(admit_hbr, ReceiverAdmission { dts_core: false, hbr: true });
         let (admit_opt_hbr, _) = admit_from_watch(hbr_gates, &WatchStart::Active("external_optical".into()));
         assert_eq!(admit_opt_hbr, ReceiverAdmission { dts_core: true, hbr: false });
         let (admit_unready, _) = admit_from_watch(
@@ -795,9 +809,27 @@ mod tests {
             output: Some("external_arc"),
             ..core_base
         };
-        // Plain DTS under HBR pref -> DtsCore (Davc0m fix 1: one setting covers everything).
+        // Plain DTS under active HBR on eARC -> Standard (#1784: webOS 6 outputs PCM as LPCM
+        // ct(1), cn(2) over eARC; native decode where restored or server conversion on stock codecs).
         assert_eq!(
             plan(PlanInput { dts_extension: false, ..hbr_base }),
+            ReceiverAudioPlan::Standard
+        );
+        // Plain DTS under HBR pref on optical or without HBR admission still takes DtsCore.
+        assert_eq!(
+            plan(PlanInput {
+                dts_extension: false,
+                output: Some("external_optical"),
+                ..hbr_base
+            }),
+            ReceiverAudioPlan::DtsCore { output: "external_optical".into() }
+        );
+        assert_eq!(
+            plan(PlanInput {
+                dts_extension: false,
+                hbr_admitted: false,
+                ..hbr_base
+            }),
             ReceiverAudioPlan::DtsCore { output: "external_arc".into() }
         );
         // DTS-HD MA / DTS:X (48/96/192 kHz, including `dtshd`/`dtsma` codec aliases) -> HbrDts.
@@ -924,7 +956,8 @@ mod tests {
         assert_eq!(stream_pcm(&ps), None);
         assert_eq!(withdraw_receiver(&mut ps, "second call"), ReceiverWithdrawal::NotActive);
 
-        // HBR DTS-HD on ARC -> runtime refusal downgrades to DtsCore while keeping watch alive!
+        // HBR DTS-HD on ARC -> plain DTS is NOT admitted when HBR is active on eARC (#1784);
+        // ARC -> optical switch downgrades to DtsCore while keeping watch alive!
         let dts_hd_48k = CarriedAudio { dts_extension: true, channels: 8, ..dts_48k.clone() };
         crate::route::set_stream_acodec(&mut ps, "dca");
         set_carried_audio_for_test(&mut ps, dts_hd_48k);
@@ -942,15 +975,24 @@ mod tests {
         assert_eq!(stream_pcm(&ps), None, "HBR carrier must NOT set fake PCM");
         assert!(!stream_pcm_is_lossy(&ps));
         assert!(audio_track_direct_plays_ext(&ps, "dca", 8, 96_000, true));
+        assert!(
+            !audio_track_direct_plays_ext(&ps, "dca", 6, 48_000, false),
+            "plain DTS 5.1 must not be receiver-admitted while HBR is active on eARC (#1784)"
+        );
         assert_eq!(
-            withdraw_receiver_with_fallback(&mut ps, "HBR lease refused", None, true),
+            withdraw_receiver_with_fallback(
+                &mut ps,
+                "sound output switched from ARC to optical",
+                Some("external_optical".into()),
+                true,
+            ),
             ReceiverWithdrawal::ReloadDtsCore
         );
-        assert!(receiver_watch_active(&ps), "watch stays active after HBR -> DtsCore downgrade");
-        assert_eq!(receiver_plan(&ps), ReceiverAudioPlan::DtsCore { output: "external_arc".into() });
+        assert!(receiver_watch_active(&ps), "watch stays active after ARC -> optical downgrade");
+        assert_eq!(receiver_plan(&ps), ReceiverAudioPlan::DtsCore { output: "external_optical".into() });
         assert_eq!(stream_pcm(&ps), Some(Ok(PcmFormat::STEREO_48K)));
         assert!(!audio_track_direct_plays_ext(&ps, "dca", 8, 96_000, true), "HBR stripped");
-        assert!(audio_track_direct_plays_ext(&ps, "dca", 8, 48_000, true), "core still admitted");
+        assert!(audio_track_direct_plays_ext(&ps, "dca", 8, 48_000, true), "core admitted on optical");
 
         // Withdrawing while playing an AC-3 track (Planned with Standard plan) is quiet (no reload).
         let ac3_48k = CarriedAudio { codec: "ac3".into(), ..dts_48k.clone() };
@@ -1008,16 +1050,16 @@ mod tests {
             Vec::new()
         );
         assert_eq!(m.watch_token(), Some(7));
-        assert_eq!(m.admission(), ReceiverAdmission { dts_core: true, hbr: true });
+        assert_eq!(m.admission(), ReceiverAdmission { dts_core: false, hbr: true });
 
-        // Downgrading HBR keeps token 7 alive and strips hbr while moving to DtsCore.
+        // Downgrading HBR on ARC -> optical keeps token 7 alive, strips hbr, and enables dts_core.
         assert_eq!(
             m.step(ReceiverEvent::DowngradeHbr {
-                why: "lease refused",
-                output: "external_arc".into(),
-                next_plan: ReceiverAudioPlan::DtsCore { output: "external_arc".into() },
+                why: "switched to optical",
+                output: "external_optical".into(),
+                next_plan: ReceiverAudioPlan::DtsCore { output: "external_optical".into() },
             }),
-            vec![ReceiverEffect::Downgraded { why: "lease refused" }]
+            vec![ReceiverEffect::Downgraded { why: "switched to optical" }]
         );
         assert_eq!(m.watch_token(), Some(7));
         assert_eq!(m.admission(), ReceiverAdmission { dts_core: true, hbr: false });
@@ -1074,11 +1116,11 @@ mod tests {
             })),
             Vec::new()
         );
-        // Deferring HBR downgrade keeps watch token 15 alive and strips HBR admission.
+        // Deferring HBR downgrade on ARC -> optical keeps watch token 15 alive and strips HBR admission.
         assert_eq!(
             m.step(ReceiverEvent::DeferDowngrade {
-                why: "missing EXSS",
-                output: "external_arc".into(),
+                why: "switched to optical",
+                output: "external_optical".into(),
             }),
             Vec::new()
         );
@@ -1086,23 +1128,16 @@ mod tests {
         assert_eq!(m.watch_token(), Some(15));
         assert_eq!(m.admission(), ReceiverAdmission { dts_core: true, hbr: false });
         assert_eq!(m.plan(), ReceiverAudioPlan::Standard);
-        assert_eq!(m.pending_downgrade(), Some(("missing EXSS", "external_arc")));
+        assert_eq!(m.pending_downgrade(), Some(("switched to optical", "external_optical")));
 
-        // Updating output to optical while Load is still running updates the pending target.
-        assert_eq!(
-            m.step(ReceiverEvent::UpdateOutput("external_optical".into())),
-            Vec::new()
-        );
-        assert_eq!(m.pending_downgrade(), Some(("missing EXSS", "external_optical")));
-
-        // Completing the deferred downgrade preserves watch token 15 and moves to DtsCore.
+        // Completing the deferred downgrade preserves watch token 15 and moves to DtsCore on optical.
         assert_eq!(
             m.step(ReceiverEvent::DowngradeHbr {
                 why: "later",
                 output: "external_optical".into(),
                 next_plan: ReceiverAudioPlan::DtsCore { output: "external_optical".into() },
             }),
-            vec![ReceiverEffect::Downgraded { why: "missing EXSS" }]
+            vec![ReceiverEffect::Downgraded { why: "switched to optical" }]
         );
         assert_eq!(m.watch_token(), Some(15));
         assert_eq!(m.plan(), ReceiverAudioPlan::DtsCore { output: "external_optical".into() });
@@ -1114,7 +1149,7 @@ mod tests {
         // `PendingDowngrade::plan()` returns `Standard`).
         assert_eq!(
             m.step(ReceiverEvent::DeferDowngrade {
-                why: "missing EXSS",
+                why: "switched to optical",
                 output: "external_optical".into(),
             }),
             Vec::new()

@@ -3347,7 +3347,7 @@ pub(crate) fn pack_receiver_dts_core_packet(
 
 /// Pack one demuxed DTS-HD packet into HBR carrier chunks, verifying the EXSS substream syncword
 /// (`0x64 0x58 0x20 0x25`) on the first packet so a core-only track mislabelled by PMS fails with
-/// `ReceiverPackRefused` and falls back to `DtsCore`.
+/// `ReceiverPackRefused` and withdraws HBR to the regular audio path (#1784).
 pub(crate) fn pack_receiver_hbr_dts_packet(
     packer: &mut receiver::DtsHd,
     exss_verified: &mut bool,

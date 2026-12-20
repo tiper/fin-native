@@ -293,7 +293,9 @@ impl DetailAutoplay {
 
 /// Opt-in receiver audio passthrough mode — one per profile, off by default.
 ///
-/// `Hbr` implies DTS 5.1 core for plain DTS tracks and as the fallback when eARC/HBR is unavailable.
+/// `Hbr` enables high-bitrate eARC (DTS-HD MA / DTS:X, TrueHD / Atmos) while leaving `dts_core`
+/// off over active HBR eARC so plain DTS 5.1 stays on `Standard`; optical output, ARC without
+/// HBR readiness at resolve time, and ARC -> optical switches still use DTS 5.1 core.
 /// Unknown/future values (such as `"both"`) soft-parse to `Off`.
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
