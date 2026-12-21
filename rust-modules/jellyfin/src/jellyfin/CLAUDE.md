@@ -74,7 +74,7 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   session-copy guess (`is_session_audio_track_with`) and Force Direct Play's audio line, so under an admitted
   attempt a track the receiver takes (48 kHz DTS on the core path, TrueHD over high-bitrate eARC) counts as
   neither converted nor copied. The demuxer never converts under a passthrough plan (`ff_audio.rs`
-  `converts_under`).
+  `converts_load`).
 - Picture subtitles: `on_cue_span` reports how long an image set stayed up, and a server whose conversion
   keeps the file's timestamps anchors on its first keyframe (`anchored_disp_base`, `conversion_keeps_file_time`).
 - Embedded subtitles (`transcode.rs`, `route/decision/finnative.rs`): a remux of a file whose embedded track

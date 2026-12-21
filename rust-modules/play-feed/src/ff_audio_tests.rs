@@ -369,19 +369,49 @@ fn a_gap_in_the_source_reanchors_the_clock() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Receiver passthrough keeps the track whole: the demuxer converts only on a Standard plan at 1x.
+/// An open of a 7.1 TrueHD track under `plan`, with nothing for the app's PCM path.
+fn truehd_open(plan: plx_playback_contract::feed::ReceiverAudioPlan) -> crate::open::PhysicalOpen {
+    crate::open::PhysicalOpen {
+        origin: plx_net::net::origin::Origin::new(plx_net::net::origin::Scheme::Http, "127.0.0.1", 8096),
+        path: "/Videos/1/stream.mkv".into(),
+        video_codec: "hevc".into(),
+        audio_codec: "truehd".into(),
+        pcm_is_lossy: false,
+        receiver: plan.clone(),
+        audio_channels: 8,
+        audio_converts_on_tv: false,
+        duration_hint_ns: 0,
+        feed_payload: crate::PayloadFacts {
+            pcm: None,
+            receiver: plan,
+            max_raster: (3840, 2160),
+            fps: 23.976,
+            dv: None,
+            immersive: false,
+            force_direct_play: false,
+        },
+        payload_options: crate::PayloadOptions { with_fps: true, suppress_dv_node: false },
+        original_dv: crate::open::OriginalDvFacts { present: false, profile: 0, bl_compat: 0, el_present: false },
+        session: None,
+        hls_abr: None,
+        auto_original: None,
+    }
+}
+
+/// Receiver passthrough keeps the track whole: with Convert audio on the TV, the Load converts
+/// TrueHD on a Standard plan at 1x, and never under a high-bitrate eARC plan or off 1x.
 #[test]
 fn receiver_passthrough_is_never_converted() {
     use plx_playback_contract::feed::ReceiverAudioPlan;
+    let _serial = plx_base::testlock::serial();
+    plx_os::devcaps::set_tv_audio_converter(true);
+    plx_os::devcaps::set_tv_audio_conversion(true);
     let normal = crate::shared::RATE_NORMAL;
-    assert!(super::converts_under(normal, &ReceiverAudioPlan::Standard));
-    assert!(!super::converts_under(normal * 2, &ReceiverAudioPlan::Standard), "off 1x the speed decoder feeds PCM");
-    let output = || "external_arc".to_string();
-    for plan in [
-        ReceiverAudioPlan::DtsCore { output: output() },
-        ReceiverAudioPlan::HbrDts { output: output() },
-        ReceiverAudioPlan::HbrTrueHd { output: output() },
-    ] {
-        assert!(!super::converts_under(normal, &plan), "{plan:?}");
-    }
+    let converts = |rate, plan| super::converts_load(rate, &truehd_open(plan));
+    assert!(converts(normal, ReceiverAudioPlan::Standard));
+    assert!(!converts(normal * 2, ReceiverAudioPlan::Standard), "off 1x the speed decoder feeds PCM");
+    assert!(!converts(normal, ReceiverAudioPlan::HbrTrueHd { output: "external_arc".into() }));
+    plx_os::devcaps::set_tv_audio_conversion(false);
+    plx_os::devcaps::set_tv_audio_converter(false);
+    super::set_convert_audio(false);
 }
