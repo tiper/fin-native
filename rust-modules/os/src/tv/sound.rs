@@ -64,9 +64,10 @@ pub fn reply_refused(raw: &str) -> bool {
         == Some(false)
 }
 
+/// Output names are snake_case except one: audiod names optical with LG Sound Sync `lgSoundSync`.
 fn valid_output_name(name: &str) -> Option<String> {
-    let spelled_like_one = (1..=32).contains(&name.len())
-        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    let spelled_like_one =
+        (1..=32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     spelled_like_one.then(|| name.to_string())
 }
 
@@ -78,9 +79,12 @@ pub fn arc_output(name: &str) -> bool {
 }
 
 /// Whether `name` is a dedicated external digital receiver output (ARC/eARC or optical).
+/// Optical reads `lgSoundSync` instead of `external_optical` while the sound settings' `lgSoundSync`
+/// key is on (audiod's `soundOutputConfig.json` maps it to the `external_optical` setting alone; a
+/// Bluetooth soundbar is `bt_soundbar`).
 /// Never matches TV speaker or simultaneous speaker+optical/ARC outputs (`tv_speaker_optical_arc`). PURE.
 pub fn receiver_output(name: &str) -> bool {
-    arc_output(name) || name == "external_optical"
+    arc_output(name) || matches!(name, "external_optical" | "lgSoundSync")
 }
 
 /// Which receiver passthrough tier this television platform offers.
@@ -669,10 +673,12 @@ mod tests {
     fn active_output_reply_parses_top_level_sound_output() {
         let arc = r#"{"returnValue":true,"soundOutput":"external_arc"}"#;
         let arc_last = r#"{"returnValue":true,"soundOutput":"external_arc_bno","lastSoundOutput":"tv_speaker"}"#;
+        let sound_sync = r#"{"returnValue":true,"soundOutput":"lgSoundSync","lastSoundOutput":"tv_speaker"}"#;
         let refused = r#"{"returnValue":false,"errorText":"denied"}"#;
         let settings_shape = r#"{"settings":{"soundOutput":"external_arc"},"returnValue":true}"#;
         assert_eq!(parse_active_output(arc).as_deref(), Some("external_arc"));
         assert_eq!(parse_active_output(arc_last).as_deref(), Some("external_arc_bno"));
+        assert_eq!(parse_active_output(sound_sync).as_deref(), Some("lgSoundSync"));
         assert_eq!(parse_active_output(refused), None);
         assert_eq!(parse_active_output(settings_shape), None);
         assert!(reply_refused(refused));
@@ -688,6 +694,8 @@ mod tests {
         }
         assert!(!arc_output("external_optical"));
         assert!(receiver_output("external_optical"));
+        assert!(!arc_output("lgSoundSync"));
+        assert!(receiver_output("lgSoundSync"));
         for non_receiver in [
             "tv_speaker",
             "tv_speaker_optical_arc",
@@ -822,7 +830,8 @@ mod tests {
         let wrap = |name: &str| format!(r#"{{"settings":{{"soundOutput":"{name}"}},"returnValue":true}}"#);
         assert_eq!(parse_output(&wrap("external_arc")).as_deref(), Some("external_arc"));
         assert_eq!(parse_output(&wrap("tv speaker")), None, "a space");
-        assert_eq!(parse_output(&wrap("TV_Speaker")), None, "upper case is not how the firmware spells one");
+        assert_eq!(parse_output(&wrap("lgSoundSync")).as_deref(), Some("lgSoundSync"), "the firmware's one camelCase name");
+        assert_eq!(parse_output(&wrap("tv-speaker")), None, "a hyphen");
         assert_eq!(parse_output(&wrap(&"a".repeat(33))), None, "longer than any output name");
         assert_eq!(parse_output(&wrap(&"a".repeat(32))).as_deref(), Some(&*"a".repeat(32)));
     }
