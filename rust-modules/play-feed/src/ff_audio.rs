@@ -10,9 +10,7 @@
 //! except a track receiver passthrough takes as it is (`Caps::receiver_takes`: 48 kHz DTS on the core
 //! path, or DTS-HD and TrueHD over high-bitrate eARC, while the attempt is admitted), which reaches
 //! the receiver untouched until it is withdrawn: the demuxer never converts under a passthrough
-//! plan ([`converts_load`]). DTS is decoded
-//! core-only. The Load declares AC3,
-//! and the demuxer hands each packet of the selected track to an [`AudioConverter`]: the bundled
+//! plan ([`converts_load`]). DTS is decoded core-only. The Load declares AC3, and the demuxer hands each packet of the selected track to an [`AudioConverter`]: the bundled
 //! libavcodec decodes it, libswresample converts it to planar float at an AC3 rate and folds it to
 //! the AC3 layout, and the bundled `ac3` encoder produces the frames the audio lane carries.
 //!
@@ -70,7 +68,8 @@ pub(super) fn app_decodes_with(converting: bool, name: &str) -> bool {
 /// as PCM, `devcaps::audio_track_fits`), is declared AC3 and converted here, from this one answer
 /// (`devcaps::track_converted`), which it also hands to the demuxer ([`set_convert_audio`]). Never at
 /// a speed: there the speed decoder feeds every codec as PCM; never under receiver passthrough,
-/// where the receiver decodes the track as it is. `native_executor::prepare_native_open` asks it; a converted track is AC3 whatever its facts, and opens no PCM decoder.
+/// where the receiver decodes the track as it is. `native_executor::prepare_native_open` asks it;
+/// a converted track is AC3 whatever its facts, and opens no PCM decoder.
 pub(crate) fn converts_load(session_rate: i32, open: &crate::open::PhysicalOpen) -> bool {
     let pcm_shape = match crate::app_pcm_for_rate(session_rate, open.feed_payload.pcm.clone()) {
         Some(Ok(f)) => Some((i64::from(f.channels), i64::from(f.sample_rate))),

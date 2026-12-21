@@ -403,7 +403,17 @@ fn truehd_open(plan: plx_playback_contract::feed::ReceiverAudioPlan) -> crate::o
 #[test]
 fn receiver_passthrough_is_never_converted() {
     use plx_playback_contract::feed::ReceiverAudioPlan;
+    /// Puts the conversion globals back however the test ends.
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            plx_os::devcaps::set_tv_audio_conversion(false);
+            plx_os::devcaps::set_tv_audio_converter(false);
+            super::set_convert_audio(false);
+        }
+    }
     let _serial = plx_base::testlock::serial();
+    let _reset = Reset;
     plx_os::devcaps::set_tv_audio_converter(true);
     plx_os::devcaps::set_tv_audio_conversion(true);
     let normal = crate::shared::RATE_NORMAL;
@@ -411,7 +421,4 @@ fn receiver_passthrough_is_never_converted() {
     assert!(converts(normal, ReceiverAudioPlan::Standard));
     assert!(!converts(normal * 2, ReceiverAudioPlan::Standard), "off 1x the speed decoder feeds PCM");
     assert!(!converts(normal, ReceiverAudioPlan::HbrTrueHd { output: "external_arc".into() }));
-    plx_os::devcaps::set_tv_audio_conversion(false);
-    plx_os::devcaps::set_tv_audio_converter(false);
-    super::set_convert_audio(false);
 }
