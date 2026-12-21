@@ -11,7 +11,7 @@
 /// This track direct-plays, or is copied by a session, because the app converts it
 /// (`devcaps::converted_with` under the seated profile's choice).
 pub(super) fn converted(caps: &plx_os::devcaps::Caps, codec: &str, channels: i64, sample_rate: i64) -> bool {
-    plx_os::devcaps::converted_with(caps, plx_os::devcaps::tv_audio_conversion(), codec, channels, sample_rate)
+    plx_os::devcaps::converted_with(caps, plx_os::devcaps::tv_audio_conversion(), codec, channels, sample_rate, false)
 }
 
 /// `profile` with its direct-play `audioCodec` list followed by the codecs the app converts, while
@@ -70,10 +70,10 @@ mod tests {
         assert!(!super::converted(&caps, "truehd", 8, 48_000), "no converter in a host test");
         assert!(!super::super::is_session_audio_track_with(&caps, "truehd", 8, 48_000));
         assert!(!super::super::is_dp_audio_track_with(&caps, "truehd", 8, 48_000));
-        assert!(!plx_os::devcaps::converted_with(&caps, false, "truehd", 8, 48_000));
-        assert!(plx_os::devcaps::converted_with(&caps, true, "truehd", 8, 48_000));
-        assert!(!plx_os::devcaps::converted_with(&caps, true, "dts", 8, 48_000), "the set feeds a DTS row's core");
-        assert!(!plx_os::devcaps::converted_with(&caps, true, "ac3", 6, 48_000), "the set's own codec");
+        assert!(!plx_os::devcaps::converted_with(&caps, false, "truehd", 8, 48_000, false));
+        assert!(plx_os::devcaps::converted_with(&caps, true, "truehd", 8, 48_000, false));
+        assert!(!plx_os::devcaps::converted_with(&caps, true, "dts", 8, 48_000, false), "the set feeds a DTS row's core");
+        assert!(!plx_os::devcaps::converted_with(&caps, true, "ac3", 6, 48_000, false), "the set's own codec");
     }
 
     /// The direct-play profile offers the codecs the app converts after the TV's own, with no channel

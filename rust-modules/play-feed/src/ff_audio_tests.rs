@@ -24,13 +24,13 @@ fn a_converted_ac3_declaration_matches_what_the_converter_takes() {
     // DTS (4) and the codecs outside the Load's code space (0: TrueHD, FLAC, Opus, ...) are the
     // converter's; an AC3 track (1) is already what the Load declared.
     for actual in [0, 1, 4] {
-        assert!(!super::super::audio_declaration_mismatch(converted, actual), "source code {actual}");
+        assert!(!super::super::audio_declaration_mismatch(converted, actual, false), "source code {actual}");
     }
     // Stale metadata (TrueHD or DTS) over a file that really carries E-AC3 or AAC: the converter
     // passes those through untouched, so feeding them under an AC3 declaration stalls the audio.
     // They stay mismatches, and the one-shot retry reloads with the codec the file carries.
     for actual in [2, 3] {
-        assert!(super::super::audio_declaration_mismatch(converted, actual), "source code {actual}");
+        assert!(super::super::audio_declaration_mismatch(converted, actual, false), "source code {actual}");
     }
 }
 

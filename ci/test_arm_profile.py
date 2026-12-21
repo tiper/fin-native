@@ -248,9 +248,12 @@ class PlaybackBackendSelection(ScratchTree):
                 self.assertIn("src/video_plane.c", cfg["native"].split())
                 has_feed = backend in ("both", "feed")
                 self.assertEqual("src/starfish.c" in cfg["native"].split(), has_feed)
+                self.assertEqual("src/kadp_feed.c" in cfg["native"].split(), has_feed)
                 self.assertEqual("-lplayerAPIs" in cfg["libraries"].split(), has_feed)
                 self.assertEqual("-lpf-1.0" in cfg["libraries"].split(), has_feed)
                 self.assertEqual(bool(cfg["interposer"]), has_feed)
+                self.assertEqual("KADP_AUDIO_FeedRenderer" in cfg["interposer"], has_feed)
+                self.assertNotIn("ioctl", cfg["interposer"])
         self.assertEqual(len(targets), 4, "backend configurations must not share a staticlib cache")
 
     def test_querying_a_different_backend_preserves_the_cached_build(self):

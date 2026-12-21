@@ -79,6 +79,7 @@ fn none_round_trips_publication_projection_pending() {
         immersive: false,
         sample_rate: 0,
         bit_depth: 0,
+        dts_extension: false,
     });
     install_route_projection(&mut installed, &projection);
     assert!(
@@ -178,6 +179,7 @@ fn retarget_audio_marks_conversion_without_destroying_the_direct_facts() {
         immersive,
         sample_rate: 0,
         bit_depth: 0,
+        dts_extension: false,
     };
     let mut c = test_original_candidate(Some(3));
     c.fps = 23.976;

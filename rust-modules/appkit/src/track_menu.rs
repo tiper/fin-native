@@ -2548,7 +2548,13 @@ pub(crate) fn format_offset(ms: i64) -> String {
 /// cannot decode instead of mixing it down) plays in stereo; the server mark outranks it. Always ONE line: the
 /// longest label is graded against the panel by `converted_audio_sub_lines_fit_the_panel_in_every_language`.
 fn audio_mark(ps: &plx_media::route::PlaybackSession, s: &metadata::Stream) -> AudioMark {
-    let converted = plx_media::route::audio_converted_by_server(ps, &s.codec, s.channels, s.sampling_rate);
+    let converted = plx_media::route::audio_converted_by_server_ext(
+        ps,
+        &s.codec,
+        s.channels,
+        s.sampling_rate,
+        s.has_dts_extension(),
+    );
     let in_app = plx_os::devcaps::app_decode_mixes_down(s.channels)
         && plx_media::route::audio_decoded_in_app(ps, &s.codec, s.channels, s.sampling_rate);
     AudioMark::of(converted, in_app)
@@ -3184,6 +3190,7 @@ mod tests {
                         immersive: true,
                         sample_rate: 0,
                         bit_depth: 0,
+                        dts_extension: false,
                     },
                     memo: Some(plx_plex::plex::session::prefs::AudioMemo {
                         codec: "eac3".into(),

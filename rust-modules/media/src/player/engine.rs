@@ -1289,6 +1289,7 @@ mod prime_livelock_tests {
             preview_abandon: false,
             era_watch: plx_play_feed::era_callbacks::Watch::new(),
             dv_start: plx_play_feed::dv_start::Guard::inert(),
+            hbr_carrier: false,
         }
     }
 
@@ -4552,6 +4553,7 @@ mod pcm_info_tests {
         let track = |rate: i64, bits: i64| crate::route::CarriedAudio {
             sid: 7, ordinal: 4, codec: "flac".into(), channels: 2,
             can_normalize_loudness: false, immersive: false, sample_rate: rate, bit_depth: bits,
+            dts_extension: false,
         };
         for (rate, bits, khz, never) in [(96_000, 24, "48", ["96", "192", "88.2"]), (192_000, 24, "48", ["96", "192", "88.2"]), (88_200, 16, "44.1", ["96", "192", "88.2"])] {
             let f = crate::route::pcm_format_of(Some(&track(rate, bits)), "flac").unwrap();
@@ -4653,6 +4655,7 @@ mod pcm_info_tests {
             crate::route::CarriedAudio {
                 sid: 7, ordinal: 1, codec: "dts".into(), channels: 2,
                 can_normalize_loudness: false, immersive: false, sample_rate: 48_000, bit_depth: 0,
+                dts_extension: false,
             },
         );
         assert_eq!(crate::route::stream_pcm(&ps).and_then(Result::ok), None, "Auto: the native decoder's");
@@ -5022,6 +5025,7 @@ mod sink_envelope_tests {
             crate::route::CarriedAudio {
                 sid: 7, ordinal: 1, codec: "flac".into(), channels: 2,
                 can_normalize_loudness: false, immersive: false, sample_rate: 44_100, bit_depth: 16,
+                dts_extension: false,
             },
         );
         ps
@@ -6106,6 +6110,7 @@ mod pcm_stack_wiring_tests {
             crate::route::CarriedAudio {
                 sid: 7, ordinal: 1, codec: "flac".into(), channels: 2,
                 can_normalize_loudness: false, immersive: false, sample_rate: 48_000, bit_depth: 16,
+                dts_extension: false,
             },
         );
 
@@ -6151,6 +6156,7 @@ mod pcm_stack_wiring_tests {
             crate::route::CarriedAudio {
                 sid: 7, ordinal: 1, codec: "flac".into(), channels: 2,
                 can_normalize_loudness: false, immersive: false, sample_rate: 48_000, bit_depth: 16,
+                dts_extension: false,
             },
         );
     }

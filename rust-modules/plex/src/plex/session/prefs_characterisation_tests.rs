@@ -785,7 +785,14 @@ fn receiver_audio_is_omitted_at_default_and_soft_parses_unknown_values() {
     let parsed_core: Session = legacy_from(json!({ "receiver_audio": "dts_core" }));
     assert_eq!(parsed_core.prefs.receiver_audio, ReceiverAudio::DtsCore);
 
-    for bad in [json!("hbr"), json!("both"), json!("future"), json!(null), json!(42), json!(false)] {
+    let mut hbr_session = Session::default();
+    hbr_session.prefs.receiver_audio = ReceiverAudio::Hbr;
+    assert_eq!(legacy_key(&hbr_session, "receiver_audio"), Some(json!("hbr")));
+    assert_eq!(canonical_key(&hbr_session, "receiver_audio"), Some(json!("hbr")));
+    let parsed_hbr: Session = legacy_from(json!({ "receiver_audio": "hbr" }));
+    assert_eq!(parsed_hbr.prefs.receiver_audio, ReceiverAudio::Hbr);
+
+    for bad in [json!("both"), json!("future"), json!(null), json!(42), json!(false)] {
         let parsed: Session = legacy_from(json!({ "receiver_audio": bad }));
         assert_eq!(parsed.prefs.receiver_audio, ReceiverAudio::Off);
         assert!(legacy_key(&parsed, "receiver_audio").is_none());
