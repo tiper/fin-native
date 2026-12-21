@@ -368,8 +368,8 @@ stated; election does not alter your rights under the other arms.
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT | 2019 Daniel "Lokathor" Gee |
 | typed-path | 0.13.0 | MIT OR Apache-2.0 | The typed-path authors |
 | zip | 9.2.2 | MIT | 2014 Mathijs van de Nes |
-| zune-core | 0.5.1 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
-| zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
+| zune-core | 0.5.5 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
+| zune-jpeg | 0.5.17 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
 
 <!-- END GENERATED notices:elected-mit -->
 

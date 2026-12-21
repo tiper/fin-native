@@ -371,7 +371,7 @@
       ".cargo/config": null,
       ".cargo/config.toml": "82f061c716740e16cfee63a74d87159e0e0dc253e1092b87c54190c603515b14"
     },
-    "lock_sha256": "5eb06faa54135e031b1743da727f0e36ce2dd26d4538120dce2a1652da444f74",
+    "lock_sha256": "c6c6c730d307624874504b29e877de4938cb50c4a68d29e4b314bc4e6eda6ea3",
     "manifests": {
       "Cargo.toml": "53aa5c30b019bbd5090b569cae5961230a191db7b99ca5c294824c6f203cc2d5",
       "appkit/Cargo.toml": "5cc1214cba7746fe0f2d4cfa5047b599e0d5124abe7bdaebe210381021b88c4a",
@@ -427,7 +427,7 @@
         ],
         "edition": "2021",
         "lib": "data/src/lib.rs",
-        "lib_sha256": "f50e94e241c5869250a73583f009041abaf4879a7544bd5a3d95936a9f42a29a"
+        "lib_sha256": "969171d5b720810156f14d050ffffa04ca38a1c01524743f4721e198c566aba9"
       },
       "media/Cargo.toml": {
         "dependency": [
@@ -590,7 +590,7 @@
         ],
         "edition": "2021",
         "lib": "screens/src/lib.rs",
-        "lib_sha256": "96cff12708eadffe6fa5ae94ffe56500415cc39987d542f985f44c7599758032"
+        "lib_sha256": "dc15ef31abbd9dcdef6fe533a00404959526bb4c6c8effc52d3925f0590e15b5"
       },
       "session/Cargo.toml": {
         "dependency": [
@@ -653,7 +653,7 @@
         ],
         "edition": "2021",
         "lib": "ui/src/lib.rs",
-        "lib_sha256": "504697b3d45cc86f83ae4726b052c75145c972a2efd81095ca63d4d7bbb38149"
+        "lib_sha256": "88b952ea42ae7bb381ce7995067922d892fab81a7b2d5c66224d993e23c33bf5"
       }
     },
     "text_hashing": "sha256-utf8-bytes-crlf-to-lf-local-root-version-v1"
