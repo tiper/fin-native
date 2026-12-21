@@ -66,10 +66,11 @@ pub struct Device<'a> {
     /// names, or empty while that is off. Offered for direct play only: the server never has to
     /// encode to them.
     pub converted_audio: &'a str,
-    /// Receiver passthrough is admitted for this attempt (`Caps::receiver`): the receiver takes
-    /// 48 kHz DTS as it is (`Caps::receiver_takes`), so DTS is offered for direct play even where
-    /// the TV refuses it.
-    pub receiver_dts: bool,
+    /// Receiver passthrough admitted for this attempt (`Caps::receiver`): the receiver takes DTS
+    /// (48 kHz core, or DTS-HD up to 192 kHz over high-bitrate eARC) and, over high-bitrate eARC,
+    /// TrueHD as they are (`Caps::receiver_takes`), so they are offered for direct play even where
+    /// the TV refuses them.
+    pub receiver: plx_os::devcaps::ReceiverAdmission,
     /// The audio codec the server should encode to.
     pub audio_target: &'a str,
 }
@@ -106,12 +107,10 @@ pub fn device_profile(d: &Device<'_>) -> Value {
         .collect();
     // What the TV decodes, then what the app converts for it, each codec once.
     let mut direct_audio = d.audio.to_string();
-    for codec in d.converted_audio.split(',').filter(|c| !c.is_empty() && !lists(d.audio, c)) {
+    let converted = d.converted_audio.split(',').filter(|c| !c.is_empty() && !lists(d.audio, c));
+    for codec in converted.chain(receiver_rows(d).into_iter().map(|(codec, _)| codec)) {
         direct_audio.push(',');
         direct_audio.push_str(codec);
-    }
-    if receiver_only_dts(d) {
-        direct_audio.push_str(",dts");
     }
     let mut subtitles: Vec<Value> = Vec::new();
     for f in TEXT_SUBTITLES {
@@ -138,10 +137,34 @@ pub fn device_profile(d: &Device<'_>) -> Value {
     })
 }
 
-/// DTS reaches the profile only through the receiver: neither the TV nor the app takes it, so its
-/// row holds it to what the receiver admits (48 kHz, up to `DTS_HD_CHANNELS`).
-fn receiver_only_dts(d: &Device<'_>) -> bool {
-    d.receiver_dts && !lists(d.audio, "dts") && !lists(d.converted_audio, "dts")
+/// The DTS a high-bitrate eARC receiver takes (`Caps::receiver_takes`): DTS-HD or DTS:X, in
+/// Jellyfin's profile names. Plain DTS goes to the receiver only on the core path.
+const HBR_DTS_PROFILES: &str = "DTS-HD MA|DTS-HD HRA|DTS:X|DTS-HD MA + DTS:X|DTS-HD MA + DTS:X IMAX";
+/// The rates a high-bitrate eARC receiver takes that DTS at.
+const HBR_DTS_RATES: &str = "48000|96000|192000";
+
+/// What only the receiver takes under this attempt's admission (`Caps::receiver_takes`), each
+/// codec with the conditions that hold it to that: neither the TV nor the app takes it.
+fn receiver_rows(d: &Device<'_>) -> Vec<(&'static str, Vec<Value>)> {
+    let channels = cond("LessThanEqual", "AudioChannels", plx_os::devcaps::DTS_HD_CHANNELS);
+    let mut rows = Vec::new();
+    if d.receiver.hbr {
+        rows.push(("dts", vec![
+            channels.clone(),
+            cond("EqualsAny", "AudioSampleRate", HBR_DTS_RATES),
+            cond("EqualsAny", "AudioProfile", HBR_DTS_PROFILES),
+        ]));
+        rows.push(("truehd", vec![channels]));
+    } else if d.receiver.dts_core {
+        rows.push(("dts", vec![channels, cond("Equals", "AudioSampleRate", plx_os::devcaps::AUDIO_RATE_CEILING)]));
+    }
+    rows.retain(|(codec, _)| !lists(d.audio, codec) && !lists(d.converted_audio, codec));
+    rows
+}
+
+/// One `ProfileCondition`.
+fn cond(condition: &str, property: &str, value: impl std::fmt::Display) -> Value {
+    json!({"Condition": condition, "Property": property, "Value": value.to_string(), "IsRequired": false})
 }
 
 /// Is `codec` in the comma-separated `list`?
@@ -152,11 +175,8 @@ fn lists(list: &str, codec: &str) -> bool {
 /// The frame bound for every codec, then a codec-scoped profile for each listed codec whose row is
 /// strictly tighter (never roomier than the shared bound), VP9's bit depth where it is below
 /// 10, the depth the shared profile otherwise leaves open, and the channel ceiling of each audio
-/// codec the TV takes itself, and the receiver's DTS row when only the receiver takes DTS.
+/// codec the TV takes itself, and the receiver's DTS and TrueHD rows where only the receiver takes them.
 fn codec_profiles(d: &Device<'_>) -> Vec<Value> {
-    let cond = |condition: &str, property: &str, value: u32| {
-        json!({"Condition": condition, "Property": property, "Value": value.to_string(), "IsRequired": false})
-    };
     let le = |property: &str, value: u32| cond("LessThanEqual", property, value);
     let mut out = vec![json!({"Type": "Video", "Conditions": [le("Width", d.max_w), le("Height", d.max_h)]})];
     for &(codec, w, h) in &d.rows {
@@ -184,13 +204,9 @@ fn codec_profiles(d: &Device<'_>) -> Vec<Value> {
             out.push(json!({"Type": "VideoAudio", "Codec": codec, "Conditions": [le("AudioChannels", channels)]}));
         }
     }
-    // The limits of `Caps::receiver_takes`.
-    if receiver_only_dts(d) {
-        out.push(json!({"Type": "VideoAudio", "Codec": "dts", "Conditions": [
-            le("AudioChannels", plx_os::devcaps::DTS_HD_CHANNELS),
-            cond("Equals", "AudioSampleRate", plx_os::devcaps::AUDIO_RATE_CEILING),
-        ]}));
-    }
+    out.extend(receiver_rows(d).into_iter().map(|(codec, conditions)| {
+        json!({"Type": "VideoAudio", "Codec": codec, "Conditions": conditions})
+    }));
     out
 }
 
@@ -295,6 +311,7 @@ pub fn verdict(r: &Response, media_source_id: Option<&str>, encoders: Encoders) 
 mod tests {
     use super::*;
     use crate::jellyfin::paths::with_param;
+    use plx_os::devcaps::ReceiverAdmission;
 
     #[test]
     fn a_verdict_is_for_the_audio_track_its_stream_names() {
@@ -319,30 +336,62 @@ mod tests {
             audio: "aac,ac3,eac3",
             audio_channels: vec![],
             converted_audio: "",
-            receiver_dts: false,
+            receiver: ReceiverAdmission::NONE,
             audio_target: "aac",
         }
+    }
+
+    const DTS_CORE: ReceiverAdmission = ReceiverAdmission { dts_core: true, hbr: false };
+    const HBR: ReceiverAdmission = ReceiverAdmission { dts_core: false, hbr: true };
+
+    /// The `CodecProfiles` row for `codec`'s audio, if any.
+    fn audio_row(p: &Value, codec: &str) -> Option<Value> {
+        p["CodecProfiles"].as_array().unwrap().iter().find(|r| r["Type"] == "VideoAudio" && r["Codec"] == codec).cloned()
     }
 
     /// Receiver passthrough offers DTS for direct play at 48 kHz only, and adds nothing where the
     /// TV or the app already takes DTS at any rate.
     #[test]
     fn receiver_offers_48k_dts_only_where_nothing_else_takes_it() {
-        let p = device_profile(&Device { receiver_dts: true, ..device() });
+        let p = device_profile(&Device { receiver: DTS_CORE, ..device() });
         assert_eq!(p["DirectPlayProfiles"][0]["AudioCodec"], "aac,ac3,eac3,dts");
         assert!(p["TranscodingProfiles"][0]["AudioCodec"].as_str().unwrap().split(',').all(|c| c != "dts"));
-        let row = p["CodecProfiles"].as_array().unwrap().iter().find(|r| r["Codec"] == "dts").expect("a dts row");
+        let row = audio_row(&p, "dts").expect("a dts row");
         assert_eq!(row["Conditions"][0]["Value"], "8");
         assert_eq!(row["Conditions"][1]["Property"], "AudioSampleRate");
+        assert_eq!(row["Conditions"][1]["Condition"], "Equals");
         assert_eq!(row["Conditions"][1]["Value"], "48000");
-        for d in [Device { receiver_dts: true, audio: "aac,ac3,eac3,dts", ..device() },
-                  Device { receiver_dts: true, converted_audio: converted_audio(), ..device() }] {
+        assert!(audio_row(&p, "truehd").is_none(), "the DTS core path takes no TrueHD");
+        for d in [Device { receiver: DTS_CORE, audio: "aac,ac3,eac3,dts", ..device() },
+                  Device { receiver: DTS_CORE, converted_audio: converted_audio(), ..device() }] {
             let p = device_profile(&d);
             let listed = p["DirectPlayProfiles"][0]["AudioCodec"].as_str().unwrap().to_string();
             assert_eq!(listed.split(',').filter(|c| *c == "dts").count(), 1, "{listed}");
             assert!(!p["CodecProfiles"].as_array().unwrap().iter()
                 .any(|r| r["Codec"] == "dts" && r["Conditions"].to_string().contains("AudioSampleRate")));
         }
+    }
+
+    /// High-bitrate eARC offers DTS-HD at 48, 96 or 192 kHz and TrueHD up to 8 channels for direct play,
+    /// never as something the server encodes to.
+    #[test]
+    fn high_bitrate_earc_offers_dts_hd_and_truehd() {
+        let p = device_profile(&Device { receiver: HBR, ..device() });
+        assert_eq!(p["DirectPlayProfiles"][0]["AudioCodec"], "aac,ac3,eac3,dts,truehd");
+        assert!(p["TranscodingProfiles"][0]["AudioCodec"].as_str().unwrap().split(',').all(|c| c != "dts" && c != "truehd"));
+        let dts = audio_row(&p, "dts").expect("a dts row");
+        assert_eq!(dts["Conditions"][1]["Condition"], "EqualsAny");
+        assert_eq!(dts["Conditions"][1]["Value"], "48000|96000|192000");
+        assert_eq!(dts["Conditions"][2]["Property"], "AudioProfile", "plain DTS goes to the receiver only on the core path");
+        let truehd = audio_row(&p, "truehd").expect("a truehd row");
+        assert_eq!(truehd["Conditions"].as_array().unwrap().len(), 1);
+        assert_eq!(truehd["Conditions"][0]["Property"], "AudioChannels");
+        assert_eq!(truehd["Conditions"][0]["Value"], "8");
+        // The app converting TrueHD already offers it at any width.
+        let p = device_profile(&Device { receiver: HBR, converted_audio: converted_audio(), ..device() });
+        let listed = p["DirectPlayProfiles"][0]["AudioCodec"].as_str().unwrap().to_string();
+        assert_eq!(listed.split(',').filter(|c| *c == "truehd").count(), 1, "{listed}");
+        assert!(audio_row(&p, "truehd").is_none());
     }
 
     /// "Convert audio: on the TV" offers the converted codecs for direct play, and the transcoding

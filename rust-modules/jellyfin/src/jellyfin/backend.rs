@@ -531,7 +531,7 @@ fn this_device(caps: &plx_os::devcaps::Caps) -> playback_info::Device<'_> {
             .map(|(codec, &limit)| (codec.as_str(), plx_os::devcaps::profile_audio_channels(codec, limit)))
             .collect(),
         converted_audio: if plx_os::devcaps::tv_audio_conversion() { playback_info::converted_audio() } else { "" },
-        receiver_dts: caps.receiver.dts_core,
+        receiver: caps.receiver,
         audio_target: audio_encode_target(caps),
     }
 }
