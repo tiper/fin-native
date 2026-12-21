@@ -25,6 +25,7 @@
   "settings.resolution.detail": "越低越流畅，重启后生效。",
   "settings.resolution.auto": "自动",
   "settings.about.title": "关于 Plyn",
+  "settings.about.heading": "Płyń",
   "settings.about.detail": "版本、版权和项目信息。",
   "settings.root.copy": "管理此电视和你的 Plex 个人资料。音频和字幕语言偏好会与你的 Plex 账户同步；播放设置属于每个个人资料，应用语言则适用于此电视。",
   "settings.libraries.count": {
@@ -147,7 +148,7 @@
   "settings.legal.contact.body": "隐私问题可发送至 support@plyn.tv。\n\n安全漏洞可通过 plyn-tv/plyn 的 GitHub Security Advisories 私下报告。请勿在报告中包含 Plex 令牌、服务器地址或个人媒体信息。",
   "settings.legal.opensource.body": "Plyn 是基于 GPL-3.0-or-later 许可的开源软件。版权所有 (c) 2026 Gleb Linnik 及贡献者。你可以依据这些条款修改和再分发。在法律允许的范围内，不提供任何担保。\n\n第三方组件保留各自的许可。本软件包包含 THIRD-PARTY-NOTICES.md，以及 Rust 运行时和 crate、FFmpeg、Sentry Native、libunwind、NanoSVG、字体和图标的许可文本。平台库有单独的条款。",
   "settings.legal.source.body": "构建 {build} 的源代码：\n\nhttps://github.com/plyn-tv/plyn/tree/{build}\n\n本地迁移候选版本可能包含未发布的更改。其对应的源代码快照随候选证据一同提供。已发布的二进制文件必须附有其版本专属的完整源代码包和构建说明；移动的分支不是对应源代码记录。请参阅软件包中的 LICENSING.md。",
-  "settings.about.body": "版本 {version}\n构建 {build}\n\n开发者：Gleb Linnik\n© 2026 Gleb Linnik\n\n以 GPL-3.0-or-later 开源\ngithub.com/plyn-tv/plyn\n\nPlyn 是一款独立、非官方应用。它并非由 Plex, Inc. 或 LG Electronics Inc. 出品、背书或与之关联。",
+  "settings.about.body": "版本 {version}\n构建 {build}\n\n开发者：Gleb Linnik\n© 2026 Gleb Linnik\n\n以 GPL-3.0-or-later 开源\ngithub.com/plyn-tv/plyn\n\nPłyń 是一款独立、非官方应用。它并非由 Plex, Inc. 或 LG Electronics Inc. 出品、背书或与之关联。",
   "settings.consent.preview.crash_intro": "崩溃 / 错误——实际发送至德国 Sentry 的内容，且仅在错误报告开启时发送。随机和特定于构建的值以占位符表示；下方固定类别为隐私声明中封闭域的代表值。不会发送其他内容。崩溃报告标识符是随机的，仅在启用崩溃报告时创建，此处以占位符显示。\n\n",
   "settings.consent.preview.usage_intro": "分析 / 使用情况——实际发送至德国 PostHog 的内容，且仅在使用情况报告开启时发送，带有一个随机分析 ID。随机和特定于构建的值以占位符表示；下方固定类别为隐私声明中封闭域的代表值。不会发送其他内容。使用情况标识符是随机的，仅在启用产品分析时创建。\n\n",
   "settings.consent.preview.native": "原生崩溃报告（仅在错误报告开启时）：\n",
