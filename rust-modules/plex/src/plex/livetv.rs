@@ -384,12 +384,26 @@ pub fn live_decision_path(session: &LiveSession, playback: &str) -> String {
         .build()
 }
 
+/// Whether a live decision confirmed an audio lane, confirmed a video-only broadcast, or left
+/// audio presence unstated. An empty `Media.audioCodec` alone is ambiguous: only a `Part.Stream`
+/// table carrying a video stream and zero audio streams proves a video-only channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveAudio {
+    /// Audio codec was named on `Media.audioCodec` or a `streamType == 2` `Part.Stream`.
+    Named,
+    /// `Part.Stream` described a video stream with zero audio streams (and `audioChannels == 0`).
+    Absent,
+    /// The decision did not supply enough stream metadata to prove audio is absent.
+    Unknown,
+}
+
 /// What this client plays for a live session: the playlist and the codecs the Load declares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LivePlay {
     pub part: String,
     pub vcodec: String,
     pub acodec: String,
+    pub audio: LiveAudio,
     /// Decision output facts; 0 means the server did not supply a usable value.
     pub width: i64,
     pub height: i64,
@@ -415,6 +429,7 @@ pub fn session_playlist(session: &LiveSession, playback: &str) -> Option<LivePla
         part: format!("{}/{playback}/index.m3u8{LIVE_EDGE}", session.key),
         vcodec: String::new(),
         acodec: String::new(),
+        audio: LiveAudio::Unknown,
         width: 0,
         height: 0,
         channels: 0,
@@ -438,19 +453,39 @@ pub fn live_part_of(session: &LiveSession, decision: &super::MediaContainer) -> 
         media
             .part
             .iter()
-            .map(|p| p.key.as_str())
-            .find(|k| {
+            .find(|p| {
+                let k = p.key.as_str();
                 k.starts_with(&prefix)
                     && !k.contains("..")
-                    && k.split_once('?').map_or(*k, |(path, _)| path).ends_with(".m3u8")
+                    && k.split_once('?').map_or(k, |(path, _)| path).ends_with(".m3u8")
             })
-            .map(|part| LivePlay {
-                part: format!("{}{LIVE_EDGE}", part.split_once('?').map_or(part, |(path, _)| path)),
-                vcodec: media.video_codec.clone(),
-                acodec: media.audio_codec.clone(),
-                width: media.width,
-                height: media.height,
-                channels: media.audio_channels,
+            .map(|part| {
+                let key = part.key.as_str();
+                let (acodec, audio) = if !media.audio_codec.is_empty() {
+                    (media.audio_codec.clone(), LiveAudio::Named)
+                } else if let Some(s) = part
+                    .stream
+                    .iter()
+                    .find(|s| s.stream_type == 2 && !s.codec.is_empty())
+                {
+                    (s.codec.clone(), LiveAudio::Named)
+                } else if part.stream.iter().any(|s| s.stream_type == 2) || media.audio_channels > 0
+                {
+                    (String::new(), LiveAudio::Unknown)
+                } else if part.stream.iter().any(|s| s.stream_type == 1) {
+                    (String::new(), LiveAudio::Absent)
+                } else {
+                    (String::new(), LiveAudio::Unknown)
+                };
+                LivePlay {
+                    part: format!("{}{LIVE_EDGE}", key.split_once('?').map_or(key, |(path, _)| path)),
+                    vcodec: media.video_codec.clone(),
+                    acodec,
+                    audio,
+                    width: media.width,
+                    height: media.height,
+                    channels: media.audio_channels,
+                }
             })
     })
 }
@@ -890,6 +925,7 @@ mod tests {
                 part: "/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/d1f32c49-d8f8-4621-9075-f3d80792824a/index.m3u8?offset=-1.000000".into(),
                 vcodec: String::new(),
                 acodec: String::new(),
+                audio: LiveAudio::Unknown,
                 width: 0,
                 height: 0,
                 channels: 0,
@@ -916,7 +952,7 @@ mod tests {
         let measured = "/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/clientid/index.m3u8?offset=-1.000000";
         assert_eq!(
             live_part_of(&session(), &decided(measured)),
-            Some(LivePlay { part: measured.into(), vcodec: "hevc".into(), acodec: String::new(), width: 0, height: 0, channels: 0 }),
+            Some(LivePlay { part: measured.into(), vcodec: "hevc".into(), acodec: String::new(), audio: LiveAudio::Unknown, width: 0, height: 0, channels: 0 }),
             "the decision's codecs; one it names none of stays unknown, so the plan converts"
         );
         let incomplete = "/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/clientid/index.m3u8?offset=0.021333&X-Plex-Incomplete-Segments=1";
@@ -972,6 +1008,48 @@ mod tests {
             {{"videoCodec":"hevc","selected":true,"Part":[{{"key":"/other/index.m3u8"}}]}}
         ]}}]}}}}"#, key("first")).as_bytes());
         assert_eq!(live_part_of(&session(), &stray).unwrap().vcodec, "h264");
+    }
+
+    #[test]
+    fn live_part_distinguishes_confirmed_video_only_from_missing_audio_metadata() {
+        let key = format!("{}/client/index.m3u8", session().key);
+        let parse = |media: &str| {
+            live_part_of(
+                &session(),
+                &page(format!(r#"{{"MediaContainer":{{"Metadata":[{{"Media":[{media}]}}]}}}}"#).as_bytes()),
+            )
+            .unwrap()
+        };
+
+        // Confirmed video-only: Part.Stream lists video and zero audio streams.
+        let video_only = parse(&format!(
+            r#"{{"videoCodec":"h264","Part":[{{"key":"{key}","Stream":[{{"streamType":1,"codec":"h264"}}]}}]}}"#
+        ));
+        assert_eq!((video_only.acodec.as_str(), video_only.audio), ("", LiveAudio::Absent));
+
+        // Missing metadata (no Part.Stream array): audio presence is Unknown, NOT Absent.
+        let omitted = parse(&format!(
+            r#"{{"videoCodec":"h264","Part":[{{"key":"{key}"}}]}}"#
+        ));
+        assert_eq!((omitted.acodec.as_str(), omitted.audio), ("", LiveAudio::Unknown));
+
+        // Present audio stream with empty codec: Unknown, NOT Absent.
+        let unnamed_audio = parse(&format!(
+            r#"{{"videoCodec":"h264","Part":[{{"key":"{key}","Stream":[{{"streamType":1,"codec":"h264"}},{{"streamType":2,"codec":""}}]}}]}}"#
+        ));
+        assert_eq!((unnamed_audio.acodec.as_str(), unnamed_audio.audio), ("", LiveAudio::Unknown));
+
+        // Non-zero audioChannels with omitted codec: Unknown, NOT Absent.
+        let channels_only = parse(&format!(
+            r#"{{"videoCodec":"h264","audioChannels":2,"Part":[{{"key":"{key}","Stream":[{{"streamType":1,"codec":"h264"}}]}}]}}"#
+        ));
+        assert_eq!((channels_only.acodec.as_str(), channels_only.audio), ("", LiveAudio::Unknown));
+
+        // Omitted Media.audioCodec recovered from Part.Stream audio codec -> Named.
+        let from_stream = parse(&format!(
+            r#"{{"videoCodec":"h264","Part":[{{"key":"{key}","Stream":[{{"streamType":1,"codec":"h264"}},{{"streamType":2,"codec":"ac3"}}]}}]}}"#
+        ));
+        assert_eq!((from_stream.acodec.as_str(), from_stream.audio), ("ac3", LiveAudio::Named));
     }
 
     #[test]
