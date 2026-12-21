@@ -1203,15 +1203,153 @@ class ReleaseLines(unittest.TestCase):
 
     def test_backport_never_runs_pull_request_code(self):
         body = code("backport.yml")
-        self.assertIn("pull_request_target:", body)
-        # the checkout is the base branch (the event's default), never the pull request's head
+        self.assertNotIn("pull_request_target:", body)
+        self.assertRegex(body, r"(?m)^  push:\n    branches: \[main\]")
+        self.assertIn("workflow_dispatch:", body)
+        # both push and manual dispatch share one lock keyed on the resolved PR number
+        self.assertIn("group: backport-${{ needs.resolve.outputs.number }}", job_body("backport.yml", "backport"))
+        # the checkout is always `main`, never any pull request's head
+        self.assertIn("ref: main", body)
         self.assertNotIn("head.sha", body)
         self.assertNotIn("head.ref", body)
-        self.assertIn("github.event.pull_request.merged == true", body)
+        self.assertIn('.merged_at != null and .base.ref == "main"', body)
         self.assertIn('git cherry-pick -x "$SHA"', body)
-        # untrusted text reaches the script through env only
-        run = body[body.index("run: |"):]
-        self.assertNotIn("${{", run)
+        # untrusted text reaches the script through env/files only, never `${{` inside `run:`
+        for run in re.findall(r"(?m)^        run: \|\n((?:          .*\n|\n)+)", body):
+            self.assertNotIn("${{", run)
+
+    def test_backport_resolver_behavior(self):
+        import base64
+        import json
+        import os
+        import stat
+        import subprocess
+        import tempfile
+
+        resolve = job_body("backport.yml", "resolve")
+        m = re.search(r"(?m)^        run: \|\n((?:          .*\n|\n)+)", resolve)
+        self.assertIsNotNone(m)
+        script = "\n".join(line[10:] if line.startswith("          ") else "" for line in m.group(1).splitlines())
+
+        sha = "a" * 40
+        other_sha = "b" * 40
+
+        def run_case(env_extra, responses):
+            with tempfile.TemporaryDirectory() as td:
+                bin_dir = os.path.join(td, "bin")
+                os.makedirs(bin_dir)
+                stub = os.path.join(bin_dir, "gh")
+                resp_file = os.path.join(td, "responses.json")
+                with open(resp_file, "w", encoding="utf-8") as f:
+                    json.dump(responses, f)
+                with open(stub, "w", encoding="utf-8") as f:
+                    f.write(
+                        "#!/usr/bin/env python3\n"
+                        "import json, sys\n"
+                        f"data = json.load(open({resp_file!r}))\n"
+                        "endpoint = sys.argv[2]\n"
+                        "if endpoint not in data:\n"
+                        "    sys.stderr.write(f'unexpected endpoint: {endpoint}\\n')\n"
+                        "    sys.exit(1)\n"
+                        "print(json.dumps(data[endpoint]))\n"
+                    )
+                os.chmod(stub, stat.S_IRWXU)
+                out_file = os.path.join(td, "github_output")
+                open(out_file, "w", encoding="utf-8").close()
+                env = os.environ.copy()
+                env.update({
+                    "PATH": f"{bin_dir}:{env['PATH']}",
+                    "GITHUB_REPOSITORY": "plyn-tv/plyn",
+                    "GITHUB_OUTPUT": out_file,
+                    "RUNNER_TEMP": td,
+                    "GH_TOKEN": "stub",
+                })
+                env.update(env_extra)
+                res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+                outputs = {}
+                with open(out_file, encoding="utf-8") as f:
+                    for line in f:
+                        if "=" in line:
+                            k, v = line.rstrip("\n").split("=", 1)
+                            outputs[k] = v
+                return res.returncode, outputs, res.stdout + res.stderr
+
+        # 1. push: matching merged PR on main with backport labels
+        rc, out, _ = run_case(
+            {"EVENT_NAME": "push", "PUSH_SHA": sha, "INPUT_PR": "", "INPUT_LINE": ""},
+            {f"repos/plyn-tv/plyn/commits/{sha}/pulls": [
+                {"number": 99, "merged_at": "2026-12-21T00:00:00Z", "base": {"ref": "main"},
+                 "merge_commit_sha": other_sha, "title": "Wrong sha", "labels": [{"name": "backport release/v0.10"}]},
+                {"number": 100, "merged_at": "2026-12-21T00:00:00Z", "base": {"ref": "main"},
+                 "merge_commit_sha": sha, "title": "Fix `foo` & bar",
+                 "labels": [{"name": "bug"}, {"name": "backport release/v0.11"}, {"name": "backport release/v0.10"}]},
+            ]},
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["has_backport"], "true")
+        self.assertEqual(out["number"], "100")
+        self.assertEqual(out["sha"], sha)
+        self.assertEqual(base64.b64decode(out["title_b64"]).decode().strip(), "Fix `foo` & bar")
+        self.assertEqual(base64.b64decode(out["lines_b64"]).decode().splitlines(), ["release/v0.10", "release/v0.11"])
+
+        # 2. push: no matching merged PR -> skip cleanly
+        rc, out, _ = run_case(
+            {"EVENT_NAME": "push", "PUSH_SHA": sha, "INPUT_PR": "", "INPUT_LINE": ""},
+            {f"repos/plyn-tv/plyn/commits/{sha}/pulls": [
+                {"number": 101, "merged_at": "2026-12-21T00:00:00Z", "base": {"ref": "main"},
+                 "merge_commit_sha": other_sha, "title": "Other", "labels": [{"name": "backport release/v0.11"}]},
+            ]},
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["has_backport"], "false")
+
+        # 3. push: matching PR with no backport labels -> skip cleanly
+        rc, out, _ = run_case(
+            {"EVENT_NAME": "push", "PUSH_SHA": sha, "INPUT_PR": "", "INPUT_LINE": ""},
+            {f"repos/plyn-tv/plyn/commits/{sha}/pulls": [
+                {"number": 102, "merged_at": "2026-12-21T00:00:00Z", "base": {"ref": "main"},
+                 "merge_commit_sha": sha, "title": "No label", "labels": [{"name": "bug"}]},
+            ]},
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["has_backport"], "false")
+
+        # 4. workflow_dispatch without line -> uses PR's backport labels
+        rc, out, _ = run_case(
+            {"EVENT_NAME": "workflow_dispatch", "PUSH_SHA": "", "INPUT_PR": "103", "INPUT_LINE": ""},
+            {"repos/plyn-tv/plyn/pulls/103": {
+                "number": 103, "merged_at": "2026-12-21T00:00:00Z", "base": {"ref": "main"},
+                "merge_commit_sha": sha, "title": "Late label", "labels": [{"name": "backport release/v0.11"}],
+            }},
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["has_backport"], "true")
+        self.assertEqual(out["number"], "103")
+        self.assertEqual(base64.b64decode(out["lines_b64"]).decode().splitlines(), ["release/v0.11"])
+
+        # 5. workflow_dispatch with explicit line -> overrides labels
+        rc, out, _ = run_case(
+            {"EVENT_NAME": "workflow_dispatch", "PUSH_SHA": "", "INPUT_PR": "104", "INPUT_LINE": "release/v0.11"},
+            {"repos/plyn-tv/plyn/pulls/104": {
+                "number": 104, "merged_at": "2026-12-21T00:00:00Z", "base": {"ref": "main"},
+                "merge_commit_sha": sha, "title": "Explicit line", "labels": [],
+            }},
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(out["has_backport"], "true")
+        self.assertEqual(base64.b64decode(out["lines_b64"]).decode().splitlines(), ["release/v0.11"])
+
+        # 6. workflow_dispatch rejects invalid pr_number / unmerged PR / bad line
+        rc, _, _ = run_case({"EVENT_NAME": "workflow_dispatch", "PUSH_SHA": "", "INPUT_PR": "abc", "INPUT_LINE": ""}, {})
+        self.assertNotEqual(rc, 0)
+        rc, _, _ = run_case(
+            {"EVENT_NAME": "workflow_dispatch", "PUSH_SHA": "", "INPUT_PR": "105", "INPUT_LINE": "main"},
+            {"repos/plyn-tv/plyn/pulls/105": {
+                "number": 105, "merged_at": "2026-12-21T00:00:00Z", "base": {"ref": "main"},
+                "merge_commit_sha": sha, "title": "Bad line", "labels": [],
+            }},
+        )
+        self.assertNotEqual(rc, 0)
 
     def test_bot_pull_requests_start_ci_themselves(self):
         script = (ROOT / "ci/bot-pr.sh").read_text(encoding="utf-8")
