@@ -199,3 +199,136 @@ pub fn img_upload_rgba(px: *const c_uchar, w: c_int, h: c_int) -> c_uint {
     }
     crate::gfx::upload_rgba(0, w, h, px)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Minimal MSB-first JPEG entropy bitstream writer with `0xFF -> 0xFF 0x00` byte stuffing.
+    struct JpegBits {
+        bytes: Vec<u8>,
+        acc: u32,
+        nbits: u8,
+    }
+
+    impl JpegBits {
+        fn new() -> Self {
+            Self { bytes: Vec::new(), acc: 0, nbits: 0 }
+        }
+
+        fn push(&mut self, bits: u32, count: u8) {
+            self.acc = (self.acc << count) | (bits & ((1u32 << count) - 1));
+            self.nbits += count;
+            while self.nbits >= 8 {
+                self.nbits -= 8;
+                let b = ((self.acc >> self.nbits) & 0xFF) as u8;
+                self.bytes.push(b);
+                if b == 0xFF {
+                    self.bytes.push(0x00);
+                }
+            }
+        }
+
+        fn finish(mut self) -> Vec<u8> {
+            if self.nbits > 0 {
+                let pad = 8 - self.nbits;
+                self.push((1u32 << pad) - 1, pad);
+            }
+            self.bytes
+        }
+    }
+
+    /// Encode one non-interleaved baseline scan of `blocks` flat 8x8 blocks with constant DC
+    /// value `dc` (all AC coefficients zero). Uses DC table {0: `0`, 9: `10`, 10: `110`} and
+    /// AC table {EOB(0x00): `0`}.
+    fn encode_flat_scan(blocks: usize, dc: i16) -> Vec<u8> {
+        let mut bw = JpegBits::new();
+        for i in 0..blocks {
+            let diff = if i == 0 { dc } else { 0 };
+            if diff == 0 {
+                bw.push(0b0, 1);
+            } else {
+                let cat = (16 - diff.unsigned_abs().leading_zeros()) as u8;
+                match cat {
+                    9 => bw.push(0b10, 2),
+                    10 => bw.push(0b110, 3),
+                    _ => panic!("unexpected DC category {cat} for diff {diff}"),
+                }
+                let mag = if diff > 0 {
+                    diff as u32
+                } else {
+                    (diff as i32 + (1 << cat) - 1) as u32
+                };
+                bw.push(mag, cat);
+            }
+            // AC EOB (0x00)
+            bw.push(0b0, 1);
+        }
+        bw.finish()
+    }
+
+    /// Build a valid 32x32 multi-scan (non-interleaved: 3 separate SOS markers, one per Y/Cb/Cr
+    /// plane) baseline (`SOF0`) 4:2:0 JPEG filled with a solid red (`Y=76, Cb=85, Cr=255`).
+    fn build_multiscan_baseline_420_red_jpeg() -> Vec<u8> {
+        let mut out = Vec::new();
+        // SOI
+        out.extend_from_slice(&[0xFF, 0xD8]);
+        // DQT: table 0, 8-bit precision, all 1s
+        out.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00]);
+        out.extend_from_slice(&[1u8; 64]);
+        // SOF0: 8-bit, 32x32, 3 components: Y (2x2), Cb (1x1), Cr (1x1)
+        out.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x11, 0x08, 0x00, 0x20, 0x00, 0x20, 0x03, //
+            0x01, 0x22, 0x00, // Y: H=2, V=2, Tq=0
+            0x02, 0x11, 0x00, // Cb: H=1, V=1, Tq=0
+            0x03, 0x11, 0x00, // Cr: H=1, V=1, Tq=0
+        ]);
+        // DHT DC table 0: lengths [1, 1, 1, 0..] -> symbols [0, 9, 10]
+        out.extend_from_slice(&[
+            0xFF, 0xC4, 0x00, 0x16, 0x00, //
+            1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+            0, 9, 10,
+        ]);
+        // DHT AC table 0: lengths [1, 0..] -> symbol [0x00 (EOB)]
+        out.extend_from_slice(&[
+            0xFF, 0xC4, 0x00, 0x14, 0x10, //
+            1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, //
+            0x00,
+        ]);
+
+        // Solid red in ITU-R BT.601 YCbCr: Y=76, Cb=85, Cr=255 -> DC = (val - 128) * 8.
+        // 32x32 with 4:2:0 has 4x4 = 16 Y blocks, 2x2 = 4 Cb blocks, 2x2 = 4 Cr blocks.
+        let scans: [(u8, usize, i16); 3] = [
+            (1, 16, (76 - 128) * 8),  // Y
+            (2, 4, (85 - 128) * 8),   // Cb
+            (3, 4, (255 - 128) * 8),  // Cr
+        ];
+        for (comp_id, blocks, dc) in scans {
+            out.extend_from_slice(&[
+                0xFF, 0xDA, 0x00, 0x08, 0x01, comp_id, 0x00, 0x00, 0x3F, 0x00,
+            ]);
+            out.extend_from_slice(&encode_flat_scan(blocks, dc));
+        }
+
+        // EOI
+        out.extend_from_slice(&[0xFF, 0xD9]);
+        out
+    }
+
+    #[test]
+    fn multiscan_baseline_420_jpeg_decodes_true_color_without_green_striping() {
+        let jpeg = build_multiscan_baseline_420_red_jpeg();
+        let (w, h, rgba) = img_decode_owned(&jpeg).expect("multi-scan baseline 4:2:0 JPEG decodes");
+        assert_eq!((w, h), (32, 32));
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        for (idx, px) in rgba.chunks_exact(4).enumerate() {
+            let (x, y) = (idx % 32, idx / 32);
+            assert!(
+                px[0] >= 245 && px[1] <= 10 && px[2] <= 10 && px[3] == 255,
+                "pixel ({x}, {y}) decoded as {:?}, expected solid red (~254, 0, 0, 255)",
+                px
+            );
+        }
+    }
+}
+
