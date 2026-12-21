@@ -1515,7 +1515,7 @@ impl TrackCore {
             (_, None, Some(reason)) => Dsp::Disabled { reason: Self::enh_reason_text(reason) },
         };
         let marks: Vec<AudioMark> = audio.iter().map(|s| audio_mark(ps, s)).collect();
-        let names = plx_media::player::SHARED.track_names.lock().unwrap();
+        let names = plx_media::player::SHARED.track_names_lenient();
         track_rows::audio_page(&self.cx(self.mode_readout()), audio, &names, Some(&AudioRoute { dsp, marks: &marks }))
     }
 
@@ -1588,7 +1588,7 @@ impl TrackCore {
     fn sub_model(&self, ps: &plx_media::route::PlaybackSession, meta: metadata::MetadataView<'_>, show_timing: bool) -> SubModel {
         let subs: &[metadata::Stream] = tracks(meta).map(|t| t.subs.as_slice()).unwrap_or(&[]);
         let offered = visible_subs(ps, meta);
-        let names = plx_media::player::SHARED.track_names.lock().unwrap();
+        let names = plx_media::player::SHARED.track_names_lenient();
         sub_layout::sub_sections(subs, &offered, &names, &self.yours, show_timing)
     }
 
@@ -7882,5 +7882,29 @@ mod classic_placement_tests {
                 memo: None,
             })
         );
+    }
+
+    #[test]
+    fn track_menu_recovers_from_poisoned_track_names_mutex() {
+        let _serial = plx_base::testlock::serial();
+        struct ClearPoison;
+        impl Drop for ClearPoison {
+            fn drop(&mut self) {
+                plx_media::player::SHARED.track_names.clear_poison();
+                *plx_media::player::SHARED.track_names_lenient() = plx_data::metadata::track_names::TrackNames::new();
+                plx_plex::plex::reset_servers_for_test();
+            }
+        }
+        let _guard = ClearPoison;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = plx_media::player::SHARED.track_names.lock().unwrap();
+            panic!("poison SHARED.track_names");
+        }));
+        assert!(plx_media::player::SHARED.track_names.is_poisoned());
+
+        let ps = plx_media::route::PlaybackSession::IDLE;
+        let store = plx_data::stores::metadata::MetadataStore::default();
+        let _audio = TrackMenuState::new(&ps, store.view(), 0, vec!["eng".into()]);
+        let _subs = TrackMenuState::new(&ps, store.view(), 1, vec!["eng".into()]);
     }
 }
