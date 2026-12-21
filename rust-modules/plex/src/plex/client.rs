@@ -813,15 +813,15 @@ impl Client {
     pub fn fetch_built(&self, path_with_token: &str) -> Option<Vec<u8>> {
         match self.fetch_built_outcome(path_with_token) {
             ArtFetch::Bytes(b) => Some(b),
-            ArtFetch::Status(_) | ArtFetch::NoResponse => None,
+            ArtFetch::Status(_) | ArtFetch::TooLarge | ArtFetch::NoResponse => None,
         }
     }
 
     /// [`Self::fetch_built`] keeping WHY there are no bytes, which is the difference between a
-    /// poster that will never exist (a 404) and one that could not be fetched right now (a refused
-    /// or timed-out connect, a link this client may not send on yet — the shapes a boot's
-    /// address race and an endpoint refresh take). The poster store retries the second kind and
-    /// not the first.
+    /// poster that will never exist (a 404), one that exceeded [`http::MAX_ART_BODY_BYTES`]
+    /// (`TooLarge`), and one that could not be fetched right now (a refused or timed-out connect,
+    /// a link this client may not send on yet — the shapes a boot's address race and an endpoint
+    /// refresh take). The poster store retries only transient failures, not 404 or `TooLarge`.
     #[track_caller]
     pub fn fetch_built_outcome(&self, path_with_token: &str) -> ArtFetch {
         if !self.may_send() {
@@ -831,16 +831,20 @@ impl Client {
         // token, and this path already ends in one.
         let owned = self.pms_headers(&[]);
         let headers: Vec<&str> = owned.iter().map(String::as_str).collect();
-        match http::request_bulk(
+        match http::request_bulk_bounded_outcome(
             &self.origin,
             path_with_token,
             Method::Get,
             &headers,
+            http::MAX_ART_BODY_BYTES,
             self.resolve_pin.as_ref(),
         ) {
-            Some(r) if r.ok() => ArtFetch::Bytes(r.body),
-            Some(r) => ArtFetch::Status(r.status),
-            None => ArtFetch::NoResponse,
+            http::RequestOutcome::Response(r) if r.ok() => ArtFetch::Bytes(r.body),
+            http::RequestOutcome::Response(r) => ArtFetch::Status(r.status),
+            http::RequestOutcome::Transport(Some(f)) if f.too_large() => ArtFetch::TooLarge,
+            http::RequestOutcome::Deadline | http::RequestOutcome::Transport(_) => {
+                ArtFetch::NoResponse
+            }
         }
     }
 
@@ -1658,14 +1662,57 @@ mod tests {
             assert_eq!(rx_body, xml);
         }
     }
+
+    #[test]
+    fn fetch_built_outcome_returns_too_large_for_oversized_artwork() {
+        use std::io::{Read, Write};
+        let total_bytes = crate::http::MAX_ART_BODY_BYTES + 1;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let server = plx_base::testnet::serve_once(
+            listener,
+            plx_base::testnet::CLIENT_WAIT,
+            move |mut sock| {
+                let mut req = [0u8; 2048];
+                let _ = sock.read(&mut req);
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {total_bytes}\r\nConnection: close\r\n\r\n"
+                );
+                if sock.write_all(head.as_bytes()).is_err() {
+                    return;
+                }
+                let chunk = [b'x'; 65536];
+                let mut remaining = total_bytes;
+                while remaining > 0 {
+                    let n = remaining.min(chunk.len());
+                    if sock.write_all(&chunk[..n]).is_err() {
+                        break;
+                    }
+                    remaining -= n;
+                }
+            },
+        );
+        let client = Client::new(
+            ServerId::from_raw(10),
+            "m-art",
+            Origin::http("127.0.0.1", port as i32),
+            "tok-art",
+            "cid-art",
+        );
+        let outcome = client.fetch_built_outcome("/photo/:/transcode?url=art");
+        server.join().unwrap();
+        assert_eq!(outcome, ArtFetch::TooLarge);
+    }
 }
 
-/// What [`Client::fetch_built_outcome`] found: bytes, an HTTP status outside 2xx, or no
-/// completed response at all (transport — refused, timed out, refused by this build's own
-/// plaintext-credential rule, or a client that may not send yet).
+/// What [`Client::fetch_built_outcome`] found: bytes, an HTTP status outside 2xx, a response
+/// exceeding [`http::MAX_ART_BODY_BYTES`] (`TooLarge`), or no completed response at all
+/// (transport — refused, timed out, refused by this build's own plaintext-credential rule, or a
+/// client that may not send yet).
 #[derive(Debug, PartialEq, Eq)]
 pub enum ArtFetch {
     Bytes(Vec<u8>),
     Status(i32),
+    TooLarge,
     NoResponse,
 }

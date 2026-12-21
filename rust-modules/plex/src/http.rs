@@ -119,9 +119,11 @@ pub struct Reply {
 pub enum RequestOutcome {
     Response(Reply),
     Deadline,
-    /// Nothing answered. Carries libcurl's [`plx_net::net::RequestFailure`] when the TLS transport
-    /// ran and produced one; `None` from the plaintext transport and from a request refused
-    /// before any transport ran.
+    /// Nothing answered, or the response was aborted before completing. Carries
+    /// [`plx_net::net::RequestFailure`] when the TLS transport produced one or when either
+    /// transport aborted a response that exceeded its body ceiling (`failure.too_large()`);
+    /// `None` for other plaintext transport failures and for a request refused before any
+    /// transport ran.
     Transport(Option<plx_net::net::RequestFailure>),
 }
 
@@ -177,12 +179,30 @@ impl Reply {
 /// failing (`plex/CLAUDE.md`), so this constant is shared rather than spelled per call site.
 pub const ACCEPT_JSON: &str = "Accept: application/json";
 
+/// Response-body memory ceiling for control-plane API and deadline requests (16 MiB).
+pub const MAX_API_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Response-body memory ceiling for bulk PMS catalog reads (64 MiB).
+pub const MAX_BULK_BODY_BYTES: usize = 64 * 1024 * 1024;
+/// Response-body memory ceiling for artwork and image fetches (8 MiB).
+pub const MAX_ART_BODY_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BodyPolicy {
     Api,
-    Bulk,
+    Bulk { max: usize },
     Probe { max: usize, timeout_s: i32, learn_pin: bool },
     Deadline { at: std::time::Instant },
+}
+
+impl BodyPolicy {
+    /// Every request policy carries a finite response-body ceiling so neither transport can
+    /// allocate without bound on an unexpectedly large or hostile server response.
+    fn max_body(self) -> usize {
+        match self {
+            Self::Api | Self::Deadline { .. } => MAX_API_BODY_BYTES,
+            Self::Bulk { max } | Self::Probe { max, .. } => max,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,8 +323,9 @@ pub(crate) fn post_body_cancellable_if(
     }
 }
 
-/// A PMS request whose response size is content-dependent. Only the TLS arm differs from
-/// [`request`]: it keeps the connect timeout and disables the 25 s whole-transfer deadline.
+/// A PMS request whose response size is content-dependent. It raises the response-body ceiling to
+/// [`MAX_BULK_BODY_BYTES`], and on TLS keeps the connect timeout while disabling the 25 s
+/// whole-transfer deadline.
 #[track_caller]
 pub fn request_bulk(
     origin: &Origin,
@@ -313,7 +334,45 @@ pub fn request_bulk(
     headers: &[&str],
     pin: Option<&ResolvePin>,
 ) -> Option<Reply> {
-    request_with(origin, path, method, headers, BodyPolicy::Bulk, None, None, None, pin).response()
+    request_bulk_bounded(origin, path, method, headers, MAX_BULK_BODY_BYTES, pin)
+}
+
+/// [`request_bulk`] with an explicit response-body ceiling `max_body` (for example
+/// [`MAX_ART_BODY_BYTES`] on artwork fetches).
+#[track_caller]
+pub fn request_bulk_bounded(
+    origin: &Origin,
+    path: &str,
+    method: Method,
+    headers: &[&str],
+    max_body: usize,
+    pin: Option<&ResolvePin>,
+) -> Option<Reply> {
+    request_bulk_bounded_outcome(origin, path, method, headers, max_body, pin).response()
+}
+
+/// [`request_bulk_bounded`] preserving [`RequestOutcome`] so callers can tell a local body-limit
+/// abort (`RequestFailure::too_large()`) apart from a transient transport failure.
+#[track_caller]
+pub fn request_bulk_bounded_outcome(
+    origin: &Origin,
+    path: &str,
+    method: Method,
+    headers: &[&str],
+    max_body: usize,
+    pin: Option<&ResolvePin>,
+) -> RequestOutcome {
+    request_with(
+        origin,
+        path,
+        method,
+        headers,
+        BodyPolicy::Bulk { max: max_body },
+        None,
+        None,
+        None,
+        pin,
+    )
 }
 
 /// A small control-plane request inside an already-running transaction reserve. Plaintext composes
@@ -356,9 +415,11 @@ pub fn request_until_outcome(
 /// not encode the address it was persisted with gets no pin, and resolves through DNS exactly as
 /// before.
 ///
-/// `Err` is a transport failure, carrying libcurl's [`plx_net::net::RequestFailure`] when the TLS
-/// arm produced one — the evidence a discovery verdict names per route
-/// (`plex::probe::RouteOutcome::of_failure`). `None` from the plaintext arm, which has no code.
+/// `Err` is a transport failure, carrying [`plx_net::net::RequestFailure`] when the TLS arm
+/// produced one or when either arm aborted a response that exceeded `max_body`
+/// (`failure.too_large()`) — the evidence a discovery verdict names per route
+/// (`plex::probe::RouteOutcome::of_failure`). `None` for other plaintext transport failures,
+/// which have no code.
 #[track_caller]
 pub fn request_probe(
     origin: &Origin,
@@ -929,20 +990,15 @@ fn plaintext(
     let mut recv_err = false;
     let mut overflowed = false;
     let mut deadline_failure = None;
+    let max_body = body_policy.max_body();
     if opened == 0 {
         let mut chunk = vec![0u8; 65536];
         loop {
-            // Read at most one byte past a ceiling. That one-byte lookahead distinguishes an
+            // Read at most one byte past the ceiling. That one-byte lookahead distinguishes an
             // exactly-full body followed by EOF from a body that is actually too large, without
             // ever extending `body` past the cap.
-            let room = match body_policy {
-                BodyPolicy::Probe { max, .. } => max.saturating_sub(body.len()),
-                BodyPolicy::Api | BodyPolicy::Bulk | BodyPolicy::Deadline { .. } => chunk.len(),
-            };
-            let want = match body_policy {
-                BodyPolicy::Probe { .. } => chunk.len().min(room.saturating_add(1)),
-                BodyPolicy::Api | BodyPolicy::Bulk | BodyPolicy::Deadline { .. } => chunk.len(),
-            };
+            let room = max_body.saturating_sub(body.len());
+            let want = chunk.len().min(room.saturating_add(1));
             let (n, read_deadline_owner) = match body_policy {
                 BodyPolicy::Deadline { at } => {
                     let (effective, owner) = deadline_liveness
@@ -1007,7 +1063,7 @@ fn plaintext(
             if n == 0 {
                 break;
             }
-            if matches!(body_policy, BodyPolicy::Probe { .. }) && n as usize > room {
+            if n as usize > room {
                 overflowed = true;
                 break;
             }
@@ -1030,8 +1086,17 @@ fn plaintext(
         return failure;
     }
     if overflowed {
-        plx_base::eventlog::log("http: response exceeded body limit");
-        return InnerOutcome::Transport(None);
+        plx_base::eventlog::log(&format!(
+            "http: response exceeded {} byte body limit",
+            max_body
+        ));
+        return InnerOutcome::Transport(Some(plx_net::net::RequestFailure {
+            cause: plx_net::net::RequestError::Transport,
+            status: u16::try_from(status).ok().filter(|s| (200..=599).contains(s)),
+            body_limit: Some(max_body),
+            curl_rc: None,
+            verify: None,
+        }));
     }
     if matches!(body_policy, BodyPolicy::Deadline { .. })
         && opened == 0
@@ -1088,9 +1153,10 @@ fn tls(
     // their params in the query string — while GET and the body-less PUT carry none. `net` turns
     // the second shape into `CURLOPT_CUSTOMREQUEST`.
     let body: Option<&[u8]> = req_body.or_else(|| matches!(method, Method::Post).then_some(&[][..]));
-    let (timeouts, max_body, caller_owns_timeout) = match body_policy {
-        BodyPolicy::Api => (plx_net::net::API, None, false),
-        BodyPolicy::Bulk => (plx_net::net::BULK, None, false),
+    let max_body = Some(body_policy.max_body());
+    let (timeouts, caller_owns_timeout) = match body_policy {
+        BodyPolicy::Api => (plx_net::net::API, false),
+        BodyPolicy::Bulk { .. } => (plx_net::net::BULK, false),
         BodyPolicy::Deadline { at } => {
             let now = std::time::Instant::now();
             if now >= at {
@@ -1123,11 +1189,10 @@ fn tls(
                     low_speed_bps: 0,
                     low_speed_s: 0,
                 },
-                None,
                 caller_owns_timeout,
             )
         }
-        BodyPolicy::Probe { max, timeout_s, .. } => (
+        BodyPolicy::Probe { timeout_s, .. } => (
             plx_net::net::Timeouts {
                 connect_s: timeout_s as _,
                 total_s: timeout_s as _,
@@ -1135,7 +1200,6 @@ fn tls(
                 low_speed_bps: 0,
                 low_speed_s: 0,
             },
-            Some(max),
             false,
         ),
     };
@@ -2078,5 +2142,153 @@ mod tests {
         );
         assert_eq!(end_tls, StreamEnd::Closed);
         assert!(got_tls.is_empty());
+    }
+
+    fn serve_streaming_body(total_bytes: usize) -> (u16, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let server = testnet::serve_once(listener, CLIENT_WAIT, move |mut sock| {
+            let mut req = [0u8; 2048];
+            let _ = sock.read(&mut req);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {total_bytes}\r\nConnection: close\r\n\r\n"
+            );
+            if sock.write_all(head.as_bytes()).is_err() {
+                return;
+            }
+            let chunk = [b'x'; 65536];
+            let mut remaining = total_bytes;
+            while remaining > 0 {
+                let n = remaining.min(chunk.len());
+                if sock.write_all(&chunk[..n]).is_err() {
+                    break;
+                }
+                remaining -= n;
+            }
+        });
+        (port, server)
+    }
+
+    #[test]
+    fn oversized_api_plaintext_response_fails_closed() {
+        let (port, server) = serve_streaming_body(MAX_API_BODY_BYTES + 1);
+        let origin = Origin::http("127.0.0.1", port as i32);
+        let reply = request(&origin, "/api", Method::Get, &[], None);
+        server.join().unwrap();
+        assert!(reply.is_none(), "oversized API plaintext response must fail closed");
+    }
+
+    #[test]
+    fn oversized_deadline_plaintext_response_fails_closed_with_too_large_failure() {
+        let (port, server) = serve_streaming_body(MAX_API_BODY_BYTES + 1);
+        let origin = Origin::http("127.0.0.1", port as i32);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let outcome = request_until_outcome(&origin, "/decision", Method::Get, &[], deadline, None);
+        server.join().unwrap();
+        match outcome {
+            RequestOutcome::Transport(Some(failure)) => {
+                assert!(failure.too_large(), "expected too_large failure: {failure:?}");
+                assert_eq!(failure.body_limit, Some(MAX_API_BODY_BYTES));
+                assert_eq!(failure.status, Some(200));
+            }
+            other => panic!("expected Transport(Some(too_large)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn oversized_api_tls_response_fails_closed_with_too_large_failure() {
+        let _serial = plx_base::testlock::serial();
+        if !plx_net::net::global_init() {
+            return;
+        }
+        let cert = std::sync::Arc::new(plx_net::net::mint_cert(&["127.0.0.1"]));
+        let _ca = plx_net::net::TestCaGuard::install(&cert.pem, "http-oversized-api-tls");
+        let obs = plx_net::net::spawn_scripted(
+            cert,
+            [("/api", plx_net::net::Reply::ok(vec![b'a'; MAX_API_BODY_BYTES + 1]))],
+        );
+        let https = Origin::parse(&format!("https://127.0.0.1:{}", obs.port)).unwrap();
+
+        let reply = request(&https, "/api", Method::Get, &[], None);
+        assert!(reply.is_none(), "oversized API TLS response must fail closed");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let outcome = request_until_outcome(&https, "/api", Method::Get, &[], deadline, None);
+        match outcome {
+            RequestOutcome::Transport(Some(failure)) => {
+                assert!(failure.too_large(), "expected too_large failure: {failure:?}");
+                assert_eq!(failure.body_limit, Some(MAX_API_BODY_BYTES));
+                assert_eq!(failure.status, Some(200));
+            }
+            other => panic!("expected Transport(Some(too_large)), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn oversized_bulk_bounded_enforces_exact_boundary_over_plaintext_and_tls() {
+        let cap = 4096;
+
+        // 1. Plaintext exact boundary succeeds
+        let (port, server) = serve_streaming_body(cap);
+        let origin = Origin::http("127.0.0.1", port as i32);
+        let reply = request_bulk_bounded(&origin, "/bulk", Method::Get, &[], cap, None)
+            .expect("body at exact ceiling must succeed");
+        server.join().unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body.len(), cap);
+
+        // 2. Plaintext one byte over fails closed
+        let (port, server) = serve_streaming_body(cap + 1);
+        let origin = Origin::http("127.0.0.1", port as i32);
+        let reply = request_bulk_bounded(&origin, "/bulk", Method::Get, &[], cap, None);
+        server.join().unwrap();
+        assert!(reply.is_none(), "body one byte over ceiling must fail closed");
+
+        // 3. Plaintext chunked transfer encoding one byte over fails closed
+        let (port, server) = one_shot_server(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nabcd\r\n1\r\ne\r\n0\r\n\r\n",
+        );
+        let origin = Origin::http("127.0.0.1", port as i32);
+        let reply = request_bulk_bounded(&origin, "/chunked", Method::Get, &[], 4, None);
+        server.join().unwrap();
+        assert!(reply.is_none(), "chunked body over ceiling must fail closed");
+
+        // 4. TLS exact boundary succeeds, one byte over fails closed
+        let _serial = plx_base::testlock::serial();
+        if !plx_net::net::global_init() {
+            return;
+        }
+        let cert = std::sync::Arc::new(plx_net::net::mint_cert(&["127.0.0.1"]));
+        let _ca = plx_net::net::TestCaGuard::install(&cert.pem, "http-oversized-bulk-tls");
+        let obs = plx_net::net::spawn_scripted(
+            cert,
+            [
+                ("/exact", plx_net::net::Reply::ok(vec![b'b'; cap])),
+                ("/over", plx_net::net::Reply::ok(vec![b'b'; cap + 1])),
+            ],
+        );
+        let https = Origin::parse(&format!("https://127.0.0.1:{}", obs.port)).unwrap();
+
+        let ok = request_bulk_bounded(&https, "/exact", Method::Get, &[], cap, None)
+            .expect("TLS body at exact ceiling must succeed");
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.body.len(), cap);
+
+        let over = request_bulk_bounded(&https, "/over", Method::Get, &[], cap, None);
+        assert!(over.is_none(), "TLS body one byte over ceiling must fail closed");
+
+        // 5. Verify default policy ceilings are finite and ordered as documented
+        assert_eq!(BodyPolicy::Api.max_body(), MAX_API_BODY_BYTES);
+        assert_eq!(
+            BodyPolicy::Bulk { max: MAX_BULK_BODY_BYTES }.max_body(),
+            MAX_BULK_BODY_BYTES
+        );
+        assert_eq!(
+            BodyPolicy::Bulk { max: MAX_ART_BODY_BYTES }.max_body(),
+            MAX_ART_BODY_BYTES
+        );
+        assert!(MAX_ART_BODY_BYTES < MAX_API_BODY_BYTES);
+        assert!(MAX_API_BODY_BYTES < MAX_BULK_BODY_BYTES);
     }
 }

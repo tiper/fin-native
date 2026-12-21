@@ -585,7 +585,7 @@ impl AccountClient {
     {
         let headers = self.headers_for(url).ok_or(plx_net::net::RequestError::Transport)?;
         let response = plx_net::net::request_evidence(url, &headers, method, body,
-            timeouts, false, None, None);
+            timeouts, false, Some(crate::http::MAX_API_BODY_BYTES), None);
         note_response_contact(url, &response);
         response
     }
@@ -690,9 +690,9 @@ impl AccountClient {
         let response = self.headers_for(&url)
             .ok_or_else(|| plx_net::net::RequestError::Transport.into())
             .and_then(|headers| plx_net::net::request_evidence(&url, &headers, "GET", None,
-                plx_net::net::API, false, None, None));
+                plx_net::net::API, false, Some(crate::http::MAX_API_BODY_BYTES), None));
         poll_response(&url, response)
-            .expect("uncapped account request cannot report a local body limit")
+            .unwrap_or_else(|failure| PinPoll::Unreachable(Err(failure)))
     }
 
     // ---- server discovery ----
@@ -759,15 +759,16 @@ impl AccountClient {
     /// **Graded, because the caller has to tell "plex.tv said no" from "plex.tv never answered".**
     /// The first is a verdict about the PIN or token and ends the switch; the second is a fact
     /// about the network, answered from previously cached credentials by the profile worker.
-    /// An `Option` folded those into one `None`, which is how a house with no internet could not
-    /// pick a profile at all (2026-09-06). A received 4xx remains authoritative even if its body
-    /// could not finish. The uncapped domain API is unchanged; enabling limits later requires
-    /// a distinct domain failure path rather than projecting a local policy failure to offline.
+    /// A received 4xx remains authoritative even if its body could not finish. A response that
+    /// exceeds [`crate::http::MAX_API_BODY_BYTES`] fails closed as [`SwitchOutcome::TooLarge`]
+    /// rather than projecting a local policy failure to offline.
     pub fn switch_user(&self, uuid: &str, pin: Option<&str>) -> SwitchOutcome {
         let base = plex_tv();
         let url = switch_user_url(&base, uuid, pin);
-        switch_response(&url, self.post_raw(&url))
-            .expect("uncapped account request cannot report a local body limit")
+        match switch_response(&url, self.post_raw(&url)) {
+            Ok(outcome) => outcome,
+            Err(_) => SwitchOutcome::TooLarge,
+        }
     }
 
     fn build_companion_device_request(
@@ -820,7 +821,7 @@ impl AccountClient {
             Some(body.as_bytes()),
             plx_net::net::API,
             false,
-            None,
+            Some(crate::http::MAX_API_BODY_BYTES),
             None,
         );
         note_response_contact(&url, &response);
@@ -841,8 +842,8 @@ fn response_status(response: &Result<plx_net::net::Resp, plx_net::net::RequestFa
     match response { Ok(resp) => Some(resp.status), Err(failure) => failure.status }
 }
 
-/// A size policy failure has no authority to say the service is offline. Keep it fallible for
-/// future limited callers; today's public methods pass max_body=None and cannot reach this Err.
+/// A size policy failure has no authority to say the service is offline; return `Err(failure)`
+/// so callers handle it via a distinct non-offline path rather than projecting it to `Unreachable`.
 fn complete_response(response: Result<plx_net::net::Resp, plx_net::net::RequestFailure>)
     -> Result<Option<plx_net::net::Resp>, plx_net::net::RequestFailure> {
     match response {
@@ -917,6 +918,9 @@ pub enum SwitchOutcome {
     /// plex.tv returned an authoritative 4xx refusal, even if its response body did not
     /// complete; 401 is a wrong-PIN verdict when a PIN was submitted.
     Refused(u16),
+    /// The response exceeded [`crate::http::MAX_API_BODY_BYTES`]; distinct from `Unreachable`
+    /// so a local body-size cap is never projected to offline fallback.
+    TooLarge,
     /// No usable answer: a transport failure, a 5xx, or a 2xx body that did not parse.
     Unreachable,
 }
