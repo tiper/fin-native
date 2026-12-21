@@ -1992,7 +1992,7 @@ impl<A: UrlAuthorizer> CurlSource<A> {
                 return n as c_int;
             }
             if self.done {
-                return if self.failed { -1 } else { 0 };
+                return if self.failed || self.ended_short() { -1 } else { 0 };
             }
             if self.perform().is_err() {
                 return -1;
@@ -2024,6 +2024,14 @@ impl<A: UrlAuthorizer> CurlSource<A> {
         }
     }
 
+    /// Whether a completed open-ended transfer ended short of the resource's declared length.
+    ///
+    /// A finite range (`bytes=0-M`, the throughput probe) deliberately ends at the range end
+    /// rather than `self.size`, so only open-ended transfers compare `self.off` against `self.size`.
+    fn ended_short(&self) -> bool {
+        !self.range_finite && self.size >= 0 && self.off < self.size
+    }
+
     /// Copy bytes already waiting in the multi handle, or readable without blocking.
     /// Used while Original playback is parked in `aq_push` so TCP's window does not collapse.
     pub fn drain_available(&mut self, dst: &mut [u8]) -> c_int {
@@ -2049,12 +2057,12 @@ impl<A: UrlAuthorizer> CurlSource<A> {
                 return n as c_int;
             }
             if self.done {
-                return 0;
+                return if self.failed || self.ended_short() { -1 } else { 0 };
             }
             if self.perform().is_err() {
                 return -1;
             }
-            if self.xfer.pending() > 0 {
+            if self.xfer.pending() > 0 || self.done {
                 continue;
             }
             match multi_wait(self.multi, &self.abort, 0) {
@@ -2065,6 +2073,9 @@ impl<A: UrlAuthorizer> CurlSource<A> {
                 }
                 _ => {}
             }
+        }
+        if self.done && self.xfer.pending() == 0 && (self.failed || self.ended_short()) {
+            return -1;
         }
         0
     }
@@ -3629,6 +3640,69 @@ mod tests {
         });
     }
 
+    #[test]
+    fn read_until_and_drain_available_report_short_body_as_error_not_eof() {
+        let Some(_gate) = curl_gate() else { return };
+        with_server(RangeMode::Honour, |port, _, _| {
+            let url = format!("http://127.0.0.1:{port}/f.mkv");
+            let mut src = CurlSource::open(&url, 0).expect("open");
+            assert_eq!(src.size(), BODY.len() as i64);
+            let mut prefix = [0u8; 4];
+            let n = src.read_until(&mut prefix, None, &mut NoCheckpoint);
+            assert!(n > 0 && (n as usize) < BODY.len());
+            // Simulate a transfer that ended cleanly (`!failed`) before reaching `self.size`.
+            src.xfer.buf.clear();
+            src.xfer.pos = 0;
+            src.done = true;
+            src.failed = false;
+
+            let mut rest = [0u8; 64];
+            assert_eq!(
+                src.read_until(&mut rest, None, &mut NoCheckpoint),
+                -1,
+                "read_until must report a short body as an error, not clean EOF"
+            );
+            assert_eq!(
+                src.drain_available(&mut rest),
+                -1,
+                "drain_available must report a short body as an error, not clean EOF"
+            );
+
+            // A finite range probe (`bytes=0-M`) legitimately stops before `self.size`.
+            src.range_finite = true;
+            assert_eq!(src.read_until(&mut rest, None, &mut NoCheckpoint), 0);
+            assert_eq!(src.drain_available(&mut rest), 0);
+        });
+    }
+
+    #[test]
+    fn drain_available_reports_error_on_truncated_transfer() {
+        let Some(_gate) = curl_gate() else { return };
+        with_server(RangeMode::TruncateFirst, |port, _, _| {
+            let url = format!("http://127.0.0.1:{port}/f.mkv");
+            let mut src = CurlSource::open(&url, 0).expect("open");
+            let mut got = Vec::new();
+            let mut buf = [0u8; 64];
+            let started = std::time::Instant::now();
+            let terminal = loop {
+                let n = src.drain_available(&mut buf);
+                if n > 0 {
+                    got.extend_from_slice(&buf[..n as usize]);
+                } else if n < 0 {
+                    break n;
+                } else {
+                    assert!(
+                        started.elapsed() < std::time::Duration::from_secs(2),
+                        "drain_available must eventually report the truncated transfer as an error"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            };
+            assert_eq!(terminal, -1);
+            assert_eq!(got, &BODY[..TRUNCATED_AT]);
+        });
+    }
+
     // -- the body failure is NAMED (issue #504) ---------------------------------------------------
 
     /// Every line the event log holds, read back from this thread's private file.
@@ -3658,7 +3732,7 @@ mod tests {
                 let mut b = [0u8; 8];
                 assert_eq!(src.read(&mut b), -1, "a truncated body is an error, not an EOF");
                 assert_eq!(src.read(&mut b), -1);
-                assert_eq!(src.drain_available(&mut b), 0);
+                assert_eq!(src.drain_available(&mut b), -1, "drain_available must report the failed transfer");
                 let lines: Vec<String> = log_lines()
                     .into_iter()
                     .filter(|l| l.contains("curlio: body transfer failed"))

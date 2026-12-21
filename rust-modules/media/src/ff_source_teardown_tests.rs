@@ -1062,3 +1062,59 @@ fn a_cut_hls_segment_read_is_not_reopened_by_the_read_callback() {
     assert_eq!(seen.lock().unwrap().len(), 1, "no reopen: the cut is the retry policy's");
     plx_play_feed::aq::aq_destroy(&mut *aq);
 }
+
+/// When `drain_wire` meets a mid-body truncation on an HTTPS/curl direct-play source,
+/// `drain_available` must return an error so `drain_wire` parks `io_failed`, and `read_cb` must
+/// heal via ranged reopen at the byte reached.
+#[test]
+fn a_curl_cut_seen_by_the_drain_is_reopened_at_the_byte_reached() {
+    let Some(_gate) = curl_gate() else { return };
+    let (port, file, seen) = cutting_server(300_000, 1, 50_000, false);
+    let cs = crate::curlio::CurlSource::open(&format!("http://127.0.0.1:{port}/f.mkv"), 0)
+        .expect("fixture: open");
+    let size = cs.size();
+    let mut aq = plx_play_feed::aq::aq_new(1 << 20);
+    let mut st = AvioState {
+        observer: super::test_support::demux_observer(),
+        src: Src::Curl(cs),
+        range: crate::curlio::range_factory(),
+        credential_gate: crate::curlio::CREDENTIAL_GATE,
+        aq: &mut *aq,
+        off: 0,
+        size,
+        io_failed: false,
+        body_active_us: 0,
+        body_bytes: 0,
+        first_byte_at: None,
+        reserve_deadline: ReserveDeadlineState::new(None, false, super::test_support::demux_observer()),
+        transport_watchdog: None,
+        acquisition: None,
+        bounce: Vec::new(),
+        bounce_pos: 0,
+        parked_at_end: false,
+        body_silence: super::test_support::fixture_body_silence(),
+        heal: HealBudget::default(),
+    };
+    let began = std::time::Instant::now();
+    while !st.io_failed {
+        st.drain_wire();
+        assert!(began.elapsed() < std::time::Duration::from_secs(5), "drain_wire never saw the cut");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(st.bounce_remaining(), "bytes sent before the cut are parked in bounce");
+    let op = &mut st as *mut AvioState as *mut c_void;
+    let mut got = Vec::new();
+    let mut dst = [0u8; 32768];
+    let terminal = loop {
+        let r = read_cb(op, dst.as_mut_ptr(), dst.len() as c_int);
+        if r <= 0 {
+            break r;
+        }
+        got.extend_from_slice(&dst[..r as usize]);
+    };
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen, [None, Some(50_000)]);
+    assert_eq!(terminal, AVERROR_EOF);
+    assert!(got == file && !st.io_failed);
+    plx_play_feed::aq::aq_destroy(&mut *aq);
+}

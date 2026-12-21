@@ -1389,16 +1389,14 @@ impl AvioState {
     }
 
     /// Whether a cut at the byte reached may be healed by reopening there: a direct-play
-    /// (no acquisition, so not an HLS segment) plaintext socket with a known length and `off`
-    /// still inside it. Unsized transcodes cannot be reopened at a byte, curl heals on its own
-    /// terms, and a position at or past the end is a position, not a cut. One predicate for every
-    /// heal site, so the drain path cannot drift from the read path.
+    /// (no acquisition, so not an HLS segment) HTTP socket or HTTPS curl source with a known
+    /// length and `off` still inside it. Unsized transcodes cannot be reopened at a byte, and a
+    /// position at or past the end is a position, not a cut. One predicate for every heal site, so
+    /// the drain path cannot drift from the read path.
     fn may_heal_at_offset(&self) -> bool {
         self.acquisition.is_none()
-            && self.size > 0
-            && self.off >= 0
-            && self.off < self.size
-            && matches!(self.src, Src::Socket { .. })
+            && curl_cut_may_reopen(self.size, self.off)
+            && matches!(self.src, Src::Socket { .. } | Src::Curl(_))
     }
 
     /// Drain the live media socket into [`Self::bounce`] without blocking. Called from
@@ -1595,6 +1593,230 @@ mod curl_cut_reopen_tests {
         assert!(!unsized_reopen_refused(8, true), "a known length is healed on its own terms");
         assert!(!unsized_reopen_refused(8, false));
     }
+
+    struct TestObserver;
+    impl super::DemuxObserver for TestObserver {
+        fn attempt(&self) -> plx_playback_contract::AttemptId {
+            plx_playback_contract::AttemptId::new(0, 0)
+        }
+        fn playpos_ns(&self) -> Option<i64> { Some(0) }
+        fn caption_retention(&self) -> Option<plx_playback_contract::subtitle::CaptionRetention> { None }
+        fn hold_epoch(&self) -> Option<u64> { Some(0) }
+        fn rebuffering(&self) -> Option<bool> { Some(false) }
+        fn audio_expected(&self) -> Option<bool> { Some(true) }
+        fn duration_ns(&self) -> Option<i64> { Some(0) }
+        fn declared_video_code(&self) -> Option<u8> { Some(0) }
+        fn declared_audio_code(&self) -> Option<u8> { Some(0) }
+        fn paused(&self) -> Option<bool> { Some(false) }
+        fn pause_clock(&self) -> Option<plx_playback_contract::demux::PauseClock> { None }
+        fn hls_buffer_ms(&self) -> Option<Option<i64>> { Some(None) }
+        fn hls_buffer_clocks(&self) -> Option<super::HlsBufferClocks> { None }
+        fn remaining_playback_ms(&self) -> Option<i64> { Some(0) }
+        fn user_sequence(&self) -> Option<u64> { Some(0) }
+        fn with_active(&self, f: &mut dyn FnMut()) -> bool { f(); true }
+        fn publish(&self, _: super::DemuxCallbackEffect) -> bool { true }
+    }
+
+    struct NoDial;
+    impl super::RangeFactory for NoDial {
+        fn reserve_open(&self) -> Result<super::range_io::OpenReservation, super::range_io::OpenErr> {
+            unreachable!()
+        }
+        fn open_reserved(
+            &self,
+            _: &str,
+            _: i64,
+            _: super::range_io::OpenReservation,
+        ) -> Result<Box<dyn super::RangeReader>, super::range_io::OpenErr> {
+            unreachable!()
+        }
+        fn open_reserved_on_origin(
+            &self,
+            _: &str,
+            _: &super::Origin,
+            _: super::range_io::OpenReservation,
+            _: Option<std::time::Instant>,
+            _: &mut dyn plx_base::checkpoint::Checkpoint,
+        ) -> Result<Box<dyn super::RangeReader>, super::range_io::OpenErr> {
+            unreachable!()
+        }
+    }
+
+    struct CuttingCurl {
+        body: Vec<u8>,
+        pos: usize,
+        cut_at: Option<usize>,
+        seeks: std::sync::Arc<std::sync::Mutex<Vec<i64>>>,
+    }
+
+    impl CuttingCurl {
+        fn new(body: &[u8], cut_at: usize) -> (Self, std::sync::Arc<std::sync::Mutex<Vec<i64>>>) {
+            let seeks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            (
+                Self {
+                    body: body.to_vec(),
+                    pos: 0,
+                    cut_at: Some(cut_at),
+                    seeks: seeks.clone(),
+                },
+                seeks,
+            )
+        }
+
+        fn copy_next(&mut self, dst: &mut [u8]) -> std::os::raw::c_int {
+            if let Some(cut) = self.cut_at {
+                if self.pos >= cut {
+                    return -1;
+                }
+                let n = dst.len().min(cut - self.pos);
+                dst[..n].copy_from_slice(&self.body[self.pos..self.pos + n]);
+                self.pos += n;
+                return n as std::os::raw::c_int;
+            }
+            if self.pos >= self.body.len() {
+                return 0;
+            }
+            let n = dst.len().min(self.body.len() - self.pos);
+            dst[..n].copy_from_slice(&self.body[self.pos..self.pos + n]);
+            self.pos += n;
+            n as std::os::raw::c_int
+        }
+    }
+
+    impl super::RangeReader for CuttingCurl {
+        fn body_receipt(&mut self) -> plx_net::stream::BodyReceipt {
+            plx_net::stream::BodyReceipt {
+                ahead: 0,
+                finished: self.cut_at.is_none() && self.pos >= self.body.len(),
+                stepped: false,
+            }
+        }
+        fn body_complete(&self) -> bool {
+            self.cut_at.is_none() && self.pos >= self.body.len()
+        }
+        fn drain_available(&mut self, dst: &mut [u8]) -> std::os::raw::c_int {
+            self.copy_next(dst)
+        }
+        fn read_until(
+            &mut self,
+            dst: &mut [u8],
+            _: Option<std::time::Instant>,
+            _: &mut dyn plx_base::checkpoint::Checkpoint,
+        ) -> std::os::raw::c_int {
+            self.copy_next(dst)
+        }
+        fn seek(&mut self, to: i64) -> bool {
+            self.seeks.lock().unwrap().push(to);
+            if to < 0 || to as usize > self.body.len() {
+                return false;
+            }
+            self.pos = to as usize;
+            self.cut_at = None;
+            true
+        }
+        fn reopen_until(
+            &mut self,
+            _: &str,
+            _: Option<std::time::Instant>,
+            _: &mut dyn plx_base::checkpoint::Checkpoint,
+        ) -> Result<(), super::range_io::OpenErr> {
+            unreachable!()
+        }
+        fn size(&self) -> i64 { self.body.len() as i64 }
+        fn status(&self) -> std::os::raw::c_int { 200 }
+        fn body_failure(&self) -> Option<super::range_io::BodyFailure> { None }
+        fn note_reopen_unsent(&mut self, _: i64) {}
+        fn abort(&self) {}
+    }
+
+    fn make_avio(src: super::Src, size: i64, off: i64, aq: *mut crate::aq::AuQueue) -> super::AvioState {
+        let observer: std::sync::Arc<dyn super::DemuxObserver> = std::sync::Arc::new(TestObserver);
+        super::AvioState {
+            observer: observer.clone(),
+            src,
+            range: std::sync::Arc::new(NoDial),
+            credential_gate: |_, _, _| true,
+            aq,
+            off,
+            size,
+            io_failed: false,
+            body_active_us: 0,
+            body_bytes: 0,
+            first_byte_at: None,
+            reserve_deadline: super::ReserveDeadlineState::new(None, false, observer),
+            transport_watchdog: None,
+            acquisition: None,
+            bounce: Vec::new(),
+            bounce_pos: 0,
+            parked_at_end: false,
+            body_silence: super::BODY_SILENCE,
+            heal: super::HealBudget::default(),
+        }
+    }
+
+    #[test]
+    fn may_heal_at_offset_allows_sized_direct_play_curl_sources() {
+        let mut aq = crate::aq::aq_new(1 << 16);
+        let (curl, _) = CuttingCurl::new(b"ABCDEFGH", 4);
+        let mut state = make_avio(super::Src::Curl(Box::new(curl)), 8, 4, &mut *aq);
+        assert!(state.may_heal_at_offset(), "sized direct-play Src::Curl must heal at offset");
+        state.off = 8;
+        assert!(!state.may_heal_at_offset(), "at EOF is not a cut");
+        state.off = 4;
+        state.size = -1;
+        assert!(!state.may_heal_at_offset(), "unsized Src::Curl must not heal at offset");
+        state.size = 8;
+        state.src = super::Src::Idle;
+        assert!(!state.may_heal_at_offset(), "Src::Idle must not heal");
+        crate::aq::aq_destroy(&mut *aq);
+    }
+
+    #[test]
+    fn curl_cut_seen_by_drain_wire_heals_via_ranged_reopen() {
+        let mut aq = crate::aq::aq_new(1 << 16);
+        let (curl, seeks) = CuttingCurl::new(b"ABCDEFGH", 4);
+        let mut state = make_avio(super::Src::Curl(Box::new(curl)), 8, 0, &mut *aq);
+        assert!(!state.drain_wire());
+        assert!(state.io_failed, "drain_wire must park the curl failure");
+        assert!(state.bounce_remaining(), "bytes before the cut stay in bounce");
+        let op = &mut state as *mut super::AvioState as *mut std::os::raw::c_void;
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4];
+        let terminal = loop {
+            let r = super::read_cb(op, buf.as_mut_ptr(), buf.len() as std::os::raw::c_int);
+            if r <= 0 {
+                break r;
+            }
+            got.extend_from_slice(&buf[..r as usize]);
+        };
+        assert_eq!(got, b"ABCDEFGH");
+        assert_eq!(terminal, super::AVERROR_EOF);
+        assert!(!state.io_failed);
+        assert_eq!(*seeks.lock().unwrap(), vec![4]);
+        crate::aq::aq_destroy(&mut *aq);
+    }
+
+    #[test]
+    fn curl_short_read_without_curl_rc_heals_via_ranged_reopen() {
+        let mut aq = crate::aq::aq_new(1 << 16);
+        let (curl, seeks) = CuttingCurl::new(b"ABCDEFGH", 4);
+        let mut state = make_avio(super::Src::Curl(Box::new(curl)), 8, 0, &mut *aq);
+        let op = &mut state as *mut super::AvioState as *mut std::os::raw::c_void;
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4];
+        let terminal = loop {
+            let r = super::read_cb(op, buf.as_mut_ptr(), buf.len() as std::os::raw::c_int);
+            if r <= 0 {
+                break r;
+            }
+            got.extend_from_slice(&buf[..r as usize]);
+        };
+        assert_eq!(got, b"ABCDEFGH");
+        assert_eq!(terminal, super::AVERROR_EOF);
+        assert!(!state.io_failed);
+        assert_eq!(*seeks.lock().unwrap(), vec![4]);
+        crate::aq::aq_destroy(&mut *aq);
+    }
 }
 
 /// How long a direct-play socket read waits for a byte before the transfer counts as cut.
@@ -1663,11 +1885,12 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                         owner: BlockingDeadlineOwner::Reserve,
                     })
                 });
-            // A direct-play socket read has no other clock, so a server that stops sending without
-            // closing would block it forever. Silence this long is answered like a cut: a reopen.
-            // Sized bodies only: a progressive transcode (`start.mkv`) has no length, may be
-            // silent that long while the PMS catches up, and cannot be reopened at a byte (its
-            // restart would answer 200 from the head). It keeps the pre-heal behaviour.
+            // A direct-play read (HTTP socket or HTTPS curl) has no acquisition clock, so a server
+            // that stops sending without closing would stall until teardown or libcurl's low-speed
+            // timeout. Silence this long is answered like a cut: a reopen. Sized bodies only: a
+            // progressive transcode (`start.mkv`) has no length, may be silent that long while PMS
+            // catches up, and cannot be reopened at a byte (its restart would answer 200 from the
+            // head). It keeps the pre-heal behaviour.
             let direct_play = s.acquisition.is_none();
             let silence_deadline = (s.may_heal_at_offset() && blocking_deadline.is_none()).then(|| std::time::Instant::now() + s.body_silence);
             let live_deadline = blocking_deadline.map(|deadline| deadline.at).or(silence_deadline);
@@ -1759,33 +1982,32 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                 continue;
             }
             if r < 0 {
-                // A server that drops the connection mid-body (a PMS that reaps the socket while
-                // the viewer is paused, a reset from the LAN) is answered by reopening at the byte
-                // we stopped at. libavformat only heals through `seek_cb` when the demuxer itself
-                // seeks; a plain read failure reaches `av_read_frame` as EIO and ends the session,
-                // which is how pausing for the subtitle menu stopped playback on a webOS 3.4 set.
-                // Stall timeouts (rc=28) stay with the stall guard; only cut transfers heal here.
-                // Direct play only: an HLS segment read carries an acquisition runtime whose
-                // checkpoint and deadlines bound the transfer, but `cs.seek` reopens through
-                // `start()` with neither, and a failed segment is the HLS retry policy's to answer.
-                // The plaintext socket heals sized bodies only (see the silence deadline above).
-                if s.may_heal_at_offset() && s.heal.take(s.off) && heal_at_offset(s) {
-                    continue;
-                }
-                if let Src::Curl(cs) = &mut s.src {
+                // A server that drops or stalls the connection mid-body (a PMS that reaps the
+                // socket while the viewer is paused, a reset from the LAN, or a silence/low-speed
+                // timeout) is answered by reopening at the byte we stopped at. libavformat only
+                // heals through `seek_cb` when the demuxer itself seeks; a plain read failure
+                // reaches `av_read_frame` as EIO and ends the session, which is how pausing for
+                // the subtitle menu stopped playback on a webOS 3.4 set.
+                //
+                // Sized direct-play streams only (`may_heal_at_offset`, covering both `Src::Socket`
+                // and `Src::Curl`, including curl timeout `rc=28` within `BODY_HEAL_ATTEMPTS`):
+                // an HLS segment read carries an acquisition runtime (`acquisition.is_some()`), so
+                // `may_heal_at_offset` excludes it and its stalls/timeouts stay with the HLS stall
+                // guard and retry policy rather than reopening through `seek_cb`. Unsized
+                // progressive transcodes (`size <= 0`) are excluded as well.
+                if s.may_heal_at_offset() {
+                    if s.heal.take(s.off) && heal_at_offset(s) {
+                        continue;
+                    }
+                } else if let Src::Curl(cs) = &mut s.src {
                     let cut = cs
                         .body_failure()
                         .is_some_and(|f| matches!(f.rc, 18 | 55 | 56 | 92));
-                    // A known length, still inside it. An unsized body is a progressive transcode
-                    // (`start.mkv`): PMS answers a Range with 200 and starts another transcoder on
-                    // the same session (#1329). The socket arm already refuses that cut
-                    // (`may_heal_at_offset`). Mark the heal failed without sending the GET; the
-                    // player stops the session the reopen would have restarted.
-                    if direct_play && cut && curl_cut_may_reopen(s.size, s.off) && s.heal.take(s.off) {
-                        if cs.seek(s.off) {
-                            continue;
-                        }
-                    } else if direct_play && unsized_reopen_refused(s.size, cut) {
+                    // An unsized body is a progressive transcode (`start.mkv`): PMS answers a
+                    // Range with 200 and starts another transcoder on the same session (#1329).
+                    // Mark the heal failed without sending the GET; the player stops the session
+                    // the reopen would have restarted.
+                    if direct_play && unsized_reopen_refused(s.size, cut) {
                         cs.note_reopen_unsent(s.off);
                     }
                 }
