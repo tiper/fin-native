@@ -525,14 +525,14 @@
   "browse.detail.season_number": {
     "value": "Season {number}",
     "args": {
-      "number": "i64"
+      "number": "str"
     },
     "description": "browse detail season_number"
   },
   "browse.detail.episode_number": {
     "value": "EPISODE {number}",
     "args": {
-      "number": "i64"
+      "number": "str"
     },
     "description": "browse detail episode_number"
   },
@@ -2265,7 +2265,7 @@
   "browse.collection.season_mark": {
     "value": "SEASON {number}",
     "args": {
-      "number": "i64"
+      "number": "str"
     },
     "description": "Upper-case mark drawn on a season poster inside a collection"
   },
