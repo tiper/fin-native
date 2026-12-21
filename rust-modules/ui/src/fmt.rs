@@ -363,6 +363,13 @@ pub fn airing_line(surface: Airing, begin: i64, end: i64, wall: Wall) -> Option<
     airing_line_in(plx_os::i18n::current(), surface, begin, end, wall)
 }
 
+/// **A season or episode number as it is printed**: its digits and nothing else. A season can be
+/// numbered by year and a long-running show passes a thousand episodes, and the number is a name,
+/// not a quantity: the locale's number format would group it ("Season 2,010", "S2.010").
+pub fn plain(number: i64) -> String {
+    number.to_string()
+}
+
 /// **The episode tag that leads a still's footer line**, with its trailing middle dot: `"S2 E4 ·"`
 /// (`core.footer_tag`, so a language spells the letters and the order itself). A number that is not
 /// positive is no number ([`episode_address_in`]'s rule), so an episode with only one of the two
@@ -370,9 +377,9 @@ pub fn airing_line(surface: Airing, begin: i64, end: i64, wall: Wall) -> Option<
 /// (a film).
 pub fn footer_tag_in(cx: &LocaleContext, season: i64, index: i64) -> String {
     match (season > 0, index > 0) {
-        (true, true) => msg::core_footer_tag_in(cx, index, season),
-        (true, false) => format!("{} \u{b7}", msg::core_season_in(cx, season)),
-        (false, true) => format!("{} \u{b7}", msg::core_episode_in(cx, index)),
+        (true, true) => msg::core_footer_tag_in(cx, &plain(index), &plain(season)),
+        (true, false) => format!("{} \u{b7}", msg::core_season_in(cx, &plain(season))),
+        (false, true) => format!("{} \u{b7}", msg::core_episode_in(cx, &plain(index))),
         (false, false) => String::new(),
     }
 }
@@ -445,10 +452,10 @@ pub fn episode_address(season: i64, index: i64) -> String {
 pub fn episode_address_in(cx: &LocaleContext, season: i64, index: i64) -> String {
     let mut parts: Vec<String> = Vec::new();
     if season > 0 {
-        parts.push(msg::core_season_in(cx, season));
+        parts.push(msg::core_season_in(cx, &plain(season)));
     }
     if index > 0 {
-        parts.push(msg::core_episode_in(cx, index));
+        parts.push(msg::core_episode_in(cx, &plain(index)));
     }
     parts.join(" \u{b7} ")
 }
@@ -467,7 +474,7 @@ pub fn season_identity_in(cx: &LocaleContext, number: i64, own: &str) -> String 
     if !own.is_empty() {
         own.to_string()
     } else if number > 0 {
-        msg::browse_detail_season_number_in(cx, number)
+        msg::browse_detail_season_number_in(cx, &plain(number))
     } else {
         msg::browse_detail_specials_in(cx).to_string()
     }
@@ -516,9 +523,9 @@ pub fn item_count(n: i64) -> String {
 pub fn episode_ordinal(season: i64, index: i64) -> String {
     use plx_os::i18n::msg;
     match (season > 0, index > 0) {
-        (true, true) => msg::core_episode_ordinal(index, season),
-        (false, true) => msg::core_episode(index),
-        (true, false) => msg::core_season(season),
+        (true, true) => msg::core_episode_ordinal(&plain(index), &plain(season)),
+        (false, true) => msg::core_episode(&plain(index)),
+        (true, false) => msg::core_season(&plain(season)),
         (false, false) => String::new(),
     }
 }
@@ -542,7 +549,7 @@ pub fn episode_context(show: &str, season: i64, index: i64) -> String {
 /// rung is this card's own row).
 pub fn episode_card_kicker(index: i64) -> String {
     if index > 0 {
-        plx_os::i18n::msg::browse_detail_episode_number(index)
+        plx_os::i18n::msg::browse_detail_episode_number(&plain(index))
     } else {
         plx_os::i18n::msg::browse_kind_episode().to_uppercase()
     }
@@ -637,6 +644,35 @@ mod tests {
         episode_ordinal, resolution, season_identity_in,
     };
 
+    /// **A season or episode number is printed as its digits**, in every language: a season
+    /// numbered by year and an episode past a thousand are names, so no surface that prints one
+    /// (a season's name, the ordinal, a still's footer tag, the Detail card's kicker) lets the
+    /// locale's number format group it ("Season 2,010").
+    #[test]
+    fn a_season_or_episode_number_is_never_grouped() {
+        use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
+        for language in SHIPPED {
+            let _g = language_on_this_thread_for_test(language);
+            let tag = language.tag();
+            let cx = plx_os::i18n::current();
+            for text in [
+                season_identity_in(cx, 2010, ""),
+                episode_ordinal(2010, 1234),
+                episode_ordinal(2010, 0),
+                episode_ordinal(0, 1234),
+                super::footer_tag_in(cx, 2010, 1234),
+                super::footer_tag_in(cx, 2010, 0),
+                super::footer_tag_in(cx, 0, 1234),
+                episode_card_kicker(1234),
+            ] {
+                let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+                assert!(text.contains("2010") || text.contains("1234"), "{tag}: {text:?} groups a number");
+                assert!(["2010", "1234", "20101234", "12342010"].contains(&digits.as_str()), "{tag}: {text:?}");
+            }
+            assert!(episode_ordinal(12, 34).contains("12") && episode_ordinal(12, 34).contains("34"), "{tag}");
+        }
+    }
+
     /// **An episode the server did not number never prints a zero address**, in any language: the
     /// ordinal says the parts it has ("S1, E3", "E3", "S1") and nothing when it has none, and the
     /// lines built on it (the kicker over a title, the "show · address" context line, the Detail
@@ -647,14 +683,14 @@ mod tests {
         for language in SHIPPED {
             let _g = language_on_this_thread_for_test(language);
             let tag = language.tag();
-            assert_eq!(episode_ordinal(1, 3), plx_os::i18n::msg::core_episode_ordinal(3, 1), "{tag}");
+            assert_eq!(episode_ordinal(1, 3), plx_os::i18n::msg::core_episode_ordinal("3", "1"), "{tag}");
             for (season, index) in [(1, 0), (0, 3), (0, 0), (-1, -1), (2, -1)] {
                 let ordinal = episode_ordinal(season, index);
                 assert!(!ordinal.contains('0') && !ordinal.contains("-1"), "{tag}: ({season}, {index}) read {ordinal:?}");
             }
             assert_eq!(episode_ordinal(0, 0), "", "{tag}");
-            assert_eq!(episode_ordinal(0, 3), plx_os::i18n::msg::core_episode(3), "{tag}: no season, the episode alone");
-            assert_eq!(episode_ordinal(2, 0), plx_os::i18n::msg::core_season(2), "{tag}: no episode, the season alone");
+            assert_eq!(episode_ordinal(0, 3), plx_os::i18n::msg::core_episode("3"), "{tag}: no season, the episode alone");
+            assert_eq!(episode_ordinal(2, 0), plx_os::i18n::msg::core_season("2"), "{tag}: no episode, the season alone");
             assert_eq!(episode_kicker(1, 0, "Pilot"), format!("{} \u{b7} Pilot", episode_ordinal(1, 0)), "{tag}");
             assert_eq!(episode_kicker(0, 0, "Pilot"), "Pilot", "{tag}: nothing numbered leaves the title alone");
             assert_eq!(episode_kicker(0, 0, ""), "", "{tag}");
@@ -663,7 +699,7 @@ mod tests {
             let kicker = episode_card_kicker(0);
             assert!(!kicker.contains('0') && !kicker.is_empty(), "{tag}: the card's kicker without a number is {kicker:?}");
             assert_eq!(kicker, plx_os::i18n::msg::browse_kind_episode().to_uppercase(), "{tag}: the kind word");
-            assert_eq!(episode_card_kicker(3), plx_os::i18n::msg::browse_detail_episode_number(3), "{tag}");
+            assert_eq!(episode_card_kicker(3), plx_os::i18n::msg::browse_detail_episode_number("3"), "{tag}");
             assert_eq!(season_identity_in(plx_os::i18n::current(), 0, ""), plx_os::i18n::msg::browse_detail_specials(), "{tag}");
         }
     }

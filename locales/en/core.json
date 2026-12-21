@@ -41,8 +41,8 @@
   "core.footer_tag": {
     "value": "S{season} E{episode} ·",
     "args": {
-      "season": "i64",
-      "episode": "i64"
+      "season": "str",
+      "episode": "str"
     },
     "description": "The episode tag that leads a still's footer line, with its trailing middle dot: 'S2 E4 ·'. The time-left text follows it after one space (so 'S2 E4 · 38m left'). Where a language's footer is too long the tag is dropped, never the time unit. DRAFT per language until a native reviewer has read it."
   },
@@ -94,22 +94,22 @@
   "core.season": {
     "value": "S{season}",
     "args": {
-      "season": "i64"
+      "season": "str"
     },
     "description": "Shared display formatter: season"
   },
   "core.episode": {
     "value": "E{episode}",
     "args": {
-      "episode": "i64"
+      "episode": "str"
     },
     "description": "Shared display formatter: episode"
   },
   "core.episode_ordinal": {
     "value": "S{season}, E{episode}",
     "args": {
-      "season": "i64",
-      "episode": "i64"
+      "season": "str",
+      "episode": "str"
     },
     "description": "Shared display formatter: episode_ordinal"
   },

@@ -98,7 +98,7 @@
   "watch_party.ended_body_room": "Watch Party завершана. Прайграванне прыпынена на {position}.",
   "watch_party.ended_ok": "ОК",
   "watch_party.gone_title": "Пакоя больш няма",
-  "watch_party.gone_body": "Пакой {code} завяршыўся, пакуль Plyn быў у фоне.",
+  "watch_party.gone_body": "Пакой {code} завяршыўся, пакуль Płyń быў у фоне.",
   "watch_party.gone_note": "«Вярнуцца» адкрые пакой з тым жа кодам, каб астатнія зноў вас знайшлі.",
   "watch_party.rejoin": "Вярнуцца"
 }

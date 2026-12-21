@@ -98,7 +98,7 @@
   "watch_party.ended_body_room": "Watch Party się zakończyło. Odtwarzanie wstrzymano na {position}.",
   "watch_party.ended_ok": "OK",
   "watch_party.gone_title": "Pokoju już nie ma",
-  "watch_party.gone_body": "Pokój {code} zakończył się, gdy Plyn działał w tle.",
+  "watch_party.gone_body": "Pokój {code} zakończył się, gdy Płyń działał w tle.",
   "watch_party.gone_note": "Dołącz ponownie otwiera pokój z tym samym kodem, by inni mogli cię znaleźć.",
   "watch_party.rejoin": "Dołącz ponownie"
 }
