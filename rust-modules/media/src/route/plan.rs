@@ -208,6 +208,9 @@ pub struct CarriedAudio {
     /// above the table is resampled to 48 or 44.1 kHz, S32; `route::pcm_format_of`). 0 = not said, and the Load refuses.
     pub sample_rate: i64,
     pub bit_depth: i64,
+    /// Whether PMS `Stream.profile` / codec identifies a DTS-HD extension substream (`ma`, `hra`,
+    /// `dts:x`, etc.; [`plx_data::metadata::Stream::has_dts_extension`]).
+    pub dts_extension: bool,
 }
 
 impl CarriedAudio {
@@ -227,6 +230,7 @@ impl CarriedAudio {
             immersive: s.has_atmos(),
             sample_rate: s.sampling_rate,
             bit_depth: s.bit_depth,
+            dts_extension: s.has_dts_extension(),
         }
     }
 
@@ -245,6 +249,7 @@ impl CarriedAudio {
             immersive: false,
             sample_rate: 0,
             bit_depth: 0,
+            dts_extension: false,
         }
     }
 }
@@ -983,6 +988,32 @@ pub(super) fn classify_outcome(
 }
 
 
+/// Shared stream selector for a `/decision` response's output codecs: finds the first named
+/// video stream (`streamType == 1`) and first named audio stream (`streamType == 2`). When
+/// `allow_video_only` is true, a response with zero audio streams returns `Some((video, None))`;
+/// a present audio stream with an empty codec still fails closed (`None`).
+fn parse_decision_streams(
+    mc: &plx_plex::plex::MediaContainer,
+    allow_video_only: bool,
+) -> Option<(&plx_plex::plex::Stream, Option<String>)> {
+    let streams = &mc.metadata.first()?.decided_media()?.part.first()?.stream;
+    let video = streams.iter().find(|s| s.stream_type == 1 && !s.codec.is_empty())?;
+    let mut saw_audio = false;
+    let mut audio = None;
+    for s in streams {
+        if s.stream_type == 2 {
+            saw_audio = true;
+            if audio.is_none() && !s.codec.is_empty() {
+                audio = Some(s.codec.to_lowercase());
+            }
+        }
+    }
+    if audio.is_none() && (!allow_video_only || saw_audio) {
+        return None;
+    }
+    Some((video, audio))
+}
+
 /// Read the transcoder's OUTPUT codecs from a /decision response and store them as the stream
 /// codecs the Load payload is built from. The decision's Part.Stream[].codec is the codec each
 /// lane will actually ARRIVE in (it equals the source codec only when that lane is copied).
@@ -993,37 +1024,28 @@ pub(super) fn classify_outcome(
 /// neither. The Load payload must match this, not the source file — a transcode changes the
 /// codec and rate, and describing the source to the decoder gives silent audio.
 pub(super) fn decision_codecs(mc: &plx_plex::plex::MediaContainer) -> Option<(String, String)> {
-    let streams = mc
-        .metadata
-        .first()
-        .and_then(|m| m.decided_media())
-        .and_then(|md| md.part.first())
-        .map(|p| &p.stream)?;
-    let (mut vc, mut ac) = (None, None);
-    for s in streams {
-        match s.stream_type {
-            1 if vc.is_none() && !s.codec.is_empty() => vc = Some(s.codec.to_lowercase()),
-            2 if ac.is_none() && !s.codec.is_empty() => ac = Some(s.codec.to_lowercase()),
-            _ => {}
-        }
-    }
-    match (vc, ac) {
-        (Some(v), Some(a)) => Some((v, a)),
-        _ => None,
-    }
+    let (video, audio) = parse_decision_streams(mc, false)?;
+    Some((video.codec.to_lowercase(), audio?))
+}
+
+/// Output codecs of a Live TV `/decision` response that may be video-only (zero `streamType == 2`
+/// streams). Returns `Some((v, Some(a)))` when both lanes are named, `Some((v, None))` when a
+/// video stream is named and no audio stream exists at all, and `None` when video is absent or an
+/// audio stream is present without a codec name.
+pub(super) fn decision_live_codecs(
+    mc: &plx_plex::plex::MediaContainer,
+) -> Option<(String, Option<String>)> {
+    let (video, audio) = parse_decision_streams(mc, true)?;
+    Some((video.codec.to_lowercase(), audio))
 }
 
 fn decision_pms_output(mc: &plx_plex::plex::MediaContainer, source_has_audio: bool)
     -> Option<(String, super::uri_preflight::PmsAudioOutput, Option<plx_data::metadata::Dovi>)> {
     use super::uri_preflight::PmsAudioOutput;
-    let streams = &mc.metadata.first()?.decided_media()?.part.first()?.stream;
-    let video = streams.iter().find(|stream| stream.stream_type == 1 && !stream.codec.is_empty())?;
-    let audio = match streams.iter().find(|stream| stream.stream_type == 2) {
-        Some(stream) if !stream.codec.is_empty() =>
-            PmsAudioOutput::Codec(stream.codec.to_lowercase()),
-        Some(_) => return None,
-        None if !source_has_audio => PmsAudioOutput::Silent,
-        None => return None,
+    let (video, audio) = parse_decision_streams(mc, !source_has_audio)?;
+    let audio = match audio {
+        Some(codec) => PmsAudioOutput::Codec(codec),
+        None => PmsAudioOutput::Silent,
     };
     // A zero value can also mean the decision omitted the DOVI keys. Do not assert an
     // explicit no-DV output from that absence when the source carried DV.
@@ -2522,16 +2544,19 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             //   cannot decode falls through to pass 3 or to the refusal), (3) only then today's native stand-in,
             //   any track at all. A native sibling therefore wins over the app decode, and a commentary or a dub
             //   never does.
-            let natively = |codec: &str, channels: i64, rate: i64| {
+            let natively = |codec: &str, channels: i64, rate: i64, _dts_ext: bool| {
                 audio_natively_plays_with(&env.caps, env.direct_play_mode, codec, channels, rate)
             };
-            let eligible = |codec: &str, channels: i64, rate: i64| {
-                audio_direct_plays_or_converted(&env.caps, env.audio_conversion, env.direct_play_mode, codec, channels, rate)
+            let eligible = |codec: &str, channels: i64, rate: i64, dts_ext: bool| {
+                audio_direct_plays_or_converted(&env.caps, env.audio_conversion, env.direct_play_mode, codec, channels, rate, dts_ext)
             };
             let copy_blocked = forced || no_video_copy;
-            let pick_audio = |stand_in: StandIn, plays: &dyn Fn(&str, i64, i64) -> bool| {
+            let pick_audio = |stand_in: StandIn, plays: &dyn Fn(&str, i64, i64, bool) -> bool| {
                 let exact = (env.audio_sid > 0).then(|| {
-                    tracks.iter().enumerate().find(|(_, t)| t.id == env.audio_sid && plays(&t.codec, t.channels, t.sampling_rate))
+                    tracks
+                        .iter()
+                        .enumerate()
+                        .find(|(_, t)| t.id == env.audio_sid && plays(&t.codec, t.channels, t.sampling_rate, t.has_dts_extension()))
                         .map(|(i, t)| (i as i32, t.codec.to_lowercase(), t.id))
                 }).flatten();
                 // A forced direct play has no server to convert an unplayable SESSION pick, and naming
@@ -2540,7 +2565,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 let session_pick_is_exact_only = forced && env.audio_sid > 0;
                 exact.or_else(|| {
                     (!rk.is_empty() && !session_pick_is_exact_only)
-                        .then(|| pick_dp_audio_eligible(
+                        .then(|| pick_dp_audio_eligible_ext(
                             tracks, acodec, audio_prefs, if forced { 0 } else { env.audio_sid }, stand_in, plays,
                         ))
                         .flatten()
@@ -3710,6 +3735,7 @@ fn live_plan(
     live: &plx_plex::plex::livetv::LiveSession, session: &str,
 ) {
     use plx_playback_contract::demux::hls_accepts_codecs;
+    use plx_plex::plex::livetv::LiveAudio;
     let Some(play) = client.live_part(off, live, session) else {
         crate::player::log("livetv: the decision named no playlist");
         return;
@@ -3717,12 +3743,24 @@ fn live_plan(
     let video = video_direct_plays(&play.vcodec, play.width, play.height,
         plx_data::metadata::DvPresentation::NotDv, &env.caps)
         && hls_accepts_codecs(&play.vcodec, None);
-    let audio = audio_direct_plays_with(&env.caps, env.direct_play_mode,
-        &play.acodec, play.channels, 0);
-    // A playlist no decision described has unknown codecs: not `source_decodable`; who may still
-    // read it as recorded is the mode's call, below.
-    let unknown = play.vcodec.is_empty() || play.acodec.is_empty();
-    plan.source_decodable = !unknown && video && audio && hls_accepts_codecs(&play.vcodec, Some(&play.acodec));
+    let audio = match play.audio {
+        LiveAudio::Absent => true,
+        LiveAudio::Named => audio_direct_plays_with(
+            &env.caps,
+            env.direct_play_mode,
+            &play.acodec,
+            play.channels,
+            0,
+        ),
+        LiveAudio::Unknown => false,
+    };
+    // A playlist whose video codec or audio presence was not stated (`session_playlist`, or a
+    // decision with missing metadata) is `unknown` and not `source_decodable`; who may still read
+    // it as recorded is the mode's call, below. Only a confirmed `LiveAudio::Absent` decision
+    // (`Part.Stream` listing video and zero audio streams) direct-plays as video-only.
+    let unknown = play.vcodec.is_empty() || play.audio == LiveAudio::Unknown;
+    let hls_audio = (play.audio == LiveAudio::Named).then_some(play.acodec.as_str());
+    plan.source_decodable = !unknown && video && audio && hls_accepts_codecs(&play.vcodec, hls_audio);
     plan.src_vcodec = play.vcodec.clone();
     plan.src_acodec = play.acodec.clone();
     plan.vcodec = play.vcodec;
@@ -3790,9 +3828,9 @@ fn live_plan(
         return;
     }
     let Some(decision) = decision else { return };
-    let Some((video, audio)) = decision_codecs(&decision) else { return };
+    let Some((video, audio)) = decision_live_codecs(&decision) else { return };
     plan.vcodec = video;
-    plan.acodec = audio_declaration(&audio);
+    plan.acodec = audio.as_deref().map(audio_declaration).unwrap_or_default();
     plan.url = client.transcode_start_url(&spec).to_url();
 }
 
@@ -4196,9 +4234,18 @@ pub(super) fn audio_direct_plays_with(
     caps: &plx_os::devcaps::Caps, mode: DirectPlayMode, codec: &str, channels: i64,
     sample_rate: i64,
 ) -> bool {
+    audio_direct_plays_track_with(caps, mode, codec, channels, sample_rate, false)
+}
+
+/// [`audio_direct_plays_with`] carrying `dts_extension` from PMS `Stream.profile` so HBR receiver
+/// admission can admit 96/192 kHz DTS-HD MA / DTS:X while keeping plain 96 kHz DTS refused.
+pub(super) fn audio_direct_plays_track_with(
+    caps: &plx_os::devcaps::Caps, mode: DirectPlayMode, codec: &str, channels: i64,
+    sample_rate: i64, dts_extension: bool,
+) -> bool {
     audio_natively_plays_with(caps, mode, codec, channels, sample_rate)
         || caps.app_decodes_lossy_track(codec, channels, sample_rate, mode == DirectPlayMode::Forced)
-        || (mode == DirectPlayMode::Auto && caps.receiver_takes(codec, channels, sample_rate))
+        || (mode == DirectPlayMode::Auto && caps.receiver_takes(codec, channels, sample_rate, dts_extension))
 }
 
 /// [`audio_direct_plays_with`] for the set's own decoder only: the Forced pick's first pass and last
@@ -4294,7 +4341,17 @@ fn pick_dp_audio_eligible(
     session_pick: i64, stand_in: StandIn,
     eligible: impl Fn(&str, i64, i64) -> bool,
 ) -> Option<(i32, String, i64)> {
-    let dp = |codec: &str| eligible(codec, 0, 0);
+    pick_dp_audio_eligible_ext(tracks, default_acodec, prefs, session_pick, stand_in, |c, n, r, _| {
+        eligible(c, n, r)
+    })
+}
+
+fn pick_dp_audio_eligible_ext(
+    tracks: &[plx_data::metadata::Stream], default_acodec: &str, prefs: AudioLangPrefs<'_>,
+    session_pick: i64, stand_in: StandIn,
+    eligible: impl Fn(&str, i64, i64, bool) -> bool,
+) -> Option<(i32, String, i64)> {
+    let dp = |codec: &str| eligible(codec, 0, 0, false);
     if tracks.is_empty() {
         // no track info — fall back to the codec-default (or transcode if that isn't DP)
         return if dp(default_acodec) {
@@ -4304,7 +4361,9 @@ fn pick_dp_audio_eligible(
         };
     }
     let pick = |i: usize| (i as i32, tracks[i].codec.to_lowercase(), tracks[i].id);
-    let dp_at = |s: &plx_data::metadata::Stream| eligible(&s.codec, s.channels, s.sampling_rate);
+    let dp_at = |s: &plx_data::metadata::Stream| {
+        eligible(&s.codec, s.channels, s.sampling_rate, s.has_dts_extension())
+    };
     if stand_in == StandIn::SameKind {
         return same_kind_pick(tracks, default_acodec, audio_intents(tracks, prefs, session_pick), dp_at).map(pick);
     }

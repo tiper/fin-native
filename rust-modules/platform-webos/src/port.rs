@@ -23,6 +23,19 @@ const DISPLAY: &dyn plx_os::tv::sink::DisplaySink = &crate::webos::video_sink::S
 #[cfg(test)]
 const DISPLAY: &dyn plx_os::tv::sink::DisplaySink = SINK;
 
+#[cfg(all(feature = "play-feed", target_arch = "arm", target_os = "linux", not(feature = "sim"), not(test)))]
+fn kadp_feed_available() -> bool {
+    extern "C" {
+        fn plx_kadp_feed_available() -> c_int;
+    }
+    unsafe { plx_kadp_feed_available() != 0 }
+}
+
+#[cfg(not(all(feature = "play-feed", target_arch = "arm", target_os = "linux", not(feature = "sim"), not(test))))]
+fn kadp_feed_available() -> bool {
+    false
+}
+
 /// The Developer Mode install directory of the shipped app: the payload's last resort when `/proc/self/exe`
 /// cannot be read (not expected on a device), which the table's `layout` states. `paths` spells the same
 /// directory once more, as the migration source for the pre-flavour `auth.json`; a test below holds the two
@@ -96,6 +109,7 @@ static SERVICES: plx_os::tv::Services = plx_os::tv::Services {
         poll_sound_output: crate::webos::sound_watch::poll,
         #[cfg(feature = "hosted-entry")]
         poll_sound_output: plx_os::tv::LegacyWebosMedia::NONE.poll_sound_output,
+        kadp_feed_available,
     },
 };
 

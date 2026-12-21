@@ -49,11 +49,13 @@ pub fn tv_convertible(codec: &str) -> bool {
 /// app decodes it). A set that plays stereo Opus natively converts a 5.1 one and not a stereo one.
 /// A track the receiver takes as it is ([`Caps::receiver_takes`], admitted for this attempt only)
 /// is the receiver's to decode, never converted.
-pub fn converted_with(caps: &Caps, conversion: bool, codec: &str, channels: i64, sample_rate: i64) -> bool {
+pub fn converted_with(
+    caps: &Caps, conversion: bool, codec: &str, channels: i64, sample_rate: i64, dts_extension: bool,
+) -> bool {
     conversion
         && tv_convertible(codec)
         && !(caps.audio_supports(codec, channels) && audio_track_fits(codec, channels, sample_rate))
-        && !caps.receiver_takes(codec, channels, sample_rate)
+        && !caps.receiver_takes(codec, channels, sample_rate, dts_extension)
 }
 
 /// Does the Load declare AC3 for this track because the demuxer converts it ("Convert audio: on the

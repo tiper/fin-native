@@ -27,7 +27,8 @@ fn the_adapter_doors_refuse_when_no_feed_is_composed() {
     let mut ps = session(BackendSet::URI);
     let mut pa = adapter();
     let audio = crate::route::CarriedAudio { sid: 9, ordinal: 0, codec: "aac".into(), channels: 2,
-        can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0 };
+        can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0,
+        dts_extension: false, };
     assert!(!pa.request_seek(&mut ps, 5_000_000_000), "no Feed, no URI attempt: no seek executor");
     assert!(!pa.set_play_rate(&mut ps, 1500));
     assert!(!pa.commit_audio_track(&mut ps, audio.clone(), None));

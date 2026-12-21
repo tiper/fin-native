@@ -5,6 +5,7 @@ use crate::pcm_lead::PcmLead;
 use crate::shared::FEED_SHARED;
 use crate::SendPtr;
 use plx_os::tv::sink::VideoSink;
+use plx_playback_contract::feed::HbrArmError;
 use std::os::raw::{c_char, c_int};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -18,6 +19,9 @@ pub trait NativeLoadPort {
     fn mark_load_returned(&self, epoch: u32, pcm_lead_ns: Option<i64>) -> Option<Duration>;
     fn mirror_elapsed_ms(&self, elapsed_ms: u64);
     fn publish_load_failure(&self, epoch: u32);
+    fn arm_hbr_if_requested(&self, epoch: u32) -> Result<bool, HbrArmError>;
+    fn disarm_hbr_if_epoch(&self, epoch: u32);
+    fn publish_hbr_arm_refusal(&self, epoch: u32, err: &HbrArmError);
 }
 
 /// The Load worker's port: the epoch gate, the Load-time mirror and the failure publication are
@@ -42,6 +46,35 @@ impl NativeLoadPort for SharedLoadPort {
 
     fn publish_load_failure(&self, epoch: u32) {
         FEED_SHARED.publish_native_load_failure(epoch);
+    }
+
+    fn arm_hbr_if_requested(&self, epoch: u32) -> Result<bool, HbrArmError> {
+        if FEED_SHARED.hbr_carrier_epoch.load(Ordering::Acquire) == epoch {
+            crate::ff::receiver_carrier::active_carrier().arm_for_load(epoch)
+        } else {
+            Ok(true)
+        }
+    }
+
+    fn disarm_hbr_if_epoch(&self, epoch: u32) {
+        crate::ff::receiver_carrier::active_carrier().disarm_if_epoch(epoch);
+    }
+
+    fn publish_hbr_arm_refusal(&self, epoch: u32, err: &HbrArmError) {
+        if FEED_SHARED.hbr_carrier_epoch.load(Ordering::Acquire) != epoch {
+            return;
+        }
+        let latch = match err {
+            HbrArmError::SeamUnavailable => {
+                FEED_SHARED.receiver_seam_unavailable_latch.load(Ordering::Acquire)
+            }
+            HbrArmError::LeaseRefused(_) => {
+                FEED_SHARED.receiver_lease_refused_latch.load(Ordering::Acquire)
+            }
+        };
+        if latch != 0 {
+            FEED_SHARED.note_demux_exit_latch(latch);
+        }
     }
 }
 
@@ -94,9 +127,50 @@ pub fn run(
     let read_started = Instant::now();
     let pcm_lead_ns = resolve_lead(pcm_lead);
     let read_took = read_started.elapsed();
+    match port.arm_hbr_if_requested(native_epoch) {
+        Ok(true) => {}
+        Ok(false) => {
+            // HBR Load was cancelled/stopped before or during lease open: skip Starfish Load
+            // cleanly without latching a receiver fault.
+            let elapsed_ms = port.mark_load_returned(native_epoch, None).map(|elapsed| {
+                let elapsed_ms = load_alone(elapsed, read_took).as_millis() as u64;
+                port.mirror_elapsed_ms(elapsed_ms);
+                elapsed_ms
+            });
+            deliver(false, elapsed_ms);
+            return;
+        }
+        Err(err) => {
+            match &err {
+                HbrArmError::SeamUnavailable => {
+                    plx_base::eventlog::log(
+                        "receiver passthrough: KADP_AUDIO_FeedRenderer seam unavailable; refusing HBR Load",
+                    );
+                }
+                HbrArmError::LeaseRefused(why) => {
+                    plx_base::eventlog::log(&format!(
+                        "receiver passthrough: HBR earc_route lease refused ({why}); refusing HBR Load"
+                    ));
+                }
+            }
+            // Mark Load returned BEFORE publishing the refusal latch so the frame thread sees
+            // `load_thread_finished` alongside the fault and can withdraw immediately.
+            let elapsed_ms = port.mark_load_returned(native_epoch, None).map(|elapsed| {
+                let elapsed_ms = load_alone(elapsed, read_took).as_millis() as u64;
+                port.mirror_elapsed_ms(elapsed_ms);
+                elapsed_ms
+            });
+            port.publish_hbr_arm_refusal(native_epoch, &err);
+            deliver(false, elapsed_ms);
+            return;
+        }
+    }
     plx_base::eventlog::log("SMP: calling Load (uid=NULL)");
     let ok = unsafe { port.load(payload, native_epoch) };
     plx_base::eventlog::log(&format!("SMP: Load returned ok={ok}"));
+    if ok == 0 {
+        port.disarm_hbr_if_epoch(native_epoch);
+    }
 
     // Developer hold: after Load returns, before the epoch gate flips. It exercises the same
     // Load budget and callback deferral path as a blocked firmware Load.

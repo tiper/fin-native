@@ -99,7 +99,7 @@ fn every_field_readout_and_detail_fits_its_column_in_every_language() {
         }
         for mode in plx_plex::plex::session::ReceiverAudio::LADDER {
             let mut local = captured(ProfilePrefs { receiver_audio: Some(mode), ..Default::default() });
-            local.receiver_offer = plx_os::tv::sound::ReceiverOffer::DtsCore;
+            local.receiver_offer = plx_os::tv::sound::ReceiverOffer::DtsCoreAndHbr;
             check_field_section(&format!("{tag} receiver_audio={mode:?}"), &FieldListInputs { local: &local, ..playback(Quality::Original, DirectPlayMode::Auto) }, &mut out);
         }
 
@@ -162,7 +162,7 @@ fn every_picker_level_fits_its_column_in_every_language() {
                 .collect();
             for field in fields {
                 let current = resolve_with_marker(field, Quality::Original, DirectPlayMode::Auto, Some(&prefs), marker_grants(), UiResolution::default(), crate::registry::empty_fixture());
-                let section = options_with_marker(field, Quality::Original, DirectPlayMode::Auto, Some(&prefs), marker_grants()).into_iter()
+                let section = options_with_marker(field, Quality::Original, DirectPlayMode::Auto, Some(&prefs), marker_grants(), plx_os::tv::sound::ReceiverOffer::DtsCoreAndHbr).into_iter()
                     .fold(Section::new(""), |section, (label, value)| section.row(Row::new(&label).checked(value == current)));
                 out.extend(table_of(section).app_fit_failures(frame_w(), &format!("{tag} {field:?} picker")));
             }

@@ -31,7 +31,7 @@ fn japanese_eac3() -> AudioMemo {
 }
 
 fn eac3(sid: i64, ordinal: i32) -> CarriedAudio {
-    CarriedAudio { sid, ordinal, codec: "eac3".into(), channels: 6, can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0 }
+    CarriedAudio { sid, ordinal, codec: "eac3".into(), channels: 6, can_normalize_loudness: false, immersive: false, sample_rate: 0, bit_depth: 0, dts_extension: false }
 }
 
 /// One playing episode of [`SHOW`] on the rig's loopback server, under a seated profile.

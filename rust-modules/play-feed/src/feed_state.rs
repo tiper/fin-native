@@ -229,6 +229,9 @@ pub struct Engine {
     pub era_watch: crate::era_callbacks::Watch,
     /// The Dolby Vision landing guard ([`crate::dv_start`]), re-armed at every landing.
     pub dv_start: crate::dv_start::Guard,
+    /// Whether this session feeds silent E-AC-3 carrier frames while staging 98 304 B HBR chunks
+    /// into [`crate::ff::receiver_carrier::active_carrier`] at each frame's `sink_pts`.
+    pub hbr_carrier: bool,
 }
 
 impl Engine {

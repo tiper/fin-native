@@ -109,6 +109,18 @@ pub fn select_seek_mode_for_load(sink: &dyn VideoSink) {
     set_seek_mode(mode);
 }
 
+/// Select this session's seek mode on the main thread, forcing [`SeekMode::Reload`] for HBR
+/// receiver passthrough sessions so carrier bursts and the `earc_route` lease always re-anchor
+/// cleanly from a fresh `Load`.
+pub fn select_seek_mode_for_load_with_receiver(sink: &dyn VideoSink, hbr_carrier: bool) {
+    if hbr_carrier {
+        plx_base::eventlog::log("seek mode: Reload (HBR eARC carrier requires full reload)");
+        set_seek_mode(SeekMode::Reload);
+        return;
+    }
+    select_seek_mode_for_load(sink);
+}
+
 /// Whether the decompiled StarfishMediaAPIs offsets (`src/starfish.c`'s `sf_pipeline`)
 /// may be trusted for in-place seek. The old-ABI `Feed` is the primary gate: it proves
 /// libplayerAPIs is the pre-C++11 build, so 3.9.x is excluded without listing releases. A known
