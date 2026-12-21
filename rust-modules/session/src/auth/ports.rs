@@ -619,6 +619,16 @@ pub fn profile_switch_worker_with_io(
             }));
             return;
         }
+        SwitchOutcome::TooLarge => {
+            log("auth: profile switch -> response exceeded body limit");
+            let (error, pin_denied) = switch_failure(false);
+            output.terminal(AuthProgress::ProfileSwitch(ProfileSwitchProgress {
+                epoch,
+                expected,
+                outcome: ProfileSwitchOutcomeProgress::Failed { error, pin_denied },
+            }));
+            return;
+        }
         SwitchOutcome::Unreachable => {
             let outcome = offline_switch_outcome(&stored, &tile, pin.as_deref());
             output.terminal(AuthProgress::ProfileSwitch(ProfileSwitchProgress {

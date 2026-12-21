@@ -406,7 +406,7 @@ fn park_retry(s: &mut Pslot) -> ResourceOutcome {
 /// Bytes that arrived but did not decode are the decoder's verdict and final too.
 fn is_transient(outcome: &plx_plex::plex::ArtFetch) -> bool {
     match outcome {
-        plx_plex::plex::ArtFetch::Bytes(_) => false,
+        plx_plex::plex::ArtFetch::Bytes(_) | plx_plex::plex::ArtFetch::TooLarge => false,
         plx_plex::plex::ArtFetch::Status(s) => matches!(s, 401 | 403 | 408 | 429 | 500..=599),
         plx_plex::plex::ArtFetch::NoResponse => true,
     }
@@ -4131,6 +4131,7 @@ mod tests {
             assert!(is_transient(&ArtFetch::Status(s)), "{s} can change");
         }
         assert!(is_transient(&ArtFetch::NoResponse), "no response is the boot window's shape");
+        assert!(!is_transient(&ArtFetch::TooLarge), "oversized artwork will not shrink on retry");
         assert!(!is_transient(&ArtFetch::Bytes(vec![1])), "bytes are the decoder's to judge");
     }
 
