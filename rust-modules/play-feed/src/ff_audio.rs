@@ -10,7 +10,8 @@
 //! except a track receiver passthrough takes as it is (`Caps::receiver_takes`: 48 kHz DTS on the core
 //! path, or DTS-HD and TrueHD over high-bitrate eARC, while the attempt is admitted), which reaches
 //! the receiver untouched until it is withdrawn: the demuxer never converts under a passthrough
-//! plan ([`converts_load`]). DTS is decoded core-only. The Load declares AC3, and the demuxer hands each packet of the selected track to an [`AudioConverter`]: the bundled
+//! plan ([`converts_load`]). DTS is decoded core-only. The Load declares AC3, and the demuxer
+//! hands each packet of the selected track to an [`AudioConverter`]: the bundled
 //! libavcodec decodes it, libswresample converts it to planar float at an AC3 rate and folds it to
 //! the AC3 layout, and the bundled `ac3` encoder produces the frames the audio lane carries.
 //!
