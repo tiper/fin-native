@@ -67,14 +67,14 @@ pub(super) fn app_decodes_with(converting: bool, name: &str) -> bool {
 /// the app's PCM path does not carry either (FLAC in mono or stereo at a rate `pcmInfo` can name goes
 /// as PCM, `devcaps::audio_track_fits`), is declared AC3 and converted here, from this one answer
 /// (`devcaps::track_converted`), which it also hands to the demuxer ([`set_convert_audio`]). Never at
-/// a speed: there the speed decoder feeds every codec as PCM. `native_executor::prepare_native_open`
-/// asks it; a converted track is AC3 whatever its facts, and opens no PCM decoder.
+/// a speed: there the speed decoder feeds every codec as PCM; never under receiver passthrough
+/// ([`converts_under`]). `native_executor::prepare_native_open` asks it; a converted track is AC3 whatever its facts, and opens no PCM decoder.
 pub(crate) fn converts_load(session_rate: i32, open: &crate::open::PhysicalOpen) -> bool {
     let pcm_shape = match crate::app_pcm_for_rate(session_rate, open.feed_payload.pcm.clone()) {
         Some(Ok(f)) => Some((i64::from(f.channels), i64::from(f.sample_rate))),
         _ => None,
     };
-    let converted = session_rate == crate::shared::RATE_NORMAL
+    let converted = converts_under(session_rate, &open.receiver)
         && plx_os::devcaps::track_converted(
             &plx_os::devcaps::caps(),
             plx_os::devcaps::tv_audio_conversion(),
@@ -85,6 +85,15 @@ pub(crate) fn converts_load(session_rate: i32, open: &crate::open::PhysicalOpen)
         );
     set_convert_audio(converted);
     converted
+}
+
+/// May the demuxer convert at all? Only at 1x, and only on a Standard plan: under receiver
+/// passthrough the receiver decodes the track as it is (`route::receiver`), so converting it would
+/// take the passthrough the route chose away.
+pub(super) fn converts_under(
+    session_rate: i32, receiver: &plx_playback_contract::feed::ReceiverAudioPlan,
+) -> bool {
+    session_rate == crate::shared::RATE_NORMAL && !receiver.is_passthrough()
 }
 
 /// The answer `ff::audio_declaration_mismatch` takes when the Load declared the AC3 the app encodes

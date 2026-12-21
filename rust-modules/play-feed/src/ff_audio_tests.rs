@@ -368,3 +368,20 @@ fn a_gap_in_the_source_reanchors_the_clock() {
     assert!(last > 6_000_000_000 - 2 * per_frame_ns, "the last frame is at {last} ns, where the source ends");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Receiver passthrough keeps the track whole: the demuxer converts only on a Standard plan at 1x.
+#[test]
+fn receiver_passthrough_is_never_converted() {
+    use plx_playback_contract::feed::ReceiverAudioPlan;
+    let normal = crate::shared::RATE_NORMAL;
+    assert!(super::converts_under(normal, &ReceiverAudioPlan::Standard));
+    assert!(!super::converts_under(normal * 2, &ReceiverAudioPlan::Standard), "off 1x the speed decoder feeds PCM");
+    let output = || "external_arc".to_string();
+    for plan in [
+        ReceiverAudioPlan::DtsCore { output: output() },
+        ReceiverAudioPlan::HbrDts { output: output() },
+        ReceiverAudioPlan::HbrTrueHd { output: output() },
+    ] {
+        assert!(!super::converts_under(normal, &plan), "{plan:?}");
+    }
+}
