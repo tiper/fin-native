@@ -75,6 +75,11 @@ impl Shared {
         self.track_names.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Subtitle bitmaps are presentation caches; recover the guard if a previous holder panicked.
+    pub fn sub_bitmaps_lenient(&self) -> std::sync::MutexGuard<'_, Vec<super::subtitle_bitmap::SubBitmap>> {
+        self.sub_bitmaps.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Reset the common stores for a real stop or a new item. Under the Feed backend the caller
     /// runs this inside the Feed's callback/reset barrier (`FeedStop::reset`, through the
     /// adapter), so a late native callback cannot interleave with it; the Feed's own mirrors are
@@ -98,12 +103,12 @@ impl Shared {
             _ => AudioSwitch::None,
         };
         self.audio_switch.store(next as u8, Ordering::Relaxed);
-        *self.track_names.lock().unwrap_or_else(|e| e.into_inner()) = plx_playback_contract::tracks::TrackNames::new();
+        *self.track_names_lenient() = plx_playback_contract::tracks::TrackNames::new();
         self.track_names_stamp.fetch_add(1, Ordering::Release);
         let mut sources = self.ass_sources.lock().unwrap_or_else(|e| e.into_inner());
         if for_reload { sources.retain_for_reload(); } else { sources.reset(); }
         drop(sources);
-        let mut bitmaps = self.sub_bitmaps.lock().unwrap();
+        let mut bitmaps = self.sub_bitmaps_lenient();
         self.bitmap_generation.fetch_add(1, Ordering::Release);
         bitmaps.clear();
     }
@@ -138,5 +143,22 @@ mod tests {
         assert!(s.server_stopped.load(Ordering::Relaxed), "a reload is the same playback the server ended");
         s.reset_session();
         assert!(!s.server_stopped.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn reset_session_recovers_from_poisoned_track_names_and_sub_bitmaps() {
+        let s = Shared::new();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = s.track_names.lock().unwrap();
+            panic!("poison track_names");
+        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = s.sub_bitmaps.lock().unwrap();
+            panic!("poison sub_bitmaps");
+        }));
+        assert!(s.track_names.is_poisoned());
+        assert!(s.sub_bitmaps.is_poisoned());
+        s.reset_session();
+        assert!(s.track_names_lenient().audio.is_empty());
     }
 }
