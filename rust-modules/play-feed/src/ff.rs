@@ -5386,7 +5386,11 @@ fn hls_feed_segment(
             au.es,
         ) != 0
         {
-            return Err(HlsExit::Aborted);
+            if unsafe { crate::aq::aq_is_aborted(queue) } {
+                return Err(HlsExit::Aborted);
+            }
+            session.media().publish(DemuxEffect::IoFailed);
+            return Err(HlsExit::Failed("access-unit queue allocation failed"));
         }
         if au.es == 1 {
             if !raster_published {
@@ -7640,15 +7644,12 @@ pub fn demux(
 
     // PANIC BARRIER around the whole producer body. Not about the unwind itself — this thread is
     // started by `task::spawn`, so std already catches a panic at the thread boundary and turns it
-    // into the `Err` that `task::join` logs. The problem is what the unwind SKIPS: the two
-    // `aq_set_eof` calls in the tail below. The consumer is a one-way FIFO with no other liveness
-    // signal — `aq_pop` reports EOF only from the `eof` flag the producer sets — so a producer that
-    // dies without setting it leaves `pump` feeding a queue that will never fill and never end:
-    // no EOS is ever pushed (`engine.rs`'s EOS is keyed on the video lane's true EOF), no error is
-    // ever surfaced, and the app sits on a frozen picture until BACK. That is strictly worse than
-    // the crash it came from — a rare panic became a common-looking hang with no log line pointing
-    // at it. So: catch it, name it in the event log, and then run the SAME teardown the normal exit
-    // runs, so the pump terminates the way it does at end-of-stream.
+    // into the `Err` that `task::join` logs. The problem is what the unwind SKIPS: the failure
+    // publication and queue-stop calls in `finish_progressive_demux`. Without them the consumer
+    // would sit on a queue that will never fill and never report a producer fault, hanging until
+    // BACK. Catch it, name it in the event log, publish the demux failure (including `IoFailed`
+    // once any AU has been pushed so `pump` does not gate it on `frames == 0`), and mark both
+    // queues stopped (not clean EOF) so the pump surfaces a playback failure rather than EOS.
     //
     // `AssertUnwindSafe` is honest here rather than a rubber stamp: the state the closure mutates
     // across the boundary is the two AU queues (their own pthread mutexes, and this is their only
@@ -8917,8 +8918,24 @@ pub fn demux(
     })); // end panic barrier. The body above is deliberately NOT re-indented into the closure: a
     // ~340-line whitespace diff would bury every real change this file ever gets again.
 
+    finish_progressive_demux(
+        &outcome,
+        PUSHED_ANY.load(Ordering::Relaxed),
+        aq_p,
+        aqa_p,
+        session.as_mut(),
+    );
+}
+
+fn finish_progressive_demux(
+    outcome: &std::thread::Result<bool>,
+    pushed_any: bool,
+    aq_p: *mut AuQueue,
+    aqa_p: *mut AuQueue,
+    session: &mut dyn DemuxSession,
+) {
     // The panic path joins the normal one HERE, so both leave the consumer in the same state.
-    if let Err(e) = &outcome {
+    if let Err(e) = outcome {
         // The payload is almost always a `&str`/`String` (a slice index, an `unwrap`), and the
         // message is worth far more than the bare fact of a panic: this thread walks packet buffers
         // whose sizes come off the wire, so knowing WHICH one gave way is most of the triage. The
@@ -8929,13 +8946,13 @@ pub fn demux(
             .or_else(|| e.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "<non-string payload>".to_string());
         session.media().record(&format!("ff: demux PANICKED — {what}"));
-        // The producer is gone before it could publish a duration or a single frame, which is the
-        // one case EOF alone cannot resolve: `engine.rs` pushes EOS only once the pipeline has
-        // reached `Stage::Streaming`, so a panic during open/find_stream_info would otherwise leave
-        // the pump waiting on a stage it can never reach. This is the same flag the `http_open`
-        // failure above raises, and `pump` turns it into `PlaybackState::Error` (gated on
-        // `frames == 0`, so a panic MID-playback is left to the EOF/EOS path below instead).
+        // Name the fault for zero-frame starts (`pump` gates `demux_failed` on `frames == 0`),
+        // and also raise `IoFailed` once any AU has been pushed so a mid-stream panic surfaces as
+        // a playback failure instead of being ignored by `frames == 0` or masquerading as clean EOF.
         session.media().publish(DemuxEffect::FailFault(DemuxFault::DemuxPanicked));
+        if pushed_any {
+            session.media().publish(DemuxEffect::IoFailed);
+        }
     }
     // A demux that ends having produced NOTHING is a failure, whatever route it took out.
     // Only two exits used to say so — the http_open failure and the panic handler — while every
@@ -8947,13 +8964,13 @@ pub fn demux(
     // report could not name a cause. Failing loudly here does not fix any of those bugs; it makes
     // the next one diagnosable. An exit teardown asked for is not one of them: see
     // `unproductive_exit_failed`.
-    if unproductive_exit_failed(PUSHED_ANY.load(Ordering::Relaxed), unsafe {
+    if unproductive_exit_failed(pushed_any, unsafe {
         crate::aq::aq_is_aborted(aq_p)
     }) {
         session.media().record("ff: demux produced no access units — treating as a failure");
         session.media().publish(DemuxEffect::FailFault(DemuxFault::NoAccessUnits));
     }
-    if matches!(outcome, Ok(true) | Err(_)) {
+    if matches!(outcome, Ok(true)) {
         crate::aq::aq_set_eof(aq_p);
         crate::aq::aq_set_eof(aqa_p); // EOF on the audio lane too
     } else {
@@ -8961,6 +8978,152 @@ pub fn demux(
         crate::aq::aq_set_stopped(aqa_p);
     }
     session.media().record("ff: demux ended");
+}
+
+#[cfg(test)]
+mod progressive_demux_exit_tests {
+    use super::*;
+    use plx_playback_contract::demux::{DemuxAdaptive, DemuxClock, DemuxMedia, DemuxSession, DemuxSubtitle};
+    use plx_playback_contract::subtitle::{DecodeKind, Manifest, RawCue, TrackInfo};
+    use plx_playback_contract::tracks::TrackNames;
+
+    struct NoSubs;
+    impl DemuxSubtitle for NoSubs {
+        fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+        fn max_header_bytes(&self) -> usize { 0 }
+        fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
+        fn record_tracks(&self) {}
+        fn selected_track(&self) -> i32 { -1 }
+        fn bitmap_budget(&self) -> usize { 0 }
+        fn emit(&mut self, _: u64, _: RawCue) {}
+        fn seek(&mut self, _: u64) {}
+    }
+
+    struct RecordingMedia {
+        inner: Box<dyn DemuxSession>,
+        io_failed: bool,
+        faults: Vec<DemuxFault>,
+    }
+
+    impl DemuxMedia for RecordingMedia {
+        fn publish(&mut self, effect: DemuxEffect) {
+            match &effect {
+                DemuxEffect::IoFailed => self.io_failed = true,
+                DemuxEffect::FailFault(fault) => self.faults.push(*fault),
+                _ => {}
+            }
+            self.inner.media().publish(effect);
+        }
+        fn record(&self, _line: &str) {}
+    }
+
+    struct RecordingSession {
+        media: RecordingMedia,
+    }
+
+    impl DemuxSession for RecordingSession {
+        fn observer(&self) -> Arc<dyn DemuxObserver> { self.media.inner.observer() }
+        fn clock(&self) -> &dyn DemuxClock { self.media.inner.clock() }
+        fn clock_mut(&mut self) -> &mut dyn DemuxClock { self.media.inner.clock_mut() }
+        fn adaptive_ref(&self) -> &dyn DemuxAdaptive { self.media.inner.adaptive_ref() }
+        fn adaptive(&mut self) -> &mut dyn DemuxAdaptive { self.media.inner.adaptive() }
+        fn media(&mut self) -> &mut dyn DemuxMedia { &mut self.media }
+        fn subtitle(&mut self) -> &mut dyn DemuxSubtitle { self.media.inner.subtitle() }
+    }
+
+    struct ResetSession;
+    impl Drop for ResetSession {
+        fn drop(&mut self) {
+            crate::shared::FEED_SHARED.reset_session();
+        }
+    }
+
+    fn test_session() -> RecordingSession {
+        fn no_latch(_: DemuxFault) -> u8 { 0 }
+        fn keep_names(names: TrackNames) -> TrackNames { names }
+        crate::shared::FEED_SHARED.reset_session();
+        let epoch = crate::shared::FEED_SHARED.begin_native_session().expect("native epoch");
+        let inner = crate::demux_clock::FeedDemuxSession::capture(
+            plx_playback_contract::AttemptId::new(11, 1),
+            epoch,
+            crate::demux_clock::DemuxMediaHooks {
+                exit_latch: no_latch,
+                replace_track_names: keep_names,
+            },
+            |_| NoSubs,
+        );
+        RecordingSession {
+            media: RecordingMedia { inner, io_failed: false, faults: Vec::new() },
+        }
+    }
+
+    fn queue_eof(q: *mut AuQueue) -> bool {
+        let mut eof: c_int = 0;
+        let node = crate::aq::aq_pop(q, &mut eof);
+        assert!(node.is_null());
+        eof != 0
+    }
+
+    #[test]
+    fn progressive_mid_stream_panic_publishes_io_failed_and_stops_queues_without_eof() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        let mut session = test_session();
+        let mut aq = crate::aq::aq_new(1024);
+        let mut aqa = crate::aq::aq_new(1024);
+        let panic_outcome: std::thread::Result<bool> = Err(Box::new("mid-stream panic"));
+
+        finish_progressive_demux(&panic_outcome, true, &mut *aq, &mut *aqa, &mut session);
+
+        assert!(session.media.faults.contains(&DemuxFault::DemuxPanicked));
+        assert!(session.media.io_failed, "mid-stream panic must publish IoFailed");
+        assert!(crate::shared::FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+        assert!(crate::aq::aq_producer_done(&mut *aq));
+        assert!(crate::aq::aq_producer_done(&mut *aqa));
+        assert!(!queue_eof(&mut *aq), "panic must not mark video queue as clean EOF");
+        assert!(!queue_eof(&mut *aqa), "panic must not mark audio queue as clean EOF");
+        crate::aq::aq_destroy(&mut *aq);
+        crate::aq::aq_destroy(&mut *aqa);
+    }
+
+    #[test]
+    fn progressive_pre_first_au_panic_stops_queues_without_eof_or_io_failed() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        let mut session = test_session();
+        let mut aq = crate::aq::aq_new(1024);
+        let mut aqa = crate::aq::aq_new(1024);
+        let panic_outcome: std::thread::Result<bool> = Err(Box::new("open panic"));
+
+        finish_progressive_demux(&panic_outcome, false, &mut *aq, &mut *aqa, &mut session);
+
+        assert!(session.media.faults.contains(&DemuxFault::DemuxPanicked));
+        assert!(!session.media.io_failed, "pre-first-AU panic uses FailFault, not IoFailed");
+        assert!(crate::aq::aq_producer_done(&mut *aq));
+        assert!(crate::aq::aq_producer_done(&mut *aqa));
+        assert!(!queue_eof(&mut *aq), "panic must not mark video queue as clean EOF");
+        assert!(!queue_eof(&mut *aqa), "panic must not mark audio queue as clean EOF");
+        crate::aq::aq_destroy(&mut *aq);
+        crate::aq::aq_destroy(&mut *aqa);
+    }
+
+    #[test]
+    fn progressive_clean_eof_sets_eof_on_both_queues() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        let mut session = test_session();
+        let mut aq = crate::aq::aq_new(1024);
+        let mut aqa = crate::aq::aq_new(1024);
+
+        finish_progressive_demux(&Ok(true), true, &mut *aq, &mut *aqa, &mut session);
+
+        assert!(session.media.faults.is_empty());
+        assert!(!session.media.io_failed);
+        assert!(queue_eof(&mut *aq));
+        assert!(queue_eof(&mut *aqa));
+        crate::aq::aq_destroy(&mut *aq);
+        crate::aq::aq_destroy(&mut *aqa);
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
