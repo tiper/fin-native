@@ -4469,7 +4469,7 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
                     // landing the resolve itself refused, which never reaches this branch).
                     #[cfg(feature = "play-feed")]
                     if plx_media::route::is_preview(&app.player.session)
-                        && !plx_media::player::preview::expects_landing()
+                        && !plx_media::player::preview::accept_landing()
                     {
                         let prior = super::playback::snapshot_session_sids(&app.player.session);
                         if let Some(transaction) = plx_media::route::pending_route_start() {

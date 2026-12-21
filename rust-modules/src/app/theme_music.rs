@@ -93,8 +93,6 @@ impl ThemeMusicController {
             && !pa.uri_product_plane_owned()
             && !plx_media::route::play_pending();
         let preview_active = plx_media::player::preview::occupies()
-            || plx_media::player::preview::abandoning()
-            || plx_media::player::preview::expects_landing()
             || plx_media::route::is_preview(ps);
 
         let fx = self.machine.step(ThemeInput::Sync {
@@ -358,5 +356,30 @@ mod tests {
 
         // Clean up static test store state.
         metadata::set_current_for_test(rig.stores.metadata.state_mut(), None);
+    }
+
+    #[test]
+    fn tick_while_idle_does_not_spam_preview_landing_discarded() {
+        let _serial = plx_base::testlock::serial();
+        plx_media::player::preview::reset_for_test();
+        let d = Dispatcher::<AppHost>::new();
+        let mut harness = Harness::new(|| 0);
+        let rig = harness.bridge();
+        let ps = plx_media::route::PlaybackSession::default();
+        let pa = PlayerAdapter::new(unsafe { plx_base::task::MainThread::assume() });
+        let mut ctl = ThemeMusicController::stub();
+
+        plx_base::eventlog::with_private_log(|| {
+            for _ in 0..10 {
+                ctl.tick(&d, rig.stores.metadata_view(), &ps, &pa, true);
+            }
+            let log =
+                std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+            assert!(
+                !log.contains("preview: landing discarded"),
+                "idle theme_music ticks must not log preview discards: {log:?}"
+            );
+        });
+        ctl.shutdown();
     }
 }

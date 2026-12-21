@@ -15097,7 +15097,15 @@ fn retranscode_fallback_codecs(
             remux_output_acodec(&inputs.caps, contract.audio.any(), inputs.carried_audio.as_ref(), &inputs.src_acodec),
         )
     } else if matches!(contract.delivery, plx_plex::plex::TranscodeDelivery::FixedHls { .. }) {
-        ("h264".to_owned(), "aac".to_owned())
+        let acodec = if inputs.live.is_some()
+            && inputs.src_acodec.is_empty()
+            && !inputs.src_vcodec.is_empty()
+        {
+            String::new()
+        } else {
+            "aac".to_owned()
+        };
+        ("h264".to_owned(), acodec)
     } else {
         (
             inputs.caps.encode_vcodec().to_owned(),
@@ -15223,7 +15231,13 @@ pub(super) fn request_retranscode(
             },
         );
     }
-    let output_codecs = decision_codecs(&decision).unwrap_or((fallback_vcodec, fallback_acodec));
+    let output_codecs = if inputs.live.is_some() {
+        decision_live_codecs(&decision)
+            .map(|(v, a)| (v, a.as_deref().map(audio_declaration).unwrap_or_default()))
+            .unwrap_or((fallback_vcodec, fallback_acodec))
+    } else {
+        decision_codecs(&decision).unwrap_or((fallback_vcodec, fallback_acodec))
+    };
     let (dovi, dv_decision) = copied_video_dv(
         Some(&decision),
         &contract,

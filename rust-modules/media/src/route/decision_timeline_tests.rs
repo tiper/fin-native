@@ -1548,43 +1548,7 @@ fn live_pms_with_codecs(decision_refused: bool, video: &str, audio: &str)
     let live_decided = String::from_utf8_lossy(LIVE_DECIDED)
         .replace("\"h264\"", &format!("\"{video}\""))
         .replace("\"aac\"", &format!("\"{audio}\""));
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port() as i32;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while std::time::Instant::now() < deadline {
-            match plx_base::testnet::accept(&listener) {
-                Ok((mut socket, _)) => {
-                    let first = drain_http(&mut socket);
-                    let decision = first.starts_with("GET /video/:/transcode/universal/decision?");
-                    if decision && decision_refused {
-                        // PMS 1.43.3 on the TV, 2026-10-21: "unable to find a matching profile".
-                        write_status(&mut socket, 400);
-                    } else {
-                        let body = if first.starts_with("POST /livetv/dvrs/7/channels/C101.242.ersatztv.org/tune") {
-                            LIVE_TUNED
-                        } else if decision {
-                            if query_param(&first, "directPlay") == Some("0") {
-                                LIVE_TRANSCODED
-                            } else {
-                                live_decided.as_bytes()
-                            }
-                        } else {
-                            EMPTY_MC
-                        };
-                        write_json(&mut socket, body);
-                    }
-                    if tx.send(first).is_err() {
-                        return;
-                    }
-                }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(4)),
-            }
-        }
-    });
-    (port, rx)
+    live_pms_custom(decision_refused, live_decided, Some(LIVE_TRANSCODED))
 }
 
 fn assert_live_conversion(video: &str, audio: &str, no_video_copy: bool) {
@@ -2177,6 +2141,212 @@ fn a_full_stop_retires_the_live_request_but_replacement_keeps_its_descriptor() {
         assert!(matches!(dispatch_refusal_conversion(&mut ps, 0, video), RecoveryDispatch::Refused));
     }
     crate::player::stop_playback(&mut ps, &mut adapter);
+}
+
+const LIVE_TRANSCODED_VIDEO_ONLY: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{
+    "decision":"transcode","Stream":[{"streamType":1,"codec":"h264"}]
+    }]}]}]}}"#;
+
+const LIVE_TRANSCODED_EMPTY_AUDIO_CODEC: &[u8] = br#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{
+    "decision":"transcode","Stream":[{"streamType":1,"codec":"h264"},{"streamType":2,"codec":""}]
+    }]}]}]}}"#;
+
+fn live_decided_video_only(video: &str) -> String {
+    format!(
+        r#"{{"MediaContainer":{{"Metadata":[{{"Media":[{{"videoCodec":"{video}","Part":[{{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay","Stream":[{{"streamType":1,"codec":"{video}"}}]}}]}}]}}]}}}}"#
+    )
+}
+
+fn live_pms_custom(
+    decision_refused: bool,
+    live_decided: String,
+    transcoded_body: Option<&'static [u8]>,
+) -> (i32, std::sync::mpsc::Receiver<String>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port() as i32;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while std::time::Instant::now() < deadline {
+            match plx_base::testnet::accept(&listener) {
+                Ok((mut socket, _)) => {
+                    let first = drain_http(&mut socket);
+                    let decision = first.starts_with("GET /video/:/transcode/universal/decision?");
+                    let transcode_decision = decision && query_param(&first, "directPlay") == Some("0");
+                    if decision && (decision_refused || (transcode_decision && transcoded_body.is_none())) {
+                        // PMS 1.43.3 on the TV, 2026-10-21: "unable to find a matching profile".
+                        write_status(&mut socket, 400);
+                    } else {
+                        let body = if first.starts_with("POST /livetv/dvrs/7/channels/C101.242.ersatztv.org/tune") {
+                            LIVE_TUNED
+                        } else if transcode_decision {
+                            transcoded_body.expect("checked above")
+                        } else if decision {
+                            live_decided.as_bytes()
+                        } else {
+                            EMPTY_MC
+                        };
+                        write_json(&mut socket, body);
+                    }
+                    if tx.send(first).is_err() {
+                        return;
+                    }
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(4)),
+            }
+        }
+    });
+    (port, rx)
+}
+
+fn live_plan_with_decided(
+    mode: plx_plex::plex::session::DirectPlayMode,
+    decision_refused: bool,
+    live_decided: String,
+    transcoded_body: Option<&'static [u8]>,
+) -> (Plan, Vec<String>) {
+    let mut ps = PlaybackSession::IDLE;
+    let _guard = fresh_registry(&mut ps);
+    let (port, rx) = live_pms_custom(decision_refused, live_decided, transcoded_body);
+    let sid = plx_plex::plex::register_for_test("live-video-only", "127.0.0.1", port, "tok", "cid");
+    let mut env = ResolveEnv::snapshot(&ps, plx_data::stores::metadata::MetadataStore::default().view(), sid, "");
+    let mut caps = (*env.caps).clone();
+    caps.hevc = true;
+    caps.audio = "aac,ac3,eac3".into();
+    env.caps = std::sync::Arc::new(caps);
+    env.direct_play_mode = mode;
+    env.live = Some(LiveTune { dvr: "7".into(), channel: "C101.242.ersatztv.org".into() });
+    let plan = build_stream(&plx_base::task::OffFrame::for_test(), "", "", "", "", &env);
+    let mut requests = Vec::new();
+    while let Ok(line) = rx.recv_timeout(std::time::Duration::from_millis(400)) {
+        requests.push(line);
+    }
+    (plan, requests)
+}
+
+/// Regression for Live TV video-only channels (e.g. broadcast MPEG-TS with H.264 video and zero
+/// audio streams): confirmed video-only H.264 plays directly with empty `acodec` under Auto and
+/// Forced, converts cleanly with empty `acodec` under Disabled or when video requires transcoding,
+/// and missing audio metadata (no `Part.Stream` or an unnamed audio stream) never falsely opens
+/// as video-only.
+#[test]
+fn a_video_only_live_channel_direct_plays_or_converts_without_fabricating_audio() {
+    use plx_plex::plex::session::DirectPlayMode;
+
+    // Auto + confirmed H.264 video-only -> direct play, no second /decision, empty acodec.
+    let (plan, requests) = live_plan_with_decided(
+        DirectPlayMode::Auto, false, live_decided_video_only("h264"), Some(LIVE_TRANSCODED_VIDEO_ONLY),
+    );
+    assert!(plan.source_decodable, "H.264 video-only live channel is direct-playable");
+    assert!(plan.url.contains("/cid-live/index.m3u8?"), "{}", plan.url);
+    assert!(plan.tsession.is_empty(), "direct play starts no encoder");
+    assert_eq!((plan.vcodec.as_str(), plan.acodec.as_str()), ("h264", ""));
+    assert_eq!((plan.src_vcodec.as_str(), plan.src_acodec.as_str()), ("h264", ""));
+    assert!(plan.verdict.is_none());
+    assert_eq!(requests.len(), 2, "tune + directPlay=1 decision only: {requests:?}");
+
+    // Forced + confirmed H.264 video-only -> direct play with empty acodec (not as_recorded's aac).
+    let (plan, requests) = live_plan_with_decided(
+        DirectPlayMode::Forced, false, live_decided_video_only("h264"), Some(LIVE_TRANSCODED_VIDEO_ONLY),
+    );
+    assert!(plan.source_decodable);
+    assert!(plan.url.contains("/cid-live/index.m3u8?"), "{}", plan.url);
+    assert_eq!((plan.vcodec.as_str(), plan.acodec.as_str()), ("h264", ""));
+    assert!(plan.verdict.is_none());
+    assert_eq!(requests.len(), 2, "tune + directPlay=1 decision only: {requests:?}");
+
+    // Disabled + confirmed H.264 video-only -> converts via directPlay=0 and keeps empty acodec.
+    let (plan, requests) = live_plan_with_decided(
+        DirectPlayMode::Disabled, false, live_decided_video_only("h264"), Some(LIVE_TRANSCODED_VIDEO_ONLY),
+    );
+    assert!(plan.source_decodable);
+    assert!(plan.url.contains("/start.m3u8?"), "{}", plan.url);
+    assert_eq!(plan.tsession, plan.sess);
+    assert_eq!((plan.vcodec.as_str(), plan.acodec.as_str()), ("h264", ""));
+    assert!(plan.verdict.is_none());
+    assert_eq!(requests.len(), 3, "tune + directPlay=1 + directPlay=0: {requests:?}");
+
+    // Disabled + confirmed H.264 video-only when conversion is refused -> DirectPlayDisabled verdict.
+    let (plan, requests) = live_plan_with_decided(
+        DirectPlayMode::Disabled, false, live_decided_video_only("h264"), None,
+    );
+    assert!(plan.source_decodable);
+    assert!(plan.url.is_empty(), "must not fall back to direct play while Disabled: {}", plan.url);
+    assert_eq!(plan.verdict, Some(PlayVerdict::DirectPlayDisabled));
+    assert!(plan.live.is_some(), "refused plan still owns the recording it tuned");
+    assert_eq!(requests.len(), 3, "tune + directPlay=1 + refused directPlay=0: {requests:?}");
+
+    // Missing metadata (H.264 with omitted audioCodec and NO Part.Stream, or an unnamed audio
+    // stream) must NOT direct-play as video-only: convert instead of opening needAudio:false.
+    let no_streams = String::from_utf8_lossy(LIVE_DECIDED).replace("\"aac\"", "\"\"");
+    let unnamed_audio = r#"{"MediaContainer":{"Metadata":[{"Media":[{"videoCodec":"h264","Part":[{"key":"/livetv/sessions/9b9fe727-0000-46db-b94c-ef512e3e61d2/cid-live/index.m3u8?offset=-1.000000","decision":"directplay","Stream":[{"streamType":1,"codec":"h264"},{"streamType":2,"codec":""}]}]}]}]}}"#.to_owned();
+    for (label, decided) in [("no Part.Stream", no_streams), ("unnamed audio stream", unnamed_audio)] {
+        let (plan, requests) = live_plan_with_decided(
+            DirectPlayMode::Auto, false, decided, Some(LIVE_TRANSCODED),
+        );
+        assert!(!plan.source_decodable, "{label} must stay unknown, not video-only");
+        assert!(plan.url.contains("/start.m3u8?"), "{label}: {}", plan.url);
+        assert_eq!((plan.vcodec.as_str(), plan.acodec.as_str()), ("h264", "aac"), "{label}");
+        assert_eq!(requests.len(), 3, "{label} must ask for conversion: {requests:?}");
+    }
+
+    // Auto + non-HLS video codec (HEVC / MPEG-2) video-only -> converts to H.264 with empty acodec.
+    for vcodec in ["hevc", "mpeg2video"] {
+        let (plan, requests) = live_plan_with_decided(
+            DirectPlayMode::Auto, false, live_decided_video_only(vcodec), Some(LIVE_TRANSCODED_VIDEO_ONLY),
+        );
+        assert!(!plan.source_decodable, "{vcodec} video-only requires conversion");
+        assert!(plan.contract.no_video_copy);
+        assert!(plan.url.contains("/start.m3u8?"), "{vcodec}: {}", plan.url);
+        assert_eq!((plan.vcodec.as_str(), plan.acodec.as_str()), ("h264", ""));
+        assert!(plan.verdict.is_none());
+        assert_eq!(requests.len(), 3, "{vcodec}: {requests:?}");
+    }
+
+    // Malformed transcode decision with a streamType=2 audio stream whose codec is empty must fail
+    // closed (not be mistaken for a video-only broadcast).
+    let (plan, _) = live_plan_with_decided(
+        DirectPlayMode::Auto, false, live_decided_video_only("hevc"), Some(LIVE_TRANSCODED_EMPTY_AUDIO_CODEC),
+    );
+    assert!(plan.url.is_empty(), "empty codec on an existing audio stream must not resolve");
+
+    // VOD `decision_codecs` preserves its existing contract: requires both video and audio codecs.
+    let video_only_mc: plx_plex::plex::MediaContainer =
+        serde_json::from_slice::<plx_plex::plex::Envelope>(LIVE_TRANSCODED_VIDEO_ONLY)
+            .expect("valid fixture")
+            .media_container;
+    assert_eq!(decision_codecs(&video_only_mc), None, "VOD decision_codecs still requires audio");
+}
+
+/// When a video-only Live TV direct play fails at open and falls back to the live universal
+/// transcoder, the conversion installs empty `stream_acodec` rather than fabricating `"aac"`.
+#[test]
+fn a_video_only_live_channel_refusal_conversion_keeps_empty_acodec() {
+    use std::time::Duration;
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (port, rx) = live_pms_custom(false, live_decided_video_only("h264"), Some(LIVE_TRANSCODED_VIDEO_ONLY));
+    let sid = plx_plex::plex::register_for_test("route-live-vo-conv", "127.0.0.1", port, "tok-live", "cid-live");
+    let mut meta = plx_data::stores::metadata::MetadataStore::default();
+    assert!(request_live(&mut ps, &mut meta, plx_os::devcaps::caps(), sid, "7",
+        "C101.242.ersatztv.org", "Video-only channel"));
+    assert!(wait_resolve_workers_for_test(Duration::from_secs(10)));
+    let plan = pump_play(&mut ps, &mut meta).expect("the video-only tune lands");
+    assert_eq!((stream_vcodec(&ps).as_str(), stream_acodec(&ps).as_str()), ("h264", ""));
+    settle_plan_start_in_unit_test(&mut ps, plan.route_start);
+    assert!(matches!(dispatch_live_refusal_conversion(&mut ps), RecoveryDispatch::Flying { .. }));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let landing = loop {
+        if let Some(landing) = take_ready_recovery_flight(&mut ps) {
+            break landing;
+        }
+        assert!(std::time::Instant::now() < deadline, "the video-only conversion never landed");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert!(matches!(landing.verdict, RecoveryVerdict::Install));
+    assert_eq!((stream_vcodec(&ps).as_str(), stream_acodec(&ps).as_str()), ("h264", ""));
+    drop(rx);
 }
 
 /// **Try again plays the pick it was made for, through the real stop**: the viewer's pick on the failure
