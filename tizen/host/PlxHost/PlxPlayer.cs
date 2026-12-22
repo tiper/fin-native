@@ -74,18 +74,12 @@ namespace PlxHost
             // Every command id is answered before its epoch ends: by landing, by refusal or expiry, or by Release / a failed open (b = -1).
             internal Seek SeekNow;
             internal Seek SeekLater;
-            // An audio track asked for before PREPARED (the native call needs a prepared player): applied in OnPrepared before PREPARED is
+            // An audio or text track asked for before PREPARED (the native call needs a prepared player): applied in OnPrepared before PREPARED is
             // posted. The newest index wins and the older command ids are folded into it; every one gets its PLAYER_TRACK.
             internal Track TrackLater;
-            // The audio tracks as read at PREPARED (ReadTracks); null before it. Video thread only.
-            internal NativeTracks Tracks;
-            // The same two for the text tracks (VERB_TEXT_TRACK).
             internal Track TextLater;
-            internal NativeTracks TextTracks;
-            // Set (video thread) once a text track was answered with an index: from then on the subtitle callback posts this epoch's cues. Read
-            // by the callback, on the player's subtitle thread.
-            internal volatile bool CuesOn;
-            internal bool CueCallbackSet; // video thread
+            // Audio and text track state (PREPARED snapshot, deferred PLAYING-time text selection, and CuesOn read by the subtitle callback).
+            internal readonly TrackSelectionState TrackState;
             // The play position the cues are stamped with: the last one known (a poll, a landed seek, a pause) and when it was known, in
             // Stopwatch ticks. Written by the poller and the video thread, read by the subtitle callback, all under PositionGate.
             internal readonly object PositionGate = new object();
@@ -95,7 +89,28 @@ namespace PlxHost
             // video thread takes it, with a bound, before it destroys the handle.
             internal readonly object HandleGate = new object();
 
-            internal Session(uint epoch) { Epoch = epoch; }
+            internal Session(uint epoch)
+            {
+                Epoch = epoch;
+                TrackState = new TrackSelectionState(epoch);
+            }
+        }
+
+        private sealed class SessionTrackNative : ITrackNative
+        {
+            private readonly IntPtr handle;
+
+            internal SessionTrackNative(IntPtr handle) { this.handle = handle; }
+
+            public int SelectTrack(int streamType, int index)
+            {
+                return MediaPlayerNative.player_select_track(handle, streamType, index);
+            }
+
+            public int GetCurrentTrack(int streamType, out int index)
+            {
+                return MediaPlayerNative.player_get_current_track(handle, streamType, out index);
+            }
         }
 
         private sealed class Track
@@ -105,7 +120,7 @@ namespace PlxHost
         }
 
         // PLAYER_TRACK's b when the track was not selected (plx_host.h, PLAYER_TRACK).
-        private const long TrackRefused = -1;
+        private const long TrackRefused = TrackSelectionState.TrackRefused;
 
         private sealed class Seek
         {
@@ -482,69 +497,26 @@ namespace PlxHost
         }
 
         // Select the held track and answer its command ids with the index now selected, or TrackRefused. A refusal is not a PLAYER_ERROR: the
-        // player keeps the track it had. It reads nothing of its own: the count and the current index are the PREPARED-time snapshot (ReadTracks),
-        // kept current by the selections made here. A TEXT track answered with an index also turns the epoch's cues on. The subtitle callback
-        // was registered at PREPARED (RegisterCueCallback: never later, in PLAYING, which nothing measured), and a player that refused it
-        // refuses every text track (a track the app cannot draw is not selected).
+        // player keeps the track it had. A non-current TEXT track requested while not PLAYING (READY or PAUSED) defers its native
+        // player_select_track call until DoPlay enters PLAYING (TrackPolicy.cs, issue #1761); cues stay off until that selection succeeds.
+        // The subtitle callback was registered at PREPARED (RegisterCueCallback: never later, in PLAYING, which nothing measured), and a player
+        // that refused it refuses every text track (a track the app cannot draw is not selected).
         private static void ApplyHeldTrack(Session s, bool text)
         {
             Track track = text ? s.TextLater : s.TrackLater;
             if (!s.Prepared || track == null) return;
             if (text) s.TextLater = null; else s.TrackLater = null;
-            string what = text ? "text" : "audio";
-            int type = text ? MediaPlayerNative.STREAM_TYPE_TEXT : MediaPlayerNative.STREAM_TYPE_AUDIO;
-            long answer = TrackRefused;
-            NativeTracks tracks = (text ? s.TextTracks : s.Tracks) ?? new NativeTracks();
-            if (track.Index < 0)
-            {
-                PlxApp.Log("player: epoch " + s.Epoch + ": " + what + " track " + track.Index + " is no index");
-            }
-            else if (tracks.RcCount == 0 && tracks.Count == 0)
-            {
-                PlxApp.Log("player: epoch " + s.Epoch + ": " + what + " track " + track.Index + " asked of a source with no " + what + " track");
-            }
-            else if (text && !s.CueCallbackSet)
-            {
-                PlxApp.Log("player: epoch " + s.Epoch + ": text track " + track.Index + " refused: the subtitle callback was not registered at PREPARED");
-            }
-            else if (tracks.RcCurrent == 0 && tracks.Current == track.Index)
-            {
-                answer = track.Index; // already the current track: nothing to call
-            }
-            else if (track.Index == 0 && tracks.RcCount == 0 && tracks.Count == 1)
-            {
-                answer = 0; // the only track is the one the player plays, whatever it says of the current index
-            }
-            else if (tracks.RcCount == 0 && track.Index >= tracks.Count)
-            {
-                PlxApp.Log("player: epoch " + s.Epoch + ": " + what + " track " + track.Index + " is not one of the " + tracks.Count + " tracks");
-            }
-            else
-            {
-                try
-                {
-                    int rc = MediaPlayerNative.player_select_track(s.Handle, type, track.Index);
-                    if (rc == 0) { answer = track.Index; tracks.Current = track.Index; tracks.RcCurrent = 0; }
-                    else PlxApp.Log("player: epoch " + s.Epoch + ": player_select_track(" + what + ", " + track.Index + ") returned " + rc);
-                }
-                catch (Exception e)
-                {
-                    // An entry point missing on some firmware is a refused track, not a failed player (plx_host.h, PLAYER_TRACK).
-                    PlxApp.Log("player: epoch " + s.Epoch + ": player_select_track threw " + e.GetType().Name + ": " + e.Message);
-                }
-            }
-            if (text && answer >= 0) s.CuesOn = true;
-            PlxApp.Log("player: epoch " + s.Epoch + ": " + what + " track " + track.Index + " -> " + answer);
+            long answer = s.TrackState.ApplyTrack(text, track.Index, s.Playing, new SessionTrackNative(s.Handle), PlxApp.Log);
             foreach (long command in track.Commands) Post((uint)Native.PLX_HOST_EVENT_PLAYER_TRACK, s.Epoch, command, answer);
         }
 
         // Registers the subtitle callback ONCE, at PREPARED, for a source with a text track (video thread; MEASURED working in READY on the
         // emulator, 2026-11-26; registering in PLAYING was not measured, so a text track picked mid-play with subtitles Off from the start
-        // finds the callback already there). Its cues are posted only once a text track was answered (CuesOn), so a play that never shows a
-        // subtitle hands over none. Logged and left unset when the player refuses it or the entry point is missing on this firmware.
+        // finds the callback already there). Its cues are posted only once the selected text track is active (TrackState.CuesOn), so a play
+        // that never shows a subtitle hands over none. Logged and left unset when the player refuses it or the entry point is missing on this firmware.
         private static void RegisterCueCallback(Session s)
         {
-            if (s.CueCallbackSet || s.TextTracks == null || s.TextTracks.Count == 0) return;
+            if (s.TrackState.CueCallbackSet || s.TrackState.TextTracks == null || s.TrackState.TextTracks.Count == 0) return;
             try
             {
                 int rc = MediaPlayerNative.player_set_subtitle_updated_cb(s.Handle, SubtitleCb, UserOf(s.Epoch));
@@ -555,13 +527,13 @@ namespace PlxHost
                 PlxApp.Log("player: epoch " + s.Epoch + ": player_set_subtitle_updated_cb threw " + e.GetType().Name + ": " + e.Message);
                 return;
             }
-            s.CueCallbackSet = true;
+            s.TrackState.CueCallbackSet = true;
         }
 
         // Answers the held tracks' command ids with TrackRefused and forgets them: the epoch is ending or never prepared. Cues stop too.
         private static void AnswerTracks(Session s)
         {
-            s.CuesOn = false;
+            s.TrackState.Reset();
             foreach (Track held in new[] { s.TrackLater, s.TextLater })
             {
                 if (held == null) continue;
@@ -583,7 +555,7 @@ namespace PlxHost
             try
             {
                 Session s = published;
-                if (s == null || s.Epoch != epoch || !s.CuesOn || s.Closing) return;
+                if (s == null || s.Epoch != epoch || !s.TrackState.CuesOn || s.Closing) return;
                 uint len = text == IntPtr.Zero ? 0 : CueLength(text);
                 ulong raw = duration.ToUInt64();
                 long durationMs = len == 0 ? 0 : (long)Math.Min(raw, (ulong)int.MaxValue);
@@ -636,20 +608,10 @@ namespace PlxHost
         }
 
         // A native call that threw (an entry point missing on some firmware) reads as a failed call, so a play is never failed by a read.
-        private const int NativeThrew = int.MinValue;
+        private const int NativeThrew = NativeTracks.NativeThrew;
 
         // The most native audio tracks whose languages are read and reported (plx_host.h, PLAYER_AUDIO_LANGUAGE).
         private const int LanguageReports = Native.PLX_HOST_AUDIO_LANGUAGE_REPORTS;
-
-        // The player's audio (or text) tracks as read ONCE at PREPARED: the count, the current index and each track's language code in the player's own
-        // order (null = none given). The language reads are what the library's track choice needs; the log line is built from the same read.
-        private sealed class NativeTracks
-        {
-            internal int RcCount = NativeThrew, Count;
-            internal int RcCurrent = NativeThrew, Current = -1;
-            internal readonly List<string> Languages = new List<string>();
-            internal readonly List<string> Notes = new List<string>(); // for the log line: why a language is missing
-        }
 
         private static NativeTracks ReadTracks(Session s, int type)
         {
@@ -717,8 +679,19 @@ namespace PlxHost
             s.PlayPending = false;
             int rc = MediaPlayerNative.player_start(s.Handle);
             if (rc != 0) { Fail(s, "player_start", rc); return; }
+            TrackStartResult startTracks = s.TrackState.OnStarted(new SessionTrackNative(s.Handle), PlxApp.Log);
+            if (startTracks.DeferredTextFailed)
+            {
+                // ApplyTrack accepted the text track on credit before PLAY; report the deferred failure via
+                // PLAYER_ERROR instead of posting PLAYER_STARTED with hidden missing subtitles.
+                try { MediaPlayerNative.player_pause(s.Handle); } catch { }
+                if (startTracks.DeferredTextRc == NativeThrew) FailHost(s, "player_select_track(text) threw", 3);
+                else Fail(s, "player_select_track(text)", startTracks.DeferredTextRc);
+                return;
+            }
             NotePosition(s, -1);
             s.Playing = true;
+            if (startTracks.CuesReady) s.TrackState.CuesOn = true;
             Post((uint)Native.PLX_HOST_EVENT_PLAYER_STARTED, s.Epoch, 0, 0);
         }
 
@@ -813,16 +786,16 @@ namespace PlxHost
             s.Prepared = true;
             // ONE read of the audio tracks: each one's language goes to the library before PREPARED (its track choice needs them), and the same
             // read answers a held track and makes the log line.
-            s.Tracks = ReadTracks(s, MediaPlayerNative.STREAM_TYPE_AUDIO);
-            for (int i = 0; i < s.Tracks.Languages.Count; i++)
+            s.TrackState.AudioTracks = ReadTracks(s, MediaPlayerNative.STREAM_TYPE_AUDIO);
+            for (int i = 0; i < s.TrackState.AudioTracks.Languages.Count; i++)
             {
-                Post((uint)Native.PLX_HOST_EVENT_PLAYER_AUDIO_LANGUAGE, s.Epoch, i, LanguageWord(s.Tracks.Languages[i]));
+                Post((uint)Native.PLX_HOST_EVENT_PLAYER_AUDIO_LANGUAGE, s.Epoch, i, LanguageWord(s.TrackState.AudioTracks.Languages[i]));
             }
             // The text tracks the same way (VERB_TEXT_TRACK), at most TEXT_LANGUAGE_REPORTS of them.
-            s.TextTracks = ReadTracks(s, MediaPlayerNative.STREAM_TYPE_TEXT);
-            for (int i = 0; i < s.TextTracks.Languages.Count && i < Native.PLX_HOST_TEXT_LANGUAGE_REPORTS; i++)
+            s.TrackState.TextTracks = ReadTracks(s, MediaPlayerNative.STREAM_TYPE_TEXT);
+            for (int i = 0; i < s.TrackState.TextTracks.Languages.Count && i < Native.PLX_HOST_TEXT_LANGUAGE_REPORTS; i++)
             {
-                Post((uint)Native.PLX_HOST_EVENT_PLAYER_TEXT_LANGUAGE, s.Epoch, i, LanguageWord(s.TextTracks.Languages[i]));
+                Post((uint)Native.PLX_HOST_EVENT_PLAYER_TEXT_LANGUAGE, s.Epoch, i, LanguageWord(s.TrackState.TextTracks.Languages[i]));
             }
             RegisterCueCallback(s);
             ApplyHeldTrack(s, false); // a track asked for before PREPARED is selected before the library hears PREPARED
@@ -830,8 +803,8 @@ namespace PlxHost
             int duration;
             int rc = MediaPlayerNative.player_get_duration(s.Handle, out duration);
             Post((uint)Native.PLX_HOST_EVENT_PLAYER_PREPARED, s.Epoch, rc == 0 ? duration : 0, 0);
-            LogTracks(s, "audio", s.Tracks); // after PREPARED: a diagnostic, off the start path
-            LogTracks(s, "text", s.TextTracks);
+            LogTracks(s, "audio", s.TrackState.AudioTracks); // after PREPARED: a diagnostic, off the start path
+            LogTracks(s, "text", s.TrackState.TextTracks);
             int width, height;
             if (MediaPlayerNative.player_get_video_size(s.Handle, out width, out height) == 0 && width > 0 && height > 0)
             {
@@ -848,6 +821,10 @@ namespace PlxHost
             s.SeekNow = null;
             DisarmSeek(landed);
             NotePosition(s, landed.TargetMs);
+            if (s.Handle != IntPtr.Zero && !s.Closing)
+            {
+                s.TrackState.OnSeekDone(s.Playing, new SessionTrackNative(s.Handle), PlxApp.Log);
+            }
             foreach (long command in landed.Commands)
             {
                 Post((uint)Native.PLX_HOST_EVENT_PLAYER_SEEK_DONE, s.Epoch, command, landed.TargetMs);

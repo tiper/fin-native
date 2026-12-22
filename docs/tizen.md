@@ -430,18 +430,25 @@ A selected EMBEDDED text subtitle (SubRip or ASS) is drawn by the app from the h
 - **How the native track is chosen.** Every embedded subtitle stream is mapped at its position among them, with the same
   `NativeTrackCheck` as audio: `Sole` for a lone stream, else the stream's language, matched by the shared language table against the
   language the host reports for each native text track before `PREPARED` (`PLX_HOST_EVENT_PLAYER_TEXT_LANGUAGE`, 30). The driver asks for
-  the index with `PLX_HOST_PLAYER_VERB_TEXT_TRACK` (6); the host calls `player_select_track(PLAYER_STREAM_TYPE_TEXT, index)` and answers
-  `PLAYER_TRACK`, as for audio. A pick of another mapped embedded stream mid-play is asked of the host the same way
-  (`player_select_track(TEXT)`, measured mid-play above). While that request is unanswered no cue is handed over, and a poll judges its
-  cues before the events it settles: the host selects before it answers, so a cue then may already be the new track's, and it is dropped
-  rather than drawn as the old one's (the first cue or so of the new track can be lost).
+  the index with `PLX_HOST_PLAYER_VERB_TEXT_TRACK` (6); the host validates it and answers `PLAYER_TRACK`, as for audio. While the player is
+  `PLAYING`, the host calls `player_select_track(PLAYER_STREAM_TYPE_TEXT, index)` at once (`TrackPolicy.cs`, measured mid-play on both the
+  emulator and a retail set). While the player is not `PLAYING` (`READY` or `PAUSED`), a non-current text track's native `player_select_track`
+  call is deferred until `DoPlay` has transitioned the player to `PLAYING` (after any startup resume seek has landed), with cues held off
+  until that call succeeds so the default track's cues cannot leak through; if that deferred selection fails (native error or throw),
+  `DoPlay` pauses best-effort and posts `PLAYER_ERROR` instead of `PLAYER_STARTED` so the driver fails/recovers rather than hiding missing
+  subtitles. `DoPlay` and a mid-play `OnSeekDone` also check
+  `player_get_current_track` and restore any text or audio track that drifted across start or seek (issue #1761, below). A pick of another
+  mapped embedded stream mid-play is asked of the host the same way. While that request is unanswered no cue is handed over, and a poll
+  judges its cues before the events it settles: the host selects before it answers, so a cue then may already be the new track's, and it is
+  dropped rather than drawn as the old one's (the first cue or so of the new track can be lost).
   Picking Off, or another track, from the track menu reaches the driver (`app::playback::commit_track`); only a refused pick re-resolves.
   An accepted Off or pick supersedes a pick the host has not answered yet, as the contract allows: the late answer to the older one
   settles nothing and makes no track the captioned one, so Off picked during a switch stays off. A pick that is refused, by the driver or
   by the host's queue refusing its verb, supersedes nothing: the earlier pick is pending again, and settles or times out as before.
 - **How cues flow.** The host registers `player_set_subtitle_updated_cb` ONCE, at `PREPARED`, for a source with a text track (registration
   in READY is what was measured; registering in PLAYING was not, so a mid-play pick after a start with subtitles Off finds the callback
-  already there), posts cues only once a text track was answered, and hands every cue to the library through the fourth export,
+  already there), posts cues only once the selected text track is active (`TrackState.CuesOn`: at once when already current or selected in
+  `PLAYING`, or after `DoPlay`'s deferred `player_select_track` succeeds), and hands every cue to the library through the fourth export,
   `plx_host_post_cue(const PlxHostCue *)` (a 40-byte struct: `size`, `epoch`, `position_ms`, `duration_ms`, `text`, `len`, `reserved`;
   text at most `PLX_HOST_CUE_TEXT_MAX`, 4096 bytes), which has its own bounded lossy queue of 32. The driver turns each cue of the live
   epoch into a `UriCaption`, the shared caption store's `ass_source` takes it, and the app's libass subtitle renderer draws it. The
@@ -474,8 +481,19 @@ logged `text tracks count=2 current=0 [0=en,1=de]` and `text track 0 -> 0`, and 
 `libass-plx` and the subtitle fonts, "The subtitle renderer" above), the line "TWO 07 top bold & / TWO 07 bottom" was drawn at 15.1 s
 (the cue runs 14.0-15.5 s) and nothing logged `ASS refused` (2026-11-27). The player had stripped SubRip's `<b>`.
 
-**Not measured on a retail Samsung set:** whether its player raises the callback for an embedded text track and on which thread, its
-text track order and language codes, which tags it strips, how `player_select_track(TEXT)` behaves, and `mov_text`.
+**Retail report (issue #1761, 2026-12-17, QN65S85FAFXZC, Tizen 10.0, `plxnative-tizen-v0.11.0-nightly-20261217-armv7.tpk`):** on an
+episode with 37 embedded text tracks (`current=0`, `[0=en,1=en,2=en,3=en,...]`, server-selected `render_idx=1`), the subtitle callback
+fired and `libass-plx` rasterized and uploaded every cue that arrived. Calling `player_select_track(TEXT, 1)` in `READY` (before the
+resume `Seek` and `player_start`) returned `0` in all three epochs, yet playback kept delivering track 0's sparse cues (`len=18` at 107 s,
+`len=22` at 159 s, `len=15` at 194 s) until `player_select_track(TEXT, ...)` was called while `PLAYING`: switching `1 -> 3 -> 1` in
+`PLAYING` (epoch 1) immediately delivered track 1's full dialogue (`len=51, 72, 78`), and switching `1 -> 3` in `PLAYING` (epoch 3)
+immediately delivered track 3's dialogue (`len=25, 19, 17, 45`). The host (`tizen/host/PlxHost/TrackPolicy.cs`, `PlxPlayer.cs`) now defers
+a non-current text track's `player_select_track` until `DoPlay` enters `PLAYING` and checks `player_get_current_track` after `player_start`
+and after mid-play seeks (fixed in code, retail re-run pending).
+
+**Still not measured on a retail Samsung set:** whether the deferred `PLAYING`-time `player_select_track(TEXT, ...)` in `DoPlay` fixes
+startup and resume on retail, whether mid-play seeks reset `player_get_current_track`, which tags the player strips, track order among
+same-language siblings, and `mov_text`.
 
 ## The window is opaque and has video (retail report and emulator run, 2026-11-26)
 

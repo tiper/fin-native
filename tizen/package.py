@@ -45,6 +45,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HOST_DIR = Path("tizen/host/PlxHost")
 PROJECT = "PlxHost.csproj"
+TESTS_PROJECT = Path("tizen/host/PlxHost.Tests/PlxHost.Tests.csproj")
+# Every C# source file of the host project that `build_nightly` copies into its scratch staging directory.
+HOST_SOURCES = ("Program.cs", "PlxPlayer.cs", "PlayerNative.cs", "TrackPolicy.cs")
 # The package id of the emulator package (a Tizen package id is ten alphanumerics; the application id is the same string): a neutral
 # name chosen for the emulator MVP. A retail package id is assigned by Samsung's seller process, not chosen here.
 PACKAGE_ID = "plxntizen0"
@@ -252,22 +255,50 @@ def stage(root: Path, so: Path, ass: Path, mock: str | None, log: str | None, *,
     return host
 
 
-def compile_tpk(host: Path, env: dict[str, str]) -> Path:
-    author, dist = check_signing(env)
+def dotnet_base_env(env: dict[str, str], *, strip_signing: bool = False) -> dict[str, str]:
     dotnet_root = Path(env.get("DOTNET_ROOT") or Path.home() / ".dotnet")
     # GNU make exports a command-line `PLATFORM=tizen` into every recipe, and MSBuild reads the environment as properties, case-insensitively:
     # left in, it builds as Platform=tizen and writes bin/tizen/Release/ and obj/tizen/, where the glob below finds nothing. Drop it, and pin
     # the property on the command (a global property outranks the environment).
-    build_env = {k: v for k, v in env.items() if k.upper() != "PLATFORM"}
+    build_env = {k: v for k, v in env.items()
+                 if k.upper() != "PLATFORM" and not (strip_signing and k.startswith("PLX_TIZEN_"))}
     build_env.update({"DOTNET_ROOT": str(dotnet_root), "PATH": f"{dotnet_root}{os.pathsep}{env.get('PATH', '')}",
-                      "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1",
-                      # MSBuild environment properties scoped to this one child: the SDK's TizenPrepareCertificate falls back to its bundled
-                      # (expired) certificates only when these paths are EMPTY, which check_signing has ruled out.
-                      "AuthorPath": msbuild_escape(str(author)), "AuthorPass": msbuild_escape(env["PLX_TIZEN_AUTHOR_PASS"]),
-                      "DistributorPath": msbuild_escape(str(dist)), "DistributorPass": msbuild_escape(env["PLX_TIZEN_DIST_PASS"])})
+                      "DOTNET_CLI_TELEMETRY_OPTOUT": "1", "DOTNET_NOLOGO": "1"})
     if shutil.which("dotnet", path=build_env["PATH"]) is None:
         raise PackageError("no dotnet: install a user-local .NET 8 SDK (dotnet-install.sh --channel 8.0 --install-dir ~/.dotnet), "
                            "set DOTNET_ROOT if elsewhere, and the Tizen.NET.Sdk package restores from NuGet (docs/tizen.md, Toolchain)")
+    return build_env
+
+
+def run_host_tests(root: Path, env: dict[str, str]) -> None:
+    """Build and run the offline C# host unit tests (`PlxHost.Tests`) into a scratch directory before compiling a TPK."""
+    project = root / TESTS_PROJECT
+    if not project.is_file():
+        raise PackageError(f"{TESTS_PROJECT} is missing from the checkout")
+    test_env = dotnet_base_env(env, strip_signing=True)
+    with tempfile.TemporaryDirectory(prefix="plxhost-tests-") as scratch:
+        obj_dir = Path(scratch) / "obj"
+        bin_dir = Path(scratch) / "bin"
+        build_cmd = ["dotnet", "build", str(project), "-c", "Release", "-nologo", "-nodeReuse:false",
+                     "-p:UseSharedCompilation=false",
+                     f"-p:BaseIntermediateOutputPath={obj_dir}{os.sep}",
+                     f"-p:OutputPath={bin_dir}{os.sep}"]
+        print("dotnet build + run PlxHost.Tests (-c Release)", flush=True)
+        built = subprocess.run(build_cmd, cwd=root, env=test_env)
+        if built.returncode != 0:
+            raise PackageError(f"PlxHost.Tests build failed (exit {built.returncode})")
+        ran = subprocess.run(["dotnet", str(bin_dir / "PlxHost.Tests.dll")], cwd=root, env=test_env)
+        if ran.returncode != 0:
+            raise PackageError(f"PlxHost.Tests failed (exit {ran.returncode})")
+
+
+def compile_tpk(host: Path, env: dict[str, str]) -> Path:
+    author, dist = check_signing(env)
+    build_env = dotnet_base_env(env)
+    # MSBuild environment properties scoped to this one child: the SDK's TizenPrepareCertificate falls back to its bundled
+    # (expired) certificates only when these paths are EMPTY, which check_signing has ruled out.
+    build_env.update({"AuthorPath": msbuild_escape(str(author)), "AuthorPass": msbuild_escape(env["PLX_TIZEN_AUTHOR_PASS"]),
+                      "DistributorPath": msbuild_escape(str(dist)), "DistributorPass": msbuild_escape(env["PLX_TIZEN_DIST_PASS"])})
     # No build servers: a long-lived msbuild/compiler process would keep the environment (and the passwords in it) alive.
     command = ["dotnet", "build", PROJECT, "-c", "Release", "-nologo", "-nodeReuse:false", "-p:UseSharedCompilation=false", "-p:Platform=AnyCPU"]
     print("dotnet build -c Release (Tizen.NET.Sdk, " + TFM + "; signed with the supplied certificates)", flush=True)
@@ -282,6 +313,7 @@ def compile_tpk(host: Path, env: dict[str, str]) -> Path:
 
 def build_tpk(root: Path, so: Path, ass: Path, mock: str | None, log: str | None, env: dict[str, str]) -> Path:
     check_signing(env)
+    run_host_tests(root, env)
     host = stage(root, so, ass, mock, log)
     built = compile_tpk(host, env)
     out = root / "tizen/out"
@@ -349,13 +381,14 @@ def build_nightly(root: Path, so: Path, ass: Path, label: str, env: dict[str, st
     version = check_nightly(label, None, None, env)
     if so.parent.name not in {"armv7", "x86_64"}:
         raise PackageError("build the library under tizen/out/<arch> first")
+    run_host_tests(root, env)
     out = root / "tizen/out"
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nightly-", dir=out) as directory:
         scratch = Path(directory)
         host = scratch / "host"
         host.mkdir()
-        for name in (PROJECT, "Program.cs", "PlxPlayer.cs", "PlayerNative.cs", MANIFEST):
+        for name in (PROJECT, *HOST_SOURCES, MANIFEST):
             shutil.copyfile(root / HOST_DIR / name, host / name)
         stage(root, so, ass, None, None, host=host, nightly=True)
         staged_so = host / "lib/libplx.so"

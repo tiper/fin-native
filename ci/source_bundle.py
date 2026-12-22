@@ -74,6 +74,8 @@ def allowed(name):
             or p.parts[1:2] in {('out',), ('sdl-build',)}
             or (p.parts[:3] == ('tizen', 'host', 'PlxHost')
                 and p.parts[3:4] in {('bin',), ('obj',), ('lib',), ('res',), ('shared',)})
+            or (p.parts[:3] == ('tizen', 'host', 'PlxHost.Tests')
+                and p.parts[3:4] in {('bin',), ('obj',)})
             or p.name in {'dev-boot.json', 'log-host.txt'}):
         return False
     if name in ROOT_FILES or p.parts[0] in ROOT_DIRS:

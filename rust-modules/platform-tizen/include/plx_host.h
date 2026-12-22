@@ -160,8 +160,12 @@
  *     library ship in one package, and a host without the verb answers it with PLX_HOST_PLAYER_E_ARGS, which the library takes as a refusal.
  *     _TEXT_TRACK (arg0 = the native text index, arg1 = the library's command id, echoed in PLAYER_TRACK) selects that text track
  *     (player_select_track(player, PLAYER_STREAM_TYPE_TEXT, index)) and turns the epoch's CUES on (CUE below). It is held before PREPARED
- *     and answered exactly as _AUDIO_TRACK is (one PLAYER_TRACK per command id, b = the index or -1), and the languages come the same way:
- *     before PREPARED the host posts ONE PLAYER_TEXT_LANGUAGE per native text track (index 0 up, at most 32). There is no text-off verb:
+ *     and answered as _AUDIO_TRACK is (one PLAYER_TRACK per command id, b = the index or -1); when a non-current text track is requested
+ *     while the player is not PLAYING (READY or PAUSED), the host may defer the native player_select_track call until PLAY enters PLAYING
+ *     and hold cues off until that selection succeeds (retail Tizen 10.0 ignores a READY-time text track switch across Seek + Start, issue
+ *     #1761). If that deferred selection fails at PLAY (native error or throw), PLAY posts PLAYER_ERROR instead of PLAYER_STARTED so the
+ *     driver can act on the failure rather than hiding missing subtitles. The languages come the same way: before PREPARED the host posts ONE PLAYER_TEXT_LANGUAGE per native text track (index 0 up,
+ *     at most 32). There is no text-off verb:
  *     the player draws nothing of its own (emulator, 2026-11-26, with and without the callback), so a track turned off is the library's
  *     to stop drawing, and it drops the cues that still come. The verb, its language event and the cue export change neither the table
  *     nor the event layout, so PLX_HOST_ABI_VERSION stays 2, for the reason given for _AUDIO_TRACK.
@@ -195,7 +199,8 @@
  *     parks its attempt at the background (it sends CLOSE, and the host answers CLOSED) and, at the foreground, re-opens the same source
  *     at the saved position as a NEW epoch (a PLAYER_OPEN, then the usual PREPARED, seek and PLAY). A host start of the old epoch would
  *     race that restore, so OnResume only logs why it resumed nothing.
- *   - CUE: once a _TEXT_TRACK has been answered with an index for an epoch, the host hands the library every cue the player raises for
+ *   - CUE: once a _TEXT_TRACK has been selected and is active (at once when already current or selected in PLAYING, or once PLAY applies a
+ *     deferred selection), the host hands the library every cue the player raises for
  *     it (player_set_subtitle_updated_cb, registered ONCE at PREPARED for a source with a text track, never later: the player calls it
  *     on a thread of its own, measured working when registered in READY, and registering in PLAYING was not measured) with
  *     plx_host_post_cue, from that thread. A player that refused the registration refuses every _TEXT_TRACK (b = -1). A cue is the text that is due NOW: position_ms is the play position when the
