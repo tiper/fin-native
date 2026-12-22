@@ -1393,6 +1393,7 @@ mod tests {
     /// A picture larger than the disk cache keeps is refused for good, not a fetch to try again.
     #[test]
     fn a_picture_over_the_cache_limit_is_too_large() {
+        use plx_base::testnet::{serve_once, CLIENT_WAIT};
         use std::io::{Read, Write};
         // libcurl is loaded at run time; the app does this at boot.
         if !plx_net::net::global_init() {
@@ -1401,8 +1402,7 @@ mod tests {
         }
         let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
         let url = format!("http://{}/poster.jpg", server.local_addr().expect("its address"));
-        let answer = std::thread::spawn(move || {
-            let (mut peer, _) = server.accept().expect("the picture's request");
+        let answer = serve_once(server, CLIENT_WAIT, |mut peer| {
             let _ = peer.read(&mut [0; 1024]);
             let size = plx_os::imgcache::MAX_FILE + 1;
             let _ = write!(peer, "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n");
