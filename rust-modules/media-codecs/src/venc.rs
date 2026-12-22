@@ -89,6 +89,10 @@ impl Venc {
         bitrate_bps: i64,
         send: fn(c_int, &[u8]) -> bool,
     ) -> Option<Box<Venc>> {
+        if !abi_ok() {
+            plx_base::eventlog::log("venc: FFmpeg unavailable — mpeg1 capture off");
+            return None;
+        }
         ensure_registered(); // the file's ONE network-init guard
         if !sws_ok() {
             plx_base::eventlog::log("venc: libswscale is not loaded (RELEASE build) — mpeg1 capture off");
@@ -423,5 +427,21 @@ impl Drop for Venc {
                 avcodec_free_context(&mut self.ctx);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noop_send(_fd: c_int, _buf: &[u8]) -> bool { false }
+
+    #[test]
+    fn open_returns_none_without_panicking_when_ffmpeg_abi_is_unavailable() {
+        let _serial = plx_base::testlock::serial();
+        let prev = swap_abi_for_test(false);
+        let opened = Venc::open(480, 270, 1_000_000, noop_send);
+        swap_abi_for_test(prev);
+        assert!(opened.is_none());
     }
 }

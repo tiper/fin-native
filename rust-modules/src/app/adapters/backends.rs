@@ -2,14 +2,16 @@
 //! composition root and to no backend. Media names neither backend's presence in policy, and the
 //! plane's boot is not a Feed step.
 //!
-//!   - [`acb_init`] boots the video plane owner (`plx_os::tv::plane`) once per process, for
-//!     EVERY backend set. It used to live in the Feed engine, so a URI-only build never created the
-//!     ACB handle, and a webOS 4.x television then stalled URI HLS for want of a bound plane. On an
-//!     ACB display it creates Feed's handle (player type 10) and no other: the URI engine's handle
-//!     (player type 0, which its product binding is gated on) is created when the first source is offered
-//!     to it (`PlaneOwner::ensure_handle`, run by `UriDriver::ready_to_start`), so a viewer who
-//!     never plays through it never has a second ACB core (#1394), while a normal boot still
-//!     composes the URI driver `Acb` with no `ptype` trigger.
+//!   - [`acb_init`] boots the video plane owner (`plx_os::tv::plane`) and bundled FFmpeg
+//!     (`plx_media_codecs::ffi::boot`) once per process, for EVERY webOS backend set (including
+//!     `PLAYBACK_BACKENDS=uri`, which still ships FFmpeg for theme music and dev MPEG capture). It
+//!     used to live in the Feed engine, so a URI-only build never created the ACB handle, and a
+//!     webOS 4.x television then stalled URI HLS for want of a bound plane. On an ACB display it
+//!     creates Feed's handle (player type 10) and no other: the URI engine's handle (player type 0,
+//!     which its product binding is gated on) is created when the first source is offered to it
+//!     (`PlaneOwner::ensure_handle`, run by `UriDriver::ready_to_start`), so a viewer who never
+//!     plays through it never has a second ACB core (#1394), while a normal boot still composes
+//!     the URI driver `Acb` with no `ptype` trigger.
 //!   - [`compose_feed`] and [`compose_native`] install what a platform's drivers are: the Feed (or, with
 //!     none, the platform's display sink) for a platform that has one, and on webOS the product URI driver
 //!     too; [`compose_none`] (`host::NO_MEDIA`) installs nothing, for a platform with no playback (a Tizen build without its `uri` feature). They publish nothing: they return what they composed, and the application's one
@@ -75,6 +77,10 @@ use std::sync::Arc;
 /// the native object before the first boot, so the fence arm of `display()` never applied here).
 pub(crate) fn acb_init(mt: &MainThread) {
     acb_init_with(mt, sink::display_installed(), plane::installed());
+    // Bundled FFmpeg serves Feed playback, theme music, and dev MPEG capture on webOS (including
+    // PLAYBACK_BACKENDS=uri). Platforms that do not bundle FFmpeg (Tizen) supply their own
+    // `early_init` without this probe so they never log `ff: FFmpeg unavailable`.
+    plx_media_codecs::ffi::boot();
 }
 
 /// [`acb_init`] over the display sink and plane owner the caller names: the boot passes the
@@ -162,10 +168,13 @@ pub(crate) fn compose_feed(adapter: &mut PlayerAdapter) {
     }
 }
 
-/// The desktop's `early_init`: nothing to initialize before the first adapter. The plane owner's default facts are
-/// the absent ones the host sink's `VP_EXPORTED`/`VP_NONE` boot would state. `host::FEED_MEDIA` states it.
+/// The desktop's `early_init`: boot bundled FFmpeg for the Feed, theme music, and capture. The
+/// plane owner's default facts are already the absent ones the host sink's `VP_EXPORTED`/`VP_NONE`
+/// boot would state. `host::FEED_MEDIA` states it.
 #[cfg(feature = "sim")]
-pub(crate) fn feed_early_init(_mt: &MainThread) {}
+pub(crate) fn feed_early_init(_mt: &MainThread) {
+    plx_media_codecs::ffi::boot();
+}
 
 /// The desktop's `compose`: [`compose_feed`] over the host sink alone. It composes no URI driver (that is the
 /// television's ACB driver), so it returns no resolver and the session is published the Feed alone.

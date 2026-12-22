@@ -88,16 +88,16 @@ pub use crate::app::adapters::hostsim::HOST_SINK;
 #[cfg(feature = "sim")]
 pub const SIM_PRESENT: Present = crate::app::adapters::sim_present::PRESENT;
 
-/// The television's [`MediaBoot`]: the plane owner's boot (`backends::acb_init`, once per process, on a boot that touches
-/// the television) and the composition of the Feed plus the product URI driver (`backends::compose_native`). Compiled in every
+/// The television's [`MediaBoot`]: the plane owner's and bundled FFmpeg's boot (`backends::acb_init`, once per process,
+/// on a boot that touches the television) and the composition of the Feed plus the product URI driver (`backends::compose_native`). Compiled in every
 /// build, because it carries no `cfg`: the application cannot know which platform names it. Retires at W11a, when the composition moves into the webOS platform.
 pub const WEBOS_MEDIA: MediaBoot = MediaBoot {
     early_init: crate::app::adapters::backends::acb_init,
     compose: crate::app::adapters::backends::compose_native,
 };
 
-/// The desktop's [`MediaBoot`]: nothing to boot, and the Feed over the simulator's sink as the only driver, with no URI
-/// driver and so no resolver. `sim` builds only. Retires at W11a with [`WEBOS_MEDIA`].
+/// The desktop's [`MediaBoot`]: bundled FFmpeg boot (`backends::feed_early_init`), and the Feed over the simulator's
+/// sink as the only driver, with no URI driver and so no resolver. `sim` builds only. Retires at W11a with [`WEBOS_MEDIA`].
 #[cfg(feature = "sim")]
 pub const FEED_MEDIA: MediaBoot = MediaBoot {
     early_init: crate::app::adapters::backends::feed_early_init,
@@ -594,7 +594,6 @@ mod no_media_tests {
     #[test]
     fn the_no_playback_boot_composes_nothing_and_the_boot_logs_it() {
         let mt = unsafe { MainThread::assume() };
-        (NO_MEDIA.early_init)(&mt);
         let mut adapter = plx_media::player::adapter::PlayerAdapter::new(mt);
         let composed = (NO_MEDIA.compose)(&mut adapter, false);
         assert!(composed.resolver.is_none(), "no URI driver, so no resolver");
@@ -604,9 +603,11 @@ mod no_media_tests {
 
         let mut session = plx_media::route::PlaybackSession::IDLE;
         let log = plx_base::eventlog::with_private_log(|| {
+            (NO_MEDIA.early_init)(adapter.mt());
             crate::app::platform::publish_composition(&mut session, &adapter, composed);
             std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
         });
+        assert!(!log.contains("ff:"), "NO_MEDIA must not probe bundled FFmpeg: {log:?}");
         assert!(log.contains("compose: backends=none resolver=no"), "{log:?}");
         assert_eq!(session.backends(), plx_playback_contract::BackendSet::NONE);
     }
