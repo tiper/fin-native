@@ -425,7 +425,7 @@ a nightly's claim always was.
 
 ### The website's demo film and stills refresh by themselves after a stable release
 
-Nothing to run. When a stable `vX.Y.Z` release is published from main, `release.yml`'s last job
+Nothing to run. When the newest stable `vX.Y.Z` release is published, `release.yml`'s last job
 dispatches `site-video.yml` ON that tag: it renders the tagged tree on Linux and, if the film's or the
 stills' inputs changed since what is committed, commits `Site: demo video and stills re-rendered for
 vX.Y.Z` (or `demo video` / `stills`) to main as the bot, then dispatches the page deploy. A release

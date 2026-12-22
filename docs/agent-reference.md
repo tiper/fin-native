@@ -587,15 +587,15 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   published (a `workflow_dispatch` is the one event a `GITHUB_TOKEN` may start a run with). There is
   no schedule and no pull-request or push trigger; a release candidate, a nightly, a branch or a
   commit are refused by `release-ref` (`tests/test_site_video.py`, `ReleaseRefGuard`, holds the
-  repository's real tags), and a maintenance-line patch (not on main) is skipped by the hook and
+  repository's real tags), and a maintenance-line patch (not the newest `vX.Y.Z` tag) is skipped by the hook and
   refused by the workflow. **The workflow renders its own checkout and no input names a ref**: a run
   on a tag has caches of its own (a cache is restorable only by runs of the ref that wrote it and the
   branches below it, never by main), so the cache steps that restore into the tree being rendered
   cannot poison anything main runs (CodeQL reads a checkout of a ref an input names, followed by cache
   steps, as "cache poisoning via execution of untrusted code"). Five jobs (`stills`, the film's sibling, is the next bullet).
-  `decide` (`contents: read`) reads `github.ref`: a tag must be a stable `vX.Y.Z` whose commit is an
-  ancestor of main for the run to publish, `refs/heads/main` (a maintainer's manual dispatch) may
-  publish, and a branch renders as a dry run only (a tag that is not a stable `vX.Y.Z` on main fails `decide`
+  `decide` (`contents: read`) reads `github.ref`: a tag must be the newest stable `vX.Y.Z` tag (`sort -V`)
+  for the run to publish, `refs/heads/main` (a maintainer's manual dispatch) may
+  publish, and a branch renders as a dry run only (a tag that is not the newest stable `vX.Y.Z` fails `decide`
   at once, before any rendering, unless `-f publish=false` makes it a dry run too); it then asks `needs-render`: if the git trees
   of everything that can change a pixel (`TREE_PATHS`) equal the `tree_hash.combined` recorded in the
   committed `site/media/feel.manifest.json` AND the stills' inputs equal their own committed manifest, the run ends GREEN without rendering. `render`

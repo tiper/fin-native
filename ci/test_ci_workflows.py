@@ -1455,16 +1455,32 @@ class SiteVideoRelease(unittest.TestCase):
         # the artifact is named by the commit the render ran on
         self.assertIn("site-video-${{ github.sha }}", render)
 
-    def test_publishing_is_refused_off_main_and_for_anything_but_a_stable_tag_on_main(self):
+    def test_publishing_is_refused_off_main_and_for_anything_but_the_newest_stable_tag(self):
         decide = job_body("site-video.yml", "decide")
+        publish = job_body("site-video.yml", "publish")
         self.assertIn("refs/heads/main", decide)
         self.assertIn("release-ref", decide)
         self.assertIn("github.ref_type", decide)
-        self.assertIn("merge-base --is-ancestor", decide)
-        self.assertIn("merge-base --is-ancestor", job_body("site-video.yml", "publish"))
+        # Releases are cut from release/vX.Y lines, never directly on main, so a stable tag
+        # must be the newest vX.Y.Z tag rather than an ancestor of origin/main.
+        self.assertNotIn("merge-base --is-ancestor", decide)
+        self.assertIn("sort -V", decide)
+        self.assertIn('[ "$newest" = "$tag" ]', decide)
+        # publish re-verifies the newest stable tag (fetching it so --expect-rev can hash its tree)
+        # and keeps the origin/main ancestor check for untagged manual dispatches on main.
+        self.assertIn("release-ref", publish)
+        self.assertIn("sort -V", publish)
+        self.assertIn('[ "$newest" = "$TAG" ]', publish)
+        self.assertIn('refs/tags/$TAG:refs/tags/$TAG', publish)
+        self.assertIn('refs/tags/$TAG^{commit}', publish)
+        self.assertIn("merge-base --is-ancestor", publish)
+        # decide compares a release tag's inputs against main's committed manifests, because
+        # release/vX.Y lines do not carry the bot's media refresh commits from main.
+        self.assertIn("origin/main:site/media/feel.manifest.json", decide)
+        self.assertIn("origin/main:site/media/stills.manifest.json", decide)
         # any other ref renders as a dry run
         self.assertIn("neither main nor a stable release tag", decide)
-        self.assertIn("--expect-rev", job_body("site-video.yml", "publish"))
+        self.assertIn("--expect-rev", publish)
 
     def test_publish_adopts_through_the_tool_and_rebases_before_it_pushes_never_forcing(self):
         publish = job_body("site-video.yml", "publish")
