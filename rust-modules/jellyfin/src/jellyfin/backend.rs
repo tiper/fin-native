@@ -611,10 +611,11 @@ fn saved_user_image(saved: &plx_plex::plex::session::Session, drawn_on: &str, id
 fn fetch_address(url: &str) -> plx_plex::plex::ArtFetch {
     use plx_net::net;
     use plx_plex::plex::ArtFetch;
-    match net::request(url, &[], "GET", None, net::BULK, false, Some(plx_os::imgcache::MAX_FILE), None) {
-        Some(r) if (200..300).contains(&r.status) => ArtFetch::Bytes(r.body),
-        Some(r) => ArtFetch::Status(r.status.into()),
-        None => ArtFetch::NoResponse,
+    match net::request_evidence(url, &[], "GET", None, net::BULK, false, Some(plx_os::imgcache::MAX_FILE), None) {
+        Ok(r) if (200..300).contains(&r.status) => ArtFetch::Bytes(r.body),
+        Ok(r) => ArtFetch::Status(r.status.into()),
+        Err(f) if f.too_large() => ArtFetch::TooLarge,
+        Err(_) => ArtFetch::NoResponse,
     }
 }
 
@@ -1387,6 +1388,29 @@ mod tests {
         assert_eq!(client.section_oldest(1, &terms, "addedAt"), Some(Oldest::Nothing));
         let accepted = server.accept().map(|_| ()).map_err(|e| e.kind());
         assert_eq!(accepted, Err(std::io::ErrorKind::WouldBlock), "a Plex probe reached the server");
+    }
+
+    /// A picture larger than the disk cache keeps is refused for good, not a fetch to try again.
+    #[test]
+    fn a_picture_over_the_cache_limit_is_too_large() {
+        use plx_base::testnet::{serve_once, CLIENT_WAIT};
+        use std::io::{Read, Write};
+        // libcurl is loaded at run time; the app does this at boot.
+        if !plx_net::net::global_init() {
+            eprintln!("no libcurl, skipped");
+            return;
+        }
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let url = format!("http://{}/poster.jpg", server.local_addr().expect("its address"));
+        let answer = serve_once(server, CLIENT_WAIT, |mut peer| {
+            let _ = peer.read(&mut [0; 1024]);
+            let size = plx_os::imgcache::MAX_FILE + 1;
+            let _ = write!(peer, "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n");
+            // The client hangs up at the limit.
+            let _ = peer.write_all(&vec![0; size]);
+        });
+        assert_eq!(fetch_address(&url), plx_plex::plex::ArtFetch::TooLarge);
+        answer.join().expect("the server");
     }
 
     /// A shelf of people has rows in `directory`, not `metadata`: it is not an empty shelf.
