@@ -4,6 +4,21 @@ How Płyń routes audio, video, Dolby Vision, and subtitles on LG webOS TVs — 
 
 Where to find these settings in Płyń: **Settings → Video & playback** (`Direct Play`, `Dolby Vision`, `Playback engine`, and `Receiver audio passthrough`). Every setting is saved per Plex Home profile.
 
+## Quick reference: how everything connects
+
+Płyń checks each track across **[Standard audio](#standard-audio)** and **[Video, Dolby Vision & subtitles](#video-dolby-vision--subtitles)**, picks the **[Playback engine](#playback-engine-standard-vs-experimental-uri)** (`Standard` or `Experimental` URI), applies optional **[Receiver audio passthrough](#receiver-audio-passthrough-opt-in)**, and runs **[Automatic fallbacks](#when-playback-falls-back)** if the TV rejects a stream.
+
+Pick the row closest to your setup to see the recommended combination of Płyń and TV settings:
+
+| Your setup or goal | Direct Play | Engine | DV | Passthrough | TV & root | Jump to |
+| --- | --- | --- | --- | --- | --- | --- |
+| **TV speakers, optical, or Bluetooth** (everyday default) | `Auto` | `Standard` | `Auto` | `Off` | No root / Dev Mode | [Standard audio](#standard-audio) |
+| **Soundbar / AVR with DD+ (E-AC-3) Atmos** | `Auto` | `Standard` | `Auto` | `Off` | No root · TV Digital Sound Output: `Auto` or `Pass Through` (not `PCM`) | [Standard audio](#standard-audio) |
+| **Dolby Vision (P8.1 / P7 / P5) + ASS / PGS subtitles** | `Auto` | `Standard` | `Auto` | `Off` | No root · DV-capable LG (webOS 4+); P7 converts to P8.1 in app | [Dolby Vision](#dolby-vision) · [Subtitles](#subtitles) |
+| **Let LG's own URI player fetch & decode originals** | `Auto` | `Experimental` | `Auto` | `Off` *(disabled)* | No root · webOS 4–11 · no selected sub (DV MKV needs 10.3+) | [Playback engine](#playback-engine-standard-vs-experimental-uri) |
+| **AVR over optical / legacy ARC with DTS 5.1** | `Auto` | `Standard` | `Auto` | `DTS 5.1 core` | No root · webOS 5–6 (`liblxa`) · TV Digital Sound Output: `Pass Through` | [DTS 5.1 core](#dts-51-core-optical--legacy-arc-no-root) |
+| **AVR over eARC with TrueHD Atmos / DTS-HD MA** | `Auto` | `Standard` | `Auto` | `High-bitrate eARC` | **Rooted webOS 6** + `earc_route` in jail · TV eARC + `Pass Through` | [High-bitrate eARC](#high-bitrate-earc-setup-rooted-webos-6) |
+
 ## Standard audio
 
 With **Direct Play: Auto** (the default), Płyń inspects your television's own decoders. Tracks the TV can decode play straight from the original file; tracks the TV cannot decode are converted to AC-3 by your Plex server while video stays Direct Play. **Force Direct Play (advanced)** never asks Plex to convert and never mixes surround down to stereo.
@@ -18,7 +33,7 @@ With **Direct Play: Auto** (the default), Płyń inspects your television's own 
 | **DTS (stereo)** (stock webOS 5–7) | No TV DTS | `Force` | Sends as is | Decodes locally to stereo PCM, 48 kHz | PCM (2 ch, 48 kHz) | Plays the PCM |
 | **FLAC, ALAC, LPCM (stereo)** (up to 48 kHz or hi-res) | No root / Dev Mode | `Auto` / `Force` | Sends as is | Decodes locally (bit-exact up to 48 kHz; hi-res resampled to 48/44.1 kHz) | PCM (2 ch, up to 48 kHz) | Plays the PCM |
 | **FLAC, ALAC, LPCM (surround)** (more than 2 channels) | No root / Dev Mode | `Auto` | Converts to AC-3 (keeps up to 5.1) | Passes through | AC-3 | TV decodes it |
-| **TrueHD (without HBR eARC)** (incl. TrueHD Atmos) | No root / Dev Mode | `Auto` | Converts to AC-3 (keeps up to 5.1; Atmos dropped) | Passes through | AC-3 | TV decodes it |
+| **TrueHD (without High-bitrate eARC)** (incl. TrueHD Atmos) | No root / Dev Mode | `Auto` | Converts to AC-3 (keeps up to 5.1; Atmos dropped) | Passes through | AC-3 | TV decodes it |
 | **MP3, Vorbis, other** (unsupported by TV pipeline) | No root / Dev Mode | `Auto` | Converts to AC-3 or compatible stereo | Passes through | AC-3 | TV decodes it |
 | **TrueHD, DTS 5.1+, surround PCM** (TV cannot decode it) | No TV decoder | `Force` | — | Not played (codec is named): Force never asks Plex to convert and never mixes surround down to stereo. Use Auto. | — | — |
 
@@ -28,6 +43,8 @@ With **Direct Play: Auto** (the default), Płyń inspects your television's own 
 - **Playback speed other than 1×:** Any audio track on any route is decoded and time-stretched in Płyń to 2 ch 48 kHz PCM.
 - **Direct Play: Disabled:** Skips original-file Direct Play altogether; Plex remuxes or transcodes the stream.
 <!-- pipeline:audio_standard:end -->
+
+Want raw DTS 5.1 or lossless TrueHD Atmos / DTS-HD MA straight to an AV receiver? See [Receiver audio passthrough](#receiver-audio-passthrough-opt-in) below (`dts_restore` is an optional third-party root patch that restores LG's built-in DTS decoder on stock 2020–2022 TVs). App-decoded lossy DTS (Force stereo or recovery-forced) and DTS-HD tracks wider than the TV's native channel limit stay on the [Standard engine](#playback-engine-standard-vs-experimental-uri).
 
 ## Video, Dolby Vision & subtitles
 
@@ -42,7 +59,7 @@ With **Direct Play: Auto** (the default), Płyń inspects your television's own 
 | **VP9 (8-bit and 10-bit)** (10-bit VP9 is webOS 4 only) | webOS 4 for 10-bit | `Auto` | Direct Play if supported (10-bit VP9 transcoded on webOS 5+) | Routes by webOS capability | Native 8-bit; 10-bit Direct Play on webOS 4 only |
 <!-- pipeline:video_codecs:end -->
 
-**About the Experimental playback engine:** In **Settings → Video & playback → Playback engine**, **Experimental** hands eligible original files (`MKV`, `MP4`, or `M4V` with no selected subtitle; multi-audio originals are verified against the TV's `sourceInfo` and fall back to Standard if unmatched or ambiguous) directly to LG's URI player. It is tested on webOS 4, 5, 10, and 11 (webOS 6–9 are admitted without device runs). LG's URI Matroska demuxer does not pass Dolby Vision before webOS 10.3. Turning on **Experimental** disables **Receiver audio passthrough** — keep **Playback engine** on **Standard** if you use passthrough. If URI fails to start, Płyń falls back once automatically to **Standard**. See [Playback settings](playback-settings.md#playback-engine) for the full list of conditions.
+See [Playback engine: Standard vs Experimental (URI)](#playback-engine-standard-vs-experimental-uri) below for when files go to LG's URI pipeline versus **Standard**.
 
 ### Dolby Vision
 
@@ -70,23 +87,25 @@ For profile details, Profile 7 conversion, and firmware-specific Dolby Vision qu
 
 For ASS/SSA font rendering and style controls, see [ASS & SSA subtitles](ass-subtitles.md) and [Playback settings](playback-settings.md).
 
-## When playback falls back
+## Playback engine: Standard vs Experimental (URI)
 
-When the television rejects an audio track or a passthrough requirement changes mid-stream, Płyń follows these recovery branches automatically:
+By default, Płyń uses the **Standard** engine (Płyń fetches and feeds streams to the TV's hardware decoder). Turning on **Settings → Video & playback → Playback engine → Experimental** (per profile) lets eligible original files play directly through LG's own URI media pipeline while keeping Płyń's player screen and controls.
 
-<!-- pipeline:audio_fallbacks:start -->
-- **TV refuses audio track before picture appears** (for example, DTS or TrueHD rejected by the TV's decoder):
-  - **`Direct Play: Auto`**
-    - *Plex server can convert:* converts audio only and playback continues. Remembered for the current app launch (immediately if the TV named the codec, or after 2 clean recoveries for an unnamed error like `601`).
-    - *Server cannot convert (last resort, DTS only):* Płyń decodes DTS locally; surround is mixed to stereo (marked "played in stereo"). TrueHD is not decoded locally in release builds.
-  - **`Force Direct Play`**
-    - *Stereo DTS:* Płyń decodes locally to 2 ch PCM (48 kHz).
-    - *Anything else (5.1+ DTS / TrueHD):* refused; the codec is named and Auto is offered.
-- **`HBR eARC` unavailable or TV sound output changes** (missing `/dev/earc_route` in Płyń's jail, wrong module params, or TV leaves eARC):
-  - *Active output is optical (or non-HBR ARC):* steps down to DTS 5.1 core for 48 kHz DTS tracks.
-  - *TV speakers, Bluetooth, or simultaneous output:* stops and reopens on the standard audio path so raw bitstream bursts never reach TV speakers.
-  - *Note on plain DTS 5.1 over eARC:* while High-bitrate eARC is active, plain DTS 5.1 stays on the standard path (native decode if restored, else AC-3) because webOS 6 flags PCM bursts over eARC as 2 ch LPCM.
-<!-- pipeline:audio_fallbacks:end -->
+<!-- pipeline:playback_engine:start -->
+| File or setup | Capability | Engine setting | Pre-flight check | Active player | Result on TV |
+| --- | --- | --- | --- | --- | --- |
+| **Eligible original (`MKV`, `MP4`, `M4V`)** (native TV video & audio, no selected sub) | No root / Dev Mode, webOS 4–11 | `Experimental` | Passes codec, audio & DV checks (`Subtitles: Off` allowed even with embedded tracks) | TV's own URI pipeline (multi-audio checked via `sourceInfo`; 1 automatic fallback) | TV fetches & decodes directly; Płyń keeps its own player UI & controls |
+| **Dolby Vision file with MKV (before webOS 10.3), declared Profile 7, or DV Off** | webOS 4–10.2 / P7 | `Experimental` | URI cannot match DV setting (MKV DV needs webOS 10.3+; URI cannot convert P7 or force base layer) | Stays in Standard engine | Correct Dolby Vision or base layer |
+| **Any selected subtitle** (SRT, WebVTT, ASS / SSA, PGS, VobSub) | No root / Dev Mode | `Experimental` | Selected subtitle stays local in Standard (URI does not draw Płyń overlays) | Stays in Standard engine (`libass` / bitmap overlay) | Native subtitle overlay; stays Direct Play |
+| **App-decoded DTS, over-wide DTS-HD, non-1× speed, or audio enhancements** (Force/recovery DTS, 7.1 DTS-HD on 6 ch TV, EDID-blocked DTS; Boost dialog / Normalize loudness) | No root / Dev Mode | `Experimental` | Needs Standard or server audio path | Stays in Standard engine | Standard engine handles playback |
+| **Remux, transcode, HLS, relay, trailer, or webOS 12+** (or no video plane) | Standard only | `Experimental` | Outside URI admission rules (also Auto quality away from LAN) | Stays in Standard engine (URI start errors also fall back once) | Standard engine handles playback |
+| **Receiver audio passthrough (AVR)** (DTS 5.1 core / High-bitrate eARC) | webOS 5–6 AVR | `Standard` | Requires Playback engine: Standard (Experimental disables receiver passthrough) | Standard engine + passthrough | Keep engine on Standard for AVR |
+
+- **Admitted firmware:** webOS 4 (ACB) and webOS 5, 10, 11 (exported window) have device runs; webOS 6–9 are admitted between 5 and 10 without product runs. webOS 12+ (or sets with no video plane) stays in Standard; webOS 3 uses ACB if `libAcbAPI` is present but is untested.
+- **Why a play stayed in Standard:** With Experimental on, `/tmp/plxnative-events.log` records the exact reason in one line: `uri: original declined (<reason>)`.
+<!-- pipeline:playback_engine:end -->
+
+See [Playback settings](playback-settings.md#playback-engine) and [URI mode notes](uri-mode.md) for per-firmware test details.
 
 ## Receiver audio passthrough (opt-in)
 
@@ -97,8 +116,8 @@ Turn on **Settings → Video & playback → Receiver audio passthrough** only if
 <!-- pipeline:audio_passthrough:start -->
 | Audio in file | TV / capability | Passthrough | Plex server | Płyń app | Sent to TV as | TV |
 | --- | --- | --- | --- | --- | --- | --- |
-| **DTS (48 kHz, up to 8 ch)** (optical or legacy ARC, webOS 5–6) | No root / Dev Mode | `DTS core` | Sends as is | Wraps DTS 5.1 core packed as 48 kHz stereo PCM bursts | DTS 5.1 bursts (48 kHz stereo container) | Passes raw bursts (no TV decode) |
-| **TrueHD, DTS-HD MA** (Atmos / DTS:X, webOS 6 eARC) | Root + `earc_route`, Experimental | `HBR eARC` | Sends as is | Sends lossless bitstream (leases `/dev/earc_route`, 8 ch 192 kHz) | Lossless HBR stream (8 ch, 192 kHz) | `earc_route` to eARC (bypasses LG mixer) |
+| **DTS (48 kHz, up to 8 ch)** (optical or legacy ARC, webOS 5–6) | No root / Dev Mode | `DTS 5.1 core` | Sends as is | Wraps DTS 5.1 core packed as 48 kHz stereo PCM bursts | DTS 5.1 bursts (48 kHz stereo container) | Passes raw bursts (no TV decode) |
+| **TrueHD, DTS-HD MA** (Atmos / DTS:X, webOS 6 eARC) | Root + `earc_route` | `High-bitrate eARC` | Sends as is | Sends lossless bitstream (leases `/dev/earc_route`, 8 ch 192 kHz) | Lossless HBR stream (8 ch, 192 kHz) | `earc_route` to eARC (bypasses LG mixer) |
 
 - **AV Receiver:** Optical or legacy ARC receives a DTS 5.1 core bitstream. Rooted webOS 6 over eARC receives lossless TrueHD Atmos and DTS-HD MA / DTS:X.
 <!-- pipeline:audio_passthrough:end -->
@@ -108,7 +127,7 @@ Turn on **Settings → Video & playback → Receiver audio passthrough** only if
 Works on **webOS 5 and 6** without root (including Developer Mode). Set the TV's **Digital Sound Output** to **Pass Through** (or **Auto**) and select **DTS 5.1 core** in Płyń.
 
 - Extracts the 5.1 core from 48 kHz DTS and DTS-HD tracks (up to 8 source channels) and sends it as 48 kHz PCM bursts that optical and legacy HDMI ARC receivers lock as DTS 5.1.
-- Over HDMI **eARC**, webOS 6 flags PCM output as linear PCM, so eARC receivers treat those bursts as 2 ch LPCM rather than a DTS bitstream. Use **High-bitrate eARC** on rooted webOS 6 or leave passthrough **Off** over eARC.
+- Over HDMI **eARC**, webOS 6 flags PCM output as linear PCM, so eARC receivers treat those bursts as 2 ch LPCM rather than a DTS bitstream. Use **High-bitrate eARC** on rooted webOS 6 or leave passthrough **Off** over eARC (while High-bitrate eARC is active, plain DTS 5.1 stays on the standard path for the same reason).
 
 ### High-bitrate eARC setup (rooted webOS 6)
 
@@ -141,9 +160,27 @@ Check `/tmp/plxnative-events.log` (or `/tmp/com.beb.plxnative.nightly/plxnative-
 | `receiver passthrough: ... -> PCM 48000Hz 16bit 2ch` | Płyń prepared DTS 5.1 core passthrough (optical / legacy ARC). Check that no later `withdrawn` line follows. |
 | `receiver passthrough: HBR unavailable — /dev/earc_route unavailable: os error 2` | `/dev/earc_route` is missing inside Płyń's sandbox jail (`/var/palm/jail/com.beb.plxnative/dev/earc_route`). Run the SSH `apps` + `refresh` commands above and reopen Płyń. |
 | `receiver passthrough: HBR refused — earc_route ...` | The kernel module is loaded with the wrong parameters. Reload `earc_route` with `es_ch=8 es_rate=192000 es_out=1`. |
-| `receiver passthrough: HBR earc_route lease refused (...)` or `KADP_AUDIO_FeedRenderer seam unavailable` | Opening the `/dev/earc_route` lease or arming the audio hook failed at `Load`; Płyń falls back to the standard path (or DTS 5.1 core on optical). |
+| `receiver passthrough: HBR earc_route lease refused (...)` or `KADP_AUDIO_FeedRenderer seam unavailable` | Opening the `/dev/earc_route` lease or arming the audio hook failed at `Load`; Płyń withdraws passthrough for that play and falls back to the standard path (or steps down to DTS 5.1 core if the TV also switched to optical). |
 | `receiver passthrough: withdrawn (...)` | TV sound output is not suitable (e.g. TV speakers or simultaneous output) or changed mid-stream; Płyń switched to the standard path automatically. |
 | DD+ / E-AC-3 Atmos sounds slow, deep, or drifts on a soundbar | TV **Digital Sound Output** is set to **PCM**. Switch it to **Auto** or **Pass Through** — see [Troubleshooting](troubleshooting.md#audio-is-slow-deep-or-drifting-out-of-sync-on-a-soundbar). |
+
+## When playback falls back
+
+When the television rejects an audio track or a passthrough requirement changes mid-stream, Płyń follows these recovery branches automatically:
+
+<!-- pipeline:audio_fallbacks:start -->
+- **TV refuses audio track before picture appears** (for example, DTS or TrueHD rejected by the TV's decoder):
+  - **`Direct Play: Auto`**
+    - *Plex server can convert:* converts audio only and playback continues. Remembered for the current app launch (immediately if the TV named the codec, or after 2 clean recoveries for an unnamed error like `601`).
+    - *Server cannot convert (last resort, DTS only):* Płyń decodes DTS locally; surround is mixed to stereo (marked "played in stereo"). TrueHD is not decoded locally in release builds.
+  - **`Force Direct Play`**
+    - *Stereo DTS:* Płyń decodes locally to 2 ch PCM (48 kHz).
+    - *Anything else (5.1+ DTS / TrueHD):* refused; the codec is named and Auto is offered.
+- **`High-bitrate eARC` unavailable or TV sound output changes** (missing `/dev/earc_route` in Płyń's jail, wrong module params, or TV leaves eARC):
+  - *Active output is optical (or non-HBR ARC):* steps down to DTS 5.1 core for 48 kHz DTS tracks.
+  - *TV speakers, Bluetooth, or simultaneous output:* stops and reopens on the standard audio path so raw bitstream bursts never reach TV speakers.
+  - *Note on plain DTS 5.1 over eARC:* stays on the standard path while High-bitrate eARC is active (see [DTS 5.1 core](#dts-51-core-optical--legacy-arc-no-root) above).
+<!-- pipeline:audio_fallbacks:end -->
 
 ## Related guides
 

@@ -88,7 +88,7 @@
         "tv": ["TV decodes it", "", "tv"]
       },
       {
-        "in": ["TrueHD (without HBR eARC)", "incl. TrueHD Atmos"],
+        "in": ["TrueHD (without High-bitrate eARC)", "incl. TrueHD Atmos"],
         "caps": [["No root / Dev Mode", "noroot"]],
         "pills": [["Auto", "auto"]],
         "pms": ["converts to AC-3", "keeps up to 5.1 (Atmos dropped)", "pms"],
@@ -143,7 +143,7 @@
       {
         "in": ["DTS (48 kHz, up to 8 ch)", "optical or legacy ARC · webOS 5–6"],
         "caps": [["No root / Dev Mode", "noroot"]],
-        "pills": [["DTS core", "dts"]],
+        "pills": [["DTS 5.1 core", "dts"]],
         "pms": ["sends as is", "", ""],
         "app": ["wraps DTS 5.1 core", "packed as 48 kHz stereo PCM bursts", "pt"],
         "sent": ["DTS 5.1 bursts", "48 kHz stereo container"],
@@ -152,8 +152,8 @@
       },
       {
         "in": ["TrueHD, DTS-HD MA", "Atmos / DTS:X · webOS 6 eARC"],
-        "caps": [["Root + earc_route", "root"], ["Experimental", "hw"]],
-        "pills": [["HBR eARC", "hbr"]],
+        "caps": [["Root + earc_route", "root"]],
+        "pills": [["High-bitrate eARC", "hbr"]],
         "pms": ["sends as is", "", ""],
         "app": ["sends lossless bitstream", "leases /dev/earc_route · 8 ch 192 kHz", "pt"],
         "sent": ["Lossless HBR stream", "8 ch · 192 kHz"],
@@ -248,7 +248,7 @@
     "headers": ["Subtitle format", "Route", "Plex server", "Płyń app", "Result on TV"],
     "rows": [
       {
-        "in": ["SRT, WebVTT, ASS / SSA", "Direct Play, any sidecar on remux, or local embedded remux when LAN speed fits (30 Mbps fallback if unmeasured)"],
+        "in": ["SRT, WebVTT, ASS / SSA", "Direct Play, sidecar on remux, or local embedded remux when LAN speed fits (30 Mbps fallback)"],
         "caps": [["No root / Dev Mode", "noroot"]],
         "pills": [["Standard", "auto"]],
         "pms": ["no burn-in needed", "video stays untouched", ""],
@@ -270,6 +270,69 @@
         "pms": ["burns selected subtitle into video", "sidecars stay local on Direct Play and copy remux only", "pms"],
         "app": ["displays burned stream", "video re-encode burns all selected subtitles", ""],
         "out": ["Burned in by Plex server", "May trigger full video re-encode remotely", "pms"]
+      }
+    ]
+  },
+  "playback_engine": {
+    "headers": ["File or setup", "Engine setting", "Pre-flight check", "Active player", "Result on TV"],
+    "rows": [
+      {
+        "in": ["Eligible original (MKV, MP4, M4V)", "native TV video & audio · no selected sub"],
+        "caps": [["No root / Dev Mode", "noroot"], ["webOS 4–11", "hw"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["passes codec, audio & DV checks", "Subtitles: Off allowed even with embedded tracks", ""],
+        "app": ["TV's own URI pipeline", "multi-audio checked via sourceInfo; 1 fallback", "tv"],
+        "out": ["TV fetches & decodes directly", "Płyń keeps its own player UI & controls", "tv"]
+      },
+      {
+        "in": ["Dolby Vision file with MKV (before webOS 10.3), declared Profile 7, or DV Off", "DV rules the TV URI demuxer cannot match"],
+        "caps": [["webOS 4–10.2 / P7", "hw"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["URI cannot match DV setting", "MKV DV needs webOS 10.3+; URI cannot convert P7 or force base layer", ""],
+        "app": ["stays in Standard engine", "Płyń feeds stream and applies DV rule", "app"],
+        "out": ["Correct Dolby Vision or base layer", "avoids stripped base layer or unwanted DV", "tv"]
+      },
+      {
+        "in": ["Any selected subtitle", "SRT, WebVTT, ASS / SSA, PGS, VobSub"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["selected subtitle stays local in Standard", "URI does not draw Płyń overlays", ""],
+        "app": ["stays in Standard engine", "Płyń renders libass or bitmap overlay", "app"],
+        "out": ["Native subtitle overlay · Direct Play", "no server burn-in needed", "app"]
+      },
+      {
+        "in": ["App-decoded DTS, over-wide DTS-HD, non-1× speed, or audio enhancements", "Force/recovery DTS · 7.1 DTS-HD on 6 ch TV · Boost dialog / Normalize loudness"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["needs Standard or server audio path", "URI skips app-decoded lossy DTS, wider-than-TV DTS-HD, time-stretching, server enhancements & EDID-blocked DTS", ""],
+        "app": ["stays in Standard engine", "Płyń handles lossy DTS decode, core strip, speed, or enhancements", "app"],
+        "out": ["Standard engine handles playback", "full audio pipeline stays active", "tv"]
+      },
+      {
+        "in": ["Remux, transcode, HLS, relay, trailer, or webOS 12+", "non-original stream, unadmitted exported major, or no video plane"],
+        "caps": [["Standard only", "muted"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["outside URI admission rules", "also Auto quality away from LAN", ""],
+        "app": ["stays in Standard engine", "URI failure at start also falls back once", ""],
+        "out": ["Standard engine handles playback", "seamless recovery if URI fails to open", "tv"]
+      },
+      {
+        "in": ["Receiver audio passthrough (AVR)", "DTS 5.1 core or High-bitrate eARC"],
+        "caps": [["webOS 5–6 AVR", "hw"]],
+        "pills": [["Standard", "auto"]],
+        "pms": ["requires Playback engine: Standard", "Experimental disables receiver passthrough", ""],
+        "app": ["Standard engine + passthrough", "keeps raw AVR bitstreams active", "pt"],
+        "out": ["Keep engine on Standard for AVR", "otherwise passthrough stays inactive", "pt"]
+      }
+    ],
+    "notes": [
+      {
+        "label": "Admitted firmware",
+        "text": "webOS 4 (ACB) and webOS 5, 10, 11 (exported window) have device runs; webOS 6–9 are admitted between 5 and 10 without product runs. webOS 12+ (or sets with no video plane) stays in Standard; webOS 3 uses ACB if `libAcbAPI` is present but is untested."
+      },
+      {
+        "label": "Why a play stayed in Standard",
+        "text": "With Experimental on, `/tmp/plxnative-events.log` records the exact reason in one line: `uri: original declined (<reason>)`."
       }
     ]
   },
@@ -315,7 +378,7 @@
     },
     {
       "root_cls": "warn",
-      "root_pill": ["HBR eARC", "hbr"],
+      "root_pill": ["High-bitrate eARC", "hbr"],
       "root_title": "Unavailable or TV sound output changes",
       "root_sub": "Missing /dev/earc_route in Płyń's jail, wrong module params, or TV leaves eARC",
       "branches": [
@@ -335,7 +398,7 @@
         }
       ],
       "note_strong": "Note on plain DTS 5.1 over eARC:",
-      "note_text": "while High-bitrate eARC is active, plain DTS 5.1 stays on the standard path (native decode if restored, else AC-3) because webOS 6 flags PCM bursts over eARC as 2 ch LPCM."
+      "note_text": "stays on the standard path while High-bitrate eARC is active (see DTS 5.1 core above)."
     }
   ]
 }
