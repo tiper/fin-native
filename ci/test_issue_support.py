@@ -16,7 +16,7 @@ MAINTAINER = {"login": "maintainer", "id": 30, "type": "User"}
 REPORT = {
     "state": "open", "locked": False, "assignees": [], "user": REPORTER,
     "author_association": "NONE", "title": "Playback sometimes fails",
-    "body": "### TV model\n\nOLED55C9\n\n### webOS version\n\n_Not sure_\n\n### PlxNative version\n\n0.10.0",
+    "body": "### TV model\n\nOLED55C9\n\n### webOS version\n\n_Not sure_\n\n### Płyń version\n\n0.11.0",
     "labels": [{"name": "user-report"}], "type": {"name": "Bug"},
 }
 
@@ -204,6 +204,49 @@ class Support(unittest.TestCase):
         instructions = issue_support.support_instructions(turn)
         self.assertIn("event_logs", instructions)
         self.assertIn("ask for logs", instructions)
+
+    def test_public_replies_use_plyn_branding_and_match_current_and_legacy_form_headings(self):
+        turn = support_turn(REPORT, [], "public", 0)
+        decision = {"outcome": "ask", "topic": "event_logs", "category": "unclear", "handoff": None}
+        reply = support_preview(turn, decision, [])["reply"]
+        self.assertTrue(reply.endswith("\n\n_Płyń support assistant_"), reply)
+        self.assertNotIn("_PlxNative support assistant_", reply)
+        for topic in ("app_version", "install_method", "reproduction", "crash_logs"):
+            self.assertIn("Płyń", issue_support.TOPICS[topic], topic)
+            self.assertNotIn("PlxNative", issue_support.TOPICS[topic], topic)
+        self.assertIn("**Plyn**", issue_support.TOPICS["playback_error"])
+
+        plyn_body = (
+            "### TV model\n\nOLED55C9\n\n"
+            "### webOS version\n\n_Not sure_\n\n"
+            "### Płyń version\n\n0.11.0\n\n"
+            "### How you installed Płyń\n\nHomebrew Channel"
+        )
+        self.assertEqual(provided_fields(plyn_body), {"tv_model", "app_version", "install_method"})
+        legacy_body = (
+            "### PlxNative version\n\n0.10.0\n\n"
+            "### How you installed PlxNative\n\nDev Manager"
+        )
+        self.assertEqual(provided_fields(legacy_body), {"app_version", "install_method"})
+
+    def test_library_visibility_and_log_privacy_guidance_topics(self):
+        turn = support_turn(REPORT, [], "public", 0)
+        self.assertIn("library_visibility", turn.available)
+        decision = {"outcome": "ask", "topic": "library_visibility", "category": "unclear", "handoff": None}
+        reply = support_preview(turn, decision, [])["reply"]
+        self.assertTrue(reply.startswith("<!-- plxnative-support:v1 topic=library_visibility -->\n"))
+        self.assertIn("Movies", reply)
+        self.assertIn("TV Shows", reply)
+        self.assertIn("Plex library types", reply)
+
+        for topic in ("event_logs", "playback_events", "crash_logs"):
+            text = issue_support.TOPICS[topic]
+            self.assertIn(f"{GUIDE}#collecting-logs", text, topic)
+            self.assertIn(f"{GUIDE}#what-the-logs-contain", text, topic)
+            self.assertNotIn("Leave out tokens, addresses and private identifiers", text, topic)
+        self.assertIn("automatically", issue_support.TOPICS["event_logs"])
+        self.assertIn("automatically", issue_support.TOPICS["playback_events"])
+        self.assertIn("crash logs are not", issue_support.TOPICS["crash_logs"])
 
 
 if __name__ == "__main__":

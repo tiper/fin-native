@@ -1,4 +1,4 @@
-"""Eligibility, reply history, and fixed public diagnostics for PlxNative issue support."""
+"""Eligibility, reply history, and fixed public diagnostics for Płyń issue support."""
 from __future__ import annotations
 
 import hashlib
@@ -11,18 +11,19 @@ GUIDE = "https://plyn.tv/troubleshooting/"
 TOPICS = {
     "tv_model": "What is the exact TV model on the sticker or in **Settings → About This TV**?",
     "platform": "Which TV platform and version are you running? On LG, look in **Settings → About This TV**.",
-    "app_version": "Which PlxNative version are you running, including the build number if it is a nightly?",
-    "install_method": "Did you install PlxNative with Dev Manager, Homebrew Channel, or as a nightly?",
-    "reproduction": "What is the shortest sequence of steps from opening PlxNative to seeing this happen?",
+    "app_version": "Which Płyń version are you running, including the build number if it is a nightly?",
+    "install_method": "Did you install Płyń with Dev Manager, Homebrew Channel, or as a nightly?",
+    "reproduction": "What is the shortest sequence of steps from opening Płyń to seeing this happen?",
     "home_row": "Which Home row does this happen on, and does it move while you use the remote or after you let go?",
     "library_startup": "During a slow launch, is Home still loading, or do the rows appear with blank posters?",
-    "playback_error": f"Could you copy the single line at the bottom of the playback error screen? It starts with **PlxNative**. [Where to find it]({GUIDE}#what-to-include-in-the-report)",
+    "library_visibility": "When you open the **Movies** or **TV Shows** tab at the top, do the missing libraries appear in the library bar there? Also, what Plex library types are they (for example Movies, TV Shows, Music, or Other Videos) — the top bar groups libraries by type rather than listing each one separately.",
+    "playback_error": f"Could you copy the single line at the bottom of the playback error screen? It starts with **Plyn** (or **PlxNative** on older versions). [Where to find it]({GUIDE}#what-to-include-in-the-report)",
     "playback_quality": "Does the same item fail on Direct Play and on a selected quality? If you only tried one, which was it?",
     "playback_scope": "Does this happen with one item or several, and does it fail before playback begins or after video has started?",
     "seek_or_resume": "Does the same item play from the beginning, and does the failure start only after seeking or resuming?",
-    "event_logs": f"Could you share the relevant redacted lines from the event log around when this happened? [Collect the log before reopening the app]({GUIDE}#collecting-logs). Leave out tokens, addresses and private identifiers.",
-    "playback_events": f"Could you share the relevant redacted lines from the event log, around when playback failed? [Collect the log before reopening the app]({GUIDE}#collecting-logs). Leave out tokens, addresses and private identifiers.",
-    "crash_logs": f"If PlxNative exits on its own, could you share the relevant redacted lines from the crash and event logs? [Collect the logs before reopening the app]({GUIDE}#collecting-logs). Leave out tokens, addresses and private identifiers.",
+    "event_logs": f"Could you share the relevant lines from the event log around when this happened? [Collect the log before reopening the app]({GUIDE}#collecting-logs). The event log strips tokens, addresses, titles, and server/profile names automatically ([what the logs contain]({GUIDE}#what-the-logs-contain)).",
+    "playback_events": f"Could you share the relevant lines from the event log around when playback failed? [Collect the log before reopening the app]({GUIDE}#collecting-logs). The event log strips tokens, addresses, titles, and server/profile names automatically ([what the logs contain]({GUIDE}#what-the-logs-contain)).",
+    "crash_logs": f"If Płyń exits on its own, could you share the relevant lines from the crash and event logs? [Collect the logs before reopening the app]({GUIDE}#collecting-logs). Event logs are scrubbed automatically, while crash logs are not — please check them before posting ([what the logs contain]({GUIDE}#what-the-logs-contain)).",
     "sign_in_error": "What exact error does the sign-in screen show? Please leave out any PIN, sign-in code, account details or token.",
     "sign_in_report": f"On the sign-in failure screen, could you open **Details** and share the **Report ID** if one is shown? [Finding the Report ID]({GUIDE}#cant-sign-in-or-no-servers-are-found)",
     "tv_clock": f"If the sign-in screen says the TV could not make a secure connection, could you check the date and time in the TV settings and say whether correcting them helps? [Sign-in troubleshooting]({GUIDE}#cant-sign-in-or-no-servers-are-found)",
@@ -31,10 +32,10 @@ TOPICS = {
     "sound_output": "Does this also happen with the TV speakers, or only through a soundbar or receiver? If you use HDMI (e)ARC, is Digital Sound Out set to PCM, Auto, or Pass Through?",
 }
 FORM_FIELDS = {
-    "tv_model": "TV model",
-    "platform": "webOS version",
-    "app_version": "PlxNative version",
-    "install_method": "How you installed PlxNative",
+    "tv_model": ("TV model",),
+    "platform": ("webOS version",),
+    "app_version": ("Płyń version", "PlxNative version"),
+    "install_method": ("How you installed Płyń", "How you installed PlxNative"),
 }
 OPERATOR_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 # The support state of a thread is two labels. A maintainer removes HANDOFF_LABEL to give it back.
@@ -76,8 +77,9 @@ def provided_fields(body):
     sections = re.split(r"^### (.+?)\s*$", body or "", flags=re.M)
     values = dict(zip(sections[1::2], sections[2::2]))
     placeholders = {"", "no response", "not sure", "other or not sure", "unknown", "n/a", "?"}
-    return {topic for topic, heading in FORM_FIELDS.items()
-            if values.get(heading, "").strip().strip("_*").lower() not in placeholders}
+    return {topic for topic, headings in FORM_FIELDS.items()
+            if any(values.get(heading, "").strip().strip("_*").lower() not in placeholders
+                   for heading in headings)}
 
 
 def meaningful_reply(comment, reporter, seen):
@@ -213,7 +215,7 @@ def support_preview(turn, decision, related):
         if related:
             match = related[0]
             reply += f"\n\nPossibly related [#{match['number']}]({match['url']})."
-        reply += "\n\n_PlxNative support assistant_"
+        reply += "\n\n_Płyń support assistant_"
     return {"phase": turn.phase, "outcome": decision.get("outcome", "quiet"),
             "category": decision.get("category", "unclear"), "topic": topic,
             "prior_replies": turn.replies, "handoff": decision.get("handoff"),
