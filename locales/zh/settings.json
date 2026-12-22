@@ -245,6 +245,11 @@
   "settings.audio.prefer_regular.short": "优先非强制",
   "settings.audio.prefer_forced": "优先强制字幕",
   "settings.audio.prefer_forced.short": "优先强制",
+  "settings.audio.group_profile": "当前个人资料",
+  "settings.audio.automatic_forced": "按音轨语言显示强制字幕",
+  "settings.audio.automatic_forced.copy": "使用与当前音轨语言相符的内嵌强制字幕。没有匹配项时不显示字幕，绝不使用完整字幕。仅在此电视上生效，不更改 Plex 账户。播放器中或播放前的选择、记住的剧集字幕设置以及已选的外部字幕优先。",
+  "settings.audio.local_override_detail": "此电视不使用此设置",
+  "settings.audio.local_override_focus": "这些设置仍会与 Plex 同步，供其他应用使用。在此电视上，按音轨语言显示强制字幕优先于 Plex 的自动设置。",
   "settings.audio.only_forced": "仅强制字幕",
   "settings.audio.only_forced.short": "仅强制",
   "settings.audio.only_regular": "仅非强制字幕",
@@ -434,5 +439,5 @@
   "settings.audio.group_subtitles": "字幕",
   "settings.audio.group_style": "样式",
   "settings.playback.overridden_value": "已覆盖",
-  "settings.audio.page_copy": "音频和字幕语言偏好会与你的 Plex 账户同步。播放设置属于每个个人资料。"
+  "settings.audio.page_copy": "音频和字幕语言偏好会与你的 Plex 账户同步。此个人资料和样式仅在此电视上生效。"
 }

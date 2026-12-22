@@ -251,6 +251,9 @@ pub struct Preferences {
     /// means this build has never supplied a fallback, so the feature defaults ON.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_soft_opt")]
     pub hud_end_time: Option<bool>,
+    /// Default to the ordinary selector until the profile opts in.
+    #[serde(default, deserialize_with = "super::de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub automatic_forced_subtitles: bool,
     /// **Retired: nothing reads or writes it any more.** It was the last hero `UltraBlurColors`
     /// envelope Home rendered, which seeded the first-run routes' frozen ground; those routes now
     /// paint the authored default ambient (`theme::ROUTE_GROUND_FALLBACK`), because a hero-keyed
@@ -679,6 +682,9 @@ impl Setting for DetailAutoplayPref {
     fn to_stored(v: DetailAutoplay) -> Option<DetailAutoplay> { Some(v) }
 }
 
+setting!(AutomaticForcedSubtitlesPref: bool = automatic_forced_subtitles, "automatic_forced_subtitles",
+    Profile fallback LegacyInstallKey, account false, live true, settings Some(SettingsWrite::Confirm), parse BoolOff);
+
 /// Estimated playback end time in the player HUD. `None` on disk means the default, ON.
 pub struct HudEndTimePref;
 impl Row for HudEndTimePref {
@@ -809,6 +815,7 @@ pub const DESCRIPTORS: &[Descriptor] = &[
     Descriptor::of::<TrailerAutoplayPref>(),
     Descriptor::of::<HudEndTimePref>(),
     Descriptor::of::<DetailAutoplayPref>(),
+    Descriptor::of::<AutomaticForcedSubtitlesPref>(),
     Descriptor::of::<LastHeroBlurPref>(),
     Descriptor::of::<UiResolutionPref>(),
     Descriptor::of::<HoldHintTaughtPref>(),

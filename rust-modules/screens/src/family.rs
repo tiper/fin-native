@@ -116,6 +116,7 @@ pub enum PickerKind {
     RemoteControl = 20,
     /// Opt-in receiver audio passthrough (Off / DTS 5.1 core).
     ReceiverAudio = 21,
+    AutomaticForcedSubtitles = 22,
 }
 
 impl SettingsPage {
@@ -190,7 +191,7 @@ impl PickerKind {
     pub fn parent(self) -> SettingsPage {
         match self {
             PickerKind::Quality | PickerKind::DirectPlay | PickerKind::HdrOverlay | PickerKind::NextEpisode | PickerKind::DeckPress | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::UriEngine | PickerKind::ReceiverAudio | PickerKind::DolbyVision | PickerKind::IntroSkip | PickerKind::CreditsSkip | PickerKind::RemoteControl => SettingsPage::Playback,
-            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles => SettingsPage::AudioSubtitles,
+            PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::ForcedSubtitles | PickerKind::AutomaticForcedSubtitles => SettingsPage::AudioSubtitles,
             PickerKind::UiResolution | PickerKind::DetailAutoplay => SettingsPage::Root,
         }
     }

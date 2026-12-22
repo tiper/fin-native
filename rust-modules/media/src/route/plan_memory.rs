@@ -42,6 +42,9 @@ pub(super) fn landed_sub_mode(decision: Option<&SubDecision>, consulted: Option<
     if env.subtitle_override.is_some() {
         return if env.sub_mode == SubMode::ForcedOnly { SubMode::ForcedOnly } else { of_pick() };
     }
+    if decision.is_some_and(|d| d.source == SubPickSource::AutomaticForced) {
+        return SubMode::ForcedOnly;
+    }
     match (decision, consulted) {
         (Some(d), Some(SubtitleMemo::ForcedOnly { .. })) if d.source == SubPickSource::Memory => SubMode::ForcedOnly,
         _ => of_pick(),

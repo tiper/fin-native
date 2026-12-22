@@ -193,7 +193,7 @@ fn every_audio_and_subtitles_field_pushes_its_picker() {
     let (_, snapshot) = PreferenceRequest::fixture_for_test(user, 81, AudioPreferences::default());
     let request = PreferenceRequest::capture().expect("the host captures the stamped fixture seat");
     let items = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::AudioSubtitles, Some(&AudioPreferences::default()));
-    assert_eq!(items.len(), 5, "the four account fields and the Style group's Style editor row: {items:?}");
+    assert_eq!(items.len(), 6, "the four account fields, the local forced mode and the Style group's Style editor row: {items:?}");
     assert!(items.iter().any(|(_, dest)| *dest == SettingsPage::SubtitleStyle), "{items:?}");
     assert_every_nav_item_pushes_exactly_its_dest("audio & subtitles", &items, &|| {
         let (mut d, mut rig, id) = consent_opened(SettingsPage::AudioSubtitles);
@@ -408,6 +408,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
     r::restore_dolby_vision_mode(*ses::DolbyVisionMode::LADDER.last().unwrap());
     let captured = ses::ProfilePrefs {
         playback_quality: Some(quality), direct_play_mode: Some(r::DirectPlayMode::Disabled),
+        automatic_forced_subtitles: Some(true),
         subtitle_size: ses::SubtitleSize::LADDER.last().copied(), subtitle_position: ses::SubtitlePosition::LADDER.last().copied(),
         subtitle_tone: ses::SubtitleTone::LADDER.last().copied(), hdr_overlay_brightness: ses::HdrOverlayBrightness::LADDER.last().copied(),
         next_episode_mode: ses::NextEpisodeMode::LADDER.last().copied(), deck_press: ses::DeckPress::LADDER.last().copied(),
@@ -443,7 +444,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
             }, row, dest, lines(kind));
     }
 
-    // Audio & Subtitles: the account's stored answers.
+    // Audio & Subtitles: the account's stored answers and the profile's local mode.
     {
         use plx_plex::plex::account::AudioPreferences;
         let previous = ses::current_snapshot();
@@ -461,7 +462,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
         let (_, snapshot) = PreferenceRequest::fixture_for_test(user, 81, prefs.clone());
         let request = PreferenceRequest::capture().expect("the host captures the stamped fixture seat");
         let items = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::AudioSubtitles, Some(&prefs));
-        assert_eq!(items.len(), 5, "every Audio & Subtitles picker, and Subtitle style, is in the table: {items:?}");
+        assert_eq!(items.len(), 6, "every Audio & Subtitles picker, and Subtitle style, is in the table: {items:?}");
         for &(row, dest) in &items {
             // Subtitle style is a page, not a picker: it has no checked line
             if dest == SettingsPage::SubtitleStyle { continue; }
@@ -471,6 +472,7 @@ fn every_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row() {
                 PickerKind::SubtitleLanguage => language_line("de"),
                 PickerKind::SubtitleMode => 2,
                 PickerKind::ForcedSubtitles => 3,
+                PickerKind::AutomaticForcedSubtitles => 1,
                 other => panic!("{other:?} is not an Audio & Subtitles picker"),
             };
             assert_a_pushed_picker_opens_on_its_checked_line_and_pops_to_its_row(&format!("audio {kind:?}"), &|| {

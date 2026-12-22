@@ -612,7 +612,8 @@ pub(super) fn follow_audio_with_forced_only(ps: &mut PlaybackSession, audio_sid:
     let Some(ctx) = ps.track_ctx.as_ref() else { return };
     let shown = forced_only_shown(&ctx.subs, ps.container_names(), ctx.audio_lang_of(audio_sid), &ctx.forced_lang);
     if shown.id != ps.cur_sub_sid {
-        commit_derived_subtitle(ps, (shown.id, shown.ordinal), true, true);
+        // Updating the Part's subtitle selection can discard a download on PMS.
+        commit_derived_subtitle(ps, (shown.id, shown.ordinal), true, !external_on_part(&ctx.subs));
     }
 }
 

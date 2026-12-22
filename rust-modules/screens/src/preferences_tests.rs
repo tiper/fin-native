@@ -197,7 +197,7 @@ fn every_field_row_pushes_its_picker_and_nothing_else() {
     let mut audio = loaded_audio_page(&account);
     for (page, fields) in [
         (&mut playback, vec![PickerKind::Quality, PickerKind::DirectPlay, PickerKind::HdrOverlay, PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::DolbyVision, PickerKind::UriEngine]),
-        (&mut audio, vec![PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles]),
+        (&mut audio, vec![PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::AutomaticForcedSubtitles]),
     ] {
         for field in fields {
             let key = RowId::Field(field).key().0;
@@ -253,7 +253,7 @@ fn the_field_list_rereads_a_local_value_a_picker_committed() {
 }
 
 /// Every field belongs to exactly the page whose list shows it: the Audio & subtitles page lists
-/// its four account fields and the one Style row (Style editor, this app's own) and nothing else, the Video &
+/// its four account fields, the local forced mode and the one Style row (Style editor, this app's own) and nothing else, the Video &
 /// playback page the rest of the local ones, so a picker's
 /// `kind()` (its crumb, its copy, whether it loads the Plex account) can never disagree with the
 /// list that opened it.
@@ -269,7 +269,7 @@ fn every_field_reports_the_page_whose_list_shows_it() {
     }
     let audio = FieldListInputs { local: crate::registry::empty_fixture(), kind: Kind::AudioSubtitles, quality: Quality::Original, direct_play: DirectPlayMode::Auto,
         prefs: Some(&prefs), busy: false, show_retry: false, marker_prefs: Default::default(), read_only: false };
-    assert_eq!(fields_of(&audio), &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles]);
+    assert_eq!(fields_of(&audio), &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::AutomaticForcedSubtitles]);
 }
 
 /// The Continue Watching row: shipped default is Open details, the picker lists the two options
@@ -634,8 +634,7 @@ fn intro_and_credits_skip_rows_follow_their_grants_in_the_player_group() {
         "the skips stand in the Player group, ahead of Up next: {order:?}");
 }
 
-/// **Audio & subtitles is Audio, Subtitles and Style**: the account groups wait for the account, the Style
-/// rows (this app's own) join them once the page has settled, and a loading page lists nothing.
+/// The account groups are separate from the local groups, and a loading page lists nothing.
 #[test]
 fn audio_and_subtitles_lists_audio_subtitles_and_style_once_the_page_has_settled() {
     use plx_os::i18n::msg;
@@ -644,17 +643,18 @@ fn audio_and_subtitles_lists_audio_subtitles_and_style_once_the_page_has_settled
     let loaded = inputs_of(Kind::AudioSubtitles, Some(&prefs));
     let groups = groups_listed(&loaded);
     let headers: Vec<&str> = groups.iter().filter(|(_, f)| !f.is_empty()).map(|(h, _)| h.as_str()).collect();
-    assert_eq!(headers, [msg::settings_audio_group_audio(), msg::settings_audio_group_subtitles()], "the pickers' groups");
+    assert_eq!(headers, [msg::settings_audio_group_audio(), msg::settings_audio_group_subtitles(), msg::settings_audio_group_profile()]);
     let by_header = |h: &str| groups.iter().find(|(x, _)| x == h).map(|(_, f)| f.clone()).unwrap();
     assert_eq!(by_header(msg::settings_audio_group_audio()), vec![PickerKind::AudioLanguage]);
     assert_eq!(by_header(msg::settings_audio_group_subtitles()), vec![PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles]);
+    assert_eq!(by_header(msg::settings_audio_group_profile()), vec![PickerKind::AutomaticForcedSubtitles]);
     assert_eq!(style_labels(&loaded), vec![msg::settings_subtitle_style_editor().to_string()], "Style is the one Style editor row");
     // loading: nothing listed, so the first landing seats the page's top row
     assert!(fields_of(&FieldListInputs { busy: true, show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }).is_empty());
     assert!(style_labels(&FieldListInputs { busy: true, show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }).is_empty());
     assert!(fields_of(&inputs_of(Kind::AudioSubtitles, None)).is_empty());
-    // a failed load: Retry and the Style editor row (it never needed the account)
-    assert!(fields_of(&FieldListInputs { show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }).is_empty());
+    // The local mode and Style editor remain available after a failed load.
+    assert_eq!(fields_of(&FieldListInputs { show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }), vec![PickerKind::AutomaticForcedSubtitles]);
     assert_eq!(style_labels(&FieldListInputs { show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }),
         vec![msg::settings_subtitle_style_editor().to_string()]);
 }
@@ -676,8 +676,9 @@ fn the_retry_button_stands_between_the_account_groups_and_style() {
     let mut form: FormTable<RowId, Action, SettingsPage> = FormTable::new(BAND);
     form.set(field_form(&FieldListInputs { show_retry: true, ..inputs_of(Kind::AudioSubtitles, None) }), None);
     let retry = form.index_of(&RowId::Retry).expect("Retry is listed after a failed load");
+    let local_mode = form.index_of(&RowId::Field(PickerKind::AutomaticForcedSubtitles)).unwrap();
     let style = form.index_of(&RowId::SubtitleStyle).unwrap();
-    assert!(retry < style);
+    assert!(retry < local_mode && local_mode < style);
     let mut playback: FormTable<RowId, Action, SettingsPage> = FormTable::new(BAND);
     playback.set(field_form(&FieldListInputs { show_retry: true, ..inputs_of(Kind::Playback, None) }), None);
     assert!(playback.index_of(&RowId::Retry).is_none(), "Video & playback has no account to retry");
@@ -696,6 +697,24 @@ fn default_quality_reads_overridden_while_direct_play_is_forced() {
     assert_ne!(field_readout(PickerKind::Quality, Quality::Original, DirectPlayMode::Auto, None, crate::registry::empty_fixture()), "Overridden");
 }
 
+#[test]
+fn the_local_forced_mode_marks_only_the_plex_subtitle_rows_overridden() {
+    use plx_os::i18n::msg;
+    let _serial = plx_base::testlock::serial();
+    let seated = Whose::Profile("Maya".into());
+    for (field, overridden) in [
+        (PickerKind::AudioLanguage, false),
+        (PickerKind::SubtitleMode, true),
+        (PickerKind::SubtitleLanguage, true),
+        (PickerKind::ForcedSubtitles, true),
+    ] {
+        let row = RowId::Field(field);
+        assert_eq!(row_sentence(Kind::AudioSubtitles, Some(&row), "account", false,
+            DirectPlayMode::Auto, &seated, true),
+            if overridden { msg::settings_audio_local_override_focus() } else { "account" });
+    }
+}
+
 /// **The sentence each field-list row states**: a Playback row and the Style editor row their own explanation,
 /// an account row, the Retry button and the Player HUD the page's, a status the page's whatever has
 /// focus, Default quality under Force the overridden sentence ahead of its own, and nobody seated the
@@ -707,7 +726,7 @@ fn every_field_list_row_states_its_own_sentence() {
     let page = "the page";
     let seated = Whose::Profile("Maya".into());
     let sentence = |kind, id: Option<&RowId>, status, force, whose: &Whose|
-        row_sentence(kind, id, page, status, if force { DirectPlayMode::Forced } else { DirectPlayMode::Auto }, whose).into_owned();
+        row_sentence(kind, id, page, status, if force { DirectPlayMode::Forced } else { DirectPlayMode::Auto }, whose, false).into_owned();
     for field in [PickerKind::Quality, PickerKind::DirectPlay, PickerKind::DolbyVision, PickerKind::UriEngine, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking,
         PickerKind::HdrOverlay, PickerKind::IntroSkip, PickerKind::CreditsSkip, PickerKind::RemoteControl, PickerKind::NextEpisode, PickerKind::DeckPress] {
         assert_eq!(sentence(Kind::Playback, Some(&RowId::Field(field)), false, false, &seated), field.copy(), "{field:?}");
@@ -761,7 +780,7 @@ fn the_field_rows_name_themselves_with_distinct_ids() {
     let fields = [
         K::Quality, K::DirectPlay, K::HdrOverlay,
         K::NextEpisode, K::SkipInterval, K::DeckPress, K::AudioLanguage, K::SubtitleMode, K::SubtitleLanguage,
-        K::ForcedSubtitles, K::UiResolution, K::InstantDpadSeeking, K::RemoteControl, K::UriEngine, K::DolbyVision, K::DetailAutoplay, K::IntroSkip,
+        K::ForcedSubtitles, K::AutomaticForcedSubtitles, K::UiResolution, K::InstantDpadSeeking, K::RemoteControl, K::UriEngine, K::DolbyVision, K::DetailAutoplay, K::IntroSkip,
         K::CreditsSkip,
     ];
     let mut names: Vec<&str> = fields.iter().map(|k| RowId::Field(*k).a11y().expect("a field names itself")).collect();

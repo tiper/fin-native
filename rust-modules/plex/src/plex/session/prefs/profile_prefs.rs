@@ -43,7 +43,7 @@
 use super::{
     Fallback, Parse, ProfileKeyed, ProfileRecords, Preferences, Row, Scope, Setting, SettingsWrite,
     IntroSkipPref, CreditsSkipPref, DetailAutoplayPref, DolbyVisionModePref, InstantDpadSeekingPref, ReceiverAudioPref, RemoteControlPref, UriEnginePref, AudioEnhancementsPref, DeckPressPref, DirectPlayModePref, HdrOverlayBrightnessPref, NextEpisodeModePref, QualityPref, SkipIntervalPref,
-    HudSelectionPref, SubtitleBackgroundPref, SubtitleEdgePref, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
+    AutomaticForcedSubtitlesPref, HudSelectionPref, SubtitleBackgroundPref, SubtitleEdgePref, SubtitleFontPref, SubtitlePositionPref, SubtitleSizePref, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPostersPref,
 };
 use crate::plex::session::{
     DetailAutoplay, MarkerSkipMode, DolbyVisionMode, InstantDpadSeeking, ReceiverAudio, RemoteControl, UriEngine, DeckPress, DirectPlayMode, HdrOverlayBrightness, NextEpisodeMode, PlaybackQuality, Seat, Session, SkipInterval, SubtitleBackground, SubtitleEdge, SubtitleFont, SubtitlePosition,
@@ -197,6 +197,8 @@ pub struct ProfilePrefs {
     /// The profile's own estimated playback end-time HUD switch; absent reads the default ON.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub hud_end_time: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
+    pub automatic_forced_subtitles: Option<bool>,
     /// The chosen player HUD's package id ([`HudSelectionPref`]); `None` reads the legacy install-wide key.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "super::de_soft_opt")]
     pub hud_selection: Option<String>,
@@ -309,6 +311,7 @@ profile_setting!(
     AudioEnhancementsPref = audio_enhancements,
     TrailerAutoplayPref = trailer_autoplay,
     HudEndTimePref = hud_end_time,
+    AutomaticForcedSubtitlesPref = automatic_forced_subtitles,
 );
 
 const _: () = assert!(matches!(<DetailAutoplayPref as Row>::FALLBACK, Fallback::LegacyInstallKey));
@@ -471,7 +474,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_font, subtitle_edge, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine, receiver_audio,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants, watch_party_notice,
+        trailer_autoplay, detail_autoplay, hud_end_time, automatic_forced_subtitles, hud_selection, marker_grants, watch_party_notice,
         server_catalog,
     } = src;
     macro_rules! keep {
@@ -483,7 +486,7 @@ pub(crate) fn fill_absent(dest: &mut ProfilePrefs, src: &ProfilePrefs) {
         playback_quality, direct_play_mode, subtitle_tone, subtitle_size, subtitle_position, subtitle_font, subtitle_edge, subtitle_background,
         hdr_overlay_brightness, next_episode_mode, skip_interval, instant_dpad_seeking, uri_engine, receiver_audio,
         dolby_vision_mode, intro_skip, credits_skip, remote_control, deck_press, under_posters, audio_enhancements,
-        trailer_autoplay, detail_autoplay, hud_end_time, hud_selection, marker_grants, watch_party_notice,
+        trailer_autoplay, detail_autoplay, hud_end_time, automatic_forced_subtitles, hud_selection, marker_grants, watch_party_notice,
     );
     if dest.server_catalog.is_empty() && !server_catalog.is_empty() {
         dest.server_catalog = server_catalog.clone();

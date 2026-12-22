@@ -38,7 +38,7 @@ use super::plan::{supported_quality, Quality, QUALITY_LADDER};
 use plx_plex::plex::session::{
     DetailAutoplay, DetailAutoplayPref, MarkerSkipMode, IntroSkipPref, CreditsSkipPref, DolbyVisionMode, DolbyVisionModePref, InstantDpadSeeking, InstantDpadSeekingPref, ReceiverAudio, ReceiverAudioPref, RemoteControl, RemoteControlPref, UriEngine, UriEnginePref, effective, own_prefs, persist_profile_pref, AudioEnhancementsPref, DeckPress, DeckPressPref, DirectPlayMode,
     DirectPlayModePref, HdrOverlayBrightness, HdrOverlayBrightnessPref, NextEpisodeMode, NextEpisodeModePref, Preferences, ProfilePrefs, ProfilePrefsRecord,
-    ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleBackground, SubtitleBackgroundPref, SubtitleEdge, SubtitleEdgePref, SubtitleFont, SubtitleFontPref, SubtitlePosition,
+    AutomaticForcedSubtitlesPref, ProfileSetting, ProfileWrite, QualityPref, Row, Setting, SkipInterval, SkipIntervalPref, SubtitleBackground, SubtitleBackgroundPref, SubtitleEdge, SubtitleEdgePref, SubtitleFont, SubtitleFontPref, SubtitlePosition,
     SubtitlePositionPref, SubtitleSize, SubtitleSizePref, SubtitleTone, SubtitleTonePref, TrailerAutoplayPref, HudEndTimePref, UnderPosters,
     UnderPostersPref,
 };
@@ -80,8 +80,12 @@ pub struct LiveCell<T: Packed> {
 
 impl<T: Packed> LiveCell<T> {
     pub const fn new(name: &'static str) -> Self {
+        Self::with_seed(name, T::SEED)
+    }
+
+    const fn with_seed(name: &'static str, seed: u16) -> Self {
         LiveCell {
-            a: AtomicU16::new(T::SEED),
+            a: AtomicU16::new(seed),
             name,
             #[cfg(any(test, feature = "test-support"))]
             publishes: std::sync::atomic::AtomicU32::new(0),
@@ -389,6 +393,10 @@ live_setting!(CreditsSkipPref, CREDITS_SKIP, "credits skip");
 live_setting!(DolbyVisionModePref, DOLBY_VISION_MODE, "Dolby Vision mode");
 live_setting!(DeckPressPref, DECK_PRESS, "deck press");
 live_setting!(UnderPostersPref, UNDER_POSTERS, "under posters");
+/// Whether the next playback starts in Forced only mode. This switch defaults off.
+static AUTOMATIC_FORCED_SUBTITLES: LiveCell<bool> =
+    LiveCell::with_seed("automatic forced subtitles", 0);
+live_setting!(AutomaticForcedSubtitlesPref, AUTOMATIC_FORCED_SUBTITLES, "automatic forced subtitles");
 live_setting!(SubtitleSizePref, SUBTITLE_SIZE, "subtitle size");
 live_setting!(SubtitlePositionPref, SUBTITLE_POSITION, "subtitle position");
 live_setting!(SubtitleFontPref, SUBTITLE_FONT, "subtitle font");
@@ -458,6 +466,7 @@ pub const LIVE_ROWS: &[LiveRow] = &[
     LiveRow::of::<DirectPlayModePref>(),
     LiveRow::of::<SubtitleTonePref>(),
     LiveRow::of::<SubtitleSizePref>(),
+    LiveRow::of::<AutomaticForcedSubtitlesPref>(),
     LiveRow::of::<SubtitlePositionPref>(),
     LiveRow::of::<SubtitleFontPref>(),
     LiveRow::of::<SubtitleEdgePref>(),
@@ -918,6 +927,7 @@ choices! {
     DetailAutoplay => DetailAutoplayPref,
     HudEndTime => HudEndTimePref,
     SubtitleSize => SubtitleSizePref,
+    AutomaticForcedSubtitles => AutomaticForcedSubtitlesPref,
     SubtitlePosition => SubtitlePositionPref,
     SubtitleFont => SubtitleFontPref,
     SubtitleEdge => SubtitleEdgePref,
@@ -1101,6 +1111,8 @@ pub fn under_posters() -> UnderPosters { UnderPostersPref::live() }
 pub fn restore_under_posters(v: UnderPosters) { restore_live::<UnderPostersPref>(v) }
 /// Blocking persistence seam, as [`set_next_episode_mode`].
 pub fn set_under_posters(v: UnderPosters) -> bool { confirm::<UnderPostersPref>(v) }
+
+pub fn automatic_forced_subtitles() -> bool { AutomaticForcedSubtitlesPref::live() }
 
 pub fn subtitle_size() -> SubtitleSize { SubtitleSizePref::live() }
 pub fn restore_subtitle_size(size: SubtitleSize) { restore_live::<SubtitleSizePref>(size) }

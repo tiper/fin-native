@@ -139,6 +139,36 @@ fn every_field_readout_and_detail_fits_its_column_in_every_language() {
     plx_ui::table::assert_no_fit_failures(&out);
 }
 
+/// The local override adds a detail beside each of the Plex Subtitle mode readouts.
+#[test]
+fn automatic_forced_subtitles_override_detail_fits_in_every_language() {
+    let _serial = plx_base::testlock::serial();
+    let local = crate::registry::ScreenInputs {
+        preferences: Some(plx_plex::plex::session::ProfilePrefs {
+            automatic_forced_subtitles: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    for language in SHIPPED {
+        let _guard = language_on_this_thread_for_test(language);
+        let tag = language.tag();
+        for subtitle_mode in 0..3 {
+            let prefs = AudioPreferences { subtitle_mode, ..Default::default() };
+            let inputs = FieldListInputs { local: &local, ..audio(Some(&prefs)) };
+            let mut form: FormTable<RowId, Action, SettingsPage> = FormTable::page(BAND);
+            form.set(field_form(&inputs), None);
+            let row = form.index_of(&RowId::Field(PickerKind::SubtitleMode))
+                .and_then(|i| plx_ui::geom::table_row(&form.table, i))
+                .unwrap_or_else(|| panic!("{tag}: missing Subtitle mode row"));
+            assert_eq!(row.detail, plx_os::i18n::msg::settings_audio_local_override_detail(), "{tag}");
+            out.extend(form.table.app_fit_failures(frame_w(), &format!("{tag} override on, subtitle_mode={subtitle_mode}")));
+        }
+    }
+    plx_ui::table::assert_no_fit_failures(&out);
+}
+
 /// Every picker level's rows, through `field_options`, including the full language
 /// catalog once per shipped language. A picker row has the whole panel to itself, so this is a
 /// separate check from the field row's trailing value.
@@ -153,7 +183,7 @@ fn every_picker_level_fits_its_column_in_every_language() {
             let prefs = AudioPreferences::default();
             let fields: &[PickerKind] = match kind {
                 Kind::Playback => &[PickerKind::Quality, PickerKind::DirectPlay, PickerKind::NextEpisode, PickerKind::DeckPress, PickerKind::SkipInterval, PickerKind::InstantDpadSeeking, PickerKind::RemoteControl, PickerKind::UriEngine, PickerKind::ReceiverAudio, PickerKind::DolbyVision, PickerKind::IntroSkip, PickerKind::CreditsSkip],
-                Kind::AudioSubtitles => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles],
+                Kind::AudioSubtitles => &[PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::ForcedSubtitles, PickerKind::AutomaticForcedSubtitles],
             };
             // The Interface resolution and Detail page autoplay pickers open from the Settings root, not a field list.
             let fields: Vec<PickerKind> = fields.iter().copied()

@@ -137,6 +137,9 @@ or an obsolete preference revision cannot replace newer settings.
 Audio **Original** clears the preferred language while enabling automatic selection. Subtitle
 mode offers manual selection, "when audio isn't in the subtitle language", and always; **No preference** clears only the
 subtitle language. The "when audio isn't in the subtitle language" mode shows subtitles when the audio that will play is not in the subtitle language (`route/plan.rs` compares the two).
+**Forced subtitles by audio** (Audio & subtitles → This profile) is off by default and applies only on this TV. It does not change your Plex account. The Plex subtitle rows still show their actual values and can be edited for other Plex apps.
+At playback start, an explicit choice (including a pre-play pick or Off) wins, then a selected external subtitle Plyn can draw, then the remembered choice for the show. If none applies, the local setting picks an embedded forced subtitle matching the audio that plays, or none if there is no match; it never falls back to full subtitles. This local default takes priority over Plex’s embedded selection and show or account defaults. For a single title, use **Forced only** in the player. Switching audio in Forced only mode does not change the Plex subtitle selection on a part with an external subtitle.
+
 The Subtitles menu's second row, **Forced only**, is a third remembered state: the next episode shows its forced subtitle in the
 language of the audio that plays (audio that names none uses the language it was chosen in), or
 nothing (never a full track), and switching the audio switches

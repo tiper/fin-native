@@ -1015,6 +1015,26 @@
     "value": "Prefer forced",
     "description": "Settings, consent or sign-in UI: a SHORT trailing value shown beside the 'Forced Subtitles' row label (not the picker, which still uses the long settings.audio.prefer_forced string). Keep it a few words in the same grammatical form as its sibling Forced Subtitles values."
   },
+  "settings.audio.group_profile": {
+    "value": "This profile",
+    "description": "Header for the local playback settings of the current profile, separate from the Plex account settings."
+  },
+  "settings.audio.automatic_forced": {
+    "value": "Forced subtitles by audio",
+    "description": "Local per-profile setting; short row label for automatically selecting only a forced subtitle matching the current audio."
+  },
+  "settings.audio.automatic_forced.copy": {
+    "value": "Uses embedded forced subtitles matching the playing audio language, or none if no match exists (never full subtitles). Applies only on this TV without changing your Plex account. Explicit picks in the player, pre-play selections, remembered show choices, and selected external subtitles take priority.",
+    "description": "Settings explanation under the Automatic forced subtitles picker title."
+  },
+  "settings.audio.local_override_detail": {
+    "value": "Not used here",
+    "description": "Short, single-line status under Subtitle mode when the local forced-subtitles-by-audio setting is on. The focused row explains why."
+  },
+  "settings.audio.local_override_focus": {
+    "value": "These values still sync with Plex for other apps. On this TV, Forced subtitles by audio takes priority over Plex’s automatic settings.",
+    "description": "Focus description for the three Plex subtitle settings while the local override is active. The rows remain editable."
+  },
   "settings.audio.only_forced": {
     "value": "Only forced subtitles",
     "description": "Settings, consent or sign-in UI: settings.audio.only_forced"
@@ -1832,7 +1852,7 @@
     "description": "Trailing value of the Default quality row while Force Direct Play is on: the choice is overridden. One short word."
   },
   "settings.audio.page_copy": {
-    "value": "Audio and subtitle language preferences sync with your Plex account. Playback settings belong to each profile.",
-    "description": "Sentence beside the Audio & subtitles page when no row has a sentence of its own: the account preferences sync with Plex, the Style group belongs to each profile. Two sentences."
+    "value": "Audio and subtitle language preferences sync with your Plex account. This profile and Style apply only on this TV.",
+    "description": "Sentence beside the Audio & subtitles page when no row has a sentence of its own: the account preferences sync with Plex, This profile and Style belong to each profile. Two sentences."
   }
 }

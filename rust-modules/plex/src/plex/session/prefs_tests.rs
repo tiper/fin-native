@@ -106,6 +106,7 @@ fn every_marker_names_its_own_field() {
     check_row::<DirectPlayModePref>(DirectPlayMode::Forced);
     check_row::<SubtitleTonePref>(SubtitleTone::Grey);
     check_row::<SubtitleSizePref>(SubtitleSize::Large);
+    check_row::<super::AutomaticForcedSubtitlesPref>(true);
     check_row::<SubtitlePositionPref>(SubtitlePosition::HIGH);
     check_row::<crate::plex::session::SubtitleFontPref>(crate::plex::session::SubtitleFont::Arimo);
     check_row::<crate::plex::session::SubtitleEdgePref>(crate::plex::session::SubtitleEdge::DropShadow);
@@ -131,7 +132,7 @@ fn every_marker_names_its_own_field() {
     check_row::<LastHeroBlurPref>(Some([[0.5, 0.25, 0.125]; 4]));
     check_row::<UiResolutionPref>(UiResolution::Hd720);
     check_row::<HoldHintTaughtPref>(HoldHintTaught { card: true, pill: false });
-    // The table lists exactly these twenty-seven `Setting` rows, the five list rows below, the four
+    // The table lists exactly these twenty-nine `Setting` rows, the five list rows below, the four
     // memory-door rows (`TrackMemoryPref`, whose field check is
     // `track_memory_tests::the_list_row_names_its_own_field`, `RecentChannelsPref`, checked by
     // `recent_channels_tests::the_list_row_names_its_own_field_and_is_account_bound`, `SubtitleOffsetsPref`, checked by
@@ -139,7 +140,7 @@ fn every_marker_names_its_own_field() {
     // `the_version_choices_row_names_its_own_field`) and the per-profile record list
     // (`ProfilePrefsPref`, `profile_prefs_tests::nothing_picked_serializes_to_no_key`): a row needs
     // its line in one of the four places.
-    assert_eq!(DESCRIPTORS.len(), 28 + 5 + 4 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
+    assert_eq!(DESCRIPTORS.len(), 29 + 5 + 4 + 1 + 1, "plus `HudSelectionPref`, a `String` row checked by `profile_prefs_tests`");
 }
 
 /// The list rows do what `check_row` proves for the `Copy` ones: the marker names its own field
@@ -240,6 +241,7 @@ fn the_declared_live_and_settings_facts_are_the_ones_main_has() {
         ("deck_press", Some(Confirm)),
         ("under_posters", Some(Confirm)),
         ("subtitle_size", Some(Optimistic)),
+        ("automatic_forced_subtitles", Some(Confirm)),
         ("subtitle_position", Some(Optimistic)),
         ("subtitle_font", Some(Optimistic)),
         ("subtitle_edge", Some(Optimistic)),
@@ -403,6 +405,7 @@ fn garbage_fixtures() -> Vec<(&'static str, Vec<Value>)> {
         ("trailer_autoplay", not_a_bool()),
         ("detail_autoplay", generic()),
         ("hud_end_time", not_a_bool()),
+        ("automatic_forced_subtitles", not_a_bool()),
         ("last_hero_blur", vec![Value::Null, json!("zzz"), json!(17), json!([1, "x"]), json!([[1, 2, 3]]), json!({"unexpected": 1})]),
         // A list's garbage is anything that is not an array; a mixed array is driven separately.
         ("plaintext_consent", not_a_list()),
