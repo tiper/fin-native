@@ -90,7 +90,9 @@ conversion on stock codecs) instead of PCM-wrapped DTS 5.1 core; optical output 
 The TV and receiver must be configured for passthrough; the app cannot enable it for them. If the
 TV's sound output changes or is not suitable during playback, or if the eARC lease or seam cannot
 be opened, playback steps down to DTS 5.1 core on optical or stops and reopens on the regular
-audio path.
+audio path. For full audio, video, Dolby Vision, subtitle, and passthrough diagrams (including
+High-bitrate eARC sandbox setup), see [Formats & audio](formats-and-audio.md) and the
+[playback routing decision trees](playback-routing.md).
 
 ## Playback engine
 

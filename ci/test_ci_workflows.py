@@ -419,6 +419,15 @@ class NightlyHomebrewRepository(unittest.TestCase):
         hero = re.findall(r"Version \d+\.\d+\.\d+(?=<span)", (ROOT / "site/index.html").read_text())
         self.assertEqual(len(hero), 1, hero)
 
+    def test_the_site_stages_the_formats_and_audio_guide(self):
+        pages = code("pages.yml")
+        self.assertIn('"docs/formats-and-audio.md"', pages)
+        self.assertIn('"docs/formats-and-audio.pipeline.json"', pages)
+        self.assertIn("render-doc-page.py --selftest", pages)
+        self.assertIn("render-doc-page.py docs/formats-and-audio.md > _site/formats/index.html", pages)
+        self.assertIn('site / "formats" / "index.html"', pages)
+        self.assertIn("https://plyn.tv/formats/", (ROOT / "site/sitemap.xml").read_text())
+
 
 class HudAuthoringPublication(unittest.TestCase):
     def test_the_public_schema_and_examples_are_staged_by_pages(self):
