@@ -73,6 +73,9 @@ pub struct HttpStream {
     /// bytes that forced a redial. Zeroed default is "empty so far", which `http_stream_boxed`
     /// already writes.
     trailer_line_has_content: c_int,
+    /// 1 once chunk framing has been rejected as malformed. Latched until the next `http_open`
+    /// resets per-request fields so subsequent reads/drains cannot parse leftover buffered bytes.
+    framing_failed: c_int,
     peer_port: c_int,
     peer_host_len: c_int,
     peer_host: [u8; 256],
@@ -163,6 +166,7 @@ impl HttpStream {
         self.keep_alive = 0;
         self.body_done = 0;
         self.trailer_line_has_content = 0;
+        self.framing_failed = 0;
         self.location_len = 0;
     }
 }
@@ -512,6 +516,21 @@ unsafe fn hs_getb(
     }
 }
 
+/// Maximum hex digits accepted in one HTTP/1.1 chunk-size line (`0x000f_ffff_ffff_ffff`, ~4 PiB).
+/// Bounds the accumulator against `i64` overflow and malformed/oversized chunk-size headers.
+const MAX_CHUNK_HEX_DIGITS: usize = 13;
+
+/// Reject malformed chunk framing: discard any buffered unread bytes, latch the failure until the
+/// next `http_open`, disable keep-alive, and close the socket so later reads/drains cannot parse
+/// leftover framing as another chunk size or body payload.
+unsafe fn fail_chunk_framing(hs: &mut HttpStream) {
+    hs.framing_failed = 1;
+    hs.bpos = hs.blen;
+    hs.chunk_left = 0;
+    hs.keep_alive = 0;
+    close_owned(hs);
+}
+
 /// next chunk-size line (skips trailing CRLF + extensions). Some(0)=last chunk.
 unsafe fn hs_next_chunk(
     hs: &mut HttpStream,
@@ -529,7 +548,7 @@ unsafe fn hs_next_chunk(
         }
     }
     let mut sz: i64 = 0;
-    let mut any = false;
+    let mut digits: usize = 0;
     loop {
         let d = match b {
             b'0'..=b'9' => (b - b'0') as i64,
@@ -537,11 +556,19 @@ unsafe fn hs_next_chunk(
             b'A'..=b'F' => (b - b'A' + 10) as i64,
             _ => break,
         };
-        sz = sz * 16 + d;
-        any = true;
+        digits += 1;
+        if digits > MAX_CHUNK_HEX_DIGITS {
+            fail_chunk_framing(hs);
+            return Err(-1);
+        }
+        let Some(next_sz) = sz.checked_mul(16).and_then(|v| v.checked_add(d)) else {
+            fail_chunk_framing(hs);
+            return Err(-1);
+        };
+        sz = next_sz;
         match hs_getb(hs, deadline, pacer)? {
             Some(x) => b = x,
-            None => return Ok(if any { Some(sz) } else { None }),
+            None => return Ok(if digits > 0 { Some(sz) } else { None }),
         }
     }
     while b != b'\n' {
@@ -550,7 +577,7 @@ unsafe fn hs_next_chunk(
             None => break,
         }
     }
-    Ok(if any { Some(sz) } else { None })
+    Ok(if digits > 0 { Some(sz) } else { None })
 }
 
 /// After the last-chunk size line, consume trailer fields and the terminating CRLF so the next
@@ -2104,6 +2131,9 @@ pub fn http_read_until(
     unsafe {
         let hs = &mut *hs;
         let n = n as usize;
+        if hs.framing_failed != 0 {
+            return -1;
+        }
         // A finished body is the clean end, answered before any framing is parsed. The drain may
         // have consumed the last chunk already, and a keep-alive connection stays open after it:
         // reading chunk framing off it would wait for bytes that never come.
@@ -2508,6 +2538,9 @@ pub fn http_drain_available(hs: *mut HttpStream, dst: &mut [u8]) -> c_int {
     }
     unsafe {
         let hs = &mut *hs;
+        if hs.framing_failed != 0 {
+            return -1;
+        }
         if hs.body_done != 0 {
             return 0;
         }

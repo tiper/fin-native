@@ -103,6 +103,10 @@
     "value": "About Plyn",
     "description": "Settings, account, onboarding or privacy UI: settings.about.title"
   },
+  "settings.about.heading": {
+    "value": "Płyń",
+    "description": "Heading of the About page. Uses the stylized brand name Płyń in every language; the Settings row uses settings.about.title."
+  },
   "settings.about.detail": {
     "value": "Version, copyright and project information.",
     "description": "Settings, account, onboarding or privacy UI: settings.about.detail"
@@ -602,7 +606,7 @@
     }
   },
   "settings.about.body": {
-    "value": "Version {version}\nBuild {build}\n\nDeveloped by Gleb Linnik\n© 2026 Gleb Linnik\n\nOpen source under GPL-3.0-or-later\ngithub.com/plyn-tv/plyn\n\nPlyn is an independent, unofficial application. It is not produced by, endorsed by, or affiliated with Plex, Inc. or LG Electronics Inc.",
+    "value": "Version {version}\nBuild {build}\n\nDeveloped by Gleb Linnik\n© 2026 Gleb Linnik\n\nOpen source under GPL-3.0-or-later\ngithub.com/plyn-tv/plyn\n\nPłyń is an independent, unofficial application. It is not produced by, endorsed by, or affiliated with Plex, Inc. or LG Electronics Inc.",
     "description": "Settings, account, onboarding or privacy UI: settings.about.body",
     "args": {
       "build": "str",

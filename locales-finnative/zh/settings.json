@@ -1,5 +1,6 @@
 {
   "settings.about.title": "关于 FinNative",
+  "settings.about.heading": "FinNative",
   "settings.root.copy": "管理此电视和你的 Jellyfin 用户。音频和字幕语言偏好会与你的 Jellyfin 用户同步；播放设置属于每个个人资料，应用语言则适用于此电视。",
   "settings.language.detail": "选择 FinNative 使用的语言。",
   "settings.language.copy": "选择此电视上所有人使用的应用语言。更改将在重启 FinNative 后生效。",
@@ -27,7 +28,7 @@
   "settings.legal.contact.body": "有关 FinNative 的问题（包括隐私和安全）可发送给其维护者 Tiago (github.com/tiper)。请勿向 Plyn 项目报告 FinNative 的问题，也请勿在报告中包含访问令牌、服务器地址或个人媒体信息。",
   "settings.legal.opensource.body": "FinNative 是基于 GPL-3.0-or-later 许可的开源软件。它是 Plyn 的修改版本，版权所有 (c) 2026 Gleb Linnik 及贡献者；Jellyfin 相关更改版权所有 (c) 2026 Tiago。你可以依据这些条款修改和再分发。在法律允许的范围内，不提供任何担保。\n\n第三方组件保留各自的许可。本软件包包含 THIRD-PARTY-NOTICES.md，以及 Rust 运行时和 crate、FFmpeg、Sentry Native、libunwind、NanoSVG、字体和图标的许可文本。平台库有单独的条款。",
   "settings.legal.source.body": "构建 {build} 的源代码：\n\nhttps://github.com/tiper/fin-native/tree/{build}\n\n本地迁移候选版本可能包含未发布的更改。其对应的源代码快照随候选证据一同提供。已发布的二进制文件必须附有其版本专属的完整源代码包和构建说明；移动的分支不是对应源代码记录。请参阅软件包中的 LICENSING.md。",
-  "settings.about.body": "版本 {version}\n构建 {build}\nPlyn {plxnative}\n\nFinNative，由 Tiago (github.com/tiper) 维护\n基于 Plyn，开发者：Gleb Linnik\n© 2026 Gleb Linnik 及贡献者\n\n以 GPL-3.0-or-later 开源\ngithub.com/tiper/fin-native\n\nFinNative 是一款独立、非官方应用。它未获 Plyn 项目背书，也并非由 Jellyfin 项目、Plex, Inc. 或 LG Electronics Inc. 出品、背书或与之关联。",
+  "settings.about.body": "版本 {version}\n构建 {build}\nPłyń {plxnative}\n\nFinNative，由 Tiago (github.com/tiper) 维护\n基于 Płyń，开发者：Gleb Linnik\n© 2026 Gleb Linnik 及贡献者\n\n以 GPL-3.0-or-later 开源\ngithub.com/tiper/fin-native\n\nFinNative 是一款独立、非官方应用。它未获 Płyń 项目背书，也并非由 Jellyfin 项目、Plex, Inc. 或 LG Electronics Inc. 出品、背书或与之关联。",
   "settings.audio.detail": "与你的 Jellyfin 用户同步的语言偏好。",
   "settings.playback.force_body": "绕过播放兼容性检查，始终使用原版画质。播放可能没有声音、显示异常、卡住或导致应用崩溃。FinNative 不会自动切换到兼容播放，也可能无法正常恢复。\n\n仅当你了解这些风险，并知道如何重启应用以及将直接播放恢复为“自动”时，才启用此功能。",
   "settings.audio.account_note": "保存到此 Jellyfin 用户，并与你的其他 Jellyfin 应用共享。更改可能需要一段时间才影响播放；已为某个条目做出的选择仍然优先。",

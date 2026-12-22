@@ -38,7 +38,37 @@ use host_test_sdl::{
 };
 use std::os::raw::c_void;
 
-/// The four SDL entry points the keyboard calls reach, stubbed for a HOST TEST BINARY.
+/// Signature of stock SDL 2.0.5+'s `int SDL_SetWindowInputFocus(SDL_Window *window)`.
+///
+/// Resolved dynamically rather than declared in `sys.rs`: `tools/fwcompat.py --lib libSDL2-2.0.so.0
+/// --grep SetWindowInputFocus` shows webOS 1.2.0 through 3.9.2 do not export it (only 4.4.2 onward
+/// do). A plain `extern "C"` link would fail the firmware load matrix on older images.
+#[cfg(any(test, not(feature = "test-support")))]
+type SetWindowInputFocusFn = unsafe extern "C" fn(*mut c_void) -> std::os::raw::c_int;
+
+/// Resolve `SDL_SetWindowInputFocus` from the already-linked `libSDL2` without adding a `DT_NEEDED`
+/// or `UND` import. Tries `RTLD_DEFAULT` first (Linux / webOS), then already-mapped SDL2 SONAMEs
+/// via `RTLD_NOLOAD` (macOS, where `Handle::self_handle()` is `NULL` rather than `RTLD_DEFAULT`).
+#[cfg(any(test, not(feature = "test-support")))]
+fn resolve_set_window_input_focus() -> Option<SetWindowInputFocusFn> {
+    const SYM: &str = "SDL_SetWindowInputFocus";
+    let ptr = plx_base::dynlib::Handle::self_handle()
+        .sym(SYM)
+        .filter(|p| !p.is_null())
+        .or_else(|| {
+            plx_base::dynlib::Handle::open_loaded(&[
+                "libSDL2-2.0.so.0",
+                "libSDL2-2.0.0.dylib",
+            ])
+            .and_then(|(h, _)| h.sym(SYM))
+            .filter(|p| !p.is_null())
+        })?;
+    // SAFETY: `SDL_SetWindowInputFocus` is stock SDL2 2.0.5+ C API with signature
+    // `int SDL_SetWindowInputFocus(SDL_Window *window)` (`SDL_video.h`).
+    Some(unsafe { std::mem::transmute::<*mut c_void, SetWindowInputFocusFn>(ptr) })
+}
+
+/// The SDL entry points the keyboard calls reach, stubbed for a HOST TEST BINARY.
 ///
 /// A host test cannot call them: no window exists, and on a desktop `SDL_StartTextInput` would
 /// switch text events on for the rest of the process. `cfg(test)` does not cross a crate boundary,
@@ -52,11 +82,51 @@ use std::os::raw::c_void;
 #[allow(non_snake_case)]
 #[cfg(any(test, feature = "test-support"))]
 mod host_test_sdl {
+    use std::cell::RefCell;
     use std::os::raw::{c_int, c_void};
-    /// No window, so no focus bit: the application's `has_focus` answers `Some(false)` under test,
-    /// the same answer a real television gives when the panel cannot rise.
+
+    #[derive(Clone, Copy)]
+    pub(super) struct StubState {
+        pub(super) window_flags: u32,
+        pub(super) focus_result: Option<i32>,
+        pub(super) grant_focus_on_success: bool,
+        pub(super) focus_calls: usize,
+        pub(super) last_focus_window: *mut c_void,
+    }
+
+    impl Default for StubState {
+        fn default() -> Self {
+            Self {
+                window_flags: 0,
+                focus_result: Some(0),
+                grant_focus_on_success: true,
+                focus_calls: 0,
+                last_focus_window: std::ptr::null_mut(),
+            }
+        }
+    }
+
+    thread_local! {
+        pub(super) static STATE: RefCell<StubState> = RefCell::new(StubState::default());
+    }
+
+    /// No window by default, so no focus bit: the application's `has_focus` answers `Some(false)`
+    /// under test, the same answer a real television gives when the panel cannot rise.
     pub(super) unsafe fn SDL_GetWindowFlags(_w: *mut c_void) -> u32 {
-        0
+        STATE.with(|s| s.borrow().window_flags)
+    }
+    /// Stub for `SDL_SetWindowInputFocus`: records the call and, when configured to succeed, sets
+    /// `SDL_WINDOW_INPUT_FOCUS` on the thread-local stub flags.
+    pub(super) unsafe fn set_window_input_focus_stub(w: *mut c_void) -> Option<i32> {
+        STATE.with(|s| {
+            let mut st = s.borrow_mut();
+            st.focus_calls += 1;
+            st.last_focus_window = w;
+            if st.focus_result == Some(0) && st.grant_focus_on_success {
+                st.window_flags |= crate::window::SDL_WINDOW_INPUT_FOCUS;
+            }
+            st.focus_result
+        })
     }
     /// No panel on the host, matching what the simulator's own boot probe reports (`support=0`).
     pub(super) unsafe fn SDL_HasScreenKeyboardSupport() -> c_int {
@@ -64,6 +134,49 @@ mod host_test_sdl {
     }
     pub(super) unsafe fn SDL_StartTextInput() {}
     pub(super) unsafe fn SDL_StopTextInput() {}
+}
+
+/// Thread-local guard that configures the host test SDL focus stub and resets it on drop.
+#[cfg(any(test, feature = "test-support"))]
+pub struct FocusStubGuard {
+    _private: (),
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl FocusStubGuard {
+    /// Configure the stubbed window flags and `SDL_SetWindowInputFocus` behavior for this thread.
+    pub fn new(initial_flags: u32, focus_result: Option<i32>, grant_focus_on_success: bool) -> Self {
+        host_test_sdl::STATE.with(|s| {
+            *s.borrow_mut() = host_test_sdl::StubState {
+                window_flags: initial_flags,
+                focus_result,
+                grant_focus_on_success,
+                focus_calls: 0,
+                last_focus_window: std::ptr::null_mut(),
+            };
+        });
+        Self { _private: () }
+    }
+
+    pub fn focus_calls(&self) -> usize {
+        Self::current_focus_calls()
+    }
+
+    /// Number of `set_window_input_focus` calls recorded on the current thread so far.
+    pub fn current_focus_calls() -> usize {
+        host_test_sdl::STATE.with(|s| s.borrow().focus_calls)
+    }
+
+    pub fn last_focus_window(&self) -> *mut c_void {
+        host_test_sdl::STATE.with(|s| s.borrow().last_focus_window)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for FocusStubGuard {
+    fn drop(&mut self) {
+        host_test_sdl::STATE.with(|s| *s.borrow_mut() = host_test_sdl::StubState::default());
+    }
 }
 
 /// `SDL_TEXTINPUTEVENT_TEXT_SIZE` — `char text[32]`, inline in the event rather than a pointer.
@@ -123,6 +236,32 @@ pub fn has_screen_keyboard() -> bool {
 /// decides whether the panel rises and is never reported as an error.
 pub fn window_flags(win: *mut c_void) -> u32 {
     unsafe { SDL_GetWindowFlags(win) }
+}
+
+/// Request input focus for `win` via `SDL_SetWindowInputFocus(win)` (SDL 2.0.5+, webOS 4.4.2+).
+///
+/// On webOS televisions without a physical keyboard attached, Wayland never delivers
+/// `keyboard-enter`, leaving `SDL_WINDOW_INPUT_FOCUS` clear (`focus=0`) and causing
+/// `SDL_StartTextInput` to silently skip raising the on-screen keyboard. Calling this before
+/// `start_input` ensures the window holds input focus when the symbol is available.
+///
+/// Returns `None` if `win` is null or if the host's `libSDL2` does not export
+/// `SDL_SetWindowInputFocus` (e.g. webOS < 4.4.2); otherwise returns `Some(rc)` from SDL
+/// (`0` on success, negative on error).
+pub fn set_window_input_focus(win: *mut c_void) -> Option<i32> {
+    if win.is_null() {
+        return None;
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        static FN: std::sync::OnceLock<Option<SetWindowInputFocusFn>> = std::sync::OnceLock::new();
+        let f = (*FN.get_or_init(resolve_set_window_input_focus))?;
+        Some(unsafe { f(win) as i32 })
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        unsafe { host_test_sdl::set_window_input_focus_stub(win) }
+    }
 }
 
 /// SDL's own numbers about the system keyboard, unconverted, for the boot log's `keyboard:` line. The
@@ -578,5 +717,26 @@ mod tests {
         // answers 1 here; see `textinput`'s `STARTED`, which is why nothing decides on it). The property is
         // that the call returned.
         let _ = active;
+    }
+
+    /// A null window never calls into SDL and returns `None` (matches Tizen / unbound surfaces).
+    #[test]
+    fn set_window_input_focus_ignores_a_null_window() {
+        let guard = FocusStubGuard::new(0, Some(0), true);
+        assert_eq!(set_window_input_focus(std::ptr::null_mut()), None);
+        assert_eq!(guard.focus_calls(), 0);
+    }
+
+    /// The runtime symbol resolver finds `SDL_SetWindowInputFocus` in the host's linked `libSDL2`
+    /// without a hard `extern "C"` import (so webOS < 4.4.2 still loads), and its C signature
+    /// matches `int SDL_SetWindowInputFocus(SDL_Window *)`.
+    #[test]
+    fn the_real_sdl_resolves_set_window_input_focus_dynamically() {
+        let _serial = plx_base::testlock::serial();
+        let f = resolve_set_window_input_focus()
+            .expect("host libSDL2 (2.0.5+) must export SDL_SetWindowInputFocus");
+        // SAFETY: stock SDL2 returns -1 on a NULL window with no video driver initialised.
+        let rc = unsafe { f(std::ptr::null_mut()) };
+        assert!(rc < 0, "expected negative SDL error for NULL window, got {rc}");
     }
 }

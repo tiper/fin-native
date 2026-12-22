@@ -164,6 +164,7 @@ fn run(io: &mut dyn CoverIo, min: (u32, u32), force: bool) -> Bake {
             io.persist_marker(NO_COVER_MARKER);
             Bake::fresh(Got::Final)
         }
+        ArtFetch::TooLarge => Bake::fresh(Got::Final),
         ArtFetch::Bytes(_) | ArtFetch::Status(_) | ArtFetch::NoResponse => Bake::unanswered(),
     }
 }

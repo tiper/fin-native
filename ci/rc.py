@@ -134,7 +134,7 @@ def render_notes(*, label: str, sha: str, base_tag: "str | None", prev_tag: "str
         f"[`{sha[:7]}`]({commit_link}). If nothing turns up, the same source ships as {version}.",
 
         "**It installs as FinNative itself, not as a separate app.** It replaces the regular "
-        "FinNative on your television, the same way an update does; PlxNative and other "
+        "FinNative on your television, the same way an update does; Plyn and other "
         "separate installs are left alone. It is not offered in the Homebrew Channel, and because "
         f"it carries the package version {version}, the Channel will not offer the final {version} "
         "as an update over it either: reinstall the final release by hand once it is out.",

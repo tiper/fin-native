@@ -3408,13 +3408,16 @@ fn shipped_ca_bundle(dir: &std::path::Path) -> Option<String> {
 /// debugging a 400 and guessing at one.
 const TELEMETRY_MAX_REPLY: usize = 4096;
 
+/// Response-body memory ceiling for public credential-free fetches (e.g. QR sign-in image, 8 MiB).
+pub const MAX_PUBLIC_BODY_BYTES: usize = 8 * 1024 * 1024;
+
 /// Redirect-following HTTPS GET for a PUBLIC, credential-free resource. The QR image fetch
-/// (`session::auth`) calls it, and [`https_get_public_bounded`] is its body-bounded twin for the
-/// HUD-package install-from-address fetch: at most five HTTP(S)-only redirects are followed, and an
-/// HTTPS request may never downgrade. Account/PMS requests keep redirects off because replayed
-/// headers/URLs carry tokens.
+/// (`session::auth`) calls it, and [`https_get_public_bounded`] is its explicitly-bounded twin for
+/// the HUD-package install-from-address fetch: at most five HTTP(S)-only redirects are followed,
+/// an HTTPS request may never downgrade, and bodies past [`MAX_PUBLIC_BODY_BYTES`] abort cleanly.
+/// Account/PMS requests keep redirects off because replayed headers/URLs carry tokens.
 pub fn https_get_public(url: &str) -> Option<Resp> {
-    request(url, &[], "GET", None, API, true, None, None)
+    request(url, &[], "GET", None, API, true, Some(MAX_PUBLIC_BODY_BYTES), None)
 }
 
 /// [`https_get_public`] with a body bound, answering the whole [`RequestFailure`] instead of folding

@@ -162,7 +162,7 @@ fn meta_line(collection: &Collection) -> CString {
 
 pub fn member_label(item: &PmsMovie) -> String {
     match item.kind {
-        2 if item.season_index > 0 => plx_os::i18n::msg::browse_collection_season_mark(item.season_index as i64),
+        2 if item.season_index > 0 => plx_os::i18n::msg::browse_collection_season_mark(&plx_ui::fmt::plain(item.season_index as i64)),
         3 => plx_ui::fmt::episode_address(item.season_index as i64, item.ep_index as i64),
         _ => String::new(),
     }

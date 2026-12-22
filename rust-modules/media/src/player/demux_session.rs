@@ -123,7 +123,7 @@ impl DemuxSubtitle for PlayerDemuxSubtitle {
 /// caller drops it after the native barrier and this lock are released: old container strings may
 /// own large allocations). The one common write a demux effect makes.
 pub fn replace_track_names(names: TrackNames) -> TrackNames {
-    let mut slot = SHARED.track_names.lock().unwrap();
+    let mut slot = SHARED.track_names_lenient();
     let previous = std::mem::replace(&mut *slot, names);
     SHARED.track_names_stamp.fetch_add(1, Ordering::Release);
     previous
@@ -204,6 +204,34 @@ mod tests {
         let bitmaps = SHARED.sub_bitmaps.lock().unwrap();
         assert_eq!(bitmaps.len(), 1, "retired pixels must not enter the successor store");
         assert_eq!(bitmaps[0].start_ns, 200);
+    }
+
+    #[test]
+    fn replace_track_names_recovers_from_poisoned_mutex() {
+        let _serial = plx_base::testlock::serial();
+        struct ClearPoison;
+        impl Drop for ClearPoison {
+            fn drop(&mut self) {
+                SHARED.track_names.clear_poison();
+                crate::player::reset_session_for_test();
+            }
+        }
+        let _guard = ClearPoison;
+        crate::player::reset_session_for_test();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = SHARED.track_names.lock().unwrap();
+            panic!("poison SHARED.track_names");
+        }));
+        assert!(SHARED.track_names.is_poisoned());
+        let stamp_before = SHARED.track_names_stamp.load(Ordering::Acquire);
+        let prev = replace_track_names(TrackNames {
+            audio: vec!["Commentary".into()],
+            subs: vec!["Forced".into()],
+        });
+        assert!(prev.audio.is_empty());
+        assert_eq!(SHARED.track_names_lenient().audio, vec!["Commentary"]);
+        assert_eq!(SHARED.track_names_lenient().subs, vec!["Forced"]);
+        assert_ne!(SHARED.track_names_stamp.load(Ordering::Acquire), stamp_before);
     }
 
 }

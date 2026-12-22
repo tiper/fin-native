@@ -794,7 +794,7 @@ mod tests {
         let undated = Episode { title: "Pilot".into(), ..Default::default() };
         assert!(card_words(&undated).contains(&kind), "an episode with no number and no date says what it is");
         let numbered = Episode { index: 3, title: "Pilot".into(), ..Default::default() };
-        assert!(card_words(&numbered).contains(&plx_os::i18n::msg::browse_detail_episode_number(3)), "a numbered one keeps EPISODE N");
+        assert!(card_words(&numbered).contains(&plx_os::i18n::msg::browse_detail_episode_number("3")), "a numbered one keeps EPISODE N");
     }
 
     fn settled_lift(focused: bool) -> TextLift {

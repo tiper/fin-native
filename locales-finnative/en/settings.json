@@ -3,6 +3,10 @@
     "value": "About FinNative",
     "description": "Settings, account, onboarding or privacy UI: settings.about.title"
   },
+  "settings.about.heading": {
+    "value": "FinNative",
+    "description": "Heading of the About page: the app name, the same in every language; the Settings row uses settings.about.title."
+  },
   "settings.root.copy": {
     "value": "Manage this television and your Jellyfin user. Audio and subtitle language preferences sync with your Jellyfin user; playback settings belong to each profile, and the app language applies to this television.",
     "description": "Settings, account, onboarding or privacy UI: settings.root.copy"
@@ -118,7 +122,7 @@
     }
   },
   "settings.about.body": {
-    "value": "Version {version}\nBuild {build}\nPlyn {plxnative}\n\nFinNative, maintained by Tiago (github.com/tiper)\nPowered by Plyn, developed by Gleb Linnik\n© 2026 Gleb Linnik and contributors\n\nOpen source under GPL-3.0-or-later\ngithub.com/tiper/fin-native\n\nFinNative is an independent, unofficial application. It is not endorsed by the Plyn project, and it is not produced by, endorsed by, or affiliated with the Jellyfin project, Plex, Inc. or LG Electronics Inc.",
+    "value": "Version {version}\nBuild {build}\nPłyń {plxnative}\n\nFinNative, maintained by Tiago (github.com/tiper)\nPowered by Płyń, developed by Gleb Linnik\n© 2026 Gleb Linnik and contributors\n\nOpen source under GPL-3.0-or-later\ngithub.com/tiper/fin-native\n\nFinNative is an independent, unofficial application. It is not endorsed by the Płyń project, and it is not produced by, endorsed by, or affiliated with the Jellyfin project, Plex, Inc. or LG Electronics Inc.",
     "description": "Settings, account, onboarding or privacy UI: settings.about.body",
     "args": {
       "build": "str",
