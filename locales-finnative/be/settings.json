@@ -1,5 +1,6 @@
 {
   "settings.about.title": "Пра FinNative",
+  "settings.about.heading": "FinNative",
   "settings.root.copy": "Кіруйце наладамі гэтага тэлевізара і свайго карыстальніка Jellyfin. Мовы гуку і субцітраў сінхранізуюцца з карыстальнікам Jellyfin; налады прайгравання належаць кожнаму профілю, а мова праграмы дзейнічае на гэтым тэлевізары.",
   "settings.language.detail": "Абярыце мову FinNative.",
   "settings.language.copy": "Абярыце мову праграмы для ўсіх карыстальнікаў гэтага тэлевізара. Змены набудуць сілу пасля перазапуску FinNative.",

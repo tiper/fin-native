@@ -1,40 +1,143 @@
 name: Backport
 
 # Every change lands on `main` first; a release line (`release/vX.Y`, cut-line.yml) gets the fixes it
-# needs through this workflow. Label a pull request into `main` with `backport release/vX.Y` (before
-# or after it merges): once it is merged, its squash commit is cherry-picked onto that line
+# needs through this workflow. Label a pull request into `main` with `backport release/vX.Y` before
+# it merges: once it lands on `main`, its squash commit is cherry-picked onto that line
 # (`git cherry-pick -x`, so the line's commit names the one on `main`) and a pull request into the
-# line is opened with it. A cherry-pick that conflicts opens nothing and says so on the original
-# pull request, with the commands to do it by hand.
+# line is opened with it. If a backport label is added after merge (or a retry is needed), dispatch
+# this workflow manually with `pr_number` (and optional `line`). A cherry-pick that conflicts opens
+# nothing and says so on the original pull request, with the commands to do it by hand.
 #
 # This is what keeps `main` from falling behind a line, which is how `release/v0.6` once carried 37
 # commits of fixes that never reached `main` (`docs/known-issues.md`): a fix goes the other way
 # round, `main` first, so `main` always has it.
 #
-# `pull_request_target`, because the label can arrive on a pull request from a fork and a
-# `pull_request` run from a fork gets no write token. It is safe here because it never runs the
-# pull request's code: the checkout is `main` (the default for this event), the only commit used is
-# the squash commit already MERGED into `main`, and the title and labels reach the shell through
-# `env`, never through `${{ }}` interpolation into the script.
+# `push` on `main` (plus `workflow_dispatch` for late labels or retries), rather than
+# `pull_request_target`: the repo/org Actions policy blocks `pull_request_target` with
+# `startup_failure`. Because the job only runs on commits already merged to `main`, it holds the
+# write token and deploy key safely (for both same-repo and fork PRs) without ever checking out or
+# executing untrusted PR code. Untrusted text (PR title, inputs) reaches the shell through `env:`
+# or `$RUNNER_TEMP` files only, never through `${{ }}` interpolation into `run:`.
 
 on:
-  pull_request_target:
-    types: [closed, labeled]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Merged pull request number on main'
+        required: true
+        type: string
+      line:
+        description: 'Optional release line (e.g. release/v0.11); defaults to all backport labels on the PR'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
+  resolve:
+    name: resolve merged pull request and target release lines
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      has_backport: ${{ steps.resolve.outputs.has_backport }}
+      number: ${{ steps.resolve.outputs.number }}
+      sha: ${{ steps.resolve.outputs.sha }}
+      title_b64: ${{ steps.resolve.outputs.title_b64 }}
+      lines_b64: ${{ steps.resolve.outputs.lines_b64 }}
+    steps:
+      - name: Resolve merged pull request and target release lines
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_SHA: ${{ github.sha }}
+          INPUT_PR: ${{ inputs.pr_number }}
+          INPUT_LINE: ${{ inputs.line }}
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/lines.txt"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            case "$INPUT_PR" in
+              ''|*[!0-9]*)
+                echo "::error::pr_number must be numeric"
+                exit 1
+                ;;
+            esac
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$INPUT_PR" > "$RUNNER_TEMP/pr.json"
+            merged_at=$(jq -r '.merged_at // empty' "$RUNNER_TEMP/pr.json")
+            base_ref=$(jq -r '.base.ref // empty' "$RUNNER_TEMP/pr.json")
+            sha=$(jq -r '.merge_commit_sha // empty' "$RUNNER_TEMP/pr.json")
+            if [ -z "$merged_at" ] || [ "$base_ref" != "main" ] || [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::PR #$INPUT_PR is not a merged pull request targeting main"
+              exit 1
+            fi
+            number="$INPUT_PR"
+            jq -r '.title' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/title.txt"
+            if [ -n "$INPUT_LINE" ]; then
+              if [[ ! "$INPUT_LINE" =~ ^release/v[0-9]+\.[0-9]+$ ]]; then
+                echo "::error::line must match release/vX.Y"
+                exit 1
+              fi
+              printf '%s\n' "$INPUT_LINE" > "$RUNNER_TEMP/lines.txt"
+            else
+              jq -r '(.labels // [])[]?.name' "$RUNNER_TEMP/pr.json" \
+                | sed -nE 's/^backport (release\/v[0-9]+\.[0-9]+)$/\1/p' \
+                | sort -u > "$RUNNER_TEMP/lines.txt"
+            fi
+            if [ ! -s "$RUNNER_TEMP/lines.txt" ]; then
+              echo "::error::PR #$number has no backport release/v* labels and no line input was given"
+              exit 1
+            fi
+          else
+            gh api "repos/$GITHUB_REPOSITORY/commits/$PUSH_SHA/pulls" > "$RUNNER_TEMP/pulls.json"
+            jq --arg sha "$PUSH_SHA" '
+              map(select(.merged_at != null and .base.ref == "main" and .merge_commit_sha == $sha))
+              | .[0] // empty
+            ' "$RUNNER_TEMP/pulls.json" > "$RUNNER_TEMP/pr.json"
+            if [ ! -s "$RUNNER_TEMP/pr.json" ]; then
+              echo "No merged main pull request associated with $PUSH_SHA — skipping"
+              echo "has_backport=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            number=$(jq -r '.number' "$RUNNER_TEMP/pr.json")
+            sha="$PUSH_SHA"
+            jq -r '.title' "$RUNNER_TEMP/pr.json" > "$RUNNER_TEMP/title.txt"
+            jq -r '(.labels // [])[]?.name' "$RUNNER_TEMP/pr.json" \
+              | sed -nE 's/^backport (release\/v[0-9]+\.[0-9]+)$/\1/p' \
+              | sort -u > "$RUNNER_TEMP/lines.txt"
+            if [ ! -s "$RUNNER_TEMP/lines.txt" ]; then
+              echo "PR #$number has no backport release/v* labels — skipping"
+              echo "has_backport=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          title_b64=$(base64 < "$RUNNER_TEMP/title.txt" | tr -d '\n')
+          lines_b64=$(base64 < "$RUNNER_TEMP/lines.txt" | tr -d '\n')
+          {
+            echo "has_backport=true"
+            echo "number=$number"
+            echo "sha=$sha"
+            echo "title_b64=$title_b64"
+            echo "lines_b64=$lines_b64"
+          } >> "$GITHUB_OUTPUT"
+
   backport:
     name: cherry-pick onto the labelled release lines
+    needs: resolve
+    if: needs.resolve.outputs.has_backport == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    if: >-
-      github.event.pull_request.merged == true
-      && github.event.pull_request.base.ref == 'main'
-      && contains(join(github.event.pull_request.labels.*.name, ' '), 'backport release/v')
     concurrency:
-      group: backport-${{ github.event.pull_request.number }}
+      group: backport-${{ needs.resolve.outputs.number }}
       cancel-in-progress: false
     permissions:
       contents: write
@@ -44,8 +147,10 @@ jobs:
       # a conflict is reported as a comment on the original pull request
       issues: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           fetch-depth: 0
           # Pushed through the deploy key, not the workflow token: GitHub refuses a GITHUB_TOKEN push
           # of a commit that touches `.github/workflows/`, and a CI fix is exactly what a line needs
@@ -56,32 +161,24 @@ jobs:
       - name: Cherry-pick and open the pull requests
         env:
           GH_TOKEN: ${{ github.token }}
-          ACTION: ${{ github.event.action }}
-          ADDED: ${{ github.event.label.name }}
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, '\n') }}
-          NUMBER: ${{ github.event.pull_request.number }}
-          SHA: ${{ github.event.pull_request.merge_commit_sha }}
-          TITLE: ${{ github.event.pull_request.title }}
+          NUMBER: ${{ needs.resolve.outputs.number }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          TITLE_B64: ${{ needs.resolve.outputs.title_b64 }}
+          LINES_B64: ${{ needs.resolve.outputs.lines_b64 }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           git config user.name  'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
+          TITLE="$(printf '%s' "$TITLE_B64" | base64 -d)"
+          printf '%s' "$LINES_B64" | base64 -d > "$RUNNER_TEMP/lines.txt"
           # `main`'s copy, taken before the loop checks a line out: a line cut before the script
           # existed has none, and a later one may carry an older copy.
           bot_pr="$RUNNER_TEMP/bot-pr.sh"
           cp ci/bot-pr.sh "$bot_pr"
-          # Closing acts on every backport label; a label added after the merge acts on that one only,
-          # so labelling a second line later does not reopen the first.
-          if [ "$ACTION" = labeled ]; then
-            wanted="$ADDED"
-          else
-            wanted="$LABELS"
-          fi
           failed=0
-          while IFS= read -r label; do
-            [[ "$label" =~ ^backport\ (release/v[0-9]+\.[0-9]+)$ ]] || continue
-            line="${BASH_REMATCH[1]}"
+          while IFS= read -r line; do
+            [[ "$line" =~ ^release/v[0-9]+\.[0-9]+$ ]] || continue
             branch="backport/$NUMBER-to-${line#release/}"
             if ! git ls-remote --exit-code --heads origin "refs/heads/$line" >/dev/null; then
               gh pr comment "$NUMBER" --repo "$GITHUB_REPOSITORY" \
@@ -124,5 +221,5 @@ jobs:
                 --body "Backport to \`$line\`: the cherry-pick applied, but pushing it or opening the pull request failed. See $RUN_URL"
               failed=1
             fi
-          done <<< "$(printf '%b' "$wanted")"
+          done < "$RUNNER_TEMP/lines.txt"
           exit "$failed"

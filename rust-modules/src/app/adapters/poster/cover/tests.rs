@@ -252,6 +252,7 @@ fn every_transcoder_answer_maps_to_the_row_the_plan_names() {
         ("500", ArtFetch::Status(500), false, false),
         ("502", ArtFetch::Status(502), false, false),
         ("no response", ArtFetch::NoResponse, false, false),
+        ("too large", ArtFetch::TooLarge, false, true),
         ("an empty body", ArtFetch::Bytes(Vec::new()), false, false),
         ("bytes that do not decode", ArtFetch::Bytes(b"<html>".to_vec()), false, true),
         ("a picture smaller than the box", ArtFetch::Bytes(png(419, 236)), false, true),

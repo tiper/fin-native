@@ -1,8 +1,8 @@
 {
-  "update.toast": "Dostępna jest wersja Plyn {version}.",
+  "update.toast": "Dostępna jest wersja Płyń {version}.",
   "update.row": "Dostępna aktualizacja",
   "update.panel.eyebrow": "DOSTĘPNA AKTUALIZACJA",
-  "update.panel.versions": "Plyn {current} → {latest}",
-  "update.panel.body": "Otwórz Homebrew Channel na telewizorze, aby zaktualizować Plyn, lub zeskanuj kod QR, aby pobrać wydanie.",
+  "update.panel.versions": "Płyń {current} → {latest}",
+  "update.panel.body": "Otwórz Homebrew Channel na telewizorze, aby zaktualizować Płyń, lub zeskanuj kod QR, aby pobrać wydanie.",
   "update.panel.qr_caption": "Strona wydania"
 }

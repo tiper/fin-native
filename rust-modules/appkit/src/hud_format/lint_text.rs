@@ -131,7 +131,7 @@ pub fn metrics(measure: &dyn Measure, langs: &[super::lint::LintLang]) -> Vec<Me
         if let Some(locale) = locale_of(lang.tag) {
             for digit in 1..=9 {
                 strings.push((format!("chapter.{digit}"), msg::widgets_chapters_number_in(&locale, repdigit(digit, CHAPTER_DIGITS))));
-                let ordinal = msg::core_episode_ordinal_in(&locale, repdigit(digit, EPISODE_DIGITS), repdigit(digit, SEASON_DIGITS));
+                let ordinal = msg::core_episode_ordinal_in(&locale, &repdigit(digit, EPISODE_DIGITS).to_string(), &repdigit(digit, SEASON_DIGITS).to_string());
                 strings.push((format!("kicker.{digit}"), format!("{ordinal}{KICKER_SEPARATOR}")));
             }
         }
@@ -302,8 +302,8 @@ impl<'a> Texts<'a> {
                     .map(|d| {
                         let ordinal = msg::core_episode_ordinal_in(
                             locale,
-                            repdigit(d, EPISODE_DIGITS),
-                            repdigit(d, SEASON_DIGITS),
+                            &repdigit(d, EPISODE_DIGITS).to_string(),
+                            &repdigit(d, SEASON_DIGITS).to_string(),
                         );
                         format!("{ordinal}{KICKER_SEPARATOR}")
                     })

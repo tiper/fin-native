@@ -864,6 +864,7 @@ pub mod ls2 {
         /// `LSCall`: the call that keeps its token and delivers EVERY message the callee sends on
         /// it. Used by the URI transport and the generic LS2 subscription worker; every other caller
         /// wants one reply.
+        #[cfg(any(feature = "uri-transport", not(feature = "hosted-entry")))]
         fn LSCall(
             handle: *mut c_void,
             uri: *const c_char,
