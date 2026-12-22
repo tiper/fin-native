@@ -369,7 +369,7 @@ impl AccountClient {
             let write = req.method == "PUT";
             let body = write.then_some(b"".as_slice());
             let response = plx_net::net::request_evidence(&req.url, &headers, req.method, body,
-                plx_net::net::API, false, None, None);
+                plx_net::net::API, false, Some(crate::http::MAX_API_BODY_BYTES), None);
             note_response_contact(&req.url, &response);
             if write {
                 LAST_WRITE_REFUSED.store(false, std::sync::atomic::Ordering::Relaxed);

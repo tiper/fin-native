@@ -25,7 +25,7 @@ fn a_track_is_converted_only_when_nothing_else_carries_it() {
     assert!(!track_converted(&base, true, "opus", 2, None, false));
     assert!(track_converted(&base, true, "opus", 6, None, false));
     let refused = base.without(&facet("opus", 2));
-    assert!(track_converted(&base, true, "opus", 2, None, converted_with(&refused, true, "opus", 2, 48_000)));
+    assert!(track_converted(&base, true, "opus", 2, None, converted_with(&refused, true, "opus", 2, 48_000, false)));
 }
 
 /// The open recovery's on-the-TV rung (`route::dispatch_refusal_on_tv`) asks `converted_with`
@@ -35,23 +35,23 @@ fn a_track_is_converted_only_when_nothing_else_carries_it() {
 #[test]
 fn a_refused_native_codec_the_app_converts_is_converted_on_the_narrowed_value() {
     let base = native_set();
-    assert!(!converted_with(&base, true, "opus", 2, 48_000), "the set plays stereo Opus itself");
+    assert!(!converted_with(&base, true, "opus", 2, 48_000, false), "the set plays stereo Opus itself");
 
     let refused = base.without(&facet("opus", 2));
-    assert!(converted_with(&refused, true, "opus", 2, 48_000));
-    assert!(converted_with(&refused, true, "OPUS", 2, 48_000), "any spelling");
-    assert!(!converted_with(&refused, false, "opus", 2, 48_000), "the server converts when the setting is off");
+    assert!(converted_with(&refused, true, "opus", 2, 48_000, false));
+    assert!(converted_with(&refused, true, "OPUS", 2, 48_000, false), "any spelling");
+    assert!(!converted_with(&refused, false, "opus", 2, 48_000, false), "the server converts when the setting is off");
 
     // DTS is one: the set refused it (type=18 num=601), so the app converts it.
     let no_dts = base.without(&facet("dts", 6));
-    assert!(converted_with(&no_dts, true, "dts", 6, 48_000));
+    assert!(converted_with(&no_dts, true, "dts", 6, 48_000, false));
     // While the receiver takes 48 kHz DTS as it is, the app leaves it alone; 44.1 kHz it converts.
-    let receiver = no_dts.clone().with_receiver_admission(ReceiverAdmission { dts_core: true });
-    assert!(!converted_with(&receiver, true, "dts", 6, 48_000), "the receiver decodes it");
-    assert!(converted_with(&receiver, true, "dts", 6, 44_100), "the receiver takes 48 kHz only");
+    let receiver = no_dts.clone().with_receiver_admission(ReceiverAdmission { dts_core: true, hbr: false });
+    assert!(!converted_with(&receiver, true, "dts", 6, 48_000, false), "the receiver decodes it");
+    assert!(converted_with(&receiver, true, "dts", 6, 44_100, false), "the receiver takes 48 kHz only");
     // A codec the app does not convert stays with the server after its refusal.
     let no_aac = base.without(&facet("aac", 2));
-    assert!(!converted_with(&no_aac, true, "aac", 2, 48_000));
+    assert!(!converted_with(&no_aac, true, "aac", 2, 48_000, false));
 }
 
 #[test]
@@ -80,15 +80,15 @@ fn the_codecs_converted_on_the_tv_are_the_ones_it_cannot_decode() {
 #[test]
 fn a_dts_track_the_set_does_not_take_is_converted_on_the_tv() {
     let without_row = Caps { audio: "aac,ac3,eac3".into(), ..Caps::assumed() };
-    assert!(converted_with(&without_row, true, "dts", 6, 48_000));
-    assert!(converted_with(&without_row, true, "dca", 6, 48_000), "PMS spells DTS `dca`");
-    assert!(!converted_with(&without_row, false, "dts", 6, 48_000), "the server converts when the setting is off");
+    assert!(converted_with(&without_row, true, "dts", 6, 48_000, false));
+    assert!(converted_with(&without_row, true, "dca", 6, 48_000, false), "PMS spells DTS `dca`");
+    assert!(!converted_with(&without_row, false, "dts", 6, 48_000, false), "the server converts when the setting is off");
     let with_row = Caps {
         audio: "aac,ac3,eac3,dts".into(),
         audio_channels: [("dts".into(), 6)].into(),
         ..Caps::assumed()
     };
-    assert!(!converted_with(&with_row, true, "dts", 6, 48_000), "a set that takes DTS 5.1 keeps it");
+    assert!(!converted_with(&with_row, true, "dts", 6, 48_000, false), "a set that takes DTS 5.1 keeps it");
     assert!(track_converted(&without_row, true, "dts", 6, None, false));
     assert!(!track_converted(&with_row, true, "dts", 6, None, false));
     assert!(track_converted(&with_row, true, "dts", 6, None, true), "after a refusal narrowed it out of the attempt");

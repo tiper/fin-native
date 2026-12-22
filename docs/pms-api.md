@@ -1320,6 +1320,7 @@ Byte-range serving works, so seek-by-range is available to the player.
 | `container` | `mkv`, `mp4` | demuxer support check |
 | `videoCodec` | `h264`, `hevc` | webOS decoder check |
 | `audioCodec` | `ac3`, `eac3`, `aac`, `dca` | audio passthrough/decode check. PMS spells DTS `dca` (every DTS entry in its shipped profiles does), the pipeline and the device table say `dts`: `devcaps::audio_codec_id` is the one canonicaliser, and the client profile names it `dca` too |
+| `Stream[].profile` (DTS) | `ma`, `hra`, `ma + dts:x`, `dts-hd ma`, `es`, `96/24` | HBR DTS-HD vs core-only distinction (`metadata::Stream::has_dts_extension`). Tokenized on whitespace/`+`/`-`/`/`: `ma`, `hra`, `dts:x`, `dtsx`, `x`, `hd` (plus explicit `dtshd`/`dtsma` codecs) indicate an extension substream; `dts`, `es`, `dts-es`, `96/24`, `dts express`, and empty stay core-only. Demuxer confirms the EXSS syncword `0x64 0x58 0x20 0x25` on the packet bytes |
 | `width` / `height` | 1920/858, 3840/1920 | ≤ panel/decoder max (4K HEVC ok on most webOS) |
 | `bitrate` | 16248 (kbps) | LAN is fine; cap for Wi-Fi profiles |
 | `videoResolution` | `1080`, `4k` | coarse version picker among multiple `Media[]` |

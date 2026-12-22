@@ -13,7 +13,7 @@ use plx_plex::plex::urlenc_str as enc;
 use super::playback_info::Response;
 use super::time::{iso_to_unix, unix_to_iso};
 use super::translate::primary_image;
-use plx_plex::plex::livetv::{window_start, LivePlay, LiveSession};
+use plx_plex::plex::livetv::{window_start, LiveAudio, LivePlay, LiveSession};
 use plx_plex::plex::{Dvr, EpgChannel, Media, Metadata};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -148,9 +148,17 @@ pub fn tuned(channel_id: &str, r: &Response) -> Option<(LiveSession, String)> {
     Some((LiveSession { key, rating_key: channel_id.to_owned() }, part))
 }
 
-/// The play the route reads for a tuned playlist: always what the profile asked for.
+/// The play the route reads for a tuned playlist: always what the profile asked for, audio included.
 pub fn play_of(part: String) -> LivePlay {
-    LivePlay { part, vcodec: VIDEO_CODEC.into(), acodec: AUDIO_CODEC.into(), width: 0, height: 0, channels: 2 }
+    LivePlay {
+        part,
+        vcodec: VIDEO_CODEC.into(),
+        acodec: AUDIO_CODEC.into(),
+        audio: LiveAudio::Named,
+        width: 0,
+        height: 0,
+        channels: 2,
+    }
 }
 
 #[cfg(test)]

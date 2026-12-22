@@ -9,7 +9,7 @@ pub const CONTACT_EMAIL: &str = "github.com/tiper/fin-native/issues";
 /// commit names itself: `X.Y.Z` when the merge is at a release tag, the next minor with `-dev`
 /// after it. About prints it under the build line. Set it at each upstream merge, beside keeping
 /// FinNative's own number in the version files (the `cut-release` skill, "FinNative").
-pub const PLXNATIVE_BASE: &str = "0.11.0-dev";
+pub const PLXNATIVE_BASE: &str = "0.11.0";
 
 /// FinNative's policy: one Jellyfin server and no reporting, so none of the Plex services, the
 /// unencrypted-connection answers or the optional reports PlxNative's policy describes.
@@ -37,14 +37,14 @@ mod tests {
     use super::super::{Page, ABOUT};
     use super::*;
 
-    /// FinNative: About names the Plyn (formerly PlxNative) it is built on, on a line of its own
-    /// under the build, in the form Plyn's own build reports (`X.Y.Z`, or the next minor
+    /// FinNative: About names the Płyń (formerly PlxNative) it is built on, on a line of its own
+    /// under the build, in the form Płyń's own build reports (`X.Y.Z`, or the next minor
     /// `X.Y.0-dev`).
     #[test]
     fn about_names_the_plxnative_it_is_built_on() {
         assert!(
-            ABOUT.contains(&format!("\nPlyn {PLXNATIVE_BASE}\n")),
-            "About should name Plyn {PLXNATIVE_BASE}, says: {ABOUT:?}"
+            ABOUT.contains(&format!("\nPłyń {PLXNATIVE_BASE}\n")),
+            "About should name Płyń {PLXNATIVE_BASE}, says: {ABOUT:?}"
         );
         let (number, dev) = match PLXNATIVE_BASE.strip_suffix("-dev") {
             Some(n) => (n, true),

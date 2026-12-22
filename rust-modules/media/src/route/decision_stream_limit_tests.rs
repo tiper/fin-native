@@ -436,6 +436,7 @@ fn mid_play_claim_2007_skips_legacy_decision_and_reverts_put() {
         immersive: false,
         sample_rate: 0,
         bit_depth: 0,
+        dts_extension: false,
     };
     let a4_truehd = CarriedAudio {
         sid: 14,
@@ -446,6 +447,7 @@ fn mid_play_claim_2007_skips_legacy_decision_and_reverts_put() {
         immersive: false,
         sample_rate: 0,
         bit_depth: 0,
+        dts_extension: false,
     };
 
     crate::player::restore_audio_enhancements(plx_plex::plex::AudioEnhancements {

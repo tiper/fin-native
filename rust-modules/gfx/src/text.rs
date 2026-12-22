@@ -1284,9 +1284,26 @@ fn link_covers(link: Link, cp: u32) -> bool {
     }
 }
 
+/// Cache a lazily opened font pointer in `slot`, including a negative-cache sentinel when `open`
+/// returns null so a link whose cmap parsed but whose face cannot open is not retried on disk on
+/// every frame.
+fn open_cached_font<T>(slot: &AtomicPtr<T>, open: impl FnOnce() -> *mut T) -> *mut T {
+    let failed = std::ptr::NonNull::<T>::dangling().as_ptr();
+    let p = slot.load(Ordering::Acquire);
+    if p == failed {
+        return std::ptr::null_mut();
+    }
+    if !p.is_null() {
+        return p;
+    }
+    let f = open();
+    slot.store(if f.is_null() { failed } else { f }, Ordering::Release);
+    f
+}
+
 /// The shaping library's face for a run of a right-to-left link, at `sz` and in its own bold.
-/// `None` if the face will not open, which the callers treat like a link whose `TTF_Font` will
-/// not: the run falls back to the base face and its boxes.
+/// `None` if the face will not open (cached so subsequent frames do not retry disk I/O), which
+/// the callers treat by falling back to the base face and its boxes rather than an unshaped face.
 unsafe fn shaped_face(link: Link, sz: c_int, bold: c_int) -> Option<std::mem::ManuallyDrop<crate::rtl::Face>> {
     let sz = sz.clamp(8, FONT_SLOTS as c_int - 1) as usize;
     let slot = match (link, bold != 0) {
@@ -1295,10 +1312,12 @@ unsafe fn shaped_face(link: Link, sz: c_int, bold: c_int) -> Option<std::mem::Ma
         (_, false) => &FACES_ARABIC[sz],
         (_, true) => &FACES_ARABIC_B[sz],
     };
-    let mut p = slot.load(Ordering::Relaxed);
+    let p = open_cached_font(slot, || {
+        crate::rtl::Face::open(&shaped_file(link, bold != 0), sz as i32)
+            .map_or(std::ptr::null_mut(), crate::rtl::Face::into_raw)
+    });
     if p.is_null() {
-        p = crate::rtl::Face::open(&shaped_file(link, bold != 0), sz as i32)?.into_raw();
-        slot.store(p, Ordering::Relaxed);
+        return None;
     }
     Some(crate::rtl::Face::borrow_raw(p))
 }
@@ -1308,8 +1327,9 @@ unsafe fn shaped_face(link: Link, sz: c_int, bold: c_int) -> Option<std::mem::Ma
 /// SDL_ttf's synthetic bold turns dense ideographs into solid blocks at every UI size (measured —
 /// see this module's header). A bold CJK run therefore takes the regular fallback face and gets
 /// its weight from [`embolden_row`] at composite time, which is also what halves the memory below.
-/// A `null` return means this link's face would not open; the caller then draws the run with the
-/// base face and [`run_weight`] gives it no synthetic weight.
+/// A `null` return means this link's face would not open (negative-cached so disk I/O is not
+/// retried every frame); [`resolve_run_face`] then tries subsequent covering links in [`CHAIN`]
+/// before falling back to the base face with no synthetic weight.
 ///
 /// **Cost, and why it is lazy.** SDL_ttf 2.0.x opens one `FT_Face` per (file, ptsize) — there is
 /// no size sharing — and this face has 44097 glyphs, so its `loca`, `hmtx` and `cmap` are large.
@@ -1329,20 +1349,91 @@ unsafe fn link_font(link: Link, sz: c_int, bold: c_int) -> *mut TtfFont {
         Link::Emoji => &FONTS_EMOJI[sz],
         _ => &FONTS_SYS[sz],
     };
-    let mut f = slot.load(Ordering::Relaxed);
-    if f.is_null() {
+    open_cached_font(slot, || {
         let file = link_file(link);
         let Ok(c) = CString::new(file.into_os_string().into_encoded_bytes()) else {
             return std::ptr::null_mut();
         };
-        f = TTF_OpenFont(c.as_ptr(), sz as c_int);
+        let f = TTF_OpenFont(c.as_ptr(), sz as c_int);
         if !f.is_null() {
             // The same light-hinting contract the base face is opened under (see `font_at`).
             TTF_SetFontHinting(f, TTF_HINTING_LIGHT);
         }
-        slot.store(f, Ordering::Relaxed);
+        f
+    })
+}
+
+/// Resolve the SDL2_ttf face for a non-shaped run: try `primary` first, and if it fails to open,
+/// walk subsequent non-base, non-shaped links in [`CHAIN`] that cover `run_str` (preferring a
+/// link that covers every visible character in the run, otherwise the link covering the most).
+///
+/// Returns `Some((link, face))` for the link that actually opened, or `None` when no covering
+/// link could be opened (callers then fall back to the base face with no synthetic bold).
+fn resolve_run_face<T>(
+    primary: Link,
+    run_str: &str,
+    covers: impl Fn(Link, u32) -> bool,
+    mut open: impl FnMut(Link) -> *mut T,
+) -> Option<(Link, *mut T)> {
+    if primary.shaped() {
+        return None;
     }
-    f
+    let f = open(primary);
+    if !f.is_null() {
+        return Some((primary, f));
+    }
+    if primary == Link::Base {
+        return None;
+    }
+    let pos = CHAIN.iter().position(|&l| l == primary)?;
+    let mut visible = 0usize;
+    for ch in run_str.chars() {
+        if !is_bidi_control(ch as u32) {
+            visible += 1;
+        }
+    }
+    if visible == 0 {
+        return None;
+    }
+
+    let mut partial: [(Link, usize); CHAIN.len()] = [(Link::Base, 0); CHAIN.len()];
+    let mut n_partial = 0usize;
+    for &cand in &CHAIN[pos + 1..] {
+        if cand == Link::Base || cand.shaped() {
+            continue;
+        }
+        let mut hit = 0usize;
+        for ch in run_str.chars() {
+            let cp = ch as u32;
+            if is_bidi_control(cp) {
+                continue;
+            }
+            if covers(cand, cp) {
+                hit += 1;
+            }
+        }
+        if hit == 0 {
+            continue;
+        }
+        if hit == visible {
+            let f = open(cand);
+            if !f.is_null() {
+                return Some((cand, f));
+            }
+        } else {
+            partial[n_partial] = (cand, hit);
+            n_partial += 1;
+        }
+    }
+    let partial = &mut partial[..n_partial];
+    partial.sort_by(|a, b| b.1.cmp(&a.1));
+    for &(cand, _) in partial.iter() {
+        let f = open(cand);
+        if !f.is_null() {
+            return Some((cand, f));
+        }
+    }
+    None
 }
 
 /// A string's split into single-face runs. Fixed capacity so the common path allocates nothing;
@@ -1778,13 +1869,18 @@ unsafe fn render_runs(
             }
             // The face would not open: the base face's boxes for this run, as for any link.
         }
-        let face = link_font(sp.link, sz, bold);
-        // A link whose face will not open is not fatal: fall back to the base face, which draws
-        // the run's .notdef boxes — the pre-chain result for that run only. `run_weight` is told
-        // which face actually opened, so this fallback is never emboldened twice.
-        let weight = run_weight(sp.link, bold, !face.is_null());
-        let f = if face.is_null() { base } else { face };
-        let text = span_text(s, sp, layout.bidi());
+        let (eff_link, f, resolved) =
+            match resolve_run_face(sp.link, &s[sp.from..sp.to], link_covers, |l| link_font(l, sz, bold)) {
+                Some((l, face)) => (l, face, true),
+                None => (if sp.link.shaped() { sp.link } else { Link::Base }, base, false),
+            };
+        // A link whose face will not open tries subsequent covering links in `CHAIN` first; only
+        // when none can open do we fall back to the base face (.notdef boxes). `run_weight` and
+        // `span_text` see the link that actually opened so synthetic bold and emoji rewrites match
+        // the active face.
+        let weight = run_weight(eff_link, bold, resolved);
+        let eff_span = Span { link: eff_link, ..*sp };
+        let text = span_text(s, &eff_span, layout.bidi());
         if text.is_empty() {
             continue;
         }
@@ -2430,9 +2526,13 @@ fn measure_native_bounds(s: &CStr, sz: c_int, bold: c_int) -> ((f32, f32), bool)
                         continue;
                     }
                 }
-                let f = link_font(sp.link, sz, bold);
-                let f = if f.is_null() { font_at(sz, bold) } else { f };
-                let text = span_text(st, sp, l.bidi());
+                let (eff_link, f) =
+                    match resolve_run_face(sp.link, &st[sp.from..sp.to], link_covers, |l| link_font(l, sz, bold)) {
+                        Some((l, face)) => (l, face),
+                        None => (if sp.link.shaped() { sp.link } else { Link::Base }, base),
+                    };
+                let eff_span = Span { link: eff_link, ..*sp };
+                let text = span_text(st, &eff_span, l.bidi());
                 if text.is_empty() {
                     continue;
                 }
@@ -3464,6 +3564,161 @@ mod tests {
         );
         assert_eq!(bold.len(), src.len(), "the advance stays the width it was measured at");
         assert_eq!(fallback, regular, "the base face's real bold must not be emboldened again");
+    }
+
+    #[test]
+    fn link_font_negative_caches_failed_open() {
+        let _g = plx_base::testlock::serial();
+        if link_file(Link::Sys).exists() {
+            return;
+        }
+        unsafe {
+            assert!(ttf_init(), "SDL_ttf must initialize on host");
+            let sz = (FONT_SLOTS - 1) as c_int;
+            let prev = FONTS_SYS[sz as usize].swap(std::ptr::null_mut(), Ordering::Relaxed);
+            let f1 = link_font(Link::Sys, sz, 0);
+            let cached = FONTS_SYS[sz as usize].load(Ordering::Relaxed);
+            let f2 = link_font(Link::Sys, sz, 0);
+            FONTS_SYS[sz as usize].store(prev, Ordering::Relaxed);
+            assert!(f1.is_null(), "missing fallback face must return null");
+            assert!(f2.is_null(), "cached failure must still return null");
+            assert!(
+                !cached.is_null(),
+                "failed TTF_OpenFont must store a non-null negative-cache sentinel instead of leaving the slot null"
+            );
+        }
+    }
+
+    #[test]
+    fn open_cached_font_caches_both_success_and_failure_without_retrying() {
+        let failed_slot = AtomicPtr::<u8>::new(std::ptr::null_mut());
+        let mut failed_calls = 0usize;
+        for _ in 0..3 {
+            let p = open_cached_font(&failed_slot, || {
+                failed_calls += 1;
+                std::ptr::null_mut()
+            });
+            assert!(p.is_null());
+        }
+        assert_eq!(failed_calls, 1, "a failed open must be negative-cached and never retried");
+
+        let mut sentinel_val = 42u8;
+        let expected = &mut sentinel_val as *mut u8;
+        let ok_slot = AtomicPtr::<u8>::new(std::ptr::null_mut());
+        let mut ok_calls = 0usize;
+        for _ in 0..3 {
+            let p = open_cached_font(&ok_slot, || {
+                ok_calls += 1;
+                expected
+            });
+            assert_eq!(p, expected);
+        }
+        assert_eq!(ok_calls, 1, "a successful open must be cached and never retried");
+    }
+
+    #[test]
+    fn resolve_run_face_substitutes_later_covering_chain_link_when_primary_fails() {
+        let mut sys_val = 1u8;
+        let mut emoji_val = 2u8;
+        let sys_ptr = &mut sys_val as *mut u8;
+        let emoji_ptr = &mut emoji_val as *mut u8;
+
+        // CJK fails to open, Sys covers all codepoints of "기생충" and opens.
+        let mut opened = Vec::new();
+        let res = resolve_run_face(
+            Link::Cjk,
+            "기생충",
+            |link, cp| matches!(link, Link::Cjk | Link::Sys) && (0xAC00..=0xD7A3).contains(&cp),
+            |link| {
+                opened.push(link);
+                match link {
+                    Link::Cjk => std::ptr::null_mut(),
+                    Link::Sys => sys_ptr,
+                    Link::Emoji => emoji_ptr,
+                    _ => std::ptr::null_mut(),
+                }
+            },
+        );
+        assert_eq!(res, Some((Link::Sys, sys_ptr)));
+        assert_eq!(opened, vec![Link::Cjk, Link::Sys], "must not probe non-covering Emoji link");
+        let (eff_link, _) = res.unwrap();
+        assert_eq!(run_weight(eff_link, 1, true), 1, "substituted Sys link gets CJK bold weight");
+
+        // When Sys also fails to open, resolve_run_face returns None so caller falls back to Base
+        // with resolved=false (no synthetic double-emboldening).
+        let res_none = resolve_run_face::<u8>(
+            Link::Cjk,
+            "기생충",
+            |link, cp| matches!(link, Link::Cjk | Link::Sys) && (0xAC00..=0xD7A3).contains(&cp),
+            |_| std::ptr::null_mut(),
+        );
+        assert_eq!(res_none, None);
+        assert_eq!(run_weight(Link::Base, 1, false), 0);
+    }
+
+    #[test]
+    fn resolve_run_face_prefers_full_then_highest_partial_coverage_and_never_substitutes_shaped_links() {
+        let mut sys_val = 1u8;
+        let mut emoji_val = 2u8;
+        let mut arabic_val = 3u8;
+        let sys_ptr = &mut sys_val as *mut u8;
+        let emoji_ptr = &mut emoji_val as *mut u8;
+        let arabic_ptr = &mut arabic_val as *mut u8;
+
+        // Partial coverage: "기생충‼" — Emoji covers 1 char ('‼'), Sys covers 3 chars ("기생충").
+        // Neither covers all 4, so Sys (3 hits) must beat Emoji (1 hit).
+        let res = resolve_run_face(
+            Link::Cjk,
+            "기생충‼",
+            |link, cp| match link {
+                Link::Emoji => cp == '‼' as u32,
+                Link::Sys => (0xAC00..=0xD7A3).contains(&cp),
+                Link::Arabic => true, // even if a shaped link covers everything, it must be skipped
+                _ => false,
+            },
+            |link| match link {
+                Link::Cjk => std::ptr::null_mut(),
+                Link::Emoji => emoji_ptr,
+                Link::Sys => sys_ptr,
+                Link::Arabic => arabic_ptr,
+                _ => std::ptr::null_mut(),
+            },
+        );
+        assert_eq!(res, Some((Link::Sys, sys_ptr)));
+
+        // Emoji primary fails, Sys covers '★' -> substitutes Link::Sys so callers do not apply
+        // appfont-emoji.ttf's PUA rewrite.
+        let res_emoji = resolve_run_face(
+            Link::Emoji,
+            "★",
+            |link, cp| link == Link::Sys && cp == '★' as u32,
+            |link| match link {
+                Link::Emoji => std::ptr::null_mut(),
+                Link::Sys => sys_ptr,
+                _ => std::ptr::null_mut(),
+            },
+        );
+        assert_eq!(res_emoji, Some((Link::Sys, sys_ptr)));
+
+        // Shaped primary (Arabic/Hebrew) must never fall back to an unshaped SDL2_ttf face.
+        for shaped in [Link::Arabic, Link::Hebrew] {
+            let res_shaped = resolve_run_face(
+                shaped,
+                "مرحبا",
+                |link, _| link == Link::Sys,
+                |_| sys_ptr,
+            );
+            assert_eq!(res_shaped, None, "{shaped:?} must never fall back to unshaped Sys");
+        }
+
+        // Base failure does not walk fallback links.
+        let res_base = resolve_run_face(
+            Link::Base,
+            "abc",
+            |link, _| link == Link::Sys,
+            |link| if link == Link::Base { std::ptr::null_mut() } else { sys_ptr },
+        );
+        assert_eq!(res_base, None);
     }
 
     #[test]

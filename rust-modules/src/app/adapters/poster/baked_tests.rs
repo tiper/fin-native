@@ -333,7 +333,7 @@ fn a_refetched_source_is_written_back_only_when_it_decodes_and_the_bake_is_curre
     let good = || ArtFetch::Bytes(b"good".to_vec());
     assert_eq!(refetched(good(), || true, decode_ok), (Some(4), Some(b"good".to_vec())));
     assert_eq!(refetched(good(), || false, decode_ok), (Some(4), None), "used, not filed: no longer current");
-    for bad in [ArtFetch::Bytes(b"junk".to_vec()), ArtFetch::Bytes(Vec::new()), ArtFetch::Status(404), ArtFetch::NoResponse] {
+    for bad in [ArtFetch::Bytes(b"junk".to_vec()), ArtFetch::Bytes(Vec::new()), ArtFetch::Status(404), ArtFetch::TooLarge, ArtFetch::NoResponse] {
         let r = refetched(bad, || panic!("currency is asked only of bytes that decoded"), decode_ok);
         assert_eq!(r, (None, None));
     }

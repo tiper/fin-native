@@ -43,10 +43,12 @@
 //!    [`decode`] and [`encode_event`] are re-exported from it.
 //! 2. **`SDL_WINDOW_INPUT_FOCUS` is a precondition.** `SDL_StartTextInput` shows the panel only
 //!    `if (SDL_GetKeyboardFocus())` — the window carrying `0x200` — and our window is created
-//!    `OPENGL | FULLSCREEN` with neither `SHOWN` nor a focus flag. If it is clear, SDL still
-//!    enables text events and still returns void, so the panel simply never rises and nothing
-//!    reports anything. Hence [`bind`]: the flag is logged at boot AND again inside [`start`], the
-//!    moment it actually decides something.
+//!    `OPENGL | FULLSCREEN` with neither `SHOWN` nor a focus flag. On webOS TVs without a physical
+//!    keyboard attached, Wayland never sends `keyboard-enter`, leaving `focus=0`; SDL then enables
+//!    text events and silently skips raising the panel. Hence [`bind`]: the flag is logged at boot
+//!    AND checked inside [`start`], which requests focus via `SDL_SetWindowInputFocus` (resolved
+//!    dynamically because webOS < 4.4.2 does not export it) before calling `show_keyboard` whenever
+//!    `focus=0`.
 //! 3. **A wedge we inherit**: the panel cannot be reopened after dismissal (moonlight-tv#435,
 //!    reproduced on webOS 7.4). The community fix is in webosbrew's bundled SDL fork; we call the
 //!    TV's own, so we get the bug with no patch. `SDL_SetTextInputRect` is a no-op here too —
@@ -199,12 +201,33 @@ pub(crate) fn start(shell: &dyn Shell) {
         // television the same line means text events are OFF until this call, which is why
         // `SDL_IsTextInputActive` cannot stand in for `STARTED` above.
         PENDING.with(|pending| pending.borrow_mut().clear());
+        let mut focus = has_focus();
+        // Trap 2: on webOS TVs without a physical keyboard attached, Wayland never sends
+        // `keyboard-enter`, leaving `SDL_WINDOW_INPUT_FOCUS` clear (`focus=0`). `SDL_StartTextInput`
+        // then enables text events and silently skips raising the panel. Request input focus on the
+        // bound window first so SDL has a focused window when `show_keyboard` runs.
+        if focus == Some(false) {
+            let win = *addr_of!(WIN);
+            let rc = plx_shell_sdl::text::set_window_input_focus(win);
+            focus = has_focus();
+            log(&format!(
+                "keyboard: focus request rc={} focus={}",
+                match rc {
+                    Some(code) => code.to_string(),
+                    None => "missing".into(),
+                },
+                match focus {
+                    Some(f) => i32::from(f).to_string(),
+                    None => "?".into(),
+                }
+            ));
+        }
         // Trap 2, at the moment it matters. `support=0` means this firmware has no panel at all;
         // `focus=0` means SDL will enable text events and then silently skip the panel.
         log(&format!(
             "keyboard: start support={} focus={}",
             i32::from(available(shell)),
-            match has_focus() {
+            match focus {
                 Some(f) => i32::from(f).to_string(),
                 None => "?".into(), // bind() was never called — a boot-order bug, not a TV fact
             }
@@ -460,5 +483,205 @@ mod tests {
         assert_eq!(has_focus(), None);
         // SAFETY: as above.
         unsafe { *addr_of_mut!(WIN) = before };
+    }
+
+    /// Minimal `Shell` spy that captures the number of `set_window_input_focus` calls and
+    /// `has_focus()` at the exact moment `show_keyboard` runs, proving call order directly without
+    /// assuming that SDL synchronously sets `SDL_WINDOW_INPUT_FOCUS`.
+    struct FocusOrderShell {
+        inner: crate::app::platform::KeyboardShell,
+        shows: std::sync::atomic::AtomicUsize,
+        hides: std::sync::atomic::AtomicUsize,
+        focus_calls_at_show: std::sync::Mutex<Vec<usize>>,
+        focus_at_show: std::sync::Mutex<Vec<Option<bool>>>,
+    }
+
+    impl FocusOrderShell {
+        fn new() -> Self {
+            Self {
+                inner: crate::app::platform::KeyboardShell::default(),
+                shows: std::sync::atomic::AtomicUsize::new(0),
+                hides: std::sync::atomic::AtomicUsize::new(0),
+                focus_calls_at_show: std::sync::Mutex::new(Vec::new()),
+                focus_at_show: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl crate::app::platform::Shell for FocusOrderShell {
+        fn sdl(&self) -> plx_shell_sdl::InitHooks {
+            self.inner.sdl()
+        }
+        fn window(
+            &self,
+            stored: Option<(std::os::raw::c_int, std::os::raw::c_int)>,
+        ) -> crate::app::platform::WindowPlan {
+            self.inner.window(stored)
+        }
+        fn init(&self, mt: &plx_base::task::MainThread) -> Result<(), crate::app::Exit> {
+            self.inner.init(mt)
+        }
+        fn open(
+            &self,
+            mt: &plx_base::task::MainThread,
+            ask: &plx_shell_sdl::OpenAsk,
+        ) -> Result<Box<dyn crate::app::platform::Surface>, crate::app::Exit> {
+            self.inner.open(mt, ask)
+        }
+        fn bind_window(&self, _win: *mut c_void) {}
+        fn grab_surface(&self, _win: *mut c_void) {}
+        fn release_surface(&self) -> bool {
+            false
+        }
+        fn arm_opaque_region(&self) {}
+        fn opaque_route(&self, _player: bool) {}
+        fn clear_opaque_region(&self) {}
+        fn pump_bus(&self) {}
+        fn hide_pointer(&self) {}
+        fn show_pointer_after_motion(&self) {}
+        fn hide_is_cursor_swap(&self) -> bool {
+            false
+        }
+        fn frame(&self) -> &'static crate::app::platform::FrameSeam {
+            &crate::app::platform::FrameSeam::NONE
+        }
+        fn keyboard_available(&self) -> bool {
+            true
+        }
+        fn show_keyboard(&self) {
+            self.shows.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.focus_calls_at_show
+                .lock()
+                .unwrap()
+                .push(plx_shell_sdl::text::FocusStubGuard::current_focus_calls());
+            self.focus_at_show.lock().unwrap().push(has_focus());
+        }
+        fn hide_keyboard(&self) {
+            self.hides.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// **Trap 2 call-order regression:** when `SDL_WINDOW_INPUT_FOCUS` is clear (`focus=0`),
+    /// `start` must invoke `SDL_SetWindowInputFocus(win)` BEFORE `show_keyboard`, whether SDL
+    /// updates `SDL_WINDOW_INPUT_FOCUS` synchronously or leaves it clear (e.g. pending Wayland
+    /// dispatch inside `show_keyboard`).
+    ///
+    /// Scope: this host test uses `FocusStubGuard` and proves call order, window-handle forwarding,
+    /// and post-call flag re-reading. Whether LG's Wayland driver on a keyboardless TV actually
+    /// grants focus and raises the IME panel requires on-device verification.
+    #[test]
+    fn start_requests_window_input_focus_before_show_keyboard_when_focus_is_clear() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _g = BUF.lock().unwrap_or_else(|e| e.into_inner());
+        let before_win = unsafe { *addr_of!(WIN) };
+        let fake_win = 0x1234usize as *mut c_void;
+
+        // Exercise both cases: SDL returns 0 without synchronously setting the flag (no assumption
+        // that SDL grants focus immediately), and SDL returns 0 while setting SDL_WINDOW_INPUT_FOCUS.
+        for grant_synchronously in [false, true] {
+            let stub = plx_shell_sdl::text::FocusStubGuard::new(0, Some(0), grant_synchronously);
+            let shell = FocusOrderShell::new();
+
+            unsafe {
+                *addr_of_mut!(WIN) = fake_win;
+                *addr_of_mut!(STARTED) = false;
+            }
+            assert_eq!(has_focus(), Some(false));
+
+            start(&shell);
+
+            assert_eq!(stub.focus_calls(), 1, "must request input focus when focus=0");
+            assert_eq!(stub.last_focus_window(), fake_win);
+            assert_eq!(shell.shows.load(Relaxed), 1);
+            assert_eq!(
+                *shell.focus_calls_at_show.lock().unwrap(),
+                vec![1],
+                "SDL_SetWindowInputFocus must be invoked before show_keyboard"
+            );
+            assert_eq!(
+                *shell.focus_at_show.lock().unwrap(),
+                vec![Some(grant_synchronously)],
+                "has_focus() must reflect the post-request window flags"
+            );
+
+            stop(&shell);
+        }
+
+        unsafe { *addr_of_mut!(WIN) = before_win };
+    }
+
+    /// When the window already holds `SDL_WINDOW_INPUT_FOCUS`, `start` must not make a redundant
+    /// `SDL_SetWindowInputFocus` call.
+    #[test]
+    fn start_skips_focus_request_when_window_already_has_input_focus() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _g = BUF.lock().unwrap_or_else(|e| e.into_inner());
+        let before_win = unsafe { *addr_of!(WIN) };
+        let fake_win = 0x5678usize as *mut c_void;
+        let stub =
+            plx_shell_sdl::text::FocusStubGuard::new(SDL_WINDOW_INPUT_FOCUS, Some(0), true);
+        let shell = FocusOrderShell::new();
+
+        unsafe {
+            *addr_of_mut!(WIN) = fake_win;
+            *addr_of_mut!(STARTED) = false;
+        }
+        assert_eq!(has_focus(), Some(true));
+
+        start(&shell);
+
+        assert_eq!(stub.focus_calls(), 0, "already focused; no focus request needed");
+        assert_eq!(shell.shows.load(Relaxed), 1);
+        assert_eq!(*shell.focus_calls_at_show.lock().unwrap(), vec![0]);
+        assert_eq!(*shell.focus_at_show.lock().unwrap(), vec![Some(true)]);
+
+        stop(&shell);
+        unsafe { *addr_of_mut!(WIN) = before_win };
+    }
+
+    /// A null window (Tizen or unbound) must never call `SDL_SetWindowInputFocus`, and a missing
+    /// or failing `SDL_SetWindowInputFocus` (webOS < 4.4.2 or SDL error) must still proceed to
+    /// `show_keyboard` cleanly.
+    #[test]
+    fn start_handles_null_window_and_missing_or_failing_focus_symbol_cleanly() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let _g = BUF.lock().unwrap_or_else(|e| e.into_inner());
+        let before_win = unsafe { *addr_of!(WIN) };
+        let fake_win = 0x9abcusize as *mut c_void;
+
+        // Null window: never touches SDL focus.
+        {
+            let stub = plx_shell_sdl::text::FocusStubGuard::new(0, Some(0), true);
+            let shell = FocusOrderShell::new();
+            unsafe {
+                *addr_of_mut!(WIN) = std::ptr::null_mut();
+                *addr_of_mut!(STARTED) = false;
+            }
+            start(&shell);
+            assert_eq!(stub.focus_calls(), 0);
+            assert_eq!(shell.shows.load(Relaxed), 1);
+            assert_eq!(*shell.focus_calls_at_show.lock().unwrap(), vec![0]);
+            assert_eq!(*shell.focus_at_show.lock().unwrap(), vec![None]);
+            stop(&shell);
+        }
+
+        // Missing symbol (webOS < 4.4.2) and SDL error (-1): still invokes show_keyboard after the
+        // focus attempt.
+        for focus_result in [None, Some(-1)] {
+            let stub = plx_shell_sdl::text::FocusStubGuard::new(0, focus_result, false);
+            let shell = FocusOrderShell::new();
+            unsafe {
+                *addr_of_mut!(WIN) = fake_win;
+                *addr_of_mut!(STARTED) = false;
+            }
+            start(&shell);
+            assert_eq!(stub.focus_calls(), 1);
+            assert_eq!(shell.shows.load(Relaxed), 1);
+            assert_eq!(*shell.focus_calls_at_show.lock().unwrap(), vec![1]);
+            assert_eq!(*shell.focus_at_show.lock().unwrap(), vec![Some(false)]);
+            stop(&shell);
+        }
+
+        unsafe { *addr_of_mut!(WIN) = before_win };
     }
 }

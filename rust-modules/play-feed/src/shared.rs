@@ -493,6 +493,10 @@ pub struct Shared {
     /// Whether the active HLS segment declared an audio stream that this session feeds. The prime
     /// gate must not reinterpret a temporarily empty audio lane as a genuinely video-only file.
     pub hls_audio_expected: AtomicBool,
+    /// Whether the current Load declared no audio ES (`needAudio:false`, e.g. a video-only
+    /// broadcast or `/tmp/plxnative-noaudio`). When true, priming uses video's own `PRIME_NS`
+    /// instead of waiting for the 2.5 s audio-starvation escape (`PRIME_VIDEO_MAX_NS`).
+    pub load_no_audio: AtomicBool,
     /// Retrospective replay reserve used only at a fresh HLS Load/seek boundary. Viewer Resume
     /// requires the balanced decoder prime; automatic runtime rebuffer uses the pause-local
     /// `hls_recovery` certificate below; carrying this history into every controller-created hold
@@ -623,6 +627,13 @@ pub struct Shared {
     /// teardown cascade that follows it must not overwrite it. Read by the handled playback error
     /// as a class. Cleared per session beside the other `dg_*` latches.
     pub dg_demux_exit: AtomicU8,
+    /// Native epoch that requested an HBR eARC carrier (`0` = none). Set in `launch_native_open`
+    /// before spawning `load_th` so `native_load::run` arms `/dev/earc_route` and the KADP seam
+    /// prior to `StarfishMediaAPIs::Load`.
+    pub hbr_carrier_epoch: AtomicU32,
+    /// Telemetry latch codes supplied by `PrepareHooks` for Load-thread HBR arming refusals.
+    pub receiver_lease_refused_latch: AtomicU8,
+    pub receiver_seam_unavailable_latch: AtomicU8,
     /// SDL ticks when `loadCompleted` landed, and when `frames` last CHANGED. A photograph has no
     /// time axis: "Load completed, 0 frames" is innocent at 2 s and damning at 4 minutes, and the
     /// panel cannot tell the difference without these. Stamped in the pump, never in `app::diagnostics` —
@@ -767,6 +778,9 @@ impl Shared {
             dg_transport_age_ms: AtomicI64::new(-1),
             dg_transport_reopen_failed: AtomicBool::new(false),
             dg_demux_exit: AtomicU8::new(0),
+            hbr_carrier_epoch: AtomicU32::new(0),
+            receiver_lease_refused_latch: AtomicU8::new(0),
+            receiver_seam_unavailable_latch: AtomicU8::new(0),
             dg_net_rx: AtomicI64::new(0),
             side_anchor: Mutex::new(None),
             side_subs_owner: AtomicBool::new(false),
@@ -840,6 +854,7 @@ impl Shared {
             hls_video_tail_ns: AtomicI64::new(-1),
             hls_audio_tail_ns: AtomicI64::new(-1),
             hls_audio_expected: AtomicBool::new(false),
+            load_no_audio: AtomicBool::new(false),
             hls_prime_runway_ms: AtomicI64::new(0),
             hls_live_drawdown_us: AtomicU64::new(0),
             hls_rebuffer_requested: AtomicBool::new(false),
@@ -1148,6 +1163,8 @@ impl Shared {
         self.dg_transport_age_ms.store(-1, Ordering::Relaxed);
         self.dg_transport_reopen_failed.store(false, Ordering::Relaxed);
         self.dg_demux_exit.store(0, Ordering::Relaxed);
+        self.hbr_carrier_epoch.store(0, Ordering::Release);
+        crate::ff::receiver_carrier::active_carrier().disarm();
         self.dg_net_rx.store(0, Ordering::Relaxed);
         self.dg_load_at.store(0, Ordering::Relaxed);
         self.dg_frame_at.store(0, Ordering::Relaxed);
@@ -1229,6 +1246,7 @@ impl Shared {
         self.hls_video_tail_ns.store(-1, Ordering::Relaxed);
         self.hls_audio_tail_ns.store(-1, Ordering::Relaxed);
         self.hls_audio_expected.store(false, Ordering::Relaxed);
+        self.load_no_audio.store(false, Ordering::Relaxed);
         self.hls_prime_runway_ms.store(0, Ordering::Relaxed);
         self.hls_live_drawdown_us.store(0, Ordering::Relaxed);
         self.hls_rebuffer_requested.store(false, Ordering::Relaxed);

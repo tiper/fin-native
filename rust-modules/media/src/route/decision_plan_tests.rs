@@ -166,6 +166,7 @@ fn apply_plan_installs_contract_outcome_audio() {
         immersive: false,
         sample_rate: 0,
         bit_depth: 0,
+        dts_extension: false,
     };
     let audio = plx_plex::plex::AudioEnhancements { boost_dialog: true, normalize_loudness: false };
     apply_plan(

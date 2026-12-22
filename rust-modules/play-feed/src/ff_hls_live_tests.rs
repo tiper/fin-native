@@ -1116,3 +1116,136 @@ fn vod_stream_does_not_skip_bad_splice_cut() {
     assert_eq!(attempts, 1, "VOD must fail on the very first broken cut");
     crate::aq::aq_destroy(&mut *aq);
 }
+
+#[cfg(test)]
+mod hls_feed_segment_failure_tests {
+    use super::*;
+    use plx_playback_contract::demux::{DemuxAdaptive, DemuxClock, DemuxMedia, DemuxSession, DemuxSubtitle};
+    use plx_playback_contract::subtitle::{DecodeKind, Manifest, RawCue, TrackInfo};
+    use plx_playback_contract::tracks::TrackNames;
+
+    struct NoSubs;
+    impl DemuxSubtitle for NoSubs {
+        fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+        fn max_header_bytes(&self) -> usize { 0 }
+        fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
+        fn record_tracks(&self) {}
+        fn selected_track(&self) -> i32 { -1 }
+        fn bitmap_budget(&self) -> usize { 0 }
+        fn emit(&mut self, _: u64, _: RawCue) {}
+        fn seek(&mut self, _: u64) {}
+    }
+
+    struct RecordingMedia {
+        inner: Box<dyn DemuxSession>,
+        io_failed: bool,
+    }
+
+    impl DemuxMedia for RecordingMedia {
+        fn publish(&mut self, effect: DemuxEffect) {
+            if matches!(effect, DemuxEffect::IoFailed) {
+                self.io_failed = true;
+            }
+            self.inner.media().publish(effect);
+        }
+        fn record(&self, _line: &str) {}
+    }
+
+    struct RecordingSession {
+        media: RecordingMedia,
+    }
+
+    impl DemuxSession for RecordingSession {
+        fn observer(&self) -> Arc<dyn DemuxObserver> { self.media.inner.observer() }
+        fn clock(&self) -> &dyn DemuxClock { self.media.inner.clock() }
+        fn clock_mut(&mut self) -> &mut dyn DemuxClock { self.media.inner.clock_mut() }
+        fn adaptive_ref(&self) -> &dyn DemuxAdaptive { self.media.inner.adaptive_ref() }
+        fn adaptive(&mut self) -> &mut dyn DemuxAdaptive { self.media.inner.adaptive() }
+        fn media(&mut self) -> &mut dyn DemuxMedia { &mut self.media }
+        fn subtitle(&mut self) -> &mut dyn DemuxSubtitle { self.media.inner.subtitle() }
+    }
+
+    struct ResetSession;
+    impl Drop for ResetSession {
+        fn drop(&mut self) {
+            crate::shared::FEED_SHARED.reset_session();
+        }
+    }
+
+    fn test_session(attempt: u64) -> RecordingSession {
+        fn no_latch(_: DemuxFault) -> u8 { 0 }
+        fn keep_names(names: TrackNames) -> TrackNames { names }
+        crate::shared::FEED_SHARED.reset_session();
+        let epoch = crate::shared::FEED_SHARED.begin_native_session().expect("native epoch");
+        let inner = crate::demux_clock::FeedDemuxSession::capture(
+            plx_playback_contract::AttemptId::new(12, attempt),
+            epoch,
+            crate::demux_clock::DemuxMediaHooks {
+                exit_latch: no_latch,
+                replace_track_names: keep_names,
+            },
+            |_| NoSubs,
+        );
+        RecordingSession {
+            media: RecordingMedia { inner, io_failed: false },
+        }
+    }
+
+    #[test]
+    fn hls_feed_segment_non_abort_push_failure_publishes_io_failed_and_fails() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        let mut session = test_session(1);
+        let mut aqa = crate::aq::aq_new(1024);
+        let mut first_audio_published = false;
+        let mut seg = decoded_segment();
+        seg.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 0, key: 1, es: 1 }];
+
+        // A null queue causes `aq_push` to return -1 while `aq_is_aborted` is false,
+        // modeling an allocation/non-abort failure deterministically.
+        let err = hls_feed_segment(
+            &seg,
+            std::ptr::null_mut(),
+            &mut *aqa,
+            &mut session,
+            &mut first_audio_published,
+        )
+        .expect_err("non-abort aq_push failure must return Err");
+        assert!(
+            matches!(err, HlsExit::Failed(_)),
+            "non-abort aq_push failure must return HlsExit::Failed, got {err:?}"
+        );
+        assert!(session.media.io_failed, "non-abort aq_push failure must publish IoFailed");
+        assert!(crate::shared::FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+
+        crate::aq::aq_destroy(&mut *aqa);
+    }
+
+    #[test]
+    fn hls_feed_segment_aborted_queue_returns_aborted_without_io_failed() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        let mut session = test_session(2);
+        let mut aq = crate::aq::aq_new(1024);
+        let mut aqa = crate::aq::aq_new(1024);
+        crate::aq::aq_abort(&mut *aq);
+        let mut first_audio_published = false;
+        let mut seg = decoded_segment();
+        seg.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 0, key: 1, es: 1 }];
+
+        let err = hls_feed_segment(
+            &seg,
+            &mut *aq,
+            &mut *aqa,
+            &mut session,
+            &mut first_audio_published,
+        )
+        .expect_err("aborted queue must return Err");
+        assert!(matches!(err, HlsExit::Aborted), "aborted queue must return HlsExit::Aborted, got {err:?}");
+        assert!(!session.media.io_failed, "intentional abort must not publish IoFailed");
+        assert!(!crate::shared::FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+
+        crate::aq::aq_destroy(&mut *aq);
+        crate::aq::aq_destroy(&mut *aqa);
+    }
+}

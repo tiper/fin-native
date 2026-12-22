@@ -24,10 +24,16 @@ pub use audio::{publish_audio_converter, set_convert_audio};
 
 #[path = "receiver.rs"]
 pub(crate) mod receiver;
+#[path = "receiver_carrier.rs"]
+pub(crate) mod receiver_carrier;
 
-fn audio_declaration_mismatch(declared: u8, actual: u8) -> bool {
-    // PCM describes decoded output; the container still carries the compressed input.
+fn audio_declaration_mismatch(declared: u8, actual: u8, hbr_carrier: bool) -> bool {
+    // HBR receiver passthrough intentionally declares `"AC3 PLUS"` (code 2) as the timing carrier
+    // for DTS-HD / TrueHD; PCM (code 5) describes decoded output for a compressed input.
     if let Some(mismatch) = audio::converted_declaration_mismatch(declared, actual) { return mismatch; }
+    if hbr_carrier {
+        return false;
+    }
     declared != 0 && declared != 5 && actual != 0 && declared != actual
 }
 
@@ -35,11 +41,14 @@ fn audio_declaration_mismatch(declared: u8, actual: u8) -> bool {
 fn pcm_output_does_not_mismatch_the_compressed_source() {
     for codec in ["ac3", "eac3", "aac", "dts"] {
         let actual = crate::audio_payload_codec(codec).unwrap().1;
-        assert!(!audio_declaration_mismatch(5, actual), "{codec} is decoded before PCM is fed");
-        assert!(!audio_declaration_mismatch(actual, actual));
+        assert!(!audio_declaration_mismatch(5, actual, false), "{codec} is decoded before PCM is fed");
+        assert!(!audio_declaration_mismatch(actual, actual, false));
     }
-    assert!(audio_declaration_mismatch(2, 3));
-    assert!(!audio_declaration_mismatch(0, 3));
+    assert!(audio_declaration_mismatch(2, 3, false));
+    assert!(audio_declaration_mismatch(2, 4, false));
+    assert!(!audio_declaration_mismatch(2, 4, true), "HBR AC3 PLUS carrier matches DTS-HD");
+    assert!(!audio_declaration_mismatch(2, 0, true), "HBR AC3 PLUS carrier matches TrueHD");
+    assert!(!audio_declaration_mismatch(0, 3, false));
 }
 
 /// Captured by the media composition and moved into one demux worker. Authorization is checked
@@ -103,22 +112,57 @@ pub(crate) fn pcm_out() -> Option<crate::ff_pcm::PcmOut> {
     })
 }
 
-/// Receiver passthrough lane for the current Load: 0 = Standard, 1 = DtsCore.
+/// Receiver passthrough lane for the current Load.
 static RECEIVER_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 const RECEIVER_STANDARD: u8 = 0;
 const RECEIVER_DTS_CORE: u8 = 1;
+const RECEIVER_HBR_DTS: u8 = 2;
+const RECEIVER_HBR_TRUEHD: u8 = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReceiverMode {
+    Standard,
+    DtsCore,
+    HbrDts,
+    HbrTrueHd,
+}
+
+impl ReceiverMode {
+    pub(crate) const fn is_passthrough(self) -> bool {
+        !matches!(self, Self::Standard)
+    }
+
+    pub(crate) const fn is_dts_core(self) -> bool {
+        matches!(self, Self::DtsCore)
+    }
+
+    pub(crate) const fn is_hbr(self) -> bool {
+        matches!(self, Self::HbrDts | Self::HbrTrueHd)
+    }
+}
 
 /// Set by `start_bufferfeed` beside the Load, before the demuxer is spawned.
 pub fn set_receiver_plan(plan: &plx_playback_contract::feed::ReceiverAudioPlan) {
     let v = match plan {
         plx_playback_contract::feed::ReceiverAudioPlan::Standard => RECEIVER_STANDARD,
         plx_playback_contract::feed::ReceiverAudioPlan::DtsCore { .. } => RECEIVER_DTS_CORE,
+        plx_playback_contract::feed::ReceiverAudioPlan::HbrDts { .. } => RECEIVER_HBR_DTS,
+        plx_playback_contract::feed::ReceiverAudioPlan::HbrTrueHd { .. } => RECEIVER_HBR_TRUEHD,
     };
     RECEIVER_MODE.store(v, Ordering::Relaxed);
 }
 
+pub(crate) fn receiver_mode() -> ReceiverMode {
+    match RECEIVER_MODE.load(Ordering::Relaxed) {
+        RECEIVER_DTS_CORE => ReceiverMode::DtsCore,
+        RECEIVER_HBR_DTS => ReceiverMode::HbrDts,
+        RECEIVER_HBR_TRUEHD => ReceiverMode::HbrTrueHd,
+        _ => ReceiverMode::Standard,
+    }
+}
+
 pub(crate) fn receiver_is_dts_core() -> bool {
-    RECEIVER_MODE.load(Ordering::Relaxed) == RECEIVER_DTS_CORE
+    receiver_mode().is_dts_core()
 }
 
 /// PURE: read an [`AVDOVIDecoderConfigurationRecord`] out of the raw side-data bytes.
@@ -1350,16 +1394,14 @@ impl AvioState {
     }
 
     /// Whether a cut at the byte reached may be healed by reopening there: a direct-play
-    /// (no acquisition, so not an HLS segment) plaintext socket with a known length and `off`
-    /// still inside it. Unsized transcodes cannot be reopened at a byte, curl heals on its own
-    /// terms, and a position at or past the end is a position, not a cut. One predicate for every
-    /// heal site, so the drain path cannot drift from the read path.
+    /// (no acquisition, so not an HLS segment) HTTP socket or HTTPS curl source with a known
+    /// length and `off` still inside it. Unsized transcodes cannot be reopened at a byte, and a
+    /// position at or past the end is a position, not a cut. One predicate for every heal site, so
+    /// the drain path cannot drift from the read path.
     fn may_heal_at_offset(&self) -> bool {
         self.acquisition.is_none()
-            && self.size > 0
-            && self.off >= 0
-            && self.off < self.size
-            && matches!(self.src, Src::Socket { .. })
+            && curl_cut_may_reopen(self.size, self.off)
+            && matches!(self.src, Src::Socket { .. } | Src::Curl(_))
     }
 
     /// Drain the live media socket into [`Self::bounce`] without blocking. Called from
@@ -1556,6 +1598,230 @@ mod curl_cut_reopen_tests {
         assert!(!unsized_reopen_refused(8, true), "a known length is healed on its own terms");
         assert!(!unsized_reopen_refused(8, false));
     }
+
+    struct TestObserver;
+    impl super::DemuxObserver for TestObserver {
+        fn attempt(&self) -> plx_playback_contract::AttemptId {
+            plx_playback_contract::AttemptId::new(0, 0)
+        }
+        fn playpos_ns(&self) -> Option<i64> { Some(0) }
+        fn caption_retention(&self) -> Option<plx_playback_contract::subtitle::CaptionRetention> { None }
+        fn hold_epoch(&self) -> Option<u64> { Some(0) }
+        fn rebuffering(&self) -> Option<bool> { Some(false) }
+        fn audio_expected(&self) -> Option<bool> { Some(true) }
+        fn duration_ns(&self) -> Option<i64> { Some(0) }
+        fn declared_video_code(&self) -> Option<u8> { Some(0) }
+        fn declared_audio_code(&self) -> Option<u8> { Some(0) }
+        fn paused(&self) -> Option<bool> { Some(false) }
+        fn pause_clock(&self) -> Option<plx_playback_contract::demux::PauseClock> { None }
+        fn hls_buffer_ms(&self) -> Option<Option<i64>> { Some(None) }
+        fn hls_buffer_clocks(&self) -> Option<super::HlsBufferClocks> { None }
+        fn remaining_playback_ms(&self) -> Option<i64> { Some(0) }
+        fn user_sequence(&self) -> Option<u64> { Some(0) }
+        fn with_active(&self, f: &mut dyn FnMut()) -> bool { f(); true }
+        fn publish(&self, _: super::DemuxCallbackEffect) -> bool { true }
+    }
+
+    struct NoDial;
+    impl super::RangeFactory for NoDial {
+        fn reserve_open(&self) -> Result<super::range_io::OpenReservation, super::range_io::OpenErr> {
+            unreachable!()
+        }
+        fn open_reserved(
+            &self,
+            _: &str,
+            _: i64,
+            _: super::range_io::OpenReservation,
+        ) -> Result<Box<dyn super::RangeReader>, super::range_io::OpenErr> {
+            unreachable!()
+        }
+        fn open_reserved_on_origin(
+            &self,
+            _: &str,
+            _: &super::Origin,
+            _: super::range_io::OpenReservation,
+            _: Option<std::time::Instant>,
+            _: &mut dyn plx_base::checkpoint::Checkpoint,
+        ) -> Result<Box<dyn super::RangeReader>, super::range_io::OpenErr> {
+            unreachable!()
+        }
+    }
+
+    struct CuttingCurl {
+        body: Vec<u8>,
+        pos: usize,
+        cut_at: Option<usize>,
+        seeks: std::sync::Arc<std::sync::Mutex<Vec<i64>>>,
+    }
+
+    impl CuttingCurl {
+        fn new(body: &[u8], cut_at: usize) -> (Self, std::sync::Arc<std::sync::Mutex<Vec<i64>>>) {
+            let seeks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            (
+                Self {
+                    body: body.to_vec(),
+                    pos: 0,
+                    cut_at: Some(cut_at),
+                    seeks: seeks.clone(),
+                },
+                seeks,
+            )
+        }
+
+        fn copy_next(&mut self, dst: &mut [u8]) -> std::os::raw::c_int {
+            if let Some(cut) = self.cut_at {
+                if self.pos >= cut {
+                    return -1;
+                }
+                let n = dst.len().min(cut - self.pos);
+                dst[..n].copy_from_slice(&self.body[self.pos..self.pos + n]);
+                self.pos += n;
+                return n as std::os::raw::c_int;
+            }
+            if self.pos >= self.body.len() {
+                return 0;
+            }
+            let n = dst.len().min(self.body.len() - self.pos);
+            dst[..n].copy_from_slice(&self.body[self.pos..self.pos + n]);
+            self.pos += n;
+            n as std::os::raw::c_int
+        }
+    }
+
+    impl super::RangeReader for CuttingCurl {
+        fn body_receipt(&mut self) -> plx_net::stream::BodyReceipt {
+            plx_net::stream::BodyReceipt {
+                ahead: 0,
+                finished: self.cut_at.is_none() && self.pos >= self.body.len(),
+                stepped: false,
+            }
+        }
+        fn body_complete(&self) -> bool {
+            self.cut_at.is_none() && self.pos >= self.body.len()
+        }
+        fn drain_available(&mut self, dst: &mut [u8]) -> std::os::raw::c_int {
+            self.copy_next(dst)
+        }
+        fn read_until(
+            &mut self,
+            dst: &mut [u8],
+            _: Option<std::time::Instant>,
+            _: &mut dyn plx_base::checkpoint::Checkpoint,
+        ) -> std::os::raw::c_int {
+            self.copy_next(dst)
+        }
+        fn seek(&mut self, to: i64) -> bool {
+            self.seeks.lock().unwrap().push(to);
+            if to < 0 || to as usize > self.body.len() {
+                return false;
+            }
+            self.pos = to as usize;
+            self.cut_at = None;
+            true
+        }
+        fn reopen_until(
+            &mut self,
+            _: &str,
+            _: Option<std::time::Instant>,
+            _: &mut dyn plx_base::checkpoint::Checkpoint,
+        ) -> Result<(), super::range_io::OpenErr> {
+            unreachable!()
+        }
+        fn size(&self) -> i64 { self.body.len() as i64 }
+        fn status(&self) -> std::os::raw::c_int { 200 }
+        fn body_failure(&self) -> Option<super::range_io::BodyFailure> { None }
+        fn note_reopen_unsent(&mut self, _: i64) {}
+        fn abort(&self) {}
+    }
+
+    fn make_avio(src: super::Src, size: i64, off: i64, aq: *mut crate::aq::AuQueue) -> super::AvioState {
+        let observer: std::sync::Arc<dyn super::DemuxObserver> = std::sync::Arc::new(TestObserver);
+        super::AvioState {
+            observer: observer.clone(),
+            src,
+            range: std::sync::Arc::new(NoDial),
+            credential_gate: |_, _, _| true,
+            aq,
+            off,
+            size,
+            io_failed: false,
+            body_active_us: 0,
+            body_bytes: 0,
+            first_byte_at: None,
+            reserve_deadline: super::ReserveDeadlineState::new(None, false, observer),
+            transport_watchdog: None,
+            acquisition: None,
+            bounce: Vec::new(),
+            bounce_pos: 0,
+            parked_at_end: false,
+            body_silence: super::BODY_SILENCE,
+            heal: super::HealBudget::default(),
+        }
+    }
+
+    #[test]
+    fn may_heal_at_offset_allows_sized_direct_play_curl_sources() {
+        let mut aq = crate::aq::aq_new(1 << 16);
+        let (curl, _) = CuttingCurl::new(b"ABCDEFGH", 4);
+        let mut state = make_avio(super::Src::Curl(Box::new(curl)), 8, 4, &mut *aq);
+        assert!(state.may_heal_at_offset(), "sized direct-play Src::Curl must heal at offset");
+        state.off = 8;
+        assert!(!state.may_heal_at_offset(), "at EOF is not a cut");
+        state.off = 4;
+        state.size = -1;
+        assert!(!state.may_heal_at_offset(), "unsized Src::Curl must not heal at offset");
+        state.size = 8;
+        state.src = super::Src::Idle;
+        assert!(!state.may_heal_at_offset(), "Src::Idle must not heal");
+        crate::aq::aq_destroy(&mut *aq);
+    }
+
+    #[test]
+    fn curl_cut_seen_by_drain_wire_heals_via_ranged_reopen() {
+        let mut aq = crate::aq::aq_new(1 << 16);
+        let (curl, seeks) = CuttingCurl::new(b"ABCDEFGH", 4);
+        let mut state = make_avio(super::Src::Curl(Box::new(curl)), 8, 0, &mut *aq);
+        assert!(!state.drain_wire());
+        assert!(state.io_failed, "drain_wire must park the curl failure");
+        assert!(state.bounce_remaining(), "bytes before the cut stay in bounce");
+        let op = &mut state as *mut super::AvioState as *mut std::os::raw::c_void;
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4];
+        let terminal = loop {
+            let r = super::read_cb(op, buf.as_mut_ptr(), buf.len() as std::os::raw::c_int);
+            if r <= 0 {
+                break r;
+            }
+            got.extend_from_slice(&buf[..r as usize]);
+        };
+        assert_eq!(got, b"ABCDEFGH");
+        assert_eq!(terminal, super::AVERROR_EOF);
+        assert!(!state.io_failed);
+        assert_eq!(*seeks.lock().unwrap(), vec![4]);
+        crate::aq::aq_destroy(&mut *aq);
+    }
+
+    #[test]
+    fn curl_short_read_without_curl_rc_heals_via_ranged_reopen() {
+        let mut aq = crate::aq::aq_new(1 << 16);
+        let (curl, seeks) = CuttingCurl::new(b"ABCDEFGH", 4);
+        let mut state = make_avio(super::Src::Curl(Box::new(curl)), 8, 0, &mut *aq);
+        let op = &mut state as *mut super::AvioState as *mut std::os::raw::c_void;
+        let mut got = Vec::new();
+        let mut buf = [0u8; 4];
+        let terminal = loop {
+            let r = super::read_cb(op, buf.as_mut_ptr(), buf.len() as std::os::raw::c_int);
+            if r <= 0 {
+                break r;
+            }
+            got.extend_from_slice(&buf[..r as usize]);
+        };
+        assert_eq!(got, b"ABCDEFGH");
+        assert_eq!(terminal, super::AVERROR_EOF);
+        assert!(!state.io_failed);
+        assert_eq!(*seeks.lock().unwrap(), vec![4]);
+        crate::aq::aq_destroy(&mut *aq);
+    }
 }
 
 /// How long a direct-play socket read waits for a byte before the transfer counts as cut.
@@ -1624,11 +1890,12 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                         owner: BlockingDeadlineOwner::Reserve,
                     })
                 });
-            // A direct-play socket read has no other clock, so a server that stops sending without
-            // closing would block it forever. Silence this long is answered like a cut: a reopen.
-            // Sized bodies only: a progressive transcode (`start.mkv`) has no length, may be
-            // silent that long while the PMS catches up, and cannot be reopened at a byte (its
-            // restart would answer 200 from the head). It keeps the pre-heal behaviour.
+            // A direct-play read (HTTP socket or HTTPS curl) has no acquisition clock, so a server
+            // that stops sending without closing would stall until teardown or libcurl's low-speed
+            // timeout. Silence this long is answered like a cut: a reopen. Sized bodies only: a
+            // progressive transcode (`start.mkv`) has no length, may be silent that long while PMS
+            // catches up, and cannot be reopened at a byte (its restart would answer 200 from the
+            // head). It keeps the pre-heal behaviour.
             let direct_play = s.acquisition.is_none();
             let silence_deadline = (s.may_heal_at_offset() && blocking_deadline.is_none()).then(|| std::time::Instant::now() + s.body_silence);
             let live_deadline = blocking_deadline.map(|deadline| deadline.at).or(silence_deadline);
@@ -1720,33 +1987,32 @@ pub extern "C" fn read_cb(op: *mut c_void, dst: *mut u8, n: c_int) -> c_int {
                 continue;
             }
             if r < 0 {
-                // A server that drops the connection mid-body (a PMS that reaps the socket while
-                // the viewer is paused, a reset from the LAN) is answered by reopening at the byte
-                // we stopped at. libavformat only heals through `seek_cb` when the demuxer itself
-                // seeks; a plain read failure reaches `av_read_frame` as EIO and ends the session,
-                // which is how pausing for the subtitle menu stopped playback on a webOS 3.4 set.
-                // Stall timeouts (rc=28) stay with the stall guard; only cut transfers heal here.
-                // Direct play only: an HLS segment read carries an acquisition runtime whose
-                // checkpoint and deadlines bound the transfer, but `cs.seek` reopens through
-                // `start()` with neither, and a failed segment is the HLS retry policy's to answer.
-                // The plaintext socket heals sized bodies only (see the silence deadline above).
-                if s.may_heal_at_offset() && s.heal.take(s.off) && heal_at_offset(s) {
-                    continue;
-                }
-                if let Src::Curl(cs) = &mut s.src {
+                // A server that drops or stalls the connection mid-body (a PMS that reaps the
+                // socket while the viewer is paused, a reset from the LAN, or a silence/low-speed
+                // timeout) is answered by reopening at the byte we stopped at. libavformat only
+                // heals through `seek_cb` when the demuxer itself seeks; a plain read failure
+                // reaches `av_read_frame` as EIO and ends the session, which is how pausing for
+                // the subtitle menu stopped playback on a webOS 3.4 set.
+                //
+                // Sized direct-play streams only (`may_heal_at_offset`, covering both `Src::Socket`
+                // and `Src::Curl`, including curl timeout `rc=28` within `BODY_HEAL_ATTEMPTS`):
+                // an HLS segment read carries an acquisition runtime (`acquisition.is_some()`), so
+                // `may_heal_at_offset` excludes it and its stalls/timeouts stay with the HLS stall
+                // guard and retry policy rather than reopening through `seek_cb`. Unsized
+                // progressive transcodes (`size <= 0`) are excluded as well.
+                if s.may_heal_at_offset() {
+                    if s.heal.take(s.off) && heal_at_offset(s) {
+                        continue;
+                    }
+                } else if let Src::Curl(cs) = &mut s.src {
                     let cut = cs
                         .body_failure()
                         .is_some_and(|f| matches!(f.rc, 18 | 55 | 56 | 92));
-                    // A known length, still inside it. An unsized body is a progressive transcode
-                    // (`start.mkv`): PMS answers a Range with 200 and starts another transcoder on
-                    // the same session (#1329). The socket arm already refuses that cut
-                    // (`may_heal_at_offset`). Mark the heal failed without sending the GET; the
-                    // player stops the session the reopen would have restarted.
-                    if direct_play && cut && curl_cut_may_reopen(s.size, s.off) && s.heal.take(s.off) {
-                        if cs.seek(s.off) {
-                            continue;
-                        }
-                    } else if direct_play && unsized_reopen_refused(s.size, cut) {
+                    // An unsized body is a progressive transcode (`start.mkv`): PMS answers a
+                    // Range with 200 and starts another transcoder on the same session (#1329).
+                    // Mark the heal failed without sending the GET; the player stops the session
+                    // the reopen would have restarted.
+                    if direct_play && unsized_reopen_refused(s.size, cut) {
                         cs.note_reopen_unsent(s.off);
                     }
                 }
@@ -3239,10 +3505,56 @@ pub unsafe fn packet_to_annexb(
 
 static DIAG_FIRST: AtomicBool = AtomicBool::new(true);
 
+/// Open-time gate for receiver passthrough: verifies the demuxed audio codec, playback rate,
+/// and (when known, `>= 0`) FFmpeg `AV_PROFILE_DTS_HD_*` profile.
+fn receiver_open_ok(
+    mode: ReceiverMode,
+    codec_name: &str,
+    codec_profile: c_int,
+    speed_permille: i32,
+) -> Result<(), &'static str> {
+    if !mode.is_passthrough() {
+        return Ok(());
+    }
+    if speed_permille != crate::shared::RATE_NORMAL {
+        return Err("receiver passthrough requires 1x playback rate");
+    }
+    match mode {
+        ReceiverMode::Standard => Ok(()),
+        ReceiverMode::DtsCore => {
+            if codec_name == "dts" {
+                Ok(())
+            } else {
+                Err("receiver DTS core requires a DTS audio stream")
+            }
+        }
+        ReceiverMode::HbrDts => {
+            if codec_name != "dts" {
+                return Err("receiver HBR DTS requires a DTS audio stream");
+            }
+            // Bundled FFmpeg has no dca parser so codecpar.profile is often AV_PROFILE_UNKNOWN
+            // (-99); consult it only when >= 0 (FFmpeg 9.1 AV_PROFILE_DTS_HD_HRA=50, MA=60,
+            // MA_X=61, MA_X_IMAX=62). Packet bytes still verify the EXSS syncword.
+            if codec_profile >= 0 && !matches!(codec_profile, 50 | 60 | 61 | 62) {
+                return Err("DTS track profile is core-only, not DTS-HD");
+            }
+            Ok(())
+        }
+        ReceiverMode::HbrTrueHd => {
+            if codec_name == "truehd" {
+                Ok(())
+            } else {
+                Err("receiver HBR TrueHD requires a TrueHD audio stream")
+            }
+        }
+    }
+}
+
 /// Open-time gate for receiver DTS 5.1 core passthrough: requires an actual DTS audio track
 /// running at 1x speed; any other codec or playback speed fails with `ReceiverPackRefused`.
+#[cfg(test)]
 fn receiver_dts_core_open_ok(codec_name: &str, speed_permille: i32) -> bool {
-    codec_name == "dts" && speed_permille == crate::shared::RATE_NORMAL
+    receiver_open_ok(ReceiverMode::DtsCore, codec_name, -99, speed_permille).is_ok()
 }
 
 /// Pack a single demuxed DTS audio access unit into an IEC 61937 Type-11 burst for receiver
@@ -3258,6 +3570,44 @@ pub(crate) fn pack_receiver_dts_core_packet(
         .as_deref()
         .and_then(receiver::dts_iec61937)
         .ok_or("ff: receiver DTS core packing refused — missing or unsupported 48 kHz core")
+}
+
+/// Pack one demuxed DTS-HD packet into HBR carrier chunks, verifying the EXSS substream syncword
+/// (`0x64 0x58 0x20 0x25`) on the first packet so a core-only track mislabelled by PMS fails with
+/// `ReceiverPackRefused` and withdraws HBR to the regular audio path (#1784).
+pub(crate) fn pack_receiver_hbr_dts_packet(
+    packer: &mut receiver::DtsHd,
+    exss_verified: &mut bool,
+    raw: &[u8],
+    pts: i64,
+    forced_refusal: bool,
+) -> Result<Vec<(i64, Vec<u8>)>, &'static str> {
+    if forced_refusal {
+        return Err("ff: receiver HBR DTS packing refused (devtrigger)");
+    }
+    let core = dts_core_packet(raw)
+        .ok_or("ff: receiver HBR DTS refused — missing or unsupported DTS core")?;
+    if !*exss_verified {
+        if !receiver::dts_has_exss(raw, core.len()) {
+            return Err("ff: receiver HBR DTS refused — no DTS-HD EXSS substream after core");
+        }
+        *exss_verified = true;
+    }
+    packer.push(raw, &core, pts)
+}
+
+/// Pack one demuxed TrueHD access unit into HBR MAT carrier chunks; any error returns a typed
+/// `ReceiverPackRefused` message (never `DtsCoreMissing`).
+pub(crate) fn pack_receiver_hbr_truehd_packet(
+    packer: &mut receiver::Mat,
+    raw: &[u8],
+    pts: i64,
+    forced_refusal: bool,
+) -> Result<Vec<(i64, Vec<u8>)>, &'static str> {
+    if forced_refusal {
+        return Err("ff: receiver HBR TrueHD MAT packing refused (devtrigger)");
+    }
+    packer.au(raw, pts)
 }
 
 /// Extract one DTS core access unit, dropping the DTS-HD extension substream. Matroska and
@@ -5041,7 +5391,11 @@ fn hls_feed_segment(
             au.es,
         ) != 0
         {
-            return Err(HlsExit::Aborted);
+            if unsafe { crate::aq::aq_is_aborted(queue) } {
+                return Err(HlsExit::Aborted);
+            }
+            session.media().publish(DemuxEffect::IoFailed);
+            return Err(HlsExit::Failed("access-unit queue allocation failed"));
         }
         if au.es == 1 {
             if !raster_published {
@@ -7295,15 +7649,12 @@ pub fn demux(
 
     // PANIC BARRIER around the whole producer body. Not about the unwind itself — this thread is
     // started by `task::spawn`, so std already catches a panic at the thread boundary and turns it
-    // into the `Err` that `task::join` logs. The problem is what the unwind SKIPS: the two
-    // `aq_set_eof` calls in the tail below. The consumer is a one-way FIFO with no other liveness
-    // signal — `aq_pop` reports EOF only from the `eof` flag the producer sets — so a producer that
-    // dies without setting it leaves `pump` feeding a queue that will never fill and never end:
-    // no EOS is ever pushed (`engine.rs`'s EOS is keyed on the video lane's true EOF), no error is
-    // ever surfaced, and the app sits on a frozen picture until BACK. That is strictly worse than
-    // the crash it came from — a rare panic became a common-looking hang with no log line pointing
-    // at it. So: catch it, name it in the event log, and then run the SAME teardown the normal exit
-    // runs, so the pump terminates the way it does at end-of-stream.
+    // into the `Err` that `task::join` logs. The problem is what the unwind SKIPS: the failure
+    // publication and queue-stop calls in `finish_progressive_demux`. Without them the consumer
+    // would sit on a queue that will never fill and never report a producer fault, hanging until
+    // BACK. Catch it, name it in the event log, publish the demux failure (including `IoFailed`
+    // once any AU has been pushed so `pump` does not gate it on `frames == 0`), and mark both
+    // queues stopped (not clean EOF) so the pump surfaces a playback failure rather than EOS.
     //
     // `AssertUnwindSafe` is honest here rather than a rubber stamp: the state the closure mutates
     // across the boundary is the two AU queues (their own pthread mutexes, and this is their only
@@ -7566,14 +7917,15 @@ pub fn demux(
                 // stretched and fed as PCM. A stream with no bundled decoder cannot honour it — the
                 // engine refused the speed at Load (`player::session_rate`), so this is a guard.
                 let speed_permille = session.clock().applied_rate_permille();
-                let receiver_dts_core = receiver_is_dts_core();
-                if receiver_dts_core && ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) {
-                    let name = std::ffi::CStr::from_ptr(avcodec_get_name(
-                        (*stream_codecpar(*streams.add(ai as usize))).codec_id
-                    )).to_string_lossy();
-                    if !receiver_dts_core_open_ok(name.as_ref(), speed_permille) {
+                let receiver_mode = receiver_mode();
+                if receiver_mode.is_passthrough() && ai >= 0 && FEED_AUDIO.load(Ordering::Relaxed) {
+                    let acp = stream_codecpar(*streams.add(ai as usize));
+                    let name = std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id))
+                        .to_string_lossy();
+                    if let Err(why) = receiver_open_ok(receiver_mode, name.as_ref(), (*acp).profile, speed_permille) {
                         session.media().record(&format!(
-                            "ff: receiver DTS core refused — stream codec is {name} at rate {speed_permille}"
+                            "ff: receiver passthrough ({receiver_mode:?}) refused — {why} (codec={name} profile={} rate={speed_permille})",
+                            (*acp).profile
                         ));
                         session.media().publish(DemuxEffect::FailFault(DemuxFault::ReceiverPackRefused));
                         session.media().publish(DemuxEffect::IoFailed);
@@ -7581,12 +7933,26 @@ pub fn demux(
                         free_avio(avio);
                         break;
                     }
-                    session.media().record("ff: receiver DTS core IEC 61937 packing on (DTS-HD extensions discarded)");
+                    match receiver_mode {
+                        ReceiverMode::DtsCore => {
+                            session.media().record("ff: receiver DTS core IEC 61937 packing on (DTS-HD extensions discarded)");
+                        }
+                        ReceiverMode::HbrDts => {
+                            session.media().record("ff: receiver HBR DTS-HD IEC 61937 packing on");
+                        }
+                        ReceiverMode::HbrTrueHd => {
+                            session.media().record("ff: receiver HBR TrueHD MAT IEC 61937 packing on");
+                        }
+                        ReceiverMode::Standard => {}
+                    }
                 }
+                let mut hbr_dts_packer = (receiver_mode == ReceiverMode::HbrDts).then(receiver::DtsHd::default);
+                let mut hbr_dts_exss_verified = false;
+                let mut hbr_truehd_packer = (receiver_mode == ReceiverMode::HbrTrueHd).then(receiver::Mat::default);
                 // Native DTS: the set's own decoder takes the core. Not when the Load declared the lossy PCM,
                 // which is the app decoding DTS itself (`pcm_dec` below, `Caps::app_decodes_lossy_track`),
-                // and not when receiver DTS core passthrough owns the lane.
-                let dts_audio = ai >= 0 && !pcm_lossy() && !receiver_dts_core && std::ffi::CStr::from_ptr(avcodec_get_name(
+                // and not when receiver passthrough owns the lane.
+                let dts_audio = ai >= 0 && !pcm_lossy() && !receiver_mode.is_passthrough() && std::ffi::CStr::from_ptr(avcodec_get_name(
                     (*stream_codecpar(*streams.add(ai as usize))).codec_id
                 )).to_bytes() == b"dts";
                 if dts_audio {
@@ -7597,7 +7963,7 @@ pub fn demux(
                 // panel plays the wrong pitch. Not at a speed: that session's Load declares the
                 // speed decoder's own PCM (`engine::app_pcm_for_rate`), `SpeedDecoder` below decodes
                 // it too, and the two must never both decode one stream.
-                let app_decoded = if ai >= 0 && !receiver_dts_core {
+                let app_decoded = if ai >= 0 && !receiver_mode.is_passthrough() {
                     let name = std::ffi::CStr::from_ptr(avcodec_get_name(
                         (*stream_codecpar(*streams.add(ai as usize))).codec_id
                     )).to_string_lossy();
@@ -7613,7 +7979,7 @@ pub fn demux(
                 // PMS's `pcm`): refuse it the way an open refusal ends. Fed raw, the TV would play
                 // it as the declared S16/S32 — noise, with no error to recover from.
                 if ai >= 0 && pcm_load_feeds_raw(
-                    pcm_out().is_some(), FEED_AUDIO.load(Ordering::Relaxed), app_decoded.is_some() || receiver_dts_core,
+                    pcm_out().is_some(), FEED_AUDIO.load(Ordering::Relaxed), app_decoded.is_some() || receiver_mode.is_dts_core(),
                 ) {
                     let name = std::ffi::CStr::from_ptr(avcodec_get_name(
                         (*stream_codecpar(*streams.add(ai as usize))).codec_id
@@ -7781,7 +8147,7 @@ pub fn demux(
                 } else {
                     (0, String::new())
                 };
-                let mismatch_a = audio_declaration_mismatch(declared_a, actual_a);
+                let mismatch_a = audio_declaration_mismatch(declared_a, actual_a, receiver_mode.is_hbr());
                 if mismatch_v || mismatch_a {
                     // The conditional probe's answer: what the file REALLY is, in the Load's own
                     // code space, for every axis that lied. The pump's one-shot retry reloads with
@@ -7818,6 +8184,7 @@ pub fn demux(
                         pcm_dec.is_some(),
                         speed_permille == crate::shared::RATE_NORMAL,
                         speed_dec.is_some(),
+                        receiver_mode,
                     ) {
                         let channels = u32::try_from((*acp).ch_layout.nb_channels).unwrap_or(0);
                         session.media().record(&format!(
@@ -8057,6 +8424,12 @@ pub fn demux(
                         if let Some(batch) = pcm_batch.as_mut() {
                             batch.clear();
                         }
+                        if let Some(packer) = hbr_dts_packer.as_mut() {
+                            *packer = receiver::DtsHd::default();
+                        }
+                        if let Some(packer) = hbr_truehd_packer.as_mut() {
+                            *packer = receiver::Mat::default();
+                        }
                         session.media().publish(DemuxEffect::FirstAudioPts(i64::MIN));
                         if let Some(conv) = converter.as_mut() { conv.reset(); }
                     }
@@ -8071,6 +8444,32 @@ pub fn demux(
                                 aqa_p, au.as_ptr(), au.len() as c_int, au_pts, 1, 2, audio_push_gate(aq_p, headroom.video_reach_ns()),
                                 || state.drain_wire(),
                             );
+                        }
+                        if reached_eof {
+                            let tail_chunks = if let Some(packer) = hbr_dts_packer.as_mut() {
+                                packer.finish()
+                            } else if let Some(packer) = hbr_truehd_packer.as_mut() {
+                                packer.finish()
+                            } else {
+                                Vec::new()
+                            };
+                            let gate = audio_push_gate(aq_p, headroom.video_reach_ns());
+                            for (chunk_pts, chunk) in tail_chunks {
+                                if crate::aq::aq_push_gated(
+                                    aqa_p,
+                                    chunk.as_ptr(),
+                                    chunk.len() as c_int,
+                                    chunk_pts,
+                                    1,
+                                    2,
+                                    gate,
+                                    || state.drain_wire(),
+                                ) != 0
+                                {
+                                    break;
+                                }
+                                session.media().publish(DemuxEffect::AudioTailNs(chunk_pts));
+                            }
                         }
                         break;
                     }
@@ -8311,7 +8710,7 @@ pub fn demux(
                                     || state.drain_wire(),
                                 ),
                             }
-                        } else if receiver_dts_core {
+                        } else if receiver_mode == ReceiverMode::DtsCore {
                             let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
                             #[cfg(feature = "devtriggers")]
                             let forced_refusal = plx_base::devtrig::flag("receiverpackrefuse");
@@ -8331,6 +8730,71 @@ pub fn demux(
                                 aqa_p, burst.as_ptr(), burst.len() as c_int, pts, 1, 2, gate,
                                 || state.drain_wire(),
                             )
+                        } else if receiver_mode == ReceiverMode::HbrDts {
+                            let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
+                            #[cfg(feature = "devtriggers")]
+                            let forced_refusal = plx_base::devtrig::flag("receiverpackrefuse");
+                            #[cfg(not(feature = "devtriggers"))]
+                            let forced_refusal = false;
+                            let chunks = match pack_receiver_hbr_dts_packet(
+                                hbr_dts_packer.as_mut().expect("HbrDts packer initialized"),
+                                &mut hbr_dts_exss_verified,
+                                raw,
+                                pts,
+                                forced_refusal,
+                            ) {
+                                Ok(chunks) => chunks,
+                                Err(msg) => {
+                                    session.media().record(msg);
+                                    session.media().publish(DemuxEffect::FailFault(DemuxFault::ReceiverPackRefused));
+                                    session.media().publish(DemuxEffect::IoFailed);
+                                    av_packet_unref(pkt);
+                                    break;
+                                }
+                            };
+                            let mut push_rc = 0;
+                            for (chunk_pts, chunk) in chunks {
+                                push_rc = crate::aq::aq_push_gated(
+                                    aqa_p, chunk.as_ptr(), chunk.len() as c_int, chunk_pts, 1, 2, gate,
+                                    || state.drain_wire(),
+                                );
+                                if push_rc != 0 {
+                                    break;
+                                }
+                            }
+                            push_rc
+                        } else if receiver_mode == ReceiverMode::HbrTrueHd {
+                            let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
+                            #[cfg(feature = "devtriggers")]
+                            let forced_refusal = plx_base::devtrig::flag("receiverpackrefuse");
+                            #[cfg(not(feature = "devtriggers"))]
+                            let forced_refusal = false;
+                            let chunks = match pack_receiver_hbr_truehd_packet(
+                                hbr_truehd_packer.as_mut().expect("HbrTrueHd packer initialized"),
+                                raw,
+                                pts,
+                                forced_refusal,
+                            ) {
+                                Ok(chunks) => chunks,
+                                Err(msg) => {
+                                    session.media().record(msg);
+                                    session.media().publish(DemuxEffect::FailFault(DemuxFault::ReceiverPackRefused));
+                                    session.media().publish(DemuxEffect::IoFailed);
+                                    av_packet_unref(pkt);
+                                    break;
+                                }
+                            };
+                            let mut push_rc = 0;
+                            for (chunk_pts, chunk) in chunks {
+                                push_rc = crate::aq::aq_push_gated(
+                                    aqa_p, chunk.as_ptr(), chunk.len() as c_int, chunk_pts, 1, 2, gate,
+                                    || state.drain_wire(),
+                                );
+                                if push_rc != 0 {
+                                    break;
+                                }
+                            }
+                            push_rc
                         } else if dts_audio {
                             let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
                             let Some(core) = dts_core_packet(raw) else {
@@ -8468,8 +8932,24 @@ pub fn demux(
     })); // end panic barrier. The body above is deliberately NOT re-indented into the closure: a
     // ~340-line whitespace diff would bury every real change this file ever gets again.
 
+    finish_progressive_demux(
+        &outcome,
+        PUSHED_ANY.load(Ordering::Relaxed),
+        aq_p,
+        aqa_p,
+        session.as_mut(),
+    );
+}
+
+fn finish_progressive_demux(
+    outcome: &std::thread::Result<bool>,
+    pushed_any: bool,
+    aq_p: *mut AuQueue,
+    aqa_p: *mut AuQueue,
+    session: &mut dyn DemuxSession,
+) {
     // The panic path joins the normal one HERE, so both leave the consumer in the same state.
-    if let Err(e) = &outcome {
+    if let Err(e) = outcome {
         // The payload is almost always a `&str`/`String` (a slice index, an `unwrap`), and the
         // message is worth far more than the bare fact of a panic: this thread walks packet buffers
         // whose sizes come off the wire, so knowing WHICH one gave way is most of the triage. The
@@ -8480,13 +8960,13 @@ pub fn demux(
             .or_else(|| e.downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "<non-string payload>".to_string());
         session.media().record(&format!("ff: demux PANICKED — {what}"));
-        // The producer is gone before it could publish a duration or a single frame, which is the
-        // one case EOF alone cannot resolve: `engine.rs` pushes EOS only once the pipeline has
-        // reached `Stage::Streaming`, so a panic during open/find_stream_info would otherwise leave
-        // the pump waiting on a stage it can never reach. This is the same flag the `http_open`
-        // failure above raises, and `pump` turns it into `PlaybackState::Error` (gated on
-        // `frames == 0`, so a panic MID-playback is left to the EOF/EOS path below instead).
+        // Name the fault for zero-frame starts (`pump` gates `demux_failed` on `frames == 0`),
+        // and also raise `IoFailed` once any AU has been pushed so a mid-stream panic surfaces as
+        // a playback failure instead of being ignored by `frames == 0` or masquerading as clean EOF.
         session.media().publish(DemuxEffect::FailFault(DemuxFault::DemuxPanicked));
+        if pushed_any {
+            session.media().publish(DemuxEffect::IoFailed);
+        }
     }
     // A demux that ends having produced NOTHING is a failure, whatever route it took out.
     // Only two exits used to say so — the http_open failure and the panic handler — while every
@@ -8498,13 +8978,13 @@ pub fn demux(
     // report could not name a cause. Failing loudly here does not fix any of those bugs; it makes
     // the next one diagnosable. An exit teardown asked for is not one of them: see
     // `unproductive_exit_failed`.
-    if unproductive_exit_failed(PUSHED_ANY.load(Ordering::Relaxed), unsafe {
+    if unproductive_exit_failed(pushed_any, unsafe {
         crate::aq::aq_is_aborted(aq_p)
     }) {
         session.media().record("ff: demux produced no access units — treating as a failure");
         session.media().publish(DemuxEffect::FailFault(DemuxFault::NoAccessUnits));
     }
-    if matches!(outcome, Ok(true) | Err(_)) {
+    if matches!(outcome, Ok(true)) {
         crate::aq::aq_set_eof(aq_p);
         crate::aq::aq_set_eof(aqa_p); // EOF on the audio lane too
     } else {
@@ -8512,6 +8992,152 @@ pub fn demux(
         crate::aq::aq_set_stopped(aqa_p);
     }
     session.media().record("ff: demux ended");
+}
+
+#[cfg(test)]
+mod progressive_demux_exit_tests {
+    use super::*;
+    use plx_playback_contract::demux::{DemuxAdaptive, DemuxClock, DemuxMedia, DemuxSession, DemuxSubtitle};
+    use plx_playback_contract::subtitle::{DecodeKind, Manifest, RawCue, TrackInfo};
+    use plx_playback_contract::tracks::TrackNames;
+
+    struct NoSubs;
+    impl DemuxSubtitle for NoSubs {
+        fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+        fn max_header_bytes(&self) -> usize { 0 }
+        fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
+        fn record_tracks(&self) {}
+        fn selected_track(&self) -> i32 { -1 }
+        fn bitmap_budget(&self) -> usize { 0 }
+        fn emit(&mut self, _: u64, _: RawCue) {}
+        fn seek(&mut self, _: u64) {}
+    }
+
+    struct RecordingMedia {
+        inner: Box<dyn DemuxSession>,
+        io_failed: bool,
+        faults: Vec<DemuxFault>,
+    }
+
+    impl DemuxMedia for RecordingMedia {
+        fn publish(&mut self, effect: DemuxEffect) {
+            match &effect {
+                DemuxEffect::IoFailed => self.io_failed = true,
+                DemuxEffect::FailFault(fault) => self.faults.push(*fault),
+                _ => {}
+            }
+            self.inner.media().publish(effect);
+        }
+        fn record(&self, _line: &str) {}
+    }
+
+    struct RecordingSession {
+        media: RecordingMedia,
+    }
+
+    impl DemuxSession for RecordingSession {
+        fn observer(&self) -> Arc<dyn DemuxObserver> { self.media.inner.observer() }
+        fn clock(&self) -> &dyn DemuxClock { self.media.inner.clock() }
+        fn clock_mut(&mut self) -> &mut dyn DemuxClock { self.media.inner.clock_mut() }
+        fn adaptive_ref(&self) -> &dyn DemuxAdaptive { self.media.inner.adaptive_ref() }
+        fn adaptive(&mut self) -> &mut dyn DemuxAdaptive { self.media.inner.adaptive() }
+        fn media(&mut self) -> &mut dyn DemuxMedia { &mut self.media }
+        fn subtitle(&mut self) -> &mut dyn DemuxSubtitle { self.media.inner.subtitle() }
+    }
+
+    struct ResetSession;
+    impl Drop for ResetSession {
+        fn drop(&mut self) {
+            crate::shared::FEED_SHARED.reset_session();
+        }
+    }
+
+    fn test_session() -> RecordingSession {
+        fn no_latch(_: DemuxFault) -> u8 { 0 }
+        fn keep_names(names: TrackNames) -> TrackNames { names }
+        crate::shared::FEED_SHARED.reset_session();
+        let epoch = crate::shared::FEED_SHARED.begin_native_session().expect("native epoch");
+        let inner = crate::demux_clock::FeedDemuxSession::capture(
+            plx_playback_contract::AttemptId::new(11, 1),
+            epoch,
+            crate::demux_clock::DemuxMediaHooks {
+                exit_latch: no_latch,
+                replace_track_names: keep_names,
+            },
+            |_| NoSubs,
+        );
+        RecordingSession {
+            media: RecordingMedia { inner, io_failed: false, faults: Vec::new() },
+        }
+    }
+
+    fn queue_eof(q: *mut AuQueue) -> bool {
+        let mut eof: c_int = 0;
+        let node = crate::aq::aq_pop(q, &mut eof);
+        assert!(node.is_null());
+        eof != 0
+    }
+
+    #[test]
+    fn progressive_mid_stream_panic_publishes_io_failed_and_stops_queues_without_eof() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        let mut session = test_session();
+        let mut aq = crate::aq::aq_new(1024);
+        let mut aqa = crate::aq::aq_new(1024);
+        let panic_outcome: std::thread::Result<bool> = Err(Box::new("mid-stream panic"));
+
+        finish_progressive_demux(&panic_outcome, true, &mut *aq, &mut *aqa, &mut session);
+
+        assert!(session.media.faults.contains(&DemuxFault::DemuxPanicked));
+        assert!(session.media.io_failed, "mid-stream panic must publish IoFailed");
+        assert!(crate::shared::FEED_SHARED.demux_io_failed.load(Ordering::Acquire));
+        assert!(crate::aq::aq_producer_done(&mut *aq));
+        assert!(crate::aq::aq_producer_done(&mut *aqa));
+        assert!(!queue_eof(&mut *aq), "panic must not mark video queue as clean EOF");
+        assert!(!queue_eof(&mut *aqa), "panic must not mark audio queue as clean EOF");
+        crate::aq::aq_destroy(&mut *aq);
+        crate::aq::aq_destroy(&mut *aqa);
+    }
+
+    #[test]
+    fn progressive_pre_first_au_panic_stops_queues_without_eof_or_io_failed() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        let mut session = test_session();
+        let mut aq = crate::aq::aq_new(1024);
+        let mut aqa = crate::aq::aq_new(1024);
+        let panic_outcome: std::thread::Result<bool> = Err(Box::new("open panic"));
+
+        finish_progressive_demux(&panic_outcome, false, &mut *aq, &mut *aqa, &mut session);
+
+        assert!(session.media.faults.contains(&DemuxFault::DemuxPanicked));
+        assert!(!session.media.io_failed, "pre-first-AU panic uses FailFault, not IoFailed");
+        assert!(crate::aq::aq_producer_done(&mut *aq));
+        assert!(crate::aq::aq_producer_done(&mut *aqa));
+        assert!(!queue_eof(&mut *aq), "panic must not mark video queue as clean EOF");
+        assert!(!queue_eof(&mut *aqa), "panic must not mark audio queue as clean EOF");
+        crate::aq::aq_destroy(&mut *aq);
+        crate::aq::aq_destroy(&mut *aqa);
+    }
+
+    #[test]
+    fn progressive_clean_eof_sets_eof_on_both_queues() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        let mut session = test_session();
+        let mut aq = crate::aq::aq_new(1024);
+        let mut aqa = crate::aq::aq_new(1024);
+
+        finish_progressive_demux(&Ok(true), true, &mut *aq, &mut *aqa, &mut session);
+
+        assert!(session.media.faults.is_empty());
+        assert!(!session.media.io_failed);
+        assert!(queue_eof(&mut *aq));
+        assert!(queue_eof(&mut *aqa));
+        crate::aq::aq_destroy(&mut *aq);
+        crate::aq::aq_destroy(&mut *aqa);
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -8528,7 +9154,8 @@ mod packet_framing_tests;
 mod hls_live_tests;
 
 /// Pure gate deciding whether a demuxed audio stream is natively fed to Starfish (`Opus` / `Dts`)
-/// rather than decoded to PCM by the app (`pcm_out` / `pcm_dec`) or time-stretched off 1x.
+/// rather than decoded to PCM by the app (`pcm_out` / `pcm_dec`), time-stretched off 1x, or
+/// carried via receiver passthrough (`DtsCore` / `HbrDts` / `HbrTrueHd`).
 fn native_audio_fed_for(
     codec_name: &str,
     feed_audio: bool,
@@ -8536,8 +9163,15 @@ fn native_audio_fed_for(
     has_pcm_dec: bool,
     normal_rate: bool,
     has_speed_dec: bool,
+    receiver_mode: ReceiverMode,
 ) -> Option<native_audio::Kind> {
-    if !feed_audio || pcm_declared || has_pcm_dec || !normal_rate || has_speed_dec {
+    if !feed_audio
+        || pcm_declared
+        || has_pcm_dec
+        || !normal_rate
+        || has_speed_dec
+        || receiver_mode.is_passthrough()
+    {
         return None;
     }
     native_audio::Kind::from_ffmpeg_name(codec_name)
@@ -8545,29 +9179,36 @@ fn native_audio_fed_for(
 
 #[cfg(test)]
 mod native_audio_fed_tests {
-    use super::{native_audio, native_audio_fed_for};
+    use super::{native_audio, native_audio_fed_for, ReceiverMode};
 
     #[test]
-    fn native_audio_fed_for_gates_on_pcm_rate_and_codec() {
+    fn native_audio_fed_for_gates_on_pcm_rate_receiver_and_codec() {
         assert_eq!(
-            native_audio_fed_for("opus", true, false, false, true, false),
+            native_audio_fed_for("opus", true, false, false, true, false, ReceiverMode::Standard),
             Some(native_audio::Kind::Opus)
         );
         assert_eq!(
-            native_audio_fed_for("dts", true, false, false, true, false),
+            native_audio_fed_for("dts", true, false, false, true, false, ReceiverMode::Standard),
             Some(native_audio::Kind::Dts)
         );
         for other in ["ac3", "eac3", "aac", "flac", "pcm_s16le", "dca", ""] {
             assert_eq!(
-                native_audio_fed_for(other, true, false, false, true, false),
+                native_audio_fed_for(other, true, false, false, true, false, ReceiverMode::Standard),
                 None,
                 "{other:?}"
             );
         }
-        assert_eq!(native_audio_fed_for("dts", false, false, false, true, false), None);
-        assert_eq!(native_audio_fed_for("dts", true, true, false, true, false), None);
-        assert_eq!(native_audio_fed_for("dts", true, false, true, true, false), None);
-        assert_eq!(native_audio_fed_for("dts", true, false, false, false, false), None);
-        assert_eq!(native_audio_fed_for("dts", true, false, false, true, true), None);
+        assert_eq!(native_audio_fed_for("dts", false, false, false, true, false, ReceiverMode::Standard), None);
+        assert_eq!(native_audio_fed_for("dts", true, true, false, true, false, ReceiverMode::Standard), None);
+        assert_eq!(native_audio_fed_for("dts", true, false, true, true, false, ReceiverMode::Standard), None);
+        assert_eq!(native_audio_fed_for("dts", true, false, false, false, false, ReceiverMode::Standard), None);
+        assert_eq!(native_audio_fed_for("dts", true, false, false, true, true, ReceiverMode::Standard), None);
+        for mode in [ReceiverMode::DtsCore, ReceiverMode::HbrDts, ReceiverMode::HbrTrueHd] {
+            assert_eq!(
+                native_audio_fed_for("dts", true, false, false, true, false, mode),
+                None,
+                "receiver passthrough ({mode:?}) feeds PCM/AC3-PLUS carrier, never native DTS"
+            );
+        }
     }
 }

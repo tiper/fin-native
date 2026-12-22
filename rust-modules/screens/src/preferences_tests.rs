@@ -497,12 +497,78 @@ fn automatic_marker_settings_use_separate_grants_and_captured_scope() {
     inputs.marker_prefs = MarkerPrefsView { scope: 9, intro_granted: true, ..Default::default() };
     assert!(fields_of(&inputs).contains(&PickerKind::IntroSkip));
     assert!(!fields_of(&inputs).contains(&PickerKind::CreditsSkip));
-    assert_eq!(options_with_marker(PickerKind::IntroSkip, inputs.quality, inputs.direct_play, None, inputs.marker_prefs),
+    assert_eq!(options_with_marker(PickerKind::IntroSkip, inputs.quality, inputs.direct_play, None, inputs.marker_prefs, plx_os::tv::sound::ReceiverOffer::None),
         MarkerSkipMode::LADDER.into_iter().map(|m| (marker_label(m).into(), Value::IntroSkip(m, 9))).collect::<Vec<_>>());
     inputs.marker_prefs.credits_granted = true;
     assert!(fields_of(&inputs).contains(&PickerKind::CreditsSkip));
     inputs.marker_prefs = Default::default();
-    assert!(options_with_marker(PickerKind::IntroSkip, inputs.quality, inputs.direct_play, None, inputs.marker_prefs).is_empty());
+    assert!(options_with_marker(PickerKind::IntroSkip, inputs.quality, inputs.direct_play, None, inputs.marker_prefs, plx_os::tv::sound::ReceiverOffer::None).is_empty());
+}
+
+#[test]
+fn receiver_audio_picker_gates_hbr_option_and_clamps_stored_hbr_on_core_only_offer() {
+    use plx_os::tv::sound::ReceiverOffer;
+    use plx_plex::plex::session::{ProfilePrefs, ReceiverAudio};
+
+    let core_opts = options_with_marker(
+        PickerKind::ReceiverAudio,
+        Quality::Original,
+        DirectPlayMode::Auto,
+        None,
+        Default::default(),
+        ReceiverOffer::DtsCore,
+    );
+    assert_eq!(
+        core_opts.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(),
+        vec![
+            Value::ReceiverAudio(ReceiverAudio::Off),
+            Value::ReceiverAudio(ReceiverAudio::DtsCore),
+        ],
+        "webOS 5 DtsCore offer must hide the High-bitrate eARC choice"
+    );
+
+    let hbr_opts = options_with_marker(
+        PickerKind::ReceiverAudio,
+        Quality::Original,
+        DirectPlayMode::Auto,
+        None,
+        Default::default(),
+        ReceiverOffer::DtsCoreAndHbr,
+    );
+    assert_eq!(
+        hbr_opts.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(),
+        vec![
+            Value::ReceiverAudio(ReceiverAudio::Off),
+            Value::ReceiverAudio(ReceiverAudio::DtsCore),
+            Value::ReceiverAudio(ReceiverAudio::Hbr),
+        ],
+        "webOS 6 DtsCoreAndHbr offer exposes all three receiver audio choices"
+    );
+
+    let mut local_core = crate::registry::ScreenInputs {
+        preferences: Some(ProfilePrefs { receiver_audio: Some(ReceiverAudio::Hbr), ..Default::default() }),
+        receiver_offer: ReceiverOffer::DtsCore,
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_value(PickerKind::ReceiverAudio, Quality::Original, DirectPlayMode::Auto, None, &local_core),
+        Value::ReceiverAudio(ReceiverAudio::DtsCore),
+        "stored Hbr must clamp to DtsCore on a core-only offer so the checked row stays valid"
+    );
+    assert_eq!(
+        field_readout(PickerKind::ReceiverAudio, Quality::Original, DirectPlayMode::Auto, None, &local_core),
+        receiver_audio_label(ReceiverAudio::DtsCore),
+    );
+
+    local_core.receiver_offer = ReceiverOffer::DtsCoreAndHbr;
+    assert_eq!(
+        resolve_value(PickerKind::ReceiverAudio, Quality::Original, DirectPlayMode::Auto, None, &local_core),
+        Value::ReceiverAudio(ReceiverAudio::Hbr),
+    );
+    assert_eq!(
+        field_readout(PickerKind::ReceiverAudio, Quality::Original, DirectPlayMode::Auto, None, &local_core),
+        receiver_audio_label(ReceiverAudio::Hbr),
+    );
 }
 
 // ---- Settings v2 stage 2: the groups, the rows each page lists and the sentences they state -------

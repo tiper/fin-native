@@ -9,16 +9,16 @@
 //! pick (`plan::build_stream`), and the player's open recovery at its audio rung (`pump.rs`).
 use super::*;
 
-/// [`audio_direct_plays_with`], or the app converts the track to AC3 ("Convert audio: on the TV",
+/// [`audio_direct_plays_track_with`], or the app converts the track to AC3 ("Convert audio: on the TV",
 /// `devcaps::converted_with`, at any channel count and rate): the same rule as
 /// `plx_plex::plex::is_dp_audio_track_with`. `conversion` is the viewer's choice, passed in so the
 /// rule is decidable from values alone.
 pub(in crate::route) fn audio_direct_plays_or_converted(
     caps: &plx_os::devcaps::Caps, conversion: bool, mode: DirectPlayMode, codec: &str, channels: i64,
-    sample_rate: i64,
+    sample_rate: i64, dts_extension: bool,
 ) -> bool {
-    audio_direct_plays_with(caps, mode, codec, channels, sample_rate)
-        || plx_os::devcaps::converted_with(caps, conversion, codec, channels, sample_rate)
+    audio_direct_plays_track_with(caps, mode, codec, channels, sample_rate, dts_extension)
+        || plx_os::devcaps::converted_with(caps, conversion, codec, channels, sample_rate, dts_extension)
 }
 
 /// Does the app convert this stream's audio on the TV ("Convert audio: on the TV") under the
@@ -31,8 +31,9 @@ pub fn audio_converts_on_tv(ps: &PlaybackSession) -> bool {
 
 /// [`audio_converts_on_tv`] over an explicit choice (`conversion`).
 fn audio_converts_on_tv_with(ps: &PlaybackSession, conversion: bool) -> bool {
-    let (channels, rate) = ps.cur_audio.as_ref().map_or((0, 0), |a| (a.channels, a.sample_rate));
-    plx_os::devcaps::converted_with(&ps.attempt_caps(), conversion, &stream_acodec(ps), channels, rate)
+    let (channels, rate, dts_extension) =
+        ps.cur_audio.as_ref().map_or((0, 0, false), |a| (a.channels, a.sample_rate, a.dts_extension));
+    plx_os::devcaps::converted_with(&ps.attempt_caps(), conversion, &stream_acodec(ps), channels, rate, dts_extension)
 }
 
 /// Whether [`dispatch_refusal_on_tv`] reloads the route for the app to convert (`conversion` is the
@@ -249,7 +250,7 @@ mod tests {
     fn track(codec: &str, channels: i64, sample_rate: i64) -> CarriedAudio {
         CarriedAudio {
             sid: 7, ordinal: 1, codec: codec.into(), channels, can_normalize_loudness: false, immersive: false,
-            sample_rate, bit_depth: 0,
+            sample_rate, bit_depth: 0, dts_extension: false,
         }
     }
 
@@ -298,6 +299,7 @@ mod tests {
             output: "external_optical".into(),
             pref: ReceiverAudio::DtsCore,
             offer: ReceiverOffer::DtsCore,
+            hbr_admitted: false,
             watch_token: None,
         });
         assert!(!audio_converts_on_tv_with(&ps, true), "the receiver decodes the DTS");
