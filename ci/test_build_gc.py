@@ -1312,6 +1312,144 @@ def copy_tree(src, dst):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(fresh.exists(), "--worktrees by hand kept a landed lane for being recent")
 
+    @unittest.skipUnless(git_has_merge_tree(), "needs git >= 2.38 for merge-tree --write-tree")
+    def test_auto_worktrees_stage_spares_an_antigravity_managed_worktree(self):
+        # Antigravity binds a conversation's CWD permanently to `~/.gemini/antigravity-cli/worktrees/...`
+        # without holding a persistent OS process in it; `--auto` must leave those worktrees alone even
+        # when clean and idle, while manual `--worktrees` still removes them when a human asks.
+        fixture = self.fixture(0, 0)
+        repo = fixture[0]
+        control = self._squash_landed_lane(fixture, "control")
+        fake_home = repo.parent / "fake-home"
+        managed = fake_home / ".gemini/antigravity-cli/worktrees/plx-native/session-lane"
+        managed.parent.mkdir(parents=True)
+        self.git(fixture, repo, "worktree", "add", "-q", "-b", "session-lane", str(managed), "origin/main")
+        self.age(control, 2 * 3600)
+        self.age(managed, 2 * 3600)
+        env = {**self.UNDER_PRESSURE, "HOME": str(fake_home)}
+        preview = self.run_auto(fixture, "-n", extra_env=env)
+        pout = preview.stdout + preview.stderr
+        self.assertEqual(preview.returncode, 0, pout)
+        self.assertRegex(pout, r"managed +%s" % re.escape(str(managed)))
+        self.assertNotIn("would remove  %s" % managed, pout)
+        result = self.run_auto(fixture, extra_env=env)
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertTrue(managed.exists(), "--auto removed an Antigravity-managed worktree: " + out)
+        self.assertFalse(control.exists(), "the control idle landed lane was not removed: " + out)
+        self.assertIn("harness-managed worktree", Path(fixture[1]["PLX_GC_LOG"]).read_text())
+        fixture[1]["HOME"] = str(fake_home)
+        by_hand = self.run_gc(fixture, "--worktrees")
+        self.assertEqual(by_hand.returncode, 0, by_hand.stdout + by_hand.stderr)
+        self.assertFalse(managed.exists(), "--worktrees by hand failed to remove the finished worktree")
+
+    @unittest.skipUnless(git_has_merge_tree(), "needs git >= 2.38 for merge-tree --write-tree")
+    def test_auto_worktrees_stage_spares_a_worktree_with_a_live_session_cwd(self):
+        # A live interactive agent or shell (`claude`, `codex`, `zsh`, ...) whose cwd is inside an idle
+        # landed worktree must keep `--auto --worktrees` from deleting that checkout out from under it;
+        # once the session exits, the next `--auto` reaps it normally.
+        pidfile = self.root / "session.pid"
+        pidfile.write_text("")
+        stub = ('if [ "$1" = -x ]; then\n'
+                '  [ "$2" = claude ] || exit 1\n'
+                '  [ -s ' + shlex.quote(str(pidfile)) + ' ] || exit 1\n'
+                '  cat ' + shlex.quote(str(pidfile)) + '\n'
+                '  exit 0\n'
+                'fi\n')
+        fixture = self.fixture(0, 0, pgrep_body=stub)
+        landed = self._squash_landed_lane(fixture, "session-landed")
+        self.age(landed, 2 * 3600)
+        live = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                                cwd=landed, stdin=subprocess.PIPE)
+        try:
+            pidfile.write_text(str(live.pid) + "\n")
+            kept = self.run_auto(fixture, extra_env=self.UNDER_PRESSURE)
+            out = kept.stdout + kept.stderr
+            self.assertEqual(kept.returncode, 0, out)
+            self.assertTrue(landed.exists(), "--auto removed a worktree with a live session cwd: " + out)
+            self.assertRegex(out, r"active +%s" % re.escape(str(landed)))
+            self.assertIn("live interactive session", Path(fixture[1]["PLX_GC_LOG"]).read_text())
+        finally:
+            live.stdin.close()
+            live.wait(timeout=5)
+        pidfile.write_text("")
+        reaped = self.run_auto(fixture, extra_env=self.UNDER_PRESSURE)
+        out = reaped.stdout + reaped.stderr
+        self.assertEqual(reaped.returncode, 0, out)
+        self.assertFalse(landed.exists(), "once the session exited, the idle landed lane stayed: " + out)
+
+    @unittest.skipUnless(git_has_merge_tree(), "needs git >= 2.38 for merge-tree --write-tree")
+    def test_auto_worktrees_stage_fails_closed_when_session_cwd_cannot_be_read(self):
+        # When a live interactive session exists (same user, kill -0 succeeds) and `lsof` cannot
+        # report its cwd, `--auto --worktrees` must fail closed and skip automatic worktree
+        # removal rather than deleting a clean idle checkout out from under it.
+        pidfile = self.root / "unreadable-session.pid"
+        pidfile.write_text("")
+        stub = ('if [ "$1" = -x ]; then\n'
+                '  [ "$2" = claude ] || exit 1\n'
+                '  [ -s ' + shlex.quote(str(pidfile)) + ' ] || exit 1\n'
+                '  cat ' + shlex.quote(str(pidfile)) + '\n'
+                '  exit 0\n'
+                'fi\n')
+        fixture = self.fixture(0, 0, pgrep_body=stub)
+        self.stub_command(fixture, "lsof", "#!/bin/sh\nexit 1\n")
+        landed = self._squash_landed_lane(fixture, "unreadable-cwd-lane")
+        self.age(landed, 2 * 3600)
+        live = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                                cwd=landed, stdin=subprocess.PIPE)
+        try:
+            pidfile.write_text(str(live.pid) + "\n")
+            preview = self.run_auto(fixture, "-n", extra_env=self.UNDER_PRESSURE)
+            pout = preview.stdout + preview.stderr
+            self.assertEqual(preview.returncode, 0, pout)
+            self.assertIn("skipping automatic worktree removal", pout)
+            self.assertNotIn("would remove  %s" % landed, pout)
+            result = self.run_auto(fixture, extra_env=self.UNDER_PRESSURE)
+            out = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 0, out)
+            self.assertTrue(landed.exists(), "--auto removed a worktree when lsof could not read session cwd: " + out)
+            self.assertIn("skipping automatic worktree removal", out)
+            self.assertIn("cannot inspect active interactive sessions", Path(fixture[1]["PLX_GC_LOG"]).read_text())
+        finally:
+            live.stdin.close()
+            live.wait(timeout=5)
+        scratch = Path(fixture[1]["TMPDIR"])
+        leftovers = list(scratch.glob("plx-build-gc-sess.*")) + list(scratch.glob("plx-build-gc-lsof.*"))
+        self.assertEqual(leftovers, [], "temp session files leaked in TMPDIR: %r" % (leftovers,))
+
+    @unittest.skipUnless(git_has_merge_tree(), "needs git >= 2.38 for merge-tree --write-tree")
+    def test_auto_worktrees_stage_fails_closed_when_lsof_is_missing(self):
+        # When `lsof` is absent from PATH, `--auto --worktrees` cannot tell whether any live
+        # interactive session sits in a worktree and must skip automatic worktree removal.
+        fixture = self.fixture(0, 0)
+        landed = self._squash_landed_lane(fixture, "no-lsof-lane")
+        self.age(landed, 2 * 3600)
+        filtered_dirs = []
+        for idx, entry in enumerate(fixture[1]["PATH"].split(os.pathsep)):
+            p = Path(entry)
+            if p.is_dir() and (p / "lsof").exists():
+                mirror = self.root / ("nolsof-bin-%d" % idx)
+                mirror.mkdir(exist_ok=True)
+                for child in p.iterdir():
+                    if child.name == "lsof":
+                        continue
+                    dst = mirror / child.name
+                    if not dst.exists():
+                        try:
+                            dst.symlink_to(child)
+                        except OSError:
+                            pass
+                filtered_dirs.append(str(mirror))
+            else:
+                filtered_dirs.append(entry)
+        env = {**self.UNDER_PRESSURE, "PATH": os.pathsep.join(filtered_dirs)}
+        result = self.run_auto(fixture, extra_env=env)
+        out = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, out)
+        self.assertTrue(landed.exists(), "--auto removed a worktree without lsof: " + out)
+        self.assertIn("skipping automatic worktree removal", out)
+        self.assertIn("cannot inspect active interactive sessions", Path(fixture[1]["PLX_GC_LOG"]).read_text())
+
     # A lane on another volume than the build (a worktree on a slow external disk): removing it frees nothing
     # on the volume the build writes to, and `--auto` reading it (an idle-window `find`, `git status`, the
     # squash check) walked a spinning USB disk. `stat` is the one seam: this one puts a path on another device.
