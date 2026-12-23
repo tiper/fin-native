@@ -1366,6 +1366,38 @@ and redacted live evidence are documented in `docs/pms-hls-protocol-probe.md`, a
 itself in `docs/adaptive-playback.md`. Original and the five
 user-selected fixed rungs remain on the progressive direct-play/start.mkv paths described above.
 
+### An unstated `samplingRate` and the rate bound (PMS 1.43.6.11212, #1822)
+
+Observed via arm64 disassembly of Plex Media Server `1.43.6.11212` and its `Plex Media Scanner`
+(live E2E transcode verification — before/after `:osr=` and output rate on an unstated-rate
+fixture — is **pending** and has not been run yet):
+
+- `Plex Media Scanner` (`0x10029b6c4`) omits `ma:samplingRate` whenever `sample_rate == 0` (it never
+  stores `"0"`), which this client's model reads as `0` (unstated).
+- `ProfileLimitation::isViolated` (`0x10017894c`) returns not-violated for an empty attribute value
+  unless `lim->isRequired` (`+0x74`) is set, so a plain `upperBound` on `audio.samplingRate` does not
+  fire when `samplingRate` is missing.
+- When `*out_rate == 0`, the encoder rate selector (`0x100d192e4`) picks the last entry of the
+  encoder's rate table: `96000` Hz for `aac` only (`libopus`, `aac_at`, `aac_mf`, `libmp3lame`,
+  `ac3`, and `eac3` cap at `48000`). The transcoder emits `:osr=96000`, which LG webOS sets refuse
+  (`smp_cb type=18 num=100`, `pipeline_error=100`, #951 / #1822).
+- The encoder rank (`0x100d17b34`) scores `aac=2` over `ac3`/`eac3=0`, so unknown-channel sources
+  tie and select `aac` even when `ac3` appears first in `audioCodec`.
+- `AddLimitationDirective::apply` (`0x10018ced4`) parses `isRequired=true` and `onlyTranscodes=true`
+  from `X-Plex-Client-Profile-Extra`. Direct Play and Direct Stream audio copy (`0x100ea0afc`,
+  `is_transcode=0`) both ignore `onlyTranscodes=true`.
+- Limitation dedup (`0x100176a7c`) runs only when `replace=true` is present. Emitting a companion
+  `+add-limitation(scope=videoAudioCodec&scopeName={codec}&type=upperBound&name=audio.samplingRate&value=48000&isRequired=true&onlyTranscodes=true)`
+  without `replace=true` adds it beside the base `replace=true` bound rather than replacing it.
+- `videoAudioCodec` limitations live in a context-free map (`profile + 0x208`), so Live TV's
+  `context=all` target (`livetv.rs::live_profile_extra`) receives the base and companion rules the
+  same way. Both VOD/HLS (`transcoder.rs::profile_with`) and Live TV emit the shared
+  `plx_os::devcaps::AUDIO_RATE_CEILING`.
+
+**Pending verification:** confirm on a live PMS with an unstated-rate `aac_latm` fixture (and known
+48 kHz / 96 kHz controls) how the violated `isRequired` `upperBound` translates to `:osr=48000` and
+a 48 kHz output stream, and that unstated-rate direct play and audio copy remain unchanged.
+
 ---
 
 ## 6a. Plex Pass audio DSP — `boostDialog` / `normalizeLoudness` (issue #266, measured against PMS 1.43.4.10903 with Plex Pass)
