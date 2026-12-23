@@ -34,6 +34,7 @@
   "core.preview_domain_raster": "resolució",
   "core.preview_domain_pipeline": "fase de la cadena de reproducció",
   "core.preview_domain_pipeline_error": "número d'error del microprogramari del televisor (0 = cap error registrat)",
+  "core.preview_domain_audio_rate": "freqüència de mostratge d'àudio mesurada",
   "core.preview_domain_attempt_started": "imatge mostrada en aquest intent",
   "core.preview_domain_attempt_origin": "motiu d'aquest intent",
   "core.preview_domain_attempt_ordinal": "número d'intent d'aquesta reproducció (de l'1 al 9, després 9+)",

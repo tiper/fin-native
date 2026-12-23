@@ -34,6 +34,7 @@
   "core.preview_domain_raster": "razlučivost slike",
   "core.preview_domain_pipeline": "procesni tok",
   "core.preview_domain_pipeline_error": "broj pogreške firmvera televizora (0 = nije zabilježena)",
+  "core.preview_domain_audio_rate": "izmjerena frekvencija uzorkovanja zvuka",
   "core.preview_domain_attempt_started": "slika prikazana u ovom pokušaju",
   "core.preview_domain_attempt_origin": "razlog ovog pokušaja",
   "core.preview_domain_attempt_ordinal": "redni broj pokušaja ove reprodukcije (1 do 9, zatim 9+)",

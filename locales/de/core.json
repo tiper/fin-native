@@ -34,6 +34,7 @@
   "core.preview_domain_raster": "Bildgröße",
   "core.preview_domain_pipeline": "Pipeline",
   "core.preview_domain_pipeline_error": "Fehlernummer der TV-Firmware (0 = keine erfasst)",
+  "core.preview_domain_audio_rate": "gemessene Audio-Abtastrate",
   "core.preview_domain_attempt_started": "Bild in diesem Versuch angezeigt",
   "core.preview_domain_attempt_origin": "Anlass dieses Versuchs",
   "core.preview_domain_attempt_ordinal": "Versuch dieser Wiedergabe (1 bis 9, dann 9+)",

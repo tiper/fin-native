@@ -260,6 +260,12 @@ for a resource-allocation refusal), `0` when it gave none, and otherwise any 32-
 a number and nothing else — the firmware's accompanying text is not sent, because it can name
 addresses or files. It appears as a tag and in the playback context.
 
+It also carries `playback.audio_rate`, a closed class for the sampling rate of the compressed audio
+handed to the television's own decoder: `unknown` (none measured, or URI, app-decoded PCM, playback
+speed, DTS core extraction, or receiver passthrough) / `le_48k` (at or below 48 kHz) / `above_48k`
+(above 48 kHz). It appears as the `playback.audio_rate` tag and as `audio_rate` in the playback
+context.
+
 A report also tells the attempt that failed apart from the playback it happened in, because a
 playback that switched quality part-way can fail on the new attempt after playing fine before it.
 `delivery` and `started` describe the playback as a whole; three more fields describe the attempt:

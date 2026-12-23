@@ -34,6 +34,7 @@
   "core.preview_domain_raster": "размер кадра",
   "core.preview_domain_pipeline": "этап воспроизведения",
   "core.preview_domain_pipeline_error": "номер ошибки прошивки телевизора (0 = не зафиксирована)",
+  "core.preview_domain_audio_rate": "измеренная частота дискретизации аудио",
   "core.preview_domain_attempt_started": "появилось ли изображение при этой попытке",
   "core.preview_domain_attempt_origin": "причина этой попытки",
   "core.preview_domain_attempt_ordinal": "номер попытки за это воспроизведение (от 1 до 9, затем 9+)",
