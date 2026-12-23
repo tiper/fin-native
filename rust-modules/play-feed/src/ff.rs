@@ -4628,6 +4628,26 @@ impl Drop for HlsInput {
 /// is also why the stream index is written `#0` rather than the discovered one: it is the video
 /// stream, and every consumer of that field treats it that way.
 static HLS_LAST_VIDEO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+static HLS_LAST_AUDIO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+unsafe fn log_hls_audio_change(acp: *const AVCodecParameters, adts: Option<(u8, u8)>) {
+    let (id, hz) = ((*acp).codec_id, (*acp).sample_rate);
+    let (fi, ch) = match adts {
+        Some((fi, ch)) => (i32::from(fi), i32::from(ch)),
+        None => (-1, (*acp).ch_layout.nb_channels),
+    };
+    let key = ((id as u64 & 0xffff) << 48)
+        | ((hz as u64 & 0xff_ffff) << 24)
+        | (((fi as u8) as u64) << 16)
+        | (ch as u64 & 0xffff);
+    if HLS_LAST_AUDIO.swap(key, Ordering::Relaxed) == key {
+        return;
+    }
+    let cname = std::ffi::CStr::from_ptr(avcodec_get_name(id)).to_string_lossy();
+    plx_base::eventlog::log(&format!(
+        "ff: hls audio codec={cname} rate={hz} freq_idx={fi} ch={ch}"
+    ));
+}
 
 unsafe fn log_hls_video_change(fmt: *mut AVFormatContext, duration_ns: i64) {
     let streams = (*fmt).streams;
@@ -4881,6 +4901,7 @@ pub struct HlsSegmentOutput {
     pub transfer: SegmentTransfer,
     pub video_width: i32,
     pub video_height: i32,
+    pub audio_rate_hz: i32,
     pub video_tail_ns: i64,
     pub audio_tail_ns: Option<i64>,
     pub video_pts_dropped: usize,
@@ -5088,15 +5109,17 @@ pub unsafe fn hls_demux_segment(
     if !plx_playback_contract::demux::hls_accepts_codecs(&vcodec, None) {
         return Err(HlsExit::Failed("HLS segment video is not H.264"));
     }
-    let aac_adts = if ai >= 0 {
+    let (aac_adts, audio_rate_hz) = if ai >= 0 {
         let acp = stream_codecpar(*streams.add(ai as usize));
         let acodec = std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id)).to_string_lossy();
         if !plx_playback_contract::demux::hls_accepts_codecs(&vcodec, Some(&acodec)) {
             return Err(HlsExit::Failed("HLS segment audio is not AAC"));
         }
-        adts_params(acp)
+        let adts = adts_params(acp);
+        log_hls_audio_change(acp, adts);
+        (adts, (*acp).sample_rate)
     } else {
-        None
+        (None, 0)
     };
 
     let (mut video_width, mut video_height) = ((*vcp).width, (*vcp).height);
@@ -5338,6 +5361,7 @@ pub unsafe fn hls_demux_segment(
         transfer,
         video_width,
         video_height,
+        audio_rate_hz,
         video_tail_ns,
         audio_tail_ns,
         video_pts_dropped,
@@ -5367,6 +5391,7 @@ fn hls_feed_segment(
     // first video AU is accepted by the active queue; a rejected candidate and a failed first push
     // must remain invisible to the video-plane actuator.
     let mut raster_published = false;
+    let mut audio_rate_published = false;
     let mut parked = false;
     for au in &output.aus {
         let queue = if au.es == 1 { aq } else { aqa };
@@ -5402,6 +5427,10 @@ fn hls_feed_segment(
             PUSHED_ANY.store(true, Ordering::Relaxed);
             session.media().publish(DemuxEffect::VideoTailNs(au.pts_ns));
         } else {
+            if !audio_rate_published && output.audio_rate_hz > 0 {
+                session.media().publish(DemuxEffect::NativeAudioRate { hz: output.audio_rate_hz });
+                audio_rate_published = true;
+            }
             session.media().publish(DemuxEffect::AudioTailNs(au.pts_ns));
         }
     }
@@ -6604,6 +6633,7 @@ pub fn hls_stall_abort_outcome(
             transfer,
             video_width: 0,
             video_height: 0,
+            audio_rate_hz: 0,
             video_tail_ns: -1,
             audio_tail_ns: None,
             video_pts_dropped: 0,
@@ -6929,6 +6959,7 @@ fn hls_demux(
     // otherwise log nothing at all. Cleared here rather than on teardown: this is the one place
     // that runs exactly once per HLS demux, whatever ended the previous one.
     HLS_LAST_VIDEO.store(u64::MAX, Ordering::Relaxed);
+    HLS_LAST_AUDIO.store(u64::MAX, Ordering::Relaxed);
     if let Some(start) = abr.as_ref() {
         session.media().publish(DemuxEffect::AbrHlsStart {
             kbps: i64::from(start.initial_kbps()),
@@ -8017,9 +8048,14 @@ pub fn demux(
                 // Decoded blocks shorter than 10 ms (TrueHD's 1/1200 s access units) go to the lane
                 // gathered into AUs of about that length (`ff_pcm::AuBatcher`).
                 let mut pcm_batch = pcm_dec.as_ref().map(|d| d.au_batcher());
+                let audio_rate_hz = if ai >= 0 {
+                    (*stream_codecpar(*streams.add(ai as usize))).sample_rate
+                } else {
+                    0
+                };
                 if let Some((fi, ch)) = aac_adts {
                     session.media().record(&format!(
-                        "ff: AAC → ADTS reframing on (freq_idx={fi} ch={ch})"
+                        "ff: AAC → ADTS reframing on (freq_idx={fi} ch={ch} rate={audio_rate_hz})"
                     ));
                 }
                 let mut speed_dec = if ai >= 0 && speed_permille != crate::shared::RATE_NORMAL {
@@ -8032,6 +8068,25 @@ pub fn demux(
                 } else {
                     None
                 };
+                if ai >= 0
+                    && native_rate_fed(
+                        FEED_AUDIO.load(Ordering::Relaxed),
+                        receiver_mode,
+                        dts_audio,
+                        pcm_dec.is_some(),
+                        speed_permille != crate::shared::RATE_NORMAL || speed_dec.is_some(),
+                    )
+                {
+                    session.media().publish(DemuxEffect::NativeAudioRate { hz: audio_rate_hz });
+                    if aac_adts.is_none() {
+                        let acp = stream_codecpar(*streams.add(ai as usize));
+                        let name = std::ffi::CStr::from_ptr(avcodec_get_name((*acp).codec_id))
+                            .to_string_lossy();
+                        session.media().record(&format!(
+                            "ff: native audio codec={name} rate={audio_rate_hz}"
+                        ));
+                    }
+                }
                 let dur = fmt_duration(fmt);
                 if dur > 0 {
                     session.media().publish(DemuxEffect::DurationNs(dur.saturating_mul(1000)));
@@ -9163,9 +9218,33 @@ fn native_audio_fed_for(
     native_audio::Kind::from_ffmpeg_name(codec_name)
 }
 
+/// Whether the progressive demuxer hands compressed audio to the TV's own decoder at the
+/// stream's native sample rate — the only case the #951/#1822 rate ceiling governs.
+fn native_rate_fed(
+    feed_audio: bool,
+    receiver_mode: ReceiverMode,
+    dts_audio: bool,
+    app_pcm: bool,
+    speed: bool,
+) -> bool {
+    feed_audio && receiver_mode == ReceiverMode::Standard && !dts_audio && !app_pcm && !speed
+}
+
 #[cfg(test)]
 mod native_audio_fed_tests {
-    use super::{native_audio, native_audio_fed_for, ReceiverMode};
+    use super::{native_audio, native_audio_fed_for, native_rate_fed, ReceiverMode};
+
+    #[test]
+    fn native_rate_fed_only_for_standard_unmodified_native_audio() {
+        assert!(native_rate_fed(true, ReceiverMode::Standard, false, false, false));
+        assert!(!native_rate_fed(false, ReceiverMode::Standard, false, false, false));
+        for mode in [ReceiverMode::DtsCore, ReceiverMode::HbrDts, ReceiverMode::HbrTrueHd] {
+            assert!(!native_rate_fed(true, mode, false, false, false), "{mode:?}");
+        }
+        assert!(!native_rate_fed(true, ReceiverMode::Standard, true, false, false));
+        assert!(!native_rate_fed(true, ReceiverMode::Standard, false, true, false));
+        assert!(!native_rate_fed(true, ReceiverMode::Standard, false, false, true));
+    }
 
     #[test]
     fn native_audio_fed_for_gates_on_pcm_rate_receiver_and_codec() {

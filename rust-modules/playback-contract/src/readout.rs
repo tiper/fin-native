@@ -166,6 +166,9 @@ pub struct AttemptFacts {
     pub reported_frame: Option<bool>,
     pub frames: Option<i32>,
     pub raster: Option<(i32, i32)>,
+    /// Sample rate (Hz) of compressed audio handed to the TV's own decoder (Feed only; `None` for
+    /// URI, no audio, app-decoded PCM, speed, DTS core, or receiver passthrough).
+    pub native_audio_rate_hz: Option<i32>,
     pub pipeline_stage: Option<u8>,
     pub pipeline_error: Option<i32>,
     pub http_status: Option<i32>,
@@ -188,7 +191,7 @@ impl AttemptFacts {
         started: None, playing_observed: None, ended: None, seek_pending_ns: None, rebuffering: None,
         seek_display_ns: None, display_aspect: None, seen_frame: None,
         position_ns: None, duration_ns: None, playable_buffer_ms: None,
-        reported_frame: None, frames: None, raster: None, pipeline_stage: None,
+        reported_frame: None, frames: None, raster: None, native_audio_rate_hz: None, pipeline_stage: None,
         pipeline_error: None, http_status: None, demux_exit: None,
         declared_kbps: None, media_kbps: None, abr_buffer_ms: None,
         transport_rc: None, transfer_age_ms: None, transport_reopen_failed: None,

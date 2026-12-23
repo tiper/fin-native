@@ -675,6 +675,9 @@ pub struct Shared {
     /// "there is no sound": the pipeline was never asked for any.
     pub dg_load_v: AtomicU8,
     pub dg_load_a: AtomicU8,
+    /// Sample rate (Hz) of compressed audio handed to the TV's own decoder (`DemuxEffect::NativeAudioRate`);
+    /// 0 when none was reported (no audio, app-decoded PCM, speed, DTS core, or passthrough).
+    pub dg_native_audio_rate: AtomicI32,
     /// The demuxer's conditional-probe answers, in `dg_load_v` / `dg_load_a`'s own code spaces
     /// (0 = no disagreement): when the bytes it opened disagree with the Load's declared codec, it
     /// refuses the stream AND records what the file really carries, so the pump's one-shot probe
@@ -785,6 +788,7 @@ impl Shared {
             dg_fed_a_pts: AtomicI64::new(0),
             dg_load_v: AtomicU8::new(0),
             dg_load_a: AtomicU8::new(0),
+            dg_native_audio_rate: AtomicI32::new(0),
             probe_actual_v: AtomicU8::new(0),
             probe_actual_a: AtomicU8::new(0),
             rpu_dovi: AtomicU16::new(0),
@@ -1149,6 +1153,7 @@ impl Shared {
         self.dg_fed_a_pts.store(0, Ordering::Relaxed);
         self.dg_load_v.store(0, Ordering::Relaxed);
         self.dg_load_a.store(0, Ordering::Relaxed);
+        self.dg_native_audio_rate.store(0, Ordering::Relaxed);
         self.probe_actual_v.store(0, Ordering::Relaxed);
         self.probe_actual_a.store(0, Ordering::Relaxed);
         self.rpu_dovi.store(0, Ordering::Relaxed);

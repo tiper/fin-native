@@ -377,6 +377,7 @@ fn a_prefetched_segment_does_not_move_the_published_buffer() {
         },
         video_width: 1920,
         video_height: 1080,
+        audio_rate_hz: 0,
         video_tail_ns: 2_000_000_000,
         audio_tail_ns: Some(2_000_000_000),
         video_pts_dropped: 0,

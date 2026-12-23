@@ -428,6 +428,7 @@ impl DemuxMedia for FeedDemuxMedia {
             DemuxEffect::NetworkBytes(bytes) => { FEED_SHARED.dg_net_rx.fetch_add(bytes, Ordering::Relaxed); }
             DemuxEffect::DurationNs(ns) => FEED_SHARED.duration_ns.store(ns, Ordering::Relaxed),
             DemuxEffect::VideoRaster { width, height } => FEED_SHARED.publish_video_raster(width, height),
+            DemuxEffect::NativeAudioRate { hz } => FEED_SHARED.dg_native_audio_rate.store(hz, Ordering::Relaxed),
             DemuxEffect::VideoTailNs(ns) => FEED_SHARED.hls_video_tail_ns.store(ns, Ordering::Release),
             DemuxEffect::AudioTailNs(ns) => FEED_SHARED.hls_audio_tail_ns.store(ns, Ordering::Release),
             DemuxEffect::AudioExpected(expected) => FEED_SHARED.hls_audio_expected.store(expected, Ordering::Release),
@@ -666,5 +667,21 @@ mod tests {
         assert_ne!(FEED_SHARED.hls_prime_runway_ms.load(Ordering::Acquire), 77);
         next.media().publish(DemuxEffect::PrimeRunway(77));
         assert_eq!(FEED_SHARED.hls_prime_runway_ms.load(Ordering::Acquire), 77);
+    }
+
+    #[test]
+    fn native_audio_rate_publication_lands_and_resets() {
+        let _serial = plx_base::testlock::serial();
+        let _reset = ResetSession;
+        FEED_SHARED.reset_session();
+        assert_eq!(FEED_SHARED.dg_native_audio_rate.load(Ordering::Relaxed), 0);
+        let epoch = FEED_SHARED.begin_native_session().expect("native epoch");
+        let mut session = capture(AttemptId::new(9, 1), epoch);
+        session.media().publish(DemuxEffect::NativeAudioRate { hz: 96_000 });
+        assert_eq!(FEED_SHARED.dg_native_audio_rate.load(Ordering::Relaxed), 96_000);
+        FEED_SHARED.reset_session();
+        assert_eq!(FEED_SHARED.dg_native_audio_rate.load(Ordering::Relaxed), 0);
+        session.media().publish(DemuxEffect::NativeAudioRate { hz: 48_000 });
+        assert_eq!(FEED_SHARED.dg_native_audio_rate.load(Ordering::Relaxed), 0, "retired open cannot write rate");
     }
 }
