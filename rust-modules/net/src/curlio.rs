@@ -1281,13 +1281,11 @@ impl<A: UrlAuthorizer> CurlSource<A> {
         // Whether an attempt of this hop has already run against the bundled roots: the bundle is
         // never offered twice ([`keypin::after_failure`]).
         let mut roots_tried = false;
-        // Cloudflare answers the FIRST Range request of every URL its edge has not seen with a
-        // 200 and the whole body, then honours Range from the second request on. A server that
-        // mints a URL per play (Jellyfin: PlaySessionId and token in the query) is a fresh URL at
-        // every open and seek, so behind Cloudflare each of them would be refused without one
-        // retry. A server that really ignores Range answers the retry with a 200 too and is
-        // refused as before; a 206 naming the wrong (or no) offset is not that case and is
-        // refused at once.
+        // A CDN edge may answer the first Range for a URL it has not cached with a 200 and the
+        // whole body, and honour Range from then on. Jellyfin mints a URL per play (PlaySessionId
+        // and token in the query), so every open and seek is such a URL. One more request tells
+        // that edge from a server that ignores Range for good: that one answers the retry with a
+        // 200 too and is refused as before. A 206 at the wrong (or no) offset is refused at once.
         let mut range_retried = false;
         loop {
             roots_tried |= matches!(mode, keypin::Mode::Roots { .. });
@@ -2924,8 +2922,8 @@ mod tests {
         OmitContentRange,
         /// Fail the first seek request with 503, then honour a later retry.
         FailFirstSeek,
-        /// Answer the first seek's Range with a 200 and the whole body, then honour Range:
-        /// Cloudflare's behaviour for a URL its edge has not seen before.
+        /// Answer the first seek's Range with a 200 and the whole body, then honour Range, as a
+        /// CDN edge does for a URL it has not cached yet.
         IgnoreFirstRange,
         /// Answer requests before the numbered one normally; from it on, read the request and
         /// never answer — a server slow to produce headers, held until the test ends.
@@ -3949,12 +3947,11 @@ mod tests {
         });
     }
 
-    /// Cloudflare answers the first Range for a URL its edge has not seen with a 200 and the
-    /// whole body, and honours the next. A server that mints a URL per play is a fresh URL at
-    /// every open and seek, so refusing on that first answer failed every seek and resume
-    /// through it; one retry is what tells it apart from a server that ignores Range.
+    /// A CDN edge may answer the first Range for a URL it has not cached with a 200 and the whole
+    /// body. With a URL minted per play that is every open and seek, so the 200 is retried once:
+    /// the second answer is what separates such an edge from a server that ignores Range.
     #[test]
-    fn a_range_ignored_once_is_retried_and_served_from_the_right_offset() {
+    fn a_first_200_to_a_range_is_retried_and_the_seek_lands_at_its_offset() {
         let Some(_gate) = curl_gate() else { return };
         with_server(RangeMode::IgnoreFirstRange, |port, _, requests| {
             let mut src =

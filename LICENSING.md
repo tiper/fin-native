@@ -2,8 +2,7 @@
 
 FinNative is a modified version of PlxNative. FinNative's changes are Copyright (c) 2026 Tiago and
 are licensed under the same terms as PlxNative, GPL-3.0-or-later, stated below. FinNative's source,
-including the exact commit of every build, is at <https://github.com/tiper/fin-native>; code it takes
-from other Jellyfin clients is listed in `THIRD-PARTY-NOTICES.md`, section 2.8.
+including the exact commit of every build, is at <https://github.com/tiper/fin-native>.
 
 ## PlxNative licensing
 

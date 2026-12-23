@@ -105,11 +105,6 @@ appears in the list, and Homebrew Channel offers each new release.
 - **FinNative's changes** (the Jellyfin layer in `rust-modules/jellyfin/`, the backend hook in
   `rust-modules/plex/src/plex/backend.rs`, and the renaming) — Copyright (c) 2026 FinNative's
   maintainer ([@tiper](https://github.com/tiper)), under the same GPL-3.0-or-later terms.
-- **Other Jellyfin clients for LG webOS** that FinNative takes code or designs from, each credited
-  in the source file that uses it: [Native Jelly](https://github.com/sostk/native-jelly) by sostk
-  and [Butaca](https://github.com/gnacho/butaca) by gnacho, both forks of Płyń under
-  GPL-3.0-or-later, and [WebOS-Jellyfin-Native](https://github.com/SchulzCode/WebOS-Jellyfin-Native)
-  by SchulzCode (0BSD).
 - Third-party components keep their own licences: see
   [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md).
 - **The films in the screenshots** are Blender Foundation open movies, licensed

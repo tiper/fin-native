@@ -4,88 +4,88 @@
 //! backdrop, the detail page's ground below the hero, the person page) keys on them through
 //! `plx_plex::plex::UltraBlurColors::corners`. The player does not: its dims are neutral.
 //! Jellyfin sends no such thing, but every image tag comes with a BlurHash (`ImageBlurHashes`), a
-//! few DCT coefficients of the same picture. Evaluating that at four points just inside the corners
-//! gives the colours a blur would, with no image fetch.
+//! few DCT coefficients of the same picture. Evaluating that at four points near the corners gives
+//! the colours a blur would, with no image fetch.
 //!
-//! Decoder per the reference algorithm (github.com/woltapp/blurhash, MIT): base-83 digits; the size
-//! digit names the component grid; the DC term is sRGB, the AC terms are signed-square quantised
-//! against a maximum. Sampled at 15 % / 85 % rather than the very corner, which is where a blur's
-//! own averaging window would sit. Adapted from sostk/native-jelly (GPL-3.0-or-later).
+//! Decoded per the published BlurHash format (github.com/woltapp/blurhash, MIT): the first digit
+//! packs the component grid, the second the quantised maximum of the AC terms, the next four the
+//! DC term (packed sRGB) and every further pair one AC term (three base-19 values, signed-square
+//! quantised). The picture is the sum of the terms times cosine basis functions, in linear light.
 
-const ALPHABET: &[u8; 83] =
-    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
+use std::f32::consts::PI;
 
-fn decode83(s: &[u8]) -> Option<u32> {
-    s.iter().try_fold(0u32, |acc, c| {
-        let d = ALPHABET.iter().position(|a| a == c)? as u32;
-        acc.checked_mul(83)?.checked_add(d)
+const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz#$%*+,-.:;=?@[]^_{|}~";
+
+/// How far in from each edge a corner is read: a blur averages a window, so its corner colour is
+/// the picture's value a little inside, not at the very edge.
+const INSET: f32 = 0.15;
+
+/// The base-83 number `digits` spell, or `None` for a character outside the alphabet.
+fn base83(digits: &[u8]) -> Option<u32> {
+    digits.iter().try_fold(0u32, |acc, d| {
+        let v = ALPHABET.iter().position(|a| a == d)?;
+        acc.checked_mul(83)?.checked_add(v as u32)
     })
 }
 
-fn srgb_to_linear(v: u32) -> f32 {
-    let x = v as f32 / 255.0;
-    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+fn to_linear(srgb: f32) -> f32 {
+    if srgb <= 0.04045 { srgb / 12.92 } else { ((srgb + 0.055) / 1.055).powf(2.4) }
 }
 
-fn linear_to_srgb(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 }
+fn to_srgb(linear: f32) -> f32 {
+    let l = linear.clamp(0.0, 1.0);
+    if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }
 }
 
-fn sign_pow(v: f32, e: f32) -> f32 {
-    v.abs().powf(e).copysign(v)
-}
-
-/// The decoded component grid: `(nx, ny, linear-RGB components)`.
-fn components(hash: &str) -> Option<(usize, usize, Vec<[f32; 3]>)> {
+/// The DCT terms of `hash`, row by row, with the grid's width and height; `None` if malformed.
+fn decode(hash: &str) -> Option<(usize, usize, Vec<[f32; 3]>)> {
     let b = hash.as_bytes();
-    if b.len() < 6 {
-        return None;
-    }
-    let size = decode83(&b[..1])? as usize;
+    let size = base83(b.get(..1)?)? as usize;
     let (nx, ny) = (size % 9 + 1, size / 9 + 1);
     if b.len() != 4 + 2 * nx * ny {
         return None;
     }
-    let max = (decode83(&b[1..2])? as f32 + 1.0) / 166.0;
-    // Four digits reach past 24 bits and two past 19^3: either is not a hash an encoder wrote.
-    let dc = decode83(&b[2..6]).filter(|v| *v <= 0xff_ffff)?;
-    let mut out = Vec::with_capacity(nx * ny);
-    out.push([srgb_to_linear(dc >> 16), srgb_to_linear((dc >> 8) & 255), srgb_to_linear(dc & 255)]);
-    for i in 1..nx * ny {
-        let v = decode83(&b[4 + i * 2..6 + i * 2]).filter(|v| *v < 19 * 19 * 19)?;
-        let q = [v / (19 * 19), (v / 19) % 19, v % 19];
-        out.push(q.map(|c| sign_pow((c as f32 - 9.0) / 9.0, 2.0) * max));
+    let max_ac = (base83(&b[1..2])? + 1) as f32 / 166.0;
+
+    let dc = base83(&b[2..6])?;
+    if dc > 0xFF_FFFF {
+        return None;
     }
-    Some((nx, ny, out))
+    let channel = |shift: u32| to_linear(((dc >> shift) & 0xFF) as f32 / 255.0);
+    let mut terms = Vec::with_capacity(nx * ny);
+    terms.push([channel(16), channel(8), channel(0)]);
+
+    let level = |q: u32| {
+        let n = q as f32 / 9.0 - 1.0;
+        n.signum() * n * n * max_ac
+    };
+    for pair in b[6..].chunks_exact(2) {
+        let v = base83(pair).filter(|v| *v < 19 * 19 * 19)?;
+        terms.push([level(v / 361), level(v / 19 % 19), level(v % 19)]);
+    }
+    Some((nx, ny, terms))
 }
 
-/// The sRGB colour at normalised `(u, v)` ∈ [0,1]².
-fn sample(nx: usize, ny: usize, comps: &[[f32; 3]], u: f32, v: f32) -> [f32; 3] {
-    let mut acc = [0.0f32; 3];
+/// The picture's sRGB colour at `(x, y)`, each in 0..1 across the image.
+fn eval(nx: usize, ny: usize, terms: &[[f32; 3]], x: f32, y: f32) -> [f32; 3] {
+    let mut sum = [0.0f32; 3];
     for j in 0..ny {
         for i in 0..nx {
-            let basis = (std::f32::consts::PI * u * i as f32).cos() * (std::f32::consts::PI * v * j as f32).cos();
-            let c = comps[i + j * nx];
-            for k in 0..3 {
-                acc[k] += c[k] * basis;
+            let basis = (PI * x * i as f32).cos() * (PI * y * j as f32).cos();
+            for (s, t) in sum.iter_mut().zip(terms[j * nx + i]) {
+                *s += t * basis;
             }
         }
     }
-    acc.map(linear_to_srgb)
+    sum.map(to_srgb)
 }
 
 /// Four corners in `UltraBlurColors::corners` RING order — top-left, top-right, bottom-right,
-/// bottom-left — or `None` for a malformed hash.
+/// bottom-left — as sRGB 0..1, or `None` for a malformed hash.
 pub fn corners(hash: &str) -> Option<[[f32; 3]; 4]> {
-    let (nx, ny, c) = components(hash)?;
-    let (lo, hi) = (0.15, 0.85);
-    Some([
-        sample(nx, ny, &c, lo, lo),
-        sample(nx, ny, &c, hi, lo),
-        sample(nx, ny, &c, hi, hi),
-        sample(nx, ny, &c, lo, hi),
-    ])
+    let (nx, ny, terms) = decode(hash)?;
+    let (lo, hi) = (INSET, 1.0 - INSET);
+    Some([(lo, lo), (hi, lo), (hi, hi), (lo, hi)].map(|(x, y)| eval(nx, ny, &terms, x, y)))
 }
 
 #[cfg(test)]
@@ -94,7 +94,7 @@ mod tests {
 
     #[test]
     fn a_real_hash_gives_four_distinct_in_gamut_corners() {
-        // the reference implementation's own sample hash
+        // the format's own sample hash
         let c = corners("LEHV6nWB2yk8pyo0adR*.7kCMdnj").expect("valid");
         for corner in c {
             assert!(corner.iter().all(|x| (0.0..=1.0).contains(x)), "{corner:?}");
@@ -103,10 +103,25 @@ mod tests {
     }
 
     #[test]
+    fn a_flat_hash_is_its_dc_colour_in_every_corner() {
+        // 1x1 grid, no AC term, DC = packed sRGB 0xFF8000
+        let dc = 0xFF_8000u32;
+        let digit = |v: u32| ALPHABET[v as usize] as char;
+        let hash: String = [0, 0, dc / 83u32.pow(3), dc / 83u32.pow(2) % 83, dc / 83 % 83, dc % 83]
+            .map(digit)
+            .iter()
+            .collect();
+        let c = corners(&hash).expect("valid");
+        for corner in c {
+            assert!((corner[0] - 1.0).abs() < 0.01 && (corner[1] - 0.5).abs() < 0.01 && corner[2] < 0.01, "{corner:?}");
+        }
+    }
+
+    #[test]
     fn malformed_hashes_are_none_never_a_panic() {
-        // too short, one digit short of its grid, a digit outside the alphabet, multi-byte text, and
-        // a DC term past 24 bits
-        for h in ["", "abc", "LEHV6nWB2yk8pyo0adR*.7kCMdn", "LEHV6nWB2yk8pyo0adR*.7kCMdn\"", "\u{e9}\u{e9}\u{e9}", "00~~~~"] {
+        // too short, one digit short of its grid, a digit outside the alphabet, multi-byte text,
+        // a DC term past 24 bits and an AC pair past its three base-19 values
+        for h in ["", "abc", "900000~~", "LEHV6nWB2yk8pyo0adR*.7kCMdn", "LEHV6nWB2yk8pyo0adR*.7kCMdn\"", "\u{e9}\u{e9}\u{e9}", "00~~~~"] {
             assert!(corners(h).is_none(), "{h}");
         }
     }

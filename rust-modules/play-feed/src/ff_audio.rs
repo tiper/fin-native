@@ -16,7 +16,7 @@
 //! the AC3 layout, and the bundled `ac3` encoder produces the frames the audio lane carries.
 //!
 //! **Why AC3 and not PCM.** LG's buffer-feed pipeline accepts PCM only as 16-bit stereo (libpf's
-//! `LUT_ChannelModeType`/`LUT_BPSType`, per SchulzCode's decompile below), so PCM would lose every
+//! `LUT_ChannelModeType`/`LUT_BPSType`), so PCM would lose every
 //! surround channel. AC3 is the format every webOS set and every receiver behind it decodes, and it
 //! carries 5.1: 5.1 (and anything from three to six channels) is encoded as 5.1 at 640 kb/s, 7.1 is
 //! folded to 5.1 by libswresample's default matrix, and mono or stereo is stereo at 256 kb/s.
@@ -31,11 +31,8 @@
 //! timestamps, a packet the decoder refused, a frame that did not convert): the samples counted
 //! no longer match the source, and audio would run early or late until the next seek.
 //!
-//! Adapted from SchulzCode/WebOS-Jellyfin-Native (0BSD), `src/player/audio.rs` at 63daba7, which
-//! measured the cost at ~11% of one core on webOS 10. Differences: the bundled FFmpeg 9.0's
-//! `AVChannelLayout` API rather than the TV's `channel_layout` mask, AVOption names for the encoder
-//! where libavcodec has them, and the pure halves (the target, the sample queue, the clock) split
-//! out so the host suite can grade them without FFmpeg.
+//! Built on the bundled FFmpeg 9.0's `AVChannelLayout` API, with the pure halves (the target, the
+//! sample queue, the clock) split out so the host suite can grade them without FFmpeg.
 //!
 //! **Where it touches the loader** (kept to code, with the prose here): `plx_media_codecs::ffi` loads
 //! `libswresample` between `libavutil` and `libavcodec`, because libavformat NEEDs libavcodec NEEDs
