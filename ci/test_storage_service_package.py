@@ -117,6 +117,7 @@ class StorageServicePackage(unittest.TestCase):
         app = mkipk.store_appinfo(repo)
         self.assertEqual(app["id"], "tv.plyn.webos")
         self.assertEqual(app["title"], "Plyn")
+        self.assertEqual(app["vendor"], "ARUA Inc.")
         self.assertEqual(app["appDescription"], "Native client for Plex")
         self.assertEqual(app["requiredACG"], mkipk.STORE_ACG)
         self.assertNotIn("requiredPermissions", app)
@@ -135,6 +136,7 @@ class StorageServicePackage(unittest.TestCase):
             ctl.write_text((repo / "ipkroot/ctl/control").read_text())
             ctl_text, _ = mkipk.control_with_size(ctl, data, "store", is_store=True)
             self.assertIn("Package: tv.plyn.webos\n", ctl_text)
+            self.assertIn("Maintainer: ARUA Inc. <support@plyn.tv>\n", ctl_text)
             self.assertIn("Homepage: https://plyn.tv\n", ctl_text)
             self.assertIn("Description: Plyn — native client for Plex on LG webOS\n", ctl_text)
             self.assertNotIn("unofficial", ctl_text.lower())
@@ -149,10 +151,12 @@ class StorageServicePackage(unittest.TestCase):
                 package = json.load(tf.extractfile("usr/palm/packages/tv.plyn.webos/packageinfo.json"))
                 self.assertEqual(package["app"], "tv.plyn.webos")
                 self.assertEqual(package["id"], "tv.plyn.webos")
+                self.assertEqual(package["vendor"], "ARUA Inc.")
                 self.assertEqual(package["services"], ["tv.plyn.webos.storage"])
                 self.assertEqual(package["requiredACG"], mkipk.STORE_ACG)
                 self.assertNotIn("requiredPermissions", package)
                 application = json.load(tf.extractfile("usr/palm/applications/tv.plyn.webos/appinfo.json"))
+                self.assertEqual(application["vendor"], "ARUA Inc.")
                 self.assertEqual(application["requiredACG"], package["requiredACG"])
                 self.assertNotIn("requiredPermissions", application)
 
@@ -195,11 +199,11 @@ class StorageServicePackage(unittest.TestCase):
         raw = (repo / "ipkroot/ctl/control").read_text()
         transformed = mkipk.store_control(raw)
         self.assertIn("Package: tv.plyn.webos\n", transformed)
+        self.assertIn("Maintainer: ARUA Inc. <support@plyn.tv>\n", transformed)
         self.assertIn("Homepage: https://plyn.tv\n", transformed)
         self.assertIn("Description: Plyn — native client for Plex on LG webOS\n", transformed)
         self.assertIn("License: GPL-3.0-or-later\n", transformed)
-        self.assertIn("Maintainer: Gleb Linnik <support@plyn.tv>\n", transformed)
-        for missing_key in ("Package:", "Homepage:", "Description:"):
+        for missing_key in ("Package:", "Maintainer:", "Homepage:", "Description:"):
             broken = "\n".join(ln for ln in raw.splitlines() if not ln.startswith(missing_key)) + "\n"
             with self.assertRaises(SystemExit):
                 mkipk.store_control(broken)

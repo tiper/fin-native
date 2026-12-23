@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mkipk import (STORE_ACG, STORE_CONTROL_DESCRIPTION, STORE_DESCRIPTION, STORE_HOMEPAGE, STORE_ID,
-                   storage_archive_errors, store_control)
+                   STORE_MAINTAINER, STORE_VENDOR, storage_archive_errors, store_control)
 import deps  # noqa: E402  — ci/deps.py, the manifest reader (ci/dependencies.json pins the FFmpeg tarball)
 import flavor  # noqa: E402  — ci/flavor.py, which DECIDES a flavour's id and title
 import rust_toolchain  # noqa: E402  — ci/rust_toolchain.py, the Makefile's feature flags, asked rather than restated
@@ -1201,6 +1201,8 @@ if IS_STABLE:
           "the stable package's appinfo.json is the tracked file, unchanged")
 if IS_STORE:
     check(appinfo.get("title") == "Plyn", f'store appinfo title == "Plyn" (got {appinfo.get("title")!r})')
+    check(appinfo.get("vendor") == STORE_VENDOR,
+          f"store appinfo vendor == {STORE_VENDOR!r} (got {appinfo.get('vendor')!r})")
     check(appinfo.get("appDescription") == "Native client for Plex",
           f'store appinfo appDescription == "Native client for Plex" (got {appinfo.get("appDescription")!r})')
     check(appinfo.get("requiredACG") == STORE_ACG,
@@ -1209,6 +1211,8 @@ if IS_STORE:
     _staged_pkginfo = ROOT / "ipkroot/data/usr/palm/packages" / PACKAGED_ID / "packageinfo.json"
     if _staged_pkginfo.is_file():
         _pkginfo = json.loads(_staged_pkginfo.read_text())
+        check(_pkginfo.get("vendor") == STORE_VENDOR,
+              f"store packageinfo vendor == {STORE_VENDOR!r} (got {_pkginfo.get('vendor')!r})")
         check(_pkginfo.get("requiredACG") == STORE_ACG and _pkginfo.get("requiredACG") == appinfo.get("requiredACG"),
               "store packageinfo requiredACG aligns with appinfo.json and STORE_ACG")
         check("requiredPermissions" not in _pkginfo, "store packageinfo omits requiredPermissions")
@@ -1906,6 +1910,8 @@ if IS_STORE and ctl_blob is not None:
             )
             check(pkg_ctl.get("Package") == STORE_ID,
                   f"store control Package == {STORE_ID!r} (got {pkg_ctl.get('Package')!r})")
+            check(pkg_ctl.get("Maintainer") == STORE_MAINTAINER,
+                  f"store control Maintainer == {STORE_MAINTAINER!r} (got {pkg_ctl.get('Maintainer')!r})")
             check(pkg_ctl.get("Homepage") == STORE_HOMEPAGE,
                   f"store control Homepage == {STORE_HOMEPAGE!r} (got {pkg_ctl.get('Homepage')!r})")
             check(pkg_ctl.get("Description") == STORE_CONTROL_DESCRIPTION,
