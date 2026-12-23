@@ -21,7 +21,7 @@ use crate::jellyfin::ids::{normalize, SectionIds};
 use crate::jellyfin::image_tags;
 use crate::jellyfin::languages;
 use crate::jellyfin::paths::{self, ImageKind};
-use crate::jellyfin::time::{iso_date, iso_to_unix, ticks_to_ms};
+use crate::jellyfin::time::{calendar_date, iso_to_unix, ticks_to_ms};
 use plx_os::i18n::msg;
 use plx_plex::plex::account::AudioPreferences;
 use plx_plex::plex::{
@@ -222,7 +222,7 @@ pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
         summary: i.overview.clone().unwrap_or_default(),
         tagline: i.taglines.first().cloned().unwrap_or_default(),
         studio: i.studios.first().map(|s| s.name.clone()).unwrap_or_default(),
-        originally_available_at: i.premiere_date.as_deref().map(iso_date).unwrap_or_default(),
+        originally_available_at: i.premiere_date.as_deref().map(calendar_date).unwrap_or_default(),
         duration,
         view_offset: ticks_to_ms(Some(ud.playback_position_ticks)),
         last_viewed_at: ud.last_played_date.as_deref().map(iso_to_unix).unwrap_or(0).max(0),
@@ -493,8 +493,8 @@ pub fn person_profile(i: &BaseItemDto) -> plx_plex::plex::discover::PersonProfil
     plx_plex::plex::discover::PersonProfile {
         title: i.name.clone(),
         summary: i.overview.clone().unwrap_or_default(),
-        born_at: i.premiere_date.as_deref().map(iso_date).unwrap_or_default(),
-        died_at: i.end_date.as_deref().map(iso_date).unwrap_or_default(),
+        born_at: i.premiere_date.as_deref().map(calendar_date).unwrap_or_default(),
+        died_at: i.end_date.as_deref().map(calendar_date).unwrap_or_default(),
         birth_place: i.production_locations.first().cloned().unwrap_or_default(),
         ..Default::default()
     }
