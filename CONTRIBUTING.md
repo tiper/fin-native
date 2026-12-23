@@ -26,7 +26,7 @@ diagnostic only, with tokens, addresses and private identifiers removed. The
 ### Maintainer support pilot
 
 The Issue labels workflow calls Pullfrog once per eligible turn on GitHub-hosted runners, with
-one retry on failure. The same run can classify the issue and select a diagnostic. The pinned
+one retry on failure. The same run can classify the issue and draft a diagnostic reply. The pinned
 action gets a read-only GitHub token, no provider secrets and no shell. Issue text and comments
 reach the model as GitHub tool results, which can include media hosted by GitHub. A separate
 Python step applies labels and sends public replies as `pullfrog[bot]` with a short-lived
@@ -47,9 +47,13 @@ reports the failure in Actions.
 - After reviewing the shadow results, set the variable to `public` to allow replies, or
   `off` for labels alone. Manually dispatch **Issue labels** with issue numbers and dry run
   selected to preview a case, including a closed one. Manual backfills never send support
-  replies. The supported topics and their exact public wording live in
-  [`ci/issue_support.py`](ci/issue_support.py).
-- Public replies are limited to two per issue and use checked-in diagnostic text. The original
+  replies. Reply validation guardrails and support instructions live in
+  [`ci/issue_support.py`](ci/issue_support.py), while area labels remain strictly restricted to
+  the approved list in [`ci/label-issue.py`](ci/label-issue.py).
+- Public replies are limited to ten per issue and are validated before posting (length limit,
+  links restricted to `plyn.tv` and this repository, email restricted to `support@plyn.tv`, and
+  no `@mentions`, HTML, images, exposed credentials, or requests for credentials; a rejected
+  reply logs a warning and hands off to `support:handoff`). The original
   reporter's new replies can advance the thread. A maintainer reply, assignment, lock, close,
   Pullfrog comment outside this support workflow, or a maintainer's `ready` or `needs-info`
   label hands off to a human. Maintainers own Type, Status, duplicate handling, and closure.

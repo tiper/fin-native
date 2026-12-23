@@ -4,7 +4,7 @@
 use super::compose::compose_over;
 use super::driver::{plain_requirements, TizenUriDriver, Timing, CAPS, DISPLAY_TAG};
 use super::port::{HostPlayer, HostedPlayer, Refusal, Verb, FULL_WINDOW};
-use super::qualifier::TizenQualifier;
+use super::qualifier::{TizenQualifier, SIDECAR_TEXT_CODECS};
 use crate::host_abi::{self, PlayerEvent, PlayerKind};
 use crate::hosted::Drained;
 use plx_base::task::MainThread;
@@ -1118,12 +1118,15 @@ fn a_title_with_subtitle_streams_and_none_selected_is_certified_and_started() {
     assert!(!fake.verbs().iter().any(|v| !matches!(v, Verb::Play)), "no subtitle verb was asked of the host: {:?}", fake.verbs());
 }
 
-/// The viewer refusals that still end a play before the qualifier is asked: with no Feed these end as
-/// `NoQualifiedBackend`.
+/// The viewer refusals that still end a play as `Refused`: with no Feed these end as `NoQualifiedBackend`.
+/// `requires_client_subtitle` with no renderable sidecar source reaches `TizenQualifier` on Tizen (which states
+/// `subtitle_off` and `carries_client_subtitle`) and is refused there as `ClientSubtitle`; the others still stop
+/// before the qualifier is asked.
 #[test]
 fn the_viewer_refusals_end_the_play_before_the_qualifier_is_asked() {
     for (name, tweak, why) in [
-        ("client subtitle", (|r: &mut OriginalRequest| r.requires_client_subtitle = true) as fn(&mut OriginalRequest),
+        ("unrenderable client subtitle (no source)",
+            (|r: &mut OriginalRequest| r.requires_client_subtitle = true) as fn(&mut OriginalRequest),
             UriDecline::ClientSubtitle),
         ("relay", |r| r.link_allows_original = false, UriDecline::Relay),
         ("auto on a non-local link", |r| r.auto_allows_original = false, UriDecline::AutoOnNonLocalLink),
@@ -1208,6 +1211,126 @@ fn a_picture_or_unmeasured_subtitle_keeps_the_selected_subtitle_declined() {
     let mut burned = subtitled(vec![text_sub(9, 0, "srt", "eng")], 9);
     burned.requires_subtitle_burn = true;
     assert!(matches!(resolver().qualify(&off(), burned), Verdict::Refused(UriDecline::SubtitleBurn)));
+}
+
+fn external_sidecar_request(streams: Vec<SourceSubtitleStream>, sid: i64, codec: &str) -> OriginalRequest {
+    let mut req = request(plays(), 31342, Some(0));
+    req.selection.subtitle_sid = sid;
+    // Matches `plan.rs`'s `original_subtitle_choice(0, playing)`: `Unspecified` when the Part has no embedded
+    // subtitle streams, and `Off` when embedded streams exist alongside the external sidecar.
+    req.subtitle_choice = if streams.is_empty() { TrackChoice::Unspecified } else { TrackChoice::Off };
+    req.requires_client_subtitle = true;
+    req.subtitle_source = Some(SourceSubtitle { codec: codec.into(), embedded: false });
+    req.subtitle_streams = streams.into();
+    req
+}
+
+/// **A sole external `.srt` sidecar is certified and starts with no host subtitle track** (issue #1760: `rk=3363706`
+/// has `subs=1`, a single external `.srt` sidecar and no embedded subtitle streams). `plan.rs` sets
+/// `subtitle_choice = TrackChoice::Unspecified` when no embedded subtitle streams exist; `TizenQualifier` certifies the
+/// sidecar independently of `subtitle_streams`, keeps `requirements.subtitle_track == TrackChoice::Unspecified` so the
+/// host player never loads a native text track, and `TizenUriDriver` stages and starts without asking the host for any
+/// text track. Every codec in [`SIDECAR_TEXT_CODECS`] is accepted.
+#[test]
+fn a_sole_external_srt_sidecar_is_certified_and_starts_with_host_subtitles_off() {
+    let req = external_sidecar_request(vec![], 11_782_920, "srt");
+    let Verdict::Known(known) = resolver().qualify(&off(), req) else {
+        panic!("a sole external .srt sidecar is certified");
+    };
+    assert_eq!(known.requirements.subtitle_track, TrackChoice::Unspecified);
+    assert_eq!(known.certified_subtitle_source, Some(SourceSubtitle { codec: "srt".into(), embedded: false }));
+    assert!(CAPS.supports(known.requirements));
+
+    let (mut driver, fake) = rig();
+    let a = attempt(1);
+    let key = SourceKey::new(1);
+    assert_eq!(driver.stage_source(a, key, known.source), Ok(()));
+    let start = Operation::Start { source: key, requirements: known.requirements };
+    assert_eq!(dispatch(&mut driver, a, 1, start), DispatchResult::Queued);
+    fake.post(fake.epoch(), PlayerKind::Prepared, 1_000, 0);
+    assert_eq!(poll(&mut driver), [observation(a, Observation::Playback(seen(Playback::ReadyAwaitPlay)))]);
+    assert!(fake.verbs().is_empty(), "no host verb was asked for a sidecar start: {:?}", fake.verbs());
+
+    for codec in SIDECAR_TEXT_CODECS {
+        let Verdict::Known(k) = resolver().qualify(&off(), external_sidecar_request(vec![], 11_782_920, codec)) else {
+            panic!("sidecar codec {codec} should be certified");
+        };
+        assert_eq!(k.requirements.subtitle_track, TrackChoice::Unspecified);
+        assert_eq!(k.certified_subtitle_source, Some(SourceSubtitle { codec: codec.into(), embedded: false }));
+    }
+}
+
+/// **An external text sidecar alongside embedded text siblings certifies the sidecar AND still maps the siblings**,
+/// so switching mid-play from the sidecar to an embedded SubRip or ASS track has its native track index and check,
+/// while startup requires `TrackChoice::Off` on the host player and settles it without a host verb.
+#[test]
+fn an_external_text_sidecar_alongside_embedded_text_siblings_maps_the_siblings() {
+    for codec in ["ass", "vtt"] {
+        let siblings = vec![text_sub(11, 0, "srt", "eng"), text_sub(12, 1, "ass", "ger")];
+        let Verdict::Known(known) = resolver().qualify(&off(), external_sidecar_request(siblings, 500, codec)) else {
+            panic!("external .{codec} sidecar alongside embedded text siblings is certified");
+        };
+        assert_eq!(known.requirements.subtitle_track, TrackChoice::Off);
+        assert_eq!(known.certified_subtitle_source, Some(SourceSubtitle { codec: codec.into(), embedded: false }));
+        assert_eq!(known.source.check_of(TrackSelection { kind: TrackKind::Audio, id: 31342 }), Some(&NativeTrackCheck::Sole),
+            "audio check survives subtitle mapping");
+        assert_eq!(known.source.check_of(TrackSelection { kind: TrackKind::Subtitle, id: 11 }),
+            Some(&NativeTrackCheck::Language("eng".into())));
+        assert_eq!(known.source.check_of(TrackSelection { kind: TrackKind::Subtitle, id: 12 }),
+            Some(&NativeTrackCheck::Language("ger".into())));
+        let (_, tracks) = known.source.into_parts();
+        let subs: Vec<_> = tracks.iter().filter(|t| t.selection.kind == TrackKind::Subtitle)
+            .map(|t| (t.selection.id, t.index)).collect();
+        assert_eq!(subs, [(11, 0), (12, 1)], "embedded text siblings stay mapped for mid-play switching ({codec})");
+
+        let siblings2 = vec![text_sub(11, 0, "srt", "eng"), text_sub(12, 1, "ass", "ger")];
+        let Verdict::Known(for_driver) = resolver().qualify(&off(), external_sidecar_request(siblings2, 500, codec)) else {
+            panic!("external .{codec} sidecar alongside embedded text siblings is certified");
+        };
+        let (mut driver, fake) = rig();
+        let a = attempt(1);
+        let key = SourceKey::new(1);
+        assert_eq!(driver.stage_source(a, key, for_driver.source), Ok(()));
+        let start = Operation::Start { source: key, requirements: for_driver.requirements };
+        assert_eq!(dispatch(&mut driver, a, 1, start), DispatchResult::Queued);
+        fake.post(fake.epoch(), PlayerKind::Prepared, 1_000, 0);
+        poll(&mut driver);
+        let off_pick = Operation::SelectTrack { kind: TrackKind::Subtitle, choice: TrackChoice::Off };
+        assert_eq!(dispatch(&mut driver, a, 2, off_pick), DispatchResult::Queued);
+        assert_eq!(poll(&mut driver), [
+            DriverEvent::TrackSettled { attempt: a, command: cmd(2), kind: TrackKind::Subtitle, choice: TrackChoice::Off },
+        ]);
+        assert!(fake.verbs().is_empty(), "startup Off for sidecar beside embedded siblings asks no host verb ({codec})");
+    }
+}
+
+/// **An unselected embedded PGS sibling does not block a selected external text sidecar.** Embedded tracks stay
+/// unmapped (PGS is not in `MEASURED_TEXT_CODECS`), while the external `.srt` sidecar is still certified.
+#[test]
+fn an_external_text_sidecar_alongside_unselected_embedded_pgs_is_still_certified() {
+    let streams = vec![text_sub(9, 0, "pgs", "eng")];
+    let Verdict::Known(known) = resolver().qualify(&off(), external_sidecar_request(streams, 500, "srt")) else {
+        panic!("external .srt sidecar beside unselected embedded PGS is certified");
+    };
+    assert_eq!(known.requirements.subtitle_track, TrackChoice::Off);
+    assert_eq!(known.certified_subtitle_source, Some(SourceSubtitle { codec: "srt".into(), embedded: false }));
+    assert_eq!(known.source.check_of(TrackSelection { kind: TrackKind::Audio, id: 31342 }), Some(&NativeTrackCheck::Sole));
+    let (_, tracks) = known.source.into_parts();
+    assert!(!tracks.iter().any(|t| t.selection.kind == TrackKind::Subtitle),
+        "embedded PGS track stays unmapped while sidecar is certified: {tracks:?}");
+}
+
+/// **An external picture sidecar (PGS, VobSub) or missing sidecar source stays refused as `ClientSubtitle`.**
+#[test]
+fn an_external_picture_or_missing_sidecar_is_refused_as_client_subtitle() {
+    for codec in ["pgs", "vobsub", "mov_text"] {
+        let verdict = resolver().qualify(&off(), external_sidecar_request(vec![], 500, codec));
+        assert!(matches!(verdict, Verdict::Refused(UriDecline::ClientSubtitle)), "external {codec}");
+    }
+    let mut missing = external_sidecar_request(vec![], 500, "srt");
+    missing.subtitle_source = None;
+    assert!(matches!(resolver().qualify(&off(), missing), Verdict::Refused(UriDecline::ClientSubtitle)),
+        "missing sidecar source");
 }
 
 const SUB_EN: TrackSelection = TrackSelection { kind: TrackKind::Subtitle, id: 11 };

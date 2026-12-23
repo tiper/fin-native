@@ -14,6 +14,8 @@ on:
       - "docs/troubleshooting.md"
       - "docs/nightly-builds.md"
       - "docs/samsung-nightly.md"
+      - "docs/formats-and-audio.md"
+      - "docs/formats-and-audio.pipeline.json"
       - "ci/nightly.py"
       - "ci/release_latest.py"
       - "tools/render-doc-page.py"
@@ -57,6 +59,8 @@ jobs:
         run: |
           set -euo pipefail
 
+          python3 tools/render-doc-page.py --selftest
+
           mkdir -p _site/media
           mkdir -p _site/icons
           mkdir -p _site/docs/screenshots
@@ -66,6 +70,7 @@ jobs:
           mkdir -p _site/ci
           mkdir -p _site/install
           mkdir -p _site/troubleshooting
+          mkdir -p _site/formats
 
           cp site/index.html _site/index.html
           # The hero's version is main's own: pkg/appinfo.json moves only when a stable release's
@@ -146,6 +151,7 @@ jobs:
 
           python3 tools/render-doc-page.py docs/install-and-verify.md > _site/install/index.html
           python3 tools/render-doc-page.py docs/troubleshooting.md > _site/troubleshooting/index.html
+          python3 tools/render-doc-page.py docs/formats-and-audio.md > _site/formats/index.html
           # The nightly guide lives at /nightly/ beside the files the Homebrew Channel repository
           # serves from the same directory (staged below).
           python3 tools/render-doc-page.py docs/nightly-builds.md > _site/nightly/index.html
@@ -157,8 +163,8 @@ jobs:
           # styles.css and site.js. (The asset check below ignores the query string.)
           v="${GITHUB_SHA::8}"
           sed -i -E "s#(styles\.css|site\.js)\"#\1?v=${v}\"#g" \
-            _site/index.html _site/credits.html _site/install/index.html _site/troubleshooting/index.html _site/nightly/index.html _site/nightly/samsung/index.html _site/404.html
-          grep -c "?v=${v}" _site/index.html _site/credits.html _site/install/index.html _site/troubleshooting/index.html _site/nightly/index.html _site/nightly/samsung/index.html _site/404.html
+            _site/index.html _site/credits.html _site/install/index.html _site/troubleshooting/index.html _site/formats/index.html _site/nightly/index.html _site/nightly/samsung/index.html _site/404.html
+          grep -c "?v=${v}" _site/index.html _site/credits.html _site/install/index.html _site/troubleshooting/index.html _site/formats/index.html _site/nightly/index.html _site/nightly/samsung/index.html _site/404.html
 
       - name: Stage nightly/latest.json
         # `{"available": false}` when no nightly has ever published — the site has to build before
@@ -235,6 +241,7 @@ jobs:
               site / "credits.html",
               site / "install" / "index.html",
               site / "troubleshooting" / "index.html",
+              site / "formats" / "index.html",
               site / "nightly" / "index.html",
               site / "404.html",
               site / "ci" / "index.html",

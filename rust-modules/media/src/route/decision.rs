@@ -38,7 +38,7 @@ pub use memory::{
     commit_audio_pick,commit_forced_only_and_sidecar, commit_forced_only_pick, commit_subtitle_and_sidecar, commit_subtitle_pick,
     on_decoded_frame, persist_subtitle_offset, rematch_subtitle_with_names, repoint_parked_subtitle, send_parked_write_back,
 };
-pub use memory::{confirm_uri_audio_pick, confirm_uri_subtitle_pick,
+pub use memory::{confirm_uri_audio_pick, confirm_uri_sidecar_pick, confirm_uri_subtitle_pick,
     remember_accepted_source_audio, remember_accepted_source_subtitle};
 pub use memory::{choose_version, chosen_version};
 use memory::settle_version;
@@ -11684,13 +11684,25 @@ pub(super) fn forced_server_decision(
 pub(super) fn put_selection(
     _off: &plx_base::task::OffFrame, sid: ServerId, part: i64, aud: i64, sub: i64,
 ) -> Option<ServerSelection> {
+    put_selection_on_queue(sid, part, aud, Some(sub))
+}
+
+/// Preserve the server's selected subtitle when the local playback mode hides it.
+pub(super) fn put_audio_selection(
+    _off: &plx_base::task::OffFrame, sid: ServerId, part: i64, aud: i64,
+) -> Option<ServerSelection> {
+    put_selection_on_queue(sid, part, aud, None)
+}
+
+fn put_selection_on_queue(
+    sid: ServerId, part: i64, aud: i64, sub: Option<i64>,
+) -> Option<ServerSelection> {
     let (answer, answered) = std::sync::mpsc::sync_channel(1);
-    if !enqueue_selection(sid, part, aud, Some(sub), false, Some(answer)) {
+    if !enqueue_selection(sid, part, aud, sub, false, Some(answer)) {
         return None;
     }
-    // The worker answers every request it takes; a request dropped unsent (a worker that never started,
-    // a panicked one) drops its sender and reads as a PUT that did not happen.
-    answered.recv().unwrap_or(false).then(|| ServerSelection::put(part, aud, Some(sub)))
+    // A request dropped unsent drops its sender and reads as a PUT that did not happen.
+    answered.recv().unwrap_or(false).then(|| ServerSelection::put(part, aud, sub))
 }
 
 /// The PUT itself, on a client the CALLER chose: [`put_selection`] resolves it per call, the queue
@@ -12088,6 +12100,7 @@ impl ResolveEnv {
                 && (ps.cur_sub_sidecar || side_reader_admitted(ps)))
                 .then_some(ps.cur_sub_ordinal),
             subtitle_override: None,
+            automatic_forced_subtitles: super::automatic_forced_subtitles(),
             sub_mode: SubMode::Track,
             forced_lang: forced_only_lang(ps).to_string(),
             cached_item: meta.cached_playing(sid, rk),
@@ -14136,13 +14149,11 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
             if known.expires_at > std::time::Instant::now() => {
             let position = u64::try_from(resume_ns / 1_000_000).ok()
                 .filter(|ms| *ms > 0).map(plx_playback_contract::ContentTime::from_millis);
-            super::uri_offer::QualifiedUriOffer::new(
-                super::backend_policy::OfferId::URI_ORIGINAL,
-                super::uri_offer::UriSourceRecipe::OriginalPart,
-                ticket, selection, known.source, known.requirements,
+            super::uri_offer::QualifiedUriOffer::new_original(
+                ticket, selection, known,
                 plx_playback_contract::InitialPlayback {
                     position, paused: ps.reconfigure_pause_goal().unwrap_or(false) },
-                duration_ms, known.expires_at,
+                duration_ms,
             ).ok()
         }
         (None, Some(known), Some(selection), Some(duration_ms), Some(ticket))
@@ -14178,6 +14189,9 @@ pub fn pump_play(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata
     };
     if (uri_source_ready || (pms_offer_prepared && !ps.backends.feed))
         && uri_offer.is_none() {
+        if uri_source_ready {
+            crate::player::sidecar::reset();
+        }
         let retried = route_start.zip(prepared_uri_offer_id)
             .is_some_and(|(ticket, id)| retry_declined_uri_source(ps, meta, ticket, id));
         if !retried && !ps.backends.feed {
@@ -14559,12 +14573,19 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     // selection list). Also over a plain remux: the server carries no subtitle there, so the app
     // draws the sidecar (`side_subs_allowed`). Every other transcode keeps the server's burn and no
     // client sidecar.
-    if !plan.uri_source_ready && plan.sub_render_ordinal.is_none()
-        && (!is_transcoding(ps) || (ps.cur_contract.remux && original_remux_shape(ps)))
-    {
-        if let Some(id) =
-            crate::player::sidecar::restore_selection(cur_sid(ps), meta.view(), plan.memory_sidecar)
+    if source_ready && plan.sub_render_ordinal.is_none() {
+        let restored = if plan.uri_source_ready {
+            (plan.sub_sid > 0)
+                .then(|| crate::player::sidecar::restore_stream(cur_sid(ps), meta.view(), plan.sub_sid))
+                .flatten()
+        } else if ps.sub_mode != SubMode::ForcedOnly
+            && (!is_transcoding(ps) || (ps.cur_contract.remux && original_remux_shape(ps)))
         {
+            crate::player::sidecar::restore_selection(cur_sid(ps), meta.view(), plan.memory_sidecar)
+        } else {
+            None
+        };
+        if let Some(id) = restored {
             set_subtitle(ps, id);
             ps.cur_sub_sidecar = true;
             ps.cur_sub_client_drawable = true;

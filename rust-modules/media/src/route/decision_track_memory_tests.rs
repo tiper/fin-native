@@ -66,6 +66,7 @@ mod through_build_stream {
         pub subs: Vec<plx_data::metadata::Stream>,
         pub memory: Vec<TrackMemoryEntry>,
         pub fresh_play: bool,
+        pub automatic_forced_subtitles: bool,
         /// The account's subtitle rule `(language, mode, forced)`, standing in for plex.tv.
         pub account: Option<(Option<String>, i64, i64)>,
         pub mode: DirectPlayMode,
@@ -95,6 +96,7 @@ mod through_build_stream {
                 subs,
                 memory,
                 fresh_play: true,
+                automatic_forced_subtitles: false,
                 account: None,
                 mode: DirectPlayMode::Auto,
                 mde: MDE_DIRECTPLAY,
@@ -183,6 +185,7 @@ mod through_build_stream {
         }
         env.memory = case.memory;
         env.fresh_play = case.fresh_play;
+        env.automatic_forced_subtitles = case.automatic_forced_subtitles;
         env.account_subtitles = case.account;
         env.cached_item = Some(plx_data::metadata::PlayingItem {
             kind: case.kind.into(),
@@ -228,6 +231,114 @@ mod through_build_stream {
 
 #[cfg(feature = "devtriggers")]
 use through_build_stream::*;
+
+#[test]
+#[cfg(feature = "devtriggers")]
+fn automatic_forced_subtitles_use_the_playing_audio_and_defer_to_remembered_subtitles() {
+    for (kind, subtitle_memo, expected) in [
+        ("movie", None, (55003, SubMode::ForcedOnly)),
+        // Remembering Japanese audio alone does not displace automatic forced subtitles.
+        ("episode", None, (55004, SubMode::ForcedOnly)),
+        // An actual subtitle choice for the show outranks the local default.
+        ("episode", Some(english_track()), (55001, SubMode::Track)),
+    ] {
+        let mut case = Case::episode(vec![
+            srt(55001, 3, "eng", false, true),
+            srt(55003, 4, "eng", true, false),
+            srt(55004, 5, "jpn", true, false),
+        ], memory(Some(japanese_eac3()), subtitle_memo));
+        case.kind = kind;
+        if kind == "movie" { case.show_rk = ""; }
+        case.automatic_forced_subtitles = true;
+        let (plan, requests) = resolve(case);
+        assert!(is_direct_play(&plan), "{kind}: {}", plan.url);
+        assert_eq!((plan.sub_sid, plan.sub_mode), expected, "{kind}");
+        if expected.1 == SubMode::ForcedOnly {
+            assert!(plan.track_ctx.unwrap().rematch.is_some());
+        }
+        assert_eq!(puts(&requests), 0);
+    }
+}
+
+#[test]
+#[cfg(feature = "devtriggers")]
+fn automatic_forced_subtitles_keep_a_selected_download_in_direct_play() {
+    let mut case = Case::episode(vec![
+        plx_data::metadata::Stream { selected: true, ..sidecar_stream(55009, "eng") },
+        srt(55004, 4, "jpn", true, false),
+    ], Vec::new());
+    case.automatic_forced_subtitles = true;
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    crate::player::sidecar::reset();
+    let (_, requests, _) = resolve_in(&mut ps, case, |ps, plan| {
+        assert!(is_direct_play(&plan), "{}", plan.url);
+        assert_ne!(plan.sub_mode, SubMode::ForcedOnly);
+        apply_plan(ps, plan, "rk-4k");
+        assert_eq!(cur_sub_sid(ps), 55009);
+        assert!(crate::player::sidecar::selected());
+        crate::player::sidecar::reset();
+    });
+    assert_eq!(puts(&requests), 0);
+}
+
+#[test]
+#[cfg(feature = "devtriggers")]
+fn automatic_forced_subtitles_name_only_the_forced_track_on_a_fixed_encode() {
+    let mut case = Case::episode(vec![
+        srt(55001, 3, "eng", false, true),
+        srt(55003, 4, "eng", true, false),
+    ], Vec::new());
+    case.automatic_forced_subtitles = true;
+    case.quality = Some(Quality::P720);
+    case.mde = MDE_TRANSCODE_COPY;
+    case.extra = 1;
+    let (plan, requests) = resolve(case);
+    assert_eq!((plan.sub_sid, plan.sub_mode), (55003, SubMode::ForcedOnly));
+    assert!(plan.url.contains("subtitleStreamID=55003"), "{}", plan.url);
+    assert_eq!(query_param(decision(&requests), "subtitles"), Some("burn"), "{requests:?}");
+}
+
+#[test]
+#[cfg(feature = "devtriggers")]
+fn automatic_forced_subtitles_preserve_the_download_during_a_remote_remux_probe() {
+    let mut case = Case::episode(vec![
+        plx_data::metadata::Stream { selected: true, ..sidecar_stream(55009, "eng") },
+    ], Vec::new());
+    case.automatic_forced_subtitles = true;
+    case.link = Some(plx_plex::plex::probe::Location::Remote);
+    case.quality = Some(Quality::Auto);
+    case.mode = DirectPlayMode::Disabled;
+    case.mde = MDE_TRANSCODE_COPY;
+    case.extra = 5;
+    let (plan, requests) = resolve(case);
+    let writes: Vec<_> = requests.iter().filter(|r| r.starts_with("PUT ")).collect();
+    assert!(writes.len() >= 2, "the probe and playback both set audio: {requests:?}");
+    assert!(writes.iter().all(|r| query_param(r, "subtitleStreamID") == Some("55009")), "{requests:?}");
+    let probe = requests.iter().find(|r| r.contains("/start.mkv?")).expect("remux probe");
+    assert_eq!(query_param(probe, "subtitles"), Some("none"));
+    assert_ne!(plan.sub_mode, SubMode::ForcedOnly);
+}
+
+#[test]
+#[cfg(feature = "devtriggers")]
+fn automatic_forced_subtitles_keep_the_selected_download_on_a_fixed_encode() {
+    let mut case = Case::episode(vec![
+        plx_data::metadata::Stream { selected: true, ..sidecar_stream(55009, "eng") },
+        srt(55003, 4, "eng", true, false),
+    ], Vec::new());
+    case.automatic_forced_subtitles = true;
+    case.quality = Some(Quality::P720);
+    case.mde = MDE_TRANSCODE_COPY;
+    case.extra = 1;
+    let (plan, requests) = resolve(case);
+    let writes: Vec<_> = requests.iter().filter(|r| r.starts_with("PUT ")).collect();
+    assert_eq!(writes.len(), 1, "{requests:?}");
+    assert_eq!(query_param(writes[0], "subtitleStreamID"), Some("55009"), "{requests:?}");
+    assert_eq!(query_param(decision(&requests), "subtitles"), Some("burn"));
+    assert_eq!(query_param(&plan.url, "subtitleStreamID"), Some("55009"));
+    assert_ne!(plan.sub_mode, SubMode::ForcedOnly);
+}
 
 // ---- the subtitle rungs, through the plan ------------------------------------------------------
 

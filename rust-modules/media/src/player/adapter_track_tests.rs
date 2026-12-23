@@ -268,6 +268,196 @@ fn a_uri_released_verdict_reaches_the_readout_at_the_step_before_its_start_runs(
     crate::route::reset_player_control_for_test(&ps);
 }
 
+#[cfg(feature = "uri-captions")]
+mod uri_sidecar_tests {
+    use super::*;
+    use crate::player::{
+        ass_source, desired_sub_idx, reset_subtitle, set_subtitle_offset, sidecar,
+        subtitle_offset_ms,
+    };
+    use plx_playback_contract::uri::UriCaption;
+    use plx_playback_contract::ContentTime;
+
+    const CAPTIONING: Capabilities = Capabilities { progressive_uri: true, hls_uri: false,
+        packet_feed: false, pause: true, seek: true, audio_track: true, subtitle_track: true,
+        audio_off: false, subtitle_off: true };
+
+    fn opened_captioning() -> (crate::route::PlaybackSession, PlayerAdapter, FakeUriHandle,
+        crate::route::RouteStartAttempt) {
+        let (ps, pa, handle, route) = open_fake_uri_for_test(CAPTIONING, vec![
+            NativeTrackIndex { selection: AUDIO_42, index: 3 },
+            NativeTrackIndex { selection: SUBTITLE_77, index: 5 },
+        ]);
+        handle.set_delivers_captions(true);
+        (ps, pa, handle, route)
+    }
+
+    fn settled_off(handle: &FakeUriHandle, attempt: AttemptId, command: CommandId) {
+        handle.queue([
+            DriverEvent::Observation { attempt, observation: Observation::TrackOff(Observed {
+                value: TrackKind::Subtitle, from: EvidenceSource::BackendReport }) },
+            DriverEvent::TrackSettled { attempt, command, kind: TrackKind::Subtitle,
+                choice: TrackChoice::Off },
+        ]);
+    }
+
+    /// **Picking an external sidecar on a caption-delivering URI driver turns embedded cues Off and
+    /// selects the sidecar once the driver settles that Off**, without re-resolving or losing the
+    /// prior state while the command is still in flight.
+    #[test]
+    fn captioning_uri_driver_selects_sidecar_and_clears_embedded_captions_on_off_settle() {
+        let _serial = plx_base::testlock::serial();
+        sidecar::reset();
+        ass_source::reset();
+        let (mut ps, mut pa, handle, route) = opened_captioning();
+        let attempt = route.contract_id();
+
+        // Start with an embedded subtitle drawing captions from the driver.
+        assert!(pa.commit_subtitle_track(&mut ps, 5, 77, None, String::new(), None));
+        let emb_cmd = *selects(&handle).last().expect("embedded pick");
+        settled(&handle, attempt, emb_cmd, SUBTITLE_77);
+        poll(&mut pa, &mut ps);
+        assert_eq!(crate::route::cur_sub_sid(&ps), 77);
+        assert_eq!(crate::route::embedded_subtitle_drawn_by_app(&ps), Some((77, 5)));
+        handle.queue_captions([UriCaption {
+            attempt, track: SUBTITLE_77, start: ContentTime::from_millis(1_000),
+            duration_ms: 1_500, text: "embedded line".into(),
+        }]);
+        poll(&mut pa, &mut ps);
+        assert!(ass_source::selected(5).is_some(), "embedded caption reached store");
+
+        // Switch mid-play to an external SRT sidecar: dispatches Subtitle Off to silence embedded cues.
+        assert!(pa.commit_subtitle_track(&mut ps, -1, 88,
+            Some("/library/streams/88".into()), "srt".into(), None));
+        let off_cmd = pa.pending_uri_subtitle.as_ref().expect("queued sidecar Off").command;
+        assert_eq!(dispatches(&handle, |op| *op == Operation::SelectTrack {
+            kind: TrackKind::Subtitle, choice: TrackChoice::Off }), 1);
+        assert!(!sidecar::selected(), "sidecar waits for driver Off settlement");
+        assert_eq!(crate::route::cur_sub_sid(&ps), 77, "prior route stays until Off settles");
+
+        settled_off(&handle, attempt, off_cmd);
+        poll(&mut pa, &mut ps);
+        assert!(pa.pending_uri_subtitle.is_none());
+        assert_eq!(crate::route::cur_sub_sid(&ps), 88);
+        assert!(crate::route::embedded_subtitle_drawn_by_app(&ps).is_none(),
+            "sidecar is not an embedded track drawn by uri_captions");
+        assert!(sidecar::selected(), "sidecar is selected after Off settles");
+        assert_eq!(desired_sub_idx(), -1, "embedded renderer is silenced");
+
+        // A late caption from the old embedded track is ignored once the sidecar is active.
+        handle.queue_captions([UriCaption {
+            attempt, track: SUBTITLE_77, start: ContentTime::from_millis(3_000),
+            duration_ms: 1_500, text: "stale embedded line".into(),
+        }]);
+        poll(&mut pa, &mut ps);
+        assert!(ass_source::selected(desired_sub_idx()).is_none());
+
+        sidecar::reset();
+        ass_source::reset();
+        crate::route::reset_player_control_for_test(&ps);
+    }
+
+    /// **Switching from an active sidecar to Off deselects the sidecar and reclamps the timing offset.**
+    #[test]
+    fn switching_from_sidecar_to_off_deselects_sidecar_and_reclamps_offset() {
+        let _serial = plx_base::testlock::serial();
+        sidecar::reset();
+        let (mut ps, mut pa, handle, route) = opened_captioning();
+        let attempt = route.contract_id();
+
+        assert!(pa.commit_subtitle_track(&mut ps, -1, 88,
+            Some("/library/streams/88".into()), "srt".into(), None));
+        let sidecar_cmd = pa.pending_uri_subtitle.as_ref().expect("sidecar Off").command;
+        settled_off(&handle, attempt, sidecar_cmd);
+        poll(&mut pa, &mut ps);
+        assert!(sidecar::selected());
+        set_subtitle_offset(-1_500);
+        assert_eq!(subtitle_offset_ms(), -1_500, "sidecar allows advancing cues");
+
+        // Switch to Off.
+        assert!(pa.commit_subtitle_track(&mut ps, -1, 0, None, String::new(), None));
+        let off_cmd = pa.pending_uri_subtitle.as_ref().expect("Off pick").command;
+        assert!(sidecar::selected(), "sidecar stays until Off settles");
+        settled_off(&handle, attempt, off_cmd);
+        poll(&mut pa, &mut ps);
+
+        assert!(!sidecar::selected(), "Off deselected the sidecar");
+        assert_eq!(crate::route::cur_sub_sid(&ps), 0);
+        assert_eq!(crate::route::cur_sub_mode(&ps), crate::route::SubMode::Off);
+        assert_eq!(subtitle_offset_ms(), 0, "advance offset reclamped on Off");
+
+        reset_subtitle();
+        crate::route::reset_player_control_for_test(&ps);
+    }
+
+    /// **Switching from an active sidecar to an embedded track keeps the sidecar if refused and
+    /// deselects it only once the embedded track settles.**
+    #[test]
+    fn switching_from_sidecar_to_embedded_deselects_sidecar_only_after_settlement() {
+        let _serial = plx_base::testlock::serial();
+        sidecar::reset();
+        let (mut ps, mut pa, handle, route) = opened_captioning();
+        let attempt = route.contract_id();
+
+        assert!(pa.commit_subtitle_track(&mut ps, -1, 88,
+            Some("/library/streams/88".into()), "srt".into(), None));
+        let sidecar_cmd = pa.pending_uri_subtitle.as_ref().expect("sidecar Off").command;
+        settled_off(&handle, attempt, sidecar_cmd);
+        poll(&mut pa, &mut ps);
+        assert!(sidecar::selected());
+        set_subtitle_offset(-1_200);
+
+        // First attempt to switch to embedded track 77 is refused by the driver: sidecar stays active.
+        assert!(pa.commit_subtitle_track(&mut ps, 5, 77, None, String::new(), None));
+        let refused_cmd = pa.pending_uri_subtitle.as_ref().expect("embedded pick").command;
+        assert!(sidecar::selected(), "sidecar stays while embedded pick is pending");
+        refused(&handle, attempt, refused_cmd, SUBTITLE_77);
+        poll(&mut pa, &mut ps);
+        assert!(sidecar::selected(), "refused embedded pick keeps the active sidecar");
+        assert_eq!(crate::route::cur_sub_sid(&ps), 88);
+        assert_eq!(subtitle_offset_ms(), -1_200);
+
+        // Second attempt settles: sidecar is deselected, embedded track takes over, offset reclamped.
+        assert!(pa.commit_subtitle_track(&mut ps, 5, 77, None, String::new(), None));
+        let emb_cmd = pa.pending_uri_subtitle.as_ref().expect("embedded pick").command;
+        settled(&handle, attempt, emb_cmd, SUBTITLE_77);
+        poll(&mut pa, &mut ps);
+        assert!(!sidecar::selected(), "settled embedded pick deselected the sidecar");
+        assert_eq!(crate::route::cur_sub_sid(&ps), 77);
+        assert_eq!(crate::route::embedded_subtitle_drawn_by_app(&ps), Some((77, 5)));
+        assert_eq!(desired_sub_idx(), 5);
+        assert_eq!(subtitle_offset_ms(), 0, "advance offset reclamped for embedded track");
+
+        reset_subtitle();
+        crate::route::reset_player_control_for_test(&ps);
+    }
+
+    /// **An empty sidecar key or a driver without `subtitle_off` still refuses mid-play sidecars.**
+    #[test]
+    fn empty_sidecar_key_or_missing_subtitle_off_cap_is_refused() {
+        let _serial = plx_base::testlock::serial();
+        sidecar::reset();
+        let (mut ps, mut pa, handle, _) = opened_captioning();
+        assert!(!pa.commit_subtitle_track(&mut ps, -1, 88, Some(String::new()), "srt".into(), None),
+            "empty sidecar key must be refused");
+        assert!(selects(&handle).is_empty());
+        assert!(!sidecar::selected());
+        crate::route::reset_player_control_for_test(&ps);
+
+        let no_off = Capabilities { subtitle_off: false, ..CAPTIONING };
+        let (mut ps, mut pa, handle, _) = open_fake_uri_for_test(no_off, vec![
+            NativeTrackIndex { selection: SUBTITLE_77, index: 5 },
+        ]);
+        handle.set_delivers_captions(true);
+        assert!(!pa.commit_subtitle_track(&mut ps, -1, 88,
+            Some("/library/streams/88".into()), "srt".into(), None),
+            "driver without subtitle_off cannot silence embedded cues for a sidecar");
+        assert!(selects(&handle).is_empty());
+        sidecar::reset();
+        crate::route::reset_player_control_for_test(&ps);
+    }
+}
+
 #[test]
 fn select_uri_subtitle_off_dispatches_when_supported_and_declines_otherwise() {
     let _serial = plx_base::testlock::serial();
@@ -276,7 +466,7 @@ fn select_uri_subtitle_off_dispatches_when_supported_and_declines_otherwise() {
     let attempt = route.contract_id();
     assert!(!pa.uri_delivers_captions());
     assert!(pa.uri_supports_subtitle_off());
-    assert_eq!(pa.select_uri_subtitle(&mut ps, -1, 0, false, None), Some(true));
+    assert_eq!(pa.select_uri_subtitle(&mut ps, -1, 0, None, None), Some(true));
     let off_commands: Vec<CommandId> = handle.dispatched().into_iter()
         .filter_map(|(_, command, operation)| (operation == Operation::SelectTrack {
             kind: TrackKind::Subtitle, choice: TrackChoice::Off,
@@ -285,7 +475,7 @@ fn select_uri_subtitle_off_dispatches_when_supported_and_declines_otherwise() {
     assert_eq!(off_commands.len(), 1, "Off dispatches directly to the URI driver");
     let command = off_commands[0];
     assert_eq!(pa.pending_uri_subtitle.as_ref().map(|p| (p.command, p.stream_id)), Some((command, 0)));
-    assert_eq!(pa.select_uri_subtitle(&mut ps, -1, -1, false, None), Some(false));
+    assert_eq!(pa.select_uri_subtitle(&mut ps, -1, -1, None, None), Some(false));
     assert_eq!(selects(&handle).len(), 1, "negative stream_id declines without dispatching");
 
     handle.queue([
@@ -302,7 +492,7 @@ fn select_uri_subtitle_off_dispatches_when_supported_and_declines_otherwise() {
     let (mut ps, mut pa, handle, _) = opened_with_caps(CAPS);
     assert!(!pa.uri_delivers_captions());
     assert!(!pa.uri_supports_subtitle_off());
-    assert_eq!(pa.select_uri_subtitle(&mut ps, -1, 0, false, None), Some(false),
+    assert_eq!(pa.select_uri_subtitle(&mut ps, -1, 0, None, None), Some(false),
         "driver without subtitle_off declines Off so caller can fall back");
     assert!(selects(&handle).is_empty(), "declined Off dispatches nothing to the URI driver");
     assert!(pa.pending_uri_subtitle.is_none());

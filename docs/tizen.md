@@ -256,7 +256,7 @@ output (`qualify_pms` is Unknown); the codec table behind Standard is still `Cap
 (`player::MEDIA`) replaces `host::NO_MEDIA` in a `uri` build; it installs the driver only when the host's table offers a player and the run is not a controlled
 one, and returns the resolver only when the adapter accepted the driver. It names no LG binding and publishes no default backend.
 
-**The refusal set.** Before the Tizen qualifier is asked, the planner's own preflight (`ResolvePort::refusal`, final for the play) refuses an original for: a selected rate other than 1x; a quality ceiling or Direct play rule; a Plex relay; Auto on a link not known to be local; Boost Dialog or Normalize Loudness (`audio_contract.any()`); a burned subtitle; and a client-drawn (sidecar) subtitle. `SubtitleOff` (the item has subtitle streams and none is selected, `subtitle_choice = Off` in `plan.rs`) is refused only where the driver's evidence cannot carry Off, so it no longer stops a Tizen play: that refusal ended every title with subtitles on the first retail report (a 2023 UA65CU7700, discussion #1460), and the one title there without subtitle streams played. A selected embedded subtitle is carried when every embedded subtitle stream of the Part is SubRip or ASS (`MEASURED_TEXT_CODECS` in `player/qualifier.rs`): the app draws it from the host player's cues ("Selected text subtitles", below). A selected picture subtitle (PGS, VobSub), a `mov_text` or other unmeasured text codec, or a Part where such a stream sits beside the selected one, still fails (`SubtitleNotCarried`). With no Feed and `qualify_pms` Unknown, each refusal ends as the planner's typed `NoQualifiedBackend`, not as a play. So a title plays through this driver if it has no selected subtitle (or a selected embedded SubRip or ASS one, in a Part whose embedded subtitle streams are all SubRip or ASS), an audio stream whose position among the Part's audio streams is known and, when the Part has several, whose PMS language exactly one native track (or the ordinal's own) reports ("The audio track is selected", below; a multi-audio title without one fails its start rather than play the player's default), a container and codecs Standard direct-plays, local Auto or a fixed quality, and no audio enhancement. The resolver tests pin Off to a certified start and the others to their reasons.
+**The refusal set.** Before the Tizen qualifier is asked, the planner's own preflight (`ResolvePort::refusal`, final for the play) refuses an original for: a selected rate other than 1x; a quality ceiling or Direct play rule; a Plex relay; `AutoOnNonLocalLink` when the composition can carry adaptive playback (on a URI-only composition without Feed or certified HLS URI, `plan.rs` sets `auto_allows_original = true` for `Quality::Auto` on a direct remote link — not a Relay — so Auto plays the Original instead of refusing); Boost Dialog or Normalize Loudness (`audio_contract.any()`); and a burned subtitle. `SubtitleOff` (the item has subtitle streams and none is selected, `subtitle_choice = Off` in `plan.rs`) is refused in `ResolvePort::refusal` only where the driver's evidence cannot carry `subtitle_off`, and `ClientSubtitle` (an external PMS sidecar) passes preflight only when both `subtitle_off` and `OriginalQualifier::carries_client_subtitle` hold (`TizenQualifier` returns `true`, whereas webOS keeps the default `false`), so neither stops a Tizen play before the qualifier: `SubtitleOff` had ended every title with subtitles on the first retail report (a 2023 UA65CU7700, discussion #1460), where the one title without subtitle streams played. A selected embedded subtitle is carried when every embedded subtitle stream of the Part is SubRip or ASS (`MEASURED_TEXT_CODECS` in `player/qualifier.rs`): the app draws it from the host player's cues ("Selected text subtitles", below). A selected embedded picture subtitle (PGS, VobSub), a `mov_text` or other unmeasured text codec, or a Part where such a stream sits beside the selected embedded one, still fails (`SubtitleNotCarried`). A selected external (PMS sidecar) text subtitle (`SIDECAR_TEXT_CODECS` in `player/qualifier.rs`: `srt`, `subrip`, `ass`, `ssa`, `vtt`, `webvtt`, `smi`, `sami`, matching `Stream::sidecar_renderable`) is certified independently of the Part's embedded subtitle streams and fetched and drawn by the app via `player::sidecar` + `libass-plx` (both at start and mid-play), with the host player's native text track left unset or kept Off; an external image sidecar (`pgs`, `vobsub`) or one with no renderable source is refused by `TizenQualifier` (`ClientSubtitle`). With no Feed and `qualify_pms` Unknown, each refusal ends as the planner's typed `NoQualifiedBackend`, not as a play. So a title plays through this driver if it has no selected subtitle, a selected embedded SubRip or ASS one (in a Part whose embedded subtitle streams are all SubRip or ASS), or a selected external text sidecar (`SIDECAR_TEXT_CODECS`), an audio stream whose position among the Part's audio streams is known and, when the Part has several, whose PMS language exactly one native track (or the ordinal's own) reports ("The audio track is selected", below; a multi-audio title without one fails its start rather than play the player's default), a container and codecs Standard direct-plays, Auto (local or direct remote, not a Relay) or a fixed quality, and no audio enhancement. The resolver tests pin Off, external text sidecars, and the refusals to their reasons (remote Auto and external sidecar playback are host-tested in code, not yet measured on the emulator or on a retail set).
 
 **A pick the driver cannot carry does not replace the playing title.** Picking another audio or subtitle track mid-play on a URI attempt that cannot switch natively used to re-plan the play, which retires the playing item first and, here, can only end in `NoQualifiedBackend`. The shared door (`route::request_viewer_reconfigure`) now asks `PlaybackSession::source_track_change_carriable()` first: true with a Feed (webOS) or when the URI resolver's provider says it can certify such an output (`OriginalQualifier::carries_source_track_change`, default true; `TizenQualifier` says false), and a pick nothing can carry is refused with `ViewerReconfigureRefusal::NoBackendCarriesTrack` before anything is retired or spent. **The Quality ladder is the same kind of request** (a rung asks the server to convert, and `request_transcode_refresh` only queues a `Retranscode` that the Feed engine's pump consumes): `PlaybackSession::quality_pick_carriable()` (the same provider flag) makes the More menu not offer the Quality rows and `set_quality` refuse a rung before it persists it or moves the route contract; unrefused, the pick left the title playing unchanged and the next re-resolve of it (a Home restore, a stall retry) planned under the new ceiling and ended in `NoQualifiedBackend`.
 
@@ -421,27 +421,44 @@ a SubRip or ASS one is now drawn. The emulator has no audio path, so sound is no
 
 ## Selected text subtitles (emulator probe and run, 2026-11-26)
 
-A selected EMBEDDED text subtitle (SubRip or ASS) is drawn by the app from the host player's cues. The design:
+A selected EMBEDDED text subtitle (SubRip or ASS) is drawn by the app from the host player's cues, and a selected EXTERNAL (PMS sidecar) text subtitle is fetched and drawn by the app via `player::sidecar` + `libass-plx`. The design:
 
 - **Which tracks are carried.** `TizenQualifier` certifies a selected embedded subtitle only when EVERY embedded subtitle stream of
-  the Part is SubRip or ASS (`MEASURED_TEXT_CODECS` in `rust-modules/platform-tizen/src/player/qualifier.rs`). A selected PGS, VobSub or
-  `mov_text` stream, or a SubRip/ASS one with such a sibling, stays declined (`SubtitleNotCarried`); a burned subtitle and an external
-  (PMS sidecar) one stay refused by the planner. External SRT is a later change.
+  the Part is SubRip or ASS (`MEASURED_TEXT_CODECS` in `rust-modules/platform-tizen/src/player/qualifier.rs`). A selected embedded PGS,
+  VobSub or `mov_text` stream, or an embedded SubRip/ASS one with such a sibling, stays declined (`SubtitleNotCarried`). External (PMS
+  sidecar) text subtitles (`SIDECAR_TEXT_CODECS`: `srt`, `subrip`, `ass`, `ssa`, `vtt`, `webvtt`, `smi`, `sami`, matching
+  `Stream::sidecar_renderable`) are certified independently of the Part's embedded subtitle streams — so a title with only a sidecar, or
+  with an unselected embedded PGS/VobSub stream beside a selected text sidecar, still plays with the host's native text track left unset
+  or kept Off while any all-text embedded siblings remain mapped for mid-play switching. External image sidecars (PGS, VobSub) and external
+  streams with no renderable source stay refused (`ClientSubtitle`), and a burned subtitle stays refused by the planner (`SubtitleBurn`).
+- **External sidecars (start and mid-play).** At start, the offer requires `subtitle_track = TrackChoice::Unspecified` when the Part has
+  no embedded subtitle streams, or `TrackChoice::Off` when embedded streams exist alongside the sidecar, and certifies the external
+  `SourceSubtitle`; the app fetches and draws the sidecar via `player::sidecar` + `libass-plx` (never through
+  `player_set_subtitle_path`, so no Plex token crosses into the host). Mid-play, picking a renderable external sidecar sends
+  `SelectTrack(Subtitle, Off)` to the driver to stop any embedded cues and then selects the sidecar in `player::sidecar`; picking Off or
+  a mapped embedded track deselects the sidecar once settled.
 - **How the native track is chosen.** Every embedded subtitle stream is mapped at its position among them, with the same
   `NativeTrackCheck` as audio: `Sole` for a lone stream, else the stream's language, matched by the shared language table against the
   language the host reports for each native text track before `PREPARED` (`PLX_HOST_EVENT_PLAYER_TEXT_LANGUAGE`, 30). The driver asks for
-  the index with `PLX_HOST_PLAYER_VERB_TEXT_TRACK` (6); the host calls `player_select_track(PLAYER_STREAM_TYPE_TEXT, index)` and answers
-  `PLAYER_TRACK`, as for audio. A pick of another mapped embedded stream mid-play is asked of the host the same way
-  (`player_select_track(TEXT)`, measured mid-play above). While that request is unanswered no cue is handed over, and a poll judges its
-  cues before the events it settles: the host selects before it answers, so a cue then may already be the new track's, and it is dropped
-  rather than drawn as the old one's (the first cue or so of the new track can be lost).
+  the index with `PLX_HOST_PLAYER_VERB_TEXT_TRACK` (6); the host validates it and answers `PLAYER_TRACK`, as for audio. While the player is
+  `PLAYING`, the host calls `player_select_track(PLAYER_STREAM_TYPE_TEXT, index)` at once (`TrackPolicy.cs`, measured mid-play on both the
+  emulator and a retail set). While the player is not `PLAYING` (`READY` or `PAUSED`), a non-current text track's native `player_select_track`
+  call is deferred until `DoPlay` has transitioned the player to `PLAYING` (after any startup resume seek has landed), with cues held off
+  until that call succeeds so the default track's cues cannot leak through; if that deferred selection fails (native error or throw),
+  `DoPlay` pauses best-effort and posts `PLAYER_ERROR` instead of `PLAYER_STARTED` so the driver fails/recovers rather than hiding missing
+  subtitles. `DoPlay` and a mid-play `OnSeekDone` also check
+  `player_get_current_track` and restore any text or audio track that drifted across start or seek (issue #1761, below). A pick of another
+  mapped embedded stream mid-play is asked of the host the same way. While that request is unanswered no cue is handed over, and a poll
+  judges its cues before the events it settles: the host selects before it answers, so a cue then may already be the new track's, and it is
+  dropped rather than drawn as the old one's (the first cue or so of the new track can be lost).
   Picking Off, or another track, from the track menu reaches the driver (`app::playback::commit_track`); only a refused pick re-resolves.
   An accepted Off or pick supersedes a pick the host has not answered yet, as the contract allows: the late answer to the older one
   settles nothing and makes no track the captioned one, so Off picked during a switch stays off. A pick that is refused, by the driver or
   by the host's queue refusing its verb, supersedes nothing: the earlier pick is pending again, and settles or times out as before.
 - **How cues flow.** The host registers `player_set_subtitle_updated_cb` ONCE, at `PREPARED`, for a source with a text track (registration
   in READY is what was measured; registering in PLAYING was not, so a mid-play pick after a start with subtitles Off finds the callback
-  already there), posts cues only once a text track was answered, and hands every cue to the library through the fourth export,
+  already there), posts cues only once the selected text track is active (`TrackState.CuesOn`: at once when already current or selected in
+  `PLAYING`, or after `DoPlay`'s deferred `player_select_track` succeeds), and hands every cue to the library through the fourth export,
   `plx_host_post_cue(const PlxHostCue *)` (a 40-byte struct: `size`, `epoch`, `position_ms`, `duration_ms`, `text`, `len`, `reserved`;
   text at most `PLX_HOST_CUE_TEXT_MAX`, 4096 bytes), which has its own bounded lossy queue of 32. The driver turns each cue of the live
   epoch into a `UriCaption`, the shared caption store's `ass_source` takes it, and the app's libass subtitle renderer draws it. The
@@ -474,8 +491,19 @@ logged `text tracks count=2 current=0 [0=en,1=de]` and `text track 0 -> 0`, and 
 `libass-plx` and the subtitle fonts, "The subtitle renderer" above), the line "TWO 07 top bold & / TWO 07 bottom" was drawn at 15.1 s
 (the cue runs 14.0-15.5 s) and nothing logged `ASS refused` (2026-11-27). The player had stripped SubRip's `<b>`.
 
-**Not measured on a retail Samsung set:** whether its player raises the callback for an embedded text track and on which thread, its
-text track order and language codes, which tags it strips, how `player_select_track(TEXT)` behaves, and `mov_text`.
+**Retail report (issue #1761, 2026-12-17, QN65S85FAFXZC, Tizen 10.0, `plxnative-tizen-v0.11.0-nightly-20261217-armv7.tpk`):** on an
+episode with 37 embedded text tracks (`current=0`, `[0=en,1=en,2=en,3=en,...]`, server-selected `render_idx=1`), the subtitle callback
+fired and `libass-plx` rasterized and uploaded every cue that arrived. Calling `player_select_track(TEXT, 1)` in `READY` (before the
+resume `Seek` and `player_start`) returned `0` in all three epochs, yet playback kept delivering track 0's sparse cues (`len=18` at 107 s,
+`len=22` at 159 s, `len=15` at 194 s) until `player_select_track(TEXT, ...)` was called while `PLAYING`: switching `1 -> 3 -> 1` in
+`PLAYING` (epoch 1) immediately delivered track 1's full dialogue (`len=51, 72, 78`), and switching `1 -> 3` in `PLAYING` (epoch 3)
+immediately delivered track 3's dialogue (`len=25, 19, 17, 45`). The host (`tizen/host/PlxHost/TrackPolicy.cs`, `PlxPlayer.cs`) now defers
+a non-current text track's `player_select_track` until `DoPlay` enters `PLAYING` and checks `player_get_current_track` after `player_start`
+and after mid-play seeks (fixed in code, retail re-run pending).
+
+**Not measured on the emulator or on a retail Samsung set:** external sidecar playback (start and mid-play switching, host-tested in code only). **Still not measured on a retail Samsung set:** whether the deferred `PLAYING`-time `player_select_track(TEXT, ...)` in `DoPlay` fixes
+startup and resume on retail, whether mid-play seeks reset `player_get_current_track`, which tags the player strips, track order among
+same-language siblings, and `mov_text`.
 
 ## The window is opaque and has video (retail report and emulator run, 2026-11-26)
 
@@ -788,7 +816,7 @@ Not measured anywhere yet: Dolby Vision, Opus, a picture on the plane, sound out
 
 - The Home hero's Play looks enabled; pressing it opens the player route ("Playback failed / The server cannot play or convert this file", footer `decision_refused`, at the emulator run; the app's own refusal now reads "this TV can’t play this file in PlxNative", footer `no_qualified_backend`) and logs no decision line. That route clears to `(0, 0, 0, 0)`: the emulator shows black behind the read-out (above). The retail set showed its home screen there while the window was translucent; since the window is opaque with video ("The window is opaque and has video", above), what it shows is unmeasured.
 - (Fixed in part B2.) `shader compile FAILED: 0:37(1): error: syntax error, unexpected NEW_IDENTIFIER` on YaGL, followed by `straighten: no program`, was seen on 2026-11-21. Part B2 gave the copy variant a source of its own ("The video plane", above) and the 2026-11-22 run at `3d56d35b2` logs `straighten: no framebuffer fetch - the pass copies the frame` instead.
-- webOS-only lines are still printed: `devcaps: ... assuming the 49SM9000PLA profile`, the player footer `webOS unknown — os_info.json unreadable · unknown set`, and three `ff: ... MISSING ... reinstall the package` lines, whose advice does not apply to this package.
+- webOS-only lines are still printed: `devcaps: ... assuming the 49SM9000PLA profile` and the player footer `webOS unknown — os_info.json unreadable · unknown set`. (The three `ff: ... MISSING ... reinstall the package` lines seen on 2026-11-21 no longer run on Tizen: `plx_media_codecs::ffi::boot()` moved into `WEBOS_MEDIA` / `FEED_MEDIA`'s `early_init` so Tizen's `no_early_init` skips the FFmpeg probe; emulator re-run pending.)
 - Closing the app logs `surface: the host asked the library to stop, so the window teardown is not requested; it lives until the process ends`.
 - **The host's self-exit path is unexercised on the emulator.** When the library ends without a host stop (an `Exit` the platform does not intercept, or a
   `Shell::open` refusal after an OK start), `Program.cs` queues the application's own `Exit()` on the main thread; that decision (`ShouldExitHost`) is

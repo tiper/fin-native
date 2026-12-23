@@ -677,6 +677,9 @@ fn error_context_with_source(ps: &crate::route::PlaybackSession,
         attempt_ordinal,
         http_status: HttpClass::exact_status(http_status),
         pipeline_error: facts.pipeline_error.unwrap_or(0),
+        audio_rate: facts
+            .native_audio_rate_hz
+            .map_or(plx_telemetry::telemetry::classes::AudioRateClass::Unknown, plx_telemetry::telemetry::classes::AudioRateClass::from_hz),
         refusal,
         preview_refusal: crate::route::preview_refusal(ps),
     };

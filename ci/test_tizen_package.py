@@ -39,6 +39,8 @@ def fake_root(tmp: Path) -> Path:
     (subs / "NotoSansThai-Bold.ttf").write_bytes(b"thai")
     (subs / package.SUBS_MANIFEST).write_text(json.dumps({"faces": [{"file": "NotoSansThai-Bold.ttf"}]}))
     (root / package.HOST_DIR).mkdir(parents=True)
+    (root / package.TESTS_PROJECT).parent.mkdir(parents=True, exist_ok=True)
+    (root / package.TESTS_PROJECT).write_text("<Project />")
     for name in (package.NOTICES_FILE, *package.LICENSE_DOCS, *LICENCE_TEXTS):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_bytes(b"notice " + name.encode())
@@ -133,15 +135,17 @@ class DotnetBuild(unittest.TestCase):
             env = {"PATH": "/usr/bin", "PLX_TIZEN_AUTHOR_P12": str(author), "PLX_TIZEN_AUTHOR_PASS": "p",
                    "PLX_TIZEN_DIST_P12": str(dist), "PLX_TIZEN_DIST_PASS": "q"}
             env.update(env_extra)
-            seen = {}
+            seen = {"calls": []}
 
             def fake_run(command, cwd=None, env=None, **kwargs):
-                seen["command"], seen["env"] = list(command), dict(env)
-                out = Path(cwd) / "bin/Release" / package.TFM
-                out.mkdir(parents=True)
-                with zipfile.ZipFile(out / "plxntizen0-0.1.0.tpk", "w") as z:
-                    for name, data in members(package.REQUIRED_IN_TPK, ass):
-                        z.writestr(name, data)
+                seen["calls"].append((list(command), dict(env)))
+                if package.PROJECT in command:
+                    seen["command"], seen["env"] = list(command), dict(env)
+                    out = Path(cwd) / "bin/Release" / package.TFM
+                    out.mkdir(parents=True)
+                    with zipfile.ZipFile(out / "plxntizen0-0.1.0.tpk", "w") as z:
+                        for name, data in members(package.REQUIRED_IN_TPK, ass):
+                            z.writestr(name, data)
                 return unittest.mock.Mock(returncode=0)
 
             with unittest.mock.patch.object(package.subprocess, "run", fake_run), \
@@ -158,6 +162,35 @@ class DotnetBuild(unittest.TestCase):
         seen = self.build({"PLATFORM": "tizen"})
         self.assertEqual(seen["env"]["AuthorPass"], "p")
         self.assertFalse(any("p" == a or "q" == a for a in seen["command"]), "a password is on the command line")
+
+    def test_host_tests_run_before_compiling_tpk_without_signing_secrets(self):
+        seen = self.build({"PLATFORM": "tizen"})
+        self.assertEqual(len(seen["calls"]), 3, seen["calls"])
+        build_tests_cmd, build_tests_env = seen["calls"][0]
+        run_tests_cmd, run_tests_env = seen["calls"][1]
+        tpk_cmd, _ = seen["calls"][2]
+        self.assertIn(str(package.TESTS_PROJECT.name), " ".join(build_tests_cmd))
+        self.assertTrue(run_tests_cmd[1].endswith("PlxHost.Tests.dll"), run_tests_cmd)
+        self.assertIn(package.PROJECT, tpk_cmd)
+        for env in (build_tests_env, run_tests_env):
+            self.assertEqual([k for k in env if k.startswith("PLX_TIZEN_") or k in ("AuthorPass", "DistributorPass")], [])
+
+    def test_a_failing_host_test_stops_packaging_before_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            root = fake_root(tmp)
+            so, ass = built(tmp)
+            author, dist = tmp / "a.p12", tmp / "d.p12"
+            author.write_bytes(b"x")
+            dist.write_bytes(b"x")
+            env = {"PATH": "/usr/bin", "PLX_TIZEN_AUTHOR_P12": str(author), "PLX_TIZEN_AUTHOR_PASS": "p",
+                   "PLX_TIZEN_DIST_P12": str(dist), "PLX_TIZEN_DIST_PASS": "q"}
+            returns = [unittest.mock.Mock(returncode=0), unittest.mock.Mock(returncode=1)]
+            with unittest.mock.patch.object(package.subprocess, "run", side_effect=returns), \
+                    unittest.mock.patch.object(package.shutil, "which", lambda *a, **k: "/usr/bin/dotnet"):
+                with self.assertRaisesRegex(package.PackageError, "PlxHost.Tests failed"):
+                    package.build_tpk(root, so, ass, None, None, env)
+            self.assertFalse((root / package.HOST_DIR / "lib").exists())
 
 
 class Nightly(unittest.TestCase):
@@ -219,6 +252,12 @@ class HostProject(unittest.TestCase):
         pinned = dict((name, re.search(r'Version="([^"]*)"', rest).group(1)) for name, rest in refs)
         self.assertEqual(pinned, {"Tizen.NET": "8.0.0.15631", "Tizen.NET.Sdk": "1.1.9"})
 
+    def test_nightly_host_sources_cover_every_cs_file_in_host_dir(self):
+        # `build_nightly` copies an explicit list of source files into its scratch directory; forgetting a new .cs file
+        # breaks only the nightly/CI TPK build while an in-place `dotnet build` succeeds.
+        actual = sorted(p.name for p in (HERE.parent / package.HOST_DIR).glob("*.cs"))
+        self.assertEqual(sorted(package.HOST_SOURCES), actual)
+
 
 class Staging(unittest.TestCase):
     def test_stage_writes_the_payload_and_the_asked_for_files_only(self):
@@ -262,6 +301,7 @@ class Staging(unittest.TestCase):
 
     def test_the_real_checkout_has_every_file_the_staging_copies(self):
         root = HERE.parent
+        self.assertTrue((root / package.TESTS_PROJECT).is_file(), str(package.TESTS_PROJECT))
         for name in (package.NOTICES_FILE, *package.LICENSE_DOCS, *LICENCE_TEXTS):
             self.assertTrue((root / name).is_file(), name)
         for source, _ in package.PAYLOAD:

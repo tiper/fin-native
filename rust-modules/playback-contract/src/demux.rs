@@ -191,6 +191,9 @@ pub enum DemuxEffect {
     /// The stream carries no length of its own: the item's runtime stands in, when one was planned.
     AdoptDurationHint,
     VideoRaster { width: i32, height: i32 },
+    /// Sample rate (Hz) of compressed audio handed to the TV's own decoder (never app-decoded PCM,
+    /// speed, DTS core, or receiver passthrough).
+    NativeAudioRate { hz: i32 },
     VideoTailNs(i64),
     AudioTailNs(i64),
     AudioExpected(bool),
