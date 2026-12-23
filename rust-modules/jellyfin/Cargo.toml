@@ -20,6 +20,8 @@ crate-type = ["rlib"]
 plx_plex = { path = "../plex", features = ["alt-backend"] }
 # `task::OffFrame`, the worker token the live-update feed (`Backend::notifications`) runs under.
 plx_base = { path = "../base" }
+# The sRGB transfer functions (`gfx::{lin, enc}`) a BlurHash is decoded through.
+plx_gfx = { path = "../gfx" }
 # `present::wake_from_worker`, so a favourite write's answer from the server is drawn at once.
 plx_machine = { path = "../machine" }
 # The app's translated strings (`i18n::msg`), for the shelf titles this layer names.
