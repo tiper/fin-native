@@ -824,7 +824,6 @@ name = "plx_jellyfin"
 version = "0.0.0"
 dependencies = [
  "plx_base",
- "plx_gfx",
  "plx_machine",
  "plx_net",
  "plx_os",

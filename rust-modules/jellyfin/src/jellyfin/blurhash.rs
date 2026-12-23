@@ -12,7 +12,6 @@
 //! values, signed-square quantised). The picture is the sum of the terms times cosine basis
 //! functions, in linear light.
 
-use plx_gfx::gfx::{enc, lin};
 use std::f32::consts::PI;
 
 const ALPHABET: &[u8; 83] =
@@ -21,6 +20,25 @@ const ALPHABET: &[u8; 83] =
 /// How far in from each edge a corner is read: a blur averages a window, so its corner colour is
 /// the picture's value a little inside, not at the very edge.
 const INSET: f32 = 0.15;
+
+/// One sRGB channel (0..1) as linear light.
+fn to_linear(srgb: f32) -> f32 {
+    if srgb <= 0.04045 {
+        srgb / 12.92
+    } else {
+        ((srgb + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Linear light back to an sRGB channel, clamped to 0..1 first.
+fn to_srgb(linear: f32) -> f32 {
+    let l = linear.clamp(0.0, 1.0);
+    if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    }
+}
 
 /// The base-83 number `digits` spell, or `None` for a character outside the alphabet.
 fn base83(digits: &[u8]) -> Option<u32> {
@@ -44,7 +62,7 @@ fn decode(hash: &[u8]) -> Option<(usize, Vec<[f32; 3]>)> {
     };
 
     let dc = base83(&hash[2..6]).filter(|&v| v <= 0xFF_FFFF)?;
-    let srgb = |shift: u32| lin(((dc >> shift) & 0xFF) as f32 / 255.0);
+    let srgb = |shift: u32| to_linear(((dc >> shift) & 0xFF) as f32 / 255.0);
     let mut terms = vec![[srgb(16), srgb(8), srgb(0)]];
     for pair in hash[6..].chunks_exact(2) {
         let v = base83(pair).filter(|&v| v < 19 * 19 * 19)?;
@@ -62,7 +80,7 @@ fn eval(nx: usize, terms: &[[f32; 3]], x: f32, y: f32) -> [f32; 3] {
             *s += t * basis;
         }
     }
-    sum.map(|l| enc(l.clamp(0.0, 1.0)))
+    sum.map(to_srgb)
 }
 
 /// Four corners in `UltraBlurColors::corners` RING order — top-left, top-right, bottom-right,

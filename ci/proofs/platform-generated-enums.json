@@ -30,7 +30,7 @@
     }
   },
   "include": "include!(concat!(env!(\"OUT_DIR\"), \"/languages.rs\"));",
-  "lock": "cc3fe91e17b15da2d9b98cef56f2d27fc58386d41d474d05491d5e8a18f68b07",
+  "lock": "091b01940f3f01a31cdbd4335e6551a8689dbf096d95a2f60cf991d38d9b9958",
   "machine_newtype": "reviewed local newtype macro emits pub struct Name(pub u32); doc attributes only",
   "manifests": {
     "Cargo.toml": "65b45815b817daade82116f1e9334c6057038e5831a189382485e1f939835a09",
@@ -38,7 +38,7 @@
     "base/Cargo.toml": "70381756942ed7c9e61532bcb3bdab9a135ebcca5de2e343669b12f2d6086bc7",
     "data/Cargo.toml": "a593eb0dc89108bf0aeaa97ae81f357c45c935d55e288b9393db8f902db409dd",
     "gfx/Cargo.toml": "b273a3362b4e28356789ac0b0089747d6ce6c5dcbd032753c1e6b187423b05e7",
-    "jellyfin/Cargo.toml": "320fc99197328a7e60a916cf729a11e30ac23af3250bc83d37ba29aa3a23a05b",
+    "jellyfin/Cargo.toml": "1e2bee52f1b0307e55d29b8bf5e7444f248a86421e1ff55fb490500de0e50765",
     "machine/Cargo.toml": "ac864d90649890758fa1ea8bae030139c478af437d81efb4f0e707e6c3136095",
     "media-codecs/Cargo.toml": "503c8681289314b5c8a63195aad6796cbad93fcb3eedd8d7cba9e8ed0233783f",
     "media/Cargo.toml": "a366f728fa332a95b9a76ffddd0d1a5116672a7375a2270d05c6cfea4f10ee55",
