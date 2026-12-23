@@ -132,7 +132,9 @@ namespace PlxHost
 
         // The text tracks: the same four calls with PLAYER_STREAM_TYPE_TEXT (3). MEASURED on the emulator 2026-11-26 (TV 10.0 x86_64, a probe on
         // the scratch branch claude/tizen-subtitle-probe, MKV clips with SubRip and ASS streams): the count and the ISO 639-1 codes are read in
-        // READY; select returns 0 at PREPARED and mid-play (4-5 ms) and the next cue comes from the new track. UNVERIFIED on a Samsung set.
+        // READY; select returns 0 at PREPARED and mid-play (4-5 ms) and the next cue comes from the new track. On a retail Samsung QN65S85FAFXZC
+        // (Tizen 10.0, issue #1761), select in READY before Seek + Start returned 0 yet kept delivering track 0 until select was called in PLAYING,
+        // so TrackPolicy.cs defers non-current text-track selection until DoPlay enters PLAYING.
         internal const int STREAM_TYPE_TEXT = 3;
 
         // player_subtitle_updated_cb: void (*)(unsigned long duration, char *text, void *user_data). `unsigned long` is pointer-sized on both

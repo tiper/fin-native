@@ -34,6 +34,7 @@
   "core.preview_domain_raster": "resolução",
   "core.preview_domain_pipeline": "pipeline",
   "core.preview_domain_pipeline_error": "número de erro do firmware do televisor (0 = nenhum registado)",
+  "core.preview_domain_audio_rate": "frequência de amostragem de áudio medida",
   "core.preview_domain_attempt_started": "imagem mostrada nesta tentativa",
   "core.preview_domain_attempt_origin": "motivo desta tentativa",
   "core.preview_domain_attempt_ordinal": "número da tentativa nesta reprodução (de 1 a 9, depois 9+)",

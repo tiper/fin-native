@@ -887,6 +887,33 @@ fn restore_detail_autoplay_follows_seat_and_syncs_preview_enabled() {
 }
 
 #[test]
+fn automatic_forced_subtitles_persist_only_for_the_profile_that_selected_them() {
+    let _g = plx_base::testlock::serial();
+    let session = session::TempSession::new("automatic-forced-preference");
+    let _restore = Put::back(cells());
+    session.seated("u1", TOKEN);
+    let mut initial = record(stored_prefs(), vec![]);
+    initial.client_id = "cid-test".into();
+    session::save(&initial);
+    seed_profile_prefs_for_test(&session::peek());
+    restore_profile_rows(&session::peek(), &seat("u1"), Overrides::default());
+    assert!(!automatic_forced_subtitles());
+
+    assert!(confirm::<AutomaticForcedSubtitlesPref>(true));
+    assert!(automatic_forced_subtitles());
+    let persisted = session::load();
+    assert!(!persisted.prefs.automatic_forced_subtitles);
+    assert_eq!(own_of::<AutomaticForcedSubtitlesPref>(&persisted.prefs.profile_prefs, "u1"), Some(true));
+
+    restore_profile_rows(&persisted, &seat("u2"), Overrides::default());
+    assert!(!automatic_forced_subtitles());
+    restore_profile_rows(&persisted, &seat("u1"), Overrides::default());
+    assert!(automatic_forced_subtitles());
+    assert!(confirm::<AutomaticForcedSubtitlesPref>(false));
+    assert!(!automatic_forced_subtitles());
+}
+
+#[test]
 fn remote_control_follows_the_seated_profile_and_defaults_on() {
     use plx_plex::plex::identity;
     use plx_plex::plex::session::RemoteControl;

@@ -1,0 +1,404 @@
+{
+  "audio_standard": {
+    "headers": [
+      "Audio in file",
+      "Direct Play",
+      "Plex server",
+      "Płyń app",
+      "Sent to TV as",
+      "TV",
+      "Sound out"
+    ],
+    "sound_out": [
+      {
+        "heading": "Speakers, optical, HDMI ARC / eARC, Bluetooth",
+        "body": "Follows the TV's Digital Sound Output setting. For DD+ / E-AC-3 Atmos on a soundbar, use Auto or Pass Through (not PCM)."
+      },
+      {
+        "heading": "Receivers (AVR)",
+        "body": "TV-decoded audio follows the TV's Digital Sound Output setting. App-decoded PCM stays 2 ch PCM."
+      },
+      {
+        "heading": "Sync",
+        "body": "Płyń compensates for typical LG PCM lead (~0.4 s depending on output) to keep audio in sync with picture."
+      }
+    ],
+    "rows": [
+      {
+        "in": ["AAC, AC-3, E-AC-3", "incl. DD+ Atmos (TV supported)"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Auto", "auto"], ["Force", "force"]],
+        "pms": ["sends as is", "", ""],
+        "app": ["passes through", "no decoding in app", ""],
+        "sent": ["AAC, AC-3, E-AC-3", ""],
+        "tv": ["TV decodes it", "", "tv"]
+      },
+      {
+        "in": ["Opus", "stereo in Auto"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Auto", "auto"], ["Force", "force"]],
+        "pms": ["sends as is", "", ""],
+        "app": ["passes through", "", ""],
+        "sent": ["Opus", ""],
+        "tv": ["TV decodes it", "", "tv"]
+      },
+      {
+        "in": ["DTS, DTS-HD", "native DTS models or patched"],
+        "caps": [["TV DTS HW", "hw"], ["or Root: dts_restore", "root"]],
+        "pills": [["Auto", "auto"], ["Force", "force"]],
+        "pms": ["sends as is", "", ""],
+        "app": ["passes DTS core", "HD extension dropped", ""],
+        "sent": ["DTS (core)", ""],
+        "tv": ["TV decodes it", "", "tv"]
+      },
+      {
+        "in": ["DTS (surround)", "stock webOS 5–7 (2020–2022)"],
+        "caps": [["No TV DTS", "muted"]],
+        "pills": [["Auto", "auto"]],
+        "pms": ["converts to AC-3", "keeps up to 5.1", "pms"],
+        "app": ["passes through", "", ""],
+        "sent": ["AC-3", ""],
+        "tv": ["TV decodes it", "", "tv"]
+      },
+      {
+        "in": ["DTS (stereo)", "stock webOS 5–7"],
+        "caps": [["No TV DTS", "muted"]],
+        "pills": [["Force", "force"]],
+        "pms": ["sends as is", "", ""],
+        "app": ["decodes locally", "to stereo PCM, 48 kHz", "app"],
+        "sent": ["PCM", "2 ch · 48 kHz"],
+        "tv": ["plays the PCM", "", "tv"]
+      },
+      {
+        "in": ["FLAC, ALAC, LPCM (stereo)", "up to 48 kHz or hi-res"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Auto", "auto"], ["Force", "force"]],
+        "pms": ["sends as is", "", ""],
+        "app": ["decodes locally", "bit-exact up to 48 kHz; hi-res resampled to 48/44.1 kHz", "app"],
+        "sent": ["PCM", "2 ch · up to 48 kHz"],
+        "tv": ["plays the PCM", "", "tv"]
+      },
+      {
+        "in": ["FLAC, ALAC, LPCM (surround)", "more than 2 channels"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Auto", "auto"]],
+        "pms": ["converts to AC-3", "keeps up to 5.1", "pms"],
+        "app": ["passes through", "", ""],
+        "sent": ["AC-3", ""],
+        "tv": ["TV decodes it", "", "tv"]
+      },
+      {
+        "in": ["TrueHD (without High-bitrate eARC)", "incl. TrueHD Atmos"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Auto", "auto"]],
+        "pms": ["converts to AC-3", "keeps up to 5.1 (Atmos dropped)", "pms"],
+        "app": ["passes through", "", ""],
+        "sent": ["AC-3", ""],
+        "tv": ["TV decodes it", "", "tv"]
+      },
+      {
+        "in": ["MP3, Vorbis, other", "unsupported by TV pipeline"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Auto", "auto"]],
+        "pms": ["converts to AC-3", "or compatible stereo", "pms"],
+        "app": ["passes through", "", ""],
+        "sent": ["AC-3", ""],
+        "tv": ["TV decodes it", "", "tv"]
+      },
+      {
+        "in": ["TrueHD, DTS 5.1+, surround PCM", "TV cannot decode it"],
+        "caps": [["No TV decoder", "muted"]],
+        "pills": [["Force", "force"]],
+        "warn_span": "Not played (codec is named): Force never asks Plex to convert and never mixes surround down to stereo. Use Auto."
+      }
+    ],
+    "notes": [
+      {
+        "label": "Playback speed other than 1×",
+        "text": "Any audio track on any route is decoded and time-stretched in Płyń to 2 ch 48 kHz PCM."
+      },
+      {
+        "label": "Direct Play: Disabled",
+        "text": "Skips original-file Direct Play altogether; Plex remuxes or transcodes the stream."
+      }
+    ]
+  },
+  "audio_passthrough": {
+    "headers": [
+      "Audio in file",
+      "Passthrough",
+      "Plex server",
+      "Płyń app",
+      "Sent to TV as",
+      "TV",
+      "AV Receiver"
+    ],
+    "sound_out": [
+      {
+        "heading": "Bitstreams to AVR",
+        "body": "Optical or legacy ARC: DTS 5.1 core bitstream. Rooted webOS 6 eARC: lossless TrueHD Atmos and DTS-HD MA / DTS:X."
+      }
+    ],
+    "rows": [
+      {
+        "in": ["DTS (48 kHz, up to 8 ch)", "optical or legacy ARC · webOS 5–6"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["DTS 5.1 core", "dts"]],
+        "pms": ["sends as is", "", ""],
+        "app": ["wraps DTS 5.1 core", "packed as 48 kHz stereo PCM bursts", "pt"],
+        "sent": ["DTS 5.1 bursts", "48 kHz stereo container"],
+        "tv": ["passes raw bursts", "no TV decode", "pt"],
+        "passthrough": true
+      },
+      {
+        "in": ["TrueHD, DTS-HD MA", "Atmos / DTS:X · webOS 6 eARC"],
+        "caps": [["Root + earc_route", "root"]],
+        "pills": [["High-bitrate eARC", "hbr"]],
+        "pms": ["sends as is", "", ""],
+        "app": ["sends lossless bitstream", "leases /dev/earc_route · 8 ch 192 kHz", "pt"],
+        "sent": ["Lossless HBR stream", "8 ch · 192 kHz"],
+        "tv": ["earc_route to eARC", "bypasses LG mixer", "pt"],
+        "passthrough": true
+      }
+    ]
+  },
+  "video_codecs": {
+    "headers": ["Video format", "Direct Play", "Plex server", "Płyń app", "Result on TV"],
+    "rows": [
+      {
+        "in": ["HEVC / H.264 8-bit · HDR10 / HLG", "MKV, MP4, M4V"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Auto", "auto"]],
+        "pms": ["sends original file", "Direct Play", ""],
+        "app": ["Standard or Experimental engine", "Experimental on webOS 4–11 (no selected sub)", ""],
+        "out": ["Native hardware decode", "Full resolution with HDR10 / HLG", "tv"]
+      },
+      {
+        "in": ["H.264 10-bit (anime Hi10P)", "10-bit AVC profile"],
+        "caps": [["No HW decoder", "muted"]],
+        "pills": [["Auto", "auto"]],
+        "pms": ["transcodes if server or TV refuses", "not pre-filtered by client profile", "pms"],
+        "app": ["Auto recovers via Plex transcode", "Force cannot add a hardware decoder", ""],
+        "out": ["Recovers via server transcode", "LG TVs lack a hardware 10-bit H.264 decoder", "pms"]
+      },
+      {
+        "in": ["AV1", "codec depends on TV generation"],
+        "caps": [["Newer LG SoC", "hw"]],
+        "pills": [["Auto", "auto"]],
+        "pms": ["Direct Play if supported", "otherwise server transcodes", "pms"],
+        "app": ["checks TV hardware capability", "older LG sets lack AV1 decode", ""],
+        "out": ["Native on newer LG; transcoded on older", "See Troubleshooting if blocked", "tv"]
+      },
+      {
+        "in": ["VP9 (8-bit and 10-bit)", "10-bit VP9 is webOS 4 only"],
+        "caps": [["webOS 4 for 10-bit", "hw"]],
+        "pills": [["Auto", "auto"]],
+        "pms": ["Direct Play if supported", "10-bit VP9 transcoded on webOS 5+", "pms"],
+        "app": ["routes by webOS capability", "", ""],
+        "out": ["Native 8-bit; 10-bit Direct Play on webOS 4 only", "Transcoded cleanly on newer webOS", "tv"]
+      }
+    ]
+  },
+  "video_dolby_vision": {
+    "headers": ["Dolby Vision profile", "Dolby Vision", "Plex server", "Płyń app", "Result on TV"],
+    "rows": [
+      {
+        "in": ["Dolby Vision Profile 8.1", "MKV or MP4"],
+        "caps": [["DV TV (webOS 4+)", "hw"]],
+        "pills": [["Auto", "dv"]],
+        "pms": ["sends original file", "Direct Play", ""],
+        "app": ["declares DV to TV", "falls back to HDR10 if seek stalls on webOS 5.5.0", "pt"],
+        "out": ["Native Dolby Vision", "Dynamic metadata preserved", "tv"]
+      },
+      {
+        "in": ["Dolby Vision Profile 7 (Blu-ray)", "MEL or FEL · MKV or MP4"],
+        "caps": [["DV TV (webOS 4+)", "hw"]],
+        "pills": [["Auto", "dv"]],
+        "pms": ["sends original file", "Direct Play", ""],
+        "app": ["converts P7 to P8.1 in app", "keeps base + dynamic metadata; FEL layer dropped", "pt"],
+        "out": ["Native Dolby Vision (as P8.1)", "Same conversion as dovi_tool mode 2", "tv"]
+      },
+      {
+        "in": ["Dolby Vision Profile 5", "streaming DV (no base layer)"],
+        "caps": [["DV TV (webOS 4+)", "hw"]],
+        "pills": [["Auto", "dv"]],
+        "pms": ["sends original file", "Direct Play", ""],
+        "app": ["declares DV to TV", "requires DV-capable TV", "pt"],
+        "out": ["Native Dolby Vision", "Plays directly on DV TVs", "tv"]
+      },
+      {
+        "in": ["Dolby Vision P8.1 / P7", "non-DV TV, webOS 3, or DV Off"],
+        "caps": [["Non-DV / webOS 3", "muted"]],
+        "pills": [["Off", "auto"]],
+        "pms": ["sends original file", "Direct Play (no transcode)", ""],
+        "app": ["omits DV declaration", "feeds HDR10 / SDR / HLG base layer", ""],
+        "out": ["HDR10 (or SDR/HLG) base layer", "Clean fallback without re-encoding", "tv"]
+      },
+      {
+        "in": ["Dolby Vision Profile 5", "non-DV TV, webOS 3, or DV Off"],
+        "caps": [["Non-DV / DV Off", "muted"]],
+        "pills": [["Off", "auto"]],
+        "pms": ["transcodes or refuses", "P5 has no HDR10 base layer", "pms"],
+        "app": ["Auto: plays server output", "Force: refused (never plays green/purple)", "warn"],
+        "out": ["Transcoded by Plex or refused", "Needs DV-capable TV for Direct Play", "warn"]
+      }
+    ]
+  },
+  "subtitles": {
+    "headers": ["Subtitle format", "Route", "Plex server", "Płyń app", "Result on TV"],
+    "rows": [
+      {
+        "in": ["SRT, WebVTT, ASS / SSA", "Direct Play, sidecar on remux, or local embedded remux when LAN speed fits (30 Mbps fallback)"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Standard", "auto"]],
+        "pms": ["no burn-in needed", "video stays untouched", ""],
+        "app": ["renders natively (libass)", "preserves ASS styles, fonts and signs", "app"],
+        "out": ["Crisp native overlay · stays Direct Play", "HDR and Dolby Vision stay intact", "app"]
+      },
+      {
+        "in": ["PGS (Blu-ray) / VobSub (DVD)", "Direct Play on Standard engine"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Standard", "auto"]],
+        "pms": ["no burn-in needed", "video stays untouched", ""],
+        "app": ["renders bitmap cues on TV", "Experimental engine switches to Standard when selected", "app"],
+        "out": ["Native bitmap overlay · stays Direct Play", "Gray dim works; color tint is ignored", "app"]
+      },
+      {
+        "in": ["Any selected subtitle on video re-encode", "or embedded track on remote / bandwidth-limited remux"],
+        "caps": [["Server-side", "muted"]],
+        "pills": [["Transcode", "auto"]],
+        "pms": ["burns selected subtitle into video", "sidecars stay local on Direct Play and copy remux only", "pms"],
+        "app": ["displays burned stream", "video re-encode burns all selected subtitles", ""],
+        "out": ["Burned in by Plex server", "May trigger full video re-encode remotely", "pms"]
+      }
+    ]
+  },
+  "playback_engine": {
+    "headers": ["File or setup", "Engine setting", "Pre-flight check", "Active player", "Result on TV"],
+    "rows": [
+      {
+        "in": ["Eligible original (MKV, MP4, M4V)", "native TV video & audio · no selected sub"],
+        "caps": [["No root / Dev Mode", "noroot"], ["webOS 4–11", "hw"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["passes codec, audio & DV checks", "Subtitles: Off allowed even with embedded tracks", ""],
+        "app": ["TV's own URI pipeline", "multi-audio checked via sourceInfo; 1 fallback", "tv"],
+        "out": ["TV fetches & decodes directly", "Płyń keeps its own player UI & controls", "tv"]
+      },
+      {
+        "in": ["Dolby Vision file with MKV (before webOS 10.3), declared Profile 7, or DV Off", "DV rules the TV URI demuxer cannot match"],
+        "caps": [["webOS 4–10.2 / P7", "hw"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["URI cannot match DV setting", "MKV DV needs webOS 10.3+; URI cannot convert P7 or force base layer", ""],
+        "app": ["stays in Standard engine", "Płyń feeds stream and applies DV rule", "app"],
+        "out": ["Correct Dolby Vision or base layer", "avoids stripped base layer or unwanted DV", "tv"]
+      },
+      {
+        "in": ["Any selected subtitle", "SRT, WebVTT, ASS / SSA, PGS, VobSub"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["selected subtitle stays local in Standard", "URI does not draw Płyń overlays", ""],
+        "app": ["stays in Standard engine", "Płyń renders libass or bitmap overlay", "app"],
+        "out": ["Native subtitle overlay · Direct Play", "no server burn-in needed", "app"]
+      },
+      {
+        "in": ["App-decoded DTS, over-wide DTS-HD, non-1× speed, or audio enhancements", "Force/recovery DTS · 7.1 DTS-HD on 6 ch TV · Boost dialog / Normalize loudness"],
+        "caps": [["No root / Dev Mode", "noroot"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["needs Standard or server audio path", "URI skips app-decoded lossy DTS, wider-than-TV DTS-HD, time-stretching, server enhancements & EDID-blocked DTS", ""],
+        "app": ["stays in Standard engine", "Płyń handles lossy DTS decode, core strip, speed, or enhancements", "app"],
+        "out": ["Standard engine handles playback", "full audio pipeline stays active", "tv"]
+      },
+      {
+        "in": ["Remux, transcode, HLS, relay, trailer, or webOS 12+", "non-original stream, unadmitted exported major, or no video plane"],
+        "caps": [["Standard only", "muted"]],
+        "pills": [["Experimental", "exp"]],
+        "pms": ["outside URI admission rules", "also Auto quality away from LAN", ""],
+        "app": ["stays in Standard engine", "URI failure at start also falls back once", ""],
+        "out": ["Standard engine handles playback", "seamless recovery if URI fails to open", "tv"]
+      },
+      {
+        "in": ["Receiver audio passthrough (AVR)", "DTS 5.1 core or High-bitrate eARC"],
+        "caps": [["webOS 5–6 AVR", "hw"]],
+        "pills": [["Standard", "auto"]],
+        "pms": ["requires Playback engine: Standard", "Experimental disables receiver passthrough", ""],
+        "app": ["Standard engine + passthrough", "keeps raw AVR bitstreams active", "pt"],
+        "out": ["Keep engine on Standard for AVR", "otherwise passthrough stays inactive", "pt"]
+      }
+    ],
+    "notes": [
+      {
+        "label": "Admitted firmware",
+        "text": "webOS 4 (ACB) and webOS 5, 10, 11 (exported window) have device runs; webOS 6–9 are admitted between 5 and 10 without product runs. webOS 12+ (or sets with no video plane) stays in Standard; webOS 3 uses ACB if `libAcbAPI` is present but is untested."
+      },
+      {
+        "label": "Why a play stayed in Standard",
+        "text": "With Experimental on, `/tmp/plxnative-events.log` records the exact reason in one line: `uri: original declined (<reason>)`."
+      }
+    ]
+  },
+  "audio_fallbacks": [
+    {
+      "root_cls": "warn",
+      "root_title": "TV refuses audio track before picture appears",
+      "root_sub": "For example, DTS or TrueHD rejected by the TV's decoder",
+      "branches": [
+        {
+          "pill": ["Auto", "auto"],
+          "cond": "Direct Play: Auto",
+          "children": [
+            {
+              "cls": "pms",
+              "strong": "Plex server can convert",
+              "text": "converts audio only and playback continues. Remembered for the current app launch (immediately if the TV named the codec, or after 2 clean recoveries for an unnamed error like 601)."
+            },
+            {
+              "cls": "app",
+              "strong": "Server cannot convert (last resort, DTS only)",
+              "text": "Płyń decodes DTS locally; surround is mixed to stereo (marked \"played in stereo\"). TrueHD is not decoded locally in release builds."
+            }
+          ]
+        },
+        {
+          "pill": ["Force", "force"],
+          "cond": "Force Direct Play",
+          "children": [
+            {
+              "cls": "app",
+              "strong": "Stereo DTS",
+              "text": "Płyń decodes locally to 2 ch PCM (48 kHz)."
+            },
+            {
+              "cls": "warn",
+              "strong": "Anything else (5.1+ DTS / TrueHD)",
+              "text": "refused; the codec is named and Auto is offered."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "root_cls": "warn",
+      "root_pill": ["High-bitrate eARC", "hbr"],
+      "root_title": "Unavailable or TV sound output changes",
+      "root_sub": "Missing /dev/earc_route in Płyń's jail, wrong module params, or TV leaves eARC",
+      "branches": [
+        {
+          "leaf": {
+            "cls": "pt",
+            "strong": "Active output is optical (or non-HBR ARC)",
+            "text": "steps down to DTS 5.1 core for 48 kHz DTS tracks."
+          }
+        },
+        {
+          "leaf": {
+            "cls": "neutral",
+            "strong": "TV speakers, Bluetooth, or simultaneous output",
+            "text": "stops and reopens on the standard audio path so raw bitstream bursts never reach TV speakers."
+          }
+        }
+      ],
+      "note_strong": "Note on plain DTS 5.1 over eARC:",
+      "note_text": "stays on the standard path while High-bitrate eARC is active (see DTS 5.1 core above)."
+    }
+  ]
+}

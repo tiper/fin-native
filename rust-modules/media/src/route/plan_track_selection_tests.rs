@@ -723,7 +723,7 @@ fn an_account_default_show_setting_is_no_preference() {
 #[test]
 fn inherited_subtitles_use_account_language_and_mode() {
     let tracks = [sub(1, 0, "eng", false), sub(2, 1, "fra", false)];
-    let account = SubtitleLangPrefs { language: Some("fr"), mode: 2, forced: 0 };
+    let account = SubtitleLangPrefs { language: Some("fr"), mode: 2, forced: 0, ..Default::default() };
     assert_eq!(pick_dp_subtitle_account(&tracks, &plx_plex::plex::ShowLangPrefs::default(), account, "eng"), Some((2, 1)));
 }
 
@@ -731,7 +731,7 @@ fn inherited_subtitles_use_account_language_and_mode() {
 fn account_subtitle_precedence_foreign_audio_and_forced_modes() {
     let mut tracks = [sub(1, 0, "eng", false), sub(2, 1, "fra", false), sub(3, 2, "fra", false)];
     tracks[2].forced = true;
-    let account = SubtitleLangPrefs { language: Some("fr"), mode: 2, forced: 0 };
+    let account = SubtitleLangPrefs { language: Some("fr"), mode: 2, forced: 0, ..Default::default() };
     let mut show = plx_plex::plex::ShowLangPrefs::default();
     for (forced, want) in [(0, 2), (1, 3), (2, 3), (3, 2)] {
         assert_eq!(pick_dp_subtitle_account(&tracks, &show, SubtitleLangPrefs { forced, ..account }, "eng").map(|p| p.0), Some(want));
@@ -754,7 +754,7 @@ fn account_subtitle_precedence_foreign_audio_and_forced_modes() {
 fn account_subtitles_skip_unrenderable_tracks_without_enabling_a_burn() {
     let mut tracks = [sub(1, 0, "fra", false), sub(2, 1, "fra", true), sub(3, 2, "fra", false)];
     tracks[0].codec = "unsupported".into();
-    let account = SubtitleLangPrefs { language: Some("fr"), mode: 2, forced: 0 };
+    let account = SubtitleLangPrefs { language: Some("fr"), mode: 2, forced: 0, ..Default::default() };
     let show = plx_plex::plex::ShowLangPrefs::default();
     assert_eq!(pick_dp_subtitle_account(&tracks, &show, account, "eng"), Some((3, 1)));
     assert_eq!(pick_dp_subtitle_account(&tracks[..2], &show, account, "eng"), None);
@@ -939,7 +939,7 @@ fn titled_sub(id: i64, index: i64, title: &str, forced: bool, sdh: bool) -> plx_
 }
 
 fn account_pick(subs: &[plx_data::metadata::Stream], forced: i64) -> Option<i64> {
-    let account = SubtitleLangPrefs { language: Some("en"), mode: 2, forced };
+    let account = SubtitleLangPrefs { language: Some("en"), mode: 2, forced, ..Default::default() };
     pick_dp_subtitle_account(subs, &plx_plex::plex::ShowLangPrefs::default(), account, "eng").map(|p| p.0)
 }
 

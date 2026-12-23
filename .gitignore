@@ -84,6 +84,8 @@ tizen/sdl-build/
 # credential), so they are listed one by one, and a stale one must never ride into the next package.
 tizen/host/PlxHost/bin/
 tizen/host/PlxHost/obj/
+tizen/host/PlxHost.Tests/bin/
+tizen/host/PlxHost.Tests/obj/
 tizen/host/PlxHost/lib/
 tizen/host/PlxHost/res/appfont*.ttf
 tizen/host/PlxHost/res/fonts/

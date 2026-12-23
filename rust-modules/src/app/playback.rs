@@ -960,6 +960,29 @@ pub(crate) fn drain_uri_track_fallbacks(ps: &mut plx_media::route::PlaybackSessi
     }
 }
 
+/// Whether a URI subtitle pick must re-resolve instead of committing through the live driver.
+/// Off names no native track and is carried when the driver supports `subtitle_off`. An external
+/// sidecar also names no native track and is carried when the driver delivers captions and
+/// supports `subtitle_off` (turning embedded cues Off while `player::sidecar` draws the file).
+fn uri_subtitle_needs_sync(
+    ps: &plx_media::route::PlaybackSession,
+    pa: &plx_media::player::adapter::PlayerAdapter,
+    render_ordinal: i32,
+    stream_id: i64,
+    sidecar_key: Option<&str>,
+) -> bool {
+    let off = stream_id == 0 && sidecar_key.is_none() && pa.uri_supports_subtitle_off();
+    let sidecar = stream_id > 0
+        && sidecar_key.is_some_and(|key| !key.is_empty())
+        && pa.uri_delivers_captions()
+        && pa.uri_supports_subtitle_off();
+    !(off || sidecar)
+        && (render_ordinal < 0
+            || sidecar_key.is_some()
+            || pa.uri_maps_track(ps, plx_playback_contract::TrackKind::Subtitle, stream_id)
+                == Some(false))
+}
+
 /// **Perform the track menu's pick.**
 ///
 /// `route::commit_audio_pick`/`commit_subtitle_pick`/`commit_forced_only_pick` take the playback
@@ -1018,12 +1041,7 @@ pub(crate) fn commit_track(
         // (`route::commit_subtitle_and_sidecar`): the sidecar policy lives beside the track memory's.
         TrackCommit::Subtitle { render_ordinal, stream_id, sidecar_key, sidecar_codec, memo } => {
             if ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri) {
-                // Off names no native track: a driver that supports subtitle disable carries it
-                // (`select_uri_subtitle`), and only a refusal re-resolves it. Any other driver re-resolves Off.
-                let off = stream_id == 0 && sidecar_key.is_none() && pa.uri_supports_subtitle_off();
-                if (!off && (render_ordinal < 0 || sidecar_key.is_some()
-                    || pa.uri_maps_track(ps, plx_playback_contract::TrackKind::Subtitle,
-                        stream_id) == Some(false)))
+                if uri_subtitle_needs_sync(ps, pa, render_ordinal, stream_id, sidecar_key.as_deref())
                     || !pa.commit_subtitle_track(ps, render_ordinal, stream_id,
                         sidecar_key.clone(), sidecar_codec.clone(), memo.clone()) {
                     let mode = if stream_id == 0 { plx_media::route::SubMode::Off }
@@ -1133,15 +1151,13 @@ pub(crate) fn commit_track_pair(
                 carried.sid,
             ) == Some(false)
                 || plx_media::route::cur_sub_mode(ps) == plx_media::route::SubMode::ForcedOnly;
-            let off = *stream_id == 0 && sidecar_key.is_none() && pa.uri_supports_subtitle_off();
-            let sub_needs_sync = !off
-                && (*render_ordinal < 0
-                    || sidecar_key.is_some()
-                    || pa.uri_maps_track(
-                        ps,
-                        plx_playback_contract::TrackKind::Subtitle,
-                        *stream_id,
-                    ) == Some(false));
+            let sub_needs_sync = uri_subtitle_needs_sync(
+                ps,
+                pa,
+                *render_ordinal,
+                *stream_id,
+                sidecar_key.as_deref(),
+            );
             if audio_needs_sync || sub_needs_sync {
                 return reconfigure_uri_tracks_pair(
                     ps,
@@ -2891,6 +2907,49 @@ mod uri_subtitle_off_tests {
     }
 
     #[test]
+    fn sidecar_on_a_captioning_uri_driver_switches_in_place_without_re_resolving() {
+        use plx_playback_contract::{DriverEvent, EvidenceSource, Observation, Observed};
+        let _serial = plx_base::testlock::serial();
+        plx_media::player::reset_subtitle();
+        let subtitle = TrackSelection { kind: TrackKind::Subtitle, id: 77 };
+        let (mut ps, mut pa, handle, route) = plx_media::player::adapter::open_fake_uri_for_test(CAPTIONING,
+            vec![NativeTrackIndex { selection: subtitle, index: 0 }]);
+        handle.set_delivers_captions(true);
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+
+        assert!(super::commit_track(&mut ps, &mut pa, &mut meta, TrackCommit::Subtitle {
+            render_ordinal: -1,
+            stream_id: 88,
+            sidecar_key: Some("/library/streams/88".into()),
+            sidecar_codec: "srt".into(),
+            memo: None,
+        }), "the sidecar pick is accepted in place");
+        let offs: Vec<_> = handle.dispatched().into_iter().filter(|(attempt, _, operation)|
+            *attempt == route.contract_id() && *operation == Operation::SelectTrack { kind: TrackKind::Subtitle,
+                choice: TrackChoice::Off }).collect();
+        assert_eq!(offs.len(), 1, "sidecar pick silenced embedded cues once: {:?}", handle.dispatched());
+        assert!(!plx_media::route::play_pending(), "nothing was re-resolved");
+        assert_eq!(pa.backend_snapshot().phase, plx_playback_contract::Phase::Active, "the play goes on");
+
+        let command = offs[0].1;
+        handle.queue([
+            DriverEvent::Observation { attempt: route.contract_id(),
+                observation: Observation::TrackOff(Observed { value: TrackKind::Subtitle,
+                    from: EvidenceSource::BackendReport }) },
+            DriverEvent::TrackSettled { attempt: route.contract_id(), command,
+                kind: TrackKind::Subtitle, choice: TrackChoice::Off },
+        ]);
+        let at = pa.backend_tick();
+        let _ = pa.backend_poll_session_at(&mut ps, at);
+        assert_eq!(plx_media::route::cur_sub_sid(&ps), 88, "sidecar stream id settled on the session");
+        assert!(plx_media::player::sidecar::selected(), "sidecar is selected after Off settles");
+        assert!(!plx_media::route::play_pending(), "still nothing re-resolved");
+
+        plx_media::player::reset_subtitle();
+        plx_media::route::reset_player_control_for_test(&ps);
+    }
+
+    #[test]
     fn off_on_a_subtitle_off_uri_driver_without_captions_is_asked_of_the_driver_not_re_resolved() {
         let _serial = plx_base::testlock::serial();
         let subtitle = TrackSelection { kind: TrackKind::Subtitle, id: 77 };
@@ -3790,6 +3849,80 @@ mod commit_track_pair_tests {
         let _ = plx_media::route::pump_play(&mut ps, &mut meta);
         assert_eq!(ps.source_selection().map(|s| (s.audio_sid, s.subtitle_sid)), Some((72, 82)));
         plx_media::route::cancel_play(&mut ps);
+        plx_media::route::reset_player_control_for_test(&ps);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    #[test]
+    fn paired_audio_and_external_sidecar_commit_in_place_on_captioning_uri_driver() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("commit-pair-sidecar");
+        plx_media::player::reset_subtitle();
+        let mapped = vec![
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 71 }, index: 0 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Audio, id: 72 }, index: 1 },
+            NativeTrackIndex { selection: TrackSelection { kind: TrackKind::Subtitle, id: 81 }, index: 0 },
+        ];
+        let (_pms, mut ps, mut pa, handle, route, mut meta, _recorded) = setup_uri(mapped);
+        handle.set_delivers_captions(true);
+        let before = handle.dispatched().len();
+        let sidecar = TrackCommit::Subtitle {
+            render_ordinal: -1,
+            stream_id: 88,
+            sidecar_key: Some("/library/streams/88".into()),
+            sidecar_codec: "srt".into(),
+            memo: None,
+        };
+        assert!(commit_track_pair(&mut ps, &mut pa, &mut meta, Some(audio_commit(72)), Some(sidecar)));
+        let selects: Vec<_> = handle.dispatched()[before..]
+            .iter()
+            .filter_map(|(attempt, command, op)| match (*attempt == route.contract_id(), *op) {
+                (true, Operation::SelectTrack { kind, choice }) => Some((*command, kind, choice)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            selects.iter().map(|&(_, kind, choice)| (kind, choice)).collect::<Vec<_>>(),
+            vec![
+                (TrackKind::Audio, TrackChoice::Selected(72)),
+                (TrackKind::Subtitle, TrackChoice::Off),
+            ]
+        );
+        assert!(!plx_media::route::play_pending(), "paired sidecar must not re-resolve");
+        handle.queue([
+            DriverEvent::Observation {
+                attempt: route.contract_id(),
+                observation: Observation::TrackSelected(Observed {
+                    value: TrackSelection { kind: TrackKind::Audio, id: 72 },
+                    from: EvidenceSource::BackendReport,
+                }),
+            },
+            DriverEvent::TrackSettled {
+                attempt: route.contract_id(),
+                command: selects[0].0,
+                kind: TrackKind::Audio,
+                choice: TrackChoice::Selected(72),
+            },
+            DriverEvent::Observation {
+                attempt: route.contract_id(),
+                observation: Observation::TrackOff(Observed {
+                    value: TrackKind::Subtitle,
+                    from: EvidenceSource::BackendReport,
+                }),
+            },
+            DriverEvent::TrackSettled {
+                attempt: route.contract_id(),
+                command: selects[1].0,
+                kind: TrackKind::Subtitle,
+                choice: TrackChoice::Off,
+            },
+        ]);
+        let at = pa.backend_tick();
+        let _ = pa.backend_poll_session_at(&mut ps, at);
+        assert_eq!(plx_media::route::cur_audio_sid(&ps), 72);
+        assert_eq!(plx_media::route::cur_sub_sid(&ps), 88);
+        assert!(plx_media::player::sidecar::selected());
+        plx_media::player::reset_subtitle();
         plx_media::route::reset_player_control_for_test(&ps);
         plx_plex::plex::reset_servers_for_test();
     }

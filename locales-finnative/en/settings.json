@@ -235,8 +235,16 @@
     "description": "Settings root: second sentence beside Favorite libraries (proposed copy)."
   },
   "settings.audio.page_copy": {
-    "value": "Audio and subtitle language preferences sync with your Jellyfin user. Playback settings belong to each profile.",
-    "description": "Sentence beside the Audio & subtitles page when no row has a sentence of its own: the account preferences sync with Plex, the Look group belongs to each profile. Two sentences."
+    "value": "Audio and subtitle language preferences sync with your Jellyfin user. This profile and Style apply only on this TV.",
+    "description": "Sentence beside the Audio & subtitles page when no row has a sentence of its own: the account preferences sync with Jellyfin, This profile and Style belong to each profile. Two sentences."
+  },
+  "settings.audio.automatic_forced.copy": {
+    "value": "Uses embedded forced subtitles matching the playing audio language, or none if no match exists (never full subtitles). Applies only on this TV without changing your Jellyfin user. Explicit picks in the player, pre-play selections, remembered show choices, and selected external subtitles take priority.",
+    "description": "Settings explanation under the Automatic forced subtitles picker title."
+  },
+  "settings.audio.local_override_focus": {
+    "value": "These values still sync with Jellyfin for other apps. On this TV, Forced subtitles by audio takes priority over Jellyfin’s automatic settings.",
+    "description": "Focus description for the three Jellyfin subtitle settings while the local override is active. The rows remain editable."
   },
   "settings.hud.newer_format": {
     "value": "Made for a newer FinNative",

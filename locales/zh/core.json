@@ -34,6 +34,7 @@
   "core.preview_domain_raster": "画面尺寸",
   "core.preview_domain_pipeline": "播放管线",
   "core.preview_domain_pipeline_error": "电视固件错误编号（0 = 未记录）",
+  "core.preview_domain_audio_rate": "实测音频采样率",
   "core.preview_domain_attempt_started": "本次尝试是否已显示画面",
   "core.preview_domain_attempt_origin": "本次尝试的原因",
   "core.preview_domain_attempt_ordinal": "本次播放的第几次尝试（1 至 9，之后为 9+）",

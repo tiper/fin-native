@@ -34,6 +34,7 @@
   "core.preview_domain_raster": "képméret",
   "core.preview_domain_pipeline": "feldolgozási lánc",
   "core.preview_domain_pipeline_error": "a TV firmware-ének hibaszáma (0 = nincs rögzítve)",
+  "core.preview_domain_audio_rate": "mért hang-mintavételezési frekvencia",
   "core.preview_domain_attempt_started": "megjelent-e kép ebben a kísérletben",
   "core.preview_domain_attempt_origin": "a kísérlet oka",
   "core.preview_domain_attempt_ordinal": "a lejátszás hányadik kísérlete (1–9, majd 9+)",

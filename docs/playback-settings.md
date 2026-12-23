@@ -90,7 +90,9 @@ conversion on stock codecs) instead of PCM-wrapped DTS 5.1 core; optical output 
 The TV and receiver must be configured for passthrough; the app cannot enable it for them. If the
 TV's sound output changes or is not suitable during playback, or if the eARC lease or seam cannot
 be opened, playback steps down to DTS 5.1 core on optical or stops and reopens on the regular
-audio path.
+audio path. For full audio, video, Dolby Vision, subtitle, and passthrough diagrams (including
+High-bitrate eARC sandbox setup), see [Formats & audio](formats-and-audio.md) and the
+[playback routing decision trees](playback-routing.md).
 
 ## Playback engine
 
@@ -112,11 +114,13 @@ stay in Standard, where the server converts what the TV cannot show or play. The
 such a file with wrong colours or no sound and report no failure, so the handoff to Standard would never
 fire. Those are Standard's verdicts and no more: the server's own decision is not one of them, because the
 URI offer is made before the server is asked, so a file that clears these checks but that the server would
-still convert can go to the TV's pipeline. A video your Plex server converts (remux, transcode or HLS), any file
-that carries a subtitle stream (whether or not a subtitle is switched on) or a burned or client-drawn
-subtitle, a trailer preview, a non-1x speed, a relay link and Auto quality away from the LAN also still
-play in Standard. On webOS 5+, originals with multiple audio tracks also stay in Standard
-because the TV service can order tracks differently from Plex. Which sets reach the TV's pipeline at all
+still convert can go to the TV's pipeline. A video your Plex server converts (remux, transcode or HLS), any **selected** subtitle
+(embedded, external client-drawn, or burned; files with embedded subtitle streams still qualify when
+Subtitles are **Off**), a trailer preview, a non-1x speed, audio enhancements, a relay link and Auto
+quality away from the LAN also still play in Standard. Multi-audio originals are qualified on both
+webOS 4 and webOS 5+ and verified against the TV service's `sourceInfo` (language, codec, channels),
+falling back to Standard if `sourceInfo` is absent, unmatched or ambiguous. Turning on Experimental
+disables **Receiver audio passthrough**; keep Playback engine on **Standard** to use passthrough. Which sets reach the TV's pipeline at all
 is decided per firmware major: webOS 4.x through ACB, and firmware majors 5 to 11 (every release of each) through the TV's exported window (the PRODUCT runs are
 the 5.6.2, the 9.2.4 / 10.3.1 and the webOS 26 rows of `docs/uri-mode.md`, for majors 5, 10 and 11; majors 6, 7, 8 and 9 are admitted as bracketed by 5 and 10, with no tester run); every other major (12 and up) plays Standard until `EXPORTED_STRATA` admits it under the rule in `docs/uri-mode.md`. An Experimental failure takes at most one handoff per play: the video restarts in Standard
 (`route::backend_policy`). On webOS 4.x the Experimental engine binds the screen through ACB and waits for each
@@ -137,6 +141,9 @@ or an obsolete preference revision cannot replace newer settings.
 Audio **Original** clears the preferred language while enabling automatic selection. Subtitle
 mode offers manual selection, "when audio isn't in the subtitle language", and always; **No preference** clears only the
 subtitle language. The "when audio isn't in the subtitle language" mode shows subtitles when the audio that will play is not in the subtitle language (`route/plan.rs` compares the two).
+**Forced subtitles by audio** (Audio & subtitles → This profile) is off by default and applies only on this TV. It does not change your Plex account. The Plex subtitle rows still show their actual values and can be edited for other Plex apps.
+At playback start, an explicit choice (including a pre-play pick or Off) wins, then a selected external subtitle Plyn can draw, then the remembered choice for the show. If none applies, the local setting picks an embedded forced subtitle matching the audio that plays, or none if there is no match; it never falls back to full subtitles. This local default takes priority over Plex’s embedded selection and show or account defaults. For a single title, use **Forced only** in the player. Switching audio in Forced only mode does not change the Plex subtitle selection on a part with an external subtitle.
+
 The Subtitles menu's second row, **Forced only**, is a third remembered state: the next episode shows its forced subtitle in the
 language of the audio that plays (audio that names none uses the language it was chosen in), or
 nothing (never a full track), and switching the audio switches

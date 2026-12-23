@@ -34,6 +34,7 @@
   "core.preview_domain_raster": "beeldformaat",
   "core.preview_domain_pipeline": "pipeline",
   "core.preview_domain_pipeline_error": "foutnummer van de tv-firmware (0 = niets vastgelegd)",
+  "core.preview_domain_audio_rate": "gemeten audiosamplefrequentie",
   "core.preview_domain_attempt_started": "beeld getoond in deze poging",
   "core.preview_domain_attempt_origin": "aanleiding voor deze poging",
   "core.preview_domain_attempt_ordinal": "welke poging van deze weergave (1 t/m 9, daarna 9+)",

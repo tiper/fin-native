@@ -34,6 +34,7 @@
   "core.preview_domain_raster": "risoluzione dell'immagine",
   "core.preview_domain_pipeline": "pipeline",
   "core.preview_domain_pipeline_error": "codice d'errore del televisore (0 = nessuno)",
+  "core.preview_domain_audio_rate": "frequenza di campionamento audio rilevata",
   "core.preview_domain_attempt_started": "immagine mostrata in questo tentativo",
   "core.preview_domain_attempt_origin": "motivo del tentativo di riproduzione",
   "core.preview_domain_attempt_ordinal": "numero del tentativo di riproduzione (1–9, poi 9+)",

@@ -40,7 +40,7 @@ fn ladder(item: &PlayingItem, audio_lang: &str, memory: Option<&SubtitleMemo>) -
 
 /// "Always show, English" (account mode 2): what today's ladder would turn on by itself.
 fn always_english() -> SubtitleLangPrefs<'static> {
-    SubtitleLangPrefs { language: Some("eng"), mode: 2, forced: 0 }
+    SubtitleLangPrefs { language: Some("eng"), mode: 2, forced: 0, ..Default::default() }
 }
 
 // ---- subtitle rung 3: a remembered track -------------------------------------------------------
@@ -111,7 +111,7 @@ fn a_remembered_off_beats_account_mode_2() {
 #[test]
 fn a_remembered_off_hides_a_pms_selected_forced_track_and_the_accounts_forced_only() {
     let item = episode(vec![server_selected(forced(text_sub(1, "eng", ""))), text_sub(2, "eng", "")]);
-    let account = SubtitleLangPrefs { language: Some("eng"), mode: 1, forced: 2 };
+    let account = SubtitleLangPrefs { language: Some("eng"), mode: 1, forced: 2, ..Default::default() };
     let control = pick_subtitle(&item, &NO_SHOW_RULES(), account, "jpn", None, None);
     assert_eq!((control.pick, control.source), (Some((1, 0)), SubPickSource::Server), "control: PMS's forced track plays");
     let off = pick_subtitle(&item, &NO_SHOW_RULES(), account, "jpn", None, Some(&SubtitleMemo::Off));
@@ -555,7 +555,7 @@ fn a_preplay_off_outranks_the_accounts_always_show_rule_at_the_first_start() {
         ..Default::default()
     };
     plx_data::metadata::install_for_test(store.state_mut(), Some(detail));
-    let always_eng = SubtitleLangPrefs { language: Some("eng"), mode: 2, forced: 0 };
+    let always_eng = SubtitleLangPrefs { language: Some("eng"), mode: 2, forced: 0, ..Default::default() };
     let start = |store: &MetadataStore| {
         let mut item = store.view().cached_playing(sid, "m1").expect("the page is the cache");
         item.apply_picks(&store.view().picks_of(sid, "m1"), 9001);
@@ -699,4 +699,52 @@ fn both_halves_of_a_pick_follow_one_gate() {
     assert_eq!(halves(&env_of(false, false, false)), (true, true), "Try again after a resolve that failed before the item was fetched");
     assert_eq!(halves(&env_of(false, true, false)), (false, false), "a hero preview is not the viewer's playback");
     assert_eq!(halves(&env_of(false, false, true)), (false, false), "a retry carrying the attempt's held pair plans from it");
+}
+
+#[test]
+fn automatic_forced_subtitles_defer_to_memory_and_handle_a_declined_match() {
+    let item = episode(vec![
+        text_sub(1, "eng", ""), forced(text_sub(2, "eng", "")),
+        server_selected(text_sub(3, "spa", "")),
+    ]);
+    let settings = SubtitleLangPrefs { automatic_forced: true, ..always_english() };
+    let remembered = track_memo("eng");
+    let pick = |audio, memory| pick_subtitle(&item, &NO_SHOW_RULES(), settings, audio, None, Some(memory));
+    assert_eq!(pick("eng", &remembered), SubDecision {
+        pick: Some((1, 0)), source: SubPickSource::Memory, miss: None,
+    });
+    assert_eq!(pick("eng", &SubtitleMemo::Off), SubDecision {
+        pick: None, source: SubPickSource::Memory, miss: None,
+    });
+    let missing = track_memo("fra");
+    assert_eq!(pick("eng", &missing), SubDecision {
+        pick: Some((2, 1)), source: SubPickSource::AutomaticForced, miss: Some("language"),
+    });
+    assert_eq!(pick("jpn", &missing), SubDecision {
+        pick: None, source: SubPickSource::AutomaticForced, miss: Some("language"),
+    });
+}
+
+#[test]
+fn automatic_forced_subtitles_defer_to_a_pick_in_this_playback_and_require_matching_audio() {
+    let item = episode(vec![
+        server_selected(text_sub(1, "eng", "")), forced(text_sub(2, "spa", "")),
+    ]);
+    let settings = SubtitleLangPrefs { automatic_forced: true, ..always_english() };
+    let pick = |audio, override_id| pick_subtitle(
+        &item, &NO_SHOW_RULES(), settings, audio, override_id, None,
+    );
+    assert_eq!(pick("spa", None).pick, Some((2, 1)));
+    for audio in ["eng", "jpn", "", "und"] {
+        assert_eq!(pick(audio, None), SubDecision {
+            pick: None, source: SubPickSource::AutomaticForced, miss: None,
+        });
+    }
+    assert_eq!(pick("spa", Some(1)).pick, Some((1, 0)));
+    assert_eq!(pick("spa", Some(0)).source, SubPickSource::Override);
+    assert_eq!(pick("spa", Some(0)).pick, None);
+    let off = plx_data::metadata::PlayingItem { sub_choice: plx_data::metadata::SubPick::Off, ..item.clone() };
+    assert_eq!(pick_subtitle(&off, &NO_SHOW_RULES(), settings, "spa", None, None).pick, None);
+    let explicit = plx_data::metadata::PlayingItem { sub_choice: plx_data::metadata::SubPick::Track(1), ..item };
+    assert_eq!(pick_subtitle(&explicit, &NO_SHOW_RULES(), settings, "spa", None, None).pick, Some((1, 0)));
 }

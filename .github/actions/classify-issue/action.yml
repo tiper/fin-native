@@ -45,11 +45,11 @@ runs:
               "support": {
                 "type": ["object", "null"],
                 "additionalProperties": false,
-                "required": ["outcome", "category", "topic", "handoff"],
+                "required": ["outcome", "category", "reply", "handoff"],
                 "properties": {
                   "outcome": {"enum": ["ask", "check", "handoff", "quiet"]},
                   "category": {"enum": ["app_bug", "platform_limit", "configuration", "feature", "unclear"]},
-                  "topic": {"type": ["string", "null"], "maxLength": 40},
+                  "reply": {"type": ["string", "null"], "minLength": 1, "maxLength": 1200},
                   "handoff": {"type": ["string", "null"], "minLength": 1, "maxLength": 350}
                 }
               }

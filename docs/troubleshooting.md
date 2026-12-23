@@ -1,6 +1,7 @@
 # Troubleshooting
 
 Haven't installed PlxNative yet? Start with the [installation guide](install-and-verify.md).
+Looking for supported audio, video, Dolby Vision, subtitle, or receiver passthrough routes? See [Formats & audio](formats-and-audio.md).
 This page is about what to do when something doesn't work.
 
 ## The app tile does nothing

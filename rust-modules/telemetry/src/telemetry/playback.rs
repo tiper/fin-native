@@ -181,6 +181,7 @@ pub fn event_body(
             "playback.transfer_age": context.transfer_age.code(),
             "playback.demux_exit": context.demux_exit.code(),
             "playback.pipeline_error": context.pipeline_error.to_string(),
+            "playback.audio_rate": context.audio_rate.code(),
         },
         "contexts": {"playback": {
             "type": "playback",
@@ -204,6 +205,7 @@ pub fn event_body(
             "transfer_age": context.transfer_age.code(),
             "demux_exit": context.demux_exit.code(),
             "pipeline_error": context.pipeline_error,
+            "audio_rate": context.audio_rate.code(),
             "started": context.started,
         }},
         "breadcrumbs": {"values": breadcrumbs},
@@ -415,7 +417,7 @@ fn queue_handled(event_id: String, body: Vec<u8>, what: &str) {
 /// the closed domains disclosed beside the preview. No consent-time identifier is minted.
 pub fn preview_event() -> Vec<u8> {
     use crate::telemetry::classes::{
-        AttemptOrdinal, AttemptOrigin, AudioCodecClass, BufferClass, DecisionCodeClass, DeliveryClass,
+        AttemptOrdinal, AttemptOrigin, AudioCodecClass, AudioRateClass, BufferClass, DecisionCodeClass, DeliveryClass,
         ErrorBackendClass, TerminalStageClass,
         DeliveryReason, HttpClass, OriginalProbePhase, PipelineClass, QualityClass, RasterClass, RateClass, RefusalContext,
         TraceAge, TraceDirection, TraceOutcome, TransferAgeClass, TransportClass, VideoCodecClass,
@@ -503,6 +505,7 @@ pub fn preview_event() -> Vec<u8> {
             attempt_ordinal: AttemptOrdinal::new(2),
             http_status: 404,
             pipeline_error: 601,
+            audio_rate: AudioRateClass::Above48k,
             // Representative of a `decision_refused` report's extra block, shown here so the
             // consent screen's sample carries every key a report can, bar one: the
             // `playback.preview_refusal` tag belongs to a `preview_not_direct` report and is
@@ -594,12 +597,12 @@ pub fn preview_domains() -> String {
         RateClass as R, TraceAge as A, TraceDirection as I, TraceOutcome as O,
         DemuxExitClass as E, TransferAgeClass as T, TransportClass as K,
     };
-    use crate::telemetry::classes::{AudioCodecClass as Z, DecisionCodeClass as N, VideoCodecClass as V};
+    use crate::telemetry::classes::{AudioCodecClass as Z, AudioRateClass as AR, DecisionCodeClass as N, VideoCodecClass as V};
     use crate::telemetry::classes::{AttemptOrdinal, AttemptOrigin, PreviewRefusal};
     use FailureClass as F;
     use plx_os::i18n::msg;
     // The labels are the reader's words; the codes after them are the wire values themselves.
-    let domains: [(&str, String); 28] = [
+    let domains: [(&str, String); 29] = [
         // Every class reaches the handled report (`FailureKind::class`), so the row is the whole
         // enum: a class added to `FailureClass` appears here without anyone remembering to.
         (msg::core_preview_domain_failure_kind(), codes(&F::ALL, F::code)),
@@ -659,6 +662,7 @@ pub fn preview_domains() -> String {
         // The one NUMERIC field, so its domain is its range rather than a list of words: the TV
         // firmware's own error number (0 = none recorded), already clamped to `i32`.
         (msg::core_preview_domain_pipeline_error(), format!("{} to {}", i32::MIN, i32::MAX)),
+        (msg::core_preview_domain_audio_rate(), codes(&AR::ALL, AR::code)),
         (msg::core_preview_domain_http(), codes(
             &[
                 H::None,
@@ -735,7 +739,7 @@ pub fn preview_domains() -> String {
 mod tests {
     use super::*;
     use crate::telemetry::classes::{
-        AttemptOrdinal, AttemptOrigin, AudioCodecClass, BufferClass, DecisionCodeClass,
+        AttemptOrdinal, AttemptOrigin, AudioCodecClass, AudioRateClass, BufferClass, DecisionCodeClass,
         ErrorBackendClass, TerminalStageClass,
         DeliveryClass, HttpClass, OriginalProbePhase, PipelineClass, QualityClass, RasterClass, RateClass, RefusalContext,
         TraceAge, TraceOutcome, TransferAgeClass, TransportClass, VideoCodecClass, DemuxExitClass,
@@ -764,6 +768,7 @@ mod tests {
             attempt_ordinal: AttemptOrdinal::FIRST,
             http_status: 0,
             pipeline_error: 0,
+            audio_rate: AudioRateClass::Unknown,
             refusal: None,
             preview_refusal: None,
         }
@@ -1040,6 +1045,7 @@ mod tests {
                 "attempt_origin",
                 "attempt_started",
                 "attempted_delivery",
+                "audio_rate",
                 "backend",
                 "buffer",
                 "declared_rate",
@@ -1067,6 +1073,7 @@ mod tests {
                 "playback.attempt_origin",
                 "playback.attempt_started",
                 "playback.attempted_delivery",
+                "playback.audio_rate",
                 "playback.backend",
                 "playback.declared_rate",
                 "playback.delivery",
@@ -1169,6 +1176,7 @@ mod tests {
                 "playback.attempt_origin",
                 "playback.attempt_started",
                 "playback.attempted_delivery",
+                "playback.audio_rate",
                 "playback.backend",
                 "playback.declared_rate",
                 "playback.delivery",
@@ -1770,6 +1778,36 @@ mod tests {
         );
         let privacy = include_str!("../../../../PRIVACY.md");
         assert!(privacy.contains("pipeline_error"), "PRIVACY.md omitted pipeline_error");
+    }
+
+    #[test]
+    fn audio_rate_class_buckets_against_the_ceiling() {
+        assert_eq!(AudioRateClass::from_hz(0), AudioRateClass::Unknown);
+        assert_eq!(AudioRateClass::from_hz(-1), AudioRateClass::Unknown);
+        assert_eq!(AudioRateClass::from_hz(44_100), AudioRateClass::AtMost48k);
+        assert_eq!(AudioRateClass::from_hz(48_000), AudioRateClass::AtMost48k);
+        assert_eq!(AudioRateClass::from_hz(48_001), AudioRateClass::Above48k);
+        assert_eq!(AudioRateClass::from_hz(96_000), AudioRateClass::Above48k);
+        assert_eq!(AudioRateClass::Unknown.code(), "unknown");
+        assert_eq!(AudioRateClass::AtMost48k.code(), "le_48k");
+        assert_eq!(AudioRateClass::Above48k.code(), "above_48k");
+    }
+
+    #[test]
+    fn consent_preview_and_privacy_name_the_audio_rate_class() {
+        let v: Value = serde_json::from_slice(&preview_event()).expect("preview JSON");
+        assert_eq!(v["contexts"]["playback"]["audio_rate"], "above_48k", "{v}");
+        assert_eq!(v["tags"]["playback.audio_rate"], "above_48k");
+        let legend = preview_domains();
+        assert!(
+            legend.contains("unknown / le_48k / above_48k"),
+            "the legend must list every AudioRateClass wire code: {legend}"
+        );
+        let privacy = include_str!("../../../../PRIVACY.md");
+        assert!(privacy.contains("playback.audio_rate"), "PRIVACY.md omitted playback.audio_rate");
+        for code in ["`unknown`", "`le_48k`", "`above_48k`"] {
+            assert!(privacy.contains(code), "PRIVACY.md omitted {code}");
+        }
     }
 
     #[test]

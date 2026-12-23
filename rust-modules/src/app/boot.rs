@@ -1093,8 +1093,7 @@ pub(crate) unsafe fn construct(
         activate_session(&mut bridge, &mut pages, &mut super::recorder::Recplay::Off)
     };
     if !controlled {
-        (platform.media.early_init)(&mt); // every backend set: the platform's boot facts (webOS: the plane owner's)
-        plx_media_codecs::ffi::boot(); // Codec resource boot; controlled Home cannot invoke ABI probes.
+        (platform.media.early_init)(&mt); // every backend set: platform boot facts & bundled codecs (controlled Home skips probes)
         super::finnative::after_codec_boot();
     }
                        // dev: /tmp/plxnative-logintest validates the plex.tv account path end-to-end on the device — a

@@ -196,6 +196,10 @@
     "value": "TV firmware error number (0 = none recorded)",
     "description": "Field name in the consent preview's list of possible playback-error values: the whole number the television's own video pipeline reported with its first error, or 0 when it reported none. Its possible values are a range of integers rather than a list of codes."
   },
+  "core.preview_domain_audio_rate": {
+    "value": "measured audio sample rate",
+    "description": "Field name in the consent preview's list of possible playback-error values: the sampling-rate class of compressed audio handed to the television's own decoder (unknown, at or below 48 kHz, or above 48 kHz)."
+  },
   "core.preview_domain_attempt_started": {
     "value": "picture shown in this attempt",
     "description": "Field name in the consent preview's list of possible playback-error values: whether the attempt that failed (the latest opening of the video, such as after a quality switch) had put a picture on screen before it failed, as against the playback as a whole. Its possible values are yes and no."

@@ -457,6 +457,9 @@ pub fn confirm_uri_subtitle_pick(ps: &mut PlaybackSession, ordinal: i32, stream_
     memo: Option<SubtitleMemo>, app_draws: bool) {
     let changed = subtitle_pick_changed(ps.cur_sub_sid, stream_id,
         ps.sub_mode == SubMode::ForcedOnly);
+    if stream_id != ps.cur_sub_sid {
+        crate::player::set_subtitle_offset(0);
+    }
     ps.sub_mode = SubMode::of_stream(stream_id);
     ps.cur_sub_sid = stream_id;
     if let Some(source) = ps.source_selection.as_mut() {
@@ -467,6 +470,31 @@ pub fn confirm_uri_subtitle_pick(ps: &mut PlaybackSession, ordinal: i32, stream_
     // A driver whose pipeline draws the subtitle leaves the app nothing to draw; one that hands its cues over
     // (`UriDriver::delivers_captions`) has the app draw the embedded track at `ordinal`.
     ps.cur_sub_client_drawable = app_draws && stream_id > 0 && ordinal >= 0;
+    ps.cur_memory_note = false;
+    queue_session_subtitle(ps);
+    if let Some(memo) = memo.filter(|_| changed) {
+        remember_track_pick(ps, TrackPick::Subtitle(memo));
+    }
+}
+
+/// A caption-delivering URI driver confirmed turning its embedded subtitle track off so the app
+/// can draw an external PMS sidecar (`stream_id > 0`) via `player::sidecar`. Updates the route
+/// projection, selection PUT, and show track memory without scheduling a Feed demux reload or a
+/// server conversion.
+pub fn confirm_uri_sidecar_pick(ps: &mut PlaybackSession, stream_id: i64, memo: Option<SubtitleMemo>) {
+    let changed = subtitle_pick_changed(ps.cur_sub_sid, stream_id,
+        ps.sub_mode == SubMode::ForcedOnly);
+    if stream_id != ps.cur_sub_sid {
+        crate::player::set_subtitle_offset(0);
+    }
+    ps.sub_mode = SubMode::Track;
+    ps.cur_sub_sid = stream_id;
+    if let Some(source) = ps.source_selection.as_mut() {
+        source.subtitle_sid = stream_id;
+    }
+    ps.cur_sub_ordinal = -1;
+    ps.cur_sub_sidecar = true;
+    ps.cur_sub_client_drawable = true;
     ps.cur_memory_note = false;
     queue_session_subtitle(ps);
     if let Some(memo) = memo.filter(|_| changed) {
@@ -612,7 +640,8 @@ pub(super) fn follow_audio_with_forced_only(ps: &mut PlaybackSession, audio_sid:
     let Some(ctx) = ps.track_ctx.as_ref() else { return };
     let shown = forced_only_shown(&ctx.subs, ps.container_names(), ctx.audio_lang_of(audio_sid), &ctx.forced_lang);
     if shown.id != ps.cur_sub_sid {
-        commit_derived_subtitle(ps, (shown.id, shown.ordinal), true, true);
+        // Updating the Part's subtitle selection can discard a download on PMS.
+        commit_derived_subtitle(ps, (shown.id, shown.ordinal), true, !external_on_part(&ctx.subs));
     }
 }
 

@@ -344,6 +344,24 @@ pub fn restore_selection(
     Some(s.id)
 }
 
+/// **Honour the exact sidecar `stream_id` a plan already selected** (e.g. a URI original whose
+/// certificate carries an external text sidecar). Looks up `stream_id` in the playing item,
+/// verifies [`sidecar_renderable`](plx_data::metadata::Stream::sidecar_renderable), and starts its
+/// fetch via [`select`]. Returns `None` for `stream_id <= 0`, embedded streams, unrenderable
+/// sidecars, or missing ids.
+pub fn restore_stream(
+    server: plx_plex::plex::ServerId, meta: plx_data::metadata::MetadataView<'_>, stream_id: i64,
+) -> Option<i64> {
+    if stream_id <= 0 {
+        return None;
+    }
+    let item = meta.playing()?;
+    let s = item.subs.iter().find(|s| s.id == stream_id && s.sidecar_renderable())?;
+    super::log(&format!("sidecar subtitle: sid={}", s.id));
+    select(server, s.id, s.key.clone(), s.codec.clone());
+    Some(s.id)
+}
+
 /// The failure notice to draw, if a sidecar is selected: why nothing is being drawn for it, while
 /// that is worth saying on screen — for [`FAILURE_SHOWN`] after its fetch or conversion failed. The
 /// cues themselves are libass's ([`ass_source`]); this is the one thing the renderer cannot say,
@@ -1123,5 +1141,35 @@ mod tests {
             finish_download();
             deselect();
         }
+    }
+
+    #[test]
+    fn restore_stream_selects_only_the_exact_renderable_external_sidecar() {
+        let _guard = plx_base::testlock::serial();
+        reset();
+        finish_download();
+        let stream = |id: i64, codec: &str, key: &str, external: bool| plx_data::metadata::Stream {
+            id,
+            codec: codec.into(),
+            key: key.into(),
+            external,
+            ..Default::default()
+        };
+        let item = plx_data::metadata::PlayingItem::with_subs(vec![
+            stream(10, "srt", "/library/streams/10", true),
+            stream(11, "srt", "", true),
+            stream(12, "pgs", "/library/streams/12", true),
+            stream(13, "srt", "", false),
+        ]);
+        let mut store = plx_data::stores::metadata::MetadataStore::default();
+        assert!(store.run(plx_data::stores::metadata::MetadataCmd::InstallPlaying(Some(item))));
+        for bad in [-1, 0, 11, 12, 13, 99] {
+            assert_eq!(restore_stream(plx_plex::plex::ServerId::UNSET, store.view(), bad), None, "sid={bad}");
+            assert!(!selected(), "sid={bad} must not select sidecar");
+        }
+        assert_eq!(restore_stream(plx_plex::plex::ServerId::UNSET, store.view(), 10), Some(10));
+        assert!(selected());
+        finish_download();
+        reset();
     }
 }

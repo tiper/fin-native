@@ -6,7 +6,7 @@ A fast, unofficial [Plex](https://www.plex.tv/) client for LG webOS televisions.
 page — the interface is drawn straight on the GPU at 60 fps, and video plays on the TV's own decoder.
 
 **Website: [plyn.tv](https://plyn.tv/)** · [Install guide](https://plyn.tv/install/) ·
-[Troubleshooting](https://plyn.tv/troubleshooting/)
+[Formats & audio](https://plyn.tv/formats/) · [Troubleshooting](https://plyn.tv/troubleshooting/)
 
 <a href="https://trendshift.io/repositories/244171?utm_source=repository-badge&utm_medium=badge&utm_campaign=badge-repository-244171" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/244171" alt="plyn-tv/plyn | Trendshift" width="250" height="55"/></a>
 
@@ -69,7 +69,8 @@ itself. (In this capture the frame under it was decoded by the simulator.)
 - **Direct play** H.264 and HEVC — 4K, 10-bit, Dolby Vision profiles 5 and 8, E-AC-3 Atmos, and AV1 or VP9 (10-bit VP9 only on webOS 4 sets)
   on televisions whose codec table lists that decoder — decided against your television's own
   codec table where it publishes one. Anything else the server transcodes, and you can switch a
-  playback to Auto to follow a link whose speed changes.
+  playback to Auto to follow a link whose speed changes. See [Formats & audio](docs/formats-and-audio.md)
+  for the full codec, Dolby Vision, subtitle, and audio routing diagrams.
 - **Everything you expect while watching**: resume, seek and scrub, chapters, audio and subtitle
   tracks (including image subtitles), Skip Intro, Skip Credits, Up Next with auto-advance, and
   progress reported back to your server.
@@ -94,7 +95,9 @@ is off by default, per profile. It applies to original files with Direct Play **
   `com.beb.plxnative` or `com.beb.plxnative.debug`). If you load the module manually with `insmod`,
   pass `es_ch=8 es_rate=192000 es_out=1`. The lease device node must exist inside the app's sandbox
   at `/var/palm/jail/<app id>/dev/earc_route` (`crw-rw-rw-`, `10:53`). Płyń never bundles,
-  downloads, installs or links `earc_route` or creates the jail device node.
+  downloads, installs or links `earc_route` or creates the jail device node. See the
+  [Formats & audio guide](docs/formats-and-audio.md#high-bitrate-earc-setup-rooted-webos-6) for the
+  step-by-step sandbox setup and log checks.
 
 Płyń checks the TV's active sound output before playback and watches it while playing. If the
 output is not suitable (such as TV speakers or simultaneous speaker + optical/ARC output) or

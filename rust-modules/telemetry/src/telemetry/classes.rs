@@ -1041,12 +1041,47 @@ pub struct PlaybackErrorContext {
     /// nothing else: the callback's string is free text that can carry a URI or a path and has no
     /// field here.
     pub pipeline_error: i32,
+    /// Sampling rate class of compressed audio handed to the TV's native decoder (`unknown` when
+    /// unmeasured, or for URI, app-decoded PCM, speed, DTS core, or receiver passthrough).
+    pub audio_rate: AudioRateClass,
     /// Only for a refusal the server made at `/decision` — see [`RefusalContext`].
     pub refusal: Option<RefusalContext>,
     /// Which condition refused a trailer preview — see [`PreviewRefusal`]. `Some` only for a
     /// session whose plan carried the preview verdict; the wire sends it only for the
     /// `preview_not_direct` kind.
     pub preview_refusal: Option<PreviewRefusal>,
+}
+
+/// The measured sampling rate of compressed audio handed to the TV's native decoder, bucketed
+/// against [`plx_os::devcaps::AUDIO_RATE_CEILING`] (48 kHz; #1822). `Unknown` covers URI, no audio,
+/// app-decoded PCM, playback speed, DTS core extraction, and receiver passthrough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioRateClass {
+    Unknown,
+    AtMost48k,
+    Above48k,
+}
+
+impl AudioRateClass {
+    pub const ALL: [Self; 3] = [Self::Unknown, Self::AtMost48k, Self::Above48k];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::AtMost48k => "le_48k",
+            Self::Above48k => "above_48k",
+        }
+    }
+
+    pub const fn from_hz(hz: i32) -> Self {
+        if hz <= 0 {
+            Self::Unknown
+        } else if hz <= plx_os::devcaps::AUDIO_RATE_CEILING as i32 {
+            Self::AtMost48k
+        } else {
+            Self::Above48k
+        }
+    }
 }
 
 /// The video codec, as a CLOSED domain.

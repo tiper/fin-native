@@ -21,7 +21,7 @@ token generation (`Client::set_token_named`).
 
 ## Per-profile player settings (`plex/src/plex/session/prefs.rs`)
 
-Upstream's guide still says "the ten player settings"; its tests count 20 rows with a legacy fallback.
+Upstream's guide still says "the ten player settings"; `profile_prefs_tests.rs` counts the rows with a legacy fallback.
 FinNative adds one more, `audio_conversion` (`AudioConversionPref`, Settings > Playback > Convert audio): a `DESCRIPTORS`
 row with a `LegacyInstallKey` fallback, a `ProfilePrefs` field, and a live cell in
 `media::route::prefs` whose publish also tells `plx_os::devcaps` (`devcaps/finnative.rs`). The
