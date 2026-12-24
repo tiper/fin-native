@@ -6543,8 +6543,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
         );
     }
 
-    /// **A lost key-up costs no later press.** The run ends on its own, and the next tap of the same
-    /// key, which the driver then stamps as a repeat, still steps the page.
+    /// **A lost key-up costs no press after the run it left has ended.** The run ends on its own, and
+    /// the next tap of the same key, which the driver then stamps as a repeat, still steps the page.
     #[test]
     fn a_tap_after_a_lost_key_up_still_steps() {
         use plx_machine::machine::Edge;

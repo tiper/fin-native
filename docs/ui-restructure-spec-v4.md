@@ -125,7 +125,7 @@ pub enum InputKind<K> { Key{key: consts::Key, sym: u32, wcode: u32, edge: Edge /
                         Text(TextEdit), PointerHidden, SystemKeyboard(bool) }
 pub enum InputOwner { Entry(EntryId) /* a page OR a modal surface — both are entries with a mounted Screen (§6.2) */, System(SystemInput /*Keyboard*/) }
 ```
-`Edge::Repeat` is the hardware auto-repeat (`0x101`), carried so the press machine's dropped-key-up net and the HUD's continuous scrub replay. The remote FIFO produces `InputEvent{source: RemoteFifo}` directly (the SDL byte-array synthesis, app.rs:393/422/528–585, is deleted).
+`Edge::Repeat` is the hardware auto-repeat (`0x101`), carried so the press machine's dropped-key-up net and the HUD's continuous scrub replay; on a card page a held direction's is the loop's own paced step (`registry::HeldDirection`). The remote FIFO produces `InputEvent{source: RemoteFifo}` directly (the SDL byte-array synthesis, app.rs:393/422/528–585, is deleted).
 
 ### 3.3 The frame — ONE algorithm (`ui/dispatch.rs`; §8 only expands steps 8–10)
 

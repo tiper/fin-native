@@ -2288,6 +2288,8 @@ pub const CARD_REPEAT_MS: u32 = PANEL_REPEAT_MS;
 pub struct HeldDirection {
     /// The key being held; `None` when none is.
     key: Option<RawKey>,
+    /// The hold began with a repeat, not a press: the key is long down, so its next repeat runs it.
+    picked_up: bool,
     hold: HeldKey,
     pace: RepeatGate,
 }
@@ -2297,7 +2299,7 @@ impl HeldDirection {
     /// the remote's own ~500 ms.
     pub const DELAY_MS: u32 = 380;
     pub const IDLE: HeldDirection =
-        HeldDirection { key: None, hold: HeldKey::IDLE, pace: RepeatGate::IDLE };
+        HeldDirection { key: None, picked_up: false, hold: HeldKey::IDLE, pace: RepeatGate::IDLE };
 
     /// A fresh press of `key`. `true` when it is the held key coming back from a bounce, which is no
     /// press at all: the page must not see it.
@@ -2306,6 +2308,7 @@ impl HeldDirection {
             return true;
         }
         self.key = Some(key);
+        self.picked_up = false;
         self.hold.begin(now, true);
         self.pace.rearm(now);
         false
@@ -2313,12 +2316,22 @@ impl HeldDirection {
 
     /// A hardware repeat: `key` is down. `true` when that is all it says. `false` when no hold of
     /// `key` was running (a menu had the keys, or a lost key-up ended it): it is the press of one.
+    /// One that comes within [`DELAY_MS`](Self::DELAY_MS) of a press changes nothing: the
+    /// run starts on time.
     pub fn repeat(&mut self, now: u32, key: RawKey) -> bool {
         if self.key != Some(key) {
-            return self.press(now, key);
+            self.press(now, key);
+            self.picked_up = true;
+            return false;
         }
-        self.hold.repeat(now);
+        if self.picked_up || self.hold.engaged || self.delay_over(now) {
+            self.hold.repeat(now);
+        }
         true
+    }
+
+    fn delay_over(&self, now: u32) -> bool {
+        now.wrapping_sub(self.hold.since) >= Self::DELAY_MS
     }
 
     /// `sym` went up. A run ends once the bounce window has passed, a tap at once.
@@ -2337,7 +2350,7 @@ impl HeldDirection {
     pub fn tick(&mut self, now: u32, step_ms: u32) -> Option<RawKey> {
         let key = self.key?;
         if !self.hold.engaged {
-            if now.wrapping_sub(self.hold.since) < Self::DELAY_MS {
+            if !self.delay_over(now) {
                 return None;
             }
             self.hold.engage(now);
@@ -2377,6 +2390,22 @@ mod held_direction_tests {
         assert!(!held.press(3_000, RIGHT));
         held.release(3_000, RIGHT.sym);
         assert!(!held.press(3_000, RIGHT), "two taps in one frame are two presses, not a bounce");
+    }
+
+    /// A desktop keyboard's repeat delay can be shorter than ours.
+    #[test]
+    fn an_early_hardware_repeat_does_not_start_the_run() {
+        let mut held = HeldDirection::IDLE;
+        held.press(1_000, RIGHT);
+        let seen: Vec<u32> = (1_000..1_700).step_by(10)
+            .filter(|now| {
+                if *now >= 1_250 && now % 30 == 0 {
+                    assert!(held.repeat(*now, RIGHT));
+                }
+                held.tick(*now, CARD_REPEAT_MS).is_some()
+            })
+            .collect();
+        assert_eq!(seen, [1_380, 1_490, 1_600]);
     }
 
     #[test]
