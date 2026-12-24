@@ -87,6 +87,13 @@ the macOS simulator are valuable, but they cannot prove every device behavior.
   write to `.../pulls/N/merge` and a GraphQL `mergePullRequest` written on the command line or in a
   heredoc (not one read from a query file); the owner's own manual merge takes the
   `PLX_MERGE_BYPASS=1` prefix.
+- **Never mutate a pull request's lifecycle or push placeholder commits to work around a failed push.**
+  Do not retarget an existing PR's `base` branch, close/reopen it, open a duplicate "recovery" PR,
+  or push temporary/dummy commits (`TEMP: ...`) to bypass a GitHub API or push rejection. On a
+  fork PR whose push is rejected because `main` touched `.github/workflows/` or because fork
+  permissions are missing, stop immediately and report the blocker in a comment (in #1850,
+  retargeting a fork PR's base to the orphan `ci-metrics` branch auto-closed the PR in an
+  unreopenable state and revoked maintainer push access to the contributor's fork).
 - Link existing issues in PR bodies with `Closes #N`/`Fixes #N` (never bare `Refs #N` or dummy issues).
 - Preserve unrelated user changes and generated artifacts. Never clean or reset a dirty tree to
   make a task easier.
