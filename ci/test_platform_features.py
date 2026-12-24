@@ -34,10 +34,11 @@ APP_NAME = "plxnative-modules"
 # crate directory -> the app features it does not forward, each with the reason.
 PLATFORMS = {
     # The demo-video dump build's pixel oracle (`plx_ui`): only the simulator's dump build names it.
-    "platform-webos": {"placeholder-sentinel"},
-    "platform-desktop": set(),
+    # `test-support`: platform dev-dependency test hooks; never enabled in shipping builds.
+    "platform-webos": {"placeholder-sentinel", "test-support"},
+    "platform-desktop": {"test-support"},
     # The simulator's own build feature: the Tizen crate has its own enabling feature (`tizen`) and no simulator.
-    "platform-tizen": {"sim"},
+    "platform-tizen": {"sim", "test-support"},
 }
 # The crates whose application edge is `optional = true`, each with the one feature that enables it.
 OPTIONAL_EDGE = {"platform-desktop": "sim", "platform-tizen": "tizen"}
@@ -202,7 +203,7 @@ class ForwardedFeatures(unittest.TestCase):
         # (the weak forwards: `plxnative-modules?/<feature>` adds the edge in no build).
         # Tizen's `serde_json` is the launch string's parser: already in the lock for the application, not a new package.
         expected = {
-            "platform-desktop": ["plx_base", "plx_os", APP_NAME],
+            "platform-desktop": ["plx_base", "plx_os", "plx_media", APP_NAME],
             # `plx_media` and `plx_playback_contract` are the Tizen URI driver's (the `uri` feature's code), already in the
             # application's graph; like the rest they are `tizen`'s, so that `uri` itself is only a cfg gate.
             "platform-tizen": ["plx_base", "plx_os", APP_NAME, "serde_json", "plx_media", "plx_playback_contract"],

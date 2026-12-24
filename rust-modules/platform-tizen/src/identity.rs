@@ -51,6 +51,12 @@ pub fn system_locale() -> LocaleReply {
     LocaleReply::Reply(locale_reply(layout::stored().map_or("en-US", |l| l.locale.as_str())))
 }
 
+/// Platform-supplied codec capabilities for Tizen (`W12b-2` replaces this with retail-verified
+/// `TIZEN_CAPS` when Feed composes).
+pub fn tizen_caps() -> plx_os::devcaps::Caps {
+    plx_os::devcaps::Caps::assumed()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

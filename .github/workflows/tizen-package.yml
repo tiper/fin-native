@@ -47,6 +47,15 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: libgles-dev binutils cmake pkg-config
+      - id: toolchain
+        if: inputs.arch == 'x86_64'
+        name: Identify the host toolchain
+        run: echo "id=$(./ci/host-toolchain-id.sh)" >> "$GITHUB_OUTPUT"
+      - name: Cache the bundled Tizen FFmpeg prefix
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor/ffmpeg-prefix-tizen-${{ inputs.arch }}
+          key: tizen-ffmpeg-${{ inputs.arch }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.arch == 'armv7' && 'ndk' || steps.toolchain.outputs.id }}-${{ hashFiles('ci/build-ffmpeg.sh', 'ci/dependencies.json', 'ci/deps.py', 'ci/arm-cc.py', 'ci/check-link-evidence.py', 'ci/stage-link-evidence.py', '.github/actions/webos-ndk/action.yml') }}
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         timeout-minutes: 10
         with:
@@ -66,6 +75,24 @@ jobs:
           mkdir -p tizen-assets
           tpk="plxnative-tizen-v$LABEL-$TIZEN_ARCH.tpk"
           cp "tizen/out/$tpk" tools/tizen-log-receiver.py tizen-assets/
+          python3 - "tizen/out/nightly/$TIZEN_ARCH" "tizen-assets/$tpk" <<'PYEOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import sys
+          from pathlib import Path
+
+          out_dir = Path(sys.argv[1])
+          tpk_path = Path(sys.argv[2])
+          ffmpeg_names = ("libavutil-plx.so.61", "libavcodec-plx.so.63", "libavformat-plx.so.63")
+          ffmpeg_sizes = {name: (out_dir / name).stat().st_size for name in ffmpeg_names}
+          ffmpeg_total = sum(ffmpeg_sizes.values())
+          libplx_size = (out_dir / "libplx.so").stat().st_size
+          tpk_size = tpk_path.stat().st_size
+          print(f"Tizen {out_dir.name} sizes:")
+          print(f"  libplx.so: {libplx_size} bytes")
+          for name, size in ffmpeg_sizes.items():
+              print(f"  {name}: {size} bytes")
+          print(f"  ffmpeg total: {ffmpeg_total} bytes")
+          print(f"  {tpk_path.name}: {tpk_size} bytes")
+          PYEOF
           # The shared source bundle carries the project and its Tizen recipes. Attach the exact
           # SDL inputs from this job so their availability cannot block a webOS-only release.
           source_dir=$(mktemp -d)

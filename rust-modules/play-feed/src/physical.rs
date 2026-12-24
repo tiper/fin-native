@@ -13,8 +13,7 @@
 
 use crate::control::FeedBackend;
 use plx_base::task::MainThread;
-use plx_os::tv::sink::VideoSink;
-use plx_playback_contract::feed::{FeedControl, PhysicalSet, UriOnlySet};
+use plx_playback_contract::feed::{DisplayFacts, FeedControl, FeedLoad, PhysicalSet, UriOnlySet};
 use plx_playback_contract::{
     AttemptId, BackendEvent, BackendKind, Capabilities, CommandId, DispatchResult, DriverSet,
     ExitDisposition, Operation, SourceKey, UriDriver,
@@ -35,15 +34,6 @@ impl FeedSet {
     /// A set over `feed` with no URI driver yet.
     pub fn new(feed: FeedBackend) -> Self {
         Self { feed, seat: UriOnlySet::new() }
-    }
-
-    /// The sink the Feed's own verbs go through: the composition's hook, which answers the fence
-    /// in place of the real sink while an off-frame `Unload` owns the native object. The
-    /// composition hands it to the player's adapter beside this set, so the media-side verbs
-    /// that are not hooks (the preroll volume, the ACB mirror, the diagnostics' window facts)
-    /// reach the seam through the same one.
-    pub fn display_sink(&self) -> fn() -> &'static dyn VideoSink {
-        self.feed.resources().hooks().feed.sink
     }
 }
 
@@ -88,6 +78,10 @@ impl DriverSet for FeedSet {
 
 impl PhysicalSet for FeedSet {
     fn feed(&mut self) -> Option<&mut dyn FeedControl> { Some(&mut self.feed) }
+
+    fn feed_display_facts(&self) -> Option<DisplayFacts> { Some(self.feed.display_facts()) }
+
+    fn feed_acb_ok(&self) -> bool { self.feed.acb_ok() }
 
     fn uri(&self) -> Option<&(dyn UriDriver<Context = MainThread> + 'static)> { self.seat.uri() }
 

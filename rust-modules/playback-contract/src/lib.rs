@@ -22,6 +22,9 @@ pub mod test_support;
 pub mod uri_conformance;
 #[cfg(any(test, feature = "test-support"))]
 pub mod feed_fake;
+pub mod packet_sink;
+#[cfg(any(test, feature = "test-support"))]
+pub mod packet_sink_fake;
 pub mod video;
 pub use state::{BackendState, Event, Fx, Intent, Phase, Snapshot, TrackFact};
 

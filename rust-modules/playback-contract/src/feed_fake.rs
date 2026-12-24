@@ -16,10 +16,10 @@ use plx_base::task::MainThread;
 use crate::demux::DemuxSession;
 use crate::readout::AttemptFacts;
 use crate::feed::{
-    defer_media_join, AcceptedLoadOutcome, CtorGate, DvWithdrawal, FeedCommand, FeedControl, FeedFacts, FeedLoad, FeedOpen,
-    FeedSeek, FeedStop, FeedTransportAction, OpenRequest, ReleaseHandoff, ResetScope, UnblockFacts,
-    LoadTick, PausedSeekStep,
-    HoldRoute, PresentationTick, SeekMode, SeekPause, Stage, StuckSeekAction, UserPauseOutcome,
+    defer_media_join, AcceptedLoadOutcome, CtorGate, DisplayFacts, DvWithdrawal, FeedCommand,
+    FeedControl, FeedFacts, FeedLoad, FeedOpen, FeedSeek, FeedStop, FeedTransportAction,
+    HoldRoute, LoadTick, OpenRequest, PausedSeekStep, PresentationTick, ReleaseHandoff,
+    ResetScope, SeekMode, SeekPause, Stage, StuckSeekAction, UnblockFacts, UserPauseOutcome,
     UserResumeOutcome,
 };
 use crate::{AttemptId, Failure, SourceKey};
@@ -52,7 +52,10 @@ pub enum FeedCall {
     Sample,
     UserPause,
     UserResume,
-    TakePrerollVolume,
+    RestorePrerollVolume,
+    MirrorPlaystate { stage: Stage, playing: bool },
+    DisplayFacts,
+    AcbOk,
     TakeTransportAction,
     NoteTransportResult { action: FeedTransportAction, accepted: bool, native_acknowledged: bool },
     HasAbandonedLoad,
@@ -98,8 +101,10 @@ pub struct FeedScript {
     pub dv_landing: Option<DvWithdrawal>,
     pub user_pause: UserPauseOutcome,
     pub user_resume: UserResumeOutcome,
-    /// Delivered once by the next `take_preroll_volume`.
-    pub preroll_volume: Option<i32>,
+    /// What `display_facts` answers.
+    pub display_facts: DisplayFacts,
+    /// What `acb_ok` answers.
+    pub acb_ok: bool,
     /// What `stop_unblock` reports.
     pub unblock: UnblockFacts,
     /// Delivered once by the next `stop_finish`.
@@ -140,7 +145,8 @@ impl Default for FeedScript {
             dv_landing: None,
             user_pause: UserPauseOutcome::Deferred,
             user_resume: UserResumeOutcome::NoHold,
-            preroll_volume: None,
+            display_facts: DisplayFacts::NONE,
+            acb_ok: false,
             unblock: UnblockFacts { attempt: AttemptFacts::default(), load_abandoned: false },
             handoff: None,
             transport_actions: VecDeque::new(),
@@ -281,6 +287,12 @@ impl FeedLoad for FakeFeed {
     fn reap_abandoned_load(&mut self, _mt: &MainThread) -> bool {
         self.answer(FeedCall::ReapAbandonedLoad, |s| s.reap_abandoned_load)
     }
+    fn display_facts(&self) -> DisplayFacts {
+        self.answer(FeedCall::DisplayFacts, |s| s.display_facts)
+    }
+    fn acb_ok(&self) -> bool {
+        self.answer(FeedCall::AcbOk, |s| s.acb_ok)
+    }
 }
 
 impl FeedOpen for FakeFeed {
@@ -343,8 +355,11 @@ impl FeedControl for FakeFeed {
     fn user_resume(&mut self, _mt: &MainThread) -> UserResumeOutcome {
         self.answer(FeedCall::UserResume, |s| s.user_resume)
     }
-    fn take_preroll_volume(&mut self) -> Option<i32> {
-        self.answer(FeedCall::TakePrerollVolume, |s| s.preroll_volume.take())
+    fn restore_preroll_volume(&mut self, _mt: &MainThread) {
+        self.answer(FeedCall::RestorePrerollVolume, |_| ());
+    }
+    fn mirror_playstate(&mut self, _mt: &MainThread, stage: Stage, playing: bool) {
+        self.answer(FeedCall::MirrorPlaystate { stage, playing }, |_| ());
     }
     fn take_transport_action(&mut self) -> Option<FeedTransportAction> {
         self.answer(FeedCall::TakeTransportAction, |s| s.transport_actions.pop_front())
@@ -471,6 +486,35 @@ mod tests {
             FeedCall::StopFinish { for_reload: true },
             FeedCall::TakeReturnedRelease, FeedCall::TakeReturnedRelease,
             FeedCall::RunReleaseTail { epoch: 3 }, FeedCall::LeakForExit,
+        ]);
+    }
+
+    #[test]
+    fn display_facts_acb_ok_preroll_restore_and_mirror_playstate_are_forwarded() {
+        let (mut feed, handle) = FakeFeed::new();
+        assert_eq!(feed.display_facts(), DisplayFacts::NONE);
+        assert!(!feed.acb_ok());
+        let custom = DisplayFacts {
+            lacks_video_path: false,
+            mode_tag: "exported",
+            diag_label: "exported window (webOS 5+)",
+            window_id_present: true,
+        };
+        handle.script(|script| {
+            script.display_facts = custom;
+            script.acb_ok = true;
+        });
+        assert_eq!(feed.display_facts(), custom);
+        assert!(feed.acb_ok());
+        feed.restore_preroll_volume(&mt());
+        feed.mirror_playstate(&mt(), Stage::Streaming, true);
+        assert_eq!(handle.calls(), [
+            FeedCall::DisplayFacts,
+            FeedCall::AcbOk,
+            FeedCall::DisplayFacts,
+            FeedCall::AcbOk,
+            FeedCall::RestorePrerollVolume,
+            FeedCall::MirrorPlaystate { stage: Stage::Streaming, playing: true },
         ]);
     }
 }

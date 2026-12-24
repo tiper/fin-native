@@ -18,6 +18,8 @@ use super::SourceSelection;
 /// Whether two language tags name one language (ISO 639-1, 639-2/B and 639-2/T spellings fold together): the
 /// shared test, re-exported for a URI driver that checks a native track's language against [`OriginalRequest::audio_language`].
 pub use plx_data::metadata::lang_matches;
+/// The server origin type carried by [`OriginalRequest::server_origin`], re-exported for URI qualifiers.
+pub use plx_plex::plex::Origin;
 
 /// The exact selected subtitle's source format and placement. A native track index alone does
 /// not establish that this firmware renders its codec.

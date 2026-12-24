@@ -20,10 +20,11 @@ use crate::feed_state::Engine;
 use plx_base::task::MainThread;
 use plx_playback_contract::demux::DemuxSession;
 use plx_playback_contract::feed::{
-    AcceptedLoadOutcome, CtorGate, DvWithdrawal, FeedCommand, FeedControl, FeedFacts, FeedLoad, FeedOpen,
-    FeedSeek, FeedStop, FeedTransportAction, LoadTick, OpenRequest, PausedSeekStep, PhysicalSet,
-    HoldRoute, PresentationTick, ReleaseHandoff, ResetScope, SeekMode, SeekPause, StuckSeekAction,
-    UnblockFacts, UserPauseOutcome, UserResumeOutcome,
+    AcceptedLoadOutcome, CtorGate, DisplayFacts, DvWithdrawal, FeedCommand, FeedControl,
+    FeedFacts, FeedLoad, FeedOpen, FeedSeek, FeedStop, FeedTransportAction, HoldRoute, LoadTick,
+    OpenRequest, PausedSeekStep, PhysicalSet, PresentationTick, ReleaseHandoff, ResetScope,
+    SeekMode, SeekPause, Stage, StuckSeekAction, UnblockFacts, UserPauseOutcome,
+    UserResumeOutcome,
 };
 use plx_playback_contract::{
     AttemptId, BackendEvent, BackendKind, Capabilities, CommandId, DispatchResult, DriverSet,
@@ -57,6 +58,22 @@ impl Probe {
             physical.feed.resources_mut().engine().expect("the Engine was installed a line above")
         }))
     }
+
+    /// Call `pause` through the Feed's own fenced sink, to verify that main-thread verbs are
+    /// refused while an off-frame `Unload` owns the native object.
+    pub fn pause_fenced_sink(&self, mt: &MainThread) -> std::os::raw::c_int {
+        let sink = self.0.borrow().feed.resources().hooks().feed.sink;
+        unsafe { sink().pause(mt) }
+    }
+}
+
+pub fn boot_acb_plane_for_test() {
+    plx_os::tv::plane::installed().reset_for_test();
+    plx_os::tv::plane::installed().boot(plx_os::tv::plane::PlaneFacts { handle: true, player_type: 10 });
+}
+
+pub fn reset_acb_plane_for_test() {
+    plx_os::tv::plane::installed().reset_for_test();
 }
 
 /// Forwards `&mut self` Feed verbs to the shared [`FeedSet`]'s Feed.
@@ -110,6 +127,8 @@ impl DriverSet for SharedFeedSet {
 
 impl PhysicalSet for SharedFeedSet {
     fn feed(&mut self) -> Option<&mut dyn FeedControl> { Some(self) }
+    fn feed_display_facts(&self) -> Option<DisplayFacts> { self.0.borrow().feed_display_facts() }
+    fn feed_acb_ok(&self) -> bool { self.0.borrow().feed_acb_ok() }
 }
 
 impl FeedSeek for SharedFeedSet {
@@ -146,6 +165,8 @@ impl FeedLoad for SharedFeedSet {
     forward_ref! {
         sample() -> Option<FeedFacts>;
         has_abandoned_load() -> bool;
+        display_facts() -> DisplayFacts;
+        acb_ok() -> bool;
     }
 }
 
@@ -179,7 +200,8 @@ impl FeedControl for SharedFeedSet {
         command(command: FeedCommand);
         user_pause(mt: &MainThread) -> UserPauseOutcome;
         user_resume(mt: &MainThread) -> UserResumeOutcome;
-        take_preroll_volume() -> Option<i32>;
+        restore_preroll_volume(mt: &MainThread);
+        mirror_playstate(mt: &MainThread, stage: Stage, playing: bool);
         take_transport_action() -> Option<FeedTransportAction>;
         note_transport_result(mt: &MainThread, action: FeedTransportAction, accepted: bool,
             native_acknowledged: bool);

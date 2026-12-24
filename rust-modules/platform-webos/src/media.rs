@@ -1,0 +1,900 @@
+//! webOS playback-backend composition at boot: the plane owner's boot, the Feed (via
+//! `host::compose_feed`), and the product URI driver (`plx_play_uri::backend::UriBackend`).
+use plx_base::eventlog::log;
+use plx_media::player::adapter::PlayerAdapter;
+use plx_media::route::uri_preflight::ResolvePort;
+#[cfg(feature = "play-feed")]
+use plx_os::tv::plane::DEFAULT_PLAYER_TYPE;
+#[cfg(feature = "play-feed")]
+use plx_os::tv::plane::PlaneHandle;
+#[cfg(feature = "play-uri")]
+use plx_os::tv::plane::URI_PLAYER_TYPE;
+use plx_os::tv::plane::{self, PlaneFacts, PlaneOwner};
+use plx_os::tv::sink::{self, DisplaySink, VP_EXPORTED, VP_NONE};
+#[cfg(feature = "play-uri")]
+use plx_media::route::uri_preflight::{
+    KnownSource, OriginalQualifier, OriginalRequest, ProductEvidence, UriDecline, Verdict,
+    SOURCE_VERDICT_TTL,
+};
+#[cfg(feature = "play-uri")]
+use plx_play_uri::backend::{Binding as UriBinding, Config as UriConfig, MonotonicClock, UriBackend};
+#[cfg(feature = "play-uri")]
+use plx_playback_contract::uri::{DisplayEvidence, DisplayReadiness, NativeTrackCheck, UriDriver};
+#[cfg(feature = "play-uri")]
+use plx_playback_contract::{Capabilities, TrackKind, TrackSelection};
+use plxnative_modules::host::{self, Composition, MainThread};
+#[cfg(feature = "play-feed")]
+use std::os::raw::c_int;
+#[cfg(feature = "play-uri")]
+use std::sync::Arc;
+
+/// Bind the decoded video sink to the display plane, whichever way this television does it.
+///
+/// **Boot-scoped.** Called once, from the boot, and never again — which is why the webOS 5
+/// exported window is NOT created here: that one is created per session in `start_bufferfeed`,
+/// beside the payload it has to be spliced into, and destroyed by the matching `teardown`.
+pub(crate) fn acb_init(mt: &MainThread) {
+    acb_init_with(mt, sink::display_installed(), plane::installed());
+    // Bundled FFmpeg serves Feed playback, theme music, and dev MPEG capture on webOS (including
+    // PLAYBACK_BACKENDS=uri). Platforms that do not bundle FFmpeg (Tizen) supply their own
+    // `early_init` without this probe so they never log `ff: FFmpeg unavailable`.
+    host::boot_ffmpeg();
+}
+
+/// [`acb_init`] over the display sink and plane owner the caller names: the boot passes the
+/// installed pair, a test passes a scripted sink and its own owner.
+fn acb_init_with(mt: &MainThread, display: &dyn DisplaySink, owner: &PlaneOwner) {
+    match display.window_mode() {
+        VP_EXPORTED => {
+            log("vplane: exported window (webOS 5+) — created per session");
+            // Nothing to bind later; the ACB stages are skipped by the plane having no handle.
+            owner.boot(PlaneFacts::ABSENT);
+        }
+        VP_NONE => {
+            log(
+                "vplane: this device has NEITHER libAcbAPI nor SDL's exported window — audio \
+                 will play and the picture will not appear. Please report your webOS version.",
+            );
+            owner.boot(PlaneFacts::ABSENT);
+        }
+        _ => acb_init_acb(mt, display, owner),
+    }
+}
+
+/// The player type Feed's handle is initialized with: [`DEFAULT_PLAYER_TYPE`], or what the
+/// `/tmp/plxnative-ptype` developer trigger says (the URI probe's controlled arms set it).
+#[cfg(feature = "play-feed")]
+fn feed_player_type() -> c_int {
+    let mut pt = DEFAULT_PLAYER_TYPE;
+    if let Some(s) = plx_base::devtrig::read("ptype") {
+        if let Ok(p) = s.parse::<c_int>() {
+            pt = p;
+        }
+    }
+    log(&format!("ptype={pt}"));
+    pt
+}
+
+/// The webOS 4.x half of [`acb_init_with`]: Feed's handle, created and initialized ONCE and never
+/// destroyed (a destroy races `LSClient::stop`), player type 10 (what a normal boot has always
+/// initialized), with exactly the calls and log lines it always had. The URI engine's handle (player
+/// type 0, the one its product binding is gated on) is NOT a boot's: the offer of its first source
+/// creates it, once, on the main thread (`PlaneOwner::ensure_handle`, reached from the URI
+/// driver's `ready_to_start`), so a viewer on Standard never has a second core; two cores in one process are
+/// independent (`tv::plane`'s module doc). A build with no Feed boots Feed's facts absent.
+#[cfg_attr(not(feature = "play-feed"), allow(unused_variables))]
+fn acb_init_acb(mt: &MainThread, display: &dyn DisplaySink, owner: &PlaneOwner) {
+    let app_c = std::ffi::CString::new(plx_base::paths::app_id()).ok();
+    #[cfg(feature = "play-feed")]
+    {
+        let pt = feed_player_type();
+        owner.ensure_handle(display, mt, PlaneHandle::Feed, app_c.as_deref(), pt);
+    }
+    #[cfg(not(feature = "play-feed"))]
+    owner.boot(PlaneFacts::ABSENT);
+}
+
+/// The webOS composition, `Platform::media`'s `compose` for the television: [`compose_with`] over
+/// the product URI driver this build has (none in a build without `play-uri`).
+pub(crate) fn compose_native(adapter: &mut PlayerAdapter, controlled: bool) -> Composition {
+    #[cfg(feature = "play-uri")]
+    let install_uri = install_uri_product;
+    #[cfg(not(feature = "play-uri"))]
+    let install_uri = |_: &mut PlayerAdapter| None;
+    compose_with(adapter, controlled, install_uri)
+}
+
+/// Compose the backends a television boot supplies, with the URI driver installed by `install_uri`.
+/// The Feed first; then, on a normal boot only, the URI driver (a refused install leaves URI out of
+/// the set and yields no resolver); a controlled run (replay, scripted Home) touches no native port
+/// and so installs none. What the adapter holds afterwards is the set the session is told, and the
+/// resolver returned is `Some` only when `install_uri` installed the driver the resolver describes.
+pub(crate) fn compose_with(
+    adapter: &mut PlayerAdapter,
+    controlled: bool,
+    install_uri: impl FnOnce(&mut PlayerAdapter) -> Option<ResolvePort>,
+) -> Composition {
+    host::compose_feed(adapter);
+    let resolver = if controlled { None } else { install_uri(adapter) };
+    // The URI-mode probe (issue #1064) rides every boot, controlled or not: it reads its trigger
+    // file only when a play starts.
+    #[cfg(all(feature = "devtriggers", feature = "play-uri"))]
+    crate::dev::uriprobe::install(adapter);
+    Composition { resolver }
+}
+
+/// Explicit product URI settings captured with the resolve port's certification evidence.
+/// Platform transport and display are supplied at the IO composition boundary.
+#[cfg(feature = "play-uri")]
+pub(crate) struct UriDriverSettings {
+    pub clock: Box<dyn MonotonicClock>,
+    pub app_id: String,
+    pub binding: UriBinding,
+    pub capabilities: Capabilities,
+    pub startup_timeout_ms: u64,
+    pub release_allowance_ms: u64,
+    pub source_ttl_ms: u64,
+}
+
+/// The URI driver's clock: the player's IO-boundary monotonic clock behind the driver's trait. The
+/// wall clock itself is read in `plx_media` (the `wall` gate keeps raw clock reads out of `app/`).
+#[cfg(feature = "play-uri")]
+struct ProductUriClock(plx_media::player::adapter::MonotonicMs);
+
+#[cfg(feature = "play-uri")]
+impl MonotonicClock for ProductUriClock {
+    fn now_ms(&self) -> u64 { self.0.now_ms() }
+}
+
+/// The display path the product URI driver is composed with, and the boot log line that names it
+/// and the gate's inputs (so the television shows it without a trigger).
+#[cfg(feature = "play-uri")]
+fn uri_product_binding(display: &dyn DisplaySink, firmware_major: u32, strata: &[u32]) -> UriBinding {
+    let binding = plx_play_uri::backend::product_binding(display.window_mode(), firmware_major, strata);
+    let handle = if matches!(binding, UriBinding::Acb) { "deferred" } else { "none" };
+    // Only the table composes the exported window here, so an exported binding IS table evidence.
+    let evidence = if matches!(binding, UriBinding::Exported { .. }) { "table" } else { "none" };
+    log(&format!(
+        "uri: product binding={binding:?} mode={} handle={handle} ptype={URI_PLAYER_TYPE} \
+        major={firmware_major} evidence={evidence}",
+        display.window_mode()
+    ));
+    binding
+}
+
+/// The product's qualifier of an original file for its URI driver (`plx_play_uri`).
+#[cfg(feature = "play-uri")]
+pub(crate) struct ProductQualifier;
+
+#[cfg(feature = "play-uri")]
+impl ProductQualifier {
+    /// The qualifier for a driver composed with `binding`.
+    pub(crate) fn new(_binding: UriBinding) -> Self { Self }
+}
+
+#[cfg(feature = "play-uri")]
+impl OriginalQualifier for ProductQualifier {
+    fn qualify(&self, _off: &plx_base::task::OffFrame, request: OriginalRequest) -> Verdict {
+        if !request.uri_opt_in { return Verdict::Unknown(UriDecline::NotOptedIn); }
+        if let Some(gap) = request.standard.first_gap() { return Verdict::Unknown(gap); }
+        if request.selection.audio_sid > 0 && request.audio_ordinal.is_none_or(|o| o < 0) {
+            return Verdict::Unknown(UriDecline::NotCertified);
+        }
+        let url = request.source_url.clone();
+        let mut known = KnownSource::url_carrier(&request, url, SOURCE_VERDICT_TTL);
+        if let Some(id) = u64::try_from(request.selection.audio_sid).ok().filter(|id| *id > 0) {
+            let check = if !request.has_multiple_audio_tracks {
+                NativeTrackCheck::Sole
+            } else {
+                NativeTrackCheck::Audio {
+                    language: request.audio_language.clone(),
+                    codec: request.audio_codec.clone(),
+                    channels: request.audio_channels,
+                }
+            };
+            known.source = known.source.with_check(
+                TrackSelection { kind: TrackKind::Audio, id },
+                check,
+            );
+        }
+        Verdict::Known(known)
+    }
+}
+
+/// What the composition decides about the URI product before a driver exists.
+#[cfg(feature = "play-uri")]
+pub(crate) struct UriProduct {
+    pub binding: UriBinding,
+    pub callable: Capabilities,
+    pub certified: Capabilities,
+    pub qualifier: Arc<dyn OriginalQualifier>,
+}
+
+#[cfg(feature = "play-uri")]
+impl UriProduct {
+    /// Production: the executor's callable set and nothing certified (only a viewer's own opt-in
+    /// certifies anything), answered by [`ProductQualifier`] over the same `binding` the driver gets.
+    pub(crate) fn production(binding: UriBinding) -> Self {
+        Self {
+            binding,
+            callable: ProductEvidence::CALLABLE,
+            certified: ProductEvidence::UNCERTIFIED,
+            qualifier: Arc::new(ProductQualifier::new(binding)),
+        }
+    }
+
+    /// What the driver is configured with: the capabilities an opted-in viewer certifies. It is
+    /// offered a source only by a qualification, which production supplies for that viewer alone.
+    fn driver_capabilities(&self) -> Capabilities {
+        ProductEvidence::opt_in_certifies(self.callable, self.certified)
+    }
+}
+
+/// Capture the installed display and URI bus at the playback IO boundary.
+#[cfg(feature = "play-uri")]
+pub(crate) fn install_uri_product(adapter: &mut PlayerAdapter) -> Option<ResolvePort> {
+    let display = sink::display_installed();
+    let binding = uri_product_binding(
+        display,
+        plx_os::tv::device::info().major,
+        plx_play_uri::backend::EXPORTED_STRATA,
+    );
+    #[cfg(feature = "devtriggers")]
+    let binding = crate::dev::uri_exported::compose(
+        binding,
+        display.window_mode(),
+        crate::dev::uri_exported::armed(),
+    );
+    let product = UriProduct::production(binding);
+    #[cfg(feature = "devtriggers")]
+    let product = crate::dev::uri_product::compose(product, crate::dev::uri_product::trigger());
+    let resolver = install_uri_product_with_ports(adapter, product, plx_os::tv::uri::installed(), display);
+    if resolver.is_none() {
+        log("uri: product driver installation refused");
+    }
+    resolver
+}
+
+/// One boot composition for both real and injected ports.
+#[cfg(feature = "play-uri")]
+pub(crate) fn install_uri_product_with_ports(
+    adapter: &mut PlayerAdapter,
+    product: UriProduct,
+    transport: &'static dyn plx_os::tv::uri::UriMedia,
+    display: &'static dyn DisplaySink,
+) -> Option<ResolvePort> {
+    let settings = UriDriverSettings {
+        clock: Box::new(ProductUriClock(plx_media::player::adapter::MonotonicMs::start())),
+        app_id: plx_base::paths::app_id().to_owned(),
+        binding: product.binding,
+        capabilities: product.driver_capabilities(),
+        startup_timeout_ms: 15_000,
+        release_allowance_ms: 10_000,
+        source_ttl_ms: 30_000,
+    };
+    let path = install_uri_backend_with_ports(adapter, settings, transport, display)?;
+    let state = match path.readiness {
+        DisplayReadiness::Ready => "ready".to_owned(),
+        DisplayReadiness::NotReady(why) => format!("unavailable ({})", why.log_name()),
+    };
+    log(&format!("uri: display path={} {state}", path.tag));
+    let evidence = ProductEvidence {
+        display: path,
+        callable: product.callable,
+        certified: product.certified,
+    };
+    Some(ResolvePort::new(evidence, product.qualifier))
+}
+
+/// A host rig's composition of the product URI driver over its own ports, published as the boot
+/// publishes.
+#[cfg(all(test, feature = "sim", feature = "play-feed", feature = "play-uri", feature = "devtriggers", feature = "test-support"))]
+pub(crate) fn install_and_publish_uri_product(
+    adapter: &mut PlayerAdapter,
+    session: &mut plx_media::route::PlaybackSession,
+    product: UriProduct,
+    transport: &'static dyn plx_os::tv::uri::UriMedia,
+    display: &'static dyn DisplaySink,
+) -> bool {
+    let resolver = install_uri_product_with_ports(adapter, product, transport, display);
+    let installed = resolver.is_some();
+    host::testing::publish_composition(session, adapter, Composition { resolver });
+    installed
+}
+
+/// Build the URI driver from `settings` over the captured platform ports and install it into
+/// `adapter`.
+#[cfg(feature = "play-uri")]
+pub(crate) fn install_uri_backend_with_ports(
+    adapter: &mut PlayerAdapter,
+    settings: UriDriverSettings,
+    transport: &'static dyn plx_os::tv::uri::UriMedia,
+    display: &'static dyn DisplaySink,
+) -> Option<DisplayEvidence> {
+    if settings.capabilities.packet_feed || settings.capabilities.audio_off {
+        return None;
+    }
+    let driver = UriBackend::new(UriConfig {
+        transport,
+        display,
+        plane: plane::installed(),
+        clock: settings.clock,
+        app_id: settings.app_id,
+        authorize_url: plx_media::curlio::native_credential_url_allowed,
+        binding: settings.binding,
+        capabilities: settings.capabilities,
+        startup_timeout_ms: settings.startup_timeout_ms,
+        release_allowance_ms: settings.release_allowance_ms,
+        source_ttl_ms: settings.source_ttl_ms,
+    });
+    let path = driver.display();
+    adapter.install_uri_driver(Box::new(driver)).ok().map(|()| path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plx_os::tv::plane::PlaneHandle;
+    use plx_os::tv::plane::DEFAULT_PLAYER_TYPE;
+    use plx_os::tv::sink::{NoSink, VP_ACB};
+    use plxnative_modules::host::MainThread;
+    use std::os::raw::{c_char, c_int, c_long};
+    use std::sync::Mutex;
+
+    /// A display sink whose window mode and ACB create answers are scripted (one per create, the
+    /// last repeating), which confirms the initialize of what it created, and which records what
+    /// `plane_create` was asked for. Every other verb is `NoSink`'s refusal.
+    struct BootSink {
+        mode: c_int,
+        creates: Vec<c_long>,
+        asked: Mutex<Vec<(String, c_int)>>,
+        select: Mutex<Vec<c_long>>,
+    }
+    impl BootSink {
+        fn new(mode: c_int, create: c_long) -> Self { Self::answering(mode, vec![create]) }
+        fn answering(mode: c_int, creates: Vec<c_long>) -> Self {
+            Self { mode, creates, asked: Mutex::new(Vec::new()), select: Mutex::new(Vec::new()) }
+        }
+    }
+    impl DisplaySink for BootSink {
+        fn window_mode(&self) -> c_int { self.mode }
+        fn window_id(&self) -> &'static std::ffi::CStr { c"" }
+        unsafe fn create_window(&self, mt: &MainThread) -> *const c_char { NoSink.create_window(mt) }
+        unsafe fn place_window(
+            &self,
+            mt: &MainThread,
+            a: c_int,
+            b: c_int,
+            c: c_int,
+            d: c_int,
+            e: c_int,
+            f: c_int,
+        ) -> c_int {
+            NoSink.place_window(mt, a, b, c, d, e, f)
+        }
+        unsafe fn destroy_window(&self, mt: &MainThread) { NoSink.destroy_window(mt) }
+        unsafe fn plane_create(&self, _: &MainThread, app_id: *const c_char, player_type: c_int) -> c_long {
+            let id = std::ffi::CStr::from_ptr(app_id).to_string_lossy().into_owned();
+            let mut asked = self.asked.lock().unwrap();
+            asked.push((id, player_type));
+            self.creates[(asked.len() - 1).min(self.creates.len() - 1)]
+        }
+        unsafe fn plane_select(&self, _: &MainThread, handle: c_long) -> bool {
+            self.select.lock().unwrap().push(handle);
+            true
+        }
+        unsafe fn plane_initialized(&self, _: &MainThread) -> bool {
+            let asked = self.asked.lock().unwrap().len();
+            asked != 0 && self.creates[(asked - 1).min(self.creates.len() - 1)] != 0
+        }
+        #[cfg(feature = "devtriggers")]
+        unsafe fn plane_probe_dass_available(&self, mt: &MainThread) -> bool {
+            NoSink.plane_probe_dass_available(mt)
+        }
+        unsafe fn plane_media_id(&self, mt: &MainThread, id: *const c_char) -> c_int {
+            NoSink.plane_media_id(mt, id)
+        }
+        unsafe fn plane_loaded(&self, mt: &MainThread) -> c_int { NoSink.plane_loaded(mt) }
+        #[cfg(feature = "devtriggers")]
+        unsafe fn plane_probe_connect_dass(&self, mt: &MainThread) -> c_int {
+            NoSink.plane_probe_connect_dass(mt)
+        }
+        unsafe fn plane_finish(&self, mt: &MainThread) -> sink::PlaneFinish { NoSink.plane_finish(mt) }
+        unsafe fn plane_bind(&self, mt: &MainThread, id: *const c_char) { NoSink.plane_bind(mt, id) }
+        unsafe fn plane_send_video_data(&self, mt: &MainThread, info: *const c_char) -> c_int {
+            NoSink.plane_send_video_data(mt, info)
+        }
+        unsafe fn plane_send_atmos(&self, mt: &MainThread, id: *const c_char) -> c_int {
+            NoSink.plane_send_atmos(mt, id)
+        }
+        unsafe fn plane_start(&self, mt: &MainThread, x: c_long, y: c_long, w: c_long, h: c_long) {
+            NoSink.plane_start(mt, x, y, w, h)
+        }
+        unsafe fn plane_unload(&self, mt: &MainThread) -> sink::PlaneUnload { NoSink.plane_unload(mt) }
+        fn plane_completions(&self, mt: &MainThread) -> Vec<sink::PlaneCompletion> {
+            NoSink.plane_completions(mt)
+        }
+        unsafe fn plane_pause(&self, mt: &MainThread) { NoSink.plane_pause(mt) }
+        unsafe fn plane_resume(&self, mt: &MainThread) { NoSink.plane_resume(mt) }
+    }
+
+    /// Run the boot over a scripted sink on a private owner, then offer the owner a DIFFERENT boot:
+    /// the owner takes its boot once, so a facts value that survives the offer was the first.
+    fn booted(sink: &BootSink) -> PlaneOwner {
+        let mt = unsafe { MainThread::assume() };
+        let owner = PlaneOwner::new();
+        acb_init_with(&mt, sink, &owner);
+        owner.boot(PlaneFacts { handle: true, player_type: 99 });
+        owner
+    }
+
+    #[test]
+    fn an_exported_window_device_boots_absent_facts_and_never_creates_a_handle() {
+        let sink = BootSink::new(VP_EXPORTED, 1);
+        let owner = booted(&sink);
+        assert_eq!(owner.facts(), PlaneFacts::ABSENT, "the boot ran, so the later offer was ignored");
+        assert!(sink.asked.lock().unwrap().is_empty(), "webOS 5 creates its window per session");
+    }
+
+    #[test]
+    fn a_device_with_no_plane_at_all_boots_absent_facts() {
+        let sink = BootSink::new(VP_NONE, 1);
+        let owner = booted(&sink);
+        assert_eq!(owner.facts(), PlaneFacts::ABSENT);
+        assert!(sink.asked.lock().unwrap().is_empty());
+    }
+
+    /// The player types an ACB boot of this build creates: Feed's alone.
+    fn created_player_types() -> Vec<c_int> {
+        let mut types = Vec::new();
+        #[cfg(feature = "play-feed")]
+        types.push(plx_os::tv::plane::DEFAULT_PLAYER_TYPE);
+        types
+    }
+
+    #[test]
+    fn an_acb_boot_creates_only_feeds_handle_and_records_it() {
+        let sink = BootSink::answering(VP_ACB, vec![7, 8]);
+        let owner = booted(&sink);
+        let asked = sink.asked.lock().unwrap();
+        let types = created_player_types();
+        assert_eq!(
+            *asked,
+            types.iter().map(|t| (plx_base::paths::app_id().to_owned(), *t)).collect::<Vec<_>>(),
+            "a boot creates Feed's handle (player type 10) and no player type 0 handle"
+        );
+        #[cfg(feature = "play-feed")]
+        {
+            assert_eq!(owner.facts(), PlaneFacts { handle: true, player_type: DEFAULT_PLAYER_TYPE });
+            assert!(owner.initialized(PlaneHandle::Feed));
+        }
+        #[cfg(not(feature = "play-feed"))]
+        assert_eq!(owner.facts(), PlaneFacts::ABSENT, "a build with no Feed has no Feed handle");
+        assert_eq!(owner.facts_of(PlaneHandle::Uri), PlaneFacts::ABSENT, "the URI engine's handle is not a boot's");
+        assert!(!owner.initialized(PlaneHandle::Uri));
+    }
+
+    #[test]
+    fn an_acb_device_whose_create_fails_boots_without_a_handle() {
+        let sink = BootSink::new(VP_ACB, 0);
+        let owner = booted(&sink);
+        assert_eq!(owner.facts(), PlaneFacts { handle: false, player_type: DEFAULT_PLAYER_TYPE });
+        assert_eq!(sink.asked.lock().unwrap().len(), created_player_types().len());
+        assert!(!owner.initialized(PlaneHandle::Feed) && !owner.initialized(PlaneHandle::Uri));
+        assert_eq!(owner.phase(), plane::Phase::Unavailable);
+    }
+
+    #[cfg(feature = "play-uri")]
+    #[test]
+    fn a_normal_boot_composes_the_uri_product_binding_acb_before_the_uri_handle_exists() {
+        let sink = BootSink::answering(VP_ACB, vec![7, 8]);
+        let owner = booted(&sink);
+        assert_eq!(uri_product_binding(&sink, 4, &[]), UriBinding::Acb);
+        assert!(!owner.attempted(PlaneHandle::Uri), "composing the binding creates no handle");
+        assert_eq!(sink.asked.lock().unwrap().len(), created_player_types().len());
+        #[cfg(feature = "play-feed")]
+        assert_eq!(owner.facts().player_type, DEFAULT_PLAYER_TYPE, "Feed's handle is still type 10");
+    }
+
+    #[cfg(feature = "play-uri")]
+    #[test]
+    fn the_uri_product_binding_is_unbound_without_a_window_path() {
+        let sink = BootSink::answering(VP_NONE, vec![7, 8]);
+        assert_eq!(uri_product_binding(&sink, 11, &[11]), UriBinding::Unbound);
+    }
+
+    #[cfg(feature = "play-uri")]
+    #[test]
+    fn the_exported_window_is_composed_only_for_a_major_the_table_lists() {
+        use plx_play_uri::backend::{EXPORTED_CANVAS, EXPORTED_STRATA};
+        let exported = UriBinding::Exported { canvas: EXPORTED_CANVAS };
+        let sink = BootSink::answering(VP_EXPORTED, vec![7, 8]);
+        for major in 0..=30 {
+            let want = if matches!(major, 5..=11) { exported } else { UriBinding::Unbound };
+            assert_eq!(uri_product_binding(&sink, major, EXPORTED_STRATA), want, "major {major}");
+        }
+        for major in 5..=11 {
+            for mode in [VP_NONE, plx_os::tv::sink::VP_ACB] {
+                let sink = BootSink::answering(mode, vec![7, 8]);
+                assert_ne!(uri_product_binding(&sink, major, EXPORTED_STRATA), exported, "major {major} mode {mode}");
+            }
+        }
+        assert_eq!(uri_product_binding(&sink, 12, &[12]), exported);
+        assert_eq!(uri_product_binding(&sink, 10, &[12]), UriBinding::Unbound, "an unlisted major");
+        assert_eq!(uri_product_binding(&sink, 0, &[12]), UriBinding::Unbound, "unknown firmware");
+        for mode in [VP_NONE, plx_os::tv::sink::VP_ACB] {
+            let sink = BootSink::answering(mode, vec![7, 8]);
+            assert_ne!(uri_product_binding(&sink, 12, &[12]), exported, "mode {mode}");
+        }
+    }
+
+    #[cfg(feature = "play-uri")]
+    #[test]
+    fn the_product_binding_boot_line_names_the_major_and_its_evidence() {
+        let line = |mode, major, strata: &[u32]| {
+            plx_base::eventlog::with_private_log(|| {
+                let sink = BootSink::answering(mode, vec![7, 8]);
+                uri_product_binding(&sink, major, strata);
+                std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+            })
+        };
+        let listed = line(VP_EXPORTED, 12, &[12]);
+        assert!(listed.contains("uri: product binding=Exported { canvas: (1920, 1080) } mode=2 "), "{listed}");
+        assert!(listed.contains(" major=12 evidence=table\n"), "{listed}");
+        let unlisted = line(VP_EXPORTED, 12, &[]);
+        assert!(unlisted.contains("uri: product binding=Unbound mode=2 "), "{unlisted}");
+        assert!(unlisted.contains(" major=12 evidence=none\n"), "{unlisted}");
+        for major in 5..=11 {
+            let shipped = line(VP_EXPORTED, major, plx_play_uri::backend::EXPORTED_STRATA);
+            assert!(shipped.contains("uri: product binding=Exported { canvas: (1920, 1080) } mode=2 "), "{shipped}");
+            assert!(shipped.contains(&format!(" major={major} evidence=table\n")), "{shipped}");
+        }
+        let twelve = line(VP_EXPORTED, 12, plx_play_uri::backend::EXPORTED_STRATA);
+        assert!(twelve.contains("uri: product binding=Unbound mode=2 "), "{twelve}");
+        assert!(twelve.contains(" major=12 evidence=none\n"), "{twelve}");
+        let acb = line(plx_os::tv::sink::VP_ACB, 4, &[]);
+        assert!(acb.contains("uri: product binding=Acb mode=1 handle=deferred ptype=0 "), "{acb}");
+        assert!(acb.contains(" major=4 evidence=none\n"), "{acb}");
+    }
+
+    #[cfg(feature = "play-uri")]
+    fn composed_natively(controlled: bool) -> (PlayerAdapter, plx_media::route::PlaybackSession) {
+        let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
+        let mut session = plx_media::route::PlaybackSession::IDLE;
+        let composed = compose_native(&mut adapter, controlled);
+        host::testing::publish_composition(&mut session, &adapter, composed);
+        (adapter, session)
+    }
+
+    #[cfg(feature = "play-uri")]
+    fn composed_and_published(
+        controlled: bool,
+        install_uri: impl FnOnce(&mut PlayerAdapter) -> Option<ResolvePort>,
+    ) -> (PlayerAdapter, plx_media::route::PlaybackSession) {
+        let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
+        let mut session = plx_media::route::PlaybackSession::IDLE;
+        let composed = compose_with(&mut adapter, controlled, install_uri);
+        host::testing::publish_composition(&mut session, &adapter, composed);
+        (adapter, session)
+    }
+
+    #[test]
+    #[cfg(feature = "play-uri")]
+    fn a_composed_uri_driver_is_published_with_its_resolver() {
+        let (adapter, session) = composed_natively(false);
+        assert!(adapter.composed_backends().uri, "the product driver installed");
+        assert_eq!(session.backends(), adapter.composed_backends(), "the session is told the adapter's set");
+        assert!(session.uri_preflight_port().is_some(), "and the resolver that driver comes with");
+    }
+
+    #[test]
+    #[cfg(feature = "play-uri")]
+    fn a_refused_uri_install_publishes_neither_the_driver_nor_a_resolver() {
+        let ports = (&plx_os::tv::uri::NoUriMedia, &sink::NoSink);
+        let (adapter, session) = composed_and_published(false, |adapter| {
+            install_uri_backend_with_ports(adapter, settings(true), ports.0, ports.1)
+                .map(|_| unreachable!("a packet-feed driver is refused"))
+        });
+        assert!(!adapter.composed_backends().uri);
+        assert!(!session.backends().uri, "the session offers no URI backend");
+        assert!(session.uri_preflight_port().is_none(), "and holds no resolver for one");
+        assert_eq!(session.backends(), adapter.composed_backends());
+    }
+
+    #[test]
+    #[cfg(feature = "play-uri")]
+    fn a_controlled_boot_composes_no_uri_driver_and_no_resolver() {
+        let (adapter, session) = composed_natively(true);
+        assert!(!adapter.composed_backends().uri);
+        assert!(!session.backends().uri);
+        assert!(session.uri_preflight_port().is_none());
+        assert_eq!(
+            session.backends(),
+            adapter.composed_backends(),
+            "the Feed is composed as in a normal boot (or the build has none)"
+        );
+    }
+
+    #[cfg(feature = "play-uri")]
+    fn settings(packet_feed: bool) -> UriDriverSettings {
+        struct Clock;
+        impl MonotonicClock for Clock { fn now_ms(&self) -> u64 { 0 } }
+        UriDriverSettings {
+            clock: Box::new(Clock),
+            app_id: "fixture".to_owned(),
+            binding: UriBinding::Unbound,
+            capabilities: Capabilities {
+                progressive_uri: true,
+                hls_uri: false,
+                packet_feed,
+                pause: true,
+                seek: true,
+                audio_track: true,
+                subtitle_track: true,
+                audio_off: false,
+                subtitle_off: false,
+            },
+            startup_timeout_ms: 100,
+            release_allowance_ms: 100,
+            source_ttl_ms: 100,
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "play-uri")]
+    fn a_driver_that_claims_packet_feed_is_refused_and_a_second_install_is_too() {
+        use plx_playback_contract::BackendSet;
+        let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
+        let feed_only = BackendSet { uri: false, feed: adapter.composed_backends().feed };
+        let ports = (&plx_os::tv::uri::NoUriMedia, &sink::NoSink);
+        assert!(install_uri_backend_with_ports(&mut adapter, settings(true), ports.0, ports.1).is_none());
+        assert_eq!(adapter.composed_backends(), feed_only);
+        let installed = install_uri_backend_with_ports(&mut adapter, settings(false), ports.0, ports.1)
+            .expect("a URI driver installs");
+        assert!(!installed.is_ready());
+        assert_eq!(adapter.composed_backends(), BackendSet { uri: true, ..feed_only });
+        assert!(
+            install_uri_backend_with_ports(&mut adapter, settings(false), ports.0, ports.1).is_none(),
+            "one URI driver per adapter"
+        );
+    }
+
+    #[cfg(feature = "play-uri")]
+    fn opt_in_request(uri_opt_in: bool) -> OriginalRequest {
+        OriginalRequest {
+            selection: plx_media::route::SourceSelection {
+                server: plx_plex::plex::ServerId::from_raw(1),
+                part_id: 4,
+                audio_sid: 42,
+                subtitle_sid: 0,
+                audio_contract: plx_plex::plex::AudioEnhancements::NONE,
+            },
+            server_origin: plx_plex::plex::Origin::http("192.0.2.5", 32499),
+            source_url: "https://example.invalid/part.mkv".to_owned(),
+            duration_ms: Some(60_000),
+            video_codec: "h264".to_owned(),
+            dolby_vision: plx_data::metadata::Dovi::NONE,
+            dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
+            dolby_vision_base_layer_only: false,
+            pipeline_drops_dts: false,
+            uri_opt_in,
+            standard: plx_media::route::uri_preflight::StandardDirectPlay {
+                video: true,
+                dolby_vision: true,
+                audio: true,
+                container: true,
+            },
+            audio_codec: "aac".to_owned(),
+            audio_ordinal: Some(1),
+            has_multiple_audio_tracks: false,
+            audio_language: String::new(),
+            audio_channels: 0,
+            subtitle_source: None,
+            subtitle_streams: Default::default(),
+            subtitle_choice: plx_playback_contract::TrackChoice::Unspecified,
+            source_kbps: Some(4000),
+            raster: Some((1280, 720)),
+            requested_rate_permille: plx_playback_contract::RATE_NORMAL,
+            resume_ns: 0,
+            quality_allows_original: true,
+            link_allows_original: true,
+            auto_allows_original: true,
+            requires_subtitle_burn: false,
+            requires_client_subtitle: false,
+            preview: false,
+        }
+    }
+
+    #[cfg(feature = "play-uri")]
+    fn answer(verdict: &Verdict) -> (&'static str, Option<UriDecline>) {
+        match verdict {
+            Verdict::Known(_) => ("known", None),
+            Verdict::Unknown(why) => ("unknown", Some(*why)),
+            Verdict::Refused(why) => ("refused", Some(*why)),
+        }
+    }
+
+    #[cfg(feature = "play-uri")]
+    #[test]
+    fn the_product_qualifier_names_why_it_did_not_certify() {
+        let off = plx_base::task::OffFrame::for_test();
+        let exported = UriBinding::Exported { canvas: (1920, 1080) };
+        let ask = |binding, tweak: &dyn Fn(&mut OriginalRequest)| {
+            let mut request = opt_in_request(true);
+            tweak(&mut request);
+            answer(&ProductQualifier::new(binding).qualify(&off, request))
+        };
+        assert_eq!(ask(exported, &|_| {}).0, "known");
+        assert_eq!(ask(exported, &|r| r.uri_opt_in = false), ("unknown", Some(UriDecline::NotOptedIn)));
+        assert_eq!(ask(exported, &|r| r.standard.video = false), ("unknown", Some(UriDecline::StandardVideo)));
+        assert_eq!(
+            ask(exported, &|r| r.standard.dolby_vision = false),
+            ("unknown", Some(UriDecline::StandardDolbyVision))
+        );
+        assert_eq!(ask(exported, &|r| r.standard.audio = false), ("unknown", Some(UriDecline::StandardAudio)));
+        assert_eq!(
+            ask(exported, &|r| r.standard.container = false),
+            ("unknown", Some(UriDecline::StandardContainer))
+        );
+        assert_eq!(ask(exported, &|r| r.audio_ordinal = None), ("unknown", Some(UriDecline::NotCertified)));
+        for binding in [exported, UriBinding::Acb, UriBinding::Unbound] {
+            assert_eq!(
+                ask(binding, &|r| r.has_multiple_audio_tracks = true).0,
+                "known",
+                "multi-audio qualifies with NativeTrackCheck::Audio on all bindings"
+            );
+        }
+        assert_eq!(
+            ask(exported, &|r| {
+                r.uri_opt_in = false;
+                r.standard.video = false
+            }),
+            ("unknown", Some(UriDecline::NotOptedIn))
+        );
+        assert_eq!(
+            ask(exported, &|r| {
+                r.standard.audio = false;
+                r.standard.container = false
+            }),
+            ("unknown", Some(UriDecline::StandardAudio))
+        );
+        assert_eq!(
+            ask(exported, &|r| {
+                r.audio_ordinal = None;
+                r.standard.container = false
+            }),
+            ("unknown", Some(UriDecline::StandardContainer))
+        );
+    }
+
+    #[cfg(feature = "play-uri")]
+    #[test]
+    fn product_qualifier_attaches_native_track_checks_for_single_and_multi_audio() {
+        let off = plx_base::task::OffFrame::for_test();
+        let exported = UriBinding::Exported { canvas: (1920, 1080) };
+        let port = |binding, mode| {
+            ResolvePort::new(
+                ProductEvidence {
+                    display: plx_play_uri::backend::display_evidence(binding, mode),
+                    callable: ProductEvidence::CALLABLE,
+                    certified: ProductEvidence::UNCERTIFIED,
+                },
+                Arc::new(ProductQualifier::new(binding)),
+            )
+        };
+        let exported_port = port(exported, VP_EXPORTED);
+        let acb_port = port(UriBinding::Acb, VP_ACB);
+        let request = |ordinal, multiple| {
+            let mut request = opt_in_request(true);
+            request.audio_ordinal = ordinal;
+            request.has_multiple_audio_tracks = multiple;
+            request.audio_language = "ger".to_owned();
+            request.audio_codec = "eac3".to_owned();
+            request.audio_channels = 6;
+            request
+        };
+        let audio_42 = TrackSelection { kind: TrackKind::Audio, id: 42 };
+
+        for active_port in [&exported_port, &acb_port] {
+            let Verdict::Known(single) = active_port.qualify(&off, request(Some(0), false)) else {
+                panic!("single-audio must qualify");
+            };
+            assert_eq!(single.source.check_of(audio_42), Some(&NativeTrackCheck::Sole));
+
+            for ordinal in [0, 1] {
+                let Verdict::Known(multi) = active_port.qualify(&off, request(Some(ordinal), true)) else {
+                    panic!("multi-audio must qualify at ordinal {ordinal}");
+                };
+                assert_eq!(
+                    multi.source.check_of(audio_42),
+                    Some(&NativeTrackCheck::Audio {
+                        language: "ger".to_owned(),
+                        codec: "eac3".to_owned(),
+                        channels: 6,
+                    }),
+                );
+            }
+
+            assert!(matches!(
+                active_port.qualify(&off, request(None, true)),
+                Verdict::Unknown(UriDecline::NotCertified)
+            ));
+            assert!(matches!(
+                active_port.qualify(&off, request(Some(-1), false)),
+                Verdict::Unknown(UriDecline::NotCertified)
+            ));
+            assert!(matches!(
+                active_port.qualify(&off, opt_in_request(false)),
+                Verdict::Unknown(UriDecline::NotOptedIn)
+            ));
+        }
+    }
+
+    #[cfg(feature = "play-uri")]
+    #[test]
+    fn install_uri_backend_accepts_subtitle_off_and_refuses_audio_off_or_packet_feed() {
+        let ports = (&plx_os::tv::uri::NoUriMedia, &sink::NoSink);
+        let mut with_sub_off = settings(false);
+        with_sub_off.capabilities.subtitle_off = true;
+        let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
+        assert!(install_uri_backend_with_ports(&mut adapter, with_sub_off, ports.0, ports.1).is_some());
+
+        let mut with_audio_off = settings(false);
+        with_audio_off.capabilities.audio_off = true;
+        let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
+        assert!(install_uri_backend_with_ports(&mut adapter, with_audio_off, ports.0, ports.1).is_none());
+    }
+
+    #[cfg(all(feature = "play-uri", feature = "devtriggers"))]
+    #[test]
+    fn the_qualifier_follows_the_binding_the_exported_override_composes() {
+        let off = plx_base::task::OffFrame::for_test();
+        let several = || {
+            let mut request = opt_in_request(true);
+            request.has_multiple_audio_tracks = true;
+            request
+        };
+        for armed in [true, false] {
+            let binding = crate::dev::uri_exported::compose(UriBinding::Unbound, VP_EXPORTED, armed);
+            let product = UriProduct::production(binding);
+            assert_eq!(product.binding, binding);
+            assert_eq!(answer(&product.qualifier.qualify(&off, several())).0, "known", "armed: {armed}");
+        }
+    }
+
+    #[cfg(feature = "play-uri")]
+    #[test]
+    fn the_production_product_certifies_nothing_and_configures_the_driver_with_the_opt_in_set() {
+        let product = UriProduct::production(UriBinding::Acb);
+        assert_eq!(product.certified, ProductEvidence::UNCERTIFIED);
+        let driver = product.driver_capabilities();
+        assert_eq!(driver, ProductEvidence::unqualified_on(DisplayEvidence::ready("any")).opted_in().certified);
+        assert!(driver.progressive_uri && driver.pause && driver.seek && driver.audio_track && driver.subtitle_off);
+        assert!(!driver.packet_feed && !driver.audio_off && !driver.hls_uri);
+    }
+
+    #[cfg(feature = "play-uri")]
+    #[test]
+    fn the_boot_log_names_the_display_the_installed_driver_reports() {
+        let line = |binding| {
+            plx_base::eventlog::with_private_log(|| {
+                let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
+                assert!(install_uri_product_with_ports(
+                    &mut adapter,
+                    UriProduct::production(binding),
+                    &plx_os::tv::uri::NoUriMedia,
+                    &sink::NoSink
+                )
+                .is_some());
+                std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+            })
+        };
+        let acb = line(UriBinding::Acb);
+        assert!(acb.contains("uri: display path=acb ready\n"), "{acb}");
+        let unbound = line(UriBinding::Unbound);
+        assert!(
+            unbound.contains("uri: display path=unbound unavailable (the driver has no display path)\n"),
+            "{unbound}"
+        );
+    }
+}

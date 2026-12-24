@@ -204,25 +204,27 @@ fn person_client(req: &PersonReq) -> Result<Option<&'static Client>, Gone> {
 /// TEST ONLY: what [`StoreRunner::launch_hubs`] does on this test thread in place of starting the
 /// worker. The seams stand where the production boundary is: the OS refusing a thread (below the
 /// claim `owed` reads, which the refusal gives back) and a worker whose answer comes late.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy)]
+#[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
 enum HubsLaunch {
     Real,
     Refused,
     Late { extra: u32, items: usize },
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static HUBS_LAUNCH_FOR_TEST: std::cell::Cell<HubsLaunch> = const { std::cell::Cell::new(HubsLaunch::Real) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn hubs_launch_for_test() -> HubsLaunch {
     HUBS_LAUNCH_FOR_TEST.with(|mode| mode.get())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
 fn with_hubs_launch_for_test<R>(mode: HubsLaunch, f: impl FnOnce() -> R) -> R {
     struct Restore(HubsLaunch);
     impl Drop for Restore {
@@ -238,7 +240,8 @@ fn with_hubs_launch_for_test<R>(mode: HubsLaunch, f: impl FnOnce() -> R) -> R {
 /// worker starts), including a launch made from a nested call into the Bridge. The section hubs'
 /// reads (`StoreJob::BrowseHubs`) and the Library's listing reads (`StoreJob::BrowseDirectory`,
 /// `StoreJob::BrowsePage`) are launches of this seam too: the system refuses their thread alike.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
 pub(crate) fn with_refused_hubs_launches_for_test<R>(f: impl FnOnce() -> R) -> R {
     with_hubs_launch_for_test(HubsLaunch::Refused, f)
 }
@@ -248,7 +251,8 @@ pub(crate) fn with_refused_hubs_launches_for_test<R>(f: impl FnOnce() -> R) -> R
 /// has been taken at least once since the launch (so a take that does not wait finds it empty,
 /// every time), then yields `extra` more times so its post lands at a varying point of the poll
 /// loop of a take that does. Both waits are counts, never clocks, and bounded.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
 pub(crate) fn with_late_hubs_launches_for_test<R>(extra: u32, items: usize, f: impl FnOnce() -> R) -> R {
     with_hubs_launch_for_test(HubsLaunch::Late { extra, items }, f)
 }
@@ -262,7 +266,7 @@ pub(crate) enum StoreRunner {
     /// names no client) or a season, episode-page or Related window job, which carries no key
     /// (`run_held` resolves its client when it runs the job). A kind in `live` starts as `Live`
     /// starts it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Held { parked: Vec<StoreJob>, live: &'static [LiveKind], notify: NotifyTransport,
         watchlist_write: Option<std::sync::Arc<dyn plx_data::watchlist::WatchlistIo>>, watchlist_streams_held: bool },
 }
@@ -318,7 +322,7 @@ impl NotifyTransport {
 /// `BrowsePage`, `BrowseDiscovery`), and a rig that waits for the Library grid's page landing must not also get the
 /// section hubs' read live; Metadata's season switch runs live while
 /// its detail fetch stays parked.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LiveKind {
     /// The Home Hubs read (`StoreJob::Hubs`).
@@ -351,7 +355,7 @@ impl StoreRunner {
     /// (`menu_play_season_tests`, which polls `metadata_pump_season` for a landing and never runs held
     /// jobs), need a real one. No rig waits for an episode-page or a Related window landing through a
     /// worker (the Related rigs land the window with `land_related_for_test`), so those are parked.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn held() -> Self {
         Self::Held { parked: Vec::new(), live: &[LiveKind::Hubs, LiveKind::MetaSeason, LiveKind::BrowsePage, LiveKind::BrowseDiscovery, LiveKind::MetaAltSources, LiveKind::NotifyStream], notify: NotifyTransport::Refuse, watchlist_write: None, watchlist_streams_held: false }
     }
@@ -359,7 +363,8 @@ impl StoreRunner {
     /// TEST ONLY: park the Library listing's page reads of a held runner too (the Home Hubs read
     /// and the season switch stay live): the rig that grades which reads an entry started takes them
     /// from the runner.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn park_page_reads(&mut self) {
         if let Self::Held { live, .. } = self {
             *live = &[LiveKind::Hubs, LiveKind::MetaSeason, LiveKind::BrowseDiscovery, LiveKind::MetaAltSources, LiveKind::NotifyStream];
@@ -369,7 +374,8 @@ impl StoreRunner {
     /// TEST ONLY: [`StoreRunner::Held`] for every kind, Hubs, the season switch and the page read
     /// included. The test runs the parked jobs (`Bridge::run_held_store_jobs_of_for_test`) when it
     /// chooses to settle them.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn held_all() -> Self {
         Self::Held { parked: Vec::new(), live: &[], notify: NotifyTransport::Refuse, watchlist_write: None, watchlist_streams_held: false }
     }
@@ -485,7 +491,7 @@ impl StoreRunner {
     fn launch_hubs(&mut self, job: Job<HubRequest>, port: HubsPort) -> bool {
         let (sid, key) = job.req.server();
         let Some(client) = resolve(sid, key) else { return false };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         match (&mut *self, hubs_launch_for_test()) {
             // The OS refusing the thread, below the claim.
             (_, HubsLaunch::Refused) => return launch_hubs_job(job, port, client, |_work| false),
@@ -505,7 +511,7 @@ impl StoreRunner {
         // A request supersedes the one before it, so a fetch still parked here belongs to a
         // request that is already retired. Answer it, as the thread it stands for would have,
         // so its landing reservation can be handed back; the answer is discarded by the pump.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Self::Held { parked, .. } = self {
             Self::retire_parked_details(parked);
         }
@@ -536,7 +542,7 @@ impl StoreRunner {
     /// the pump discards, and a parked page lands keys the pump's item check rejects. A parked
     /// Related job is kept too: its landing is rejected by the pump's item check, and it holds the
     /// single-flight claim until it runs, as a worker still reading would.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn retire_parked_details(held: &mut Vec<StoreJob>) {
         for parked in std::mem::take(held) {
             match parked {
@@ -586,7 +592,7 @@ impl StoreRunner {
                     });
                 })
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::Detail(job, port));
                 true
@@ -618,7 +624,7 @@ impl StoreRunner {
                     finish_collection_job(&port, addr, client, req);
                 })
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::Collection(job, port));
                 true
@@ -650,7 +656,7 @@ impl StoreRunner {
                     finish_person_job(&port, addr, client, req);
                 })
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::Person(job, port));
                 true
@@ -675,13 +681,14 @@ impl StoreRunner {
     pub(crate) fn watchlist_snapshot(&self, keys: &ClientKeys, cache: &mut plx_data::stores::watchlist_job::SnapshotCache) -> plx_data::stores::watchlist_job::Snapshot {
         match self {
             Self::Live => cache.capture(keys, watchlist_day()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { watchlist_write: Some(io), .. } => plx_data::stores::watchlist_job::Snapshot::scripted(&**io),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { .. } => cache.capture(keys, watchlist_day()),
         }
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn hold_watchlist_streams(&mut self, hold: bool) {
         if let Self::Held { watchlist_streams_held, .. } = self { *watchlist_streams_held = hold; }
         if !hold { self.run_held_where(|j| matches!(j, StoreJob::WatchlistList(..) | StoreJob::WatchlistRematch(..) | StoreJob::WatchlistDelta(..))); }
@@ -689,11 +696,11 @@ impl StoreRunner {
 fn start_watchlist_stream(&mut self, job: StoreJob) {
         match self {
             Self::Live => launch_watchlist_stream_with(job, None, |worker| plx_base::task::spawn_small("wlist", worker)),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { watchlist_write: Some(io), watchlist_streams_held: false, .. } => {
                 launch_watchlist_stream_with(job, Some(io.clone()), |worker| { worker(); true });
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked, .. } => parked.push(job),
         }
     }
@@ -703,7 +710,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
             Self::Live => {
                 launch_watchlist_resolve_with(job, port, |worker| plx_base::task::spawn_small("wlist-resolve", worker));
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked, .. } => parked.push(StoreJob::WatchlistResolve(job, port)),
         }
     }
@@ -714,7 +721,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
             Self::Live => {
                 launch_watchlist_write(job, port, watchlist_io(Default::default()));
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked, .. } => parked.push(StoreJob::WatchlistWrite(job, port)),
         }
     }
@@ -727,7 +734,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                     finish_catalog_job(&port, addr, req);
                 })
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::Catalog(job, port));
                 true
@@ -750,7 +757,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                 let Job { addr, req } = job;
                 plx_base::task::spawn_small("livetv", move || finish_livetv_job(&port, addr, client, req))
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked, .. } => { parked.push(StoreJob::LiveTv(job, port)); true }
         }
     }
@@ -778,7 +785,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                     finish_subsearch_job(&port, addr, client, req);
                 })
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::SubtitleSearch(job, port));
                 true
@@ -814,7 +821,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                     finish_search_job(&port, addr, client, req);
                 })
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::Search(job, port));
                 true
@@ -848,7 +855,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                 });
                 true
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked, .. } => {
                 parked.push(StoreJob::BrowsePreferences(job, port));
                 true
@@ -865,7 +872,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                     finish_save_recents_job(&port, addr, req);
                 })
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::SaveRecents(job, port));
                 true
@@ -891,7 +898,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
     fn launch_meta_season(&mut self, job: Job<MetaSeasonReq>, port: MetaSeasonPort) -> bool {
         match self {
             Self::Live => Self::spawn_meta_season(job, port),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked, live, .. } => {
                 if live.contains(&LiveKind::MetaSeason) {
                     return Self::spawn_meta_season(job, port);
@@ -926,7 +933,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                 let Job { addr, req } = job;
                 plx_base::task::spawn_small("episode-pages", move || finish_episodes_job(&port, addr, client, req))
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked, .. } => {
                 parked.push(StoreJob::MetaEpisodes(job, port));
                 true
@@ -955,7 +962,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                 let Job { addr, req } = job;
                 plx_base::task::spawn_small("related-tail", move || finish_related_job(&port, addr, client, req))
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked, .. } => {
                 parked.push(StoreJob::MetaRelated(job, port));
                 true
@@ -977,7 +984,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
 
     fn launch_alt_sources(&mut self, job: Job<MetaAltSourcesReq>, port: MetaAltSourcesPort,
         launch: impl FnOnce(Box<dyn FnOnce() + Send>) -> bool) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Self::Held { parked, live, .. } = self {
             if !live.contains(&LiveKind::MetaAltSources) {
                 parked.push(StoreJob::MetaAltSources(job, port));
@@ -1010,7 +1017,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                     finish_reconcile_job(&port, addr, client, req);
                 })
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::ViewReconcile(job, port));
                 true
@@ -1047,7 +1054,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                     finish_view_write_job(&port, addr, origin, plx_plex::plex::client_for, req);
                 })
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::ViewWrite(job, port));
                 true
@@ -1075,7 +1082,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
     fn launch_browse_hubs(&mut self, job: Job<BrowseHubsReq>, port: BrowseHubsPort) -> bool {
         let (sid, key) = job.req.server();
         let Some(client) = resolve(sid, key) else { return false };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if matches!(hubs_launch_for_test(), HubsLaunch::Refused) {
             return false; // the OS refusing the thread
         }
@@ -1086,7 +1093,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                     finish_browse_hubs_job(&port, addr, client, req);
                 })
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::BrowseHubs(job, port));
                 true
@@ -1114,7 +1121,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
     fn launch_browse_directory(&mut self, job: Job<BrowseDirectoryReq>, port: BrowseDirectoryPort) -> bool {
         let (sid, key) = job.req.server();
         let Some(client) = resolve(sid, key) else { return false };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if matches!(hubs_launch_for_test(), HubsLaunch::Refused) {
             return false; // the OS refusing the thread
         }
@@ -1125,7 +1132,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
                     finish_browse_directory_job(&port, addr, client, req, os_zone());
                 })
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { parked: held, .. } => {
                 held.push(StoreJob::BrowseDirectory(job, port));
                 true
@@ -1149,11 +1156,11 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
     fn launch_browse_page(&mut self, job: Job<BrowsePageReq>, port: BrowsePagePort) -> bool {
         let (sid, key) = job.req.server();
         let Some(client) = resolve(sid, key) else { return false };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if matches!(hubs_launch_for_test(), HubsLaunch::Refused) {
             return false; // the OS refusing the thread
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Self::Held { parked, live, .. } = self {
             if !live.contains(&LiveKind::BrowsePage) {
                 parked.push(StoreJob::BrowsePage(job, port));
@@ -1188,11 +1195,11 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
     fn launch_browse_discovery(&mut self, job: Job<BrowseDiscoveryReq>, port: BrowseDiscoveryPort) -> bool {
         let (sid, key) = job.req.server();
         let Some(client) = resolve(sid, key) else { return false };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if matches!(hubs_launch_for_test(), HubsLaunch::Refused) {
             return false; // the OS refusing the thread
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Self::Held { parked, live, .. } = self {
             if !live.contains(&LiveKind::BrowseDiscovery) {
                 parked.push(StoreJob::BrowseDiscovery(job, port));
@@ -1217,17 +1224,19 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
     fn notify_transport(&self) -> NotifyTransport {
         match self {
             Self::Live => NotifyTransport::Real,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Held { notify, .. } => *notify,
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn set_notify_transport(&mut self, transport: NotifyTransport) {
         if let Self::Held { notify, .. } = self { *notify = transport; }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn set_watchlist_write_io(&mut self, io: std::sync::Arc<dyn plx_data::watchlist::WatchlistIo>) {
         if let Self::Held { watchlist_write, .. } = self { *watchlist_write = Some(io); }
     }
@@ -1245,7 +1254,7 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
         let addr = job.addr;
         if port.is_cancelled() { port.refused(addr); return; }
         let Some(client) = eligible(&job.req) else { port.refused(addr); return; };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Self::Held { parked, live, .. } = self {
             if !live.contains(&LiveKind::NotifyStream) {
                 port.admit(addr, true);
@@ -1258,7 +1267,8 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
         receipt.admit(addr, accepted);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     fn release_notify_stream_with(job: Job<NotifyStreamReq>, port: NotifyStreamPort,
         eligible: impl FnOnce(&NotifyStreamReq) -> Option<&'static Client>,
         launch: impl FnOnce(Job<NotifyStreamReq>, NotifyStreamPort, &'static Client) -> bool) {
@@ -1274,7 +1284,8 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
         if !launch(job, port, client) { terminal.done(addr, NotifyTerminal::NotStarted); }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn run_held(&mut self) -> usize {
         self.run_held_where(|_| true)
     }
@@ -1282,7 +1293,8 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
     /// TEST ONLY: take the parked jobs without running them, in the order they were parked. A test
     /// that fabricates the answer itself reads each job and drops it; the claim a parked Hubs job
     /// raised stays up, as it does for a worker that has not answered.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn take_held(&mut self) -> Vec<StoreJob> {
         match self {
             Self::Live => Vec::new(),
@@ -1293,19 +1305,22 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
     /// TEST ONLY: [`Self::run_held`] for the jobs ONE store emitted, leaving the others parked. A
     /// rig that feeds one page runs only that page's reads, as a worker thread would have, and
     /// does not settle a Detail fetch some other test is holding on purpose.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn run_held_of(&mut self, id: plx_data::stores::StoreId) -> usize {
         self.run_held_where(|job| job.store() == id)
     }
 
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn run_held_watchlist_writes(&mut self) -> usize {
         self.run_held_where(|job| matches!(job, StoreJob::WatchlistWrite(..)))
     }
 
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn take_held_watchlist_resolves(&mut self) -> Vec<StoreJob> {
         let Self::Held { parked, .. } = self else { return Vec::new() };
         let (take, keep) = std::mem::take(parked).into_iter()
@@ -1314,7 +1329,8 @@ fn start_watchlist_stream(&mut self, job: StoreJob) {
         take
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     fn run_held_where(&mut self, wanted: impl Fn(&StoreJob) -> bool) -> usize {
         let transport = self.notify_transport();
         let watchlist_write = match &*self { Self::Held { watchlist_write, .. } => watchlist_write.clone(), Self::Live => None };

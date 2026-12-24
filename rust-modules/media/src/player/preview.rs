@@ -39,7 +39,7 @@
 //! a collapsed or ended preview cannot strand it.
 //!
 //! Sound stays on. A preview has no mute control: the per-pipeline `setVolume` the sink exposes is
-//! used for one thing only, the silent paused-seek preroll (`player::mute_for_preroll_on`), and is not
+//! used for one thing only, the silent paused-seek preroll (`mute_for_preroll_on`), and is not
 //! a preview or UI feature. The Settings > System > `Detail page autoplay` picker (`Trailers` /
 //! `Theme music` / `Off`) controls whether trailers or decoded MP3 theme music (via
 //! `shell_sdl::audio::ThemeAudioSink`) autoplay on a Detail page.

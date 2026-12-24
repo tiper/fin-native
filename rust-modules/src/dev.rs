@@ -48,20 +48,6 @@
 
 pub(crate) mod scenarios;
 
-/// The URI-mode probe's driver, the application's half of media's probe port (issue #1064).
-#[cfg(all(feature = "devtriggers", feature = "play-uri"))]
-pub(crate) mod uriprobe;
-
-/// The URI dev route (`plxnative-uridev`): the production URI backend, ACB-bound, playing a URL a
-/// developer names. The application's composition reads it once, at `install_uri_product`.
-#[cfg(all(feature = "devtriggers", feature = "play-uri"))]
-pub(crate) mod uri_product;
-
-/// The exported-window override (`plxnative-uriexported`): the production URI backend bound to the
-/// exported window on a webOS 5+ set the evidence table has not admitted. The application's
-/// composition reads it once, at `install_uri_product`.
-#[cfg(all(feature = "devtriggers", feature = "play-uri"))]
-pub(crate) mod uri_exported;
 
 /// The demo video's frame dump (simulator only): see the module doc.
 #[cfg(all(feature = "sim", feature = "devtriggers"))]
@@ -199,19 +185,19 @@ const DIAG: [&str; 60] = [
     // The side subtitle reader (`plx_play_feed::side_reader`, `media::player::subside`): content = the 0-based position of the
     // embedded subtitle stream to draw over a plain remux, read at each playback start.
     "plxnative-subside",
-    // The URI-mode probe (`dev::uriprobe`, the application's half of `media::player::uriprobe_drive`, issue #1064): content = `load`, `late`
+    // The URI-mode probe (`platform_webos::dev::uriprobe`, the platform's half of `media::player::uriprobe_drive`, issue #1064): content = `load`, `late`
     // or `none` (empty = `load`), read at each playback start. It changes how ONE play is carried
     // out and nothing about the boot: the tester signs in and picks a profile as always, then
     // plays a title. A non-DIAG trigger would suppress the who's-watching picker and move that
     // boot away from the one the probe is meant to run on.
     "plxnative-uriprobe",
-    // The URI dev route (`dev::uri_product`): content = `acb part=<N> pms=<dotted-quad:port>
+    // The URI dev route (`platform_webos::dev::uri_product`): content = `acb part=<N> pms=<dotted-quad:port>
     // url=<http://dotted-quad:port/path>`, read once at boot. It changes which source one play is
     // certified for and nothing about the boot, so a test run still signs in and boots as always;
     // a non-DIAG trigger would suppress the who's-watching picker. It is listed here so that
     // `ci/check-package.py` greps the shipped bytes for the name.
     "plxnative-uridev",
-    // The exported-window override (`dev::uri_exported`): presence arms it, read once at boot. It
+    // The exported-window override (`platform_webos::dev::uri_exported`): presence arms it, read once at boot. It
     // changes which display path one play's backend is composed with and nothing about the boot, so
     // the tester signs in and picks a profile as always; a non-DIAG trigger would suppress the
     // who's-watching picker, and a stale file would keep suppressing it. Listed so that
