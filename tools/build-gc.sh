@@ -1277,7 +1277,7 @@ active_session_checkouts() {
     SESSION_RAW=
     return 1
   }
-  lsof -a -p "$_spids" -d cwd -Fn >"$SESSION_RAW" 2>/dev/null || true
+  lsof -a -p "$_spids" -d cwd -F pfn >"$SESSION_RAW" 2>/dev/null || true
   _seen=" "
   _cur_pid=""
   _cur_fd=""

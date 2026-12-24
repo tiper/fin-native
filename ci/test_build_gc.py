@@ -1379,6 +1379,68 @@ def copy_tree(src, dst):
         self.assertFalse(landed.exists(), "once the session exited, the idle landed lane stayed: " + out)
 
     @unittest.skipUnless(git_has_merge_tree(), "needs git >= 2.38 for merge-tree --write-tree")
+    def test_auto_worktrees_stage_requests_fd_field_from_lsof_for_live_sessions(self):
+        # Upstream Linux `lsof` omits `f` (e.g. `fcwd`) lines unless `f` is explicitly requested
+        # in `-F` (Apple `lsof` emits `fcwd` implicitly even under `-Fn`). Simulate upstream Linux
+        # `lsof` by stripping `^f` lines whenever `-F` does not include `f`, and verify that an
+        # active session worktree is still recognized (`active` + `live interactive session`) while
+        # an unrelated idle landed worktree (`control`) is reaped rather than failing closed.
+        pidfile = self.root / "linux-lsof-session.pid"
+        pidfile.write_text("")
+        stub = ('if [ "$1" = -x ]; then\n'
+                '  [ "$2" = claude ] || exit 1\n'
+                '  [ -s ' + shlex.quote(str(pidfile)) + ' ] || exit 1\n'
+                '  cat ' + shlex.quote(str(pidfile)) + '\n'
+                '  exit 0\n'
+                'fi\n')
+        fixture = self.fixture(0, 0, pgrep_body=stub)
+        real_lsof = shutil.which("lsof")
+        self.assertIsNotNone(real_lsof, "lsof must be available for this test")
+        self.stub_command(
+            fixture,
+            "lsof",
+            "#!/bin/sh\n"
+            "has_f=0\n"
+            'prev=""\n'
+            'for a in "$@"; do\n'
+            '  if [ "$prev" = -F ]; then\n'
+            '    case "$a" in *f*) has_f=1 ;; esac\n'
+            '    prev=""\n'
+            '    continue\n'
+            '  fi\n'
+            '  case "$a" in\n'
+            '    -F) prev=-F ;;\n'
+            '    -F*) case "${a#-F}" in *f*) has_f=1 ;; esac ;;\n'
+            '  esac\n'
+            'done\n'
+            'if [ "$has_f" -eq 1 ]; then\n'
+            "  exec " + shlex.quote(real_lsof) + ' "$@"\n'
+            "fi\n"
+            + shlex.quote(real_lsof) + ' "$@" | sed \'/^f/d\'\n',
+        )
+        landed = self._squash_landed_lane(fixture, "session-landed")
+        control = fixture[0].parent / "control-landed"
+        self.git(fixture, fixture[0], "worktree", "add", "-q", "-b", "control-landed", str(control), "origin/main")
+        self.age(landed, 2 * 3600)
+        self.age(control, 2 * 3600)
+        live = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                                cwd=landed, stdin=subprocess.PIPE)
+        try:
+            pidfile.write_text(str(live.pid) + "\n")
+            result = self.run_auto(fixture, extra_env=self.UNDER_PRESSURE)
+            out = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 0, out)
+            self.assertTrue(landed.exists(), "--auto removed a worktree with a live session cwd: " + out)
+            self.assertFalse(control.exists(), "--auto failed closed instead of recognizing session cwd: " + out)
+            self.assertRegex(out, r"active +%s" % re.escape(str(landed)))
+            log = Path(fixture[1]["PLX_GC_LOG"]).read_text()
+            self.assertIn("live interactive session", log)
+            self.assertNotIn("cannot inspect active interactive sessions", log)
+        finally:
+            live.stdin.close()
+            live.wait(timeout=5)
+
+    @unittest.skipUnless(git_has_merge_tree(), "needs git >= 2.38 for merge-tree --write-tree")
     def test_auto_worktrees_stage_fails_closed_when_session_cwd_cannot_be_read(self):
         # When a live interactive session exists (same user, kill -0 succeeds) and `lsof` cannot
         # report its cwd, `--auto --worktrees` must fail closed and skip automatic worktree
