@@ -15,7 +15,7 @@ use super::client::{window, CurlTransport, JfClient, LibraryPage, PlayState, Pla
 use super::live;
 use super::livetv;
 use super::paths::{self, SortBy};
-use super::playback_info;
+use super::playback_info::{self, Outcome};
 use super::transcode;
 use super::translate::{self, hubs};
 use plx_plex::plex::account::{AudioPreferences, MarkerAccess, PreferenceError};
@@ -1147,26 +1147,38 @@ impl Backend for Shared {
         caps: &plx_os::devcaps::Caps, forced: bool)
         -> Option<MediaContainer> {
         // The server decides, from a profile of this device (`playback_info`): it knows the
-        // Dashboard's bitrate limits and which subtitles it must burn in. Forced direct play (the
-        // viewer's setting) and a server that cannot be asked keep the original file.
+        // Dashboard's bitrate limits and which subtitles it must burn in, and it may refuse the item.
+        // Forced direct play (the viewer's setting) and a server that gives no verdict keep the
+        // original file.
         let c = self.0.client()?;
         let mut m = c.metadata_playing(rating_key)?;
         // The version asked for, by its position in the item's versions (the server's order).
         let chosen = m.media.get_mut(media_index)?;
         chosen.selected = true;
-        let source = chosen.part.first().and_then(|p| transcode::media_source_of(&p.key)).map(str::to_string);
+        let source = chosen.part.first().and_then(|p| transcode::media_source_of(&p.key));
         let profile = playback_info::device_profile(&this_device(caps));
-        let verdict = if forced {
-            None
-        } else {
+        let asked = (!forced).then(|| {
             c.playback_info(rating_key, source.as_deref(), translate::stream_index(audio), Some(translate::subtitle_index(subtitle)), &profile)
+        });
+        let verdict = match asked {
+            None => None,
+            Some(Outcome::Verdict(v)) => {
+                plx_base::eventlog::log(&format!(
+                    "jellyfin: verdict direct_play={} video_encode={} audio_encode={} reasons={}",
+                    v.direct_play, v.video_encode, v.audio_encode, v.reasons.join(",")
+                ));
+                Some(v)
+            }
+            Some(Outcome::Refused(code)) => {
+                self.0.remember_verdict(rating_key, None);
+                return Some(transcode::playback_refusal(&code));
+            }
+            Some(Outcome::NoVerdict(status)) => {
+                let why = status.map_or("no answer".into(), |s| format!("HTTP {s}"));
+                plx_base::eventlog::log(&format!("jellyfin: no verdict ({why}), the file plays as it is"));
+                None
+            }
         };
-        if let Some(v) = &verdict {
-            plx_base::eventlog::log(&format!(
-                "jellyfin: verdict direct_play={} video_encode={} audio_encode={} reasons={}",
-                v.direct_play, v.video_encode, v.audio_encode, v.reasons.join(",")
-            ));
-        }
         self.0.remember_verdict(rating_key, verdict.clone());
         let direct = verdict.as_ref().is_none_or(|v| v.direct_play);
         for part in m.media.iter_mut().flat_map(|md| md.part.iter_mut()) {
@@ -1679,6 +1691,50 @@ mod resume_tests {
         let log = server.log.lock().unwrap();
         let reports: Vec<_> = log.iter().map(|(path, ..)| path.as_str()).filter(|p| p.starts_with("/Sessions/")).collect();
         assert_eq!(reports, ["/Sessions/Playing", "/Sessions/Playing/Progress"]);
+    }
+
+    /// The verdict hook's answer for `film`, whose one source has a structured id, when the server
+    /// answers its `PlaybackInfo` with `answer` (`None`: not at all), and the paths it asked.
+    fn verdict_of_film(answer: Option<(u16, &'static str)>) -> (Option<plx_plex::plex::MediaContainer>, Vec<String>) {
+        use super::super::client::tests::client;
+        use super::{Backend, JfBackend, Shared};
+        use std::sync::Arc;
+        let mut routes = vec![(
+            "/Items/film?",
+            200,
+            r#"{"Id":"film","Name":"Film","Type":"Movie","MediaSources":[{"Id":"ms:1/a b","Container":"mkv","MediaStreams":[]}]}"#,
+        )];
+        routes.extend(answer.map(|(status, body)| ("/Items/film/PlaybackInfo", status, body)));
+        let (mut client, server) = client(routes);
+        client.resume_saved(user());
+        let backend = Arc::new(JfBackend::default());
+        backend.set_client(Some(client));
+        let mc = Shared(backend).mde_decision("film", 0, "play1", 0, 0, &plx_os::devcaps::Caps::assumed(), false);
+        let asked = server.log.lock().unwrap().iter().map(|(path, ..)| path.clone()).collect();
+        (mc, asked)
+    }
+
+    /// A source id with characters a URL escapes is asked for as itself, escaped once.
+    #[test]
+    fn the_verdict_is_asked_for_the_source_by_its_own_id() {
+        let (_, asked) = verdict_of_film(Some((200, r#"{"MediaSources":[{"Id":"ms:1/a b","SupportsDirectPlay":true}]}"#)));
+        let ask = asked.iter().find(|p| p.contains("/PlaybackInfo")).expect("the verdict was asked for");
+        assert!(ask.contains("&mediaSourceId=ms%3A1%2Fa%20b&"), "{ask}");
+    }
+
+    /// A server that refuses the item stops the play with its reason; one that gives no verdict
+    /// leaves the file to play as it is.
+    #[test]
+    fn a_refused_item_is_refused_and_an_unanswered_ask_plays_the_file() {
+        let (mc, _) = verdict_of_film(Some((200, r#"{"ErrorCode":"NotAllowed","MediaSources":[]}"#)));
+        let mc = mc.expect("an answer");
+        assert_eq!(mc.general_decision_code, Some(2000));
+        assert!(mc.general_decision_text.contains("not allowed"), "{}", mc.general_decision_text);
+        for answer in [None, Some((500, "")), Some((200, "not json")), Some((200, r#"{"MediaSources":[]}"#))] {
+            let mc = verdict_of_film(answer).0.expect("the file's own verdict");
+            assert_eq!(mc.general_decision_code, None, "{answer:?}");
+            assert_eq!(mc.metadata[0].media[0].part[0].decision, "directplay", "{answer:?}");
+        }
     }
 
     /// A playback that shows no subtitle tells the server so: left out, the server applies the

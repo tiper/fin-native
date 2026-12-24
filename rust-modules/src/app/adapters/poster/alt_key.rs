@@ -5,8 +5,9 @@
 //! artwork does, so the whole request is the identity. A TMDB poster (a Filmography title the
 //! library does not hold) is an address whose path names its picture, so it is its own identity.
 //!
-//! Upstream's `poster.rs` names this module at two seams only: [`classify`] in place of
-//! `imgcache::classify`, and [`survives_grant`] beside the slot lookup's grant check.
+//! Upstream's `poster.rs` names this module at three seams only: [`classify`] in place of
+//! `imgcache::classify` where `load_art` and `refetch_art` name a source on disk, and
+//! [`survives_grant`] beside the slot lookup's grant check.
 
 use plx_os::imgcache::{classify_baked, DiskKey};
 
@@ -56,6 +57,42 @@ mod tests {
         assert_ne!(a, key_of(NS, "/Items/i1/Images/Primary?quality=90&tag=t2&fillWidth=300"), "new tag");
         assert_ne!(a, key_of(NS, "/Items/i1/Images/Primary?quality=90&tag=t1&fillWidth=600"), "new size");
         assert_ne!(a, key_of("machine:other", "/Items/i1/Images/Primary?quality=90&tag=t1&fillWidth=300"));
+    }
+
+    /// A source fetched again for a composite replaces the stale one on disk, under the key
+    /// `load_art` reads it by. An installed backend stays installed, so a process of its own runs
+    /// this.
+    #[test]
+    fn a_refetched_image_is_filed_where_the_next_load_reads_it() {
+        const CHILD_ENV: &str = "PLX_ALT_REFETCH_CHILD";
+        if std::env::var_os(CHILD_ENV).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{module}::a_refetched_image_is_filed_where_the_next_load_reads_it")])
+                .env(CHILD_ENV, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        struct Server;
+        impl plx_plex::plex::backend::Backend for Server {
+            fn fetch_art(&self, _path: &str) -> Option<plx_plex::plex::ArtFetch> {
+                Some(plx_plex::plex::ArtFetch::Bytes(b"fresh".to_vec()))
+            }
+        }
+        plx_plex::plex::backend::install(Box::new(Server));
+        let (_guard, srv, _) = super::super::tests::one_server();
+        let client = plx_plex::plex::client_for(srv).unwrap();
+        let request = "/Items/refetched/Images/Primary?tag=t1";
+        let (gen, key) = (plx_os::imgcache::generation(), classify(&super::super::disk_namespace(client), request).unwrap());
+        plx_os::imgcache::remove_at(gen, &key);
+        let art = super::super::refetch_art(client, srv, request, gen, || true, |b| Some(b.to_vec()));
+        assert_eq!(art.as_deref(), Some(&b"fresh"[..]));
+        let filed = plx_os::imgcache::read_at(gen, &key).map(|c| c.bytes);
+        plx_os::imgcache::remove_at(gen, &key);
+        assert_eq!(filed.as_deref(), Some(&b"fresh"[..]));
     }
 
     /// A Plex transcode keeps upstream's own identity, whatever backend is installed.

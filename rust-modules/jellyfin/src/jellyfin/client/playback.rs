@@ -41,7 +41,7 @@ impl JfClient {
     }
 
     /// The server's verdict for playing `item_id` on a device described by `profile`
-    /// ([`playback_info`]). `None` when the server could not be asked.
+    /// ([`playback_info`]), or why there is none.
     pub fn playback_info(
         &self,
         item_id: &str,
@@ -49,7 +49,8 @@ impl JfClient {
         audio_index: Option<i64>,
         subtitle_index: Option<i64>,
         profile: &serde_json::Value,
-    ) -> Option<playback_info::Verdict> {
+    ) -> playback_info::Outcome {
+        use playback_info::Outcome;
         let path = paths::playback_info(self.user_id(), item_id, media_source_id, audio_index, subtitle_index);
         let body = serde_json::json!({ "DeviceProfile": profile }).to_string();
         // The user's policy decides whether the server may encode at all: the user as read in the
@@ -61,16 +62,19 @@ impl JfClient {
             || UserDto::deserialize(&*self.user_value(RECENT_CONFIG).ok()?).ok()?.policy,
         );
         let policy = policy.flatten().unwrap_or_default();
-        let a = a?;
-        if !a.ok() {
-            return None;
+        let Some(a) = a else { return Outcome::NoVerdict(None) };
+        let r: playback_info::Response = match serde_json::from_slice(&a.body) {
+            Ok(r) if a.ok() => r,
+            _ => return Outcome::NoVerdict(Some(a.status)),
+        };
+        if let Some(code) = r.error_code {
+            return Outcome::Refused(code);
         }
-        let r: playback_info::Response = serde_json::from_slice(&a.body).ok()?;
         let encoders = playback_info::Encoders {
             video: policy.enable_video_playback_transcoding.unwrap_or(true),
             audio: policy.enable_audio_playback_transcoding.unwrap_or(true),
         };
-        playback_info::verdict(&r, media_source_id, encoders)
+        playback_info::verdict(&r, media_source_id, encoders).map_or(Outcome::NoVerdict(Some(a.status)), Outcome::Verdict)
     }
 
     /// The server's own transcode stream ([`playback_info::Verdict::url`]) for this play session:
