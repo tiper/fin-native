@@ -2827,6 +2827,8 @@ let (profile,): (Option<UserRef>,) = (None,);
             registry.push(RegistryPlan::Install {
                 sources: self.common.persisted.sources.clone(), primary: None, commit: RosterCommit::Merge,
             });
+            #[cfg(feature = "finnative")]
+            super::finnative::seat_remaining_roster(&mut registry, sign_out.is_some());
             let plan = CommitPlan { registry_client_id: self.common.persisted.client_id.clone(),
                 expected_disk: self.common.disk_identity.clone(),
                 credentials: sign_out.clone(), lifecycle: None, registry,
@@ -6264,6 +6266,28 @@ mod tests {
         assert!(effects.iter().any(|fx| matches!(fx,
             SessionFx::Commit { plan, .. } if plan.writes_durable && plan.credentials.is_some())),
             "the removal is written");
+    }
+
+    /// The sign-out's picker installs the remaining user's servers IN PLACE of the live ones, so
+    /// the signed-out user's server is retired with its token, and picking the remaining user,
+    /// which reuses that install, lists each library once.
+    #[cfg(feature = "finnative")]
+    #[test]
+    fn sign_out_user_replaces_the_live_servers_with_the_remaining_users() {
+        use plx_plex::plex::session::SourceRef;
+        let mut owner = two_saved_users();
+        owner.common.persisted.profiles[1].sources =
+            vec![SourceRef { machine_id: "server-b".into(), token: "t-b".into(), ..Default::default() }];
+        let effects = step(&mut owner, SessionEvent::Command(Command::SignOutUser));
+        let installs: Vec<_> = effects.iter()
+            .filter_map(|fx| if let SessionFx::Commit { plan, .. } = fx { Some(&plan.registry) } else { None })
+            .flatten()
+            .filter_map(|plan| if let RegistryPlan::Install { sources, commit, .. } = plan { Some((sources, *commit)) } else { None })
+            .collect();
+        assert_eq!(installs.len(), 1, "one roster install");
+        let (sources, commit) = installs[0];
+        assert_eq!(commit, RosterCommit::Switch);
+        assert_eq!(sources.iter().map(|s| s.machine_id.as_str()).collect::<Vec<_>>(), ["server-b"]);
     }
 
     /// The last saved user's sign-out is the full one.
