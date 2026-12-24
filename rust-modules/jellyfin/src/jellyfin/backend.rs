@@ -46,12 +46,14 @@ pub struct JfBackend {
     /// Held while the saved server's plain-http grant is proved ([`JfBackend::prove_saved_server`]),
     /// so the calls a launch makes at once prove it once.
     proving: Mutex<()>,
-    /// Moves after each proof, so a call that waited on [`Self::proving`] knows one just ran.
+    /// Moves after each proof of the saved sign-in's server, so a call that waited on
+    /// [`Self::proving`] knows one just ran.
     proofs: AtomicU32,
     /// Held while a saved sign-in is resumed ([`JfBackend::client`]), so the calls a launch makes
     /// at once resume it once.
     resuming: Mutex<()>,
-    /// Moves after each resume, so a call that waited on [`Self::resuming`] knows one just ran.
+    /// Moves after each resume of the saved sign-in, so a call that waited on [`Self::resuming`]
+    /// knows one just ran ([`JfBackend::settle_resume`]).
     resumes: AtomicU32,
     /// Set once the saved user has been checked against the server ([`JfBackend::refresh_user`]).
     user_checked: AtomicBool,
@@ -144,7 +146,11 @@ impl playlists::Server for Shared {
 impl JfBackend {
     /// Use `client` (signed in) for every call from now on, or `None` after sign-out.
     pub fn set_client(&self, client: Option<JfClient>) {
-        *self.client.write().unwrap_or_else(|p| p.into_inner()) = client.map(Arc::new);
+        self.install_client(client.map(Arc::new));
+    }
+
+    fn install_client(&self, client: Option<Arc<JfClient>>) {
+        *self.client.write().unwrap_or_else(|p| p.into_inner()) = client;
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -182,18 +188,27 @@ impl JfBackend {
         if let Some(c) = current() {
             return Some(c);
         }
-        if self.resumes.load(Ordering::Acquire) != seen {
+        if self.resumes.load(Ordering::Acquire) != seen || !still_saved(token) {
             return None;
         }
         let from_saved = saved_user(&saved.server, token).is_some();
-        let resumed = resume(&saved, token);
-        self.resumes.fetch_add(1, Ordering::Release);
-        let c = Arc::new(resumed?);
-        *self.client.write().unwrap_or_else(|p| p.into_inner()) = Some(c.clone());
-        self.generation.fetch_add(1, Ordering::Release);
+        let c = self.settle_resume(resume(&saved, token), token)?;
         if from_saved && !self.user_checked.swap(true, Ordering::AcqRel) {
             refresh_user_off_thread(saved.clone());
         }
+        Some(c)
+    }
+
+    /// Install a finished resume of `token`'s sign-in, unless the saved sign-in moved on while it
+    /// ran (a switch, a sign-out): its client is nobody's now. It is then not counted in
+    /// [`Self::resumes`] either, so a call for the new sign-in that waited for it resumes that one.
+    fn settle_resume(&self, resumed: Option<JfClient>, token: &str) -> Option<Arc<JfClient>> {
+        if !still_saved(token) {
+            return None;
+        }
+        self.resumes.fetch_add(1, Ordering::Release);
+        let c = Arc::new(resumed?);
+        self.install_client(Some(c.clone()));
         Some(c)
     }
 
@@ -210,12 +225,9 @@ impl JfBackend {
         let Some(current) = self.installed().filter(|c| c.session().is_some_and(|s| s.token == token)) else { return };
         let Ok(value) = current.user_value(super::client::FRESH) else { return };
         let Some(user) = SignedIn::of_value(&value, token) else { return };
-        let machine_id = saved.server.machine_id.clone();
-        let record = user_record(&user);
-        if with_user(saved, &machine_id, &record).is_none() {
+        if !queue_user(saved, &user) {
             return;
         }
-        let _ = plx_plex::plex::session::queue_update(move |current| with_user(current, &machine_id, &record));
         current.rename_user(user);
         self.generation.fetch_add(1, Ordering::Release);
     }
@@ -228,8 +240,8 @@ impl JfBackend {
     /// server), every request carrying the token is refused at once ([`CurlTransport`]), so Home
     /// read a launch's first fetch as "can't reach your server" and recovered on its retry. The
     /// request now asks first, on the same evidence the re-proof uses ([`prove_grant`]). Calls
-    /// that arrive while a proof runs wait for it and do not prove again; a server the person
-    /// turned plain http off for is not asked at all.
+    /// for the same sign-in that arrive while a proof runs wait for it and do not prove again; a
+    /// server the person turned plain http off for is not asked at all.
     fn prove_saved_server(&self, saved: &plx_plex::plex::session::Session) {
         let base = saved_base(&saved.server);
         let Some(origin) = Origin::parse(&base) else { return };
@@ -240,19 +252,23 @@ impl JfBackend {
         }
         let seen = self.proofs.load(Ordering::Acquire);
         let _one = self.proving.lock().unwrap_or_else(|p| p.into_inner());
-        if allowed() || self.proofs.load(Ordering::Acquire) != seen {
+        if allowed() || self.proofs.load(Ordering::Acquire) != seen || !still_saved(saved.pms_token()) {
             return;
         }
         let proved = prove_grant(
             &machine_id,
+            || PlaintextAsk::capture(&saved.account_token),
             || {
                 let info = curl_client(&base, &saved.client_id).probe().ok()?;
                 self.remember_name(&base, &info.server_name);
                 Some(super::ids::normalize(&info.id))
             },
-            || PlaintextAsk::capture(&saved.account_token).settle_vouched(&machine_id, &origin),
+            |ask| vouch_saved(ask, saved.pms_token(), &machine_id, &origin),
         );
-        self.proofs.fetch_add(1, Ordering::Release);
+        // Not counted once the sign-in moved on: a call waiting with the new one proves its own server.
+        if still_saved(saved.pms_token()) {
+            self.proofs.fetch_add(1, Ordering::Release);
+        }
         if let Err(why) = proved {
             plx_base::eventlog::log(&format!("jellyfin: the saved server was not granted on plain http ({why:?})"));
         }
@@ -315,6 +331,12 @@ impl JfBackend {
     }
 }
 
+/// Is `token`'s sign-in still the saved one? Work that asked the server about it takes a round
+/// trip, and a switch or a sign-out may have landed meanwhile.
+fn still_saved(token: &str) -> bool {
+    plx_plex::plex::session::peek().pms_token() == token
+}
+
 /// A client for the saved sign-in (see [`JfBackend::client`]). Section keys are not listed here:
 /// Home's first requests list them anyway, and a page that needs one first lists them itself.
 fn resume(saved: &plx_plex::plex::session::Session, token: &str) -> Option<JfClient> {
@@ -324,12 +346,21 @@ fn resume(saved: &plx_plex::plex::session::Session, token: &str) -> Option<JfCli
         return Some(c);
     }
     let user = c.who_is(token).ok()?;
-    let machine_id = saved.server.machine_id.clone();
-    let record = user_record(&user);
-    if with_user(saved, &machine_id, &record).is_some() {
-        let _ = plx_plex::plex::session::queue_update(move |current| with_user(current, &machine_id, &record));
-    }
+    queue_user(saved, &user);
     Some(c)
+}
+
+/// Save `user`, the server's answer about `saved`'s sign-in, if it changes that session; whether it
+/// does. The answer took a round trip, so the write checks the session it lands on again
+/// ([`with_user`]).
+fn queue_user(saved: &plx_plex::plex::session::Session, user: &SignedIn) -> bool {
+    let machine_id = saved.server.machine_id.clone();
+    if with_user(saved, &machine_id, user).is_none() {
+        return false;
+    }
+    let user = user.clone();
+    let _ = plx_plex::plex::session::queue_update(move |current| with_user(current, &machine_id, &user));
+    true
 }
 
 /// The key the signed-in user is saved under, beside the session's server record: its id, name
@@ -408,23 +439,24 @@ fn with_saved_user(session: &plx_plex::plex::session::Session, server: &plx_plex
     let record = server.extensions.0.get(USER_KEY)?;
     let same = |s: &plx_plex::plex::session::ServerRef| s.machine_id == server.machine_id && s.token == server.token;
     if same(&session.server) {
-        return seated.then(|| with_user(session, &server.machine_id, record))?;
+        return seated.then(|| saved_as(session, &server.machine_id, record, true))?;
     }
     let id = SavedUser::of(record)?.id;
     session.profiles.iter().any(|p| p.uuid == id && same(&p.server))
         .then(|| saved_as(session, &server.machine_id, record, false))?
 }
 
-/// `session` with `record` saved as the user of `machine_id`: on the server record and on that
+/// `session` with `user` saved as the user of `machine_id`: on the server record and on that
 /// server's source, and in the copies the screens read (the seated user, the who's-watching
 /// tiles, the saved profiles), so a changed name or avatar shows everywhere it is drawn. `None`
-/// when `machine_id` is no longer the signed-in server, or nothing would change.
-fn with_user(session: &plx_plex::plex::session::Session, machine_id: &str, record: &serde_json::Value)
+/// when `machine_id` is no longer the signed-in server, `user`'s token no longer the signed-in one
+/// (a switch to another user of the same server), or nothing would change.
+fn with_user(session: &plx_plex::plex::session::Session, machine_id: &str, user: &SignedIn)
     -> Option<plx_plex::plex::session::Session> {
-    if machine_id.is_empty() || session.server.machine_id != machine_id {
+    if machine_id.is_empty() || session.server.machine_id != machine_id || session.pms_token() != user.token {
         return None;
     }
-    saved_as(session, machine_id, record, true)
+    saved_as(session, machine_id, &user_record(user), true)
 }
 
 /// [`with_user`]'s edit, on the signed-in server's own records only when the user is `seated`.
@@ -467,30 +499,45 @@ enum Unproved {
     NoAnswer,
     /// Another server answers at that address.
     OtherServer,
+    /// The saved sign-in moved on (a switch, a sign-out) while the server was asked.
+    SignInMoved,
     /// The grant's own refusal.
     Refused(MintRefusal),
 }
 
+/// The mint of [`JfBackend::prove_saved_server`], for `token`'s sign-in while it is the saved one.
+/// The capture alone cannot tell: a switch moves no grant generation, and a second capture is
+/// already past a sign-out's.
+fn vouch_saved(ask: &PlaintextAsk, token: &str, machine_id: &str, origin: &Origin) -> Result<(), Unproved> {
+    if !still_saved(token) {
+        return Err(Unproved::SignInMoved);
+    }
+    ask.settle_vouched(machine_id, origin).map_err(Unproved::Refused)
+}
+
 /// Grant `machine_id`'s plain-http origin on the server's own word: `probe` asks it, without a
-/// credential, who it is, and `mint` vouches for it (`PlaintextAsk::settle_vouched`, under a
-/// capture taken as it is called) when it answers as `machine_id`. A mint refused as stale (the
-/// network generation moved between the capture and the mint, as a launch's foreground does) is
-/// proved once more from the probe, so the answer it rests on comes from the network as it is now.
+/// credential, who it is, and `mint` vouches for it (`PlaintextAsk::settle_vouched`) when it
+/// answers as `machine_id`, under the `capture` taken before that probe: a refusal, a sign-out or a
+/// network change while the server was being asked makes the mint stale. A stale one (a launch's
+/// foreground moves the network generation) is proved once more from a new capture and probe, so the
+/// answer it rests on comes from the network as it is now.
 fn prove_grant(
     machine_id: &str,
+    mut capture: impl FnMut() -> PlaintextAsk,
     mut probe: impl FnMut() -> Option<String>,
-    mut mint: impl FnMut() -> Result<(), MintRefusal>,
+    mut mint: impl FnMut(&PlaintextAsk) -> Result<(), Unproved>,
 ) -> Result<(), Unproved> {
     let mut again = true;
     loop {
+        let ask = capture();
         match probe() {
             None => return Err(Unproved::NoAnswer),
             Some(id) if id != machine_id => return Err(Unproved::OtherServer),
             Some(_) => {}
         }
-        match mint() {
-            Err(MintRefusal::Stale) if std::mem::take(&mut again) => {}
-            other => return other.map_err(Unproved::Refused),
+        match mint(&ask) {
+            Err(Unproved::Refused(MintRefusal::Stale)) if std::mem::take(&mut again) => {}
+            other => return other,
         }
     }
 }
@@ -1542,7 +1589,7 @@ mod resume_tests {
     fn signed_in() -> Session {
         let source = |id: &str| SourceRef { machine_id: id.into(), ..Default::default() };
         Session {
-            server: ServerRef { machine_id: SERVER.into(), ..Default::default() },
+            server: ServerRef { machine_id: SERVER.into(), token: user().token, ..Default::default() },
             sources: vec![source(SERVER), source("another")],
             ..Default::default()
         }
@@ -1568,22 +1615,58 @@ mod resume_tests {
     #[test]
     fn the_user_is_saved_for_the_signed_in_server_only() {
         let record = user_record(&user());
-        let next = with_user(&signed_in(), SERVER, &record).expect("saved");
+        let next = with_user(&signed_in(), SERVER, &user()).expect("saved");
         assert_eq!(next.server.extensions.0.get(USER_KEY), Some(&record));
         assert_eq!(next.sources[0].extensions.0.get(USER_KEY), Some(&record));
         assert!(next.sources[1].extensions.0.get(USER_KEY).is_none(), "another server's source");
-        assert!(with_user(&next, SERVER, &record).is_none(), "already saved: nothing to write");
-        assert!(with_user(&signed_in(), "another", &record).is_none(), "not the signed-in server");
-        assert!(with_user(&signed_in(), "", &record).is_none());
+        assert!(with_user(&next, SERVER, &user()).is_none(), "already saved: nothing to write");
+        assert!(with_user(&signed_in(), "another", &user()).is_none(), "not the signed-in server");
+        assert!(with_user(&signed_in(), "", &user()).is_none());
+    }
+
+    /// An answer about one user that lands after a switch to another user of the same server writes
+    /// nothing: the new user's sign-in keeps its own record.
+    #[test]
+    fn a_late_answer_never_names_another_users_sign_in() {
+        let mut switched = signed_in();
+        switched.server.token = "another user's token".into();
+        assert!(with_user(&switched, SERVER, &user()).is_none());
+    }
+
+    /// A resume that finishes after its sign-in moved on (a switch, a sign-out) installs nothing,
+    /// and leaves a call waiting with the new sign-in to resume it; the saved sign-in's is installed.
+    #[test]
+    fn a_resume_overtaken_by_a_switch_or_a_sign_out_is_not_installed() {
+        use super::super::client::tests::client;
+        use plx_plex::plex::session::{save, TempSession};
+        use std::sync::atomic::Ordering;
+        let _serial = plx_base::testlock::serial();
+        let _session = TempSession::new("late-resume");
+        let backend = JfBackend::default();
+        let signed_in_with = |token: &str| {
+            let server = ServerRef { machine_id: SERVER.into(), token: token.into(), ..Default::default() };
+            save(&Session { client_id: "cid-test".into(), server, ..Default::default() });
+        };
+        for now in ["another user's token", ""] {
+            signed_in_with(now);
+            assert!(backend.settle_resume(Some(client(vec![]).0), "token").is_none());
+            assert!(backend.installed().is_none());
+            assert_eq!(backend.resumes.load(Ordering::Acquire), 0, "a waiting call resumes for itself");
+        }
+        signed_in_with("token");
+        assert!(backend.settle_resume(None, "token").is_none(), "the server did not accept it");
+        assert_eq!(backend.resumes.load(Ordering::Acquire), 1, "the calls that waited fail with it");
+        let resumed = backend.settle_resume(Some(client(vec![]).0), "token").expect("still the saved sign-in");
+        assert!(Arc::ptr_eq(&backend.installed().expect("installed"), &resumed));
     }
 
     /// A name or avatar changed on the server replaces the saved record (what a launch's refresh
     /// writes), so the next launch resumes with the new ones.
     #[test]
     fn a_changed_name_or_avatar_replaces_the_saved_user() {
-        let saved = with_user(&signed_in(), SERVER, &user_record(&user())).expect("saved");
+        let saved = with_user(&signed_in(), SERVER, &user()).expect("saved");
         let renamed = SignedIn { user_name: "new name".into(), avatar_tag: Some("tag2".into()), ..user() };
-        let next = with_user(&saved, SERVER, &user_record(&renamed)).expect("changed: written");
+        let next = with_user(&saved, SERVER, &renamed).expect("changed: written");
         assert_eq!(saved_user(&next.server, "token"), Some(renamed));
     }
 
@@ -1632,19 +1715,19 @@ mod resume_tests {
         let old = user();
         let id = old.user_id.clone();
         let stale = |title: &str| UserRef { uuid: id.clone(), title: title.into(), thumb: paths::user_image(&id, "tag"), ..Default::default() };
-        let mut session = with_user(&signed_in(), SERVER, &user_record(&old)).expect("saved");
+        let mut session = with_user(&signed_in(), SERVER, &old).expect("saved");
         session.user = stale("old name");
         session.home_users = vec![HomeUserRef { uuid: id.clone(), title: "old name".into(), thumb: paths::user_image(&id, "tag"), ..Default::default() }];
         session.profiles = vec![ProfileCreds { uuid: id.clone(), user: stale("old name"), server: session.server.clone(), ..Default::default() }];
         let renamed = SignedIn { user_name: "new name".into(), avatar_tag: Some("tag2".into()), ..old };
         // The record is already the new one (a refresh that ran before the copies were kept).
         session.server.extensions.0.insert(USER_KEY.into(), user_record(&renamed));
-        let next = with_user(&session, SERVER, &user_record(&renamed)).expect("the copies are stale: written");
+        let next = with_user(&session, SERVER, &renamed).expect("the copies are stale: written");
         let fresh = paths::user_image(&id, "tag2");
         assert_eq!((next.user.title.as_str(), next.user.thumb.as_str()), ("new name", fresh.as_str()));
         assert_eq!((next.home_users[0].title.as_str(), next.home_users[0].thumb.as_str()), ("new name", fresh.as_str()));
         assert_eq!((next.profiles[0].user.title.as_str(), next.profiles[0].user.thumb.as_str()), ("new name", fresh.as_str()));
-        assert!(with_user(&next, SERVER, &user_record(&renamed)).is_none(), "everything current: nothing to write");
+        assert!(with_user(&next, SERVER, &renamed).is_none(), "everything current: nothing to write");
     }
 
     /// The server renamed the user while a film plays: the name and avatar shown change, and the
@@ -1665,8 +1748,7 @@ mod resume_tests {
         let playing = backend.installed().expect("signed in");
         assert!(playing.report(&report(PlayState::Playing)));
 
-        let mut saved = with_user(&signed_in(), SERVER, &user_record(&user())).expect("saved");
-        saved.server.token = user().token;
+        let saved = with_user(&signed_in(), SERVER, &user()).expect("saved");
         let shown = backend.generation.load(Ordering::Acquire);
         backend.refresh_user(&saved);
         assert_ne!(backend.generation.load(Ordering::Acquire), shown, "the chip reads the user again");
@@ -1717,17 +1799,18 @@ mod resume_tests {
 
 #[cfg(test)]
 mod grant_tests {
-    use super::{prove_grant, MintRefusal, Unproved};
+    use super::{prove_grant, MintRefusal, PlaintextAsk, Unproved};
     use std::cell::Cell;
 
     const SERVER: &str = "0123456789abcdef0123456789abcdef";
+    const STALE: Unproved = Unproved::Refused(MintRefusal::Stale);
 
     /// The saved server is granted when it answers as itself, before any credential goes out.
     #[test]
     fn the_saved_server_is_granted_when_it_answers_as_itself() {
         let (probes, mints) = (Cell::new(0), Cell::new(0));
-        let proved = prove_grant(SERVER, || { probes.set(probes.get() + 1); Some(SERVER.into()) },
-            || { mints.set(mints.get() + 1); Ok(()) });
+        let proved = prove_grant(SERVER, PlaintextAsk::undecided, || { probes.set(probes.get() + 1); Some(SERVER.into()) },
+            |_| { mints.set(mints.get() + 1); Ok(()) });
         assert_eq!(proved, Ok(()));
         assert_eq!((probes.get(), mints.get()), (1, 1));
     }
@@ -1737,28 +1820,60 @@ mod grant_tests {
     #[test]
     fn a_stale_mint_is_proved_again_from_the_probe_once() {
         let (probes, mints) = (Cell::new(0), Cell::new(0));
-        let proved = prove_grant(SERVER, || { probes.set(probes.get() + 1); Some(SERVER.into()) },
-            || { mints.set(mints.get() + 1); if mints.get() == 1 { Err(MintRefusal::Stale) } else { Ok(()) } });
+        let proved = prove_grant(SERVER, PlaintextAsk::undecided, || { probes.set(probes.get() + 1); Some(SERVER.into()) },
+            |_| { mints.set(mints.get() + 1); if mints.get() == 1 { Err(STALE) } else { Ok(()) } });
         assert_eq!(proved, Ok(()));
         assert_eq!((probes.get(), mints.get()), (2, 2), "the second mint rests on a second answer");
 
         let mints = Cell::new(0);
-        assert_eq!(prove_grant(SERVER, || Some(SERVER.into()), || { mints.set(mints.get() + 1); Err(MintRefusal::Stale) }),
-            Err(Unproved::Refused(MintRefusal::Stale)));
+        assert_eq!(prove_grant(SERVER, PlaintextAsk::undecided, || Some(SERVER.into()), |_| { mints.set(mints.get() + 1); Err(STALE) }),
+            Err(STALE));
         assert_eq!(mints.get(), 2, "stale twice stays stale");
+    }
+
+    /// Each mint rests on a capture taken before the probe behind it, so a refusal, a sign-out or a
+    /// network change while the server is being asked makes that mint stale.
+    #[test]
+    fn a_grant_is_captured_before_the_server_is_asked() {
+        let steps = std::cell::RefCell::new(Vec::new());
+        let step = |name| steps.borrow_mut().push(name);
+        let proved = prove_grant(SERVER, || { step("capture"); PlaintextAsk::undecided() },
+            || { step("probe"); Some(SERVER.into()) }, |_| { step("mint"); Err(STALE) });
+        assert_eq!(proved, Err(STALE));
+        assert_eq!(steps.into_inner(), ["capture", "probe", "mint", "capture", "probe", "mint"]);
+    }
+
+    /// The mint is for the saved sign-in only: one that a switch or a sign-out replaced while its
+    /// server was asked is not granted. (The saved one's is refused here for want of an installed
+    /// backend.)
+    #[test]
+    fn a_proof_overtaken_by_a_switch_or_a_sign_out_grants_nothing() {
+        use plx_plex::plex::session::{save, ServerRef, Session, TempSession};
+        let _serial = plx_base::testlock::serial();
+        let _session = TempSession::new("late-proof");
+        let lan = super::Origin::http("192.168.1.20", 8096);
+        let mint_with = |saved: &str| {
+            let server = ServerRef { machine_id: SERVER.into(), token: saved.into(), ..Default::default() };
+            save(&Session { client_id: "cid-test".into(), server, ..Default::default() });
+            super::vouch_saved(&PlaintextAsk::undecided(), "token", SERVER, &lan)
+        };
+        assert_eq!(mint_with("another user's token"), Err(Unproved::SignInMoved));
+        assert_eq!(mint_with(""), Err(Unproved::SignInMoved));
+        assert_eq!(mint_with("token"), Err(Unproved::Refused(MintRefusal::NotConsented)));
     }
 
     /// No answer, another server at the address, or any other refusal: nothing is granted, and
     /// only a stale mint is asked again.
     #[test]
     fn nothing_is_granted_without_the_saved_servers_own_answer() {
-        assert_eq!(prove_grant(SERVER, || None, || panic!("granted with no answer")), Err(Unproved::NoAnswer));
-        assert_eq!(prove_grant(SERVER, || Some("fedcba9876543210fedcba9876543210".into()), || panic!("granted to another server")),
+        assert_eq!(prove_grant(SERVER, PlaintextAsk::undecided, || None, |_| panic!("granted with no answer")), Err(Unproved::NoAnswer));
+        assert_eq!(prove_grant(SERVER, PlaintextAsk::undecided, || Some("fedcba9876543210fedcba9876543210".into()), |_| panic!("granted to another server")),
             Err(Unproved::OtherServer));
-        for refusal in [MintRefusal::NotConsented, MintRefusal::NotPrivateLiteral, MintRefusal::NotPlaintext] {
+        let refused = [MintRefusal::NotConsented, MintRefusal::NotPrivateLiteral, MintRefusal::NotPlaintext].map(Unproved::Refused);
+        for refusal in refused.into_iter().chain([Unproved::SignInMoved]) {
             let mints = Cell::new(0);
-            assert_eq!(prove_grant(SERVER, || Some(SERVER.into()), || { mints.set(mints.get() + 1); Err(refusal) }),
-                Err(Unproved::Refused(refusal)));
+            assert_eq!(prove_grant(SERVER, PlaintextAsk::undecided, || Some(SERVER.into()), |_| { mints.set(mints.get() + 1); Err(refusal) }),
+                Err(refusal));
             assert_eq!(mints.get(), 1, "{refusal:?} is final");
         }
     }
