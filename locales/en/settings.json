@@ -1024,7 +1024,7 @@
     "description": "Local per-profile setting; short row label for automatically selecting only a forced subtitle matching the current audio."
   },
   "settings.audio.automatic_forced.copy": {
-    "value": "Uses embedded forced subtitles matching the playing audio language, or none if no match exists (never full subtitles). Applies only on this TV without changing your Plex account. Explicit picks in the player, pre-play selections, remembered show choices, and selected external subtitles take priority.",
+    "value": "Uses forced subtitles matching the playing audio language, or none if no match exists (never full subtitles). Applies only on this TV without changing your Plex account. Explicit picks in the player, pre-play selections, remembered show choices, and selected external subtitles take priority.",
     "description": "Settings explanation under the Automatic forced subtitles picker title."
   },
   "settings.audio.local_override_detail": {

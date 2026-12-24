@@ -221,7 +221,7 @@
   "settings.audio.prefer_forced.short": "Preferir forzados",
   "settings.audio.group_profile": "Este perfil",
   "settings.audio.automatic_forced": "Subtítulos forzados según el audio",
-  "settings.audio.automatic_forced.copy": "Usa subtítulos forzados integrados en el idioma del audio que se reproduce. Si no hay coincidencia, no muestra ninguno ni usa subtítulos completos. Solo se aplica en este televisor y no cambia tu cuenta de Plex. Tienen prioridad las elecciones en el reproductor y antes de reproducir, las guardadas para la serie y los subtítulos externos seleccionados.",
+  "settings.audio.automatic_forced.copy": "Usa subtítulos forzados en el idioma del audio que se reproduce. Si no hay coincidencia, no muestra ninguno ni usa subtítulos completos. Solo se aplica en este televisor y no cambia tu cuenta de Plex. Tienen prioridad las elecciones en el reproductor y antes de reproducir, las guardadas para la serie y los subtítulos externos seleccionados.",
   "settings.audio.local_override_detail": "No se usa en esta TV",
   "settings.audio.local_override_focus": "Estos valores siguen sincronizándose con Plex para otras aplicaciones. En este televisor, los subtítulos forzados según el audio prevalecen sobre los ajustes automáticos de Plex.",
   "settings.audio.only_forced": "Solo subtítulos forzados",

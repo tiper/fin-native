@@ -822,9 +822,9 @@ something.
   or with no exact match — the sidecar is drawn exactly as before, 0.6–2.2 s early on the remux's
   clock, and when the delta lands the position drops once, which `ass_source::Clock::sample` treats
   as a break and rewinds, so a cue already shown early can appear a second time. Which sidecar
-  starts is `sidecar::restore_selection`'s one answer: the server's selected one, else the one the
-  track memory chose for this episode (`Plan::memory_sidecar`, its key and codec read from the
-  playing item).
+  starts: in Forced only, the one the plan matched for this file or none (`Plan::memory_sidecar`,
+  `sidecar::restore_stream`); otherwise `sidecar::restore_selection`'s answer, the server's selected
+  one, else the remembered one. The key and codec are read from the playing item.
 - **A seek NEVER interrupts the demuxer.** The pump publishes the target in `FEED_SHARED.seek_to_ns` and the
   demux thread — the only thread that touches the `AVFormatContext` — `av_seek_frame`s on it
   between two reads. Do not reintroduce an interrupt: the pump used to `shutdown(2)` the socket to

@@ -36,7 +36,7 @@ pub use memory::{remember_version_that_played, version_on_trial_pending};
 pub use memory::{attempt_media, attempt_version, begin_recovery, commit_preplay_pick, failed_pick, hold_pick_for_retry, PreplayItem};
 pub use memory::{
     commit_audio_pick,commit_forced_only_and_sidecar, commit_forced_only_pick, commit_subtitle_and_sidecar, commit_subtitle_pick,
-    on_decoded_frame, persist_subtitle_offset, rematch_subtitle_with_names, repoint_parked_subtitle, send_parked_write_back,
+    on_decoded_frame, persist_subtitle_offset, refresh_track_subs, rematch_subtitle_with_names, repoint_parked_subtitle, send_parked_write_back,
 };
 pub use memory::{confirm_uri_audio_pick, confirm_uri_sidecar_pick, confirm_uri_subtitle_pick,
     remember_accepted_source_audio, remember_accepted_source_subtitle};
@@ -11788,10 +11788,16 @@ pub(super) fn queue_put_selection(sid: ServerId, part: i64, aud: i64, sub: i64) 
 /// ([`PlaybackSession::server_selection`]). The serial worker has no result path back to the
 /// session, so a queued PUT counts as sent: the owner writes the value where it queues, in the order
 /// the FIFO will send.
+///
+/// While Forced only derives the subtitle over a Part with an external stream, the PUT names the audio
+/// alone (W5): moving the server's selection off a download would discard it.
 pub(super) fn queue_session_selection(ps: &mut PlaybackSession) {
-    let (part, aud, sub) = (cur_part_id(ps), cur_audio_sid(ps), cur_sub_sid(ps));
-    if queue_put_selection(cur_sid(ps), part, aud, sub) {
-        note_queued_selection(ps, ServerSelection::put(part, aud, Some(sub)));
+    let (part, aud) = (cur_part_id(ps), cur_audio_sid(ps));
+    let derived = ps.sub_mode == SubMode::ForcedOnly
+        && ps.track_ctx.as_ref().is_some_and(|ctx| external_on_part(&ctx.subs));
+    let sub = (!derived).then_some(cur_sub_sid(ps));
+    if queue_selection(cur_sid(ps), part, aud, sub, false) {
+        note_queued_selection(ps, ServerSelection::put(part, aud, sub));
     }
 }
 
@@ -14546,9 +14552,9 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     }
     // Restore the external renderer AND the route's stream identity before publishing the
     // start contract, so timeline reports and later audio/quality transcodes keep this pick.
-    // The sidecar is the server's own selection, else the one the profile's memory chose for this
-    // episode (`plan.memory_sidecar`, its key and codec read from the playing item: one restore, one
-    // selection list). Also over a plain remux: the server carries no subtitle there, so the app
+    // The sidecar is the server's own selection, else the remembered one (`plan.memory_sidecar`, its key
+    // and codec read from the playing item). Forced only draws what it matched, or nothing: never what
+    // the server has selected. Also over a plain remux: the server carries no subtitle there, so the app
     // draws the sidecar (`side_subs_allowed`). Every other transcode keeps the server's burn and no
     // client sidecar.
     if source_ready && plan.sub_render_ordinal.is_none() {
@@ -14556,10 +14562,12 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             (plan.sub_sid > 0)
                 .then(|| crate::player::sidecar::restore_stream(cur_sid(ps), meta.view(), plan.sub_sid))
                 .flatten()
-        } else if ps.sub_mode != SubMode::ForcedOnly
-            && (!is_transcoding(ps) || (ps.cur_contract.remux && original_remux_shape(ps)))
-        {
-            crate::player::sidecar::restore_selection(cur_sid(ps), meta.view(), plan.memory_sidecar)
+        } else if !is_transcoding(ps) || (ps.cur_contract.remux && original_remux_shape(ps)) {
+            if ps.sub_mode == SubMode::ForcedOnly {
+                crate::player::sidecar::restore_stream(cur_sid(ps), meta.view(), plan.memory_sidecar.unwrap_or(0))
+            } else {
+                crate::player::sidecar::restore_selection(cur_sid(ps), meta.view(), plan.memory_sidecar)
+            }
         } else {
             None
         };
@@ -16778,8 +16786,8 @@ pub fn enhancement_test_session(route: EnhTestFixture) -> (PlaybackSession, Serv
 ///
 /// **While the subtitle mode is Forced only the pick also re-points it** (FO): the forced
 /// track in the language of the audio just chosen is committed as a derived selection
-/// ([`follow_audio_with_forced_only`]), which PUTs like any in-playback subtitle change and writes
-/// NO memory: the memo stays Forced only.
+/// ([`follow_audio_with_forced_only`]), which PUTs like any in-playback subtitle change except over
+/// a Part with an external stream (W5), and writes NO memory: the memo stays Forced only.
 pub fn commit_audio_selection(ps: &mut PlaybackSession, audio: CarriedAudio) -> bool {
     commit_audio_selection_routed(ps, audio) != PickRoute::Refused
 }
@@ -16964,29 +16972,22 @@ pub fn commit_subtitle_selection(
     stream_id: i64,
     client_renderable: bool,
 ) {
-    commit_subtitle_selection_routed(ps, sub_idx, stream_id, client_renderable);
+    commit_subtitle_selection_routed(ps, sub_idx, stream_id, client_renderable, true);
 }
 
 /// [`commit_subtitle_selection`], saying whether the pick rides a server rebuild still to be claimed
 /// (a burn: `transcoding && !in_place`) rather than applying at once. A subtitle commit that applies
 /// in place PUTs its selection on the serial queue and asks the server for no conversion, so nothing
 /// can refuse it and its track memory is written at commit ([`PickMemos`]).
-pub(super) fn commit_subtitle_selection_routed(
-    ps: &mut PlaybackSession,
-    sub_idx: i32,
-    stream_id: i64,
-    client_renderable: bool,
-) -> bool {
-    commit_subtitle_selection_inner(ps, sub_idx, stream_id, client_renderable, true)
-}
-
-/// [`commit_subtitle_selection`] with the direct-play selection PUT optional. `put == false` is for
+///
+/// The direct-play selection PUT is optional. `put == false` is for
 /// the commit whose server write is accounted for or must not happen: the first frame's
 /// container-name re-match while a live write-back is parked, which carries the re-matched subtitle
-/// itself ([`repoint_parked_subtitle`]), and that re-match over a Part that carries an external
-/// stream, where W5 forbids any subtitle write. Everything else a commit does (the burn refresh, the
+/// itself ([`repoint_parked_subtitle`]), and a commit the viewer did not change (that re-match, the
+/// audio follow, an OK on the checked Forced only row) over a Part that carries an external stream,
+/// where W5 forbids any subtitle write. Everything else a commit does (the burn refresh, the
 /// side reader, the route projection) is unchanged.
-fn commit_subtitle_selection_inner(
+pub(super) fn commit_subtitle_selection_routed(
     ps: &mut PlaybackSession,
     sub_idx: i32,
     stream_id: i64,

@@ -216,7 +216,7 @@
   "settings.audio.prefer_forced.short": "Preferir forçadas",
   "settings.audio.group_profile": "Este perfil",
   "settings.audio.automatic_forced": "Legendas forçadas conforme o áudio",
-  "settings.audio.automatic_forced.copy": "Usa legendas forçadas incorporadas no idioma do áudio ou nenhuma se não houver correspondência. Nunca usa legendas completas. Aplica-se apenas nesta TV, sem alterar a conta Plex. As escolhas no leitor e antes da reprodução, as guardadas para a série e as legendas externas selecionadas têm prioridade.",
+  "settings.audio.automatic_forced.copy": "Usa legendas forçadas no idioma do áudio ou nenhuma se não houver correspondência. Nunca usa legendas completas. Aplica-se apenas nesta TV, sem alterar a conta Plex. As escolhas no leitor e antes da reprodução, as guardadas para a série e as legendas externas selecionadas têm prioridade.",
   "settings.audio.local_override_detail": "Não se usa nesta TV",
   "settings.audio.local_override_focus": "Estes valores continuam a sincronizar com o Plex para outras aplicações. Nesta TV, as legendas forçadas conforme o áudio têm prioridade sobre as definições automáticas do Plex.",
   "settings.audio.only_forced": "Apenas legendas forçadas",

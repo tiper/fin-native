@@ -527,7 +527,7 @@ pub fn commit_subtitle_pick(
     // only is a change even onto the stream it drew (the forced track's own row) or onto nothing
     // (Off while no forced track matched): same stream id, different state.
     let changed = subtitle_pick_changed(ps.cur_sub_sid, stream_id, ps.sub_mode == SubMode::ForcedOnly);
-    let rebuilds = commit_subtitle_selection_routed(ps, sub_idx, stream_id, client_renderable);
+    let rebuilds = commit_subtitle_selection_routed(ps, sub_idx, stream_id, client_renderable, true);
     if let Some(memo) = memo.filter(|_| changed) {
         remember_subtitle_pick(ps, memo, rebuilds);
     }
@@ -559,7 +559,8 @@ pub fn commit_forced_only_pick(
     lang: &str,
     changed: bool,
 ) {
-    let rebuilds = commit_subtitle_selection_routed(ps, sub_idx, stream_id, client_renderable);
+    let put = changed || !ps.track_ctx.as_ref().is_some_and(|ctx| external_on_part(&ctx.subs));
+    let rebuilds = commit_subtitle_selection_routed(ps, sub_idx, stream_id, client_renderable, put);
     ps.sub_mode = SubMode::ForcedOnly;
     if changed {
         if let Some(ctx) = ps.track_ctx.as_mut() {
@@ -592,38 +593,62 @@ pub fn commit_subtitle_and_sidecar(
     // While transcoding the commit above already asked for a burn and the sidecar draw
     // is silenced for as long as that is true, so selecting here is harmless and means
     // the line survives the playback going BACK to direct play.
-    match sidecar_key {
-        Some(key) => crate::player::sidecar::select(cur_sid(ps), stream_id, key, sidecar_codec),
+    draw_sidecar(ps, stream_id, sidecar_key.map(|key| (key, sidecar_codec)));
+}
+
+/// The app's own half of a subtitle commit: fetch and draw `sidecar` (`Stream::sidecar_source`, its
+/// key and codec), or drop the one an earlier pick drew.
+fn draw_sidecar(ps: &PlaybackSession, stream_id: i64, sidecar: Option<(String, String)>) {
+    match sidecar {
+        Some((key, codec)) => crate::player::sidecar::select(cur_sid(ps), stream_id, key, codec),
         None => crate::player::sidecar::deselect(),
     }
 }
 
-/// **The track menu's Forced only pick, together with the sidecar it drops**: [`commit_forced_only_pick`]
-/// and then the deselect of any sidecar an earlier pick drew. The track is always an embedded one
-/// the demuxer draws (a forced track the client cannot demux is not matched), so a sidecar from an
-/// earlier pick is dropped as for Off.
+/// **The track menu's Forced only pick, together with the sidecar it may match**:
+/// [`commit_forced_only_pick`], then the sidecar draw that goes with it. `sidecar` is `Some` when the
+/// forced track is an external file the app draws (`Stream::sidecar_source`); an embedded track, or
+/// nothing matched, drops the sidecar of an earlier pick.
 pub fn commit_forced_only_and_sidecar(
     ps: &mut PlaybackSession,
     render_ordinal: i32,
     stream_id: i64,
+    sidecar: Option<(String, String)>,
     lang: &str,
     changed: bool,
 ) {
-    commit_forced_only_pick(ps, render_ordinal, stream_id, render_ordinal >= 0, lang, changed);
-    crate::player::sidecar::deselect();
+    let client_renderable = render_ordinal >= 0 || sidecar.is_some();
+    commit_forced_only_pick(ps, render_ordinal, stream_id, client_renderable, lang, changed);
+    draw_sidecar(ps, stream_id, sidecar);
 }
 
 /// A subtitle commit the PLAYBACK derives from the mode, not one the viewer made: the audio follow
 /// and the container-name re-match. It goes through the one commit every pick does (the burn
-/// refresh, the selection PUT, the side reader) and writes no memory; `forced_only` puts the mode
+/// refresh, the selection PUT, the side reader), draws or drops the sidecar that goes with it (looked
+/// up in the session's `track_ctx`) and writes no memory; `forced_only` puts the mode
 /// back, which the ordinary commit settles from the stream alone. `put` is the commit's own
-/// direct-play selection PUT: the audio follow sends it, the re-match does not while a live
-/// write-back that carries its result is parked, nor over a Part with an external stream (W5).
+/// direct-play selection PUT: neither sends it over a Part with an external stream (W5), nor the
+/// re-match while a live write-back that carries its result is parked.
 fn commit_derived_subtitle(ps: &mut PlaybackSession, picked: (i64, i32), forced_only: bool, put: bool) {
     let (id, ordinal) = picked;
-    commit_subtitle_selection_inner(ps, ordinal, id, ordinal >= 0, put);
+    let sidecar = ps
+        .track_ctx
+        .as_ref()
+        .and_then(|ctx| ctx.subs.iter().find(|s| s.id == id))
+        .and_then(plx_data::metadata::Stream::sidecar_source);
+    commit_subtitle_selection_routed(ps, ordinal, id, ordinal >= 0 || sidecar.is_some(), put);
+    draw_sidecar(ps, id, sidecar);
     if forced_only {
         ps.sub_mode = SubMode::ForcedOnly;
+    }
+}
+
+/// **Keep the subtitles the audio follow reads in step with the playing item**: one downloaded during
+/// playback joins the item after the landing parked its streams. Called before a track pick is
+/// committed.
+pub fn refresh_track_subs(ps: &mut PlaybackSession, meta: plx_data::metadata::MetadataView<'_>) {
+    if let (Some(ctx), Some(item)) = (ps.track_ctx.as_mut(), meta.playing()) {
+        ctx.subs = item.subs.clone();
     }
 }
 
@@ -676,8 +701,9 @@ pub fn rematch_subtitle_with_names(ps: &mut PlaybackSession) -> Option<i64> {
     }
     let owed = ps.track_ctx.as_mut().and_then(|c| c.rematch.take())?;
     // Only while the landing's subtitle is still what is shown, and never over a sidecar: the
-    // container's names describe its embedded tracks, and a sidecar on screen (the profile's
-    // remembered one, restored at the landing) was matched against the whole list already. A
+    // container's names describe its embedded tracks, and a sidecar on screen (the one the
+    // memory or the automatic forced rule chose, restored at the landing) was matched against the
+    // whole list already. A
     // names-only match over embedded tracks would replace it with the same language's embedded track.
     if ps.cur_sub_sid != owed.landed_sub || ps.cur_sub_sidecar {
         return None;

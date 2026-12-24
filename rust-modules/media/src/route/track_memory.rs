@@ -5,8 +5,8 @@
 //! [`super::plan::audio_intents`] own the rung order) and nothing of the route that will carry the
 //! answer: a matcher decides WHICH track, the carriage decides HOW. The one bridge to what a resolve
 //! can carry is [`memory_subtitle`], the memory rung's answer: which of a file's tracks the app can
-//! draw (an embedded one the demuxer renders, and for a remembered sidecar this file's own), as the
-//! stream id and demuxer ordinal the route builds its plan from.
+//! draw (an embedded one the demuxer renders, and for a remembered sidecar or Forced only this file's
+//! own sidecars too), as the stream id and demuxer ordinal the route builds its plan from.
 //!
 //! * **Hard constraints decline, soft ones only rank.** A track that breaks a hard constraint
 //!   (language, commentary and audio description for audio; language and `forced` for a subtitle)
@@ -45,7 +45,7 @@ use plx_data::metadata::track_label;
 use plx_data::metadata::track_names::TrackNames;
 use plx_data::metadata::{lang_matches, sub_render_ordinal, PlayingItem, Stream};
 use plx_plex::plex::session::prefs::{AudioMemo, SubtitleMemo, SubtitleTrackMemo};
-use super::plan::drawable_embedded;
+use super::plan::{drawable, drawable_embedded};
 
 /// Why a record matched no track: the log's `no match (<reason>)`.
 pub(super) type Miss = &'static str;
@@ -291,7 +291,9 @@ pub struct Rematch {
 /// session at the landing. Neither has the item: the audio follow runs inside
 /// `commit_audio_selection(ps, audio)` and the container-name re-match inside the pump, and the
 /// metadata store that holds the item is not theirs to read. The streams are a small clone, taken
-/// once per landing; the session's published copy leaves it out.
+/// at the landing; the subtitles are taken again before each track-menu commit
+/// (`decision::refresh_track_subs`), since a download joins the item later. The session's published
+/// copy leaves it out.
 #[derive(Clone, Default)]
 pub struct TrackContext {
     pub(super) subs: Vec<Stream>,
@@ -370,24 +372,26 @@ fn with_container_names<'a>(subs: &'a [Stream], names: &TrackNames) -> Cow<'a, [
 /// `None` for nothing. The menu's choice (the row's read-out and what OK commits) and the audio
 /// follow use this; the resolve, which has no names yet, uses [`match_forced_only`] directly.
 pub fn forced_only_pick(subs: &[Stream], names: &TrackNames, audio_lang: &str, memo_lang: &str) -> Option<usize> {
-    match_forced_only(&with_container_names(subs, names), audio_lang, memo_lang, drawable_embedded)
+    match_forced_only(&with_container_names(subs, names), audio_lang, memo_lang, drawable)
 }
 
 /// What a re-match with the container's names concluded, as the stream to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Rematched {
-    /// The stream id to show (`0` = none) and its demuxer ordinal (`-1` = none).
+    /// The stream id to show (`0` = none) and its demuxer ordinal (`-1` = none, or a sidecar).
     pub id: i64,
     pub ordinal: i32,
 }
 
-/// The stream to show for a matcher's `picked` index into `subs`: its id and demuxer ordinal, or
-/// `(0, -1)` (nothing) for no pick or a stream the demuxer has no ordinal for.
+/// The stream id and demuxer ordinal of the matched `subs[i]`; a sidecar's ordinal is `-1`.
+fn id_and_ordinal(subs: &[Stream], i: usize) -> (i64, i32) {
+    (subs[i].id, sub_render_ordinal(subs, i))
+}
+
+/// The stream to show for a matcher's `picked` index into `subs` ([`id_and_ordinal`]), or `(0, -1)`
+/// (nothing) for no pick.
 fn shown(subs: &[Stream], picked: Option<usize>) -> Rematched {
-    let (id, ordinal) = picked
-        .map(|i| (subs[i].id, sub_render_ordinal(subs, i)))
-        .filter(|&(id, ordinal)| id > 0 && ordinal >= 0)
-        .unwrap_or((0, -1));
+    let (id, ordinal) = picked.map_or((0, -1), |i| id_and_ordinal(subs, i));
     Rematched { id, ordinal }
 }
 
@@ -401,7 +405,8 @@ pub(super) fn forced_only_shown(
 /// **The first-frame re-match** (FO): what `memo` picks over streams the
 /// container's names have now been joined to, when that differs from `landed_sub`, what the landing
 /// showed. A Forced only memo can come to nothing (`id` 0); a Track memo that still matches nothing
-/// leaves the landing as it was. `audio_lang` is the language of the audio that plays.
+/// leaves the landing as it was. `audio_lang` is the language of the audio that plays. Embedded
+/// tracks only: the container names no sidecar.
 pub(super) fn rematch_with_names(
     subs: &[Stream], names: &TrackNames, memo: &SubtitleMemo, audio_lang: &str, landed_sub: i64,
 ) -> Option<Rematched> {
@@ -424,25 +429,20 @@ pub(super) fn rematch_with_names(
 /// wins over an embedded track of that language ([`match_subtitle`]'s last soft key): the file
 /// differs per episode, so the memo says "an English sidecar" and THIS episode's own file is the
 /// answer. Its pick carries `sub_render_ordinal`'s negative ordinal, which `plan::build_stream`
-/// routes as a sidecar (never as an embedded `sub_pick`). Forced only stays embedded: its matcher is
-/// not asked to carry a sidecar.
+/// routes as a sidecar (never as an embedded `sub_pick`). Forced only is matched against both kinds
+/// ([`drawable`]), in [`match_forced_only`]'s own order.
 pub(super) fn memory_subtitle(
     subs: &[Stream], memo: &SubtitleMemo, audio_lang: &str,
 ) -> Result<Option<(i64, i32)>, Miss> {
-    let pick = |i: usize| {
-        let ord = sub_render_ordinal(subs, i);
-        (ord >= 0 || subs[i].external).then_some((subs[i].id, ord))
-    };
+    let pick = |i: usize| id_and_ordinal(subs, i);
     match memo {
         SubtitleMemo::Off => Ok(None),
         SubtitleMemo::ForcedOnly { lang } => {
-            Ok(match_forced_only(subs, audio_lang, lang, drawable_embedded).and_then(pick))
+            Ok(match_forced_only(subs, audio_lang, lang, drawable).map(pick))
         }
         SubtitleMemo::Track(track) => {
-            let carries = |s: &Stream| {
-                drawable_embedded(s) || (track.external && s.id > 0 && s.sidecar_renderable())
-            };
-            match_subtitle(subs, track, carries).and_then(|i| pick(i).map(Some).ok_or("unusable"))
+            let carries = if track.external { drawable } else { drawable_embedded };
+            match_subtitle(subs, track, carries).map(|i| Some(pick(i)))
         }
     }
 }
