@@ -8,12 +8,12 @@ use crate::native_executor::{
     NativeHooks,
 };
 use crate::readout::{playable_buffer_ms, runtime_failure};
-use crate::seek::SeekMode;
+use crate::seek::{effective_seek_style, SeekMode};
 use crate::shared::{FEED_SHARED, FEED_TX, SPEED_AUDIO_BAD, SPEED_AUDIO_OK};
 use crate::shared::SinkPhase;
 use crate::starfish::bind_machine::BindEvent;
 use crate::starfish::StarfishPacketSink;
-use plx_playback_contract::packet_sink::{PacketSink, Rect, Size};
+use plx_playback_contract::packet_sink::{PacketSink, Rect, Size, Verb};
 use crate::shared::{
     HlsPauseCompletion, HlsPlayCompletion, HlsSeekPause, HlsUserPause, HlsUserResume,
 };
@@ -245,7 +245,8 @@ pub fn prepare_seek_pause(feed: &mut FeedResources, mt: &MainThread) -> SeekPaus
     match FEED_SHARED.prepare_seek_pause() {
         Some(HlsSeekPause::AlreadyHeld) => SeekPause::Ready,
         Some(HlsSeekPause::Issue(token)) => {
-            let accepted = unsafe { (hooks.feed.sink)().pause(mt) } != 0;
+            let packet_sink = StarfishPacketSink::for_shared(hooks.feed.sink, feed.shared());
+            let accepted = packet_sink.pause(mt) == Verb::Ok;
             match FEED_SHARED.complete_seek_pause(token, accepted) {
                 HlsPauseCompletion::Accepted => SeekPause::Ready,
                 HlsPauseCompletion::Refused => SeekPause::Refused,
@@ -388,7 +389,8 @@ pub fn user_pause(feed: &mut FeedResources, mt: &MainThread) -> UserPauseOutcome
         }
         Some(HlsUserPause::Issue(token)) => {
             // SAFETY: the main thread, through the composition's fenced sink.
-            let accepted = unsafe { (feed.hooks().feed.sink)().pause(mt) } != 0;
+            let packet_sink = StarfishPacketSink::for_shared(feed.hooks().feed.sink, feed.shared());
+            let accepted = packet_sink.pause(mt) == Verb::Ok;
             let completion = FEED_SHARED.complete_hls_user_pause(token, accepted);
             if completion == HlsPauseCompletion::Accepted {
                 FEED_TX.commit_paused(true);
@@ -457,7 +459,8 @@ pub fn user_resume(feed: &mut FeedResources, mt: &MainThread) -> UserResumeOutco
         }
         Some(HlsUserResume::Issue(token)) => {
             // SAFETY: the main thread, through the composition's fenced sink.
-            let accepted = unsafe { (feed.hooks().feed.sink)().play(mt) } != 0;
+            let packet_sink = StarfishPacketSink::for_shared(feed.hooks().feed.sink, feed.shared());
+            let accepted = packet_sink.resume(mt) == Verb::Ok;
             match FEED_SHARED.complete_hls_prime_play(token, accepted) {
                 HlsPlayCompletion::Accepted { resume_acb } => {
                     close_preroll_and_commit();
@@ -513,6 +516,22 @@ pub(crate) fn picture_on_panel(
 }
 
 
+/// Maps [`SinkPhase`] to the canonical `0..=3` diagnostic/telemetry stage code
+/// (`0` Loading/Opening, `1` Playing/Priming, `2` Bound/Prepared, `3` Streaming/Presenting)
+/// expected by `PipelineClass::from_stage` and the Stats-for-Nerds ACB row.
+pub const fn diag_stage_code(phase: SinkPhase) -> u8 {
+    match phase {
+        SinkPhase::Idle
+        | SinkPhase::Opening
+        | SinkPhase::Configuring
+        | SinkPhase::Releasing
+        | SinkPhase::Quarantined => 0,
+        SinkPhase::Priming => 1,
+        SinkPhase::Prepared => 2,
+        SinkPhase::Presenting => 3,
+    }
+}
+
 pub fn publish_diag(
     feed: &mut FeedResources,
     now: u32,
@@ -520,7 +539,7 @@ pub fn publish_diag(
     readout_on: bool,
 ) {
     let Some(eng) = feed.engine() else { return; };
-    FEED_SHARED.dg_stage.store(eng.stage as u8, Relaxed);
+    FEED_SHARED.dg_stage.store(diag_stage_code(eng.stage), Relaxed);
     // Nobody is looking: skip it. `aq_bytes` takes each queue's pthread mutex, and the read-out
     // samples at 2 Hz, so publishing at 60 Hz is 30x more often than anything can observe. Costs
     // no freshness — the loop order is pump → `Diagnostics::update` → `Diagnostics::draw`
@@ -712,22 +731,26 @@ pub fn note_missing_era_callback(feed: &mut FeedResources) {
 
 /// Apply native flush and demux rebase only after the route owner committed the seek.
 pub fn apply_inplace_seek_pre(feed: &mut FeedResources, mt: &MainThread,
-    t: i64, mode: SeekMode, coalesced: u32) {
+    t: i64, coalesced: u32) {
     let hooks = feed.hooks();
     let eng = feed.engine().expect("in-place seek belongs to live feed");
-        eng.segment_landing = (mode == SeekMode::Segment).then(|| crate::feed_state::SegmentLanding {
-            epoch: FEED_SHARED.seek_epoch.load(Relaxed),
-            play: None,
-        });
-        // `NativeSeek` does not flush here: LG's public `Seek` flushes the pipeline itself when
-        // `feed_stream` calls it on the landed keyframe, and a `flush()` is itself a seek to 0, so
-        // flushing after (or instead of re-anchoring) leaves the stale segment at 0 (#568).
-        if mode != SeekMode::NativeSeek {
-            unsafe {
-                (hooks.feed.sink)().flush(mt); // drop decoded/queued frames only after the clock is really held
-            }
-        }
-        drain_aq(eng);
+    let packet_sink = StarfishPacketSink::for_engine(
+        hooks.feed.sink,
+        eng.shared,
+        eng.native_epoch,
+        eng.hbr_carrier,
+    );
+    // `NativeSeek` does not flush here: LG's public `Seek` flushes the pipeline itself when
+    // `PacketSink::seek` calls it on the landed keyframe, and a `flush()` is itself a seek to 0,
+    // so flushing after (or instead of re-anchoring) leaves the stale segment at 0 (#568).
+    let mode = packet_sink
+        .prepare_inplace_seek(mt)
+        .unwrap_or_else(|| packet_sink.current_seek_mode());
+    eng.segment_landing = (mode == SeekMode::Segment).then(|| crate::feed_state::SegmentLanding {
+        epoch: FEED_SHARED.seek_epoch.load(Relaxed),
+        play: None,
+    });
+    drain_aq(eng);
         // in-place direct-play seek: publish the target and let the DEMUX THREAD av_seek_frame
         // between two reads (ff.rs's inner loop). Nothing here interrupts the socket: the pump
         // used to shutdown(2) it to break the read so the outer loop would reopen+seek, but our
@@ -1310,8 +1333,14 @@ fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hoo
         log("hls: auto-rebuffer pause deferred by clock transition; will retry");
         return;
     };
-    let paused = unsafe { (hooks.feed.sink)().pause(mt) };
-    match FEED_SHARED.complete_hls_rebuffer_pause(pause_token, paused != 0) {
+    let packet_sink = StarfishPacketSink::for_engine(
+        hooks.feed.sink,
+        eng.shared,
+        eng.native_epoch,
+        eng.hbr_carrier,
+    );
+    let paused = packet_sink.pause(mt) == Verb::Ok;
+    match FEED_SHARED.complete_hls_rebuffer_pause(pause_token, paused) {
         HlsPauseCompletion::Accepted => {}
         HlsPauseCompletion::Refused => {
             if requested {
@@ -1433,8 +1462,14 @@ fn maybe_begin_progressive_rebuffer(mt: &MainThread, eng: &mut Engine, hooks: &N
     else {
         return; // the clock is mid-transition; the next tick looks again
     };
-    let paused = unsafe { (hooks.feed.sink)().pause(mt) };
-    match FEED_SHARED.complete_hls_rebuffer_pause(pause_token, paused != 0) {
+    let packet_sink = StarfishPacketSink::for_engine(
+        hooks.feed.sink,
+        eng.shared,
+        eng.native_epoch,
+        eng.hbr_carrier,
+    );
+    let paused = packet_sink.pause(mt) == Verb::Ok;
+    match FEED_SHARED.complete_hls_rebuffer_pause(pause_token, paused) {
         HlsPauseCompletion::Accepted => {}
         HlsPauseCompletion::Refused => {
             log("feed: progressive rebuffer pause refused by Starfish; will retry");
@@ -1761,7 +1796,7 @@ fn native_feed_raw(failure: FailureSample) -> FeedRaw {
         },
         side_reader_active: crate::side_reader::active(),
         side_failures: crate::side_reader::failures(),
-        seek_mode: crate::seek::seek_mode(),
+        seek_style: effective_seek_style(crate::seek::seek_mode()),
         side_exact_delta_ns: crate::side_reader::exact_delta_ns(),
         native_audio: crate::ff::native_audio::fed()
             .map(|(kind, channels)| plx_playback_contract::feed::NativeAudio { codec: kind.ffmpeg_name(), channels }),
@@ -2023,5 +2058,17 @@ mod progressive_begin_tests {
         assert_eq!(rebuffer_rule(HoldRoute::Unheld, false), None);
         assert_eq!(rebuffer_rule(HoldRoute::SegmentedHls, true), Some(RebufferRule::SegmentedHls));
         assert_eq!(rebuffer_rule(HoldRoute::SegmentedHls, false), Some(RebufferRule::SegmentedHls), "HLS is as it was");
+    }
+
+    #[test]
+    fn diag_stage_code_maps_sink_phase_to_canonical_pipeline_codes() {
+        assert_eq!(diag_stage_code(SinkPhase::Idle), 0);
+        assert_eq!(diag_stage_code(SinkPhase::Opening), 0);
+        assert_eq!(diag_stage_code(SinkPhase::Configuring), 0);
+        assert_eq!(diag_stage_code(SinkPhase::Priming), 1);
+        assert_eq!(diag_stage_code(SinkPhase::Prepared), 2);
+        assert_eq!(diag_stage_code(SinkPhase::Presenting), 3);
+        assert_eq!(diag_stage_code(SinkPhase::Releasing), 0);
+        assert_eq!(diag_stage_code(SinkPhase::Quarantined), 0);
     }
 }

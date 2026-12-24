@@ -15,7 +15,9 @@ use plx_media::player::adapter::StartHooks;
 #[cfg(not(feature = "play-feed"))]
 use plx_os::tv::sink;
 #[cfg(feature = "play-feed")]
-use plx_os::tv::sink::{self, RefusingSink, UnloadTicket, VideoSink};
+use plx_os::tv::sink::{self, RefusingSink, VideoSink};
+#[cfg(feature = "play-feed")]
+use plx_playback_contract::packet_sink::ReleaseTicket;
 #[cfg(feature = "play-feed")]
 use plx_play_feed::{
     control::FeedBackend,
@@ -118,7 +120,7 @@ macro_rules! native_hooks_over {
                 plx_media::curlio::CREDENTIAL_GATE,
             )
         }
-        fn spawn_unload(ticket: UnloadTicket) -> Option<std::thread::JoinHandle<()>> {
+        fn spawn_unload(ticket: ReleaseTicket) -> Option<std::thread::JoinHandle<()>> {
             let worker = $worker();
             plx_base::task::spawn("sf-unload", move || {
                 let _worker = worker;
@@ -271,7 +273,7 @@ mod tests {
         let mt = unsafe { MainThread::assume() };
         ffi_host::reset_native_lifecycle_for_test();
         ffi_host::hold_unload_for_test();
-        let worker = (TEST_HOOKS.release.spawn_unload)(sink::UnloadTicket::issue(&mt));
+        let worker = (TEST_HOOKS.release.spawn_unload)(ReleaseTicket::issue(&mt));
         let counted = ffi_host::unload_workers_for_test();
         ffi_host::release_unload_for_test();
         if let Some(worker) = worker {

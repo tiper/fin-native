@@ -477,7 +477,7 @@ fn a_user_pause_and_resume_inside_a_hold_stay_held_until_the_hold_releases() {
 /// seek mode and a ready object, which the guard puts back.
 fn seek_in_place(target_ns: i64, land_to_ns: i64) -> (Rig, SeekGuard) {
     let guard = SeekGuard(plx_play_feed::seek::seek_mode());
-    plx_play_feed::seek::set_seek_mode(plx_playback_contract::feed::SeekMode::NativeSeek);
+    plx_play_feed::seek::set_seek_mode(plx_play_feed::seek::SeekMode::NativeSeek);
     let mut rig = Rig::with_media(20 * S, 20 * S).with_virtual_wall();
     ffi_host::force_object_ready_for_test(true);
     FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
@@ -509,7 +509,7 @@ fn seek_in_place(target_ns: i64, land_to_ns: i64) -> (Rig, SeekGuard) {
 }
 
 /// Puts back the seek mode and the object readiness [`seek_in_place`] took, pass or fail.
-struct SeekGuard(plx_playback_contract::feed::SeekMode);
+struct SeekGuard(plx_play_feed::seek::SeekMode);
 
 impl Drop for SeekGuard {
     fn drop(&mut self) {

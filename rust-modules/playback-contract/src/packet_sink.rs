@@ -364,13 +364,7 @@ pub enum SinkEvent {
 }
 
 /// Exclusive main-thread-issued ownership ticket for `PacketSink::release`.
-#[derive(Debug)]
-pub struct ReleaseTicket(());
-impl ReleaseTicket {
-    pub fn issue(_mt: &MainThread) -> Self {
-        Self(())
-    }
-}
+pub use plx_base::task::ReleaseTicket;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReleaseOutcome {

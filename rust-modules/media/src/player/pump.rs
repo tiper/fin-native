@@ -7,7 +7,7 @@ use plx_play_feed::feed_state::Engine;
 #[cfg(test)]
 use plx_playback_contract::feed::SinkPhase;
 use super::SHARED;
-use plx_playback_contract::feed::SeekMode;
+use plx_playback_contract::packet_sink::SeekStyle;
 #[cfg(test)]
 use plx_base::task::MainThread;
 use std::sync::atomic::Ordering::Acquire;
@@ -27,8 +27,8 @@ fn note_load_timeout(timeout: plx_playback_contract::feed::LoadTimeout) {
     super::report::note_load_gate_for(crate::route::playback_trace_generation(), class);
 }
 
-/// This session's direct-play seek mode, as the feed's last sample carries it.
-fn seek_mode(ps: &crate::route::PlaybackSession) -> SeekMode { ps.readout().raw().seek_mode }
+/// This session's effective direct-play seek style, as the feed's last sample carries it.
+fn seek_style(ps: &crate::route::PlaybackSession) -> SeekStyle { ps.readout().raw().seek_style }
 
 /// Publish the one value the HUD renders from: the session's readout holds it, and this is the
 /// pump's event for the states it settles outside the per-frame ladder (the ladder itself is the
@@ -47,11 +47,10 @@ fn set_state(ps: &mut crate::route::PlaybackSession, s: plx_playback_contract::r
 /// by whichever of two paths wins a race with the stuck-watchdog, which log different lines.
 /// Counting either line therefore measures PMS latency, not merging — `coalesced=` measures
 /// merging directly, and both paths report it.
-/// Whether a direct-play seek in `mode` is a full fresh `Load` (`engine::reload_at`) rather than an
-/// in-place one. Only `Reload` is: `Segment` and `NativeSeek` (LG's public `Seek`, issue #568) both
-/// seek in place.
-pub(super) fn seek_reloads(mode: SeekMode) -> bool {
-    mode == SeekMode::Reload
+/// Whether a direct-play seek in `style` is a full fresh `Load` (`engine::reload_at`) rather than an
+/// in-place one. Only `SeekStyle::ReopenOnly` is: in-place modes seek without reopening.
+pub(super) fn seek_reloads(style: SeekStyle) -> bool {
+    style == SeekStyle::ReopenOnly
 }
 
 /// How long a speed session may wait after loadCompleted for the pipeline's audio report before the
@@ -65,8 +64,8 @@ const SPEED_AUDIO_DEADLINE_MS: u32 = 8_000;
 /// every seek reloads too: a speed is fixed per Load (its PCM declaration, its time-stretch and its
 /// timeline all start with the session), and an in-place seek re-anchors the segment at content
 /// time.
-pub(super) fn seek_must_reload(mode: SeekMode, rate_permille: i32, rate_reload: bool) -> bool {
-    seek_reloads(mode) || rate_reload || rate_permille != super::RATE_NORMAL
+pub(super) fn seek_must_reload(style: SeekStyle, rate_permille: i32, rate_reload: bool) -> bool {
+    seek_reloads(style) || rate_reload || rate_permille != super::RATE_NORMAL
 }
 
 #[cfg(test)]
@@ -1901,7 +1900,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         // belongs to was applied in an earlier frame, so the pump-start sample holds it.
         let tgt = if pending >= 0 { pending } else { ps.readout().raw().seek_target_ns.unwrap_or(-1) }.max(0);
         if pending >= 0 { crate::route::commit_user_seek(); }
-        match pa.retry_stuck_seek(now, tgt, !seek_reloads(seek_mode(ps))) {
+        match pa.retry_stuck_seek(now, tgt, !seek_reloads(seek_style(ps))) {
             plx_playback_contract::feed::StuckSeekAction::Retried(retries) => {
                 super::log(&format!(
                     "seek: in-place stuck → retry reopen at {}s (#{}) coalesced={}",
@@ -1921,7 +1920,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // only and seek by RESTARTING the transcode at a time &offset (below). Direct-play
     // seeks in place via av_seek.
     let is_transcode = crate::route::is_transcoding(ps);
-    if pa.pending_seek_ready(seek_reloads(seek_mode(ps)))
+    if pa.pending_seek_ready(seek_reloads(seek_style(ps)))
         && t >= 0
         && !crate::route::original_recovery_pending()
         && !crate::route::flight_outstanding() // see the SEEK_STUCK_MS branch's doc above
@@ -1960,7 +1959,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         // plx_play_feed::seek::select_seek_mode), or set by feed_stream when sendSegmentEvent can't find the
         // pipeline or a native Seek is refused — is reload-per-seek. reload_at REPLACES the ENGINE,
         // so `eng` dangles after it: return immediately.
-        if seek_must_reload(seek_mode(ps), super::play_rate_permille(ps), rate_reload) {
+        if seek_must_reload(seek_style(ps), super::play_rate_permille(ps), rate_reload) {
             crate::route::commit_user_seek();
             own_seek_under_pause(ps, pa, t);
             settle_reload(super::engine::reload_at(ps, pa, t), "direct seek reload", ps);
@@ -2005,7 +2004,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         // Advancing earlier would strand the live worker when PMS/native refused; advancing later
         // would let pre-seek ABR evidence publish while queues are already being reset.
         crate::route::commit_user_seek();
-        pa.apply_inplace_seek_pre(t, seek_mode(ps), coalesced);
+        pa.apply_inplace_seek_pre(t, coalesced);
         own_seek_under_pause(ps, pa, t);
         pa.apply_inplace_seek_post(t, now);
     }
@@ -6899,7 +6898,7 @@ mod native_seek_pump_tests {
     use super::*;
     use plx_play_feed::shared::FEED_TX;
     use plx_play_feed::ffi_host;
-    use plx_playback_contract::feed::SeekMode;
+    use plx_play_feed::seek::{effective_seek_style, SeekMode};
     use std::os::raw::c_int;
 
     pub(super) const TARGET_NS: i64 = 905_000_000_000;
@@ -7389,7 +7388,7 @@ mod native_seek_pump_tests {
 
         // Taken exactly once: what the pump asks of the NEXT seek (a native-seek mode, 1x, nothing
         // armed) is an ordinary in-place seek.
-        assert!(!super::seek_must_reload(plx_play_feed::seek::seek_mode(),
+        assert!(!super::seek_must_reload(effective_seek_style(plx_play_feed::seek::seek_mode()),
             crate::player::play_rate_permille(&rig.ps), rig.ps.readout().rate_reload()),
             "the reload was one-shot");
     }

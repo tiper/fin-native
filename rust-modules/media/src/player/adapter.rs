@@ -2323,11 +2323,10 @@ impl PlayerAdapter {
     pub(super) fn begin_seek_discontinuity(&mut self) -> bool {
         self.physical.feed().is_some_and(|feed| feed.begin_seek_discontinuity())
     }
-    pub(super) fn apply_inplace_seek_pre(&mut self, target_ns: i64,
-        mode: plx_playback_contract::feed::SeekMode, coalesced: u32) {
+    pub(super) fn apply_inplace_seek_pre(&mut self, target_ns: i64, coalesced: u32) {
         let mt = &self.mt;
         if let Some(feed) = self.physical.feed() {
-            feed.apply_inplace_seek_pre(mt, target_ns, mode, coalesced);
+            feed.apply_inplace_seek_pre(mt, target_ns, coalesced);
         }
     }
     pub(super) fn apply_inplace_seek_post(&mut self, target_ns: i64, now: u32) {

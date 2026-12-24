@@ -41,7 +41,7 @@ pub(crate) use plx_play_feed::load_video_refused;
 #[cfg(test)]
 use plx_playback_contract::feed::SinkPhase;
 #[cfg(test)]
-use plx_playback_contract::feed::SeekMode;
+use plx_play_feed::seek::SeekMode;
 #[cfg(test)]
 use super::log;
 #[cfg(test)]
@@ -1285,6 +1285,14 @@ mod prime_livelock_tests {
             era_watch: plx_play_feed::era_callbacks::Watch::new(),
             dv_start: plx_play_feed::dv_start::Guard::inert(),
             hbr_carrier: false,
+            packet_sink: std::sync::Arc::new(
+                plx_play_feed::starfish::StarfishPacketSink::for_engine(
+                    plx_play_feed::ffi_host::fenced_no_frames_sink,
+                    &FEED_SHARED,
+                    0,
+                    false,
+                ),
+            ),
         }
     }
 
@@ -5571,6 +5579,7 @@ mod audio_under_video_backpressure_tests {
 /// exported-window mode exactly as a webOS 5+ set does.
 #[cfg(test)]
 mod native_seek_tests {
+    use plx_play_feed::seek::{effective_seek_style, SeekMode};
     use plx_play_feed::shared::{FEED_SHARED, FEED_TX};
     use super::*;
     use plx_play_feed::ffi_host;
@@ -5629,7 +5638,7 @@ mod native_seek_tests {
         let mode = crate::player::test_physical::sink().select_seek_mode_for_test(true, false);
         assert_eq!(mode, SeekMode::NativeSeek, "exported-window mode selects LG's public Seek");
         assert!(
-            !crate::player::pump::seek_reloads(mode),
+            !crate::player::pump::seek_reloads(effective_seek_style(mode)),
             "a mid-play direct-play seek in exported-window mode must NOT be a fresh Load (#568)"
         );
     }
@@ -5638,9 +5647,9 @@ mod native_seek_tests {
     /// pump's reading of them: only `Reload` is a fresh `Load`.
     #[test]
     fn only_the_reload_mode_reloads_the_pipeline_on_a_seek() {
-        assert!(crate::player::pump::seek_reloads(SeekMode::Reload));
-        assert!(!crate::player::pump::seek_reloads(SeekMode::Segment));
-        assert!(!crate::player::pump::seek_reloads(SeekMode::NativeSeek));
+        assert!(crate::player::pump::seek_reloads(effective_seek_style(SeekMode::Reload)));
+        assert!(!crate::player::pump::seek_reloads(effective_seek_style(SeekMode::Segment)));
+        assert!(!crate::player::pump::seek_reloads(effective_seek_style(SeekMode::NativeSeek)));
     }
 
     /// A speed is applied only to a freshly loaded pipeline, so a seek that carries a speed
@@ -5651,10 +5660,11 @@ mod native_seek_tests {
         use crate::player::pump::seek_must_reload;
         let normal = crate::player::RATE_NORMAL;
         for mode in [SeekMode::Reload, SeekMode::Segment, SeekMode::NativeSeek] {
-            assert!(seek_must_reload(mode, 1500, false), "{mode:?} at 1.5x");
-            assert!(seek_must_reload(mode, 500, false), "{mode:?} at 0.5x");
-            assert!(seek_must_reload(mode, normal, true), "{mode:?}: the change back to 1x reloads too");
-            assert_eq!(seek_must_reload(mode, normal, false), crate::player::pump::seek_reloads(mode), "{mode:?} at 1x");
+            let style = effective_seek_style(mode);
+            assert!(seek_must_reload(style, 1500, false), "{mode:?} at 1.5x");
+            assert!(seek_must_reload(style, 500, false), "{mode:?} at 0.5x");
+            assert!(seek_must_reload(style, normal, true), "{mode:?}: the change back to 1x reloads too");
+            assert_eq!(seek_must_reload(style, normal, false), crate::player::pump::seek_reloads(style), "{mode:?} at 1x");
         }
     }
 
@@ -5699,7 +5709,7 @@ mod native_seek_tests {
         tick(&mut eng);
 
         assert_eq!(plx_play_feed::seek::seek_mode(), SeekMode::Reload, "native seek is off for the rest of the session");
-        assert!(crate::player::pump::seek_reloads(plx_play_feed::seek::seek_mode()));
+        assert!(crate::player::pump::seek_reloads(effective_seek_style(plx_play_feed::seek::seek_mode())));
         assert_eq!(
             FEED_TX.seek_to_ns.load(Ordering::Acquire),
             TARGET_NS,

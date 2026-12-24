@@ -229,6 +229,8 @@ pub struct Engine {
     /// Whether this session feeds silent E-AC-3 carrier frames while staging 98 304 B HBR chunks
     /// into [`crate::ff::receiver_carrier::active_carrier`] at each frame's `sink_pts`.
     pub hbr_carrier: bool,
+    /// Lasting `PacketSink` instance for this engine lifetime (`release` / `finish_release`).
+    pub packet_sink: std::sync::Arc<crate::starfish::StarfishPacketSink>,
 }
 
 impl Engine {
@@ -273,9 +275,8 @@ pub struct AbandonedLoad {
 
 pub struct PendingRelease {
     pub epoch: u32,
-    /// Taken by the join ([`join_finished_release`]); `None` afterwards.
-    pub unload_th: Option<std::thread::JoinHandle<()>>,
     pub handed_off_at: std::time::Instant,
+    pub packet_sink: std::sync::Arc<crate::starfish::StarfishPacketSink>,
     /// The Engine the object belonged to. It used to drop at the end of `teardown`, after the
     /// release; it still drops after it (the Load payload in particular outlives the Unload).
     pub _engine: Engine,
@@ -296,14 +297,12 @@ impl PendingRelease {
 
     /// The `Unload` has returned, so joining its worker cannot block.
     pub fn is_finished(&self) -> bool {
-        self.unload_th.as_ref().is_none_or(|t| t.is_finished())
+        self.packet_sink.is_async_release_finished()
     }
 
     /// The release machine has observed this worker return; joining it cannot block the frame.
     pub fn join_returned_worker(&mut self) {
-        if let Some(thread) = self.unload_th.take() {
-            plx_base::task::join("sf-unload", thread);
-        }
+        self.packet_sink.join_async_release_worker();
     }
 }
 

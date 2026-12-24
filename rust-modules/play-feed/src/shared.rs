@@ -554,9 +554,10 @@ pub struct Shared {
     // playback state machine may ever branch on one, or a diagnostic becomes load-bearing. The one
     // exception is `dg_pos_ticks`, which the Segment seek landing compares to its Play-time baseline
     // (#1313: `native_executor`'s Play, `feed_pump::stuck_seek_due`).
-    /// `SinkPhase` as u8 — where the bind/play sequence has got to. Unlike the expensive queue
-    /// mirrors below, this scalar is always current enough for a terminal error report even when
-    /// Stats for Nerds is closed.
+    /// Canonical `PipelineClass::from_stage` / HUD diagnostic stage (`0` Loading/Opening,
+    /// `1` Playing/Priming, `2` Bound/Prepared, `3` Streaming/Presenting). Unlike the expensive
+    /// queue mirrors below, this scalar is always current enough for a terminal error report even
+    /// when Stats for Nerds is closed.
     pub dg_stage: AtomicU8,
     /// Starfish callbacks seen this session. A count of 0 with a completed Load is the pipeline
     /// never speaking to us — the sharpest single symptom there is. The TYPE of the last callback
@@ -869,6 +870,10 @@ impl Shared {
         let ep = self.native_session.begin_native_session()?;
         self.starfish_mailbox.arm_epoch(plx_playback_contract::packet_sink::SinkEpoch(ep));
         Some(ep)
+    }
+
+    pub fn arm_isolated_epoch(&self, epoch: u32) -> bool {
+        self.native_session.arm_isolated_epoch(epoch)
     }
 
     pub(crate) fn from_sink_ns_local(&self, ns: i64) -> i64 {

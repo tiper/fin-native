@@ -1476,7 +1476,7 @@ impl VideoSink for HostSink {
     ) -> c_char {
         sf_feed(p, size, pts, es_data)
     }
-    unsafe fn unload(&self, _: &plx_os::tv::sink::UnloadTicket) {
+    unsafe fn unload(&self, _: &plx_playback_contract::packet_sink::ReleaseTicket) {
         sf_unload()
     }
     unsafe fn callback_gate_retire(&self, _: &MainThread) -> c_int {
@@ -1597,12 +1597,12 @@ impl HostSinkProxy {
         crate::control::display_facts_of((self.0)())
     }
     pub fn select_seek_mode_for_test(&self, layout_known: bool, old_abi_seek: bool)
-        -> plx_playback_contract::feed::SeekMode
+        -> crate::seek::SeekMode
     {
         crate::seek::select_seek_mode(layout_known, old_abi_seek, (self.0)().window_mode(), None)
     }
     pub fn session_seek_mode_for_test(&self, layout_known: bool, old_abi_seek: bool)
-        -> plx_playback_contract::feed::SeekMode
+        -> crate::seek::SeekMode
     {
         crate::seek::session_seek_mode(layout_known, old_abi_seek, (self.0)().window_mode(), None)
     }
@@ -1658,7 +1658,7 @@ pub const fn no_frames_test_hooks(
     fn mute_for_preroll(mt: &MainThread) {
         crate::control::mute_for_preroll_on(fenced_no_frames_sink(), mt);
     }
-    fn spawn_unload(ticket: plx_os::tv::sink::UnloadTicket) -> Option<std::thread::JoinHandle<()>> {
+    fn spawn_unload(ticket: plx_playback_contract::packet_sink::ReleaseTicket) -> Option<std::thread::JoinHandle<()>> {
         let worker = UnloadWorker::enter();
         plx_base::task::spawn("sf-unload", move || {
             let _worker = worker;

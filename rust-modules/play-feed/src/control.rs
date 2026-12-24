@@ -22,11 +22,11 @@ use plx_base::task::MainThread;
 use plx_playback_contract::feed::{
     AcceptedLoadOutcome, CtorGate, DisplayFacts, DvWithdrawal, FeedCommand, FeedControl,
     FeedFacts, FeedLoad, FeedOpen, FeedSeek, FeedStop, FeedTransportAction, HoldRoute, LoadTick,
-    OpenRequest, PausedSeekStep, PresentationTick, ReleaseHandoff, ResetScope, SeekMode, SeekPause,
+    OpenRequest, PausedSeekStep, PresentationTick, ReleaseHandoff, ResetScope, SeekPause,
     SinkPhase, StuckSeekAction, UnblockFacts, UserPauseOutcome, UserResumeOutcome,
 };
 use plx_playback_contract::demux::DemuxSession;
-use plx_playback_contract::packet_sink::SinkEpoch;
+use plx_playback_contract::packet_sink::{PacketSink, SinkEpoch};
 use plx_playback_contract::{
     AttemptId, BackendEvent, BackendKind, Capabilities, CommandId, DispatchResult, DriverSet,
     ExitDisposition, Failure, Operation, SourceKey,
@@ -182,9 +182,8 @@ impl FeedSeek for FeedBackend {
         feed_pump::begin_seek_discontinuity(&mut self.resources)
     }
 
-    fn apply_inplace_seek_pre(&mut self, mt: &MainThread, target_ns: i64, mode: SeekMode,
-        coalesced: u32) {
-        feed_pump::apply_inplace_seek_pre(&mut self.resources, mt, target_ns, mode, coalesced);
+    fn apply_inplace_seek_pre(&mut self, mt: &MainThread, target_ns: i64, coalesced: u32) {
+        feed_pump::apply_inplace_seek_pre(&mut self.resources, mt, target_ns, coalesced);
     }
 
     fn apply_inplace_seek_post(&mut self, target_ns: i64, now: u32) {
@@ -307,7 +306,10 @@ impl FeedOpen for FeedBackend {
             PrepareRefusal::Refused => Failure::Refused,
         })?;
         let epoch = prepared.native_epoch();
-        self.probe_join.arm(SinkEpoch(epoch));
+        self.probe_join.arm(
+            SinkEpoch(epoch),
+            plx_playback_contract::packet_sink::ConfigureTiming::AtOpen,
+        );
         self.prepared = Some(prepared);
         Ok(epoch)
     }
@@ -393,11 +395,21 @@ impl FeedStop for FeedBackend {
     }
 
     fn run_release_tail(&mut self, mt: &MainThread, epoch: u32) -> bool {
+        use plx_playback_contract::packet_sink::{PacketSink as _, ReleaseTail};
         let Some(release) = self.returned_release.take() else { return false; };
         debug_assert_eq!(release.epoch(), epoch);
         let attempt = release.attempt();
-        let status = crate::native_executor::run_release_tail(
-            mt, release, self.resources.shared(), &self.resources.hooks().release);
+        let status = match release.packet_sink.finish_release(mt) {
+            std::task::Poll::Ready(ReleaseTail::Done) => {
+                plx_playback_contract::ReleaseStatus::Released
+            }
+            std::task::Poll::Ready(ReleaseTail::Quarantined) => {
+                plx_playback_contract::ReleaseStatus::Quarantined
+            }
+            std::task::Poll::Pending => {
+                unreachable!("take_finished_release only pops a release whose worker finished")
+            }
+        };
         self.driver.note_release(attempt, status);
         true
     }
@@ -465,7 +477,15 @@ impl FeedControl for FeedBackend {
 
     fn restore_preroll_volume(&mut self, mt: &MainThread) {
         let Some(volume) = FEED_TX.take_preroll_volume() else { return };
-        unsafe { (self.resources.hooks().feed.sink)().set_volume(mt, volume) };
+        if let Ok(percent) = u8::try_from(volume) {
+            let packet_sink = crate::starfish::StarfishPacketSink::for_shared(
+                self.resources.hooks().feed.sink,
+                self.resources.shared(),
+            );
+            let _ = packet_sink.set_volume(mt, percent);
+        } else {
+            unsafe { (self.resources.hooks().feed.sink)().set_volume(mt, volume) };
+        }
         plx_base::eventlog::log(&format!("preroll: volume set {volume} (restored; no readback)"));
     }
 
@@ -588,20 +608,29 @@ pub(crate) mod tests {
         FEED_SHARED.reset_session();
     }
 
-    /// A fresh play gets to try the native `Seek` again (`BeginPlayback`), and the session's seek
-    /// mode reaches the player in the sample instead of a call.
+    /// A fresh play gets to try the native `Seek` again (`BeginPlayback`), and the session's
+    /// effective seek style reaches the player in the sample instead of a call.
     #[test]
     fn a_new_playback_clears_the_native_seek_latch_and_the_sample_carries_the_seek_mode() {
-        use plx_playback_contract::feed::SeekMode;
+        use crate::seek::SeekMode;
+        use plx_playback_contract::packet_sink::{SeekResume, SeekStyle};
         let _serial = plx_base::testlock::serial();
         let mut backend = backend();
         crate::seek::set_native_seek_refused(true);
         backend.command(FeedCommand::BeginPlayback);
         assert!(!crate::seek::native_seek_refused());
         crate::seek::set_seek_mode(SeekMode::NativeSeek);
-        assert_eq!(mailboxes().raw.seek_mode, SeekMode::NativeSeek);
+        assert_eq!(
+            mailboxes().raw.seek_style,
+            SeekStyle::InPlace { resume: SeekResume::SameTarget }
+        );
+        crate::seek::set_seek_mode(SeekMode::Reload);
+        assert_eq!(mailboxes().raw.seek_style, SeekStyle::ReopenOnly);
         crate::seek::set_seek_mode(SeekMode::Segment);
-        assert_eq!(mailboxes().raw.seek_mode, SeekMode::Segment);
+        assert_eq!(
+            mailboxes().raw.seek_style,
+            SeekStyle::InPlace { resume: SeekResume::SameTarget }
+        );
     }
 
     /// `command(Seek)` makes the stores the player's `request_seek` made itself, and the sample

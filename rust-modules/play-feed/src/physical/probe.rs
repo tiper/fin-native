@@ -23,7 +23,7 @@ use plx_playback_contract::feed::{
     AcceptedLoadOutcome, CtorGate, DisplayFacts, DvWithdrawal, FeedCommand, FeedControl,
     FeedFacts, FeedLoad, FeedOpen, FeedSeek, FeedStop, FeedTransportAction, HoldRoute, LoadTick,
     OpenRequest, PausedSeekStep, PhysicalSet, PresentationTick, ReleaseHandoff, ResetScope,
-    SeekMode, SeekPause, SinkPhase, StuckSeekAction, UnblockFacts, UserPauseOutcome,
+    SeekPause, SinkPhase, StuckSeekAction, UnblockFacts, UserPauseOutcome,
     UserResumeOutcome,
 };
 use plx_playback_contract::{
@@ -62,8 +62,11 @@ impl Probe {
     /// Call `pause` through the Feed's own fenced sink, to verify that main-thread verbs are
     /// refused while an off-frame `Unload` owns the native object.
     pub fn pause_fenced_sink(&self, mt: &MainThread) -> std::os::raw::c_int {
+        use plx_playback_contract::packet_sink::{PacketSink, Verb};
         let sink = self.0.borrow().feed.resources().hooks().feed.sink;
-        unsafe { sink().pause(mt) }
+        let shared = self.0.borrow().feed.resources().shared();
+        let packet_sink = crate::starfish::StarfishPacketSink::for_shared(sink, shared);
+        i32::from(packet_sink.pause(mt) == Verb::Ok)
     }
 }
 
@@ -138,7 +141,7 @@ impl FeedSeek for SharedFeedSet {
         retry_stuck_seek(now: u32, target_ns: i64, can_retry: bool) -> StuckSeekAction;
         prepare_seek_pause(mt: &MainThread) -> SeekPause;
         begin_seek_discontinuity() -> bool;
-        apply_inplace_seek_pre(mt: &MainThread, target_ns: i64, mode: SeekMode, coalesced: u32);
+        apply_inplace_seek_pre(mt: &MainThread, target_ns: i64, coalesced: u32);
         apply_inplace_seek_post(target_ns: i64, now: u32);
     }
     forward_ref! {

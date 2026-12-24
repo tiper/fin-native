@@ -17,7 +17,7 @@
 //! either cannot be handed to `task::spawn`. The exceptions are the honest ones: the two callbacks
 //! above are `extern "C"` entry points *from* the library thread and touch only `FEED_SHARED`,
 //! the Load worker (`plx_play_feed::native_load::load_thread`) calls `sf_load` off-main by design (see `ffi`), and a real stop's
-//! `sf_unload` runs on the `sf-unload` worker on an `UnloadTicket` (`plx_play_feed::feed_state::PendingRelease`): the
+//! `sf_unload` runs on the `sf-unload` worker on a `ReleaseTicket` (`plx_play_feed::feed_state::PendingRelease`): the
 //! rest of that release (gate, retire, ACB UNLOADED, D1, `destroy_window`) stays on the main thread,
 //! the composed feed's fence answers a no-op sink to every other main-thread verb until it is done.
 #![allow(non_upper_case_globals)]

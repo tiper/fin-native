@@ -7,12 +7,13 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 pub mod bind_machine;
+pub mod configure_machine;
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::ops::Deref;
 use std::os::raw::{c_char, c_int};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::task::Poll;
 use std::time::Instant;
@@ -23,7 +24,7 @@ use plx_os::tv::sink::VideoSink;
 use plx_playback_contract::feed::ReceiverAudioPlan;
 use plx_playback_contract::packet_sink::{
     AccessUnit, BitstreamFormat, BitstreamPrefs, ClockKind, ClockSample, ConfigureTiming,
-    DisplayFacts, DisplayKind, OpenAnswer, OpenFacts, OpenFailure, PacketSink, PictureSignal,
+    DisplayFacts, DisplayKind, OpenAnswer, OpenFailure, PacketSink, PictureSignal,
     PrerollStyle, RateSupport, Rect, ReleaseOutcome, ReleaseStyle, ReleaseTail, ReleaseTicket,
     RouteAudioKind, SeekAnswer, SeekResume, SeekStyle, SessionOpen, SinkEpoch, SinkEvent,
     SinkPhase, SinkTraits, Size, StreamConfig, StreamKind, Submit, Timestamp, TrackSwitch, Verb,
@@ -31,7 +32,9 @@ use plx_playback_contract::packet_sink::{
 use plx_playback_contract::video::ContainerHdr;
 
 use self::bind_machine::{BindEffect, BindEvent, StarfishAcbBindMachine};
+use self::configure_machine::{ConfigureEffect, ConfigureEvent, ConfigureJoinMachine};
 use crate::feed_state::PRES_NONE;
+use crate::seek::{seek_mode_from_u8, seek_mode_to_u8, SeekMode};
 use crate::shared::{self, Shared};
 
 /// Starfish capabilities (`AtOpen`, `Pushed` 5 Hz clock, `Event` first picture, `InPlace` seek,
@@ -54,6 +57,13 @@ pub const STARFISH_TRAITS: SinkTraits = SinkTraits {
     rate: RateSupport::AtOpen { min_permille: 500, max_permille: 2000 },
     audio_pts_offset: true,
     track_switch: TrackSwitch::Reopen,
+};
+
+/// Variant of [`STARFISH_TRAITS`] advertised when off-frame release hooks are installed
+/// (`StarfishPacketSink::with_release_hooks` / `set_release_hooks`).
+pub const STARFISH_ASYNC_RELEASE_TRAITS: SinkTraits = SinkTraits {
+    release: ReleaseStyle::Async,
+    ..STARFISH_TRAITS
 };
 
 struct MailboxInner {
@@ -351,55 +361,38 @@ pub struct OpenPayload {
 /// Coordinates [`ConfigureTiming::AfterProbe`] and [`ConfigureTiming::AtOpen`] open/probe join
 /// invariants (`SPEC.md §4.2`) for `FeedBackend` and tests:
 ///
-/// - Tracks `open_facts` (`SinkEvent::Opened(Ok)`) and `probed_config` (`DemuxEffect::StreamFacts`)
-///   per epoch, clearing both on `reset`.
-/// - Aborts immediately if `SinkEvent::Opened(Err(fail))` arrives before or after `StreamFacts`,
-///   and never invokes `PacketSink::configure`.
-/// - For `AfterProbe`, calls `configure` only once BOTH `open_facts` and `probed_config` are
-///   present, and refuses AU submission until `configure` returns `Verb::Ok` and
-///   `SinkEvent::ReadyForData { stream }` has been drained.
+/// Thin driver wrapper around [`ConfigureJoinMachine`] executing [`ConfigureEffect::Configure`]
+/// against a [`PacketSink`] and feeding [`ConfigureEvent::ConfigureVerdict`] back.
 #[derive(Clone, Debug, Default)]
 pub struct ConfigureJoin {
-    epoch: Option<SinkEpoch>,
-    open_facts: Option<OpenFacts>,
-    probed_config: Option<StreamConfig>,
-    aborted: Option<OpenFailure>,
-    configured: bool,
-    video_ready: bool,
-    audio_ready: bool,
+    machine: ConfigureJoinMachine,
+    pending: Vec<ConfigureEffect>,
 }
 
 impl ConfigureJoin {
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
-            epoch: None,
-            open_facts: None,
-            probed_config: None,
-            aborted: None,
-            configured: false,
-            video_ready: false,
-            audio_ready: false,
+            machine: ConfigureJoinMachine::new(),
+            pending: Vec::new(),
         }
     }
 
-    pub fn arm(&mut self, epoch: SinkEpoch) {
-        self.reset();
-        self.epoch = Some(epoch);
+    pub fn arm(&mut self, epoch: SinkEpoch, timing: ConfigureTiming) {
+        self.pending.clear();
+        self.machine.step_into(ConfigureEvent::Arm { epoch, timing }, &mut self.pending);
     }
 
     pub fn reset(&mut self) {
-        *self = Self::new();
+        self.pending.clear();
+        self.machine.step_into(ConfigureEvent::Reset, &mut self.pending);
     }
 
     pub fn on_sink_events(&mut self, events: &[SinkEvent]) {
         for ev in events {
-            match ev {
-                SinkEvent::Opened(Ok(facts)) => self.open_facts = Some(*facts),
-                SinkEvent::Opened(Err(fail)) => self.aborted = Some(*fail),
-                SinkEvent::ReadyForData { stream } => match stream {
-                    StreamKind::Video => self.video_ready = true,
-                    StreamKind::Audio => self.audio_ready = true,
-                },
+            let cev = match ev {
+                SinkEvent::Opened(Ok(facts)) => Some(ConfigureEvent::OpenedOk(*facts)),
+                SinkEvent::Opened(Err(fail)) => Some(ConfigureEvent::OpenedErr(*fail)),
+                SinkEvent::ReadyForData { stream } => Some(ConfigureEvent::ReadyForData(*stream)),
                 SinkEvent::Prepared { .. }
                 | SinkEvent::PictureRouted
                 | SinkEvent::FirstPicture
@@ -415,68 +408,66 @@ impl ConfigureJoin {
                 | SinkEvent::SourceFacts { .. }
                 | SinkEvent::SpeedAudioOk(_)
                 | SinkEvent::Error { .. }
-                | SinkEvent::Diagnostic(_, _) => {}
+                | SinkEvent::Diagnostic(_, _) => None,
+            };
+            if let Some(cev) = cev {
+                self.machine.step_into(cev, &mut self.pending);
             }
+        }
+        if self.machine.aborted().is_some() {
+            self.pending.clear();
         }
     }
 
     pub fn on_stream_facts(&mut self, config: StreamConfig) {
-        self.probed_config = Some(config);
+        self.machine
+            .step_into(ConfigureEvent::StreamFacts(config), &mut self.pending);
     }
 
     pub fn aborted(&self) -> Option<OpenFailure> {
-        self.aborted
+        self.machine.aborted()
     }
 
     pub fn configured(&self) -> bool {
-        self.configured
+        self.machine.configured()
     }
 
-    pub fn open_facts(&self) -> Option<OpenFacts> {
-        self.open_facts
-    }
-
-    pub fn probed_config(&self) -> Option<&StreamConfig> {
-        self.probed_config.as_ref()
-    }
-
-    /// Evaluates the join condition and invokes `sink.configure` when satisfied.
+    /// Executes any queued [`ConfigureEffect::Configure`] against `sink` and feeds the verdict
+    /// back into [`ConfigureJoinMachine`].
     pub fn maybe_configure(&mut self, sink: &dyn PacketSink, mt: &MainThread) -> Option<Verb> {
-        if self.aborted.is_some() || self.configured {
+        if self.machine.aborted().is_some() {
+            self.pending.clear();
             return None;
         }
-        let cfg = self.probed_config.as_ref()?;
-        let ready_to_configure = match sink.traits().configure {
-            ConfigureTiming::AtOpen => true,
-            ConfigureTiming::AfterProbe => self.open_facts.is_some(),
-        };
-        if !ready_to_configure {
-            return None;
+        let pending = std::mem::take(&mut self.pending);
+        let mut last = None;
+        for fx in pending {
+            match fx {
+                ConfigureEffect::Configure(cfg) => {
+                    let verb = sink.configure(mt, &cfg);
+                    self.machine.step_into(
+                        ConfigureEvent::ConfigureVerdict(verb),
+                        &mut self.pending,
+                    );
+                    last = Some(verb);
+                }
+            }
         }
-        let verb = sink.configure(mt, cfg);
-        if matches!(verb, Verb::Ok | Verb::NoOp) {
-            self.configured = true;
-        }
-        Some(verb)
+        last
     }
 
     /// True once `stream` may accept access units (`AfterProbe` holds until `configure` succeeded
     /// and `ReadyForData { stream }` arrived).
     pub fn can_submit(&self, sink: &dyn PacketSink, stream: StreamKind) -> bool {
-        if self.aborted.is_some() {
-            return false;
-        }
-        match sink.traits().configure {
-            ConfigureTiming::AtOpen => true,
-            ConfigureTiming::AfterProbe => {
-                self.configured
-                    && match stream {
-                        StreamKind::Video => self.video_ready,
-                        StreamKind::Audio => self.audio_ready,
-                    }
-            }
-        }
+        self.machine.can_submit(sink.traits().configure, stream)
     }
+}
+
+struct PendingSinkRelease {
+    epoch: u32,
+    unload_th: Option<std::thread::JoinHandle<()>>,
+    joined_async: bool,
+    handed_off_at: Instant,
 }
 
 /// [`PacketSink`] adapter over a Starfish [`VideoSink`] provider and a [`Shared`] mailbox.
@@ -485,11 +476,17 @@ pub struct StarfishPacketSink {
     shared: SharedBinding,
     carrier: &'static crate::ff::receiver_carrier::SessionCarrier,
     on_exported_window_create: fn(),
+    release_hooks: Mutex<Option<crate::native_executor::ReleaseHooks>>,
+    has_release_hooks: AtomicBool,
+    sync_only_release: AtomicBool,
+    release_job: Mutex<Option<PendingSinkRelease>>,
     epoch: AtomicU32,
     hbr_carrier: AtomicBool,
     allow_vp9_hdr: AtomicBool,
     seek_preroll_open: AtomicBool,
     preroll_muted: AtomicBool,
+    seek_mode: AtomicU8,
+    native_seek_refused: AtomicBool,
     phase: Mutex<SinkPhase>,
     bind: Mutex<StarfishAcbBindMachine>,
     open_payload: Mutex<Option<OpenPayload>>,
@@ -499,8 +496,9 @@ pub struct StarfishPacketSink {
 }
 
 impl StarfishPacketSink {
-    /// Engine-scoped view used inside `native_executor` (`submit`, `clock`) where `begin_native_session`
-    /// already armed `shared.starfish_mailbox` for `epoch`.
+    /// Engine-scoped view used inside `native_executor` (`submit`, `clock`, `seek`, `pause`,
+    /// `resume`, `end_of_stream`) where `begin_native_session` already armed `shared.starfish_mailbox`
+    /// for `epoch`.
     pub fn for_engine(
         sink: fn() -> &'static dyn VideoSink,
         shared: &'static Shared,
@@ -512,11 +510,17 @@ impl StarfishPacketSink {
             shared: SharedBinding::Static(shared),
             carrier: crate::ff::receiver_carrier::active_carrier(),
             on_exported_window_create: || {},
+            release_hooks: Mutex::new(None),
+            has_release_hooks: AtomicBool::new(false),
+            sync_only_release: AtomicBool::new(false),
+            release_job: Mutex::new(None),
             epoch: AtomicU32::new(epoch),
             hbr_carrier: AtomicBool::new(hbr_carrier),
             allow_vp9_hdr: AtomicBool::new(true),
             seek_preroll_open: AtomicBool::new(false),
             preroll_muted: AtomicBool::new(false),
+            seek_mode: AtomicU8::new(seek_mode_to_u8(crate::seek::seek_mode())),
+            native_seek_refused: AtomicBool::new(crate::seek::native_seek_refused()),
             phase: Mutex::new(SinkPhase::Presenting),
             bind: Mutex::new(StarfishAcbBindMachine::new()),
             open_payload: Mutex::new(None),
@@ -531,6 +535,68 @@ impl StarfishPacketSink {
         self
     }
 
+    pub fn with_release_hooks(self, hooks: crate::native_executor::ReleaseHooks) -> Self {
+        self.set_release_hooks(hooks);
+        self
+    }
+
+    pub fn set_release_hooks(&self, hooks: crate::native_executor::ReleaseHooks) {
+        *self.release_hooks.lock().unwrap_or_else(|e| e.into_inner()) = Some(hooks);
+        self.has_release_hooks.store(true, Ordering::Release);
+    }
+
+    pub fn mark_sync_only_release(&self) {
+        self.sync_only_release.store(true, Ordering::Release);
+    }
+
+    pub fn sync_epoch_for_stop(&self, epoch: u32) {
+        if epoch != 0 {
+            self.epoch.store(epoch, Ordering::Release);
+        }
+    }
+
+    pub fn has_async_release_pending(&self) -> bool {
+        self.release_job
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|job| job.unload_th.is_some() || job.joined_async)
+    }
+
+    pub fn is_async_release_finished(&self) -> bool {
+        self.release_job
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_none_or(|job| job.unload_th.as_ref().is_none_or(|th| th.is_finished()))
+    }
+
+    pub fn join_async_release_worker(&self) {
+        let th = self
+            .release_job
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+            .and_then(|job| {
+                let th = job.unload_th.take();
+                if th.is_some() {
+                    job.joined_async = true;
+                }
+                th
+            });
+        if let Some(th) = th {
+            plx_base::task::join("sf-unload", th);
+        }
+    }
+
+    pub fn async_release_handed_off_at(&self) -> Option<Instant> {
+        self.release_job
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|job| job.handed_off_at)
+    }
+
     pub fn set_allow_vp9_hdr(&self, allow: bool) {
         self.allow_vp9_hdr.store(allow, Ordering::Release);
     }
@@ -542,7 +608,8 @@ impl StarfishPacketSink {
         }
     }
 
-    /// Main-thread drain view bound to whatever active epoch `shared.starfish_mailbox` currently holds.
+    /// Main-thread drain / control view bound to whatever active epoch `shared.starfish_mailbox`
+    /// currently holds.
     pub fn for_shared(sink: fn() -> &'static dyn VideoSink, shared: &'static Shared) -> Self {
         let epoch = shared.starfish_mailbox.current_epoch().map_or(0, |e| e.0);
         Self {
@@ -550,11 +617,17 @@ impl StarfishPacketSink {
             shared: SharedBinding::Static(shared),
             carrier: crate::ff::receiver_carrier::active_carrier(),
             on_exported_window_create: || {},
+            release_hooks: Mutex::new(None),
+            has_release_hooks: AtomicBool::new(false),
+            sync_only_release: AtomicBool::new(false),
+            release_job: Mutex::new(None),
             epoch: AtomicU32::new(epoch),
             hbr_carrier: AtomicBool::new(false),
             allow_vp9_hdr: AtomicBool::new(true),
             seek_preroll_open: AtomicBool::new(false),
             preroll_muted: AtomicBool::new(false),
+            seek_mode: AtomicU8::new(seek_mode_to_u8(crate::seek::seek_mode())),
+            native_seek_refused: AtomicBool::new(crate::seek::native_seek_refused()),
             phase: Mutex::new(SinkPhase::Presenting),
             bind: Mutex::new(StarfishAcbBindMachine::new()),
             open_payload: Mutex::new(None),
@@ -571,11 +644,17 @@ impl StarfishPacketSink {
             shared: SharedBinding::Owned(Box::new(Shared::new())),
             carrier: crate::ff::receiver_carrier::active_carrier(),
             on_exported_window_create: || {},
+            release_hooks: Mutex::new(None),
+            has_release_hooks: AtomicBool::new(false),
+            sync_only_release: AtomicBool::new(false),
+            release_job: Mutex::new(None),
             epoch: AtomicU32::new(0),
             hbr_carrier: AtomicBool::new(false),
             allow_vp9_hdr: AtomicBool::new(true),
             seek_preroll_open: AtomicBool::new(false),
             preroll_muted: AtomicBool::new(false),
+            seek_mode: AtomicU8::new(seek_mode_to_u8(SeekMode::Segment)),
+            native_seek_refused: AtomicBool::new(false),
             phase: Mutex::new(SinkPhase::Idle),
             bind: Mutex::new(StarfishAcbBindMachine::new()),
             open_payload: Mutex::new(None),
@@ -583,6 +662,67 @@ impl StarfishPacketSink {
             vp9_hdr: Mutex::new(None),
             vp9_hdr_rewritten: AtomicBool::new(false),
         }
+    }
+
+    fn is_fenced(&self) -> bool {
+        self.shared.native_releasing()
+            || matches!(
+                *self.phase.lock().unwrap_or_else(|e| e.into_inner()),
+                SinkPhase::Releasing | SinkPhase::Quarantined
+            )
+    }
+
+    pub fn current_seek_mode(&self) -> SeekMode {
+        if matches!(self.shared, SharedBinding::Static(_)) {
+            crate::seek::seek_mode()
+        } else {
+            seek_mode_from_u8(self.seek_mode.load(Ordering::Acquire))
+        }
+    }
+
+    fn update_seek_mode(&self, mode: SeekMode) {
+        self.seek_mode.store(seek_mode_to_u8(mode), Ordering::Release);
+        if matches!(self.shared, SharedBinding::Static(_)) {
+            crate::seek::set_seek_mode(mode);
+        }
+    }
+
+    pub fn is_native_seek_refused(&self) -> bool {
+        if matches!(self.shared, SharedBinding::Static(_)) {
+            crate::seek::native_seek_refused()
+        } else {
+            self.native_seek_refused.load(Ordering::Acquire)
+        }
+    }
+
+    pub fn mark_native_seek_refused(&self, refused: bool) {
+        self.native_seek_refused.store(refused, Ordering::Release);
+        if matches!(self.shared, SharedBinding::Static(_)) {
+            crate::seek::set_native_seek_refused(refused);
+        }
+    }
+
+    pub fn select_seek_mode_for_open(&self, hbr_carrier: bool) -> SeekMode {
+        let mode = crate::seek::select_seek_mode_for_sink(
+            (self.sink)(),
+            hbr_carrier,
+            self.is_native_seek_refused(),
+        );
+        self.update_seek_mode(mode);
+        mode
+    }
+
+    /// Pre-seek pipeline flush for an in-place seek (`Segment` flushes here and arms
+    /// `SegmentLanding`; `NativeSeek` must NOT flush here because LG's `Seek` flushes itself).
+    pub fn prepare_inplace_seek(&self, mt: &MainThread) -> Option<SeekMode> {
+        if self.is_fenced() {
+            return None;
+        }
+        let mode = self.current_seek_mode();
+        if mode != SeekMode::NativeSeek {
+            unsafe { (self.sink)().flush(mt) };
+        }
+        Some(mode)
     }
 
     pub fn take_open_payload(&self) -> Option<OpenPayload> {
@@ -691,45 +831,6 @@ impl StarfishPacketSink {
     pub fn active_epoch(&self) -> Option<SinkEpoch> {
         let ep = self.epoch.load(Ordering::Acquire);
         (ep != 0).then_some(SinkEpoch(ep))
-    }
-}
-
-fn build_stream_payload_for_session(
-    session: &SessionOpen,
-    video: &str,
-    audio: Option<&str>,
-    env: crate::SinkEnvelope,
-) -> String {
-    let audio_name = audio.unwrap_or("");
-    let video_only_session;
-    let effective = if audio.is_some() {
-        session
-    } else {
-        video_only_session = SessionOpen {
-            start: session.start,
-            rate_permille: session.rate_permille,
-            video: session.video.clone(),
-            audio: None,
-            hints: session.hints.clone(),
-        };
-        &video_only_session
-    };
-    let built = crate::build_av_payload(effective, video, audio_name, env);
-    for line in built.notices {
-        log(&line);
-    }
-    if audio.is_some() {
-        built.json
-    } else {
-        built
-            .json
-            .replace(r#","audio":"""#, "")
-            .replace(
-                r#""srcBufferLevelAudio":{"minimum":1,"maximum":1048576}"#,
-                r#""srcBufferLevelAudio":{"minimum":1,"maximum":32768}"#,
-            )
-            .replace(r#""needAudio":true"#, r#""needAudio":false"#)
-            .replace(r#""lowDelayMode":false"#, r#""lowDelayMode":true"#)
     }
 }
 
@@ -847,7 +948,12 @@ fn build_open_payload(
     let (raw_json, audio_declared, audio_diag, hbr_carrier, active_receiver, pcm, pcm_is_lossy) =
         if no_audio {
             (
-                build_stream_payload_for_session(session, video_declared, None, sink_env),
+                crate::native_executor::build_stream_payload_from_session(
+                    session,
+                    video_declared,
+                    None,
+                    sink_env,
+                ),
                 "-",
                 0_u8,
                 false,
@@ -907,7 +1013,7 @@ fn build_open_payload(
                     codec: audio.codec.clone(),
                 });
             };
-            let av = build_stream_payload_for_session(
+            let av = crate::native_executor::build_stream_payload_from_session(
                 session,
                 video_declared,
                 Some(audio_declared),
@@ -963,7 +1069,11 @@ fn build_open_payload(
 
 impl PacketSink for StarfishPacketSink {
     fn traits(&self) -> &SinkTraits {
-        &STARFISH_TRAITS
+        if self.has_release_hooks.load(Ordering::Acquire) {
+            &STARFISH_ASYNC_RELEASE_TRAITS
+        } else {
+            &STARFISH_TRAITS
+        }
     }
 
     fn open(&self, mt: &MainThread, session: &SessionOpen, epoch: SinkEpoch) -> OpenAnswer {
@@ -971,7 +1081,9 @@ impl PacketSink for StarfishPacketSink {
             return OpenAnswer::Refused;
         }
         let mut phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
-        if matches!(*phase, SinkPhase::Releasing | SinkPhase::Quarantined) {
+        if self.shared.native_releasing()
+            || matches!(*phase, SinkPhase::Releasing | SinkPhase::Quarantined)
+        {
             return OpenAnswer::Busy;
         }
         let built = match build_open_payload(
@@ -987,6 +1099,7 @@ impl PacketSink for StarfishPacketSink {
                 return OpenAnswer::Refused;
             }
         };
+        let _ = self.select_seek_mode_for_open(built.hbr_carrier);
         self.hbr_carrier.store(built.hbr_carrier, Ordering::Release);
         self.seek_preroll_open
             .store(session.hints.seek_preroll, Ordering::Release);
@@ -999,6 +1112,11 @@ impl PacketSink for StarfishPacketSink {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .step(BindEvent::Reset);
+        self.sync_only_release.store(false, Ordering::Release);
+        *self.release_job.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if matches!(self.shared, SharedBinding::Owned(_)) {
+            let _ = self.shared.arm_isolated_epoch(epoch.0);
+        }
         self.shared.starfish_mailbox.arm_epoch(epoch);
         self.epoch.store(epoch.0, Ordering::Release);
         *phase = SinkPhase::Opening;
@@ -1006,6 +1124,9 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn configure(&self, _mt: &MainThread, streams: &StreamConfig) -> Verb {
+        if self.is_fenced() {
+            return Verb::Refused(0);
+        }
         let vp9_color = streams.video.as_ref().and_then(|v| {
             if v.codec.eq_ignore_ascii_case("vp9") {
                 v.color
@@ -1035,6 +1156,9 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn submit(&self, mt: &MainThread, au: &AccessUnit<'_>) -> Submit {
+        if self.is_fenced() {
+            return Submit::Rejected(i32::from(b'e'));
+        }
         let es: c_int = match au.stream {
             StreamKind::Video => 1,
             StreamKind::Audio => 2,
@@ -1085,6 +1209,9 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn start(&self, mt: &MainThread) -> Verb {
+        if self.is_fenced() {
+            return Verb::Refused(0);
+        }
         if self.seek_preroll_open.load(Ordering::Acquire)
             && !self.preroll_muted.swap(true, Ordering::AcqRel)
         {
@@ -1098,6 +1225,9 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn pause(&self, mt: &MainThread) -> Verb {
+        if self.is_fenced() {
+            return Verb::Refused(0);
+        }
         if unsafe { (self.sink)().pause(mt) } != 0 {
             Verb::Ok
         } else {
@@ -1106,6 +1236,9 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn resume(&self, mt: &MainThread) -> Verb {
+        if self.is_fenced() {
+            return Verb::Refused(0);
+        }
         if unsafe { (self.sink)().play(mt) } != 0 {
             Verb::Ok
         } else {
@@ -1114,6 +1247,9 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn set_volume(&self, mt: &MainThread, percent: u8) -> Verb {
+        if self.is_fenced() {
+            return Verb::Refused(0);
+        }
         if unsafe { (self.sink)().set_volume(mt, c_int::from(percent)) } != 0 {
             Verb::Ok
         } else {
@@ -1122,16 +1258,92 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn set_rate(&self, _mt: &MainThread, _permille: i32) -> Verb {
-        Verb::NoOp
+        if self.is_fenced() {
+            Verb::Refused(0)
+        } else {
+            Verb::NoOp
+        }
     }
 
-    fn seek(&self, _mt: &MainThread, _target: Timestamp) -> SeekAnswer {
-        // W11b-2c migrates Segment / Starfish::Seek; until then, in-place callers still drive it
-        // directly and neutral callers see NeedsReopen.
-        SeekAnswer::NeedsReopen
+    fn seek(&self, mt: &MainThread, target: Timestamp) -> SeekAnswer {
+        if self.is_fenced() {
+            return SeekAnswer::Refused;
+        }
+        match self.current_seek_mode() {
+            SeekMode::Reload => SeekAnswer::NeedsReopen,
+            SeekMode::NativeSeek => {
+                // NATIVE in-place seek (#568): feed real content PTS (`pts_shift = 0`, `disp_base = 0`)
+                // and anchor the pipeline with LG's public `StarfishMediaAPIs::Seek(millis)`. Never
+                // negative millis: `Seek` refuses it.
+                self.shared.pts_shift.store(0, Ordering::Relaxed);
+                let ms = target.0.max(0) / 1_000_000;
+                let rv = unsafe { (self.sink)().seek(mt, ms) };
+                log(&format!("in-place seek(native): Seek({ms}) rv={rv}"));
+                if rv == 0 {
+                    self.update_seek_mode(SeekMode::Reload);
+                    self.mark_native_seek_refused(true);
+                    log(
+                        "in-place seek DOWNGRADE: native Seek refused -> reload-per-seek for \
+                         the rest of this playback",
+                    );
+                    SeekAnswer::NeedsReopen
+                } else {
+                    if let Some(ep) = self.active_epoch() {
+                        self.post_event(
+                            ep,
+                            SinkEvent::SeekReady {
+                                stream: StreamKind::Video,
+                                resume_from: target,
+                            },
+                        );
+                        self.post_event(ep, SinkEvent::SeekDone);
+                    }
+                    SeekAnswer::Accepted
+                }
+            }
+            SeekMode::Segment => {
+                // Kodi IN-PLACE seek (#568): feed real content PTS, set decode target, inject
+                // fresh GStreamer SEGMENT. On webOS<11 `setTimeToDecode` returns 0, falling back
+                // to `setContentInfo(ptsToDecode)`.
+                self.shared.pts_shift.store(0, Ordering::Relaxed);
+                let ok = unsafe { (self.sink)().set_time_to_decode(mt, target.0) };
+                let ci = if ok == 0 {
+                    unsafe { (self.sink)().set_content_info(mt, target.0) }
+                } else {
+                    1
+                };
+                let seg = unsafe { (self.sink)().send_segment(mt) };
+                log(&format!(
+                    "in-place seek: setTimeToDecode({}) rv={ok} setContentInfo={ci} sendSegment={seg}",
+                    target.0
+                ));
+                if seg == 0 {
+                    self.update_seek_mode(SeekMode::Reload);
+                    log(
+                        "in-place seek DOWNGRADE: sendSegment=0 (CustomPipeline unreachable) \
+                         -> reload-per-seek for the rest of this session",
+                    );
+                    SeekAnswer::Refused
+                } else {
+                    if let Some(ep) = self.active_epoch() {
+                        self.post_event(
+                            ep,
+                            SinkEvent::SeekReady {
+                                stream: StreamKind::Video,
+                                resume_from: target,
+                            },
+                        );
+                    }
+                    SeekAnswer::Accepted
+                }
+            }
+        }
     }
 
     fn end_of_stream(&self, mt: &MainThread, _stream: StreamKind) -> Verb {
+        if self.is_fenced() {
+            return Verb::Refused(0);
+        }
         if unsafe { (self.sink)().push_eos(mt) } != 0 {
             Verb::Ok
         } else {
@@ -1140,6 +1352,9 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn place(&self, mt: &MainThread, src: Size, dst: Rect) -> Verb {
+        if self.is_fenced() {
+            return Verb::Refused(0);
+        }
         if (self.sink)().window_mode() != plx_os::tv::sink::VP_EXPORTED {
             return Verb::NoOp;
         }
@@ -1191,16 +1406,107 @@ impl PacketSink for StarfishPacketSink {
         }
     }
 
-    fn release(&self, _ticket: ReleaseTicket) -> ReleaseOutcome {
-        self.epoch.store(0, Ordering::Release);
+    fn release(&self, ticket: ReleaseTicket) -> ReleaseOutcome {
+        let ep = self.epoch.swap(0, Ordering::AcqRel);
         self.shared.starfish_mailbox.disarm();
         *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = SinkPhase::Releasing;
+        let sync_only = self.sync_only_release.swap(false, Ordering::AcqRel);
+        let hooks = *self.release_hooks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hooks) = hooks {
+            let unload_th = if !sync_only && ep != 0 && self.shared.begin_native_release(ep) {
+                (hooks.spawn_unload)(ticket)
+            } else {
+                None
+            };
+            *self.release_job.lock().unwrap_or_else(|e| e.into_inner()) = Some(PendingSinkRelease {
+                epoch: ep,
+                unload_th,
+                joined_async: false,
+                handed_off_at: Instant::now(),
+            });
+        } else {
+            drop(ticket);
+        }
         ReleaseOutcome::Released
     }
 
-    fn finish_release(&self, _mt: &MainThread) -> Poll<ReleaseTail> {
-        *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = SinkPhase::Idle;
-        Poll::Ready(ReleaseTail::Done)
+    fn finish_release(&self, mt: &MainThread) -> Poll<ReleaseTail> {
+        let mut job_guard = self.release_job.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut job) = job_guard.take() {
+            if let Some(ref th) = job.unload_th {
+                if !th.is_finished() {
+                    *job_guard = Some(job);
+                    return Poll::Pending;
+                }
+            }
+            let hooks = self
+                .release_hooks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .expect("release_job is only populated when release_hooks is Some");
+            let status = if let Some(th) = job.unload_th.take() {
+                plx_base::task::join("sf-unload", th);
+                crate::native_executor::run_release_tail_epoch(
+                    mt,
+                    job.epoch,
+                    job.handed_off_at,
+                    &self.shared,
+                    &hooks,
+                )
+            } else if job.joined_async {
+                crate::native_executor::run_release_tail_epoch(
+                    mt,
+                    job.epoch,
+                    job.handed_off_at,
+                    &self.shared,
+                    &hooks,
+                )
+            } else if self.shared.native_releasing() {
+                crate::native_executor::finish_unspawned_release(
+                    mt,
+                    job.epoch,
+                    &self.shared,
+                    &hooks,
+                )
+            } else if job.epoch != 0 {
+                let mut sp = crate::native_executor::TeardownSpans::new();
+                crate::native_executor::release_native_object_timed(
+                    mt,
+                    job.epoch,
+                    &mut sp,
+                    &self.shared,
+                    &hooks,
+                )
+            } else {
+                plx_playback_contract::ReleaseStatus::Released
+            };
+            let tail = match status {
+                plx_playback_contract::ReleaseStatus::Released => {
+                    *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = SinkPhase::Idle;
+                    ReleaseTail::Done
+                }
+                plx_playback_contract::ReleaseStatus::Closing
+                | plx_playback_contract::ReleaseStatus::Quarantined => {
+                    *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = SinkPhase::Quarantined;
+                    ReleaseTail::Quarantined
+                }
+            };
+            return Poll::Ready(tail);
+        }
+        let mut phase_guard = self.phase.lock().unwrap_or_else(|e| e.into_inner());
+        match *phase_guard {
+            SinkPhase::Quarantined => Poll::Ready(ReleaseTail::Quarantined),
+            SinkPhase::Idle
+            | SinkPhase::Opening
+            | SinkPhase::Configuring
+            | SinkPhase::Priming
+            | SinkPhase::Prepared
+            | SinkPhase::Presenting
+            | SinkPhase::Releasing => {
+                *phase_guard = SinkPhase::Idle;
+                Poll::Ready(ReleaseTail::Done)
+            }
+        }
     }
 
     fn display_facts(&self) -> DisplayFacts {
@@ -1391,7 +1697,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::time::Duration;
 
-    use plx_os::tv::sink::{DisplaySink, PlaneCompletion, PlaneFinish, PlaneUnload, UnloadTicket};
+    use plx_os::tv::sink::{DisplaySink, PlaneCompletion, PlaneFinish, PlaneUnload};
     use plx_playback_contract::packet_sink::{AuSide, KeyKind};
     use plx_playback_contract::packet_sink_fake::{run_packet_sink_conformance, PacketSinkProbe};
 
@@ -1456,7 +1762,7 @@ mod tests {
             self.accepted.fetch_add(1, Ordering::Relaxed);
             b'O' as c_char
         }
-        unsafe fn unload(&self, _owner: &UnloadTicket) {}
+        unsafe fn unload(&self, _owner: &ReleaseTicket) {}
         unsafe fn callback_gate_retire(&self, _mt: &MainThread) -> c_int { 1 }
         unsafe fn callback_intercepts(&self, _mt: &MainThread) -> u32 { 0 }
         unsafe fn destroy(&self, _mt: &MainThread) -> c_int { 1 }
@@ -1498,6 +1804,7 @@ mod tests {
 
     #[test]
     fn starfish_packet_sink_passes_contract_conformance() {
+        use std::sync::mpsc;
         let _serial = plx_base::testlock::serial();
         TEST_SINK.full.store(false, Ordering::Release);
         TEST_SINK.accepted.store(0, Ordering::Release);
@@ -1505,9 +1812,83 @@ mod tests {
             || {
                 TEST_SINK.full.store(false, Ordering::Release);
                 TEST_SINK.accepted.store(0, Ordering::Release);
-                StarfishPacketSink::isolated(test_sink)
+                let s = StarfishPacketSink::isolated(test_sink);
+                assert_eq!(s.traits().release, ReleaseStyle::Blocking { off_frame: true });
+                s
             },
             &StarfishProbe,
+        );
+
+        // Also run conformance against an Async-release hooked StarfishPacketSink.
+        static ASYNC_UNLOAD_GATE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> =
+            Mutex::new(None);
+        static ASYNC_DONE_TX: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
+        static ASYNC_PLANE: plx_os::tv::plane::PlaneOwner = plx_os::tv::plane::PlaneOwner::new();
+        fn noop_step(_: crate::native_release::ReleaseStep) {}
+        fn noop_destroy() {}
+        fn spawn_conformance_unload(ticket: ReleaseTicket) -> Option<std::thread::JoinHandle<()>> {
+            let (done_tx, done_rx) = mpsc::channel();
+            let (go_tx, go_rx) = mpsc::channel();
+            *ASYNC_UNLOAD_GATE.lock().unwrap() = Some((go_tx, done_rx));
+            *ASYNC_DONE_TX.lock().unwrap() = Some(done_tx);
+            plx_base::task::spawn("conf-unload", move || {
+                let _ = go_rx.recv();
+                unsafe { test_sink().unload(&ticket) };
+                if let Some(tx) = ASYNC_DONE_TX.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+            })
+        }
+        struct AsyncStarfishProbe;
+        impl PacketSinkProbe<StarfishPacketSink> for AsyncStarfishProbe {
+            fn post_event(&self, sink: &StarfishPacketSink, epoch: SinkEpoch, event: SinkEvent) {
+                sink.post_event(epoch, event);
+            }
+            fn arm_backpressure(&self, _sink: &StarfishPacketSink) {
+                TEST_SINK.full.store(true, Ordering::Release);
+            }
+            fn clear_backpressure(&self, _sink: &StarfishPacketSink) {
+                TEST_SINK.full.store(false, Ordering::Release);
+            }
+            fn accepted_au_count(&self, _sink: &StarfishPacketSink) -> Option<usize> {
+                Some(TEST_SINK.accepted.load(Ordering::Relaxed))
+            }
+            fn complete_seek(&self, sink: &StarfishPacketSink, epoch: SinkEpoch, target: Timestamp) {
+                sink.post_event(epoch, SinkEvent::SeekReady { stream: StreamKind::Video, resume_from: target });
+                sink.post_event(epoch, SinkEvent::SeekDone);
+            }
+            fn complete_release(&self, sink: &StarfishPacketSink, epoch: SinkEpoch) {
+                sink.shared().with_native_session_scoped(
+                    epoch.0,
+                    crate::shared::NativeEventClass::UnloadCompleted,
+                    0,
+                    |_| {},
+                );
+                if let Some((go_tx, done_rx)) = ASYNC_UNLOAD_GATE.lock().unwrap().take() {
+                    let _ = go_tx.send(());
+                    let _ = done_rx.recv();
+                    while !sink.is_async_release_finished() {
+                        std::thread::yield_now();
+                    }
+                }
+            }
+        }
+        let hooks = crate::native_executor::ReleaseHooks {
+            raw_sink: test_sink,
+            plane: &ASYNC_PLANE,
+            on_release_step: noop_step,
+            on_exported_window_destroy: noop_destroy,
+            spawn_unload: spawn_conformance_unload,
+        };
+        run_packet_sink_conformance(
+            || {
+                TEST_SINK.full.store(false, Ordering::Release);
+                TEST_SINK.accepted.store(0, Ordering::Release);
+                let s = StarfishPacketSink::isolated(test_sink).with_release_hooks(hooks);
+                assert_eq!(s.traits().release, ReleaseStyle::Async);
+                s
+            },
+            &AsyncStarfishProbe,
         );
     }
 
@@ -1775,7 +2156,7 @@ mod tests {
         ) -> c_char {
             b'O' as c_char
         }
-        unsafe fn unload(&self, _owner: &UnloadTicket) {}
+        unsafe fn unload(&self, _owner: &ReleaseTicket) {}
         unsafe fn callback_gate_retire(&self, _mt: &MainThread) -> c_int {
             1
         }
@@ -1962,7 +2343,7 @@ mod tests {
 
     #[test]
     fn configure_timing_after_probe_join_and_abort_invariants() {
-        use plx_playback_contract::packet_sink::{OpenFailure, OpenFailureKind};
+        use plx_playback_contract::packet_sink::{OpenFacts, OpenFailure, OpenFailureKind};
         use plx_playback_contract::packet_sink_fake::{FakePacketSink, FakeSinkCall};
 
         let mt = unsafe { MainThread::assume() };
@@ -1988,7 +2369,7 @@ mod tests {
             ),
             OpenAnswer::Started
         );
-        join.arm(SinkEpoch(1));
+        join.arm(SinkEpoch(1), sink.traits().configure);
 
         join.on_sink_events(&[open_ok.clone()]);
         assert_eq!(join.maybe_configure(&sink, &mt), None);
@@ -2027,10 +2408,10 @@ mod tests {
             ),
             OpenAnswer::Started
         );
-        join2.arm(SinkEpoch(2));
+        join2.arm(SinkEpoch(2), sink2.traits().configure);
         join2.on_stream_facts(cfg.clone());
         assert_eq!(join2.maybe_configure(&sink2, &mt), None);
-        join2.on_sink_events(&[open_ok]);
+        join2.on_sink_events(&[open_ok.clone()]);
         assert_eq!(join2.maybe_configure(&sink2, &mt), Some(Verb::Ok));
         assert_eq!(
             handle2
@@ -2053,7 +2434,7 @@ mod tests {
                 ),
                 OpenAnswer::Started
             );
-            join3.arm(SinkEpoch(3));
+            join3.arm(SinkEpoch(3), sink3.traits().configure);
             if err_first {
                 join3.on_sink_events(&[open_err.clone()]);
                 join3.on_stream_facts(cfg.clone());
@@ -2069,6 +2450,341 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, FakeSinkCall::Configure { .. })));
         }
+
+        // 4) [StreamFacts, Opened(Ok), Opened(Err)] queued before maybe_configure -> abort
+        //    clears pending configure and never calls sink.configure().
+        let (sink4, handle4) = FakePacketSink::new(FakePacketSink::esplus_like_traits());
+        let mut join4 = ConfigureJoin::new();
+        assert_eq!(
+            sink4.open(
+                &mt,
+                &plx_playback_contract::packet_sink_fake::sample_session_open(),
+                SinkEpoch(4)
+            ),
+            OpenAnswer::Started
+        );
+        join4.arm(SinkEpoch(4), sink4.traits().configure);
+        join4.on_stream_facts(cfg);
+        join4.on_sink_events(&[open_ok, open_err]);
+        assert_eq!(join4.maybe_configure(&sink4, &mt), None);
+        assert!(join4.aborted().is_some());
+        assert!(!join4.configured());
+        assert!(!handle4
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeSinkCall::Configure { .. })));
+    }
+
+    #[test]
+    fn starfish_seek_568_modes_flush_rules_and_downgrade_are_preserved() {
+        let _serial = plx_base::testlock::serial();
+        struct SeekProbeSink {
+            mode: AtomicI32,
+            seek_rv: AtomicI32,
+            seg_rv: AtomicI32,
+            flushes: AtomicUsize,
+            seeks: Mutex<Vec<i64>>,
+            segments: AtomicUsize,
+        }
+        impl SeekProbeSink {
+            const fn new() -> Self {
+                Self {
+                    mode: AtomicI32::new(plx_os::tv::sink::VP_EXPORTED),
+                    seek_rv: AtomicI32::new(1),
+                    seg_rv: AtomicI32::new(1),
+                    flushes: AtomicUsize::new(0),
+                    seeks: Mutex::new(Vec::new()),
+                    segments: AtomicUsize::new(0),
+                }
+            }
+            fn reset(&self, mode: c_int, seek_rv: c_int, seg_rv: c_int) {
+                self.mode.store(mode, Ordering::Release);
+                self.seek_rv.store(seek_rv, Ordering::Release);
+                self.seg_rv.store(seg_rv, Ordering::Release);
+                self.flushes.store(0, Ordering::Release);
+                self.seeks.lock().unwrap().clear();
+                self.segments.store(0, Ordering::Release);
+            }
+        }
+        impl DisplaySink for SeekProbeSink {
+            fn window_mode(&self) -> c_int { self.mode.load(Ordering::Acquire) }
+            fn window_id(&self) -> &'static CStr { c"" }
+            unsafe fn create_window(&self, _mt: &MainThread) -> *const c_char { std::ptr::null() }
+            unsafe fn place_window(&self, _mt: &MainThread, _sw: c_int, _sh: c_int, _dx: c_int, _dy: c_int, _dw: c_int, _dh: c_int) -> c_int { 1 }
+            unsafe fn destroy_window(&self, _mt: &MainThread) {}
+            unsafe fn plane_create(&self, _mt: &MainThread, _app_id: *const c_char, _pt: c_int) -> c_long { 1 }
+            unsafe fn plane_initialized(&self, _mt: &MainThread) -> bool { true }
+            #[cfg(feature = "devtriggers")]
+            unsafe fn plane_probe_dass_available(&self, _mt: &MainThread) -> bool { false }
+            unsafe fn plane_media_id(&self, _mt: &MainThread, _id: *const c_char) -> c_int { 1 }
+            unsafe fn plane_loaded(&self, _mt: &MainThread) -> c_int { 1 }
+            #[cfg(feature = "devtriggers")]
+            unsafe fn plane_probe_connect_dass(&self, _mt: &MainThread) -> c_int { 0 }
+            unsafe fn plane_finish(&self, _mt: &MainThread) -> PlaneFinish { PlaneFinish::REFUSED }
+            unsafe fn plane_bind(&self, _mt: &MainThread, _id: *const c_char) {}
+            unsafe fn plane_send_video_data(&self, _mt: &MainThread, _si: *const c_char) -> c_int { 1 }
+            unsafe fn plane_send_atmos(&self, _mt: &MainThread, _id: *const c_char) -> c_int { 1 }
+            unsafe fn plane_start(&self, _mt: &MainThread, _x: c_long, _y: c_long, _w: c_long, _h: c_long) {}
+            unsafe fn plane_unload(&self, _mt: &MainThread) -> PlaneUnload { PlaneUnload::NOT_REGISTERED }
+            fn plane_completions(&self, _mt: &MainThread) -> Vec<PlaneCompletion> { Vec::new() }
+            unsafe fn plane_pause(&self, _mt: &MainThread) {}
+            unsafe fn plane_resume(&self, _mt: &MainThread) {}
+        }
+        impl VideoSink for SeekProbeSink {
+            fn lacks_video_path(&self) -> bool { false }
+            unsafe fn load(&self, _payload: *const c_char, _epoch: u32) -> c_int { 1 }
+            unsafe fn ready(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn is_load_completed(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn play(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn pause(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn set_volume(&self, _mt: &MainThread, _volume: c_int) -> c_int { 1 }
+            unsafe fn flush(&self, _mt: &MainThread) -> c_int {
+                self.flushes.fetch_add(1, Ordering::Relaxed);
+                1
+            }
+            unsafe fn push_eos(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn set_time_to_decode(&self, _mt: &MainThread, _position_ns: i64) -> c_int { 0 }
+            unsafe fn set_content_info(&self, _mt: &MainThread, _position_ns: i64) -> c_int { 1 }
+            unsafe fn send_segment(&self, _mt: &MainThread) -> c_int {
+                self.segments.fetch_add(1, Ordering::Relaxed);
+                self.seg_rv.load(Ordering::Acquire)
+            }
+            unsafe fn seek(&self, _mt: &MainThread, ms: i64) -> c_int {
+                self.seeks.lock().unwrap().push(ms);
+                self.seek_rv.load(Ordering::Acquire)
+            }
+            fn feed_abi_is_cow(&self) -> bool { false }
+            unsafe fn feed(&self, _mt: &MainThread, _p: *const u8, _size: c_uint, _pts: i64, _es_data: c_int) -> c_char { b'O' as c_char }
+            unsafe fn unload(&self, _owner: &ReleaseTicket) {}
+            unsafe fn callback_gate_retire(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn callback_intercepts(&self, _mt: &MainThread) -> u32 { 0 }
+            unsafe fn destroy(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn quarantine(&self, _mt: &MainThread) {}
+        }
+        static PROBE: SeekProbeSink = SeekProbeSink::new();
+        fn probe_sink() -> &'static dyn VideoSink { &PROBE }
+
+        let mt = unsafe { MainThread::assume() };
+        let session = plx_playback_contract::packet_sink_fake::sample_session_open();
+
+        // 1) VP_EXPORTED selects NativeSeek: prepare_inplace_seek does NOT flush, accepted Seek
+        //    emits SeekReady + SeekDone.
+        PROBE.reset(plx_os::tv::sink::VP_EXPORTED, 1, 1);
+        let sink = StarfishPacketSink::isolated(probe_sink);
+        assert_eq!(sink.open(&mt, &session, SinkEpoch(1)), OpenAnswer::Started);
+        assert_eq!(sink.current_seek_mode(), SeekMode::NativeSeek);
+        assert_eq!(sink.prepare_inplace_seek(&mt), Some(SeekMode::NativeSeek));
+        assert_eq!(PROBE.flushes.load(Ordering::Relaxed), 0);
+        assert_eq!(sink.seek(&mt, Timestamp(9_500_000_000)), SeekAnswer::Accepted);
+        assert_eq!(*PROBE.seeks.lock().unwrap(), vec![9_500]);
+        let mut events = Vec::new();
+        sink.drain_events(&mt, &mut events);
+        assert!(matches!(
+            events.as_slice(),
+            [SinkEvent::SeekReady { stream: StreamKind::Video, resume_from: Timestamp(9_500_000_000) }, SinkEvent::SeekDone]
+        ));
+
+        // 2) Refused NativeSeek downgrades to Reload + latches native_seek_refused across reopen.
+        PROBE.reset(plx_os::tv::sink::VP_EXPORTED, 0, 1);
+        assert_eq!(sink.seek(&mt, Timestamp(12_000_000_000)), SeekAnswer::NeedsReopen);
+        assert_eq!(sink.current_seek_mode(), SeekMode::Reload);
+        assert!(sink.is_native_seek_refused());
+        assert_eq!(sink.release(ReleaseTicket::issue(&mt)), ReleaseOutcome::Released);
+        assert_eq!(sink.finish_release(&mt), Poll::Ready(ReleaseTail::Done));
+        assert_eq!(sink.open(&mt, &session, SinkEpoch(2)), OpenAnswer::Started);
+        assert_eq!(sink.current_seek_mode(), SeekMode::Reload, "native_seek_refused survives reload");
+
+        // 3) VP_ACB selects Segment: prepare_inplace_seek flushes, sendSegment=0 downgrades to
+        //    Reload and returns Refused.
+        PROBE.reset(plx_os::tv::sink::VP_ACB, 0, 0);
+        let seg_sink = StarfishPacketSink::isolated(probe_sink);
+        assert_eq!(seg_sink.open(&mt, &session, SinkEpoch(3)), OpenAnswer::Started);
+        assert_eq!(seg_sink.current_seek_mode(), SeekMode::Segment);
+        assert_eq!(seg_sink.prepare_inplace_seek(&mt), Some(SeekMode::Segment));
+        assert_eq!(PROBE.flushes.load(Ordering::Relaxed), 1);
+        assert_eq!(seg_sink.seek(&mt, Timestamp(5_000_000_000)), SeekAnswer::Refused);
+        assert_eq!(seg_sink.current_seek_mode(), SeekMode::Reload);
+    }
+
+    #[test]
+    fn starfish_packet_sink_fences_verbs_during_release_and_supports_async_quarantine_release() {
+        use std::sync::mpsc;
+        let _serial = plx_base::testlock::serial();
+
+        struct GateSink {
+            retire_rv: AtomicI32,
+            destroyed: AtomicUsize,
+            quarantined: AtomicUsize,
+            verbs: AtomicUsize,
+        }
+        impl GateSink {
+            const fn new() -> Self {
+                Self {
+                    retire_rv: AtomicI32::new(1),
+                    destroyed: AtomicUsize::new(0),
+                    quarantined: AtomicUsize::new(0),
+                    verbs: AtomicUsize::new(0),
+                }
+            }
+            fn reset(&self, retire_rv: c_int) {
+                self.retire_rv.store(retire_rv, Ordering::Release);
+                self.destroyed.store(0, Ordering::Release);
+                self.quarantined.store(0, Ordering::Release);
+                self.verbs.store(0, Ordering::Release);
+            }
+        }
+        impl DisplaySink for GateSink {
+            fn window_mode(&self) -> c_int { plx_os::tv::sink::VP_ACB }
+            fn window_id(&self) -> &'static CStr { c"" }
+            unsafe fn create_window(&self, _mt: &MainThread) -> *const c_char { std::ptr::null() }
+            unsafe fn place_window(&self, _mt: &MainThread, _sw: c_int, _sh: c_int, _dx: c_int, _dy: c_int, _dw: c_int, _dh: c_int) -> c_int {
+                self.verbs.fetch_add(1, Ordering::Relaxed);
+                1
+            }
+            unsafe fn destroy_window(&self, _mt: &MainThread) {}
+            unsafe fn plane_create(&self, _mt: &MainThread, _app_id: *const c_char, _pt: c_int) -> c_long { 1 }
+            unsafe fn plane_initialized(&self, _mt: &MainThread) -> bool { true }
+            #[cfg(feature = "devtriggers")]
+            unsafe fn plane_probe_dass_available(&self, _mt: &MainThread) -> bool { false }
+            unsafe fn plane_media_id(&self, _mt: &MainThread, _id: *const c_char) -> c_int { 1 }
+            unsafe fn plane_loaded(&self, _mt: &MainThread) -> c_int { 1 }
+            #[cfg(feature = "devtriggers")]
+            unsafe fn plane_probe_connect_dass(&self, _mt: &MainThread) -> c_int { 0 }
+            unsafe fn plane_finish(&self, _mt: &MainThread) -> PlaneFinish { PlaneFinish::REFUSED }
+            unsafe fn plane_bind(&self, _mt: &MainThread, _id: *const c_char) {}
+            unsafe fn plane_send_video_data(&self, _mt: &MainThread, _si: *const c_char) -> c_int { 1 }
+            unsafe fn plane_send_atmos(&self, _mt: &MainThread, _id: *const c_char) -> c_int { 1 }
+            unsafe fn plane_start(&self, _mt: &MainThread, _x: c_long, _y: c_long, _w: c_long, _h: c_long) {}
+            unsafe fn plane_unload(&self, _mt: &MainThread) -> PlaneUnload { PlaneUnload::NOT_REGISTERED }
+            fn plane_completions(&self, _mt: &MainThread) -> Vec<PlaneCompletion> { Vec::new() }
+            unsafe fn plane_pause(&self, _mt: &MainThread) {}
+            unsafe fn plane_resume(&self, _mt: &MainThread) {}
+        }
+        impl VideoSink for GateSink {
+            fn lacks_video_path(&self) -> bool { false }
+            unsafe fn load(&self, _payload: *const c_char, _epoch: u32) -> c_int { 1 }
+            unsafe fn ready(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn is_load_completed(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn play(&self, _mt: &MainThread) -> c_int { self.verbs.fetch_add(1, Ordering::Relaxed); 1 }
+            unsafe fn pause(&self, _mt: &MainThread) -> c_int { self.verbs.fetch_add(1, Ordering::Relaxed); 1 }
+            unsafe fn set_volume(&self, _mt: &MainThread, _volume: c_int) -> c_int { self.verbs.fetch_add(1, Ordering::Relaxed); 1 }
+            unsafe fn flush(&self, _mt: &MainThread) -> c_int { self.verbs.fetch_add(1, Ordering::Relaxed); 1 }
+            unsafe fn push_eos(&self, _mt: &MainThread) -> c_int { self.verbs.fetch_add(1, Ordering::Relaxed); 1 }
+            unsafe fn set_time_to_decode(&self, _mt: &MainThread, _position_ns: i64) -> c_int { self.verbs.fetch_add(1, Ordering::Relaxed); 1 }
+            unsafe fn set_content_info(&self, _mt: &MainThread, _position_ns: i64) -> c_int { self.verbs.fetch_add(1, Ordering::Relaxed); 1 }
+            unsafe fn send_segment(&self, _mt: &MainThread) -> c_int { self.verbs.fetch_add(1, Ordering::Relaxed); 1 }
+            unsafe fn seek(&self, _mt: &MainThread, _ms: i64) -> c_int { self.verbs.fetch_add(1, Ordering::Relaxed); 1 }
+            fn feed_abi_is_cow(&self) -> bool { false }
+            unsafe fn feed(&self, _mt: &MainThread, _p: *const u8, _size: c_uint, _pts: i64, _es_data: c_int) -> c_char {
+                self.verbs.fetch_add(1, Ordering::Relaxed);
+                b'O' as c_char
+            }
+            unsafe fn unload(&self, _owner: &ReleaseTicket) {}
+            unsafe fn callback_gate_retire(&self, _mt: &MainThread) -> c_int { self.retire_rv.load(Ordering::Acquire) }
+            unsafe fn callback_intercepts(&self, _mt: &MainThread) -> u32 { 1 }
+            unsafe fn destroy(&self, _mt: &MainThread) -> c_int {
+                self.destroyed.fetch_add(1, Ordering::Relaxed);
+                1
+            }
+            unsafe fn quarantine(&self, _mt: &MainThread) {
+                self.quarantined.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        static GATE_SINK: GateSink = GateSink::new();
+        fn gate_sink() -> &'static dyn VideoSink { &GATE_SINK }
+        static SHARED: Shared = Shared::new();
+        static UNLOAD_RX: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+        static STEPS: Mutex<Vec<crate::native_release::ReleaseStep>> = Mutex::new(Vec::new());
+        static PLANE: plx_os::tv::plane::PlaneOwner = plx_os::tv::plane::PlaneOwner::new();
+        fn on_step(s: crate::native_release::ReleaseStep) { STEPS.lock().unwrap().push(s); }
+        fn no_destroy() {}
+        fn spawn_gated(ticket: ReleaseTicket) -> Option<std::thread::JoinHandle<()>> {
+            let rx = UNLOAD_RX.lock().unwrap().take();
+            plx_base::task::spawn("test-unload", move || {
+                if let Some(rx) = rx {
+                    let _ = rx.recv();
+                }
+                unsafe { gate_sink().unload(&ticket) };
+            })
+        }
+
+        let mt = unsafe { MainThread::assume() };
+        let hooks = crate::native_executor::ReleaseHooks {
+            raw_sink: gate_sink,
+            plane: &PLANE,
+            on_release_step: on_step,
+            on_exported_window_destroy: no_destroy,
+            spawn_unload: spawn_gated,
+        };
+
+        // 1) Async drain + PLX-NATIVE-1Q fence while Releasing -> Poll::Pending -> Done.
+        GATE_SINK.reset(1);
+        STEPS.lock().unwrap().clear();
+        SHARED.test_force_native_idle();
+        let ep = SHARED.begin_native_session().expect("epoch");
+        let (tx, rx) = mpsc::channel();
+        *UNLOAD_RX.lock().unwrap() = Some(rx);
+        let sink = StarfishPacketSink::for_engine(gate_sink, &SHARED, ep, false)
+            .with_release_hooks(hooks);
+        assert_eq!(sink.release(ReleaseTicket::issue(&mt)), ReleaseOutcome::Released);
+        assert!(SHARED.native_releasing());
+        assert_eq!(sink.pause(&mt), Verb::Refused(0));
+        assert_eq!(sink.resume(&mt), Verb::Refused(0));
+        assert_eq!(sink.start(&mt), Verb::Refused(0));
+        assert_eq!(sink.set_volume(&mt, 10), Verb::Refused(0));
+        assert_eq!(sink.set_rate(&mt, 1000), Verb::Refused(0));
+        assert_eq!(sink.seek(&mt, Timestamp(1_000)), SeekAnswer::Refused);
+        assert_eq!(sink.end_of_stream(&mt, StreamKind::Video), Verb::Refused(0));
+        assert_eq!(sink.place(&mt, Size { w: 1920, h: 1080 }, Rect { x: 0, y: 0, w: 1920, h: 1080 }), Verb::Refused(0));
+        assert_eq!(
+            sink.submit(&mt, &AccessUnit {
+                stream: StreamKind::Video,
+                data: &[0],
+                pts: Timestamp(0),
+                duration: None,
+                key: KeyKind::Key,
+                side: AuSide::None,
+            }),
+            Submit::Rejected(i32::from(b'e'))
+        );
+        assert_eq!(GATE_SINK.verbs.load(Ordering::Relaxed), 0, "PLX-NATIVE-1Q: no verb reached sink while Releasing");
+        assert_eq!(sink.finish_release(&mt), Poll::Pending);
+
+        // Complete Unload (deliver type=23 and unblock worker thread).
+        crate::sf_event::sf_on_event_into(&SHARED, ep, 23, 0, std::ptr::null(), crate::shared::EventScope::Live);
+        // Simulate type=23 via native_session transition as sf_on_event does.
+        SHARED.with_native_session_scoped(ep, crate::shared::NativeEventClass::UnloadCompleted, 0, |_| {});
+        tx.send(()).unwrap();
+        let tail = loop {
+            match sink.finish_release(&mt) {
+                Poll::Ready(t) => break t,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        };
+        assert_eq!(tail, ReleaseTail::Done);
+        assert_eq!(GATE_SINK.destroyed.load(Ordering::Relaxed), 1);
+        assert_eq!(GATE_SINK.quarantined.load(Ordering::Relaxed), 0);
+
+        // 2) Missing proof (callback_gate_retire=0) quarantines and refuses subsequent open().
+        GATE_SINK.reset(0);
+        SHARED.test_force_native_idle();
+        let ep2 = SHARED.begin_native_session().expect("epoch2");
+        let sink2 = StarfishPacketSink::for_engine(gate_sink, &SHARED, ep2, false)
+            .with_release_hooks(hooks);
+        assert_eq!(sink2.release(ReleaseTicket::issue(&mt)), ReleaseOutcome::Released);
+        let tail2 = loop {
+            match sink2.finish_release(&mt) {
+                Poll::Ready(t) => break t,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        };
+        assert_eq!(tail2, ReleaseTail::Quarantined);
+        assert_eq!(GATE_SINK.quarantined.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            sink2.open(&mt, &plx_playback_contract::packet_sink_fake::sample_session_open(), SinkEpoch(9)),
+            OpenAnswer::Busy
+        );
+        SHARED.test_force_native_idle();
     }
 
     #[test]

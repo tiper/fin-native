@@ -380,14 +380,7 @@ pub struct AcceptedLoadOutcome {
     pub elapsed_ms: Option<u64>,
 }
 
-/// How a direct-play seek re-anchors the pipeline for one session: an in-place segment seek,
-/// the platform's public native `Seek`, or a full reload.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SeekMode {
-    Segment,
-    NativeSeek,
-    Reload,
-}
+pub use crate::packet_sink::{ReleaseTicket, SeekResume, SeekStyle, SinkPhase};
 
 /// The outcome of an HLS pause the backend issued (the handshake completion).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -455,7 +448,7 @@ pub enum UserResumeOutcome {
     NoHold,
 }
 
-pub use crate::packet_sink::SinkPhase;
+// Re-exported above alongside `ReleaseTicket`, `SeekResume`, `SeekStyle`.
 
 // ---------------------------------------------------------------------------------------------
 // Facts: what the feed observed, by value.
@@ -585,9 +578,9 @@ pub struct FeedRaw {
     /// has said so; `None` before that and for any track the TV decodes by name alone or the app
     /// decodes. The player reads it to tell a native audio refusal from any other.
     pub native_audio: Option<NativeAudio>,
-    /// This session's direct-play seek mode (`Segment` before a Load selects one); the feed
-    /// downgrades it to `Reload` when the pipeline refuses a native `Seek`.
-    pub seek_mode: SeekMode,
+    /// This session's effective direct-play seek style (`SeekStyle::InPlace` before a Load
+    /// selects one, or `SeekStyle::ReopenOnly` when the session or sink requires a full reload per seek).
+    pub seek_style: SeekStyle,
 }
 
 /// The audio a session feeds the pipeline natively: the codec's FFmpeg name and the track's channel
@@ -752,7 +745,7 @@ impl FeedRaw {
         vpres_gap_sum_ms: 0, vpres_gap_count: 0, disp_base: 0, load: LoadRaw::IDLE,
         abr: DemuxAbr::IDLE,
         side_reader_active: false, side_failures: 0, side_exact_delta_ns: None, native_audio: None,
-        seek_mode: SeekMode::Segment,
+        seek_style: SeekStyle::InPlace { resume: SeekResume::SameTarget },
     };
 }
 
@@ -889,8 +882,7 @@ pub trait FeedSeek {
     fn prepare_seek_pause(&mut self, mt: &MainThread) -> SeekPause;
     /// Open the native media discontinuity an in-place seek crosses; an action, so `&mut self`.
     fn begin_seek_discontinuity(&mut self) -> bool;
-    fn apply_inplace_seek_pre(&mut self, mt: &MainThread, target_ns: i64, mode: SeekMode,
-        coalesced: u32);
+    fn apply_inplace_seek_pre(&mut self, mt: &MainThread, target_ns: i64, coalesced: u32);
     fn apply_inplace_seek_post(&mut self, target_ns: i64, now: u32);
 }
 

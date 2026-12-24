@@ -33,27 +33,41 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 ///   4.x build, an unknown release) or a set with no video plane.
 ///
 /// SCOPE: this is a **per-session mode, not a device-capability latch**, and
-/// the executor's `launch_native_open` re-selects it ([`select_seek_mode_for_load`]) for every new session. The one exception is a refused
-/// native `Seek`: that is remembered for the rest of the SAME playback (`native_seek_refused`,
-/// preserved across `reload_at`, cleared by a fresh play), so a firmware or file that refuses
-/// does not pay a refused `Seek` plus a full `Load` on every seek. A downgrade to `Reload` (a
-/// `sendSegment` that found no pipeline, a refused `Seek`) is a fact about the StarfishMediaAPIs
-/// object, which `sf_load` constructs and teardown's `sf_destroy` destructs once per session — not
-/// about the TV. `sendSegmentEvent` itself returns void, so its 0 NEVER means "the segment event
-/// was rejected", only "there was nothing to call it on": a liveness/timing condition by
-/// construction. Latching it for the process was a bug with a very long tail (one teardown-window
-/// race downgraded every later seek of every later item to a ~1 s reload until restart).
-/// Re-selecting per session is self-healing rather than oscillating, too: `reload_at` builds a
-/// fresh Starfish object, so the condition that produced the downgrade cannot survive into the
-/// session that re-selects. It remains a static rather than an `Engine` field only because
-/// `pump.rs` reads it without an Engine borrow at hand; its LIFETIME is the Engine's, since
-/// `launch_native_open` is the sole constructor and the mode is only read while a session is live.
+/// `StarfishPacketSink::open` / `launch_native_open` re-select it for every new session. The one
+/// exception is a refused native `Seek`: that is remembered for the rest of the SAME playback
+/// (`native_seek_refused`, preserved across `reload_at`, cleared by a fresh play), so a firmware or
+/// file that refuses does not pay a refused `Seek` plus a full `Load` on every seek. A downgrade to
+/// `Reload` (a `sendSegment` that found no pipeline, a refused `Seek`) is a fact about the
+/// StarfishMediaAPIs object, which `sf_load` constructs and teardown's `sf_destroy` destructs once
+/// per session — not about the TV. `sendSegmentEvent` itself returns void, so its 0 NEVER means
+/// "the segment event was rejected", only "there was nothing to call it on": a liveness/timing
+/// condition by construction. Latching it for the process was a bug with a very long tail (one
+/// teardown-window race downgraded every later seek of every later item to a ~1 s reload until
+/// restart). Re-selecting per session is self-healing rather than oscillating, too: `reload_at`
+/// builds a fresh Starfish object, so the condition that produced the downgrade cannot survive into
+/// the session that re-selects.
 ///
-/// The enum itself is contract vocabulary (`plx_playback_contract::feed::SeekMode`), so the player's
-/// pump names it without naming this crate; the static below stores it as a byte.
-pub use plx_playback_contract::feed::SeekMode;
+/// Starfish-private vocabulary (`play-feed` / `plx_feed_starfish`): callers above `play-feed` see
+/// only neutral [`SeekStyle`](plx_playback_contract::packet_sink::SeekStyle) (`InPlace` vs
+/// `ReopenOnly`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SeekMode {
+    Segment,
+    NativeSeek,
+    Reload,
+}
 
-const fn seek_mode_to_u8(mode: SeekMode) -> u8 {
+/// Project Starfish's internal [`SeekMode`] into neutral [`SeekStyle`] for the engine contract.
+pub const fn effective_seek_style(mode: SeekMode) -> plx_playback_contract::packet_sink::SeekStyle {
+    match mode {
+        SeekMode::Segment | SeekMode::NativeSeek => plx_playback_contract::packet_sink::SeekStyle::InPlace {
+            resume: plx_playback_contract::packet_sink::SeekResume::SameTarget,
+        },
+        SeekMode::Reload => plx_playback_contract::packet_sink::SeekStyle::ReopenOnly,
+    }
+}
+
+pub(crate) const fn seek_mode_to_u8(mode: SeekMode) -> u8 {
     match mode {
         SeekMode::Segment => 0,
         SeekMode::NativeSeek => 1,
@@ -61,7 +75,7 @@ const fn seek_mode_to_u8(mode: SeekMode) -> u8 {
     }
 }
 
-const fn seek_mode_from_u8(v: u8) -> SeekMode {
+pub(crate) const fn seek_mode_from_u8(v: u8) -> SeekMode {
     match v {
         0 => SeekMode::Segment,
         1 => SeekMode::NativeSeek,
@@ -139,6 +153,42 @@ pub fn old_abi_seek_tested(major: u32) -> bool {
     major == 3
 }
 
+/// Select this session's seek mode from `sink`, `hbr_carrier`, and an explicit `native_refused`
+/// latch without touching the global atomics.
+pub fn select_seek_mode_for_sink(
+    sink: &dyn VideoSink,
+    hbr_carrier: bool,
+    native_refused: bool,
+) -> SeekMode {
+    if hbr_carrier {
+        return SeekMode::Reload;
+    }
+    let major = plx_os::tv::device::info().major;
+    let layout_known = inplace_layout_known(major, sink.feed_abi_is_cow());
+    let old_abi_seek = old_abi_seek_tested(major);
+    session_seek_mode_with_refused(
+        layout_known,
+        old_abi_seek,
+        sink.window_mode(),
+        dev_seek_mode(),
+        native_refused,
+    )
+}
+
+/// [`select_seek_mode`] with an explicit `native_refused` flag.
+pub fn session_seek_mode_with_refused(
+    layout_known: bool,
+    old_abi_seek: bool,
+    window_mode: c_int,
+    dev: Option<SeekMode>,
+    native_refused: bool,
+) -> SeekMode {
+    match select_seek_mode(layout_known, old_abi_seek, window_mode, dev) {
+        SeekMode::NativeSeek if native_refused => SeekMode::Reload,
+        mode => mode,
+    }
+}
+
 /// [`select_seek_mode`] for a session that is starting: a `NativeSeek` this playback already had
 /// REFUSED stays `Reload` (the latch `feed_stream` sets, which `reload_at` preserves and a fresh
 /// play clears), instead of paying reopen + keyframe + refused `Seek` + full `Load` on every seek.
@@ -148,10 +198,13 @@ pub fn session_seek_mode(
     window_mode: c_int,
     dev: Option<SeekMode>,
 ) -> SeekMode {
-    match select_seek_mode(layout_known, old_abi_seek, window_mode, dev) {
-        SeekMode::NativeSeek if native_seek_refused() => SeekMode::Reload,
-        mode => mode,
-    }
+    session_seek_mode_with_refused(
+        layout_known,
+        old_abi_seek,
+        window_mode,
+        dev,
+        native_seek_refused(),
+    )
 }
 
 /// How a direct-play seek re-anchors the pipeline in a new session (see [`SeekMode`]).

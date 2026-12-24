@@ -145,6 +145,22 @@ impl MainThread {
     }
 }
 
+/// Exclusive main-thread-issued ownership ticket for releasing/unloading a native media object
+/// (potentially off the main thread).
+///
+/// Only the main thread can [`issue`](Self::issue) one (`&MainThread`), and `ReleaseTicket` is
+/// `Send` and not `Clone`: one ticket authorizes one release/unload worker. Re-exported as the
+/// single canonical `ReleaseTicket` by `plx_playback_contract::{packet_sink, feed}` and
+/// `plx_os::tv::sink`.
+#[derive(Debug)]
+pub struct ReleaseTicket(());
+
+impl ReleaseTicket {
+    pub fn issue(_mt: &MainThread) -> Self {
+        Self(())
+    }
+}
+
 /// Stack for the short network workers — one HTTP round trip and a decode. The platform default
 /// (2 MB) is pure reserved address space on a 32-bit target, and several of these run at once.
 /// Deliberately NOT used for the demux/decode/encode threads: libavformat wants a real stack.
