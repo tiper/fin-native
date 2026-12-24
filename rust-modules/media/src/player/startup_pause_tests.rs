@@ -3,7 +3,7 @@ use crate::route::flight_rig::FlightRig;
 use plx_play_feed::ffi_host::{clock_state_for_test, host_volume_for_test, play_calls_for_test,
     reset_volume_probe_for_test, verb_order_for_test};
 use plx_play_feed::shared::{FEED_SHARED, FEED_TX};
-use plx_playback_contract::feed::Stage;
+use plx_playback_contract::feed::SinkPhase;
 use plx_playback_contract::Phase;
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use std::time::{Duration, Instant};
@@ -25,7 +25,7 @@ fn frames_while(rig: &mut Rig, mut waiting: impl FnMut(&mut Rig) -> bool) -> boo
 }
 
 fn loaded(rig: &mut Rig) -> bool {
-    rig.pa.engine().is_some_and(|eng| eng.stage >= Stage::Playing)
+    rig.pa.engine().is_some_and(|eng| eng.stage >= SinkPhase::Priming)
 }
 
 fn a_pause_during_the_first_load_primes_one_frame_and_ends_paused(mut rig: Rig, what: &str) {

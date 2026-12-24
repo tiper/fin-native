@@ -421,6 +421,12 @@ impl DemuxMedia for FeedDemuxMedia {
             DemuxEffect::ContainerHdr(hdr) => {
                 *FEED_SHARED.container_hdr.lock().unwrap() = hdr;
             }
+            DemuxEffect::StreamFacts(config) => {
+                *FEED_SHARED
+                    .probed_stream_config
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(config);
+            }
             DemuxEffect::FirstAudioPts(pts) =>
                 FEED_SHARED.first_audio_pts.store(pts, Ordering::Release),
             DemuxEffect::FileSize(size) => FEED_SHARED.file_size.store(size, Ordering::Release),

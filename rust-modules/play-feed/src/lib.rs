@@ -153,12 +153,9 @@ pub const PAYLOAD_H265: &str = r#"{"args":[{"mediaTransportType":"BUFFERSTREAM",
 /// What the Load's `adaptiveStreaming` block declares: the sink the pipeline ALLOCATES for, on the
 /// firmwares that allocate against the declaration rather than the bitstream (webOS 10.3.1,
 /// measured — `docs/webos10-resource-allocation.md`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SinkEnvelope {
-    pub w: u32,
-    pub h: u32,
-    pub fps: u32,
-}
+pub use plx_playback_contract::packet_sink::{
+    DoviConfig, OpenHints, RouteAudio, RouteAudioKind, RouteVideo, SessionOpen, SinkEnvelope,
+};
 
 /// The declaration every set has ever been verified against: 4K60. Both codecs on the dev set
 /// (webOS 4.10), HEVC on 10.3.1 (13 Loads, DV P8 + Atmos among them).
@@ -267,14 +264,35 @@ pub fn decoder_row(video: LoadVideo, caps: &plx_os::devcaps::Caps) -> (u32, u32,
     video.decoder_row(caps)
 }
 
-// The Load payload's plain facts live in the contract (`plx_playback_contract::feed`), where the
-// player names them without naming this crate; the old paths stay for this crate's own code.
-pub use plx_playback_contract::feed::{DolbyHdrInfo, PayloadFacts, PayloadOptions, PcmFormat};
+// The Load payload's plain facts live in the contract (`plx_playback_contract::feed` /
+// `packet_sink`), where the player names them without naming this crate; the old paths stay for
+// this crate's own code.
+pub use plx_playback_contract::feed::PcmFormat;
+pub use plx_playback_contract::packet_sink::DoviConfig as DolbyHdrInfo;
 
 pub struct BuiltPayload {
     pub json: String,
     /// Existing one-per-Load diagnostics, emitted by the media adapter.
     pub notices: Vec<String>,
+}
+
+/// Pure sink envelope selection for a [`SessionOpen`]. `hints.envelope_override` (if populated by
+/// the IO boundary from `/tmp/plxnative-sinkmax`) wins before consulting the device table.
+pub fn sink_envelope_for_open(session: &SessionOpen, video: LoadVideo) -> SinkEnvelope {
+    if let Some(env) = session.hints.envelope_override {
+        return env;
+    }
+    let (max_raster, fps, force_direct_play) = match session.video.as_ref() {
+        Some(v) => (v.max_raster, v.fps, v.force_direct_play),
+        None => ((0, 0), 0.0, session.hints.force_direct_play),
+    };
+    sink_envelope(
+        video,
+        max_raster,
+        fed_fps(fps, session.rate_permille),
+        &plx_os::devcaps::caps(),
+        plx_os::devcaps::measured() && !force_direct_play,
+    )
 }
 
 pub fn static_envelope(video: LoadVideo) -> SinkEnvelope {
@@ -324,14 +342,7 @@ pub fn fps_class(fps: f64) -> u32 {
 
 /// `WxH@F` — three positive integers; anything else is `None`.
 pub fn parse_sinkmax(spec: &str) -> Option<SinkEnvelope> {
-    let (wh, fps) = spec.trim().split_once('@')?;
-    let (w, h) = wh.split_once('x')?;
-    let env = SinkEnvelope {
-        w: w.trim().parse().ok()?,
-        h: h.trim().parse().ok()?,
-        fps: fps.trim().parse().ok()?,
-    };
-    (env.w > 0 && env.h > 0 && env.fps > 0).then_some(env)
+    SinkEnvelope::parse(spec)
 }
 
 /// LG's buffer-feed vocabulary. libpf CustomPipeline::parseOptionStringSpi accepts DTS;
@@ -480,16 +491,30 @@ pub fn fps_rational(fps: f64) -> Option<(i64, i64)> {
 }
 
 pub fn build_av_payload(
-    facts: &PayloadFacts, video: &str, audio: &str, env: SinkEnvelope, rate: i32, options: PayloadOptions,
+    session: &SessionOpen, video: &str, audio: &str, env: SinkEnvelope,
 ) -> BuiltPayload {
     let mut notices = Vec::new();
+    let rate = session.rate_permille;
+    let pcm = session.audio.as_ref().and_then(|a| match &a.kind {
+        RouteAudioKind::Pcm(r) => Some(r.clone()),
+        RouteAudioKind::Iec61937(plan) if plan.is_dts_core() => Some(Ok(PcmFormat {
+            sample_rate: 48_000,
+            bits: 16,
+            channels: 2,
+            source_rate: 48_000,
+        })),
+        RouteAudioKind::Codec(_) | RouteAudioKind::Iec61937(_) => None,
+    });
+    let fps = session.video.as_ref().map_or(0.0, |v| v.fps);
+    let dv = session.video.as_ref().and_then(|v| v.dovi);
+    let atmos = session.audio.as_ref().is_some_and(|a| a.atmos);
     // WHO declares the PCM, decided once: FLAC at 1x (the app decodes it, `ff_pcm`) declares its
     // own shape below via `with_pcm_info`; every other PCM Load (the speed decoder, any codec,
     // `rate != 1x`) gets the fixed stereo node here. `audio == "PCM"` is true for BOTH, so the
     // fixed node is skipped when the app's shape exists, else the Load would carry two `pcmInfo`
     // keys that disagree on the rate's unit and the bit depth. (A FLAC track whose facts are
     // missing is `Err`: that Load is refused in `start_bufferfeed` before this payload is used.)
-    let app_pcm = app_pcm_for_rate(rate, facts.pcm.clone()).and_then(Result::ok);
+    let app_pcm = app_pcm_for_rate(rate, pcm).and_then(Result::ok);
     let mut p = PAYLOAD_AV
         .replace(r#""video":"H264""#, &format!(r#""video":"{video}""#))
         .replace(r#""audio":"AC3""#, &format!(r#""audio":"{audio}""#))
@@ -523,9 +548,9 @@ pub fn build_av_payload(
     // misses regardless), and the pipeline timestamps by NEAREST-rounding on the 1001/24000 lattice
     // rather than passing ours through. This rational is the one input we hand it that could be
     // what it builds that lattice FROM, so it is the one remaining lever on our side.
-    if !options.with_fps {
+    if !session.hints.with_fps {
         // The adapter owns the nofps trigger and its diagnostic line.
-    } else if let Some((num, den)) = fed_fps_rational(facts.fps, rate) {
+    } else if let Some((num, den)) = fed_fps_rational(fps, rate) {
         p = p
             .replace(
                 r#""seperatedPTS":true}"#,
@@ -537,15 +562,15 @@ pub fn build_av_payload(
             );
         notices.push(format!(
             "esInfo: videoFps {num}/{den} + adaptiveResolution (src {:.3})",
-            facts.fps
+            fps
         ));
     }
-    let (p, dv_notice) = with_dolby_hdr_info(&p, video, facts.dv, options.suppress_dv_node);
+    let (p, dv_notice) = with_dolby_hdr_info(&p, video, dv, session.hints.suppress_dv_node);
     notices.extend(dv_notice);
     // The app-decoded (FLAC, 1x) node: sampleRate in kHz and a format name. The speed decoder's
     // fixed node above is the only other `pcmInfo` a Load can carry, and never together with this.
     let p = with_pcm_info(&p, audio, app_pcm);
-    let (json, immersive_notice) = with_immersive(&p, audio, facts.immersive);
+    let (json, immersive_notice) = with_immersive(&p, audio, atmos);
     notices.extend(immersive_notice);
     BuiltPayload { json, notices }
 }

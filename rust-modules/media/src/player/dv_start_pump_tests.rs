@@ -484,7 +484,7 @@ fn a_surround_opus_stall_before_the_prime_leaves_only_native_stall() {
     // backpressured (`BufferFull`) so nothing is accepted, and the prime never released Play
     // (`prime_play` set): the DV guard's clock cannot run (it needs the prime released and 700 ms of
     // video accepted) and the audio watchdog is the only reader of the silence.
-    assert_eq!(rig.eng().stage, Stage::Playing);
+    assert_eq!(rig.eng().stage, SinkPhase::Priming);
     rig.eng().prime_play = true;
     ffi_host::refuse_feed_lane_for_test(Some(0));
     push_video(&mut rig, TARGET_NS, 130);

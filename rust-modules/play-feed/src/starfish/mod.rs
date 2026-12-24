@@ -6,10 +6,12 @@
 //! `open`, `configure`, ACB bind, `seek`, and `release` continue migrating in `W11b-2b` / `W11b-2c`.
 #![deny(clippy::wildcard_enum_match_arm)]
 
+pub mod bind_machine;
+
 use std::collections::VecDeque;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::ops::Deref;
-use std::os::raw::c_int;
+use std::os::raw::{c_char, c_int};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::task::Poll;
@@ -18,14 +20,17 @@ use std::time::Instant;
 use plx_base::eventlog::log;
 use plx_base::task::MainThread;
 use plx_os::tv::sink::VideoSink;
+use plx_playback_contract::feed::ReceiverAudioPlan;
 use plx_playback_contract::packet_sink::{
     AccessUnit, BitstreamFormat, BitstreamPrefs, ClockKind, ClockSample, ConfigureTiming,
-    DisplayFacts, DisplayKind, OpenAnswer, PacketSink, PictureSignal, PrerollStyle, RateSupport,
-    Rect, ReleaseOutcome, ReleaseStyle, ReleaseTail, ReleaseTicket, SeekAnswer, SeekResume,
-    SeekStyle, SessionOpen, SinkEpoch, SinkEvent, SinkPhase, SinkTraits, Size, StreamConfig,
-    StreamKind, Submit, Timestamp, TrackSwitch, Verb,
+    DisplayFacts, DisplayKind, OpenAnswer, OpenFacts, OpenFailure, PacketSink, PictureSignal,
+    PrerollStyle, RateSupport, Rect, ReleaseOutcome, ReleaseStyle, ReleaseTail, ReleaseTicket,
+    RouteAudioKind, SeekAnswer, SeekResume, SeekStyle, SessionOpen, SinkEpoch, SinkEvent,
+    SinkPhase, SinkTraits, Size, StreamConfig, StreamKind, Submit, Timestamp, TrackSwitch, Verb,
 };
+use plx_playback_contract::video::ContainerHdr;
 
+use self::bind_machine::{BindEffect, BindEvent, StarfishAcbBindMachine};
 use crate::feed_state::PRES_NONE;
 use crate::shared::{self, Shared};
 
@@ -315,14 +320,182 @@ impl Deref for SharedBinding {
     }
 }
 
+/// Open-time refusal reason captured by [`StarfishPacketSink::open`] so the feed adapter can
+/// raise its exact historical telemetry latch without duplicating codec validation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenRefusalKind {
+    UnsupportedVideo { codec: String },
+    VideoDecoderRefused { payload_name: &'static str },
+    PcmRefused { why: String },
+    UnsupportedAudio { codec: String },
+    UnsupportedOpusLayout { channels: i64 },
+}
+
+/// Prepared payload and resolved Starfish Load metadata produced inside [`StarfishPacketSink::open`].
+#[derive(Clone)]
+pub struct OpenPayload {
+    pub payload_c: CString,
+    pub sink_env: crate::SinkEnvelope,
+    pub video_declared: &'static str,
+    pub video_diag: u8,
+    pub audio_declared: &'static str,
+    pub audio_diag: u8,
+    pub hbr_carrier: bool,
+    pub active_receiver: ReceiverAudioPlan,
+    pub pcm: Option<crate::PcmFormat>,
+    pub pcm_is_lossy: bool,
+    pub no_audio: bool,
+    pub is_vp9: bool,
+}
+
+/// Coordinates [`ConfigureTiming::AfterProbe`] and [`ConfigureTiming::AtOpen`] open/probe join
+/// invariants (`SPEC.md §4.2`) for `FeedBackend` and tests:
+///
+/// - Tracks `open_facts` (`SinkEvent::Opened(Ok)`) and `probed_config` (`DemuxEffect::StreamFacts`)
+///   per epoch, clearing both on `reset`.
+/// - Aborts immediately if `SinkEvent::Opened(Err(fail))` arrives before or after `StreamFacts`,
+///   and never invokes `PacketSink::configure`.
+/// - For `AfterProbe`, calls `configure` only once BOTH `open_facts` and `probed_config` are
+///   present, and refuses AU submission until `configure` returns `Verb::Ok` and
+///   `SinkEvent::ReadyForData { stream }` has been drained.
+#[derive(Clone, Debug, Default)]
+pub struct ConfigureJoin {
+    epoch: Option<SinkEpoch>,
+    open_facts: Option<OpenFacts>,
+    probed_config: Option<StreamConfig>,
+    aborted: Option<OpenFailure>,
+    configured: bool,
+    video_ready: bool,
+    audio_ready: bool,
+}
+
+impl ConfigureJoin {
+    pub const fn new() -> Self {
+        Self {
+            epoch: None,
+            open_facts: None,
+            probed_config: None,
+            aborted: None,
+            configured: false,
+            video_ready: false,
+            audio_ready: false,
+        }
+    }
+
+    pub fn arm(&mut self, epoch: SinkEpoch) {
+        self.reset();
+        self.epoch = Some(epoch);
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    pub fn on_sink_events(&mut self, events: &[SinkEvent]) {
+        for ev in events {
+            match ev {
+                SinkEvent::Opened(Ok(facts)) => self.open_facts = Some(*facts),
+                SinkEvent::Opened(Err(fail)) => self.aborted = Some(*fail),
+                SinkEvent::ReadyForData { stream } => match stream {
+                    StreamKind::Video => self.video_ready = true,
+                    StreamKind::Audio => self.audio_ready = true,
+                },
+                SinkEvent::Prepared { .. }
+                | SinkEvent::PictureRouted
+                | SinkEvent::FirstPicture
+                | SinkEvent::Position { .. }
+                | SinkEvent::Presented { .. }
+                | SinkEvent::Dropped { .. }
+                | SinkEvent::SeekReady { .. }
+                | SinkEvent::SeekDone
+                | SinkEvent::Underrun { .. }
+                | SinkEvent::Eos
+                | SinkEvent::DecoderRevoked
+                | SinkEvent::AudioRefused
+                | SinkEvent::SourceFacts { .. }
+                | SinkEvent::SpeedAudioOk(_)
+                | SinkEvent::Error { .. }
+                | SinkEvent::Diagnostic(_, _) => {}
+            }
+        }
+    }
+
+    pub fn on_stream_facts(&mut self, config: StreamConfig) {
+        self.probed_config = Some(config);
+    }
+
+    pub fn aborted(&self) -> Option<OpenFailure> {
+        self.aborted
+    }
+
+    pub fn configured(&self) -> bool {
+        self.configured
+    }
+
+    pub fn open_facts(&self) -> Option<OpenFacts> {
+        self.open_facts
+    }
+
+    pub fn probed_config(&self) -> Option<&StreamConfig> {
+        self.probed_config.as_ref()
+    }
+
+    /// Evaluates the join condition and invokes `sink.configure` when satisfied.
+    pub fn maybe_configure(&mut self, sink: &dyn PacketSink, mt: &MainThread) -> Option<Verb> {
+        if self.aborted.is_some() || self.configured {
+            return None;
+        }
+        let cfg = self.probed_config.as_ref()?;
+        let ready_to_configure = match sink.traits().configure {
+            ConfigureTiming::AtOpen => true,
+            ConfigureTiming::AfterProbe => self.open_facts.is_some(),
+        };
+        if !ready_to_configure {
+            return None;
+        }
+        let verb = sink.configure(mt, cfg);
+        if matches!(verb, Verb::Ok | Verb::NoOp) {
+            self.configured = true;
+        }
+        Some(verb)
+    }
+
+    /// True once `stream` may accept access units (`AfterProbe` holds until `configure` succeeded
+    /// and `ReadyForData { stream }` arrived).
+    pub fn can_submit(&self, sink: &dyn PacketSink, stream: StreamKind) -> bool {
+        if self.aborted.is_some() {
+            return false;
+        }
+        match sink.traits().configure {
+            ConfigureTiming::AtOpen => true,
+            ConfigureTiming::AfterProbe => {
+                self.configured
+                    && match stream {
+                        StreamKind::Video => self.video_ready,
+                        StreamKind::Audio => self.audio_ready,
+                    }
+            }
+        }
+    }
+}
+
 /// [`PacketSink`] adapter over a Starfish [`VideoSink`] provider and a [`Shared`] mailbox.
 pub struct StarfishPacketSink {
     sink: fn() -> &'static dyn VideoSink,
     shared: SharedBinding,
     carrier: &'static crate::ff::receiver_carrier::SessionCarrier,
+    on_exported_window_create: fn(),
     epoch: AtomicU32,
-    hbr_carrier: bool,
+    hbr_carrier: AtomicBool,
+    allow_vp9_hdr: AtomicBool,
+    seek_preroll_open: AtomicBool,
+    preroll_muted: AtomicBool,
     phase: Mutex<SinkPhase>,
+    bind: Mutex<StarfishAcbBindMachine>,
+    open_payload: Mutex<Option<OpenPayload>>,
+    open_refusal: Mutex<Option<OpenRefusalKind>>,
+    vp9_hdr: Mutex<Option<ContainerHdr>>,
+    vp9_hdr_rewritten: AtomicBool,
 }
 
 impl StarfishPacketSink {
@@ -338,19 +511,35 @@ impl StarfishPacketSink {
             sink,
             shared: SharedBinding::Static(shared),
             carrier: crate::ff::receiver_carrier::active_carrier(),
+            on_exported_window_create: || {},
             epoch: AtomicU32::new(epoch),
-            hbr_carrier,
+            hbr_carrier: AtomicBool::new(hbr_carrier),
+            allow_vp9_hdr: AtomicBool::new(true),
+            seek_preroll_open: AtomicBool::new(false),
+            preroll_muted: AtomicBool::new(false),
             phase: Mutex::new(SinkPhase::Presenting),
+            bind: Mutex::new(StarfishAcbBindMachine::new()),
+            open_payload: Mutex::new(None),
+            open_refusal: Mutex::new(None),
+            vp9_hdr: Mutex::new(None),
+            vp9_hdr_rewritten: AtomicBool::new(false),
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_carrier(
-        mut self,
-        carrier: &'static crate::ff::receiver_carrier::SessionCarrier,
-    ) -> Self {
-        self.carrier = carrier;
+    pub fn with_exported_window_hook(mut self, hook: fn()) -> Self {
+        self.on_exported_window_create = hook;
         self
+    }
+
+    pub fn set_allow_vp9_hdr(&self, allow: bool) {
+        self.allow_vp9_hdr.store(allow, Ordering::Release);
+    }
+
+    pub fn set_seek_preroll(&self, preroll: bool) {
+        self.seek_preroll_open.store(preroll, Ordering::Release);
+        if !preroll {
+            self.preroll_muted.store(false, Ordering::Release);
+        }
     }
 
     /// Main-thread drain view bound to whatever active epoch `shared.starfish_mailbox` currently holds.
@@ -360,9 +549,18 @@ impl StarfishPacketSink {
             sink,
             shared: SharedBinding::Static(shared),
             carrier: crate::ff::receiver_carrier::active_carrier(),
+            on_exported_window_create: || {},
             epoch: AtomicU32::new(epoch),
-            hbr_carrier: false,
+            hbr_carrier: AtomicBool::new(false),
+            allow_vp9_hdr: AtomicBool::new(true),
+            seek_preroll_open: AtomicBool::new(false),
+            preroll_muted: AtomicBool::new(false),
             phase: Mutex::new(SinkPhase::Presenting),
+            bind: Mutex::new(StarfishAcbBindMachine::new()),
+            open_payload: Mutex::new(None),
+            open_refusal: Mutex::new(None),
+            vp9_hdr: Mutex::new(None),
+            vp9_hdr_rewritten: AtomicBool::new(false),
         }
     }
 
@@ -372,10 +570,114 @@ impl StarfishPacketSink {
             sink,
             shared: SharedBinding::Owned(Box::new(Shared::new())),
             carrier: crate::ff::receiver_carrier::active_carrier(),
+            on_exported_window_create: || {},
             epoch: AtomicU32::new(0),
-            hbr_carrier: false,
+            hbr_carrier: AtomicBool::new(false),
+            allow_vp9_hdr: AtomicBool::new(true),
+            seek_preroll_open: AtomicBool::new(false),
+            preroll_muted: AtomicBool::new(false),
             phase: Mutex::new(SinkPhase::Idle),
+            bind: Mutex::new(StarfishAcbBindMachine::new()),
+            open_payload: Mutex::new(None),
+            open_refusal: Mutex::new(None),
+            vp9_hdr: Mutex::new(None),
+            vp9_hdr_rewritten: AtomicBool::new(false),
         }
+    }
+
+    pub fn take_open_payload(&self) -> Option<OpenPayload> {
+        self.open_payload.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    pub fn take_open_refusal(&self) -> Option<OpenRefusalKind> {
+        self.open_refusal.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    pub fn bind_phase(&self) -> SinkPhase {
+        self.bind.lock().unwrap_or_else(|e| e.into_inner()).phase()
+    }
+
+    pub fn bind_bound_at_frames(&self) -> Option<i32> {
+        self.bind
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .bound_at_frames()
+    }
+
+    pub fn bind_placed_src(&self) -> (i32, i32) {
+        self.bind
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .placed_src()
+    }
+
+    pub fn bind_step(&self, event: BindEvent) -> Vec<BindEffect> {
+        let mut bind = self.bind.lock().unwrap_or_else(|e| e.into_inner());
+        let fx = bind.step(event);
+        let new_phase = bind.phase();
+        drop(bind);
+        let mut phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
+        if !matches!(*phase, SinkPhase::Idle | SinkPhase::Releasing | SinkPhase::Quarantined) {
+            *phase = new_phase;
+        }
+        fx
+    }
+
+    pub fn apply_bind_effects(&self, mt: &MainThread, fx: &[BindEffect]) {
+        for &effect in fx {
+            match effect {
+                BindEffect::PlaceExported { src } => {
+                    let _ = self.place(
+                        mt,
+                        Size {
+                            w: src.0.max(0) as u32,
+                            h: src.1.max(0) as u32,
+                        },
+                        Rect {
+                            x: 0,
+                            y: 0,
+                            w: 1920,
+                            h: 1080,
+                        },
+                    );
+                }
+                BindEffect::StartAcbWindow => {
+                    unsafe { (self.sink)().plane_start(mt, 0, 0, 1920, 1080) };
+                }
+                BindEffect::ForgetDisplayedBeforeBind => {
+                    self.shared.forget_displayed_before_bind();
+                }
+                BindEffect::PauseAcb => {
+                    unsafe { (self.sink)().plane_pause(mt) };
+                    log("setMediaVideoData sent under a paused pipeline → ACB PAUSED");
+                }
+            }
+        }
+    }
+
+    /// Rewrite VP9 `sourceInfo` once if [`StarfishPacketSink::configure`] or `shared.container_hdr`
+    /// recorded a VP9 `ContainerHdr` and `allow_vp9_hdr` is set. HEVC and AV1 `ContainerHdr`s
+    /// never rewrite Starfish `sourceInfo`.
+    pub fn send_vp9_source_info(&self, mt: &MainThread, mut bytes: Vec<u8>, is_vp9: bool) -> c_int {
+        let vp9_hdr = *self.vp9_hdr.lock().unwrap_or_else(|e| e.into_inner());
+        let hdr = vp9_hdr.or_else(|| {
+            if is_vp9 {
+                *self.shared.container_hdr.lock().unwrap_or_else(|e| e.into_inner())
+            } else {
+                None
+            }
+        });
+        if let Some(h) = hdr {
+            if self.allow_vp9_hdr.load(Ordering::Acquire)
+                && !self.vp9_hdr_rewritten.swap(true, Ordering::AcqRel)
+            {
+                if let Some(rewritten) = crate::vp9_hdr::rewrite_source_info(&bytes, &h) {
+                    log(&crate::vp9_hdr::log_line(&h));
+                    bytes = rewritten;
+                }
+            }
+        }
+        unsafe { (self.sink)().plane_send_video_data(mt, bytes.as_ptr() as *const c_char) }
     }
 
     pub fn post_event(&self, epoch: SinkEpoch, event: SinkEvent) -> bool {
@@ -392,12 +694,279 @@ impl StarfishPacketSink {
     }
 }
 
+fn build_stream_payload_for_session(
+    session: &SessionOpen,
+    video: &str,
+    audio: Option<&str>,
+    env: crate::SinkEnvelope,
+) -> String {
+    let audio_name = audio.unwrap_or("");
+    let video_only_session;
+    let effective = if audio.is_some() {
+        session
+    } else {
+        video_only_session = SessionOpen {
+            start: session.start,
+            rate_permille: session.rate_permille,
+            video: session.video.clone(),
+            audio: None,
+            hints: session.hints.clone(),
+        };
+        &video_only_session
+    };
+    let built = crate::build_av_payload(effective, video, audio_name, env);
+    for line in built.notices {
+        log(&line);
+    }
+    if audio.is_some() {
+        built.json
+    } else {
+        built
+            .json
+            .replace(r#","audio":"""#, "")
+            .replace(
+                r#""srcBufferLevelAudio":{"minimum":1,"maximum":1048576}"#,
+                r#""srcBufferLevelAudio":{"minimum":1,"maximum":32768}"#,
+            )
+            .replace(r#""needAudio":true"#, r#""needAudio":false"#)
+            .replace(r#""lowDelayMode":false"#, r#""lowDelayMode":true"#)
+    }
+}
+
+fn app_id_key_for(app_id: &str) -> String {
+    format!(r#""appId":"{app_id}""#)
+}
+
+fn with_app_id_for(p: &str, app_id: &str) -> String {
+    p.replace("@APPID@", app_id)
+}
+
+fn with_window_id_on(
+    mt: &MainThread,
+    sink: &dyn VideoSink,
+    app_id: &str,
+    on_exported_window_create: fn(),
+    p: &str,
+) -> String {
+    if sink.window_mode() != plx_os::tv::sink::VP_EXPORTED {
+        return p.to_string();
+    }
+    let id = unsafe { sink.create_window(mt) };
+    on_exported_window_create();
+    if id.is_null() {
+        log("windowId: no exported window — video will not bind");
+        return p.to_string();
+    }
+    let id = unsafe { CStr::from_ptr(id) }.to_string_lossy();
+    let anchor = app_id_key_for(app_id);
+    if !p.contains(&anchor) {
+        log("windowId: payload has no appId anchor — NOT spliced; video will not bind");
+        return p.to_string();
+    }
+    log(&format!(
+        "vplane: exported windowId={id} spliced into the Load payload"
+    ));
+    p.replace(&anchor, &format!(r#"{anchor},"windowId":"{id}""#))
+}
+
+fn build_open_payload(
+    mt: &MainThread,
+    sink: &dyn VideoSink,
+    session: &SessionOpen,
+    on_exported_window_create: fn(),
+) -> Result<OpenPayload, OpenRefusalKind> {
+    let app_id = if session.hints.app_id.is_empty() {
+        plx_base::paths::app_id()
+    } else {
+        session.hints.app_id.as_str()
+    };
+    if session.hints.is_sample {
+        let is_h265 = session.video.as_ref().is_some_and(|v| {
+            matches!(crate::LoadVideo::of_stream(&v.codec), Some(crate::LoadVideo::H265))
+        });
+        let sink_env = crate::static_envelope(if is_h265 {
+            crate::LoadVideo::H265
+        } else {
+            crate::LoadVideo::H264
+        });
+        let raw = if is_h265 {
+            crate::PAYLOAD_H265
+        } else {
+            crate::PAYLOAD_V
+        };
+        let composed =
+            with_window_id_on(mt, sink, app_id, on_exported_window_create, &with_app_id_for(raw, app_id));
+        let payload_c = CString::new(composed).unwrap();
+        return Ok(OpenPayload {
+            payload_c,
+            sink_env,
+            video_declared: "-",
+            video_diag: 0,
+            audio_declared: "-",
+            audio_diag: 0,
+            hbr_carrier: false,
+            active_receiver: ReceiverAudioPlan::Standard,
+            pcm: None,
+            pcm_is_lossy: false,
+            no_audio: true,
+            is_vp9: false,
+        });
+    }
+
+    let stream_vcodec = session
+        .video
+        .as_ref()
+        .map_or("", |v| v.codec.as_str());
+    let Some(lv) = crate::LoadVideo::of_stream(stream_vcodec) else {
+        log(&format!(
+            "start_bufferfeed: the pipeline cannot feed video codec {stream_vcodec:?}; refusing the Load instead of declaring it H.264"
+        ));
+        return Err(OpenRefusalKind::UnsupportedVideo {
+            codec: stream_vcodec.to_string(),
+        });
+    };
+    if crate::load_video_refused(lv, &plx_os::devcaps::caps()) {
+        log(&format!(
+            "start_bufferfeed: {} stream but the device table lists no such decoder; refusing the Load",
+            lv.payload_name()
+        ));
+        return Err(OpenRefusalKind::VideoDecoderRefused {
+            payload_name: lv.payload_name(),
+        });
+    }
+    let is_vp9 = matches!(lv, crate::LoadVideo::Vp9);
+    let video_declared = lv.payload_name();
+    let video_diag = lv.diag_code();
+    let no_audio = session.hints.no_audio
+        || session
+            .audio
+            .as_ref()
+            .is_none_or(|a| a.codec.is_empty());
+    let sink_env = crate::sink_envelope_for_open(session, lv);
+
+    let (raw_json, audio_declared, audio_diag, hbr_carrier, active_receiver, pcm, pcm_is_lossy) =
+        if no_audio {
+            (
+                build_stream_payload_for_session(session, video_declared, None, sink_env),
+                "-",
+                0_u8,
+                false,
+                ReceiverAudioPlan::Standard,
+                None,
+                false,
+            )
+        } else {
+            let audio = session.audio.as_ref().expect("checked non-empty audio");
+            let active_receiver = if session.rate_permille == crate::shared::RATE_NORMAL {
+                match &audio.kind {
+                    RouteAudioKind::Iec61937(plan) => plan.clone(),
+                    RouteAudioKind::Codec(_) | RouteAudioKind::Pcm(_) => {
+                        ReceiverAudioPlan::Standard
+                    }
+                }
+            } else {
+                ReceiverAudioPlan::Standard
+            };
+            let hbr_carrier = active_receiver.declares_hbr_carrier();
+            let raw_pcm = if hbr_carrier {
+                None
+            } else {
+                match &audio.kind {
+                    RouteAudioKind::Pcm(res) => crate::app_pcm_for_rate(session.rate_permille, Some(res.clone())),
+                    RouteAudioKind::Iec61937(_) if active_receiver.is_dts_core() => {
+                        Some(Ok(crate::PcmFormat {
+                            sample_rate: 48_000,
+                            bits: 16,
+                            channels: 2,
+                            source_rate: 48_000,
+                        }))
+                    }
+                    RouteAudioKind::Codec(_) | RouteAudioKind::Iec61937(_) => None,
+                }
+            };
+            let pcm = match raw_pcm {
+                Some(Ok(f)) => Some(f),
+                Some(Err(why)) => {
+                    log(&format!("start_bufferfeed: PCM audio refused — {why}"));
+                    return Err(OpenRefusalKind::PcmRefused { why });
+                }
+                None => None,
+            };
+            let (audio_declared, audio_diag) = if hbr_carrier {
+                ("AC3 PLUS", 2)
+            } else if pcm.is_some() || session.rate_permille != crate::shared::RATE_NORMAL {
+                ("PCM", 5)
+            } else if let Some(pair) = crate::audio_payload_codec(&audio.codec) {
+                pair
+            } else {
+                log(&format!(
+                    "start_bufferfeed: unsupported audio codec {:?}; refusing incorrect Load declaration",
+                    audio.codec
+                ));
+                return Err(OpenRefusalKind::UnsupportedAudio {
+                    codec: audio.codec.clone(),
+                });
+            };
+            let av = build_stream_payload_for_session(
+                session,
+                video_declared,
+                Some(audio_declared),
+                sink_env,
+            );
+            let final_json = if audio_declared == "OPUS" {
+                let channels = audio.channels;
+                let Some(p) = crate::with_opus_info(&av, channels) else {
+                    log(&format!(
+                        "start_bufferfeed: no Opus layout for {channels} channel(s); refusing the Load"
+                    ));
+                    return Err(OpenRefusalKind::UnsupportedOpusLayout { channels });
+                };
+                log(&format!("start_bufferfeed: opusInfo channels={channels}"));
+                p
+            } else {
+                av
+            };
+            (
+                final_json,
+                audio_declared,
+                audio_diag,
+                hbr_carrier,
+                active_receiver,
+                pcm,
+                audio.pcm_is_lossy,
+            )
+        };
+
+    let composed = with_window_id_on(
+        mt,
+        sink,
+        app_id,
+        on_exported_window_create,
+        &with_app_id_for(&raw_json, app_id),
+    );
+    let payload_c = CString::new(composed).unwrap();
+    Ok(OpenPayload {
+        payload_c,
+        sink_env,
+        video_declared,
+        video_diag,
+        audio_declared,
+        audio_diag,
+        hbr_carrier,
+        active_receiver,
+        pcm,
+        pcm_is_lossy,
+        no_audio,
+        is_vp9,
+    })
+}
+
 impl PacketSink for StarfishPacketSink {
     fn traits(&self) -> &SinkTraits {
         &STARFISH_TRAITS
     }
 
-    fn open(&self, _mt: &MainThread, _session: &SessionOpen, epoch: SinkEpoch) -> OpenAnswer {
+    fn open(&self, mt: &MainThread, session: &SessionOpen, epoch: SinkEpoch) -> OpenAnswer {
         if epoch.0 == 0 {
             return OpenAnswer::Refused;
         }
@@ -405,13 +974,59 @@ impl PacketSink for StarfishPacketSink {
         if matches!(*phase, SinkPhase::Releasing | SinkPhase::Quarantined) {
             return OpenAnswer::Busy;
         }
+        let built = match build_open_payload(
+            mt,
+            (self.sink)(),
+            session,
+            self.on_exported_window_create,
+        ) {
+            Ok(built) => built,
+            Err(why) => {
+                *self.open_refusal.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+                *self.open_payload.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                return OpenAnswer::Refused;
+            }
+        };
+        self.hbr_carrier.store(built.hbr_carrier, Ordering::Release);
+        self.seek_preroll_open
+            .store(session.hints.seek_preroll, Ordering::Release);
+        self.preroll_muted.store(false, Ordering::Release);
+        *self.vp9_hdr.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.vp9_hdr_rewritten.store(false, Ordering::Release);
+        *self.open_refusal.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.open_payload.lock().unwrap_or_else(|e| e.into_inner()) = Some(built);
+        self.bind
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .step(BindEvent::Reset);
         self.shared.starfish_mailbox.arm_epoch(epoch);
         self.epoch.store(epoch.0, Ordering::Release);
         *phase = SinkPhase::Opening;
         OpenAnswer::Started
     }
 
-    fn configure(&self, _mt: &MainThread, _streams: &StreamConfig) -> Verb {
+    fn configure(&self, _mt: &MainThread, streams: &StreamConfig) -> Verb {
+        let vp9_color = streams.video.as_ref().and_then(|v| {
+            if v.codec.eq_ignore_ascii_case("vp9") {
+                v.color
+            } else {
+                None
+            }
+        });
+        *self.vp9_hdr.lock().unwrap_or_else(|e| e.into_inner()) = vp9_color;
+        if let Some(hdr) = vp9_color {
+            if self.allow_vp9_hdr.load(Ordering::Acquire) {
+                let mut slot = self.shared.source_info.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(bytes) = slot.as_deref() {
+                    if !self.vp9_hdr_rewritten.swap(true, Ordering::AcqRel) {
+                        if let Some(rewritten) = crate::vp9_hdr::rewrite_source_info(bytes, &hdr) {
+                            log(&crate::vp9_hdr::log_line(&hdr));
+                            *slot = Some(rewritten);
+                        }
+                    }
+                }
+            }
+        }
         let mut phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
         if *phase == SinkPhase::Opening {
             *phase = SinkPhase::Priming;
@@ -425,32 +1040,33 @@ impl PacketSink for StarfishPacketSink {
             StreamKind::Audio => 2,
         };
         let sink_pts = au.pts.0;
-        let (reply, staged_seq) = if au.stream == StreamKind::Audio && self.hbr_carrier {
-            let epoch = self.epoch.load(Ordering::Acquire);
-            let Some(seq) = self.carrier.stage(
-                epoch,
-                sink_pts.max(0) as u64,
-                au.data.to_vec(),
-            ) else {
-                return Submit::Full;
+        let (reply, staged_seq) =
+            if au.stream == StreamKind::Audio && self.hbr_carrier.load(Ordering::Acquire) {
+                let epoch = self.epoch.load(Ordering::Acquire);
+                let Some(seq) = self.carrier.stage(
+                    epoch,
+                    sink_pts.max(0) as u64,
+                    au.data.to_vec(),
+                ) else {
+                    return Submit::Full;
+                };
+                let r = plx_base::diag::spans::span("sfa", || unsafe {
+                    (self.sink)().feed(
+                        mt,
+                        crate::ff::receiver::SILENT_EAC3.as_ptr(),
+                        crate::ff::receiver::SILENT_EAC3.len() as u32,
+                        sink_pts,
+                        es,
+                    )
+                });
+                (r, Some((epoch, seq)))
+            } else {
+                let span_name = if es == 1 { "sfv" } else { "sfa" };
+                let r = plx_base::diag::spans::span(span_name, || unsafe {
+                    (self.sink)().feed(mt, au.data.as_ptr(), au.data.len() as u32, sink_pts, es)
+                });
+                (r, None)
             };
-            let r = plx_base::diag::spans::span("sfa", || unsafe {
-                (self.sink)().feed(
-                    mt,
-                    crate::ff::receiver::SILENT_EAC3.as_ptr(),
-                    crate::ff::receiver::SILENT_EAC3.len() as u32,
-                    sink_pts,
-                    es,
-                )
-            });
-            (r, Some((epoch, seq)))
-        } else {
-            let span_name = if es == 1 { "sfv" } else { "sfa" };
-            let r = plx_base::diag::spans::span(span_name, || unsafe {
-                (self.sink)().feed(mt, au.data.as_ptr(), au.data.len() as u32, sink_pts, es)
-            });
-            (r, None)
-        };
         match reply as u8 {
             b'O' => Submit::Accepted,
             b'B' => {
@@ -469,6 +1085,11 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn start(&self, mt: &MainThread) -> Verb {
+        if self.seek_preroll_open.load(Ordering::Acquire)
+            && !self.preroll_muted.swap(true, Ordering::AcqRel)
+        {
+            crate::control::mute_for_preroll_on((self.sink)(), mt);
+        }
         if unsafe { (self.sink)().play(mt) } != 0 {
             Verb::Ok
         } else {
@@ -519,17 +1140,26 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn place(&self, mt: &MainThread, src: Size, dst: Rect) -> Verb {
+        if (self.sink)().window_mode() != plx_os::tv::sink::VP_EXPORTED {
+            return Verb::NoOp;
+        }
+        let w = if src.w > 0 { src.w as c_int } else { 1920 };
+        let h = if src.h > 0 { src.h as c_int } else { 1080 };
         let rv = unsafe {
             (self.sink)().place_window(
                 mt,
-                src.w as c_int,
-                src.h as c_int,
+                w,
+                h,
                 dst.x as c_int,
                 dst.y as c_int,
                 dst.w as c_int,
                 dst.h as c_int,
             )
         };
+        self.shared.dg_place_rv.store(rv, Ordering::Relaxed);
+        self.shared.dg_placed_w.store(w, Ordering::Relaxed);
+        self.shared.dg_placed_h.store(h, Ordering::Relaxed);
+        log(&format!("vplane: exported window placed src={w}x{h} rv={rv}"));
         if rv != 0 {
             Verb::Ok
         } else {
@@ -711,7 +1341,7 @@ pub fn apply_events_to_shared(shared: &Shared, events: &[SinkEvent]) {
 }
 
 /// Drain all pending events (and any raw `media_id`/`source_info` bytes) from `sink` into `shared`.
-pub fn drain_shared_into(shared: &Shared, sink: &StarfishPacketSink, mt: &MainThread) {
+pub fn drain_shared_into(shared: &Shared, sink: &StarfishPacketSink, mt: &MainThread) -> Vec<SinkEvent> {
     let mut events = Vec::new();
     sink.drain_events(mt, &mut events);
     if !events.is_empty() {
@@ -720,6 +1350,7 @@ pub fn drain_shared_into(shared: &Shared, sink: &StarfishPacketSink, mt: &MainTh
     if let Some(ep) = sink.active_epoch() {
         drain_raw_for_epoch(shared, ep);
     }
+    events
 }
 
 fn drain_raw_for_epoch(shared: &Shared, ep: SinkEpoch) {
@@ -836,6 +1467,15 @@ mod tests {
     fn test_sink() -> &'static dyn VideoSink { &TEST_SINK }
 
     struct StarfishProbe;
+    impl StarfishPacketSink {
+        fn with_carrier(
+            mut self,
+            carrier: &'static crate::ff::receiver_carrier::SessionCarrier,
+        ) -> Self {
+            self.carrier = carrier;
+            self
+        }
+    }
     impl PacketSinkProbe<StarfishPacketSink> for StarfishProbe {
         fn post_event(&self, sink: &StarfishPacketSink, epoch: SinkEpoch, event: SinkEvent) {
             sink.post_event(epoch, event);
@@ -936,6 +1576,499 @@ mod tests {
         assert_eq!(carrier.queued_len(), 1);
         assert_eq!(HBR_SINK.accepted.load(Ordering::Relaxed), 1);
         carrier.disarm();
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum PlaneCall {
+        CreateWindow,
+        PlaceWindow { sw: c_int, sh: c_int, dx: c_int, dy: c_int, dw: c_int, dh: c_int },
+        PlaneBind(String),
+        PlaneSendVideoData(String),
+        PlaneSendAtmos(String),
+        PlaneStart { x: c_long, y: c_long, w: c_long, h: c_long },
+        PlanePause,
+        PlaneResume,
+        SetVolume(c_int),
+        Play,
+    }
+
+    struct ScriptedPlaneSink {
+        mode: AtomicI32,
+        calls: Mutex<Vec<PlaneCall>>,
+    }
+
+    use std::sync::atomic::AtomicI32;
+
+    impl ScriptedPlaneSink {
+        const fn new(mode: c_int) -> Self {
+            Self {
+                mode: AtomicI32::new(mode),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn reset(&self, mode: c_int) {
+            self.mode.store(mode, Ordering::Release);
+            self.calls.lock().unwrap().clear();
+        }
+
+        fn take_calls(&self) -> Vec<PlaneCall> {
+            std::mem::take(&mut *self.calls.lock().unwrap())
+        }
+    }
+
+    impl DisplaySink for ScriptedPlaneSink {
+        fn window_mode(&self) -> c_int {
+            self.mode.load(Ordering::Acquire)
+        }
+        fn window_id(&self) -> &'static CStr {
+            if self.mode.load(Ordering::Acquire) == plx_os::tv::sink::VP_EXPORTED {
+                c"exp-win-1"
+            } else {
+                c""
+            }
+        }
+        unsafe fn create_window(&self, _mt: &MainThread) -> *const c_char {
+            self.calls.lock().unwrap().push(PlaneCall::CreateWindow);
+            if self.mode.load(Ordering::Acquire) == plx_os::tv::sink::VP_EXPORTED {
+                c"exp-win-1".as_ptr()
+            } else {
+                std::ptr::null()
+            }
+        }
+        unsafe fn place_window(
+            &self,
+            _mt: &MainThread,
+            sw: c_int,
+            sh: c_int,
+            dx: c_int,
+            dy: c_int,
+            dw: c_int,
+            dh: c_int,
+        ) -> c_int {
+            self.calls.lock().unwrap().push(PlaneCall::PlaceWindow {
+                sw,
+                sh,
+                dx,
+                dy,
+                dw,
+                dh,
+            });
+            1
+        }
+        unsafe fn destroy_window(&self, _mt: &MainThread) {}
+        unsafe fn plane_create(&self, _mt: &MainThread, _app_id: *const c_char, _pt: c_int) -> c_long {
+            1
+        }
+        unsafe fn plane_initialized(&self, _mt: &MainThread) -> bool {
+            true
+        }
+        #[cfg(feature = "devtriggers")]
+        unsafe fn plane_probe_dass_available(&self, _mt: &MainThread) -> bool {
+            false
+        }
+        unsafe fn plane_media_id(&self, _mt: &MainThread, _id: *const c_char) -> c_int {
+            1
+        }
+        unsafe fn plane_loaded(&self, _mt: &MainThread) -> c_int {
+            1
+        }
+        #[cfg(feature = "devtriggers")]
+        unsafe fn plane_probe_connect_dass(&self, _mt: &MainThread) -> c_int {
+            0
+        }
+        unsafe fn plane_finish(&self, _mt: &MainThread) -> PlaneFinish {
+            PlaneFinish::REFUSED
+        }
+        unsafe fn plane_bind(&self, _mt: &MainThread, id: *const c_char) {
+            let s = unsafe { CStr::from_ptr(id) }.to_string_lossy().into_owned();
+            self.calls.lock().unwrap().push(PlaneCall::PlaneBind(s));
+        }
+        unsafe fn plane_send_video_data(&self, _mt: &MainThread, si: *const c_char) -> c_int {
+            let s = unsafe { CStr::from_ptr(si) }.to_string_lossy().into_owned();
+            self.calls
+                .lock()
+                .unwrap()
+                .push(PlaneCall::PlaneSendVideoData(s));
+            1
+        }
+        unsafe fn plane_send_atmos(&self, _mt: &MainThread, id: *const c_char) -> c_int {
+            let s = unsafe { CStr::from_ptr(id) }.to_string_lossy().into_owned();
+            self.calls.lock().unwrap().push(PlaneCall::PlaneSendAtmos(s));
+            1
+        }
+        unsafe fn plane_start(&self, _mt: &MainThread, x: c_long, y: c_long, w: c_long, h: c_long) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(PlaneCall::PlaneStart { x, y, w, h });
+        }
+        unsafe fn plane_unload(&self, _mt: &MainThread) -> PlaneUnload {
+            PlaneUnload::NOT_REGISTERED
+        }
+        fn plane_completions(&self, _mt: &MainThread) -> Vec<PlaneCompletion> {
+            Vec::new()
+        }
+        unsafe fn plane_pause(&self, _mt: &MainThread) {
+            self.calls.lock().unwrap().push(PlaneCall::PlanePause);
+        }
+        unsafe fn plane_resume(&self, _mt: &MainThread) {
+            self.calls.lock().unwrap().push(PlaneCall::PlaneResume);
+        }
+    }
+
+    impl VideoSink for ScriptedPlaneSink {
+        fn lacks_video_path(&self) -> bool {
+            self.mode.load(Ordering::Acquire) != plx_os::tv::sink::VP_EXPORTED
+        }
+        unsafe fn load(&self, _payload: *const c_char, _epoch: u32) -> c_int {
+            1
+        }
+        unsafe fn ready(&self, _mt: &MainThread) -> c_int {
+            1
+        }
+        unsafe fn is_load_completed(&self, _mt: &MainThread) -> c_int {
+            1
+        }
+        unsafe fn play(&self, _mt: &MainThread) -> c_int {
+            self.calls.lock().unwrap().push(PlaneCall::Play);
+            1
+        }
+        unsafe fn pause(&self, _mt: &MainThread) -> c_int {
+            1
+        }
+        unsafe fn set_volume(&self, _mt: &MainThread, volume: c_int) -> c_int {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(PlaneCall::SetVolume(volume));
+            1
+        }
+        unsafe fn flush(&self, _mt: &MainThread) -> c_int {
+            1
+        }
+        unsafe fn push_eos(&self, _mt: &MainThread) -> c_int {
+            1
+        }
+        unsafe fn set_time_to_decode(&self, _mt: &MainThread, _position_ns: i64) -> c_int {
+            1
+        }
+        unsafe fn set_content_info(&self, _mt: &MainThread, _position_ns: i64) -> c_int {
+            1
+        }
+        unsafe fn send_segment(&self, _mt: &MainThread) -> c_int {
+            1
+        }
+        unsafe fn seek(&self, _mt: &MainThread, _ms: i64) -> c_int {
+            0
+        }
+        fn feed_abi_is_cow(&self) -> bool {
+            false
+        }
+        unsafe fn feed(
+            &self,
+            _mt: &MainThread,
+            _p: *const u8,
+            _size: c_uint,
+            _pts: i64,
+            _es_data: c_int,
+        ) -> c_char {
+            b'O' as c_char
+        }
+        unsafe fn unload(&self, _owner: &UnloadTicket) {}
+        unsafe fn callback_gate_retire(&self, _mt: &MainThread) -> c_int {
+            1
+        }
+        unsafe fn callback_intercepts(&self, _mt: &MainThread) -> u32 {
+            0
+        }
+        unsafe fn destroy(&self, _mt: &MainThread) -> c_int {
+            1
+        }
+        unsafe fn quarantine(&self, _mt: &MainThread) {}
+    }
+
+    static SCRIPTED_PLANE_SINK: ScriptedPlaneSink =
+        ScriptedPlaneSink::new(plx_os::tv::sink::VP_ACB);
+    fn scripted_plane_sink() -> &'static dyn VideoSink {
+        &SCRIPTED_PLANE_SINK
+    }
+
+    #[test]
+    fn scripted_plane_sink_acb_bind_orders_bound_to_streaming_and_pauses_when_paused() {
+        let _serial = plx_base::testlock::serial();
+        SCRIPTED_PLANE_SINK.reset(plx_os::tv::sink::VP_ACB);
+        let mt = unsafe { MainThread::assume() };
+        let sink = StarfishPacketSink::isolated(scripted_plane_sink);
+        let mut session = plx_playback_contract::packet_sink_fake::sample_session_open();
+        session.hints.seek_preroll = true;
+
+        assert_eq!(sink.open(&mt, &session, SinkEpoch(11)), OpenAnswer::Started);
+        assert_eq!(sink.bind_phase(), SinkPhase::Opening);
+        // On VP_ACB, place() is a NoOp.
+        assert_eq!(
+            sink.place(&mt, Size { w: 1920, h: 1080 }, Rect { x: 0, y: 0, w: 1920, h: 1080 }),
+            Verb::NoOp
+        );
+
+        let fx = sink.bind_step(BindEvent::LoadCompleted {
+            exported: false,
+            raster: (0, 0),
+        });
+        assert!(fx.is_empty());
+        assert_eq!(sink.bind_phase(), SinkPhase::Priming);
+
+        let fx = sink.bind_step(BindEvent::AcbBound);
+        assert!(fx.is_empty());
+        assert_eq!(sink.bind_phase(), SinkPhase::Prepared);
+
+        // Start preroll mutes volume to 0 before calling play().
+        assert_eq!(sink.start(&mt), Verb::Ok);
+
+        // Bound -> Streaming emits StartAcbWindow + ForgetDisplayedBeforeBind + PauseAcb.
+        let fx = sink.bind_step(BindEvent::VideoDataSent {
+            accepted: true,
+            frames: 2,
+            paused: true,
+            seek_preroll: false,
+        });
+        sink.apply_bind_effects(&mt, &fx);
+        assert_eq!(sink.bind_phase(), SinkPhase::Presenting);
+        assert_eq!(sink.bind_bound_at_frames(), Some(2));
+
+        let fx = sink.bind_step(BindEvent::FramesUpdated { frames: 3 });
+        assert!(fx.is_empty());
+        assert_eq!(sink.bind_bound_at_frames(), None);
+
+        assert_eq!(
+            SCRIPTED_PLANE_SINK.take_calls(),
+            vec![
+                PlaneCall::SetVolume(0),
+                PlaneCall::Play,
+                PlaneCall::PlaneStart {
+                    x: 0,
+                    y: 0,
+                    w: 1920,
+                    h: 1080
+                },
+                PlaneCall::PlanePause,
+            ]
+        );
+    }
+
+    #[test]
+    fn scripted_plane_sink_exported_skips_prepared_places_and_updates_raster() {
+        let _serial = plx_base::testlock::serial();
+        SCRIPTED_PLANE_SINK.reset(plx_os::tv::sink::VP_EXPORTED);
+        let mt = unsafe { MainThread::assume() };
+        let sink = StarfishPacketSink::isolated(scripted_plane_sink);
+        let session = plx_playback_contract::packet_sink_fake::sample_session_open();
+
+        assert_eq!(sink.open(&mt, &session, SinkEpoch(12)), OpenAnswer::Started);
+        let built = sink.take_open_payload().expect("open payload built");
+        let json = built.payload_c.to_string_lossy();
+        assert!(
+            json.contains(r#""windowId":"exp-win-1""#),
+            "exported open must splice windowId: {json}"
+        );
+
+        let fx = sink.bind_step(BindEvent::LoadCompleted {
+            exported: true,
+            raster: (0, 0),
+        });
+        sink.apply_bind_effects(&mt, &fx);
+        assert_eq!(sink.bind_phase(), SinkPhase::Presenting);
+        assert_eq!(sink.bind_placed_src(), (1920, 1080));
+
+        let fx = sink.bind_step(BindEvent::ExportedRasterUpdated {
+            raster: (3840, 2160),
+        });
+        sink.apply_bind_effects(&mt, &fx);
+        assert_eq!(sink.bind_placed_src(), (3840, 2160));
+        assert_eq!(
+            SCRIPTED_PLANE_SINK.take_calls(),
+            vec![
+                PlaneCall::CreateWindow,
+                PlaneCall::PlaceWindow {
+                    sw: 1920,
+                    sh: 1080,
+                    dx: 0,
+                    dy: 0,
+                    dw: 1920,
+                    dh: 1080
+                },
+                PlaneCall::PlaceWindow {
+                    sw: 3840,
+                    sh: 2160,
+                    dx: 0,
+                    dy: 0,
+                    dw: 1920,
+                    dh: 1080
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn scripted_plane_sink_vp9_hdr_configure_rewrites_only_vp9_source_info() {
+        let _serial = plx_base::testlock::serial();
+        SCRIPTED_PLANE_SINK.reset(plx_os::tv::sink::VP_ACB);
+        let mt = unsafe { MainThread::assume() };
+        let sink = StarfishPacketSink::isolated(scripted_plane_sink);
+        let session = plx_playback_contract::packet_sink_fake::sample_session_open();
+        assert_eq!(sink.open(&mt, &session, SinkEpoch(13)), OpenAnswer::Started);
+
+        let pq_hdr = ContainerHdr {
+            trc: crate::vp9_hdr::TRC_PQ,
+            pri: 9,
+            mc: 9,
+            mastering: Some(plx_playback_contract::video::Mastering {
+                primaries: [
+                    [(34000, 50000), (16000, 50000)],
+                    [(13250, 50000), (34500, 50000)],
+                    [(7500, 50000), (3000, 50000)],
+                ],
+                white_point: [(15635, 50000), (16450, 50000)],
+                min_luminance: (100, 10_000),
+                max_luminance: (10_000_000, 10_000),
+                has_primaries: true,
+                has_luminance: true,
+            }),
+            cll: Some((1000, 400)),
+        };
+        let raw_si = b"{\"context\":\"ctx\",\"video\":{\"hdrType\":\"none\"}}\0".to_vec();
+        *sink.shared().source_info.lock().unwrap() = Some(raw_si.clone());
+
+        // HEVC ContainerHdr must NOT rewrite Starfish sourceInfo.
+        let mut hevc_cfg =
+            plx_playback_contract::packet_sink_fake::sample_stream_config(sink.traits());
+        hevc_cfg.video.as_mut().unwrap().codec = "hevc".into();
+        hevc_cfg.video.as_mut().unwrap().color = Some(pq_hdr);
+        assert_eq!(sink.configure(&mt, &hevc_cfg), Verb::Ok);
+        let after_hevc = sink.shared().source_info.lock().unwrap().clone().unwrap();
+        assert_eq!(after_hevc, raw_si, "HEVC must not trigger vp9_hdr rewrite");
+
+        // VP9 ContainerHdr rewrites sourceInfo to HDR10 inside configure().
+        let mut vp9_cfg = hevc_cfg;
+        vp9_cfg.video.as_mut().unwrap().codec = "vp9".into();
+        assert_eq!(sink.configure(&mt, &vp9_cfg), Verb::Ok);
+        let after_vp9 = sink.shared().source_info.lock().unwrap().clone().unwrap();
+        let after_str = std::str::from_utf8(&after_vp9[..after_vp9.len() - 1]).unwrap();
+        assert!(
+            after_str.contains(r#""hdrType":"HDR10""#),
+            "VP9 configure must rewrite hdrType to HDR10: {after_str}"
+        );
+    }
+
+    #[test]
+    fn configure_timing_after_probe_join_and_abort_invariants() {
+        use plx_playback_contract::packet_sink::{OpenFailure, OpenFailureKind};
+        use plx_playback_contract::packet_sink_fake::{FakePacketSink, FakeSinkCall};
+
+        let mt = unsafe { MainThread::assume() };
+        let open_ok = SinkEvent::Opened(Ok(OpenFacts {
+            audio_pts_offset_ns: 0,
+            applied_rate_permille: 1000,
+        }));
+        let open_err = SinkEvent::Opened(Err(OpenFailure {
+            kind: OpenFailureKind::Refused,
+            code: 601,
+        }));
+
+        // 1) Opened(Ok) before StreamFacts -> configures only once StreamFacts arrives; submit held
+        //    until ReadyForData per stream.
+        let (sink, handle) = FakePacketSink::new(FakePacketSink::esplus_like_traits());
+        let cfg = plx_playback_contract::packet_sink_fake::sample_stream_config(sink.traits());
+        let mut join = ConfigureJoin::new();
+        assert_eq!(
+            sink.open(
+                &mt,
+                &plx_playback_contract::packet_sink_fake::sample_session_open(),
+                SinkEpoch(1)
+            ),
+            OpenAnswer::Started
+        );
+        join.arm(SinkEpoch(1));
+
+        join.on_sink_events(&[open_ok.clone()]);
+        assert_eq!(join.maybe_configure(&sink, &mt), None);
+        assert!(!join.can_submit(&sink, StreamKind::Video));
+        assert!(!join.can_submit(&sink, StreamKind::Audio));
+
+        join.on_stream_facts(cfg.clone());
+        assert_eq!(join.maybe_configure(&sink, &mt), Some(Verb::Ok));
+        assert!(join.configured());
+        // Still held until ReadyForData arrives per stream.
+        assert!(!join.can_submit(&sink, StreamKind::Video));
+        assert!(!join.can_submit(&sink, StreamKind::Audio));
+
+        join.on_sink_events(&[SinkEvent::ReadyForData {
+            stream: StreamKind::Video,
+        }]);
+        assert!(join.can_submit(&sink, StreamKind::Video));
+        assert!(!join.can_submit(&sink, StreamKind::Audio));
+        join.on_sink_events(&[SinkEvent::ReadyForData {
+            stream: StreamKind::Audio,
+        }]);
+        assert!(join.can_submit(&sink, StreamKind::Audio));
+        assert!(handle
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeSinkCall::Configure { .. })));
+
+        // 2) StreamFacts before Opened(Ok) -> waits for Opened(Ok).
+        let (sink2, handle2) = FakePacketSink::new(FakePacketSink::esplus_like_traits());
+        let mut join2 = ConfigureJoin::new();
+        assert_eq!(
+            sink2.open(
+                &mt,
+                &plx_playback_contract::packet_sink_fake::sample_session_open(),
+                SinkEpoch(2)
+            ),
+            OpenAnswer::Started
+        );
+        join2.arm(SinkEpoch(2));
+        join2.on_stream_facts(cfg.clone());
+        assert_eq!(join2.maybe_configure(&sink2, &mt), None);
+        join2.on_sink_events(&[open_ok]);
+        assert_eq!(join2.maybe_configure(&sink2, &mt), Some(Verb::Ok));
+        assert_eq!(
+            handle2
+                .calls()
+                .iter()
+                .filter(|c| matches!(c, FakeSinkCall::Configure { .. }))
+                .count(),
+            1
+        );
+
+        // 3) Opened(Err) before or after StreamFacts -> aborts, configure is never called.
+        for err_first in [true, false] {
+            let (sink3, handle3) = FakePacketSink::new(FakePacketSink::esplus_like_traits());
+            let mut join3 = ConfigureJoin::new();
+            assert_eq!(
+                sink3.open(
+                    &mt,
+                    &plx_playback_contract::packet_sink_fake::sample_session_open(),
+                    SinkEpoch(3)
+                ),
+                OpenAnswer::Started
+            );
+            join3.arm(SinkEpoch(3));
+            if err_first {
+                join3.on_sink_events(&[open_err.clone()]);
+                join3.on_stream_facts(cfg.clone());
+            } else {
+                join3.on_stream_facts(cfg.clone());
+                join3.on_sink_events(&[open_err.clone()]);
+            }
+            assert_eq!(join3.maybe_configure(&sink3, &mt), None);
+            assert!(join3.aborted().is_some());
+            assert!(!join3.can_submit(&sink3, StreamKind::Video));
+            assert!(!handle3
+                .calls()
+                .iter()
+                .any(|c| matches!(c, FakeSinkCall::Configure { .. })));
+        }
     }
 
     #[test]
@@ -1164,7 +2297,7 @@ mod tests {
         assert!(!crate::feed_pump::picture_on_panel(
             &BIND_SHARED,
             true,
-            crate::shared::Stage::Streaming,
+            SinkPhase::Presenting,
             Some(bound_at),
         ));
 
@@ -1191,7 +2324,7 @@ mod tests {
         assert!(crate::feed_pump::picture_on_panel(
             &BIND_SHARED,
             true,
-            crate::shared::Stage::Streaming,
+            SinkPhase::Presenting,
             Some(bound_at),
         ));
 

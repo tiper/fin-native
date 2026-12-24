@@ -23,9 +23,10 @@ use plx_playback_contract::feed::{
     AcceptedLoadOutcome, CtorGate, DisplayFacts, DvWithdrawal, FeedCommand, FeedControl,
     FeedFacts, FeedLoad, FeedOpen, FeedSeek, FeedStop, FeedTransportAction, HoldRoute, LoadTick,
     OpenRequest, PausedSeekStep, PresentationTick, ReleaseHandoff, ResetScope, SeekMode, SeekPause,
-    Stage, StuckSeekAction, UnblockFacts, UserPauseOutcome, UserResumeOutcome,
+    SinkPhase, StuckSeekAction, UnblockFacts, UserPauseOutcome, UserResumeOutcome,
 };
 use plx_playback_contract::demux::DemuxSession;
+use plx_playback_contract::packet_sink::SinkEpoch;
 use plx_playback_contract::{
     AttemptId, BackendEvent, BackendKind, Capabilities, CommandId, DispatchResult, DriverSet,
     ExitDisposition, Failure, Operation, SourceKey,
@@ -47,11 +48,20 @@ pub struct FeedBackend {
     /// [`FeedOpen::open_abort`]): it owns the clock and native-epoch guards, a payload and a side
     /// reader, so it stays here instead of crossing the seam. At most one exists.
     prepared: Option<NativePrepared>,
+    /// Per-epoch open/probe join state for [`ConfigureTiming::AfterProbe`] and `AtOpen` sinks.
+    probe_join: crate::starfish::ConfigureJoin,
 }
 
 impl FeedBackend {
     pub fn new(resources: FeedResources) -> Self {
-        Self { resources, driver: FeedDriver::new(), stop: None, returned_release: None, prepared: None }
+        Self {
+            resources,
+            driver: FeedDriver::new(),
+            stop: None,
+            returned_release: None,
+            prepared: None,
+            probe_join: crate::starfish::ConfigureJoin::new(),
+        }
     }
 
     /// The session resources, for the test fixtures that install, take and inspect an Engine.
@@ -96,15 +106,15 @@ pub fn mute_for_preroll_on(sink: &dyn plx_os::tv::sink::VideoSink, mt: &MainThre
     ));
 }
 
-/// Mirror the ACB PLAYSTATE on transport pause/resume once the plane is streaming (`Stage::Streaming`).
+/// Mirror the ACB PLAYSTATE on transport pause/resume once the plane is streaming (`SinkPhase::Presenting`).
 pub fn acb_mirror_playstate_on(
     sink: &dyn plx_os::tv::sink::VideoSink,
     plane: &plx_os::tv::plane::PlaneOwner,
     mt: &MainThread,
-    stage: Stage,
+    stage: SinkPhase,
     playing: bool,
 ) {
-    if !plane.handle() || stage < Stage::Streaming {
+    if !plane.handle() || stage < SinkPhase::Presenting {
         return;
     }
     unsafe {
@@ -184,11 +194,25 @@ impl FeedSeek for FeedBackend {
 
 impl FeedLoad for FeedBackend {
     fn drain_events(&mut self, mt: &MainThread) {
+        let shared = self.resources.shared();
         let sink = crate::starfish::StarfishPacketSink::for_shared(
             self.resources.hooks().feed.sink,
-            self.resources.shared(),
+            shared,
         );
-        crate::starfish::drain_shared_into(self.resources.shared(), &sink, mt);
+        sink.set_allow_vp9_hdr(!plx_base::devtrig::flag("novp9hdr"));
+        let events = crate::starfish::drain_shared_into(shared, &sink, mt);
+        if !events.is_empty() {
+            self.probe_join.on_sink_events(&events);
+        }
+        if let Some(cfg) = shared
+            .probed_stream_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            self.probe_join.on_stream_facts(cfg);
+        }
+        let _ = self.probe_join.maybe_configure(&sink, mt);
     }
 
     fn tick_load(&mut self, mt: &MainThread, now: u32, segmented_hls: bool,
@@ -283,6 +307,7 @@ impl FeedOpen for FeedBackend {
             PrepareRefusal::Refused => Failure::Refused,
         })?;
         let epoch = prepared.native_epoch();
+        self.probe_join.arm(SinkEpoch(epoch));
         self.prepared = Some(prepared);
         Ok(epoch)
     }
@@ -294,7 +319,10 @@ impl FeedOpen for FeedBackend {
         self.driver.stage(attempt, key, prepared)
     }
 
-    fn open_abort(&mut self) { self.prepared = None; }
+    fn open_abort(&mut self) {
+        self.prepared = None;
+        self.probe_join.reset();
+    }
 }
 
 impl FeedBackend {
@@ -343,6 +371,7 @@ impl FeedStop for FeedBackend {
     }
 
     fn reset(&mut self, scope: ResetScope, common: &mut dyn FnMut()) {
+        self.probe_join.reset();
         self.resources.shared().reset_scoped(scope, common);
         // The transport's half of the same teardown, after the common stores (as the player ran it
         // when it reached for the transport itself): a real stop clears the viewer's Pause, the
@@ -440,7 +469,7 @@ impl FeedControl for FeedBackend {
         plx_base::eventlog::log(&format!("preroll: volume set {volume} (restored; no readback)"));
     }
 
-    fn mirror_playstate(&mut self, mt: &MainThread, stage: Stage, playing: bool) {
+    fn mirror_playstate(&mut self, mt: &MainThread, stage: SinkPhase, playing: bool) {
         (self.resources.hooks().feed.mirror_playstate)(mt, stage, playing);
     }
 }

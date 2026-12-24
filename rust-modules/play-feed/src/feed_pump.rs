@@ -10,7 +10,10 @@ use crate::native_executor::{
 use crate::readout::{playable_buffer_ms, runtime_failure};
 use crate::seek::SeekMode;
 use crate::shared::{FEED_SHARED, FEED_TX, SPEED_AUDIO_BAD, SPEED_AUDIO_OK};
-use crate::shared::Stage;
+use crate::shared::SinkPhase;
+use crate::starfish::bind_machine::BindEvent;
+use crate::starfish::StarfishPacketSink;
+use plx_playback_contract::packet_sink::{PacketSink, Rect, Size};
 use crate::shared::{
     HlsPauseCompletion, HlsPlayCompletion, HlsSeekPause, HlsUserPause, HlsUserResume,
 };
@@ -22,7 +25,6 @@ use plx_playback_contract::feed::{
 };
 use plx_playback_contract::readout::{AttemptFacts, RuntimeFailure};
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::os::raw::c_char;
 use std::time::Duration;
 
 // The verdict types a tick returns are contract vocabulary (`plx_playback_contract::feed`); the
@@ -100,7 +102,7 @@ pub fn ctor_gate(feed: &mut FeedResources, mt: &MainThread) -> CtorGate {
     if unsafe { (hooks.feed.sink)().ready(mt) } != 0 { return CtorGate::Ready; }
     // A constructor still in flight owes the Load budget check while its Load is live; the verdict
     // is the feed's, on the feed's clock, and the player only attributes a timeout.
-    let timeout = (eng.stage == Stage::Loading && !eng.preview_abandon)
+    let timeout = (eng.stage == SinkPhase::Opening && !eng.preview_abandon)
         .then(|| match load_gate(eng.native_epoch, NATIVE_LOAD_BUDGET).verdict {
             LoadGateVerdict::Returned | LoadGateVerdict::Deferred => None,
             LoadGateVerdict::TimedOut(elapsed) => Some(LoadTimeout::Elapsed(elapsed)),
@@ -266,15 +268,17 @@ pub fn place_exported(mt: &MainThread, eng: &mut Engine, hooks: &NativeHooks) {
     if (hooks.feed.sink)().window_mode() != plx_os::tv::sink::VP_EXPORTED { return; }
     let (w, h) = FEED_SHARED.video_raster();
     let src = if w > 0 && h > 0 { (w, h) } else { (1920, 1080) };
-    let rv = unsafe { (hooks.feed.sink)().place_window(mt, src.0, src.1, 0, 0, 1920, 1080) };
-    eng.placed_src = src;
-    FEED_SHARED.dg_place_rv.store(rv, Relaxed);
-    FEED_SHARED.dg_placed_w.store(src.0, Relaxed);
-    FEED_SHARED.dg_placed_h.store(src.1, Relaxed);
-    log(&format!(
-        "vplane: exported window placed src={}x{} rv={rv}",
-        src.0, src.1
-    ));
+    let packet_sink = StarfishPacketSink::for_engine(
+        hooks.feed.sink,
+        eng.shared,
+        eng.native_epoch,
+        eng.hbr_carrier,
+    );
+    let _ = packet_sink.place(
+        mt,
+        Size { w: src.0 as u32, h: src.1 as u32 },
+        Rect { x: 0, y: 0, w: 1920, h: 1080 },
+    );
 }
 
 /// The pump's half of "a paused film stays paused across a scrub", run at the head of every tick:
@@ -473,23 +477,23 @@ pub fn user_resume(feed: &mut FeedResources, mt: &MainThread) -> UserResumeOutco
 
 /// Is a picture the Engine has presented actually on the panel? Without ACB (webOS 5+) the sink is
 /// placed at Load, so any presented tick is. On the ACB route (webOS 4) the video plane connects
-/// only through `setMediaVideoData` + `acb_start` (the `Stage::Streaming` transition below), and a
+/// only through `setMediaVideoData` + `acb_start` (the `SinkPhase::Presenting` transition below), and a
 /// tick counted before that is a picture the plane never showed. A paused preroll re-paused on such
 /// a tick leaves a black panel (device-measured: a VIDEO-only capture read "no signal" until
 /// Resume), because the pause stops the ticks the bind is waiting on. So the landing needs the
-/// bind complete AND one tick after it (`Engine::bound_at_frames`).
+/// bind complete AND one tick after it (`StarfishAcbBindMachine::bound_at_frames`).
 pub(crate) fn plane_shows_the_picture(eng: &Engine, hooks: &NativeHooks) -> bool {
     let acb_plane = hooks.release.plane.handle();
-    plane_shows(acb_plane, eng.stage, eng.bound_at_frames, eng.shared.frames.load(Relaxed))
+    plane_shows(acb_plane, eng.stage, eng.bind_machine.bound_at_frames(), eng.shared.frames.load(Relaxed))
         && (!acb_plane || eng.shared.starfish_mailbox.post_bind_position_ok())
 }
 
 /// The pure rule of [`plane_shows_the_picture`], over the facts it reads.
-pub(crate) fn plane_shows(acb_plane: bool, stage: Stage, bound_at_frames: Option<i32>, frames: i32) -> bool {
+pub(crate) fn plane_shows(acb_plane: bool, stage: SinkPhase, bound_at_frames: Option<i32>, frames: i32) -> bool {
     if !acb_plane {
         return true;
     }
-    stage >= Stage::Streaming && bound_at_frames.is_none_or(|at| frames != at)
+    stage >= SinkPhase::Presenting && bound_at_frames.is_none_or(|at| frames != at)
 }
 
 /// **Is a picture on the panel, as far as this process can know?** The Feed driver's grounds for
@@ -501,7 +505,7 @@ pub(crate) fn plane_shows(acb_plane: bool, stage: Stage, bound_at_frames: Option
 /// panel black on the device. Necessary-condition evidence, not photon proof; a firmware that
 /// never delivers the counter (`era callbacks: no displayed-frame counter`) never presents.
 pub(crate) fn picture_on_panel(
-    shared: &crate::shared::Shared, acb_plane: bool, stage: Stage, bound_at_frames: Option<i32>,
+    shared: &crate::shared::Shared, acb_plane: bool, stage: SinkPhase, bound_at_frames: Option<i32>,
 ) -> bool {
     plane_shows(acb_plane, stage, bound_at_frames, shared.frames.load(Relaxed))
         && (!acb_plane || shared.starfish_mailbox.post_bind_position_ok())
@@ -652,7 +656,7 @@ pub fn native_audio_stall_fired(feed: &mut FeedResources, now: u32) -> bool {
         now,
         fed,
         load_returned: FEED_SHARED.native_load_returned(eng.native_epoch),
-        feed_open: eng.stage >= Stage::Playing && FEED_TX.feed_allowed(),
+        feed_open: eng.stage >= SinkPhase::Priming && FEED_TX.feed_allowed(),
         seek_holding: FEED_TX.seek_to_ns.load(Relaxed) >= 0 || eng.rebase_pending,
         frames: FEED_SHARED.frames.load(Relaxed),
         accepted,
@@ -789,7 +793,7 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
     let hooks = feed.hooks();
     let eng = feed.engine().expect("Load tick belongs to live feed");
     let mut notice = LoadTick::default();
-    let gate_ready = if eng.stage == Stage::Loading && !eng.preview_abandon {
+    let gate_ready = if eng.stage == SinkPhase::Opening && !eng.preview_abandon {
         match load_gate(eng.native_epoch, budget).verdict {
             LoadGateVerdict::Returned => true,
             LoadGateVerdict::Deferred => false,
@@ -814,7 +818,7 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
     // deferral logging, no budget clock, nothing that reacts to it as if it were live. That is
     // why the guard is checked BEFORE [`load_gate`] is even called: the gate is
     // where the deferral logging and the D.1.4 budget actually live (see its own doc).
-    if eng.stage == Stage::Loading
+    if eng.stage == SinkPhase::Opening
         && !eng.preview_abandon
         && gate_ready
         && (FEED_SHARED.load_completed.load(Relaxed) || unsafe { (hooks.feed.sink)().is_load_completed(mt) } != 0)
@@ -829,7 +833,12 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
         // when it completed, so the panel can say how long we have been waiting for a frame since
         FEED_SHARED.dg_load_at.store(now, Relaxed);
         log("SMP loadCompleted");
-        eng.stage = Stage::Playing;
+        let exported = (hooks.feed.sink)().window_mode() == plx_os::tv::sink::VP_EXPORTED;
+        let fx = eng.bind_machine.step(BindEvent::LoadCompleted {
+            exported,
+            raster: FEED_SHARED.video_raster(),
+        });
+        eng.stage = eng.bind_machine.phase();
         // webOS 5+: place the exported window HERE, the instant Load reports success — which is
         // exactly where ss4s does it (smp_player.c calls StarfishResourcePostLoad synchronously
         // on the line after StarfishMediaAPIs_load returns true).
@@ -842,12 +851,17 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
         // the pipeline has produced something. The exported window has no such dependency: the
         // BINDING already happened via `option.windowId` in the Load payload, and this call is
         // pure geometry.
-        place_exported(mt, eng, hooks);
-        if (hooks.feed.sink)().window_mode() == plx_os::tv::sink::VP_EXPORTED {
-            // Playing -> Streaming directly: there is no bind sequence to sit in the middle of.
-            // The transition is load-bearing beyond bookkeeping — `pushEOS` is gated on
-            // `>= Streaming`, so without it the last frames never drain and Up Next never fires.
-            eng.stage = Stage::Streaming;
+        // Playing -> Streaming directly: there is no bind sequence to sit in the middle of.
+        // The transition is load-bearing beyond bookkeeping — `pushEOS` is gated on
+        // `>= SinkPhase::Presenting`, so without it the last frames never drain and Up Next never fires.
+        if !fx.is_empty() {
+            let packet_sink = StarfishPacketSink::for_engine(
+                hooks.feed.sink,
+                eng.shared,
+                eng.native_epoch,
+                eng.hbr_carrier,
+            );
+            packet_sink.apply_bind_effects(mt, &fx);
         }
         // A fresh Load for a seek/resume primes before Play so the clock does not free-run through
         // the demux reopen gap. Segmented HLS needs the same gate even at offset zero: its video
@@ -869,7 +883,7 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
         } else {
             let _ = play_initial_now(mt, eng, &hooks.feed);
         }
-    } else if eng.stage == Stage::Loading
+    } else if eng.stage == SinkPhase::Opening
         && !eng.preview_abandon
         && FEED_SHARED.native_load_returned(eng.native_epoch)
     {
@@ -920,7 +934,7 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
     // silence or a drifting sound. Video-only Loads (either a video-only source or the `noaudio`
     // trigger) have no audio to judge.
     if FEED_SHARED.applied_rate_permille.load(Relaxed) != crate::shared::RATE_NORMAL
-        && eng.stage >= Stage::Playing
+        && eng.stage >= SinkPhase::Priming
         && !no_audio
         && !FEED_SHARED.load_no_audio.load(Acquire)
         && FEED_TX.seek_to_ns.load(Relaxed) < 0
@@ -1199,7 +1213,7 @@ fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hoo
         eng.hls_debt.reset();
         return;
     };
-    if eng.stage < Stage::Playing || eng.prime_play || FEED_TX.paused.load(Relaxed) {
+    if eng.stage < SinkPhase::Priming || eng.prime_play || FEED_TX.paused.load(Relaxed) {
         // Each of these legitimately stops the native clock, so none of them may be read later as
         // a stalled one: a viewer paused for a minute must resume into playback, not into an
         // instant internal hold, and the tick after this hold releases must start counting again.
@@ -1478,13 +1492,13 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
     let eng = feed.engine().expect("presentation tick belongs to live feed");
     let stream = matches!(eng.source, Source::Stream);
     // ---------- ACB bind, Kodi/ss4s order: setSinkType(MAIN)+setMediaId+setState(LOADED) ----------
-    if eng.stage == Stage::Playing && hooks.release.plane.handle() {
+    if eng.stage == SinkPhase::Priming && hooks.release.plane.handle() {
         let id = FEED_SHARED.media_id.lock().unwrap().clone();
         // One binding at a time, across backends: a bind waits for the previous release to
         // be proven (the firmware's completion callback), pumping the plane owner each tick it
         // waits, and goes ahead anyway once that release has failed or timed out (`Rebind`), so a
         // firmware that never completes still gets its picture. A deferred tick leaves the stage
-        // at Playing, exactly as a media id that has not arrived yet does.
+        // at Priming, exactly as a media id that has not arrived yet does.
         let granted = id.as_ref().is_some_and(|id| {
             use plx_os::tv::plane::{BindPolicy, BindVerdict, PlaneHandle};
             matches!(hooks.release.plane.bind((hooks.feed.sink)(), mt, PlaneHandle::Feed, BindPolicy::Rebind,
@@ -1516,38 +1530,37 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
                 let rv = unsafe { (hooks.feed.sink)().plane_send_atmos(mt, id.as_ptr()) };
                 log(&format!("atmos: acb setMediaAudioData rv={rv}"));
             }
-            eng.stage = Stage::Bound;
+            eng.bind_machine.step(BindEvent::AcbBound);
+            eng.stage = eng.bind_machine.phase();
         }
     }
 
     // ---------- send the WHOLE sourceInfo envelope once frames flow (verbatim, except a
     // container-PQ VP9 stream, see below), then
     // window + PLAYING (setMediaVideoData -> setDisplayWindow -> setState PLAYING) ----------
-    if let Some(at) = eng.bound_at_frames {
+    let cur_frames = FEED_SHARED.frames.load(Relaxed);
+    if let Some(at) = eng.bind_machine.bound_at_frames() {
         // The tick the landing owes after the bind has arrived (or `frames` was reset since).
-        if FEED_SHARED.frames.load(Relaxed) != at && FEED_SHARED.starfish_mailbox.post_bind_position_ok() {
-            eng.bound_at_frames = None;
+        if cur_frames != at && FEED_SHARED.starfish_mailbox.post_bind_position_ok() {
+            eng.bind_machine.step(BindEvent::FramesUpdated { frames: cur_frames });
         }
     }
-    if eng.stage == Stage::Bound
+    if eng.stage == SinkPhase::Prepared
         && !eng.video_info_sent
-        && FEED_SHARED.frames.load(Relaxed) >= acb_bind_frames_needed(FEED_TX.seek_preroll_active())
+        && cur_frames >= acb_bind_frames_needed(FEED_TX.seek_preroll_active())
     {
         let bytes = FEED_SHARED.source_info.lock().unwrap().clone();
-        if let Some(mut bytes) = bytes {
-            // A VP9 stream's PQ lives in the container, which the pipeline never sees, so its own
-            // envelope says "hdrType":"none". Say HDR10 here when the demuxer found PQ (see
-            // `vp9_hdr`). `/tmp/plxnative-novp9hdr` sends the envelope as the pipeline made it.
-            let container_hdr = *FEED_SHARED.container_hdr.lock().unwrap();
-            if let Some(h) = container_hdr {
-                if !plx_base::devtrig::flag("novp9hdr") {
-                    if let Some(rewritten) = crate::vp9_hdr::rewrite_source_info(&bytes, &h) {
-                        log(&crate::vp9_hdr::log_line(&h));
-                        bytes = rewritten;
-                    }
-                }
-            }
-            let rv = unsafe { (hooks.feed.sink)().plane_send_video_data(mt, bytes.as_ptr() as *const c_char) };
+        if let Some(bytes) = bytes {
+            let packet_sink = StarfishPacketSink::for_engine(
+                hooks.feed.sink,
+                eng.shared,
+                eng.native_epoch,
+                eng.hbr_carrier,
+            );
+            packet_sink.set_allow_vp9_hdr(!plx_base::devtrig::flag("novp9hdr"));
+            let is_vp9 =
+                FEED_SHARED.dg_load_v.load(Relaxed) == crate::LoadVideo::Vp9.diag_code();
+            let rv = packet_sink.send_vp9_source_info(mt, bytes, is_vp9);
             log(&format!(
                 "setMediaVideoData rv={rv} frames={}",
                 FEED_SHARED.frames.load(Relaxed)
@@ -1555,19 +1568,14 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
             if rv != -1 {
                 // -1 = client-side isJsonError reject; else accepted
                 eng.video_info_sent = true;
-                unsafe { (hooks.feed.sink)().plane_start(mt, 0, 0, 1920, 1080) };
-                eng.stage = Stage::Streaming;
-                eng.bound_at_frames = Some(FEED_SHARED.frames.load(Relaxed));
-                // A displayed count taken before this point was taken against an unconnected plane.
-                eng.shared.forget_displayed_before_bind();
-                // `acb_start` sets ACB PLAYING. Under a pipeline that is really paused (a late
-                // tick bound the plane after the re-pause; an open preroll is a PLAYING pipeline,
-                // and its re-pause mirrors the pause itself) ACB must follow it, or it is left
-                // PLAYING over a paused pipeline and nothing ever tells it otherwise.
-                if FEED_TX.paused.load(Acquire) && !FEED_TX.seek_preroll_active() {
-                    unsafe { (hooks.feed.sink)().plane_pause(mt) };
-                    log("setMediaVideoData sent under a paused pipeline → ACB PAUSED");
-                }
+                let fx = eng.bind_machine.step(BindEvent::VideoDataSent {
+                    accepted: true,
+                    frames: cur_frames,
+                    paused: FEED_TX.paused.load(Acquire),
+                    seek_preroll: FEED_TX.seek_preroll_active(),
+                });
+                eng.stage = eng.bind_machine.phase();
+                packet_sink.apply_bind_effects(mt, &fx);
                 log("setMediaVideoData sent → window+PLAYING");
             }
         }
@@ -1578,10 +1586,17 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
     // which races the load thread — so the placement above may have used the fallback. Re-placing
     // costs one call, and Kodi re-places on every render-area change anyway.
     // ----------
-    if eng.stage >= Stage::Playing && eng.placed_src != (0, 0) {
+    if eng.stage >= SinkPhase::Priming && eng.bind_machine.placed_src() != (0, 0) {
         let now = FEED_SHARED.video_raster();
-        if now.0 > 0 && now.1 > 0 && now != eng.placed_src {
-            place_exported(mt, eng, hooks);
+        let fx = eng.bind_machine.step(BindEvent::ExportedRasterUpdated { raster: now });
+        if !fx.is_empty() {
+            let packet_sink = StarfishPacketSink::for_engine(
+                hooks.feed.sink,
+                eng.shared,
+                eng.native_epoch,
+                eng.hbr_carrier,
+            );
+            packet_sink.apply_bind_effects(mt, &fx);
         }
     }
 
@@ -1591,7 +1606,7 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
     // feeding first would present the file start for a frame before the seek repositions — a
     // visible jump. ----------
     maybe_begin_rebuffer(route, mt, eng, hooks);
-    if eng.stage >= Stage::Playing && FEED_TX.feed_allowed() && FEED_TX.seek_to_ns.load(Relaxed) < 0 {
+    if eng.stage >= SinkPhase::Priming && FEED_TX.feed_allowed() && FEED_TX.seek_to_ns.load(Relaxed) < 0 {
         if stream {
             // Two-lane feed, then the prime attempt — the ordering and the reason both live in
             // `feed_both_lanes`, so this call site cannot drift from them.

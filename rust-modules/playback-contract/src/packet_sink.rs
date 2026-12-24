@@ -23,6 +23,20 @@ pub struct SinkEnvelope {
     pub fps: u32,
 }
 
+impl SinkEnvelope {
+    /// Parses `"WxH@F"` — three positive integers; anything else is `None`.
+    pub fn parse(spec: &str) -> Option<Self> {
+        let (wh, fps) = spec.trim().split_once('@')?;
+        let (w, h) = wh.split_once('x')?;
+        let env = Self {
+            w: w.trim().parse().ok()?,
+            h: h.trim().parse().ok()?,
+            fps: fps.trim().parse().ok()?,
+        };
+        (env.w > 0 && env.h > 0 && env.fps > 0).then_some(env)
+    }
+}
+
 /// Monotonic session epoch minted by the engine. Every callback/event carrying a
 /// stale epoch MUST be dropped by the sink before reaching `drain_events`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -191,6 +205,8 @@ pub enum RouteAudioKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteAudio {
     pub kind: RouteAudioKind,
+    /// Original stream audio codec spelling (e.g. `"aac"`, `"ac3"`, `"dts"`, `"truehd"`).
+    pub codec: String,
     pub channels: i64,
     pub atmos: bool,
     pub pcm_is_lossy: bool,

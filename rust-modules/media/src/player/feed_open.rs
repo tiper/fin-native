@@ -4,7 +4,11 @@
 
 use crate::route;
 use plx_base::eventlog::log;
-use plx_playback_contract::feed::{bf_split, SampleBuf};
+use plx_playback_contract::feed::{bf_split, PcmFormat, SampleBuf};
+use plx_playback_contract::packet_sink::{
+    DoviConfig, OpenHints, RouteAudio, RouteAudioKind, RouteVideo, SessionOpen, SinkEnvelope,
+    Timestamp,
+};
 
 pub(super) struct FeedOpenRequest {
     /// The stream's address as the network layer spells it, for the credential policy; `stream`
@@ -40,20 +44,7 @@ pub(super) fn side_reader_request(ps: &route::PlaybackSession, stream: bool)
     }
 }
 
-/// The presentation facts consumed by the native Load declaration. These come from the
-/// already applied route and can also be passed to the pure payload builder in host tests.
-pub(super) struct PayloadFacts {
-    pub pcm: Option<Result<route::PcmFormat, String>>,
-    pub receiver: plx_playback_contract::feed::ReceiverAudioPlan,
-    pub max_raster: (u16, u16),
-    pub fps: f64,
-    pub dovi: plx_data::metadata::Dovi,
-    pub dv_presentation: plx_data::metadata::DvPresentation,
-    pub immersive: bool,
-    pub force_direct_play: bool,
-}
-
-impl From<route::PcmFormat> for plx_playback_contract::feed::PcmFormat {
+impl From<route::PcmFormat> for PcmFormat {
     fn from(f: route::PcmFormat) -> Self {
         Self {
             sample_rate: f.sample_rate,
@@ -64,47 +55,36 @@ impl From<route::PcmFormat> for plx_playback_contract::feed::PcmFormat {
     }
 }
 
-impl PayloadFacts {
-    pub fn to_feed(&self) -> plx_playback_contract::feed::PayloadFacts {
-        plx_playback_contract::feed::PayloadFacts {
-            pcm: self.pcm.clone().map(|value| value.map(Into::into)),
-            receiver: self.receiver.clone(),
-            max_raster: self.max_raster,
-            fps: self.fps,
-            dv: self.dv_presentation.declared().map(|n| plx_playback_contract::feed::DolbyHdrInfo {
-                profile_id: n.profile_id,
-                track_type: n.track_type,
-                encryption_type: n.encryption_type,
-            }),
-            immersive: self.immersive,
-            force_direct_play: self.force_direct_play,
-        }
-    }
+/// Capture neutral [`SessionOpen`] from the route and read diagnostic overrides (`nofps`,
+/// `dvnonode`, `sinkmax`) ONCE at the IO open boundary (`StarfishPacketSink` never re-reads
+/// `/tmp/plxnative-*`).
+pub(super) fn capture_session_open(ps: &route::PlaybackSession, rate_permille: i32) -> SessionOpen {
+    let vcodec = route::stream_vcodec(ps);
+    let max_raster = route::sink_max_raster(ps);
+    let fps = route::stream_fps(ps);
+    let dv_presentation = route::stream_dv_presentation(ps);
+    let force_direct_play = route::forced_direct_play(ps);
+    let dovi = dv_presentation.declared().map(|n| DoviConfig {
+        profile_id: n.profile_id,
+        track_type: n.track_type,
+        encryption_type: n.encryption_type,
+    });
+    let video = (!vcodec.is_empty()).then_some(RouteVideo {
+        codec: vcodec,
+        max_raster,
+        fps,
+        bit_depth: if route::stream_dovi(ps).present { 10 } else { 8 },
+        dovi,
+        force_direct_play,
+    });
 
-    pub fn capture(ps: &route::PlaybackSession) -> Self {
-        Self {
-            pcm: route::stream_pcm(ps),
-            receiver: route::receiver_plan(ps),
-            max_raster: route::sink_max_raster(ps),
-            fps: route::stream_fps(ps),
-            dovi: route::stream_dovi(ps),
-            dv_presentation: route::stream_dv_presentation(ps),
-            immersive: route::stream_immersive(ps),
-            force_direct_play: route::forced_direct_play(ps),
-        }
-    }
-}
-
-impl FeedOpenRequest {
-    /// Call only after `prepare_route_start` and the dev source precedence have settled.
-    /// Worker tickets are captured alongside the same projection consumed by Load.
-    pub fn capture(ps: &route::PlaybackSession, url: String) -> Self {
-        let payload = PayloadFacts::capture(ps);
-        let feed_payload = payload.to_feed();
-        let payload_options = payload_options(&feed_payload);
-        let original_dv = original_dv(payload.dovi);
-        let audio_codec = route::stream_acodec(ps);
-        let audio_channels = if audio_codec.eq_ignore_ascii_case("opus") {
+    let audio_codec = route::stream_acodec(ps);
+    let audio = if audio_codec.is_empty() {
+        None
+    } else {
+        let receiver = route::receiver_plan(ps);
+        let pcm = route::stream_pcm(ps);
+        let channels = if audio_codec.eq_ignore_ascii_case("opus") {
             let lane = route::opus_lane(ps);
             let kind = if lane.converted { "converted" } else { "copy" };
             plx_base::eventlog::log(&format!(
@@ -115,6 +95,66 @@ impl FeedOpenRequest {
         } else {
             route::stream_achannels(ps)
         };
+        let kind = if receiver.is_passthrough() {
+            RouteAudioKind::Iec61937(receiver)
+        } else if let Some(p) = pcm {
+            RouteAudioKind::Pcm(p.map(Into::into))
+        } else {
+            RouteAudioKind::Codec(audio_codec.clone())
+        };
+        Some(RouteAudio {
+            kind,
+            codec: audio_codec,
+            channels,
+            atmos: route::stream_immersive(ps),
+            pcm_is_lossy: route::stream_pcm_is_lossy(ps),
+        })
+    };
+
+    let with_fps = !plx_base::devtrig::flag("nofps");
+    if !with_fps {
+        #[cfg(feature = "devtriggers")]
+        log("esInfo: videoFps WITHHELD by /tmp/plxnative-nofps");
+    }
+    let envelope_override = plx_base::devtrig::read("sinkmax").and_then(|spec| {
+        let parsed = SinkEnvelope::parse(&spec);
+        if let Some(_env) = parsed {
+            #[cfg(feature = "devtriggers")]
+            log(&format!(
+                "sinkmax: envelope OVERRIDDEN to {}x{}@{} by /tmp/plxnative-sinkmax",
+                _env.w, _env.h, _env.fps
+            ));
+        } else {
+            log(&format!("sinkmax: unparseable spec {spec:?} — ignored"));
+        }
+        parsed
+    });
+
+    SessionOpen {
+        start: Timestamp(0),
+        rate_permille,
+        video,
+        audio: audio.clone(),
+        hints: OpenHints {
+            app_id: plx_base::paths::app_id().to_string(),
+            with_fps,
+            suppress_dv_node: dv_node_suppressed(dovi.is_some()),
+            start_paused: false,
+            seek_preroll: false,
+            no_audio: audio.is_none(),
+            is_sample: false,
+            force_direct_play,
+            envelope_override,
+        },
+    }
+}
+
+impl FeedOpenRequest {
+    /// Call only after `prepare_route_start` and the dev source precedence have settled.
+    /// Worker tickets are captured alongside the same projection consumed by Load.
+    pub fn capture(ps: &route::PlaybackSession, url: String) -> Self {
+        let sink_open = capture_session_open(ps, super::RATE_NORMAL);
+        let original_dv = original_dv(route::stream_dovi(ps));
         let source = plx_plex::plex::StreamUrl::parse(&url);
         let (video_bytes, audio_bytes) = super::aq_caps();
         let (video_lead_ms, audio_lead_ms) = super::feed_leads_ms();
@@ -131,13 +171,7 @@ impl FeedOpenRequest {
                     port: source.origin.port(),
                 },
                 path: source.path,
-                video_codec: route::stream_vcodec(ps),
-                audio_codec,
-                pcm_is_lossy: route::stream_pcm_is_lossy(ps),
-                receiver: payload.receiver,
-                audio_channels,
-                feed_payload,
-                payload_options,
+                sink_open,
                 original_dv,
                 // The exact route attempt and native epoch do not exist until after claim. The
                 // common owner attaches their addressed observer before launching the worker.
@@ -168,29 +202,15 @@ impl FeedOpenRequest {
 }
 
 /// Whether the `dvnonode` diagnostic holds back the `DolbyHdrInfo` node of a Load that declares one
-/// (`declared`). **The one predicate** [`payload_options`] hands the Feed's payload splice and
+/// (`declared`). **The one predicate** [`capture_session_open`] hands the sink open hints and
 /// [`sends_dolby_hdr_info`] arms the Dolby Vision landing guard by.
 fn dv_node_suppressed(declared: bool) -> bool {
     declared && plx_data::metadata::dv_node_suppressed()
 }
 
-/// The developer switches are read once by the common open runner. The physical payload builder
-/// receives resolved values and never consults route metadata or trigger files.
-pub(super) fn payload_options(facts: &plx_playback_contract::feed::PayloadFacts) -> plx_playback_contract::feed::PayloadOptions {
-    let with_fps = !plx_base::devtrig::flag("nofps");
-    if !with_fps {
-        #[cfg(feature = "devtriggers")]
-        log("esInfo: videoFps WITHHELD by /tmp/plxnative-nofps");
-    }
-    plx_playback_contract::feed::PayloadOptions {
-        with_fps,
-        suppress_dv_node: dv_node_suppressed(facts.dv.is_some()),
-    }
-}
-
 /// Whether a Load of a route frozen as `dv` carries the `DolbyHdrInfo` node: it declares one and the
-/// `dvnonode` diagnostic does not hold it back, the same answer [`payload_options`] gives the splice,
-/// so the Dolby Vision landing guard never watches a play whose Load sent no node.
+/// `dvnonode` diagnostic does not hold it back, the same answer [`capture_session_open`] gives the
+/// open hints, so the Dolby Vision landing guard never watches a play whose Load sent no node.
 pub(super) fn sends_dolby_hdr_info(dv: plx_data::metadata::DvPresentation) -> bool {
     dv.declared().is_some() && !dv_node_suppressed(true)
 }
@@ -242,9 +262,10 @@ mod tests {
         assert_eq!(open.stream.origin.host, "example.invalid");
         assert_eq!(open.stream.origin.port, 32400);
         assert_eq!(open.stream.path, "/first");
-        assert_eq!(open.stream.video_codec, "h264");
-        assert_eq!(open.stream.audio_codec, "aac");
-        assert_eq!(open.stream.receiver, plx_playback_contract::feed::ReceiverAudioPlan::Standard);
+        assert_eq!(open.stream.sink_open.video.as_ref().unwrap().codec, "h264");
+        let audio = open.stream.sink_open.audio.as_ref().unwrap();
+        assert_eq!(audio.codec, "aac");
+        assert_eq!(audio.kind, RouteAudioKind::Codec("aac".into()));
     }
 
     #[test]
@@ -264,15 +285,15 @@ mod tests {
             },
         );
         let open = FeedOpenRequest::capture(&ps, "https://example.invalid/movie.mkv".into());
+        let audio = open.stream.sink_open.audio.expect("audio route present");
         assert_eq!(
-            open.stream.receiver,
-            plx_playback_contract::feed::ReceiverAudioPlan::DtsCore { output: "external_arc".into() }
+            audio.kind,
+            RouteAudioKind::Iec61937(
+                plx_playback_contract::feed::ReceiverAudioPlan::DtsCore { output: "external_arc".into() }
+            )
         );
-        assert_eq!(
-            open.stream.feed_payload.pcm,
-            Some(Ok(plx_playback_contract::feed::PcmFormat::from(route::PcmFormat::STEREO_48K)))
-        );
-        assert!(!open.stream.pcm_is_lossy);
+        assert_eq!(audio.codec, "dca");
+        assert!(!audio.pcm_is_lossy);
     }
 
     /// `present` is DERIVED, so it cannot disagree with the profile in either direction.

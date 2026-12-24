@@ -101,7 +101,7 @@ impl FeedResources {
     pub fn pending_seek_ready(&self, seek_reloads: bool) -> bool {
         self.engine.as_ref().is_some_and(|eng| {
             matches!(&eng.source, feed_state::Source::Stream)
-                && eng.stage >= crate::shared::Stage::Playing
+                && eng.stage >= crate::shared::SinkPhase::Priming
                 && !(eng.flushed && eng.rebase_pending && !seek_reloads)
         })
     }
@@ -117,7 +117,7 @@ impl FeedResources {
             stage: Some(engine.stage),
             load_thread_finished: engine.load_th.as_ref().is_none_or(|thread| thread.is_finished()),
             route_actions_ready: matches!(&engine.source, feed_state::Source::Stream)
-                && engine.stage >= crate::shared::Stage::Playing
+                && engine.stage >= crate::shared::SinkPhase::Priming
                 && !(engine.flushed && engine.rebase_pending),
         }
     }

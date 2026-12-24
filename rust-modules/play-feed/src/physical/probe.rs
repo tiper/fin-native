@@ -23,7 +23,7 @@ use plx_playback_contract::feed::{
     AcceptedLoadOutcome, CtorGate, DisplayFacts, DvWithdrawal, FeedCommand, FeedControl,
     FeedFacts, FeedLoad, FeedOpen, FeedSeek, FeedStop, FeedTransportAction, HoldRoute, LoadTick,
     OpenRequest, PausedSeekStep, PhysicalSet, PresentationTick, ReleaseHandoff, ResetScope,
-    SeekMode, SeekPause, Stage, StuckSeekAction, UnblockFacts, UserPauseOutcome,
+    SeekMode, SeekPause, SinkPhase, StuckSeekAction, UnblockFacts, UserPauseOutcome,
     UserResumeOutcome,
 };
 use plx_playback_contract::{
@@ -202,7 +202,7 @@ impl FeedControl for SharedFeedSet {
         user_pause(mt: &MainThread) -> UserPauseOutcome;
         user_resume(mt: &MainThread) -> UserResumeOutcome;
         restore_preroll_volume(mt: &MainThread);
-        mirror_playstate(mt: &MainThread, stage: Stage, playing: bool);
+        mirror_playstate(mt: &MainThread, stage: SinkPhase, playing: bool);
         take_transport_action() -> Option<FeedTransportAction>;
         note_transport_result(mt: &MainThread, action: FeedTransportAction, accepted: bool,
             native_acknowledged: bool);

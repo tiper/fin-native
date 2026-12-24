@@ -517,7 +517,7 @@ pub fn after_pump(
     if preview && live && occupies() {
         if seen_frame {
             note_picture(now_ms);
-        } else if ps.readout().raw().load.stage.is_some_and(|stage| stage >= plx_playback_contract::feed::Stage::Playing) {
+        } else if ps.readout().raw().load.stage.is_some_and(|stage| stage >= plx_playback_contract::feed::SinkPhase::Priming) {
             let _ = transition_input("bound", PreviewInput::Bound);
         }
     }
@@ -707,7 +707,7 @@ pub(crate) fn install_playing_preview_for_test(pa: &mut super::adapter::PlayerAd
         .mark_native_load_returned(epoch, None)
         .is_some());
     let mut eng = super::engine::streaming_engine_for_test(epoch);
-    eng.stage = plx_playback_contract::feed::Stage::Playing;
+    eng.stage = plx_playback_contract::feed::SinkPhase::Priming;
     pa.install(eng);
     note_admitted();
     note_picture(50);
@@ -1215,7 +1215,7 @@ mod tests {
 #[cfg(test)]
 mod abandoned_load_tests {
     use super::*;
-    use plx_playback_contract::feed::Stage;
+    use plx_playback_contract::feed::SinkPhase;
     use plx_play_feed::shared::FEED_SHARED;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -1247,7 +1247,7 @@ mod abandoned_load_tests {
         let mut eng = crate::player::engine::streaming_engine_for_test(epoch);
         let attempt = crate::route::RouteStartAttempt::fixture();
         eng.attempt = attempt.contract_id();
-        eng.stage = Stage::Loading;
+        eng.stage = SinkPhase::Opening;
         let hold = Arc::clone(release);
         eng.load_th = plx_base::task::spawn("media", move || {
             while !hold.load(Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_millis(1)); }
@@ -1282,11 +1282,11 @@ mod abandoned_load_tests {
         assert!(pa.engine().unwrap().preview_abandon, "the deferral marks the preview abandoned");
 
         pa.engine().unwrap().preview_abandon = false;
-        pa.engine().unwrap().stage = Stage::Playing;
+        pa.engine().unwrap().stage = SinkPhase::Priming;
         assert!(!pa.defer_preview_join(), "past the Load stage the join is the stop's");
         assert!(!pa.engine().unwrap().preview_abandon, "and nothing is marked");
 
-        pa.engine().unwrap().stage = Stage::Loading;
+        pa.engine().unwrap().stage = SinkPhase::Opening;
         release.store(true, Ordering::SeqCst);
         await_load_return(&mut pa);
         assert!(!pa.defer_preview_join(), "the Load thread has returned");

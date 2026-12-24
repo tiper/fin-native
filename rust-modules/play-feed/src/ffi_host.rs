@@ -1646,7 +1646,7 @@ pub const fn no_frames_test_hooks(
     on_release_step: fn(crate::native_release::ReleaseStep),
     on_exported_window_destroy: fn(),
 ) -> crate::native_executor::NativeHooks {
-    fn mirror_playstate(mt: &MainThread, stage: crate::shared::Stage, playing: bool) {
+    fn mirror_playstate(mt: &MainThread, stage: crate::shared::SinkPhase, playing: bool) {
         crate::control::acb_mirror_playstate_on(
             fenced_no_frames_sink(),
             plx_os::tv::plane::installed(),

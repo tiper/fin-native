@@ -2224,7 +2224,7 @@ impl PlayerAdapter {
         if let Some(feed) = self.physical.feed() { feed.restore_preroll_volume(mt); }
     }
     /// Mirror ACB playstate via the feed backend.
-    pub(super) fn feed_mirror_playstate(&mut self, stage: plx_playback_contract::feed::Stage,
+    pub(super) fn feed_mirror_playstate(&mut self, stage: plx_playback_contract::feed::SinkPhase,
         playing: bool) {
         let mt = &self.mt;
         if let Some(feed) = self.physical.feed() { feed.mirror_playstate(mt, stage, playing); }
@@ -2347,7 +2347,7 @@ impl PlayerAdapter {
         let mt = &self.mt;
         self.physical.feed().map_or(
             plx_playback_contract::feed::PresentationTick {
-                stage: plx_playback_contract::feed::Stage::Loading, eos_pushed: false,
+                stage: plx_playback_contract::feed::SinkPhase::Opening, eos_pushed: false,
             },
             |feed| feed.tick_presentation(mt, route, immersive))
     }

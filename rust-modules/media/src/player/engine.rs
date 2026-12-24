@@ -16,7 +16,7 @@ use plx_play_feed::shared::FEED_SHARED;
 use super::route_start::{exit_native, exit_native_with, finish_release_for_test, poll_release,
     reap_abandoned_load, release_server_stopped_engine, NativeExit};
 #[cfg(test)]
-use super::feed_open::PayloadFacts;
+use super::feed_open::capture_session_open;
 #[cfg(test)]
 use super::feed_open::install_synthetic_playurl;
 #[cfg(test)]
@@ -39,7 +39,7 @@ pub(crate) use plx_os::devcaps::LoadVideo;
 #[cfg(test)]
 pub(crate) use plx_play_feed::load_video_refused;
 #[cfg(test)]
-use plx_playback_contract::feed::Stage;
+use plx_playback_contract::feed::SinkPhase;
 #[cfg(test)]
 use plx_playback_contract::feed::SeekMode;
 #[cfg(test)]
@@ -207,12 +207,12 @@ fn build_av_payload(ps: &crate::route::PlaybackSession, video: &str, audio: &str
 fn build_av_payload_at(
     ps: &crate::route::PlaybackSession, video: &str, audio: &str, env: SinkEnvelope, rate: i32,
 ) -> String {
-    let facts = PayloadFacts::capture(ps).to_feed();
-    build_av_payload_from_facts(&facts, video, audio, env, rate, super::feed_open::payload_options(&facts))
+    let session_open = capture_session_open(ps, rate);
+    build_av_payload_from_session(&session_open, video, audio, env)
 }
 
 #[cfg(test)]
-use plx_play_feed::native_executor::build_av_payload_from_facts;
+use plx_play_feed::native_executor::build_av_payload_from_session;
 
 /// The `contents.immersive` node — **the Dolby Atmos half of the same envelope**, and the reason
 /// the television's Atmos read-out never appeared while its Dolby Vision one did.
@@ -283,7 +283,7 @@ fn with_immersive(p: &str, audio: &str, atmos: bool) -> String {
 #[cfg(test)]
 fn with_dolby_hdr_info(p: &str, video: &str, dv: plx_data::metadata::DvPresentation) -> String {
     let (payload, notice) = plx_play_feed::with_dolby_hdr_info(
-        p, video, dv.declared().map(|n| plx_playback_contract::feed::DolbyHdrInfo {
+        p, video, dv.declared().map(|n| plx_play_feed::DoviConfig {
             profile_id: n.profile_id, track_type: n.track_type, encryption_type: n.encryption_type,
         }), dv.declared().is_some() && plx_data::metadata::dv_node_suppressed(),
     );
@@ -1241,10 +1241,9 @@ mod prime_livelock_tests {
             shared: &FEED_SHARED,
             attempt: crate::route::RouteStartAttempt::fixture().contract_id(),
             native_epoch: 0,
-            stage: Stage::Streaming,
+            stage: SinkPhase::Presenting,
             video_info_sent: true,
-            bound_at_frames: None,
-            placed_src: (0, 0),
+            bind_machine: plx_play_feed::starfish::bind_machine::StarfishAcbBindMachine::new(),
             eos_pushed: false,
             rebase_pending: false,
             rebase_drops: 0,
@@ -3353,7 +3352,7 @@ mod load_in_flight_tests {
     fn engine_loading(epoch: u32) -> Engine {
         let mut eng = super::prime_livelock_tests::engine_after_reload();
         eng.native_epoch = epoch;
-        eng.stage = Stage::Loading;
+        eng.stage = SinkPhase::Opening;
         eng.rebase_pending = true;
         eng.prime_play = false;
         eng.max_fed_video_pts = 0;
@@ -3455,7 +3454,7 @@ mod load_in_flight_tests {
             "sanity: the Rust-side gate must still read closed while sf_load has not returned"
         );
         assert!(
-            pa.engine().is_some_and(|e| e.stage == Stage::Loading),
+            pa.engine().is_some_and(|e| e.stage == SinkPhase::Opening),
             "the pump must not have advanced past Loading while Load was still in flight"
         );
 
@@ -3468,7 +3467,7 @@ mod load_in_flight_tests {
         let mut advanced = false;
         for _ in 0..20 {
             crate::player::pump::pump(&mut ps, &mut pa, 1_000);
-            if pa.engine().is_some_and(|e| e.stage != Stage::Loading) {
+            if pa.engine().is_some_and(|e| e.stage != SinkPhase::Opening) {
                 advanced = true;
                 break;
             }
@@ -3795,7 +3794,7 @@ mod load_in_flight_tests {
             plx_play_feed::ffi_host::in_flight_verb_for_test()
         );
         assert!(
-            pa.engine().is_some_and(|e| e.stage == Stage::Loading),
+            pa.engine().is_some_and(|e| e.stage == SinkPhase::Opening),
             "the gate must still be closed"
         );
 
@@ -3821,7 +3820,7 @@ mod load_in_flight_tests {
             plx_play_feed::ffi_host::in_flight_verb_for_test()
         );
         assert!(
-            pa.engine().is_some_and(|e| e.stage == Stage::Loading),
+            pa.engine().is_some_and(|e| e.stage == SinkPhase::Opening),
             "marking an epoch other than the pump's own must never open ITS gate"
         );
 

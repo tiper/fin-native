@@ -183,6 +183,9 @@ pub enum DemuxEffect {
     TrackNames { audio: Vec<String>, subs: Vec<String> },
     SideAnchor(Option<Anchor>),
     ContainerHdr(Option<crate::video::ContainerHdr>),
+    /// Probed stream configuration emitted once after `avformat_find_stream_info` for
+    /// [`ConfigureTiming::AfterProbe`](crate::packet_sink::ConfigureTiming::AfterProbe) sinks.
+    StreamFacts(crate::packet_sink::StreamConfig),
     FirstAudioPts(i64),
     FileSize(i64),
     TransportRc(i32),

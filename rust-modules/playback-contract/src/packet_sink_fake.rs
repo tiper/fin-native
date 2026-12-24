@@ -555,6 +555,7 @@ pub fn sample_session_open() -> SessionOpen {
         }),
         audio: Some(RouteAudio {
             kind: RouteAudioKind::Codec("aac".into()),
+            codec: "aac".into(),
             channels: 2,
             atmos: false,
             pcm_is_lossy: false,

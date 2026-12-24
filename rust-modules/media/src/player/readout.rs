@@ -28,7 +28,7 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use plx_playback_contract::adaptive::{AbrReadout, CarriedSeed, FailureEdit, SeedReadout};
-use plx_playback_contract::feed::{FeedRaw, PresentationTick, Stage};
+use plx_playback_contract::feed::{FeedRaw, PresentationTick, SinkPhase};
 use plx_playback_contract::subtitle::Spec;
 use plx_playback_contract::RATE_NORMAL;
 use std::sync::Arc;
@@ -511,7 +511,7 @@ impl PlayerReadout {
                 // on the panel are the PRE-seek ones and the HUD must show the target, not them.
                 self.state = if self.seeking() {
                     PlaybackState::Seeking
-                } else if p.tick.stage == Stage::Loading {
+                } else if p.tick.stage == SinkPhase::Opening {
                     PlaybackState::Connecting
                 } else if p.rebuffering {
                     PlaybackState::Buffering
@@ -732,7 +732,7 @@ mod tests {
         facts
     }
 
-    fn tick(stage: Stage, eos_pushed: bool) -> PresentationTick {
+    fn tick(stage: SinkPhase, eos_pushed: bool) -> PresentationTick {
         PresentationTick { stage, eos_pushed }
     }
 
@@ -768,7 +768,7 @@ mod tests {
         ps.begin_attempt_view(c, Backend::Uri);
         assert!(!ps.ingest_feed_facts(c, facts(5, None)));
         assert_eq!(*ps.readout().raw(), FeedRaw::IDLE);
-        assert!(!ps.present(c, tick(Stage::Playing, false), facts(5, None), CLEAR));
+        assert!(!ps.present(c, tick(SinkPhase::Priming, false), facts(5, None), CLEAR));
         assert_eq!(ps.readout().state(), PlaybackState::Idle);
     }
 
@@ -781,11 +781,11 @@ mod tests {
         let mut ps = PlaybackSession::IDLE;
         ps.begin_attempt_view(a, Backend::Feed);
         ps.begin_attempt_view(b, Backend::Feed);
-        assert!(!ps.present(a, tick(Stage::Streaming, true), facts(30, Some(10)), CLEAR));
+        assert!(!ps.present(a, tick(SinkPhase::Presenting, true), facts(30, Some(10)), CLEAR));
         assert_eq!(ps.readout().state(), PlaybackState::Idle);
         assert!(!ps.readout().ended());
         assert_eq!(*ps.readout().raw(), FeedRaw::IDLE);
-        assert!(ps.present(b, tick(Stage::Streaming, false), facts(30, Some(10)), CLEAR));
+        assert!(ps.present(b, tick(SinkPhase::Presenting, false), facts(30, Some(10)), CLEAR));
         assert_eq!(ps.readout().state(), PlaybackState::Playing);
         assert_eq!(ps.readout().raw().frames, 30, "the post-tick sample is the readout's raw facts");
     }
@@ -799,12 +799,12 @@ mod tests {
         let (fake, handle) = FakeFeed::new();
         handle.script(|s| {
             s.facts = facts(12, Some(4));
-            s.facts.raw.load.stage = Some(Stage::Loading);
+            s.facts.raw.load.stage = Some(SinkPhase::Opening);
         });
         let mut ps = PlaybackSession::IDLE;
         ps.begin_attempt_view(a, Backend::Feed);
         assert!(ps.ingest_feed_facts(a, fake.sample().expect("a session is installed")));
-        assert_eq!(ps.readout().raw().load.stage, Some(Stage::Loading), "the Load half arrives too");
+        assert_eq!(ps.readout().raw().load.stage, Some(SinkPhase::Opening), "the Load half arrives too");
         assert_eq!(ps.readout().raw().frames, 12);
         assert_eq!(handle.calls(), vec![plx_playback_contract::feed_fake::FeedCall::Sample]);
     }
@@ -837,7 +837,7 @@ mod tests {
         ])
     }
 
-    fn pres(stage: Stage) -> Presentation {
+    fn pres(stage: SinkPhase) -> Presentation {
         Presentation {
             tick: tick(stage, false), rebuffering: false, duration_ns: 100_000_000_000,
             nothing_in_flight: true,
@@ -848,37 +848,37 @@ mod tests {
     /// then "no picture yet" (Paused when idle, else Buffering), else Playing.
     #[test]
     fn the_presented_frame_derives_the_state_in_the_ladders_order() {
-        assert_eq!(presented_seeking(30, pres(Stage::Loading)).state(),
+        assert_eq!(presented_seeking(30, pres(SinkPhase::Opening)).state(),
             PlaybackState::Seeking, "a seek outranks the frames on the panel");
-        assert_eq!(presented(30, pres(Stage::Loading)).state(), PlaybackState::Connecting);
-        assert_eq!(presented(30, Presentation { rebuffering: true, ..pres(Stage::Streaming) }).state(),
+        assert_eq!(presented(30, pres(SinkPhase::Opening)).state(), PlaybackState::Connecting);
+        assert_eq!(presented(30, Presentation { rebuffering: true, ..pres(SinkPhase::Presenting) }).state(),
             PlaybackState::Buffering);
-        assert_eq!(presented(0, pres(Stage::Streaming)).state(), PlaybackState::Buffering,
+        assert_eq!(presented(0, pres(SinkPhase::Presenting)).state(), PlaybackState::Buffering,
             "no picture yet, work pending");
-        assert_eq!(presented_paused(0, pres(Stage::Streaming)).state(),
+        assert_eq!(presented_paused(0, pres(SinkPhase::Presenting)).state(),
             PlaybackState::Paused, "no picture, nothing in flight: waiting on the viewer");
-        assert_eq!(presented_paused(30, pres(Stage::Streaming)).state(),
+        assert_eq!(presented_paused(30, pres(SinkPhase::Presenting)).state(),
             PlaybackState::Playing, "paused-and-idle only matters before the first picture");
-        assert_eq!(presented(30, pres(Stage::Streaming)).state(), PlaybackState::Playing);
+        assert_eq!(presented(30, pres(SinkPhase::Presenting)).state(), PlaybackState::Playing);
     }
 
     /// The end of stream needs the EOS pushed, then the pipeline's own word or a playhead inside the
     /// tail of a known duration; it is latched until a seek supersedes it.
     #[test]
     fn the_presented_frame_ends_the_stream_only_after_the_eos_and_the_tail() {
-        let pushed = |p: Presentation| Presentation { tick: tick(Stage::Streaming, true), ..p };
-        assert!(!presented(30, pres(Stage::Streaming)).ended(), "the EOS is not pushed yet");
-        assert!(presented(30, pushed(pres(Stage::Streaming))).ended(), "within the tail of the duration");
-        assert!(!presented(30, pushed(Presentation { duration_ns: 0, ..pres(Stage::Streaming) })).ended(),
+        let pushed = |p: Presentation| Presentation { tick: tick(SinkPhase::Presenting, true), ..p };
+        assert!(!presented(30, pres(SinkPhase::Presenting)).ended(), "the EOS is not pushed yet");
+        assert!(presented(30, pushed(pres(SinkPhase::Presenting))).ended(), "within the tail of the duration");
+        assert!(!presented(30, pushed(Presentation { duration_ns: 0, ..pres(SinkPhase::Presenting) })).ended(),
             "no duration, no arithmetic");
         let mut said = FeedRaw::IDLE;
         said.pipeline_eos = true;
         assert!(stepped(&[
             ReadoutEvent::FactsIngested(said),
-            ReadoutEvent::Presented(pushed(Presentation { duration_ns: 0, ..pres(Stage::Streaming) })),
+            ReadoutEvent::Presented(pushed(Presentation { duration_ns: 0, ..pres(SinkPhase::Presenting) })),
         ]).ended(), "the pipeline said so: the ingested raw fact, not an input of the frame");
-        let mut r = presented(30, pushed(pres(Stage::Streaming)));
-        r.step(ReadoutEvent::Presented(pres(Stage::Streaming)));
+        let mut r = presented(30, pushed(pres(SinkPhase::Presenting)));
+        r.step(ReadoutEvent::Presented(pres(SinkPhase::Presenting)));
         assert!(r.ended(), "a later frame without the EOS does not un-end it");
         r.step(tap(1));
         assert!(!r.ended());
@@ -892,9 +892,9 @@ mod tests {
         said.frames = 3;
         said.pipeline_eos = true;
         let in_flight = Presentation {
-            tick: tick(Stage::Streaming, true),
+            tick: tick(SinkPhase::Presenting, true),
             nothing_in_flight: false,
-            ..pres(Stage::Streaming)
+            ..pres(SinkPhase::Presenting)
         };
         let mut r = stepped(&[
             ReadoutEvent::FactsIngested(said.clone()),
@@ -902,9 +902,9 @@ mod tests {
         ]);
         assert!(!r.ended(), "an in-flight route switch must not latch ended");
         r.step(ReadoutEvent::Presented(Presentation {
-            tick: tick(Stage::Streaming, true),
+            tick: tick(SinkPhase::Presenting, true),
             nothing_in_flight: true,
-            ..pres(Stage::Streaming)
+            ..pres(SinkPhase::Presenting)
         }));
         assert!(r.ended(), "once nothing is in flight, genuine EOS still latches ended");
     }
@@ -977,14 +977,14 @@ mod tests {
     /// after the landing is Playing again.
     #[test]
     fn the_presented_state_is_seeking_exactly_while_a_requested_seek_has_not_landed() {
-        assert_eq!(presented_seeking(30, pres(Stage::Streaming)).state(), PlaybackState::Seeking);
+        assert_eq!(presented_seeking(30, pres(SinkPhase::Presenting)).state(), PlaybackState::Seeking);
         let mut raw = FeedRaw::IDLE;
         raw.frames = 30;
         raw.seek_landed_epoch = 1;
         let r = stepped(&[
             tap(1),
             ReadoutEvent::FactsIngested(raw),
-            ReadoutEvent::Presented(pres(Stage::Streaming)),
+            ReadoutEvent::Presented(pres(SinkPhase::Presenting)),
         ]);
         assert_eq!(r.state(), PlaybackState::Playing, "the landing is one ingestion away");
     }
@@ -1081,7 +1081,7 @@ mod tests {
     /// A seek waiting for the pump is work: a paused player with one is not "waiting on the viewer".
     #[test]
     fn a_seek_waiting_for_the_pump_keeps_a_paused_player_buffering() {
-        let paused = pres(Stage::Streaming);
+        let paused = pres(SinkPhase::Presenting);
         assert_eq!(presented_paused(0, paused).state(), PlaybackState::Paused);
         let mut raw = FeedRaw::IDLE;
         raw.seek_requeue = SeekRequeue { epoch: 1, target_ns: secs(5) };
@@ -1157,13 +1157,13 @@ mod tests {
             r.step(ReadoutEvent::Presented(p));
             r.state()
         };
-        assert_eq!(derive(&[paused.clone()], pres(Stage::Streaming)), PlaybackState::Paused);
-        assert_eq!(derive(&[], pres(Stage::Streaming)), PlaybackState::Buffering, "not paused");
-        assert_eq!(derive(&[paused.clone(), ReadoutEvent::BeginPausedSeek], pres(Stage::Streaming)),
+        assert_eq!(derive(&[paused.clone()], pres(SinkPhase::Presenting)), PlaybackState::Paused);
+        assert_eq!(derive(&[], pres(SinkPhase::Presenting)), PlaybackState::Buffering, "not paused");
+        assert_eq!(derive(&[paused.clone(), ReadoutEvent::BeginPausedSeek], pres(SinkPhase::Presenting)),
             PlaybackState::Buffering, "a preroll open is work: the gate is not shut");
-        assert_eq!(derive(&[paused.clone()], Presentation { nothing_in_flight: false, ..pres(Stage::Streaming) }),
+        assert_eq!(derive(&[paused.clone()], Presentation { nothing_in_flight: false, ..pres(SinkPhase::Presenting) }),
             PlaybackState::Buffering, "a claim hold or a flight is work");
-        assert_eq!(derive(&[paused, tap(1)], pres(Stage::Streaming)), PlaybackState::Seeking);
+        assert_eq!(derive(&[paused, tap(1)], pres(SinkPhase::Presenting)), PlaybackState::Seeking);
     }
 
     // ---- the side reader: the failure edge the feed counts, and the want the pump hands over ----
@@ -1270,7 +1270,7 @@ mod tests {
         let mut ps = PlaybackSession::IDLE;
         ps.begin_attempt_view(a, Backend::Feed);
         assert_eq!(crate::player::ended(&ps), Some(false), "a live feed attempt has not ended");
-        assert!(ps.present(a, tick(Stage::Streaming, true), facts(30, Some(100)), CLEAR));
+        assert!(ps.present(a, tick(SinkPhase::Presenting, true), facts(30, Some(100)), CLEAR));
         assert_eq!(crate::player::state(&ps), PlaybackState::Playing, "the reader is the readout's state");
         assert_eq!(crate::player::ended(&ps), Some(true), "the reader is the readout's end of stream");
         ps.step_readout(ReadoutEvent::SessionReset);

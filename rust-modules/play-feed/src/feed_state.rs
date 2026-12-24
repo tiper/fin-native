@@ -2,9 +2,10 @@
 //! Common route ownership stays in the player coordinator.
 
 use crate::aq::{AuNode, AuQueue};
-use crate::shared::{PhysicalShared, Stage};
+use crate::shared::{PhysicalShared, SinkPhase};
+use crate::starfish::bind_machine::StarfishAcbBindMachine;
 use plx_net::stream::HttpStream;
-use std::os::raw::{c_int, c_void};
+use std::os::raw::c_void;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::Ordering;
 
@@ -126,15 +127,11 @@ pub struct Engine {
     pub attempt: plx_playback_contract::AttemptId,
     /// Firmware callback context for this exact native `Load`.
     pub native_epoch: u32,
-    pub stage: Stage,
+    pub stage: SinkPhase,
     pub video_info_sent: bool, // videoInfoSent
-    /// ACB route: `FEED_SHARED.frames` when the plane bind completed (`Stage::Streaming`), until a tick
-    /// beyond it is seen. A paused preroll re-pauses only after that tick: a picture presented
-    /// before the bind is not on the panel.
-    pub bound_at_frames: Option<i32>,
-    /// webOS 5+ only: the source size the exported window was last placed with, so a corrective
-    /// re-place happens exactly once if the demuxer publishes the real one later. 0 = never placed.
-    pub placed_src: (c_int, c_int),
+    /// Pure Sans-IO ACB / Exported plane bind state machine (`SinkPhase`, `bound_at_frames`,
+    /// `placed_src`).
+    pub bind_machine: StarfishAcbBindMachine,
     pub eos_pushed: bool, // Kodi VIDEO_DRAIN: pushEOS() sent once at true EOF
     pub rebase_pending: bool, // g_rebase_pending
     // In-place seek only: keyframes this far AHEAD of the seek target are stale frames the demuxer

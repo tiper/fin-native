@@ -70,14 +70,6 @@ pub struct PcmFormat {
     pub source_rate: u32,
 }
 
-/// The Dolby Vision node a Load declares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DolbyHdrInfo {
-    pub profile_id: i64,
-    pub track_type: &'static str,
-    pub encryption_type: &'static str,
-}
-
 /// Receiver passthrough plan decided once by `route::receiver` and executed by `play-feed`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ReceiverAudioPlan {
@@ -122,23 +114,6 @@ pub enum HbrArmError {
     SeamUnavailable,
     /// `/dev/earc_route` validation or lease open/write failed.
     LeaseRefused(String),
-}
-
-/// Facts frozen by the common route adapter before native Load construction.
-pub struct PayloadFacts {
-    pub pcm: Option<Result<PcmFormat, String>>,
-    pub receiver: ReceiverAudioPlan,
-    pub max_raster: (u16, u16),
-    pub fps: f64,
-    pub dv: Option<DolbyHdrInfo>,
-    pub immersive: bool,
-    pub force_direct_play: bool,
-}
-
-#[derive(Clone, Copy)]
-pub struct PayloadOptions {
-    pub with_fps: bool,
-    pub suppress_dv_node: bool,
 }
 
 /// Evidence about the unchanged source wire, separate from the native Load presentation.
@@ -226,13 +201,7 @@ pub struct OpenOrigin {
 pub struct OpenStream {
     pub origin: OpenOrigin,
     pub path: String,
-    pub video_codec: String,
-    pub audio_codec: String,
-    pub pcm_is_lossy: bool,
-    pub receiver: ReceiverAudioPlan,
-    pub audio_channels: i64,
-    pub feed_payload: PayloadFacts,
-    pub payload_options: PayloadOptions,
+    pub sink_open: crate::packet_sink::SessionOpen,
     pub original_dv: OriginalDvFacts,
     pub hls_abr: Option<Box<dyn AdaptiveSession>>,
     pub auto_original: Option<Box<dyn OriginalSession>>,
@@ -399,7 +368,7 @@ impl HoldRoute {
 /// The physical presentation state after one tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresentationTick {
-    pub stage: Stage,
+    pub stage: SinkPhase,
     pub eos_pushed: bool,
 }
 
@@ -486,18 +455,7 @@ pub enum UserResumeOutcome {
     NoHold,
 }
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// **`Bound` is the ACB bind, and the webOS 5 path SKIPS it** — `VP_EXPORTED` goes
-/// `Playing -> Streaming` directly, because there is no bind sequence to be in the middle of.
-/// So `stage >= Bound` means "bound or later" on webOS 4 and "is Streaming" on webOS 5; a new
-/// test against it has to decide which of those it wants.
-pub enum Stage {
-    Loading = 0,
-    Playing,
-    Bound,
-    Streaming,
-}
+pub use crate::packet_sink::SinkPhase;
 
 // ---------------------------------------------------------------------------------------------
 // Facts: what the feed observed, by value.
@@ -672,7 +630,7 @@ impl Default for DemuxAbr {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadRaw {
     /// The session's stage; `None` with no Engine.
-    pub stage: Option<Stage>,
+    pub stage: Option<SinkPhase>,
     /// Whether the Load thread has returned (or never ran): `true` with no Engine or no thread. It
     /// only goes `false` to `true` within a session, so a stale sample says "still running", never
     /// the reverse.
@@ -688,7 +646,7 @@ impl LoadRaw {
         route_actions_ready: false };
 
     /// Whether the session has yet to leave its Load stage.
-    pub fn loading(&self) -> bool { self.stage == Some(Stage::Loading) }
+    pub fn loading(&self) -> bool { self.stage == Some(SinkPhase::Opening) }
 }
 
 /// The feed-written values the Stats-for-nerds read-out and the lab snapshot show, taken in the
@@ -1089,7 +1047,7 @@ pub trait FeedControl: FeedSeek + FeedLoad + FeedOpen + FeedStop {
     /// Restore the sink volume muted by a paused preroll's Play window, if one is muted.
     fn restore_preroll_volume(&mut self, mt: &MainThread);
     /// Mirror ACB playstate on transport pause/resume when the plane is streaming.
-    fn mirror_playstate(&mut self, mt: &MainThread, stage: Stage, playing: bool);
+    fn mirror_playstate(&mut self, mt: &MainThread, stage: SinkPhase, playing: bool);
     /// The next native transport action the driver queued for the player's transport door. The
     /// player runs it (the sink, the readout) and answers with [`Self::note_transport_result`]
     /// before taking another; nothing in the runner's event stream carries it, because the
@@ -1336,10 +1294,10 @@ mod tests {
         assert_eq!(LoadRaw::IDLE.stage, None);
         assert!(LoadRaw::IDLE.load_thread_finished, "no thread is a finished one");
         assert!(!LoadRaw::IDLE.route_actions_ready && !LoadRaw::IDLE.loading());
-        let loading = LoadRaw { stage: Some(Stage::Loading), load_thread_finished: false,
+        let loading = LoadRaw { stage: Some(SinkPhase::Opening), load_thread_finished: false,
             route_actions_ready: false };
         assert!(loading.loading());
-        assert!(!LoadRaw { stage: Some(Stage::Playing), ..loading }.loading());
+        assert!(!LoadRaw { stage: Some(SinkPhase::Priming), ..loading }.loading());
     }
 
     /// Abandoning a preview defers the join only while the Load thread has not returned.

@@ -24,7 +24,7 @@ use plx_play_feed::{
     pcm_lead::PcmLead,
     physical::FeedSet,
     sf_event::SfEventHooks,
-    shared::{Stage, FEED_SHARED},
+    shared::{SinkPhase, FEED_SHARED},
     sink_fence::SinkFence,
     SendPtr,
 };
@@ -91,7 +91,7 @@ macro_rules! native_hooks_over {
     ($raw:path, $clock:path, $worker:path) => {{
         const FENCE: SinkFence = SinkFence::new($raw, &RefusingSink($raw));
         fn fenced() -> &'static dyn VideoSink { FENCE.current() }
-        fn mirror_playstate(mt: &MainThread, stage: Stage, playing: bool) {
+        fn mirror_playstate(mt: &MainThread, stage: SinkPhase, playing: bool) {
             plx_play_feed::control::acb_mirror_playstate_on(
                 fenced(),
                 plx_os::tv::plane::installed(),

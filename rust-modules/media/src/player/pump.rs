@@ -5,7 +5,7 @@ use plx_play_feed::shared::FEED_SHARED;
 #[cfg(test)]
 use plx_play_feed::feed_state::Engine;
 #[cfg(test)]
-use plx_playback_contract::feed::Stage;
+use plx_playback_contract::feed::SinkPhase;
 use super::SHARED;
 use plx_playback_contract::feed::SeekMode;
 #[cfg(test)]
@@ -2717,7 +2717,7 @@ mod flight_tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             let loaded = rig.pa.engine().is_some_and(|eng|
-                Some(eng.native_epoch) != old_epoch && eng.stage >= Stage::Playing);
+                Some(eng.native_epoch) != old_epoch && eng.stage >= SinkPhase::Priming);
             if loaded { break; }
             assert!(std::time::Instant::now() < deadline,
                 "timed out waiting for the reloaded Engine's loadCompleted: {}", rig.recovery_diag());
@@ -4168,7 +4168,7 @@ mod flight_tests {
         {
             let mut guard = rig.pa.engine().expect("the rig's Engine");
             let eng = &mut *guard;
-            eng.stage = Stage::Loading;
+            eng.stage = SinkPhase::Opening;
             for (queue, es, later) in [
                 (eng.aq_video.as_mut(), 1, [6_000_000_000, 6_100_000_000]),
                 (eng.aq_audio.as_mut(), 0, [5_000_000_000, 5_100_000_000]),
@@ -4427,7 +4427,7 @@ mod flight_tests {
         {
             let mut guard = rig.pa.engine().expect("the rig's Engine");
             let eng = &mut *guard;
-            eng.stage = Stage::Loading;
+            eng.stage = SinkPhase::Opening;
             for (queue, es, later) in [
                 (eng.aq_video.as_mut(), 1, [6_000_000_000, 6_100_000_000]),
                 (eng.aq_audio.as_mut(), 2, [5_000_000_000, 5_100_000_000]),
@@ -4441,8 +4441,8 @@ mod flight_tests {
         let log = drive_native_stall(&mut rig);
         assert_eq!(
             rig.pa.engine().expect("engine").stage,
-            Stage::Loading,
-            "must remain in Loading while loadCompleted is absent"
+            SinkPhase::Opening,
+            "must remain in Opening while loadCompleted is absent"
         );
         assert!(!log.contains("native audio: watching"), "{log}");
         assert!(!log.contains("native audio: STALL"), "{log}");
@@ -6068,7 +6068,7 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
+            eng.stage = SinkPhase::Opening;
             eng.load_th = Some(std::thread::spawn(move || {
                 while !release_worker.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(2));
@@ -6158,7 +6158,7 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
+            eng.stage = SinkPhase::Opening;
             eng.load_th = Some(std::thread::spawn(move || {
                 while !release_worker.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(2));
@@ -6480,7 +6480,7 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
+            eng.stage = SinkPhase::Opening;
             eng.load_th = Some(std::thread::spawn(move || {
                 while !release_worker.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(2));
@@ -6581,7 +6581,7 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
+            eng.stage = SinkPhase::Opening;
             eng.load_th = Some(std::thread::spawn(move || {
                 while !release_worker.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(2));
@@ -6680,7 +6680,7 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
+            eng.stage = SinkPhase::Opening;
             eng.load_th = Some(std::thread::spawn(move || {
                 while !release_worker.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(2));
@@ -6843,7 +6843,7 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
+            eng.stage = SinkPhase::Opening;
             eng.load_th = Some(std::thread::spawn(move || {
                 while !release_worker.load(Ordering::Acquire) {
                     std::thread::sleep(Duration::from_millis(2));
@@ -6927,7 +6927,7 @@ mod native_seek_pump_tests {
             let mut pa = super::super::adapter::PlayerAdapter::new_probed(unsafe { MainThread::assume() });
             let epoch = FEED_SHARED.begin_native_session().expect("native session");
             let mut eng = super::super::engine::streaming_engine_for_test(epoch);
-            eng.stage = Stage::Playing;
+            eng.stage = SinkPhase::Priming;
             pa.install(eng);
             FEED_SHARED.duration_ns.store(7_200_000_000_000, Relaxed);
             FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
@@ -7351,7 +7351,7 @@ mod native_seek_pump_tests {
         // Stand in for the reload's new Engine.
         let epoch = FEED_SHARED.begin_native_session().unwrap_or(0);
         let mut fresh = super::super::engine::streaming_engine_for_test(epoch);
-        fresh.stage = Stage::Playing;
+        fresh.stage = SinkPhase::Priming;
         rig.pa.install(fresh);
         crate::player::request_seek(&mut rig.ps, &mut rig.pa, NEXT_NS);
         for _ in 0..4 {
@@ -7612,7 +7612,7 @@ mod native_seek_pump_tests {
             crate::player::arm_open(&mut self.pa, target);
             let epoch = FEED_SHARED.begin_native_session().unwrap_or(0);
             let mut fresh = super::super::engine::streaming_engine_for_test(epoch);
-            fresh.stage = Stage::Playing;
+            fresh.stage = SinkPhase::Priming;
             fresh.rebase_pending = true;
             self.pa.install(fresh);
             FEED_SHARED.duration_ns.store(7_200_000_000_000, Relaxed);
@@ -7741,7 +7741,7 @@ mod native_seek_pump_tests {
             assert!(FEED_SHARED.arm_initial_clock_hold(FEED_TX.paused.load(Acquire), FEED_TX.seek_preroll_active()));
             let epoch = FEED_SHARED.begin_native_session().unwrap_or(0);
             let mut fresh = super::super::engine::streaming_engine_for_test(epoch);
-            fresh.stage = Stage::Playing;
+            fresh.stage = SinkPhase::Priming;
             self.pa.install(fresh);
             FEED_SHARED.duration_ns.store(7_200_000_000_000, Relaxed);
             FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
@@ -8171,8 +8171,14 @@ mod native_seek_pump_tests {
             let mut e = self.eng();
             e.video_info_sent = false;
             e.prime_play = true;
-            e.bound_at_frames = None;
-            e.stage = Stage::Playing;
+            e.bind_machine = plx_play_feed::starfish::bind_machine::StarfishAcbBindMachine::new();
+            e.bind_machine.step(
+                plx_play_feed::starfish::bind_machine::BindEvent::LoadCompleted {
+                    exported: false,
+                    raster: (0, 0),
+                },
+            );
+            e.stage = e.bind_machine.phase();
         }
     }
 
@@ -8209,7 +8215,7 @@ mod native_seek_pump_tests {
         }
         let closed_at = closed_at.expect("the preroll closed");
         assert!(closed_at > 1, "re-paused on the first tick, before the plane could bind (tick {closed_at})");
-        assert!(rig.eng().stage == Stage::Streaming, "re-paused below Streaming: the plane is not bound");
+        assert!(rig.eng().stage == SinkPhase::Presenting, "re-paused below Presenting: the plane is not bound");
         let (video_data, start, pause, _) = ffi_host::acb_calls_for_test();
         assert_eq!((video_data, start), (1, 1), "the bind ran exactly once before the re-pause");
         assert_eq!(pause, 1, "the re-pause mirrors ACB PAUSED now that the plane is bound");
@@ -8235,7 +8241,7 @@ mod native_seek_pump_tests {
         let (video_data, start, pause, _) = ffi_host::acb_calls_for_test();
         assert_eq!((video_data, start), (1, 1), "the plane bound on the preroll's first tick");
         assert_eq!(pause, 0, "the pipeline is Playing for the preroll, so ACB stays PLAYING");
-        assert!(rig.eng().stage == Stage::Streaming);
+        assert!(rig.eng().stage == SinkPhase::Presenting);
     }
 
     #[test]
@@ -8263,7 +8269,11 @@ mod native_seek_pump_tests {
         let mut rig = Rig::new(None);
         rig.unbound_acb_session();
         rig.eng().prime_play = false;
-        rig.eng().stage = Stage::Bound;
+        {
+            let mut eng = rig.eng();
+            eng.bind_machine.step(plx_play_feed::starfish::bind_machine::BindEvent::AcbBound);
+            eng.stage = eng.bind_machine.phase();
+        }
         FEED_SHARED.frames.store(2, Relaxed);
         rig.viewer_pause();
         assert!(!FEED_TX.seek_preroll_active(), "no preroll: the pipeline itself is paused");
@@ -8355,7 +8365,7 @@ mod end_of_film_tests {
             assert!(FEED_SHARED.mark_native_load_returned(epoch, None).is_some());
             let mut eng = super::super::engine::streaming_engine_for_test(epoch);
             eng.load_th = None;
-            assert!(eng.stage >= Stage::Playing, "PRECONDITION FAILED, not the defect: the engine is not past its Load");
+            assert!(eng.stage >= SinkPhase::Priming, "PRECONDITION FAILED, not the defect: the engine is not past its Load");
             let au = [0u8; 64];
             let qv = &mut **eng.aq_video.as_mut().unwrap() as *mut plx_play_feed::aq::AuQueue;
             for i in 0..video_end_ns / V_STEP_NS {
@@ -8449,7 +8459,7 @@ mod end_of_film_tests {
         pub(super) fn facts(&mut self) -> String {
             let (clock_ns, running) = ffi_host::clock_state_for_test();
             let ended = crate::player::feed_ended(&self.ps);
-            let streaming = self.eng().stage >= Stage::Streaming;
+            let streaming = self.eng().stage >= SinkPhase::Presenting;
             let pending = self.eng().pending_video.is_some();
             let seek_pending = self.ps.readout().pending_seek().unwrap_or(-1);
             format!(

@@ -578,8 +578,8 @@ pub fn acb_mirror_playstate(ps: &crate::route::PlaybackSession, pa: &mut adapter
     pa.feed_mirror_playstate(stage, playing);
 }
 
-fn acb_playstate_ready(stage: plx_playback_contract::feed::Stage) -> bool {
-    stage >= plx_playback_contract::feed::Stage::Streaming
+fn acb_playstate_ready(stage: plx_playback_contract::feed::SinkPhase) -> bool {
+    stage == plx_playback_contract::feed::SinkPhase::Presenting
 }
 
 /// **Answer the Player machine's video-plane question from the seam** (spec §9), once per frame,
@@ -885,7 +885,7 @@ pub fn state(ps: &crate::route::PlaybackSession) -> PlaybackState {
     // so neither the HUD nor external timelines observe a spurious one-frame `Idle`/`stopped` edge.
     if ps.readout().state() == PlaybackState::Idle
         && ps.attempt_view().backend() == Some(attempt_view::Backend::Feed)
-        && (ps.readout().raw().load.stage == Some(plx_playback_contract::feed::Stage::Loading)
+        && (ps.readout().raw().load.stage == Some(plx_playback_contract::feed::SinkPhase::Opening)
             || ps.readout().unconfirmed_seek_target().is_some())
     {
         return PlaybackState::Connecting;
@@ -3381,26 +3381,24 @@ mod tests {
         );
         assert!(crate::route::audio_track_direct_plays(&ps, "dca", 6, 48_000));
 
-        let facts = feed_open::PayloadFacts::capture(&ps);
-        assert_eq!(facts.pcm, Some(Ok(crate::route::PcmFormat::STEREO_48K)));
-        assert_eq!(
-            facts.receiver,
-            ReceiverAudioPlan::DtsCore { output: "external_arc".into() }
+        let session_open = feed_open::capture_session_open(&ps, RATE_NORMAL);
+        let audio = session_open.audio.as_ref().expect("audio route present");
+        let pcm = matches!(
+            &audio.kind,
+            plx_playback_contract::packet_sink::RouteAudioKind::Iec61937(plan) if plan.is_dts_core()
         );
-        let feed_facts = facts.to_feed();
+        assert!(pcm, "1x DtsCore receiver must resolve to 48kHz PCM");
         let (declared_audio, _) = plx_play_feed::native_executor::audio_declaration(
-            "dca",
-            feed_facts.pcm.is_some(),
+            &audio.codec,
+            pcm,
         )
         .expect("1x receiver fallback must resolve audio declaration");
         assert_eq!(declared_audio, "PCM");
-        let payload = plx_play_feed::native_executor::build_av_payload_from_facts(
-            &feed_facts,
+        let payload = plx_play_feed::native_executor::build_av_payload_from_session(
+            &session_open,
             "HEVC",
             declared_audio,
             plx_play_feed::ENVELOPE_UHD60,
-            RATE_NORMAL,
-            feed_open::payload_options(&feed_facts),
         );
         assert!(
             payload.contains(r#""audio":"PCM""#),
@@ -3941,9 +3939,9 @@ mod tests {
 
     #[test]
     fn acb_pause_resume_cannot_overtake_the_bind_transaction() {
-        assert!(!acb_playstate_ready(plx_playback_contract::feed::Stage::Playing));
-        assert!(!acb_playstate_ready(plx_playback_contract::feed::Stage::Bound));
-        assert!(acb_playstate_ready(plx_playback_contract::feed::Stage::Streaming));
+        assert!(!acb_playstate_ready(plx_playback_contract::feed::SinkPhase::Priming));
+        assert!(!acb_playstate_ready(plx_playback_contract::feed::SinkPhase::Prepared));
+        assert!(acb_playstate_ready(plx_playback_contract::feed::SinkPhase::Presenting));
     }
 
     #[test]

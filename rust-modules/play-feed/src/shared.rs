@@ -262,11 +262,11 @@ struct HlsAutomaticOwner {
     user_sequence: u64,
 }
 
-// The HLS pause handshake's outcome enums and the feed `Stage` are contract vocabulary
+// The HLS pause handshake's outcome enums and the feed `SinkPhase` are contract vocabulary
 // (`plx_playback_contract::feed`); the old paths stay for this crate's own code and for media's
 // `player::shared` glob.
 pub use plx_playback_contract::feed::{
-    HlsPauseCompletion, HlsPlayCompletion, HlsUserPause, HlsUserResume, Stage,
+    HlsPauseCompletion, HlsPlayCompletion, HlsUserPause, HlsUserResume, SinkPhase,
 };
 
 /// What reserving the native Pause for an in-place seek decided: a Pause to issue under the
@@ -331,6 +331,7 @@ pub struct Shared {
     /// What the demuxer read of a VP9 stream's colour (PQ tag, mastering display, light level). Set
     /// only for VP9, cleared per session; `pump` writes it into `source_info` before ACB is sent it.
     pub container_hdr: Mutex<Option<plx_playback_contract::video::ContainerHdr>>,
+    pub probed_stream_config: Mutex<Option<plx_playback_contract::packet_sink::StreamConfig>>,
 
     // main/pump (M) -> library callback thread (K)
     pub pts_shift: AtomicI64, // g_pts_shift
@@ -402,7 +403,7 @@ pub struct Shared {
     /// `sf_load` returned 0 — the pipeline REFUSED the Load payload.
     ///
     /// Without this the pump has no way to learn it: `load_thread` logged the result and dropped
-    /// it, `loadCompleted` never arrives, and `Stage::Loading` is never left — so the player sits
+    /// it, `loadCompleted` never arrives, and `SinkPhase::Opening` is never left — so the player sits
     /// on a spinner forever with no error and no timeout. A rejected payload is the most likely
     /// shape of a webOS-5-specific failure (a key the newer pipeline will not accept), which makes
     /// this exactly the case that must be visible.
@@ -553,7 +554,7 @@ pub struct Shared {
     // playback state machine may ever branch on one, or a diagnostic becomes load-bearing. The one
     // exception is `dg_pos_ticks`, which the Segment seek landing compares to its Play-time baseline
     // (#1313: `native_executor`'s Play, `feed_pump::stuck_seek_due`).
-    /// `Stage` as u8 — where the bind/play sequence has got to. Unlike the expensive queue
+    /// `SinkPhase` as u8 — where the bind/play sequence has got to. Unlike the expensive queue
     /// mirrors below, this scalar is always current enough for a terminal error report even when
     /// Stats for Nerds is closed.
     pub dg_stage: AtomicU8,
@@ -813,6 +814,7 @@ impl Shared {
             media_id: Mutex::new(None),
             source_info: Mutex::new(None),
             container_hdr: Mutex::new(None),
+            probed_stream_config: Mutex::new(None),
             pts_shift: AtomicI64::new(0),
             disp_base: AtomicI64::new(0),
             seek_to_ns: AtomicI64::new(-1),
@@ -1215,6 +1217,7 @@ impl Shared {
         *self.media_id.lock().unwrap() = None;
         *self.source_info.lock().unwrap() = None;
         *self.container_hdr.lock().unwrap() = None;
+        *self.probed_stream_config.lock().unwrap() = None;
         self.pts_shift.store(0, Ordering::Relaxed);
         self.disp_base.store(0, Ordering::Relaxed);
         self.seek_to_ns.store(-1, Ordering::Relaxed);

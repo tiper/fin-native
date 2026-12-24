@@ -4,17 +4,48 @@
 pub struct PhysicalOpen {
     pub origin: plx_net::net::origin::Origin,
     pub path: String,
-    pub video_codec: String,
-    pub audio_codec: String,
-    pub pcm_is_lossy: bool,
-    pub receiver: plx_playback_contract::feed::ReceiverAudioPlan,
-    pub audio_channels: i64,
-    pub feed_payload: crate::PayloadFacts,
-    pub payload_options: crate::PayloadOptions,
+    pub sink_open: crate::SessionOpen,
     pub original_dv: OriginalDvFacts,
     pub session: Option<Box<dyn plx_playback_contract::demux::DemuxSession>>,
     pub hls_abr: Option<Box<dyn plx_playback_contract::adaptive::AdaptiveSession>>,
     pub auto_original: Option<Box<dyn plx_playback_contract::adaptive::OriginalSession>>,
+}
+
+impl PhysicalOpen {
+    pub fn video_codec(&self) -> &str {
+        self.sink_open.video.as_ref().map_or("", |v| v.codec.as_str())
+    }
+
+    pub fn audio_codec(&self) -> &str {
+        self.sink_open.audio.as_ref().map_or("", |a| a.codec.as_str())
+    }
+
+    pub fn pcm_is_lossy(&self) -> bool {
+        self.sink_open.audio.as_ref().is_some_and(|a| a.pcm_is_lossy)
+    }
+
+    pub fn audio_channels(&self) -> i64 {
+        self.sink_open.audio.as_ref().map_or(0, |a| a.channels)
+    }
+
+    pub fn receiver(&self) -> plx_playback_contract::feed::ReceiverAudioPlan {
+        self.sink_open.audio.as_ref().map_or(
+            plx_playback_contract::feed::ReceiverAudioPlan::Standard,
+            |a| match &a.kind {
+                crate::RouteAudioKind::Iec61937(plan) => plan.clone(),
+                crate::RouteAudioKind::Codec(_) | crate::RouteAudioKind::Pcm(_) => {
+                    plx_playback_contract::feed::ReceiverAudioPlan::Standard
+                }
+            },
+        )
+    }
+
+    pub fn pcm(&self) -> Option<Result<crate::PcmFormat, String>> {
+        self.sink_open.audio.as_ref().and_then(|a| match &a.kind {
+            crate::RouteAudioKind::Pcm(r) => Some(r.clone()),
+            crate::RouteAudioKind::Codec(_) | crate::RouteAudioKind::Iec61937(_) => None,
+        })
+    }
 }
 
 pub use plx_playback_contract::feed::OriginalDvFacts;
@@ -28,13 +59,7 @@ impl From<plx_playback_contract::feed::OpenStream> for PhysicalOpen {
         Self {
             origin: Origin::new(scheme, &stream.origin.host, stream.origin.port),
             path: stream.path,
-            video_codec: stream.video_codec,
-            audio_codec: stream.audio_codec,
-            pcm_is_lossy: stream.pcm_is_lossy,
-            receiver: stream.receiver,
-            audio_channels: stream.audio_channels,
-            feed_payload: stream.feed_payload,
-            payload_options: stream.payload_options,
+            sink_open: stream.sink_open,
             original_dv: stream.original_dv,
             session: None,
             hls_abr: stream.hls_abr,

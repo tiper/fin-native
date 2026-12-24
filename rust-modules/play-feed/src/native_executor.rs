@@ -11,8 +11,9 @@ use crate::pcm_lead::{pcm_lead_plan, PcmLead};
 use crate::seek::SeekMode;
 use crate::side_reader::SideReaderPort;
 use crate::shared::PhysicalShared;
-use crate::shared::{HlsPlayCompletion, HlsPrimeKind, Stage, Transport};
-use crate::starfish::StarfishPacketSink;
+use crate::shared::{HlsPlayCompletion, HlsPrimeKind, SinkPhase, Transport};
+use crate::starfish::bind_machine::StarfishAcbBindMachine;
+use crate::starfish::{OpenRefusalKind, StarfishPacketSink};
 use crate::SendPtr;
 use plx_base::task::MainThread;
 use plx_os::tv::sink::VideoSink;
@@ -20,7 +21,8 @@ use plx_os::tv::sink::UnloadTicket;
 use plx_os::devcaps::AudioStack;
 use plx_net::stream::HttpStream;
 use plx_playback_contract::packet_sink::{
-    AccessUnit, AuSide, ClockSample, KeyKind, PacketSink, StreamKind, Submit, Timestamp,
+    AccessUnit, AuSide, ClockSample, KeyKind, OpenAnswer, OpenHints, PacketSink, RouteVideo,
+    SessionOpen, SinkEpoch, StreamKind, Submit, Timestamp,
 };
 use std::os::raw::{c_char, c_int, c_void};
 use std::ffi::CString;
@@ -153,7 +155,7 @@ pub struct ReleaseHooks {
 /// The sink provider runs at every native call, including reentrant callbacks and release fences.
 pub struct FeedHooks {
     pub sink: fn() -> &'static dyn VideoSink,
-    pub mirror_playstate: fn(&MainThread, Stage, bool),
+    pub mirror_playstate: fn(&MainThread, SinkPhase, bool),
     pub mute_for_preroll: fn(&MainThread),
     pub feed_clock_us: fn() -> u64,
 }
@@ -429,8 +431,14 @@ pub fn launch_native_open(
             // The prepared open is refreshed on every reload: every one of those writers is followed by
             // `teardown(true) + start_bufferfeed()` (reload_at / reload_transcode /
             // switch_audio_native), which respawns this thread with the new value.
-            let acodec = std::mem::take(&mut open.audio_codec);
-            let demux_transport = (hooks.demux_transport)();
+            let acodec = open.audio_codec().to_string();
+            let packet_sink = StarfishPacketSink::for_engine(
+                hooks.sink,
+                shared,
+                native_start.epoch(),
+                hbr_carrier,
+            );
+            let demux_transport = (hooks.demux_transport)().with_bitstream(packet_sink.traits().bitstream);
             let session = open.session.take().expect("one demux session per captured feed open");
             let abr = open.hls_abr.take();
             let auto_original = open.auto_original.take();
@@ -508,10 +516,9 @@ pub fn launch_native_open(
         shared,
         attempt,
         native_epoch,
-        stage: Stage::Loading,
+        stage: SinkPhase::Opening,
         video_info_sent: false,
-        bound_at_frames: None,
-        placed_src: (0, 0),
+        bind_machine: StarfishAcbBindMachine::new(),
         eos_pushed: false,
         // if a seek is armed for the FIRST open (resume, or reload_at), rebase the first
         // post-seek keyframe to fed-pts 0 so the pipeline sees a 0-based timeline identical
@@ -1659,7 +1666,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                 // true EOF (producer done + video lane drained): signal end-of-stream ONCE so the
                 // pipeline drains its last frames instead of hanging on them (Kodi keys EOS to the
                 // video drain). Keyed on the video lane only.
-                if eof != 0 && !eng.eos_pushed && eng.stage >= Stage::Streaming {
+                if eof != 0 && !eng.eos_pushed && eng.stage >= SinkPhase::Presenting {
                     unsafe { (hooks.sink)().push_eos(mt) };
                     eng.eos_pushed = true;
                     plx_base::eventlog::log("EOS pushed at true EOF");
@@ -2229,28 +2236,6 @@ fn submit_reply_char(s: Submit) -> char {
     }
 }
 
-/// The sink envelope for THIS Load, from the route (main thread), with the dev override applied.
-pub fn sink_envelope_now(facts: &crate::PayloadFacts, video: crate::LoadVideo, rate: i32) -> crate::SinkEnvelope {
-    if let Some(spec) = plx_base::devtrig::read("sinkmax") {
-        if let Some(env) = crate::parse_sinkmax(&spec) {
-            #[cfg(feature = "devtriggers")]
-            plx_base::eventlog::log(&format!(
-                "sinkmax: envelope OVERRIDDEN to {}x{}@{} by /tmp/plxnative-sinkmax",
-                env.w, env.h, env.fps
-            ));
-            return env;
-        }
-        plx_base::eventlog::log(&format!("sinkmax: unparseable spec {spec:?} — ignored"));
-    }
-    crate::sink_envelope(
-        video,
-        facts.max_raster,
-        crate::fed_fps(facts.fps, rate),
-        &plx_os::devcaps::caps(),
-        plx_os::devcaps::measured() && !facts.force_direct_play,
-    )
-}
-
 /// The audio name and diagnostic code a Load declares for `codec`: PCM whenever the app decodes the
 /// stream itself (`pcm` is the shape supplied by the route), whatever the codec
 /// is — DTS is `DTS` only when the set's own decoder takes it — else [`audio_payload_codec`]'s.
@@ -2318,35 +2303,25 @@ pub fn load_audio_with_receiver(
 
 
 
-/// Build a streamed BUFFERSTREAM Load payload through the shared [`crate::build_av_payload`].
-///
-/// `crate::build_av_payload` lives in `play-feed/src/lib.rs`, which is certificate-pinned in
-/// `ci/proofs/serde-json-immutable.json`. Rather than copying any video-building rules (codec,
-/// sink envelope, source frame-rate rational, `adaptiveResolution`, `DolbyHdrInfo`), a video-only
-/// Load (`audio == None`) delegates straight to `crate::build_av_payload` with audio facts cleared
-/// and then strips only the four audio-lane fields that distinguish [`crate::PAYLOAD_V`] from
-/// [`crate::PAYLOAD_AV`].
-pub fn build_stream_payload_from_facts(
-    facts: &crate::PayloadFacts, video: &str, audio: Option<&str>, env: crate::SinkEnvelope,
-    rate: i32, options: crate::PayloadOptions,
+/// Build a streamed BUFFERSTREAM Load payload from a neutral [`crate::SessionOpen`].
+pub fn build_stream_payload_from_session(
+    session: &crate::SessionOpen, video: &str, audio: Option<&str>, env: crate::SinkEnvelope,
 ) -> String {
-    let video_only;
-    let (facts, audio_name) = match audio {
-        Some(ac) => (facts, ac),
-        None => {
-            video_only = crate::PayloadFacts {
-                pcm: None,
-                receiver: plx_playback_contract::feed::ReceiverAudioPlan::Standard,
-                max_raster: facts.max_raster,
-                fps: facts.fps,
-                dv: facts.dv,
-                immersive: false,
-                force_direct_play: facts.force_direct_play,
-            };
-            (&video_only, "")
-        }
+    let audio_name = audio.unwrap_or("");
+    let video_only_session;
+    let effective = if audio.is_some() {
+        session
+    } else {
+        video_only_session = crate::SessionOpen {
+            start: session.start,
+            rate_permille: session.rate_permille,
+            video: session.video.clone(),
+            audio: None,
+            hints: session.hints.clone(),
+        };
+        &video_only_session
     };
-    let built = crate::build_av_payload(facts, video, audio_name, env, rate, options);
+    let built = crate::build_av_payload(effective, video, audio_name, env);
     for line in built.notices {
         plx_base::eventlog::log(&line);
     }
@@ -2365,11 +2340,10 @@ pub fn build_stream_payload_from_facts(
     }
 }
 
-pub fn build_av_payload_from_facts(
-    facts: &crate::PayloadFacts, video: &str, audio: &str, env: crate::SinkEnvelope, rate: i32,
-    options: crate::PayloadOptions,
+pub fn build_av_payload_from_session(
+    session: &crate::SessionOpen, video: &str, audio: &str, env: crate::SinkEnvelope,
 ) -> String {
-    build_stream_payload_from_facts(facts, video, Some(audio), env, rate, options)
+    build_stream_payload_from_session(session, video, Some(audio), env)
 }
 
 
@@ -2451,28 +2425,9 @@ pub fn prepare_native_open(
     hooks: &PrepareHooks,
 ) -> Result<NativePrepared, PrepareRefusal> {
     let stream = sample.is_none();
-    // For a streamed direct-play/transcode, pick the Load codecs from the item: video H264 vs
-    // H265 (native HEVC direct-play), audio AC3/EAC3/AAC/DTS. (The local sample paths keep their
-    // fixed payloads.)
-    // Video-only streams (empty `audio_codec`, e.g. a video-only Live TV broadcast) use the same
-    // `needAudio:false` / `PAYLOAD_V` path as the dev `/tmp/plxnative-noaudio` switch.
-    let no_audio = no_audio || (stream && open.as_ref().is_some_and(|o| o.audio_codec.is_empty()));
-    crate::set_feed_audio(!no_audio);
-    let stream_payload;
-    // Every arm below assigns this — the static payloads through `static_envelope`, the streamed
-    // one through `sink_envelope_now` — so a new arm that forgets it fails to compile.
-    let sink_env: crate::SinkEnvelope;
-    // The LG-side audio name the payload ended up carrying, hoisted so the `load:` line below can
-    // report it. "-" is the video-only case, where there is no audio ES to name.
-    let mut audio_declared: &str = "-";
-    // ...and the plan for the sink lead that declaration carries (`load_audio`), none for a
-    // compressed or absent track.
-    let mut audio_lead = PcmLead::Off;
-    // ...and the video name beside it, for the same reason and to keep the codec->name mapping
-    // written ONCE (`LoadVideo`): the `load:` line below would otherwise re-read the route and
-    // re-derive it.
-    let mut video_declared: &str = "-";
-    let mut hbr_carrier = false;
+    let stream_no_audio =
+        no_audio || (stream && open.as_ref().is_some_and(|o| o.audio_codec().is_empty()));
+    crate::set_feed_audio(!stream_no_audio);
     shared
         .receiver_lease_refused_latch
         .store(hooks.receiver_lease_refused_latch, Ordering::Release);
@@ -2487,190 +2442,166 @@ pub fn prepare_native_open(
     crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
     crate::set_pcm_out(None, false);
     if session_rate != crate::shared::RATE_NORMAL {
-        plx_base::eventlog::log(&format!("speed: this Load plays at {session_rate} (audio decoded in the app, fed as PCM)"));
+        plx_base::eventlog::log(&format!(
+            "speed: this Load plays at {session_rate} (audio decoded in the app, fed as PCM)"
+        ));
     }
-    let payload_str: &str = if stream {
-        let open = open.as_ref().expect("stream request was captured");
-        let stream_vcodec = &open.video_codec;
-        let Some(lv) = crate::LoadVideo::of_stream(stream_vcodec) else {
-            plx_base::eventlog::log(&format!(
-                "start_bufferfeed: the pipeline cannot feed video codec {stream_vcodec:?}; refusing the Load instead of declaring it H.264"
-            ));
-            shared.fail_demux_latch(hooks.load_refusal_latch);
-            return Err(PrepareRefusal::Refused);
-        };
-        if crate::load_video_refused(lv, &plx_os::devcaps::caps()) {
-            plx_base::eventlog::log(&format!(
-                "start_bufferfeed: {} stream but the device table lists no such decoder; refusing the Load",
-                lv.payload_name()
-            ));
-            shared.fail_demux_latch(hooks.load_refusal_latch);
-            return Err(PrepareRefusal::Refused);
-        }
-        video_declared = lv.payload_name();
-        // Record what the payload ACTUALLY says, for the diagnostics read-out — including the
-        // video-only case, where `dg_load_a == 0` is the whole explanation for silence.
-        shared.dg_load_v.store(lv.diag_code(), Ordering::Relaxed);
-        if no_audio {
-            shared.dg_load_a.store(0, Ordering::Relaxed);
-            sink_env = sink_envelope_now(&open.feed_payload, lv, session_rate);
-            stream_payload = build_stream_payload_from_facts(
-                &open.feed_payload,
-                lv.payload_name(),
-                None,
-                sink_env,
-                session_rate,
-                open.payload_options,
-            );
-            &stream_payload
-        } else {
-            // LG's pipeline names E-AC3 "AC3 PLUS" (Dolby Digital Plus), NOT "EAC3" — the
-            // wrong string leaves the audio ES unconfigured, and with audioSync the video
-            // sink slaves to the dead audio clock and stalls (verified: video-only plays).
-            let codec = &open.audio_codec;
-            let active_receiver = if session_rate == crate::shared::RATE_NORMAL {
-                &open.receiver
-            } else {
-                &plx_playback_contract::feed::ReceiverAudioPlan::Standard
-            };
-            hbr_carrier = active_receiver.declares_hbr_carrier();
-            // App-decoded audio: the Load must state the PCM shape, and the demuxer must produce
-            // exactly that. HBR carrier plans declare `"AC3 PLUS"` with no `pcmInfo`.
-            let pcm = if hbr_carrier {
-                None
-            } else {
-                match crate::app_pcm_for_rate(session_rate, open.feed_payload.pcm.clone()) {
-                    Some(Ok(f)) => Some(f),
-                    Some(Err(why)) => {
-                        plx_base::eventlog::log(&format!("start_bufferfeed: PCM audio refused — {why}"));
-                        shared.demux_failed.store(true, Ordering::Release);
-                        return Err(PrepareRefusal::Refused);
-                    }
-                    None => None,
-                }
-            };
-            // Dev trigger `pcmavoffset=<ms>` (debug builds, read per Load): how the lead is measured
-            // on an output the default was not filmed on.
-            let lead_override = plx_base::devtrig::read("pcmavoffset");
-            let Some(audio) = load_audio_with_receiver(
-                &codec,
-                session_rate,
-                pcm.is_some(),
-                hbr_carrier,
-                lead_override.as_deref(),
-                plx_os::devcaps::audio_stack(),
-            ) else {
-                plx_base::eventlog::log(&format!("start_bufferfeed: unsupported audio codec {codec:?}; refusing incorrect Load declaration"));
-                shared.fail_demux_latch(hooks.load_refusal_latch);
-                return Err(PrepareRefusal::Refused);
-            };
-            crate::ff::set_receiver_plan(active_receiver);
-            crate::set_pcm_out(
-                pcm.map(|f| crate::ff_pcm::PcmOut {
-                    rate: f.sample_rate, bits: f.bits, channels: f.channels, source_rate: f.source_rate,
-                }),
-                pcm.is_some() && open.pcm_is_lossy && !active_receiver.is_passthrough(),
-            );
-            if hbr_carrier {
-                plx_base::eventlog::log(&format!(
-                    "receiver passthrough: {} ({} -> AC3 PLUS carrier)",
-                    active_receiver.label(), codec
-                ));
-            } else if let Some(f) = pcm {
-                if active_receiver.is_passthrough() {
-                    plx_base::eventlog::log(&format!(
-                        "receiver passthrough: {} ({} -> PCM {}Hz {}bit {}ch)",
-                        active_receiver.label(), codec, f.sample_rate, f.bits, f.channels
-                    ));
-                } else {
-                    plx_base::eventlog::log(&crate::pcm_decode_line(&codec, &f));
-                }
-            }
-            shared.dg_load_a.store(audio.diagnostic, Ordering::Relaxed);
-            // App-decoded audio (`pcm`) and a speed session (`ff::SpeedDecoder`) both declare PCM;
-            // `load_audio` has already put that into the declared name and the lead plan with it.
-            let ac = audio.name;
-            audio_declared = ac;
-            audio_lead = audio.lead;
-            // A lead that follows the sound output is read and logged by the Load thread, which may
-            // block on the bus (`resolve` asks nothing for the other plans); the dev override, a
-            // stack whose lead is the same on every output (`Fixed`) and a stack with no lead
-            // (`NoLead`) are settled here and say so now.
-            if let Some(line) = audio_lead.start_log_line() {
-                plx_base::eventlog::log(&line);
-            }
-            // The sink envelope — `adaptiveStreaming`'s maxWidth/maxHeight/maxFrameRate — used
-            // to be the panel max (4K60) for every codec and every source, on the reasoning that
-            // the pipeline reads the true dims from the SPS and the block is "just a ceiling".
-            // True on the dev set (webOS 4.10); MEASURED FALSE on 10.3.1, which allocates against
-            // the declaration and refuses every H.264 Load at 4K60 (`smp_cb type=18 num=601`) —
-            // i.e. every server transcode. `sink_envelope` is the rule now, and it is deliberately
-            // no wider than what was measured: `docs/webos10-resource-allocation.md`.
-            // `lv` is the STREAM's declared codec; `is_h265` above belongs to the local-sample
-            // path and is false here for every streamed HEVC playback (device-measured 2026-09-03:
-            // three HEVC cells declared FHD before this read the right flag).
-            sink_env = sink_envelope_now(&open.feed_payload, lv, session_rate);
-            let av = build_stream_payload_from_facts(&open.feed_payload, lv.payload_name(), Some(ac), sink_env, session_rate, open.payload_options);
-            stream_payload = if ac == "OPUS" {
-                let channels = open.audio_channels;
-                let Some(p) = crate::with_opus_info(&av, channels) else {
-                    plx_base::eventlog::log(&format!("start_bufferfeed: no Opus layout for {channels} channel(s); refusing the Load"));
-                    shared.demux_failed.store(true, Ordering::Release);
-                    return Err(PrepareRefusal::Refused);
-                };
-                plx_base::eventlog::log(&format!("start_bufferfeed: opusInfo channels={channels}"));
-                p
-            } else {
-                av
-            };
-            &stream_payload
-        }
-    } else if is_h265 {
-        sink_env = crate::static_envelope(crate::LoadVideo::H265);
-        crate::PAYLOAD_H265
+
+    let mut session_open = if stream {
+        open.as_ref().expect("stream request was captured").sink_open.clone()
     } else {
-        sink_env = crate::static_envelope(crate::LoadVideo::H264);
-        crate::PAYLOAD_V
+        SessionOpen {
+            start: Timestamp(0),
+            rate_permille: session_rate,
+            video: Some(RouteVideo {
+                codec: if is_h265 { "hevc" } else { "h264" }.into(),
+                max_raster: (0, 0),
+                fps: 0.0,
+                bit_depth: 8,
+                dovi: None,
+                force_direct_play: false,
+            }),
+            audio: None,
+            hints: OpenHints {
+                app_id: plx_base::paths::app_id().to_string(),
+                with_fps: true,
+                suppress_dv_node: false,
+                start_paused: user_held,
+                seek_preroll,
+                no_audio: true,
+                is_sample: true,
+                force_direct_play: false,
+                envelope_override: None,
+            },
+        }
     };
-    // The windowId splice happens HERE, at the single point every payload variant passes through,
-    // rather than inside build_av_payload — three of the four variants are static strings that
-    // never see the builder, and a binding that works only for streamed A/V would be the kind of
-    // bug that reproduces on some content and not others.
-    // ...and the appId substitution happens here for the same reason, and BEFORE the splice —
-    // `with_window_id`'s anchor is the composed `"appId":"<id>"`, so the placeholder has to be
-    // gone by then.
-    let payload_c = std::ffi::CString::new(with_window_id(mt, &with_app_id(payload_str), hooks)).unwrap();
+    session_open.rate_permille = session_rate;
+    session_open.hints.no_audio |= stream_no_audio;
+    if session_open.hints.envelope_override.is_none() && stream {
+        if let Some(spec) = plx_base::devtrig::read("sinkmax") {
+            if let Some(env) = crate::parse_sinkmax(&spec) {
+                #[cfg(feature = "devtriggers")]
+                plx_base::eventlog::log(&format!(
+                    "sinkmax: envelope OVERRIDDEN to {}x{}@{} by /tmp/plxnative-sinkmax",
+                    env.w, env.h, env.fps
+                ));
+                session_open.hints.envelope_override = Some(env);
+            } else {
+                plx_base::eventlog::log(&format!("sinkmax: unparseable spec {spec:?} — ignored"));
+            }
+        }
+    }
+
+    let clock_start = ClockStartGuard::arm(shared, user_held, seek_preroll).ok_or_else(|| {
+        plx_base::eventlog::log("start_bufferfeed: clock state is not idle (refusing overlapping start)");
+        PrepareRefusal::ClockBusy
+    })?;
+    let native_start = NativeSessionStartGuard::arm(shared).ok_or_else(|| {
+        plx_base::eventlog::log("start_bufferfeed: native session is not idle (refusing overlapping Load)");
+        PrepareRefusal::NativeBusy
+    })?;
+    let native_epoch = native_start.epoch();
+
+    let packet_sink = StarfishPacketSink::for_engine(hooks.sink, shared, 0, false)
+        .with_exported_window_hook(hooks.on_exported_window_create);
+    if packet_sink.open(mt, &session_open, SinkEpoch(native_epoch)) != OpenAnswer::Started {
+        match packet_sink.take_open_refusal() {
+            Some(OpenRefusalKind::UnsupportedVideo { .. })
+            | Some(OpenRefusalKind::VideoDecoderRefused { .. })
+            | Some(OpenRefusalKind::UnsupportedAudio { .. })
+            | None => shared.fail_demux_latch(hooks.load_refusal_latch),
+            Some(OpenRefusalKind::PcmRefused { .. })
+            | Some(OpenRefusalKind::UnsupportedOpusLayout { .. }) => {
+                shared.demux_failed.store(true, Ordering::Release);
+            }
+        }
+        return Err(PrepareRefusal::Refused);
+    }
+
+    let built = packet_sink
+        .take_open_payload()
+        .expect("StarfishPacketSink::open(Started) stores prepared OpenPayload");
+    shared.dg_load_v.store(built.video_diag, Ordering::Relaxed);
+    shared.dg_load_a.store(built.audio_diag, Ordering::Relaxed);
+    let mut audio_lead = PcmLead::Off;
+    if !built.no_audio {
+        let codec = open.as_ref().map_or("", |o| o.audio_codec());
+        let lead_override = plx_base::devtrig::read("pcmavoffset");
+        audio_lead = pcm_lead_plan(
+            built.audio_declared,
+            lead_override.as_deref(),
+            plx_os::devcaps::audio_stack(),
+        );
+        crate::ff::set_receiver_plan(&built.active_receiver);
+        crate::set_pcm_out(
+            built.pcm.map(|f| crate::ff_pcm::PcmOut {
+                rate: f.sample_rate,
+                bits: f.bits,
+                channels: f.channels,
+                source_rate: f.source_rate,
+            }),
+            built.pcm.is_some() && built.pcm_is_lossy && !built.active_receiver.is_passthrough(),
+        );
+        if built.hbr_carrier {
+            plx_base::eventlog::log(&format!(
+                "receiver passthrough: {} ({} -> AC3 PLUS carrier)",
+                built.active_receiver.label(),
+                codec
+            ));
+        } else if let Some(f) = built.pcm {
+            if built.active_receiver.is_passthrough() {
+                plx_base::eventlog::log(&format!(
+                    "receiver passthrough: {} ({} -> PCM {}Hz {}bit {}ch)",
+                    built.active_receiver.label(),
+                    codec,
+                    f.sample_rate,
+                    f.bits,
+                    f.channels
+                ));
+            } else {
+                plx_base::eventlog::log(&crate::pcm_decode_line(codec, &f));
+            }
+        }
+        if let Some(line) = audio_lead.start_log_line() {
+            plx_base::eventlog::log(&line);
+        }
+    }
+
     if stream {
         let open = open.as_ref().expect("stream request was captured");
-        // What the payload ACTUALLY declared, once, in the event log. Not test scaffolding: until
-        // this line, the only answer to "what did we tell the television this stream was" lived in
-        // the on-screen diagnostics read-out (`dg_load_v`/`dg_load_a` above), i.e. nowhere a log
-        // could settle it — and the `"AC3 PLUS"` renaming a few lines up is exactly the kind of
-        // thing a log should be able to settle, since getting it wrong leaves the audio ES
-        // unconfigured and stalls the video sink through audioSync. Streamed only: the two static
-        // sample payloads declare nothing chosen and would be claiming a declaration they never
-        // consulted. Carries no URL and no token, and costs one line per playback.
         let dv = open.original_dv;
+        let src_fps = session_open.video.as_ref().map_or(0.0, |v| v.fps);
+        let immersive = session_open.audio.as_ref().is_some_and(|a| a.atmos);
         plx_base::eventlog::log(&format!(
             "load: v={} a={:?} fps={:.3} dv=present:{} P{}/{} el:{} atmos:{} max={}x{}@{}",
-            video_declared,
-            audio_declared,
-            open.feed_payload.fps,
+            built.video_declared,
+            built.audio_declared,
+            src_fps,
             dv.present as i32,
             dv.profile,
             dv.bl_compat,
             dv.el_present as i32,
-            open.feed_payload.immersive as i32,
-            sink_env.w,
-            sink_env.h,
-            sink_env.fps
+            immersive as i32,
+            built.sink_env.w,
+            built.sink_env.h,
+            built.sink_env.fps
         ));
     }
 
-    NativePrepared::arm(
-        shared, open, sample, stream, payload_c, audio_lead,
-        user_held, seek_preroll, side_reader, dv_landing, hbr_carrier, no_audio,
-    )
+    Ok(NativePrepared {
+        open,
+        sample,
+        stream,
+        payload_c: built.payload_c,
+        audio_lead,
+        clock_start,
+        native_start,
+        user_held,
+        side_reader,
+        dv_landing,
+        hbr_carrier: built.hbr_carrier,
+        no_audio: built.no_audio,
+    })
 }
 
 #[cfg(test)]
@@ -3065,18 +2996,12 @@ mod receiver_open_tests {
 
     fn capturing_sink() -> &'static dyn VideoSink { &CAPTURING_SINK }
     fn no_window() {}
-    fn no_mirror(_: &MainThread, _: Stage, _: bool) {}
+    fn no_mirror(_: &MainThread, _: SinkPhase, _: bool) {}
     fn no_mute(_: &MainThread) {}
     fn zero_clock_us() -> u64 { 0 }
 
     fn dts_core_open() -> PhysicalOpen {
         let plan = plx_playback_contract::feed::ReceiverAudioPlan::DtsCore { output: "external_arc".into() };
-        let pcm = crate::PcmFormat {
-            sample_rate: 48_000,
-            bits: 16,
-            channels: 2,
-            source_rate: 48_000,
-        };
         PhysicalOpen {
             origin: plx_net::net::origin::Origin::new(
                 plx_net::net::origin::Scheme::Http,
@@ -3084,23 +3009,35 @@ mod receiver_open_tests {
                 32400,
             ),
             path: "/library/parts/1/file.mkv".into(),
-            video_codec: "hevc".into(),
-            audio_codec: "dca".into(),
-            pcm_is_lossy: false,
-            receiver: plan.clone(),
-            audio_channels: 6,
-            feed_payload: crate::PayloadFacts {
-                pcm: Some(Ok(pcm)),
-                receiver: plan,
-                max_raster: (3840, 2160),
-                fps: 23.976,
-                dv: None,
-                immersive: false,
-                force_direct_play: false,
-            },
-            payload_options: crate::PayloadOptions {
-                with_fps: true,
-                suppress_dv_node: false,
+            sink_open: crate::SessionOpen {
+                start: Timestamp(0),
+                rate_permille: crate::shared::RATE_NORMAL,
+                video: Some(RouteVideo {
+                    codec: "hevc".into(),
+                    max_raster: (3840, 2160),
+                    fps: 23.976,
+                    bit_depth: 10,
+                    dovi: None,
+                    force_direct_play: false,
+                }),
+                audio: Some(crate::RouteAudio {
+                    kind: crate::RouteAudioKind::Iec61937(plan),
+                    codec: "dca".into(),
+                    channels: 6,
+                    atmos: false,
+                    pcm_is_lossy: false,
+                }),
+                hints: OpenHints {
+                    app_id: plx_base::paths::app_id().to_string(),
+                    with_fps: true,
+                    suppress_dv_node: false,
+                    start_paused: false,
+                    seek_preroll: false,
+                    no_audio: false,
+                    is_sample: false,
+                    force_direct_play: false,
+                    envelope_override: None,
+                },
             },
             original_dv: crate::open::OriginalDvFacts {
                 present: false,
@@ -3190,10 +3127,9 @@ mod receiver_open_tests {
             shared: &TEST_SHARED,
             attempt: plx_playback_contract::AttemptId::new(1, 1),
             native_epoch: prepared.native_start.epoch(),
-            stage: Stage::Streaming,
+            stage: SinkPhase::Presenting,
             video_info_sent: true,
-            bound_at_frames: None,
-            placed_src: (0, 0),
+            bind_machine: StarfishAcbBindMachine::new(),
             eos_pushed: false,
             rebase_pending: false,
             rebase_drops: 0,
@@ -3296,13 +3232,13 @@ mod receiver_open_tests {
             side_reader_job: &NO_SIDE_JOB,
         };
         let mut hbr_open = dts_core_open();
-        hbr_open.audio_codec = "truehd".into();
-        hbr_open.audio_channels = 8;
-        hbr_open.receiver = plx_playback_contract::feed::ReceiverAudioPlan::HbrTrueHd {
+        let hbr_plan = plx_playback_contract::feed::ReceiverAudioPlan::HbrTrueHd {
             output: "external_arc".into(),
         };
-        hbr_open.feed_payload.pcm = None;
-        hbr_open.feed_payload.receiver = hbr_open.receiver.clone();
+        let audio = hbr_open.sink_open.audio.as_mut().unwrap();
+        audio.codec = "truehd".into();
+        audio.channels = 8;
+        audio.kind = crate::RouteAudioKind::Iec61937(hbr_plan);
 
         let prepared = prepare_native_open(
             &mt,
@@ -3360,10 +3296,9 @@ mod receiver_open_tests {
             shared: &TEST_SHARED,
             attempt: plx_playback_contract::AttemptId::new(2, 1),
             native_epoch: epoch,
-            stage: Stage::Streaming,
+            stage: SinkPhase::Presenting,
             video_info_sent: true,
-            bound_at_frames: None,
-            placed_src: (0, 0),
+            bind_machine: StarfishAcbBindMachine::new(),
             eos_pushed: false,
             rebase_pending: false,
             rebase_drops: 0,
@@ -3465,14 +3400,11 @@ mod receiver_open_tests {
 
         let mut vo_open = dts_core_open();
         vo_open.path = "/livetv/sessions/vo/cid/index.m3u8?offset=-1.000000".into();
-        vo_open.video_codec = "h264".into();
-        vo_open.audio_codec = String::new();
-        vo_open.audio_channels = 0;
-        vo_open.receiver = plx_playback_contract::feed::ReceiverAudioPlan::Standard;
-        vo_open.feed_payload.pcm = None;
-        vo_open.feed_payload.receiver = plx_playback_contract::feed::ReceiverAudioPlan::Standard;
-        vo_open.feed_payload.max_raster = (1920, 1080);
-        vo_open.feed_payload.fps = 50.0;
+        let v = vo_open.sink_open.video.as_mut().unwrap();
+        v.codec = "h264".into();
+        v.max_raster = (1920, 1080);
+        v.fps = 50.0;
+        vo_open.sink_open.audio = None;
 
         TEST_SHARED.reset_session();
         let prepared = prepare_native_open(
@@ -3512,23 +3444,36 @@ mod receiver_open_tests {
 
         // With default H.264 1080p30 static envelope and no fps/dv facts, the shared builder's
         // video-only output matches firmware-verified `PAYLOAD_V` byte-for-byte.
-        let baseline_facts = crate::PayloadFacts {
-            pcm: None,
-            receiver: plx_playback_contract::feed::ReceiverAudioPlan::Standard,
-            max_raster: (1920, 1080),
-            fps: 0.0,
-            dv: None,
-            immersive: false,
-            force_direct_play: false,
+        let baseline_session = crate::SessionOpen {
+            start: Timestamp(0),
+            rate_permille: crate::shared::RATE_NORMAL,
+            video: Some(RouteVideo {
+                codec: "h264".into(),
+                max_raster: (1920, 1080),
+                fps: 0.0,
+                bit_depth: 8,
+                dovi: None,
+                force_direct_play: false,
+            }),
+            audio: None,
+            hints: OpenHints {
+                app_id: "@APPID@".into(),
+                with_fps: true,
+                suppress_dv_node: false,
+                start_paused: false,
+                seek_preroll: false,
+                no_audio: true,
+                is_sample: false,
+                force_direct_play: false,
+                envelope_override: None,
+            },
         };
         assert_eq!(
-            build_stream_payload_from_facts(
-                &baseline_facts,
+            build_stream_payload_from_session(
+                &baseline_session,
                 "H264",
                 None,
                 crate::static_envelope(crate::LoadVideo::H264),
-                crate::shared::RATE_NORMAL,
-                crate::PayloadOptions { with_fps: true, suppress_dv_node: false },
             ),
             crate::PAYLOAD_V,
             "video-only builder must match static PAYLOAD_V byte-for-byte at the 1080p30 baseline"
@@ -3558,10 +3503,9 @@ mod receiver_open_tests {
             shared: &TEST_SHARED,
             attempt: plx_playback_contract::AttemptId::new(3, 1),
             native_epoch: prepared.native_start.epoch(),
-            stage: Stage::Streaming,
+            stage: SinkPhase::Presenting,
             video_info_sent: true,
-            bound_at_frames: None,
-            placed_src: (0, 0),
+            bind_machine: StarfishAcbBindMachine::new(),
             eos_pushed: false,
             rebase_pending: false,
             rebase_drops: 0,

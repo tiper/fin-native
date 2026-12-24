@@ -19,7 +19,7 @@ use crate::feed::{
     defer_media_join, AcceptedLoadOutcome, CtorGate, DisplayFacts, DvWithdrawal, FeedCommand,
     FeedControl, FeedFacts, FeedLoad, FeedOpen, FeedSeek, FeedStop, FeedTransportAction,
     HoldRoute, LoadTick, OpenRequest, PausedSeekStep, PresentationTick, ReleaseHandoff,
-    ResetScope, SeekMode, SeekPause, Stage, StuckSeekAction, UnblockFacts, UserPauseOutcome,
+    ResetScope, SeekMode, SeekPause, SinkPhase, StuckSeekAction, UnblockFacts, UserPauseOutcome,
     UserResumeOutcome,
 };
 use crate::{AttemptId, Failure, SourceKey};
@@ -53,7 +53,7 @@ pub enum FeedCall {
     UserPause,
     UserResume,
     RestorePrerollVolume,
-    MirrorPlaystate { stage: Stage, playing: bool },
+    MirrorPlaystate { stage: SinkPhase, playing: bool },
     DisplayFacts,
     AcbOk,
     TakeTransportAction,
@@ -137,7 +137,7 @@ impl Default for FeedScript {
             seek_pause: SeekPause::Ready,
             begin_seek_discontinuity: false,
             load_tick: LoadTick::default(),
-            presentation: PresentationTick { stage: Stage::Loading, eos_pushed: false },
+            presentation: PresentationTick { stage: SinkPhase::Opening, eos_pushed: false },
             facts: FeedFacts::default(),
             ctor_gate: CtorGate::Ready,
             load_outcomes: Vec::new(),
@@ -358,7 +358,7 @@ impl FeedControl for FakeFeed {
     fn restore_preroll_volume(&mut self, _mt: &MainThread) {
         self.answer(FeedCall::RestorePrerollVolume, |_| ());
     }
-    fn mirror_playstate(&mut self, _mt: &MainThread, stage: Stage, playing: bool) {
+    fn mirror_playstate(&mut self, _mt: &MainThread, stage: SinkPhase, playing: bool) {
         self.answer(FeedCall::MirrorPlaystate { stage, playing }, |_| ());
     }
     fn take_transport_action(&mut self) -> Option<FeedTransportAction> {
@@ -403,13 +403,13 @@ mod tests {
         let outcome = AcceptedLoadOutcome { attempt: AttemptId::new(1, 3), ok: true,
             elapsed_ms: Some(40) };
         handle.script(|script| {
-            script.facts.raw.load.stage = Some(Stage::Streaming);
+            script.facts.raw.load.stage = Some(SinkPhase::Presenting);
             script.paused_seek_step = PausedSeekStep { finish: true, mid_seek_claimed: false, preroll_opened: false };
             script.retry_stuck_seek = StuckSeekAction::Retried(1);
             script.seek_pause = SeekPause::Busy;
             script.load_outcomes = vec![outcome];
         });
-        assert_eq!(feed.sample().map(|facts| facts.raw.load.stage), Some(Some(Stage::Streaming)));
+        assert_eq!(feed.sample().map(|facts| facts.raw.load.stage), Some(Some(SinkPhase::Presenting)));
         assert_eq!(feed.paused_seek_step(1, false, false),
             PausedSeekStep { finish: true, mid_seek_claimed: false, preroll_opened: false });
         assert_eq!(feed.retry_stuck_seek(1, 0, true), StuckSeekAction::Retried(1));
@@ -437,10 +437,10 @@ mod tests {
         let load = |stage, load_thread_finished| crate::feed::LoadRaw {
             stage, load_thread_finished, route_actions_ready: false };
         for (raw, defers) in [
-            (load(Some(Stage::Loading), false), true),
-            (load(Some(Stage::Loading), true), false),
-            (load(Some(Stage::Playing), false), false),
-            (load(Some(Stage::Streaming), true), false),
+            (load(Some(SinkPhase::Opening), false), true),
+            (load(Some(SinkPhase::Opening), true), false),
+            (load(Some(SinkPhase::Priming), false), false),
+            (load(Some(SinkPhase::Presenting), true), false),
             (crate::feed::LoadRaw::IDLE, false),
         ] {
             let (mut feed, handle) = FakeFeed::new();
@@ -459,7 +459,7 @@ mod tests {
         let (mut feed, handle) = FakeFeed::new();
         let handoff = ReleaseHandoff { epoch: 3, at: std::time::Instant::now() };
         handle.script(|script| {
-            script.facts.raw.load.stage = Some(Stage::Streaming);
+            script.facts.raw.load.stage = Some(SinkPhase::Presenting);
             script.handoff = Some(handoff);
             script.returned_release = Some(3);
             script.release_tail_runs = true;
@@ -507,14 +507,14 @@ mod tests {
         assert_eq!(feed.display_facts(), custom);
         assert!(feed.acb_ok());
         feed.restore_preroll_volume(&mt());
-        feed.mirror_playstate(&mt(), Stage::Streaming, true);
+        feed.mirror_playstate(&mt(), SinkPhase::Presenting, true);
         assert_eq!(handle.calls(), [
             FeedCall::DisplayFacts,
             FeedCall::AcbOk,
             FeedCall::DisplayFacts,
             FeedCall::AcbOk,
             FeedCall::RestorePrerollVolume,
-            FeedCall::MirrorPlaystate { stage: Stage::Streaming, playing: true },
+            FeedCall::MirrorPlaystate { stage: SinkPhase::Presenting, playing: true },
         ]);
     }
 }
