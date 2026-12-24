@@ -147,7 +147,8 @@ At playback start, an explicit choice (including a pre-play pick or Off) wins, t
 The Subtitles menu's second row, **Forced only**, is a third remembered state: the next episode shows its forced subtitle in the
 language of the audio that plays (audio that names none uses the language it was chosen in), or
 nothing (never a full track), and switching the audio switches
-the forced track with it. It sits in the order below exactly where a remembered Off does, and it is
+the forced track with it. It sits in the order below where a remembered Off does, except
+that a forced subtitle file the server has selected is matched again by the audio, and it is
 not remembered again by an OK on the row that already holds it.
 Order: this playback's own pick, then (subtitles only) a subtitle file the
 server has already selected, then what the profile remembered for the show (episodes only), then

@@ -71,7 +71,7 @@ pub(super) fn memory_subtitle_id(decision: Option<&SubDecision>) -> Option<i64> 
 ///     `Off` when nothing is to show), and the Part carries NO external stream at all. An external
 ///     may be another Home user's download (U24), or the viewer's own selected one that rung 2
 ///     cannot take (`server_selected_sidecar` wants a renderable sidecar: a PGS `.sup`, a VobSub, a
-///     format outside the allow-list, a keyless stream, all of which fall through to memory), and
+///     format outside the allow-list, a keyless stream, or a forced one under Forced only, all of which fall through to memory), and
 ///     moving the selection off a download makes PMS discard it (W5).
 ///
 /// A declined memory, a fall-through, a retry and a preview write nothing.

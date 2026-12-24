@@ -2671,8 +2671,9 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let forced_only = plan.sub_mode == SubMode::ForcedOnly && env.subtitle_override.is_none();
             // A selected external stream can still leave the choice to Forced only (one the app cannot
             // draw, or a forced sidecar); never replace its PMS selection with what the mode matched.
-            let preserve_external = forced_only && plan.playing.as_ref().is_some_and(|item|
-                item.subs.iter().any(|sub| sub.external && sub.selected));
+            let selected_external = plan.playing.as_ref().filter(|_| forced_only).and_then(|item|
+                item.subs.iter().find(|sub| sub.external && sub.selected)).map(|sub| sub.id);
+            let preserve_external = selected_external.is_some();
             // The mode names no subtitle to the server, which must not fall back to the selected one.
             let hides_selection = automatic_forced || preserve_external;
             plan.track_ctx = plan.playing.as_ref().map(|p| {
@@ -3579,8 +3580,9 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             }
             // Some PMS versions ignore the requested id and burn the selected Part stream
             // (docs/pms-api.md, M10). With a download left selected, only a decision that
-            // explicitly confirms the requested embedded track can authorize this burn.
-            if preserve_external && burn_rides_wire
+            // explicitly confirms the requested track can authorize this burn; the burn of that
+            // download itself needs no confirmation.
+            if selected_external.is_some_and(|id| id != burn_sub_sid) && burn_rides_wire
                 && !decision.as_ref().is_some_and(|mc| decision_burns_subtitle(mc, burn_sub_sid))
             {
                 burn_rides_wire = false;
@@ -4716,8 +4718,9 @@ fn embedded_subtitle_renderable(codec: &str) -> bool {
 ///     Renderable text sidecars are restored separately by `apply_plan`; image sidecars
 ///     still require a server burn.
 ///   - this is the direct-play path only. A transcode start PUTs `subtitleStreamID=0` only when
-///     the viewer chose Off or nothing is selected; a sidecar the server has selected keeps its
-///     real id (`sidecar_id`): the app draws it over a remux (only the decision/start wire
+///     the viewer chose Off or nothing is selected. Under Forced only it leaves a selected sidecar
+///     alone and shows the one the audio matches; otherwise a selected sidecar keeps its real id
+///     (`sidecar_id`): the app draws it over a remux (only the decision/start wire
 ///     says `subtitles=none`) and the server burns it on a re-encode (`reencode_burns_sidecar`),
 ///     because PMS discards a downloaded subtitle once the selection moves off it
 ///     (`docs/pms-api.md` §8). Honouring an EMBEDDED selection on a transcode means a server-side

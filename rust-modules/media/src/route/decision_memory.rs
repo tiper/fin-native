@@ -527,7 +527,7 @@ pub fn commit_subtitle_pick(
     // only is a change even onto the stream it drew (the forced track's own row) or onto nothing
     // (Off while no forced track matched): same stream id, different state.
     let changed = subtitle_pick_changed(ps.cur_sub_sid, stream_id, ps.sub_mode == SubMode::ForcedOnly);
-    let rebuilds = commit_subtitle_selection_routed(ps, sub_idx, stream_id, client_renderable, true);
+    let rebuilds = commit_subtitle_selection_routed(ps, sub_idx, stream_id, client_renderable);
     if let Some(memo) = memo.filter(|_| changed) {
         remember_subtitle_pick(ps, memo, rebuilds);
     }
@@ -559,8 +559,9 @@ pub fn commit_forced_only_pick(
     lang: &str,
     changed: bool,
 ) {
-    let put = changed || !ps.track_ctx.as_ref().is_some_and(|ctx| external_on_part(&ctx.subs));
-    let rebuilds = commit_subtitle_selection_routed(ps, sub_idx, stream_id, client_renderable, put);
+    // An OK on the checked row changes nothing, so it writes no selection over an external file (W5).
+    let put = changed || !session_part_has_external(ps);
+    let rebuilds = commit_subtitle_selection_inner(ps, sub_idx, stream_id, client_renderable, put, true);
     ps.sub_mode = SubMode::ForcedOnly;
     if changed {
         if let Some(ctx) = ps.track_ctx.as_mut() {
@@ -590,62 +591,77 @@ pub fn commit_subtitle_and_sidecar(
     commit_subtitle_pick(ps, render_ordinal, stream_id, client_renderable, memo);
     // An EXTERNAL pick has no demuxer ordinal (`render_ordinal` is -1, so the embedded
     // renderer is off) — on direct play `player::sidecar` fetches and draws it instead.
-    // While transcoding the commit above already asked for a burn and the sidecar draw
+    // On a video re-encode the commit above already asked for a burn and the sidecar draw
     // is silenced for as long as that is true, so selecting here is harmless and means
     // the line survives the playback going BACK to direct play.
-    draw_sidecar(ps, stream_id, sidecar_key.map(|key| (key, sidecar_codec)));
-}
-
-/// The app's own half of a subtitle commit: fetch and draw `sidecar` (`Stream::sidecar_source`, its
-/// key and codec), or drop the one an earlier pick drew.
-fn draw_sidecar(ps: &PlaybackSession, stream_id: i64, sidecar: Option<(String, String)>) {
-    match sidecar {
-        Some((key, codec)) => crate::player::sidecar::select(cur_sid(ps), stream_id, key, codec),
+    match sidecar_key {
+        Some(key) => crate::player::sidecar::select(cur_sid(ps), stream_id, key, sidecar_codec),
         None => crate::player::sidecar::deselect(),
     }
 }
 
-/// **The track menu's Forced only pick, together with the sidecar it may match**:
-/// [`commit_forced_only_pick`], then the sidecar draw that goes with it. `sidecar` is `Some` when the
-/// forced track is an external file the app draws (`Stream::sidecar_source`); an embedded track, or
-/// nothing matched, drops the sidecar of an earlier pick.
+/// The sidecar `id` among the session's parked subtitles (`track_ctx`), when the app can draw it.
+fn parked_sidecar(ps: &PlaybackSession, id: i64) -> Option<&plx_data::metadata::Stream> {
+    ps.track_ctx.as_ref()?.subs.iter().find(|s| s.id == id && s.sidecar_renderable())
+}
+
+/// W5's test for the playing Part: does it carry an external stream, which a selection write could
+/// make PMS discard?
+pub(super) fn session_part_has_external(ps: &PlaybackSession) -> bool {
+    ps.track_ctx.as_ref().is_some_and(|ctx| external_on_part(&ctx.subs))
+}
+
+/// Draw the subtitle `id` when it is a parked sidecar, else drop the file drawn before.
+fn draw_parked_sidecar(ps: &PlaybackSession, id: i64) {
+    match parked_sidecar(ps, id) {
+        Some(s) => crate::player::sidecar::select(cur_sid(ps), id, s.key.clone(), s.codec.clone()),
+        None => crate::player::sidecar::deselect(),
+    }
+}
+
+/// A refused rebuild put the session's earlier subtitle back ([`finish_route_action`]): the app draws
+/// that one again, whichever way it was drawn, since the refused pick had already changed it.
+pub(super) fn draw_restored_subtitle(ps: &mut PlaybackSession) {
+    crate::player::request_subtitle(ps.cur_sub_ordinal);
+    draw_parked_sidecar(ps, cur_sub_sid(ps));
+    sync_side_reader(ps);
+}
+
+/// **The track menu's Forced only pick, together with the sidecar it draws or drops**:
+/// [`commit_forced_only_pick`] and then [`draw_parked_sidecar`]. The track is an embedded one or a
+/// sidecar the app fetches; a sidecar from an earlier pick is dropped as for Off.
 pub fn commit_forced_only_and_sidecar(
     ps: &mut PlaybackSession,
     render_ordinal: i32,
     stream_id: i64,
-    sidecar: Option<(String, String)>,
     lang: &str,
     changed: bool,
 ) {
-    let client_renderable = render_ordinal >= 0 || sidecar.is_some();
+    let client_renderable = render_ordinal >= 0 || parked_sidecar(ps, stream_id).is_some();
     commit_forced_only_pick(ps, render_ordinal, stream_id, client_renderable, lang, changed);
-    draw_sidecar(ps, stream_id, sidecar);
+    draw_parked_sidecar(ps, stream_id);
 }
 
 /// A subtitle commit the PLAYBACK derives from the mode, not one the viewer made: the audio follow
 /// and the container-name re-match. It goes through the one commit every pick does (the burn
-/// refresh, the selection PUT, the side reader), draws or drops the sidecar that goes with it (looked
-/// up in the session's `track_ctx`) and writes no memory; `forced_only` puts the mode
+/// refresh, the selection PUT, the side reader), draws or drops the sidecar that goes with it and
+/// writes no memory; `forced_only` puts the mode
 /// back, which the ordinary commit settles from the stream alone. `put` is the commit's own
 /// direct-play selection PUT: neither sends it over a Part with an external stream (W5), nor the
 /// re-match while a live write-back that carries its result is parked.
 fn commit_derived_subtitle(ps: &mut PlaybackSession, picked: (i64, i32), forced_only: bool, put: bool) {
     let (id, ordinal) = picked;
-    let sidecar = ps
-        .track_ctx
-        .as_ref()
-        .and_then(|ctx| ctx.subs.iter().find(|s| s.id == id))
-        .and_then(plx_data::metadata::Stream::sidecar_source);
-    commit_subtitle_selection_routed(ps, ordinal, id, ordinal >= 0 || sidecar.is_some(), put);
-    draw_sidecar(ps, id, sidecar);
+    let client_renderable = ordinal >= 0 || parked_sidecar(ps, id).is_some();
+    let applied = !retranscode_outstanding();
+    commit_subtitle_selection_inner(ps, ordinal, id, client_renderable, put, applied);
+    draw_parked_sidecar(ps, id);
     if forced_only {
         ps.sub_mode = SubMode::ForcedOnly;
     }
 }
 
-/// **Keep the subtitles the audio follow reads in step with the playing item**: one downloaded during
-/// playback joins the item after the landing parked its streams. Called before a track pick is
-/// committed.
+/// **Keep the parked subtitles in step with the playing item**: one downloaded during playback joins
+/// the item after the landing parked its streams. Called before a track pick is committed.
 pub fn refresh_track_subs(ps: &mut PlaybackSession, meta: plx_data::metadata::MetadataView<'_>) {
     if let (Some(ctx), Some(item)) = (ps.track_ctx.as_mut(), meta.playing()) {
         ctx.subs = item.subs.clone();
@@ -701,9 +717,8 @@ pub fn rematch_subtitle_with_names(ps: &mut PlaybackSession) -> Option<i64> {
     }
     let owed = ps.track_ctx.as_mut().and_then(|c| c.rematch.take())?;
     // Only while the landing's subtitle is still what is shown, and never over a sidecar: the
-    // container's names describe its embedded tracks, and a sidecar on screen (the one the
-    // memory or the automatic forced rule chose, restored at the landing) was matched against the
-    // whole list already. A
+    // container's names describe its embedded tracks, and a sidecar on screen (the profile's
+    // remembered one, restored at the landing) was matched against the whole list already. A
     // names-only match over embedded tracks would replace it with the same language's embedded track.
     if ps.cur_sub_sid != owed.landed_sub || ps.cur_sub_sidecar {
         return None;

@@ -263,6 +263,7 @@ fn forced_only_pick_takes_a_drawable_sidecar_after_an_embedded_track() {
     assert_eq!(forced_only_pick(&subs, &names(&["Forced"]), "eng", ""), Some(1), "embedded before a sidecar");
     subs[1].codec = "dvb_teletext".into();
     assert_eq!(forced_only_pick(&subs, &names(&["Forced"]), "eng", ""), Some(0), "the sidecar is the one left to draw");
+    assert_eq!(forced_only_pick(&[sidecar(3, "eng", "")], &names(&[]), "eng", ""), None, "never the full file");
     for undrawable in [
         Stream { codec: "pgs".into(), ..subs[0].clone() },
         Stream { key: String::new(), ..subs[0].clone() },

@@ -26,7 +26,8 @@
 //!   has none), or nothing. A commentary is never the answer to Forced only, however it is
 //!   flagged. Nothing is an ANSWER, not a decline, so it never falls to the rungs below; but the
 //!   ladder's rungs ABOVE the memory (a retry's own pick, a server-selected sidecar the app can
-//!   draw) outrank it exactly as they outrank a remembered track or Off.
+//!   draw) outrank it exactly as they outrank a remembered track or Off, except a FORCED sidecar,
+//!   which the mode matches by the audio again (`plan::memory::server_sidecar_stands`).
 //! * **When the container's names arrive** ([`with_container_names`]) the same matchers run a
 //!   second time over streams whose `title` is the MERGED name (`track_label::track_name`), so a
 //!   forced track only the demuxer's tag reveals (an MP4 part has no PMS `title`) is found by the
@@ -311,7 +312,7 @@ pub struct TrackContext {
 
 impl TrackContext {
     /// The context of a landing of `item` under `audio_lang`, with `memo` the remembered subtitle
-    /// the ladder consulted (`None` for a retry, a server-selected sidecar or no memory).
+    /// the ladder consulted (`None` for a retry, a server-selected sidecar that stands or no memory).
     pub(super) fn of_landing(item: &PlayingItem, audio_lang: &str, memo: Option<&SubtitleMemo>) -> Self {
         let forced_lang = match memo {
             Some(SubtitleMemo::ForcedOnly { lang }) => lang.clone(),
@@ -383,15 +384,12 @@ pub(super) struct Rematched {
     pub ordinal: i32,
 }
 
-/// The stream id and demuxer ordinal of the matched `subs[i]`; a sidecar's ordinal is `-1`.
-fn id_and_ordinal(subs: &[Stream], i: usize) -> (i64, i32) {
-    (subs[i].id, sub_render_ordinal(subs, i))
-}
-
-/// The stream to show for a matcher's `picked` index into `subs` ([`id_and_ordinal`]), or `(0, -1)`
-/// (nothing) for no pick.
+/// The stream to show for a matcher's `picked` index into `subs`: its id and demuxer ordinal, or
+/// `(0, -1)` (nothing) for no pick. A sidecar's ordinal is `-1`.
 fn shown(subs: &[Stream], picked: Option<usize>) -> Rematched {
-    let (id, ordinal) = picked.map_or((0, -1), |i| id_and_ordinal(subs, i));
+    let (id, ordinal) = picked
+        .map(|i| (subs[i].id, sub_render_ordinal(subs, i)))
+        .unwrap_or((0, -1));
     Rematched { id, ordinal }
 }
 
@@ -434,15 +432,20 @@ pub(super) fn rematch_with_names(
 pub(super) fn memory_subtitle(
     subs: &[Stream], memo: &SubtitleMemo, audio_lang: &str,
 ) -> Result<Option<(i64, i32)>, Miss> {
-    let pick = |i: usize| id_and_ordinal(subs, i);
+    let pick = |i: usize| {
+        let ord = sub_render_ordinal(subs, i);
+        (ord >= 0 || subs[i].external).then_some((subs[i].id, ord))
+    };
     match memo {
         SubtitleMemo::Off => Ok(None),
         SubtitleMemo::ForcedOnly { lang } => {
-            Ok(match_forced_only(subs, audio_lang, lang, drawable).map(pick))
+            Ok(match_forced_only(subs, audio_lang, lang, drawable).and_then(pick))
         }
         SubtitleMemo::Track(track) => {
-            let carries = if track.external { drawable } else { drawable_embedded };
-            match_subtitle(subs, track, carries).map(|i| Some(pick(i)))
+            let carries = |s: &Stream| {
+                drawable_embedded(s) || (track.external && s.id > 0 && s.sidecar_renderable())
+            };
+            match_subtitle(subs, track, carries).and_then(|i| pick(i).map(Some).ok_or("unusable"))
         }
     }
 }

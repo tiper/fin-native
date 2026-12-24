@@ -274,7 +274,7 @@ fn a_server_selected_sidecar_beats_memory() {
 /// mode's own pick may have selected it for another audio. The mode then matches by the audio again.
 #[test]
 fn forced_only_matches_again_over_its_own_selected_sidecar() {
-    let sidecar = Stream { key: "/library/streams/9".into(), selected: true, forced: true, ..sub(9, 9, "eng", true) };
+    let sidecar = forced(Stream { selected: true, ..sidecar(9, "eng", "") });
     let item = episode(vec![forced(text_sub(1, "jpn", "")), sidecar]);
     let memo = SubtitleMemo::ForcedOnly { lang: "eng".into() };
     let automatic = SubtitleLangPrefs { automatic_forced: true, ..Default::default() };
@@ -739,22 +739,6 @@ fn automatic_forced_subtitles_defer_to_memory_and_handle_a_declined_match() {
     assert_eq!(pick("jpn", &missing), SubDecision {
         pick: None, source: SubPickSource::AutomaticForced, miss: Some("language"),
     });
-}
-
-/// Forced only, remembered or automatic, draws a forced sidecar when the file carries no embedded
-/// forced track in the audio's language, and never a full one.
-#[test]
-fn forced_only_and_the_automatic_rule_take_a_forced_sidecar() {
-    let settings = SubtitleLangPrefs { automatic_forced: true, ..always_english() };
-    let memo = SubtitleMemo::ForcedOnly { lang: String::new() };
-    let picks = |item: &plx_data::metadata::PlayingItem| [
-        pick_subtitle(item, &NO_SHOW_RULES(), settings, "eng", None, None),
-        pick_subtitle(item, &NO_SHOW_RULES(), always_english(), "eng", None, Some(&memo)),
-    ].map(|d| d.pick);
-    let file = |embedded| episode(vec![embedded, sidecar(78, "eng", ""), forced(sidecar(79, "eng", ""))]);
-    assert_eq!(picks(&file(text_sub(1, "eng", ""))), [Some((79, -1)); 2]);
-    assert_eq!(picks(&file(forced(text_sub(1, "eng", "")))), [Some((1, 0)); 2], "an embedded forced track wins");
-    assert_eq!(picks(&episode(vec![sidecar(78, "eng", "")])), [None; 2], "never the full file");
 }
 
 #[test]

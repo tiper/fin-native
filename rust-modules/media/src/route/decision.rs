@@ -2956,6 +2956,23 @@ fn commit_in_place_route_projection(ps: &PlaybackSession, quality_contract: bool
                 pending.candidate_projection = projection;
             }
         }
+        ControlPhase::Applying(_) if !quality_contract => {
+            // The subtitle is newer than the pick the claim carries, so a refusal keeps it. The rest
+            // of the session is that pick's, which the server has not agreed to.
+            if let Some(applied) = control.applied_projection.as_mut() {
+                applied.subtitle_sid = projection.subtitle_sid;
+                applied.subtitle_sidecar = projection.subtitle_sidecar;
+                applied.subtitle_client_drawable = projection.subtitle_client_drawable;
+                applied.subtitle_ordinal = projection.subtitle_ordinal;
+                if let Some(candidate) = applied.auto_original.as_mut() {
+                    candidate.retarget_subtitle(Some(projection.subtitle_ordinal));
+                }
+            }
+            if let Some(timeline) = control.timeline.as_mut() {
+                timeline.subtitle_stream_id = subtitle_stream_id;
+            }
+            return;
+        }
         _ => return,
     }
     if let Some(timeline) = control.timeline.as_mut() {
@@ -3870,7 +3887,11 @@ pub fn finish_route_action(ps: &mut PlaybackSession, action: &ClaimedRouteAction
     let restore = control.applied_projection.clone();
     drop(control);
     if let Some(applied) = restore {
+        let refused_sub = cur_sub_sid(ps);
         install_route_projection(ps, &applied);
+        if cur_sub_sid(ps) != refused_sub {
+            memory::draw_restored_subtitle(ps);
+        }
     }
     // Refused or cancelled: the picks this claim carried are not the viewer's choice any more than
     // the route is, and nothing of them was written.
@@ -11811,8 +11832,7 @@ pub(super) fn queue_put_selection(sid: ServerId, part: i64, aud: i64, sub: i64) 
 /// alone (W5): moving the server's selection off a download would discard it.
 pub(super) fn queue_session_selection(ps: &mut PlaybackSession) {
     let (part, aud) = (cur_part_id(ps), cur_audio_sid(ps));
-    let derived = ps.sub_mode == SubMode::ForcedOnly
-        && ps.track_ctx.as_ref().is_some_and(|ctx| external_on_part(&ctx.subs));
+    let derived = ps.sub_mode == SubMode::ForcedOnly && memory::session_part_has_external(ps);
     let sub = (!derived).then_some(cur_sub_sid(ps));
     if queue_selection(cur_sid(ps), part, aud, sub, false) {
         note_queued_selection(ps, ServerSelection::put(part, aud, sub));
@@ -14581,17 +14601,17 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
     }
     // Restore the external renderer AND the route's stream identity before publishing the
     // start contract, so timeline reports and later audio/quality transcodes keep this pick.
-    // The sidecar is the server's own selection, else the remembered one (`plan.memory_sidecar`, its key
-    // and codec read from the playing item). Forced only draws what it matched, or nothing: never what
-    // the server has selected. Also over a plain remux: the server carries no subtitle there, so the app
-    // draws the sidecar (`side_subs_allowed`). Every other transcode keeps the server's burn and no
-    // client sidecar.
+    // The sidecar is the server's own selection, else the one the profile's memory chose for this
+    // episode (`plan.memory_sidecar`, its key and codec read from the playing item: one restore, one
+    // selection list); Forced only draws the plan's alone. Also over any copy remux: the server
+    // carries no subtitle there, so the app draws the sidecar (`side_subs_allowed`). Every other
+    // transcode keeps the server's burn and no client sidecar.
     if source_ready && plan.sub_render_ordinal.is_none() {
         let restored = if plan.uri_source_ready {
             (plan.sub_sid > 0)
                 .then(|| crate::player::sidecar::restore_stream(cur_sid(ps), meta.view(), plan.sub_sid))
                 .flatten()
-        } else if !is_transcoding(ps) || (ps.cur_contract.remux && original_remux_shape(ps)) {
+        } else if live_family(ps) != RouteFamily::Other {
             if ps.sub_mode == SubMode::ForcedOnly {
                 crate::player::sidecar::restore_stream(cur_sid(ps), meta.view(), plan.memory_sidecar.unwrap_or(0))
             } else {
@@ -14968,7 +14988,7 @@ const SIDE_LINK_NEED_PCT: i64 = 240;
 fn side_reader_admitted(ps: &PlaybackSession) -> bool {
     side_reader_inputs_admit(
         cur_client(ps).is_some_and(|c| c.link() == Some(plx_plex::plex::probe::Location::Local)),
-        ps.auto_original.as_ref().map_or("", |c| c.probe_part.as_str()),
+        ps.auto_original.as_ref().map_or(ps.cur_part.as_str(), |c| c.probe_part.as_str()),
         ps.cur_transport_kbps,
         ps.cur_side_link_kbps,
     )
@@ -15004,13 +15024,15 @@ pub(super) fn side_link_need_kbps(part_kbps: i64) -> i64 {
 
 /// [`side_subs_allowed`] for a prospective pick: a subtitle is chosen, the app can draw it, no
 /// failure has retired the app's drawing for this playback, the route is the Original remux's
-/// shape, and nothing but the app has to read the track (a sidecar, or an admitted reader).
+/// shape, and nothing but the app has to read the track (a sidecar, or an admitted reader). A sidecar
+/// is drawn over any other live remux too ([`live_family`], e.g. one under a fixed quality the file
+/// fits), as the plan (`client_draws`) and the landing assume.
 fn side_subs_allowed_for(ps: &PlaybackSession, sid: i64, drawable: bool, sidecar: bool) -> bool {
     sid != 0
         && drawable
         && !ps.side_subs_refused
-        && original_remux_shape(ps)
-        && (sidecar || side_reader_admitted(ps) || finnative::carries_pick(sidecar))
+        && (sidecar && live_family(ps) == RouteFamily::Remux
+            || original_remux_shape(ps) && (sidecar || side_reader_admitted(ps) || finnative::carries_pick(sidecar)))
 }
 
 /// **May the app draw the selected subtitle over a remux** instead of the server burning it?
@@ -17005,27 +17027,37 @@ pub fn commit_subtitle_selection(
     stream_id: i64,
     client_renderable: bool,
 ) {
-    commit_subtitle_selection_routed(ps, sub_idx, stream_id, client_renderable, true);
+    commit_subtitle_selection_routed(ps, sub_idx, stream_id, client_renderable);
 }
 
 /// [`commit_subtitle_selection`], saying whether the pick rides a server rebuild still to be claimed
 /// (a burn: `transcoding && !in_place`) rather than applying at once. A subtitle commit that applies
 /// in place PUTs its selection on the serial queue and asks the server for no conversion, so nothing
 /// can refuse it and its track memory is written at commit ([`PickMemos`]).
-///
-/// The direct-play selection PUT is optional. `put == false` is for
-/// the commit whose server write is accounted for or must not happen: the first frame's
-/// container-name re-match while a live write-back is parked, which carries the re-matched subtitle
-/// itself ([`repoint_parked_subtitle`]), and a commit the viewer did not change (that re-match, the
-/// audio follow, an OK on the checked Forced only row) over a Part that carries an external stream,
-/// where W5 forbids any subtitle write. Everything else a commit does (the burn refresh, the
-/// side reader, the route projection) is unchanged.
 pub(super) fn commit_subtitle_selection_routed(
     ps: &mut PlaybackSession,
     sub_idx: i32,
     stream_id: i64,
     client_renderable: bool,
+) -> bool {
+    commit_subtitle_selection_inner(ps, sub_idx, stream_id, client_renderable, true, true)
+}
+
+/// [`commit_subtitle_selection`] with the direct-play selection PUT optional. `put == false` is for
+/// the commit whose server write is accounted for or must not happen: the first frame's
+/// container-name re-match while a live write-back is parked, which carries the re-matched subtitle
+/// itself ([`repoint_parked_subtitle`]), and a commit the viewer did not change (that
+/// re-match, the audio follow, an OK on the checked Forced only row) over a Part that carries an
+/// external stream, where W5 forbids any subtitle write. Everything else a commit does (the burn refresh, the
+/// side reader, the route projection) is unchanged. `applied == false` is for a commit that follows an
+/// audio pick still waiting for its server rebuild: what a refusal restores is the route before both.
+fn commit_subtitle_selection_inner(
+    ps: &mut PlaybackSession,
+    sub_idx: i32,
+    stream_id: i64,
+    client_renderable: bool,
     put: bool,
+    applied: bool,
 ) -> bool {
     // An ORDINARY commit settles the mode from the stream it picks (Forced only is put back by the
     // commits derived from it), and a viewer's pick ends any owed container-name re-match: the
@@ -17113,7 +17145,9 @@ pub(super) fn commit_subtitle_selection_routed(
         // This is an immediate client-rendered change: unlike a burn/audio rebuild it is already
         // part of the applied stream contract. Publish projection + reporter tracks as one reducer
         // event so a later rejected action cannot restore the pre-subtitle snapshot.
-        commit_in_place_route_projection(ps, false);
+        if applied {
+            commit_in_place_route_projection(ps, false);
+        }
         // persist the pick server-side (and subs Off PUTs subtitleStreamID=0, clearing a
         // stale server-side selection that would otherwise burn on the next transcode). Reached
         // from `app/playback.rs::commit_track` inside the run-loop's `FrameScope`, so this PUT runs

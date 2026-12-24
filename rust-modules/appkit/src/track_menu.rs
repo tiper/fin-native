@@ -721,16 +721,9 @@ pub enum TrackCommit {
     /// (the drawn track's language, else the audio's, else the language the session fell back to).
     /// `changed` is false for OK on the row that is already the mode: the menu closes, the commit
     /// carries what is on screen unchanged (that stream, or `-1`/`0` for nothing) and nothing is
-    /// written. `sidecar` is the key and codec of a forced track that is an external file the client
-    /// draws (`metadata::Stream::sidecar_source`; its `render_ordinal` is -1), `None` for an embedded
-    /// one or nothing.
-    SubtitleForcedOnly {
-        render_ordinal: c_int,
-        stream_id: i64,
-        sidecar: Option<(String, String)>,
-        lang: String,
-        changed: bool,
-    },
+    /// written. `render_ordinal` is -1 for a forced track that is an external file, which the route
+    /// finds by its id.
+    SubtitleForcedOnly { render_ordinal: c_int, stream_id: i64, lang: String, changed: bool },
     /// The caption's tone. Not a track at all, but it is picked in this panel and it is the
     /// loop that performs it (`player::set_subtitle_tone` saves through the one write door, `route::choose`),
     /// like the two above.
@@ -1158,7 +1151,6 @@ impl TrackCore {
             commit: TrackCommit::SubtitleForcedOnly {
                 render_ordinal: drawn.map_or(-1, |(_, ordinal, _)| ordinal),
                 stream_id: drawn.map_or(0, |(.., s)| s.id),
-                sidecar: drawn.and_then(|(.., s)| s.sidecar_source()),
                 lang,
                 changed,
             },
@@ -5115,7 +5107,7 @@ mod forced_only_tests {
     fn forced_commit(ok: TrackOk) -> (c_int, i64, String, bool) {
         match ok {
             TrackOk::Commit {
-                commit: TrackCommit::SubtitleForcedOnly { render_ordinal, stream_id, lang, changed, .. },
+                commit: TrackCommit::SubtitleForcedOnly { render_ordinal, stream_id, lang, changed },
                 keep_open: false,
             } => (render_ordinal, stream_id, lang, changed),
             other => panic!("not a Forced only commit: {other:?}"),
@@ -5152,28 +5144,17 @@ mod forced_only_tests {
         teardown(&ps);
     }
 
-    /// A forced track that is an external file is committed with what fetches it, on the choice and
-    /// again on the OK that dismisses the menu (which recommits what is on screen).
+    /// A forced track that is an external file is committed by its id, on the choice and again on the
+    /// OK that dismisses the menu (which recommits what is on screen).
     #[test]
-    fn ok_on_forced_only_commits_a_forced_sidecar_with_its_file() {
+    fn ok_on_forced_only_commits_a_forced_sidecar() {
         let _g = plx_base::testlock::serial();
         let file = metadata::Stream { external: true, key: "/library/streams/2".into(), ..forced(2, 1, "English", "eng") };
         let subs = vec![stream(1, 0, "English", "eng", ""), file];
         let (mut menu, ps, store) = open(SubMode::Track, SubtitleEffect::None, vec![audio(10, "English", "eng")], subs);
         for changed in [true, false] {
-            assert_eq!(
-                ok_on(&mut menu, &store, TrackRow::SubForcedOnly),
-                TrackOk::Commit {
-                    commit: TrackCommit::SubtitleForcedOnly {
-                        render_ordinal: -1,
-                        stream_id: 2,
-                        sidecar: Some(("/library/streams/2".into(), "srt".into())),
-                        lang: "eng".into(),
-                        changed,
-                    },
-                    keep_open: false,
-                }
-            );
+            let ok = ok_on(&mut menu, &store, TrackRow::SubForcedOnly);
+            assert_eq!(forced_commit(ok), (-1, 2, "eng".into(), changed));
         }
         teardown(&ps);
     }

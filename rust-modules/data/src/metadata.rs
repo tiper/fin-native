@@ -1017,12 +1017,6 @@ impl Stream {
             )
     }
 
-    /// The delivery key and codec of a sidecar the client can draw ([`Self::sidecar_renderable`]): what
-    /// `player::sidecar::select` fetches it by. `None` for every other stream.
-    pub fn sidecar_source(&self) -> Option<(String, String)> {
-        self.sidecar_renderable().then(|| (self.key.clone(), self.codec.clone()))
-    }
-
     /// **Is this sidecar the subtitle a search candidate named `title` / `lang_code` would install?**
     /// The release name is the identity: PMS copies the candidate's name into the created stream's
     /// `title` (`docs/pms-api.md` §8), and the stream's id is NOT — a re-download of the same
@@ -3591,7 +3585,7 @@ pub fn audio_ordinal(audio: &[Stream], i: usize) -> i32 {
 
 /// The external subtitle the SERVER already has selected for this part and that this client can
 /// draw itself — the one `player::sidecar::restore_selection` switches on at a direct-play
-/// landing. ONE definition, because two readers must agree on it: the restore that turns it on,
+/// or copy-remux landing, outside Forced only. ONE definition, because two readers must agree on it: the restore that turns it on,
 /// and `route::subtitle_effect_of`, which the Plex Pass audio enhancement (issue #266 I6) reads to
 /// tell an unaffected sidecar apart from an embedded subtitle a remux would drop (M4/M7). A route
 /// that treated this sidecar as embedded would force a burn (or drop it outright) for a subtitle

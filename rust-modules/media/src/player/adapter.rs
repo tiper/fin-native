@@ -1068,12 +1068,12 @@ impl PlayerAdapter {
     }
 
     pub fn commit_forced_only_track(&mut self, ps: &mut crate::route::PlaybackSession,
-        ordinal: i32, stream_id: i64, sidecar: Option<(String, String)>, lang: &str, changed: bool) -> bool {
+        ordinal: i32, stream_id: i64, lang: &str, changed: bool) -> bool {
         if ps.attempt_view().backend() == Some(super::attempt_view::Backend::Uri) {
             return false;
         }
         if !ps.backends().feed { return false; }
-        crate::route::commit_forced_only_and_sidecar(ps, ordinal, stream_id, sidecar, lang, changed);
+        crate::route::commit_forced_only_and_sidecar(ps, ordinal, stream_id, lang, changed);
         true
     }
 
