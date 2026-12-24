@@ -63,6 +63,10 @@ reader is not admitted to read, so a conversion must carry the track). A stream 
 `SubtitleMethod=Embed` is answered from `--embedded-media`, a file name with `{index}` for the
 requested `SubtitleStreamIndex`: the remux the server would make, carrying that one track.
 
+Dates: a release, a birth and a death are calendar dates, which a server stores as its own midnight
+and sends in UTC. `--utc-offset HOURS` is the server's zone (`2`: 22:00 the evening before, `-5`:
+05:00 the same day); the dates meant stay the same.
+
 Run: python3 -I tests/mock_jellyfin.py --port 8096
 Then sign in from the simulator at http://127.0.0.1:8096 as mock / mock.
 """
@@ -87,7 +91,7 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TICKS = 10_000_000  # Jellyfin's ticks per second
-EPOCH = 1_767_225_600  # 2026-01-01T00:00:00Z: every generated date is an offset from it
+EPOCH = 1_767_225_600  # 2026-01-01T00:00:00Z: every generated item date is an offset from it
 QUICK_CONNECT_CODE = "123456"
 AUTH_PARAM = re.compile(r'(\w+)="([^"]*)"')  # one `Name="value"` of an Authorization header
 SERVER_VERSION = "10.10.7"
@@ -168,8 +172,10 @@ class Library:
     """The generated items, keyed by id, and the user's play state for them."""
 
     def __init__(self, seed: int, movies: int = 12, series: int = 3, seasons: int = 2, episodes: int = 4,
-                 subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000, audio2: str = "ac3") -> None:
+                 subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000, audio2: str = "ac3",
+                 utc_offset: float = 0) -> None:
         w = self.w = Words(seed)
+        self.utc_offset = utc_offset
         self.audio2 = audio2
         self.subtitles = subtitles
         self.video_kbps = video_kbps
@@ -178,7 +184,9 @@ class Library:
         self.user_data: dict[str, dict] = {}
         self.playlists: dict[str, list[tuple[str, str]]] = {}  # playlist id -> (entry id, item id), in order
         self.genres = [{"Id": w.id(f"genre{g}"), "Name": w.word(f"genre{g}"), "Type": "Genre"} for g in range(4)]
+        # born 1915 to 1970, died 1997 to 2011
         self.people = [{"Id": w.id(f"person{p}"), "Name": w.word(f"person{p}"), "Type": "Person",
+                        "PremiereDate": self.midnight(p * 4_000 - 20_000), "EndDate": self.midnight(p * 1_000 + 10_000),
                         "ProviderIds": {}, "ImageTags": {"Primary": w._hex(f"pt{p}", 8)}} for p in range(6)]
         for p in self.people:
             self._add(dict(p))
@@ -229,6 +237,10 @@ class Library:
         self.order.append(item["Id"])
         return item
 
+    def midnight(self, day: int) -> str:
+        """The calendar date `day` days after 1970-01-01, as the server's zone stamps it."""
+        return iso(day * 86_400 - int(self.utc_offset * 3600))
+
     def _common(self, label: str, kind: str, parent: str | dict, created: int, year: int) -> dict:
         w = self.w
         parent_id = parent["Id"] if isinstance(parent, dict) else parent
@@ -239,7 +251,7 @@ class Library:
             "Overview": " ".join(w.word(f"{label}:o{i}") for i in range(6)),
             "Taglines": [w.word(label + ":t")], "Genres": [genre["Name"]],
             "Studios": [{"Name": w.word(label + ":studio")}], "ProductionLocations": [],
-            "ProductionYear": year, "PremiereDate": iso(EPOCH - (2026 - year) * 31_536_000),
+            "ProductionYear": year, "PremiereDate": self.midnight(EPOCH // 86_400 - (2026 - year) * 365),
             "DateCreated": iso(created), "OfficialRating": "PG-13",
             "CommunityRating": round(5 + w.number(label + ":r", 0, 40) / 10, 1),
             "ImageTags": {"Primary": w._hex(label + ":p", 8), "Logo": w._hex(label + ":l", 8)},
@@ -356,8 +368,8 @@ class MockJellyfin:
                  quick_connect_polls: int = 1, transcode_reasons: str = "", media: str | None = None,
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000,
                  embedded_media: str | None = None, audio2: str = "ac3", syncplay_room: str = "",
-                 token_device: str = "") -> None:
-        self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2)
+                 token_device: str = "", utc_offset: float = 0) -> None:
+        self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2, utc_offset=utc_offset)
         w = self.lib.w
         self.server_id = w.id("server")
         self.server_name = w.word("server")
@@ -1269,12 +1281,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--discovery", action="store_true", help="answer Jellyfin discovery on UDP 7359")
     ap.add_argument("--syncplay-room", default="", help="a SyncPlay room the scripted partner is in, by name")
     ap.add_argument("--token-device", default="", help="the DeviceId the sign-in is recorded under, as an older install's")
+    ap.add_argument("--utc-offset", type=float, default=0, metavar="HOURS",
+                    help="the server's zone, in hours east of UTC: release, birth and death dates are its midnight")
     a = ap.parse_args(argv)
     if a.media and not os.path.isfile(a.media):
         ap.error(f"--media {a.media}: no such file")
     mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media,
                        tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room,
-                       a.token_device)
+                       a.token_device, a.utc_offset)
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:

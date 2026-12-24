@@ -96,6 +96,11 @@ class Determinism(unittest.TestCase):
             for word in value.split(" "):  # an overview is several words
                 self.assertRegex(word, WORD, f"{key}={value!r}")
 
+    def test_a_date_is_midnight_in_the_servers_zone(self):
+        for hours, clock in ((0, "00:00"), (2, "22:00"), (-5, "05:00"), (5.5, "18:30")):
+            person = MockJellyfin(utc_offset=hours).lib.people[0]
+            self.assertEqual([person[k][11:16] for k in ("PremiereDate", "EndDate")], [clock] * 2, hours)
+
     def test_ids_have_jellyfins_shape(self):
         m = MockJellyfin()
         for item in get(m, "/Items?recursive=true")["Items"]:

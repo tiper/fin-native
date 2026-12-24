@@ -164,6 +164,20 @@ fn an_items_page_carries_its_streams_and_people() {
 }
 
 #[test]
+fn release_birth_and_death_dates_do_not_move_with_the_servers_zone() {
+    let dates = |offset: &str| {
+        let m = mock(&["--utc-offset", offset])?;
+        let c = signed_in(&m);
+        let film = c.metadata(&films(&c, 1)[0].rating_key).unwrap();
+        let person = c.person_profile(&film.role[0].tag_key).unwrap();
+        Some([film.originally_available_at, person.born_at, person.died_at])
+    };
+    let Some(utc) = dates("0") else { return };
+    assert!(utc.iter().all(|date| !date.is_empty()), "{utc:?}");
+    assert_eq!(dates("2"), Some(utc));
+}
+
+#[test]
 fn a_play_reported_stopped_part_way_is_continued_and_one_played_out_is_marked() {
     let Some(m) = mock(&[]) else { return };
     let c = signed_in(&m);
