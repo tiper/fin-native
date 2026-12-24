@@ -6,7 +6,8 @@
 //! bitrate limits set on the Dashboard for this user, and which subtitles must be burned into the
 //! picture because the profile does not list them. Its answer is a verdict (direct play, or not)
 //! and, when not, the `TranscodingUrl` it would serve: the progressive Matroska stream this
-//! client already plays (the profile's only transcoding target), never Jellyfin's HLS.
+//! client already plays (the profile's only transcoding target), never Jellyfin's HLS. It may
+//! refuse the item instead, with an `ErrorCode` ([`Outcome::Refused`]) and no stream at all.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -212,6 +213,9 @@ fn codec_profiles(d: &Device<'_>) -> Vec<Value> {
 #[derive(Deserialize, Default, Debug)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Response {
+    /// Set when the server will not play the item (`NotAllowed`, `NoCompatibleStream`,
+    /// `RateLimitExceeded`).
+    pub error_code: Option<String>,
     pub media_sources: Vec<Source>,
 }
 
@@ -240,6 +244,26 @@ pub struct Verdict {
     pub encoders: Encoders,
     /// The server's `TranscodeReasons`, as it named them: why it would not direct play.
     pub reasons: Vec<String>,
+}
+
+/// What asking the server for its verdict gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Verdict(Verdict),
+    /// The server will not play the item: its `ErrorCode`.
+    Refused(String),
+    /// Nothing to go by: no answer, or one with this HTTP status that carries no verdict.
+    NoVerdict(Option<u16>),
+}
+
+#[cfg(test)]
+impl Outcome {
+    pub fn verdict(self) -> Option<Verdict> {
+        match self {
+            Outcome::Verdict(v) => Some(v),
+            Outcome::Refused(_) | Outcome::NoVerdict(_) => None,
+        }
+    }
 }
 
 /// Transcode reasons that re-encode the picture. Jellyfin lists them in the URL's
