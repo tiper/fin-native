@@ -188,8 +188,9 @@ pub trait Screen<H: Host>: Machine<H, Ev = ScreenEvent<H>> + Focusable<H> {
     fn glides(&self) -> bool {
         false
     }
-    /// How fast a HELD direction key may step this page, in ms; `None` = the loop's default
-    /// (`RepeatGate::STEP_MS`, sized for rows of text). Card pages answer the faster card cadence.
+    /// How fast a HELD direction key steps this page, in ms, on the frame's clock; `None` = the
+    /// remote's own repeats, thinned to the loop's default (`RepeatGate::STEP_MS`, sized for rows of
+    /// text). Card pages answer the faster card cadence.
     fn held_step_ms(&self) -> Option<u32> {
         None
     }

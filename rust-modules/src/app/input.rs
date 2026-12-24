@@ -1616,7 +1616,8 @@ mod item_menu_player_return_tests;
 // fingerprint each press produces against a recorded table.
 
 /// A key-up: the reliable release (this remote sends exactly one per press). Retires this sym from
-/// the physically-down slot. Gesture release belongs exclusively to the dispatcher.
+/// the physically-down slot. The press's release belongs to the dispatcher, a held direction's to
+/// `run::held_direction_takes`.
 ///
 /// This runs unconditionally: physical-key bookkeeping is independent of input ownership.
 /// The forwarded event releases the dispatcher press exactly once.
@@ -1633,7 +1634,8 @@ pub(crate) fn on_key_up(sym: c_uint, down_sym: &mut u32) {
     }
 }
 
-// Auto-repeat liveness, press cancellation and gesture ticks belong to Dispatcher.input.
+// Auto-repeat liveness, press cancellation and gesture ticks belong to Dispatcher.input, except those
+// of a direction held on a card page (`run::held_direction_takes`, `run::step_held_direction`).
 
 
 /// What EVERY fresh press does before the ladder sees it: remember the sym as physically down,

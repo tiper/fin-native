@@ -488,6 +488,7 @@ fn clock_and_press(app: &mut App, fr: &mut Frame) {
     });
     // Dispatcher::frame alone ticks the owned press and delivers its hold/commit events.
     fr.underlay_moving = false;
+    step_held_direction(app, fr.now);
 }
 
 /// **Make sure the player has a compiled HUD**, on each player frame in `prepare_window` (inside the frame
@@ -1661,6 +1662,7 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
         // issued two seeks. The publish that followed went with it: nothing here moves a
         // published field any more.
         on_key_up(sym, &mut app.down_sym);
+        held_direction_takes(app, key, press.pair(), plx_machine::machine::Edge::Up, tree_tick.ms);
         return;
     }
     // A repeat is only a repeat if we watched the key go down. See `App::down_sym`:
@@ -1668,6 +1670,9 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
     // the FIRST of their own gesture, and dropping those loses one press in two.
     if state & 0x100 != 0 && sym == app.down_sym {
         if tree_owns_key {
+            if held_direction_takes(app, key, press.pair(), plx_machine::machine::Edge::Repeat, tree_tick.ms) {
+                return;
+            }
             // **Item 13 survives the migration, and only the DIRECTIONS are gated.**
             // A held key repeats every ~50 ms; a settings row or a line of reading
             // text per beat is a blur nobody can track, and the focus engine has no
@@ -1770,6 +1775,9 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
     // it. Nothing is stranded by going to the television's Home — the question is
     // neither answered nor dismissed, and selecting the tile again comes back to it.
     if tree_owns_key {
+        if held_direction_takes(app, key, press.pair(), plx_machine::machine::Edge::Down, tree_tick.ms) {
+            return;
+        }
         // Ingress already resolved the driver's repeat-marked fresh press.
         let state = if ordered_player_key { state & !0x100 } else { state };
         app.inputs.push(super::bridge::key_input(sym, wcode, state, tree_tick, plx_machine::machine::Source::Sdl));
@@ -2769,7 +2777,8 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // the item context menu, the last consumer, in 10. With no arm left to fire, `HeldKey::arm`
         // had no caller and `App::held_key`'s `sym`/`since`/`last_rep`/`alive` had no producer;
         // `down_sym`, which is a fact about the PHYSICAL key rather than about this timer, survives
-        // as `App::down_sym`.)
+        // as `App::down_sym`. A card page's held direction is on the frame's clock again since, through
+        // one mechanism and with nothing in the pages: `step_held_direction`.)
         // (The HUD used to be held up from here while a panel was open. The panel that IS open
         // says so itself now, from its own `Tick` — `PlayerOverlayScreen::step` pushes
         // `PlayerReq::ExtendHud`.)
@@ -5528,6 +5537,44 @@ fn controlled_replay(app: &App) -> bool {
     app.boot_initial.is_some() && matches!(&app.rec, super::recorder::Recplay::Replaying(_))
 }
 
+/// **Does the held direction take this key edge**, so that the page must not see it? On a page that
+/// declares a pace (`Screen::held_step_ms`) it takes a held direction's hardware repeats, which only
+/// prove the key is still down (the steps are [`step_held_direction`]'s), and the press of a key
+/// that bounced.
+fn held_direction_takes(app: &mut App, key: Key, raw: RawKey, edge: plx_machine::machine::Edge, now: u32) -> bool {
+    use plx_machine::machine::Edge;
+    if edge == Edge::Up {
+        app.held_direction.release(now, raw.sym);
+        return false;
+    }
+    let paced = matches!(key, Key::Up | Key::Down | Key::Left { alt: false } | Key::Right { alt: false })
+        && super::bridge::held_step_ms(&app.pages).is_some();
+    match edge {
+        Edge::Repeat if paced => app.held_direction.repeat(now, raw),
+        Edge::Down if paced => app.held_direction.press(now, raw),
+        Edge::Down => {
+            app.held_direction.stop();
+            false
+        }
+        _ => false,
+    }
+}
+
+/// The held direction's step for this frame, as the repeat the page already understands.
+fn step_held_direction(app: &mut App, now: u32) {
+    let Some(step_ms) = super::bridge::held_step_ms(&app.pages) else {
+        app.held_direction.stop();
+        return;
+    };
+    if let Some(RawKey { sym, wcode }) = app.held_direction.tick(now, step_ms) {
+        app.inputs.push(super::bridge::key_input(sym, wcode, 0x101,
+            plx_machine::machine::Tick { ms: now, dt_us: 0 }, plx_machine::machine::Source::Sdl));
+    }
+}
+
+/// Thins the hardware repeats the held direction does not take: every key on a surface or on a page
+/// that declares no pace, and on a card page the keys that are no direction and the repeat that
+/// starts a hold.
 fn admit_held_repeat(
     gate: &mut RepeatGate,
     pages: &plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
@@ -5573,17 +5620,25 @@ unsafe fn controlled_key_input(app: &mut App, event: plx_machine::machine::Input
         || !super::bridge::owns_input(&app.pages) {
         app.rec.refuse("unsupported controlled key destination"); return;
     }
+    let (pressed, raw) = (classify(sym, wcode), RawKey { sym, wcode });
     match edge {
-        Edge::Up => on_key_up(sym, &mut app.down_sym),
+        Edge::Up => {
+            on_key_up(sym, &mut app.down_sym);
+            held_direction_takes(app, pressed, raw, edge, event.at.ms);
+        }
+        // A recorded repeat is a step the page was handed, already paced.
+        Edge::Repeat if sym == app.down_sym && controlled_replay(app) => {}
         Edge::Repeat if sym == app.down_sym => {
-            if !admit_held_repeat(&mut app.modal_repeat, &app.pages, event.at.ms) { return; }
+            if held_direction_takes(app, pressed, raw, edge, event.at.ms)
+                || !admit_held_repeat(&mut app.modal_repeat, &app.pages, event.at.ms) { return; }
         }
         _ => {
             app.last_input = event.at.ms;
             let viewer_paused = viewer_paused_for(&app.player.session, &app.adapters.player);
-            begin_fresh_press(&mut app.player.session, classify(sym, wcode), sym, wcode,
+            begin_fresh_press(&mut app.player.session, pressed, sym, wcode,
                 event.at.ms, viewer_paused, &mut app.down_sym,
                 None, &mut app.ptr, app.platform.shell);
+            if !controlled_replay(app) && held_direction_takes(app, pressed, raw, Edge::Down, event.at.ms) { return; }
         }
     }
     app.inputs.push(event);
@@ -6395,11 +6450,132 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(seen[0], seen[1], "a host's key and an SDL key leave the same inputs and the same down slot");
     }
 
-    /// **Held direction repeats pace a card page (~110 ms) while overlays keep `RepeatGate::STEP_MS`
-    /// (160 ms) and OK repeats stay ungated**, across SDL, hosted `HostEvent::Key`, and
-    /// `controlled_key_input`.
+    /// Run whole frames 10 ms apart over `span`: each delivers the edges of Right in `script` that have
+    /// come due since the last one, then takes the frame's clock step. Answers when the page was
+    /// handed a step (a press or a repeat).
+    fn held_steps(app: &mut App, hosted: bool, span: std::ops::RangeInclusive<u32>,
+        script: &[(u32, plx_machine::machine::Edge)]) -> Vec<u32> {
+        use plx_machine::machine::{Edge, InputKind};
+        let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+        let mut script = script.iter().peekable();
+        let mut steps = Vec::new();
+        for now in span.step_by(10) {
+            clock::set_replay(now);
+            while let Some((_, edge)) = script.next_if(|(at, _)| *at <= now) {
+                deliver_key(app, &mut fr, hosted, plx_ui::consts::Action::Right, *edge);
+            }
+            fr.now = now;
+            clock_and_press(app, &mut fr);
+            steps.extend(app.inputs.drain(..)
+                .filter(|input| matches!(input.kind, InputKind::Key { edge: Edge::Down | Edge::Repeat, .. }))
+                .map(|input| input.at.ms));
+        }
+        steps
+    }
+
+    /// What the remote sends for a key held from `down`: the press, then a repeat every 50 ms from
+    /// 500 ms on.
+    fn remote_hold(down: u32, until: u32) -> Vec<(u32, plx_machine::machine::Edge)> {
+        use plx_machine::machine::Edge;
+        std::iter::once((down, Edge::Down))
+            .chain((down + 500..until).step_by(50).map(|at| (at, Edge::Repeat)))
+            .collect()
+    }
+
+    fn home_app() -> App {
+        let mut app = app();
+        super::super::bridge::show_page(&mut app.pages, AppArg::Home);
+        frame(&mut app, 0);
+        app
+    }
+
+    /// **A held direction steps a card page every 110 ms of the frame clock**, whatever the
+    /// remote's own repeats do, and stops with the key.
     #[test]
-    fn held_direction_repeats_pace_card_pages_faster_than_surfaces_and_leave_ok_ungated() {
+    fn a_held_direction_steps_a_card_page_at_an_even_pace() {
+        use plx_machine::machine::Edge;
+        let _serial = plx_base::testlock::serial();
+        for hosted in [false, true] {
+            let mut app = home_app();
+            let mut script = remote_hold(1_000, 2_000);
+            script.push((2_000, Edge::Up));
+            assert_eq!(
+                held_steps(&mut app, hosted, 1_000..=3_000, &script),
+                [1_000, 1_380, 1_490, 1_600, 1_710, 1_820, 1_930],
+                "hosted {hosted}"
+            );
+        }
+    }
+
+    /// **The remote's key bounce is not a press.** Mid-hold the driver delivers `Up` and a fresh
+    /// `Down` 0-17 ms later, then stays quiet for its ~500 ms repeat delay: the page gets no extra
+    /// step and no gap.
+    #[test]
+    fn a_key_bounce_mid_hold_neither_adds_a_step_nor_stalls_the_run() {
+        use plx_machine::machine::Edge;
+        let _serial = plx_base::testlock::serial();
+        for gap in [0, 17] {
+            let mut app = home_app();
+            let mut script = remote_hold(1_000, 1_750);
+            script.push((1_750, Edge::Up));
+            script.extend(remote_hold(1_750 + gap, 2_400));
+            script.push((2_400, Edge::Up));
+            assert_eq!(
+                held_steps(&mut app, false, 1_000..=3_000, &script),
+                [1_000, 1_380, 1_490, 1_600, 1_710, 1_820, 1_930, 2_040, 2_150, 2_260, 2_370],
+                "bounce of {gap} ms"
+            );
+        }
+    }
+
+    /// **The release is the last word**: a key-up after a bounce ends the run at once, with no step
+    /// inside its bounce window or after it, and the press that follows is a press.
+    #[test]
+    fn a_release_after_a_bounce_ends_the_run() {
+        use plx_machine::machine::Edge;
+        let _serial = plx_base::testlock::serial();
+        let mut app = home_app();
+        let mut script = remote_hold(1_000, 1_610);
+        script.extend([(1_610, Edge::Up), (1_620, Edge::Down), (1_700, Edge::Up), (1_900, Edge::Down), (1_960, Edge::Up)]);
+        assert_eq!(
+            held_steps(&mut app, false, 1_000..=3_000, &script),
+            [1_000, 1_380, 1_490, 1_600, 1_900]
+        );
+    }
+
+    /// **A lost key-up costs no press after the run it left has ended.** The run ends on its own, and
+    /// the next tap of the same key, which the driver then stamps as a repeat, still steps the page.
+    #[test]
+    fn a_tap_after_a_lost_key_up_still_steps() {
+        use plx_machine::machine::Edge;
+        let _serial = plx_base::testlock::serial();
+        let mut app = home_app();
+        let mut script = remote_hold(1_000, 1_600);
+        script.extend([(5_000, Edge::Repeat), (5_200, Edge::Up)]);
+        assert_eq!(
+            held_steps(&mut app, false, 1_000..=6_000, &script),
+            [1_000, 1_380, 1_490, 1_600, 1_710, 1_820, 1_930, 5_000]
+        );
+    }
+
+    /// **A stalled frame owes one step, never a burst**, and the pace resumes from it.
+    #[test]
+    fn a_stalled_frame_yields_one_step_and_the_pace_resumes() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = home_app();
+        let script = remote_hold(1_000, 2_300);
+        let (before, after) = script.split_at(script.partition_point(|(at, _)| *at <= 1_600));
+        assert_eq!(held_steps(&mut app, false, 1_000..=1_600, before),
+            [1_000, 1_380, 1_490, 1_600]);
+        assert_eq!(held_steps(&mut app, false, 2_000..=2_240, after),
+            [2_000, 2_110, 2_220], "400 ms with no frame");
+    }
+
+    /// **A held direction steps a card page on the frame's clock while overlays keep
+    /// `RepeatGate::STEP_MS` (160 ms) and OK repeats stay ungated**, across SDL, hosted
+    /// `HostEvent::Key`, and `controlled_key_input`.
+    #[test]
+    fn a_held_direction_leaves_surfaces_their_own_gate_and_ok_repeats_ungated() {
         use plx_machine::machine::{Edge, InputEvent, InputKind, Key, Source, Tick};
         use plx_ui::consts::{Action, raw_pair};
         let _serial = plx_base::testlock::serial();
@@ -6408,9 +6584,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
         };
 
         for hosted in [false, true] {
-            let mut app = app();
-            super::super::bridge::show_page(&mut app.pages, AppArg::Home);
-            frame(&mut app, 0);
+            let mut app = home_app();
             let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
             assert_eq!(
                 super::super::bridge::held_step_ms(&app.pages),
@@ -6427,8 +6601,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
             }
             assert_eq!(
                 repeated_ms(&mut app),
-                vec![1_500, 1_650, 1_750, 1_850, 1_950],
-                "50 ms repeats on Home pace to ~110 ms (hosted {hosted})"
+                Vec::<u32>::new(),
+                "the remote's repeats step no card page themselves (hosted {hosted})"
             );
             clock::set_replay(2_000);
             deliver_key(&mut app, &mut fr, hosted, Action::Right, Edge::Up);
@@ -6447,7 +6621,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             );
             assert_eq!(
                 app.modal_repeat.last,
-                Some(1_940),
+                None,
                 "ok || short-circuit leaves the repeat gate untouched (hosted {hosted})"
             );
             clock::set_replay(2_300);
@@ -6478,9 +6652,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             deliver_key(&mut app, &mut fr, hosted, Action::Down, Edge::Up);
         }
 
-        let mut app = app();
-        super::super::bridge::show_page(&mut app.pages, AppArg::Home);
-        frame(&mut app, 0);
+        let mut app = home_app();
         let (sym, wcode) = raw_pair(Action::Right);
         let key_ev = |ms: u32, edge: Edge| InputEvent {
             at: Tick { ms, dt_us: 0 },
@@ -6489,13 +6661,16 @@ pub(in crate::app) mod lifecycle_regression_tests {
         };
         unsafe { controlled_key_input(&mut app, key_ev(1_000, Edge::Down)); }
         app.inputs.clear();
-        for ms in (1_500..=1_950).step_by(50) {
-            unsafe { controlled_key_input(&mut app, key_ev(ms, Edge::Repeat)); }
+        for ms in (1_380..=1_710).step_by(10) {
+            if ms >= 1_500 && ms % 50 == 0 {
+                unsafe { controlled_key_input(&mut app, key_ev(ms, Edge::Repeat)); }
+            }
+            step_held_direction(&mut app, ms);
         }
         assert_eq!(
             repeated_ms(&mut app),
-            vec![1_500, 1_650, 1_750, 1_850, 1_950],
-            "controlled_key_input shares the same ~110 ms held-repeat pace on Home"
+            vec![1_380, 1_490, 1_600, 1_710],
+            "controlled_key_input holds the direction the same way on Home"
         );
     }
 

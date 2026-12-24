@@ -39,6 +39,8 @@ use plx_data::stores::{StoreCmd, StoreId, StoreWork};
 use plx_machine::machine::{
     Canon, Chrome, Cx, Effects, EntryId, Host, InstanceId, LogicalState, MachineId, ScreenId,
 };
+use plx_appkit::held_key::HeldKey;
+use plx_ui::consts::RawKey;
 use plx_ui::screen::{Mounter, ReturnState, Screen};
 
 /// The one conversion from a catalog row to the plain facts `ui` draws a tile from. It lives here
@@ -2273,6 +2275,180 @@ pub const PANEL_REPEAT_MS: u32 = 110;
 /// [`PANEL_REPEAT_MS`] rather than inventing a second cadence; Settings, Consent and Legal
 /// stay on [`RepeatGate::STEP_MS`] (160 ms) because a row of text is not a glance.
 pub const CARD_REPEAT_MS: u32 = PANEL_REPEAT_MS;
+
+/// **A direction key held on a card page**, which steps the page on the frame's clock.
+///
+/// The press is a step, as ever. While the key stays down [`tick`](Self::tick) answers one more
+/// every [`Screen::held_step_ms`](plx_ui::screen::Screen::held_step_ms). The
+/// remote's repeat of a key already held only proves it is still down, so neither the repeats'
+/// ~50 ms grid nor the ~500 ms delay a driver bounce restarts paces the page. The bounce window and
+/// the lost-keyup net are [`HeldKey`]'s, the schedule is [`RepeatGate::paced`]'s.
+///
+/// Pure: `now` is threaded in, and a tick answers at most one step however late it is.
+pub struct HeldDirection {
+    /// The key being held; `None` when none is.
+    key: Option<RawKey>,
+    /// The hold began with a repeat, not a press: the key is long down, so its next repeat runs it.
+    picked_up: bool,
+    hold: HeldKey,
+    pace: RepeatGate,
+}
+
+impl HeldDirection {
+    /// How long a direction is down before it repeats: longer than a deliberate tap, shorter than
+    /// the remote's own ~500 ms.
+    pub const DELAY_MS: u32 = 380;
+    pub const IDLE: HeldDirection =
+        HeldDirection { key: None, picked_up: false, hold: HeldKey::IDLE, pace: RepeatGate::IDLE };
+
+    /// A fresh press of `key`. `true` when it is the held key coming back from a bounce, which is no
+    /// press at all: the page must not see it.
+    pub fn press(&mut self, now: u32, key: RawKey) -> bool {
+        if self.key == Some(key) && self.hold.bounce(now, true) {
+            return true;
+        }
+        self.key = Some(key);
+        self.picked_up = false;
+        self.hold.begin(now, true);
+        self.pace.rearm(now);
+        false
+    }
+
+    /// A hardware repeat: `key` is down. `true` when that is all it says. `false` when no hold of
+    /// `key` was running (a menu had the keys, or a lost key-up ended it): it is the press of one.
+    /// One that comes within [`DELAY_MS`](Self::DELAY_MS) of a press changes nothing: the
+    /// run starts on time.
+    pub fn repeat(&mut self, now: u32, key: RawKey) -> bool {
+        if self.key != Some(key) {
+            self.press(now, key);
+            self.picked_up = true;
+            return false;
+        }
+        if self.picked_up || self.hold.engaged || self.delay_over(now) {
+            self.hold.repeat(now);
+        }
+        true
+    }
+
+    fn delay_over(&self, now: u32) -> bool {
+        now.wrapping_sub(self.hold.since) >= Self::DELAY_MS
+    }
+
+    /// `sym` went up. A run ends once the bounce window has passed, a tap at once.
+    pub fn release(&mut self, now: u32, sym: u32) {
+        if self.key.is_some_and(|key| key.sym == sym) && !self.hold.release(now) {
+            self.stop();
+        }
+    }
+
+    /// Nothing is held any more, as far as the page is concerned.
+    pub fn stop(&mut self) {
+        *self = Self::IDLE;
+    }
+
+    /// The frame's clock: the key to step the page by, when a step is due.
+    pub fn tick(&mut self, now: u32, step_ms: u32) -> Option<RawKey> {
+        let key = self.key?;
+        if !self.hold.engaged {
+            if !self.delay_over(now) {
+                return None;
+            }
+            self.hold.engage(now);
+        }
+        if self.hold.release_due(now) || self.hold.lost(now) {
+            self.stop();
+            return None;
+        }
+        (!self.hold.release_pending() && self.pace.paced(now, step_ms)).then_some(key)
+    }
+}
+
+#[cfg(test)]
+mod held_direction_tests {
+    use super::{HeldDirection, CARD_REPEAT_MS};
+    use plx_ui::consts::{raw_pair, Action, RawKey};
+
+    const RIGHT: RawKey = key(Action::Right);
+    const LEFT: RawKey = key(Action::Left);
+
+    const fn key(action: Action) -> RawKey {
+        let (sym, wcode) = raw_pair(action);
+        RawKey { sym, wcode }
+    }
+
+    /// The ticks of a 10 ms frame clock over `span` that owe a step.
+    fn steps(held: &mut HeldDirection, span: std::ops::Range<u32>) -> Vec<u32> {
+        span.step_by(10).filter(|now| held.tick(*now, CARD_REPEAT_MS).is_some()).collect()
+    }
+
+    #[test]
+    fn a_tap_never_repeats() {
+        let mut held = HeldDirection::IDLE;
+        assert!(!held.press(1_000, RIGHT));
+        held.release(1_000 + HeldDirection::DELAY_MS - 1, RIGHT.sym);
+        assert!(steps(&mut held, 1_000..3_000).is_empty());
+        assert!(!held.press(3_000, RIGHT));
+        held.release(3_000, RIGHT.sym);
+        assert!(!held.press(3_000, RIGHT), "two taps in one frame are two presses, not a bounce");
+    }
+
+    /// A desktop keyboard's repeat delay can be shorter than ours.
+    #[test]
+    fn an_early_hardware_repeat_does_not_start_the_run() {
+        let mut held = HeldDirection::IDLE;
+        held.press(1_000, RIGHT);
+        let seen: Vec<u32> = (1_000..1_700).step_by(10)
+            .filter(|now| {
+                if *now >= 1_250 && now % 30 == 0 {
+                    assert!(held.repeat(*now, RIGHT));
+                }
+                held.tick(*now, CARD_REPEAT_MS).is_some()
+            })
+            .collect();
+        assert_eq!(seen, [1_380, 1_490, 1_600]);
+    }
+
+    #[test]
+    fn a_lost_key_up_ends_the_run() {
+        let mut held = HeldDirection::IDLE;
+        held.press(1_000, RIGHT);
+        assert_eq!(steps(&mut held, 1_000..3_000), [1_380, 1_490, 1_600],
+            "no repeat ever came: the key was up before the remote's repeat delay ran out");
+        held.press(4_000, RIGHT);
+        for now in (4_500..=4_600).step_by(50) {
+            assert!(held.repeat(now, RIGHT));
+        }
+        assert!(steps(&mut held, 5_001..6_000).is_empty(), "400 ms without one is a key that is up");
+    }
+
+    #[test]
+    fn another_direction_takes_the_hold_over() {
+        let mut held = HeldDirection::IDLE;
+        held.press(1_000, RIGHT);
+        assert!(!held.press(1_300, LEFT));
+        held.release(1_310, RIGHT.sym);
+        assert_eq!(held.tick(1_680, CARD_REPEAT_MS), Some(LEFT));
+    }
+
+    #[test]
+    fn a_key_held_through_a_closing_menu_is_picked_up_from_its_repeats() {
+        let mut held = HeldDirection::IDLE;
+        assert!(!held.repeat(1_000, RIGHT), "its first repeat is the press");
+        assert!(held.repeat(1_050, RIGHT));
+        assert_eq!(steps(&mut held, 1_050..1_330), [1_110, 1_220]);
+    }
+
+    /// SDL ticks wrap at 2^32 ms.
+    #[test]
+    fn a_hold_survives_the_tick_wrap() {
+        let mut held = HeldDirection::IDLE;
+        let at = u32::MAX - 400;
+        held.press(at, RIGHT);
+        let seen: Vec<u32> = (0..700).step_by(10)
+            .filter(|ms| held.tick(at.wrapping_add(*ms), CARD_REPEAT_MS).is_some()).collect();
+        assert_eq!(seen, [380, 490, 600]);
+    }
+}
 
 #[cfg(test)]
 mod repeat_gate_tests {

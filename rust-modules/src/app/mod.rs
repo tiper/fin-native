@@ -274,7 +274,7 @@ use plx_base::eventlog::log;
 // registry owns the concrete `ScreenArg` and the one `mount` match, so `app/` reads it here
 // rather than declaring it. Imported at the tree's root because every module under `app/`
 // that requests a navigation names it.
-use plx_screens::registry::AppArg;
+use plx_screens::registry::{AppArg, HeldDirection};
 /// The shared top strip's vocabulary: what a pill INDEX means. Every site that turns a pill into a
 /// destination `match`es on this, so a pill the app has not been taught about is a compile error
 /// rather than a silent library open — see `widgets::Pill`.
@@ -339,7 +339,7 @@ pub(crate) struct App {
     /// still drove was the item context menu, and that is a `ModalStack` surface now which paces
     /// its own `Edge::Repeat` (`screens::registry::PANEL_REPEAT_MS`). This one is a fact about
     /// the physical key rather than about that timer, so it outlives it — as a bare `u32`, since a
-    /// struct with one field is a name for a name. (`HeldKey` itself is gone with the timer:
+    /// struct with one field is a name for a name. (That `HeldKey`, not `appkit::held_key`'s, is gone with the timer:
     /// `PlayerScreen::held` had had no producer since phase 9 and wrote two constant zeros into
     /// the canonical state, which is exactly why it was safe to delete.)
     ///
@@ -348,6 +348,8 @@ pub(crate) struct App {
     /// and there is no second copy to keep in step.
     down_sym: u32,
     modal_repeat: RepeatGate,
+    /// The direction key walking a card page ([`HeldDirection`]).
+    held_direction: HeldDirection,
     /// **The diagnostics read-out's own state** (phase 10, spec §0 done-criterion 1): what was
     /// nine `static mut`s in `ui/stats.rs`. Not a `ModalStack` surface, and `diagnostics.rs`'s
     /// `Diagnostics` doc says why — the panel takes no keys and draws at two different z-positions.

@@ -355,7 +355,7 @@ struct Backdrop {
 
 /// How long after the last direction-key `Repeat` the wash still counts the key as held, for the
 /// case where the key-up never arrives (the dropped-key-up net `ui::dispatch` keeps for OK). The
-/// panel repeats about every 100 ms, so a live hold refreshes this several times over.
+/// loop steps a held direction every `CARD_REPEAT_MS`, so a live hold refreshes this in time.
 const WASH_REPEAT_GRACE_MS: u32 = 300;
 
 /// How long focus must rest on a shelf card before the wash keys to that card's colours. A run of

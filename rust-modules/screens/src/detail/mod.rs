@@ -2888,7 +2888,11 @@ impl<H: ContentLike + crate::registry::MetadataLike + PlayerLike> Screen<H> for 
         DetailScreen::redraw_focused::<H>(self, f, focus)
     }
     fn glides(&self) -> bool { true }
-    fn held_step_ms(&self) -> Option<u32> { Some(crate::registry::CARD_REPEAT_MS) }
+    /// None in full-trailer mode: a held direction there scrubs the trailer, whose transport holds
+    /// the key itself, as the player's does.
+    fn held_step_ms(&self) -> Option<u32> {
+        (!self.full_trailer()).then_some(crate::registry::CARD_REPEAT_MS)
+    }
     fn name(&self) -> &'static str {
         "detail"
     }
