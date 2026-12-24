@@ -13,15 +13,15 @@ use plxnative_modules::host::{
 use std::os::raw::{c_char, c_int, c_void};
 
 #[cfg(all(not(test), feature = "play-feed"))]
-const SINK: &dyn plx_os::tv::sink::VideoSink = &crate::webos::video_sink::StarfishSink;
+pub(crate) const SINK: &dyn plx_acb::sink::VideoSink = &crate::webos::video_sink::StarfishSink;
 #[cfg(any(test, not(feature = "play-feed")))]
-const SINK: &dyn plx_os::tv::sink::VideoSink = &plx_os::tv::sink::NoSink;
+pub(crate) const SINK: &dyn plx_acb::sink::VideoSink = &plx_acb::sink::NoSink;
 
 // URI-only native builds retain the display vtable without the packet-feed vtable.
 #[cfg(not(test))]
-const DISPLAY: &dyn plx_os::tv::sink::DisplaySink = &crate::webos::video_sink::StarfishSink;
+pub(crate) const DISPLAY: &dyn plx_acb::sink::DisplaySink = &crate::webos::video_sink::StarfishSink;
 #[cfg(test)]
-const DISPLAY: &dyn plx_os::tv::sink::DisplaySink = SINK;
+pub(crate) const DISPLAY: &dyn plx_acb::sink::DisplaySink = SINK;
 
 #[cfg(all(feature = "play-feed", target_arch = "arm", target_os = "linux", not(feature = "sim"), not(test)))]
 fn kadp_feed_available() -> bool {
@@ -108,11 +108,6 @@ static SERVICES: plx_os::tv::Services = plx_os::tv::Services {
         #[cfg(feature = "hosted-entry")]
         poll_watch: plx_os::tv::SoundHooks::NONE.poll_watch,
         hbr_carrier_available: kadp_feed_available,
-    },
-    legacy_webos_media: plx_os::tv::LegacyWebosMedia {
-        sink: SINK,
-        display_sink: DISPLAY,
-        uri_media: crate::webos::URI_MEDIA,
     },
 };
 

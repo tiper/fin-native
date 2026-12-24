@@ -6,7 +6,7 @@
 //! without an Engine borrow in hand, the executor's `feed_stream` downgrades them, and the player
 //! selects and clears them around a session.
 
-use plx_os::tv::sink::{VideoSink, VP_ACB, VP_EXPORTED};
+use plx_acb::sink::{VideoSink, VP_ACB, VP_EXPORTED};
 use std::os::raw::c_int;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
@@ -272,7 +272,7 @@ fn dev_seek_mode() -> Option<SeekMode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plx_os::tv::sink::VP_NONE;
+    use plx_acb::sink::VP_NONE;
 
     /// The mode a set on release `major` (old-ABI Feed when `cow`) gets from a window of kind
     /// `window_mode`, composed from the same facts [`select_seek_mode_for_load`] composes.

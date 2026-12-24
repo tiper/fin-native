@@ -75,17 +75,17 @@ impl FeedBackend {
 
 /// Project a [`VideoSink`]'s display-path facts into the neutral [`DisplayFacts`] value so
 /// callers above `plx_play_feed` never inspect `VideoSink` or `VP_*` directly.
-pub fn display_facts_of(sink: &dyn plx_os::tv::sink::VideoSink) -> DisplayFacts {
+pub fn display_facts_of(sink: &dyn plx_acb::sink::VideoSink) -> DisplayFacts {
     let lacks_video_path = sink.lacks_video_path();
     let window_id_present = !sink.window_id().to_bytes().is_empty();
     match sink.window_mode() {
-        plx_os::tv::sink::VP_EXPORTED => DisplayFacts {
+        plx_acb::sink::VP_EXPORTED => DisplayFacts {
             lacks_video_path,
             mode_tag: "exported",
             diag_label: "exported window (webOS 5+)",
             window_id_present,
         },
-        plx_os::tv::sink::VP_ACB => DisplayFacts {
+        plx_acb::sink::VP_ACB => DisplayFacts {
             lacks_video_path,
             mode_tag: "acb",
             diag_label: "ACB (webOS 4)",
@@ -101,9 +101,9 @@ pub fn display_facts_of(sink: &dyn plx_os::tv::sink::VideoSink) -> DisplayFacts 
 /// Mute the sink for a paused preroll's Play window (`native_executor::try_prime`, immediately
 /// before that Play; the composition's hook runs this over its own fenced sink): the preroll plays
 /// ONE picture for a viewer who is paused, and the ~0.2-0.3 s until the plane binds is audible.
-pub fn mute_for_preroll_on(sink: &dyn plx_os::tv::sink::VideoSink, mt: &MainThread) {
+pub fn mute_for_preroll_on(sink: &dyn plx_acb::sink::VideoSink, mt: &MainThread) {
     unsafe { sink.set_volume(mt, 0) };
-    let default = plx_os::tv::sink::PIPELINE_DEFAULT_VOLUME;
+    let default = plx_acb::sink::PIPELINE_DEFAULT_VOLUME;
     plx_base::eventlog::log(&format!(
         "preroll: volume set 0 (pipeline default {default} is restored later; no readback)"
     ));
@@ -111,8 +111,8 @@ pub fn mute_for_preroll_on(sink: &dyn plx_os::tv::sink::VideoSink, mt: &MainThre
 
 /// Mirror the ACB PLAYSTATE on transport pause/resume once the plane is streaming (`SinkPhase::Presenting`).
 pub fn acb_mirror_playstate_on(
-    sink: &dyn plx_os::tv::sink::VideoSink,
-    plane: &plx_os::tv::plane::PlaneOwner,
+    sink: &dyn plx_acb::sink::VideoSink,
+    plane: &plx_acb::plane::PlaneOwner,
     mt: &MainThread,
     stage: SinkPhase,
     playing: bool,
@@ -567,7 +567,7 @@ pub(crate) mod tests {
     use crate::send_ptr::SendPtr;
     use crate::shared::HlsUserPause;
     use crate::shared::{FEED_SHARED, FEED_TX};
-    use plx_os::tv::sink::{NoSink, VideoSink};
+    use plx_acb::sink::{NoSink, VideoSink};
     use std::os::raw::c_char;
 
     fn sink() -> &'static dyn VideoSink { &NoSink }
@@ -593,7 +593,7 @@ pub(crate) mod tests {
         },
         release: ReleaseHooks {
             raw_sink: sink,
-            plane: plx_os::tv::plane::installed(),
+            plane: plx_acb::plane::installed(),
             on_release_step: |_| {},
             on_exported_window_destroy: || {},
             spawn_unload: |_| None,

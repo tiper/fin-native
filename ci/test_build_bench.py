@@ -94,6 +94,7 @@ if "--no-run" in args:
     art('/base', 'plx_base', '0.0.0')
     art('/machine', 'plx_machine', '0.0.0')
     art('/os', 'plx_os', '0.0.0')
+    art('/acb', 'plx_acb', '0.0.0')
     art('/gfx', 'plx_gfx', '0.0.0')
     art('/net', 'plx_net', '0.0.0')
     art('/ui', 'plx_ui', '0.0.0')

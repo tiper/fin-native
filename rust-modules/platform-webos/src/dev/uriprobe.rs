@@ -64,14 +64,93 @@ fn running_firmware() -> Firmware {
 /// One URI session held by the player adapter. The URL stays inside the independent driver.
 pub(crate) struct UriSession(CoreSession<RouteStartAttempt>);
 
-fn installed_display() -> &'static dyn plx_os::tv::sink::DisplaySink {
+#[cfg(all(feature = "test-support", feature = "sim", feature = "play-feed"))]
+pub(super) struct ExportedHostDisplay;
+
+#[cfg(all(feature = "test-support", feature = "sim", feature = "play-feed"))]
+impl plx_acb::sink::DisplaySink for ExportedHostDisplay {
+    fn window_mode(&self) -> std::os::raw::c_int {
+        plxnative_modules::host::testing::exported_host_sink().window_mode()
+    }
+    fn window_id(&self) -> &'static std::ffi::CStr {
+        plxnative_modules::host::testing::exported_host_sink().window_id()
+    }
+    unsafe fn create_window(&self, mt: &MainThread) -> *const std::os::raw::c_char {
+        plxnative_modules::host::testing::exported_host_sink().create_window(mt)
+    }
+    unsafe fn place_window(
+        &self,
+        mt: &MainThread,
+        src_w: std::os::raw::c_int,
+        src_h: std::os::raw::c_int,
+        dst_x: std::os::raw::c_int,
+        dst_y: std::os::raw::c_int,
+        dst_w: std::os::raw::c_int,
+        dst_h: std::os::raw::c_int,
+    ) -> std::os::raw::c_int {
+        plxnative_modules::host::testing::exported_host_sink()
+            .place_window(mt, src_w, src_h, dst_x, dst_y, dst_w, dst_h)
+    }
+    unsafe fn destroy_window(&self, mt: &MainThread) {
+        plxnative_modules::host::testing::exported_host_sink().destroy_window(mt)
+    }
+    unsafe fn plane_create(&self, mt: &MainThread, app_id: *const std::os::raw::c_char, player_type: std::os::raw::c_int) -> std::os::raw::c_long {
+        plx_acb::sink::NoSink.plane_create(mt, app_id, player_type)
+    }
+    unsafe fn plane_initialized(&self, mt: &MainThread) -> bool {
+        plx_acb::sink::NoSink.plane_initialized(mt)
+    }
+    #[cfg(feature = "devtriggers")]
+    unsafe fn plane_probe_dass_available(&self, mt: &MainThread) -> bool {
+        plx_acb::sink::NoSink.plane_probe_dass_available(mt)
+    }
+    unsafe fn plane_media_id(&self, mt: &MainThread, media_id: *const std::os::raw::c_char) -> std::os::raw::c_int {
+        plx_acb::sink::NoSink.plane_media_id(mt, media_id)
+    }
+    unsafe fn plane_loaded(&self, mt: &MainThread) -> std::os::raw::c_int {
+        plx_acb::sink::NoSink.plane_loaded(mt)
+    }
+    #[cfg(feature = "devtriggers")]
+    unsafe fn plane_probe_connect_dass(&self, mt: &MainThread) -> std::os::raw::c_int {
+        plx_acb::sink::NoSink.plane_probe_connect_dass(mt)
+    }
+    unsafe fn plane_finish(&self, mt: &MainThread) -> plx_acb::sink::PlaneFinish {
+        plx_acb::sink::NoSink.plane_finish(mt)
+    }
+    unsafe fn plane_bind(&self, mt: &MainThread, media_id: *const std::os::raw::c_char) {
+        plx_acb::sink::NoSink.plane_bind(mt, media_id)
+    }
+    unsafe fn plane_send_video_data(&self, mt: &MainThread, source_info: *const std::os::raw::c_char) -> std::os::raw::c_int {
+        plx_acb::sink::NoSink.plane_send_video_data(mt, source_info)
+    }
+    unsafe fn plane_send_atmos(&self, mt: &MainThread, media_id: *const std::os::raw::c_char) -> std::os::raw::c_int {
+        plx_acb::sink::NoSink.plane_send_atmos(mt, media_id)
+    }
+    unsafe fn plane_start(&self, mt: &MainThread, x: std::os::raw::c_long, y: std::os::raw::c_long, w: std::os::raw::c_long, h: std::os::raw::c_long) {
+        plx_acb::sink::NoSink.plane_start(mt, x, y, w, h)
+    }
+    unsafe fn plane_unload(&self, mt: &MainThread) -> plx_acb::sink::PlaneUnload {
+        plx_acb::sink::NoSink.plane_unload(mt)
+    }
+    fn plane_completions(&self, mt: &MainThread) -> Vec<plx_acb::sink::PlaneCompletion> {
+        plx_acb::sink::NoSink.plane_completions(mt)
+    }
+    unsafe fn plane_pause(&self, mt: &MainThread) {
+        plx_acb::sink::NoSink.plane_pause(mt)
+    }
+    unsafe fn plane_resume(&self, mt: &MainThread) {
+        plx_acb::sink::NoSink.plane_resume(mt)
+    }
+}
+
+fn installed_display() -> &'static dyn plx_acb::sink::DisplaySink {
     #[cfg(all(feature = "test-support", feature = "sim", feature = "play-feed"))]
     {
-        plxnative_modules::host::testing::exported_host_sink()
+        &ExportedHostDisplay
     }
     #[cfg(not(all(feature = "test-support", feature = "sim", feature = "play-feed")))]
     {
-        plx_os::tv::sink::display_installed()
+        crate::port::DISPLAY
     }
 }
 
@@ -83,9 +162,9 @@ impl UriSession {
             bps,
             firmware,
             mt,
-            plx_os::tv::uri::installed(),
+            crate::webos::URI_MEDIA,
             installed_display(),
-            plx_os::tv::plane::installed(),
+            plx_acb::plane::installed(),
         )
     }
 
@@ -96,9 +175,9 @@ impl UriSession {
         bps: AbrBps,
         firmware: Firmware,
         mt: &MainThread,
-        transport: &'static dyn plx_os::tv::uri::UriMedia,
-        display: &'static dyn plx_os::tv::sink::DisplaySink,
-        plane: &'static plx_os::tv::plane::PlaneOwner,
+        transport: &'static dyn plx_acb::uri::UriMedia,
+        display: &'static dyn plx_acb::sink::DisplaySink,
+        plane: &'static plx_acb::plane::PlaneOwner,
     ) -> UriSession {
         let ProbeOpen { attempt, url, log, app_id, segmented_hls, release_allowance_ms } = input;
         let kind = if segmented_hls { Kind::Hls } else { Kind::Direct };

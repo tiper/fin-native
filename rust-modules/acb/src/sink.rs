@@ -50,7 +50,7 @@ impl PlaneUnload {
 /// What the paced URI bind's last step answered (`src/starfish.h`, `acb_finish`): the full-screen
 /// `setDisplayWindow` and `setState(PLAYING)`. `rv` is 1 only when BOTH calls were accepted, and
 /// then each call's firmware task id is in `display_task` / `playing_task`; the firmware completes
-/// each call with its own id, and `tv::plane::Plane` matches those two completions (its `Shown`).
+/// each call with its own id, and `crate::plane::Plane` matches those two completions (its `Shown`).
 /// The ids are meaningful ONLY when `rv == 1`: the seam copies each id out of the library's task
 /// slot only for a call that answered 1, and writes 0 otherwise, as [`PlaneUnload::task`] is
 /// meaningful only for an answered unload.
@@ -93,7 +93,7 @@ pub trait DisplaySink: Sync {
     unsafe fn plane_create(&self, mt: &MainThread, app_id: *const c_char, player_type: c_int) -> c_long;
     /// Make `handle` (a value [`plane_create`](Self::plane_create) returned) the one every other
     /// `plane_*` verb addresses; true when the sink knows it. A process creates up to two handles
-    /// (`tv::plane::PlaneHandle`: Feed's at the boot, the URI engine's on demand), and only the plane owner calls this, when it grants a bind: one
+    /// (`crate::plane::PlaneHandle`: Feed's at the boot, the URI engine's on demand), and only the plane owner calls this, when it grants a bind: one
     /// binding at a time makes the current handle the bound one. A sink that holds one handle has
     /// nothing to select, and says so.
     unsafe fn plane_select(&self, _mt: &MainThread, _handle: c_long) -> bool { false }
@@ -116,7 +116,7 @@ pub trait DisplaySink: Sync {
     /// only when both were accepted (`plane_start`, Feed's, does not check), and then the answer
     /// carries both calls' task ids. Dispatch only: a call is complete when its completion arrives
     /// through [`plane_completions`](Self::plane_completions); route it through
-    /// `tv::plane::PlaneOwner::show`, which is the only caller of both.
+    /// `crate::plane::PlaneOwner::show`, which is the only caller of both.
     unsafe fn plane_finish(&self, mt: &MainThread) -> PlaneFinish;
     unsafe fn plane_bind(&self, mt: &MainThread, media_id: *const c_char);
     unsafe fn plane_send_video_data(&self, mt: &MainThread, source_info: *const c_char) -> c_int;
@@ -124,7 +124,7 @@ pub trait DisplaySink: Sync {
     unsafe fn plane_start(&self, mt: &MainThread, x: c_long, y: c_long, w: c_long, h: c_long);
     /// `setState(UNLOADED)`: dispatch only. The release is complete when the completion carrying
     /// the returned task arrives through [`plane_completions`](Self::plane_completions); route it
-    /// through `tv::plane::PlaneOwner`, which is the only caller of both.
+    /// through `crate::plane::PlaneOwner`, which is the only caller of both.
     unsafe fn plane_unload(&self, mt: &MainThread) -> PlaneUnload;
     /// Drain the completion callbacks the firmware delivered on its own thread since the last
     /// call, oldest first, with a `Dropped` marker if the mailbox overflowed. One consumer only:
@@ -198,12 +198,19 @@ pub trait VideoSink: DisplaySink {
     unsafe fn quarantine(&self, mt: &MainThread);
 }
 
-/// The installed sink: the only way out of `tv` for the Starfish verbs, and only `player/` may
-/// call it (`ci/check-deps.sh`, rule `sink`).
-pub fn installed() -> &'static dyn VideoSink { super::services().legacy_webos_media.sink }
+static INSTALLED: std::sync::OnceLock<&'static dyn VideoSink> = std::sync::OnceLock::new();
 
-/// Resolve the shared display interface in composition/IO code, then inject it into a driver.
-pub fn display_installed() -> &'static dyn DisplaySink { super::services().legacy_webos_media.display_sink }
+/// Register the webOS [`VideoSink`] once at boot (`plx_platform_webos`), until `W11b-4`
+/// moves `StarfishPacketSink` composition into `plx_platform_webos`.
+pub fn install(sink: &'static dyn VideoSink) -> Result<(), &'static dyn VideoSink> {
+    INSTALLED.set(sink)
+}
+
+/// The installed sink: the only way to reach the registered Starfish verbs from `plx_play_feed`
+/// until `W11b-4` (`ci/check-deps.sh`, rule `sink`).
+pub fn installed() -> &'static dyn VideoSink {
+    INSTALLED.get().copied().unwrap_or(&NoSink)
+}
 
 /// Refused native verbs, shared by `NoSink` and `RefusingSink`. Memoized queries
 /// remain each sink's own.

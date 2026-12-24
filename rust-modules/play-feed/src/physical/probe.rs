@@ -71,12 +71,12 @@ impl Probe {
 }
 
 pub fn boot_acb_plane_for_test() {
-    plx_os::tv::plane::installed().reset_for_test();
-    plx_os::tv::plane::installed().boot(plx_os::tv::plane::PlaneFacts { handle: true, player_type: 10 });
+    plx_acb::plane::installed().reset_for_test();
+    plx_acb::plane::installed().boot(plx_acb::plane::PlaneFacts { handle: true, player_type: 10 });
 }
 
 pub fn reset_acb_plane_for_test() {
-    plx_os::tv::plane::installed().reset_for_test();
+    plx_acb::plane::installed().reset_for_test();
 }
 
 /// Forwards `&mut self` Feed verbs to the shared [`FeedSet`]'s Feed.

@@ -151,7 +151,7 @@ impl MainThread {
 /// Only the main thread can [`issue`](Self::issue) one (`&MainThread`), and `ReleaseTicket` is
 /// `Send` and not `Clone`: one ticket authorizes one release/unload worker. Re-exported as the
 /// single canonical `ReleaseTicket` by `plx_playback_contract::{packet_sink, feed}` and
-/// `plx_os::tv::sink`.
+/// `plx_acb::sink`.
 #[derive(Debug)]
 pub struct ReleaseTicket(());
 

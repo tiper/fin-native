@@ -16,7 +16,7 @@ use crate::starfish::bind_machine::StarfishAcbBindMachine;
 use crate::starfish::{OpenRefusalKind, StarfishPacketSink};
 use crate::SendPtr;
 use plx_base::task::MainThread;
-use plx_os::tv::sink::VideoSink;
+use plx_acb::sink::VideoSink;
 use plx_os::devcaps::AudioStack;
 use plx_net::stream::HttpStream;
 use plx_playback_contract::packet_sink::{
@@ -144,7 +144,7 @@ pub struct ReleaseHooks {
     pub raw_sink: fn() -> &'static dyn VideoSink,
     /// The process's plane owner: whether this device's plane is ACB, and the one that records
     /// (and never waits on) the release's `setState(UNLOADED)`.
-    pub plane: &'static plx_os::tv::plane::PlaneOwner,
+    pub plane: &'static plx_acb::plane::PlaneOwner,
     pub on_release_step: fn(crate::native_release::ReleaseStep),
     pub on_exported_window_destroy: fn(),
     pub spawn_unload: fn(ReleaseTicket) -> Option<std::thread::JoinHandle<()>>,
@@ -787,7 +787,7 @@ pub(crate) fn finish_unloaded_object_with(
 pub(crate) fn destroy_native_window_with(mt: &MainThread, sp: &mut TeardownSpans, hooks: &ReleaseHooks) {
     unsafe { (hooks.raw_sink)().destroy_window(mt) };
     sp.mark("destroy_window");
-    if (hooks.raw_sink)().window_mode() == plx_os::tv::sink::VP_EXPORTED {
+    if (hooks.raw_sink)().window_mode() == plx_acb::sink::VP_EXPORTED {
         (hooks.on_exported_window_destroy)();
     }
 }
@@ -1580,7 +1580,7 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
             }
             // The mute is the feed's own record (the restore gives back what was saved, which is
             // always the pipeline default: the volume is never read back).
-            transport.note_preroll_muted(plx_os::tv::sink::PIPELINE_DEFAULT_VOLUME);
+            transport.note_preroll_muted(plx_acb::sink::PIPELINE_DEFAULT_VOLUME);
         }
         // Snapshot before the call so a callback delivered synchronously by Play counts, but
         // one queued during Flush/Segment does not establish the new clock by itself.
@@ -2441,7 +2441,7 @@ pub fn with_app_id(p: &str) -> String {
 /// variant here — via [`app_id_key`], so the anchor cannot drift from what `with_app_id` composed.
 /// A no-op on every webOS 4.x set, where `vp_create_window` returns NULL.
 pub fn with_window_id(mt: &MainThread, p: &str, hooks: &PrepareHooks) -> String {
-    if (hooks.sink)().window_mode() != plx_os::tv::sink::VP_EXPORTED {
+    if (hooks.sink)().window_mode() != plx_acb::sink::VP_EXPORTED {
         return p.to_string();
     }
     let id = unsafe { (hooks.sink)().create_window(mt) };
@@ -2849,7 +2849,7 @@ mod native_lifecycle_host_seam_tests {
     /// observations the composition records (telemetry crumbs) are not the executor's, so they are
     /// no-ops here; `plx_media`'s tests keep the ones that read them.
     fn release_hooks() -> ReleaseHooks {
-        static PLANE: plx_os::tv::plane::PlaneOwner = plx_os::tv::plane::PlaneOwner::new();
+        static PLANE: plx_acb::plane::PlaneOwner = plx_acb::plane::PlaneOwner::new();
         fn no_step(_: ReleaseStep) {}
         fn no_window() {}
         fn no_unload(_: ReleaseTicket) -> Option<std::thread::JoinHandle<()>> { None }
@@ -3044,53 +3044,53 @@ mod receiver_open_tests {
     struct CapturingSink;
     static CAPTURING_SINK: CapturingSink = CapturingSink;
 
-    impl plx_os::tv::sink::DisplaySink for CapturingSink {
-        fn window_mode(&self) -> c_int { plx_os::tv::sink::NoSink.window_mode() }
-        fn window_id(&self) -> &'static CStr { plx_os::tv::sink::NoSink.window_id() }
-        unsafe fn create_window(&self, mt: &MainThread) -> *const c_char { plx_os::tv::sink::NoSink.create_window(mt) }
+    impl plx_acb::sink::DisplaySink for CapturingSink {
+        fn window_mode(&self) -> c_int { plx_acb::sink::NoSink.window_mode() }
+        fn window_id(&self) -> &'static CStr { plx_acb::sink::NoSink.window_id() }
+        unsafe fn create_window(&self, mt: &MainThread) -> *const c_char { plx_acb::sink::NoSink.create_window(mt) }
         unsafe fn place_window(&self, mt: &MainThread, sw: c_int, sh: c_int, dx: c_int, dy: c_int, dw: c_int, dh: c_int) -> c_int {
-            plx_os::tv::sink::NoSink.place_window(mt, sw, sh, dx, dy, dw, dh)
+            plx_acb::sink::NoSink.place_window(mt, sw, sh, dx, dy, dw, dh)
         }
-        unsafe fn destroy_window(&self, mt: &MainThread) { plx_os::tv::sink::NoSink.destroy_window(mt) }
+        unsafe fn destroy_window(&self, mt: &MainThread) { plx_acb::sink::NoSink.destroy_window(mt) }
         unsafe fn plane_create(&self, mt: &MainThread, app_id: *const c_char, player_type: c_int) -> c_long {
-            plx_os::tv::sink::NoSink.plane_create(mt, app_id, player_type)
+            plx_acb::sink::NoSink.plane_create(mt, app_id, player_type)
         }
-        unsafe fn plane_initialized(&self, mt: &MainThread) -> bool { plx_os::tv::sink::NoSink.plane_initialized(mt) }
+        unsafe fn plane_initialized(&self, mt: &MainThread) -> bool { plx_acb::sink::NoSink.plane_initialized(mt) }
         #[cfg(feature = "devtriggers")]
         unsafe fn plane_probe_dass_available(&self, mt: &MainThread) -> bool {
-            plx_os::tv::sink::NoSink.plane_probe_dass_available(mt)
+            plx_acb::sink::NoSink.plane_probe_dass_available(mt)
         }
         unsafe fn plane_media_id(&self, mt: &MainThread, media_id: *const c_char) -> c_int {
-            plx_os::tv::sink::NoSink.plane_media_id(mt, media_id)
+            plx_acb::sink::NoSink.plane_media_id(mt, media_id)
         }
-        unsafe fn plane_loaded(&self, mt: &MainThread) -> c_int { plx_os::tv::sink::NoSink.plane_loaded(mt) }
+        unsafe fn plane_loaded(&self, mt: &MainThread) -> c_int { plx_acb::sink::NoSink.plane_loaded(mt) }
         #[cfg(feature = "devtriggers")]
         unsafe fn plane_probe_connect_dass(&self, mt: &MainThread) -> c_int {
-            plx_os::tv::sink::NoSink.plane_probe_connect_dass(mt)
+            plx_acb::sink::NoSink.plane_probe_connect_dass(mt)
         }
-        unsafe fn plane_finish(&self, mt: &MainThread) -> plx_os::tv::sink::PlaneFinish {
-            plx_os::tv::sink::NoSink.plane_finish(mt)
+        unsafe fn plane_finish(&self, mt: &MainThread) -> plx_acb::sink::PlaneFinish {
+            plx_acb::sink::NoSink.plane_finish(mt)
         }
         unsafe fn plane_bind(&self, mt: &MainThread, media_id: *const c_char) {
-            plx_os::tv::sink::NoSink.plane_bind(mt, media_id)
+            plx_acb::sink::NoSink.plane_bind(mt, media_id)
         }
         unsafe fn plane_send_video_data(&self, mt: &MainThread, source_info: *const c_char) -> c_int {
-            plx_os::tv::sink::NoSink.plane_send_video_data(mt, source_info)
+            plx_acb::sink::NoSink.plane_send_video_data(mt, source_info)
         }
         unsafe fn plane_send_atmos(&self, mt: &MainThread, media_id: *const c_char) -> c_int {
-            plx_os::tv::sink::NoSink.plane_send_atmos(mt, media_id)
+            plx_acb::sink::NoSink.plane_send_atmos(mt, media_id)
         }
         unsafe fn plane_start(&self, mt: &MainThread, x: c_long, y: c_long, w: c_long, h: c_long) {
-            plx_os::tv::sink::NoSink.plane_start(mt, x, y, w, h)
+            plx_acb::sink::NoSink.plane_start(mt, x, y, w, h)
         }
-        unsafe fn plane_unload(&self, mt: &MainThread) -> plx_os::tv::sink::PlaneUnload {
-            plx_os::tv::sink::NoSink.plane_unload(mt)
+        unsafe fn plane_unload(&self, mt: &MainThread) -> plx_acb::sink::PlaneUnload {
+            plx_acb::sink::NoSink.plane_unload(mt)
         }
-        fn plane_completions(&self, mt: &MainThread) -> Vec<plx_os::tv::sink::PlaneCompletion> {
-            plx_os::tv::sink::NoSink.plane_completions(mt)
+        fn plane_completions(&self, mt: &MainThread) -> Vec<plx_acb::sink::PlaneCompletion> {
+            plx_acb::sink::NoSink.plane_completions(mt)
         }
-        unsafe fn plane_pause(&self, mt: &MainThread) { plx_os::tv::sink::NoSink.plane_pause(mt) }
-        unsafe fn plane_resume(&self, mt: &MainThread) { plx_os::tv::sink::NoSink.plane_resume(mt) }
+        unsafe fn plane_pause(&self, mt: &MainThread) { plx_acb::sink::NoSink.plane_pause(mt) }
+        unsafe fn plane_resume(&self, mt: &MainThread) { plx_acb::sink::NoSink.plane_resume(mt) }
     }
 
     impl VideoSink for CapturingSink {

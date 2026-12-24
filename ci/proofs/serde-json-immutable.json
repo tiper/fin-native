@@ -371,9 +371,10 @@
       ".cargo/config": null,
       ".cargo/config.toml": "82f061c716740e16cfee63a74d87159e0e0dc253e1092b87c54190c603515b14"
     },
-    "lock_sha256": "e1de505c97837a3a5f2dbac1158d65d4bb340a7487aeb0b9136284dc938da8b3",
+    "lock_sha256": "65823829453d3a8cdc888020387132c340d9f3d03439d004e3c0adf7eb759829",
     "manifests": {
-      "Cargo.toml": "6469199fcb7ef71e34ce1976bff26dd43428329912c12cabe61da67844fb78ed",
+      "Cargo.toml": "900b3ee4369a3d5fbfa0606497c53a27efb3cb7279973a77503148bd96d26126",
+      "acb/Cargo.toml": "50ed194d11dcbc1591c4cc657b27bce314231740a1902ce1c944015c7f7f2ec3",
       "appkit/Cargo.toml": "5cc1214cba7746fe0f2d4cfa5047b599e0d5124abe7bdaebe210381021b88c4a",
       "base/Cargo.toml": "70381756942ed7c9e61532bcb3bdab9a135ebcca5de2e343669b12f2d6086bc7",
       "data/Cargo.toml": "a593eb0dc89108bf0aeaa97ae81f357c45c935d55e288b9393db8f902db409dd",
@@ -386,9 +387,9 @@
       "owp/Cargo.toml": "2c1354bce16b34f0d006fc04cd4c8eb22ef91f00063b53a1113e32f475ecae33",
       "platform-desktop/Cargo.toml": "3e564b14b4719833ab80d0e96086b87a6879a4fe58c55dbdccd75bebd895750a",
       "platform-tizen/Cargo.toml": "eef9b68d8467a4a798d627a78cb2da876d79503e56f174d2ce9af8f64593d897",
-      "platform-webos/Cargo.toml": "28fbc05bcf8f9720ef2b354c1168487b2f06948640fcae7b0b10d454b11e9cc4",
-      "play-feed/Cargo.toml": "bd2c2375950944767630c7f6c6bd45be78d8c2ba59062f533a455035ec08c5d9",
-      "play-uri/Cargo.toml": "48528dd164a910a32f5396ab8f5bc4c6c13f6fd5f1136ee080f8424fe663280b",
+      "platform-webos/Cargo.toml": "d58d378df11c529daea079196d3b5176452c8eca4ed4bedd41aa1883ab406085",
+      "play-feed/Cargo.toml": "734aade4948fead1a104055208df3c2e8d90a966cd657fe5b983b7f5f6d6b4a8",
+      "play-uri/Cargo.toml": "9c486d71015da665cc5adb7ebe9a738bef2921fde55c4f599991e94c19dbc66f",
       "playback-contract/Cargo.toml": "bde335ea645552d4f7481b007b80204ecb5bb592caaca22af58a8361cd050dcf",
       "plex/Cargo.toml": "88bb82ba5e65d48e865912d5a728361e3bb52dea9b3719098613050b5f3cab71",
       "screens/Cargo.toml": "cd42484a49fac394244ebc7b81f30f7e4f9a31cdf7bc1ace5c3fae21afd6d511",
@@ -515,7 +516,7 @@
         ],
         "edition": "2021",
         "lib": "platform-tizen/src/lib.rs",
-        "lib_sha256": "6e51100d0acf98c7dd153d39432f9dfb88e8fa70b4b7f82c8a3bb5cea5b44c0e"
+        "lib_sha256": "9ff2124fef81a4184ee75f34b4650b3331a5260d73286dce6779cbf35a38d891"
       },
       "platform-webos/Cargo.toml": {
         "dependency": [

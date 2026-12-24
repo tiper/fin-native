@@ -54,13 +54,13 @@
 //! callback ([`Clock::tick`]), so a film whose audio outlasts its video ends here as on the
 //! television instead of hanging at the video tail. Cleared wherever the fed timeline restarts.
 //!
-//! It reports [`VP_EXPORTED`](plx_os::tv::sink::VP_EXPORTED), the webOS 5+ path, because that
+//! It reports [`VP_EXPORTED`](plx_acb::sink::VP_EXPORTED), the webOS 5+ path, because that
 //! one binds video through an exported window id and never touches ACB — so the whole ACB stage
 //! sequence stays skipped rather than faked.
 //!
 //! # How it is reached
 //!
-//! The verbs below are private; [`HostSink`] is the simulator's own `tv::sink::VideoSink`, one
+//! The verbs below are private; [`HostSink`] is the simulator's own `plx_acb::sink::VideoSink`, one
 //! method per verb, held by the desktop platform crate's `SERVICES` (`platform-desktop/src/lib.rs`) for the `sim` build (the application builds it in
 //! `app::adapters::hostsim`, with the simulator's picture) and returned directly by the media
 //! tests' composition (`player::test_physical`) and the application's (`app::adapters::backends`)
@@ -81,8 +81,8 @@
 //! sets, so no event can precede them.
 
 use plx_base::task::MainThread;
-use plx_os::tv::plane::{CompletionQueue, PlaneCompletion};
-use plx_os::tv::sink::{DisplaySink, PlaneFinish, PlaneUnload, VideoSink};
+use plx_acb::plane::{CompletionQueue, PlaneCompletion};
+use plx_acb::sink::{DisplaySink, PlaneFinish, PlaneUnload, VideoSink};
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_long, c_uint};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::Relaxed};
@@ -206,7 +206,7 @@ static TICKER_HUSHED: AtomicBool = AtomicBool::new(false);
 static FEED_REFUSED_LANE: AtomicI32 = AtomicI32::new(i32::MIN);
 /// The host pipeline's volume (`setVolume`); a fresh pipeline starts at `PIPELINE_DEFAULT_VOLUME`.
 #[cfg(any(test, feature = "test-support"))]
-static HOST_VOLUME: AtomicI32 = AtomicI32::new(plx_os::tv::sink::PIPELINE_DEFAULT_VOLUME);
+static HOST_VOLUME: AtomicI32 = AtomicI32::new(plx_acb::sink::PIPELINE_DEFAULT_VOLUME);
 /// Every Play / Pause / `set_volume(n)` the sink saw, in order, as `"play"`, `"pause"`,
 /// `"volume:n"`: what a test reads to prove the paused preroll mutes BEFORE its Play and restores
 /// AFTER its re-pause. Cleared by [`reset_volume_probe_for_test`].
@@ -1279,9 +1279,9 @@ unsafe fn sf_quarantine() {
 /// rather than faked. Faking ACB would mean modelling a bind order this file cannot verify.
 unsafe fn vp_mode() -> c_int {
     if enabled() {
-        plx_os::tv::sink::VP_EXPORTED
+        plx_acb::sink::VP_EXPORTED
     } else {
-        plx_os::tv::sink::VP_NONE
+        plx_acb::sink::VP_NONE
     }
 }
 unsafe fn vp_create_window() -> *const c_char {
@@ -1563,15 +1563,15 @@ impl DisplaySink for HostSink {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub const PIPELINE_DEFAULT_VOLUME: c_int = plx_os::tv::sink::PIPELINE_DEFAULT_VOLUME;
+pub const PIPELINE_DEFAULT_VOLUME: c_int = plx_acb::sink::PIPELINE_DEFAULT_VOLUME;
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn acb_ok_for_test() -> bool {
-    plx_os::tv::plane::installed().any_handle()
+    plx_acb::plane::installed().any_handle()
 }
 
 /// Zero-sized proxy over a [`VideoSink`] provider for `plx_media`'s host tests so they can
-/// exercise the host seam without importing `plx_os::tv::sink::VideoSink`.
+/// exercise the host seam without importing `plx_acb::sink::VideoSink`.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy)]
 pub struct HostSinkProxy(pub fn() -> &'static dyn VideoSink);
@@ -1606,6 +1606,29 @@ impl HostSinkProxy {
     {
         crate::seek::session_seek_mode(layout_known, old_abi_seek, (self.0)().window_mode(), None)
     }
+    pub fn window_mode(&self) -> c_int { (self.0)().window_mode() }
+    pub fn window_id(&self) -> &'static CStr { (self.0)().window_id() }
+    /// # Safety
+    /// Forwards to [`DisplaySink::create_window`].
+    pub unsafe fn create_window(&self, mt: &MainThread) -> *const c_char { (self.0)().create_window(mt) }
+    /// # Safety
+    /// Forwards to [`DisplaySink::place_window`].
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn place_window(
+        &self,
+        mt: &MainThread,
+        src_w: c_int,
+        src_h: c_int,
+        dst_x: c_int,
+        dst_y: c_int,
+        dst_w: c_int,
+        dst_h: c_int,
+    ) -> c_int {
+        (self.0)().place_window(mt, src_w, src_h, dst_x, dst_y, dst_w, dst_h)
+    }
+    /// # Safety
+    /// Forwards to [`DisplaySink::destroy_window`].
+    pub unsafe fn destroy_window(&self, mt: &MainThread) { (self.0)().destroy_window(mt) }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1617,7 +1640,7 @@ pub fn raw_no_frames_sink() -> &'static dyn VideoSink { &NO_FRAMES_HOST_SINK }
 #[cfg(any(test, feature = "test-support"))]
 static NO_FRAMES_FENCE: crate::sink_fence::SinkFence = crate::sink_fence::SinkFence::new(
     raw_no_frames_sink,
-    &plx_os::tv::sink::RefusingSink(raw_no_frames_sink),
+    &plx_acb::sink::RefusingSink(raw_no_frames_sink),
 );
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1649,7 +1672,7 @@ pub const fn no_frames_test_hooks(
     fn mirror_playstate(mt: &MainThread, stage: crate::shared::SinkPhase, playing: bool) {
         crate::control::acb_mirror_playstate_on(
             fenced_no_frames_sink(),
-            plx_os::tv::plane::installed(),
+            plx_acb::plane::installed(),
             mt,
             stage,
             playing,
@@ -1687,7 +1710,7 @@ pub const fn no_frames_test_hooks(
         },
         release: crate::native_executor::ReleaseHooks {
             raw_sink: raw_no_frames_sink,
-            plane: plx_os::tv::plane::installed(),
+            plane: plx_acb::plane::installed(),
             on_release_step,
             on_exported_window_destroy,
             spawn_unload,

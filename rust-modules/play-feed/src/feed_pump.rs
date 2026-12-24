@@ -272,7 +272,7 @@ pub fn begin_seek_discontinuity(feed: &mut FeedResources) -> bool {
 /// re-places once the demuxer publishes it. Record the place result for diagnostics: before this
 /// mirror, the panel falsely said "not placed" throughout a successful exported-window session.
 pub fn place_exported(mt: &MainThread, eng: &mut Engine, hooks: &NativeHooks) {
-    if (hooks.feed.sink)().window_mode() != plx_os::tv::sink::VP_EXPORTED { return; }
+    if (hooks.feed.sink)().window_mode() != plx_acb::sink::VP_EXPORTED { return; }
     let (w, h) = FEED_SHARED.video_raster();
     let src = if w > 0 && h > 0 { (w, h) } else { (1920, 1080) };
     let packet_sink = StarfishPacketSink::for_engine(
@@ -889,7 +889,7 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
         FEED_SHARED.dg_load_at.store(now, Relaxed);
         log("SMP loadCompleted");
         if eng.starfish.is_some() {
-            let exported = (hooks.feed.sink)().window_mode() == plx_os::tv::sink::VP_EXPORTED;
+            let exported = (hooks.feed.sink)().window_mode() == plx_acb::sink::VP_EXPORTED;
             let fx = eng.bind_machine.step(BindEvent::LoadCompleted {
                 exported,
                 raster: FEED_SHARED.video_raster(),
@@ -1564,7 +1564,7 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
         // firmware that never completes still gets its picture. A deferred tick leaves the stage
         // at Priming, exactly as a media id that has not arrived yet does.
         let granted = id.as_ref().is_some_and(|id| {
-            use plx_os::tv::plane::{BindPolicy, BindVerdict, PlaneHandle};
+            use plx_acb::plane::{BindPolicy, BindVerdict, PlaneHandle};
             matches!(hooks.release.plane.bind((hooks.feed.sink)(), mt, PlaneHandle::Feed, BindPolicy::Rebind,
                 &id.to_string_lossy()),
                 BindVerdict::Granted)

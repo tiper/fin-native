@@ -56,11 +56,57 @@ impl Drop for ExportedWindowSeam {
     }
 }
 
-/// The test-only `ffi_host` `VideoSink` shared by `backends::TEST_HOOKS` and `platform-webos`'s
-/// `ExportedSeam` / `CountingDisplay` / `uriprobe` loopback tests (`host::HOST_SINK` retired at W11b-3a).
+/// The test-only `ffi_host` display proxy shared with `platform-webos`'s
+/// `ExportedSeam` / `CountingDisplay` / `uriprobe` loopback tests (`app` never names `plx_acb`).
 #[cfg(all(feature = "sim", feature = "play-feed"))]
-pub fn exported_host_sink() -> &'static dyn plx_os::tv::sink::VideoSink {
-    plx_play_feed::ffi_host::raw_no_frames_sink()
+pub struct ExportedHostDisplay;
+
+#[cfg(all(feature = "sim", feature = "play-feed"))]
+impl ExportedHostDisplay {
+    fn proxy() -> plx_play_feed::ffi_host::HostSinkProxy {
+        plx_play_feed::ffi_host::HostSinkProxy(plx_play_feed::ffi_host::raw_no_frames_sink)
+    }
+
+    pub fn window_mode(&self) -> std::os::raw::c_int {
+        Self::proxy().window_mode()
+    }
+
+    pub fn window_id(&self) -> &'static std::ffi::CStr {
+        Self::proxy().window_id()
+    }
+
+    /// # Safety
+    /// Forwards to `ffi_host`'s `DisplaySink::create_window`.
+    pub unsafe fn create_window(&self, mt: &plx_base::task::MainThread) -> *const std::os::raw::c_char {
+        Self::proxy().create_window(mt)
+    }
+
+    /// # Safety
+    /// Forwards to `ffi_host`'s `DisplaySink::place_window`.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn place_window(
+        &self,
+        mt: &plx_base::task::MainThread,
+        src_w: std::os::raw::c_int,
+        src_h: std::os::raw::c_int,
+        dst_x: std::os::raw::c_int,
+        dst_y: std::os::raw::c_int,
+        dst_w: std::os::raw::c_int,
+        dst_h: std::os::raw::c_int,
+    ) -> std::os::raw::c_int {
+        Self::proxy().place_window(mt, src_w, src_h, dst_x, dst_y, dst_w, dst_h)
+    }
+
+    /// # Safety
+    /// Forwards to `ffi_host`'s `DisplaySink::destroy_window`.
+    pub unsafe fn destroy_window(&self, mt: &plx_base::task::MainThread) {
+        Self::proxy().destroy_window(mt)
+    }
+}
+
+#[cfg(all(feature = "sim", feature = "play-feed"))]
+pub fn exported_host_sink() -> &'static ExportedHostDisplay {
+    &ExportedHostDisplay
 }
 
 #[cfg(all(feature = "sim", feature = "play-feed"))]

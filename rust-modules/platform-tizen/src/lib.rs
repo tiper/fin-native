@@ -59,7 +59,7 @@ pub use host_abi::{PlxHostApi, PlxHostCue, PlxHostEvent};
 use plx_os::tv::authority::Authority;
 use plx_os::tv::secure::StoreMode;
 use plx_os::tv::{
-    CapsSource, IdentityHooks, Libraries, LegacyWebosMedia, SecureHooks, Services, SoundHooks, StorageHooks,
+    CapsSource, IdentityHooks, Libraries, SecureHooks, Services, SoundHooks, StorageHooks,
     SystemHooks,
 };
 use plxnative_modules::host::{self, Platform};
@@ -83,7 +83,6 @@ pub(crate) static HOSTED: hosted::Hosted = hosted::Hosted::new();
 /// - `libraries`: the names the shared tables open, measured on the emulator (E12/E13): `libcurl.so.4` and
 ///   `libEGL.so.1`. This crate's own Ecore and EGL tables are literals in their own modules instead: they
 ///   load on the host thread BEFORE the install publishes this group, so they cannot be read from it.
-/// - `legacy_webos_media`: none: Starfish and ACB are webOS's.
 static SERVICES: Services = Services {
     identity: IdentityHooks {
         probe_device: identity::probe_device,
@@ -108,7 +107,6 @@ static SERVICES: Services = Services {
     libraries: Libraries { curl: &["libcurl.so.4"], egl: &["libEGL.so.1"] },
     crash_capture: plx_os::tv::crash_capture::Hooks::NONE,
     sound: SoundHooks::NONE,
-    legacy_webos_media: LegacyWebosMedia::NONE,
 };
 
 static SHELL: surface::TizenShell = surface::TizenShell { hosted: &HOSTED };
@@ -140,8 +138,8 @@ pub(crate) static PLATFORM: Platform = Platform::new(&SERVICES, &SHELL, &PROBE, 
 mod tests {
     use super::*;
 
-    /// **The table says what the module note says.** Nothing is persisted (`MemoryOnly`), the records are
-    /// files, and the legacy webOS playback pieces are the refusing ones.
+    /// **The table says what the module note says.** Nothing is persisted (`MemoryOnly`) and the
+    /// records are files.
     #[test]
     fn the_table_states_a_memory_only_files_platform_with_no_playback() {
         assert_eq!(SERVICES.secure.mode, StoreMode::MemoryOnly);
@@ -153,8 +151,6 @@ mod tests {
             CapsSource::Computed { build, measured: false } if build() == plx_os::devcaps::Caps::assumed()
         ));
         assert!(matches!((SERVICES.identity.sound_output)(), plx_os::tv::sound::Reply::NoPlatform));
-        assert_eq!(SERVICES.legacy_webos_media.display_sink.window_mode(), plx_os::tv::sink::VP_NONE);
-        assert!(!SERVICES.legacy_webos_media.sink.feed_abi_is_cow(), "the refusing sink, not a native one");
     }
 
     /// **The shared-table names and the install fallback.** The emulator's `libcurl.so.4` and `libEGL.so.1`

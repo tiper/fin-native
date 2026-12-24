@@ -7,28 +7,19 @@
 //! (`native_hooks_over!`, `install_feed`, `TV_HOOKS`, `TEST_HOOKS`, `START_HOOKS`) so platform
 //! crates do not name `plx_play_feed` directly.
 use plx_base::eventlog::log;
-#[cfg(any(feature = "play-feed", test, feature = "test-support"))]
+#[cfg(any(all(feature = "play-feed", feature = "sim"), test, feature = "test-support"))]
 use plx_base::task::MainThread;
 use plx_media::player::adapter::PlayerAdapter;
 #[cfg(feature = "play-feed")]
 use plx_media::player::adapter::StartHooks;
-#[cfg(not(feature = "play-feed"))]
-use plx_os::tv::sink;
-#[cfg(feature = "play-feed")]
-use plx_os::tv::sink::{self, RefusingSink, VideoSink};
-#[cfg(feature = "play-feed")]
-use plx_playback_contract::packet_sink::ReleaseTicket;
 #[cfg(feature = "play-feed")]
 use plx_play_feed::{
     control::FeedBackend,
-    feed_resources::{FeedResources, LoadReceipt},
-    native_executor::{FeedHooks, LaunchHooks, NativeHooks, PrepareHooks, ReleaseHooks},
-    pcm_lead::PcmLead,
+    feed_resources::FeedResources,
+    native_executor::NativeHooks,
     physical::FeedSet,
     sf_event::SfEventHooks,
-    shared::{SinkPhase, FEED_SHARED},
-    sink_fence::SinkFence,
-    SendPtr,
+    shared::FEED_SHARED,
 };
 
 /// Boot bundled FFmpeg (`plx_media_codecs::ffi::boot`), once per process.
@@ -54,12 +45,11 @@ pub(crate) fn compose_feed(adapter: &mut PlayerAdapter) {
     if !adapter.composed_backends().feed && !install_feed(adapter, &TV_HOOKS) {
         log("feed: physical set installation refused");
     }
-    // A build with no Feed has no off-frame `Unload` and reports only whether the platform sink
-    // lacks a video path.
+    // A build with no Feed has no off-frame `Unload` and assumes a hardware video path.
     #[cfg(not(feature = "play-feed"))]
     {
         let facts = plx_playback_contract::feed::DisplayFacts {
-            lacks_video_path: sink::installed().lacks_video_path(),
+            lacks_video_path: false,
             ..plx_playback_contract::feed::DisplayFacts::NONE
         };
         if !adapter.install_display_facts(facts) {
@@ -82,83 +72,13 @@ pub(crate) fn native_slot_available() -> bool {
     }
 }
 
-/// The hooks table the Feed's native executor runs over, built over the raw sink, the slice
-/// clock and the `sf-unload` worker's guard the composition names, as one value. A macro, not a
-/// function, because a hook is a plain `fn` that can capture nothing: the raw sink has to be a path
-/// the functions below can name. The television's table ([`TV_HOOKS`]) and the host tests'
-/// (`TEST_HOOKS`) are two expansions, so what differs between them is exactly the three paths and
-/// no `cfg` stands in the production one. The guard is what the Unload worker holds while it lives:
-/// nothing on the television ([`no_unload_worker`]), the host drain's counter in a host test.
-///
-/// Every hook but the release takes the FENCED sink ([`SinkFence`]), which refuses each verb while
-/// an off-frame `Unload` owns the native object; the release takes the raw one. The policy the
-/// hooks run (the ACB mirror, the preroll mute, the window breadcrumbs, the HTTPS credential
-/// facade) is `plx_media`'s; this table only says which sink it runs over.
+// The HTTPS credential facade is media-owned (`curlio`); the Feed only calls this function.
 #[cfg(feature = "play-feed")]
-macro_rules! native_hooks_over {
-    ($raw:path, $clock:path, $worker:path) => {{
-        const FENCE: SinkFence = SinkFence::new($raw, &RefusingSink($raw));
-        fn fenced() -> &'static dyn VideoSink { FENCE.current() }
-        fn mirror_playstate(mt: &MainThread, stage: SinkPhase, playing: bool) {
-            plx_play_feed::control::acb_mirror_playstate_on(
-                fenced(),
-                plx_os::tv::plane::installed(),
-                mt,
-                stage,
-                playing,
-            );
-        }
-        fn mute_for_preroll(mt: &MainThread) {
-            plx_play_feed::control::mute_for_preroll_on(fenced(), mt);
-        }
-        fn load_thread(
-            payload: SendPtr<std::os::raw::c_char>,
-            native_epoch: u32,
-            receipt: Option<LoadReceipt>,
-            pcm_lead: PcmLead,
-        ) {
-            plx_play_feed::native_load::load_thread(fenced, payload, native_epoch, receipt, pcm_lead);
-        }
-        // The HTTPS credential facade is media-owned (`curlio`); the Feed only calls this function.
-        fn demux_transport() -> plx_play_feed::DemuxTransport {
-            plx_play_feed::DemuxTransport::new(
-                plx_media::curlio::range_factory(),
-                plx_media::curlio::CREDENTIAL_GATE,
-            )
-        }
-        fn spawn_unload(ticket: ReleaseTicket) -> Option<std::thread::JoinHandle<()>> {
-            let worker = $worker();
-            plx_base::task::spawn("sf-unload", move || {
-                let _worker = worker;
-                unsafe { $raw().unload(&ticket) }
-            })
-        }
-        NativeHooks {
-            prepare: PrepareHooks {
-                sink: fenced,
-                on_exported_window_create: plx_media::player::engine::exported_window_created,
-                load_refusal_latch: plx_telemetry::telemetry::classes::DemuxExitClass::LoadRefused.latch(),
-                receiver_lease_refused_latch:
-                    plx_telemetry::telemetry::classes::DemuxExitClass::ReceiverLeaseRefused.latch(),
-                receiver_seam_unavailable_latch:
-                    plx_telemetry::telemetry::classes::DemuxExitClass::ReceiverSeamUnavailable.latch(),
-                side_reader_job: plx_media::player::subside::JOB,
-            },
-            launch: LaunchHooks {
-                demux_transport,
-                load_thread,
-                sink: fenced,
-            },
-            feed: FeedHooks { sink: fenced, mirror_playstate, mute_for_preroll, feed_clock_us: $clock },
-            release: ReleaseHooks {
-                raw_sink: $raw,
-                plane: plx_os::tv::plane::installed(),
-                on_release_step: plx_media::player::engine::release_step,
-                on_exported_window_destroy: plx_media::player::engine::exported_window_destroyed,
-                spawn_unload,
-            },
-        }
-    }};
+fn demux_transport() -> plx_play_feed::DemuxTransport {
+    plx_play_feed::DemuxTransport::new(
+        plx_media::curlio::range_factory(),
+        plx_media::curlio::CREDENTIAL_GATE,
+    )
 }
 
 /// The session one demux attempt is handed: the Feed's clock, adaptive actuator, observer and effect
@@ -189,46 +109,45 @@ const START_HOOKS: StartHooks = StartHooks {
 /// The television's (and the simulator's, whose platform table holds the host sink) hooks: the
 /// installed port's sink and the Feed's own monotonic clock.
 #[cfg(feature = "play-feed")]
-const TV_HOOKS: NativeHooks =
-    native_hooks_over!(sink::installed, plx_play_feed::shared::vclock_us, no_unload_worker);
-
-/// What the television's `sf-unload` worker holds while it lives: nothing.
-#[cfg(feature = "play-feed")]
-struct NoWorker;
-
-#[cfg(feature = "play-feed")]
-fn no_unload_worker() -> NoWorker { NoWorker }
+const TV_HOOKS: NativeHooks = plx_play_feed::starfish::installed_hooks(
+    demux_transport,
+    plx_media::player::engine::exported_window_created,
+    plx_telemetry::telemetry::classes::DemuxExitClass::LoadRefused.latch(),
+    plx_telemetry::telemetry::classes::DemuxExitClass::ReceiverLeaseRefused.latch(),
+    plx_telemetry::telemetry::classes::DemuxExitClass::ReceiverSeamUnavailable.latch(),
+    plx_media::player::subside::JOB,
+    plx_play_feed::shared::vclock_us,
+    plx_media::player::engine::release_step,
+    plx_media::player::engine::exported_window_destroyed,
+);
 
 /// The host tests' hooks: the host sink (a hostsim test binary installs no port) and a clock that
 /// never moves, so the host seam's near-free `sf_feed` cannot run out a slice on a slow machine.
-#[cfg(all(any(test, feature = "test-support"), feature = "play-feed"))]
-const TEST_HOOKS: NativeHooks = native_hooks_over!(test_raw_sink, test_clock_us, test_unload_worker);
+#[cfg(all(any(test, feature = "test-support"), feature = "play-feed", feature = "sim"))]
+const TEST_HOOKS: NativeHooks = plx_play_feed::ffi_host::no_frames_test_hooks(
+    demux_transport,
+    plx_media::player::engine::exported_window_created,
+    plx_telemetry::telemetry::classes::DemuxExitClass::LoadRefused.latch(),
+    plx_telemetry::telemetry::classes::DemuxExitClass::ReceiverLeaseRefused.latch(),
+    plx_telemetry::telemetry::classes::DemuxExitClass::ReceiverSeamUnavailable.latch(),
+    plx_media::player::subside::JOB,
+    test_clock_us,
+    plx_media::player::engine::release_step,
+    plx_media::player::engine::exported_window_destroyed,
+);
 
-/// The host drain counts each `sf-unload` worker from before it is spawned until it ends, so a
-/// test's reset can wait it out (`ffi_host::UnloadWorker`); a build with no host sink has no drain.
-#[cfg(all(any(test, feature = "test-support"), feature = "play-feed"))]
-fn test_unload_worker() -> impl Send + 'static {
-    #[cfg(feature = "sim")]
-    {
-        plx_play_feed::ffi_host::UnloadWorker::enter()
-    }
-    #[cfg(not(feature = "sim"))]
-    {
-        NoWorker
-    }
-}
-
-#[cfg(all(any(test, feature = "test-support"), feature = "play-feed"))]
-fn test_raw_sink() -> &'static dyn VideoSink {
-    #[cfg(feature = "sim")]
-    {
-        plx_play_feed::ffi_host::raw_no_frames_sink()
-    }
-    #[cfg(not(feature = "sim"))]
-    {
-        sink::installed()
-    }
-}
+#[cfg(all(any(test, feature = "test-support"), feature = "play-feed", not(feature = "sim")))]
+const TEST_HOOKS: NativeHooks = plx_play_feed::starfish::installed_hooks(
+    demux_transport,
+    plx_media::player::engine::exported_window_created,
+    plx_telemetry::telemetry::classes::DemuxExitClass::LoadRefused.latch(),
+    plx_telemetry::telemetry::classes::DemuxExitClass::ReceiverLeaseRefused.latch(),
+    plx_telemetry::telemetry::classes::DemuxExitClass::ReceiverSeamUnavailable.latch(),
+    plx_media::player::subside::JOB,
+    test_clock_us,
+    plx_media::player::engine::release_step,
+    plx_media::player::engine::exported_window_destroyed,
+);
 
 #[cfg(all(any(test, feature = "test-support"), feature = "play-feed"))]
 fn test_clock_us() -> u64 { 0 }
@@ -352,6 +271,7 @@ mod tests {
     #[test]
     fn the_test_hooks_unload_worker_is_counted_by_the_drain_wait() {
         use plx_play_feed::ffi_host;
+        use plx_playback_contract::packet_sink::ReleaseTicket;
         let _serial = plx_base::testlock::serial();
         let mt = unsafe { MainThread::assume() };
         ffi_host::reset_native_lifecycle_for_test();

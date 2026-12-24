@@ -44,7 +44,7 @@ CRATE = "plxnative_modules"
 # each held to the same rule: an rlib, never an archive. One archive is linked per platform build: the
 # webOS one is the webOS platform crate's (the Makefile asks for it with `cargo rustc -p plx_platform_webos
 # --crate-type staticlib`), the Tizen one the Tizen platform crate's (`mk/platform-tizen.mk`, `PLATFORM=tizen`).
-LAYER_CRATES = ("plx_base", "plx_machine", "plx_net", "plx_os", "plx_gfx", "plx_ui", "plx_plex", "plx_telemetry", "plx_data", "plx_session", "plx_media", "plx_playback_contract", "plx_play_uri", "plx_play_feed", "plx_media_codecs", "plx_appkit", "plx_screens", "plx_shell_sdl", "plx_owp")
+LAYER_CRATES = ("plx_base", "plx_machine", "plx_net", "plx_os", "plx_acb", "plx_gfx", "plx_ui", "plx_plex", "plx_telemetry", "plx_data", "plx_session", "plx_media", "plx_playback_contract", "plx_play_uri", "plx_play_feed", "plx_media_codecs", "plx_appkit", "plx_screens", "plx_shell_sdl", "plx_owp")
 # The three platform crates (W7b, and W9's Tizen): dependents of the app crate, never dependencies of it, so they are
 # in a unit graph of their own, and held to the same rule.
 PLATFORM_CRATES = ("plx_platform_webos", "plx_platform_desktop", "plx_platform_tizen")
@@ -52,7 +52,7 @@ TOOLCHAIN = pinned()  # the repo's one toolchain
 # What the workspace needs for cargo to resolve (not compile) the app package: the manifest and
 # lockfile, the `.cargo/config.toml` that cargo finds from the working directory, and the sources
 # the manifest names. A mutated copy replaces `Cargo.toml` only.
-WORKSPACE_FILES = (".cargo", "Cargo.lock", "build.rs", "build_support", "src", "storage", "base", "machine", "net", "os", "gfx", "ui", "plex", "telemetry", "data", "session", "media", "playback-contract", "play-uri", "play-feed", "media-codecs", "appkit", "screens", "shell-sdl", "platform-webos", "platform-desktop", "platform-tizen", "owp")
+WORKSPACE_FILES = (".cargo", "Cargo.lock", "build.rs", "build_support", "src", "storage", "base", "machine", "net", "os", "acb", "gfx", "ui", "plex", "telemetry", "data", "session", "media", "playback-contract", "play-uri", "play-feed", "media-codecs", "appkit", "screens", "shell-sdl", "platform-webos", "platform-desktop", "platform-tizen", "owp")
 
 
 def offences(unit_graph=None, metadata=None, crate=CRATE):

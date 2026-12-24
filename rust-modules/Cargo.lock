@@ -757,6 +757,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "plx_acb"
+version = "0.0.0"
+dependencies = [
+ "plx_base",
+]
+
+[[package]]
 name = "plx_appkit"
 version = "0.0.0"
 dependencies = [
@@ -914,6 +921,7 @@ name = "plx_platform_webos"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "plx_acb",
  "plx_base",
  "plx_data",
  "plx_gfx",
@@ -935,6 +943,7 @@ version = "0.0.0"
 dependencies = [
  "dolby_vision",
  "libc",
+ "plx_acb",
  "plx_base",
  "plx_media_codecs",
  "plx_net",
@@ -948,6 +957,7 @@ dependencies = [
 name = "plx_play_uri"
 version = "0.0.0"
 dependencies = [
+ "plx_acb",
  "plx_base",
  "plx_os",
  "plx_play_uri",

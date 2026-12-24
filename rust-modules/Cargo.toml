@@ -12,6 +12,7 @@ members = [
     "machine",
     "net",
     "os",
+    "acb",
     "gfx",
     "ui",
     "plex",

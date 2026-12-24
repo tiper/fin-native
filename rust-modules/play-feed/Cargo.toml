@@ -19,8 +19,8 @@ crate-type = ["rlib"]
 # The simulator's stand-in for the Starfish/ACB seam (`ffi_host`, which the application hands its
 # callback, rebase and frame sink as `Hooks`) and the `sim` test hooks of `shared`.
 sim = []
-test-support = ["plx_media_codecs/test-support", "plx_os/test-support"]
-devtriggers = ["plx_media_codecs/devtriggers"]
+test-support = ["plx_media_codecs/test-support", "plx_os/test-support", "plx_acb/test-support"]
+devtriggers = ["plx_media_codecs/devtriggers", "plx_acb/devtriggers"]
 
 [dependencies]
 # Dolby Vision RPU parse/convert/write (quietvoid's dovi_tool library, MIT): the in-app Profile 7 ->
@@ -33,6 +33,7 @@ plx_net = { path = "../net" }
 libc = "0.2"
 plx_base = { path = "../base" }
 plx_os = { path = "../os" }
+plx_acb = { path = "../acb" }
 # The sourceInfo envelope rewrite (`vp9_hdr`) and the dev-trigger Load payload (`playurl`) are JSON
 # text. The same specs as plx_os and plx_net, so the lockfile gains no crate.
 serde_json = { version = "1", default-features = false, features = ["alloc", "std"] }
@@ -43,6 +44,7 @@ serde = { version = "1", default-features = false, features = ["derive", "alloc"
 # `plx_base::testlock`, which the unit suite otherwise gets from its sibling packages' features.
 plx_base = { path = "../base", features = ["test-support"] }
 plx_os = { path = "../os", features = ["test-support"] }
+plx_acb = { path = "../acb", features = ["test-support"] }
 plx_playback_contract = { path = "../playback-contract", features = ["test-support"] }
 
 [lints]

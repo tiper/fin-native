@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use plx_base::eventlog::log;
 use plx_base::task::MainThread;
-use plx_os::tv::sink::VideoSink;
+use plx_acb::sink::VideoSink;
 use plx_playback_contract::feed::ReceiverAudioPlan;
 use plx_playback_contract::packet_sink::{
     AccessUnit, BitstreamFormat, BitstreamPrefs, ClockKind, ClockSample, ConfigureTiming,
@@ -849,7 +849,7 @@ fn with_window_id_on(
     on_exported_window_create: fn(),
     p: &str,
 ) -> String {
-    if sink.window_mode() != plx_os::tv::sink::VP_EXPORTED {
+    if sink.window_mode() != plx_acb::sink::VP_EXPORTED {
         return p.to_string();
     }
     let id = unsafe { sink.create_window(mt) };
@@ -1355,7 +1355,7 @@ impl PacketSink for StarfishPacketSink {
         if self.is_fenced() {
             return Verb::Refused(0);
         }
-        if (self.sink)().window_mode() != plx_os::tv::sink::VP_EXPORTED {
+        if (self.sink)().window_mode() != plx_acb::sink::VP_EXPORTED {
             return Verb::NoOp;
         }
         let w = if src.w > 0 { src.w as c_int } else { 1920 };
@@ -1689,6 +1689,91 @@ pub fn drain_shared_for_test() {
     }
 }
 
+static INSTALLED_FENCE: crate::sink_fence::SinkFence = crate::sink_fence::SinkFence::new(
+    plx_acb::sink::installed,
+    &plx_acb::sink::RefusingSink(plx_acb::sink::installed),
+);
+
+fn installed_fenced_sink() -> &'static dyn VideoSink {
+    INSTALLED_FENCE.current()
+}
+
+/// Build [`NativeHooks`](crate::native_executor::NativeHooks) over the installed webOS
+/// [`VideoSink`](plx_acb::sink::VideoSink) (`plx_acb::sink::installed`) and
+/// [`PlaneOwner`](plx_acb::plane::PlaneOwner) so `app::adapters::backends` never names `plx_acb`.
+#[allow(clippy::too_many_arguments)]
+pub const fn installed_hooks(
+    demux_transport: fn() -> crate::ff::DemuxTransport,
+    on_exported_window_create: fn(),
+    load_refusal_latch: u8,
+    receiver_lease_refused_latch: u8,
+    receiver_seam_unavailable_latch: u8,
+    side_reader_job: &'static dyn plx_playback_contract::subtitle::SideReaderJobPort,
+    feed_clock_us: fn() -> u64,
+    on_release_step: fn(crate::native_release::ReleaseStep),
+    on_exported_window_destroy: fn(),
+) -> crate::native_executor::NativeHooks {
+    fn mirror_playstate(mt: &MainThread, stage: crate::shared::SinkPhase, playing: bool) {
+        crate::control::acb_mirror_playstate_on(
+            installed_fenced_sink(),
+            plx_acb::plane::installed(),
+            mt,
+            stage,
+            playing,
+        );
+    }
+    fn mute_for_preroll(mt: &MainThread) {
+        crate::control::mute_for_preroll_on(installed_fenced_sink(), mt);
+    }
+    fn load_thread(
+        payload: crate::SendPtr<c_char>,
+        native_epoch: u32,
+        receipt: Option<crate::feed_resources::LoadReceipt>,
+        pcm_lead: crate::pcm_lead::PcmLead,
+    ) {
+        crate::native_load::load_thread(
+            installed_fenced_sink,
+            payload,
+            native_epoch,
+            receipt,
+            pcm_lead,
+        );
+    }
+    fn spawn_unload(ticket: ReleaseTicket) -> Option<std::thread::JoinHandle<()>> {
+        plx_base::task::spawn("sf-unload", move || unsafe {
+            plx_acb::sink::installed().unload(&ticket)
+        })
+    }
+    crate::native_executor::NativeHooks {
+        prepare: crate::native_executor::PrepareHooks {
+            sink: installed_fenced_sink,
+            on_exported_window_create,
+            load_refusal_latch,
+            receiver_lease_refused_latch,
+            receiver_seam_unavailable_latch,
+            side_reader_job,
+        },
+        launch: crate::native_executor::LaunchHooks {
+            demux_transport,
+            load_thread,
+            sink: installed_fenced_sink,
+        },
+        feed: crate::native_executor::FeedHooks {
+            sink: installed_fenced_sink,
+            mirror_playstate,
+            mute_for_preroll,
+            feed_clock_us,
+        },
+        release: crate::native_executor::ReleaseHooks {
+            raw_sink: plx_acb::sink::installed,
+            plane: plx_acb::plane::installed(),
+            on_release_step,
+            on_exported_window_destroy,
+            spawn_unload,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1697,7 +1782,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::time::Duration;
 
-    use plx_os::tv::sink::{DisplaySink, PlaneCompletion, PlaneFinish, PlaneUnload};
+    use plx_acb::sink::{DisplaySink, PlaneCompletion, PlaneFinish, PlaneUnload};
     use plx_playback_contract::packet_sink::{AuSide, KeyKind};
     use plx_playback_contract::packet_sink_fake::{run_packet_sink_conformance, PacketSinkProbe};
 
@@ -1716,7 +1801,7 @@ mod tests {
     }
 
     impl DisplaySink for TestVideoSink {
-        fn window_mode(&self) -> c_int { plx_os::tv::sink::VP_ACB }
+        fn window_mode(&self) -> c_int { plx_acb::sink::VP_ACB }
         fn window_id(&self) -> &'static CStr { c"" }
         unsafe fn create_window(&self, _mt: &MainThread) -> *const c_char { std::ptr::null() }
         unsafe fn place_window(&self, _mt: &MainThread, _sw: c_int, _sh: c_int, _dx: c_int, _dy: c_int, _dw: c_int, _dh: c_int) -> c_int { 1 }
@@ -1823,7 +1908,7 @@ mod tests {
         static ASYNC_UNLOAD_GATE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> =
             Mutex::new(None);
         static ASYNC_DONE_TX: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
-        static ASYNC_PLANE: plx_os::tv::plane::PlaneOwner = plx_os::tv::plane::PlaneOwner::new();
+        static ASYNC_PLANE: plx_acb::plane::PlaneOwner = plx_acb::plane::PlaneOwner::new();
         fn noop_step(_: crate::native_release::ReleaseStep) {}
         fn noop_destroy() {}
         fn spawn_conformance_unload(ticket: ReleaseTicket) -> Option<std::thread::JoinHandle<()>> {
@@ -2003,7 +2088,7 @@ mod tests {
             self.mode.load(Ordering::Acquire)
         }
         fn window_id(&self) -> &'static CStr {
-            if self.mode.load(Ordering::Acquire) == plx_os::tv::sink::VP_EXPORTED {
+            if self.mode.load(Ordering::Acquire) == plx_acb::sink::VP_EXPORTED {
                 c"exp-win-1"
             } else {
                 c""
@@ -2011,7 +2096,7 @@ mod tests {
         }
         unsafe fn create_window(&self, _mt: &MainThread) -> *const c_char {
             self.calls.lock().unwrap().push(PlaneCall::CreateWindow);
-            if self.mode.load(Ordering::Acquire) == plx_os::tv::sink::VP_EXPORTED {
+            if self.mode.load(Ordering::Acquire) == plx_acb::sink::VP_EXPORTED {
                 c"exp-win-1".as_ptr()
             } else {
                 std::ptr::null()
@@ -2100,7 +2185,7 @@ mod tests {
 
     impl VideoSink for ScriptedPlaneSink {
         fn lacks_video_path(&self) -> bool {
-            self.mode.load(Ordering::Acquire) != plx_os::tv::sink::VP_EXPORTED
+            self.mode.load(Ordering::Acquire) != plx_acb::sink::VP_EXPORTED
         }
         unsafe fn load(&self, _payload: *const c_char, _epoch: u32) -> c_int {
             1
@@ -2170,7 +2255,7 @@ mod tests {
     }
 
     static SCRIPTED_PLANE_SINK: ScriptedPlaneSink =
-        ScriptedPlaneSink::new(plx_os::tv::sink::VP_ACB);
+        ScriptedPlaneSink::new(plx_acb::sink::VP_ACB);
     fn scripted_plane_sink() -> &'static dyn VideoSink {
         &SCRIPTED_PLANE_SINK
     }
@@ -2178,7 +2263,7 @@ mod tests {
     #[test]
     fn scripted_plane_sink_acb_bind_orders_bound_to_streaming_and_pauses_when_paused() {
         let _serial = plx_base::testlock::serial();
-        SCRIPTED_PLANE_SINK.reset(plx_os::tv::sink::VP_ACB);
+        SCRIPTED_PLANE_SINK.reset(plx_acb::sink::VP_ACB);
         let mt = unsafe { MainThread::assume() };
         let sink = StarfishPacketSink::isolated(scripted_plane_sink);
         let mut session = plx_playback_contract::packet_sink_fake::sample_session_open();
@@ -2240,7 +2325,7 @@ mod tests {
     #[test]
     fn scripted_plane_sink_exported_skips_prepared_places_and_updates_raster() {
         let _serial = plx_base::testlock::serial();
-        SCRIPTED_PLANE_SINK.reset(plx_os::tv::sink::VP_EXPORTED);
+        SCRIPTED_PLANE_SINK.reset(plx_acb::sink::VP_EXPORTED);
         let mt = unsafe { MainThread::assume() };
         let sink = StarfishPacketSink::isolated(scripted_plane_sink);
         let session = plx_playback_contract::packet_sink_fake::sample_session_open();
@@ -2293,7 +2378,7 @@ mod tests {
     #[test]
     fn scripted_plane_sink_vp9_hdr_configure_rewrites_only_vp9_source_info() {
         let _serial = plx_base::testlock::serial();
-        SCRIPTED_PLANE_SINK.reset(plx_os::tv::sink::VP_ACB);
+        SCRIPTED_PLANE_SINK.reset(plx_acb::sink::VP_ACB);
         let mt = unsafe { MainThread::assume() };
         let sink = StarfishPacketSink::isolated(scripted_plane_sink);
         let session = plx_playback_contract::packet_sink_fake::sample_session_open();
@@ -2489,7 +2574,7 @@ mod tests {
         impl SeekProbeSink {
             const fn new() -> Self {
                 Self {
-                    mode: AtomicI32::new(plx_os::tv::sink::VP_EXPORTED),
+                    mode: AtomicI32::new(plx_acb::sink::VP_EXPORTED),
                     seek_rv: AtomicI32::new(1),
                     seg_rv: AtomicI32::new(1),
                     flushes: AtomicUsize::new(0),
@@ -2569,7 +2654,7 @@ mod tests {
 
         // 1) VP_EXPORTED selects NativeSeek: prepare_inplace_seek does NOT flush, accepted Seek
         //    emits SeekReady + SeekDone.
-        PROBE.reset(plx_os::tv::sink::VP_EXPORTED, 1, 1);
+        PROBE.reset(plx_acb::sink::VP_EXPORTED, 1, 1);
         let sink = StarfishPacketSink::isolated(probe_sink);
         assert_eq!(sink.open(&mt, &session, SinkEpoch(1)), OpenAnswer::Started);
         assert_eq!(sink.current_seek_mode(), SeekMode::NativeSeek);
@@ -2585,7 +2670,7 @@ mod tests {
         ));
 
         // 2) Refused NativeSeek downgrades to Reload + latches native_seek_refused across reopen.
-        PROBE.reset(plx_os::tv::sink::VP_EXPORTED, 0, 1);
+        PROBE.reset(plx_acb::sink::VP_EXPORTED, 0, 1);
         assert_eq!(sink.seek(&mt, Timestamp(12_000_000_000)), SeekAnswer::NeedsReopen);
         assert_eq!(sink.current_seek_mode(), SeekMode::Reload);
         assert!(sink.is_native_seek_refused());
@@ -2596,7 +2681,7 @@ mod tests {
 
         // 3) VP_ACB selects Segment: prepare_inplace_seek flushes, sendSegment=0 downgrades to
         //    Reload and returns Refused.
-        PROBE.reset(plx_os::tv::sink::VP_ACB, 0, 0);
+        PROBE.reset(plx_acb::sink::VP_ACB, 0, 0);
         let seg_sink = StarfishPacketSink::isolated(probe_sink);
         assert_eq!(seg_sink.open(&mt, &session, SinkEpoch(3)), OpenAnswer::Started);
         assert_eq!(seg_sink.current_seek_mode(), SeekMode::Segment);
@@ -2634,7 +2719,7 @@ mod tests {
             }
         }
         impl DisplaySink for GateSink {
-            fn window_mode(&self) -> c_int { plx_os::tv::sink::VP_ACB }
+            fn window_mode(&self) -> c_int { plx_acb::sink::VP_ACB }
             fn window_id(&self) -> &'static CStr { c"" }
             unsafe fn create_window(&self, _mt: &MainThread) -> *const c_char { std::ptr::null() }
             unsafe fn place_window(&self, _mt: &MainThread, _sw: c_int, _sh: c_int, _dx: c_int, _dy: c_int, _dw: c_int, _dh: c_int) -> c_int {
@@ -2695,7 +2780,7 @@ mod tests {
         static SHARED: Shared = Shared::new();
         static UNLOAD_RX: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
         static STEPS: Mutex<Vec<crate::native_release::ReleaseStep>> = Mutex::new(Vec::new());
-        static PLANE: plx_os::tv::plane::PlaneOwner = plx_os::tv::plane::PlaneOwner::new();
+        static PLANE: plx_acb::plane::PlaneOwner = plx_acb::plane::PlaneOwner::new();
         fn on_step(s: crate::native_release::ReleaseStep) { STEPS.lock().unwrap().push(s); }
         fn no_destroy() {}
         fn spawn_gated(ticket: ReleaseTicket) -> Option<std::thread::JoinHandle<()>> {

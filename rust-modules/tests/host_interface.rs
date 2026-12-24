@@ -53,7 +53,6 @@ static SERVICES: Services = Services {
     libraries: plx_os::tv::Libraries::HOST,
     crash_capture: plx_os::tv::crash_capture::Hooks::NONE,
     sound: plx_os::tv::SoundHooks::NONE,
-    legacy_webos_media: plx_os::tv::LegacyWebosMedia::NONE,
 };
 
 fn fake_locale() -> plx_os::tv::LocaleReply {
