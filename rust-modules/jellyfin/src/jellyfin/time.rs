@@ -17,8 +17,25 @@ pub fn ms_to_ticks(ms: i64) -> i64 {
     ms.max(0).saturating_mul(TICKS_PER_MS)
 }
 
+/// The `YYYY-MM-DD` date a release, birth or death stamp means, or `""` when it can't be read.
+///
+/// Jellyfin keeps such a date as midnight in the server's zone and sends it in UTC, so east of UTC
+/// it falls on the evening before (16 July at UTC+2 is `2010-07-15T22:00:00Z`). The time of day says
+/// which midnight is meant, so neither end's zone is needed: from 11:00 it is the one that ends the
+/// day (UTC+13, the easternmost zone read, to UTC), before that the one that began it (UTC to Hawaii,
+/// UTC-10:30 until 1947). The server counts every zone, a past one included, in whole minutes; a time
+/// with seconds is a real moment (a file's own creation time) and keeps the day it is stamped with.
+pub fn calendar_date(stamp: &str) -> String {
+    const MINUTE_MS: i64 = 60 * 1000;
+    const EASTMOST_ZONE_SECS: i64 = 13 * 3600;
+    match iso_to_unix_ms(stamp) {
+        Some(ms) if ms % MINUTE_MS == 0 => iso_date(&unix_to_iso(ms / 1000 + EASTMOST_ZONE_SECS)),
+        _ => iso_date(stamp),
+    }
+}
+
 /// The `YYYY-MM-DD` date at the front of an ISO-8601 stamp, or `""` when it doesn't start with one.
-pub fn iso_date(stamp: &str) -> String {
+fn iso_date(stamp: &str) -> String {
     let b = stamp.as_bytes();
     let shaped = b.len() >= 10
         && b[4] == b'-'
@@ -146,11 +163,31 @@ mod tests {
     }
 
     #[test]
-    fn iso_date_takes_the_calendar_date_only() {
-        assert_eq!(iso_date("2010-07-16T00:00:00.0000000Z"), "2010-07-16");
-        assert_eq!(iso_date("2010-07-16"), "2010-07-16");
-        assert_eq!(iso_date("16/07/2010"), "");
-        assert_eq!(iso_date(""), "");
+    fn calendar_date_is_the_date_the_servers_midnight_begins() {
+        for (stamp, zone) in [
+            ("2010-07-16T00:00:00.0000000Z", "UTC"),
+            ("2010-07-15T23:00:00.0000000Z", "+1"),
+            ("2010-07-15T22:00:00.0000000Z", "+2"),
+            ("2010-07-15T18:30:00.0000000Z", "+5:30"),
+            ("2010-07-15T12:00:00.0000000Z", "+12"),
+            ("2010-07-15T11:00:00.0000000Z", "+13"),
+            ("2010-07-16T05:00:00.0000000Z", "-5"),
+            ("2010-07-16T10:30:00.0000000Z", "-10:30"),
+            ("2010-07-16T00:00:00+02:00", "+2, written with its offset"),
+            ("2010-07-16", "no time"),
+        ] {
+            assert_eq!(calendar_date(stamp), "2010-07-16", "{zone}");
+        }
+        assert_eq!(calendar_date("1999-12-31T22:00:00.0000000Z"), "2000-01-01", "across a year");
+        assert_eq!(calendar_date("1933-02-28T23:00:00.0000000Z"), "1933-03-01", "before 1970");
+        assert_eq!(calendar_date("1905-02-28T23:51:00.0000000Z"), "1905-03-01", "Paris at +0:09");
+    }
+
+    #[test]
+    fn calendar_date_of_a_moment_is_the_day_it_was_stamped() {
+        assert_eq!(calendar_date("2010-07-16T18:42:07.0000000Z"), "2010-07-16");
+        assert_eq!(calendar_date("16/07/2010"), "");
+        assert_eq!(calendar_date(""), "");
     }
 
     #[test]
