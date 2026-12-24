@@ -195,7 +195,7 @@
   "settings.audio.subtitle_language": "Željeni jezik titlova",
   "settings.audio.group_profile": "Ovaj profil",
   "settings.audio.automatic_forced": "Prisilni titlovi prema jeziku zvuka",
-  "settings.audio.automatic_forced.copy": "Koristi ugrađene prisilne titlove na jeziku zvuka ili nijedne ako nema podudaranja. Nikad ne koristi pune titlove. Vrijedi samo na ovom televizoru i ne mijenja Plex račun. Prednost imaju odabiri u reproduktoru i prije reprodukcije, zapamćeni odabiri za seriju i odabrani vanjski titlovi.",
+  "settings.audio.automatic_forced.copy": "Koristi prisilne titlove na jeziku zvuka ili nijedne ako nema podudaranja. Nikad ne koristi pune titlove. Vrijedi samo na ovom televizoru i ne mijenja Plex račun. Prednost imaju odabiri u reproduktoru i prije reprodukcije, zapamćeni odabiri za seriju i odabrani vanjski titlovi.",
   "settings.audio.forced_subtitles": "Prisilni titlovi",
   "settings.playback.force_body": "Zaobilazi provjere kompatibilnosti reprodukcije i uvijek koristi izvornu kvalitetu. Reprodukcija može ostati bez zvuka, prikazivati sliku nepravilno, zamrznuti se ili srušiti aplikaciju. Plyn neće automatski prijeći na kompatibilnu reprodukciju i možda se neće moći pravilno oporaviti.\n\nUključite ovu mogućnost samo ako razumijete rizike i znate ponovno pokrenuti aplikaciju te vratiti izravnu reprodukciju na Automatski.",
   "settings.playback.force_note": "Napredno nadjačavanje. Reprodukcija možda neće raditi ili se aplikacija može srušiti; automatski povratak nije uključen. Ako se pojave problemi, vratite na „Automatski“.",

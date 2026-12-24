@@ -579,9 +579,9 @@ a dead source is **absent** from Home and states itself in its own library secti
   **Forced only** is the Subtitles menu's second row (`TrackCommit::SubtitleForcedOnly`,
   `route::commit_forced_only_pick`), written on an explicit change of mode and never on an OK on the
   row that already holds it (which recommits what is on screen), with the drawn track's language
-  (else the playing audio's, else the one the session fell back to). It ranks exactly as a remembered
-  Off does: a retry's own pick and a server-selected sidecar the app can draw still outrank it (the
-  withholding in `pick_subtitle` is of the memory, whichever of the three it is), and below those the
+  (else the playing audio's, else the one the session fell back to). It ranks as a remembered
+  Off does: a retry's own pick and a server-selected sidecar the app can draw still outrank it, except
+  a forced one, which the mode matches again by the audio (`server_sidecar_stands`), and below those the
   next episode shows its forced, non-commentary, renderable subtitle in the
   language of the audio that PLAYS (`route::track_memory::match_forced_only`), or nothing, and never
   falls to a full track or to the lower rungs. `PlaybackSession::sub_mode` (`SubMode`) holds which

@@ -1017,6 +1017,12 @@ impl Stream {
             )
     }
 
+    /// The delivery key and codec of a sidecar the client can draw ([`Self::sidecar_renderable`]): what
+    /// `player::sidecar::select` fetches it by. `None` for every other stream.
+    pub fn sidecar_source(&self) -> Option<(String, String)> {
+        self.sidecar_renderable().then(|| (self.key.clone(), self.codec.clone()))
+    }
+
     /// **Is this sidecar the subtitle a search candidate named `title` / `lang_code` would install?**
     /// The release name is the identity: PMS copies the candidate's name into the created stream's
     /// `title` (`docs/pms-api.md` §8), and the stream's id is NOT — a re-download of the same

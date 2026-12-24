@@ -270,6 +270,22 @@ fn a_server_selected_sidecar_beats_memory() {
     }
 }
 
+/// The one selected sidecar that does not stand: a FORCED one while Forced only is in force, since the
+/// mode's own pick may have selected it for another audio. The mode then matches by the audio again.
+#[test]
+fn forced_only_matches_again_over_its_own_selected_sidecar() {
+    let sidecar = Stream { key: "/library/streams/9".into(), selected: true, forced: true, ..sub(9, 9, "eng", true) };
+    let item = episode(vec![forced(text_sub(1, "jpn", "")), sidecar]);
+    let memo = SubtitleMemo::ForcedOnly { lang: "eng".into() };
+    let automatic = SubtitleLangPrefs { automatic_forced: true, ..Default::default() };
+    let by_rule = |audio: &str, memo| pick_subtitle(&item, &NO_SHOW_RULES(), automatic, audio, None, memo);
+    for (audio, pick) in [("eng", Some((9, -1))), ("jpn", Some((1, 0))), ("fra", None)] {
+        assert_eq!(ladder(&item, audio, Some(&memo)), SubDecision { pick, source: SubPickSource::Memory, miss: None }, "{audio}");
+        assert_eq!(by_rule(audio, None), SubDecision { pick, source: SubPickSource::AutomaticForced, miss: None }, "{audio}");
+    }
+    assert_eq!(by_rule("jpn", Some(&track_memo("jpn"))).source, SubPickSource::Server, "a remembered track is not Forced only");
+}
+
 /// Rung 1: this playback's own pick (a known retry) is the viewer's latest word.
 #[test]
 fn this_playbacks_own_pick_beats_memory() {
@@ -723,6 +739,22 @@ fn automatic_forced_subtitles_defer_to_memory_and_handle_a_declined_match() {
     assert_eq!(pick("jpn", &missing), SubDecision {
         pick: None, source: SubPickSource::AutomaticForced, miss: Some("language"),
     });
+}
+
+/// Forced only, remembered or automatic, draws a forced sidecar when the file carries no embedded
+/// forced track in the audio's language, and never a full one.
+#[test]
+fn forced_only_and_the_automatic_rule_take_a_forced_sidecar() {
+    let settings = SubtitleLangPrefs { automatic_forced: true, ..always_english() };
+    let memo = SubtitleMemo::ForcedOnly { lang: String::new() };
+    let picks = |item: &plx_data::metadata::PlayingItem| [
+        pick_subtitle(item, &NO_SHOW_RULES(), settings, "eng", None, None),
+        pick_subtitle(item, &NO_SHOW_RULES(), always_english(), "eng", None, Some(&memo)),
+    ].map(|d| d.pick);
+    let file = |embedded| episode(vec![embedded, sidecar(78, "eng", ""), forced(sidecar(79, "eng", ""))]);
+    assert_eq!(picks(&file(text_sub(1, "eng", ""))), [Some((79, -1)); 2]);
+    assert_eq!(picks(&file(forced(text_sub(1, "eng", "")))), [Some((1, 0)); 2], "an embedded forced track wins");
+    assert_eq!(picks(&episode(vec![sidecar(78, "eng", "")])), [None; 2], "never the full file");
 }
 
 #[test]
