@@ -12297,6 +12297,9 @@ fn is_stream_limit_refusal(plan: &Plan) -> bool {
 /// blocked resolve cannot clean up before it is released", 1 run in 300 alone, 1 in 15 under
 /// load). [`wait_resolve_workers_for_test`] is how a test waits its own workers out.
 static RESOLVE_WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Stack for the route resolve worker: its planning path is deeper than the short network
+/// workers' `SMALL_STACK` (256 KB), which overflowed under the bumped toolchain.
+const RESOLVE_STACK: usize = 1024 * 1024;
 
 /// Counts one resolve worker from before it is spawned until its closure returns, panics, or is
 /// dropped unspawned.
@@ -13432,7 +13435,10 @@ fn request_play_with_queue(
     }
     let (rk, part, vc, ac) = (request.rk, request.part, request.vcodec, request.acodec);
     let worker = ResolveWorker::enter();
-    let spawned = plx_base::task::spawn_off_frame("resolve", move |off| {
+    // Route planning builds the whole stream plan on this worker's stack; it is deeper than the
+    // short network workers `spawn_off_frame` sizes for, and the bumped toolchain's frames
+    // overflowed 256 KB.
+    let spawned = plx_base::task::spawn_off_frame_sized("resolve", RESOLVE_STACK, move |off| {
         let _worker = worker;
         let live_ready = env.live.is_none()
             || _worker.wait_for_previous(gen, std::time::Duration::from_secs(30));

@@ -311,6 +311,16 @@ pub fn spawn_off_frame(what: &str, f: impl FnOnce(&OffFrame) + Send + 'static) -
     spawn_small(what, move || f(&OffFrame::mint()))
 }
 
+/// [`spawn_off_frame`] on a stack of `stack` bytes, for off-frame work whose planning path is
+/// deeper than the short network workers' [`SMALL_STACK`]. `false` = not spawned.
+pub fn spawn_off_frame_sized(
+    what: &str,
+    stack: usize,
+    f: impl FnOnce(&OffFrame) + Send + 'static,
+) -> bool {
+    spawn_with(what, Some(stack), move || f(&OffFrame::mint())).is_some()
+}
+
 /// [`spawn`] for a long-lived worker that reads the proof, and whose handle the caller keeps
 /// (the demuxer, which parks on the network for a whole playback): `f` receives the [`OffFrame`]
 /// token, minted inside the new thread.
