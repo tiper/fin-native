@@ -1798,6 +1798,8 @@ pub struct Plan {
     pub tsession: String,
     pub sess: String,
     pub part_id: i64,
+    /// The played Part's key, the path [`part_id`](Self::part_id) is read from.
+    pub part: String,
     /// The played version's `mediaIndex`: 0 for the default, else the picked version's position
     /// in the item this resolve fetched. `part_id` and the source codecs are that version's too.
     pub media_index: usize,
@@ -2021,6 +2023,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             sid: env.sid,
             direct_play_mode: env.direct_play_mode,
             part_id: part_id_of(part),
+            part: part.to_owned(),
             src_vcodec: vcodec.to_string(),
             src_acodec: acodec.to_string(),
             // Early failures carry no negative claim about the decoder.
@@ -2122,6 +2125,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             if let Some(v) = played.as_ref() {
                 plan.media_index = v.index;
                 plan.part_id = part_id_of(part);
+                plan.part = part.to_owned();
                 plan.src_vcodec = vcodec.to_string();
                 plan.src_acodec = acodec.to_string();
             }

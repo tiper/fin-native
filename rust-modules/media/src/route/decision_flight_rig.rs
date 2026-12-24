@@ -285,24 +285,9 @@ impl FlightRig {
         candidate.probe_part = part.into();
         candidate.direct = false;
         ps.auto_original = Some(candidate);
+        ps.cur_part = part.into();
         ps.cur_transport_kbps = 7_400;
         ps.cur_side_link_kbps = None;
-        let sid = ps.cur_sid;
-        let rk = ps.cur_rk.clone();
-        ps.request = Some(PlaybackRequest {
-            sid,
-            rk,
-            part: part.into(),
-            vcodec: "hevc".into(),
-            acodec: "opus".into(),
-            title: String::new(),
-            ctx: String::new(),
-            preview: false,
-            live: None,
-            version: None,
-            show_rk: String::new(),
-            adopted_play_queue: None,
-        });
         commit_subtitle_selection(ps, 2, 77, true);
     }
 

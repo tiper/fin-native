@@ -553,6 +553,8 @@ pub struct PlaybackSession {
     /// the playing item's Part id (from the part key), so an audio switch can PUT the
     /// server-side stream selection — the transcoder encodes the part's SELECTED audio.
     cur_part_id: i64,
+    /// The playing Part's key as the plan resolved it. [`Self::request`] may name another version's.
+    cur_part: String,
     /// Opaque internal playback generation, regenerated on each play_movie/play_episode. It is
     /// also the first encoder's PMS session id. Adaptive replacements keep this app generation
     /// stable but use their own coupled PMS wire id; the active encoder mutex supplies timeline,
@@ -2159,6 +2161,7 @@ impl PlaybackSession {
         sub_mode: SubMode::Track,
         track_ctx: None,
         cur_part_id: 0,
+        cur_part: String::new(),
         sess: String::new(),
         machine_id: String::new(),
         machine_sid: ServerId::UNSET,
@@ -2286,6 +2289,7 @@ impl PlaybackSession {
             sub_mode,
             track_ctx: _,
             cur_part_id,
+            cur_part,
             sess,
             machine_id,
             machine_sid,
@@ -2390,6 +2394,7 @@ impl PlaybackSession {
             sub_mode: *sub_mode,
             track_ctx: None,
             cur_part_id: *cur_part_id,
+            cur_part: cur_part.clone(),
             sess: sess.clone(),
             machine_id: machine_id.clone(),
             machine_sid: *machine_sid,
@@ -2832,8 +2837,9 @@ pub enum RouteApplyResult {
 /// User controls are allowed to stage a different projection in `Session` while their PMS/native
 /// effect is being built, because `Session` is main-thread-confined.  They are not allowed to make
 /// that proposal look applied after the effect is refused.  `PlayerControl` therefore retains this
-/// complete value at every commit and restores it on `Rejected`/`Cancelled`; no individual setter
-/// has to remember which neighbouring fields form one decoder/server contract.
+/// value at a commit and restores it on `Rejected`/`Cancelled`. A subtitle applied in place while
+/// another change is queued or claimed updates the subtitle fields alone
+/// ([`commit_in_place_route_projection`]), so a new one is added there too.
 #[derive(Clone)]
 pub(super) struct AppliedRouteProjection {
     url: String,
@@ -2934,7 +2940,9 @@ fn commit_in_place_route_projection(ps: &PlaybackSession, quality_contract: bool
     let subtitle_stream_id = projection.subtitle_sid;
     let mut control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
     match control.phase {
-        ControlPhase::Stable | ControlPhase::StagingUser(_) | ControlPhase::Completing(_) => {
+        ControlPhase::Stable | ControlPhase::StagingUser(_) | ControlPhase::Completing(_)
+            if quality_contract || control.pending_user.is_none() =>
+        {
             if quality_contract {
                 control.applied_revision = control.desired_revision;
                 control.applied_quality = control.desired_quality;
@@ -2948,9 +2956,12 @@ fn commit_in_place_route_projection(ps: &PlaybackSession, quality_contract: bool
                 pending.candidate_projection = projection;
             }
         }
-        ControlPhase::Applying(_) if !quality_contract => {
-            // The subtitle is newer than the pick the claim carries, so a refusal keeps it. The rest
-            // of the session is that pick's, which the server has not agreed to.
+        ControlPhase::Stable | ControlPhase::StagingUser(_) | ControlPhase::Completing(_)
+        | ControlPhase::Applying(_)
+            if !quality_contract =>
+        {
+            // The subtitle is newer than the pick still queued or claimed, so a refusal keeps it. The
+            // rest of the session is that pick's, which the server has not agreed to.
             if let Some(applied) = control.applied_projection.as_mut() {
                 applied.subtitle_sid = projection.subtitle_sid;
                 applied.subtitle_sidecar = projection.subtitle_sidecar;
@@ -14519,6 +14530,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             sub_mode,
             track_ctx: plan.track_ctx,
             cur_part_id: plan.part_id,
+            cur_part: plan.part,
             sess: plan.sess,
             machine_id,
             machine_sid,
@@ -14957,9 +14969,7 @@ const SIDE_LINK_NEED_PCT: i64 = 240;
 fn side_reader_admitted(ps: &PlaybackSession) -> bool {
     side_reader_inputs_admit(
         cur_client(ps).is_some_and(|c| c.link() == Some(plx_plex::plex::probe::Location::Local)),
-        ps.auto_original.as_ref().map(|c| c.probe_part.as_str())
-            .or(ps.request.as_ref().map(|r| r.part.as_str()))
-            .unwrap_or(""),
+        &ps.cur_part,
         ps.cur_transport_kbps,
         ps.cur_side_link_kbps,
     )
@@ -15765,6 +15775,14 @@ fn retranscode_outstanding() -> bool {
             .is_some_and(|(_, intent, _, _)| *intent == UserRouteIntent::Retranscode)
 }
 
+/// Whether the session's audio is a pick the route has not taken yet: a refusal of its reload or
+/// rebuild restores the audio before it.
+fn audio_pick_outstanding(ps: &PlaybackSession) -> bool {
+    let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+    let applied = control.applied_projection.as_ref().and_then(|p| p.audio.as_ref());
+    applied.map_or(0, |a| a.sid) != cur_audio_sid(ps)
+}
+
 /// The live route is a server remux and the side reader is up when the stream dies. An embedded
 /// subtitle has no other route over a remux (PMS cannot carry it, and `/library/streams` answers
 /// 501 for embedded ASS), so the failure is [`side_subtitles_failed`]: the refusal sticks for the
@@ -15884,13 +15902,12 @@ pub fn side_reader_target(ps: &PlaybackSession) -> Option<SideReaderTarget> {
     } else {
         return None;
     };
-    let request = ps.request.as_ref()?;
-    if request.part.is_empty() || ps.tsession.is_empty() {
+    if ps.cur_part.is_empty() || ps.tsession.is_empty() {
         return None;
     }
     Some(SideReaderTarget {
         sid: ps.cur_sid,
-        part: request.part.clone(),
+        part: ps.cur_part.clone(),
         session: ps.tsession.clone(),
         part_kbps: u32::try_from(ps.cur_transport_kbps).unwrap_or(0),
         ordinal,
@@ -16775,8 +16792,9 @@ pub fn enhancement_test_session(route: EnhTestFixture) -> (PlaybackSession, Serv
         ps.cur_sub_client_drawable = true;
         ps.cur_sub_ordinal = 0;
         ps.cur_transport_kbps = 7_400;
+        ps.cur_part = "/library/parts/1/1/file.mkv".into();
         if let Some(candidate) = ps.auto_original.as_mut() {
-            candidate.probe_part = "/library/parts/1/1/file.mkv".into();
+            candidate.probe_part = ps.cur_part.clone();
         }
         if let Some(client) = plx_plex::plex::client_for(sid) {
             client.set_link(plx_plex::plex::probe::Location::Local);
@@ -17018,8 +17036,8 @@ pub(super) fn commit_subtitle_selection_routed(
 /// itself ([`repoint_parked_subtitle`]), and a commit the viewer did not change (that
 /// re-match, the audio follow, an OK on the checked Forced only row) over a Part that carries an
 /// external stream, where W5 forbids any subtitle write. Everything else a commit does (the burn refresh, the
-/// side reader, the route projection) is unchanged. `applied == false` is for a commit that follows an
-/// audio pick still waiting for its server rebuild: what a refusal restores is the route before both.
+/// side reader, the route projection) is unchanged. `applied == false` is for a subtitle derived from an
+/// audio pick the route has not taken yet: what a refusal restores is the route before both.
 fn commit_subtitle_selection_inner(
     ps: &mut PlaybackSession,
     sub_idx: i32,
@@ -17110,7 +17128,8 @@ fn commit_subtitle_selection_inner(
     if !transcoding || in_place {
         // This is an immediate client-rendered change: unlike a burn/audio rebuild it is already
         // part of the applied stream contract. Publish projection + reporter tracks as one reducer
-        // event so a later rejected action cannot restore the pre-subtitle snapshot.
+        // event so a later rejected action cannot restore the pre-subtitle snapshot. A subtitle that
+        // follows an audio pick still to be taken is not: refused, both go back.
         if applied {
             commit_in_place_route_projection(ps, false);
         }

@@ -1093,22 +1093,6 @@ fn cold_start_plan_lands_as_client_over_remux_with_a_reader_target() {
         |_, _| {});
     assert_eq!(r.plan.sub_render_ordinal, Some(0));
     apply_plan(&mut ps, r.plan, "rk-enh");
-    // The play request (`request_play`) is what names the Part the reader reads; a plan landing
-    // alone does not carry it.
-    ps.request = Some(PlaybackRequest {
-        sid: ps.cur_sid,
-        rk: "rk-enh".into(),
-        part: MKV.into(),
-        vcodec: "hevc".into(),
-        acodec: "truehd".into(),
-        title: String::new(),
-        ctx: String::new(),
-        preview: false,
-        live: None,
-        version: None,
-        show_rk: String::new(),
-        adopted_play_queue: None,
-    });
     assert_eq!(subtitle_presenter(&ps), SubtitlePresenter::ClientOverRemux);
     assert!(!subtitles_burned(&ps));
     let target = side_reader_target(&ps).expect("the landed route starts the reader");
