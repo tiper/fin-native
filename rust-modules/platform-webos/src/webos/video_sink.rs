@@ -2,24 +2,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Own Rust mirror of src/starfish.h, written from the public ABI contract.
 //! webos::video_sink — the starfish.c and video_plane.c seams (sf_* / acb_* / vp_* verbs). These stay
-//! C (the mangled-C++ + ACB ABI). The library thread calls back into the Feed backend's `sf_on_event` (`plx_play_feed`'s
-//! `sf_event.rs`) and into this module's own `acb_on_event`, which only records the completion in
+//! C (the mangled-C++ + ACB ABI). The library thread calls back into `plx_feed_starfish::sf_event`
+//! (`sf_on_event`) and into this module's own `acb_on_event`, which only records the completion in
 //! the plane mailbox that `plx_acb::plane::PlaneOwner` drains.
 //! Signatures mirror `src/starfish.h` exactly; `long` is 32-bit on the arm target -> c_long.
 //!
-//! **Everything here but `load` and `unload` takes a [`MainThread`]** (`unload` takes an
-//! `ReleaseTicket`, which only a `&MainThread` can issue, so a real stop's Unload can run on the
-//! `sf-unload` worker — `plx_play_feed::feed_state::PendingRelease`), because the seam has no locking of
-//! its own: the ACB bind order is a bare call sequence, and `sf_feed` races the pump's own
-//! bookkeeping. The raw declarations live in a private `sys` module so the token is the only way
-//! to reach them — a `use crate::webos::video_sink::sys` from elsewhere does not compile, which is
-//! what makes this a guarantee rather than a note.
+//! **Everything here but `load` and `unload` takes a [`MainThread`]** (`unload` takes a
+//! [`ReleaseTicket`](plx_base::task::ReleaseTicket), which only a `&MainThread` can issue, so a real
+//! stop's Unload can run on the `sf-unload` worker), because the seam has no locking of its own:
+//! the ACB bind order is a bare call sequence, and `sf_feed` races the pump's own bookkeeping.
+//! The raw declarations live in a private `sys` module so the token is the only way to reach them —
+//! a `use crate::webos::video_sink::sys` from elsewhere does not compile, which is what makes this
+//! a guarantee rather than a note.
 //!
-//! Shared display methods remain available without `feed-sink`; packet-feed declarations and
-//! the `VideoSink` implementation require that feature.
+//! Shared display methods (`DisplaySink`) remain available without `feed-sink`; packet-feed
+//! declarations and the [`StarfishSeam`] implementation require that feature.
 //!
-//! The wrappers are the methods of [`StarfishSink`], the television's `plx_acb::sink::VideoSink`; the
-//! port table installs it (`port.rs`) and the player's composed sink reaches it. They stay `unsafe fn`,
+//! The wrappers are the methods of [`StarfishSink`], the television's `StarfishSeam`; the
+//! port table installs it (`port.rs`) and `StarfishPacketSink` reaches it. They stay `unsafe fn`,
 //! one-for-one with the declarations. Several take raw pointers, and the pointer-free ones still
 //! carry ordering preconditions the C side does not check (`acb_start` before the bind completes,
 //! `sf_play` after `sf_destroy`). Calling any of them remains something to think about; the token
@@ -27,7 +27,7 @@
 //!
 //! This module is not compiled for this crate's own tests (`webos.rs` declares it `#[cfg(not(test))]`), so only the
 //! television build of this crate, the ARM staticlib, carries these externs. No desktop crate links this one:
-//! the simulator's own `VideoSink` is the Feed backend's `ffi_host`.
+//! the host mock's `StarfishSeam` lives in `plx_feed_starfish::ffi_host`.
 use plx_base::task::MainThread;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_long};
@@ -128,8 +128,8 @@ pub extern "C" fn acb_on_event(id: c_long, task: c_long, ev: c_long, reply: *con
 /// private `sys` declarations above.
 pub struct StarfishSink;
 
-#[cfg(feature = "feed-sink")]
-impl plx_acb::sink::VideoSink for StarfishSink {
+#[cfg(all(feature = "feed-sink", feature = "play-feed"))]
+impl plx_feed_starfish::seam::StarfishSeam for StarfishSink {
     /// The television's pipeline is there: a refused `Load` is the firmware's own answer.
     #[inline]
     fn lacks_video_path(&self) -> bool { false }
@@ -208,7 +208,7 @@ impl plx_acb::sink::VideoSink for StarfishSink {
         sys::sf_feed(p, size, pts, es_data)
     }
     #[inline]
-    unsafe fn unload(&self, _: &plx_acb::sink::ReleaseTicket) {
+    unsafe fn unload(&self, _: &plx_base::task::ReleaseTicket) {
         sys::sf_unload()
     }
     #[inline]

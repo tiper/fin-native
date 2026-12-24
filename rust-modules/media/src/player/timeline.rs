@@ -12,7 +12,7 @@ const URGENT_DEBOUNCE: Duration = Duration::from_millis(500);
 const SUPPRESSED_RETRY: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct TimelineSnapshot {
+pub struct TimelineSnapshot {
     pub state: plx_plex::plex::TimelineState,
     pub time_ms: i64,
     pub duration_ms: i64,

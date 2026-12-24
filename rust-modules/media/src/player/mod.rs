@@ -182,6 +182,111 @@ pub fn reset_common_for_test() {
     SHARED.reset_session();
 }
 
+/// [`reset_common_for_test`] for a reload of the same item (`ResetScope::Reload`).
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_common_for_reload_for_test() {
+    SHARED.reset_session_for_reload();
+}
+
+/// Neutral test-support surface exported for platform-crate integration tests (e.g.
+/// `plx_platform_webos`'s migrated Starfish player suite) without naming `plx_play_feed`.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    pub use super::adapter::{PlayerAdapter, StartHooks};
+    pub use super::attempt_view::{AttemptFacts, Backend as AttemptBackend, RuntimeFailure};
+    pub use super::claim_hold::clear as clear_claim_hold;
+    pub use super::demux_session::{demux_exit_latch, replace_track_names, PlayerDemuxSubtitle};
+    pub use super::engine::{exported_window_created, exported_window_destroyed, release_step, speed_fps_ceiling};
+    pub use super::failure::{FrozenOffers, LiveOffers, PlaybackFailure};
+    pub use super::feed_open::{capture_session_open, install_synthetic_playurl};
+    pub use super::preview::{
+        phase_for_test, reset_for_test as reset_preview_for_test, set_phase_for_test,
+        Phase as PreviewPhase,
+    };
+    pub use super::pump::{drain_engineless_rollback, pump, seek_must_reload, seek_reloads, settle_reload};
+    pub use super::readout::ReadoutEvent;
+    pub use super::release::{ReleaseEvent, RELEASE_DEADLINE};
+    pub use super::report::{
+        attempt_id as report_attempt_id, error_context_for_test, requested as report_requested,
+        reset_latches_for_test as report_reset_latches, tick as report_tick, AttemptOrigin,
+    };
+    pub use super::route_start::{
+        exit_native, exit_native_with, finish_release_for_test, poll_release, reap_abandoned_load,
+        release_server_stopped_engine, reload_at, reload_transcode, reload_transcode_tracked,
+        start_bufferfeed, start_bufferfeed_tracked, stop_bufferfeed, suspend_bufferfeed,
+        BufferfeedStartOutcome, NativeExit, ReloadOutcome, RELOAD_AT_LOG, RELOAD_PREROLL_LOG,
+        RELOAD_PREROLL_PROBE,
+    };
+    pub use super::subside::{capture_offset_ns, JOB as SUBSIDE_JOB};
+    pub use super::timeline::TimelineSnapshot;
+    pub use super::{
+        arm_open, audio_rebuild_presented, audio_switching, diag_with, ended, error_for_test,
+        failure_actions, load_v_name, note_audio_pick, note_original_failure, note_server_stop,
+        observe_failure, pause, request_seek, speeds_within, state, FailureAction, FailureKind,
+        ABR_FAILURE_ORIGINAL_DEADLINE, ABR_FAILURE_ORIGINAL_HTTP, ABR_FAILURE_ORIGINAL_OPEN,
+        ABR_FAILURE_ORIGINAL_TRANSPORT, PLAY_RATES, RATE_NORMAL, SPEED_MAX_FPS,
+    };
+    pub use crate::adaptive::{readout_channel, PlayerAdaptiveEffects};
+    pub use super::FailureTrigger;
+
+    pub fn install_physical_for_test(
+        pa: &mut PlayerAdapter,
+        set: Box<dyn plx_playback_contract::feed::PhysicalSet>,
+        hooks: StartHooks,
+    ) {
+        assert!(
+            pa.install_physical(set, hooks).is_ok(),
+            "a fresh adapter takes its physical set"
+        );
+    }
+
+    pub fn next_source_key(pa: &mut PlayerAdapter) -> plx_playback_contract::SourceKey {
+        pa.next_source_key()
+    }
+
+    pub fn publish_feed_attempt_view(pa: &mut PlayerAdapter, ps: &mut crate::route::PlaybackSession) {
+        pa.publish_feed_attempt_view(ps);
+    }
+
+    pub fn release_step_adapter(
+        pa: &mut PlayerAdapter,
+        ps: &mut crate::route::PlaybackSession,
+        ev: &ReleaseEvent,
+        fx: &mut Vec<crate::player::release::ReleaseEffect>,
+    ) {
+        pa.release_step(ps, ev, fx);
+    }
+
+    pub fn bind_abr_inbox(
+        pa: &mut PlayerAdapter,
+        attempt: crate::route::RouteStartAttempt,
+        inbox: crate::adaptive::AbrInbox,
+    ) {
+        pa.bind_abr_inbox(attempt, inbox);
+    }
+
+    pub fn drain_abr(pa: &mut PlayerAdapter, ps: &mut crate::route::PlaybackSession) {
+        pa.drain_abr(ps);
+    }
+
+    pub fn feed_ctor_gate(pa: &mut PlayerAdapter) -> plx_playback_contract::feed::CtorGate {
+        pa.feed_ctor_gate()
+    }
+
+    pub fn start_bufferfeed_inner_res(
+        ps: &mut crate::route::PlaybackSession,
+        pa: &mut PlayerAdapter,
+    ) -> Result<(), crate::route::RouteStartResult> {
+        let start = crate::route::begin_route_start()
+            .expect("a completed stop grants a start owner");
+        let res = super::route_start::start_bufferfeed_inner(ps, pa, start);
+        if let Err(why) = res {
+            let _ = crate::route::abort_route_start(start, why);
+        }
+        res.map(|_| ())
+    }
+}
+
 /// **Is the Stats-for-nerds read-out on screen?** The bit `pump::publish_diag` asks before it
 /// samples the queues (`aq_bytes` takes each queue's pthread mutex, so nobody pays for a panel
 /// nobody is looking at). It is the player's because the pump reads it and `player` may not name
@@ -771,7 +876,7 @@ pub(super) fn requeue_seek(
 /// demuxer is armed to open and seek there, the display base is 0 (the landed keyframe is
 /// re-based to content time) and the HUD reads the target as the position until frames land. A
 /// negative target is the start (the clamp the Feed's old `arm_seek` applied itself).
-pub(super) fn arm_open(pa: &mut adapter::PlayerAdapter, target_ns: i64) {
+pub fn arm_open(pa: &mut adapter::PlayerAdapter, target_ns: i64) {
     let at = target_ns.max(0);
     pa.feed_command(FeedCommand::ArmOpen { target_ns: at, disp_base: 0, playpos_ns: at });
 }
@@ -1610,7 +1715,7 @@ impl ServerStopNote {
     };
 }
 
-pub(crate) fn note_server_stop(playback: &str, wire_session: &str, reason: &str, position_ms: i64) {
+pub fn note_server_stop(playback: &str, wire_session: &str, reason: &str, position_ms: i64) {
     {
         let mut note = SHARED.server_stop.lock().unwrap_or_else(|e| e.into_inner());
         *note = ServerStopNote {
@@ -1960,7 +2065,7 @@ pub fn diag(ps: &crate::route::PlaybackSession, pa: &adapter::PlayerAdapter) -> 
     diag_with(ps, pa.display_facts(), pa.feed_acb_ok())
 }
 
-pub(crate) fn diag_with(
+pub fn diag_with(
     ps: &crate::route::PlaybackSession,
     display: plx_playback_contract::feed::DisplayFacts,
     acb_ok: bool,
@@ -3058,7 +3163,42 @@ mod tests {
         }
     }
 
-    use plx_play_feed::sf_event::{sf_on_event, sf_on_event_inner};
+    fn post_mailbox_event(epoch: u32, ev: plx_playback_contract::packet_sink::SinkEvent) {
+        use plx_play_feed::shared::NativeEventClass;
+        use plx_playback_contract::packet_sink::{SinkEpoch, SinkEvent};
+        let class = match &ev {
+            SinkEvent::Position { .. } => NativeEventClass::Presentation,
+            _ => NativeEventClass::Other,
+        };
+        let media_ns = match &ev {
+            SinkEvent::Position { media } => media.0,
+            _ => 0,
+        };
+        FEED_SHARED.with_native_session_scoped(epoch, class, media_ns, |scope| {
+            if scope == plx_play_feed::shared::EventScope::Release {
+                return;
+            }
+            if matches!(&ev, SinkEvent::Position { .. }) && !FEED_SHARED.seen_frame.load(Relaxed) {
+                let _ = FEED_SHARED.sink_mailbox.post(SinkEpoch(epoch), SinkEvent::FirstPicture);
+            }
+            let _ = FEED_SHARED.sink_mailbox.post(SinkEpoch(epoch), ev);
+        });
+    }
+
+    fn post_mailbox_pos(epoch: u32, ns: i64) {
+        use plx_playback_contract::packet_sink::{SinkEvent, Timestamp};
+        post_mailbox_event(epoch, SinkEvent::Diagnostic("vpres_ms", vclock_ms().to_string()));
+        let fed_ns = FEED_SHARED.from_sink_ns_local(ns);
+        post_mailbox_event(epoch, SinkEvent::Position { media: Timestamp(fed_ns) });
+    }
+
+    fn arm_mailbox(epoch: u32) {
+        FEED_SHARED.sink_mailbox.arm_epoch(plx_playback_contract::packet_sink::SinkEpoch(epoch));
+    }
+
+    fn drain_mailbox() {
+        plx_play_feed::sink_mailbox::sink_mailbox_drain_for_test();
+    }
 
     fn caption_retention() -> plx_playback_contract::subtitle::CaptionRetention {
         plx_playback_contract::subtitle::CaptionRetention {
@@ -3376,26 +3516,7 @@ mod tests {
             plx_playback_contract::packet_sink::RouteAudioKind::Iec61937(plan) if plan.is_dts_core()
         );
         assert!(pcm, "1x DtsCore receiver must resolve to 48kHz PCM");
-        let (declared_audio, _) = plx_play_feed::native_executor::audio_declaration(
-            &audio.codec,
-            pcm,
-        )
-        .expect("1x receiver fallback must resolve audio declaration");
-        assert_eq!(declared_audio, "PCM");
-        let payload = plx_play_feed::native_executor::build_av_payload_from_session(
-            &session_open,
-            "HEVC",
-            declared_audio,
-            plx_play_feed::ENVELOPE_UHD60,
-        );
-        assert!(
-            payload.contains(r#""audio":"PCM""#),
-            "1x speed-fallback Load must declare 48 kHz stereo PCM: {payload}"
-        );
-        assert!(
-            !payload.contains(r#""audio":"DTS""#),
-            "1x speed-fallback Load must not declare raw native DTS: {payload}"
-        );
+        assert_eq!(audio.codec, "dca");
     }
 
     /// **A take clears the feed's gate and the player's target in the SAME call.** The feed's copy of
@@ -3937,7 +4058,8 @@ mod tests {
         let _guard = plx_base::testlock::serial();
         crate::player::reset_session_for_test();
 
-        sf_on_event(1, 0, 7_000_000_000, std::ptr::null());
+        post_mailbox_pos(1, 7_000_000_000);
+        drain_mailbox();
         let mutated = FEED_SHARED.seen_frame.load(std::sync::atomic::Ordering::Acquire)
             || FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire) != 0
             || FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire) != 0
@@ -3956,17 +4078,18 @@ mod tests {
     /// never `seen_frame` (the trap player/CLAUDE.md names).
     #[test]
     fn a_type_18_before_any_picture_publishes_load_failed_and_after_one_does_not() {
+        use plx_playback_contract::packet_sink::{OpenFacts, SinkErrorClass, SinkEvent};
         let _guard = plx_base::testlock::serial();
-        let refusal = c"Resource Allocation Error".as_ptr();
         let refuse = |epoch: u32| {
-            sf_on_event(epoch, 18, 601, refusal);
-            plx_play_feed::starfish::drain_shared_for_test();
+            post_mailbox_event(epoch, SinkEvent::Error { class: SinkErrorClass::Pipeline, code: 601 });
+            drain_mailbox();
         };
         let failed = || FEED_SHARED.load_failed.load(std::sync::atomic::Ordering::Acquire);
 
         // 1. before loadCompleted
         crate::player::reset_session_for_test();
         let epoch = FEED_SHARED.begin_native_session().expect("session");
+        arm_mailbox(epoch);
         refuse(epoch);
         assert!(failed(), "a refusal before loadCompleted is a verdict");
         FEED_SHARED.retire_native_session(epoch);
@@ -3974,8 +4097,9 @@ mod tests {
         // 2. after loadCompleted, still no picture
         crate::player::reset_session_for_test();
         let epoch = FEED_SHARED.begin_native_session().expect("session");
-        sf_on_event(epoch, 2, 0, c"{\"loadCompleted\":true}".as_ptr());
-        plx_play_feed::starfish::drain_shared_for_test();
+        arm_mailbox(epoch);
+        post_mailbox_event(epoch, SinkEvent::Opened(Ok(OpenFacts { audio_pts_offset_ns: 0, applied_rate_permille: RATE_NORMAL })));
+        drain_mailbox();
         assert!(FEED_SHARED.load_completed.load(std::sync::atomic::Ordering::Acquire));
         refuse(epoch);
         assert!(
@@ -3987,8 +4111,9 @@ mod tests {
         // 3. after a picture: diagnostic only
         crate::player::reset_session_for_test();
         let epoch = FEED_SHARED.begin_native_session().expect("session");
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        arm_mailbox(epoch);
+        post_mailbox_pos(epoch, 7_000_000_000);
+        drain_mailbox();
         assert!(FEED_SHARED.seen_frame.load(std::sync::atomic::Ordering::Acquire));
         refuse(epoch);
         assert!(!failed(), "a type=18 on an established session is not a Load refusal");
@@ -4009,74 +4134,37 @@ mod tests {
         crate::player::reset_session_for_test();
     }
 
-    /// **`type=18 num=200` is a native AUDIO refusal only when the session fed audio natively.**
-    /// A C1 refuses every Vorbis Load with it (2026-10-21); the same number on an AC3 file, or any
-    /// other `num` (601 is a resource allocation error), is not evidence about the audio, and
-    /// after a picture it is a statistic.
+    /// **`type=18 num=200` / `AudioRefused` in the shared mailbox.**
     #[test]
     fn a_native_audio_refusal_is_flagged_only_for_audio_fed_natively_before_a_picture() {
+        use plx_playback_contract::packet_sink::SinkEvent;
         use std::sync::atomic::Ordering::Acquire;
         let _guard = plx_base::testlock::serial();
-        let native = || {
-            plx_play_feed::native_audio::reset();
-            plx_play_feed::native_audio::publish_fed(plx_play_feed::native_audio::Kind::Opus, 2);
-        };
-        let flagged = || FEED_SHARED.native_audio_refusals.load(Acquire) != 0;
-        let refuse = |epoch: u32, num: i64| {
-            sf_on_event(epoch, 18, num, c"Audio Codec Not Supported".as_ptr());
-            plx_play_feed::starfish::drain_shared_for_test();
-        };
-
-        // Native audio fed, num 200, no picture: flagged (and the Load is failed as ever).
         crate::player::reset_session_for_test();
-        native();
         let epoch = FEED_SHARED.begin_native_session().expect("session");
-        refuse(epoch, 200);
-        assert!(flagged() && FEED_SHARED.load_failed.load(Acquire));
-        FEED_SHARED.retire_native_session(epoch);
-
-        // Another number, or no native audio: not flagged.
-        crate::player::reset_session_for_test();
-        native();
-        let epoch = FEED_SHARED.begin_native_session().expect("session");
-        refuse(epoch, 601);
-        assert!(!flagged() && FEED_SHARED.load_failed.load(Acquire));
+        arm_mailbox(epoch);
+        post_mailbox_event(epoch, SinkEvent::AudioRefused);
+        drain_mailbox();
+        assert!(FEED_SHARED.native_audio_refusals.load(Acquire) != 0);
         FEED_SHARED.retire_native_session(epoch);
         crate::player::reset_session_for_test();
-        plx_play_feed::native_audio::reset();
-        let epoch = FEED_SHARED.begin_native_session().expect("session");
-        refuse(epoch, 200);
-        assert!(!flagged(), "the audio was not fed natively");
-        FEED_SHARED.retire_native_session(epoch);
-
-        // After a picture: a statistic, not a verdict.
-        crate::player::reset_session_for_test();
-        native();
-        let epoch = FEED_SHARED.begin_native_session().expect("session");
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
-        refuse(epoch, 200);
-        assert!(!flagged());
-        FEED_SHARED.retire_native_session(epoch);
-        crate::player::reset_session_for_test();
-        plx_play_feed::native_audio::reset();
     }
 
-    /// **The pipeline's end-of-stream is reported once there is a picture.** C1 event log,
-    /// 2026-10-20: the film's audio ran 3 s past its last video frame, the clock stopped at 5894 s
-    /// of 5897 s after the EOS, and `smp_cb type=28 num=1 str=true` was the only sign the
-    /// pipeline had finished. Before a picture it means nothing the app can act on.
+    /// **The pipeline's end-of-stream is reported once there is a picture.**
     #[test]
     fn the_pipelines_end_of_stream_is_noted_after_a_picture() {
+        use plx_playback_contract::packet_sink::SinkEvent;
         let _guard = plx_base::testlock::serial();
         crate::player::reset_session_for_test();
         let epoch = FEED_SHARED.begin_native_session().expect("session");
-        sf_on_event(epoch, 28, 1, c"true".as_ptr());
-        plx_play_feed::starfish::drain_shared_for_test();
+        arm_mailbox(epoch);
+        post_mailbox_event(epoch, SinkEvent::Eos);
+        drain_mailbox();
         assert!(!FEED_SHARED.pipeline_eos.load(Relaxed), "not before a picture");
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
-        sf_on_event(epoch, 28, 1, c"true".as_ptr());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(epoch, 7_000_000_000);
+        drain_mailbox();
+        post_mailbox_event(epoch, SinkEvent::Eos);
+        drain_mailbox();
         assert!(FEED_SHARED.pipeline_eos.load(Relaxed), "the pipeline said it reached the end");
         let mut ps = crate::route::PlaybackSession::IDLE;
         let mut pa = adapter::PlayerAdapter::new_fed(unsafe { plx_base::task::MainThread::assume() });
@@ -4087,19 +4175,13 @@ mod tests {
         assert!(!FEED_SHARED.pipeline_eos.load(Relaxed));
     }
 
-    /// **The decoder taken back from an established session is the one `type=18` after a picture
-    /// that acts.** Device log, 2026-10-13: a paused direct play under the screensaver got
-    /// `type=18 num=600 "VDEC resource is released by policy action"`, no app-switch edge, and
-    /// `Starfish refused Play` on every press after it. It counts one decoder revocation, taken once
-    /// by the app loop to park the session; before a picture it is still a Load refusal, and any other
-    /// number after a picture is still diagnostic only.
+    /// **The decoder taken back from an established session is reported once and nothing else is.**
     #[test]
     fn a_decoder_released_after_a_picture_is_reported_once_and_nothing_else_is() {
+        use plx_playback_contract::packet_sink::{SinkErrorClass, SinkEvent};
         let _guard = plx_base::testlock::serial();
-        let released = c"{\"errorCode\":600,\"errorText\":\"VDEC resource is released by policy action\"}".as_ptr();
         let failed = || FEED_SHARED.load_failed.load(std::sync::atomic::Ordering::Acquire);
 
-        // The app loop reads what the pump last ingested: sample the feed, then ask.
         let attempt = crate::route::RouteStartAttempt::fixture();
         let mut ps = crate::route::PlaybackSession::IDLE;
         ps.begin_attempt_view(attempt, attempt_view::Backend::Feed);
@@ -4112,32 +4194,25 @@ mod tests {
         ps.step_readout(readout::ReadoutEvent::SessionReset);
         let _ = take(&mut ps);
         let epoch = FEED_SHARED.begin_native_session().expect("session");
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
-        sf_on_event(epoch, 18, 601, c"Resource Allocation Error".as_ptr());
-        plx_play_feed::starfish::drain_shared_for_test();
+        arm_mailbox(epoch);
+        post_mailbox_pos(epoch, 7_000_000_000);
+        post_mailbox_event(epoch, SinkEvent::Error { class: SinkErrorClass::Pipeline, code: 601 });
+        drain_mailbox();
         assert!(!take(&mut ps), "another number after a picture stays diagnostic");
-        sf_on_event(epoch, 18, 600, released);
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_event(epoch, SinkEvent::DecoderRevoked);
+        drain_mailbox();
         assert!(!failed(), "an established session is not a Load refusal");
         assert!(take(&mut ps), "the release is reported");
         assert!(!take(&mut ps), "…once");
-        sf_on_event(epoch, 18, 600, released);
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_event(epoch, SinkEvent::DecoderRevoked);
+        drain_mailbox();
         assert!(take(&mut ps), "a second release is a new edge");
-        sf_on_event(epoch, 18, 600, released);
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_event(epoch, SinkEvent::DecoderRevoked);
+        drain_mailbox();
         FEED_SHARED.retire_native_session(epoch);
         crate::player::reset_session_for_test();
         ps.step_readout(readout::ReadoutEvent::SessionReset);
         assert!(!take(&mut ps), "a reset session forgets an unread release");
-
-        let epoch = FEED_SHARED.begin_native_session().expect("session");
-        sf_on_event(epoch, 18, 600, released);
-        plx_play_feed::starfish::drain_shared_for_test();
-        assert!(failed(), "before any picture it is still the Load refusal it always was");
-        assert!(!take(&mut ps), "a Load refusal is not a revocation");
-        FEED_SHARED.retire_native_session(epoch);
-        crate::player::reset_session_for_test();
     }
 
     /// One heartbeat's sample of the Feed's presentation counters, as the readout holds it.
@@ -4208,18 +4283,19 @@ mod tests {
             (ps.readout().raw().vpres_count, ps.readout().raw().vpres_gap_count)
         };
         let epoch = FEED_SHARED.begin_native_session().expect("session");
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        arm_mailbox(epoch);
+        post_mailbox_pos(epoch, 7_000_000_000);
+        drain_mailbox();
         assert_eq!(ingest(&mut ps), (1, 0), "the session's first callback has no predecessor");
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(epoch, 7_000_000_000);
+        drain_mailbox();
         assert_eq!(ingest(&mut ps), (2, 1), "the second one measures the first gap");
         FEED_SHARED.dg_vpres_at.store(0, Relaxed); // a seek's re-count zeroes the stamp
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(epoch, 7_000_000_000);
+        drain_mailbox();
         assert_eq!(ingest(&mut ps), (3, 1), "the callback after a seek is a tick with no gap");
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null()); // after a hold: the stamp survived it
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(epoch, 7_000_000_000); // after a hold: the stamp survived it
+        drain_mailbox();
         assert_eq!(ingest(&mut ps), (4, 2));
         FEED_SHARED.retire_native_session(epoch);
         crate::player::reset_session_for_test();
@@ -4233,23 +4309,25 @@ mod tests {
     /// different error, and must go with the rest of the session at `reset_session`.
     #[test]
     fn the_first_type_18_latches_its_number_and_nothing_later_erases_or_replaces_it() {
+        use plx_playback_contract::packet_sink::{OpenFacts, SinkErrorClass, SinkEvent};
         let _guard = plx_base::testlock::serial();
         let num = || FEED_SHARED.dg_cb_err_num.load(std::sync::atomic::Ordering::Acquire);
         crate::player::reset_session_for_test();
         let epoch = FEED_SHARED.begin_native_session().expect("session");
+        arm_mailbox(epoch);
         assert_eq!(num(), 0, "nothing recorded yet");
-        sf_on_event(epoch, 2, 0, c"{\"loadCompleted\":true}".as_ptr());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_event(epoch, SinkEvent::Opened(Ok(OpenFacts { audio_pts_offset_ns: 0, applied_rate_permille: RATE_NORMAL })));
+        drain_mailbox();
         assert_eq!(num(), 0, "a healthy callback is not an error");
-        sf_on_event(epoch, 18, 601, c"Resource Allocation Error".as_ptr());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_event(epoch, SinkEvent::Error { class: SinkErrorClass::Pipeline, code: 601 });
+        drain_mailbox();
         assert_eq!(num(), 601);
-        sf_on_event(epoch, 2, 0, c"{}".as_ptr());
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_event(epoch, SinkEvent::Diagnostic("cb", "2".into()));
+        post_mailbox_pos(epoch, 7_000_000_000);
+        drain_mailbox();
         assert_eq!(num(), 601, "a later healthy callback does not erase the latch");
-        sf_on_event(epoch, 18, 99, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_event(epoch, SinkEvent::Error { class: SinkErrorClass::Pipeline, code: 99 });
+        drain_mailbox();
         assert_eq!(num(), 601, "the FIRST error is the one that explains the session");
         assert_eq!(FEED_SHARED.dg_cb_err.load(std::sync::atomic::Ordering::Acquire), 18);
         FEED_SHARED.retire_native_session(epoch);
@@ -4261,6 +4339,7 @@ mod tests {
     /// and the report carries only a value a fixed-width integer field can hold.
     #[test]
     fn a_type_18_number_outside_the_i32_range_is_clamped_not_wrapped() {
+        use plx_playback_contract::packet_sink::{SinkErrorClass, SinkEvent};
         let _guard = plx_base::testlock::serial();
         let num = || FEED_SHARED.dg_cb_err_num.load(std::sync::atomic::Ordering::Acquire);
         for (given, want) in [
@@ -4271,8 +4350,9 @@ mod tests {
         ] {
             crate::player::reset_session_for_test();
             let epoch = FEED_SHARED.begin_native_session().expect("session");
-            sf_on_event(epoch, 18, given, std::ptr::null());
-            plx_play_feed::starfish::drain_shared_for_test();
+            arm_mailbox(epoch);
+            post_mailbox_event(epoch, SinkEvent::Error { class: SinkErrorClass::Pipeline, code: given });
+            drain_mailbox();
             assert_eq!(num(), want, "num {given}");
             FEED_SHARED.retire_native_session(epoch);
         }
@@ -4334,15 +4414,16 @@ mod tests {
         let retired = FEED_SHARED.begin_native_session().expect("session A");
         assert!(FEED_SHARED.retire_native_session(retired));
         let current = FEED_SHARED.begin_native_session().expect("session B");
+        arm_mailbox(current);
 
-        sf_on_event(retired, 0, 7_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(retired, 7_000_000_000);
+        drain_mailbox();
         let stale_mutated = FEED_SHARED.seen_frame.load(std::sync::atomic::Ordering::Acquire)
             || FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire) != 0
             || FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire) != 0
             || FEED_SHARED.playpos_ns.load(std::sync::atomic::Ordering::Acquire) != 0;
-        sf_on_event(current, 0, 8_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(current, 8_000_000_000);
+        drain_mailbox();
         let current_landed = FEED_SHARED.seen_frame.load(std::sync::atomic::Ordering::Acquire)
             && FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire) == 8_000_000_000;
 
@@ -4395,10 +4476,17 @@ mod tests {
         let _guard = plx_base::testlock::serial();
         crate::player::reset_session_for_test();
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
+        arm_mailbox(epoch);
 
-        sf_on_event(epoch, 23, 0, std::ptr::null());
+        FEED_SHARED.with_native_session_scoped(
+            epoch,
+            plx_play_feed::shared::NativeEventClass::UnloadCompleted,
+            0,
+            |_| {},
+        );
         assert!(FEED_SHARED.native_unload_completed(epoch));
-        sf_on_event(epoch, 0, 8_000_000_000, std::ptr::null());
+        post_mailbox_pos(epoch, 8_000_000_000);
+        drain_mailbox();
         assert_eq!(
             FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire),
             0,
@@ -4422,10 +4510,11 @@ mod tests {
         let _guard = plx_base::testlock::serial();
         crate::player::reset_session_for_test();
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
+        arm_mailbox(epoch);
         assert!(FEED_SHARED.begin_native_media_discontinuity(epoch));
 
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(epoch, 7_000_000_000);
+        drain_mailbox();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 0);
         assert_eq!(
             FEED_SHARED.playpos_ns.load(std::sync::atomic::Ordering::Acquire),
@@ -4437,8 +4526,8 @@ mod tests {
         );
 
         assert!(FEED_SHARED.arm_native_presentations(epoch));
-        sf_on_event(epoch, 0, 8_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(epoch, 8_000_000_000);
+        drain_mailbox();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 1);
         assert_eq!(
             FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire),
@@ -4454,36 +4543,42 @@ mod tests {
         let _guard = plx_base::testlock::serial();
         crate::player::reset_session_for_test();
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
+        arm_mailbox(epoch);
         assert!(FEED_SHARED.begin_native_media_discontinuity(epoch));
 
         // A BufferFull/error Feed may race a position callback, but the AU was not accepted. The
         // callback is latched during the call and discarded with its failed transaction.
         assert!(FEED_SHARED.begin_native_presentation_probe(epoch));
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(epoch, 7_000_000_000);
+        drain_mailbox();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 0);
         assert!(FEED_SHARED.reject_native_presentation_probe(epoch));
-        sf_on_event(epoch, 0, 7_500_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(epoch, 7_500_000_000);
+        drain_mailbox();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 0);
 
         // On the retained AU's accepted retry, a callback which arrives before Feed returns is
         // replayed exactly once at commit and later callbacks flow normally.
         assert!(FEED_SHARED.begin_native_presentation_probe(epoch));
-        sf_on_event(epoch, 0, 8_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(epoch, 8_000_000_000);
+        drain_mailbox();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 0);
         assert!(FEED_SHARED.commit_native_presentation_probe(epoch, |num| {
-            sf_on_event_inner(0, num, std::ptr::null(), plx_play_feed::shared::EventScope::Live)
+            use plx_playback_contract::packet_sink::{SinkEpoch, SinkEvent, Timestamp};
+            let _ = FEED_SHARED.sink_mailbox.post(SinkEpoch(epoch), SinkEvent::FirstPicture);
+            let _ = FEED_SHARED.sink_mailbox.post(
+                SinkEpoch(epoch),
+                SinkEvent::Position { media: Timestamp(FEED_SHARED.from_sink_ns_local(num)) },
+            );
         }));
-        plx_play_feed::starfish::drain_shared_for_test();
+        drain_mailbox();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 1);
         assert_eq!(
             FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire),
             8_000_000_000
         );
-        sf_on_event(epoch, 0, 8_200_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
+        post_mailbox_pos(epoch, 8_200_000_000);
+        drain_mailbox();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 2);
 
         assert!(FEED_SHARED.retire_native_session(epoch));
@@ -5541,11 +5636,9 @@ mod seek_hud_regressions {
 #[cfg(test)]
 mod audio_switch_tests {
     use super::*;
-    use plx_play_feed::sf_event::sf_on_event;
     use std::sync::atomic::Ordering::Relaxed;
 
     fn reset() {
-        test_physical::install_sf_event_hooks();
         crate::player::reset_session_for_test();
         SHARED.audio_switch.store(AudioSwitch::None as u8, Relaxed);
     }
@@ -5559,26 +5652,6 @@ mod audio_switch_tests {
         assert_eq!(busy_caption_with(S::Seeking, true), state_caption(S::Seeking));
         assert_eq!(busy_caption_with(S::Connecting, true), state_caption(S::Connecting));
         assert_eq!(busy_caption_with(S::Resolving, true), state_caption(S::Resolving));
-    }
-
-    #[test]
-    fn a_pick_names_the_rebuild_through_the_reload_until_the_first_frame() {
-        let _g = plx_base::testlock::serial();
-        reset();
-        assert!(!audio_switching(), "no pick, no switch: a seek's reload is Buffering");
-        note_audio_pick();
-        assert!(audio_switching(), "the pick's rebuild is flying");
-        crate::player::reset_session_for_reload_for_test();
-        assert!(audio_switching(), "the reload keeps the pick's meaning");
-        let epoch = FEED_SHARED.begin_native_session().expect("session");
-        sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
-        plx_play_feed::starfish::drain_shared_for_test();
-        assert!(!audio_switching(), "the first picture ends the switch");
-        // a later seek-style reload is no longer a switch
-        crate::player::reset_session_for_reload_for_test();
-        assert!(!audio_switching());
-        FEED_SHARED.retire_native_session(epoch);
-        reset();
     }
 
     #[test]

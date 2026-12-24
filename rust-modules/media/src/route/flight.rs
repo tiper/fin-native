@@ -403,7 +403,8 @@ fn take_fault(fault: Fault) -> bool {
 }
 
 /// Test-only: disarm whatever fault a test left behind.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(dead_code)]
 pub(super) fn clear_injected_fault() {
     *NEXT_FAULT.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }

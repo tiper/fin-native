@@ -125,7 +125,7 @@ impl<P: HostPlayer> DriverSet for TizenUriDriver<P> {
         events.into_iter().map(|event| BackendEvent { backend: BackendKind::Uri, event }).collect()
     }
 
-    fn discard_staged(&mut self, backend: BackendKind, attempt: AttemptId, key: SourceKey) {
+    fn discard_staged(&mut self, backend: BackendKind, _ctx: &Self::Context, attempt: AttemptId, key: SourceKey) {
         if backend == BackendKind::Uri {
             self.machine.discard_staged(attempt, key);
         }

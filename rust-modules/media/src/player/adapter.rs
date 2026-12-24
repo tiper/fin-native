@@ -681,20 +681,6 @@ impl PlayerAdapter {
         adapter
     }
 
-    /// Probed adapter backed by `ffi_host` / Starfish seam (isolated for Starfish-only tests
-    /// until `W11b-4` moves them to `plx_feed_starfish`).
-    #[cfg(test)]
-    pub fn new_starfish_probed(mt: MainThread) -> Self {
-        let mut adapter = Self::new(mt);
-        let (probe, physical) = plx_play_feed::physical::probe::Probe::new(
-            super::test_physical::starfish_feed_set());
-        super::test_physical::install_sf_event_hooks();
-        adapter.physical = physical;
-        adapter.start_hooks = Some(super::test_physical::start_hooks());
-        adapter.probe = Some(probe);
-        adapter
-    }
-
     #[cfg(test)]
     pub(super) fn drain_feed_events_for_test(&mut self) {
         if let Some(feed) = self.physical.feed() {
@@ -1177,6 +1163,26 @@ impl PlayerAdapter {
         -> backend::RunResult {
         let result = self.backend.send_at(&mut *self.physical, &self.mt, intent, origin, at);
         let result = self.finish_backend_actions(ps, result, at);
+        if let Intent::Start { backend: BackendKind::Feed, attempt, .. } = intent {
+            let refused = result.playback.iter().any(|notice| matches!(notice,
+                plx_playback_contract::Fx::Rejected {
+                    backend: BackendKind::Feed, attempt: rejected, ..
+                } | plx_playback_contract::Fx::CommandRefused {
+                    backend: BackendKind::Feed, attempt: rejected, ..
+                } if *rejected == attempt));
+            if refused && !self.release.is_busy() {
+                if let Some(plx_playback_contract::feed::ReleaseHandoff { epoch, at: handed_at }) =
+                    self.physical.feed().and_then(|feed| feed.pending_release_handoff())
+                {
+                    let mut fx = Vec::new();
+                    self.release_step(ps, &super::release::ReleaseEvent::UnloadHandedOff {
+                        epoch,
+                        at: handed_at,
+                    }, &mut fx);
+                    self.release_fx.extend(fx);
+                }
+            }
+        }
         {
             if let Intent::Stop { backend: BackendKind::Uri, attempt, .. } = intent {
                 let refused = result.playback.iter().any(|notice| matches!(notice,
@@ -1991,9 +1997,16 @@ impl PlayerAdapter {
         feed.open_stage(attempt, key, session)
     }
 
-    /// Drop the parked open of a start that was lost before it was staged.
-    pub(super) fn open_abort(&mut self) {
-        if let Some(feed) = self.physical.feed() { feed.open_abort(); }
+    /// Drop the parked open of a start that was lost before it was staged, handing off any
+    /// resulting async `Unload` to the release machine.
+    pub(super) fn open_abort(&mut self, ps: &mut crate::route::PlaybackSession) {
+        if let Some(plx_playback_contract::feed::ReleaseHandoff { epoch, at }) =
+            self.physical.feed().and_then(|feed| feed.open_abort(&self.mt))
+        {
+            let mut fx = Vec::new();
+            self.release_step(ps, &super::release::ReleaseEvent::UnloadHandedOff { epoch, at }, &mut fx);
+            self.release_fx.extend(fx);
+        }
     }
 
     /// The foreground restore's start was just deferred: follow it.
@@ -2507,6 +2520,15 @@ impl PlayerAdapter {
         Some(handle)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn bind_test_feed_attempt(&mut self) {
+        self.feed_attempt = Some(BoundFeed {
+            attempt: crate::route::RouteStartAttempt::fixture(),
+            trace_generation: 0,
+            foreground_follows_load: false,
+        });
+    }
+
     /// Install the freshly-built session. Overwriting a live slot would DROP an Engine whose
     /// workers hold raw pointers into the boxes it owns; `start_bufferfeed` guards on
     /// [`is_live`](Self::is_live) first.
@@ -2712,7 +2734,7 @@ mod uri_stop_refusal_tests {
         fn poll(&mut self, _: &MainThread) -> Vec<BackendEvent> {
             self.0.take().into_iter().collect()
         }
-        fn discard_staged(&mut self, _: BackendKind, _: plx_playback_contract::AttemptId,
+        fn discard_staged(&mut self, _: BackendKind, _: &MainThread, _: plx_playback_contract::AttemptId,
             _: SourceKey) {}
         fn exit_disposition(&self) -> ExitDisposition { ExitDisposition::Clean }
     }
@@ -3184,7 +3206,7 @@ mod load_outcome_tests {
         pa.drain_load_outcomes(&mut ps);
         assert_eq!(crate::route::route_start_status(attempt), crate::route::RouteStartStatus::Pending);
 
-        let mut eng = crate::player::engine::streaming_engine_for_test(8);
+        let mut eng = crate::player::engine::streaming_neutral_engine_for_test(8, pa.host_sink_arc());
         eng.attempt = attempt.contract_id();
         pa.install(eng);
         pa.bind_feed_attempt(attempt, 0);
@@ -3216,7 +3238,7 @@ mod load_outcome_tests {
         let mut ps = crate::route::PlaybackSession::IDLE;
         let mut pa = PlayerAdapter::new_probed(unsafe { MainThread::assume() });
         assert!(!pa.is_live() && pa.active_feed_attempt().is_none());
-        let mut eng = crate::player::engine::streaming_engine_for_test(8);
+        let mut eng = crate::player::engine::streaming_neutral_engine_for_test(8, pa.host_sink_arc());
         eng.attempt = attempt.contract_id();
         pa.install(eng);
         pa.bind_feed_attempt(attempt, 7);
@@ -3242,7 +3264,7 @@ mod load_outcome_tests {
         assert!(!pa.mark_foreground_follows_feed_load(bound), "nothing is bound");
         assert!(!pa.foreground_follows_feed_load());
 
-        let mut eng = crate::player::engine::streaming_engine_for_test(8);
+        let mut eng = crate::player::engine::streaming_neutral_engine_for_test(8, pa.host_sink_arc());
         eng.attempt = bound.contract_id();
         pa.install(eng);
         pa.bind_feed_attempt(bound, 0);
@@ -3277,7 +3299,7 @@ mod load_outcome_tests {
         early.deliver(8, true, Some(123));
         pa.drain_load_outcomes(&mut ps);
 
-        let mut eng = crate::player::engine::streaming_engine_for_test(8);
+        let mut eng = crate::player::engine::streaming_neutral_engine_for_test(8, pa.host_sink_arc());
         eng.attempt = attempt.contract_id();
         pa.install(eng);
         pa.bind_feed_attempt(attempt, 41);

@@ -585,8 +585,9 @@ fn uriprobe_driver_delayed_initial_play_reply_cannot_grade_resume() {
 #[cfg(all(feature = "sim", feature = "play-feed"))]
 mod hostsim {
     use super::*;
+    use plx_feed_starfish::ffi_host::ExportedWindowSeam as ExportedHost;
     use plxnative_modules::host::testing::{
-        reset_feed_session_for_test, AbandonedFeedSession, ExportedWindowSeam as ExportedHost,
+        reset_feed_session_for_test, AbandonedFeedSession,
     };
     use std::time::Instant;
     use std::io::{BufRead, BufReader, Write};

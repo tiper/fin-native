@@ -7,25 +7,26 @@
 //! [`NativeStop`] in progress between its phases; the verbs, their
 //! borrows and their answers are otherwise unchanged.
 
+use crate::configure_machine::ConfigureJoin;
 use crate::feed_driver::FeedDriver;
 use crate::feed_pump;
 use crate::feed_resources::FeedResources;
 use crate::feed_state::PendingRelease;
 use crate::native_executor::{
-    begin_native_open, prepare_native_open_with_sink, reap_abandoned_load_resource, NativePrepared,
+    begin_native_open, prepare_native_open, reap_abandoned_load_resource, NativePrepared,
     NativeStop, PrepareRefusal,
 };
 use crate::open::PhysicalOpen;
-use crate::shared::FEED_TX;
+use crate::shared::{apply_events_to_shared, FEED_TX};
 use crate::side_reader::SideReaderOpen;
 use plx_base::task::MainThread;
+use plx_playback_contract::demux::DemuxSession;
 use plx_playback_contract::feed::{
     AcceptedLoadOutcome, CtorGate, DisplayFacts, DvWithdrawal, FeedCommand, FeedControl,
     FeedFacts, FeedLoad, FeedOpen, FeedSeek, FeedStop, FeedTransportAction, HoldRoute, LoadTick,
     OpenRequest, PausedSeekStep, PresentationTick, ReleaseHandoff, ResetScope, SeekPause,
     SinkPhase, StuckSeekAction, UnblockFacts, UserPauseOutcome, UserResumeOutcome,
 };
-use plx_playback_contract::demux::DemuxSession;
 use plx_playback_contract::packet_sink::SinkEpoch;
 use plx_playback_contract::{
     AttemptId, BackendEvent, BackendKind, Capabilities, CommandId, DispatchResult, DriverSet,
@@ -45,11 +46,10 @@ pub struct FeedBackend {
     /// main-thread tail ([`FeedStop::run_release_tail`]).
     returned_release: Option<PendingRelease>,
     /// The prepared open between [`FeedOpen::open_prepare`] and [`FeedOpen::open_stage`] (or
-    /// [`FeedOpen::open_abort`]): it owns the clock and native-epoch guards, a payload and a side
-    /// reader, so it stays here instead of crossing the seam. At most one exists.
+    /// [`FeedOpen::open_abort`]): it owns the clock and native-epoch guards and side reader.
     prepared: Option<NativePrepared>,
     /// Per-epoch open/probe join state for [`ConfigureTiming::AfterProbe`] and `AtOpen` sinks.
-    probe_join: crate::starfish::ConfigureJoin,
+    probe_join: ConfigureJoin,
     /// Last polled media position + timestamp for `ClockKind::Polled` sinks.
     last_polled_clock: Option<(std::time::Instant, i64)>,
 }
@@ -62,7 +62,7 @@ impl FeedBackend {
             stop: None,
             returned_release: None,
             prepared: None,
-            probe_join: crate::starfish::ConfigureJoin::new(),
+            probe_join: ConfigureJoin::new(),
             last_polled_clock: None,
         }
     }
@@ -71,62 +71,6 @@ impl FeedBackend {
     pub fn resources(&self) -> &FeedResources { &self.resources }
 
     pub fn resources_mut(&mut self) -> &mut FeedResources { &mut self.resources }
-}
-
-/// Project a [`VideoSink`]'s display-path facts into the neutral [`DisplayFacts`] value so
-/// callers above `plx_play_feed` never inspect `VideoSink` or `VP_*` directly.
-pub fn display_facts_of(sink: &dyn plx_acb::sink::VideoSink) -> DisplayFacts {
-    let lacks_video_path = sink.lacks_video_path();
-    let window_id_present = !sink.window_id().to_bytes().is_empty();
-    match sink.window_mode() {
-        plx_acb::sink::VP_EXPORTED => DisplayFacts {
-            lacks_video_path,
-            mode_tag: "exported",
-            diag_label: "exported window (webOS 5+)",
-            window_id_present,
-        },
-        plx_acb::sink::VP_ACB => DisplayFacts {
-            lacks_video_path,
-            mode_tag: "acb",
-            diag_label: "ACB (webOS 4)",
-            window_id_present,
-        },
-        _ => DisplayFacts {
-            lacks_video_path,
-            ..DisplayFacts::NONE
-        },
-    }
-}
-
-/// Mute the sink for a paused preroll's Play window (`native_executor::try_prime`, immediately
-/// before that Play; the composition's hook runs this over its own fenced sink): the preroll plays
-/// ONE picture for a viewer who is paused, and the ~0.2-0.3 s until the plane binds is audible.
-pub fn mute_for_preroll_on(sink: &dyn plx_acb::sink::VideoSink, mt: &MainThread) {
-    unsafe { sink.set_volume(mt, 0) };
-    let default = plx_acb::sink::PIPELINE_DEFAULT_VOLUME;
-    plx_base::eventlog::log(&format!(
-        "preroll: volume set 0 (pipeline default {default} is restored later; no readback)"
-    ));
-}
-
-/// Mirror the ACB PLAYSTATE on transport pause/resume once the plane is streaming (`SinkPhase::Presenting`).
-pub fn acb_mirror_playstate_on(
-    sink: &dyn plx_acb::sink::VideoSink,
-    plane: &plx_acb::plane::PlaneOwner,
-    mt: &MainThread,
-    stage: SinkPhase,
-    playing: bool,
-) {
-    if !plane.handle() || stage < SinkPhase::Presenting {
-        return;
-    }
-    unsafe {
-        if playing {
-            sink.plane_resume(mt);
-        } else {
-            sink.plane_pause(mt);
-        }
-    }
 }
 
 /// The feed alone composes with the runner directly, as a URI-only set does: it answers only for
@@ -149,8 +93,11 @@ impl DriverSet for FeedBackend {
         self.driver.poll(&mut self.resources)
     }
 
-    fn discard_staged(&mut self, backend: BackendKind, attempt: AttemptId, key: SourceKey) {
-        if backend == BackendKind::Feed { self.driver.discard_staged(attempt, key); }
+    fn discard_staged(&mut self, backend: BackendKind, mt: &MainThread, attempt: AttemptId, key: SourceKey) {
+        if backend == BackendKind::Feed {
+            self.driver.discard_staged(&self.resources, mt, attempt, key);
+            self.probe_join.reset();
+        }
     }
 
     fn exit_disposition(&self) -> ExitDisposition {
@@ -197,62 +144,47 @@ impl FeedSeek for FeedBackend {
 impl FeedLoad for FeedBackend {
     fn drain_events(&mut self, mt: &MainThread) {
         let shared = self.resources.shared();
-        if let Some(sink) = self.resources.configured_packet_sink() {
-            let mut events = Vec::new();
-            sink.drain_events(mt, &mut events);
-            if !events.is_empty() {
-                crate::starfish::apply_events_to_shared(shared, &events);
-                self.probe_join.on_sink_events(&events);
+        let sink = self.resources.packet_sink();
+        let mut events = Vec::new();
+        sink.drain_events(mt, &mut events);
+        if !events.is_empty() {
+            apply_events_to_shared(shared, &events);
+            self.probe_join.on_sink_events(&events);
+            if events.iter().any(|ev| {
+                matches!(ev, plx_playback_contract::packet_sink::SinkEvent::Opened(Err(_)))
+            }) {
+                self.driver.note_sink_open_failed();
             }
-            if sink.traits().clock == plx_playback_contract::packet_sink::ClockKind::Polled
-                && self
-                    .resources
-                    .engine_stage()
-                    .is_some_and(|st| st >= SinkPhase::Presenting)
+        }
+        if sink.traits().clock == plx_playback_contract::packet_sink::ClockKind::Polled
+            && self
+                .resources
+                .engine_stage()
+                .is_some_and(|st| st >= SinkPhase::Presenting)
+        {
+            if let plx_playback_contract::packet_sink::ClockSample::Known { media, at } =
+                sink.clock()
             {
-                if let plx_playback_contract::packet_sink::ClockSample::Known { media, at } =
-                    sink.clock()
-                {
-                    let should_tick = match self.last_polled_clock {
-                        None => shared.seen_frame.load(std::sync::atomic::Ordering::Relaxed),
-                        Some((prev_at, prev_media)) => {
-                            media.0 != prev_media
-                                && at.saturating_duration_since(prev_at)
-                                    >= std::time::Duration::from_millis(50)
-                        }
-                    };
-                    if should_tick {
-                        self.last_polled_clock = Some((at, media.0));
-                        let pos_events = [
-                            plx_playback_contract::packet_sink::SinkEvent::Diagnostic(
-                                "vpres_ms",
-                                crate::shared::vclock_ms().to_string(),
-                            ),
-                            plx_playback_contract::packet_sink::SinkEvent::Position { media },
-                        ];
-                        crate::starfish::apply_events_to_shared(shared, &pos_events);
+                let should_tick = match self.last_polled_clock {
+                    None => shared.seen_frame.load(std::sync::atomic::Ordering::Relaxed),
+                    Some((prev_at, prev_media)) => {
+                        media.0 != prev_media
+                            && at.saturating_duration_since(prev_at)
+                                >= std::time::Duration::from_millis(50)
                     }
+                };
+                if should_tick {
+                    self.last_polled_clock = Some((at, media.0));
+                    let pos_events = [
+                        plx_playback_contract::packet_sink::SinkEvent::Diagnostic(
+                            "vpres_ms",
+                            crate::shared::vclock_ms().to_string(),
+                        ),
+                        plx_playback_contract::packet_sink::SinkEvent::Position { media },
+                    ];
+                    apply_events_to_shared(shared, &pos_events);
                 }
             }
-            if let Some(cfg) = shared
-                .probed_stream_config
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-            {
-                self.probe_join.on_stream_facts(cfg);
-            }
-            let _ = self.probe_join.maybe_configure(&*sink, mt);
-            return;
-        }
-        let sink = crate::starfish::StarfishPacketSink::for_shared(
-            self.resources.hooks().feed.sink,
-            shared,
-        );
-        sink.set_allow_vp9_hdr(!plx_base::devtrig::flag("novp9hdr"));
-        let events = crate::starfish::drain_shared_into(shared, &sink, mt);
-        if !events.is_empty() {
-            self.probe_join.on_sink_events(&events);
         }
         if let Some(cfg) = shared
             .probed_stream_config
@@ -262,7 +194,7 @@ impl FeedLoad for FeedBackend {
         {
             self.probe_join.on_stream_facts(cfg);
         }
-        let _ = self.probe_join.maybe_configure(&sink, mt);
+        let _ = self.probe_join.maybe_configure(&*sink, mt);
     }
 
     fn tick_load(&mut self, mt: &MainThread, now: u32, segmented_hls: bool,
@@ -318,9 +250,7 @@ impl FeedLoad for FeedBackend {
         self.resources.is_live().then(|| {
             let mut facts = feed_pump::native_feed_facts();
             facts.raw.load = self.resources.load_raw();
-            if let Some(sink) = self.resources.configured_packet_sink() {
-                facts.raw.seek_style = sink.traits().seek;
-            }
+            facts.raw.seek_style = self.resources.sink().effective_seek_style();
             facts
         })
     }
@@ -328,24 +258,15 @@ impl FeedLoad for FeedBackend {
     fn has_abandoned_load(&self) -> bool { self.resources.has_abandoned_load() }
 
     fn reap_abandoned_load(&mut self, mt: &MainThread) -> bool {
-        let hooks = self.resources.hooks();
-        reap_abandoned_load_resource(&mut self.resources, mt, &hooks.release)
+        reap_abandoned_load_resource(&mut self.resources, mt)
     }
 
     fn display_facts(&self) -> DisplayFacts {
-        if let Some(sink) = self.resources.configured_packet_sink() {
-            sink.display_facts()
-        } else {
-            display_facts_of((self.resources.hooks().feed.sink)())
-        }
+        self.resources.sink().display_facts()
     }
 
     fn acb_ok(&self) -> bool {
-        if self.resources.configured_packet_sink().is_some() {
-            false
-        } else {
-            self.resources.hooks().release.plane.any_handle()
-        }
+        self.resources.sink().plane_active()
     }
 }
 
@@ -357,14 +278,14 @@ impl FeedOpen for FeedBackend {
     fn open_prepare(&mut self, mt: &MainThread, request: OpenRequest) -> Result<u32, Failure> {
         debug_assert!(self.prepared.is_none(), "an open is staged or aborted before the next one");
         self.last_polled_clock = None;
-        let hooks = &self.resources.hooks().prepare;
-        let configured_sink = self.resources.configured_packet_sink();
+        let hooks = self.resources.hooks();
+        let sink = self.resources.packet_sink();
         let side_reader = Box::new(SideReaderOpen::new(request.side_reader, hooks.side_reader_job));
-        let prepared = prepare_native_open_with_sink(
+        let prepared = prepare_native_open(
             mt, self.resources.shared(), request.start_paused, request.seek_preroll,
             request.stream.map(PhysicalOpen::from), request.sample, request.is_h265,
             request.session_rate, side_reader, request.no_audio,
-            request.dv_landing, hooks, configured_sink.as_ref(),
+            request.dv_landing, hooks, &sink,
         ).map_err(|refusal| match refusal {
             PrepareRefusal::ClockBusy | PrepareRefusal::NativeBusy => Failure::Busy,
             PrepareRefusal::Refused => Failure::Refused,
@@ -372,7 +293,7 @@ impl FeedOpen for FeedBackend {
         let epoch = prepared.native_epoch();
         self.probe_join.arm(
             SinkEpoch(epoch),
-            plx_playback_contract::packet_sink::ConfigureTiming::AtOpen,
+            sink.traits().configure,
         );
         self.prepared = Some(prepared);
         Ok(epoch)
@@ -382,12 +303,26 @@ impl FeedOpen for FeedBackend {
         -> Result<(), Failure> {
         let Some(mut prepared) = self.prepared.take() else { return Err(Failure::Stale); };
         prepared.bind_demux_session(session);
-        self.driver.stage(attempt, key, prepared)
+        match self.driver.stage(attempt, key, prepared) {
+            Ok(()) => Ok(()),
+            Err(rejected) => {
+                self.prepared = Some(rejected);
+                Err(Failure::Busy)
+            }
+        }
     }
 
-    fn open_abort(&mut self) {
-        self.prepared = None;
+    fn open_abort(&mut self, mt: &MainThread) -> Option<ReleaseHandoff> {
+        let handoff = self.prepared.take().and_then(|prepared| prepared.abort(mt)).map(|release| {
+            let handoff = ReleaseHandoff {
+                epoch: release.epoch(),
+                at: release.handed_off_at(),
+            };
+            self.resources.park_release(release);
+            handoff
+        });
         self.probe_join.reset();
+        handoff
     }
 }
 
@@ -419,9 +354,8 @@ impl FeedStop for FeedBackend {
     fn stop_report_dispatched(&mut self) { self.stop_mut().report_dispatched(); }
 
     fn stop_release(&mut self, mt: &MainThread, for_reload: bool) {
-        let hooks = self.resources.hooks();
         let stop = self.stop.as_mut().expect("stop_begin ran before this phase of the stop");
-        stop.release_and_drain(mt, &mut self.resources, for_reload, &hooks.release);
+        stop.release_and_drain(mt, &mut self.resources, for_reload);
     }
 
     fn stop_finish(&mut self, for_reload: bool) -> Option<ReleaseHandoff> {
@@ -459,7 +393,7 @@ impl FeedStop for FeedBackend {
     }
 
     fn run_release_tail(&mut self, mt: &MainThread, epoch: u32) -> bool {
-        use plx_playback_contract::packet_sink::{PacketSink as _, ReleaseTail};
+        use plx_playback_contract::packet_sink::ReleaseTail;
         let Some(release) = self.returned_release.take() else { return false; };
         debug_assert_eq!(release.epoch(), epoch);
         let attempt = release.attempt();
@@ -474,15 +408,21 @@ impl FeedStop for FeedBackend {
                 unreachable!("take_finished_release only pops a release whose worker finished")
             }
         };
-        self.driver.note_release(attempt, status);
+        if let Some(attempt) = attempt {
+            self.driver.note_release(attempt, status);
+        }
         true
+    }
+
+    fn pending_release_handoff(&self) -> Option<ReleaseHandoff> {
+        self.resources.pending_release_handoff()
     }
 
     fn leak_for_exit(&mut self) {
         if let Some(engine) = self.resources.take() { std::mem::forget(engine); }
         if let Some(release) = self.returned_release.take() { std::mem::forget(release); }
         if let Some(release) = self.resources.take_pending_release_any() { std::mem::forget(release); }
-        if let Some(load) = self.resources.take_abandoned_load() { std::mem::forget(load); }
+        self.resources.sink().leak_for_exit();
     }
 }
 
@@ -513,11 +453,17 @@ impl FeedControl for FeedBackend {
             FeedCommand::NoteFailure(flag) => feed_pump::note_failure(flag),
             FeedCommand::Rebase { playpos_ns, disp_base } => feed_pump::rebase(playpos_ns, disp_base),
             FeedCommand::SelectAudio { idx } => feed_pump::select_audio(idx),
-            FeedCommand::BeginPlayback => crate::seek::set_native_seek_refused(false),
+            FeedCommand::BeginPlayback => {
+                self.resources
+                    .shared()
+                    .playback_generation
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
+                self.resources.sink().on_new_playback();
+            }
             FeedCommand::DvStandDown => feed_pump::dv_stand_down(&mut self.resources),
             FeedCommand::ViewerHoldsStartup => feed_pump::viewer_holds_startup(&mut self.resources),
             FeedCommand::SyncSideReader(want) => crate::side_reader::sync(
-                want.map(|spec| (*spec).clone()), self.resources.hooks().prepare.side_reader_job),
+                want.map(|spec| (*spec).clone()), self.resources.hooks().side_reader_job),
         }
     }
 
@@ -541,67 +487,41 @@ impl FeedControl for FeedBackend {
 
     fn restore_preroll_volume(&mut self, mt: &MainThread) {
         let Some(volume) = FEED_TX.take_preroll_volume() else { return };
-        if let Ok(percent) = u8::try_from(volume) {
-            let packet_sink = self.resources.packet_sink_for_shared();
-            let _ = packet_sink.set_volume(mt, percent);
-        } else {
-            unsafe { (self.resources.hooks().feed.sink)().set_volume(mt, volume) };
-        }
+        let percent = u8::try_from(volume).unwrap_or(100);
+        let _ = self.resources.sink().set_volume(mt, percent);
         plx_base::eventlog::log(&format!("preroll: volume set {volume} (restored; no readback)"));
     }
 
     fn mirror_playstate(&mut self, mt: &MainThread, stage: SinkPhase, playing: bool) {
-        if self.resources.configured_packet_sink().is_none() {
-            (self.resources.hooks().feed.mirror_playstate)(mt, stage, playing);
-        }
+        self.resources
+            .sink()
+            .mirror_display_playstate(mt, stage, playing);
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::native_executor::{
-        FeedHooks, LaunchHooks, NativeHooks, PrepareHooks, ReleaseHooks,
-    };
-    use crate::pcm_lead::PcmLead;
-    use crate::send_ptr::SendPtr;
+    use crate::native_executor::FeedEngineHooks;
     use crate::shared::HlsUserPause;
     use crate::shared::{FEED_SHARED, FEED_TX};
-    use plx_acb::sink::{NoSink, VideoSink};
-    use std::os::raw::c_char;
 
-    fn sink() -> &'static dyn VideoSink { &NoSink }
-
-    /// The mailbox half of a sample, which needs no installed session: these tests grade what a
-    /// command stores, not the session gate of [`FeedLoad::sample`].
     fn mailboxes() -> FeedFacts { feed_pump::native_feed_facts() }
 
-    /// Hooks the tests never call: with no session installed no verb reaches a native seam.
-    const HOOKS: NativeHooks = NativeHooks {
-        prepare: PrepareHooks {
-            sink, on_exported_window_create: || {}, load_refusal_latch: 0,
-            receiver_lease_refused_latch: 0, receiver_seam_unavailable_latch: 0,
-            side_reader_job: &NoSideJob,
-        },
-        launch: LaunchHooks {
-            demux_transport: || unreachable!("no session, no demux"),
-            load_thread: |_: SendPtr<c_char>, _, _, _: PcmLead| {},
-            sink,
-        },
-        feed: FeedHooks {
-            sink, mirror_playstate: |_, _, _| {}, mute_for_preroll: |_| {}, feed_clock_us: || 0,
-        },
-        release: ReleaseHooks {
-            raw_sink: sink,
-            plane: plx_acb::plane::installed(),
-            on_release_step: |_| {},
-            on_exported_window_destroy: || {},
-            spawn_unload: |_| None,
-        },
+    const HOOKS: FeedEngineHooks = FeedEngineHooks {
+        demux_transport: || unreachable!("no session, no demux"),
+        load_refusal_latch: 0,
+        receiver_lease_refused_latch: 0,
+        receiver_seam_unavailable_latch: 0,
+        side_reader_job: &NoSideJob,
+        feed_clock_us: || 0,
     };
 
     pub(crate) fn backend() -> FeedBackend {
-        FeedBackend::new(FeedResources::new(&FEED_SHARED, &HOOKS))
+        let host_sink = std::sync::Arc::new(crate::host_sink::HostPacketSink::new(
+            crate::host_sink::HostHooks::over(&crate::host_sink::NoFrames),
+        ));
+        FeedBackend::new(FeedResources::new(&FEED_SHARED, &HOOKS, host_sink))
     }
 
     /// A forwarded verb gives the answer of the function it wraps: with no session installed the
@@ -671,27 +591,19 @@ pub(crate) mod tests {
         FEED_SHARED.reset_session();
     }
 
-    /// A fresh play gets to try the native `Seek` again (`BeginPlayback`), and the session's
-    /// effective seek style reaches the player in the sample instead of a call.
+    /// A fresh play advances playback_generation (`BeginPlayback`), and `FeedLoad::sample()`
+    /// reports the configured sink's effective seek style.
     #[test]
-    fn a_new_playback_clears_the_native_seek_latch_and_the_sample_carries_the_seek_mode() {
-        use crate::seek::SeekMode;
+    fn a_new_playback_advances_generation_and_sample_reports_sink_seek_style() {
         use plx_playback_contract::packet_sink::{SeekResume, SeekStyle};
+        use std::sync::atomic::Ordering::Acquire;
         let _serial = plx_base::testlock::serial();
         let mut backend = backend();
-        crate::seek::set_native_seek_refused(true);
+        let before = FEED_SHARED.playback_generation.load(Acquire);
         backend.command(FeedCommand::BeginPlayback);
-        assert!(!crate::seek::native_seek_refused());
-        crate::seek::set_seek_mode(SeekMode::NativeSeek);
+        assert_eq!(FEED_SHARED.playback_generation.load(Acquire), before.wrapping_add(1));
         assert_eq!(
-            mailboxes().raw.seek_style,
-            SeekStyle::InPlace { resume: SeekResume::SameTarget }
-        );
-        crate::seek::set_seek_mode(SeekMode::Reload);
-        assert_eq!(mailboxes().raw.seek_style, SeekStyle::ReopenOnly);
-        crate::seek::set_seek_mode(SeekMode::Segment);
-        assert_eq!(
-            mailboxes().raw.seek_style,
+            backend.resources().sink().effective_seek_style(),
             SeekStyle::InPlace { resume: SeekResume::SameTarget }
         );
     }
@@ -1131,12 +1043,12 @@ pub(crate) mod tests {
         let mut backend = backend();
         assert!(backend.open_begin(&mt));
         backend.open_prepare(&mt, sample_request()).expect("the first open prepares");
-        backend.open_abort();
+        backend.open_abort(&mt);
         assert!(backend.open_begin(&mt));
         let epoch = backend.open_prepare(&mt, sample_request())
             .expect("the guards of the lost start were released, so the next start prepares");
         assert!(epoch > 0);
-        backend.open_abort();
+        backend.open_abort(&mt);
     }
 
     #[test]
@@ -1148,7 +1060,7 @@ pub(crate) mod tests {
         assert_eq!(backend.capabilities(BackendKind::Uri), None);
         assert!(backend.poll(&mt).is_empty());
         assert_eq!(backend.exit_disposition(), ExitDisposition::Clean);
-        backend.discard_staged(BackendKind::Feed, AttemptId::new(1, 1), SourceKey::new(1));
+        backend.discard_staged(BackendKind::Feed, &mt, AttemptId::new(1, 1), SourceKey::new(1));
         assert_eq!(backend.take_transport_action(), None);
     }
 
@@ -1387,6 +1299,188 @@ pub(crate) mod tests {
         control.stop_report_dispatched();
         control.stop_release(&mt, false);
         assert!(control.stop_finish(false).is_none());
+        FEED_SHARED.reset_session();
+    }
+
+    #[test]
+    fn open_abort_with_async_unload_parks_pending_release_until_tail_finishes() {
+        use plx_playback_contract::packet_sink::{
+            AccessUnit, ClockSample, OpenAnswer, PacketSink, Rect, ReleaseOutcome, ReleaseTail,
+            ReleaseTicket, SeekAnswer, SessionOpen, SinkEpoch, SinkEvent, SinkTraits, Size,
+            StreamConfig, StreamKind, Submit, Timestamp, Verb,
+        };
+        use std::sync::atomic::{AtomicBool, Ordering as AOrd};
+        use std::sync::Arc;
+        use std::task::Poll;
+
+        struct AsyncUnloadSink {
+            unload_finished: AtomicBool,
+            joined: AtomicBool,
+            finished: AtomicBool,
+        }
+        impl PacketSink for AsyncUnloadSink {
+            fn traits(&self) -> &SinkTraits { &crate::host_sink::HostPacketSink::TRAITS }
+            fn open(&self, _mt: &MainThread, _s: &SessionOpen, _e: SinkEpoch) -> OpenAnswer { OpenAnswer::Started }
+            fn configure(&self, _mt: &MainThread, _c: &StreamConfig) -> Verb { Verb::Ok }
+            fn submit(&self, _mt: &MainThread, _au: &AccessUnit<'_>) -> Submit { Submit::Accepted }
+            fn start(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn pause(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn resume(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn set_volume(&self, _mt: &MainThread, _p: u8) -> Verb { Verb::Ok }
+            fn set_rate(&self, _mt: &MainThread, _r: i32) -> Verb { Verb::Ok }
+            fn seek(&self, _mt: &MainThread, _t: Timestamp) -> SeekAnswer { SeekAnswer::Accepted }
+            fn end_of_stream(&self, _mt: &MainThread, _k: StreamKind) -> Verb { Verb::Ok }
+            fn place(&self, _mt: &MainThread, _s: Size, _r: Rect) -> Verb { Verb::Ok }
+            fn clock(&self) -> ClockSample { ClockSample::Unknown }
+            fn drain_events(&self, _mt: &MainThread, _out: &mut Vec<SinkEvent>) {}
+            fn release(&self, _t: ReleaseTicket) -> ReleaseOutcome { ReleaseOutcome::Released }
+            fn finish_release(&self, _mt: &MainThread) -> Poll<ReleaseTail> {
+                self.finished.store(true, AOrd::Release);
+                Poll::Ready(ReleaseTail::Done)
+            }
+            fn display_facts(&self) -> DisplayFacts { DisplayFacts::NONE }
+            fn join_open_worker(&self, _may_abandon: bool) -> bool { false }
+            fn release_pending(&self) -> bool { !self.finished.load(AOrd::Acquire) }
+            fn release_worker_finished(&self) -> bool { self.unload_finished.load(AOrd::Acquire) }
+            fn join_release_worker(&self) { self.joined.store(true, AOrd::Release); }
+        }
+
+        let _serial = plx_base::testlock::serial();
+        FEED_SHARED.reset_session();
+        let mt = unsafe { MainThread::assume() };
+        let sink = Arc::new(AsyncUnloadSink {
+            unload_finished: AtomicBool::new(false),
+            joined: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+        });
+        let mut backend = FeedBackend::new(FeedResources::new(
+            &FEED_SHARED,
+            &HOOKS,
+            Arc::clone(&sink) as Arc<dyn PacketSink>,
+        ));
+
+        assert!(backend.open_begin(&mt));
+        let epoch = backend.open_prepare(&mt, sample_request()).expect("open prepares");
+        let handoff = backend
+            .open_abort(&mt)
+            .expect("async Unload on open_abort must return ReleaseHandoff");
+        assert_eq!(handoff.epoch, epoch);
+        assert_eq!(
+            backend.pending_release_handoff().map(|h| h.epoch),
+            Some(epoch),
+        );
+        assert_eq!(
+            backend.exit_disposition(),
+            ExitDisposition::PreserveNativeOwnership,
+        );
+        // Active epoch stays un-retired until the off-frame release finishes.
+        assert!(FEED_SHARED.begin_native_release(epoch));
+        assert!(FEED_SHARED.native_releasing());
+        assert_eq!(backend.take_returned_release(), None);
+
+        sink.unload_finished.store(true, AOrd::Release);
+        assert_eq!(backend.take_returned_release(), Some(epoch));
+        assert!(sink.joined.load(AOrd::Acquire));
+        assert!(backend.run_release_tail(&mt, epoch));
+        assert!(sink.finished.load(AOrd::Acquire));
+        assert_eq!(backend.exit_disposition(), ExitDisposition::Clean);
+        FEED_SHARED.retire_native_session(epoch);
+        FEED_SHARED.reset_session();
+    }
+
+    #[test]
+    fn discard_staged_aborts_open_and_parks_pending_release_preserving_epoch() {
+        use crate::demux_clock::{DemuxMediaHooks, FeedDemuxSession};
+        use plx_playback_contract::demux::DemuxSubtitle;
+        use plx_playback_contract::packet_sink::{
+            AccessUnit, ClockSample, OpenAnswer, PacketSink, Rect, ReleaseOutcome, ReleaseTail,
+            ReleaseTicket, SeekAnswer, SessionOpen, SinkEpoch, SinkEvent, SinkTraits, Size,
+            StreamConfig, StreamKind, Submit, Timestamp, Verb,
+        };
+        use plx_playback_contract::subtitle::{DecodeKind, Manifest, RawCue, TrackInfo};
+        use std::sync::atomic::{AtomicBool, Ordering as AOrd};
+        use std::sync::Arc;
+        use std::task::Poll;
+
+        struct NoSub;
+        impl DemuxSubtitle for NoSub {
+            fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn max_header_bytes(&self) -> usize { 0 }
+            fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
+            fn record_tracks(&self) {}
+            fn selected_track(&self) -> i32 { -1 }
+            fn bitmap_budget(&self) -> usize { 0 }
+            fn emit(&mut self, _: u64, _: RawCue) {}
+            fn seek(&mut self, _: u64) {}
+        }
+        struct AsyncStagedDiscardSink {
+            unload_finished: AtomicBool,
+            joined: AtomicBool,
+            finished: AtomicBool,
+        }
+        impl PacketSink for AsyncStagedDiscardSink {
+            fn traits(&self) -> &SinkTraits { &crate::host_sink::HostPacketSink::TRAITS }
+            fn open(&self, _mt: &MainThread, _s: &SessionOpen, _e: SinkEpoch) -> OpenAnswer { OpenAnswer::Started }
+            fn configure(&self, _mt: &MainThread, _c: &StreamConfig) -> Verb { Verb::Ok }
+            fn submit(&self, _mt: &MainThread, _au: &AccessUnit<'_>) -> Submit { Submit::Accepted }
+            fn start(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn pause(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn resume(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn set_volume(&self, _mt: &MainThread, _p: u8) -> Verb { Verb::Ok }
+            fn set_rate(&self, _mt: &MainThread, _r: i32) -> Verb { Verb::Ok }
+            fn seek(&self, _mt: &MainThread, _t: Timestamp) -> SeekAnswer { SeekAnswer::Accepted }
+            fn end_of_stream(&self, _mt: &MainThread, _k: StreamKind) -> Verb { Verb::Ok }
+            fn place(&self, _mt: &MainThread, _s: Size, _r: Rect) -> Verb { Verb::Ok }
+            fn clock(&self) -> ClockSample { ClockSample::Unknown }
+            fn drain_events(&self, _mt: &MainThread, _out: &mut Vec<SinkEvent>) {}
+            fn release(&self, _t: ReleaseTicket) -> ReleaseOutcome { ReleaseOutcome::Released }
+            fn finish_release(&self, _mt: &MainThread) -> Poll<ReleaseTail> {
+                self.finished.store(true, AOrd::Release);
+                Poll::Ready(ReleaseTail::Done)
+            }
+            fn display_facts(&self) -> DisplayFacts { DisplayFacts::NONE }
+            fn join_open_worker(&self, _may_abandon: bool) -> bool { false }
+            fn release_pending(&self) -> bool { !self.finished.load(AOrd::Acquire) }
+            fn release_worker_finished(&self) -> bool { self.unload_finished.load(AOrd::Acquire) }
+            fn join_release_worker(&self) { self.joined.store(true, AOrd::Release); }
+        }
+
+        let _serial = plx_base::testlock::serial();
+        FEED_SHARED.reset_session();
+        let mt = unsafe { MainThread::assume() };
+        let sink = Arc::new(AsyncStagedDiscardSink {
+            unload_finished: AtomicBool::new(false),
+            joined: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+        });
+        let mut backend = FeedBackend::new(FeedResources::new(
+            &FEED_SHARED,
+            &HOOKS,
+            Arc::clone(&sink) as Arc<dyn PacketSink>,
+        ));
+        let attempt = AttemptId::new(2, 1);
+        let key = SourceKey::new(9);
+        assert!(backend.open_begin(&mt));
+        let epoch = backend.open_prepare(&mt, sample_request()).expect("open prepares");
+        let session = FeedDemuxSession::capture(
+            attempt,
+            epoch,
+            DemuxMediaHooks { exit_latch: |_| 0, replace_track_names: |n| n },
+            |_| NoSub,
+        );
+        backend.open_stage(attempt, key, session).expect("open stages");
+        backend.discard_staged(BackendKind::Feed, &mt, attempt, key);
+
+        assert_eq!(backend.pending_release_handoff().map(|h| h.epoch), Some(epoch));
+        assert_eq!(backend.exit_disposition(), ExitDisposition::PreserveNativeOwnership);
+        assert!(FEED_SHARED.begin_native_release(epoch), "epoch stays active until async release finishes");
+        sink.unload_finished.store(true, AOrd::Release);
+        assert_eq!(backend.take_returned_release(), Some(epoch));
+        assert!(sink.joined.load(AOrd::Acquire));
+        assert!(backend.run_release_tail(&mt, epoch));
+        assert!(sink.finished.load(AOrd::Acquire));
+        assert_eq!(backend.exit_disposition(), ExitDisposition::Clean);
+        FEED_SHARED.retire_native_session(epoch);
         FEED_SHARED.reset_session();
     }
 }

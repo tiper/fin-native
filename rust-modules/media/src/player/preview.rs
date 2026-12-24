@@ -1240,10 +1240,10 @@ mod abandoned_load_tests {
         eng.attempt = attempt.contract_id();
         eng.stage = SinkPhase::Opening;
         let hold = Arc::clone(release);
-        eng.load_th = plx_base::task::spawn("media", move || {
+        let worker = plx_base::task::spawn("media", move || {
             while !hold.load(Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_millis(1)); }
-        });
-        assert!(eng.load_th.is_some(), "the Load stand-in thread started");
+        }).expect("the Load stand-in thread started");
+        pa.host_sink().set_open_worker(worker);
         pa.install(eng);
         ps.begin_attempt_view(attempt, crate::player::attempt_view::Backend::Feed);
         crate::route::mark_preview_for_test(ps);
@@ -1252,8 +1252,9 @@ mod abandoned_load_tests {
 
     /// Wait (bounded) until the Engine's Load thread has returned.
     fn await_load_return(pa: &mut crate::player::adapter::PlayerAdapter) {
+        use plx_playback_contract::packet_sink::PacketSink;
         let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !pa.engine().is_none_or(|eng| eng.load_th.as_ref().is_none_or(|th| th.is_finished())) {
+        while !pa.host_sink().open_worker_finished() {
             assert!(std::time::Instant::now() < give_up, "the Load thread never returned");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }

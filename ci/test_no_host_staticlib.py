@@ -45,6 +45,9 @@ CRATE = "plxnative_modules"
 # webOS one is the webOS platform crate's (the Makefile asks for it with `cargo rustc -p plx_platform_webos
 # --crate-type staticlib`), the Tizen one the Tizen platform crate's (`mk/platform-tizen.mk`, `PLATFORM=tizen`).
 LAYER_CRATES = ("plx_base", "plx_machine", "plx_net", "plx_os", "plx_acb", "plx_gfx", "plx_ui", "plx_plex", "plx_telemetry", "plx_data", "plx_session", "plx_media", "plx_playback_contract", "plx_play_uri", "plx_play_feed", "plx_media_codecs", "plx_appkit", "plx_screens", "plx_shell_sdl", "plx_owp")
+# Platform-only layer crates depended on by a platform crate (`plx_platform_webos`) rather than by
+# `plxnative-modules`, so they appear in `resolve_platforms()`'s unit graph.
+PLATFORM_ONLY_LAYER_CRATES = ("plx_feed_starfish",)
 # The three platform crates (W7b, and W9's Tizen): dependents of the app crate, never dependencies of it, so they are
 # in a unit graph of their own, and held to the same rule.
 PLATFORM_CRATES = ("plx_platform_webos", "plx_platform_desktop", "plx_platform_tizen")
@@ -52,7 +55,7 @@ TOOLCHAIN = pinned()  # the repo's one toolchain
 # What the workspace needs for cargo to resolve (not compile) the app package: the manifest and
 # lockfile, the `.cargo/config.toml` that cargo finds from the working directory, and the sources
 # the manifest names. A mutated copy replaces `Cargo.toml` only.
-WORKSPACE_FILES = (".cargo", "Cargo.lock", "build.rs", "build_support", "src", "storage", "base", "machine", "net", "os", "acb", "gfx", "ui", "plex", "telemetry", "data", "session", "media", "playback-contract", "play-uri", "play-feed", "media-codecs", "appkit", "screens", "shell-sdl", "platform-webos", "platform-desktop", "platform-tizen", "owp")
+WORKSPACE_FILES = (".cargo", "Cargo.lock", "build.rs", "build_support", "src", "storage", "base", "machine", "net", "os", "acb", "gfx", "ui", "plex", "telemetry", "data", "session", "media", "playback-contract", "play-uri", "play-feed", "feed-starfish", "media-codecs", "appkit", "screens", "shell-sdl", "platform-webos", "platform-desktop", "platform-tizen", "owp")
 
 
 def offences(unit_graph=None, metadata=None, crate=CRATE):
@@ -184,7 +187,9 @@ class HostBuildTests(unittest.TestCase):
         # crate, the staticlib crate included, writes none.
         platforms = resolve_platforms(ROOT / "rust-modules")
         self.assertEqual(layer_offences(platforms, PLATFORM_CRATES), [], "a platform crate would build more than an rlib")
-        for crate in PLATFORM_CRATES:
+        self.assertEqual(layer_offences(platforms, PLATFORM_ONLY_LAYER_CRATES), [],
+                         "a platform-only layer crate would build more than an rlib")
+        for crate in (*PLATFORM_CRATES, *PLATFORM_ONLY_LAYER_CRATES):
             self.assertEqual(offences(platforms, meta, crate=crate), [], f"{crate} would build more than an rlib")
 
 

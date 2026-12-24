@@ -60,23 +60,12 @@ impl Probe {
     }
 
     /// Call `pause` through the Feed's own fenced sink, to verify that main-thread verbs are
-    /// refused while an off-frame `Unload` owns the native object.
+    /// refused while an off-frame release owns the native object.
     pub fn pause_fenced_sink(&self, mt: &MainThread) -> std::os::raw::c_int {
-        use plx_playback_contract::packet_sink::{PacketSink, Verb};
-        let sink = self.0.borrow().feed.resources().hooks().feed.sink;
-        let shared = self.0.borrow().feed.resources().shared();
-        let packet_sink = crate::starfish::StarfishPacketSink::for_shared(sink, shared);
+        use plx_playback_contract::packet_sink::Verb;
+        let packet_sink = self.0.borrow().feed.resources().packet_sink();
         i32::from(packet_sink.pause(mt) == Verb::Ok)
     }
-}
-
-pub fn boot_acb_plane_for_test() {
-    plx_acb::plane::installed().reset_for_test();
-    plx_acb::plane::installed().boot(plx_acb::plane::PlaneFacts { handle: true, player_type: 10 });
-}
-
-pub fn reset_acb_plane_for_test() {
-    plx_acb::plane::installed().reset_for_test();
 }
 
 /// Forwards `&mut self` Feed verbs to the shared [`FeedSet`]'s Feed.
@@ -121,8 +110,8 @@ impl DriverSet for SharedFeedSet {
 
     fn poll(&mut self, mt: &MainThread) -> Vec<BackendEvent> { self.0.borrow_mut().poll(mt) }
 
-    fn discard_staged(&mut self, backend: BackendKind, attempt: AttemptId, key: SourceKey) {
-        self.0.borrow_mut().discard_staged(backend, attempt, key);
+    fn discard_staged(&mut self, backend: BackendKind, mt: &MainThread, attempt: AttemptId, key: SourceKey) {
+        self.0.borrow_mut().discard_staged(backend, mt, attempt, key);
     }
 
     fn exit_disposition(&self) -> ExitDisposition { self.0.borrow().exit_disposition() }
@@ -180,7 +169,7 @@ impl FeedOpen for SharedFeedSet {
         open_prepare(mt: &MainThread, request: OpenRequest) -> Result<u32, Failure>;
         open_stage(attempt: AttemptId, key: SourceKey, session: Box<dyn DemuxSession>)
             -> Result<(), Failure>;
-        open_abort();
+        open_abort(mt: &MainThread) -> Option<ReleaseHandoff>;
     }
 }
 
@@ -196,6 +185,9 @@ impl FeedStop for SharedFeedSet {
         take_returned_release() -> Option<u32>;
         run_release_tail(mt: &MainThread, epoch: u32) -> bool;
         leak_for_exit();
+    }
+    forward_ref! {
+        pending_release_handoff() -> Option<ReleaseHandoff>;
     }
 }
 

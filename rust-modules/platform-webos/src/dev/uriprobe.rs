@@ -70,13 +70,13 @@ pub(super) struct ExportedHostDisplay;
 #[cfg(all(feature = "test-support", feature = "sim", feature = "play-feed"))]
 impl plx_acb::sink::DisplaySink for ExportedHostDisplay {
     fn window_mode(&self) -> std::os::raw::c_int {
-        plxnative_modules::host::testing::exported_host_sink().window_mode()
+        plx_feed_starfish::ffi_host::raw_no_frames_sink().window_mode()
     }
     fn window_id(&self) -> &'static std::ffi::CStr {
-        plxnative_modules::host::testing::exported_host_sink().window_id()
+        plx_feed_starfish::ffi_host::raw_no_frames_sink().window_id()
     }
     unsafe fn create_window(&self, mt: &MainThread) -> *const std::os::raw::c_char {
-        plxnative_modules::host::testing::exported_host_sink().create_window(mt)
+        plx_feed_starfish::ffi_host::raw_no_frames_sink().create_window(mt)
     }
     unsafe fn place_window(
         &self,
@@ -88,11 +88,11 @@ impl plx_acb::sink::DisplaySink for ExportedHostDisplay {
         dst_w: std::os::raw::c_int,
         dst_h: std::os::raw::c_int,
     ) -> std::os::raw::c_int {
-        plxnative_modules::host::testing::exported_host_sink()
+        plx_feed_starfish::ffi_host::raw_no_frames_sink()
             .place_window(mt, src_w, src_h, dst_x, dst_y, dst_w, dst_h)
     }
     unsafe fn destroy_window(&self, mt: &MainThread) {
-        plxnative_modules::host::testing::exported_host_sink().destroy_window(mt)
+        plx_feed_starfish::ffi_host::raw_no_frames_sink().destroy_window(mt)
     }
     unsafe fn plane_create(&self, mt: &MainThread, app_id: *const std::os::raw::c_char, player_type: std::os::raw::c_int) -> std::os::raw::c_long {
         plx_acb::sink::NoSink.plane_create(mt, app_id, player_type)

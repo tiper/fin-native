@@ -1,10 +1,10 @@
-//! The video sink: the verbs the player speaks to the television's media pipeline. The webOS port
-//! implements them over Starfish and ACB (the native `StarfishSink`); the simulator implements them over its
-//! own clock (`plx_play_feed::ffi_host`).
+//! The display sink: the window and ACB plane verbs the player speaks to the television's
+//! display layer (`DisplaySink`). Starfish's buffer-feed verbs (`StarfishSeam`) live in
+//! `plx_feed_starfish`.
 use plx_base::task::MainThread;
 pub use plx_base::task::ReleaseTicket;
 use std::ffi::CStr;
-use std::os::raw::{c_char, c_int, c_long, c_uint};
+use std::os::raw::{c_char, c_int, c_long};
 pub use super::plane::PlaneCompletion;
 
 /// Which video-plane binding this television has. See `src/starfish.h`'s `VP_*` and the long
@@ -134,111 +134,6 @@ pub trait DisplaySink: Sync {
     unsafe fn plane_resume(&self, mt: &MainThread);
 }
 
-/// Buffer-feed controls over the Starfish seam (`src/starfish.h`). Window and ACB
-/// verbs are shared with URI playback through [`DisplaySink`].
-///
-/// Same arguments and C return values as the seam; `&MainThread` on every method but `load` (the
-/// media worker calls it) and `unload` (a [`ReleaseTicket`], so a worker may issue it).
-///
-/// # Safety
-/// Every `unsafe fn` here forwards to a C verb that wants the arguments `src/starfish.h` documents:
-/// a payload or id pointer must be a valid NUL-terminated string for the call, and `feed`'s
-/// `p`/`size` a readable buffer. Apart from `load` and `unload`, the verbs must be called on the
-/// main thread (which `&MainThread` witnesses), in the order the player's pump drives them.
-pub trait VideoSink: DisplaySink {
-    /// True when this sink has no video path at all, so a `Load` it refuses says nothing about what
-    /// the television's pipeline would have admitted: the preview's refused open is then counted as
-    /// "the seam is absent", not as an admitted Starfish failure that opens the breaker. The
-    /// television's own sink answers `false` (its refusal IS the firmware's), as does `NoSink`;
-    /// `RefusingSink` passes on the answer of the sink it wraps (it fences verbs, not facts). Only the
-    /// host's stand-in, which decodes nothing unless the clock sink is armed, says `true`. Required,
-    /// so every sink states it.
-    fn lacks_video_path(&self) -> bool;
-    /// Positive proof that a joined Load never left a native object behind. A zero `ready()`
-    /// answer is insufficient: firmware also reports zero after quarantining a live object.
-    /// The default keeps real firmware conservative; a sink with its own object ledger may
-    /// provide this only after the caller has joined the Load worker for this attempt.
-    fn no_object_proof(&self, _mt: &MainThread) -> bool { false }
-    /// # Safety
-    /// Unlike every other verb, `load` runs off the main thread (the media worker calls it, after
-    /// `create_window` has put the windowId into `payload`), so an implementation must not touch
-    /// main-thread state. `payload` must stay valid for the call.
-    unsafe fn load(&self, payload: *const c_char, epoch: u32) -> c_int;
-    unsafe fn ready(&self, mt: &MainThread) -> c_int;
-    unsafe fn is_load_completed(&self, mt: &MainThread) -> c_int;
-    unsafe fn play(&self, mt: &MainThread) -> c_int;
-    unsafe fn pause(&self, mt: &MainThread) -> c_int;
-    /// This pipeline's output volume, 0..100 (`StarfishMediaAPIs::setVolume`), applied at once. The
-    /// paused-preroll mute; the library's bool proves nothing. Per pipeline, so a fresh `load`
-    /// starts at [`PIPELINE_DEFAULT_VOLUME`] again. There is no getter: `getVolume` returns an int
-    /// on 4.5 against the NDK header's `const char *` (see `src/starfish.c`), so it is not bound.
-    unsafe fn set_volume(&self, mt: &MainThread, volume: c_int) -> c_int;
-    unsafe fn flush(&self, mt: &MainThread) -> c_int;
-    unsafe fn push_eos(&self, mt: &MainThread) -> c_int;
-    unsafe fn set_time_to_decode(&self, mt: &MainThread, position_ns: i64) -> c_int;
-    unsafe fn set_content_info(&self, mt: &MainThread, position_ns: i64) -> c_int;
-    unsafe fn send_segment(&self, mt: &MainThread) -> c_int;
-    /// LG's public `StarfishMediaAPIs::Seek(millis)` (issue #568): a flushing seek whose new segment
-    /// starts at `ms`, so the PTS fed afterwards must be on that same timeline. It flushes itself,
-    /// so the caller must not `flush` around it (a `flush` is a seek to 0), and it must not race a
-    /// `feed`. `ms` is never negative. Returns 0 when refused, which also means `feed` may now be
-    /// rejected until a seek or flush succeeds.
-    unsafe fn seek(&self, mt: &MainThread, ms: i64) -> c_int;
-    /// True when the library's `Feed` is the pre-C++11 copy-on-write-string build (webOS 3.x).
-    /// A memoized read, so it takes no `MainThread`.
-    fn feed_abi_is_cow(&self) -> bool;
-    unsafe fn feed(&self, mt: &MainThread, p: *const u8, size: c_uint, pts: i64, es_data: c_int) -> c_char;
-    /// # Safety
-    /// May run off the main thread, on the strength of `owner`: the caller holds the only route to
-    /// the object until the release that issued the ticket has finished (see [`ReleaseTicket`]).
-    unsafe fn unload(&self, owner: &ReleaseTicket);
-    unsafe fn callback_gate_retire(&self, mt: &MainThread) -> c_int;
-    unsafe fn callback_intercepts(&self, mt: &MainThread) -> u32;
-    unsafe fn destroy(&self, mt: &MainThread) -> c_int;
-    unsafe fn quarantine(&self, mt: &MainThread);
-}
-
-static INSTALLED: std::sync::OnceLock<&'static dyn VideoSink> = std::sync::OnceLock::new();
-
-/// Register the webOS [`VideoSink`] once at boot (`plx_platform_webos`), until `W11b-4`
-/// moves `StarfishPacketSink` composition into `plx_platform_webos`.
-pub fn install(sink: &'static dyn VideoSink) -> Result<(), &'static dyn VideoSink> {
-    INSTALLED.set(sink)
-}
-
-/// The installed sink: the only way to reach the registered Starfish verbs from `plx_play_feed`
-/// until `W11b-4` (`ci/check-deps.sh`, rule `sink`).
-pub fn installed() -> &'static dyn VideoSink {
-    INSTALLED.get().copied().unwrap_or(&NoSink)
-}
-
-/// Refused native verbs, shared by `NoSink` and `RefusingSink`. Memoized queries
-/// remain each sink's own.
-macro_rules! refuse_video_verbs {
-    () => {
-        unsafe fn load(&self, _payload: *const c_char, _epoch: u32) -> c_int { 0 }
-        unsafe fn ready(&self, _mt: &MainThread) -> c_int { 0 }
-        unsafe fn is_load_completed(&self, _mt: &MainThread) -> c_int { 0 }
-        unsafe fn play(&self, _mt: &MainThread) -> c_int { 0 }
-        unsafe fn pause(&self, _mt: &MainThread) -> c_int { 0 }
-        unsafe fn set_volume(&self, _mt: &MainThread, _volume: c_int) -> c_int { 0 }
-        unsafe fn flush(&self, _mt: &MainThread) -> c_int { 0 }
-        unsafe fn push_eos(&self, _mt: &MainThread) -> c_int { 0 }
-        unsafe fn set_time_to_decode(&self, _mt: &MainThread, _position_ns: i64) -> c_int { 0 }
-        unsafe fn set_content_info(&self, _mt: &MainThread, _position_ns: i64) -> c_int { 0 }
-        unsafe fn send_segment(&self, _mt: &MainThread) -> c_int { 0 }
-        unsafe fn seek(&self, _mt: &MainThread, _ms: i64) -> c_int { 0 }
-        unsafe fn feed(&self, _mt: &MainThread, _p: *const u8, _size: c_uint, _pts: i64, _es_data: c_int) -> c_char {
-            b'e' as c_char
-        }
-        unsafe fn unload(&self, _owner: &ReleaseTicket) {}
-        unsafe fn callback_gate_retire(&self, _mt: &MainThread) -> c_int { 0 }
-        unsafe fn callback_intercepts(&self, _mt: &MainThread) -> u32 { 0 }
-        unsafe fn destroy(&self, _mt: &MainThread) -> c_int { 0 }
-        unsafe fn quarantine(&self, _mt: &MainThread) {}
-    };
-}
-
 macro_rules! refuse_window_verbs {
     () => {
         unsafe fn create_window(&self, _mt: &MainThread) -> *const c_char { std::ptr::null() }
@@ -292,7 +187,7 @@ macro_rules! refuse_plane_unload {
     };
 }
 
-/// No sink: exactly `ffi_host.rs`'s disabled answers.
+/// No display sink: every display/window/plane verb is refused.
 pub struct NoSink;
 
 impl DisplaySink for NoSink {
@@ -300,32 +195,6 @@ impl DisplaySink for NoSink {
     refuse_plane_unload!();
     fn window_mode(&self) -> c_int { VP_NONE }
     fn window_id(&self) -> &'static CStr { c"" }
-}
-
-impl VideoSink for NoSink {
-    fn lacks_video_path(&self) -> bool { false }
-    refuse_video_verbs!();
-    fn feed_abi_is_cow(&self) -> bool { false }
-}
-
-/// A fence in front of a real sink (read through the getter it holds, so a static can name it): every verb is refused (NoSink's answers, nothing reaches the
-/// wrapped sink) while the three memoized queries, which say nothing about the native object,
-/// keep the wrapped sink's real answer. the Feed's `SinkFence` hands this out while an off-frame
-/// `Unload` owns the object, so the main thread cannot reach what the worker is inside.
-pub struct RefusingSink(pub fn() -> &'static dyn VideoSink);
-
-impl DisplaySink for RefusingSink {
-    refuse_display_verbs!();
-    refuse_plane_unload!();
-    fn window_mode(&self) -> c_int { (self.0)().window_mode() }
-    fn window_id(&self) -> &'static CStr { (self.0)().window_id() }
-}
-
-impl VideoSink for RefusingSink {
-    /// A query about the wrapped sink, like `feed_abi_is_cow`: the fence refuses verbs, not facts.
-    fn lacks_video_path(&self) -> bool { (self.0)().lacks_video_path() }
-    refuse_video_verbs!();
-    fn feed_abi_is_cow(&self) -> bool { (self.0)().feed_abi_is_cow() }
 }
 
 /// The task ids [`ScriptedPlaneSink`] answers `plane_finish` with: the device log's own (LOADED,

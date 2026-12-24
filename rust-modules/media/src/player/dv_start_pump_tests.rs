@@ -345,10 +345,11 @@ fn rpus_with_no_configuration_record_reload_once_with_dolby_vision() {
 
 #[test]
 fn rpus_wait_for_the_load_to_return() {
+    use plx_playback_contract::packet_sink::PacketSink;
     let _serial = plx_base::testlock::serial();
     let mut rig = undeclared(DvCapability::Supported);
     let (release, wait) = std::sync::mpsc::channel::<()>();
-    rig.eng().load_th = Some(std::thread::spawn(move || {
+    rig.pa.host_sink().set_open_worker(std::thread::spawn(move || {
         let _ = wait.recv();
     }));
     FEED_SHARED.note_rpu_dovi(RPU_P81);
@@ -356,11 +357,9 @@ fn rpus_wait_for_the_load_to_return() {
     assert!(reloads().is_empty(), "no teardown while the Load is in flight");
     assert!(!is_declared(&rig));
     release.send(()).unwrap();
-    let th = rig.eng().load_th.take().unwrap();
-    while !th.is_finished() {
+    while !rig.pa.host_sink().open_worker_finished() {
         std::thread::yield_now();
     }
-    rig.eng().load_th = Some(th);
     frames(&mut rig, 6);
     assert_eq!(reloads().len(), 1, "the Load returned: one reload");
     assert!(is_declared(&rig));

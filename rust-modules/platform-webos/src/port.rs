@@ -13,15 +13,15 @@ use plxnative_modules::host::{
 use std::os::raw::{c_char, c_int, c_void};
 
 #[cfg(all(not(test), feature = "play-feed"))]
-pub(crate) const SINK: &dyn plx_acb::sink::VideoSink = &crate::webos::video_sink::StarfishSink;
-#[cfg(any(test, not(feature = "play-feed")))]
-pub(crate) const SINK: &dyn plx_acb::sink::VideoSink = &plx_acb::sink::NoSink;
+pub(crate) const SINK: &dyn plx_feed_starfish::seam::StarfishSeam = &crate::webos::video_sink::StarfishSink;
+#[cfg(all(test, feature = "play-feed"))]
+pub(crate) const SINK: &dyn plx_feed_starfish::seam::StarfishSeam = &plx_feed_starfish::seam::NoStarfish;
 
 // URI-only native builds retain the display vtable without the packet-feed vtable.
 #[cfg(not(test))]
 pub(crate) const DISPLAY: &dyn plx_acb::sink::DisplaySink = &crate::webos::video_sink::StarfishSink;
 #[cfg(test)]
-pub(crate) const DISPLAY: &dyn plx_acb::sink::DisplaySink = SINK;
+pub(crate) const DISPLAY: &dyn plx_acb::sink::DisplaySink = &plx_acb::sink::NoSink;
 
 #[cfg(all(feature = "play-feed", target_arch = "arm", target_os = "linux", not(feature = "sim"), not(test)))]
 fn kadp_feed_available() -> bool {

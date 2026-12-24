@@ -1890,7 +1890,7 @@ impl PlaybackSession {
             if revisit { CandidatePurpose::Revisit } else { CandidatePurpose::NewCandidate })
     }
 
-    pub(crate) fn qualify_installed_feed_offer(&mut self, purpose: CandidatePurpose) -> bool {
+    pub fn qualify_installed_feed_offer(&mut self, purpose: CandidatePurpose) -> bool {
         let id = self.installed_feed_recipe();
         let still_current = purpose == CandidatePurpose::RollbackExisting
             && self.backend_policy.as_ref().is_some_and(|policy|
@@ -2529,7 +2529,8 @@ pub fn idle_session_for_test() -> &'static PlaybackSession {
 /// Widening teardown into a full reset would hand it an empty string. So the reset serves the case
 /// where a session really does end with nothing left to read: a test that installed a plan owes the
 /// next one an idle module, exactly as `fresh_registry` owes it an empty server table.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[allow(dead_code)]
 fn reset_session(ps: &mut PlaybackSession) {
     *ps = PlaybackSession::IDLE;
 }
@@ -8016,7 +8017,7 @@ pub fn sess(ps: &PlaybackSession) -> String {
     playback_session_id(ps).to_owned()
 }
 
-pub(crate) fn playback_session_id(ps: &PlaybackSession) -> &str {
+pub fn playback_session_id(ps: &PlaybackSession) -> &str {
     &ps.sess
 }
 pub fn pq_id(ps: &PlaybackSession) -> String {
@@ -9168,7 +9169,7 @@ pub fn set_receiver_state_for_test(ps: &mut PlaybackSession, state: super::recei
 /// table's top is the rate the app RESAMPLES it to, with `source_rate` the track's own and `bits` 32
 /// (the resampled value is not on the 16-bit grid, a 16-bit source included). Only a rate that is not
 /// positive, or below the top and not in the table, is refused.
-pub(crate) fn pcm_format_of(audio: Option<&CarriedAudio>, codec: &str) -> Result<PcmFormat, String> {
+pub fn pcm_format_of(audio: Option<&CarriedAudio>, codec: &str) -> Result<PcmFormat, String> {
     let Some(a) = audio else {
         return Err(format!("{codec}: the playing track's facts are unknown"));
     };
@@ -17409,7 +17410,7 @@ pub fn report_timeline(
 }
 
 // ---------------------------------------------------------------------------------------
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "decision_test_support.rs"]
 mod test_support;
 
@@ -17476,9 +17477,9 @@ mod encoder_mark_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "decision_flight_rig.rs"]
-pub(crate) mod flight_rig;
+pub mod flight_rig;
 
 #[cfg(test)]
 #[path = "decision_trial_flight_tests.rs"]

@@ -23,6 +23,7 @@ members = [
     "playback-contract",
     "play-uri",
     "play-feed",
+    "feed-starfish",
     "media-codecs",
     "appkit",
     "screens",

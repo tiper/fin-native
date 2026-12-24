@@ -61,10 +61,10 @@ impl DriverSet for FeedSet {
         events
     }
 
-    fn discard_staged(&mut self, backend: BackendKind, attempt: AttemptId, key: SourceKey) {
+    fn discard_staged(&mut self, backend: BackendKind, mt: &MainThread, attempt: AttemptId, key: SourceKey) {
         match backend {
-            BackendKind::Feed => self.feed.discard_staged(BackendKind::Feed, attempt, key),
-            BackendKind::Uri => self.seat.discard_staged(BackendKind::Uri, attempt, key),
+            BackendKind::Feed => self.feed.discard_staged(BackendKind::Feed, mt, attempt, key),
+            BackendKind::Uri => self.seat.discard_staged(BackendKind::Uri, mt, attempt, key),
         }
     }
 

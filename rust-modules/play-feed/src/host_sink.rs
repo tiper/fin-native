@@ -198,6 +198,7 @@ pub struct HostPacketSink {
     trigger_enabled: AtomicU8,
     /// Remaining `plxnative-refuseload` refusals (`-1` = uninitialized, `i64::MAX` = unlimited).
     refusals_left: AtomicI64,
+    open_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl HostPacketSink {
@@ -230,6 +231,7 @@ impl HostPacketSink {
             state: Mutex::new(HostState::new()),
             trigger_enabled: AtomicU8::new(if use_triggers { 0 } else { 2 }),
             refusals_left: AtomicI64::new(if use_triggers { -1 } else { 0 }),
+            open_worker: Mutex::new(None),
         }
     }
 
@@ -566,6 +568,14 @@ impl HostPacketSink {
 
     pub fn set_open_refusal(&self, refuse: bool) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).test.open_refusal = refuse;
+    }
+
+    pub fn set_open_worker(&self, th: std::thread::JoinHandle<()>) {
+        *self.open_worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(th);
+    }
+
+    pub fn take_open_worker(&self) -> Option<std::thread::JoinHandle<()>> {
+        self.open_worker.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     pub fn set_async_open_refusal(&self, refuse: bool) {
@@ -1045,6 +1055,21 @@ impl PacketSink for HostPacketSink {
             diag_label: "host simulator",
             window_id_present: false,
         }
+    }
+
+    fn open_worker_finished(&self) -> bool {
+        self.open_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_none_or(|th| th.is_finished())
+    }
+
+    fn join_open_worker(&self, _may_abandon: bool) -> bool {
+        if let Some(th) = self.open_worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            plx_base::task::join("media", th);
+        }
+        false
     }
 }
 

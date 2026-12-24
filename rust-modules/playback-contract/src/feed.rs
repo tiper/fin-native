@@ -117,7 +117,7 @@ pub enum HbrArmError {
 }
 
 /// Evidence about the unchanged source wire, separate from the native Load presentation.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OriginalDvFacts {
     pub present: bool,
     pub profile: i64,
@@ -951,8 +951,9 @@ pub trait FeedOpen {
     fn open_stage(&mut self, attempt: AttemptId, key: SourceKey, session: Box<dyn DemuxSession>)
         -> Result<(), Failure>;
     /// Drop the parked open after a start that was lost between `open_prepare` and `open_stage`,
-    /// releasing its clock and epoch guards. A no-op with nothing parked.
-    fn open_abort(&mut self);
+    /// releasing its clock and epoch guards. Returns any async off-frame `Unload` handoff started
+    /// by tearing down an already-started sink. A no-op with nothing parked.
+    fn open_abort(&mut self, mt: &MainThread) -> Option<ReleaseHandoff>;
 }
 
 /// Which end of a Feed session a [`FeedStop::reset`] serves.
@@ -1019,6 +1020,9 @@ pub trait FeedStop {
     /// Run the main-thread tail of the release [`Self::take_returned_release`] reported for
     /// `epoch`, and tell the driver how it ended. `false` when no returned release was waiting.
     fn run_release_tail(&mut self, mt: &MainThread, epoch: u32) -> bool;
+    /// Any parked off-frame release whose handoff has not yet been taken from a synchronous
+    /// `stop_finish` (e.g. a startup abort that launched async `Unload`).
+    fn pending_release_handoff(&self) -> Option<ReleaseHandoff> { None }
     /// **A worker still in firmware reads memory its owner is about to drop.** At the exit's
     /// WorkerInFirmware outcome the installed Engine, the parked release and the parked
     /// abandoned Load are leaked for the life of the process instead of dropped under the call.
@@ -1116,9 +1120,9 @@ impl DriverSet for UriOnlySet {
         self.uri.as_mut().map_or_else(Vec::new, |driver| driver.poll(ctx))
     }
 
-    fn discard_staged(&mut self, backend: BackendKind, attempt: AttemptId, key: SourceKey) {
+    fn discard_staged(&mut self, backend: BackendKind, ctx: &MainThread, attempt: AttemptId, key: SourceKey) {
         if let (BackendKind::Uri, Some(driver)) = (backend, self.uri.as_mut()) {
-            driver.discard_staged(BackendKind::Uri, attempt, key);
+            driver.discard_staged(BackendKind::Uri, ctx, attempt, key);
         }
     }
 
@@ -1217,7 +1221,7 @@ mod tests {
             DispatchResult::Refused(Failure::Unavailable)
         }
         fn poll(&mut self, _ctx: &MainThread) -> Vec<BackendEvent> { Vec::new() }
-        fn discard_staged(&mut self, _backend: BackendKind, _attempt: AttemptId, _key: SourceKey) {}
+        fn discard_staged(&mut self, _backend: BackendKind, _ctx: &MainThread, _attempt: AttemptId, _key: SourceKey) {}
         fn exit_disposition(&self) -> ExitDisposition { ExitDisposition::Clean }
     }
 
@@ -1245,9 +1249,9 @@ mod tests {
         handle.queue([DriverEvent::Release { attempt, status: ReleaseStatus::Released }]);
         let events = set.poll(&mt);
         assert_eq!((events.len(), events[0].backend), (1, BackendKind::Uri));
-        set.discard_staged(BackendKind::Feed, attempt, key);
+        set.discard_staged(BackendKind::Feed, &mt, attempt, key);
         assert!(handle.discarded().is_empty(), "a feed discard never reaches the URI driver");
-        set.discard_staged(BackendKind::Uri, attempt, key);
+        set.discard_staged(BackendKind::Uri, &mt, attempt, key);
         assert_eq!(handle.discarded(), [(attempt, key)]);
         assert_eq!(set.exit_disposition(), ExitDisposition::Clean);
         handle.set_exit_preserved(true);

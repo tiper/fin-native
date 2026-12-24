@@ -1787,31 +1787,6 @@ mod tests {
         assert_eq!(mode(&transcode), "transcode");
     }
 
-    /// The firmware's error number reaches the report context from the callback's latch: a
-    /// simulated `type=18 num=601` then a failure reports 601, and a session whose pipeline never
-    /// spoke an error reports 0.
-    #[test]
-    fn a_type_18_callback_number_reaches_the_error_context() {
-        let _g = plx_base::testlock::serial();
-        let mut ps = crate::route::PlaybackSession::default();
-        let attempt = begin_view(&mut ps);
-        crate::player::reset_session_for_test();
-        assert_eq!(error_context(&ps).pipeline_error, 0, "no callback, nothing to report");
-        let epoch = FEED_SHARED.begin_native_session().expect("session");
-        plx_play_feed::sf_event::sf_on_event(epoch, 18, 601, c"Resource Allocation Error".as_ptr());
-        plx_play_feed::starfish::drain_shared_for_test();
-        observe_facts(&mut ps, attempt, crate::player::attempt_view::AttemptFacts {
-            pipeline_error: Some(FEED_SHARED.dg_cb_err_num.load(Relaxed)),
-                refusal_path: Some(FEED_SHARED.refusal_path()),
-            ..Default::default()
-        });
-        assert_eq!(error_context(&ps).pipeline_error, 601);
-        FEED_SHARED.retire_native_session(epoch);
-        crate::player::reset_session_for_test();
-        ps.begin_attempt_view(attempt, crate::player::attempt_view::Backend::Feed);
-        assert_eq!(error_context(&ps).pipeline_error, 0, "the latch does not outlive its session");
-    }
-
     /// Which demuxer exit raised `media_source` rides on the report: the FIRST exit wins (a later
     /// teardown cascade, or the shared "no access units" tail, must not overwrite the real cause),
     /// `demux_failed` is still raised exactly as before, an exit that only `break`s to the tail is
@@ -2186,50 +2161,6 @@ mod tests {
             let (_, events) = plx_telemetry::diag::test_events::capture(|| observe(&mut film, S::Error));
             assert!(matches!(events.as_slice(), [DiagEvent::PlaybackFailed { playback_id, .. }] if *playback_id == attempt));
             assert!(SAW_FAIL.load(Relaxed));
-        });
-    }
-
-    /// **`playback.failed` names the codecs and the pipeline's account of the refusal**, so a
-    /// failed DTS play is visible as one (0.9.0's `tv_pipeline` rise was tied to DTS direct play
-    /// by inference only). An asynchronous `type=18 num=601` before any picture is `async`.
-    #[test]
-    fn a_failed_play_reports_codecs_the_pipeline_error_class_and_an_async_refusal() {
-        let _g = plx_base::testlock::serial();
-        consented(|| {
-            let mut ps = crate::route::PlaybackSession::default();
-            assert!(crate::route::set_stream_declaration_for_test(
-                &mut ps,
-                "h264",
-                "dca",
-                24.0,
-                Default::default(),
-                false,
-                plx_os::devcaps::dv::DvCapability::Supported,
-            ));
-            requested(&ps, plx_plex::plex::ServerId::UNSET, AttemptOrigin::Fresh);
-            crate::player::reset_session_for_test();
-            let epoch = FEED_SHARED.begin_native_session().expect("session");
-            plx_play_feed::sf_event::sf_on_event(epoch, 18, 601, c"Resource Allocation Error".as_ptr());
-            plx_play_feed::starfish::drain_shared_for_test();
-            let attempt = begin_view(&mut ps);
-            observe_facts(&mut ps, attempt, crate::player::attempt_view::AttemptFacts {
-                pipeline_error: Some(FEED_SHARED.dg_cb_err_num.load(Relaxed)),
-                refusal_path: Some(FEED_SHARED.refusal_path()),
-                ..Default::default()
-            });
-            observe(&mut ps, S::Resolving);
-            let (_, events) = plx_telemetry::diag::test_events::capture(|| observe(&mut ps, S::Error));
-            FEED_SHARED.retire_native_session(epoch);
-            crate::player::reset_session_for_test();
-            match events.as_slice() {
-                [DiagEvent::PlaybackFailed { video, audio, pipeline_error, refusal, .. }] => {
-                    assert_eq!(*video, "h264");
-                    assert_eq!(*audio, "dts");
-                    assert_eq!(*pipeline_error, "601");
-                    assert_eq!(*refusal, "async");
-                }
-                other => panic!("one playback.failed expected: {other:?}"),
-            }
         });
     }
 

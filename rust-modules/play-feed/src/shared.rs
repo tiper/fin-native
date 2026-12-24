@@ -277,6 +277,10 @@ pub enum HlsSeekPause {
     AlreadyHeld,
 }
 
+pub use crate::sink_mailbox::{
+    apply_events_to_shared, drain_raw_for_epoch, set_audio_rebuild_presented_hook,
+    sink_mailbox_drain_for_test, SinkMailbox,
+};
 pub use plx_playback_contract::readout::PlaybackState;
 
 pub struct Shared {
@@ -317,7 +321,12 @@ pub struct Shared {
     /// this is set (`feed_pump::stuck_seek_due`, #1436). A decision branches on this flag; none may
     /// branch on the `dg_sink_displayed_cb` census, which is the era watch's observation.
     pub(crate) sink_counter_seen: AtomicBool,
-    pub(crate) starfish_mailbox: crate::starfish::StarfishMailbox,
+    pub sink_mailbox: SinkMailbox,
+    pub playback_generation: AtomicU32,
+    pcm_lead_epoch: AtomicU32,
+    pcm_lead_initial_ns: AtomicI64,
+    pcm_lead_pending_start: AtomicBool,
+    native_load_result: Mutex<Option<(u32, bool, Option<u64>)>>,
     /// **The raw pts of the first audio AU the demuxer pushed since its last open or seek**.
     /// Written by `ff::demux` BEFORE that push, so the feed thread that pops the AU
     /// sees it. The audio lane uses it to tell the real start of a late audio track (an MKV
@@ -758,7 +767,12 @@ impl Shared {
     pub const fn new() -> Self {
         Shared {
             native_session: NativeGate::new(),
-            starfish_mailbox: crate::starfish::StarfishMailbox::new(),
+            sink_mailbox: SinkMailbox::new(),
+            playback_generation: AtomicU32::new(0),
+            pcm_lead_epoch: AtomicU32::new(0),
+            pcm_lead_initial_ns: AtomicI64::new(0),
+            pcm_lead_pending_start: AtomicBool::new(false),
+            native_load_result: Mutex::new(None),
             dg_stage: AtomicU8::new(0),
             dg_cb_count: AtomicU32::new(0),
             dg_pos_ticks: AtomicU32::new(0),
@@ -868,7 +882,7 @@ impl Shared {
     /// Open one native epoch; the feed gate owns its clock and callback admission.
     pub fn begin_native_session(&self) -> Option<u32> {
         let ep = self.native_session.begin_native_session()?;
-        self.starfish_mailbox.arm_epoch(plx_playback_contract::packet_sink::SinkEpoch(ep));
+        self.sink_mailbox.arm_epoch(plx_playback_contract::packet_sink::SinkEpoch(ep));
         Some(ep)
     }
 
@@ -876,8 +890,46 @@ impl Shared {
         self.native_session.arm_isolated_epoch(epoch)
     }
 
-    pub(crate) fn from_sink_ns_local(&self, ns: i64) -> i64 {
+    pub fn from_sink_ns_local(&self, ns: i64) -> i64 {
         scale_ns(ns, self.applied_rate_permille.load(Ordering::Relaxed), RATE_NORMAL)
+    }
+
+    pub fn arm_pcm_lead(&self, epoch: u32, initial_ns: i64, pending: bool) {
+        self.pcm_lead_initial_ns.store(initial_ns, Ordering::Release);
+        self.pcm_lead_pending_start.store(pending, Ordering::Release);
+        self.pcm_lead_epoch.store(epoch, Ordering::Release);
+    }
+
+    pub fn take_initial_pcm_lead(&self, epoch: u32) -> (i64, bool) {
+        if self.pcm_lead_epoch.swap(0, Ordering::AcqRel) == epoch {
+            (
+                self.pcm_lead_initial_ns.load(Ordering::Acquire),
+                self.pcm_lead_pending_start.load(Ordering::Acquire),
+            )
+        } else {
+            (0, false)
+        }
+    }
+
+    pub fn record_native_load_result(&self, epoch: u32, ok: bool, elapsed_ms: Option<u64>) {
+        if epoch != 0 {
+            *self
+                .native_load_result
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some((epoch, ok, elapsed_ms));
+        }
+    }
+
+    pub fn take_native_load_result(&self, epoch: u32) -> Option<(bool, Option<u64>)> {
+        let mut slot = self
+            .native_load_result
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.is_some_and(|(ep, _, _)| ep == epoch) {
+            slot.take().map(|(_, ok, elapsed_ms)| (ok, elapsed_ms))
+        } else {
+            None
+        }
     }
 
     /// Publish the Load-returned gate before the addressed receipt enters the inbox.
@@ -938,7 +990,7 @@ impl Shared {
     pub fn retire_native_session(&self, epoch: u32) -> bool {
         let retired = self.native_session.retire_native_session(epoch);
         if retired {
-            self.starfish_mailbox.disarm();
+            self.sink_mailbox.disarm();
         }
         retired
     }
@@ -946,7 +998,7 @@ impl Shared {
     pub fn begin_native_release(&self, epoch: u32) -> bool {
         let started = self.native_session.begin_native_release(epoch);
         if started {
-            self.starfish_mailbox.disarm();
+            self.sink_mailbox.disarm();
         }
         started
     }
@@ -954,7 +1006,7 @@ impl Shared {
     pub fn abandon_native_session(&self, epoch: u32) -> bool {
         let abandoned = self.native_session.abandon_native_session(epoch);
         if abandoned {
-            self.starfish_mailbox.disarm();
+            self.sink_mailbox.disarm();
         }
         abandoned
     }
@@ -980,7 +1032,7 @@ impl Shared {
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_force_native_idle(&self) {
         self.native_session.test_force_native_idle();
-        self.starfish_mailbox.disarm();
+        self.sink_mailbox.disarm();
     }
 
     pub fn native_unload_completed(&self, epoch: u32) -> bool {
@@ -990,7 +1042,7 @@ impl Shared {
     pub fn begin_native_media_discontinuity(&self, epoch: u32) -> bool {
         let entered = self.native_session.begin_native_media_discontinuity(epoch);
         if entered {
-            self.starfish_mailbox
+            self.sink_mailbox
                 .discard_queued_presentation_events(plx_playback_contract::packet_sink::SinkEpoch(epoch));
         }
         entered
@@ -1056,14 +1108,14 @@ impl Shared {
     /// taken before the plane was connected, so it is not a picture on the panel.
     pub fn forget_displayed_before_bind(&self) {
         self.sink_displayed_live.store(false, Ordering::Relaxed);
-        self.starfish_mailbox.mark_bind_fence();
+        self.sink_mailbox.mark_bind_fence();
     }
 
     /// Has the sink counted a displayed frame since the plane bind (or since the session began,
     /// where there is no bind to wait for)?
     pub fn displayed_after_bind(&self) -> bool {
         self.sink_displayed_live.load(Ordering::Relaxed)
-            && self.starfish_mailbox.post_bind_displayed_ok()
+            && self.sink_mailbox.post_bind_displayed_ok()
     }
 
     pub fn publish_video_raster(&self, width: i32, height: i32) {
@@ -1181,8 +1233,11 @@ impl Shared {
         self.dg_transport_reopen_failed.store(false, Ordering::Relaxed);
         self.dg_demux_exit.store(0, Ordering::Relaxed);
         self.hbr_carrier_epoch.store(0, Ordering::Release);
-        crate::ff::receiver_carrier::active_carrier().disarm();
-        self.starfish_mailbox.disarm();
+        self.pcm_lead_epoch.store(0, Ordering::Release);
+        self.pcm_lead_initial_ns.store(0, Ordering::Release);
+        self.pcm_lead_pending_start.store(false, Ordering::Release);
+        *self.native_load_result.lock().unwrap() = None;
+        self.sink_mailbox.disarm();
         self.dg_net_rx.store(0, Ordering::Relaxed);
         self.dg_load_at.store(0, Ordering::Relaxed);
         self.dg_frame_at.store(0, Ordering::Relaxed);

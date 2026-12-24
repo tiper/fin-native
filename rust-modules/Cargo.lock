@@ -806,6 +806,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "plx_feed_starfish"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "plx_acb",
+ "plx_base",
+ "plx_feed_starfish",
+ "plx_media_codecs",
+ "plx_os",
+ "plx_play_feed",
+ "plx_playback_contract",
+ "serde_json",
+]
+
+[[package]]
 name = "plx_gfx"
 version = "0.0.0"
 dependencies = [
@@ -924,10 +939,12 @@ dependencies = [
  "plx_acb",
  "plx_base",
  "plx_data",
+ "plx_feed_starfish",
  "plx_gfx",
  "plx_media",
  "plx_os",
  "plx_platform_webos",
+ "plx_play_feed",
  "plx_play_uri",
  "plx_playback_contract",
  "plx_plex",
@@ -943,7 +960,6 @@ version = "0.0.0"
 dependencies = [
  "dolby_vision",
  "libc",
- "plx_acb",
  "plx_base",
  "plx_media_codecs",
  "plx_net",

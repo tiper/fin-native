@@ -4929,7 +4929,7 @@ fn automatic_forced_pick(
 /// Software feed formats and Dolby Vision declaration support. Forced mode bypasses device bounds
 /// for h264/hevc, but AV1 and VP9 need the table's row: a set without one has no such decoder to
 /// feed (issue #593), so Forced cannot make it play.
-pub(super) fn video_feed_supported(
+pub fn video_feed_supported(
     vcodec: &str,
     dv: plx_data::metadata::DvPresentation,
     caps: &plx_os::devcaps::Caps,
@@ -5004,7 +5004,7 @@ pub(super) fn direct_play_policy(mode: DirectPlayMode, policy: plx_plex::plex::L
 /// tested here (no codec's is): the profile's `*` bound (and, for VP9 on a set not measured at 10-bit,
 /// its VP9-scoped bound) and the server's `/decision` carry it, so with `/decision` unreachable a 10-bit
 /// VP9 file is direct-played locally even on a set whose profile caps it.
-pub(super) fn video_direct_plays(
+pub fn video_direct_plays(
     vcodec: &str,
     src_w: i64,
     src_h: i64,

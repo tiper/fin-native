@@ -156,7 +156,7 @@ impl DriverSet for FakeUriDriver {
             .collect()
     }
 
-    fn discard_staged(&mut self, backend: BackendKind, attempt: AttemptId, key: SourceKey) {
+    fn discard_staged(&mut self, backend: BackendKind, _ctx: &MainThread, attempt: AttemptId, key: SourceKey) {
         if backend == BackendKind::Uri {
             self.script.lock().unwrap().discarded.push((attempt, key));
         }
@@ -236,7 +236,7 @@ mod tests {
         assert_eq!(handle.staged(), [(attempt(1), key)]);
         driver.cancel_staged(attempt(1));
         assert_eq!(handle.cancelled(), [attempt(1)]);
-        driver.discard_staged(BackendKind::Uri, attempt(2), key);
+        driver.discard_staged(BackendKind::Uri, &mt(), attempt(2), key);
         assert_eq!(handle.discarded(), [(attempt(2), key)]);
     }
 

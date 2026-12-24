@@ -90,6 +90,15 @@ pub fn compose_feed(adapter: &mut plx_media::player::adapter::PlayerAdapter) {
     crate::app::adapters::backends::compose_feed(adapter);
 }
 
+/// Compose the Feed backend over a platform-supplied [`PacketSink`](plx_playback_contract::packet_sink::PacketSink)
+/// (`StarfishPacketSink` on webOS), or fall back to display facts when `sink` is `None` or `play-feed` is off.
+pub fn compose_feed_with(
+    adapter: &mut plx_media::player::adapter::PlayerAdapter,
+    sink: Option<std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink>>,
+) {
+    crate::app::adapters::backends::compose_feed_with(adapter, sink);
+}
+
 /// Whether the Feed's native session slot is free for the URI-mode probe (`devtriggers` + `play-uri`).
 #[cfg(all(feature = "devtriggers", feature = "play-uri"))]
 pub fn native_slot_available() -> bool {
@@ -388,7 +397,7 @@ mod surface_pin_tests {
          (Target shape 8's interface bullet and the W7 entry), then add it to HOST_ITEMS with the `cfg` its item carries.";
 
     /// Every name `host.rs` makes `pub` are exactly HOST_ITEMS, each under exactly its `cfg`. The first groups are the interface of a platform's own types and entry; the Feed helpers stay until W11b moves Feed composition behind `PacketSink`.
-    const HOST_ITEMS: [(&str, &str); 50] = [
+    const HOST_ITEMS: [(&str, &str); 51] = [
         // What a platform builds, implements and reports input through, and the entry that boots it.
         ("Platform", ""),
         ("Shell", ""),
@@ -443,6 +452,7 @@ mod surface_pin_tests {
         // Shared Feed helpers (until W11b) and test seams.
         ("boot_ffmpeg", ""),
         ("compose_feed", ""),
+        ("compose_feed_with", ""),
         ("native_slot_available", r#"all(feature="devtriggers",feature="play-uri")"#),
         ("testing", r#"feature="test-support""#),
         ("SIM_PRESENT", r#"feature="sim""#),

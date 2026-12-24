@@ -79,7 +79,7 @@ pub fn spec_for(target: &crate::route::SideReaderTarget, offset_ns: i64) -> Opti
 /// the old session's reset idled the readout, and the attempt this start mints has not sampled yet,
 /// so the feed's own `disp_base` is not in `raw` here; reading it from there would hand a resumed
 /// remux's reader offset 0.
-pub(super) fn capture_offset_ns(ps: &crate::route::PlaybackSession) -> i64 {
+pub fn capture_offset_ns(ps: &crate::route::PlaybackSession) -> i64 {
     ps.readout().open_disp_base_ns()
 }
 

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use plx_base::task::MainThread;
 
 pub use crate::feed::DisplayFacts;
-use crate::feed::{PcmFormat, ReceiverAudioPlan};
+use crate::feed::{OriginalDvFacts, PcmFormat, ReceiverAudioPlan};
 use crate::video::ContainerHdr;
 
 /// Video envelope dimensions and frame-rate override carried in [`OpenHints::envelope_override`].
@@ -225,6 +225,7 @@ pub struct OpenHints {
     pub is_sample: bool,
     pub force_direct_play: bool,
     pub envelope_override: Option<SinkEnvelope>,
+    pub original_dv: OriginalDvFacts,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -306,6 +307,13 @@ pub enum SeekAnswer {
     Accepted,
     NeedsReopen,
     Refused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeekPrepare {
+    Immediate,
+    SegmentConfirm,
+    ReopenOnly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -410,6 +418,55 @@ pub trait PacketSink: Sync {
     fn release(&self, ticket: ReleaseTicket) -> ReleaseOutcome;
     fn finish_release(&self, mt: &MainThread) -> Poll<ReleaseTail>;
     fn display_facts(&self) -> DisplayFacts;
+
+    fn phase(&self) -> SinkPhase {
+        SinkPhase::Idle
+    }
+    fn ctor_ready(&self, _mt: &MainThread) -> bool {
+        false
+    }
+    fn open_worker_finished(&self) -> bool {
+        true
+    }
+    fn join_open_worker(&self, _may_abandon: bool) -> bool {
+        false
+    }
+    fn has_abandoned_open(&self) -> bool {
+        false
+    }
+    fn reap_abandoned_open(&self, _mt: &MainThread) -> Option<crate::ReleaseStatus> {
+        None
+    }
+    fn prepare_release(&self, _sync_only: bool) {}
+    fn release_pending(&self) -> bool {
+        false
+    }
+    fn release_worker_finished(&self) -> bool {
+        true
+    }
+    fn join_release_worker(&self) {}
+    fn prepare_seek(&self, _mt: &MainThread) -> SeekPrepare {
+        match self.effective_seek_style() {
+            SeekStyle::ReopenOnly => SeekPrepare::ReopenOnly,
+            SeekStyle::InPlace { .. } | SeekStyle::FlushAndRefeed => SeekPrepare::Immediate,
+        }
+    }
+    fn effective_seek_style(&self) -> SeekStyle {
+        self.traits().seek
+    }
+    fn on_begin_playback(&self, _mt: &MainThread, _paused: bool, _seek_preroll: bool) {}
+    fn mirror_display_playstate(&self, _mt: &MainThread, _phase: SinkPhase, _playing: bool) {}
+    fn display_plane_ready(&self) -> bool {
+        true
+    }
+    fn plane_active(&self) -> bool {
+        false
+    }
+    fn open_refusal_is_demux(&self) -> bool {
+        false
+    }
+    fn on_new_playback(&self) {}
+    fn leak_for_exit(&self) {}
 }
 
 #[cfg(test)]

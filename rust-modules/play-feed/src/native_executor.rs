@@ -2,30 +2,25 @@
 //! callback epochs until the addressed route attempt installs its Engine.
 
 use crate::aq::{self, AuQueue};
-use crate::feed_resources::{FeedResources, LoadReceipt};
-use crate::feed_state::{AbandonedLoad, AuBox, Engine, PendingRelease, Source};
+use crate::feed_resources::FeedResources;
+use crate::feed_state::{AuBox, Engine, PendingRelease, PendingReleaseOwner, Source};
 use crate::feed_state::{FeedPace, SampleBuf, AQ_AUDIO_BYTES, AQ_VIDEO_BYTES};
 use crate::ff::DemuxTransport;
 use crate::open::PhysicalOpen;
-use crate::pcm_lead::{pcm_lead_plan, PcmLead};
-use crate::seek::SeekMode;
 use crate::side_reader::SideReaderPort;
 use crate::shared::PhysicalShared;
 use crate::shared::{HlsPlayCompletion, HlsPrimeKind, SinkPhase, Transport};
-use crate::starfish::bind_machine::StarfishAcbBindMachine;
-use crate::starfish::{OpenRefusalKind, StarfishPacketSink};
 use crate::SendPtr;
 use plx_base::task::MainThread;
-use plx_acb::sink::VideoSink;
-use plx_os::devcaps::AudioStack;
 use plx_net::stream::HttpStream;
 use plx_playback_contract::packet_sink::{
-    AccessUnit, AuSide, ClockSample, KeyKind, OpenAnswer, OpenHints, PacketSink, ReleaseTicket,
-    RouteVideo, SeekAnswer, SessionOpen, SinkEpoch, StreamKind, Submit, Timestamp, Verb,
+    AccessUnit, AuSide, ClockSample, KeyKind, OpenAnswer, OpenHints, PacketSink, ReleaseTail,
+    ReleaseTicket, RouteVideo, SeekAnswer, SeekStyle, SessionOpen, SinkEpoch, StreamKind, Submit,
+    Timestamp, Verb,
 };
-use std::os::raw::{c_char, c_int, c_void};
-use std::ffi::CString;
+use std::os::raw::{c_int, c_void};
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 static VTOT: AtomicI64 = AtomicI64::new(0);
@@ -108,6 +103,9 @@ impl Drop for NativeSessionStartGuard {
     }
 }
 
+/// Pipeline default volume restored after a silent paused-seek preroll.
+const PREROLL_RESTORE_VOLUME: i32 = 100;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrepareRefusal {
     Refused,
@@ -115,71 +113,16 @@ pub enum PrepareRefusal {
     NativeBusy,
 }
 
-/// Common composition supplies these three already-existing IO seams. The physical executor
-/// never reads a route or credential registry; `sink` is the fenced display sink the seek mode is
-/// selected from ([`crate::seek::select_seek_mode_for_load`]).
-pub struct LaunchHooks {
+/// Narrow IO hooks supplied once per composition to [`FeedResources`].
+pub struct FeedEngineHooks {
     pub demux_transport: fn() -> DemuxTransport,
-    pub load_thread: fn(SendPtr<c_char>, u32, Option<LoadReceipt>, PcmLead),
-    pub sink: fn() -> &'static dyn VideoSink,
-}
-
-/// Captured native Load inputs and the installed display sink's window event.
-pub struct PrepareHooks {
-    pub sink: fn() -> &'static dyn VideoSink,
-    pub on_exported_window_create: fn(),
     pub load_refusal_latch: u8,
     pub receiver_lease_refused_latch: u8,
     pub receiver_seam_unavailable_latch: u8,
     /// The common caption runner the side subtitle reader's thread calls back into: what each
     /// open's reader and every `FeedCommand::SyncSideReader` run over.
     pub side_reader_job: &'static dyn plx_playback_contract::subtitle::SideReaderJobPort,
-}
-
-/// Native release uses the installed raw sink while the public sink is fenced for other verbs.
-/// Each call asks the provider afresh; no native object pointer survives across transitions.
-/// `Copy`, so a per-owner override (the unload spawner of a `FeedResources`) is a struct update.
-#[derive(Clone, Copy)]
-pub struct ReleaseHooks {
-    pub raw_sink: fn() -> &'static dyn VideoSink,
-    /// The process's plane owner: whether this device's plane is ACB, and the one that records
-    /// (and never waits on) the release's `setState(UNLOADED)`.
-    pub plane: &'static plx_acb::plane::PlaneOwner,
-    pub on_release_step: fn(crate::native_release::ReleaseStep),
-    pub on_exported_window_destroy: fn(),
-    pub spawn_unload: fn(ReleaseTicket) -> Option<std::thread::JoinHandle<()>>,
-}
-
-/// Main-thread physical Feed verbs with only the few common observations they publish.
-/// The sink provider runs at every native call, including reentrant callbacks and release fences.
-pub struct FeedHooks {
-    pub sink: fn() -> &'static dyn VideoSink,
-    pub mirror_playstate: fn(&MainThread, SinkPhase, bool),
-    pub mute_for_preroll: fn(&MainThread),
     pub feed_clock_us: fn() -> u64,
-}
-
-/// Everything the common composition lends the physical executor, as one value. The composition
-/// builds it once as a `const`; the owner of the native session (`FeedResources`) holds the
-/// `&'static` reference, so no process-global registry carries it and every caller that reaches
-/// the executor through the owner reaches the same hooks. Each executor entry point still takes the
-/// one part it uses (`&hooks.feed`, `&hooks.release`, ...).
-pub struct NativeHooks {
-    pub prepare: PrepareHooks,
-    pub launch: LaunchHooks,
-    pub feed: FeedHooks,
-    pub release: ReleaseHooks,
-}
-
-/// One accepted native audio packet's size, while the stall watchdog's evidence window is open and
-/// the feed is a native audio feed; the line it returns is logged once, with the first AUs' sizes.
-fn record_native_audio_packet_size(len: u32) -> Option<String> {
-    let mut sizes = crate::native_stall::SIZES.lock().unwrap_or_else(|e| e.into_inner());
-    if sizes.open() && crate::ff::native_audio::fed().is_some() {
-        sizes.record(len)
-    } else {
-        None
-    }
 }
 
 fn to_sink_ns(ns: i64, shared: &PhysicalShared) -> i64 {
@@ -195,40 +138,12 @@ fn to_sink_ns_at_rate(ns: i64, rate: i32) -> i64 {
     }
 }
 
-struct SinkReleasePort<'a>(&'a ReleaseHooks);
-
-impl crate::native_release::NativeReleasePort for SinkReleasePort<'_> {
-    fn callback_gate_retire(&self, mt: &MainThread) -> bool {
-        unsafe { (self.0.raw_sink)().callback_gate_retire(mt) != 0 }
-    }
-
-    fn callback_intercepts(&self, mt: &MainThread) -> u32 {
-        unsafe { (self.0.raw_sink)().callback_intercepts(mt) }
-    }
-
-    /// Recorded in the plane owner so a later bind, from either backend, can wait for the
-    /// firmware's completion; this release itself never blocks on it.
-    fn plane_unload(&self, mt: &MainThread) {
-        self.0.plane.unload((self.0.raw_sink)(), mt);
-    }
-
-    fn destroy(&self, mt: &MainThread) -> bool {
-        unsafe { (self.0.raw_sink)().destroy(mt) != 0 }
-    }
-
-    fn quarantine(&self, mt: &MainThread) {
-        unsafe { (self.0.raw_sink)().quarantine(mt) };
-    }
-}
-
-/// Owns one physical Load declaration and the two retractable native epochs. The common
+/// Owns one physical open preparation and the two retractable native epochs. The common
 /// route owner binds its addressed demux session only after claiming the route attempt.
 pub struct NativePrepared {
     pub(crate) open: Option<PhysicalOpen>,
     pub(crate) sample: Option<Box<SampleBuf>>,
     pub(crate) stream: bool,
-    pub(crate) payload_c: CString,
-    pub(crate) audio_lead: PcmLead,
     pub(crate) clock_start: ClockStartGuard,
     pub(crate) native_start: NativeSessionStartGuard,
     pub(crate) user_held: bool,
@@ -236,52 +151,53 @@ pub struct NativePrepared {
     /// The route's half of the Dolby Vision landing guard, which the Engine's construction turns into
     /// its [`crate::dv_start::Guard`].
     pub(crate) dv_landing: plx_playback_contract::feed::DvLandingPlan,
-    pub(crate) hbr_carrier: bool,
     pub(crate) no_audio: bool,
-    pub(crate) packet_sink: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink>,
-    pub(crate) starfish: Option<std::sync::Arc<StarfishPacketSink>>,
+    pub(crate) packet_sink: Arc<dyn PacketSink>,
+}
+
+/// Clean up an already-started [`PacketSink`] without blocking the main thread when startup aborts.
+///
+/// Consumes `native_start` by value so the active epoch stays un-retired while unfinished work
+/// remains in firmware:
+/// - An in-flight open worker is parked via `join_open_worker(true)` for `reap_abandoned_open`
+///   and disarms `native_start` so dropping the guard does not overwrite `Abandoned`.
+/// - A finished open starts non-blocking `release`; if async `Unload` continues off-frame,
+///   `native_start` is retained inside the returned [`PendingRelease`] until `finish_release`.
+pub fn abort_prepared_open(
+    mt: &MainThread,
+    shared: &'static PhysicalShared,
+    native_start: NativeSessionStartGuard,
+    packet_sink: &Arc<dyn PacketSink>,
+) -> Option<PendingRelease> {
+    shared.hbr_carrier_epoch.store(0, Ordering::Release);
+    let epoch = native_start.epoch();
+    if packet_sink.join_open_worker(true) {
+        native_start.commit();
+        return None;
+    }
+    packet_sink.prepare_release(false);
+    let _ = packet_sink.release(ReleaseTicket::issue(mt));
+    if packet_sink.release_pending() {
+        return Some(PendingRelease {
+            epoch,
+            handed_off_at: std::time::Instant::now(),
+            packet_sink: Arc::clone(packet_sink),
+            owner: PendingReleaseOwner::AbortedOpen(native_start),
+        });
+    }
+    if matches!(packet_sink.finish_release(mt), std::task::Poll::Pending) {
+        return Some(PendingRelease {
+            epoch,
+            handed_off_at: std::time::Instant::now(),
+            packet_sink: Arc::clone(packet_sink),
+            owner: PendingReleaseOwner::AbortedOpen(native_start),
+        });
+    }
+    drop(native_start);
+    None
 }
 
 impl NativePrepared {
-    pub fn arm(
-        shared: &'static PhysicalShared,
-        sink: fn() -> &'static dyn VideoSink,
-        open: Option<PhysicalOpen>,
-        sample: Option<Box<SampleBuf>>,
-        stream: bool,
-        payload_c: CString,
-        audio_lead: PcmLead,
-        user_held: bool,
-        seek_preroll: bool,
-        side_reader: Box<dyn SideReaderPort>,
-        dv_landing: plx_playback_contract::feed::DvLandingPlan,
-        hbr_carrier: bool,
-        no_audio: bool,
-    ) -> Result<Self, PrepareRefusal> {
-        let clock_start = ClockStartGuard::arm(shared, user_held, seek_preroll).ok_or_else(|| {
-            plx_base::eventlog::log("start_bufferfeed: clock state is not idle (refusing overlapping start)");
-            PrepareRefusal::ClockBusy
-        })?;
-        let native_start = NativeSessionStartGuard::arm(shared).ok_or_else(|| {
-            plx_base::eventlog::log("start_bufferfeed: native session is not idle (refusing overlapping Load)");
-            PrepareRefusal::NativeBusy
-        })?;
-        let starfish = std::sync::Arc::new(StarfishPacketSink::for_engine(
-            sink,
-            shared,
-            native_start.epoch(),
-            hbr_carrier,
-        ));
-        let packet_sink: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink> =
-            starfish.clone();
-        Ok(Self {
-            open, sample, stream, payload_c, audio_lead, clock_start, native_start,
-            user_held, side_reader, dv_landing, hbr_carrier, no_audio,
-            packet_sink,
-            starfish: Some(starfish),
-        })
-    }
-
     pub fn native_epoch(&self) -> u32 {
         self.native_start.epoch()
     }
@@ -294,6 +210,19 @@ impl NativePrepared {
             debug_assert!(open.session.is_none());
             open.session = Some(session);
         }
+    }
+
+    /// Release an already-started sink on abort and transfer `native_start` to any parked
+    /// release or abandoned open so the epoch stays alive for `UnloadCompleted`.
+    pub fn abort(self, mt: &MainThread) -> Option<PendingRelease> {
+        let release = abort_prepared_open(
+            mt,
+            self.native_start.shared,
+            self.native_start,
+            &self.packet_sink,
+        );
+        drop(self.clock_start);
+        release
     }
 }
 
@@ -341,13 +270,19 @@ pub fn arm_live_clock_prime(eng: &mut Engine) {
     eng.prime_play = true;
 }
 
-/// Feed the looped local sample. The provider is called at every native verb so a release
-/// entering the native-object fence cannot leave a cached unfenced sink in the executor.
-pub fn feed_sample(
-    mt: &MainThread,
-    eng: &mut Engine,
-    sink: fn() -> &'static dyn VideoSink,
-) {
+/// One accepted native audio packet's size, while the stall watchdog's evidence window is open and
+/// the feed is a native audio feed; the line it returns is logged once, with the first AUs' sizes.
+fn record_native_audio_packet_size(len: u32) -> Option<String> {
+    let mut sizes = crate::native_stall::SIZES.lock().unwrap_or_else(|e| e.into_inner());
+    if sizes.open() && crate::ff::native_audio::fed().is_some() {
+        sizes.record(len)
+    } else {
+        None
+    }
+}
+
+/// Feed the looped local sample.
+pub fn feed_sample(mt: &MainThread, eng: &mut Engine) {
     let s = match &mut eng.source {
         Source::Sample(s) => s,
         _ => return,
@@ -356,13 +291,6 @@ pub fn feed_sample(
     if naus < 2 {
         return;
     }
-    let starfish_sink = eng.starfish.is_some().then(|| {
-        StarfishPacketSink::for_engine(sink, eng.shared, eng.native_epoch, eng.hbr_carrier)
-    });
-    let packet_sink: &dyn plx_playback_contract::packet_sink::PacketSink = match &starfish_sink {
-        Some(sf) => sf,
-        None => &*eng.packet_sink,
-    };
     let mut fed = 0;
     while fed < 60 {
         if s.next >= naus - 1 {
@@ -380,7 +308,7 @@ pub fn feed_sample(
             key: KeyKind::NotKey,
             side: AuSide::None,
         };
-        if packet_sink.submit(mt, &au) != Submit::Accepted {
+        if eng.packet_sink.submit(mt, &au) != Submit::Accepted {
             break;
         }
         s.next += 1;
@@ -404,14 +332,25 @@ pub fn stream_open_log_line(origin_log_form: &str, path: &str) -> String {
 /// Launch workers against the route's exact attempt; this owns no route/session policy.
 pub fn launch_native_open(
     feed: &mut FeedResources,
+    mt: &MainThread,
     transport: &Transport,
     attempt: plx_playback_contract::AttemptId,
     prepared: NativePrepared,
-    hooks: &LaunchHooks,
+    hooks: &FeedEngineHooks,
 ) -> Result<(), ()> {
-    let NativePrepared { mut open, sample, stream, payload_c, audio_lead, clock_start, native_start,
-        user_held, mut side_reader, dv_landing, hbr_carrier, no_audio, packet_sink, starfish } = prepared;
+    let NativePrepared { mut open, sample, stream, clock_start, native_start,
+        user_held, mut side_reader, dv_landing, no_audio, packet_sink } = prepared;
     let shared = feed.shared();
+    let hbr_carrier = open.as_ref().is_some_and(|o| {
+        shared.applied_rate_permille.load(Ordering::Relaxed) == crate::shared::RATE_NORMAL
+            && o.sink_open.audio.as_ref().is_some_and(|a| {
+                matches!(
+                    &a.kind,
+                    plx_playback_contract::packet_sink::RouteAudioKind::Iec61937(plan)
+                        if plan.declares_hbr_carrier()
+                )
+            })
+    });
     // fd = -1 (CLOSED) so a teardown before/without http_open doesn't close(0)
     let mut hs = plx_net::stream::http_stream_boxed();
     let mut aqv_box: Option<Box<AuQueue>> = None;
@@ -466,6 +405,10 @@ pub fn launch_native_open(
                 // about to drop with this early return, so retract the pointer first — the pump
                 // and teardown both read it straight off shared.
                 shared.hs_ptr.store(std::ptr::null_mut(), Ordering::Release);
+                if let Some(release) = abort_prepared_open(mt, shared, native_start, &packet_sink) {
+                    feed.park_release(release);
+                }
+                drop(clock_start);
                 return Err(());
             }
         }
@@ -476,74 +419,26 @@ pub fn launch_native_open(
         source = Source::Sample(sample.unwrap());
     }
 
-    // the media thread constructs + loads + runs the loop (owns the GMainContext) for Starfish;
-    // a neutral PacketSink (`starfish.is_none()`) already opened in `prepare_native_open`.
+    // The concrete PacketSink already handled its open thread (if asynchronous) in
+    // `prepare_native_open`.
     let native_epoch = native_start.epoch();
-    shared
-        .hbr_carrier_epoch
-        .store(if hbr_carrier { native_epoch } else { 0 }, Ordering::Release);
-    if hbr_carrier {
-        crate::ff::receiver_carrier::active_carrier().request_epoch(native_epoch);
-    } else {
-        crate::ff::receiver_carrier::active_carrier().disarm();
-    }
     let receipt = feed.load_receipt(attempt, native_epoch);
-    let receipt_token = receipt.token();
-    let load_th = if starfish.is_some() {
-        let payload_ptr = SendPtr(payload_c.as_ptr() as *mut c_char);
-        let load_thread = hooks.load_thread;
-        let load_th = plx_base::task::spawn("media", move || {
-            load_thread(payload_ptr, native_epoch, Some(receipt), audio_lead)
-        });
-        if load_th.is_none() {
-            shared.hbr_carrier_epoch.store(0, Ordering::Release);
-            crate::ff::receiver_carrier::active_carrier().disarm_if_epoch(native_epoch);
-            feed.cancel_load_receipt(receipt_token);
-            for q in [aqv_box.as_mut(), aqa_box.as_mut()].into_iter().flatten() {
-                aq::aq_abort(&mut **q);
-            }
-            let p = shared.hs_ptr.swap(std::ptr::null_mut(), Ordering::AcqRel);
-            if !p.is_null() {
-                plx_net::stream::http_shutdown(p);
-            }
-            side_reader.stop_before_demux_join("start-failed"); // before the demux join, like teardown
-            plx_net::range_io::abort_active(); // the https demuxer's equivalent — see teardown
-            if let Some(t) = stream_th.take() {
-                plx_base::task::join("demux", t);
-            }
-            if !p.is_null() {
-                plx_net::stream::http_close(p); // sole owner now: the reader is joined
-            }
-            return Err(());
-        }
-        load_th
-    } else {
+    if packet_sink.open_worker_finished() && !shared.native_load_returned(native_epoch) {
         shared.mark_native_load_returned(native_epoch, None);
         receipt.deliver(native_epoch, true, Some(0));
-        None
-    };
+    }
     // The side subtitle reader (dev trigger `plxnative-subside`), started once the demuxer is
-    // spawned and the media thread exists: it waits for the demuxer's first keyframe before it
+    // spawned and the open is staged: it waits for the demuxer's first keyframe before it
     // reads anything. (Its ownership flag was set before the demux spawn, below.)
     side_reader.start_after_load_spawn();
     shared.load_no_audio.store(no_audio, Ordering::Release);
 
-    let (lead_at_start, lead_pending) = audio_lead.at_engine_start();
-    if let Some(sf) = starfish.as_ref() {
-        let release_hooks = ReleaseHooks {
-            spawn_unload: feed.unload_spawner().unwrap_or(feed.hooks().release.spawn_unload),
-            ..feed.hooks().release
-        };
-        sf.set_release_hooks(release_hooks);
-        sf.sync_epoch_for_stop(native_epoch);
-    }
+    let (lead_at_start, lead_pending) = shared.take_initial_pcm_lead(native_epoch);
     let eng = Engine {
         shared,
         attempt,
         native_epoch,
         stage: SinkPhase::Opening,
-        video_info_sent: false,
-        bind_machine: StarfishAcbBindMachine::new(),
         eos_pushed: false,
         // if a seek is armed for the FIRST open (resume, or reload_at), rebase the first
         // post-seek keyframe to fed-pts 0 so the pipeline sees a 0-based timeline identical
@@ -579,13 +474,10 @@ pub fn launch_native_open(
         hs,
         pending_video: None,
         pending_audio: None,
-        payload: payload_c,
         source,
         stream_th,
-        load_th,
         side_reader,
         preview_abandon: false,
-        era_watch: crate::era_callbacks::Watch::new(),
         // The seek armed for this first open (a resume, or `reload_at`) is the landing the guard is armed with.
         dv_start: crate::dv_start::Guard::from_plan(dv_landing, {
             let armed = shared.seek_to_ns.load(Ordering::Relaxed);
@@ -593,11 +485,7 @@ pub fn launch_native_open(
         }),
         hbr_carrier,
         packet_sink,
-        starfish: starfish.clone(),
     };
-    if starfish.is_some() {
-        crate::seek::select_seek_mode_for_load_with_receiver((hooks.sink)(), hbr_carrier);
-    }
     feed.install(eng);
     native_start.commit();
     clock_start.commit();
@@ -646,40 +534,27 @@ impl TeardownSpans {
     }
 }
 
-/// Release an abandoned Load only after its worker has returned, so the payload and native
+/// Release an abandoned open only after its worker has returned, so the payload and native
 /// object remain alive for every byte the worker can still read.
-pub fn reap_abandoned_load_resource(
-    feed: &mut FeedResources,
-    mt: &MainThread,
-    hooks: &ReleaseHooks,
-) -> bool {
-    let finished = match feed.abandoned_load_mut() {
-        Some(parked) => parked.load_th.is_finished(),
-        None => return false,
-    };
-    if !finished {
+pub fn reap_abandoned_load_resource(feed: &mut FeedResources, mt: &MainThread) -> bool {
+    let Some(status) = feed.sink().reap_abandoned_open(mt) else {
         return false;
+    };
+    if let Some(attempt) = feed.take_abandoned_attempt() {
+        feed.note_reaped_release(attempt, status);
     }
-    let parked = feed.take_abandoned_load().expect("checked above");
-    plx_base::task::join("media", parked.load_th);
-    plx_base::eventlog::log(&format!(
-        "native lifecycle: abandoned Load epoch={} returned {}ms after teardown; releasing it",
-        parked.epoch,
-        parked.abandoned_at.elapsed().as_millis(),
-    ));
-    let status = release_native_object_timed(mt, parked.epoch, &mut TeardownSpans::new(), feed.shared(), hooks);
-    feed.note_reaped_release(parked.attempt, status);
     true
 }
 
-/// Everything a native open does before it prepares anything: release an abandoned Load that has
-/// returned, refuse (`false`) while one has not (it still owns the one native object the C seam
-/// holds), and zero the per-session fed counters, native audio record, and stall watchdog's window.
+/// Everything a native open does before it prepares anything: release an abandoned open that has
+/// returned, refuse (`false`) while one has not (it still owns the one native object), and zero
+/// the per-session fed counters, native audio record, and stall watchdog's window.
 pub fn begin_native_open(feed: &mut FeedResources, mt: &MainThread) -> bool {
-    reap_abandoned_load_resource(feed, mt, &feed.hooks().release);
+    let _ = reap_abandoned_load_resource(feed, mt);
     if feed.has_abandoned_load() {
         plx_base::eventlog::log(
-            "start_bufferfeed: an abandoned Load has not returned yet (refusing native start)");
+            "start_bufferfeed: an abandoned Load has not returned yet (refusing native start)",
+        );
         return false;
     }
     reset_fed_counters();
@@ -688,123 +563,18 @@ pub fn begin_native_open(feed: &mut FeedResources, mt: &MainThread) -> bool {
     true
 }
 
-/// Synchronous fallback tail when `spawn_unload` returned `None` after `begin_native_release`.
-pub(crate) fn finish_unspawned_release(
-    mt: &MainThread,
-    epoch: u32,
-    shared: &PhysicalShared,
-    hooks: &ReleaseHooks,
-) -> plx_playback_contract::ReleaseStatus {
-    let mut sp = TeardownSpans::new();
-    plx_base::eventlog::log(
-        "native lifecycle: no thread for the off-frame Unload; unloading on the main thread",
-    );
-    unsafe { (hooks.raw_sink)().unload(&ReleaseTicket::issue(mt)) };
-    sp.mark("sf_unload");
-    let status = finish_unloaded_object_with(mt, epoch, &mut sp, shared, hooks);
-    destroy_native_window_with(mt, &mut sp, hooks);
-    status
-}
-
-/// Main-thread tail of a finished off-frame Unload (called via `StarfishPacketSink::finish_release`).
-pub(crate) fn run_release_tail_epoch(
-    mt: &MainThread,
-    epoch: u32,
-    handed_off_at: std::time::Instant,
-    shared: &PhysicalShared,
-    hooks: &ReleaseHooks,
-) -> plx_playback_contract::ReleaseStatus {
-    let mut sp = TeardownSpans::new();
-    sp.mark("join");
-    let status = finish_unloaded_object_with(mt, epoch, &mut sp, shared, hooks);
-    destroy_native_window_with(mt, &mut sp, hooks);
-    sp.emit("release");
-    plx_base::eventlog::log(&format!(
-        "native lifecycle: off-frame Unload epoch={} released {} ms after the stop",
-        epoch,
-        handed_off_at.elapsed().as_millis(),
-    ));
-    status
-}
-
-/// Unload, close the C callback gate, retire the Rust epoch, then destroy or quarantine.
-pub fn release_native_object_timed(
-    mt: &MainThread,
-    epoch: u32,
-    sp: &mut TeardownSpans,
-    shared: &PhysicalShared,
-    hooks: &ReleaseHooks,
-) -> plx_playback_contract::ReleaseStatus {
-    let status = if unsafe { (hooks.raw_sink)().ready(mt) } != 0 {
-        sp.mark("pre_unload");
-        unsafe { (hooks.raw_sink)().unload(&ReleaseTicket::issue(mt)) };
-        sp.mark("sf_unload");
-        finish_unloaded_object_with(mt, epoch, sp, shared, hooks)
-    } else {
-        let no_object = (hooks.raw_sink)().no_object_proof(mt);
-        let retired = shared.retire_native_session(epoch);
-        if !retired {
-            plx_base::eventlog::log(&format!(
-                "native lifecycle: no dispatchable object and epoch={epoch} was already retired",
-            ));
-        }
-        if retired && no_object {
-            plx_playback_contract::ReleaseStatus::Released
-        } else {
-            plx_playback_contract::ReleaseStatus::Quarantined
-        }
-    };
-    destroy_native_window_with(mt, sp, hooks);
-    status
-}
-
-pub(crate) fn finish_unloaded_object_with(
-    mt: &MainThread,
-    epoch: u32,
-    sp: &mut TeardownSpans,
-    shared: &PhysicalShared,
-    hooks: &ReleaseHooks,
-) -> plx_playback_contract::ReleaseStatus {
-    use crate::native_release::ReleaseStep;
-    let mut status = plx_playback_contract::ReleaseStatus::Quarantined;
-    crate::native_release::finish_unloaded_object(
-        &SinkReleasePort(hooks),
-        shared,
-        mt,
-        epoch,
-        || hooks.plane.handle(),
-        |label| sp.mark(label),
-        |step| {
-            if step == ReleaseStep::NativeDestroyed {
-                status = plx_playback_contract::ReleaseStatus::Released;
-            }
-            (hooks.on_release_step)(step);
-        },
-    );
-    status
-}
-
-pub(crate) fn destroy_native_window_with(mt: &MainThread, sp: &mut TeardownSpans, hooks: &ReleaseHooks) {
-    unsafe { (hooks.raw_sink)().destroy_window(mt) };
-    sp.mark("destroy_window");
-    if (hooks.raw_sink)().window_mode() == plx_acb::sink::VP_EXPORTED {
-        (hooks.on_exported_window_destroy)();
-    }
-}
-
-
-
-/// Owns a removed Engine through worker joins, native release and queue destruction. Common
-/// route/report work may run between its phases without receiving the Engine or native handles.
+/// Owns a removed Engine through worker joins, sink release and queue destruction. Common
+/// route/report work may run between its phases without receiving the Engine or sink handles.
 pub(crate) struct NativeStop {
     eng: Engine,
     stream: bool,
     spans: TeardownSpans,
-    abandoned_load: Option<std::thread::JoinHandle<()>>,
+    abandoned_load: bool,
+    async_release: bool,
     release_status: plx_playback_contract::ReleaseStatus,
-    /// The logical playback ended under a kept session (`FeedStop::stop_begin`'s `terminal`): a
-    /// Load still in the native call is parked, and the object is released off the frame, as for
-    /// a real stop, though `for_reload` says the session stays.
+    /// The logical playback ended under a kept session (`FeedStop::stop_begin`'s `terminal`): an
+    /// open still in flight is parked, and the sink is released off the frame, as for a real stop,
+    /// though `for_reload` says the session stays.
     terminal: bool,
 }
 
@@ -813,8 +583,15 @@ impl NativeStop {
         let eng = feed.take().expect("main-thread live check and take are one transaction");
         feed.retire_load_attempt(eng.attempt);
         let stream = matches!(eng.source, Source::Stream { .. });
-        Self { eng, stream, spans: TeardownSpans::new(), abandoned_load: None,
-            release_status: plx_playback_contract::ReleaseStatus::Closing, terminal }
+        Self {
+            eng,
+            stream,
+            spans: TeardownSpans::new(),
+            abandoned_load: false,
+            async_release: false,
+            release_status: plx_playback_contract::ReleaseStatus::Closing,
+            terminal,
+        }
     }
 
     /// The attempt whose Engine this stop owns.
@@ -844,15 +621,8 @@ impl NativeStop {
             plx_base::task::join("demux", thread);
         }
         self.spans.mark("join_demux");
-        self.abandoned_load = match self.eng.load_th.take() {
-            Some(thread) if !thread.is_finished()
-                && (shared.load_timed_out.load(Ordering::Acquire) || self.terminal) => Some(thread),
-            Some(thread) => {
-                plx_base::task::join("media", thread);
-                None
-            }
-            None => None,
-        };
+        let may_abandon = shared.load_timed_out.load(Ordering::Acquire) || self.terminal;
+        self.abandoned_load = self.eng.packet_sink.join_open_worker(may_abandon);
         self.spans.mark("join_media");
         if self.stream {
             let p = shared.hs_ptr.load(Ordering::Acquire);
@@ -863,82 +633,40 @@ impl NativeStop {
 
     pub fn report_dispatched(&mut self) { self.spans.mark("scrobble"); }
 
-    /// Whether the unblock just found a Load past its budget still inside the native call and
-    /// parked it: the release that follows hands it to the abandoned-Load release. Known from
-    /// [`Self::unblock_join_close`] on, before the native phase says so.
-    pub fn load_abandoned(&self) -> bool { self.abandoned_load.is_some() }
+    /// Whether the unblock just found an open past its budget still inside its worker and parked
+    /// it.
+    pub fn load_abandoned(&self) -> bool { self.abandoned_load }
 
     pub fn release_status(&self) -> plx_playback_contract::ReleaseStatus {
         self.release_status
     }
 
     /// Release only after common reporting has handed its final write to the off-frame worker.
-    pub fn release_and_drain(&mut self, mt: &MainThread,
-        feed: &mut FeedResources, for_reload: bool, hooks: &ReleaseHooks) {
+    pub fn release_and_drain(&mut self, mt: &MainThread, feed: &mut FeedResources, for_reload: bool) {
         let shared = self.eng.shared;
         shared.hbr_carrier_epoch.store(0, Ordering::Release);
-        crate::ff::receiver_carrier::active_carrier().disarm();
-        if let Some(load_th) = self.abandoned_load.take() {
-            if !shared.abandon_native_session(self.eng.native_epoch) {
-                plx_base::eventlog::log(&format!(
-                    "native lifecycle: abandoned Load epoch={} no longer owned the Active phase",
-                    self.eng.native_epoch,
-                ));
-            }
-            plx_base::eventlog::log(&format!(
-                "native lifecycle: Load epoch={} still in flight at teardown — not joining; the \
-                 object stays parked (and native playback refused) until Load returns",
-                self.eng.native_epoch,
-            ));
-            feed.park_abandoned_load(AbandonedLoad {
-                attempt: self.eng.attempt,
-                epoch: self.eng.native_epoch,
-                load_th,
-                _payload: std::mem::take(&mut self.eng.payload),
-                abandoned_at: std::time::Instant::now(),
-            });
-        } else if let Some(starfish) = self.eng.starfish.as_ref() {
-            // A per-owner spawner (a test's, or a composition's) replaces the default task start.
-            let hooks = ReleaseHooks {
-                spawn_unload: feed.unload_spawner().unwrap_or(hooks.spawn_unload),
-                ..*hooks
-            };
-            starfish.sync_epoch_for_stop(self.eng.native_epoch);
-            starfish.set_release_hooks(hooks);
-            let sync_only = (for_reload && !self.terminal)
-                || unsafe { (hooks.raw_sink)().ready(mt) } == 0;
-            if sync_only {
-                starfish.mark_sync_only_release();
-            }
-            let _ = starfish.release(ReleaseTicket::issue(mt));
-            if starfish.has_async_release_pending() {
+        if self.abandoned_load {
+            feed.note_abandoned_attempt(self.eng.attempt);
+        } else {
+            self.eng.packet_sink.prepare_release(for_reload && !self.terminal);
+            let _ = self.eng.packet_sink.release(ReleaseTicket::issue(mt));
+            if self.eng.packet_sink.release_pending() {
+                self.async_release = true;
                 self.spans.mark("unload_handoff");
             } else {
-                self.release_status = match starfish.finish_release(mt) {
-                    std::task::Poll::Ready(plx_playback_contract::packet_sink::ReleaseTail::Done) => {
+                self.release_status = match self.eng.packet_sink.finish_release(mt) {
+                    std::task::Poll::Ready(ReleaseTail::Done) => {
                         plx_playback_contract::ReleaseStatus::Released
                     }
-                    std::task::Poll::Ready(
-                        plx_playback_contract::packet_sink::ReleaseTail::Quarantined,
-                    ) => plx_playback_contract::ReleaseStatus::Quarantined,
+                    std::task::Poll::Ready(ReleaseTail::Quarantined) => {
+                        plx_playback_contract::ReleaseStatus::Quarantined
+                    }
                     std::task::Poll::Pending => {
-                        unreachable!("non-async release must settle synchronously in finish_release")
+                        self.async_release = true;
+                        plx_playback_contract::ReleaseStatus::Closing
                     }
                 };
             }
-        } else {
-            let _ = self.eng.packet_sink.release(ReleaseTicket::issue(mt));
-            self.release_status = match self.eng.packet_sink.finish_release(mt) {
-                std::task::Poll::Ready(plx_playback_contract::packet_sink::ReleaseTail::Done) => {
-                    plx_playback_contract::ReleaseStatus::Released
-                }
-                std::task::Poll::Ready(
-                    plx_playback_contract::packet_sink::ReleaseTail::Quarantined,
-                ) => plx_playback_contract::ReleaseStatus::Quarantined,
-                std::task::Poll::Pending => {
-                    unreachable!("non-async neutral sink release must settle synchronously")
-                }
-            };
         }
         if self.stream {
             drain_aq(&mut self.eng);
@@ -949,16 +677,14 @@ impl NativeStop {
         self.spans.mark("drain_aq");
     }
 
-    /// Keep the Engine and payload alive under an off-frame Unload; otherwise drop only after
-    /// every worker has joined and the queues are destroyed.
+    /// Keep the Engine alive under an off-frame Unload; otherwise drop only after every worker
+    /// has joined and the queues are destroyed.
     pub fn finish(mut self, for_reload: bool) -> Option<PendingRelease> {
         self.spans.mark("reset");
         self.spans.emit(if for_reload { "reload" } else { "stop" });
-        if let Some(starfish) = self.eng.starfish.as_ref().filter(|sf| sf.has_async_release_pending()) {
-            let handed_off_at = starfish
-                .async_release_handed_off_at()
-                .unwrap_or_else(std::time::Instant::now);
-            let packet_sink = std::sync::Arc::clone(starfish);
+        if self.async_release {
+            let handed_off_at = std::time::Instant::now();
+            let packet_sink = Arc::clone(&self.eng.packet_sink);
             plx_base::eventlog::log(&format!(
                 "stop_bufferfeed: torn down (native Unload epoch={} continues off-frame)",
                 self.eng.native_epoch,
@@ -967,7 +693,7 @@ impl NativeStop {
                 epoch: self.eng.native_epoch,
                 handed_off_at,
                 packet_sink,
-                _engine: self.eng,
+                owner: PendingReleaseOwner::Engine(self.eng),
             })
         } else {
             plx_base::eventlog::log("stop_bufferfeed: torn down");
@@ -1336,28 +1062,18 @@ pub fn hls_candidate_snapshot_stable(start: u64, end: u64) -> bool {
 /// Execute the first immediate Play only after the common startup runner has commanded it.
 /// The same clock reservation and completion rule is used by the progressive legacy fixture.
 /// `Some(false)` is a native refusal; `None` means the clock gate deferred the verb.
-pub fn play_initial_now(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) -> Option<bool> {
+pub fn play_initial_now(mt: &MainThread, eng: &mut Engine) -> Option<bool> {
     let shared = eng.shared;
     let generation = shared.hls_candidate_generation.load(Ordering::Acquire);
     let recovery = shared.hls_recovery();
     if let Some((token, _)) =
         shared.reserve_hls_prime_play(HlsPrimeKind::Fresh, generation, recovery)
     {
-        let accepted = if eng.starfish.is_some() {
-            StarfishPacketSink::for_engine(
-                hooks.sink,
-                shared,
-                eng.native_epoch,
-                eng.hbr_carrier,
-            )
-            .start(mt)
-        } else {
-            eng.packet_sink.start(mt)
-        } == Verb::Ok;
+        let accepted = eng.packet_sink.start(mt) == Verb::Ok;
         match shared.complete_hls_prime_play(token, accepted) {
             HlsPlayCompletion::Accepted { resume_acb } => {
                 if resume_acb {
-                    (hooks.mirror_playstate)(mt, eng.stage, true);
+                    eng.packet_sink.mirror_display_playstate(mt, eng.stage, true);
                 }
                 eng.prime_play = false;
                 plx_base::eventlog::log("SMP Play");
@@ -1398,7 +1114,12 @@ pub fn play_initial_now(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) ->
 /// lanes' extents are known. It is idempotent — `prime_play` latches false on the first success —
 /// so the in-loop call is kept for the case it already served: a direct-play stream that reaches
 /// the threshold mid-lane should start on that AU, not a tick later.
-pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: &FeedHooks) {
+pub fn try_prime(
+    mt: &MainThread,
+    eng: &mut Engine,
+    transport: &Transport,
+    _feed_clock_us: fn() -> u64,
+) {
     let shared = eng.shared;
     if !eng.prime_play {
         return;
@@ -1573,38 +1294,33 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
         };
         // A paused preroll plays one picture for a viewer who is paused: keep that window silent.
         if transport.seek_preroll_active() {
-            if eng.starfish.is_some() {
-                (hooks.mute_for_preroll)(mt);
-            } else {
-                let _ = eng.packet_sink.set_volume(mt, 0);
-            }
+            let _ = eng.packet_sink.set_volume(mt, 0);
             // The mute is the feed's own record (the restore gives back what was saved, which is
             // always the pipeline default: the volume is never read back).
-            transport.note_preroll_muted(plx_acb::sink::PIPELINE_DEFAULT_VOLUME);
+            transport.note_preroll_muted(PREROLL_RESTORE_VOLUME);
+        }
+        // Drain any pre-Play events (queued during Flush/Segment) before snapshotting the Play
+        // clock baseline so stale pre-Play Position callbacks cannot falsely advance it after Play.
+        if eng.segment_landing.as_ref().is_some_and(|seek| seek.play.is_none()) {
+            let mut pre_play = Vec::new();
+            eng.packet_sink.drain_events(mt, &mut pre_play);
+            if !pre_play.is_empty() {
+                crate::shared::apply_events_to_shared(shared, &pre_play);
+            }
         }
         // Snapshot before the call so a callback delivered synchronously by Play counts, but
         // one queued during Flush/Segment does not establish the new clock by itself.
         let landing = eng.segment_landing.as_mut().filter(|seek| seek.play.is_none());
         let baseline = landing.is_some().then(|| crate::feed_state::SegmentPlay {
             position_tick: shared.dg_pos_ticks.load(Ordering::Acquire),
-            displayed: shared.starfish_mailbox.displayed_sequence(),
+            displayed: shared.sink_mailbox.displayed_sequence(),
             waiting_since: None,
         });
-        let played = if eng.starfish.is_some() {
-            StarfishPacketSink::for_engine(
-                hooks.sink,
-                shared,
-                eng.native_epoch,
-                eng.hbr_carrier,
-            )
-            .resume(mt)
-        } else {
-            eng.packet_sink.resume(mt)
-        } == Verb::Ok;
+        let played = eng.packet_sink.resume(mt) == Verb::Ok;
         match shared.complete_hls_prime_play(play_token, played) {
             HlsPlayCompletion::Accepted { resume_acb } => {
                 if resume_acb {
-                    (hooks.mirror_playstate)(mt, eng.stage, true);
+                    eng.packet_sink.mirror_display_playstate(mt, eng.stage, true);
                 }
                 if eng.hls_video_headroom_granted {
                     aq::aq_release_headroom(vq);
@@ -1696,10 +1412,15 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
 /// with them `pub`, reverting `pump` to two separate lane calls restored the livelock while
 /// the regression test — which calls this wrapper — stayed green. Private, that revert does not
 /// compile.
-pub fn feed_both_lanes(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: &FeedHooks) {
-    feed_stream(mt, eng, transport, hooks);
-    feed_audio_lane(mt, eng, hooks);
-    try_prime(mt, eng, transport, hooks);
+pub fn feed_both_lanes(
+    mt: &MainThread,
+    eng: &mut Engine,
+    transport: &Transport,
+    feed_clock_us: fn() -> u64,
+) {
+    feed_stream(mt, eng, transport, feed_clock_us);
+    feed_audio_lane(mt, eng, feed_clock_us);
+    try_prime(mt, eng, transport, feed_clock_us);
 }
 
 /// Meet the landing keyframe (`kf_pts`, the access unit's `key`) with the Dolby Vision guard. True when
@@ -1717,7 +1438,12 @@ fn meet_dv_landing(eng: &mut Engine, kf_pts: i64, key: c_int) -> bool {
     }
 }
 
-fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: &FeedHooks) {
+fn feed_stream(
+    mt: &MainThread,
+    eng: &mut Engine,
+    transport: &Transport,
+    feed_clock_us: fn() -> u64,
+) {
     if eng.dv_start.landing_held() {
         return; // the landing keyframe is held until the player's driver reloads without the node
     }
@@ -1726,7 +1452,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         Some(q) => &mut **q as *mut AuQueue,
         None => return,
     };
-    let slice = FeedSlice::begin(hooks.feed_clock_us);
+    let slice = FeedSlice::begin(feed_clock_us);
     let mut fed = 0;
     while fed < 120 {
         // Feed each AU, throttled to ~MAX_FEED_AHEAD_NS ahead of the presented position per lane
@@ -1739,17 +1465,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                 // pipeline drains its last frames instead of hanging on them (Kodi keys EOS to the
                 // video drain). Keyed on the video lane only.
                 if eof != 0 && !eng.eos_pushed && eng.stage >= SinkPhase::Presenting {
-                    if eng.starfish.is_some() {
-                        let packet_sink = StarfishPacketSink::for_engine(
-                            hooks.sink,
-                            shared,
-                            eng.native_epoch,
-                            eng.hbr_carrier,
-                        );
-                        let _ = packet_sink.end_of_stream(mt, StreamKind::Video);
-                    } else {
-                        let _ = eng.packet_sink.end_of_stream(mt, StreamKind::Video);
-                    }
+                    let _ = eng.packet_sink.end_of_stream(mt, StreamKind::Video);
                     eng.eos_pushed = true;
                     plx_base::eventlog::log("EOS pushed at true EOF");
                 }
@@ -1793,17 +1509,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                         continue;
                     }
                 }
-                let starfish_sink = eng.starfish.is_some().then(|| {
-                    StarfishPacketSink::for_engine(
-                        hooks.sink,
-                        shared,
-                        eng.native_epoch,
-                        eng.hbr_carrier,
-                    )
-                });
-                let was_reload = starfish_sink
-                    .as_ref()
-                    .is_some_and(|sf| sf.current_seek_mode() == SeekMode::Reload);
+                let was_reload = eng.packet_sink.effective_seek_style() == SeekStyle::ReopenOnly;
                 // The landing, as the Dolby Vision guard meets it: AFTER the stale-keyframe drop (a
                 // stale keyframe is no landing) and BEFORE any `Seek`, `setTimeToDecode` or `pts_shift`
                 // write, so a withdrawn landing leaves the pipeline untouched. Not for a flushed
@@ -1813,15 +1519,9 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                 }
                 if eng.flushed {
                     let sink_pts = to_sink_ns(pts, shared);
-                    let seek_ans = match &starfish_sink {
-                        Some(sf) => sf.seek(mt, Timestamp(sink_pts)),
-                        None => eng.packet_sink.seek(mt, Timestamp(sink_pts)),
-                    };
-                    match seek_ans {
+                    match eng.packet_sink.seek(mt, Timestamp(sink_pts)) {
                         SeekAnswer::Accepted => {
-                            if eng.starfish.is_none() {
-                                shared.pts_shift.store(0, Ordering::Relaxed);
-                            }
+                            shared.pts_shift.store(0, Ordering::Relaxed);
                             segment_installed = true;
                             eng.flushed = false;
                         }
@@ -1880,19 +1580,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // Skipped while priming (to reach PRIME_NS before Play; the per-tick slice below is waived
         // until the lane holds its prime depth, then spreads the rest). Each lane's queue is
         // pts-ordered, so if the head is over budget everything behind it is too; breaking is right.
-        let starfish_sink = eng.starfish.is_some().then(|| {
-            StarfishPacketSink::for_engine(
-                hooks.sink,
-                shared,
-                eng.native_epoch,
-                eng.hbr_carrier,
-            )
-        });
-        let clock_sample = match &starfish_sink {
-            Some(sf) => sf.clock(),
-            None => eng.packet_sink.clock(),
-        };
-        let clock_raw = match clock_sample {
+        let clock_raw = match eng.packet_sink.clock() {
             ClockSample::Known { media, .. } => media.0,
             ClockSample::Unknown => PRES_NONE,
         };
@@ -1921,18 +1609,9 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
             PRIME_NS,
             pres,
         );
-        if slice.spent(fed, starved, hooks.feed_clock_us) {
+        if slice.spent(fed, starved, feed_clock_us) {
             break;
         }
-        let presentation_probe = if eng.presentation_rearm_pending {
-            let armed = shared.begin_native_presentation_probe(eng.native_epoch);
-            if !armed {
-                plx_base::eventlog::log("rebase: native presentation epoch retired before post-seek Feed");
-            }
-            armed
-        } else {
-            false
-        };
         let sink_pts = to_sink_ns(fp, shared);
         let stream = if es == 2 { StreamKind::Audio } else { StreamKind::Video };
         let au = AccessUnit {
@@ -1943,32 +1622,8 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
             key: key_kind_of(key),
             side: AuSide::None,
         };
-        let submit_res = match &starfish_sink {
-            Some(sf) => sf.submit(mt, &au),
-            None => eng.packet_sink.submit(mt, &au),
-        };
+        let submit_res = eng.packet_sink.submit(mt, &au);
         let r = submit_reply_char(submit_res);
-        if presentation_probe {
-            if submit_res == Submit::Accepted {
-                if !shared.commit_native_presentation_probe(eng.native_epoch, |num| {
-                    crate::sf_event::sf_on_event_into(
-                        shared,
-                        eng.native_epoch,
-                        0,
-                        num,
-                        std::ptr::null(),
-                        crate::shared::EventScope::Live,
-                    );
-                }) {
-                    plx_base::eventlog::log("rebase: native presentation probe lost its epoch after accepted Feed");
-                }
-                if let Some(sf) = &starfish_sink {
-                    crate::starfish::drain_shared_into(shared, sf, mt);
-                }
-            } else if !shared.reject_native_presentation_probe(eng.native_epoch) {
-                plx_base::eventlog::log("rebase: native presentation probe lost its epoch after rejected Feed");
-            }
-        }
         // **Only an ACCEPTED feed advances the mark.** `max_fed_*_pts` is the high-water of what
         // the PIPELINE holds and `try_prime` starts the clock off it, so counting a rejected AU
         // primes against media the decoder never received. This advanced before the reply was read
@@ -1985,7 +1640,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // audio to PRIME_AUDIO_NS. Priming on video ALONE started the audioSync MASTER clock with
         // an empty audio queue, so a rapid-seek drain could leave audio silent until the next seek.
         // The video-buffer fallback still starts an audioless/briefly-starved stream (no hang).
-        try_prime(mt, eng, transport, hooks);
+        try_prime(mt, eng, transport, feed_clock_us);
         // The log cadence counts ATTEMPTS (its `reply=` field is the only record of a rejected
         // feed, and tests/run.py greps `feed v#`), so it keeps its own counter. VTOT counts what
         // was ACCEPTED — see below.
@@ -2102,7 +1757,7 @@ pub fn audio_feed_throttled(
 /// keyframe; feeding audio before that would use a stale shift → A/V desync). No prime/Play here —
 /// only the video lane starts the clock. Called AFTER feed_stream each tick, so a same-tick rebase
 /// is already visible.
-fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
+fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, feed_clock_us: fn() -> u64) {
     let shared = eng.shared;
     if eng.rebase_pending || eng.dv_start.landing_held() {
         return; // wait for the video lane to publish pts_shift (or for the withdrawal's reload)
@@ -2118,19 +1773,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
     // arm writes it, on this same thread), and one pres_fed sample per tick is plenty against the
     // multi-second audio budget.
     let shift = shared.pts_shift.load(Ordering::Relaxed);
-    let starfish_sink = eng.starfish.is_some().then(|| {
-        StarfishPacketSink::for_engine(
-            hooks.sink,
-            shared,
-            eng.native_epoch,
-            eng.hbr_carrier,
-        )
-    });
-    let clock_sample = match &starfish_sink {
-        Some(sf) => sf.clock(),
-        None => eng.packet_sink.clock(),
-    };
-    let clock_raw = match clock_sample {
+    let clock_raw = match eng.packet_sink.clock() {
         ClockSample::Known { media, .. } => media.0,
         ClockSample::Unknown => PRES_NONE,
     };
@@ -2144,7 +1787,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
             shared.hls_prime_kind(),
             Some(HlsPrimeKind::Rebuffer | HlsPrimeKind::ProgressiveRebuffer { .. })
         );
-    let slice = FeedSlice::begin(hooks.feed_clock_us);
+    let slice = FeedSlice::begin(feed_clock_us);
     let mut fed = 0;
     while fed < 120 {
         if eng.pending_audio.is_none() {
@@ -2211,7 +1854,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
             PRIME_AUDIO_NS,
             pres,
         );
-        if slice.spent(fed, starved, hooks.feed_clock_us) {
+        if slice.spent(fed, starved, feed_clock_us) {
             break;
         }
         let sink_pts = audio_sink_pts(fp, eng.pcm_sink_lead_ns, shared.applied_rate_permille.load(Ordering::Relaxed));
@@ -2224,10 +1867,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
             key: KeyKind::NotKey,
             side: AuSide::None,
         };
-        let submit_res = match &starfish_sink {
-            Some(sf) => sf.submit(mt, &au),
-            None => eng.packet_sink.submit(mt, &au),
-        };
+        let submit_res = eng.packet_sink.submit(mt, &au);
         let r = submit_reply_char(submit_res);
         // Accepted only — see the video lane's note.
         if r == 'O' && fp > eng.max_fed_audio_pts {
@@ -2292,180 +1932,8 @@ fn submit_reply_char(s: Submit) -> char {
     }
 }
 
-/// The audio name and diagnostic code a Load declares for `codec`: PCM whenever the app decodes the
-/// stream itself (`pcm` is the shape supplied by the route), whatever the codec
-/// is — DTS is `DTS` only when the set's own decoder takes it — else [`audio_payload_codec`]'s.
-/// PURE.
-pub fn audio_declaration(codec: &str, pcm: bool) -> Option<(&'static str, u8)> {
-    if pcm {
-        return Some(("PCM", 5));
-    }
-    crate::audio_payload_codec(codec)
-}
-
-
-/// What a Load declares for its audio, and the plan for the sink lead that follows from it: ONE
-/// value, so the payload's `"audio"` name and the Engine's lead cannot disagree. PURE.
-pub struct LoadAudio {
-    /// The LG-side name the payload carries; `"PCM"` for app-decoded audio.
-    pub name: &'static str,
-    /// The `dg_load_a` diagnostics code for the codec (`audio_payload_codec`).
-    pub diagnostic: u8,
-    /// [`pcm_lead_plan`] of `name` on the set's stack.
-    pub lead: PcmLead,
-}
-
-/// [`LoadAudio`] for a track of `codec` at `session_rate` (permille); `None` only at 1x, when the pipeline has
-/// no name for the codec and the app does not decode it. A speed session decodes and stretches the sound in the app
-/// (`ff::SpeedDecoder`), so at any speed but 1x every codec declares `"PCM"`; so does a track the app
-/// decodes itself at 1x (`app_pcm`, the route's declared shape: DTS under the
-/// lossy gate, FLAC and the like), whatever its codec, and that name is what the lead plan is made
-/// from, so every Load that declares `"audio":"PCM"` is planned a lead. `lead_override_ms` is
-/// the dev trigger's text and `stack` the set's audio stack ([`plx_os::devcaps::audio_stack`]).
-pub fn load_audio(
-    codec: &str, session_rate: i32, app_pcm: bool, lead_override_ms: Option<&str>,
-    stack: AudioStack,
-) -> Option<LoadAudio> {
-    let declared = audio_declaration(codec, app_pcm);
-    // A speed session declares PCM whatever the codec is called, so it needs no payload name for it
-    // (`mp3`, `vorbis` and `truehd` have none): its diagnostic code stays the codec's when it has one.
-    let (name, diagnostic) = if session_rate != crate::shared::RATE_NORMAL {
-        ("PCM", declared.map_or(5, |(_, code)| code))
-    } else {
-        declared?
-    };
-    Some(LoadAudio { name, diagnostic, lead: pcm_lead_plan(name, lead_override_ms, stack) })
-}
-
-/// [`load_audio`] extended with HBR receiver carrier declaration: at 1x speed an HBR plan
-/// declares `"AC3 PLUS"` (code 2, no `pcmInfo`) as the ES timing carrier. PURE.
-pub fn load_audio_with_receiver(
-    codec: &str,
-    session_rate: i32,
-    app_pcm: bool,
-    hbr_carrier: bool,
-    lead_override_ms: Option<&str>,
-    stack: AudioStack,
-) -> Option<LoadAudio> {
-    if hbr_carrier && session_rate == crate::shared::RATE_NORMAL {
-        return Some(LoadAudio {
-            name: "AC3 PLUS",
-            diagnostic: 2,
-            lead: pcm_lead_plan("AC3 PLUS", lead_override_ms, stack),
-        });
-    }
-    load_audio(codec, session_rate, app_pcm, lead_override_ms, stack)
-}
-
-
-
-/// Build a streamed BUFFERSTREAM Load payload from a neutral [`crate::SessionOpen`].
-pub fn build_stream_payload_from_session(
-    session: &crate::SessionOpen, video: &str, audio: Option<&str>, env: crate::SinkEnvelope,
-) -> String {
-    let audio_name = audio.unwrap_or("");
-    let video_only_session;
-    let effective = if audio.is_some() {
-        session
-    } else {
-        video_only_session = crate::SessionOpen {
-            start: session.start,
-            rate_permille: session.rate_permille,
-            video: session.video.clone(),
-            audio: None,
-            hints: session.hints.clone(),
-        };
-        &video_only_session
-    };
-    let built = crate::build_av_payload(effective, video, audio_name, env);
-    for line in built.notices {
-        plx_base::eventlog::log(&line);
-    }
-    if audio.is_some() {
-        built.json
-    } else {
-        built
-            .json
-            .replace(r#","audio":"""#, "")
-            .replace(
-                r#""srcBufferLevelAudio":{"minimum":1,"maximum":1048576}"#,
-                r#""srcBufferLevelAudio":{"minimum":1,"maximum":32768}"#,
-            )
-            .replace(r#""needAudio":true"#, r#""needAudio":false"#)
-            .replace(r#""lowDelayMode":false"#, r#""lowDelayMode":true"#)
-    }
-}
-
-pub fn build_av_payload_from_session(
-    session: &crate::SessionOpen, video: &str, audio: &str, env: crate::SinkEnvelope,
-) -> String {
-    build_stream_payload_from_session(session, video, Some(audio), env)
-}
-
-
-
-/// `"appId":"<this install's id>"` — the payload key, and the anchor `with_window_id` splices onto.
-///
-/// One expression, called from both places, so the two cannot disagree.
-pub fn app_id_key() -> String {
-    format!(r#""appId":"{}""#, plx_base::paths::app_id())
-}
-
-/// Substitute the `@APPID@` placeholder with the id of the install this process actually is.
-///
-/// Exactly once per payload, asserted at build time: a `replace` that matched twice would leave a
-/// second `appId` key for `with_window_id` to splice a duplicate `windowId` onto, and one that
-/// matched nothing would hand LG's JSON parser the placeholder as a literal app id. Both are
-/// silent — the pipeline reports no error for either — which is why this is graded in the host
-/// suite rather than left to be noticed on a television.
-pub fn with_app_id(p: &str) -> String {
-    p.replace("@APPID@", plx_base::paths::app_id())
-}
-
-/// Create the exported window and splice its id into the Load payload — the webOS 5+ binding, in
-/// one place.
-///
-/// **Session-scoped, and that is the point.** The window is created HERE rather than at boot
-/// because `teardown` destroys it, and the two ends have to sit at the same level: created once at
-/// boot and destroyed per session, the second play would splice nothing and show no picture, in
-/// silence. Creating it beside its only consumer also makes the "must exist before Load" ordering
-/// locally visible instead of a promise made across two files.
-///
-/// On webOS 5 this one string IS the video-plane binding: the compositor assigned it to the window
-/// we just created, and the pipeline imports that window by name and punches through to it.
-/// Everything else about the BUFFERSTREAM payload is unchanged between the eras — which is what
-/// both reference implementations show (ss4s compiles the same payload builder for webOS 3, 4 and
-/// 5 and swaps only the resource file; Kodi adds this key and nothing else).
-///
-/// Inserted after `"appId":"…"` because that is a stable sibling inside `option` in every payload
-/// variant here — via [`app_id_key`], so the anchor cannot drift from what `with_app_id` composed.
-/// A no-op on every webOS 4.x set, where `vp_create_window` returns NULL.
-pub fn with_window_id(mt: &MainThread, p: &str, hooks: &PrepareHooks) -> String {
-    if (hooks.sink)().window_mode() != plx_acb::sink::VP_EXPORTED {
-        return p.to_string();
-    }
-    let id = unsafe { (hooks.sink)().create_window(mt) };
-    (hooks.on_exported_window_create)();
-    if id.is_null() {
-        plx_base::eventlog::log("windowId: no exported window — video will not bind");
-        return p.to_string();
-    }
-    let id = unsafe { std::ffi::CStr::from_ptr(id) }.to_string_lossy();
-    let anchor = app_id_key();
-    if !p.contains(&anchor) {
-        plx_base::eventlog::log("windowId: payload has no appId anchor — NOT spliced; video will not bind");
-        return p.to_string();
-    }
-    plx_base::eventlog::log(&format!(
-        "vplane: exported windowId={id} spliced into the Load payload"
-    ));
-    p.replace(&anchor, &format!(r#"{anchor},"windowId":"{id}""#))
-}
-
-
-
-/// Resolve the physical Load payload and arm its retractable clock/native epochs. The
-/// already-selected route supplies only frozen source facts; no route or Plex state is read here.
+/// Prepare a neutral open against the configured [`PacketSink`], arming retractable
+/// clock and native epochs. The already-selected route supplies only frozen source facts.
 pub fn prepare_native_open(
     mt: &MainThread,
     shared: &'static PhysicalShared,
@@ -2478,39 +1946,8 @@ pub fn prepare_native_open(
     side_reader: Box<dyn SideReaderPort>,
     no_audio: bool,
     dv_landing: plx_playback_contract::feed::DvLandingPlan,
-    hooks: &PrepareHooks,
-) -> Result<NativePrepared, PrepareRefusal> {
-    prepare_native_open_with_sink(
-        mt,
-        shared,
-        user_held,
-        seek_preroll,
-        open,
-        sample,
-        is_h265,
-        session_rate,
-        side_reader,
-        no_audio,
-        dv_landing,
-        hooks,
-        None,
-    )
-}
-
-pub fn prepare_native_open_with_sink(
-    mt: &MainThread,
-    shared: &'static PhysicalShared,
-    user_held: bool,
-    seek_preroll: bool,
-    open: Option<PhysicalOpen>,
-    sample: Option<Box<SampleBuf>>,
-    is_h265: bool,
-    session_rate: i32,
-    side_reader: Box<dyn SideReaderPort>,
-    no_audio: bool,
-    dv_landing: plx_playback_contract::feed::DvLandingPlan,
-    hooks: &PrepareHooks,
-    configured_sink: Option<&std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink>>,
+    hooks: &FeedEngineHooks,
+    sink: &Arc<dyn PacketSink>,
 ) -> Result<NativePrepared, PrepareRefusal> {
     let stream = sample.is_none();
     let stream_no_audio =
@@ -2535,8 +1972,12 @@ pub fn prepare_native_open_with_sink(
         ));
     }
 
-    let mut session_open = if stream {
-        open.as_ref().expect("stream request was captured").sink_open.clone()
+    let mut session_open = if let Some(o) = open.as_ref() {
+        let mut s = o.sink_open.clone();
+        if o.original_dv.present {
+            s.hints.original_dv = o.original_dv;
+        }
+        s
     } else {
         SessionOpen {
             start: Timestamp(0),
@@ -2560,6 +2001,7 @@ pub fn prepare_native_open_with_sink(
                 is_sample: true,
                 force_direct_play: false,
                 envelope_override: None,
+                original_dv: Default::default(),
             },
         }
     };
@@ -2576,191 +2018,120 @@ pub fn prepare_native_open_with_sink(
     })?;
     let native_epoch = native_start.epoch();
 
-    if let Some(neutral_sink) = configured_sink {
-        if neutral_sink.open(mt, &session_open, SinkEpoch(native_epoch)) != OpenAnswer::Started {
-            shared.fail_demux_latch(hooks.load_refusal_latch);
+    match sink.open(mt, &session_open, SinkEpoch(native_epoch)) {
+        OpenAnswer::Started => {}
+        OpenAnswer::Busy => return Err(PrepareRefusal::NativeBusy),
+        OpenAnswer::Refused => {
+            if sink.open_refusal_is_demux() {
+                shared.demux_failed.store(true, Ordering::Release);
+            } else {
+                shared.fail_demux_latch(hooks.load_refusal_latch);
+            }
             return Err(PrepareRefusal::Refused);
         }
-        let video_diag = session_open
-            .video
-            .as_ref()
-            .and_then(|v| crate::LoadVideo::of_stream(&v.codec))
-            .map_or(0, |lv| lv.diag_code());
-        let audio_diag = if stream_no_audio || session_open.hints.no_audio {
-            0
-        } else {
-            match session_open.audio.as_ref() {
-                None => 0,
-                Some(plx_playback_contract::packet_sink::RouteAudio {
-                    kind: plx_playback_contract::packet_sink::RouteAudioKind::Pcm(_),
-                    ..
-                }) => 5,
-                Some(plx_playback_contract::packet_sink::RouteAudio {
-                    kind: plx_playback_contract::packet_sink::RouteAudioKind::Iec61937(plan),
-                    ..
-                }) => {
+    }
+
+    let video_diag = session_open
+        .video
+        .as_ref()
+        .and_then(|v| crate::LoadVideo::of_stream(&v.codec))
+        .map_or(0, |lv| lv.diag_code());
+    let no_audio_effective = stream_no_audio || session_open.hints.no_audio;
+    let audio_diag = if no_audio_effective {
+        0
+    } else if session_rate != crate::shared::RATE_NORMAL {
+        if session_open.audio.is_some() { 5 } else { 0 }
+    } else {
+        match session_open.audio.as_ref() {
+            None => 0,
+            Some(a) => match &a.kind {
+                plx_playback_contract::packet_sink::RouteAudioKind::Pcm(_) => 5,
+                plx_playback_contract::packet_sink::RouteAudioKind::Iec61937(plan) => {
+                    if plan.declares_hbr_carrier() { 2 } else { 5 }
+                }
+                plx_playback_contract::packet_sink::RouteAudioKind::Codec(c) => {
+                    crate::audio_diag_code(c).unwrap_or(0)
+                }
+            },
+        }
+    };
+    shared.dg_load_v.store(video_diag, Ordering::Relaxed);
+    shared.dg_load_a.store(audio_diag, Ordering::Relaxed);
+
+    if !no_audio_effective {
+        let codec = open.as_ref().map_or("", |o| o.audio_codec());
+        if let Some(audio) = session_open.audio.as_ref() {
+            match &audio.kind {
+                plx_playback_contract::packet_sink::RouteAudioKind::Pcm(Ok(f))
+                    if session_rate == crate::shared::RATE_NORMAL =>
+                {
+                    crate::set_pcm_out(
+                        Some(crate::ff_pcm::PcmOut {
+                            rate: f.sample_rate,
+                            bits: f.bits,
+                            channels: f.channels,
+                            source_rate: f.source_rate,
+                        }),
+                        audio.pcm_is_lossy,
+                    );
+                    plx_base::eventlog::log(&format!(
+                        "ffmpeg: app-decoded {codec} -> PCM {}Hz {}bit {}ch (lossy={})",
+                        f.sample_rate,
+                        f.bits,
+                        f.channels,
+                        audio.pcm_is_lossy as i32
+                    ));
+                }
+                plx_playback_contract::packet_sink::RouteAudioKind::Iec61937(plan)
+                    if session_rate == crate::shared::RATE_NORMAL =>
+                {
+                    crate::ff::set_receiver_plan(plan);
                     if plan.declares_hbr_carrier() {
-                        2
-                    } else {
-                        5
+                        plx_base::eventlog::log(&format!(
+                            "receiver passthrough: {} ({} -> AC3 PLUS carrier)",
+                            plan.label(),
+                            codec
+                        ));
+                    } else if plan.is_passthrough() {
+                        let f = crate::ff_pcm::PcmOut::exact(48_000, 16, 2);
+                        crate::set_pcm_out(Some(f), false);
+                        plx_base::eventlog::log(&format!(
+                            "receiver passthrough: {} ({} -> PCM {}Hz {}bit {}ch)",
+                            plan.label(),
+                            codec,
+                            f.rate,
+                            f.bits,
+                            f.channels
+                        ));
                     }
                 }
-                Some(plx_playback_contract::packet_sink::RouteAudio {
-                    kind: plx_playback_contract::packet_sink::RouteAudioKind::Codec(c),
-                    ..
-                }) => crate::audio_payload_codec(c).map_or(0, |(_, code)| code),
+                plx_playback_contract::packet_sink::RouteAudioKind::Iec61937(_)
+                | plx_playback_contract::packet_sink::RouteAudioKind::Pcm(_)
+                | plx_playback_contract::packet_sink::RouteAudioKind::Codec(_) => {}
             }
-        };
-        shared.dg_load_v.store(video_diag, Ordering::Relaxed);
-        shared.dg_load_a.store(audio_diag, Ordering::Relaxed);
-        if !stream_no_audio {
-            if let Some(plx_playback_contract::packet_sink::RouteAudio {
-                kind: plx_playback_contract::packet_sink::RouteAudioKind::Pcm(Ok(fmt)),
-                pcm_is_lossy,
-                ..
-            }) = session_open.audio.as_ref()
-            {
-                crate::set_pcm_out(
-                    Some(crate::ff_pcm::PcmOut {
-                        rate: fmt.sample_rate,
-                        bits: fmt.bits,
-                        channels: fmt.channels,
-                        source_rate: fmt.source_rate,
-                    }),
-                    *pcm_is_lossy,
-                );
-            }
-        }
-        if stream {
-            let vcodec = session_open.video.as_ref().map_or("", |v| v.codec.as_str());
-            let acodec = open.as_ref().map_or("", |o| o.audio_codec());
-            plx_base::eventlog::log(&format!(
-                "load: neutral v={vcodec} a={acodec} no_audio={stream_no_audio}"
-            ));
-        }
-        return Ok(NativePrepared {
-            open,
-            sample,
-            stream,
-            payload_c: CString::default(),
-            audio_lead: PcmLead::Off,
-            clock_start,
-            native_start,
-            user_held,
-            side_reader,
-            dv_landing,
-            hbr_carrier: false,
-            no_audio: stream_no_audio,
-            packet_sink: std::sync::Arc::clone(neutral_sink),
-            starfish: None,
-        });
-    }
-
-    let starfish = std::sync::Arc::new(
-        StarfishPacketSink::for_engine(hooks.sink, shared, native_epoch, false)
-            .with_exported_window_hook(hooks.on_exported_window_create),
-    );
-    if starfish.open(mt, &session_open, SinkEpoch(native_epoch)) != OpenAnswer::Started {
-        match starfish.take_open_refusal() {
-            Some(OpenRefusalKind::UnsupportedVideo { .. })
-            | Some(OpenRefusalKind::VideoDecoderRefused { .. })
-            | Some(OpenRefusalKind::UnsupportedAudio { .. })
-            | None => shared.fail_demux_latch(hooks.load_refusal_latch),
-            Some(OpenRefusalKind::PcmRefused { .. })
-            | Some(OpenRefusalKind::UnsupportedOpusLayout { .. }) => {
-                shared.demux_failed.store(true, Ordering::Release);
-            }
-        }
-        return Err(PrepareRefusal::Refused);
-    }
-
-    let built = starfish
-        .take_open_payload()
-        .expect("StarfishPacketSink::open(Started) stores prepared OpenPayload");
-    shared.dg_load_v.store(built.video_diag, Ordering::Relaxed);
-    shared.dg_load_a.store(built.audio_diag, Ordering::Relaxed);
-    let mut audio_lead = PcmLead::Off;
-    if !built.no_audio {
-        let codec = open.as_ref().map_or("", |o| o.audio_codec());
-        let lead_override = plx_base::devtrig::read("pcmavoffset");
-        audio_lead = pcm_lead_plan(
-            built.audio_declared,
-            lead_override.as_deref(),
-            plx_os::devcaps::audio_stack(),
-        );
-        crate::ff::set_receiver_plan(&built.active_receiver);
-        crate::set_pcm_out(
-            built.pcm.map(|f| crate::ff_pcm::PcmOut {
-                rate: f.sample_rate,
-                bits: f.bits,
-                channels: f.channels,
-                source_rate: f.source_rate,
-            }),
-            built.pcm.is_some() && built.pcm_is_lossy && !built.active_receiver.is_passthrough(),
-        );
-        if built.hbr_carrier {
-            plx_base::eventlog::log(&format!(
-                "receiver passthrough: {} ({} -> AC3 PLUS carrier)",
-                built.active_receiver.label(),
-                codec
-            ));
-        } else if let Some(f) = built.pcm {
-            if built.active_receiver.is_passthrough() {
-                plx_base::eventlog::log(&format!(
-                    "receiver passthrough: {} ({} -> PCM {}Hz {}bit {}ch)",
-                    built.active_receiver.label(),
-                    codec,
-                    f.sample_rate,
-                    f.bits,
-                    f.channels
-                ));
-            } else {
-                plx_base::eventlog::log(&crate::pcm_decode_line(codec, &f));
-            }
-        }
-        if let Some(line) = audio_lead.start_log_line() {
-            plx_base::eventlog::log(&line);
         }
     }
 
     if stream {
         let open = open.as_ref().expect("stream request was captured");
-        let dv = open.original_dv;
-        let src_fps = session_open.video.as_ref().map_or(0.0, |v| v.fps);
-        let immersive = session_open.audio.as_ref().is_some_and(|a| a.atmos);
+        let vcodec = session_open.video.as_ref().map_or("", |v| v.codec.as_str());
+        let acodec = open.audio_codec();
         plx_base::eventlog::log(&format!(
-            "load: v={} a={:?} fps={:.3} dv=present:{} P{}/{} el:{} atmos:{} max={}x{}@{}",
-            built.video_declared,
-            built.audio_declared,
-            src_fps,
-            dv.present as i32,
-            dv.profile,
-            dv.bl_compat,
-            dv.el_present as i32,
-            immersive as i32,
-            built.sink_env.w,
-            built.sink_env.h,
-            built.sink_env.fps
+            "load: neutral v={vcodec} a={acodec} no_audio={no_audio_effective}"
         ));
     }
 
-    let packet_sink: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink> =
-        starfish.clone();
     Ok(NativePrepared {
         open,
         sample,
         stream,
-        payload_c: built.payload_c,
-        audio_lead,
         clock_start,
         native_start,
         user_held,
         side_reader,
         dv_landing,
-        hbr_carrier: built.hbr_carrier,
-        no_audio: built.no_audio,
-        packet_sink,
-        starfish: Some(starfish),
+        no_audio: stream_no_audio,
+        packet_sink: Arc::clone(sink),
     })
 }
 
@@ -2838,144 +2209,6 @@ mod audio_stale_ahead_tests {
 }
 
 #[cfg(test)]
-mod native_lifecycle_host_seam_tests {
-    use super::*;
-    use crate::native_release::ReleaseStep;
-    use crate::shared::FEED_SHARED;
-
-    fn test_sink() -> &'static dyn VideoSink { crate::ffi_host::test_sink::sink() }
-
-    /// The release verbs against the simulator's sink and a plane of the test's own. The common
-    /// observations the composition records (telemetry crumbs) are not the executor's, so they are
-    /// no-ops here; `plx_media`'s tests keep the ones that read them.
-    fn release_hooks() -> ReleaseHooks {
-        static PLANE: plx_acb::plane::PlaneOwner = plx_acb::plane::PlaneOwner::new();
-        fn no_step(_: ReleaseStep) {}
-        fn no_window() {}
-        fn no_unload(_: ReleaseTicket) -> Option<std::thread::JoinHandle<()>> { None }
-        ReleaseHooks {
-            raw_sink: test_sink,
-            plane: &PLANE,
-            on_release_step: no_step,
-            on_exported_window_destroy: no_window,
-            spawn_unload: no_unload,
-        }
-    }
-
-    struct FreshProcess;
-
-    impl Drop for FreshProcess {
-        fn drop(&mut self) {
-            crate::ffi_host::reset_native_lifecycle_for_test();
-            crate::ffi_host::force_clocksink_for_test(false);
-            FEED_SHARED.reset_session();
-        }
-    }
-
-    fn loaded_epoch(mt: &MainThread) -> u32 {
-        let epoch = FEED_SHARED.begin_native_session().expect("native epoch");
-        assert_eq!(unsafe { test_sink().load(c"{}".as_ptr(), epoch) }, 1);
-        assert_eq!(unsafe { test_sink().ready(mt) }, 1);
-        epoch
-    }
-
-    #[test]
-    fn host_seam_destroys_only_with_evidence_and_latches_quarantine() {
-        let _serial = plx_base::testlock::serial();
-        crate::ffi_host::reset_native_lifecycle_for_test();
-        crate::ffi_host::force_clocksink_for_test(true);
-        FEED_SHARED.reset_session();
-        let _fresh_process = FreshProcess;
-        let mt = unsafe { MainThread::assume() };
-
-        let first = FEED_SHARED.begin_native_session().expect("first native epoch");
-        assert_eq!(unsafe { test_sink().load(c"{}".as_ptr(), first) }, 1);
-        assert!(unsafe { test_sink().callback_intercepts(&mt) } > 0);
-        unsafe { test_sink().unload(&ReleaseTicket::issue(&mt)) };
-        assert!(FEED_SHARED.native_unload_completed(first));
-        assert_eq!(unsafe { test_sink().callback_gate_retire(&mt) }, 1);
-        assert!(FEED_SHARED.retire_native_session(first));
-        assert_eq!(unsafe { test_sink().destroy(&mt) }, 1);
-        assert_eq!(unsafe { test_sink().ready(&mt) }, 0);
-
-        FEED_SHARED.reset_session();
-        let unproven = FEED_SHARED
-            .begin_native_session()
-            .expect("unproven native epoch");
-        assert_eq!(unsafe { test_sink().load(c"{}".as_ptr(), unproven) }, 1);
-        crate::ffi_host::force_callback_intercepts_for_test(0);
-        unsafe { test_sink().unload(&ReleaseTicket::issue(&mt)) };
-        assert_eq!(unsafe { test_sink().callback_gate_retire(&mt) }, 0);
-        assert!(FEED_SHARED.retire_native_session(unproven));
-        unsafe { test_sink().quarantine(&mt) };
-
-        FEED_SHARED.reset_session();
-        let refused = FEED_SHARED.begin_native_session().expect("refused native epoch");
-        assert_eq!(
-            unsafe { test_sink().load(c"{}".as_ptr(), refused) },
-            0,
-            "quarantine must remain a process-long refusal",
-        );
-        assert!(FEED_SHARED.retire_native_session(refused));
-    }
-
-
-    #[test]
-    fn a_refused_load_with_no_constructed_object_releases_its_epoch() {
-        let _serial = plx_base::testlock::serial();
-        crate::ffi_host::reset_native_lifecycle_for_test();
-        crate::ffi_host::force_clocksink_for_test(false);
-        FEED_SHARED.reset_session();
-        let _fresh_process = FreshProcess;
-        let mt = unsafe { MainThread::assume() };
-        let epoch = FEED_SHARED.begin_native_session().expect("native epoch");
-        assert_eq!(unsafe { test_sink().load(c"{}".as_ptr(), epoch) }, 0);
-        assert_eq!(unsafe { test_sink().ready(&mt) }, 0);
-        assert_eq!(release_native_object_timed(&mt, epoch, &mut TeardownSpans::new(), &FEED_SHARED, &release_hooks()),
-            plx_playback_contract::ReleaseStatus::Released,
-            "the joined host Load refused before constructing any native object");
-        let next = FEED_SHARED.begin_native_session()
-            .expect("an explicitly empty native seam must not quarantine subsequent attempts");
-        assert!(FEED_SHARED.retire_native_session(next));
-    }
-
-
-    #[test]
-    fn ready_zero_with_an_allocated_epoch_is_still_uncertain() {
-        let _serial = plx_base::testlock::serial();
-        crate::ffi_host::reset_native_lifecycle_for_test();
-        crate::ffi_host::force_clocksink_for_test(true);
-        FEED_SHARED.reset_session();
-        let _fresh_process = FreshProcess;
-        let mt = unsafe { MainThread::assume() };
-        let epoch = loaded_epoch(&mt);
-        // Hide dispatchability while retaining the constructed object's callback epoch.
-        crate::ffi_host::force_object_ready_for_test(false);
-        assert_eq!(unsafe { test_sink().ready(&mt) }, 0);
-        assert_eq!(release_native_object_timed(&mt, epoch, &mut TeardownSpans::new(), &FEED_SHARED, &release_hooks()),
-            plx_playback_contract::ReleaseStatus::Quarantined,
-            "ready=0 alone cannot authorize release of an allocated object");
-    }
-
-
-    #[test]
-    fn a_blocked_host_lifecycle_never_becomes_no_object_proof() {
-        let _serial = plx_base::testlock::serial();
-        crate::ffi_host::reset_native_lifecycle_for_test();
-        crate::ffi_host::force_clocksink_for_test(true);
-        FEED_SHARED.reset_session();
-        let _fresh_process = FreshProcess;
-        let mt = unsafe { MainThread::assume() };
-        let epoch = loaded_epoch(&mt);
-        unsafe { test_sink().quarantine(&mt) };
-        assert!(crate::ffi_host::lifecycle_blocked_for_test());
-        assert_eq!(unsafe { test_sink().ready(&mt) }, 0);
-        assert_eq!(release_native_object_timed(&mt, epoch, &mut TeardownSpans::new(), &FEED_SHARED, &release_hooks()),
-            plx_playback_contract::ReleaseStatus::Quarantined);
-    }
-}
-
-#[cfg(test)]
 mod progressive_stall_tests {
     use super::*;
 
@@ -3032,102 +2265,9 @@ mod progressive_stall_tests {
 }
 
 #[cfg(test)]
-mod receiver_open_tests {
+mod neutral_open_tests {
     use super::*;
-    use std::cell::RefCell;
-    use std::ffi::{CStr, c_long, c_uint};
-
-    thread_local! {
-        static FED_AUDIO: RefCell<Vec<(c_int, Vec<u8>)>> = const { RefCell::new(Vec::new()) };
-    }
-
-    struct CapturingSink;
-    static CAPTURING_SINK: CapturingSink = CapturingSink;
-
-    impl plx_acb::sink::DisplaySink for CapturingSink {
-        fn window_mode(&self) -> c_int { plx_acb::sink::NoSink.window_mode() }
-        fn window_id(&self) -> &'static CStr { plx_acb::sink::NoSink.window_id() }
-        unsafe fn create_window(&self, mt: &MainThread) -> *const c_char { plx_acb::sink::NoSink.create_window(mt) }
-        unsafe fn place_window(&self, mt: &MainThread, sw: c_int, sh: c_int, dx: c_int, dy: c_int, dw: c_int, dh: c_int) -> c_int {
-            plx_acb::sink::NoSink.place_window(mt, sw, sh, dx, dy, dw, dh)
-        }
-        unsafe fn destroy_window(&self, mt: &MainThread) { plx_acb::sink::NoSink.destroy_window(mt) }
-        unsafe fn plane_create(&self, mt: &MainThread, app_id: *const c_char, player_type: c_int) -> c_long {
-            plx_acb::sink::NoSink.plane_create(mt, app_id, player_type)
-        }
-        unsafe fn plane_initialized(&self, mt: &MainThread) -> bool { plx_acb::sink::NoSink.plane_initialized(mt) }
-        #[cfg(feature = "devtriggers")]
-        unsafe fn plane_probe_dass_available(&self, mt: &MainThread) -> bool {
-            plx_acb::sink::NoSink.plane_probe_dass_available(mt)
-        }
-        unsafe fn plane_media_id(&self, mt: &MainThread, media_id: *const c_char) -> c_int {
-            plx_acb::sink::NoSink.plane_media_id(mt, media_id)
-        }
-        unsafe fn plane_loaded(&self, mt: &MainThread) -> c_int { plx_acb::sink::NoSink.plane_loaded(mt) }
-        #[cfg(feature = "devtriggers")]
-        unsafe fn plane_probe_connect_dass(&self, mt: &MainThread) -> c_int {
-            plx_acb::sink::NoSink.plane_probe_connect_dass(mt)
-        }
-        unsafe fn plane_finish(&self, mt: &MainThread) -> plx_acb::sink::PlaneFinish {
-            plx_acb::sink::NoSink.plane_finish(mt)
-        }
-        unsafe fn plane_bind(&self, mt: &MainThread, media_id: *const c_char) {
-            plx_acb::sink::NoSink.plane_bind(mt, media_id)
-        }
-        unsafe fn plane_send_video_data(&self, mt: &MainThread, source_info: *const c_char) -> c_int {
-            plx_acb::sink::NoSink.plane_send_video_data(mt, source_info)
-        }
-        unsafe fn plane_send_atmos(&self, mt: &MainThread, media_id: *const c_char) -> c_int {
-            plx_acb::sink::NoSink.plane_send_atmos(mt, media_id)
-        }
-        unsafe fn plane_start(&self, mt: &MainThread, x: c_long, y: c_long, w: c_long, h: c_long) {
-            plx_acb::sink::NoSink.plane_start(mt, x, y, w, h)
-        }
-        unsafe fn plane_unload(&self, mt: &MainThread) -> plx_acb::sink::PlaneUnload {
-            plx_acb::sink::NoSink.plane_unload(mt)
-        }
-        fn plane_completions(&self, mt: &MainThread) -> Vec<plx_acb::sink::PlaneCompletion> {
-            plx_acb::sink::NoSink.plane_completions(mt)
-        }
-        unsafe fn plane_pause(&self, mt: &MainThread) { plx_acb::sink::NoSink.plane_pause(mt) }
-        unsafe fn plane_resume(&self, mt: &MainThread) { plx_acb::sink::NoSink.plane_resume(mt) }
-    }
-
-    impl VideoSink for CapturingSink {
-        fn lacks_video_path(&self) -> bool { false }
-        unsafe fn load(&self, _: *const c_char, _: u32) -> c_int { 1 }
-        unsafe fn ready(&self, _: &MainThread) -> c_int { 1 }
-        unsafe fn is_load_completed(&self, _: &MainThread) -> c_int { 1 }
-        unsafe fn play(&self, _: &MainThread) -> c_int { 1 }
-        unsafe fn pause(&self, _: &MainThread) -> c_int { 1 }
-        unsafe fn set_volume(&self, _: &MainThread, _: c_int) -> c_int { 1 }
-        unsafe fn flush(&self, _: &MainThread) -> c_int { 1 }
-        unsafe fn push_eos(&self, _: &MainThread) -> c_int { 1 }
-        unsafe fn set_time_to_decode(&self, _: &MainThread, _: i64) -> c_int { 1 }
-        unsafe fn set_content_info(&self, _: &MainThread, _: i64) -> c_int { 1 }
-        unsafe fn send_segment(&self, _: &MainThread) -> c_int { 1 }
-        unsafe fn seek(&self, _: &MainThread, _: i64) -> c_int { 1 }
-        fn feed_abi_is_cow(&self) -> bool { false }
-        unsafe fn feed(
-            &self,
-            _: &MainThread,
-            p: *const u8,
-            size: c_uint,
-            _pts: i64,
-            es_data: c_int,
-        ) -> c_char {
-            if !p.is_null() && size > 0 {
-                let bytes = std::slice::from_raw_parts(p, size as usize).to_vec();
-                FED_AUDIO.with(|slot| slot.borrow_mut().push((es_data, bytes)));
-            }
-            b'O' as c_char
-        }
-        unsafe fn unload(&self, _: &ReleaseTicket) {}
-        unsafe fn callback_gate_retire(&self, _: &MainThread) -> c_int { 1 }
-        unsafe fn callback_intercepts(&self, _: &MainThread) -> u32 { 0 }
-        unsafe fn destroy(&self, _: &MainThread) -> c_int { 1 }
-        unsafe fn quarantine(&self, _: &MainThread) {}
-    }
+    use crate::feed_state::PRES_NONE;
 
     struct NoSideJob;
     impl plx_playback_contract::subtitle::SideReaderJobPort for NoSideJob {
@@ -3154,11 +2294,16 @@ mod receiver_open_tests {
     static NO_SIDE_JOB: NoSideJob = NoSideJob;
     static TEST_SHARED: PhysicalShared = PhysicalShared::new();
 
-    fn capturing_sink() -> &'static dyn VideoSink { &CAPTURING_SINK }
-    fn no_window() {}
-    fn no_mirror(_: &MainThread, _: SinkPhase, _: bool) {}
-    fn no_mute(_: &MainThread) {}
     fn zero_clock_us() -> u64 { 0 }
+
+    const HOOKS: FeedEngineHooks = FeedEngineHooks {
+        demux_transport: || unreachable!("no demux"),
+        load_refusal_latch: 0,
+        receiver_lease_refused_latch: 0,
+        receiver_seam_unavailable_latch: 0,
+        side_reader_job: &NO_SIDE_JOB,
+        feed_clock_us: zero_clock_us,
+    };
 
     fn dts_core_open() -> PhysicalOpen {
         let plan = plx_playback_contract::feed::ReceiverAudioPlan::DtsCore { output: "external_arc".into() };
@@ -3197,6 +2342,7 @@ mod receiver_open_tests {
                     is_sample: false,
                     force_direct_play: false,
                     envelope_override: None,
+                    original_dv: Default::default(),
                 },
             },
             original_dv: crate::open::OriginalDvFacts {
@@ -3212,18 +2358,14 @@ mod receiver_open_tests {
     }
 
     #[test]
-    fn dts_core_receiver_open_declares_48k_stereo_pcm_and_feeds_2048b_iec61937_bursts_to_sink() {
+    fn dts_core_audio_lane_feeds_2048b_iec61937_bursts_to_neutral_sink() {
         let _serial = plx_base::testlock::serial();
-        FED_AUDIO.with(|slot| slot.borrow_mut().clear());
+        TEST_SHARED.reset_session();
         let mt = unsafe { MainThread::assume() };
-        let prepare_hooks = PrepareHooks {
-            sink: capturing_sink,
-            on_exported_window_create: no_window,
-            load_refusal_latch: 0,
-            receiver_lease_refused_latch: 0,
-            receiver_seam_unavailable_latch: 0,
-            side_reader_job: &NO_SIDE_JOB,
-        };
+        let host_sink = std::sync::Arc::new(crate::host_sink::HostPacketSink::new(
+            crate::host_sink::HostHooks::over(&crate::host_sink::NoFrames),
+        ));
+        let sink_dyn: Arc<dyn PacketSink> = host_sink.clone();
 
         let prepared = prepare_native_open(
             &mt,
@@ -3237,31 +2379,15 @@ mod receiver_open_tests {
             Box::new(NoSideReader),
             false,
             plx_playback_contract::feed::DvLandingPlan::INERT,
-            &prepare_hooks,
+            &HOOKS,
+            &sink_dyn,
         )
-        .expect("DtsCore receiver open prepares cleanly");
-
-        let load_json = prepared.payload_c.to_str().expect("UTF-8 Load JSON");
-        let parsed: serde_json::Value = serde_json::from_str(load_json).expect("valid Load JSON");
-        let contents = &parsed["args"][0]["option"]["externalStreamingInfo"]["contents"];
-        assert_eq!(contents["codec"]["audio"], "PCM");
-        let pcm_info = &contents["pcmInfo"];
-        assert_eq!(pcm_info["format"], "S16LE");
-        assert_eq!(pcm_info["channelMode"], "stereo");
-        assert_eq!(pcm_info["layout"], "interleaved");
-        assert_eq!(pcm_info["bitsPerSample"], 16);
-        assert_eq!(pcm_info["sampleRate"], 48);
-        assert!(contents.get("dtsInfo").is_none());
+        .expect("DtsCore neutral open prepares cleanly");
 
         assert!(crate::ff::receiver_is_dts_core(), "demuxer armed for receiver DTS core passthrough");
-        assert_eq!(
-            crate::ff::pcm_out(),
-            Some(crate::ff_pcm::PcmOut::exact(48_000, 16, 2))
-        );
-        assert!(!crate::ff::pcm_lossy(), "passthrough must not arm app lossy DTS decode");
+        assert_eq!(crate::ff::pcm_out(), Some(crate::ff_pcm::PcmOut::exact(48_000, 16, 2)));
+        assert!(!crate::ff::pcm_lossy());
 
-        // Pack both a plain DTS 5.1 core frame and a DTS-HD MA frame (core + HD extension)
-        // through the demuxer packer and push them through the audio lane into the sink.
         let frame = include_bytes!("../../../tests/fixtures/dts-core-frame.dts");
         let mut hd_frame = frame.to_vec();
         hd_frame.extend_from_slice(&[0x64, 0x58, 0x20, 0x25, 0xAA, 0xBB, 0xCC, 0xDD]);
@@ -3270,14 +2396,8 @@ mod receiver_open_tests {
 
         let mut aqa = aq::aq_new(64 * 1024);
         let aqa_p: *mut aq::AuQueue = &mut *aqa;
-        assert_eq!(
-            aq::aq_push(aqa_p, burst_core.as_ptr(), burst_core.len() as c_int, 0, 1, 2),
-            0
-        );
-        assert_eq!(
-            aq::aq_push(aqa_p, burst_hd.as_ptr(), burst_hd.len() as c_int, 10_666_667, 1, 2),
-            0
-        );
+        assert_eq!(aq::aq_push(aqa_p, burst_core.as_ptr(), burst_core.len() as c_int, 0, 1, 2), 0);
+        assert_eq!(aq::aq_push(aqa_p, burst_hd.as_ptr(), burst_hd.len() as c_int, 10_666_667, 1, 2), 0);
 
         TEST_SHARED.pts_shift.store(0, Ordering::Relaxed);
         TEST_SHARED.pres_fed.store(0, Ordering::Relaxed);
@@ -3288,8 +2408,6 @@ mod receiver_open_tests {
             attempt: plx_playback_contract::AttemptId::new(1, 1),
             native_epoch: prepared.native_start.epoch(),
             stage: SinkPhase::Presenting,
-            video_info_sent: true,
-            bind_machine: StarfishAcbBindMachine::new(),
             eos_pushed: false,
             rebase_pending: false,
             rebase_drops: 0,
@@ -3321,43 +2439,22 @@ mod receiver_open_tests {
             hs: plx_net::stream::http_stream_boxed(),
             pending_video: None,
             pending_audio: None,
-            payload: prepared.payload_c.clone(),
-            source: crate::feed_state::Source::Stream,
+            source: Source::Stream,
             stream_th: None,
-            load_th: None,
             side_reader: Box::new(NoSideReader),
             preview_abandon: false,
-            era_watch: crate::era_callbacks::Watch::new(),
             dv_start: crate::dv_start::Guard::from_plan(
                 plx_playback_contract::feed::DvLandingPlan::INERT,
                 None,
             ),
             hbr_carrier: false,
             packet_sink: prepared.packet_sink.clone(),
-            starfish: prepared.starfish.clone(),
         };
-        let feed_hooks = FeedHooks {
-            sink: capturing_sink,
-            mirror_playstate: no_mirror,
-            mute_for_preroll: no_mute,
-            feed_clock_us: zero_clock_us,
-        };
-        feed_audio_lane(&mt, &mut eng, &feed_hooks);
+        feed_audio_lane(&mt, &mut eng, zero_clock_us);
+        assert_eq!(host_sink.submitted_aus(StreamKind::Video), 0);
+        assert_eq!(host_sink.submitted_aus(StreamKind::Audio), 2);
 
-        let fed = FED_AUDIO.with(|slot| slot.borrow().clone());
-        assert_eq!(fed.len(), 2, "both IEC 61937 bursts must reach the sink");
-        let expected_pd = ((frame.len() * 8) as u16).to_le_bytes();
-        for (es, burst) in &fed {
-            assert_eq!(*es, 2, "audio elementary stream");
-            assert_eq!(burst.len(), 2048, "512-sample DTS IEC 61937 burst = 2048 bytes");
-            assert_eq!(&burst[..6], &[0x72, 0xF8, 0x1F, 0x4E, 0x0B, 0x00], "Pa/Pb/Pc Type-11 LE");
-            assert_eq!(&burst[6..8], &expected_pd, "Pd length in bits LE");
-            assert!(burst[8 + frame.len()..].iter().all(|&b| b == 0), "zero-padded to 2048 B");
-        }
-        assert_eq!(fed[0].1, fed[1].1, "HD extension stripping produces identical burst bytes");
-
-        // Drop `prepared` cleanly to release clock/native epoch guards, and verify off-1x speed
-        // disables receiver passthrough even if a plan carried it.
+        drop(eng);
         drop(prepared);
         let speed_prepared = prepare_native_open(
             &mt,
@@ -3371,195 +2468,26 @@ mod receiver_open_tests {
             Box::new(NoSideReader),
             false,
             plx_playback_contract::feed::DvLandingPlan::INERT,
-            &prepare_hooks,
+            &HOOKS,
+            &sink_dyn,
         )
         .expect("speed open prepares");
         assert!(!crate::ff::receiver_is_dts_core(), "non-1x playback must force Standard audio");
         drop(speed_prepared);
         crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
         crate::set_pcm_out(None, false);
+        TEST_SHARED.reset_session();
     }
 
     #[test]
-    fn hbr_truehd_open_declares_ac3_plus_without_pcm_and_stages_rebased_carrier_chunks() {
+    fn video_only_stream_open_primes_without_audio() {
         let _serial = plx_base::testlock::serial();
-        FED_AUDIO.with(|slot| slot.borrow_mut().clear());
+        TEST_SHARED.reset_session();
         let mt = unsafe { MainThread::assume() };
-        let prepare_hooks = PrepareHooks {
-            sink: capturing_sink,
-            on_exported_window_create: no_window,
-            load_refusal_latch: 0,
-            receiver_lease_refused_latch: 19,
-            receiver_seam_unavailable_latch: 20,
-            side_reader_job: &NO_SIDE_JOB,
-        };
-        let mut hbr_open = dts_core_open();
-        let hbr_plan = plx_playback_contract::feed::ReceiverAudioPlan::HbrTrueHd {
-            output: "external_arc".into(),
-        };
-        let audio = hbr_open.sink_open.audio.as_mut().unwrap();
-        audio.codec = "truehd".into();
-        audio.channels = 8;
-        audio.kind = crate::RouteAudioKind::Iec61937(hbr_plan);
-
-        let prepared = prepare_native_open(
-            &mt,
-            &TEST_SHARED,
-            false,
-            false,
-            Some(hbr_open),
-            None,
-            true,
-            crate::shared::RATE_NORMAL,
-            Box::new(NoSideReader),
-            false,
-            plx_playback_contract::feed::DvLandingPlan::INERT,
-            &prepare_hooks,
-        )
-        .expect("HbrTrueHd receiver open prepares cleanly");
-        assert!(prepared.hbr_carrier);
-
-        let load_json = prepared.payload_c.to_str().expect("UTF-8 Load JSON");
-        let parsed: serde_json::Value = serde_json::from_str(load_json).expect("valid Load JSON");
-        let contents = &parsed["args"][0]["option"]["externalStreamingInfo"]["contents"];
-        assert_eq!(contents["codec"]["audio"], "AC3 PLUS");
-        assert!(contents.get("pcmInfo").is_none(), "HBR carrier must not declare pcmInfo");
-        assert_eq!(crate::ff::pcm_out(), None);
-        assert!(!crate::ff::pcm_lossy());
-        assert_eq!(crate::ff::receiver_mode(), crate::ff::ReceiverMode::HbrTrueHd);
-
-        // Select seek mode for HBR carrier: must always force Reload on main thread.
-        crate::seek::select_seek_mode_for_load_with_receiver(capturing_sink(), true);
-        assert_eq!(crate::seek::seek_mode(), SeekMode::Reload);
-
-        // Arm carrier with no kernel fd, push a rebased HBR chunk (raw pts = 60s, shift = -60s ->
-        // sink_pts = 0), and verify feed_audio_lane feeds SILENT_EAC3 and stages 98 304 B at 0 ns.
-        let epoch = prepared.native_start.epoch();
-        crate::ff::receiver_carrier::active_carrier().arm_with_lease(epoch, None);
-        let chunk = vec![0x5a; crate::ff::receiver::CARRIER_BYTES];
-        let mut aqa = aq::aq_new(256 * 1024);
-        let aqa_p: *mut aq::AuQueue = &mut *aqa;
-        assert_eq!(
-            aq::aq_push(
-                aqa_p,
-                chunk.as_ptr(),
-                chunk.len() as c_int,
-                60_000_000_000,
-                1,
-                2,
-            ),
-            0
-        );
-        TEST_SHARED.pts_shift.store(-60_000_000_000, Ordering::Relaxed);
-        TEST_SHARED.pres_fed.store(0, Ordering::Relaxed);
-        TEST_SHARED.first_audio_pts.store(60_000_000_000, Ordering::Release);
-        TEST_SHARED.applied_rate_permille.store(crate::shared::RATE_NORMAL, Ordering::Relaxed);
-        let mut eng = Engine {
-            shared: &TEST_SHARED,
-            attempt: plx_playback_contract::AttemptId::new(2, 1),
-            native_epoch: epoch,
-            stage: SinkPhase::Presenting,
-            video_info_sent: true,
-            bind_machine: StarfishAcbBindMachine::new(),
-            eos_pushed: false,
-            rebase_pending: false,
-            rebase_drops: 0,
-            seek_armed_at: 0,
-            segment_landing: None,
-            seek_retries: 0,
-            flushed: false,
-            presentation_rearm_pending: false,
-            progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
-            hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
-            hls_video_headroom_granted: false,
-            max_fed_video_pts: 1_000_000_000,
-            max_fed_audio_pts: 0,
-            audio_start_fp: None,
-            audio_stale_dropped: 0,
-            pcm_sink_lead_ns: 0,
-            pcm_lead_pending: false,
-            feed_pace: FeedPace::default(),
-            seek_base_pts: 0,
-            prime_play: false,
-            startup_controlled: false,
-            startup_user_held: false,
-            startup_play_commanded: true,
-            startup_first_play_done: true,
-            startup_play_refused: false,
-            startup_immediate_play: false,
-            aq_video: None,
-            aq_audio: Some(aqa),
-            hs: plx_net::stream::http_stream_boxed(),
-            pending_video: None,
-            pending_audio: None,
-            payload: prepared.payload_c.clone(),
-            source: crate::feed_state::Source::Stream,
-            stream_th: None,
-            load_th: None,
-            side_reader: Box::new(NoSideReader),
-            preview_abandon: false,
-            era_watch: crate::era_callbacks::Watch::new(),
-            dv_start: crate::dv_start::Guard::from_plan(
-                plx_playback_contract::feed::DvLandingPlan::INERT,
-                None,
-            ),
-            hbr_carrier: true,
-            packet_sink: prepared.packet_sink.clone(),
-            starfish: prepared.starfish.clone(),
-        };
-        let feed_hooks = FeedHooks {
-            sink: capturing_sink,
-            mirror_playstate: no_mirror,
-            mute_for_preroll: no_mute,
-            feed_clock_us: zero_clock_us,
-        };
-        feed_audio_lane(&mt, &mut eng, &feed_hooks);
-
-        let fed = FED_AUDIO.with(|slot| slot.borrow().clone());
-        assert_eq!(fed.len(), 1);
-        assert_eq!(fed[0].0, 2);
-        assert_eq!(fed[0].1.as_slice(), crate::ff::receiver::SILENT_EAC3);
-        assert_eq!(crate::ff::receiver_carrier::active_carrier().queued_len(), 1);
-
-        // Verify KADP hook matches the staged chunk at rebased 0 ns timestamp.
-        let mut kadp = crate::ff::receiver_carrier::LxAudRenderFeed {
-            p_buffer: 0x1000,
-            reserved_04: 0,
-            buffer_size: crate::ff::receiver_carrier::EXPECTED_ES_CARRIER_BYTES,
-            buffer_status: 1,
-            timestamp: 0,
-            reserved_18: [0, 0],
-            data_type: crate::ff::receiver_carrier::ES_DATA_TYPE,
-            reserved_24: 0,
-        };
-        let mut saw_hbr_len = 0;
-        let rc = crate::ff::receiver_carrier::active_carrier().intercept_feed(0xdead, &mut kadp, |p| {
-            saw_hbr_len = p.buffer_size;
-            0
-        });
-        assert_eq!(rc, 0);
-        assert_eq!(saw_hbr_len, crate::ff::receiver::CARRIER_BYTES as u32);
-        assert_eq!(kadp.buffer_size, crate::ff::receiver_carrier::EXPECTED_ES_CARRIER_BYTES);
-        assert_eq!(crate::ff::receiver_carrier::active_carrier().queued_len(), 0);
-
-        crate::ff::receiver_carrier::active_carrier().disarm();
-        drop(prepared);
-        crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
-    }
-
-    #[test]
-    fn video_only_stream_open_uses_payload_v_and_primes_without_audio() {
-        let _serial = plx_base::testlock::serial();
-        let mt = unsafe { MainThread::assume() };
-        let prepare_hooks = PrepareHooks {
-            sink: capturing_sink,
-            on_exported_window_create: no_window,
-            load_refusal_latch: 0,
-            receiver_lease_refused_latch: 0,
-            receiver_seam_unavailable_latch: 0,
-            side_reader_job: &NO_SIDE_JOB,
-        };
-        // Seed stale PCM state from an earlier track to prove a video-only open clears it.
+        let host_sink = std::sync::Arc::new(crate::host_sink::HostPacketSink::new(
+            crate::host_sink::HostHooks::over(&crate::host_sink::NoFrames),
+        ));
+        let sink_dyn: Arc<dyn PacketSink> = host_sink;
         crate::set_pcm_out(Some(crate::ff_pcm::PcmOut::exact(48_000, 16, 2)), true);
 
         let mut vo_open = dts_core_open();
@@ -3570,7 +2498,6 @@ mod receiver_open_tests {
         v.fps = 50.0;
         vo_open.sink_open.audio = None;
 
-        TEST_SHARED.reset_session();
         let prepared = prepare_native_open(
             &mt,
             &TEST_SHARED,
@@ -3581,72 +2508,18 @@ mod receiver_open_tests {
             false,
             crate::shared::RATE_NORMAL,
             Box::new(NoSideReader),
-            false, // no_audio dev trigger is OFF — video-only must come from empty audio_codec
+            false,
             plx_playback_contract::feed::DvLandingPlan::INERT,
-            &prepare_hooks,
+            &HOOKS,
+            &sink_dyn,
         )
-        .expect("video-only stream with empty audio_codec must prepare instead of refusing");
+        .expect("video-only stream with empty audio_codec must prepare");
 
         assert!(prepared.no_audio, "empty audio_codec must arm no_audio on NativePrepared");
-        let load_json = prepared.payload_c.to_str().expect("UTF-8 Load JSON");
-        let parsed: serde_json::Value = serde_json::from_str(load_json).expect("valid Load JSON");
-        let option = &parsed["args"][0]["option"];
-        assert_eq!(option["needAudio"], false, "video-only Load must declare needAudio:false");
-        let contents = &option["externalStreamingInfo"]["contents"];
-        let codec = &contents["codec"];
-        assert_eq!(codec["video"], "H264");
-        assert!(codec.get("audio").is_none(), "video-only Load must omit codec.audio");
-        let adaptive = &option["adaptiveStreaming"];
-        assert_eq!(adaptive["maxWidth"], 1920);
-        assert_eq!(adaptive["maxHeight"], 1080);
-        assert_eq!(adaptive["maxFrameRate"], 50, "1080p50 video-only stream must keep 50 fps ceiling");
-        assert_eq!(adaptive["adaptiveResolution"], true);
-        let es_info = &contents["esInfo"];
-        assert_eq!(es_info["videoFpsValue"], 50);
-        assert_eq!(es_info["videoFpsScale"], 1);
         assert_eq!(TEST_SHARED.dg_load_a.load(Ordering::Relaxed), 0);
-
-        // With default H.264 1080p30 static envelope and no fps/dv facts, the shared builder's
-        // video-only output matches firmware-verified `PAYLOAD_V` byte-for-byte.
-        let baseline_session = crate::SessionOpen {
-            start: Timestamp(0),
-            rate_permille: crate::shared::RATE_NORMAL,
-            video: Some(RouteVideo {
-                codec: "h264".into(),
-                max_raster: (1920, 1080),
-                fps: 0.0,
-                bit_depth: 8,
-                dovi: None,
-                force_direct_play: false,
-            }),
-            audio: None,
-            hints: OpenHints {
-                app_id: "@APPID@".into(),
-                with_fps: true,
-                suppress_dv_node: false,
-                start_paused: false,
-                seek_preroll: false,
-                no_audio: true,
-                is_sample: false,
-                force_direct_play: false,
-                envelope_override: None,
-            },
-        };
-        assert_eq!(
-            build_stream_payload_from_session(
-                &baseline_session,
-                "H264",
-                None,
-                crate::static_envelope(crate::LoadVideo::H264),
-            ),
-            crate::PAYLOAD_V,
-            "video-only builder must match static PAYLOAD_V byte-for-byte at the 1080p30 baseline"
-        );
         assert!(!crate::ff::FEED_AUDIO.load(Ordering::Relaxed));
         assert_eq!(crate::ff::pcm_out(), None, "stale PCM config must not leak into video-only open");
 
-        // Drive priming on a 1 s video-only HLS segment (1000 ms >= PRIME_NS 700 ms,
-        // < PRIME_VIDEO_MAX_NS 2500 ms) with zero audio AUs: must start Play without stalling.
         let mut aqv = aq::aq_new(256 * 1024);
         let aqa = aq::aq_new(64 * 1024);
         let aqv_p: *mut aq::AuQueue = &mut *aqv;
@@ -3668,8 +2541,6 @@ mod receiver_open_tests {
             attempt: plx_playback_contract::AttemptId::new(3, 1),
             native_epoch: prepared.native_start.epoch(),
             stage: SinkPhase::Presenting,
-            video_info_sent: true,
-            bind_machine: StarfishAcbBindMachine::new(),
             eos_pushed: false,
             rebase_pending: false,
             rebase_drops: 0,
@@ -3701,48 +2572,26 @@ mod receiver_open_tests {
             hs: plx_net::stream::http_stream_boxed(),
             pending_video: None,
             pending_audio: None,
-            payload: prepared.payload_c.clone(),
-            source: crate::feed_state::Source::Stream,
+            source: Source::Stream,
             stream_th: None,
-            load_th: None,
             side_reader: Box::new(NoSideReader),
             preview_abandon: false,
-            era_watch: crate::era_callbacks::Watch::new(),
             dv_start: crate::dv_start::Guard::from_plan(
                 plx_playback_contract::feed::DvLandingPlan::INERT,
                 None,
             ),
             hbr_carrier: false,
             packet_sink: prepared.packet_sink.clone(),
-            starfish: prepared.starfish.clone(),
-        };
-        let feed_hooks = FeedHooks {
-            sink: capturing_sink,
-            mirror_playstate: no_mirror,
-            mute_for_preroll: no_mute,
-            feed_clock_us: zero_clock_us,
         };
         let transport = Transport::new();
-        // Control check: an A/V Load (load_no_audio=false) with 1 s of video and zero audio must
-        // keep waiting for the 2.5 s audio-starvation escape (PRIME_VIDEO_MAX_NS).
         TEST_SHARED.load_no_audio.store(false, Ordering::Release);
-        feed_both_lanes(&mt, &mut eng, &transport, &feed_hooks);
-        assert!(
-            eng.prime_play,
-            "an A/V Load with 1 s of video and no audio must still wait for PRIME_VIDEO_MAX_NS"
-        );
+        feed_both_lanes(&mt, &mut eng, &transport, zero_clock_us);
+        assert!(eng.prime_play, "A/V Load with 1 s video and no audio waits for PRIME_VIDEO_MAX_NS");
 
-        // Video-only Load (load_no_audio=true): the already-fed 1 s of video (>= PRIME_NS) primes
-        // immediately without waiting for audio or the 2.5 s escape.
         TEST_SHARED.load_no_audio.store(true, Ordering::Release);
-        feed_both_lanes(&mt, &mut eng, &transport, &feed_hooks);
-        assert!(
-            !eng.prime_play,
-            "video-only Load must prime and issue Play at PRIME_NS without waiting for audio or 2.5s escape"
-        );
+        feed_both_lanes(&mt, &mut eng, &transport, zero_clock_us);
+        assert!(!eng.prime_play, "video-only Load primes and issues Play at PRIME_NS");
 
-        // Re-arming live clock prime before first presented frame on a video-only Load anchors at
-        // max_fed_video_pts rather than collapsing to max_fed_audio_pts (0).
         TEST_SHARED.pres_fed.store(PRES_NONE, Ordering::Relaxed);
         arm_live_clock_prime(&mut eng);
         assert!(eng.prime_play);
@@ -3763,12 +2612,11 @@ mod receiver_open_tests {
         let host_sink = std::sync::Arc::new(crate::host_sink::HostPacketSink::new(
             crate::host_sink::HostHooks::over(&crate::host_sink::NoFrames),
         ));
-        let neutral_dyn: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink> =
-            host_sink.clone();
+        let neutral_dyn: Arc<dyn PacketSink> = host_sink.clone();
         let session_open = SessionOpen {
             start: Timestamp(30_000_000_000),
             rate_permille: crate::shared::RATE_NORMAL,
-            video: Some(plx_playback_contract::packet_sink::RouteVideo {
+            video: Some(RouteVideo {
                 codec: "h264".into(),
                 max_raster: (1920, 1080),
                 fps: 24.0,
@@ -3787,33 +2635,25 @@ mod receiver_open_tests {
                 is_sample: false,
                 force_direct_play: false,
                 envelope_override: None,
+                original_dv: Default::default(),
             },
         };
-        assert_eq!(
-            host_sink.open(&mt, &session_open, SinkEpoch(1)),
-            OpenAnswer::Started
-        );
+        assert_eq!(host_sink.open(&mt, &session_open, SinkEpoch(1)), OpenAnswer::Started);
 
         let mut qv = aq::aq_new(64 * 1024);
         let qv_p: *mut aq::AuQueue = &mut *qv;
         let sample = [0x00u8, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21];
-        // Resume initially landed at 30 s (`pts_shift = -30 s`); now an in-place seek lands at 60 s.
         TEST_SHARED.pts_shift.store(-30_000_000_000, Ordering::Release);
         TEST_SHARED.disp_base.store(0, Ordering::Relaxed);
         TEST_SHARED.seek_target_ns.store(60_000_000_000, Ordering::Relaxed);
         TEST_SHARED.applied_rate_permille.store(crate::shared::RATE_NORMAL, Ordering::Relaxed);
-        assert_eq!(
-            aq::aq_push(qv_p, sample.as_ptr(), sample.len() as c_int, 60_000_000_000, 1, 1),
-            0
-        );
+        assert_eq!(aq::aq_push(qv_p, sample.as_ptr(), sample.len() as c_int, 60_000_000_000, 1, 1), 0);
 
         let mut eng = Engine {
             shared: &TEST_SHARED,
             attempt: plx_playback_contract::AttemptId::new(1, 2),
             native_epoch: 1,
             stage: SinkPhase::Presenting,
-            video_info_sent: true,
-            bind_machine: StarfishAcbBindMachine::new(),
             eos_pushed: false,
             rebase_pending: true,
             rebase_drops: 0,
@@ -3845,29 +2685,19 @@ mod receiver_open_tests {
             hs: plx_net::stream::http_stream_boxed(),
             pending_video: None,
             pending_audio: None,
-            payload: CString::default(),
             source: Source::Stream,
             stream_th: None,
-            load_th: None,
             side_reader: Box::new(NoSideReader),
             preview_abandon: false,
-            era_watch: crate::era_callbacks::Watch::new(),
             dv_start: crate::dv_start::Guard::from_plan(
                 plx_playback_contract::feed::DvLandingPlan::INERT,
                 None,
             ),
             hbr_carrier: false,
             packet_sink: neutral_dyn,
-            starfish: None,
-        };
-        let feed_hooks = FeedHooks {
-            sink: capturing_sink,
-            mirror_playstate: no_mirror,
-            mute_for_preroll: no_mute,
-            feed_clock_us: zero_clock_us,
         };
         let transport = Transport::new();
-        feed_both_lanes(&mt, &mut eng, &transport, &feed_hooks);
+        feed_both_lanes(&mt, &mut eng, &transport, zero_clock_us);
 
         assert_eq!(TEST_SHARED.pts_shift.load(Ordering::Relaxed), 0);
         assert!(!eng.flushed);
@@ -3894,16 +2724,7 @@ mod receiver_open_tests {
         let host_sink = std::sync::Arc::new(crate::host_sink::HostPacketSink::new(
             crate::host_sink::HostHooks::over(&crate::host_sink::NoFrames),
         ));
-        let neutral_dyn: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink> =
-            host_sink;
-        let prepare_hooks = PrepareHooks {
-            sink: capturing_sink,
-            on_exported_window_create: no_window,
-            load_refusal_latch: 0,
-            receiver_lease_refused_latch: 0,
-            receiver_seam_unavailable_latch: 0,
-            side_reader_job: &NO_SIDE_JOB,
-        };
+        let neutral_dyn: Arc<dyn PacketSink> = host_sink;
         let mut open = dts_core_open();
         open.sink_open.video = Some(plx_playback_contract::packet_sink::RouteVideo {
             codec: "hevc".into(),
@@ -3920,7 +2741,7 @@ mod receiver_open_tests {
             atmos: false,
             pcm_is_lossy: false,
         });
-        let prepared = prepare_native_open_with_sink(
+        let prepared = prepare_native_open(
             &mt,
             &TEST_SHARED,
             false,
@@ -3932,8 +2753,8 @@ mod receiver_open_tests {
             Box::new(NoSideReader),
             false,
             plx_playback_contract::feed::DvLandingPlan::INERT,
-            &prepare_hooks,
-            Some(&neutral_dyn),
+            &HOOKS,
+            &neutral_dyn,
         )
         .expect("HEVC + AAC neutral prepare must succeed");
 
@@ -3949,6 +2770,336 @@ mod receiver_open_tests {
         );
 
         drop(prepared);
+        TEST_SHARED.reset_session();
+    }
+
+    #[test]
+    fn abort_open_sink_releases_and_joins_started_sink_for_clean_retry() {
+        let _serial = plx_base::testlock::serial();
+        TEST_SHARED.reset_session();
+        let mt = unsafe { MainThread::assume() };
+        let host_sink = std::sync::Arc::new(crate::host_sink::HostPacketSink::new(
+            crate::host_sink::HostHooks::over(&crate::host_sink::NoFrames),
+        ));
+        let sink_dyn: Arc<dyn PacketSink> = host_sink.clone();
+        let open = dts_core_open();
+        let prepared = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(open),
+            None,
+            false,
+            crate::shared::RATE_NORMAL,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &HOOKS,
+            &sink_dyn,
+        )
+        .expect("initial prepare must succeed");
+
+        let worker_ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_flag = std::sync::Arc::clone(&worker_ran);
+        host_sink.set_open_worker(std::thread::spawn(move || {
+            worker_flag.store(true, Ordering::Release);
+        }));
+        assert!(matches!(host_sink.clock(), ClockSample::Known { .. }));
+        prepared.abort(&mt);
+        assert!(worker_ran.load(Ordering::Acquire));
+        assert!(host_sink.take_open_worker().is_none());
+        assert_eq!(host_sink.clock(), ClockSample::Unknown);
+        assert_eq!(TEST_SHARED.hbr_carrier_epoch.load(Ordering::Relaxed), 0);
+
+        let retry = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(dts_core_open()),
+            None,
+            false,
+            crate::shared::RATE_NORMAL,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &HOOKS,
+            &sink_dyn,
+        )
+        .expect("retry prepare after abort_open_sink must succeed");
+        retry.abort(&mt);
+        TEST_SHARED.reset_session();
+    }
+
+    #[test]
+    fn non_normal_speed_with_pcm_audio_leaves_normal_pcm_out_unset_for_speed_decoder() {
+        let _serial = plx_base::testlock::serial();
+        TEST_SHARED.reset_session();
+        let mt = unsafe { MainThread::assume() };
+        let host_sink = std::sync::Arc::new(crate::host_sink::HostPacketSink::new(
+            crate::host_sink::HostHooks::over(&crate::host_sink::NoFrames),
+        ));
+        let sink_dyn: Arc<dyn PacketSink> = host_sink;
+        let pcm_fmt = plx_playback_contract::feed::PcmFormat {
+            sample_rate: 48_000,
+            bits: 16,
+            channels: 6,
+            source_rate: 48_000,
+        };
+        let mut open = dts_core_open();
+        open.sink_open.audio = Some(crate::RouteAudio {
+            kind: crate::RouteAudioKind::Pcm(Ok(pcm_fmt)),
+            codec: "dts".into(),
+            channels: 6,
+            atmos: false,
+            pcm_is_lossy: true,
+        });
+
+        let speed_prep = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(open),
+            None,
+            false,
+            1500,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &HOOKS,
+            &sink_dyn,
+        )
+        .expect("1.5x prepare with app-decoded PCM must succeed");
+        assert_eq!(
+            crate::ff::pcm_out(),
+            None,
+            "SpeedDecoder owns audio at non-normal speed; normal pcm_out must stay None"
+        );
+        assert!(!crate::ff::pcm_lossy());
+        speed_prep.abort(&mt);
+        TEST_SHARED.reset_session();
+
+        let mut normal_open = dts_core_open();
+        normal_open.sink_open.audio = Some(crate::RouteAudio {
+            kind: crate::RouteAudioKind::Pcm(Ok(pcm_fmt)),
+            codec: "dts".into(),
+            channels: 6,
+            atmos: false,
+            pcm_is_lossy: true,
+        });
+        let normal_prep = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(normal_open),
+            None,
+            false,
+            crate::shared::RATE_NORMAL,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &HOOKS,
+            &sink_dyn,
+        )
+        .expect("1x prepare with app-decoded PCM must succeed");
+        assert_eq!(
+            crate::ff::pcm_out(),
+            Some(crate::ff_pcm::PcmOut {
+                rate: 48_000,
+                bits: 16,
+                channels: 6,
+                source_rate: 48_000,
+            })
+        );
+        assert!(crate::ff::pcm_lossy());
+        normal_prep.abort(&mt);
+        crate::set_pcm_out(None, false);
+        TEST_SHARED.reset_session();
+    }
+
+    #[test]
+    fn non_normal_speed_with_audio_codec_records_pcm_diag_code() {
+        let _serial = plx_base::testlock::serial();
+        TEST_SHARED.reset_session();
+        let mt = unsafe { MainThread::assume() };
+        let host_sink = std::sync::Arc::new(crate::host_sink::HostPacketSink::new(
+            crate::host_sink::HostHooks::over(&crate::host_sink::NoFrames),
+        ));
+        let sink_dyn: Arc<dyn PacketSink> = host_sink;
+        let ac3_open = || {
+            let mut open = dts_core_open();
+            open.sink_open.audio = Some(crate::RouteAudio {
+                kind: crate::RouteAudioKind::Codec("ac3".into()),
+                codec: "ac3".into(),
+                channels: 6,
+                atmos: false,
+                pcm_is_lossy: false,
+            });
+            open
+        };
+
+        let speed_prep = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(ac3_open()),
+            None,
+            false,
+            1500,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &HOOKS,
+            &sink_dyn,
+        )
+        .expect("1.5x AC3 prepare must succeed");
+        assert_eq!(
+            TEST_SHARED.dg_load_a.load(Ordering::Relaxed),
+            5,
+            "non-1x speed open converts audio to PCM (diag code 5)"
+        );
+        speed_prep.abort(&mt);
+        TEST_SHARED.reset_session();
+
+        let normal_prep = prepare_native_open(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(ac3_open()),
+            None,
+            false,
+            crate::shared::RATE_NORMAL,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &HOOKS,
+            &sink_dyn,
+        )
+        .expect("1.0x AC3 prepare must succeed");
+        assert_eq!(
+            TEST_SHARED.dg_load_a.load(Ordering::Relaxed),
+            1,
+            "1.0x AC3 open preserves AC3 diag code (1)"
+        );
+        normal_prep.abort(&mt);
+        TEST_SHARED.reset_session();
+    }
+
+    #[test]
+    fn abort_open_sink_does_not_block_when_open_or_release_worker_is_in_flight() {
+        use std::sync::atomic::{AtomicBool, Ordering as AOrd};
+        use std::task::Poll;
+        let _serial = plx_base::testlock::serial();
+        TEST_SHARED.reset_session();
+        let mt = unsafe { MainThread::assume() };
+
+        struct AsyncStubSink {
+            open_finished: AtomicBool,
+            join_may_abandon: std::sync::Mutex<Vec<bool>>,
+            release_called: AtomicBool,
+            release_pending: AtomicBool,
+            release_joined: AtomicBool,
+            finish_calls: std::sync::atomic::AtomicUsize,
+        }
+        impl AsyncStubSink {
+            fn new(open_finished: bool) -> Self {
+                Self {
+                    open_finished: AtomicBool::new(open_finished),
+                    join_may_abandon: std::sync::Mutex::new(Vec::new()),
+                    release_called: AtomicBool::new(false),
+                    release_pending: AtomicBool::new(true),
+                    release_joined: AtomicBool::new(false),
+                    finish_calls: std::sync::atomic::AtomicUsize::new(0),
+                }
+            }
+        }
+        impl PacketSink for AsyncStubSink {
+            fn traits(&self) -> &plx_playback_contract::packet_sink::SinkTraits {
+                &crate::host_sink::HostPacketSink::TRAITS
+            }
+            fn open(&self, _mt: &MainThread, _s: &SessionOpen, _e: SinkEpoch) -> OpenAnswer {
+                OpenAnswer::Started
+            }
+            fn configure(&self, _mt: &MainThread, _s: &plx_playback_contract::packet_sink::StreamConfig) -> Verb { Verb::Ok }
+            fn submit(&self, _mt: &MainThread, _au: &AccessUnit<'_>) -> Submit { Submit::Accepted }
+            fn start(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn pause(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn resume(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn set_volume(&self, _mt: &MainThread, _p: u8) -> Verb { Verb::Ok }
+            fn set_rate(&self, _mt: &MainThread, _r: i32) -> Verb { Verb::Ok }
+            fn seek(&self, _mt: &MainThread, _t: Timestamp) -> SeekAnswer { SeekAnswer::Accepted }
+            fn end_of_stream(&self, _mt: &MainThread, _s: StreamKind) -> Verb { Verb::Ok }
+            fn place(&self, _mt: &MainThread, _s: plx_playback_contract::packet_sink::Size, _d: plx_playback_contract::packet_sink::Rect) -> Verb { Verb::Ok }
+            fn clock(&self) -> ClockSample { ClockSample::Unknown }
+            fn drain_events(&self, _mt: &MainThread, _out: &mut Vec<plx_playback_contract::packet_sink::SinkEvent>) {}
+            fn release(&self, _t: ReleaseTicket) -> plx_playback_contract::packet_sink::ReleaseOutcome {
+                self.release_called.store(true, AOrd::Release);
+                plx_playback_contract::packet_sink::ReleaseOutcome::Released
+            }
+            fn finish_release(&self, _mt: &MainThread) -> Poll<ReleaseTail> {
+                self.finish_calls.fetch_add(1, AOrd::AcqRel);
+                if self.release_pending.load(AOrd::Acquire) {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(ReleaseTail::Done)
+                }
+            }
+            fn display_facts(&self) -> plx_playback_contract::feed::DisplayFacts {
+                plx_playback_contract::feed::DisplayFacts::NONE
+            }
+            fn join_open_worker(&self, may_abandon: bool) -> bool {
+                self.join_may_abandon.lock().unwrap().push(may_abandon);
+                !self.open_finished.load(AOrd::Acquire)
+            }
+            fn release_pending(&self) -> bool {
+                self.release_pending.load(AOrd::Acquire)
+            }
+            fn release_worker_finished(&self) -> bool {
+                !self.release_pending.load(AOrd::Acquire)
+            }
+            fn join_release_worker(&self) {
+                self.release_joined.store(true, AOrd::Release);
+            }
+        }
+
+        // Case 1: open worker still in flight -> parks without calling release() or join_release_worker(),
+        // and commits NativeSessionStartGuard so dropping it does not retire the Abandoned epoch.
+        let inflight_open = Arc::new(AsyncStubSink::new(false));
+        let dyn1: Arc<dyn PacketSink> = inflight_open.clone();
+        let g1 = NativeSessionStartGuard::arm(&TEST_SHARED).expect("g1");
+        let ep1 = g1.epoch();
+        TEST_SHARED.hbr_carrier_epoch.store(9, Ordering::Release);
+        let rel1 = abort_prepared_open(&mt, &TEST_SHARED, g1, &dyn1);
+        assert!(rel1.is_none());
+        assert_eq!(TEST_SHARED.hbr_carrier_epoch.load(Ordering::Acquire), 0);
+        assert_eq!(*inflight_open.join_may_abandon.lock().unwrap(), vec![true]);
+        assert!(!inflight_open.release_called.load(AOrd::Acquire));
+        assert!(!inflight_open.release_joined.load(AOrd::Acquire));
+        assert!(TEST_SHARED.abandon_native_session(ep1), "guard commit kept ep1 Active for abandon_native_session");
+        TEST_SHARED.retire_native_session(ep1);
+
+        // Case 2: open worker finished, async release still pending -> starts release and returns
+        // PendingRelease retaining NativeSessionStartGuard without blocking on join_release_worker().
+        let inflight_release = Arc::new(AsyncStubSink::new(true));
+        let dyn2: Arc<dyn PacketSink> = inflight_release.clone();
+        let g2 = NativeSessionStartGuard::arm(&TEST_SHARED).expect("g2");
+        let ep2 = g2.epoch();
+        let rel2 = abort_prepared_open(&mt, &TEST_SHARED, g2, &dyn2)
+            .expect("pending async release must return PendingRelease");
+        assert_eq!(rel2.epoch(), ep2);
+        assert!(rel2.attempt().is_none());
+        assert_eq!(*inflight_release.join_may_abandon.lock().unwrap(), vec![true]);
+        assert!(inflight_release.release_called.load(AOrd::Acquire));
+        assert_eq!(inflight_release.finish_calls.load(AOrd::Acquire), 0);
+        assert!(!inflight_release.release_joined.load(AOrd::Acquire));
+        assert!(TEST_SHARED.begin_native_release(ep2), "ep2 stays un-retired while PendingRelease owns the guard");
+        assert!(TEST_SHARED.native_releasing(), "ep2 enters Releasing cleanly");
+        drop(rel2);
         TEST_SHARED.reset_session();
     }
 }

@@ -473,9 +473,7 @@ fn a_user_pause_and_resume_inside_a_hold_stay_held_until_the_hold_releases() {
 /// A direct-play stream that has played 3 s, sought in place to `target_ns` and landed both lanes
 /// from there to `land_to_ns` (the demuxer's keyframe first), played until the seek's Play, with
 /// the Pause probe reset so only the pump's own holds count from here.
-fn seek_in_place(target_ns: i64, land_to_ns: i64) -> (Rig, SeekGuard) {
-    let guard = SeekGuard(plx_play_feed::seek::seek_mode());
-    plx_play_feed::seek::set_seek_mode(plx_play_feed::seek::SeekMode::NativeSeek);
+fn seek_in_place(target_ns: i64, land_to_ns: i64) -> Rig {
     let mut rig = Rig::with_media(20 * S, 20 * S).with_virtual_wall();
     FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
     for _ in 0..15 {
@@ -502,16 +500,7 @@ fn seek_in_place(target_ns: i64, land_to_ns: i64) -> (Rig, SeekGuard) {
         rig.facts()
     );
     rig.pa.host_sink().reset_verb_probe(); // the seek's own verbs are not the hold's
-    (rig, guard)
-}
-
-/// Puts back the seek mode [`seek_in_place`] took, pass or fail.
-struct SeekGuard(plx_play_feed::seek::SeekMode);
-
-impl Drop for SeekGuard {
-    fn drop(&mut self) {
-        plx_play_feed::seek::set_seek_mode(self.0);
-    }
+    rig
 }
 
 /// **A clock that starts slowly after an in-place seek is not a starvation.** On the TV a seek's
@@ -529,7 +518,7 @@ fn a_clock_spinning_up_after_an_in_place_seek_is_not_held() {
     let _serial = plx_base::testlock::serial();
     let ((), text) = logged(|| {
         const TARGET: i64 = 30 * S;
-        let (mut rig, _guard) = seek_in_place(TARGET, TARGET + 6 * S);
+        let mut rig = seek_in_place(TARGET, TARGET + 6 * S);
         let landed_at = FEED_SHARED.pres_fed.load(Relaxed);
         assert!(
             landed_at >= TARGET - S,
@@ -562,7 +551,7 @@ fn a_link_that_runs_dry_after_a_seek_is_still_held() {
     let _serial = plx_base::testlock::serial();
     let ((), text) = logged(|| {
         const TARGET: i64 = 30 * S;
-        let (mut rig, _guard) = seek_in_place(TARGET, TARGET + 2 * S + S / 2);
+        let mut rig = seek_in_place(TARGET, TARGET + 2 * S + S / 2);
         assert!(
             rig.run_until(|_| FEED_SHARED.hls_rebuffering.load(Relaxed)),
             "a stream that ran dry after a seek was never held: {}",

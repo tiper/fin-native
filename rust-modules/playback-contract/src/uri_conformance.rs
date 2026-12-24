@@ -92,7 +92,7 @@ pub fn answers_for_its_own_backend_only<H: UriHarness>(harness: &mut H) {
     let driver = harness.driver();
     assert_eq!(driver.dispatch(BackendKind::Feed, &mt(), attempt(1), CommandId::for_test(1), Operation::Play),
         DispatchResult::Refused(Failure::Unavailable));
-    driver.discard_staged(BackendKind::Feed, attempt(1), SourceKey::new(1));
+    driver.discard_staged(BackendKind::Feed, &mt(), attempt(1), SourceKey::new(1));
     assert!(driver.poll(&mt()).is_empty());
 }
 

@@ -8941,8 +8941,10 @@ class DepGates(unittest.TestCase):
         "rust-modules/data/src",
         "rust-modules/session/src",
         "rust-modules/media/src",
-        # `SRC_PLAY_FEED`: the fork ledger holds the simulator's sink (`ffi_host.rs`), which lives here.
+        # `SRC_PLAY_FEED` / `SRC_FEED_STARFISH`: the fork ledger holds `play-feed`'s playurl (`parse_playurl`)
+        # and `feed-starfish`'s host sink double (`ffi_host.rs`).
         "rust-modules/play-feed/src",
+        "rust-modules/feed-starfish/src",
         "rust-modules/appkit/src",
         "rust-modules/screens/src",
         # `SRC_PLATFORM_WEBOS` / `SRC_PLATFORM_DESKTOP` / `SRC_PLATFORM_TIZEN`: the platform crates' sources. `fnlen` reads the webOS
@@ -8958,6 +8960,8 @@ class DepGates(unittest.TestCase):
         "rust-modules/data/Cargo.toml",
         "rust-modules/session/Cargo.toml",
         "rust-modules/media/Cargo.toml",
+        "rust-modules/play-feed/Cargo.toml",
+        "rust-modules/feed-starfish/Cargo.toml",
         "rust-modules/appkit/Cargo.toml",
         "rust-modules/appkit/build.rs",
         "rust-modules/screens/Cargo.toml",

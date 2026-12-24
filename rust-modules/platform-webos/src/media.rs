@@ -1,5 +1,5 @@
 //! webOS playback-backend composition at boot: the plane owner's boot, the Feed (via
-//! `host::compose_feed`), and the product URI driver (`plx_play_uri::backend::UriBackend`).
+//! `plx_feed_starfish` + `host::compose_feed_with`), and the product URI driver (`plx_play_uri::backend::UriBackend`).
 use plx_base::eventlog::log;
 use plx_media::player::adapter::PlayerAdapter;
 use plx_media::route::uri_preflight::ResolvePort;
@@ -34,7 +34,8 @@ use std::sync::Arc;
 /// exported window is NOT created here: that one is created per session in `start_bufferfeed`,
 /// beside the payload it has to be spliced into, and destroyed by the matching `teardown`.
 pub(crate) fn acb_init(mt: &MainThread) {
-    let _ = plx_acb::sink::install(crate::port::SINK);
+    #[cfg(feature = "play-feed")]
+    let _ = plx_feed_starfish::seam::install(crate::port::SINK);
     acb_init_with(mt, crate::port::DISPLAY, plane::installed());
     // Bundled FFmpeg serves Feed playback, theme music, and dev MPEG capture on webOS (including
     // PLAYBACK_BACKENDS=uri). Platforms that do not bundle FFmpeg (Tizen) supply their own
@@ -98,12 +99,39 @@ fn acb_init_acb(mt: &MainThread, display: &dyn DisplaySink, owner: &PlaneOwner) 
 /// The webOS composition, `Platform::media`'s `compose` for the television: [`compose_with`] over
 /// the product URI driver this build has (none in a build without `play-uri`).
 pub(crate) fn compose_native(adapter: &mut PlayerAdapter, controlled: bool) -> Composition {
-    let _ = plx_acb::sink::install(crate::port::SINK);
+    #[cfg(feature = "play-feed")]
+    let _ = plx_feed_starfish::seam::install(crate::port::SINK);
     #[cfg(feature = "play-uri")]
     let install_uri = install_uri_product;
     #[cfg(not(feature = "play-uri"))]
     let install_uri = |_: &mut PlayerAdapter| None;
     compose_with(adapter, controlled, install_uri)
+}
+
+#[cfg(feature = "play-feed")]
+fn release_step(step: plx_feed_starfish::native_release::ReleaseStep) {
+    plx_media::player::engine::release_step(step);
+}
+
+#[cfg(feature = "play-feed")]
+fn compose_starfish_feed(adapter: &mut PlayerAdapter) {
+    let _ = plx_feed_starfish::sf_event::install(&plx_feed_starfish::sf_event::SfEventHooks {
+        audio_rebuild_presented: plx_media::player::audio_rebuild_presented,
+    });
+    #[cfg(all(any(test, feature = "sim"), feature = "test-support"))]
+    let packet_sink: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink> =
+        std::sync::Arc::new(plx_feed_starfish::ffi_host::no_frames_packet_sink(
+            plx_media::player::engine::exported_window_created,
+            release_step,
+            plx_media::player::engine::exported_window_destroyed,
+        ));
+    #[cfg(not(all(any(test, feature = "sim"), feature = "test-support")))]
+    let packet_sink = plx_feed_starfish::starfish::installed_tv_sink(
+        plx_media::player::engine::exported_window_created,
+        release_step,
+        plx_media::player::engine::exported_window_destroyed,
+    );
+    host::compose_feed_with(adapter, Some(packet_sink));
 }
 
 /// Compose the backends a television boot supplies, with the URI driver installed by `install_uri`.
@@ -116,7 +144,10 @@ pub(crate) fn compose_with(
     controlled: bool,
     install_uri: impl FnOnce(&mut PlayerAdapter) -> Option<ResolvePort>,
 ) -> Composition {
-    host::compose_feed(adapter);
+    #[cfg(feature = "play-feed")]
+    compose_starfish_feed(adapter);
+    #[cfg(not(feature = "play-feed"))]
+    host::compose_feed_with(adapter, None);
     let resolver = if controlled { None } else { install_uri(adapter) };
     // The URI-mode probe (issue #1064) rides every boot, controlled or not: it reads its trigger
     // file only when a play starts.

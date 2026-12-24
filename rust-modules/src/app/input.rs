@@ -994,9 +994,7 @@ unsafe fn play_loaded_hero(
 /// [`menu_play_tick`], never resolved on the press frame.
 ///
 /// Runs in the default feature set too: `menu_play_tick`'s landed arm reaches `start_playback` and
-/// the video sink, but a test installs no platform sink, so `plx_acb::sink::installed()` is the host-test
-/// default (`plx_acb::sink::NoSink`) and a bare `cargo test --lib` meets a sink that answers every verb with nothing
-/// (the native sink lives in the webOS platform crate, and is never linked here).
+/// the video sink, and a bare `cargo test --lib` runs without a platform sink installed.
 #[cfg(test)]
 mod activate_card_tests {
     use super::*;

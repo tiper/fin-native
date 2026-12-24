@@ -1412,7 +1412,7 @@ impl DriverSet for UriBackend {
         }).collect()
     }
 
-    fn discard_staged(&mut self, backend: BackendKind, attempt: AttemptId, key: SourceKey) {
+    fn discard_staged(&mut self, backend: BackendKind, _mt: &MainThread, attempt: AttemptId, key: SourceKey) {
         if backend == BackendKind::Uri
             && self.staged.as_ref().is_some_and(|staged| staged.attempt == attempt && staged.key == key) {
             self.staged = None;

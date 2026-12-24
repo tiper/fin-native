@@ -570,6 +570,7 @@ pub fn sample_session_open() -> SessionOpen {
             is_sample: false,
             force_direct_play: false,
             envelope_override: None,
+            original_dv: Default::default(),
         },
     }
 }

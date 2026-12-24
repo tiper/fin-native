@@ -1252,8 +1252,10 @@ Ecore names to `remote_token_key` pairs".
   `acb_init`, `compose_native`, `compose_feed`) until W11a moves it into the webOS platform, and the simulator's video
   sink (`HOST_SINK`, `adapters/hostsim.rs`) draws the decoded picture, which only the application may. So `host` hands a
   platform READY values, and neither platform crate names `PlayerAdapter` in its production code:
-  - `WEBOS_MEDIA`, a `pub const MediaBoot { early_init: backends::acb_init, compose: backends::compose_native }`,
-    compiled in every build of the application because it carries no `cfg` (the application cannot know which platform crate names it);
+  - `boot_ffmpeg`, `compose_feed`, `compose_feed_with` (accepting a platform-supplied
+    `Arc<dyn PacketSink>` from `plx_platform_webos`), and `native_slot_available()` stay in
+    `host` (`compose_feed_with` passes the Starfish sink on webOS while keeping desktop/tests on
+    the neutral `HostPacketSink`).
   - `FEED_MEDIA` (`hostsim` builds only), the desktop's `MediaBoot`: a no-op `early_init` and `compose` over
     `backends::compose_feed` alone, so no URI driver and no resolver;
   - `NO_MEDIA` (W9; no `cfg`, like `WEBOS_MEDIA`), the `MediaBoot` of a platform with no playback (a Tizen build without its `uri` feature): a no-op

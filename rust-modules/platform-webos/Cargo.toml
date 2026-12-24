@@ -36,13 +36,13 @@ default = ["play-uri", "play-feed", "devtools", "devtriggers", "threadcheck"]
 # worker and the native packet-feed bindings live in `webos/`, so only a build that includes the
 # backend compiles them.
 play-uri = ["plxnative-modules/play-uri", "uri-transport", "dep:plx_play_uri"]
-play-feed = ["plxnative-modules/play-feed", "feed-sink"]
+play-feed = ["plxnative-modules/play-feed", "feed-sink", "dep:plx_feed_starfish"]
 # Native packet-feed bindings; display binding is independently available.
 feed-sink = []
 # The real com.webos.media LS2 worker. The URI interface and NoUriMedia remain available without it.
 uri-transport = []
 devtools = ["plxnative-modules/devtools"]
-devtriggers = ["plxnative-modules/devtriggers", "plx_acb/devtriggers"]
+devtriggers = ["plxnative-modules/devtriggers", "plx_acb/devtriggers", "plx_feed_starfish?/devtriggers"]
 threadcheck = ["plxnative-modules/threadcheck"]
 lab-diagnostics = ["plxnative-modules/lab-diagnostics"]
 # The host test pass the Makefile runs under `--features sim` (its `HOSTSIM_SUITE`): this crate's
@@ -60,6 +60,7 @@ test-support = [
     "plx_media/test-support",
     "plx_playback_contract/test-support",
     "plx_play_uri?/test-support",
+    "plx_feed_starfish?/test-support",
     "plx_acb/test-support",
 ]
 
@@ -74,6 +75,7 @@ plx_shell_sdl = { path = "../shell-sdl" }
 plx_media = { path = "../media", default-features = false }
 plx_playback_contract = { path = "../playback-contract" }
 plx_play_uri = { path = "../play-uri", optional = true }
+plx_feed_starfish = { path = "../feed-starfish", optional = true }
 libc = "0.2"
 serde_json = { version = "1", default-features = false, features = ["alloc", "std"] }
 
@@ -87,6 +89,7 @@ plx_acb = { path = "../acb", features = ["test-support"] }
 plx_telemetry = { path = "../telemetry", features = ["test-support"] }
 plx_media = { path = "../media", default-features = false, features = ["test-support"] }
 plx_playback_contract = { path = "../playback-contract", features = ["test-support"] }
+plx_play_feed = { path = "../play-feed", features = ["test-support"] }
 plx_plex = { path = "../plex", features = ["test-support"] }
 plx_data = { path = "../data", features = ["test-support"] }
 

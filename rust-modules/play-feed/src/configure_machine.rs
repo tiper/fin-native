@@ -11,8 +11,10 @@
 //!   later `ConfigureEffect::Configure` emission or submission.
 #![deny(clippy::wildcard_enum_match_arm)]
 
+use plx_base::task::MainThread;
 use plx_playback_contract::packet_sink::{
-    ConfigureTiming, OpenFacts, OpenFailure, SinkEpoch, StreamConfig, StreamKind, Verb,
+    ConfigureTiming, OpenFacts, OpenFailure, PacketSink, SinkEpoch, SinkEvent, StreamConfig,
+    StreamKind, Verb,
 };
 
 /// State of [`ConfigureJoinMachine`], carrying phase-scoped data inside enum variants.
@@ -381,6 +383,106 @@ impl ConfigureJoinMachine {
     }
 }
 
+/// Coordinates [`ConfigureTiming::AfterProbe`] and [`ConfigureTiming::AtOpen`] open/probe join
+/// invariants (`SPEC.md §4.2`) for `FeedBackend` and tests.
+#[derive(Clone, Debug, Default)]
+pub struct ConfigureJoin {
+    machine: ConfigureJoinMachine,
+    pending: Vec<ConfigureEffect>,
+}
+
+impl ConfigureJoin {
+    pub fn new() -> Self {
+        Self {
+            machine: ConfigureJoinMachine::new(),
+            pending: Vec::new(),
+        }
+    }
+
+    pub fn arm(&mut self, epoch: SinkEpoch, timing: ConfigureTiming) {
+        self.pending.clear();
+        self.machine
+            .step_into(ConfigureEvent::Arm { epoch, timing }, &mut self.pending);
+    }
+
+    pub fn reset(&mut self) {
+        self.pending.clear();
+        self.machine
+            .step_into(ConfigureEvent::Reset, &mut self.pending);
+    }
+
+    pub fn on_sink_events(&mut self, events: &[SinkEvent]) {
+        for ev in events {
+            let cev = match ev {
+                SinkEvent::Opened(Ok(facts)) => Some(ConfigureEvent::OpenedOk(*facts)),
+                SinkEvent::Opened(Err(fail)) => Some(ConfigureEvent::OpenedErr(*fail)),
+                SinkEvent::ReadyForData { stream } => Some(ConfigureEvent::ReadyForData(*stream)),
+                SinkEvent::Prepared { .. }
+                | SinkEvent::PictureRouted
+                | SinkEvent::FirstPicture
+                | SinkEvent::Position { .. }
+                | SinkEvent::Presented { .. }
+                | SinkEvent::Dropped { .. }
+                | SinkEvent::SeekReady { .. }
+                | SinkEvent::SeekDone
+                | SinkEvent::Underrun { .. }
+                | SinkEvent::Eos
+                | SinkEvent::DecoderRevoked
+                | SinkEvent::AudioRefused
+                | SinkEvent::SourceFacts { .. }
+                | SinkEvent::SpeedAudioOk(_)
+                | SinkEvent::Error { .. }
+                | SinkEvent::Diagnostic(_, _) => None,
+            };
+            if let Some(cev) = cev {
+                self.machine.step_into(cev, &mut self.pending);
+            }
+        }
+        if self.machine.aborted().is_some() {
+            self.pending.clear();
+        }
+    }
+
+    pub fn on_stream_facts(&mut self, config: StreamConfig) {
+        self.machine
+            .step_into(ConfigureEvent::StreamFacts(config), &mut self.pending);
+    }
+
+    pub fn aborted(&self) -> Option<OpenFailure> {
+        self.machine.aborted()
+    }
+
+    pub fn configured(&self) -> bool {
+        self.machine.configured()
+    }
+
+    pub fn maybe_configure(&mut self, sink: &dyn PacketSink, mt: &MainThread) -> Option<Verb> {
+        if self.machine.aborted().is_some() {
+            self.pending.clear();
+            return None;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let mut last = None;
+        for fx in pending {
+            match fx {
+                ConfigureEffect::Configure(cfg) => {
+                    let verb = sink.configure(mt, &cfg);
+                    self.machine.step_into(
+                        ConfigureEvent::ConfigureVerdict(verb),
+                        &mut self.pending,
+                    );
+                    last = Some(verb);
+                }
+            }
+        }
+        last
+    }
+
+    pub fn can_submit(&self, sink: &dyn PacketSink, stream: StreamKind) -> bool {
+        self.machine.can_submit(sink.traits().configure, stream)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,5 +565,87 @@ mod tests {
         assert!(!m.can_submit(ConfigureTiming::AtOpen, StreamKind::Video));
         assert!(m.step(ConfigureEvent::Reset).is_empty());
         assert_eq!(m.aborted(), None);
+    }
+
+    #[test]
+    fn configure_timing_after_probe_join_and_abort_invariants() {
+        use plx_playback_contract::packet_sink::OpenAnswer;
+        use plx_playback_contract::packet_sink_fake::{sample_session_open, FakeSinkCall};
+
+        let mt = unsafe { MainThread::assume() };
+        let open_ok = SinkEvent::Opened(Ok(OpenFacts {
+            audio_pts_offset_ns: 0,
+            applied_rate_permille: 1000,
+        }));
+        let open_err = SinkEvent::Opened(Err(OpenFailure {
+            kind: OpenFailureKind::Refused,
+            code: 601,
+        }));
+
+        let (sink, handle) = FakePacketSink::new(FakePacketSink::esplus_like_traits());
+        let cfg = sample_stream_config(sink.traits());
+        let mut join = ConfigureJoin::new();
+        assert_eq!(sink.open(&mt, &sample_session_open(), SinkEpoch(1)), OpenAnswer::Started);
+        join.arm(SinkEpoch(1), sink.traits().configure);
+
+        join.on_sink_events(&[open_ok.clone()]);
+        assert_eq!(join.maybe_configure(&sink, &mt), None);
+        assert!(!join.can_submit(&sink, StreamKind::Video));
+        assert!(!join.can_submit(&sink, StreamKind::Audio));
+
+        join.on_stream_facts(cfg.clone());
+        assert_eq!(join.maybe_configure(&sink, &mt), Some(Verb::Ok));
+        assert!(join.configured());
+        assert!(!join.can_submit(&sink, StreamKind::Video));
+        assert!(!join.can_submit(&sink, StreamKind::Audio));
+
+        join.on_sink_events(&[SinkEvent::ReadyForData { stream: StreamKind::Video }]);
+        assert!(join.can_submit(&sink, StreamKind::Video));
+        assert!(!join.can_submit(&sink, StreamKind::Audio));
+        join.on_sink_events(&[SinkEvent::ReadyForData { stream: StreamKind::Audio }]);
+        assert!(join.can_submit(&sink, StreamKind::Audio));
+        assert!(handle.calls().iter().any(|c| matches!(c, FakeSinkCall::Configure { .. })));
+
+        let (sink2, handle2) = FakePacketSink::new(FakePacketSink::esplus_like_traits());
+        let mut join2 = ConfigureJoin::new();
+        assert_eq!(sink2.open(&mt, &sample_session_open(), SinkEpoch(2)), OpenAnswer::Started);
+        join2.arm(SinkEpoch(2), sink2.traits().configure);
+        join2.on_stream_facts(cfg.clone());
+        assert_eq!(join2.maybe_configure(&sink2, &mt), None);
+        join2.on_sink_events(&[open_ok.clone()]);
+        assert_eq!(join2.maybe_configure(&sink2, &mt), Some(Verb::Ok));
+        assert_eq!(
+            handle2.calls().iter().filter(|c| matches!(c, FakeSinkCall::Configure { .. })).count(),
+            1
+        );
+
+        for err_first in [true, false] {
+            let (sink3, handle3) = FakePacketSink::new(FakePacketSink::esplus_like_traits());
+            let mut join3 = ConfigureJoin::new();
+            assert_eq!(sink3.open(&mt, &sample_session_open(), SinkEpoch(3)), OpenAnswer::Started);
+            join3.arm(SinkEpoch(3), sink3.traits().configure);
+            if err_first {
+                join3.on_sink_events(&[open_err.clone()]);
+                join3.on_stream_facts(cfg.clone());
+            } else {
+                join3.on_stream_facts(cfg.clone());
+                join3.on_sink_events(&[open_err.clone()]);
+            }
+            assert_eq!(join3.maybe_configure(&sink3, &mt), None);
+            assert!(join3.aborted().is_some());
+            assert!(!join3.can_submit(&sink3, StreamKind::Video));
+            assert!(!handle3.calls().iter().any(|c| matches!(c, FakeSinkCall::Configure { .. })));
+        }
+
+        let (sink4, handle4) = FakePacketSink::new(FakePacketSink::esplus_like_traits());
+        let mut join4 = ConfigureJoin::new();
+        assert_eq!(sink4.open(&mt, &sample_session_open(), SinkEpoch(4)), OpenAnswer::Started);
+        join4.arm(SinkEpoch(4), sink4.traits().configure);
+        join4.on_stream_facts(cfg);
+        join4.on_sink_events(&[open_ok, open_err]);
+        assert_eq!(join4.maybe_configure(&sink4, &mt), None);
+        assert!(join4.aborted().is_some());
+        assert!(!join4.configured());
+        assert!(!handle4.calls().iter().any(|c| matches!(c, FakeSinkCall::Configure { .. })));
     }
 }

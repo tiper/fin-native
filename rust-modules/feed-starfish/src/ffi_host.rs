@@ -81,8 +81,13 @@
 //! sets, so no event can precede them.
 
 use plx_base::task::MainThread;
+use crate::seam::StarfishSeam;
+#[cfg(any(test, feature = "test-support"))]
+use crate::seam::RefusingStarfish;
+#[cfg(any(test, feature = "test-support"))]
+use crate::sink_fence::SinkFence;
 use plx_acb::plane::{CompletionQueue, PlaneCompletion};
-use plx_acb::sink::{DisplaySink, PlaneFinish, PlaneUnload, VideoSink};
+use plx_acb::sink::{DisplaySink, PlaneFinish, PlaneUnload};
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_long, c_uint};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::Relaxed};
@@ -1412,7 +1417,7 @@ impl HostSink {
     }
 }
 
-impl VideoSink for HostSink {
+impl StarfishSeam for HostSink {
     /// The host decodes nothing unless the clock sink is armed (`plxnative-clocksink`), so a refused
     /// `Load` is the seam being absent. Read fresh, like the trigger itself: the test arming
     /// (`force_clocksink_for_test`) is a separate, in-process switch that does not change it.
@@ -1570,31 +1575,30 @@ pub fn acb_ok_for_test() -> bool {
     plx_acb::plane::installed().any_handle()
 }
 
-/// Zero-sized proxy over a [`VideoSink`] provider for `plx_media`'s host tests so they can
-/// exercise the host seam without importing `plx_acb::sink::VideoSink`.
+/// Zero-sized proxy over a [`StarfishSeam`] provider for tests.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy)]
-pub struct HostSinkProxy(pub fn() -> &'static dyn VideoSink);
+pub struct HostSinkProxy(pub fn() -> &'static dyn StarfishSeam);
 
 #[cfg(any(test, feature = "test-support"))]
 impl HostSinkProxy {
     /// # Safety
-    /// Forwards to [`VideoSink::load`] with the same NUL-terminated payload contract.
+    /// Forwards to [`StarfishSeam::load`] with the same NUL-terminated payload contract.
     pub unsafe fn load(&self, payload: *const c_char, epoch: u32) -> c_int { (self.0)().load(payload, epoch) }
     /// # Safety
-    /// Forwards to [`VideoSink::ready`].
+    /// Forwards to [`StarfishSeam::ready`].
     pub unsafe fn ready(&self, mt: &MainThread) -> c_int { (self.0)().ready(mt) }
     /// # Safety
-    /// Forwards to [`VideoSink::is_load_completed`].
+    /// Forwards to [`StarfishSeam::is_load_completed`].
     pub unsafe fn is_load_completed(&self, mt: &MainThread) -> c_int { (self.0)().is_load_completed(mt) }
     /// # Safety
-    /// Forwards to [`VideoSink::play`].
+    /// Forwards to [`StarfishSeam::play`].
     pub unsafe fn play(&self, mt: &MainThread) -> c_int { (self.0)().play(mt) }
     /// # Safety
-    /// Forwards to [`VideoSink::quarantine`].
+    /// Forwards to [`StarfishSeam::quarantine`].
     pub unsafe fn quarantine(&self, mt: &MainThread) { (self.0)().quarantine(mt) }
     pub fn display_facts(&self) -> plx_playback_contract::feed::DisplayFacts {
-        crate::control::display_facts_of((self.0)())
+        crate::starfish::display_facts_of((self.0)())
     }
     pub fn select_seek_mode_for_test(&self, layout_known: bool, old_abi_seek: bool)
         -> crate::seek::SeekMode
@@ -1635,52 +1639,47 @@ impl HostSinkProxy {
 static NO_FRAMES_HOST_SINK: HostSink = HostSink::new(Hooks::over(&NoFrames));
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn raw_no_frames_sink() -> &'static dyn VideoSink { &NO_FRAMES_HOST_SINK }
+pub fn raw_no_frames_sink() -> &'static dyn StarfishSeam { &NO_FRAMES_HOST_SINK }
 
 #[cfg(any(test, feature = "test-support"))]
-static NO_FRAMES_FENCE: crate::sink_fence::SinkFence = crate::sink_fence::SinkFence::new(
+static NO_FRAMES_REFUSING: RefusingStarfish = RefusingStarfish(raw_no_frames_sink);
+
+#[cfg(any(test, feature = "test-support"))]
+static NO_FRAMES_FENCE: SinkFence = SinkFence::new(
     raw_no_frames_sink,
-    &plx_acb::sink::RefusingSink(raw_no_frames_sink),
+    &NO_FRAMES_REFUSING,
 );
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn fenced_no_frames_sink() -> &'static dyn VideoSink { NO_FRAMES_FENCE.current() }
+pub fn fenced_no_frames_sink() -> &'static dyn StarfishSeam { NO_FRAMES_FENCE.current() }
+
+/// Arms the host seam's exported-window path (`VP_EXPORTED`, `vp_create_window` answering) and
+/// zeroes the window instrument; disarms and zeroes it again on drop, panic or not.
+#[cfg(any(test, feature = "test-support"))]
+pub struct ExportedWindowSeam;
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn fenced_load_thread(
-    payload: crate::SendPtr<c_char>,
-    native_epoch: u32,
-    receipt: Option<crate::feed_resources::LoadReceipt>,
-    pcm_lead: crate::pcm_lead::PcmLead,
-) {
-    crate::native_load::load_thread(fenced_no_frames_sink, payload, native_epoch, receipt, pcm_lead);
+impl ExportedWindowSeam {
+    pub fn arm() -> Self {
+        reset_native_lifecycle_for_test();
+        force_clocksink_for_test(true);
+        Self
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
-#[allow(clippy::too_many_arguments)]
-pub const fn no_frames_test_hooks(
-    demux_transport: fn() -> crate::ff::DemuxTransport,
-    on_exported_window_create: fn(),
-    load_refusal_latch: u8,
-    receiver_lease_refused_latch: u8,
-    receiver_seam_unavailable_latch: u8,
-    side_reader_job: &'static dyn plx_playback_contract::subtitle::SideReaderJobPort,
-    feed_clock_us: fn() -> u64,
+impl Drop for ExportedWindowSeam {
+    fn drop(&mut self) {
+        force_clocksink_for_test(false);
+        reset_native_lifecycle_for_test();
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn no_frames_release_hooks(
     on_release_step: fn(crate::native_release::ReleaseStep),
     on_exported_window_destroy: fn(),
-) -> crate::native_executor::NativeHooks {
-    fn mirror_playstate(mt: &MainThread, stage: crate::shared::SinkPhase, playing: bool) {
-        crate::control::acb_mirror_playstate_on(
-            fenced_no_frames_sink(),
-            plx_acb::plane::installed(),
-            mt,
-            stage,
-            playing,
-        );
-    }
-    fn mute_for_preroll(mt: &MainThread) {
-        crate::control::mute_for_preroll_on(fenced_no_frames_sink(), mt);
-    }
+) -> crate::starfish::ReleaseHooks {
     fn spawn_unload(ticket: plx_playback_contract::packet_sink::ReleaseTicket) -> Option<std::thread::JoinHandle<()>> {
         let worker = UnloadWorker::enter();
         plx_base::task::spawn("sf-unload", move || {
@@ -1688,34 +1687,31 @@ pub const fn no_frames_test_hooks(
             unsafe { raw_no_frames_sink().unload(&ticket) }
         })
     }
-    crate::native_executor::NativeHooks {
-        prepare: crate::native_executor::PrepareHooks {
-            sink: fenced_no_frames_sink,
-            on_exported_window_create,
-            load_refusal_latch,
-            receiver_lease_refused_latch,
-            receiver_seam_unavailable_latch,
-            side_reader_job,
-        },
-        launch: crate::native_executor::LaunchHooks {
-            demux_transport,
-            load_thread: fenced_load_thread,
-            sink: fenced_no_frames_sink,
-        },
-        feed: crate::native_executor::FeedHooks {
-            sink: fenced_no_frames_sink,
-            mirror_playstate,
-            mute_for_preroll,
-            feed_clock_us,
-        },
-        release: crate::native_executor::ReleaseHooks {
-            raw_sink: raw_no_frames_sink,
-            plane: plx_acb::plane::installed(),
-            on_release_step,
-            on_exported_window_destroy,
-            spawn_unload,
-        },
+    crate::starfish::ReleaseHooks {
+        raw_sink: raw_no_frames_sink,
+        plane: plx_acb::plane::installed(),
+        on_release_step,
+        on_exported_window_destroy,
+        spawn_unload,
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn no_frames_packet_sink(
+    on_exported_window_create: fn(),
+    on_release_step: fn(crate::native_release::ReleaseStep),
+    on_exported_window_destroy: fn(),
+) -> crate::starfish::StarfishPacketSink {
+    crate::starfish::StarfishPacketSink::for_tv(
+        raw_no_frames_sink,
+        &NO_FRAMES_REFUSING,
+        &plx_play_feed::shared::FEED_SHARED,
+        crate::starfish::OpenHooks {
+            spawn_load: true,
+            on_exported_window_create,
+        },
+        no_frames_release_hooks(on_release_step, on_exported_window_destroy),
+    )
 }
 
 /// **The one simulator sink this crate's tests share.** A process builds one `HostSink`: it adopts
@@ -2021,5 +2017,25 @@ mod tests {
         }
         disarm();
         assert_eq!(window_counts_for_test(), WindowCounts::default(), "the lifecycle reset zeroes it");
+    }
+
+    #[test]
+    fn the_test_hooks_unload_worker_is_counted_by_the_drain_wait() {
+        let _g = lock();
+        let mt = unsafe { MainThread::assume() };
+        fn no_step(_: crate::native_release::ReleaseStep) {}
+        fn no_destroy() {}
+        reset_native_lifecycle_for_test();
+        hold_unload_for_test();
+        let hooks = no_frames_release_hooks(no_step, no_destroy);
+        let worker = (hooks.spawn_unload)(plx_playback_contract::packet_sink::ReleaseTicket::issue(&mt));
+        let counted = unload_workers_for_test();
+        release_unload_for_test();
+        if let Some(worker) = worker {
+            worker.join().unwrap();
+        }
+        reset_native_lifecycle_for_test();
+        assert_eq!(counted, 1, "the held Unload's worker was not counted: the drain wait cannot wait it out");
+        assert_eq!(unload_workers_for_test(), 0, "the worker ended with the release");
     }
 }

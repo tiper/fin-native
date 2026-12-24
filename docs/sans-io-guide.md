@@ -73,7 +73,7 @@ seal, not a broad `Copy` bound. See "Machine shape" in `docs/sans-io.md`.
 
 `forks` reads every machine crate whole (`FORK_SCOPE`): all of `data/`, `plex/`, `media/`,
 `session/`, `screens/`, `ui/`, `appkit/`, `machine/`, `playback-contract/`, `play-uri/`,
-`play-feed/` and `media-codecs/`. `os/` is not in it: it holds forks that are not ledgered, so
+`play-feed/`, `feed-starfish/` and `media-codecs/`. `os/` is not in it: it holds forks that are not ledgered, so
 `plane.rs` is scanned for workers and globals only.
 
 The scan is by file; an entry is a site to classify, not proof that its enclosing function is a

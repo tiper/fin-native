@@ -81,6 +81,10 @@ impl StarfishAcbBindMachine {
         self.state
     }
 
+    pub fn is_opening(&self) -> bool {
+        matches!(self.state, BindState::Opening)
+    }
+
     pub fn phase(&self) -> SinkPhase {
         match self.state {
             BindState::Opening => SinkPhase::Opening,

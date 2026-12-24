@@ -20,8 +20,6 @@ use std::sync::Arc;
 pub use plx_media_codecs::ffi::*;
 
 pub(crate) use plx_media_codecs::iec61937 as receiver;
-#[path = "receiver_carrier.rs"]
-pub(crate) mod receiver_carrier;
 
 fn audio_declaration_mismatch(declared: u8, actual: u8, hbr_carrier: bool) -> bool {
     // HBR receiver passthrough intentionally declares `"AC3 PLUS"` (code 2) as the timing carrier
@@ -35,7 +33,7 @@ fn audio_declaration_mismatch(declared: u8, actual: u8, hbr_carrier: bool) -> bo
 #[test]
 fn pcm_output_does_not_mismatch_the_compressed_source() {
     for codec in ["ac3", "eac3", "aac", "dts"] {
-        let actual = crate::audio_payload_codec(codec).unwrap().1;
+        let actual = crate::audio_diag_code(codec).unwrap();
         assert!(!audio_declaration_mismatch(5, actual, false), "{codec} is decoded before PCM is fed");
         assert!(!audio_declaration_mismatch(actual, actual, false));
     }
@@ -59,7 +57,18 @@ impl DemuxTransport {
         Self {
             range,
             credential_gate,
-            bitstream: crate::starfish::STARFISH_TRAITS.bitstream,
+            bitstream: plx_playback_contract::packet_sink::BitstreamPrefs {
+                h264: plx_playback_contract::packet_sink::BitstreamFormat::AnnexB {
+                    in_band_params: true,
+                },
+                hevc: plx_playback_contract::packet_sink::BitstreamFormat::AnnexB {
+                    in_band_params: true,
+                },
+                av1: plx_playback_contract::packet_sink::BitstreamFormat::LengthPrefixed {
+                    needs_codec_data: false,
+                },
+                aac_adts: true,
+            },
         }
     }
 
