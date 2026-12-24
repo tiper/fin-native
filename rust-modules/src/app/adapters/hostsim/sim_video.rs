@@ -29,7 +29,7 @@
 //! cannot break that: a frame cannot be output before every frame that precedes it in display
 //! order has been fed.
 
-use plx_play_feed::ffi_host;
+use plx_play_feed::host_sink;
 use std::collections::BinaryHeap;
 use std::cmp::Reverse;
 use std::io::{Read, Write};
@@ -93,7 +93,7 @@ impl Drop for Session {
 /// is handed it: the sink calls these four at its `Load`, flush/seek, feed and unload.
 pub struct SimVideo;
 
-impl ffi_host::FrameSink for SimVideo {
+impl host_sink::FrameSink for SimVideo {
     fn load(&self, payload: &str, clock: fn() -> i64) {
         load(payload, clock);
     }

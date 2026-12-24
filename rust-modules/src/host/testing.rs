@@ -56,6 +56,13 @@ impl Drop for ExportedWindowSeam {
     }
 }
 
+/// The test-only `ffi_host` `VideoSink` shared by `backends::TEST_HOOKS` and `platform-webos`'s
+/// `ExportedSeam` / `CountingDisplay` / `uriprobe` loopback tests (`host::HOST_SINK` retired at W11b-3a).
+#[cfg(all(feature = "sim", feature = "play-feed"))]
+pub fn exported_host_sink() -> &'static dyn plx_os::tv::sink::VideoSink {
+    plx_play_feed::ffi_host::raw_no_frames_sink()
+}
+
 #[cfg(all(feature = "sim", feature = "play-feed"))]
 pub fn reset_feed_session_for_test() {
     plx_play_feed::ff_test_support::reset_session_for_test(&mut plx_media::player::reset_common_for_test);

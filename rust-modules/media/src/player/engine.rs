@@ -1237,6 +1237,14 @@ mod prime_livelock_tests {
     /// `prime_play` armed so the next sufficient buffer starts the clock.
     pub(super) fn engine_after_reload() -> Engine {
         FEED_SHARED.ensure_initial_clock_hold_for_test();
+        let starfish = std::sync::Arc::new(
+            plx_play_feed::starfish::StarfishPacketSink::for_engine(
+                plx_play_feed::ffi_host::fenced_no_frames_sink,
+                &FEED_SHARED,
+                0,
+                false,
+            ),
+        );
         Engine {
             shared: &FEED_SHARED,
             attempt: crate::route::RouteStartAttempt::fixture().contract_id(),
@@ -1285,14 +1293,8 @@ mod prime_livelock_tests {
             era_watch: plx_play_feed::era_callbacks::Watch::new(),
             dv_start: plx_play_feed::dv_start::Guard::inert(),
             hbr_carrier: false,
-            packet_sink: std::sync::Arc::new(
-                plx_play_feed::starfish::StarfishPacketSink::for_engine(
-                    plx_play_feed::ffi_host::fenced_no_frames_sink,
-                    &FEED_SHARED,
-                    0,
-                    false,
-                ),
-            ),
+            packet_sink: starfish.clone(),
+            starfish: Some(starfish),
         }
     }
 

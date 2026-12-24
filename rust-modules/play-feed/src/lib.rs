@@ -19,6 +19,15 @@ pub mod ffi_host;
 #[cfg(all(any(test, feature = "test-support"), not(feature = "sim")))]
 #[path = "ffi_host.rs"]
 pub mod ffi_host;
+
+/// Neutral `PacketSink` implementation for the desktop simulator and host unit tests.
+/// Uses the same non-overlapping split-`cfg` declaration as `ffi_host` so no single `cfg`
+/// mixes `sim` with `test` (avoiding a `ci/allow/forks/` entry).
+#[cfg(feature = "sim")]
+pub mod host_sink;
+#[cfg(all(any(test, feature = "test-support"), not(feature = "sim")))]
+#[path = "host_sink.rs"]
+pub mod host_sink;
 pub mod ff_pcm;
 mod ff;
 pub use ff::{boot, demux, pushed_any, set_feed_audio, set_pcm_out, DemuxTransport};

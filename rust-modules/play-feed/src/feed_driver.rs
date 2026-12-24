@@ -1,7 +1,7 @@
 //! Persistent physical feed driver behind the common attempt runner. The route owner stages
 //! one prepared native source under its canonical attempt and a private source key.
 
-use crate::feed_pump::picture_on_panel;
+use crate::feed_pump::picture_confirmed;
 use crate::feed_resources::FeedResources;
 use crate::native_executor::{launch_native_open, play_initial_now, NativePrepared};
 use crate::shared::{SinkPhase, FEED_TX};
@@ -146,12 +146,14 @@ impl FeedDriver {
         self.last_position_tick = 0;
     }
 
-    /// Publish `Observation::Presented` once per attempt, when [`picture_on_panel`] holds for the
-    /// facts of its Engine. The evidence is necessary-condition (plane bound, sink counted
-    /// displayed frames), never a position tick and never photon proof.
+    /// Publish `Observation::Presented` once per attempt, when [`picture_confirmed`] holds for the
+    /// facts of its Engine. Starfish requires displayed-frame counter evidence; counterless neutral
+    /// sinks (`presented_counter == false`) confirm on [`SinkEvent::FirstPicture`].
     fn note_picture(&mut self, attempt: AttemptId, shared: &crate::shared::Shared,
-        acb_plane: bool, stage: SinkPhase, bound_at_frames: Option<i32>) {
-        if self.presented_emitted || !picture_on_panel(shared, acb_plane, stage, bound_at_frames) {
+        acb_plane: bool, stage: SinkPhase, bound_at_frames: Option<i32>, requires_counter: bool) {
+        if self.presented_emitted
+            || !picture_confirmed(shared, acb_plane, stage, bound_at_frames, requires_counter)
+        {
             return;
         }
         self.presented_emitted = true;
@@ -183,6 +185,9 @@ impl FeedDriver {
             self.note_release(attempt, status);
         }
         let hooks = feed.hooks();
+        let requires_counter = feed
+            .configured_packet_sink()
+            .is_none_or(|sink| sink.traits().presented_counter);
         if let Some(attempt) = self.active {
             if let Some(eng) = feed.engine().filter(|eng| eng.attempt == attempt) {
                 if eng.startup_controlled && eng.stage >= SinkPhase::Priming
@@ -196,7 +201,7 @@ impl FeedDriver {
                 }
                 if !eng.preview_abandon {
                     self.note_picture(attempt, eng.shared, hooks.release.plane.handle(),
-                        eng.stage, eng.bind_machine.bound_at_frames());
+                        eng.stage, eng.bind_machine.bound_at_frames(), requires_counter);
                 }
                 if eng.startup_controlled && eng.startup_play_commanded && !eng.prime_play
                     && !self.startup_acceptance_emitted {
@@ -359,15 +364,15 @@ mod tests {
     fn acb_a_position_tick_never_presents_but_a_counted_frame_after_the_bind_does() {
         let (shared, mut driver) = (Shared::new(), acb_driver());
         position_tick(&shared);
-        driver.note_picture(A, &shared, true, SinkPhase::Priming, None);
+        driver.note_picture(A, &shared, true, SinkPhase::Priming, None, true);
         assert_eq!(presented(&driver), 0, "a tick before the plane bind is not a picture");
         let bound = bind(&shared);
         position_tick(&shared);
-        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound);
+        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound, true);
         assert_eq!(presented(&driver), 0, "a tick after the bind is a clock sample, not a frame");
         note_sink_counter(&shared, 47, 24, WEBOS4);
-        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound);
-        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound);
+        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound, true);
+        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound, true);
         assert_eq!(presented(&driver), 1, "the counted frame presents, once");
     }
 
@@ -377,10 +382,10 @@ mod tests {
         let bound = bind(&shared);
         position_tick(&shared);
         note_sink_counter(&shared, 47, 0, WEBOS4);
-        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound);
+        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound, true);
         assert_eq!(presented(&driver), 0, "the sink reports 0 until it has shown something");
         note_sink_counter(&shared, 47, 12, WEBOS4);
-        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound);
+        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound, true);
         assert_eq!(presented(&driver), 1);
     }
 
@@ -388,13 +393,13 @@ mod tests {
     fn acb_a_count_taken_before_the_bind_waits_for_the_next_one_after_it() {
         let (shared, mut driver) = (Shared::new(), acb_driver());
         note_sink_counter(&shared, 47, 24, WEBOS4);
-        driver.note_picture(A, &shared, true, SinkPhase::Priming, None);
+        driver.note_picture(A, &shared, true, SinkPhase::Priming, None, true);
         let bound = bind(&shared);
         position_tick(&shared);
-        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound);
+        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound, true);
         assert_eq!(presented(&driver), 0, "the frame counted before the bind was not on the panel");
         note_sink_counter(&shared, 47, 48, WEBOS4);
-        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound);
+        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound, true);
         assert_eq!(presented(&driver), 1);
     }
 
@@ -403,10 +408,10 @@ mod tests {
         let (shared, mut driver) = (Shared::new(), acb_driver());
         let bound = bind(&shared);
         note_sink_counter(&shared, 47, 24, WEBOS4);
-        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound);
+        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound, true);
         assert_eq!(presented(&driver), 0, "`plane_shows_the_picture` still owes its tick");
         position_tick(&shared);
-        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound);
+        driver.note_picture(A, &shared, true, SinkPhase::Presenting, bound, true);
         assert_eq!(presented(&driver), 1);
     }
 
@@ -417,10 +422,10 @@ mod tests {
         note_sink_counter(&shared, 47, 30, WEBOS10); // 47 is something else on webOS 5+
         note_sink_counter(&shared, 48, 30, WEBOS10); // the dropped-frame counter
         note_sink_counter(&shared, 49, 0, WEBOS10);
-        driver.note_picture(A, &shared, false, SinkPhase::Priming, None);
+        driver.note_picture(A, &shared, false, SinkPhase::Priming, None, true);
         assert_eq!(presented(&driver), 0);
         note_sink_counter(&shared, 49, 6, WEBOS10);
-        driver.note_picture(A, &shared, false, SinkPhase::Priming, None);
+        driver.note_picture(A, &shared, false, SinkPhase::Priming, None, true);
         assert_eq!(presented(&driver), 1, "no bind to wait for: the first positive count presents");
     }
 
@@ -428,17 +433,27 @@ mod tests {
     fn a_new_attempt_and_a_session_reset_forget_the_previous_pictures_evidence() {
         let (shared, mut driver) = (Shared::new(), acb_driver());
         note_sink_counter(&shared, 49, 6, WEBOS10);
-        driver.note_picture(A, &shared, false, SinkPhase::Priming, None);
+        driver.note_picture(A, &shared, false, SinkPhase::Priming, None, true);
         assert_eq!(presented(&driver), 1);
         driver.events.clear();
         driver.arm_attempt(B);
         shared.reset_session();
-        driver.note_picture(B, &shared, false, SinkPhase::Priming, None);
+        driver.note_picture(B, &shared, false, SinkPhase::Priming, None, true);
         assert_eq!(presented(&driver), 0, "the counter of attempt A is not attempt B's picture");
         note_sink_counter(&shared, 49, 2, WEBOS10);
-        driver.note_picture(B, &shared, false, SinkPhase::Priming, None);
+        driver.note_picture(B, &shared, false, SinkPhase::Priming, None, true);
         assert_eq!(driver.events, [BackendEvent { backend: BackendKind::Feed,
             event: DriverEvent::Observation { attempt: B, observation: Observation::Presented } }]);
+    }
+
+    #[test]
+    fn counterless_sink_confirms_picture_on_seen_frame_without_displayed_counter() {
+        let (shared, mut driver) = (Shared::new(), acb_driver());
+        driver.note_picture(A, &shared, false, SinkPhase::Presenting, None, false);
+        assert_eq!(presented(&driver), 0, "seen_frame false must not present yet");
+        shared.seen_frame.store(true, std::sync::atomic::Ordering::Relaxed);
+        driver.note_picture(A, &shared, false, SinkPhase::Presenting, None, false);
+        assert_eq!(presented(&driver), 1, "FirstPicture/seen_frame presents without SinkEvent::Presented");
     }
 
     #[test]

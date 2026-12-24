@@ -3,9 +3,9 @@
 //! Each platform crate owns its own playback composition (`plx_platform_webos::media`,
 //! `plx_platform_desktop`, `plx_platform_tizen`): webOS composes the ACB/exported-window plane
 //! owner, the Feed, and the product URI driver; the desktop simulator composes FFmpeg + Feed over
-//! `HOST_SINK`. What stays here is the Feed executor wiring (`native_hooks_over!`, `install_feed`,
-//! `TV_HOOKS`, `TEST_HOOKS`, `START_HOOKS`) so platform crates do not name `plx_play_feed`
-//! directly.
+//! the neutral [`super::hostsim::HOST_SINK`]. What stays here is the Feed executor wiring
+//! (`native_hooks_over!`, `install_feed`, `TV_HOOKS`, `TEST_HOOKS`, `START_HOOKS`) so platform
+//! crates do not name `plx_play_feed` directly.
 use plx_base::eventlog::log;
 #[cfg(any(feature = "play-feed", test, feature = "test-support"))]
 use plx_base::task::MainThread;
@@ -44,7 +44,13 @@ pub(crate) fn boot_ffmpeg() {
 /// installed display sink: the part of a composition webOS and the desktop simulator share.
 /// Installs no URI driver and tells no session anything.
 pub(crate) fn compose_feed(adapter: &mut PlayerAdapter) {
-    #[cfg(feature = "play-feed")]
+    #[cfg(all(feature = "play-feed", feature = "sim"))]
+    if !adapter.composed_backends().feed
+        && !install_feed_with_sink(adapter, &TV_HOOKS, &super::hostsim::HOST_SINK)
+    {
+        log("feed: simulator host sink installation refused");
+    }
+    #[cfg(all(feature = "play-feed", not(feature = "sim")))]
     if !adapter.composed_backends().feed && !install_feed(adapter, &TV_HOOKS) {
         log("feed: physical set installation refused");
     }
@@ -216,7 +222,7 @@ fn test_unload_worker() -> impl Send + 'static {
 fn test_raw_sink() -> &'static dyn VideoSink {
     #[cfg(feature = "sim")]
     {
-        &super::hostsim::HOST_SINK
+        plx_play_feed::ffi_host::raw_no_frames_sink()
     }
     #[cfg(not(feature = "sim"))]
     {
@@ -227,14 +233,88 @@ fn test_raw_sink() -> &'static dyn VideoSink {
 #[cfg(all(any(test, feature = "test-support"), feature = "play-feed"))]
 fn test_clock_us() -> u64 { 0 }
 
+#[cfg(all(feature = "play-feed", feature = "sim"))]
+struct StaticPacketSink(&'static dyn plx_playback_contract::packet_sink::PacketSink);
+
+#[cfg(all(feature = "play-feed", feature = "sim"))]
+impl plx_playback_contract::packet_sink::PacketSink for StaticPacketSink {
+    fn traits(&self) -> &plx_playback_contract::packet_sink::SinkTraits { self.0.traits() }
+    fn open(&self, mt: &MainThread, session: &plx_playback_contract::packet_sink::SessionOpen,
+        epoch: plx_playback_contract::packet_sink::SinkEpoch)
+        -> plx_playback_contract::packet_sink::OpenAnswer {
+        self.0.open(mt, session, epoch)
+    }
+    fn configure(&self, mt: &MainThread, stream: &plx_playback_contract::packet_sink::StreamConfig)
+        -> plx_playback_contract::packet_sink::Verb {
+        self.0.configure(mt, stream)
+    }
+    fn submit(&self, mt: &MainThread, au: &plx_playback_contract::packet_sink::AccessUnit<'_>)
+        -> plx_playback_contract::packet_sink::Submit {
+        self.0.submit(mt, au)
+    }
+    fn start(&self, mt: &MainThread) -> plx_playback_contract::packet_sink::Verb { self.0.start(mt) }
+    fn pause(&self, mt: &MainThread) -> plx_playback_contract::packet_sink::Verb { self.0.pause(mt) }
+    fn resume(&self, mt: &MainThread) -> plx_playback_contract::packet_sink::Verb { self.0.resume(mt) }
+    fn set_volume(&self, mt: &MainThread, percent: u8) -> plx_playback_contract::packet_sink::Verb {
+        self.0.set_volume(mt, percent)
+    }
+    fn set_rate(&self, mt: &MainThread, permille: i32) -> plx_playback_contract::packet_sink::Verb {
+        self.0.set_rate(mt, permille)
+    }
+    fn seek(&self, mt: &MainThread, target: plx_playback_contract::packet_sink::Timestamp)
+        -> plx_playback_contract::packet_sink::SeekAnswer {
+        self.0.seek(mt, target)
+    }
+    fn end_of_stream(&self, mt: &MainThread, stream: plx_playback_contract::packet_sink::StreamKind)
+        -> plx_playback_contract::packet_sink::Verb {
+        self.0.end_of_stream(mt, stream)
+    }
+    fn place(&self, mt: &MainThread, src: plx_playback_contract::packet_sink::Size,
+        dst: plx_playback_contract::packet_sink::Rect) -> plx_playback_contract::packet_sink::Verb {
+        self.0.place(mt, src, dst)
+    }
+    fn clock(&self) -> plx_playback_contract::packet_sink::ClockSample { self.0.clock() }
+    fn drain_events(&self, mt: &MainThread, out: &mut Vec<plx_playback_contract::packet_sink::SinkEvent>) {
+        self.0.drain_events(mt, out);
+    }
+    fn release(&self, ticket: plx_playback_contract::packet_sink::ReleaseTicket)
+        -> plx_playback_contract::packet_sink::ReleaseOutcome {
+        self.0.release(ticket)
+    }
+    fn finish_release(&self, mt: &MainThread)
+        -> std::task::Poll<plx_playback_contract::packet_sink::ReleaseTail> {
+        self.0.finish_release(mt)
+    }
+    fn display_facts(&self) -> plx_playback_contract::feed::DisplayFacts {
+        self.0.display_facts()
+    }
+}
+
+#[cfg(all(feature = "play-feed", feature = "sim"))]
+fn install_feed_with_sink(
+    adapter: &mut PlayerAdapter,
+    hooks: &'static NativeHooks,
+    sink: &'static dyn plx_playback_contract::packet_sink::PacketSink,
+) -> bool {
+    install_feed_resources(
+        adapter,
+        FeedResources::with_packet_sink(&FEED_SHARED, hooks, std::sync::Arc::new(StaticPacketSink(sink))),
+    )
+}
+
 /// Compose the buffer-feed backend into the player's physical set: the Feed backend over the
 /// process's shared feed state and `hooks`, and the sink the set's hooks go through handed to the
 /// adapter beside it. The pipeline callback has no user-data pointer, so its hooks are installed
 /// here too, once per process, before the first `Load`. This runs before the session is told the
 /// set. False when the adapter refused the set.
-#[cfg(feature = "play-feed")]
+#[cfg(all(feature = "play-feed", not(feature = "sim")))]
 pub(crate) fn install_feed(adapter: &mut PlayerAdapter, hooks: &'static NativeHooks) -> bool {
-    let set = FeedSet::new(FeedBackend::new(FeedResources::new(&FEED_SHARED, hooks)));
+    install_feed_resources(adapter, FeedResources::new(&FEED_SHARED, hooks))
+}
+
+#[cfg(feature = "play-feed")]
+fn install_feed_resources(adapter: &mut PlayerAdapter, resources: FeedResources) -> bool {
+    let set = FeedSet::new(FeedBackend::new(resources));
     if adapter.install_physical(Box::new(set), START_HOOKS).is_err() {
         return false;
     }
@@ -251,7 +331,10 @@ pub(crate) fn test_adapter() -> PlayerAdapter {
     #[cfg_attr(not(feature = "play-feed"), allow(unused_mut))]
     let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
     #[cfg(feature = "play-feed")]
-    assert!(install_feed(&mut adapter, &TEST_HOOKS), "a fresh adapter takes the composed Feed set");
+    assert!(
+        install_feed_resources(&mut adapter, FeedResources::new(&FEED_SHARED, &TEST_HOOKS)),
+        "a fresh adapter takes the composed Feed set"
+    );
     adapter
 }
 

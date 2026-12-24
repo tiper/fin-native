@@ -65,11 +65,11 @@ fn running_firmware() -> Firmware {
 pub(crate) struct UriSession(CoreSession<RouteStartAttempt>);
 
 fn installed_display() -> &'static dyn plx_os::tv::sink::DisplaySink {
-    #[cfg(all(feature = "sim", feature = "play-feed"))]
+    #[cfg(all(feature = "test-support", feature = "sim", feature = "play-feed"))]
     {
-        &plxnative_modules::host::HOST_SINK
+        plxnative_modules::host::testing::exported_host_sink()
     }
-    #[cfg(not(all(feature = "sim", feature = "play-feed")))]
+    #[cfg(not(all(feature = "test-support", feature = "sim", feature = "play-feed")))]
     {
         plx_os::tv::sink::display_installed()
     }

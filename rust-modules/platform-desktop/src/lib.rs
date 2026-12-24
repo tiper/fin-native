@@ -11,8 +11,8 @@
 //! - the root press is a log line, the one thing a Mac window has to say about a launcher that does
 //!   not exist;
 //! - the system toast says it was not sent;
-//! - the video sink is the Feed backend's host sink (`HOST_SINK`) when the build has one, else the
-//!   refusing `NoSink`.
+//! - the legacy webOS sink table states `NoSink`; simulator Feed playback composes the neutral
+//!   `HostPacketSink` via `host::compose_feed`.
 //!
 //! The shell's hooks and the frame probe are plain no-ops, bar the two that bring SDL up and open its
 //! window (`init` and `open`, the shell crate's, with nothing around `SDL_Init`), the frame seam and the
@@ -54,15 +54,11 @@ use plx_os::tv::{
 use std::ffi::CStr;
 use std::os::raw::{c_int, c_void};
 
-/// The Feed backend's host sink, built with the simulator's decoded picture.
-#[cfg(feature = "play-feed")]
-const SINK: &dyn plx_os::tv::sink::VideoSink = &host::HOST_SINK;
-/// A build without the Feed backend has no picture to show: every verb is refused.
-#[cfg(not(feature = "play-feed"))]
+/// The desktop runs no webOS plane boot or `VideoSink`; simulator Feed playback composes the
+/// neutral `HostPacketSink` inside `host::compose_feed`.
 const SINK: &dyn plx_os::tv::sink::VideoSink = &plx_os::tv::sink::NoSink;
 
-/// The display binding the table must state. The desktop runs no plane boot, so nothing reads it in
-/// production; it is the host sink only so that the hook is never `NoSink`.
+/// The display binding the table must state (`NoSink` on desktop).
 const DISPLAY: &dyn plx_os::tv::sink::DisplaySink = SINK;
 
 /// What the lower layers read from the desktop platform. Every hook is stated, as `tv` requires: a
@@ -482,17 +478,15 @@ mod tests {
         assert!(hits.is_empty(), "an SDL function is declared in the desktop platform: {hits:?}");
     }
 
-    /// The video sink the Feed runs over and the display binding the table states are the one host
-    /// sink in the simulator, never `NoSink`: a Feed that ran over `NoSink` would show no picture
-    /// and nothing in a simulator run would say so.
-    #[cfg(feature = "play-feed")]
+    /// The desktop port retires `host::HOST_SINK` (`VideoSink`) in favour of `NoSink` on the
+    /// legacy table while `compose_feed` installs the neutral `HostPacketSink`.
     #[test]
-    fn the_simulator_port_display_is_the_host_sink() {
-        let sink = std::ptr::from_ref(&host::HOST_SINK).cast::<()>();
+    fn the_simulator_port_legacy_display_and_sink_are_no_sink() {
+        let no_sink = std::ptr::from_ref(&plx_os::tv::sink::NoSink).cast::<()>();
         let media = &SERVICES.legacy_webos_media;
-        assert_eq!(std::ptr::from_ref(media.display_sink).cast::<()>(), sink,
-            "display_installed() is the host sink");
-        assert_eq!(std::ptr::from_ref(media.sink).cast::<()>(), sink, "so is the video sink");
+        assert_eq!(std::ptr::from_ref(media.display_sink).cast::<()>(), no_sink,
+            "display_installed() on desktop is NoSink");
+        assert_eq!(std::ptr::from_ref(media.sink).cast::<()>(), no_sink, "so is the legacy video sink");
     }
 
     /// The desktop's own media boot, the one its `PLATFORM` states, composes the Feed and no URI

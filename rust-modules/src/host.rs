@@ -28,8 +28,7 @@
 //! independent of `plx_play_feed` and `plx_media_codecs`, the application publishes [`boot_ffmpeg`] (the
 //! bundled-FFmpeg init shared by webOS and desktop), [`compose_feed`] (installing the Feed backend or,
 //! without `play-feed`, the installed display sink), and [`native_slot_available`] (the URI probe's
-//! `NativeSessionStartGuard` check under `devtriggers` + `play-uri`). `HOST_SINK` (`sim` + `play-feed`)
-//! remains here until W11b-3a replaces it with `HostPacketSink`. `SIM_PRESENT` is the simulator's
+//! `NativeSessionStartGuard` check under `devtriggers` + `play-uri`). `SIM_PRESENT` is the simulator's
 //! [`Present`] hooks, which draw and stay in the application. The names this module publishes are a
 //! known list that a pin in this file's tests holds: growing it fails until the addition and its
 //! retirement point are recorded there.
@@ -73,11 +72,6 @@ pub use plx_os::tv::Services;
 pub use plx_shell_sdl::event::{Lifecycle, PointerEdge};
 pub use plx_shell_sdl::{GlProfile, InitHooks, InitSteps, OpenAsk, Placement, SdlFlavor, SdlQuit};
 pub use plx_ui::consts::{Action, RawKey};
-/// The simulator's video sink, the Feed backend's host sink built with the simulator's decoded picture: what the desktop
-/// platform's `Services` hold as their video sink and display binding. Under the cfg of the module it lives in, so a
-/// television build never has it. Retires at W11b-3a.
-#[cfg(all(feature = "sim", feature = "play-feed"))]
-pub use crate::app::adapters::hostsim::HOST_SINK;
 
 /// The simulator's [`Present`] hooks, the application's own because they draw (`plx_gfx`, the decoded picture): the
 /// compositor stand-in under a bound frame and the supersampled copy to the window. The desktop platform states it as
@@ -393,8 +387,8 @@ mod surface_pin_tests {
          recorded list. To add a name, record the addition and its retirement point in docs/platform-ports.md \
          (Target shape 8's interface bullet and the W7 entry), then add it to HOST_ITEMS with the `cfg` its item carries.";
 
-    /// Every name `host.rs` makes `pub` are exactly HOST_ITEMS, each under exactly its `cfg`. The first groups are the interface of a platform's own types and entry; the Feed helpers and `HOST_SINK` stay until W11b moves Feed composition behind `PacketSink`.
-    const HOST_ITEMS: [(&str, &str); 51] = [
+    /// Every name `host.rs` makes `pub` are exactly HOST_ITEMS, each under exactly its `cfg`. The first groups are the interface of a platform's own types and entry; the Feed helpers stay until W11b moves Feed composition behind `PacketSink`.
+    const HOST_ITEMS: [(&str, &str); 50] = [
         // What a platform builds, implements and reports input through, and the entry that boots it.
         ("Platform", ""),
         ("Shell", ""),
@@ -451,7 +445,6 @@ mod surface_pin_tests {
         ("compose_feed", ""),
         ("native_slot_available", r#"all(feature="devtriggers",feature="play-uri")"#),
         ("testing", r#"feature="test-support""#),
-        ("HOST_SINK", r#"all(feature="sim",feature="play-feed")"#),
         ("SIM_PRESENT", r#"feature="sim""#),
     ];
 

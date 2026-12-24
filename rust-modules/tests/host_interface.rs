@@ -197,8 +197,6 @@ const _: fn() = || {
     let _: unsafe fn(&MainThread, &plxnative_modules::host::InitHooks, &OpenAsk) -> Result<Box<dyn Surface>, Exit> = plxnative_modules::host::sdl_open;
     let _: fn() = plxnative_modules::host::boot_ffmpeg;
     let _: fn(&mut plx_media::player::adapter::PlayerAdapter) = plxnative_modules::host::compose_feed;
-    #[cfg(all(feature = "sim", feature = "play-feed"))]
-    let _ = &plxnative_modules::host::HOST_SINK;
 };
 
 /// **The hosted contract's exit half, driven from outside the crate**, as a hosted platform's `static` and its two

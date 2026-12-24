@@ -545,7 +545,7 @@
         ],
         "edition": "2021",
         "lib": "play-feed/src/lib.rs",
-        "lib_sha256": "16b296a295e7370867acde3c24034f44f9bc597599939ee2b1be849a39084fd9"
+        "lib_sha256": "cf9dec18dce30a3f612c7c859c9d1c329eebdb893823ad3e66a0564fa18612f0"
       },
       "play-uri/Cargo.toml": {
         "dependency": [

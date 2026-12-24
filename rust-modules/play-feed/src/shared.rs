@@ -1095,6 +1095,13 @@ impl Shared {
         self.playpos_ns.store(playpos_ns, Ordering::Relaxed);
     }
 
+    /// Convert a media-timeline timestamp (ns) to the Sink's fed timeline (`media + pts_shift - disp_base`).
+    pub fn media_to_fed(&self, media_ns: i64) -> i64 {
+        media_ns
+            .saturating_add(self.pts_shift.load(Ordering::Relaxed))
+            .saturating_sub(self.disp_base.load(Ordering::Relaxed))
+    }
+
     /// The audio stream the demuxer feeds from its next container open (`FeedCommand::SelectAudio`;
     /// `-1` feeds the file's own default). Not cleared by a session reset: the player's choice
     /// outlives a reload and is sent again before every start.

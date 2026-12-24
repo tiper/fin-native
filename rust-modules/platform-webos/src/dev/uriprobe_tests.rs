@@ -5,11 +5,11 @@
 /// The display sink the probe opens its window on, as media's `start` hands it: the simulator's
 /// host sink under `sim`, the port's installed sink otherwise.
 fn display() -> &'static dyn plx_os::tv::sink::DisplaySink {
-    #[cfg(feature = "sim")]
+    #[cfg(all(feature = "test-support", feature = "sim", feature = "play-feed"))]
     {
-        &plxnative_modules::host::HOST_SINK
+        plxnative_modules::host::testing::exported_host_sink()
     }
-    #[cfg(not(feature = "sim"))]
+    #[cfg(not(all(feature = "test-support", feature = "sim", feature = "play-feed")))]
     {
         plx_os::tv::sink::display_installed()
     }

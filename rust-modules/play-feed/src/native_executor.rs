@@ -238,7 +238,8 @@ pub struct NativePrepared {
     pub(crate) dv_landing: plx_playback_contract::feed::DvLandingPlan,
     pub(crate) hbr_carrier: bool,
     pub(crate) no_audio: bool,
-    pub(crate) packet_sink: std::sync::Arc<StarfishPacketSink>,
+    pub(crate) packet_sink: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink>,
+    pub(crate) starfish: Option<std::sync::Arc<StarfishPacketSink>>,
 }
 
 impl NativePrepared {
@@ -265,15 +266,19 @@ impl NativePrepared {
             plx_base::eventlog::log("start_bufferfeed: native session is not idle (refusing overlapping Load)");
             PrepareRefusal::NativeBusy
         })?;
-        let packet_sink = std::sync::Arc::new(StarfishPacketSink::for_engine(
+        let starfish = std::sync::Arc::new(StarfishPacketSink::for_engine(
             sink,
             shared,
             native_start.epoch(),
             hbr_carrier,
         ));
+        let packet_sink: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink> =
+            starfish.clone();
         Ok(Self {
             open, sample, stream, payload_c, audio_lead, clock_start, native_start,
-            user_held, side_reader, dv_landing, hbr_carrier, no_audio, packet_sink,
+            user_held, side_reader, dv_landing, hbr_carrier, no_audio,
+            packet_sink,
+            starfish: Some(starfish),
         })
     }
 
@@ -351,7 +356,13 @@ pub fn feed_sample(
     if naus < 2 {
         return;
     }
-    let packet_sink = StarfishPacketSink::for_engine(sink, eng.shared, eng.native_epoch, eng.hbr_carrier);
+    let starfish_sink = eng.starfish.is_some().then(|| {
+        StarfishPacketSink::for_engine(sink, eng.shared, eng.native_epoch, eng.hbr_carrier)
+    });
+    let packet_sink: &dyn plx_playback_contract::packet_sink::PacketSink = match &starfish_sink {
+        Some(sf) => sf,
+        None => &*eng.packet_sink,
+    };
     let mut fed = 0;
     while fed < 60 {
         if s.next >= naus - 1 {
@@ -399,7 +410,7 @@ pub fn launch_native_open(
     hooks: &LaunchHooks,
 ) -> Result<(), ()> {
     let NativePrepared { mut open, sample, stream, payload_c, audio_lead, clock_start, native_start,
-        user_held, mut side_reader, dv_landing, hbr_carrier, no_audio, packet_sink } = prepared;
+        user_held, mut side_reader, dv_landing, hbr_carrier, no_audio, packet_sink, starfish } = prepared;
     let shared = feed.shared();
     // fd = -1 (CLOSED) so a teardown before/without http_open doesn't close(0)
     let mut hs = plx_net::stream::http_stream_boxed();
@@ -439,13 +450,8 @@ pub fn launch_native_open(
             // `teardown(true) + start_bufferfeed()` (reload_at / reload_transcode /
             // switch_audio_native), which respawns this thread with the new value.
             let acodec = open.audio_codec().to_string();
-            let packet_sink = StarfishPacketSink::for_engine(
-                hooks.sink,
-                shared,
-                native_start.epoch(),
-                hbr_carrier,
-            );
-            let demux_transport = (hooks.demux_transport)().with_bitstream(packet_sink.traits().bitstream);
+            let demux_transport =
+                (hooks.demux_transport)().with_bitstream(packet_sink.traits().bitstream);
             let session = open.session.take().expect("one demux session per captured feed open");
             let abr = open.hls_abr.take();
             let auto_original = open.auto_original.take();
@@ -470,8 +476,8 @@ pub fn launch_native_open(
         source = Source::Sample(sample.unwrap());
     }
 
-    // the media thread constructs + loads + runs the loop (owns the GMainContext)
-    let payload_ptr = SendPtr(payload_c.as_ptr() as *mut c_char);
+    // the media thread constructs + loads + runs the loop (owns the GMainContext) for Starfish;
+    // a neutral PacketSink (`starfish.is_none()`) already opened in `prepare_native_open`.
     let native_epoch = native_start.epoch();
     shared
         .hbr_carrier_epoch
@@ -483,35 +489,39 @@ pub fn launch_native_open(
     }
     let receipt = feed.load_receipt(attempt, native_epoch);
     let receipt_token = receipt.token();
-    let load_thread = hooks.load_thread;
-    let load_th = plx_base::task::spawn("media", move || {
-        load_thread(payload_ptr, native_epoch, Some(receipt), audio_lead)
-    });
-    if load_th.is_none() {
-        shared.hbr_carrier_epoch.store(0, Ordering::Release);
-        crate::ff::receiver_carrier::active_carrier().disarm_if_epoch(native_epoch);
-        feed.cancel_load_receipt(receipt_token);
-        // Without the media thread nothing is ever Loaded and nothing drains the AU queues, so the
-        // demuxer would park in aq_push forever holding raw pointers into locals this return is
-        // about to drop. Stop it exactly the way teardown's stream branch does — abort both lanes,
-        // shutdown to wake the recv, join, and only then the real close.
-        for q in [aqv_box.as_mut(), aqa_box.as_mut()].into_iter().flatten() {
-            aq::aq_abort(&mut **q);
+    let load_th = if starfish.is_some() {
+        let payload_ptr = SendPtr(payload_c.as_ptr() as *mut c_char);
+        let load_thread = hooks.load_thread;
+        let load_th = plx_base::task::spawn("media", move || {
+            load_thread(payload_ptr, native_epoch, Some(receipt), audio_lead)
+        });
+        if load_th.is_none() {
+            shared.hbr_carrier_epoch.store(0, Ordering::Release);
+            crate::ff::receiver_carrier::active_carrier().disarm_if_epoch(native_epoch);
+            feed.cancel_load_receipt(receipt_token);
+            for q in [aqv_box.as_mut(), aqa_box.as_mut()].into_iter().flatten() {
+                aq::aq_abort(&mut **q);
+            }
+            let p = shared.hs_ptr.swap(std::ptr::null_mut(), Ordering::AcqRel);
+            if !p.is_null() {
+                plx_net::stream::http_shutdown(p);
+            }
+            side_reader.stop_before_demux_join("start-failed"); // before the demux join, like teardown
+            plx_net::range_io::abort_active(); // the https demuxer's equivalent — see teardown
+            if let Some(t) = stream_th.take() {
+                plx_base::task::join("demux", t);
+            }
+            if !p.is_null() {
+                plx_net::stream::http_close(p); // sole owner now: the reader is joined
+            }
+            return Err(());
         }
-        let p = shared.hs_ptr.swap(std::ptr::null_mut(), Ordering::AcqRel);
-        if !p.is_null() {
-            plx_net::stream::http_shutdown(p);
-        }
-        side_reader.stop_before_demux_join("start-failed"); // before the demux join, like teardown
-        plx_net::range_io::abort_active(); // the https demuxer's equivalent — see teardown
-        if let Some(t) = stream_th.take() {
-            plx_base::task::join("demux", t);
-        }
-        if !p.is_null() {
-            plx_net::stream::http_close(p); // sole owner now: the reader is joined
-        }
-        return Err(());
-    }
+        load_th
+    } else {
+        shared.mark_native_load_returned(native_epoch, None);
+        receipt.deliver(native_epoch, true, Some(0));
+        None
+    };
     // The side subtitle reader (dev trigger `plxnative-subside`), started once the demuxer is
     // spawned and the media thread exists: it waits for the demuxer's first keyframe before it
     // reads anything. (Its ownership flag was set before the demux spawn, below.)
@@ -519,12 +529,14 @@ pub fn launch_native_open(
     shared.load_no_audio.store(no_audio, Ordering::Release);
 
     let (lead_at_start, lead_pending) = audio_lead.at_engine_start();
-    let release_hooks = ReleaseHooks {
-        spawn_unload: feed.unload_spawner().unwrap_or(feed.hooks().release.spawn_unload),
-        ..feed.hooks().release
-    };
-    packet_sink.set_release_hooks(release_hooks);
-    packet_sink.sync_epoch_for_stop(native_epoch);
+    if let Some(sf) = starfish.as_ref() {
+        let release_hooks = ReleaseHooks {
+            spawn_unload: feed.unload_spawner().unwrap_or(feed.hooks().release.spawn_unload),
+            ..feed.hooks().release
+        };
+        sf.set_release_hooks(release_hooks);
+        sf.sync_epoch_for_stop(native_epoch);
+    }
     let eng = Engine {
         shared,
         attempt,
@@ -581,15 +593,11 @@ pub fn launch_native_open(
         }),
         hbr_carrier,
         packet_sink,
+        starfish: starfish.clone(),
     };
-    // Select this session's direct-play seek mode (`SeekMode`, seek.rs, whose SCOPE note argues why
-    // it is per session). `feed_stream` can downgrade it to `Reload` mid-session (the pipeline was
-    // unreachable, or LG refused a `Seek`), and that is a fact about the StarfishMediaAPIs object
-    // — which `sf_load` constructs and teardown's `sf_destroy` destructs, once per session — not
-    // about the TV, so it is re-selected here for every session. Placed HERE rather than at the
-    // top of this function on purpose: the `engine_is_live` no-op return above must NOT re-select,
-    // or a stray PLAY landing mid-session would cancel a downgrade that is still needed.
-    crate::seek::select_seek_mode_for_load_with_receiver((hooks.sink)(), hbr_carrier);
+    if starfish.is_some() {
+        crate::seek::select_seek_mode_for_load_with_receiver((hooks.sink)(), hbr_carrier);
+    }
     feed.install(eng);
     native_start.commit();
     clock_start.commit();
@@ -889,24 +897,24 @@ impl NativeStop {
                 _payload: std::mem::take(&mut self.eng.payload),
                 abandoned_at: std::time::Instant::now(),
             });
-        } else {
+        } else if let Some(starfish) = self.eng.starfish.as_ref() {
             // A per-owner spawner (a test's, or a composition's) replaces the default task start.
             let hooks = ReleaseHooks {
                 spawn_unload: feed.unload_spawner().unwrap_or(hooks.spawn_unload),
                 ..*hooks
             };
-            self.eng.packet_sink.sync_epoch_for_stop(self.eng.native_epoch);
-            self.eng.packet_sink.set_release_hooks(hooks);
+            starfish.sync_epoch_for_stop(self.eng.native_epoch);
+            starfish.set_release_hooks(hooks);
             let sync_only = (for_reload && !self.terminal)
                 || unsafe { (hooks.raw_sink)().ready(mt) } == 0;
             if sync_only {
-                self.eng.packet_sink.mark_sync_only_release();
+                starfish.mark_sync_only_release();
             }
-            let _ = self.eng.packet_sink.release(ReleaseTicket::issue(mt));
-            if self.eng.packet_sink.has_async_release_pending() {
+            let _ = starfish.release(ReleaseTicket::issue(mt));
+            if starfish.has_async_release_pending() {
                 self.spans.mark("unload_handoff");
             } else {
-                self.release_status = match self.eng.packet_sink.finish_release(mt) {
+                self.release_status = match starfish.finish_release(mt) {
                     std::task::Poll::Ready(plx_playback_contract::packet_sink::ReleaseTail::Done) => {
                         plx_playback_contract::ReleaseStatus::Released
                     }
@@ -918,6 +926,19 @@ impl NativeStop {
                     }
                 };
             }
+        } else {
+            let _ = self.eng.packet_sink.release(ReleaseTicket::issue(mt));
+            self.release_status = match self.eng.packet_sink.finish_release(mt) {
+                std::task::Poll::Ready(plx_playback_contract::packet_sink::ReleaseTail::Done) => {
+                    plx_playback_contract::ReleaseStatus::Released
+                }
+                std::task::Poll::Ready(
+                    plx_playback_contract::packet_sink::ReleaseTail::Quarantined,
+                ) => plx_playback_contract::ReleaseStatus::Quarantined,
+                std::task::Poll::Pending => {
+                    unreachable!("non-async neutral sink release must settle synchronously")
+                }
+            };
         }
         if self.stream {
             drain_aq(&mut self.eng);
@@ -933,12 +954,11 @@ impl NativeStop {
     pub fn finish(mut self, for_reload: bool) -> Option<PendingRelease> {
         self.spans.mark("reset");
         self.spans.emit(if for_reload { "reload" } else { "stop" });
-        if self.eng.packet_sink.has_async_release_pending() {
-            let handed_off_at = self
-                .eng
-                .packet_sink
+        if let Some(starfish) = self.eng.starfish.as_ref().filter(|sf| sf.has_async_release_pending()) {
+            let handed_off_at = starfish
                 .async_release_handed_off_at()
                 .unwrap_or_else(std::time::Instant::now);
+            let packet_sink = std::sync::Arc::clone(starfish);
             plx_base::eventlog::log(&format!(
                 "stop_bufferfeed: torn down (native Unload epoch={} continues off-frame)",
                 self.eng.native_epoch,
@@ -946,7 +966,7 @@ impl NativeStop {
             Some(PendingRelease {
                 epoch: self.eng.native_epoch,
                 handed_off_at,
-                packet_sink: std::sync::Arc::clone(&self.eng.packet_sink),
+                packet_sink,
                 _engine: self.eng,
             })
         } else {
@@ -1323,13 +1343,17 @@ pub fn play_initial_now(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) ->
     if let Some((token, _)) =
         shared.reserve_hls_prime_play(HlsPrimeKind::Fresh, generation, recovery)
     {
-        let packet_sink = StarfishPacketSink::for_engine(
-            hooks.sink,
-            shared,
-            eng.native_epoch,
-            eng.hbr_carrier,
-        );
-        let accepted = packet_sink.start(mt) == Verb::Ok;
+        let accepted = if eng.starfish.is_some() {
+            StarfishPacketSink::for_engine(
+                hooks.sink,
+                shared,
+                eng.native_epoch,
+                eng.hbr_carrier,
+            )
+            .start(mt)
+        } else {
+            eng.packet_sink.start(mt)
+        } == Verb::Ok;
         match shared.complete_hls_prime_play(token, accepted) {
             HlsPlayCompletion::Accepted { resume_acb } => {
                 if resume_acb {
@@ -1549,7 +1573,11 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
         };
         // A paused preroll plays one picture for a viewer who is paused: keep that window silent.
         if transport.seek_preroll_active() {
-            (hooks.mute_for_preroll)(mt);
+            if eng.starfish.is_some() {
+                (hooks.mute_for_preroll)(mt);
+            } else {
+                let _ = eng.packet_sink.set_volume(mt, 0);
+            }
             // The mute is the feed's own record (the restore gives back what was saved, which is
             // always the pipeline default: the volume is never read back).
             transport.note_preroll_muted(plx_os::tv::sink::PIPELINE_DEFAULT_VOLUME);
@@ -1562,13 +1590,17 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
             displayed: shared.starfish_mailbox.displayed_sequence(),
             waiting_since: None,
         });
-        let packet_sink = StarfishPacketSink::for_engine(
-            hooks.sink,
-            shared,
-            eng.native_epoch,
-            eng.hbr_carrier,
-        );
-        let played = packet_sink.resume(mt) == Verb::Ok;
+        let played = if eng.starfish.is_some() {
+            StarfishPacketSink::for_engine(
+                hooks.sink,
+                shared,
+                eng.native_epoch,
+                eng.hbr_carrier,
+            )
+            .resume(mt)
+        } else {
+            eng.packet_sink.resume(mt)
+        } == Verb::Ok;
         match shared.complete_hls_prime_play(play_token, played) {
             HlsPlayCompletion::Accepted { resume_acb } => {
                 if resume_acb {
@@ -1707,13 +1739,17 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                 // pipeline drains its last frames instead of hanging on them (Kodi keys EOS to the
                 // video drain). Keyed on the video lane only.
                 if eof != 0 && !eng.eos_pushed && eng.stage >= SinkPhase::Presenting {
-                    let packet_sink = StarfishPacketSink::for_engine(
-                        hooks.sink,
-                        shared,
-                        eng.native_epoch,
-                        eng.hbr_carrier,
-                    );
-                    let _ = packet_sink.end_of_stream(mt, StreamKind::Video);
+                    if eng.starfish.is_some() {
+                        let packet_sink = StarfishPacketSink::for_engine(
+                            hooks.sink,
+                            shared,
+                            eng.native_epoch,
+                            eng.hbr_carrier,
+                        );
+                        let _ = packet_sink.end_of_stream(mt, StreamKind::Video);
+                    } else {
+                        let _ = eng.packet_sink.end_of_stream(mt, StreamKind::Video);
+                    }
                     eng.eos_pushed = true;
                     plx_base::eventlog::log("EOS pushed at true EOF");
                 }
@@ -1757,13 +1793,17 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                         continue;
                     }
                 }
-                let packet_sink = StarfishPacketSink::for_engine(
-                    hooks.sink,
-                    shared,
-                    eng.native_epoch,
-                    eng.hbr_carrier,
-                );
-                let was_reload = packet_sink.current_seek_mode() == SeekMode::Reload;
+                let starfish_sink = eng.starfish.is_some().then(|| {
+                    StarfishPacketSink::for_engine(
+                        hooks.sink,
+                        shared,
+                        eng.native_epoch,
+                        eng.hbr_carrier,
+                    )
+                });
+                let was_reload = starfish_sink
+                    .as_ref()
+                    .is_some_and(|sf| sf.current_seek_mode() == SeekMode::Reload);
                 // The landing, as the Dolby Vision guard meets it: AFTER the stale-keyframe drop (a
                 // stale keyframe is no landing) and BEFORE any `Seek`, `setTimeToDecode` or `pts_shift`
                 // write, so a withdrawn landing leaves the pipeline untouched. Not for a flushed
@@ -1773,8 +1813,15 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                 }
                 if eng.flushed {
                     let sink_pts = to_sink_ns(pts, shared);
-                    match packet_sink.seek(mt, Timestamp(sink_pts)) {
+                    let seek_ans = match &starfish_sink {
+                        Some(sf) => sf.seek(mt, Timestamp(sink_pts)),
+                        None => eng.packet_sink.seek(mt, Timestamp(sink_pts)),
+                    };
+                    match seek_ans {
                         SeekAnswer::Accepted => {
+                            if eng.starfish.is_none() {
+                                shared.pts_shift.store(0, Ordering::Relaxed);
+                            }
                             segment_installed = true;
                             eng.flushed = false;
                         }
@@ -1833,13 +1880,19 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // Skipped while priming (to reach PRIME_NS before Play; the per-tick slice below is waived
         // until the lane holds its prime depth, then spreads the rest). Each lane's queue is
         // pts-ordered, so if the head is over budget everything behind it is too; breaking is right.
-        let packet_sink = StarfishPacketSink::for_engine(
-            hooks.sink,
-            shared,
-            eng.native_epoch,
-            eng.hbr_carrier,
-        );
-        let clock_raw = match packet_sink.clock() {
+        let starfish_sink = eng.starfish.is_some().then(|| {
+            StarfishPacketSink::for_engine(
+                hooks.sink,
+                shared,
+                eng.native_epoch,
+                eng.hbr_carrier,
+            )
+        });
+        let clock_sample = match &starfish_sink {
+            Some(sf) => sf.clock(),
+            None => eng.packet_sink.clock(),
+        };
+        let clock_raw = match clock_sample {
             ClockSample::Known { media, .. } => media.0,
             ClockSample::Unknown => PRES_NONE,
         };
@@ -1890,7 +1943,10 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
             key: key_kind_of(key),
             side: AuSide::None,
         };
-        let submit_res = packet_sink.submit(mt, &au);
+        let submit_res = match &starfish_sink {
+            Some(sf) => sf.submit(mt, &au),
+            None => eng.packet_sink.submit(mt, &au),
+        };
         let r = submit_reply_char(submit_res);
         if presentation_probe {
             if submit_res == Submit::Accepted {
@@ -1906,7 +1962,9 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
                 }) {
                     plx_base::eventlog::log("rebase: native presentation probe lost its epoch after accepted Feed");
                 }
-                crate::starfish::drain_shared_into(shared, &packet_sink, mt);
+                if let Some(sf) = &starfish_sink {
+                    crate::starfish::drain_shared_into(shared, sf, mt);
+                }
             } else if !shared.reject_native_presentation_probe(eng.native_epoch) {
                 plx_base::eventlog::log("rebase: native presentation probe lost its epoch after rejected Feed");
             }
@@ -2060,13 +2118,19 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
     // arm writes it, on this same thread), and one pres_fed sample per tick is plenty against the
     // multi-second audio budget.
     let shift = shared.pts_shift.load(Ordering::Relaxed);
-    let packet_sink = StarfishPacketSink::for_engine(
-        hooks.sink,
-        shared,
-        eng.native_epoch,
-        eng.hbr_carrier,
-    );
-    let clock_raw = match packet_sink.clock() {
+    let starfish_sink = eng.starfish.is_some().then(|| {
+        StarfishPacketSink::for_engine(
+            hooks.sink,
+            shared,
+            eng.native_epoch,
+            eng.hbr_carrier,
+        )
+    });
+    let clock_sample = match &starfish_sink {
+        Some(sf) => sf.clock(),
+        None => eng.packet_sink.clock(),
+    };
+    let clock_raw = match clock_sample {
         ClockSample::Known { media, .. } => media.0,
         ClockSample::Unknown => PRES_NONE,
     };
@@ -2160,7 +2224,11 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
             key: KeyKind::NotKey,
             side: AuSide::None,
         };
-        let r = submit_reply_char(packet_sink.submit(mt, &au));
+        let submit_res = match &starfish_sink {
+            Some(sf) => sf.submit(mt, &au),
+            None => eng.packet_sink.submit(mt, &au),
+        };
+        let r = submit_reply_char(submit_res);
         // Accepted only — see the video lane's note.
         if r == 'O' && fp > eng.max_fed_audio_pts {
             eng.max_fed_audio_pts = fp;
@@ -2412,6 +2480,38 @@ pub fn prepare_native_open(
     dv_landing: plx_playback_contract::feed::DvLandingPlan,
     hooks: &PrepareHooks,
 ) -> Result<NativePrepared, PrepareRefusal> {
+    prepare_native_open_with_sink(
+        mt,
+        shared,
+        user_held,
+        seek_preroll,
+        open,
+        sample,
+        is_h265,
+        session_rate,
+        side_reader,
+        no_audio,
+        dv_landing,
+        hooks,
+        None,
+    )
+}
+
+pub fn prepare_native_open_with_sink(
+    mt: &MainThread,
+    shared: &'static PhysicalShared,
+    user_held: bool,
+    seek_preroll: bool,
+    open: Option<PhysicalOpen>,
+    sample: Option<Box<SampleBuf>>,
+    is_h265: bool,
+    session_rate: i32,
+    side_reader: Box<dyn SideReaderPort>,
+    no_audio: bool,
+    dv_landing: plx_playback_contract::feed::DvLandingPlan,
+    hooks: &PrepareHooks,
+    configured_sink: Option<&std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink>>,
+) -> Result<NativePrepared, PrepareRefusal> {
     let stream = sample.is_none();
     let stream_no_audio =
         no_audio || (stream && open.as_ref().is_some_and(|o| o.audio_codec().is_empty()));
@@ -2476,12 +2576,92 @@ pub fn prepare_native_open(
     })?;
     let native_epoch = native_start.epoch();
 
-    let packet_sink = std::sync::Arc::new(
+    if let Some(neutral_sink) = configured_sink {
+        if neutral_sink.open(mt, &session_open, SinkEpoch(native_epoch)) != OpenAnswer::Started {
+            shared.fail_demux_latch(hooks.load_refusal_latch);
+            return Err(PrepareRefusal::Refused);
+        }
+        let video_diag = session_open
+            .video
+            .as_ref()
+            .and_then(|v| crate::LoadVideo::of_stream(&v.codec))
+            .map_or(0, |lv| lv.diag_code());
+        let audio_diag = if stream_no_audio || session_open.hints.no_audio {
+            0
+        } else {
+            match session_open.audio.as_ref() {
+                None => 0,
+                Some(plx_playback_contract::packet_sink::RouteAudio {
+                    kind: plx_playback_contract::packet_sink::RouteAudioKind::Pcm(_),
+                    ..
+                }) => 5,
+                Some(plx_playback_contract::packet_sink::RouteAudio {
+                    kind: plx_playback_contract::packet_sink::RouteAudioKind::Iec61937(plan),
+                    ..
+                }) => {
+                    if plan.declares_hbr_carrier() {
+                        2
+                    } else {
+                        5
+                    }
+                }
+                Some(plx_playback_contract::packet_sink::RouteAudio {
+                    kind: plx_playback_contract::packet_sink::RouteAudioKind::Codec(c),
+                    ..
+                }) => crate::audio_payload_codec(c).map_or(0, |(_, code)| code),
+            }
+        };
+        shared.dg_load_v.store(video_diag, Ordering::Relaxed);
+        shared.dg_load_a.store(audio_diag, Ordering::Relaxed);
+        if !stream_no_audio {
+            if let Some(plx_playback_contract::packet_sink::RouteAudio {
+                kind: plx_playback_contract::packet_sink::RouteAudioKind::Pcm(Ok(fmt)),
+                pcm_is_lossy,
+                ..
+            }) = session_open.audio.as_ref()
+            {
+                crate::set_pcm_out(
+                    Some(crate::ff_pcm::PcmOut {
+                        rate: fmt.sample_rate,
+                        bits: fmt.bits,
+                        channels: fmt.channels,
+                        source_rate: fmt.source_rate,
+                    }),
+                    *pcm_is_lossy,
+                );
+            }
+        }
+        if stream {
+            let vcodec = session_open.video.as_ref().map_or("", |v| v.codec.as_str());
+            let acodec = open.as_ref().map_or("", |o| o.audio_codec());
+            plx_base::eventlog::log(&format!(
+                "load: neutral v={vcodec} a={acodec} no_audio={stream_no_audio}"
+            ));
+        }
+        return Ok(NativePrepared {
+            open,
+            sample,
+            stream,
+            payload_c: CString::default(),
+            audio_lead: PcmLead::Off,
+            clock_start,
+            native_start,
+            user_held,
+            side_reader,
+            dv_landing,
+            hbr_carrier: false,
+            no_audio: stream_no_audio,
+            packet_sink: std::sync::Arc::clone(neutral_sink),
+            starfish: None,
+        });
+    }
+
+    let starfish = std::sync::Arc::new(
         StarfishPacketSink::for_engine(hooks.sink, shared, native_epoch, false)
             .with_exported_window_hook(hooks.on_exported_window_create),
     );
-    if packet_sink.open(mt, &session_open, SinkEpoch(native_epoch)) != OpenAnswer::Started {
-        match packet_sink.take_open_refusal() {
+    if starfish.open(mt, &session_open, SinkEpoch(native_epoch)) != OpenAnswer::Started {
+        match starfish.take_open_refusal() {
             Some(OpenRefusalKind::UnsupportedVideo { .. })
             | Some(OpenRefusalKind::VideoDecoderRefused { .. })
             | Some(OpenRefusalKind::UnsupportedAudio { .. })
@@ -2494,7 +2674,7 @@ pub fn prepare_native_open(
         return Err(PrepareRefusal::Refused);
     }
 
-    let built = packet_sink
+    let built = starfish
         .take_open_payload()
         .expect("StarfishPacketSink::open(Started) stores prepared OpenPayload");
     shared.dg_load_v.store(built.video_diag, Ordering::Relaxed);
@@ -2564,6 +2744,8 @@ pub fn prepare_native_open(
         ));
     }
 
+    let packet_sink: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink> =
+        starfish.clone();
     Ok(NativePrepared {
         open,
         sample,
@@ -2578,6 +2760,7 @@ pub fn prepare_native_open(
         hbr_carrier: built.hbr_carrier,
         no_audio: built.no_audio,
         packet_sink,
+        starfish: Some(starfish),
     })
 }
 
@@ -3151,6 +3334,7 @@ mod receiver_open_tests {
             ),
             hbr_carrier: false,
             packet_sink: prepared.packet_sink.clone(),
+            starfish: prepared.starfish.clone(),
         };
         let feed_hooks = FeedHooks {
             sink: capturing_sink,
@@ -3321,6 +3505,7 @@ mod receiver_open_tests {
             ),
             hbr_carrier: true,
             packet_sink: prepared.packet_sink.clone(),
+            starfish: prepared.starfish.clone(),
         };
         let feed_hooks = FeedHooks {
             sink: capturing_sink,
@@ -3529,6 +3714,7 @@ mod receiver_open_tests {
             ),
             hbr_carrier: false,
             packet_sink: prepared.packet_sink.clone(),
+            starfish: prepared.starfish.clone(),
         };
         let feed_hooks = FeedHooks {
             sink: capturing_sink,
@@ -3566,6 +3752,203 @@ mod receiver_open_tests {
         drop(eng);
         drop(prepared);
         crate::set_feed_audio(true);
+        TEST_SHARED.reset_session();
+    }
+
+    #[test]
+    fn neutral_sink_in_place_seek_clears_resume_pts_shift_and_aligns_clock() {
+        let _serial = plx_base::testlock::serial();
+        TEST_SHARED.reset_session();
+        let mt = unsafe { MainThread::assume() };
+        let host_sink = std::sync::Arc::new(crate::host_sink::HostPacketSink::new(
+            crate::host_sink::HostHooks::over(&crate::host_sink::NoFrames),
+        ));
+        let neutral_dyn: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink> =
+            host_sink.clone();
+        let session_open = SessionOpen {
+            start: Timestamp(30_000_000_000),
+            rate_permille: crate::shared::RATE_NORMAL,
+            video: Some(plx_playback_contract::packet_sink::RouteVideo {
+                codec: "h264".into(),
+                max_raster: (1920, 1080),
+                fps: 24.0,
+                bit_depth: 8,
+                dovi: None,
+                force_direct_play: false,
+            }),
+            audio: None,
+            hints: OpenHints {
+                app_id: "com.beb.plxnative".into(),
+                with_fps: false,
+                suppress_dv_node: false,
+                start_paused: false,
+                seek_preroll: false,
+                no_audio: true,
+                is_sample: false,
+                force_direct_play: false,
+                envelope_override: None,
+            },
+        };
+        assert_eq!(
+            host_sink.open(&mt, &session_open, SinkEpoch(1)),
+            OpenAnswer::Started
+        );
+
+        let mut qv = aq::aq_new(64 * 1024);
+        let qv_p: *mut aq::AuQueue = &mut *qv;
+        let sample = [0x00u8, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21];
+        // Resume initially landed at 30 s (`pts_shift = -30 s`); now an in-place seek lands at 60 s.
+        TEST_SHARED.pts_shift.store(-30_000_000_000, Ordering::Release);
+        TEST_SHARED.disp_base.store(0, Ordering::Relaxed);
+        TEST_SHARED.seek_target_ns.store(60_000_000_000, Ordering::Relaxed);
+        TEST_SHARED.applied_rate_permille.store(crate::shared::RATE_NORMAL, Ordering::Relaxed);
+        assert_eq!(
+            aq::aq_push(qv_p, sample.as_ptr(), sample.len() as c_int, 60_000_000_000, 1, 1),
+            0
+        );
+
+        let mut eng = Engine {
+            shared: &TEST_SHARED,
+            attempt: plx_playback_contract::AttemptId::new(1, 2),
+            native_epoch: 1,
+            stage: SinkPhase::Presenting,
+            video_info_sent: true,
+            bind_machine: StarfishAcbBindMachine::new(),
+            eos_pushed: false,
+            rebase_pending: true,
+            rebase_drops: 0,
+            seek_armed_at: 0,
+            segment_landing: None,
+            seek_retries: 0,
+            flushed: true,
+            presentation_rearm_pending: false,
+            progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
+            hls_video_headroom_granted: false,
+            max_fed_video_pts: 0,
+            max_fed_audio_pts: 0,
+            audio_start_fp: None,
+            audio_stale_dropped: 0,
+            pcm_sink_lead_ns: 0,
+            pcm_lead_pending: false,
+            feed_pace: FeedPace::default(),
+            seek_base_pts: 0,
+            prime_play: true,
+            startup_controlled: false,
+            startup_user_held: false,
+            startup_play_commanded: false,
+            startup_first_play_done: false,
+            startup_play_refused: false,
+            startup_immediate_play: false,
+            aq_video: Some(qv),
+            aq_audio: None,
+            hs: plx_net::stream::http_stream_boxed(),
+            pending_video: None,
+            pending_audio: None,
+            payload: CString::default(),
+            source: Source::Stream,
+            stream_th: None,
+            load_th: None,
+            side_reader: Box::new(NoSideReader),
+            preview_abandon: false,
+            era_watch: crate::era_callbacks::Watch::new(),
+            dv_start: crate::dv_start::Guard::from_plan(
+                plx_playback_contract::feed::DvLandingPlan::INERT,
+                None,
+            ),
+            hbr_carrier: false,
+            packet_sink: neutral_dyn,
+            starfish: None,
+        };
+        let feed_hooks = FeedHooks {
+            sink: capturing_sink,
+            mirror_playstate: no_mirror,
+            mute_for_preroll: no_mute,
+            feed_clock_us: zero_clock_us,
+        };
+        let transport = Transport::new();
+        feed_both_lanes(&mt, &mut eng, &transport, &feed_hooks);
+
+        assert_eq!(TEST_SHARED.pts_shift.load(Ordering::Relaxed), 0);
+        assert!(!eng.flushed);
+        assert!(!eng.rebase_pending);
+        assert_eq!(eng.max_fed_video_pts, 60_000_000_000 + pts_nudge_ns());
+        assert_eq!(host_sink.sink_clock_ns(), 60_000_000_000);
+        assert!(matches!(
+            host_sink.clock(),
+            ClockSample::Known {
+                media: Timestamp(60_000_000_000),
+                ..
+            }
+        ));
+
+        drop(eng);
+        TEST_SHARED.reset_session();
+    }
+
+    #[test]
+    fn neutral_sink_prepare_records_canonical_video_and_audio_diag_codes() {
+        let _serial = plx_base::testlock::serial();
+        TEST_SHARED.reset_session();
+        let mt = unsafe { MainThread::assume() };
+        let host_sink = std::sync::Arc::new(crate::host_sink::HostPacketSink::new(
+            crate::host_sink::HostHooks::over(&crate::host_sink::NoFrames),
+        ));
+        let neutral_dyn: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink> =
+            host_sink;
+        let prepare_hooks = PrepareHooks {
+            sink: capturing_sink,
+            on_exported_window_create: no_window,
+            load_refusal_latch: 0,
+            receiver_lease_refused_latch: 0,
+            receiver_seam_unavailable_latch: 0,
+            side_reader_job: &NO_SIDE_JOB,
+        };
+        let mut open = dts_core_open();
+        open.sink_open.video = Some(plx_playback_contract::packet_sink::RouteVideo {
+            codec: "hevc".into(),
+            max_raster: (3840, 2160),
+            fps: 24.0,
+            bit_depth: 10,
+            dovi: None,
+            force_direct_play: false,
+        });
+        open.sink_open.audio = Some(plx_playback_contract::packet_sink::RouteAudio {
+            kind: plx_playback_contract::packet_sink::RouteAudioKind::Codec("aac".into()),
+            codec: "aac".into(),
+            channels: 6,
+            atmos: false,
+            pcm_is_lossy: false,
+        });
+        let prepared = prepare_native_open_with_sink(
+            &mt,
+            &TEST_SHARED,
+            false,
+            false,
+            Some(open),
+            None,
+            true,
+            crate::shared::RATE_NORMAL,
+            Box::new(NoSideReader),
+            false,
+            plx_playback_contract::feed::DvLandingPlan::INERT,
+            &prepare_hooks,
+            Some(&neutral_dyn),
+        )
+        .expect("HEVC + AAC neutral prepare must succeed");
+
+        assert_eq!(
+            TEST_SHARED.dg_load_v.load(Ordering::Relaxed),
+            crate::LoadVideo::H265.diag_code(),
+            "HEVC must record H265 diag code (2), not H264 (1)"
+        );
+        assert_eq!(
+            TEST_SHARED.dg_load_a.load(Ordering::Relaxed),
+            3,
+            "AAC must record AAC diag code (3), not AC3 (1)"
+        );
+
+        drop(prepared);
         TEST_SHARED.reset_session();
     }
 }

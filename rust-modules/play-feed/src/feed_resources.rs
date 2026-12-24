@@ -32,10 +32,11 @@ struct LoadOutcome {
 
 use crate::feed_state;
 use plx_playback_contract::feed::{defer_media_join, LoadRaw};
+use plx_playback_contract::packet_sink::PacketSink;
 use plx_playback_contract::AttemptId;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 
 pub type UnloadSpawner = fn(plx_playback_contract::packet_sink::ReleaseTicket)
     -> Option<std::thread::JoinHandle<()>>;
@@ -43,6 +44,7 @@ pub type UnloadSpawner = fn(plx_playback_contract::packet_sink::ReleaseTicket)
 pub struct FeedResources {
     shared: &'static crate::shared::PhysicalShared,
     hooks: &'static crate::native_executor::NativeHooks,
+    configured_sink: Option<Arc<dyn PacketSink>>,
     engine: Option<feed_state::Engine>,
     load_tx: mpsc::Sender<LoadOutcome>,
     load_rx: mpsc::Receiver<LoadOutcome>,
@@ -69,6 +71,7 @@ impl FeedResources {
         Self {
             shared,
             hooks,
+            configured_sink: None,
             engine: None,
             load_tx,
             load_rx,
@@ -78,6 +81,35 @@ impl FeedResources {
             reaped_release: None,
             pending_release: RefCell::new(None),
             unload_spawner: None,
+        }
+    }
+
+    pub fn with_packet_sink(
+        shared: &'static crate::shared::PhysicalShared,
+        hooks: &'static crate::native_executor::NativeHooks,
+        sink: Arc<dyn PacketSink>,
+    ) -> Self {
+        let mut res = Self::new(shared, hooks);
+        res.configured_sink = Some(sink);
+        res
+    }
+
+    pub fn configured_packet_sink(&self) -> Option<Arc<dyn PacketSink>> {
+        self.configured_sink.clone()
+    }
+
+    pub fn engine_stage(&self) -> Option<crate::shared::SinkPhase> {
+        self.engine.as_ref().map(|eng| eng.stage)
+    }
+
+    pub(crate) fn packet_sink_for_shared(&self) -> Arc<dyn PacketSink> {
+        if let Some(sink) = &self.configured_sink {
+            Arc::clone(sink)
+        } else {
+            Arc::new(crate::starfish::StarfishPacketSink::for_shared(
+                self.hooks.feed.sink,
+                self.shared,
+            ))
         }
     }
 

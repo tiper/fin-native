@@ -229,8 +229,11 @@ pub struct Engine {
     /// Whether this session feeds silent E-AC-3 carrier frames while staging 98 304 B HBR chunks
     /// into [`crate::ff::receiver_carrier::active_carrier`] at each frame's `sink_pts`.
     pub hbr_carrier: bool,
-    /// Lasting `PacketSink` instance for this engine lifetime (`release` / `finish_release`).
-    pub packet_sink: std::sync::Arc<crate::starfish::StarfishPacketSink>,
+    /// Lasting `PacketSink` instance for this engine lifetime.
+    pub packet_sink: std::sync::Arc<dyn plx_playback_contract::packet_sink::PacketSink>,
+    /// Present only when backed by Starfish/ACB; `None` for neutral sinks such as
+    /// `HostPacketSink`.
+    pub starfish: Option<std::sync::Arc<crate::starfish::StarfishPacketSink>>,
 }
 
 impl Engine {

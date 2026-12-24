@@ -11,7 +11,8 @@ mod uri_boot_tests {
         publish_composition, window_counts, ExportedWindowSeam as ExportedSeam,
         SpeedDecoderGuard, UriBootRig as Rig, WindowCounts,
     };
-    use plxnative_modules::host::{Composition, HOST_SINK};
+    use plxnative_modules::host::testing::exported_host_sink;
+    use plxnative_modules::host::Composition;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -1474,18 +1475,18 @@ mod uri_boot_tests {
     /// `Display`'s: refused.
     struct CountingDisplay;
     impl DisplaySink for CountingDisplay {
-        fn window_mode(&self) -> c_int { HOST_SINK.window_mode() }
-        fn window_id(&self) -> &'static CStr { HOST_SINK.window_id() }
+        fn window_mode(&self) -> c_int { exported_host_sink().window_mode() }
+        fn window_id(&self) -> &'static CStr { exported_host_sink().window_id() }
         unsafe fn create_window(&self, mt: &plx_base::task::MainThread) -> *const c_char {
-            HOST_SINK.create_window(mt)
+            exported_host_sink().create_window(mt)
         }
         unsafe fn place_window(&self, mt: &plx_base::task::MainThread, src_w: c_int, src_h: c_int,
             dst_x: c_int, dst_y: c_int, dst_w: c_int, dst_h: c_int) -> c_int {
-            HOST_SINK
+            exported_host_sink()
                 .place_window(mt, src_w, src_h, dst_x, dst_y, dst_w, dst_h)
         }
         unsafe fn destroy_window(&self, mt: &plx_base::task::MainThread) {
-            HOST_SINK.destroy_window(mt)
+            exported_host_sink().destroy_window(mt)
         }
         unsafe fn plane_create(&self, mt: &plx_base::task::MainThread,
             app_id: *const c_char, player_type: c_int) -> c_long {

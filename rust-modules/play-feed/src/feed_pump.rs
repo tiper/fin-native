@@ -98,8 +98,15 @@ pub fn load_gate(epoch: u32, budget: Duration) -> LoadGate {
 
 pub fn ctor_gate(feed: &mut FeedResources, mt: &MainThread) -> CtorGate {
     let hooks = feed.hooks();
+    let configured_sink = feed.configured_packet_sink();
     let Some(eng) = feed.engine() else { return CtorGate::Awaiting { timeout: None }; };
-    if unsafe { (hooks.feed.sink)().ready(mt) } != 0 { return CtorGate::Ready; }
+    if configured_sink.is_some() {
+        if eng.stage != SinkPhase::Opening || FEED_SHARED.load_completed.load(Relaxed) {
+            return CtorGate::Ready;
+        }
+    } else if unsafe { (hooks.feed.sink)().ready(mt) } != 0 {
+        return CtorGate::Ready;
+    }
     // A constructor still in flight owes the Load budget check while its Load is live; the verdict
     // is the feed's, on the feed's clock, and the player only attributes a timeout.
     let timeout = (eng.stage == SinkPhase::Opening && !eng.preview_abandon)
@@ -241,11 +248,10 @@ pub fn pending_seek_ready(feed: &FeedResources, seek_reloads: bool) -> bool {
 /// One native Pause transition before an in-place seek. The common route owner chooses any
 /// fallback reload from this typed verdict.
 pub fn prepare_seek_pause(feed: &mut FeedResources, mt: &MainThread) -> SeekPause {
-    let hooks = feed.hooks();
     match FEED_SHARED.prepare_seek_pause() {
         Some(HlsSeekPause::AlreadyHeld) => SeekPause::Ready,
         Some(HlsSeekPause::Issue(token)) => {
-            let packet_sink = StarfishPacketSink::for_shared(hooks.feed.sink, feed.shared());
+            let packet_sink = feed.packet_sink_for_shared();
             let accepted = packet_sink.pause(mt) == Verb::Ok;
             match FEED_SHARED.complete_seek_pause(token, accepted) {
                 HlsPauseCompletion::Accepted => SeekPause::Ready,
@@ -389,7 +395,7 @@ pub fn user_pause(feed: &mut FeedResources, mt: &MainThread) -> UserPauseOutcome
         }
         Some(HlsUserPause::Issue(token)) => {
             // SAFETY: the main thread, through the composition's fenced sink.
-            let packet_sink = StarfishPacketSink::for_shared(feed.hooks().feed.sink, feed.shared());
+            let packet_sink = feed.packet_sink_for_shared();
             let accepted = packet_sink.pause(mt) == Verb::Ok;
             let completion = FEED_SHARED.complete_hls_user_pause(token, accepted);
             if completion == HlsPauseCompletion::Accepted {
@@ -459,7 +465,7 @@ pub fn user_resume(feed: &mut FeedResources, mt: &MainThread) -> UserResumeOutco
         }
         Some(HlsUserResume::Issue(token)) => {
             // SAFETY: the main thread, through the composition's fenced sink.
-            let packet_sink = StarfishPacketSink::for_shared(feed.hooks().feed.sink, feed.shared());
+            let packet_sink = feed.packet_sink_for_shared();
             let accepted = packet_sink.resume(mt) == Verb::Ok;
             match FEED_SHARED.complete_hls_prime_play(token, accepted) {
                 HlsPlayCompletion::Accepted { resume_acb } => {
@@ -507,12 +513,29 @@ pub(crate) fn plane_shows(acb_plane: bool, stage: SinkPhase, bound_at_frames: Op
 /// is never enough: it is a 5 Hz clock sample, and one counted before the plane bind left the
 /// panel black on the device. Necessary-condition evidence, not photon proof; a firmware that
 /// never delivers the counter (`era callbacks: no displayed-frame counter`) never presents.
+pub(crate) fn picture_confirmed(
+    shared: &crate::shared::Shared,
+    acb_plane: bool,
+    stage: SinkPhase,
+    bound_at_frames: Option<i32>,
+    requires_counter: bool,
+) -> bool {
+    let sink_evidence = if requires_counter {
+        shared.displayed_after_bind()
+    } else {
+        shared.seen_frame.load(Relaxed)
+    };
+    plane_shows(acb_plane, stage, bound_at_frames, shared.frames.load(Relaxed))
+        && (!acb_plane || shared.starfish_mailbox.post_bind_position_ok())
+        && sink_evidence
+}
+
+/// Starfish variant of [`picture_confirmed`] requiring displayed-frame counters.
+#[cfg(test)]
 pub(crate) fn picture_on_panel(
     shared: &crate::shared::Shared, acb_plane: bool, stage: SinkPhase, bound_at_frames: Option<i32>,
 ) -> bool {
-    plane_shows(acb_plane, stage, bound_at_frames, shared.frames.load(Relaxed))
-        && (!acb_plane || shared.starfish_mailbox.post_bind_position_ok())
-        && shared.displayed_after_bind()
+    picture_confirmed(shared, acb_plane, stage, bound_at_frames, true)
 }
 
 
@@ -734,22 +757,26 @@ pub fn apply_inplace_seek_pre(feed: &mut FeedResources, mt: &MainThread,
     t: i64, coalesced: u32) {
     let hooks = feed.hooks();
     let eng = feed.engine().expect("in-place seek belongs to live feed");
-    let packet_sink = StarfishPacketSink::for_engine(
-        hooks.feed.sink,
-        eng.shared,
-        eng.native_epoch,
-        eng.hbr_carrier,
-    );
-    // `NativeSeek` does not flush here: LG's public `Seek` flushes the pipeline itself when
-    // `PacketSink::seek` calls it on the landed keyframe, and a `flush()` is itself a seek to 0,
-    // so flushing after (or instead of re-anchoring) leaves the stale segment at 0 (#568).
-    let mode = packet_sink
-        .prepare_inplace_seek(mt)
-        .unwrap_or_else(|| packet_sink.current_seek_mode());
-    eng.segment_landing = (mode == SeekMode::Segment).then(|| crate::feed_state::SegmentLanding {
-        epoch: FEED_SHARED.seek_epoch.load(Relaxed),
-        play: None,
-    });
+    eng.segment_landing = if eng.starfish.is_some() {
+        let packet_sink = StarfishPacketSink::for_engine(
+            hooks.feed.sink,
+            eng.shared,
+            eng.native_epoch,
+            eng.hbr_carrier,
+        );
+        // `NativeSeek` does not flush here: LG's public `Seek` flushes the pipeline itself when
+        // `PacketSink::seek` calls it on the landed keyframe, and a `flush()` is itself a seek to 0,
+        // so flushing after (or instead of re-anchoring) leaves the stale segment at 0 (#568).
+        let mode = packet_sink
+            .prepare_inplace_seek(mt)
+            .unwrap_or_else(|| packet_sink.current_seek_mode());
+        (mode == SeekMode::Segment).then(|| crate::feed_state::SegmentLanding {
+            epoch: FEED_SHARED.seek_epoch.load(Relaxed),
+            play: None,
+        })
+    } else {
+        None
+    };
     drain_aq(eng);
         // in-place direct-play seek: publish the target and let the DEMUX THREAD av_seek_frame
         // between two reads (ff.rs's inner loop). Nothing here interrupts the socket: the pump
@@ -844,47 +871,31 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
     if eng.stage == SinkPhase::Opening
         && !eng.preview_abandon
         && gate_ready
-        && (FEED_SHARED.load_completed.load(Relaxed) || unsafe { (hooks.feed.sink)().is_load_completed(mt) } != 0)
+        && (FEED_SHARED.load_completed.load(Relaxed)
+            || (eng.starfish.is_some() && unsafe { (hooks.feed.sink)().is_load_completed(mt) } != 0))
     {
-        // "native: Load returned after Nms" is logged unconditionally at the gate transition
-        // itself (`native_load::load_thread`, right where `mark_native_load_returned` flips it), not
-        // here — see `load-returned-log-is-conditional-on-loadcompleted-and-unbounded-after`. It
-        // used to live in this arm, which meant it only ever appeared paired with the deferral
-        // line above, and never at all on the path this fix is most likely to be read on: Load
-        // eventually returns but `loadCompleted` goes quiet, so this arm never runs.
         FEED_SHARED.load_completed.store(true, Relaxed);
         // when it completed, so the panel can say how long we have been waiting for a frame since
         FEED_SHARED.dg_load_at.store(now, Relaxed);
         log("SMP loadCompleted");
-        let exported = (hooks.feed.sink)().window_mode() == plx_os::tv::sink::VP_EXPORTED;
-        let fx = eng.bind_machine.step(BindEvent::LoadCompleted {
-            exported,
-            raster: FEED_SHARED.video_raster(),
-        });
-        eng.stage = eng.bind_machine.phase();
-        // webOS 5+: place the exported window HERE, the instant Load reports success — which is
-        // exactly where ss4s does it (smp_player.c calls StarfishResourcePostLoad synchronously
-        // on the line after StarfishMediaAPIs_load returns true).
-        //
-        // It used to wait for `frames >= 2`, copied from the ACB block below, and that is a
-        // DEADLOCK on this path: the pipeline does not emit frames until its sink is bound, and
-        // the sink is not placed until frames arrive. The symptom is a player stuck in buffering
-        // forever, which is what webOS 6 and 10 reported. The gate is right for ACB and only for
-        // ACB — `setMediaVideoData` there needs the sourceInfo envelope, which cannot exist until
-        // the pipeline has produced something. The exported window has no such dependency: the
-        // BINDING already happened via `option.windowId` in the Load payload, and this call is
-        // pure geometry.
-        // Playing -> Streaming directly: there is no bind sequence to sit in the middle of.
-        // The transition is load-bearing beyond bookkeeping — `pushEOS` is gated on
-        // `>= SinkPhase::Presenting`, so without it the last frames never drain and Up Next never fires.
-        if !fx.is_empty() {
-            let packet_sink = StarfishPacketSink::for_engine(
-                hooks.feed.sink,
-                eng.shared,
-                eng.native_epoch,
-                eng.hbr_carrier,
-            );
-            packet_sink.apply_bind_effects(mt, &fx);
+        if eng.starfish.is_some() {
+            let exported = (hooks.feed.sink)().window_mode() == plx_os::tv::sink::VP_EXPORTED;
+            let fx = eng.bind_machine.step(BindEvent::LoadCompleted {
+                exported,
+                raster: FEED_SHARED.video_raster(),
+            });
+            eng.stage = eng.bind_machine.phase();
+            if !fx.is_empty() {
+                let packet_sink = StarfishPacketSink::for_engine(
+                    hooks.feed.sink,
+                    eng.shared,
+                    eng.native_epoch,
+                    eng.hbr_carrier,
+                );
+                packet_sink.apply_bind_effects(mt, &fx);
+            }
+        } else {
+            eng.stage = SinkPhase::Presenting;
         }
         // A fresh Load for a seek/resume primes before Play so the clock does not free-run through
         // the demux reopen gap. Segmented HLS needs the same gate even at offset zero: its video
@@ -1333,13 +1344,17 @@ fn maybe_begin_rebuffer(route: HoldRoute, mt: &MainThread, eng: &mut Engine, hoo
         log("hls: auto-rebuffer pause deferred by clock transition; will retry");
         return;
     };
-    let packet_sink = StarfishPacketSink::for_engine(
-        hooks.feed.sink,
-        eng.shared,
-        eng.native_epoch,
-        eng.hbr_carrier,
-    );
-    let paused = packet_sink.pause(mt) == Verb::Ok;
+    let paused = if eng.starfish.is_some() {
+        StarfishPacketSink::for_engine(
+            hooks.feed.sink,
+            eng.shared,
+            eng.native_epoch,
+            eng.hbr_carrier,
+        )
+        .pause(mt)
+    } else {
+        eng.packet_sink.pause(mt)
+    } == Verb::Ok;
     match FEED_SHARED.complete_hls_rebuffer_pause(pause_token, paused) {
         HlsPauseCompletion::Accepted => {}
         HlsPauseCompletion::Refused => {
@@ -1462,13 +1477,17 @@ fn maybe_begin_progressive_rebuffer(mt: &MainThread, eng: &mut Engine, hooks: &N
     else {
         return; // the clock is mid-transition; the next tick looks again
     };
-    let packet_sink = StarfishPacketSink::for_engine(
-        hooks.feed.sink,
-        eng.shared,
-        eng.native_epoch,
-        eng.hbr_carrier,
-    );
-    let paused = packet_sink.pause(mt) == Verb::Ok;
+    let paused = if eng.starfish.is_some() {
+        StarfishPacketSink::for_engine(
+            hooks.feed.sink,
+            eng.shared,
+            eng.native_epoch,
+            eng.hbr_carrier,
+        )
+        .pause(mt)
+    } else {
+        eng.packet_sink.pause(mt)
+    } == Verb::Ok;
     match FEED_SHARED.complete_hls_rebuffer_pause(pause_token, paused) {
         HlsPauseCompletion::Accepted => {}
         HlsPauseCompletion::Refused => {
@@ -1527,7 +1546,7 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
     let eng = feed.engine().expect("presentation tick belongs to live feed");
     let stream = matches!(eng.source, Source::Stream);
     // ---------- ACB bind, Kodi/ss4s order: setSinkType(MAIN)+setMediaId+setState(LOADED) ----------
-    if eng.stage == SinkPhase::Priming && hooks.release.plane.handle() {
+    if eng.stage == SinkPhase::Priming && eng.starfish.is_some() && hooks.release.plane.handle() {
         let id = FEED_SHARED.media_id.lock().unwrap().clone();
         // One binding at a time, across backends: a bind waits for the previous release to
         // be proven (the firmware's completion callback), pumping the plane owner each tick it
@@ -1621,7 +1640,10 @@ pub fn tick_presentation(feed: &mut FeedResources, mt: &MainThread,
     // which races the load thread — so the placement above may have used the fallback. Re-placing
     // costs one call, and Kodi re-places on every render-area change anyway.
     // ----------
-    if eng.stage >= SinkPhase::Priming && eng.bind_machine.placed_src() != (0, 0) {
+    if eng.stage >= SinkPhase::Priming
+        && eng.starfish.is_some()
+        && eng.bind_machine.placed_src() != (0, 0)
+    {
         let now = FEED_SHARED.video_raster();
         let fx = eng.bind_machine.step(BindEvent::ExportedRasterUpdated { raster: now });
         if !fx.is_empty() {
