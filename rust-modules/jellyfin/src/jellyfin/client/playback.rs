@@ -61,7 +61,7 @@ impl JfClient {
             || self.send(Verb::Post, &path, Some(&body)),
             || UserDto::deserialize(&*self.user_value(RECENT_CONFIG).ok()?).ok()?.policy,
         );
-        let policy = policy.flatten().unwrap_or_default();
+        let policy = policy.unwrap_or_default();
         let Some(a) = a else { return Outcome::NoVerdict(None) };
         let r: playback_info::Response = match serde_json::from_slice(&a.body) {
             Ok(r) if a.ok() => r,

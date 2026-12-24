@@ -11,7 +11,7 @@
 use super::auth::ClientIdentity;
 use super::favorites;
 use super::playlists;
-use super::client::{window, CurlTransport, JfClient, LibraryPage, PlayState, PlaybackReport, Session as SignedIn, HOME_SHELF_SIZE};
+use super::client::{CurlTransport, JfClient, LibraryPage, PlayState, PlaybackReport, Session as SignedIn, HOME_SHELF_SIZE};
 use super::live;
 use super::livetv;
 use super::paths::{self, SortBy};
@@ -20,6 +20,7 @@ use super::transcode;
 use super::translate::{self, hubs};
 use plx_plex::plex::account::{AudioPreferences, MarkerAccess, PreferenceError};
 use plx_plex::plex::DeleteResult;
+use plx_base::task::beside;
 use plx_os::i18n::msg;
 use plx_plex::plex::backend::Backend;
 use plx_plex::plex::grant::{self, MintRefusal, PlaintextAsk};
@@ -908,14 +909,13 @@ impl Backend for Shared {
         // Every shelf asked for at once, in the order Jellyfin's own clients show them: Continue
         // Watching, Next Up (shows), Recently Added, the suggestion rows (films), Favorites.
         let (resume, next_up, latest, suggested, favorites) = std::thread::scope(|s| {
-            let resume = s.spawn(|| c.continue_watching_in(section_key, 0, size));
-            let next_up = s.spawn(|| shows.then(|| c.next_up_in(section_key, 0, size)).flatten());
-            let latest = s.spawn(|| c.latest(section_key, size));
-            let suggested = s.spawn(|| (kind == "movie").then(|| c.recommendations(section_key, size)).flatten());
+            let resume = beside(s, "jf-hub", || c.continue_watching_in(section_key, 0, size));
+            let next_up = beside(s, "jf-hub", || shows.then(|| c.next_up_in(section_key, 0, size)).flatten());
+            let latest = beside(s, "jf-hub", || c.latest(section_key, size));
+            let suggested = beside(s, "jf-hub", || (kind == "movie").then(|| c.recommendations(section_key, size)).flatten());
             // The last one asked on this thread, while the others are out.
             let favorites = c.favorites_in(section_key, 0, size);
-            let join = |h: std::thread::ScopedJoinHandle<'_, Option<_>>| h.join().ok().flatten();
-            (join(resume), join(next_up), join(latest), suggested.join().ok().flatten(), favorites)
+            (resume.finish(), next_up.finish(), latest.finish(), suggested.finish(), favorites)
         });
         let shelf = |id: &str, title: &str, key: &str, items: Option<MediaContainer>| {
             items.map(|items| translate::hub(&format!("{kind}.{id}.{section_key}"), title, &translate::shelf_key(format_args!("{key}/{section_key}")), items))
@@ -950,12 +950,7 @@ impl Backend for Shared {
             HubKey::ResumeIn(k) => c.continue_watching_in(k, start, size),
             HubKey::NextUpIn(k) => c.next_up_in(k, start, size),
             HubKey::FavoritesIn(k) => c.favorites_in(k, start, size),
-            HubKey::Latest(k) => {
-                // `/Items/Latest` has no offset or total, so each window reads the whole shelf (its
-                // length is the total the pager goes by), capped at a depth where that stays cheap.
-                const LATEST_MAX: i64 = 96;
-                c.latest(k, LATEST_MAX).map(|m| window(m, start, size))
-            }
+            HubKey::Latest(k) => c.latest_page(k, start, size),
             HubKey::Children(id) => c.children_of(id, start, size),
         }
     }
@@ -977,7 +972,7 @@ impl Backend for Shared {
             // What the server says changed is not what a read of the last seconds says.
             Some(target) => live::open(off, &target, cancel, &mut |n| {
                 if let Some(c) = self.0.client() {
-                    c.forget_deck();
+                    c.heard(&n);
                 }
                 on(n)
             }, &|| {
@@ -1055,9 +1050,9 @@ impl Backend for Shared {
         ];
         // Every kind, and the people, asked for at once.
         let (found, people) = std::thread::scope(|s| {
-            let asked: Vec<_> = kinds.iter().map(|&(_, _, types)| s.spawn(|| c.search(query, types, 0, limit))).collect();
+            let asked: Vec<_> = kinds.iter().map(|&(_, _, types)| beside(s, "jf-search", || c.search(query, types, 0, limit))).collect();
             let people = c.people_hub(query, limit);
-            (asked.into_iter().map(|h| h.join().ok().flatten()).collect::<Vec<_>>(), people)
+            (asked.into_iter().map(|b| b.finish()).collect::<Vec<_>>(), people)
         });
         let mut out: Vec<Hub> = kinds.iter().zip(found)
             .filter_map(|(&(id, title, _), items)| Some(translate::hub(id, title, "", items?)))
@@ -1565,18 +1560,6 @@ mod tests {
         assert_eq!(sort_menu(MOVIE_TYPES).types[0].sort[0].key, "titleSort");
         assert!(listings.iter().all(|&(k, t)| sort_menu(grid_types(k, t)).types[0].sort.iter().all(|s| s.key != "random")),
             "a random order is shuffled again for every page");
-    }
-
-    #[test]
-    fn a_latest_window_keeps_its_slice_and_the_total() {
-        let c = MediaContainer {
-            metadata: (0..5).map(|i| Metadata { rating_key: i.to_string(), ..Default::default() }).collect(),
-            ..Default::default()
-        };
-        let w = window(c, 2, 2);
-        let keys: Vec<_> = w.metadata.iter().map(|m| m.rating_key.as_str()).collect();
-        assert_eq!(keys, ["2", "3"]);
-        assert_eq!((w.size, w.total_size, w.offset), (2, 5, 2));
     }
 }
 

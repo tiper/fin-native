@@ -52,7 +52,7 @@ impl JfClient {
             || self.get(&paths::resume(self.user_id(), None, 0, depth, false)),
             || self.next_up_read(None, Some(depth), false),
         );
-        let (next_up, dismissed) = next?.unwrap_or_default();
+        let (next_up, dismissed) = next.unwrap_or_default();
         Some(Arc::new(DeckRead { depth, resume: resume?, next_up, dismissed }))
     }
 
@@ -65,7 +65,7 @@ impl JfClient {
         let known = self.dismissed_known();
         let limit = want.map_or(0, |w| w + known as i64);
         let (page, dismissed) = both(|| read(limit), || self.dismissed_next_up());
-        let (page, dismissed) = (page?, dismissed.unwrap_or_default());
+        let page = page?;
         let short = want.is_some() && page.items.len() as i64 >= limit && dismissed.len() > known;
         let page = if short { read(limit + (dismissed.len() - known) as i64)? } else { page };
         Some((page, dismissed))
@@ -130,17 +130,26 @@ impl JfClient {
         self.listing(&path, parent)
     }
 
-    /// The Home keys of the user's `Configuration`; the defaults when the server doesn't answer, so
-    /// Home still draws.
-    /// Home reads them [`FRESH`]; a library page's shelves take them as Home last read them, up to
-    /// [`RECENT_CONFIG`] ago.
-    fn home_config(&self, fresh_for: Duration) -> UserHomeConfig {
-        self.user_configuration(fresh_for).ok().and_then(|c| UserHomeConfig::deserialize(&c).ok()).unwrap_or_default()
+    /// Whether the user has Recently Added leave out what they watched, by their settings as read in
+    /// the last [`RECENT_CONFIG`]; not when the server doesn't answer.
+    fn hides_played(&self) -> bool {
+        self.user_value(RECENT_CONFIG).is_ok_and(|user| home_config_of(&user).hide_played_in_latest == Some(true))
     }
 
     /// Recently added in one library, leaving out what the user has watched if they ask Jellyfin to.
     pub fn latest(&self, section_key: i64, size: i64) -> Option<MediaContainer> {
-        self.latest_hiding(section_key, size, self.home_config(RECENT_CONFIG).hide_played_in_latest == Some(true))
+        self.latest_hiding(section_key, size, self.hides_played())
+    }
+
+    /// One page of [`Self::latest`]. `/Items/Latest` has no offset or total, so the pages are cut
+    /// from the whole shelf (its length is the total the pager goes by), capped at a depth where
+    /// that stays cheap and read once for the pages asked for while it is [`FRESH`].
+    pub fn latest_page(&self, section_key: i64, start: i64, size: i64) -> Option<MediaContainer> {
+        const LATEST_MAX: i64 = 96;
+        let guid = self.section_guid(section_key)?;
+        let path = paths::latest(self.user_id(), &guid, LATEST_MAX, self.hides_played());
+        let items = self.recent_latest.get_for(&path, FRESH, || self.get(&path).map(Arc::new).ok_or(())).ok()?;
+        Some(window(translate::container_of(&items, &self.ctx(Some(&guid))), start, size))
     }
 
     fn latest_hiding(&self, section_key: i64, size: i64, hide_played: bool) -> Option<MediaContainer> {
@@ -155,19 +164,18 @@ impl JfClient {
     /// empty is left out; one whose request fails is left out too, so one slow library doesn't
     /// blank the whole screen.
     ///
-    /// The shelves are asked for at once rather than one after another: on a slow server each
-    /// request is most of a second, and Home waits for all of them. Favorites go out beside the
-    /// library list and the user's settings; the per-library shelves go out as soon as those two
-    /// answer. Continue Watching and Next Up are not here: Home draws that row from its own deck
-    /// (`Client::continue_watching`) and drops a hub list's copy of it, so asking for it twice would
-    /// only crowd the server while Home waits.
+    /// The shelves are asked for at once rather than one after another: on a slow server each request
+    /// is most of a second, and Home waits for all of them. Favorites go out beside the library list
+    /// and the user's settings; the per-library shelves go out as soon as those two answer, or at once
+    /// when both are held ([`Self::recently_added_shelves`]). Continue Watching and Next Up are not
+    /// here: Home draws that row from its own deck (`Client::continue_watching`) and drops a hub list's
+    /// copy of it, so asking for it twice would only crowd the server while Home waits.
     pub fn home_hubs(&self) -> Option<MediaContainer> {
-        let (recent, own) = both(
+        let (recent, (favorites, playlists)) = both(
             || self.recently_added_shelves(),
             || both(|| self.favorites(0, HOME_SHELF_SIZE), || self.playlist_shelf(0, HOME_SHELF_SIZE)),
         );
         let recent = recent?;
-        let (favorites, playlists) = own.map_or((None, None), |(f, p)| (f, p.flatten()));
         let mut hubs: Vec<Hub> = Vec::new();
         if let Some(c) = favorites {
             hubs.push(translate::hub("home.favorites", msg::browse_jf_favorites(), &translate::shelf_key("favorites"), c));
@@ -184,11 +192,29 @@ impl JfClient {
     }
 
     /// Home's Recently Added shelves: the library list and the user's settings together, then every
-    /// library's shelf at once. `None` when the library list does not answer.
+    /// library's shelf at once. `None` when the library list is asked for first and does not answer.
+    ///
+    /// A Home opened again within [`RECENT_CONFIG`] asks for the shelves from the two it holds,
+    /// beside reading them anew, and asks again only when that read names other shelves.
     fn recently_added_shelves(&self) -> Option<Vec<Hub>> {
-        let (libs, config) = both(|| self.libraries_recent(FRESH), || self.home_config(FRESH));
-        let (libs, config) = (libs?, config.unwrap_or_default());
-        let hide_played = config.hide_played_in_latest == Some(true);
+        let read = || both(|| self.libraries_recent(FRESH), || self.user_value(FRESH).ok().map(|user| home_config_of(&user)));
+        let held = self.recent_libraries.held(RECENT_CONFIG).zip(self.recent_user.held(RECENT_CONFIG));
+        let Some((views, user)) = held else {
+            let (libs, config) = read();
+            return Some(self.latest_shelves(&self.latest_wanted(&libs?, &config.unwrap_or_default())));
+        };
+        let wanted = self.latest_wanted(&translate::sections(&views, &self.sections), &home_config_of(&user));
+        let (shelves, (libs, config)) = both(|| self.latest_shelves(&wanted), read);
+        let now = libs.zip(config).map(|(libs, config)| self.latest_wanted(&libs, &config));
+        Some(match now {
+            Some(now) if now != wanted => self.latest_shelves(&now),
+            _ => shelves,
+        })
+    }
+
+    /// The Recently Added shelves Home shows: one for each of `libs` that holds films or shows, as
+    /// `config` orders and excludes them.
+    fn latest_wanted(&self, libs: &MediaContainer, config: &UserHomeConfig) -> LatestWanted {
         let excluded: HashSet<String> = config.latest_items_excludes.iter().map(|g| normalize(g)).collect();
         let rank = |lib: &LibrarySection| {
             let guid = self.sections.guid(lib.key.parse().unwrap_or_default()).unwrap_or_default();
@@ -196,7 +222,7 @@ impl JfClient {
         };
         let mut ordered: Vec<&LibrarySection> = libs.directory.iter().collect();
         ordered.sort_by_key(|lib| rank(lib));
-        let shelves: Vec<(&str, i64, &str)> = ordered
+        let shelves = ordered
             .into_iter()
             .filter(|lib| !excluded.contains(&self.sections.guid(lib.key.parse().unwrap_or_default()).unwrap_or_default()))
             .filter_map(|lib| {
@@ -205,22 +231,28 @@ impl JfClient {
                     "show" => "home.television.recent",
                     _ => return None,
                 };
-                Some((id, lib.key.parse::<i64>().ok()?, lib.title.as_str()))
+                Some((id, lib.key.parse().ok()?, lib.title.clone()))
             })
             .collect();
+        LatestWanted { shelves, hide_played: config.hide_played_in_latest == Some(true) }
+    }
+
+    /// `wanted`'s shelves, all asked for at once.
+    fn latest_shelves(&self, wanted: &LatestWanted) -> Vec<Hub> {
         let latest: Vec<Option<MediaContainer>> = std::thread::scope(|s| {
-            let asked: Vec<_> = shelves.iter().map(|&(_, key, _)| s.spawn(move || self.latest_hiding(key, HOME_SHELF_SIZE, hide_played))).collect();
-            asked.into_iter().map(|h| h.join().ok().flatten()).collect()
+            let asked: Vec<_> = wanted.shelves.iter()
+                .map(|&(_, key, _)| beside(s, "jf-latest", move || self.latest_hiding(key, HOME_SHELF_SIZE, wanted.hide_played)))
+                .collect();
+            asked.into_iter().map(|b| b.finish()).collect()
         });
-        let hubs = shelves
-            .into_iter()
+        wanted.shelves
+            .iter()
             .zip(latest)
             .filter_map(|((id, key, title), c)| {
                 let title = msg::browse_home_hub_recently_added_in(title);
                 Some(translate::hub(id, &title, &translate::shelf_key(format_args!("latest/{key}")), c?))
             })
-            .collect();
-        Some(hubs)
+            .collect()
     }
 
     /// A movie library's suggestion rows (`/Movies/Recommendations`), each titled by why it is
@@ -286,12 +318,14 @@ impl JfClient {
     /// title comes with its provider ids: its identity, which the Filmography page matches a
     /// credit to the library by.
     pub fn person_media(&self, person_id: &str) -> Option<MediaContainer> {
-        self.listing(&self.person_titles(person_id, &format!("{},ProviderIds", paths::GRID_FIELDS)), None)
+        Some(translate::container(&*self.person_titles(person_id)?, &self.ctx(None)))
     }
 
-    fn person_titles(&self, person_id: &str, fields: &str) -> String {
+    /// The titles [`Self::person_media`] lists and [`Self::person_credits`] matches, as read for
+    /// either of them while that read is [`FRESH`].
+    fn person_titles(&self, person_id: &str) -> Option<Arc<QueryResult<BaseItemDto>>> {
         const MOST: i64 = 200;
-        paths::items(
+        let path = paths::items(
             self.user_id(),
             &ItemsQuery {
                 person_ids: Some(person_id),
@@ -300,10 +334,24 @@ impl JfClient {
                 sort_by: Some(paths::SortBy::PremiereDate),
                 descending: true,
                 limit: MOST,
-                fields: Some(fields),
+                fields: Some(&format!("{},ProviderIds", paths::GRID_FIELDS)),
                 ..Default::default()
             },
-        )
+        );
+        self.recent_person_titles.get_for(person_id, FRESH, || self.get(&path).map(Arc::new).ok_or(())).ok()
+    }
+
+    /// The person item, as read in the last [`FRESH`]: `Some(None)` for a person the server does not
+    /// know, `None` for a read that failed.
+    fn person(&self, person_id: &str) -> Option<Option<Arc<BaseItemDto>>> {
+        self.recent_person.get_for(person_id, FRESH, || {
+            let answer = self.send(Verb::Get, &paths::item(self.user_id(), person_id), None).ok_or(())?;
+            match answer.status {
+                404 => Ok(None),
+                _ if answer.ok() => serde_json::from_slice(&answer.body).map(|i| Some(Arc::new(i))).map_err(|_| ()),
+                _ => Err(()),
+            }
+        }).ok()
     }
 
     /// A person's whole career, as the Filmography page's departments
@@ -319,11 +367,10 @@ impl JfClient {
         let Some(key) = key.filter(|k| !k.is_empty()) else { return Some(Vec::new()) };
         let (credits, held) = both(
             || self.tmdb_credits(person_id, key),
-            || self.get::<QueryResult<BaseItemDto>>(&self.person_titles(person_id, "ProviderIds")),
+            || self.person_titles(person_id),
         );
         let Some(credits) = credits? else { return Some(Vec::new()) };
-        let held: Vec<tmdb::Held> = held
-            .flatten()?
+        let held: Vec<tmdb::Held> = held?
             .items
             .iter()
             .filter_map(|i| {
@@ -342,14 +389,7 @@ impl JfClient {
     /// TMDB has nothing on (no TMDB id on the server, unknown to TMDB, or a key TMDB no longer
     /// takes), which no retry changes.
     fn tmdb_credits(&self, person_id: &str, key: &str) -> Option<Option<tmdb::CombinedCredits>> {
-        let person = self.send(Verb::Get, &paths::item(self.user_id(), person_id), None)?;
-        if person.status == 404 {
-            return Some(None);
-        }
-        if !person.ok() {
-            return None;
-        }
-        let person: BaseItemDto = serde_json::from_slice(&person.body).ok()?;
+        let Some(person) = self.person(person_id)? else { return Some(None) };
         let Some(tmdb_id) = person.provider_ids.get("Tmdb").filter(|id| !id.is_empty()) else { return Some(None) };
         let url = tmdb::combined_credits_url(tmdb_id, key, plx_os::i18n::current().language().tag());
         let answer = self.transport.send(&url, Verb::Get, &["Accept: application/json".to_string()], None)?;
@@ -364,15 +404,7 @@ impl JfClient {
     /// dates and birthplace Jellyfin keeps on the person item. A person the server does not know
     /// is an empty profile, the answer the page settles on.
     pub fn person_profile(&self, person_id: &str) -> Option<plx_plex::plex::discover::PersonProfile> {
-        let answer = self.send(Verb::Get, &paths::item(self.user_id(), person_id), None)?;
-        if answer.status == 404 {
-            return Some(Default::default());
-        }
-        if !answer.ok() {
-            return None;
-        }
-        let i: BaseItemDto = serde_json::from_slice(&answer.body).ok()?;
-        Some(translate::person_profile(&i))
+        Some(self.person(person_id)?.map(|i| translate::person_profile(&i)).unwrap_or_default())
     }
 
     /// People matching a search (`Client::search_typed` for the People tab).
@@ -411,6 +443,18 @@ impl JfClient {
         );
         self.listing(&path, None)
     }
+}
+
+/// The Recently Added shelves of a Home: each one's hub id, library key and library title, in order.
+#[derive(PartialEq)]
+struct LatestWanted {
+    shelves: Vec<(&'static str, i64, String)>,
+    hide_played: bool,
+}
+
+/// The Home keys of `user`'s `Configuration`, each at its default when it is missing.
+fn home_config_of(user: &serde_json::Value) -> UserHomeConfig {
+    user.get("Configuration").and_then(|c| UserHomeConfig::deserialize(c).ok()).unwrap_or_default()
 }
 
 /// Next Up's `page` without the `dismissed` episodes, cut to `size` items from `start` (all of
