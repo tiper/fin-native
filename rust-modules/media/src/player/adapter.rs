@@ -180,7 +180,7 @@ mod composed_backends_tests {
         assert_eq!(adapter.display_facts(), custom);
         assert!(!adapter.lacks_video_path());
         let fed = PlayerAdapter::new_fed(unsafe { MainThread::assume() });
-        assert_eq!(fed.display_facts(), crate::player::test_physical::sink().display_facts());
+        assert_eq!(fed.display_facts(), crate::player::test_physical::neutral_display_facts());
     }
 
     /// A set the adapter refuses leaves the adapter's display facts untouched.
@@ -197,7 +197,7 @@ mod composed_backends_tests {
         assert!(adapter.install_display_facts(custom));
         assert!(adapter.install_physical(Box::new(UriOnlySet::new()), crate::player::test_physical::start_hooks()).is_err(),
             "a Feed is already installed");
-        assert_eq!(adapter.display_facts(), crate::player::test_physical::sink().display_facts(),
+        assert_eq!(adapter.display_facts(), crate::player::test_physical::neutral_display_facts(),
             "the Feed set still answers its live display facts");
     }
 
@@ -521,6 +521,8 @@ pub struct PlayerAdapter {
     /// ([`Self::new_probed`]); `None` on an adapter built by [`Self::new`].
     #[cfg(test)]
     probe: Option<plx_play_feed::physical::probe::Probe>,
+    #[cfg(test)]
+    host_sink: Option<std::sync::Arc<plx_play_feed::host_sink::HostPacketSink>>,
     /// The one neutral attempt owner, over the physical executors above.
     backend: backend::BackendRunner,
     /// Recent typed measurements for local diagnostics. Older notices are evicted; the
@@ -623,6 +625,8 @@ impl PlayerAdapter {
             start_hooks: None,
             #[cfg(test)]
             probe: None,
+            #[cfg(test)]
+            host_sink: None,
             backend: backend::BackendRunner::new(),
             metric_notices: VecDeque::new(),
             next_source_key: 0,
@@ -668,13 +672,60 @@ impl PlayerAdapter {
     #[cfg(test)]
     pub fn new_probed(mt: MainThread) -> Self {
         let mut adapter = Self::new(mt);
+        let (set, host_sink) = super::test_physical::neutral_feed_set();
+        let (probe, physical) = plx_play_feed::physical::probe::Probe::new(set);
+        adapter.physical = physical;
+        adapter.start_hooks = Some(super::test_physical::start_hooks());
+        adapter.probe = Some(probe);
+        adapter.host_sink = Some(host_sink);
+        adapter
+    }
+
+    /// Probed adapter backed by `ffi_host` / Starfish seam (isolated for Starfish-only tests
+    /// until `W11b-4` moves them to `plx_feed_starfish`).
+    #[cfg(test)]
+    pub fn new_starfish_probed(mt: MainThread) -> Self {
+        let mut adapter = Self::new(mt);
         let (probe, physical) = plx_play_feed::physical::probe::Probe::new(
-            super::test_physical::feed_set());
+            super::test_physical::starfish_feed_set());
         super::test_physical::install_sf_event_hooks();
         adapter.physical = physical;
         adapter.start_hooks = Some(super::test_physical::start_hooks());
         adapter.probe = Some(probe);
         adapter
+    }
+
+    #[cfg(test)]
+    pub(super) fn drain_feed_events_for_test(&mut self) {
+        if let Some(feed) = self.physical.feed() {
+            feed.drain_events(&self.mt);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_host_sink_for_test(
+        &mut self,
+        sink: std::sync::Arc<plx_play_feed::host_sink::HostPacketSink>,
+    ) {
+        self.host_sink = Some(sink);
+    }
+
+    /// The neutral [`HostPacketSink`] installed behind this test adapter (`new_fed` / `new_probed`).
+    #[cfg(test)]
+    pub(super) fn host_sink(&self) -> &plx_play_feed::host_sink::HostPacketSink {
+        self.host_sink
+            .as_deref()
+            .expect("this fixture needs an adapter built by PlayerAdapter::new_fed or new_probed")
+    }
+
+    /// Cloned `Arc<HostPacketSink>` handle for fixtures that inspect sink state while `&mut pa` is borrowed.
+    #[cfg(test)]
+    pub(super) fn host_sink_arc(&self) -> std::sync::Arc<plx_play_feed::host_sink::HostPacketSink> {
+        std::sync::Arc::clone(
+            self.host_sink
+                .as_ref()
+                .expect("this fixture needs an adapter built by PlayerAdapter::new_fed or new_probed"),
+        )
     }
 
     /// The fixtures' handle on the boxed Feed set.

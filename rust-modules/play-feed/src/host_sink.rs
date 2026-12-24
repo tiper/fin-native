@@ -22,6 +22,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::task::Poll;
+#[cfg(any(test, feature = "test-support"))]
+use std::time::Duration;
 use std::time::Instant;
 
 /// Optional host-side decoded picture consumer. The desktop simulator supplies `SimVideo`; host
@@ -82,6 +84,59 @@ impl HostHooks {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug)]
+struct TestState {
+    play_calls: usize,
+    pause_calls: usize,
+    flush_calls: usize,
+    release_calls: usize,
+    video_aus: usize,
+    audio_aus: usize,
+    seek_log_ms: Vec<i64>,
+    verb_order: Vec<String>,
+    video_backpressure: bool,
+    audio_backpressure: bool,
+    open_refusal: bool,
+    async_open_refusal: bool,
+    pause_refusal: bool,
+    play_refusal: bool,
+    seek_refusal: bool,
+    open_held: bool,
+    pending_open: Option<(SinkEpoch, i32, bool)>,
+    release_delay_ms: u64,
+    clock_hushed: bool,
+    manual_clock_at: Option<Instant>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TestState {
+    const fn new() -> Self {
+        Self {
+            play_calls: 0,
+            pause_calls: 0,
+            flush_calls: 0,
+            release_calls: 0,
+            video_aus: 0,
+            audio_aus: 0,
+            seek_log_ms: Vec::new(),
+            verb_order: Vec::new(),
+            video_backpressure: false,
+            audio_backpressure: false,
+            open_refusal: false,
+            async_open_refusal: false,
+            pause_refusal: false,
+            play_refusal: false,
+            seek_refusal: false,
+            open_held: false,
+            pending_open: None,
+            release_delay_ms: 0,
+            clock_hushed: false,
+            manual_clock_at: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct HostState {
     epoch: Option<SinkEpoch>,
@@ -99,6 +154,8 @@ struct HostState {
     eos_emitted: bool,
     accepted_aus: usize,
     mailbox: VecDeque<(SinkEpoch, SinkEvent)>,
+    #[cfg(any(test, feature = "test-support"))]
+    test: TestState,
 }
 
 impl HostState {
@@ -119,7 +176,17 @@ impl HostState {
             eos_emitted: false,
             accepted_aus: 0,
             mailbox: VecDeque::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            test: TestState::new(),
         }
+    }
+
+    fn clock_instant(&self) -> Instant {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(at) = self.test.manual_clock_at {
+            return at;
+        }
+        Instant::now()
     }
 }
 
@@ -295,7 +362,7 @@ impl HostPacketSink {
 
     /// Advance and clamp the internal clock in **sink wall-clock units** (`au.pts` / `seek` units).
     fn compute_position_ns(&self, st: &mut HostState) -> i64 {
-        let now = Instant::now();
+        let now = st.clock_instant();
         let raw = if let Some(since) = st.resumed_at {
             let elapsed_ns = now
                 .saturating_duration_since(since)
@@ -329,6 +396,288 @@ impl HostPacketSink {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl HostPacketSink {
+    /// Construct an always-armed headless test instance.
+    pub const fn new_test() -> Self {
+        Self::new(HostHooks::over(&NoFrames))
+    }
+
+    /// Reset all sink and test-probe state cleanly to `Idle`.
+    pub fn reset(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *st = HostState::new();
+    }
+
+    pub fn play_calls(&self) -> usize {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.play_calls
+    }
+
+    pub fn pause_calls(&self) -> usize {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.pause_calls
+    }
+
+    pub fn flush_calls(&self) -> usize {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.flush_calls
+    }
+
+    pub fn release_calls(&self) -> usize {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.release_calls
+    }
+
+    pub fn volume(&self) -> u8 {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).volume
+    }
+
+    pub fn rate_permille(&self) -> i32 {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).rate_permille
+    }
+
+    pub fn clock_running(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).playing
+    }
+
+    pub fn clock_position_ns(&self) -> i64 {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let sink_pos = self.compute_position_ns(&mut st);
+        Self::sink_to_fed_ns(sink_pos, st.rate_permille)
+    }
+
+    pub fn clock_state(&self) -> (i64, bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let playing = st.playing;
+        let sink_pos = self.compute_position_ns(&mut st);
+        (Self::sink_to_fed_ns(sink_pos, st.rate_permille), playing)
+    }
+
+    /// Start the virtual clock running at `base_ns` (even before AUs arrive).
+    pub fn clock_run(&self, base_ns: i64) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.epoch.is_none() {
+            st.epoch = Some(SinkEpoch(1));
+        }
+        if st.phase < SinkPhase::Presenting {
+            st.phase = SinkPhase::Presenting;
+        }
+        let now = st.test.manual_clock_at.unwrap_or_else(Instant::now);
+        st.test.manual_clock_at = Some(now);
+        st.base_ns = Self::fed_to_sink_ns(base_ns, st.rate_permille);
+        st.fed_max_ns = i64::MAX / 2;
+        st.resumed_at = Some(now);
+        st.playing = true;
+    }
+
+    /// Step virtual time forward deterministically by `ms` milliseconds.
+    pub fn advance_clock_ms(&self, ms: i64) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.compute_position_ns(&mut st);
+        let prev_at = st.test.manual_clock_at.unwrap_or_else(Instant::now);
+        let step = Duration::from_millis(ms.max(0) as u64);
+        let next_at = prev_at + step;
+        st.test.manual_clock_at = Some(next_at);
+        if st.playing {
+            let add_ns = ms.max(0).saturating_mul(1_000_000);
+            let raw = st.base_ns.saturating_add(add_ns);
+            st.base_ns = if st.fed_max_ns == i64::MIN {
+                st.base_ns
+            } else {
+                raw.min(st.fed_max_ns.max(st.base_ns))
+            };
+            st.resumed_at = Some(next_at);
+        }
+    }
+
+    pub fn set_clock_position_ns(&self, pos_ns: i64) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let sink_ns = Self::fed_to_sink_ns(pos_ns, st.rate_permille);
+        st.base_ns = sink_ns;
+        st.fed_max_ns = st.fed_max_ns.max(sink_ns);
+        if let Some(at) = st.test.manual_clock_at.as_mut() {
+            *at += Duration::from_millis(60);
+        }
+        if st.playing {
+            st.resumed_at = Some(st.test.manual_clock_at.unwrap_or_else(Instant::now));
+        }
+    }
+
+    pub fn hush_clock(&self, hush: bool) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.clock_hushed = hush;
+    }
+
+    /// Pin the sink's clock to virtual time so only `advance_clock_ms` / `set_clock_position_ns`
+    /// advance it (no wall-clock drift).
+    pub fn freeze_clock(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let pos = self.compute_position_ns(&mut st);
+        st.base_ns = pos;
+        let now = st.test.manual_clock_at.unwrap_or_else(Instant::now);
+        st.test.manual_clock_at = Some(now);
+        if st.resumed_at.is_some() {
+            st.resumed_at = Some(now);
+        }
+    }
+
+    pub fn submitted_aus(&self, stream: StreamKind) -> usize {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match stream {
+            StreamKind::Video => st.test.video_aus,
+            StreamKind::Audio => st.test.audio_aus,
+        }
+    }
+
+    pub fn video_feed_count(&self) -> usize {
+        self.submitted_aus(StreamKind::Video)
+    }
+
+    pub fn audio_feed_count(&self) -> usize {
+        self.submitted_aus(StreamKind::Audio)
+    }
+
+    pub fn seek_log(&self) -> Vec<i64> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.seek_log_ms.clone()
+    }
+
+    pub fn verb_order(&self) -> Vec<String> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.verb_order.clone()
+    }
+
+    pub fn reset_verb_probe(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.test.verb_order.clear();
+        st.volume = 100;
+    }
+
+    pub fn set_backpressure(&self, backpressure: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.backpressure = backpressure;
+        if !backpressure {
+            st.test.video_backpressure = false;
+            st.test.audio_backpressure = false;
+        }
+    }
+
+    pub fn set_stream_backpressure(&self, stream: StreamKind, backpressure: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match stream {
+            StreamKind::Video => st.test.video_backpressure = backpressure,
+            StreamKind::Audio => st.test.audio_backpressure = backpressure,
+        }
+    }
+
+    pub fn set_open_refusal(&self, refuse: bool) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.open_refusal = refuse;
+    }
+
+    pub fn set_async_open_refusal(&self, refuse: bool) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.async_open_refusal = refuse;
+    }
+
+    pub fn set_pause_refusal(&self, refuse: bool) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.pause_refusal = refuse;
+    }
+
+    pub fn set_play_refusal(&self, refuse: bool) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.play_refusal = refuse;
+    }
+
+    pub fn set_seek_refusal(&self, refuse: bool) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.seek_refusal = refuse;
+    }
+
+    pub fn hold_open(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.open_held = true;
+    }
+
+    pub fn release_open_hold(&self) {
+        let released = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.test.open_held = false;
+            let Some((epoch, rate, wants_audio)) = st.test.pending_open.take() else {
+                return;
+            };
+            if st.epoch != Some(epoch) || st.phase >= SinkPhase::Releasing {
+                return;
+            }
+            st.phase = SinkPhase::Priming;
+            st.mailbox.push_back((
+                epoch,
+                SinkEvent::Opened(Ok(OpenFacts {
+                    audio_pts_offset_ns: 0,
+                    applied_rate_permille: rate,
+                })),
+            ));
+            st.mailbox.push_back((
+                epoch,
+                SinkEvent::ReadyForData {
+                    stream: StreamKind::Video,
+                },
+            ));
+            if wants_audio {
+                st.mailbox.push_back((
+                    epoch,
+                    SinkEvent::ReadyForData {
+                        stream: StreamKind::Audio,
+                    },
+                ));
+            }
+            true
+        };
+        if released {
+            (self.hooks.frames).load("", self.hooks.frame_clock);
+        }
+    }
+
+    pub fn delay_release_ms(&self, ms: u64) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).test.release_delay_ms = ms;
+    }
+
+    pub fn push_test_event(&self, event: SinkEvent) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::push_event(&mut st, event);
+    }
+}
+
+impl HostPacketSink {
+    fn test_async_open_refusal(st: &HostState) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            return st.test.async_open_refusal;
+        }
+        #[allow(unreachable_code)]
+        {
+            let _ = st;
+            false
+        }
+    }
+
+    fn test_open_held(st: &HostState) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            return st.test.open_held;
+        }
+        #[allow(unreachable_code)]
+        {
+            let _ = st;
+            false
+        }
+    }
+
+    fn test_stream_backpressure(st: &HostState, stream: StreamKind) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            return match stream {
+                StreamKind::Video => st.test.video_backpressure,
+                StreamKind::Audio => st.test.audio_backpressure,
+            };
+        }
+        #[allow(unreachable_code)]
+        {
+            let _ = (st, stream);
+            false
+        }
+    }
+}
+
 impl PacketSink for HostPacketSink {
     fn traits(&self) -> &SinkTraits {
         &Self::TRAITS
@@ -345,10 +694,16 @@ impl PacketSink for HostPacketSink {
         } else {
             return OpenAnswer::Refused;
         };
-        let refused = self.take_refusal_if_armed();
         let codec = session.video.as_ref().map_or("", |v| v.codec.as_str());
-        {
+        let (refused, held) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            #[cfg(any(test, feature = "test-support"))]
+            if st.test.open_refusal {
+                return OpenAnswer::Refused;
+            }
+            let test_async_refusal = Self::test_async_open_refusal(&st);
+            let open_held = Self::test_open_held(&st);
+            let refused = self.take_refusal_if_armed() || test_async_refusal;
             st.mailbox.clear();
             st.epoch = Some(epoch);
             st.playing = false;
@@ -363,6 +718,10 @@ impl PacketSink for HostPacketSink {
             st.eos_pending = false;
             st.eos_emitted = false;
             st.accepted_aus = 0;
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                st.test.pending_open = None;
+            }
             if refused {
                 st.phase = SinkPhase::Opening;
                 st.mailbox.push_back((
@@ -379,6 +738,15 @@ impl PacketSink for HostPacketSink {
                         code: 601,
                     })),
                 ));
+                (true, false)
+            } else if open_held {
+                st.phase = SinkPhase::Opening;
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    st.test.pending_open =
+                        Some((epoch, rate, !session.hints.no_audio && session.audio.is_some()));
+                }
+                (false, true)
             } else {
                 st.phase = SinkPhase::Priming;
                 st.mailbox.push_back((
@@ -402,9 +770,10 @@ impl PacketSink for HostPacketSink {
                         },
                     ));
                 }
+                (false, false)
             }
-        }
-        if !refused {
+        };
+        if !refused && !held {
             (self.hooks.frames).load(codec, self.hooks.frame_clock);
         }
         OpenAnswer::Started
@@ -425,10 +794,16 @@ impl PacketSink for HostPacketSink {
             if st.epoch.is_none() || st.phase < SinkPhase::Priming || st.phase >= SinkPhase::Releasing {
                 return Submit::Rejected(-1);
             }
-            if st.backpressure {
+            let stream_bp = Self::test_stream_backpressure(&st, au.stream);
+            if st.backpressure || stream_bp {
                 return Submit::Full;
             }
             st.accepted_aus += 1;
+            #[cfg(any(test, feature = "test-support"))]
+            match au.stream {
+                StreamKind::Video => st.test.video_aus += 1,
+                StreamKind::Audio => st.test.audio_aus += 1,
+            }
             if au.stream == StreamKind::Video {
                 st.fed_max_ns = st.fed_max_ns.max(au.pts.0);
                 if st.playing && !st.first_picture_emitted {
@@ -451,10 +826,18 @@ impl PacketSink for HostPacketSink {
         if st.epoch.is_none() || st.phase < SinkPhase::Priming || st.phase >= SinkPhase::Releasing {
             return Verb::Refused(-1);
         }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            st.test.play_calls += 1;
+            st.test.verb_order.push("play".to_string());
+            if st.test.play_refusal {
+                return Verb::Refused(0);
+            }
+        }
         st.phase = SinkPhase::Presenting;
         st.playing = true;
         if st.resumed_at.is_none() {
-            st.resumed_at = Some(Instant::now());
+            st.resumed_at = Some(st.clock_instant());
         }
         if st.fed_max_ns != i64::MIN && !st.first_picture_emitted {
             st.first_picture_emitted = true;
@@ -468,6 +851,14 @@ impl PacketSink for HostPacketSink {
         if st.epoch.is_none() || st.phase >= SinkPhase::Releasing {
             return Verb::Refused(-1);
         }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            st.test.pause_calls += 1;
+            st.test.verb_order.push("pause".to_string());
+            if st.test.pause_refusal {
+                return Verb::Refused(0);
+            }
+        }
         let pos = self.compute_position_ns(&mut st);
         st.base_ns = pos;
         st.resumed_at = None;
@@ -480,10 +871,18 @@ impl PacketSink for HostPacketSink {
         if st.epoch.is_none() || st.phase >= SinkPhase::Releasing {
             return Verb::Refused(-1);
         }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            st.test.play_calls += 1;
+            st.test.verb_order.push("play".to_string());
+            if st.test.play_refusal {
+                return Verb::Refused(0);
+            }
+        }
         st.phase = SinkPhase::Presenting;
         st.playing = true;
         if st.resumed_at.is_none() {
-            st.resumed_at = Some(Instant::now());
+            st.resumed_at = Some(st.clock_instant());
         }
         if st.fed_max_ns != i64::MIN && !st.first_picture_emitted {
             st.first_picture_emitted = true;
@@ -496,6 +895,10 @@ impl PacketSink for HostPacketSink {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.epoch.is_none() || st.phase >= SinkPhase::Releasing {
             return Verb::Refused(-1);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            st.test.verb_order.push(format!("volume:{percent}"));
         }
         st.volume = percent;
         Verb::Ok
@@ -514,7 +917,7 @@ impl PacketSink for HostPacketSink {
         st.base_ns = ((i128::from(pos) * i128::from(old_rate)) / i128::from(permille))
             .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
         st.rate_permille = permille;
-        st.resumed_at = st.playing.then(Instant::now);
+        st.resumed_at = st.playing.then(|| st.clock_instant());
         Verb::Ok
     }
 
@@ -524,8 +927,15 @@ impl PacketSink for HostPacketSink {
             if st.epoch.is_none() || st.phase >= SinkPhase::Releasing {
                 return SeekAnswer::Refused;
             }
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                st.test.seek_log_ms.push(target.0 / 1_000_000);
+                if st.test.seek_refusal {
+                    return SeekAnswer::Refused;
+                }
+            }
             st.base_ns = target.0.max(0);
-            st.resumed_at = st.playing.then(Instant::now);
+            st.resumed_at = st.playing.then(|| st.clock_instant());
             st.fed_max_ns = i64::MIN;
             st.first_picture_emitted = false;
             st.eos_pending = false;
@@ -565,6 +975,10 @@ impl PacketSink for HostPacketSink {
 
     fn clock(&self) -> ClockSample {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(any(test, feature = "test-support"))]
+        if st.test.clock_hushed {
+            return ClockSample::Unknown;
+        }
         if st.epoch.is_none() || st.phase < SinkPhase::Priming || st.phase >= SinkPhase::Releasing {
             return ClockSample::Unknown;
         }
@@ -572,7 +986,7 @@ impl PacketSink for HostPacketSink {
         let fed_pos = Self::sink_to_fed_ns(sink_pos, st.rate_permille);
         ClockSample::Known {
             media: Timestamp(fed_pos),
-            at: Instant::now(),
+            at: st.clock_instant(),
         }
     }
 
@@ -601,12 +1015,24 @@ impl PacketSink for HostPacketSink {
             st.playing = false;
             st.resumed_at = None;
             st.mailbox.clear();
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                st.test.release_calls += 1;
+                st.test.pending_open = None;
+            }
         }
         (self.hooks.frames).stop();
         ReleaseOutcome::Released
     }
 
     fn finish_release(&self, _mt: &MainThread) -> Poll<ReleaseTail> {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let delay_ms = self.state.lock().unwrap_or_else(|e| e.into_inner()).test.release_delay_ms;
+            if delay_ms > 0 {
+                std::thread::sleep(Duration::from_millis(delay_ms));
+            }
+        }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.phase = SinkPhase::Idle;
         Poll::Ready(ReleaseTail::Done)
@@ -972,5 +1398,77 @@ mod tests {
             "3rd open after count=2 refusal must succeed: {events:?}"
         );
         assert!(!events.iter().any(|e| matches!(e, SinkEvent::Error { .. })));
+    }
+
+    #[test]
+    fn host_packet_sink_test_controls_and_inspection_hooks() {
+        let sink = HostPacketSink::new_test();
+        sink.freeze_clock();
+        let m = mt();
+        let session = sample_session_open();
+
+        // Sync open refusal
+        sink.set_open_refusal(true);
+        assert_eq!(sink.open(&m, &session, SinkEpoch(1)), OpenAnswer::Refused);
+        sink.set_open_refusal(false);
+
+        // Held open + release_open_hold
+        sink.hold_open();
+        assert_eq!(sink.open(&m, &session, SinkEpoch(2)), OpenAnswer::Started);
+        let mut events = Vec::new();
+        sink.drain_events(&m, &mut events);
+        assert!(events.is_empty(), "held open must not emit Opened yet");
+        sink.release_open_hold();
+        sink.drain_events(&m, &mut events);
+        assert!(events.iter().any(|e| matches!(e, SinkEvent::Opened(Ok(_)))));
+
+        // Submit + backpressure (stream & global) + verb probe + seek log
+        assert_eq!(sink.submit(&m, &sample_video_au(Timestamp(100_000_000))), Submit::Accepted);
+        assert_eq!(sink.video_feed_count(), 1);
+        assert_eq!(sink.audio_feed_count(), 0);
+        sink.set_stream_backpressure(StreamKind::Video, true);
+        assert_eq!(sink.submit(&m, &sample_video_au(Timestamp(200_000_000))), Submit::Full);
+        sink.set_backpressure(false);
+        assert_eq!(sink.submit(&m, &sample_video_au(Timestamp(200_000_000))), Submit::Accepted);
+        assert_eq!(sink.video_feed_count(), 2);
+
+        assert_eq!(sink.set_volume(&m, 0), Verb::Ok);
+        assert_eq!(sink.volume(), 0);
+        assert_eq!(sink.start(&m), Verb::Ok);
+        assert_eq!(sink.play_calls(), 1);
+        assert!(sink.clock_running());
+        assert_eq!(sink.pause(&m), Verb::Ok);
+        assert_eq!(sink.pause_calls(), 1);
+        assert!(!sink.clock_running());
+        assert_eq!(sink.verb_order(), vec!["volume:0", "play", "pause"]);
+        sink.reset_verb_probe();
+        assert!(sink.verb_order().is_empty());
+        assert_eq!(sink.volume(), 100);
+
+        // Virtual clock advance & hush
+        assert_eq!(sink.resume(&m), Verb::Ok);
+        sink.advance_clock_ms(120);
+        assert_eq!(sink.clock_position_ns(), 120_000_000);
+        sink.hush_clock(true);
+        assert_eq!(sink.clock(), ClockSample::Unknown);
+        sink.hush_clock(false);
+        assert!(matches!(sink.clock(), ClockSample::Known { .. }));
+
+        // Seek log + push_test_event + release
+        assert_eq!(sink.seek(&m, Timestamp(5_000_000_000)), SeekAnswer::Accepted);
+        assert_eq!(sink.seek_log(), vec![5_000]);
+        sink.push_test_event(SinkEvent::Eos);
+        events.clear();
+        sink.drain_events(&m, &mut events);
+        assert!(events.iter().any(|e| matches!(e, SinkEvent::Eos)));
+
+        assert_eq!(sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+        assert_eq!(sink.release_calls(), 1);
+        assert_eq!(sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+
+        sink.reset();
+        assert_eq!(sink.play_calls(), 0);
+        assert_eq!(sink.video_feed_count(), 0);
+        assert!(sink.seek_log().is_empty());
     }
 }

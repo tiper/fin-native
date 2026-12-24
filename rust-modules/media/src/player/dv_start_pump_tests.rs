@@ -20,7 +20,7 @@ use plx_os::devcaps::{apply_exclusions, dv::DvCapability, Caps, EXCLUSIONS};
 use plx_play_feed::dv_start::{Guard, Mode};
 use plx_play_feed::native_audio::{self, Kind};
 use plx_play_feed::native_stall::{Watch, NATIVE_AUDIO_STALL_MS, WATCH};
-use plx_play_feed::{aq, ffi_host};
+use plx_play_feed::aq;
 use std::os::raw::c_int;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -54,7 +54,7 @@ fn arm_guard(rig: &mut Rig, armed: Option<i64>) {
 
 /// A declared direct play of `dovi`, on a set with the row when `row`.
 fn declared(dovi: Dovi, row: bool) -> Rig {
-    let mut rig = Rig::new(None);
+    let mut rig = Rig::new_neutral();
     assert!(crate::route::set_stream_declaration_for_test(
         &mut rig.ps,
         "hevc",
@@ -110,7 +110,7 @@ fn a_native_seek_landing_on_a_cra_under_the_cx_row_reloads_once_without_dolby_vi
     let _serial = plx_base::testlock::serial();
     let mut rig = declared(p81(), true);
     seek_and_land(&mut rig, CRA);
-    assert!(ffi_host::seek_log_for_test().is_empty(), "the keyframe the splitter would skip is not fed, so no native Seek");
+    assert!(rig.pa.host_sink().seek_log().is_empty(), "the keyframe the splitter would skip is not fed, so no native Seek");
     assert_eq!(reloads(), vec![TARGET_NS], "one reload at the seek's target");
     assert_eq!(crate::route::stream_dv_presentation(&rig.ps), plx_data::metadata::DvPresentation::NotDv);
     // The guard `dv_landing_plan` built for this route (checked last: the behaviour above is the symptom).
@@ -122,7 +122,7 @@ fn the_same_landing_on_an_idr_seeks_in_place_as_before() {
     let _serial = plx_base::testlock::serial();
     let mut rig = declared(p81(), true);
     seek_and_land(&mut rig, IDR);
-    assert_eq!(ffi_host::seek_log_for_test(), vec![TARGET_NS / 1_000_000], "one native Seek, at the keyframe");
+    assert_eq!(rig.pa.host_sink().seek_log(), vec![TARGET_NS / 1_000_000], "one native Seek, at the keyframe");
     assert!(reloads().is_empty());
     assert!(is_declared(&rig), "an IDR is what the splitter takes: Dolby Vision stays");
     // The guard `dv_landing_plan` built for this route (checked last: the behaviour above is the symptom).
@@ -140,7 +140,7 @@ fn a_resume_landing_on_a_cra_reloads_once_at_the_armed_target() {
     rig.land_keyframe_with_key(TARGET_NS, 60, CRA);
     frames(&mut rig, 12);
     assert_eq!(reloads(), vec![TARGET_NS], "one reload, at the armed target");
-    assert!(ffi_host::seek_log_for_test().is_empty());
+    assert!(rig.pa.host_sink().seek_log().is_empty());
     assert!(!is_declared(&rig));
     // The guard `dv_landing_plan` built for this route (checked last: the behaviour above is the symptom).
     assert_eq!(rig.eng().dv_start.mode(), Mode::Act);
@@ -194,7 +194,7 @@ fn a_profile_5_landing_on_a_cra_is_fed_as_before() {
     // Nothing can take over for a Profile 5 (no base layer): reported only.
     let mut rig = declared(p5(), true);
     let log = logged(|| seek_and_land(&mut rig, CRA));
-    assert_eq!(ffi_host::seek_log_for_test(), vec![TARGET_NS / 1_000_000], "fed as before");
+    assert_eq!(rig.pa.host_sink().seek_log(), vec![TARGET_NS / 1_000_000], "fed as before");
     assert!(reloads().is_empty());
     assert!(is_declared(&rig));
     assert_eq!(log.matches("dv: landing keyframe").count(), 1, "one report line: {log}");
@@ -209,7 +209,7 @@ fn a_declared_remux_landing_on_a_cra_is_reported_and_fed_as_before() {
     // A remux that copies the declared video: its seek is a flight ending in a fresh Load of a new
     // start.mkv with no av_seek armed, so its landing is the first video keyframe of an Engine started
     // with no seek armed.
-    let mut rig = Rig::new(None);
+    let mut rig = Rig::new_neutral();
     crate::route::install_transcode_for_test(&mut rig.ps, true, false);
     assert!(crate::route::set_stream_declaration_for_test(
         &mut rig.ps,
@@ -244,7 +244,7 @@ fn after_the_withdrawal_a_later_cra_seek_is_in_place() {
     arm_guard(&mut rig, None);
     assert_eq!(rig.eng().dv_start.mode(), Mode::Inert);
     seek_and_land(&mut rig, CRA);
-    assert_eq!(ffi_host::seek_log_for_test(), vec![TARGET_NS / 1_000_000], "in place, a native Seek");
+    assert_eq!(rig.pa.host_sink().seek_log(), vec![TARGET_NS / 1_000_000], "in place, a native Seek");
     assert!(reloads().is_empty());
 }
 
@@ -302,7 +302,7 @@ fn a_route_that_refuses_the_withdrawal_stands_the_guard_down_and_the_landing_fee
     assert!(!log.contains("dv: withdrawn"), "{log}");
     assert_eq!(rig.eng().dv_start.mode(), Mode::Inert, "the guard stood down");
     assert!(!rig.eng().dv_start.landing_held(), "the held landing is released");
-    assert_eq!(ffi_host::seek_log_for_test(), vec![TARGET_NS / 1_000_000], "the landing fed: one native Seek");
+    assert_eq!(rig.pa.host_sink().seek_log(), vec![TARGET_NS / 1_000_000], "the landing fed: one native Seek");
     assert!(reloads().is_empty());
 }
 
@@ -316,7 +316,7 @@ const RPU_P81: plx_playback_contract::feed::RpuDovi = plx_playback_contract::fee
 
 /// A direct play of an HEVC stream the server reported no Dolby Vision for, on a set that `probed`.
 fn undeclared(probed: DvCapability) -> Rig {
-    let mut rig = Rig::new(None);
+    let mut rig = Rig::new_neutral();
     assert!(crate::route::set_stream_declaration_for_test(&mut rig.ps, "hevc", "eac3", 23.976, Dovi::NONE, false, probed));
     crate::route::open_rpu_dovi_for_test(&mut rig.ps, plx_plex::plex::session::DolbyVisionMode::Auto);
     arm_guard(&mut rig, None);
@@ -410,7 +410,6 @@ impl NativeOpus51 {
 
 impl Drop for NativeOpus51 {
     fn drop(&mut self) {
-        ffi_host::refuse_feed_lane_for_test(None);
         native_audio::reset();
         *WATCH.lock().unwrap_or_else(|e| e.into_inner()) = Watch::new();
         FEED_SHARED.native_audio_refusals.store(0, Release);
@@ -486,7 +485,7 @@ fn a_surround_opus_stall_before_the_prime_leaves_only_native_stall() {
     // video accepted) and the audio watchdog is the only reader of the silence.
     assert_eq!(rig.eng().stage, SinkPhase::Priming);
     rig.eng().prime_play = true;
-    ffi_host::refuse_feed_lane_for_test(Some(0));
+    rig.pa.host_sink().set_backpressure(true);
     push_video(&mut rig, TARGET_NS, 130);
     push_audio(&mut rig, TARGET_NS, 3);
     let log = logged(|| {

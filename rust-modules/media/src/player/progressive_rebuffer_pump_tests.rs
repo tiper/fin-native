@@ -24,7 +24,6 @@
 
 use super::end_of_film_tests::Rig;
 use super::*;
-use plx_play_feed::ffi_host;
 use plx_play_feed::feed_state::PRES_NONE;
 use plx_play_feed::shared::FEED_TX;
 use std::sync::atomic::Ordering::Relaxed;
@@ -44,8 +43,8 @@ const DEBT_PERIODS: usize = 4;
 const STEP_BUDGET: usize = 120;
 
 /// How many Pause verbs the host sink saw since the probe was reset.
-fn pauses() -> usize {
-    ffi_host::verb_order_for_test().iter().filter(|v| v.as_str() == "pause").count()
+fn pauses(rig: &Rig) -> usize {
+    rig.pa.host_sink().verb_order().iter().filter(|v| v.as_str() == "pause").count()
 }
 
 /// The pts of the last access unit a lane of `end_ns` holds, built the way `Rig` builds it.
@@ -66,7 +65,7 @@ fn last_pts(end_ns: i64, step_ns: i64) -> i64 {
 fn a_starved_progressive_stream_pauses_the_sink_and_reads_buffering() {
     let _serial = plx_base::testlock::serial();
     let mut rig = Rig::with_media(6 * S, 6 * S).with_virtual_wall();
-    ffi_host::reset_volume_probe_for_test();
+    rig.pa.host_sink().reset_verb_probe();
 
     // PRECONDITIONS, asserted rather than assumed: they say a red run is the defect and not a dead
     // instrument. The route is direct play; the furthest lane's tail is within one period of the
@@ -97,12 +96,12 @@ fn a_starved_progressive_stream_pauses_the_sink_and_reads_buffering() {
         let reserve = tail - position;
         if reserve > HEALTHY_NS {
             saw_healthy_reserve = true;
-            assert_eq!(pauses(), 0, "a healthy reserve ({}ms) was held: {}", reserve / 1_000_000, rig.facts());
+            assert_eq!(pauses(&rig), 0, "a healthy reserve ({}ms) was held: {}", reserve / 1_000_000, rig.facts());
         }
         if parked_at.is_none() && saw_healthy_reserve && reserve <= CLAMPED_NS {
             parked_at = Some(n);
         }
-        if paused_at.is_none() && pauses() > 0 {
+        if paused_at.is_none() && pauses(&rig) > 0 {
             paused_at = Some(n);
         }
         if parked_at.is_some_and(|at| n >= at + DEBT_PERIODS) {
@@ -173,13 +172,13 @@ fn logged<R>(run: impl FnOnce() -> R) -> (R, String) {
 
 /// Play the first stretch out until the pump has held the stream.
 fn run_until_held(rig: &mut Rig) {
-    ffi_host::reset_volume_probe_for_test();
+    rig.pa.host_sink().reset_verb_probe();
     assert!(
         rig.run_until(|_| FEED_SHARED.hls_rebuffering.load(Relaxed)),
         "PRECONDITION FAILED, not the defect: the starved stream was never held: {}",
         rig.facts()
     );
-    assert_eq!(pauses(), 1, "the hold is exactly one Pause");
+    assert_eq!(pauses(rig), 1, "the hold is exactly one Pause");
 }
 
 /// **A link slower than the file: one hold, not slow motion (the conservation rate).** After a healthy
@@ -193,7 +192,7 @@ fn a_link_slower_than_the_file_is_held_once_and_the_hold_stands() {
     let _serial = plx_base::testlock::serial();
     let ((), text) = logged(|| {
         let mut rig = Rig::with_media(6 * S, 6 * S).with_virtual_wall();
-        ffi_host::reset_volume_probe_for_test();
+        rig.pa.host_sink().reset_verb_probe();
         let mut delivered = 6 * S;
         let mut first_slow_step: Option<usize> = None;
         let mut held_at: Option<usize> = None;
@@ -210,13 +209,13 @@ fn a_link_slower_than_the_file_is_held_once_and_the_hold_stands() {
                 held_at = Some(n);
             }
             if first_slow_step.is_none() {
-                assert_eq!(pauses(), 0, "a healthy start was held at step {n}: {}", rig.facts());
+                assert_eq!(pauses(&rig), 0, "a healthy start was held at step {n}: {}", rig.facts());
             }
         }
         let slow = first_slow_step.unwrap_or_else(|| panic!("PRECONDITION FAILED, not the defect: the reserve never ran out: {}", rig.facts()));
         let held = held_at.unwrap_or_else(|| panic!("a 0.4x link was never held (slow from step {slow}): {}", rig.facts()));
         assert!(held <= slow + 12, "held at step {held}, {} periods after the reserve was spent: slow motion for {} s", held - slow, (held - slow) / 5);
-        assert_eq!(pauses(), 1, "exactly one hold, standing while the link keeps delivering: {}", rig.facts());
+        assert_eq!(pauses(&rig), 1, "exactly one hold, standing while the link keeps delivering: {}", rig.facts());
         assert!(FEED_SHARED.hls_rebuffering.load(Relaxed), "still Buffering");
     });
     assert!(text.contains("progressive rebuffer hold n=1 arm=debt"), "no debt-arm hold line: {text}");
@@ -244,7 +243,7 @@ fn age_observation(callback_ago_ms: u32, restart_ago_ms: u32) {
 /// (`Rig::hushed`), played to within 700 ms of the tail it will starve at, with nothing held yet.
 fn a_stream_about_to_run_dry() -> Rig {
     let mut rig = Rig::with_media(6 * S, 6 * S).hushed();
-    ffi_host::reset_volume_probe_for_test();
+    rig.pa.host_sink().reset_verb_probe();
     let tail = last_pts(6 * S, V_STEP_NS).max(last_pts(6 * S, A_STEP_NS));
     assert!(
         rig.run_until(|_| {
@@ -254,7 +253,7 @@ fn a_stream_about_to_run_dry() -> Rig {
         "PRECONDITION FAILED, not the defect: the clock never came within 700 ms of the tail: {}",
         rig.facts()
     );
-    assert_eq!(pauses(), 0, "PRECONDITION FAILED, not the defect: held before the link died: {}", rig.facts());
+    assert_eq!(pauses(&rig), 0, "PRECONDITION FAILED, not the defect: held before the link died: {}", rig.facts());
     rig
 }
 
@@ -270,10 +269,10 @@ fn a_dead_link_is_held_through_the_silence_arm() {
         let mut rig = a_stream_about_to_run_dry();
         age_observation(800, 900);
         rig.step_without_sink();
-        assert_eq!(pauses(), 0, "a clock that is 800 ms late was held: {}", rig.facts());
+        assert_eq!(pauses(&rig), 0, "a clock that is 800 ms late was held: {}", rig.facts());
         age_observation(1_100, 1_200);
         rig.step_without_sink();
-        assert_eq!(pauses(), 1, "a clock silent for 1100 ms over a spent reserve was not held: {}", rig.facts());
+        assert_eq!(pauses(&rig), 1, "a clock silent for 1100 ms over a spent reserve was not held: {}", rig.facts());
         assert!(FEED_SHARED.hls_rebuffering.load(Relaxed), "the hold did not raise Buffering");
         assert_eq!(crate::player::rebuffering(&rig.ps), Some(true), "the readout does not say Buffering");
     });
@@ -291,7 +290,7 @@ fn a_dead_link_in_the_millisecond_of_the_watch_restart_is_held() {
         let mut rig = a_stream_about_to_run_dry();
         age_observation(1_100, 1_100);
         rig.step_without_sink();
-        assert_eq!(pauses(), 1, "a link dead since the millisecond of the restart was not held: {}", rig.facts());
+        assert_eq!(pauses(&rig), 1, "a link dead since the millisecond of the restart was not held: {}", rig.facts());
         assert_eq!(crate::player::rebuffering(&rig.ps), Some(true), "the readout does not say Buffering");
     });
     assert!(text.contains("progressive rebuffer hold n=1 arm=silence"), "no silence-arm hold line: {text}");
@@ -311,7 +310,7 @@ fn a_link_that_dies_before_the_first_callback_after_a_restart_is_held() {
         let mut rig = a_stream_about_to_run_dry();
         age_observation(1_500, 1_100);
         rig.step_without_sink();
-        assert_eq!(pauses(), 1, "a link dead since the restart of the watch was not held: {}", rig.facts());
+        assert_eq!(pauses(&rig), 1, "a link dead since the restart of the watch was not held: {}", rig.facts());
         assert!(FEED_SHARED.hls_rebuffering.load(Relaxed), "the hold did not raise Buffering");
         assert_eq!(crate::player::rebuffering(&rig.ps), Some(true), "the readout does not say Buffering");
     });
@@ -328,11 +327,11 @@ fn a_hold_is_not_begun_when_its_own_release_is_already_true() {
     let _serial = plx_base::testlock::serial();
     let ((), text) = logged(|| {
         let mut rig = Rig::with_media(6 * S, 6 * S).with_virtual_wall();
-        ffi_host::reset_volume_probe_for_test();
+        rig.pa.host_sink().reset_verb_probe();
         for _ in 0..8 {
             rig.step();
         }
-        ffi_host::refuse_feed_lane_for_test(Some(2));
+        rig.pa.host_sink().set_stream_backpressure(plx_playback_contract::packet_sink::StreamKind::Audio, true);
         let qa = plx_play_feed::aq::queue_ptr(&mut rig.eng().aq_audio);
         let big = vec![0u8; plx_play_feed::aq::aq_cap(qa) as usize + 1];
         plx_play_feed::aq::aq_push(qa, big.as_ptr(), big.len() as std::os::raw::c_int, 6 * S, 1, 2);
@@ -340,7 +339,7 @@ fn a_hold_is_not_begun_when_its_own_release_is_already_true() {
             plx_play_feed::aq::aq_would_park(qa),
             "PRECONDITION FAILED, not the defect: the audio queue is not at its cap"
         );
-        let plays = ffi_host::play_calls_for_test();
+        let plays = rig.pa.host_sink().play_calls();
         let tail = last_pts(6 * S, V_STEP_NS).max(last_pts(6 * S, A_STEP_NS));
         let mut parked_steps = 0;
         for _ in 0..STEP_BUDGET {
@@ -362,8 +361,8 @@ fn a_hold_is_not_begun_when_its_own_release_is_already_true() {
             plx_play_feed::aq::aq_would_park(plx_play_feed::aq::queue_ptr(&mut rig.eng().aq_audio)),
             "PRECONDITION FAILED, not the defect: the audio queue drained, so its release was not true"
         );
-        assert_eq!(pauses(), 0, "a hold was begun over a queue that already releases it: {}", rig.facts());
-        assert_eq!(ffi_host::play_calls_for_test(), plays, "a Play followed a Pause that should never have been sent");
+        assert_eq!(pauses(&rig), 0, "a hold was begun over a queue that already releases it: {}", rig.facts());
+        assert_eq!(rig.pa.host_sink().play_calls(), plays, "a Play followed a Pause that should never have been sent");
         assert!(!FEED_SHARED.hls_rebuffering.load(Relaxed), "Buffering was raised for a hold that released at once");
     });
     assert!(!text.contains("progressive rebuffer hold"), "a hold line was written: {text}");
@@ -381,14 +380,14 @@ fn a_hold_releases_at_the_end_of_the_stream_and_not_on_a_runway() {
     let ((), text) = logged(|| {
         let mut rig = Rig::with_media(6 * S, 6 * S).with_virtual_wall();
         run_until_held(&mut rig);
-        let plays = ffi_host::play_calls_for_test();
+        let plays = rig.pa.host_sink().play_calls();
 
         deliver(&mut rig, 6 * S, 7 * S);
         for _ in 0..8 {
             rig.step();
         }
         assert!(FEED_SHARED.hls_rebuffering.load(Relaxed), "a queue with room is still holding");
-        assert_eq!(ffi_host::play_calls_for_test(), plays, "no Play while the queue has room and the stream goes on");
+        assert_eq!(rig.pa.host_sink().play_calls(), plays, "no Play while the queue has room and the stream goes on");
 
         deliver(&mut rig, 7 * S, 12 * S);
         rig.producer_done();
@@ -397,14 +396,14 @@ fn a_hold_releases_at_the_end_of_the_stream_and_not_on_a_runway() {
             "the stream ended and the hold never released: {}",
             rig.facts()
         );
-        assert_eq!(ffi_host::play_calls_for_test(), plays + 1, "one Play ends the hold");
+        assert_eq!(rig.pa.host_sink().play_calls(), plays + 1, "one Play ends the hold");
         assert_ne!(crate::player::rebuffering(&rig.ps), Some(true), "Buffering is still up after the Play");
         let before = FEED_SHARED.pres_fed.load(Relaxed);
         for _ in 0..5 {
             rig.step();
         }
         assert!(FEED_SHARED.pres_fed.load(Relaxed) > before, "the clock runs again after the Play");
-        assert_eq!(pauses(), 1, "playing the new media out did not hold again");
+        assert_eq!(pauses(&rig), 1, "playing the new media out did not hold again");
     });
     assert!(text.contains("progressive rebuffer hold n=1 arm=debt"), "no debt-arm hold line: {text}");
     for field in ["S=", "debt=", "qv=", "qa=", "silent="] {
@@ -446,7 +445,7 @@ fn a_user_pause_and_resume_inside_a_hold_stay_held_until_the_hold_releases() {
     let _serial = plx_base::testlock::serial();
     let mut rig = Rig::with_media(6 * S, 6 * S).with_virtual_wall();
     run_until_held(&mut rig);
-    let plays = ffi_host::play_calls_for_test();
+    let plays = rig.pa.host_sink().play_calls();
 
     assert!(crate::player::pause(&mut rig.ps, &mut rig.pa), "the viewer's Pause is accepted inside the hold");
     for _ in 0..3 {
@@ -457,7 +456,7 @@ fn a_user_pause_and_resume_inside_a_hold_stay_held_until_the_hold_releases() {
     for _ in 0..3 {
         rig.step();
     }
-    assert_eq!(ffi_host::play_calls_for_test(), plays, "Resume started the clock under a hold with no media");
+    assert_eq!(rig.pa.host_sink().play_calls(), plays, "Resume started the clock under a hold with no media");
     assert!(FEED_SHARED.hls_rebuffering.load(Relaxed), "still Buffering");
 
     deliver(&mut rig, 6 * S, 12 * S);
@@ -467,19 +466,17 @@ fn a_user_pause_and_resume_inside_a_hold_stay_held_until_the_hold_releases() {
         "the stream ended and the hold never released: {}",
         rig.facts()
     );
-    assert_eq!(ffi_host::play_calls_for_test(), plays + 1);
+    assert_eq!(rig.pa.host_sink().play_calls(), plays + 1);
     assert!(!FEED_TX.paused.load(Relaxed), "the viewer asked for Play");
 }
 
 /// A direct-play stream that has played 3 s, sought in place to `target_ns` and landed both lanes
 /// from there to `land_to_ns` (the demuxer's keyframe first), played until the seek's Play, with
-/// the Pause probe reset so only the pump's own holds count from here. The seek takes the native
-/// seek mode and a ready object, which the guard puts back.
+/// the Pause probe reset so only the pump's own holds count from here.
 fn seek_in_place(target_ns: i64, land_to_ns: i64) -> (Rig, SeekGuard) {
     let guard = SeekGuard(plx_play_feed::seek::seek_mode());
     plx_play_feed::seek::set_seek_mode(plx_play_feed::seek::SeekMode::NativeSeek);
     let mut rig = Rig::with_media(20 * S, 20 * S).with_virtual_wall();
-    ffi_host::force_object_ready_for_test(true);
     FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
     for _ in 0..15 {
         rig.step();
@@ -504,17 +501,16 @@ fn seek_in_place(target_ns: i64, land_to_ns: i64) -> (Rig, SeekGuard) {
         "PRECONDITION FAILED, not the defect: the seek never played: {}",
         rig.facts()
     );
-    ffi_host::reset_volume_probe_for_test(); // the seek's own verbs are not the hold's
+    rig.pa.host_sink().reset_verb_probe(); // the seek's own verbs are not the hold's
     (rig, guard)
 }
 
-/// Puts back the seek mode and the object readiness [`seek_in_place`] took, pass or fail.
+/// Puts back the seek mode [`seek_in_place`] took, pass or fail.
 struct SeekGuard(plx_play_feed::seek::SeekMode);
 
 impl Drop for SeekGuard {
     fn drop(&mut self) {
         plx_play_feed::seek::set_seek_mode(self.0);
-        ffi_host::force_object_ready_for_test(false);
     }
 }
 
@@ -547,7 +543,7 @@ fn a_clock_spinning_up_after_an_in_place_seek_is_not_held() {
         for _ in 0..10 {
             rig.step();
         }
-        assert_eq!(pauses(), 0, "a clock spinning up after a seek was held: {}", rig.facts());
+        assert_eq!(pauses(&rig), 0, "a clock spinning up after a seek was held: {}", rig.facts());
         assert!(
             FEED_SHARED.pres_fed.load(Relaxed) > landed_at + S,
             "PRECONDITION FAILED, not the defect: the clock did not play on after the seek: {}",
@@ -572,7 +568,7 @@ fn a_link_that_runs_dry_after_a_seek_is_still_held() {
             "a stream that ran dry after a seek was never held: {}",
             rig.facts()
         );
-        assert_eq!(pauses(), 1, "exactly one hold");
+        assert_eq!(pauses(&rig), 1, "exactly one hold");
     });
     assert!(text.contains("progressive rebuffer hold n=1"), "no hold line: {text}");
 }
@@ -588,7 +584,7 @@ mod never_held {
         for _ in 0..steps {
             rig.step();
         }
-        pauses()
+        pauses(rig)
     }
 
     /// **A start is not judged, through the pump.** 800 ms is just enough for the first Play (the
@@ -600,11 +596,11 @@ mod never_held {
     fn a_play_that_never_passes_the_starting_position_is_not_held() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::with_media(4 * S / 5, 4 * S / 5).with_virtual_wall();
-        ffi_host::reset_volume_probe_for_test();
+        rig.pa.host_sink().reset_verb_probe();
         assert_eq!(pauses_over(&mut rig, 40), 0, "a Play that never left its starting position was held");
         assert!(!FEED_SHARED.hls_rebuffering.load(Relaxed), "it reads as a rebuffer: {}", rig.facts());
         assert!(
-            ffi_host::clock_state_for_test().0 >= 500_000_000,
+            rig.pa.host_sink().clock_state().0 >= 500_000_000,
             "PRECONDITION FAILED, not the defect: the Play never started the clock on 800 ms: {}",
             rig.facts()
         );
@@ -616,11 +612,11 @@ mod never_held {
     fn a_start_that_never_reached_the_prime_depth_is_not_held() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::with_media(S / 2, S / 2).with_virtual_wall();
-        ffi_host::reset_volume_probe_for_test();
+        rig.pa.host_sink().reset_verb_probe();
         assert_eq!(pauses_over(&mut rig, 40), 0, "a start that never reached the prime depth was held");
         assert!(!FEED_SHARED.hls_rebuffering.load(Relaxed), "the startup wait reads as a rebuffer: {}", rig.facts());
         assert!(
-            !ffi_host::clock_state_for_test().1,
+            !rig.pa.host_sink().clock_state().1,
             "PRECONDITION FAILED, not the defect: the clock started on half a second: {}",
             rig.facts()
         );
@@ -631,10 +627,10 @@ mod never_held {
     fn a_full_rate_stream_is_never_held() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::with_media(30 * S, 30 * S).with_virtual_wall();
-        ffi_host::reset_volume_probe_for_test();
+        rig.pa.host_sink().reset_verb_probe();
         assert_eq!(pauses_over(&mut rig, 80), 0, "a stream with a full reserve was held");
         assert!(
-            ffi_host::clock_state_for_test().0 > 10 * S,
+            rig.pa.host_sink().clock_state().0 > 10 * S,
             "PRECONDITION FAILED, not the defect: the clock never played: {}",
             rig.facts()
         );
@@ -646,16 +642,16 @@ mod never_held {
     fn a_link_that_keeps_pace_is_never_held() {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::with_media(2 * S, 2 * S).with_virtual_wall();
-        ffi_host::reset_volume_probe_for_test();
+        rig.pa.host_sink().reset_verb_probe();
         let mut delivered = 2 * S;
         for _ in 0..120 {
             deliver(&mut rig, delivered, delivered + 200_000_000);
             delivered += 200_000_000;
             rig.step();
         }
-        assert_eq!(pauses(), 0, "a link delivering the file's rate was held: {}", rig.facts());
+        assert_eq!(pauses(&rig), 0, "a link delivering the file's rate was held: {}", rig.facts());
         assert!(
-            ffi_host::clock_state_for_test().0 > 10 * S,
+            rig.pa.host_sink().clock_state().0 > 10 * S,
             "PRECONDITION FAILED, not the defect: the clock never played: {}",
             rig.facts()
         );
@@ -667,10 +663,10 @@ mod never_held {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::with_media(6 * S, 6 * S).with_virtual_wall();
         crate::route::mark_preview_for_test(&mut rig.ps);
-        ffi_host::reset_volume_probe_for_test();
+        rig.pa.host_sink().reset_verb_probe();
         assert_eq!(pauses_over(&mut rig, 45), 0, "a preview was held");
         assert!(
-            ffi_host::clock_state_for_test().0 >= 5 * S,
+            rig.pa.host_sink().clock_state().0 >= 5 * S,
             "PRECONDITION FAILED, not the defect: the clock never reached the tail: {}",
             rig.facts()
         );
@@ -687,10 +683,10 @@ mod never_held {
         let _serial = plx_base::testlock::serial();
         let mut rig = Rig::with_media(6 * S, 6 * S).with_virtual_wall();
         crate::route::mark_auto_original_watched_for_test(&mut rig.ps);
-        ffi_host::reset_volume_probe_for_test();
+        rig.pa.host_sink().reset_verb_probe();
         assert_eq!(pauses_over(&mut rig, 60), 0, "an Auto-watched stream was held");
         assert!(
-            ffi_host::clock_state_for_test().0 >= 5 * S,
+            rig.pa.host_sink().clock_state().0 >= 5 * S,
             "PRECONDITION FAILED, not the defect: the clock never reached the tail: {}",
             rig.facts()
         );
@@ -704,10 +700,10 @@ mod never_held {
         let mut rig = Rig::with_media(6 * S, 6 * S).with_virtual_wall();
         crate::route::mark_fixed_quality_ceiling_for_test(&mut rig.ps);
         assert!(!crate::route::is_progressive_original(&rig.ps), "PRECONDITION FAILED, not the defect");
-        ffi_host::reset_volume_probe_for_test();
+        rig.pa.host_sink().reset_verb_probe();
         assert_eq!(pauses_over(&mut rig, 60), 0, "a fixed-quality re-encode was held");
         assert!(
-            ffi_host::clock_state_for_test().0 >= 5 * S,
+            rig.pa.host_sink().clock_state().0 >= 5 * S,
             "PRECONDITION FAILED, not the defect: the clock never reached the tail: {}",
             rig.facts()
         );
@@ -723,9 +719,9 @@ mod never_held {
         for _ in 0..8 {
             rig.step();
         }
-        ffi_host::reset_volume_probe_for_test();
+        rig.pa.host_sink().reset_verb_probe();
         assert!(crate::player::pause(&mut rig.ps, &mut rig.pa), "the viewer's Pause is accepted");
-        let at_pause = pauses();
+        let at_pause = pauses(&rig);
         assert_eq!(pauses_over(&mut rig, 40), at_pause, "a paused stream was held a second time");
         assert!(!FEED_SHARED.hls_rebuffering.load(Relaxed), "a paused stream reads Buffering");
     }

@@ -11,28 +11,36 @@ use plx_base::task::MainThread;
 use plx_play_feed::control::FeedBackend;
 use plx_play_feed::feed_resources::{FeedResources, LoadReceipt};
 use plx_play_feed::ffi_host::HostSinkProxy;
+use plx_play_feed::host_sink::HostPacketSink;
 use plx_play_feed::native_executor::NativeHooks;
 use plx_play_feed::pcm_lead::PcmLead;
 use plx_play_feed::physical::FeedSet;
 use plx_play_feed::sf_event::SfEventHooks;
 use plx_play_feed::shared::FEED_SHARED;
+use plx_playback_contract::packet_sink::PacketSink;
 use plx_telemetry::telemetry::classes::DemuxExitClass;
 use std::os::raw::c_char;
+use std::sync::Arc;
 
-/// The seam itself, unfenced: the host sink, in every test build.
+/// Neutral [`DisplayFacts`](plx_playback_contract::feed::DisplayFacts) reported by [`HostPacketSink`].
+pub(crate) fn neutral_display_facts() -> plx_playback_contract::feed::DisplayFacts {
+    HostPacketSink::new_test().display_facts()
+}
+
+/// The Starfish seam itself, unfenced: only for isolated Starfish-only tests until W11b-4.
 pub(crate) fn raw_sink() -> HostSinkProxy {
     HostSinkProxy(plx_play_feed::ffi_host::raw_no_frames_sink)
 }
 
-/// The sink the fixtures reach the seam through, fenced while an off-frame `Unload` owns the
-/// native object.
+/// The Starfish sink the isolated Starfish-only fixtures reach through, fenced while an off-frame
+/// `Unload` owns the native object.
 pub(crate) fn sink() -> HostSinkProxy {
     HostSinkProxy(plx_play_feed::ffi_host::fenced_no_frames_sink)
 }
 
-/// [`super::diag`] over the fixtures' sink, for a test that holds no adapter.
+/// [`super::diag`] over neutral [`HostPacketSink`] facts, for a test that holds no adapter.
 pub(crate) fn diag(ps: &crate::route::PlaybackSession) -> super::Diag {
-    super::diag_with(ps, sink().display_facts(), plx_play_feed::ffi_host::acb_ok_for_test())
+    super::diag_with(ps, neutral_display_facts(), false)
 }
 
 thread_local! {
@@ -84,8 +92,20 @@ pub(super) fn install_sf_event_hooks() {
         &SfEventHooks { audio_rebuild_presented: super::audio_rebuild_presented });
 }
 
-/// A Feed set over the process's shared feed state and the fixtures' hooks.
-pub(super) fn feed_set() -> FeedSet {
+/// A neutral Feed set backed by a fresh [`HostPacketSink`] instance (no `ffi_host`).
+pub(super) fn neutral_feed_set() -> (FeedSet, Arc<HostPacketSink>) {
+    let sink = Arc::new(HostPacketSink::new_test());
+    let set = FeedSet::new(FeedBackend::new(FeedResources::with_packet_sink(
+        &FEED_SHARED,
+        &TEST_HOOKS,
+        Arc::clone(&sink) as Arc<dyn PacketSink>,
+    )));
+    (set, sink)
+}
+
+/// A Starfish Feed set over the process's shared feed state and `ffi_host` hooks (kept only for
+/// genuine Starfish-only tests until W11b-4 moves them to `plx_feed_starfish`).
+pub(super) fn starfish_feed_set() -> FeedSet {
     FeedSet::new(FeedBackend::new(FeedResources::new(&FEED_SHARED, &TEST_HOOKS)))
 }
 
@@ -98,13 +118,14 @@ pub(super) fn start_hooks() -> super::adapter::StartHooks {
 }
 
 impl PlayerAdapter {
-    /// [`Self::new`] with the Feed set installed (a build with no Feed has none to install).
+    /// [`Self::new`] with a neutral [`HostPacketSink`] Feed set installed.
     pub fn new_fed(mt: MainThread) -> Self {
         let mut adapter = Self::new(mt);
         {
-            install_sf_event_hooks();
-            assert!(adapter.install_physical(Box::new(feed_set()), start_hooks()).is_ok(),
+            let (set, host_sink) = neutral_feed_set();
+            assert!(adapter.install_physical(Box::new(set), start_hooks()).is_ok(),
                 "a fresh adapter takes its physical set");
+            adapter.set_host_sink_for_test(host_sink);
         }
         adapter
     }

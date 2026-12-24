@@ -104,7 +104,7 @@ use plx_playback_contract::feed::{UserPauseOutcome, UserResumeOutcome};
 /// identical: the data comes from a source no automated or host run can reach, so without a seed
 /// every headless look at the screen shows the degenerate state. Here the source is the DEMUXER —
 /// `ff::track_names` publishes these when it opens a part — and the desktop simulator has no
-/// demuxer at all (the bundled FFmpeg is ARM, and `plx_play_feed::ffi_host` has no video path), so
+/// demuxer at all (the bundled FFmpeg is ARM, and the host sink has no video path), so
 /// the picker there can only ever draw what PMS sent. Which, for the MP4 this exists to fix, is a
 /// column of identical language names.
 ///
@@ -154,8 +154,6 @@ pub fn seed_dev_track_names() {
     ));
     *SHARED.track_names_lenient() = TrackNames { audio, subs };
 }
-#[cfg(test)]
-use std::os::raw::c_int;
 use plx_playback_contract::feed::FeedCommand;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
@@ -554,16 +552,6 @@ pub fn finish_paused_seek(ps: &mut crate::route::PlaybackSession, pa: &mut adapt
     // boundary with stationary playhead samples rather than assuming CommitSeek held the pause.
     log(&format!("seek: paused frame restored ns={}", ps.readout().raw().playpos_ns));
     true
-}
-
-#[cfg(test)]
-pub fn force_pause_result_for_test(result: Option<c_int>) {
-    plx_play_feed::ffi_host::force_pause_result_for_test(result);
-}
-
-#[cfg(test)]
-pub fn force_play_result_for_test(result: Option<c_int>) {
-    plx_play_feed::ffi_host::force_play_result_for_test(result);
 }
 
 /// Kodi parity: mirror the ACB PLAYSTATE on transport pause/resume (the pipeline Pause/Play alone
@@ -4529,16 +4517,16 @@ mod tests {
             }
         }
         let _restore = Restore(old_paused);
-        let before = plx_play_feed::ffi_host::play_calls_for_test();
         let mut pa = adapter::PlayerAdapter::new_fed(unsafe { plx_base::task::MainThread::assume() });
         let mut ps = crate::route::PlaybackSession::IDLE;
+        let before = pa.host_sink().play_calls();
         commit_paused(&mut ps, &mut pa, true);
 
         assert!(resume(&mut ps, &mut pa));
         assert!(!ps.readout().paused(), "the readout's copy follows the feed's commit");
 
         assert_eq!(
-            plx_play_feed::ffi_host::play_calls_for_test(),
+            pa.host_sink().play_calls(),
             before,
             "ordinary Resume called Starfish while the measured-runway gate still owned the clock",
         );

@@ -20,7 +20,6 @@
 
 use super::flight_tests::{assert_scrub_reload_plays, fill_both_lanes, hls_rig, Rig};
 use plx_play_feed::feed_state::Engine;
-use plx_play_feed::ffi_host::{clock_state_for_test, play_calls_for_test};
 use plx_play_feed::shared::{HlsPauseCompletion, HlsPrimeKind, HlsSeekPause, FEED_SHARED};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
@@ -66,10 +65,11 @@ fn assert_in_prime(rig: &mut Rig, kind: HlsPrimeKind, what: &str) {
     assert!(commanded, "{what}: PRECONDITION: the startup Play was commanded (the driver's \
         `else` arm is the one a viewer Play takes)");
     let facts = {
+        let plays = rig.pa.host_sink().play_calls();
         let e = eng(rig);
         format!("immediate={} user_held_flag={} stage={:?} flushed={} rebase={} clock_user_held={} kind={:?} plays={} vbuf_ms={} abuf_ms={} feed_allowed={}",
             e.startup_immediate_play, e.startup_user_held, e.stage, e.flushed, e.rebase_pending,
-            user_held(), prime_kind(), play_calls_for_test(),
+            user_held(), prime_kind(), plays,
             (e.max_fed_video_pts - e.seek_base_pts) / 1_000_000,
             (e.max_fed_audio_pts - e.seek_base_pts) / 1_000_000,
             plx_play_feed::shared::FEED_TX.feed_allowed())
@@ -84,7 +84,7 @@ fn assert_in_prime(rig: &mut Rig, kind: HlsPrimeKind, what: &str) {
 /// `ResumeInitial` answers Fenced and `note_transport_result` fires `play_initial_now` on the host
 /// sink), so the hold is put back with the hooks the engine
 /// tests use for the same states, over the runner-started Engine. Returns the sink's Play count.
-fn held_prime(rig: &mut Rig, hold: Hold) -> u64 {
+fn held_prime(rig: &mut Rig, hold: Hold) -> usize {
     let plays = running_stream(rig);
     match hold {
         Hold::Initial => FEED_SHARED.ensure_initial_clock_hold_for_test(),
@@ -107,33 +107,34 @@ fn held_prime(rig: &mut Rig, hold: Hold) -> u64 {
 enum Hold { Initial, Seek }
 
 /// A running clock on the primed start: Play reached the sink, the clock advances.
-fn running_stream(rig: &mut Rig) -> u64 {
+fn running_stream(rig: &mut Rig) -> usize {
     assert_scrub_reload_plays(rig, true);
-    play_calls_for_test()
+    rig.pa.host_sink().play_calls()
 }
 
 /// A Play was swallowed: the clock is still user-held and nothing played.
-fn assert_play_reached_the_clock(rig: &mut Rig, plays_before: u64, what: &str) {
+fn assert_play_reached_the_clock(rig: &mut Rig, plays_before: usize, what: &str) {
     assert!(!user_held(), "{what}: the viewer's Play did not reach the held clock: it is still \
         user-held, so `reserve_hls_prime_play` refuses the prime for good");
     assert_eq!(contract_paused(rig), user_held(),
         "{what}: the contract's viewer_paused disagrees with the clock's user hold");
     assert!(!contract_paused(rig), "{what}: the viewer pressed Play");
-    assert_eq!(play_calls_for_test(), plays_before,
+    assert_eq!(rig.pa.host_sink().play_calls(), plays_before,
         "{what}: the sink played before the prime's media was ready (the prime owns the Play)");
     assert!(eng(rig).prime_play, "{what}: the prime stays armed: it, not the key, issues the Play");
 }
 
 /// The prime then releases once its media is there, with exactly one physical Play.
-fn assert_prime_then_plays_once(rig: &mut Rig, plays_before: u64, what: &str) {
+fn assert_prime_then_plays_once(rig: &mut Rig, plays_before: usize, what: &str) {
+    let sink = rig.pa.host_sink_arc();
     frames_until_ok(rig, &format!("{what}: the prime to release"), |_| {
-        play_calls_for_test() > plays_before
+        sink.play_calls() > plays_before
     });
     for _ in 0..5 { rig.frame(); }
-    assert_eq!(play_calls_for_test(), plays_before + 1, "{what}: exactly one physical Play");
+    assert_eq!(sink.play_calls(), plays_before + 1, "{what}: exactly one physical Play");
     assert!(!eng(rig).prime_play, "{what}: the prime released");
     assert!(!user_held(), "{what}: the clock runs for the viewer");
-    assert!(clock_state_for_test().1, "{what}: the sink clock runs");
+    assert!(sink.clock_running(), "{what}: the sink clock runs");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -163,7 +164,7 @@ fn held_prime_play_initial_prime_without_a_pause_is_inert() {
 
     assert!(press(&mut rig, false), "a Play on a playing viewer is already satisfied");
     assert!(!user_held());
-    assert_eq!(play_calls_for_test(), plays, "no physical Play");
+    assert_eq!(rig.pa.host_sink().play_calls(), plays, "no physical Play");
     assert!(eng(&mut rig).prime_play, "the prime is untouched");
     fill_both_lanes(&mut rig);
     assert_prime_then_plays_once(&mut rig, plays, "initial prime, no Pause");
@@ -182,7 +183,7 @@ fn held_prime_play_a_backend_play_with_nothing_held_is_not_refused() {
     let accepted = rig.pa.backend_transport_control(&mut rig.ps, false);
     assert_eq!(accepted, Some(true), "a Play with nothing to resume is answered, not refused");
     assert!(!user_held());
-    assert_eq!(play_calls_for_test(), plays, "no physical Play");
+    assert_eq!(rig.pa.host_sink().play_calls(), plays, "no physical Play");
     assert!(eng(&mut rig).prime_play, "the prime is untouched");
     fill_both_lanes(&mut rig);
     assert_prime_then_plays_once(&mut rig, plays, "backend Play, nothing held");
@@ -194,7 +195,7 @@ fn held_prime_play_a_backend_play_with_nothing_held_is_not_refused() {
 
 /// A running primed stream whose clock the internal controller has paused (the engine tests'
 /// recipe: the hostsim recovery entry, the mirror, and the Engine's armed prime).
-fn internal_rebuffer(rig: &mut Rig) -> u64 {
+fn internal_rebuffer(rig: &mut Rig) -> usize {
     let plays = running_stream(rig);
     FEED_SHARED.hls_prime_runway_ms.store(500, Relaxed);
     FEED_SHARED.begin_hls_recovery();
@@ -231,7 +232,7 @@ fn held_prime_play_internal_rebuffer_without_a_pause_is_inert() {
 
     assert!(press(&mut rig, false), "a Play on a playing viewer is already satisfied");
     assert!(!user_held());
-    assert_eq!(play_calls_for_test(), plays);
+    assert_eq!(rig.pa.host_sink().play_calls(), plays);
     assert!(eng(&mut rig).prime_play, "the prime is untouched");
     release_rebuffer_media();
     assert_prime_then_plays_once(&mut rig, plays, "internal rebuffer, no Pause");
@@ -243,7 +244,7 @@ fn held_prime_play_internal_rebuffer_without_a_pause_is_inert() {
 
 /// Pause, then Play: the Play arms the resume prime (nothing is pressed between, so no frame has
 /// released it).
-fn resume_prime(rig: &mut Rig) -> u64 {
+fn resume_prime(rig: &mut Rig) -> usize {
     let plays = running_stream(rig);
     assert!(press(rig, true), "the viewer's Pause is accepted");
     assert!(user_held());
@@ -277,7 +278,7 @@ fn held_prime_play_resume_prime_without_a_second_pause_is_inert() {
 
     assert!(press(&mut rig, false), "a Play on a playing viewer is already satisfied");
     assert!(!user_held());
-    assert_eq!(play_calls_for_test(), plays);
+    assert_eq!(rig.pa.host_sink().play_calls(), plays);
     assert_prime_then_plays_once(&mut rig, plays, "resume prime, no second Pause");
 }
 
@@ -331,7 +332,7 @@ fn held_prime_play_seek_prime_with_a_pause_before_the_seek_then_play() {
     assert!(!plx_play_feed::shared::FEED_TX.paused.load(std::sync::atomic::Ordering::Acquire),
         "the viewer's Play did not open the transport gate: the feed never runs and the prime \
          never completes while the contract says the film plays");
-    assert_eq!(play_calls_for_test(), plays, "the prime owns the physical Play");
+    assert_eq!(rig.pa.host_sink().play_calls(), plays, "the prime owns the physical Play");
     fill_both_lanes(&mut rig);
     assert_prime_then_plays_once(&mut rig, plays, "seek prime, Pause before the seek");
 }
@@ -344,7 +345,7 @@ fn held_prime_play_seek_prime_without_a_pause_is_inert() {
 
     assert!(press(&mut rig, false), "a Play on a playing viewer is already satisfied");
     assert!(!user_held());
-    assert_eq!(play_calls_for_test(), plays);
+    assert_eq!(rig.pa.host_sink().play_calls(), plays);
     assert!(eng(&mut rig).prime_play, "the prime is untouched");
     fill_both_lanes(&mut rig);
     assert_prime_then_plays_once(&mut rig, plays, "seek prime, no Pause");
@@ -359,7 +360,7 @@ fn held_prime_play_seek_prime_without_a_pause_is_inert() {
 /// `maybe_begin_progressive_rebuffer` leaves (the hold's Pause accepted, the Buffering mirror up, the
 /// Engine's prime armed). Built with the hooks the engine tests use for the same state, over the
 /// runner-started Engine.
-fn progressive_stall_hold(rig: &mut Rig) -> u64 {
+fn progressive_stall_hold(rig: &mut Rig) -> usize {
     let plays = running_stream(rig);
     let token = FEED_SHARED
         .prepare_progressive_rebuffer_pause(plx_play_feed::shared::vclock_ms())
@@ -418,7 +419,7 @@ fn held_prime_play_progressive_rebuffer_without_a_pause_is_inert() {
 
     assert!(press(&mut rig, false), "a Play on a playing viewer is already satisfied");
     assert!(!user_held());
-    assert_eq!(play_calls_for_test(), plays);
+    assert_eq!(rig.pa.host_sink().play_calls(), plays);
     assert_in_progressive_hold(&mut rig, "progressive hold, no Pause, after the key");
     release_progressive_hold(&mut rig);
     assert_prime_then_plays_once(&mut rig, plays, "progressive hold, no Pause");

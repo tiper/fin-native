@@ -625,7 +625,17 @@ pub fn inject_refuse601(
     }
     #[cfg(feature = "devtriggers")]
     log("devtrig refuse601: publishing type=18 num=601 after the Load");
-    crate::sf_event::sf_on_event(eng.native_epoch, 18, 601, std::ptr::null());
+    if eng.starfish.is_some() {
+        crate::sf_event::sf_on_event(eng.native_epoch, 18, 601, std::ptr::null());
+    } else {
+        crate::starfish::apply_events_to_shared(
+            eng.shared,
+            &[plx_playback_contract::packet_sink::SinkEvent::Error {
+                class: plx_playback_contract::packet_sink::SinkErrorClass::Pipeline,
+                code: 601,
+            }],
+        );
+    }
 }
 
 /// The Dolby Vision landing guard's work for this frame ([`crate::dv_start`], #1166): the withdrawal

@@ -1235,6 +1235,95 @@ mod prime_livelock_tests {
 
     /// An engine in the state a fresh `Load` leaves behind: streaming, nothing fed yet, and
     /// `prime_play` armed so the next sufficient buffer starts the clock.
+    pub(super) fn neutral_engine_after_reload(
+        sink: std::sync::Arc<plx_play_feed::host_sink::HostPacketSink>,
+        native_epoch: u32,
+    ) -> Engine {
+        use plx_playback_contract::packet_sink::{
+            OpenHints, PacketSink, SessionOpen, SinkEpoch, Timestamp,
+        };
+        let mt = unsafe { plx_base::task::MainThread::assume() };
+        let open = SessionOpen {
+            start: Timestamp(0),
+            rate_permille: 1000,
+            video: None,
+            audio: None,
+            hints: OpenHints {
+                app_id: String::new(),
+                with_fps: true,
+                suppress_dv_node: false,
+                start_paused: false,
+                seek_preroll: false,
+                no_audio: true,
+                is_sample: true,
+                force_direct_play: false,
+                envelope_override: None,
+            },
+        };
+        let _ = sink.open(&mt, &open, SinkEpoch(native_epoch));
+        FEED_SHARED.ensure_initial_clock_hold_for_test();
+        Engine {
+            shared: &FEED_SHARED,
+            attempt: crate::route::RouteStartAttempt::fixture().contract_id(),
+            native_epoch,
+            stage: SinkPhase::Presenting,
+            video_info_sent: true,
+            bind_machine: plx_play_feed::starfish::bind_machine::StarfishAcbBindMachine::new(),
+            eos_pushed: false,
+            rebase_pending: false,
+            rebase_drops: 0,
+            seek_armed_at: 0,
+            seek_retries: 0,
+            segment_landing: None,
+            flushed: false,
+            presentation_rearm_pending: false,
+            progressive_hold: plx_play_feed::feed_state::ProgressiveHoldWatch::default(),
+            hls_debt: plx_play_feed::feed_state::ProgressiveHoldWatch::default(),
+            hls_video_headroom_granted: false,
+            max_fed_video_pts: 0,
+            max_fed_audio_pts: 0,
+            audio_start_fp: None,
+            audio_stale_dropped: 0,
+            pcm_sink_lead_ns: 0,
+            pcm_lead_pending: false,
+            feed_pace: FeedPace::default(),
+            seek_base_pts: 0,
+            prime_play: true,
+            startup_controlled: false,
+            startup_user_held: false,
+            startup_play_commanded: false,
+            startup_first_play_done: false,
+            startup_play_refused: false,
+            startup_immediate_play: false,
+            aq_video: Some(plx_play_feed::aq::aq_new(AQ_VIDEO_BYTES)),
+            aq_audio: Some(plx_play_feed::aq::aq_new(AQ_AUDIO_BYTES)),
+            hs: plx_net::stream::http_stream_boxed(),
+            pending_video: None,
+            pending_audio: None,
+            payload: std::ffi::CString::new("").unwrap(),
+            source: Source::Stream,
+            stream_th: None,
+            load_th: None,
+            side_reader: Box::new(plx_play_feed::side_reader::SideReaderOpen::new(
+                Default::default(), super::super::subside::JOB)),
+            preview_abandon: false,
+            era_watch: plx_play_feed::era_callbacks::Watch::new(),
+            dv_start: plx_play_feed::dv_start::Guard::inert(),
+            hbr_carrier: false,
+            packet_sink: sink,
+            starfish: None,
+        }
+    }
+
+    /// Neutral test-only engine backed by [`HostPacketSink::new_test()`] (no `ffi_host`).
+    pub(super) fn new_neutral_engine() -> (std::sync::Arc<plx_play_feed::host_sink::HostPacketSink>, Engine) {
+        let sink = std::sync::Arc::new(plx_play_feed::host_sink::HostPacketSink::new_test());
+        let eng = neutral_engine_after_reload(sink.clone(), 1);
+        (sink, eng)
+    }
+
+    /// An engine in the state a fresh `Load` leaves behind: streaming, nothing fed yet, and
+    /// `prime_play` armed so the next sufficient buffer starts the clock.
     pub(super) fn engine_after_reload() -> Engine {
         FEED_SHARED.ensure_initial_clock_hold_for_test();
         let starfish = std::sync::Arc::new(
@@ -1344,24 +1433,11 @@ mod prime_livelock_tests {
     #[test]
     fn a_segment_that_lands_whole_still_starts_the_picture() {
         let _serial = plx_base::testlock::serial();
-        // Arm the host clock sink so `sf_feed` accepts AUs. See `ffi_host::FORCE_ENABLED` for why
-        // this is an explicit override and not the `plxnative-clocksink` trigger file. RESTORED on
-        // the way out, panic or not: it is a process-global, and leaving it armed would silently
-        // change what every later test's `sf_feed` returns.
-        struct DisarmSink;
-        impl Drop for DisarmSink {
-            fn drop(&mut self) {
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
-            }
-        }
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
-        let _disarm = DisarmSink;
-
         let mt = unsafe { plx_base::task::MainThread::assume() };
         FEED_SHARED.pres_fed.store(PRES_NONE, Ordering::Relaxed);
         FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
 
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         push_one_segment(&mut eng);
 
         // Tick 1: the segment is there in full. Tick 2: the next segment has not arrived, so both
@@ -1404,11 +1480,10 @@ mod prime_livelock_tests {
         );
     }
 
-    /// Disarms the host clock sink and returns the clock to the state a fresh session leaves.
+    /// Returns the clock to the state a fresh session leaves.
     struct StallRig;
     impl StallRig {
         fn arm() -> Self {
-            plx_play_feed::ffi_host::force_clocksink_for_test(true);
             FEED_SHARED.reset_hls_clock_for_test();
             FEED_SHARED.pres_fed.store(PRES_NONE, Ordering::Relaxed);
             FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
@@ -1418,7 +1493,6 @@ mod prime_livelock_tests {
     impl Drop for StallRig {
         fn drop(&mut self) {
             FEED_SHARED.reset_hls_clock_for_test();
-            plx_play_feed::ffi_host::force_clocksink_for_test(false);
         }
     }
 
@@ -1426,7 +1500,7 @@ mod prime_livelock_tests {
     /// stall hold, exactly as `maybe_begin_rebuffer` leaves it: Paused, `prime_play` armed at the
     /// presented point, Buffering mirror up.
     fn engine_in_a_stall_hold(mt: &plx_base::task::MainThread) -> Engine {
-        let mut eng = engine_after_reload();
+        let (sink, mut eng) = new_neutral_engine();
         push_one_segment(&mut eng);
         tick(mt, &mut eng);
         assert!(!eng.prime_play, "PRECONDITION: the initial prime started the clock");
@@ -1448,6 +1522,7 @@ mod prime_livelock_tests {
             ),
             "the hold owns its own certificate"
         );
+        sink.hush_clock(true);
         eng
     }
 
@@ -1595,7 +1670,7 @@ mod prime_livelock_tests {
         let _serial = plx_base::testlock::serial();
         let _rig = StallRig::arm();
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         push_one_segment(&mut eng);
         tick(&mt, &mut eng);
         assert!(!eng.prime_play);
@@ -1621,7 +1696,7 @@ mod prime_livelock_tests {
         let _serial = plx_base::testlock::serial();
         let _rig = StallRig::arm();
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         let au = [0u8; 64];
         let qv = &mut **eng.aq_video.as_mut().unwrap() as *mut plx_play_feed::aq::AuQueue;
         // 3.2 s of video, no audio at all: past PRIME_VIDEO_MAX_NS.
@@ -1636,12 +1711,10 @@ mod prime_livelock_tests {
         );
     }
 
-    /// Arm the host clock sink and a per-read feed-clock cost; restored on drop (both are
-    /// process-globals).
+    /// Arm a per-read feed-clock cost; restored on drop.
     struct SlowFeed;
     impl SlowFeed {
         fn arm(step_us: u64) -> Self {
-            plx_play_feed::ffi_host::force_clocksink_for_test(true);
             crate::player::test_physical::FEED_TEST_CLOCK_STEP_US.with(|s| s.set(step_us));
             SlowFeed
         }
@@ -1649,7 +1722,6 @@ mod prime_livelock_tests {
     impl Drop for SlowFeed {
         fn drop(&mut self) {
             crate::player::test_physical::FEED_TEST_CLOCK_STEP_US.with(|s| s.set(0));
-            plx_play_feed::ffi_host::force_clocksink_for_test(false);
         }
     }
 
@@ -1659,7 +1731,7 @@ mod prime_livelock_tests {
         let mt = unsafe { plx_base::task::MainThread::assume() };
         FEED_SHARED.pres_fed.store(PRES_NONE, Ordering::Relaxed);
         FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         push_one_segment(&mut eng);
         let mut ticks = 0;
         while eng.prime_play && ticks < 100 {
@@ -1704,7 +1776,7 @@ mod prime_livelock_tests {
         FEED_SHARED.pres_fed.store(PRES_NONE, Ordering::Relaxed);
         FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
 
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         push_one_segment(&mut eng);
         let per_lane_max = (FEED_LANE_SLICE_US / 1_000) as i64 + 1;
 
@@ -1753,7 +1825,8 @@ mod prime_livelock_tests {
         FEED_SHARED.pres_fed.store(PRES, Ordering::Relaxed);
         FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
 
-        let mut eng = engine_after_reload();
+        let (sink, mut eng) = new_neutral_engine();
+        sink.set_clock_position_ns(PRES);
         eng.prime_play = false;
         eng.seek_base_pts = 0;
         let lead0 = 100_000_000;
@@ -1792,17 +1865,15 @@ mod prime_livelock_tests {
                 FEED_SHARED
                     .hls_prime_runway_ms
                     .store(self.runway, Ordering::Relaxed);
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
             }
         }
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let old = FEED_SHARED.hls_prime_runway_ms.swap(3_000, Ordering::Relaxed);
         let _restore = Restore { runway: old };
         FEED_SHARED.pres_fed.store(PRES_NONE, Ordering::Relaxed);
         FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
 
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         push_one_segment(&mut eng);
         tick(&mt, &mut eng);
 
@@ -1838,10 +1909,8 @@ mod prime_livelock_tests {
                     .hls_rebuffering
                     .store(self.rebuffering, Ordering::Relaxed);
                 FEED_SHARED.finish_hls_recovery();
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
             }
         }
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let restore = Restore {
             runway: FEED_SHARED.hls_prime_runway_ms.swap(500, Ordering::Relaxed),
             rebuffering: FEED_SHARED.hls_rebuffering.swap(false, Ordering::Relaxed),
@@ -1851,7 +1920,7 @@ mod prime_livelock_tests {
         FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
 
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         push_one_segment(&mut eng);
         tick(&mt, &mut eng);
         assert!(
@@ -1897,11 +1966,9 @@ mod prime_livelock_tests {
                 FEED_SHARED
                     .hls_trial_reserve_ms
                     .store(self.trial_reserve, Ordering::Relaxed);
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
             }
         }
 
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _restore = Restore {
             runway: FEED_SHARED.hls_prime_runway_ms.swap(500, Ordering::Relaxed),
             trial_reserve: FEED_SHARED.hls_trial_reserve_ms.swap(500, Ordering::Relaxed),
@@ -1910,7 +1977,7 @@ mod prime_livelock_tests {
         FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
 
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         push_one_segment(&mut eng);
         tick(&mt, &mut eng);
         assert!(
@@ -1981,11 +2048,9 @@ mod prime_livelock_tests {
                 FEED_SHARED.pts_shift.store(self.pts_shift, Ordering::Relaxed);
                 FEED_TX.commit_paused(self.paused);
                 FEED_SHARED.finish_hls_recovery();
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
             }
         }
 
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let old_paused = FEED_TX.paused.load(Ordering::Acquire);
         FEED_TX.commit_paused(false);
         let stable_generation = FEED_SHARED.hls_candidate_generation.load(Ordering::Acquire);
@@ -2022,7 +2087,7 @@ mod prime_livelock_tests {
         FEED_SHARED.observe_hls_recovery(500_000, std::time::Duration::from_secs(2));
 
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         push_one_segment(&mut eng);
         tick(&mt, &mut eng);
         assert!(
@@ -2094,10 +2159,8 @@ mod prime_livelock_tests {
                 FEED_SHARED.seeking.store(self.seeking, Ordering::Relaxed);
                 FEED_TX.paused.store(self.paused, Ordering::Relaxed);
                 FEED_SHARED.finish_hls_recovery();
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
             }
         }
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _restore = Restore {
             runway: FEED_SHARED.hls_prime_runway_ms.swap(3_000, Ordering::Relaxed),
             rebuffering: FEED_SHARED.hls_rebuffering.swap(true, Ordering::Relaxed),
@@ -2114,7 +2177,7 @@ mod prime_livelock_tests {
         };
 
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         eng.max_fed_video_pts = PRIME_NS;
         eng.max_fed_audio_pts = PRIME_AUDIO_NS;
         FEED_SHARED.begin_hls_recovery();
@@ -2169,10 +2232,8 @@ mod prime_livelock_tests {
                 FEED_SHARED.seeking.store(self.seeking, Ordering::Relaxed);
                 FEED_TX.paused.store(self.paused, Ordering::Relaxed);
                 FEED_SHARED.finish_hls_recovery();
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
             }
         }
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _restore = Restore {
             runway: FEED_SHARED.hls_prime_runway_ms.swap(12_000, Ordering::Relaxed),
             live_drawdown: FEED_SHARED.hls_live_drawdown_us.swap(12_000_000, Ordering::Relaxed),
@@ -2186,7 +2247,7 @@ mod prime_livelock_tests {
         };
 
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         eng.max_fed_video_pts = PRIME_NS;
         eng.max_fed_audio_pts = PRIME_AUDIO_NS;
         FEED_SHARED.begin_hls_recovery();
@@ -2263,10 +2324,8 @@ mod prime_livelock_tests {
                 FEED_SHARED.seeking.store(self.seeking, Ordering::Relaxed);
                 FEED_TX.paused.store(self.paused, Ordering::Relaxed);
                 FEED_SHARED.finish_hls_recovery();
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
             }
         }
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _restore = Restore {
             runway: FEED_SHARED.hls_prime_runway_ms.swap(12_000, Ordering::Relaxed),
             live_drawdown: FEED_SHARED.hls_live_drawdown_us.swap(12_000_000, Ordering::Relaxed),
@@ -2280,7 +2339,7 @@ mod prime_livelock_tests {
         };
 
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (_sink, mut eng) = new_neutral_engine();
         eng.max_fed_video_pts = PRIME_NS;
         eng.max_fed_audio_pts = PRIME_AUDIO_NS;
         FEED_SHARED.begin_hls_recovery();
@@ -2333,10 +2392,8 @@ mod prime_livelock_tests {
                 FEED_SHARED.seeking.store(self.seeking, Ordering::Relaxed);
                 FEED_TX.paused.store(self.paused, Ordering::Relaxed);
                 FEED_SHARED.finish_hls_recovery();
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
             }
         }
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _restore = Restore {
             runway: FEED_SHARED.hls_prime_runway_ms.swap(100_000, Ordering::Relaxed),
             live_drawdown: FEED_SHARED.hls_live_drawdown_us.swap(100_000_000, Ordering::Relaxed),
@@ -2353,7 +2410,8 @@ mod prime_livelock_tests {
         };
 
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (sink, mut eng) = new_neutral_engine();
+        sink.set_clock_position_ns(6_600_000_000);
         eng.seek_base_pts = 6_600_000_000;
         eng.max_fed_video_pts = 42_000_000_000;
         eng.max_fed_audio_pts = 42_000_000_000;
@@ -2421,10 +2479,8 @@ mod prime_livelock_tests {
                 FEED_TX.paused.store(self.paused, Ordering::Relaxed);
                 FEED_SHARED.finish_hls_recovery();
                 FEED_SHARED.reset_hls_clock_for_test();
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
             }
         }
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         FEED_SHARED.reset_hls_clock_for_test();
         let _restore = Restore {
             runway: FEED_SHARED.hls_prime_runway_ms.swap(2_700, Ordering::Relaxed),
@@ -2442,7 +2498,8 @@ mod prime_livelock_tests {
         };
 
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (sink, mut eng) = new_neutral_engine();
+        sink.set_clock_position_ns(41_000_000_000);
         // Video sink is full/stopped at 42 s (`accepted_vbuf = 1.0 s >= PRIME_NS`), audio was
         // starved at 41 s (`accepted_abuf = 0 < PRIME_AUDIO_NS`), and a live splice creates a 4 s
         // audio gap starting at 46 s (`> AUDIO_SLACK_NS = 2 s` past accepted video).
@@ -2513,11 +2570,9 @@ mod prime_livelock_tests {
                 FEED_SHARED.pres_fed.store(self.presented, Ordering::Relaxed);
                 FEED_TX.commit_paused(self.paused);
                 FEED_SHARED.reset_hls_clock_for_test();
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
             }
         }
 
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         FEED_SHARED.reset_hls_clock_for_test();
         let base = 10_000_000_000;
         let _restore = Restore {
@@ -2548,15 +2603,15 @@ mod prime_livelock_tests {
         );
 
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (sink, mut eng) = new_neutral_engine();
         eng.prime_play = false;
         arm_live_clock_prime(&mut eng);
         assert_eq!(eng.seek_base_pts, base);
         push_segment_at(&mut eng, base);
-        let before = plx_play_feed::ffi_host::play_calls_for_test();
+        let before = sink.play_calls();
         try_prime(&mt, &mut eng);
         assert_eq!(
-            plx_play_feed::ffi_host::play_calls_for_test(),
+            sink.play_calls(),
             before,
             "Resume intent itself issued Play before feeding reopened",
         );
@@ -2566,7 +2621,7 @@ mod prime_livelock_tests {
         eng.max_fed_video_pts = base + PRIME_NS;
         eng.max_fed_audio_pts = base;
         try_prime(&mt, &mut eng);
-        assert_eq!(plx_play_feed::ffi_host::play_calls_for_test(), before);
+        assert_eq!(sink.play_calls(), before);
         for _ in 0..600 {
             tick(&mt, &mut eng);
         }
@@ -2578,7 +2633,7 @@ mod prime_livelock_tests {
             accepted_video < runway_ms * 1_000_000 && accepted_audio < runway_ms * 1_000_000,
             "the fixture must leave part of the measured runway in the application queues",
         );
-        assert_eq!(plx_play_feed::ffi_host::play_calls_for_test(), before + 1);
+        assert_eq!(sink.play_calls(), before + 1);
         assert!(
             !eng.prime_play,
             "viewer Resume stayed fenced after a balanced decoder prime",
@@ -2604,13 +2659,9 @@ mod prime_livelock_tests {
                     .hls_rebuffering
                     .store(self.rebuffering, Ordering::Relaxed);
                 FEED_SHARED.finish_hls_recovery();
-                plx_play_feed::ffi_host::force_play_result_for_test(None);
-                plx_play_feed::ffi_host::force_clocksink_for_test(false);
             }
         }
 
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
-        plx_play_feed::ffi_host::force_play_result_for_test(Some(0));
         let _restore = Restore {
             runway: FEED_SHARED.hls_prime_runway_ms.swap(500, Ordering::Relaxed),
             rebuffering: FEED_SHARED.hls_rebuffering.swap(true, Ordering::Relaxed),
@@ -2619,7 +2670,8 @@ mod prime_livelock_tests {
         FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
 
         let mt = unsafe { plx_base::task::MainThread::assume() };
-        let mut eng = engine_after_reload();
+        let (sink, mut eng) = new_neutral_engine();
+        sink.set_play_refusal(true);
         FEED_SHARED.begin_hls_recovery();
         FEED_SHARED.observe_hls_recovery(500_000, std::time::Duration::from_secs(2));
         push_one_segment(&mut eng);
@@ -2714,6 +2766,16 @@ mod replay_after_stop_tests {
     }
 }
 
+/// Test-only: an Engine parked at `SinkPhase::Presenting` on a neutral [`HostPacketSink`], for
+/// the pump-level rigs that live outside this module (`pump::flight_tests`).
+#[cfg(test)]
+pub(super) fn streaming_neutral_engine_for_test(
+    native_epoch: u32,
+    sink: std::sync::Arc<plx_play_feed::host_sink::HostPacketSink>,
+) -> Engine {
+    prime_livelock_tests::neutral_engine_after_reload(sink, native_epoch)
+}
+
 /// Test-only: an Engine parked at `Stage::Streaming` on the host sink, for the pump-level rigs
 /// that live outside this module (`pump::flight_tests`).
 #[cfg(test)]
@@ -2773,7 +2835,7 @@ mod off_frame_release_tests {
         crate::route::reset_player_control_for_test(ps);
         plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
-        crate::player::adapter::PlayerAdapter::new_probed(unsafe { MainThread::assume() })
+        crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe { MainThread::assume() })
     }
 
     #[test]
@@ -3401,7 +3463,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
 
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
@@ -3515,7 +3577,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
 
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
@@ -3588,7 +3650,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
 
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
@@ -3651,7 +3713,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
         let _cleanup = Cleanup;
 
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
@@ -3703,7 +3765,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_object_ready_for_test(true);
         let _cleanup = Cleanup;
 
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
@@ -3781,7 +3843,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
 
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
@@ -3845,7 +3907,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
-        let mut pa = super::super::adapter::PlayerAdapter::new_probed(unsafe { plx_base::task::MainThread::assume() });
+        let mut pa = super::super::adapter::PlayerAdapter::new_starfish_probed(unsafe { plx_base::task::MainThread::assume() });
         let mut ps = crate::route::PlaybackSession::IDLE;
         let epoch = FEED_SHARED.begin_native_session().unwrap();
         pa.install(engine_loading(epoch));
@@ -3884,7 +3946,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         plx_play_feed::ffi_host::force_object_ready_for_test(true);
         let _cleanup = Cleanup;
-        let mut pa = super::super::adapter::PlayerAdapter::new_probed(unsafe { plx_base::task::MainThread::assume() });
+        let mut pa = super::super::adapter::PlayerAdapter::new_starfish_probed(unsafe { plx_base::task::MainThread::assume() });
         let mut ps = crate::route::PlaybackSession::IDLE;
         // The readout the pump derives the state into is addressed by the attempt the view began for.
         ps.begin_attempt_view(crate::route::RouteStartAttempt::fixture(), crate::player::attempt_view::Backend::Feed);
@@ -3908,7 +3970,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
 
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
@@ -3965,7 +4027,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
 
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
@@ -4131,7 +4193,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _release = ReleaseLoadOnDrop;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         install_engine_with_timed_out_load(&mut ps, &mut pa);
@@ -4175,7 +4237,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _release = ReleaseLoadOnDrop;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         show_live_rows(&mut ps, &mut pa);
@@ -4199,7 +4261,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _release = ReleaseLoadOnDrop;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         show_live_rows(&mut ps, &mut pa);
@@ -4234,7 +4296,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _release = ReleaseLoadOnDrop;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         show_original_failure(&mut ps, &mut pa);
@@ -4257,7 +4319,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _release = ReleaseLoadOnDrop;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         show_original_failure(&mut ps, &mut pa);
@@ -4285,7 +4347,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _release = ReleaseLoadOnDrop;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         show_live_rows(&mut ps, &mut pa);
@@ -4341,7 +4403,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _release = ReleaseLoadOnDrop;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         show_live_rows(&mut ps, &mut pa);
@@ -4368,7 +4430,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _release = ReleaseLoadOnDrop;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         crate::route::set_url(&mut ps, "http://127.0.0.1:1/hls/start.m3u8");
@@ -4419,7 +4481,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _release = ReleaseLoadOnDrop;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         install_engine_with_timed_out_load(&mut ps, &mut pa);
@@ -4487,7 +4549,7 @@ mod load_in_flight_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _release = ReleaseLoadOnDrop;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         install_engine_with_timed_out_load(&mut ps, &mut pa);
@@ -5239,7 +5301,7 @@ mod load_refusal_tests {
         crate::player::reset_session_for_test();
         crate::route::reset_player_control_for_test(&ps);
         let _cleanup = Cleanup;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe {
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe {
             plx_base::task::MainThread::assume()
         });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
@@ -5312,7 +5374,6 @@ mod late_audio_start_tests {
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
-            plx_play_feed::ffi_host::force_clocksink_for_test(false);
             FEED_SHARED.first_audio_pts.store(i64::MIN, Ordering::Relaxed);
             FEED_SHARED.pres_fed.store(0, Ordering::Relaxed);
         }
@@ -5321,7 +5382,7 @@ mod late_audio_start_tests {
     /// An engine past `SMP Play` at offset 0 holding the film's first 12 s: video from 0, audio
     /// from [`AUDIO_DELAY_NS`]. `first_audio` is what the demuxer published as its first audio.
     fn started_with_late_audio(first_audio: i64) -> Engine {
-        let mut eng = super::prime_livelock_tests::engine_after_reload();
+        let (_sink, mut eng) = super::prime_livelock_tests::new_neutral_engine();
         eng.prime_play = false;
         let au = [0u8; 64];
         let qv = &mut **eng.aq_video.as_mut().unwrap() as *mut plx_play_feed::aq::AuQueue;
@@ -5344,7 +5405,6 @@ mod late_audio_start_tests {
     }
 
     fn arm() -> Restore {
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         FEED_SHARED.pres_fed.store(0, Ordering::Relaxed);
         FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
         Restore
@@ -5396,7 +5456,7 @@ mod late_audio_start_tests {
         const FIRST_AUDIO_NS: i64 = 4_928_000_000;
         const CH2000_A_STEP_NS: i64 = 21_000_000;
 
-        let mut eng = super::prime_livelock_tests::engine_after_reload();
+        let (_sink, mut eng) = super::prime_livelock_tests::new_neutral_engine();
         eng.seek_base_pts = 0;
         eng.max_fed_video_pts = 5_132_000_000;
         eng.prime_play = true;
@@ -5471,16 +5531,12 @@ mod audio_under_video_backpressure_tests {
     struct Restore;
     impl Drop for Restore {
         fn drop(&mut self) {
-            plx_play_feed::ffi_host::force_clocksink_for_test(false);
-            plx_play_feed::ffi_host::reset_seek_probe_for_test(None);
             FEED_SHARED.pres_fed.store(0, Ordering::Relaxed);
             FEED_SHARED.first_audio_pts.store(i64::MIN, Ordering::Relaxed);
         }
     }
 
     fn arm() -> Restore {
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
-        plx_play_feed::ffi_host::reset_seek_probe_for_test(None);
         FEED_SHARED.pres_fed.store(PRES_NONE, Ordering::Relaxed);
         FEED_SHARED.seek_to_ns.store(-1, Ordering::Relaxed);
         FEED_SHARED.first_audio_pts.store(i64::MIN, Ordering::Relaxed);
@@ -5490,14 +5546,17 @@ mod audio_under_video_backpressure_tests {
     /// A playing engine whose audio has been flowing for a while (its timeline opened at 1 s and
     /// audio was fed to the AU before the first queued one), whose video lane is parked at
     /// [`FED_VIDEO_NS`], and whose audio queue holds [`QUEUED`] AUs the demuxer read past it.
-    fn parked_video_engine() -> Engine {
+    fn parked_video_engine() -> (std::sync::Arc<plx_play_feed::host_sink::HostPacketSink>, Engine) {
         let queued: Vec<i64> = (0..QUEUED).map(|i| FIRST_QUEUED_NS + i * A_STEP_NS).collect();
         parked_video_engine_with(&queued)
     }
 
     /// [`parked_video_engine`] with the audio AUs at `audio_pts` queued instead.
-    fn parked_video_engine_with(audio_pts: &[i64]) -> Engine {
-        let mut eng = super::prime_livelock_tests::engine_after_reload();
+    fn parked_video_engine_with(
+        audio_pts: &[i64],
+    ) -> (std::sync::Arc<plx_play_feed::host_sink::HostPacketSink>, Engine) {
+        let (sink, mut eng) = super::prime_livelock_tests::new_neutral_engine();
+        sink.set_stream_backpressure(plx_playback_contract::packet_sink::StreamKind::Video, true);
         eng.prime_play = false;
         eng.max_fed_video_pts = FED_VIDEO_NS;
         eng.audio_start_fp = Some(1_000_000_000);
@@ -5507,7 +5566,7 @@ mod audio_under_video_backpressure_tests {
         for pts in audio_pts {
             plx_play_feed::aq::aq_push(qa, au.as_ptr(), au.len() as c_int, *pts, 1, 2);
         }
-        eng
+        (sink, eng)
     }
 
     fn tick(eng: &mut Engine) {
@@ -5519,12 +5578,11 @@ mod audio_under_video_backpressure_tests {
     fn audio_read_past_a_parked_video_lane_reaches_the_sink_while_the_clock_primes() {
         let _serial = plx_base::testlock::serial();
         let _restore = arm();
-        let mut eng = parked_video_engine();
+        let (sink, mut eng) = parked_video_engine();
         eng.prime_play = true; // a prime hold feeds audio ahead of the clock, as the late-start track's lead-in does
         tick(&mut eng);
 
-        let fed = plx_play_feed::ffi_host::feed_log_for_test(2);
-        assert_eq!(fed.len(), QUEUED as usize, "every queued AU was fed, none dropped as stale: {fed:?}");
+        assert_eq!(sink.audio_feed_count(), QUEUED as usize, "every queued AU was fed, none dropped as stale");
         assert_eq!(eng.max_fed_audio_pts, FIRST_QUEUED_NS + (QUEUED - 1) * A_STEP_NS);
         assert!(eng.pending_audio.is_none(), "nothing is left held either");
         assert_eq!(eng.audio_stale_dropped, 0, "and the drop counter, which the device log reports, saw none");
@@ -5541,7 +5599,7 @@ mod audio_under_video_backpressure_tests {
         let stale = [FED_VIDEO_NS + 14_000_000_000, FED_VIDEO_NS + 14_032_000_000, FED_VIDEO_NS + 14_064_000_000];
         let real = [FED_VIDEO_NS + 500_000_000, FED_VIDEO_NS + 532_000_000, FIRST_QUEUED_NS];
         let queued: Vec<i64> = stale.iter().chain(real.iter()).copied().collect();
-        let mut eng = parked_video_engine_with(&queued);
+        let (sink, mut eng) = parked_video_engine_with(&queued);
         eng.prime_play = true;
         // The state `apply_inplace_seek_post` leaves: no audio since the seek.
         eng.audio_start_fp = None;
@@ -5549,8 +5607,7 @@ mod audio_under_video_backpressure_tests {
         tick(&mut eng);
 
         assert_eq!(eng.audio_stale_dropped, 3, "the three pre-seek AUs were dropped and counted");
-        let fed = plx_play_feed::ffi_host::feed_log_for_test(2);
-        assert_eq!(fed.len(), real.len(), "all three real AUs were fed, the last one 5.5 s past the video: {fed:?}");
+        assert_eq!(sink.audio_feed_count(), real.len(), "all three real AUs were fed, the last one 5.5 s past the video");
         assert_eq!(eng.max_fed_audio_pts, FIRST_QUEUED_NS);
     }
 
@@ -5558,16 +5615,17 @@ mod audio_under_video_backpressure_tests {
     fn audio_read_past_a_parked_video_lane_waits_for_the_clock_instead_of_being_dropped() {
         let _serial = plx_base::testlock::serial();
         let _restore = arm();
-        let mut eng = parked_video_engine();
+        let (sink, mut eng) = parked_video_engine();
         // The decoder presents what the sink took: the clock sits just behind the fed video.
         FEED_SHARED.pres_fed.store(FED_VIDEO_NS - 200_000_000, Ordering::Relaxed);
+        sink.set_clock_position_ns(FED_VIDEO_NS - 200_000_000);
         tick(&mut eng);
 
         let held = eng.pending_audio.as_ref().map(|n| unsafe { plx_play_feed::aq::au_fields(n.0) }.2);
         assert_eq!(held, Some(FIRST_QUEUED_NS), "the first AU is held by the feed-ahead throttle, not dropped");
         let qa = &mut **eng.aq_audio.as_mut().unwrap() as *mut plx_play_feed::aq::AuQueue;
         assert_eq!(plx_play_feed::aq::aq_bytes(qa), 64 * (QUEUED - 1) as std::os::raw::c_long, "the rest stay queued behind it");
-        assert!(plx_play_feed::ffi_host::feed_log_for_test(2).is_empty(), "and nothing ran ahead of the clock");
+        assert_eq!(sink.audio_feed_count(), 0, "and nothing ran ahead of the clock");
     }
 }
 
@@ -6096,7 +6154,7 @@ mod pcm_stack_wiring_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _stack = audio_stack_on_this_thread_for_test(stack);
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe { plx_base::task::MainThread::assume() });
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe { plx_base::task::MainThread::assume() });
         crate::route::set_url(&mut ps, "http://127.0.0.1:1/track.flac");
         assert!(ps.qualify_resolved_feed_offer(crate::route::backend_policy::OfferId::FEED_ORIGINAL,
             crate::route::CandidatePurpose::NewCandidate));
@@ -6172,7 +6230,7 @@ mod pcm_stack_wiring_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _stack = audio_stack_on_this_thread_for_test(AudioStack::Liblxa);
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe { plx_base::task::MainThread::assume() });
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe { plx_base::task::MainThread::assume() });
         flac_route(&mut ps);
         assert_eq!(ps.readout().raw().playpos_ns, 0, "no attempt has sampled the feed yet");
 
@@ -6201,7 +6259,7 @@ mod pcm_stack_wiring_tests {
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let _cleanup = Cleanup;
         let _stack = audio_stack_on_this_thread_for_test(AudioStack::Liblxa);
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe { plx_base::task::MainThread::assume() });
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe { plx_base::task::MainThread::assume() });
         flac_route(&mut ps);
         FEED_SHARED.desired_audio_idx.store(-1, Ordering::Relaxed);
 
@@ -6494,6 +6552,15 @@ mod explicit_source_start_tests {
     struct Cleanup;
     impl Drop for Cleanup {
         fn drop(&mut self) {
+            FEED_SHARED.test_force_native_idle();
+            crate::player::reset_session_for_test();
+            crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
+        }
+    }
+
+    struct StarfishCleanup;
+    impl Drop for StarfishCleanup {
+        fn drop(&mut self) {
             plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
             plx_play_feed::ffi_host::force_clocksink_for_test(false);
             FEED_SHARED.test_force_native_idle();
@@ -6514,8 +6581,23 @@ mod explicit_source_start_tests {
         crate::player::route_start::finish_release_for_test(pa);
     }
 
-    /// Run `body` over a fresh session and adapter with the `playurl` trigger armed in a private root.
+    /// Run `body` over a fresh neutral session and adapter with the `playurl` trigger armed.
     fn with_playurl_armed(body: impl FnOnce(&mut crate::route::PlaybackSession,
+        &mut crate::player::adapter::PlayerAdapter)) {
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        let _serial = plx_base::testlock::serial();
+        crate::player::reset_session_for_test();
+        crate::route::reset_player_control_for_test(&ps);
+        let _cleanup = Cleanup;
+        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe { plx_base::task::MainThread::assume() });
+        plx_base::devtrig::with_private_triggers(|| {
+            plx_base::devtrig::write_test_file("playurl", PLAYURL);
+            body(&mut ps, &mut pa);
+        });
+    }
+
+    /// Starfish-only fixture for tests exercising off-frame `PendingRelease` (`delay_unload_for_test`).
+    fn with_playurl_armed_starfish(body: impl FnOnce(&mut crate::route::PlaybackSession,
         &mut crate::player::adapter::PlayerAdapter)) {
         let mut ps = crate::route::PlaybackSession::IDLE;
         let _serial = plx_base::testlock::serial();
@@ -6523,8 +6605,8 @@ mod explicit_source_start_tests {
         crate::route::reset_player_control_for_test(&ps);
         plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
         plx_play_feed::ffi_host::force_clocksink_for_test(true);
-        let _cleanup = Cleanup;
-        let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe { plx_base::task::MainThread::assume() });
+        let _cleanup = StarfishCleanup;
+        let mut pa = crate::player::adapter::PlayerAdapter::new_starfish_probed(unsafe { plx_base::task::MainThread::assume() });
         plx_base::devtrig::with_private_triggers(|| {
             plx_base::devtrig::write_test_file("playurl", PLAYURL);
             body(&mut ps, &mut pa);
@@ -6606,7 +6688,7 @@ mod explicit_source_start_tests {
     /// start again, which is why none of them could see a deferred start that is lost.
     #[test]
     fn a_playurl_replay_deferred_behind_the_unload_launches_when_the_release_completes() {
-        with_playurl_armed(|ps, pa| {
+        with_playurl_armed_starfish(|ps, pa| {
             let first = start_playurl(ps, pa);
             assert!(matches!(first, BufferfeedStartOutcome::Launched(_)), "first start {first:?}");
             plx_play_feed::ffi_host::delay_unload_for_test(50);
@@ -6641,7 +6723,7 @@ mod explicit_source_start_tests {
     /// exits the player again: that stop cancels the deferred start, so no second Load ever comes.
     #[test]
     fn a_stopped_play_leaves_no_end_of_stream_for_the_deferred_replay_to_find() {
-        with_playurl_armed(|ps, pa| {
+        with_playurl_armed_starfish(|ps, pa| {
             let first = start_playurl(ps, pa);
             assert!(matches!(first, BufferfeedStartOutcome::Launched(_)), "first start {first:?}");
             // The pump's end of stream: the readout the app's end-of-film rule polls.
