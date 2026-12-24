@@ -48,23 +48,20 @@ devtriggers = ["plxnative-modules?/devtriggers"]
 threadcheck = ["plxnative-modules?/threadcheck"]
 lab-diagnostics = ["plxnative-modules?/lab-diagnostics"]
 placeholder-sentinel = ["plxnative-modules?/placeholder-sentinel"]
-sim = ["dep:plxnative-modules", "plxnative-modules/sim", "dep:plx_base", "dep:plx_os"]
+sim = ["dep:plxnative-modules", "plxnative-modules/sim", "dep:plx_base", "dep:plx_os", "dep:plx_media"]
 hosted-entry = []
 
 [dependencies]
 # The application, through its `host` module and the simulator's entry points; the lower layers this
-# platform's tables are written from (`plx_os::tv`, `plx_os::devcaps::dv`) and the process end the binary owns
-# (`plx_base::process::exit_now`). All three are used only by the simulator's library and binary, so all three are
-# optional and `sim` is the only feature that enables them. Their features are the application's, which this
-# crate's own forward (above): a path dependency here adds none.
+# platform's tables are written from (`plx_os::tv`, `plx_os::devcaps::dv`), `plx_media`'s `PlayerAdapter`
+# for `compose_feed_alone`, and the process end the binary owns (`plx_base::process::exit_now`). All four
+# are used only by the simulator's library and binary, so all four are optional and `sim` is the only
+# feature that enables them. Their features are the application's, which this crate's own forward (above):
+# a path dependency here adds none.
 plxnative-modules = { path = "..", default-features = false, optional = true }
 plx_base = { path = "../base", optional = true }
 plx_os = { path = "../os", optional = true }
-
-[dev-dependencies]
-# `PlayerAdapter`, the type the desktop's media boot composes onto, which its test grades. A test-only edge:
-# the library names no `plx_media` (the application hands the boot over as a ready `host::FEED_MEDIA`).
-plx_media = { path = "../media" }
+plx_media = { path = "../media", default-features = false, optional = true }
 
 [lints]
 workspace = true

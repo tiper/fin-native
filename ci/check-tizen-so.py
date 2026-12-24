@@ -3,7 +3,7 @@
 
     python3 ci/check-tizen-so.py abi    --header H --host-cs CS
     python3 ci/check-tizen-so.py map    --header H --out FILE
-    python3 ci/check-tizen-so.py verify SO --header H --host-cs CS [--ass ASS --ass-header include/ass.h]
+    python3 ci/check-tizen-so.py verify SO --header H --host-cs CS [--ass ASS --ass-header include/ass.h] [--ffmpeg DIR]
 
 THE CONTRACT has three sides that cannot see one another, in three languages: the C header the Rust crate implements
 (rust-modules/platform-tizen/include/plx_host.h), the C# the host loads it with (tizen/host/PlxHost/Program.cs), and the shared
@@ -102,11 +102,28 @@ STATIC_PREFIXES = ("SDL_", "TTF_", "FT_")
 ASS_PREFIX = "plx_ass_"
 ASS_SONAMES = {"x86_64": "libass-plx-host.so.0", "armv7": "libass-plx.so.0"}
 ASS_NEEDED_ALLOWED = ("libc.so.6", "libm.so.6", "libpthread.so.0", "librt.so.1", "libgcc_s.so.1")
+# Bundled FFmpeg (`--ffmpeg`): always built with `--disable-swscale`, so only these three SONAMEs ship under `res/`.
+FFMPEG_SONAMES = ("libavutil-plx.so.61", "libavcodec-plx.so.63", "libavformat-plx.so.63")
+FFMPEG_CRT_ALLOWED = ("libc.so.6", "libm.so.6", "libpthread.so.0", "librt.so.1", "libdl.so.2", "libgcc_s.so.1", "libz.so.1")
+FFMPEG_UPSTREAM_NEEDED = {
+    "libavutil-plx.so.61": (),
+    "libavcodec-plx.so.63": ("libavutil-plx.so.61",),
+    "libavformat-plx.so.63": ("libavutil-plx.so.61", "libavcodec-plx.so.63"),
+}
+# Unversioned symbols exported by libz.so.1.2.11 in the Tizen 6.0 rootstrap (newer additions carry ZLIB_* versions).
+ZLIB_UNVERSIONED_OK = frozenset("""
+adler32 compress compress2 crc32 deflate deflateCopy deflateEnd deflateInit2_ deflateInit_
+deflateParams deflateReset deflateSetDictionary get_crc_table gzclose gzdopen gzeof gzerror
+gzflush gzgetc gzgets gzopen gzprintf gzputc gzputs gzread gzrewind gzseek gzsetparams gztell
+gzwrite inflate inflateEnd inflateInit2_ inflateInit_ inflateReset inflateSetDictionary
+inflateSync inflateSyncPoint uncompress zError zlibVersion
+""".split())
 TIZEN60_ARCHIVE_ID = "tizen60-abi-reference"
 ROOTSTRAP_PREFIX = "data/platforms/tizen-6.0/mobile/rootstraps/mobile-6.0-device.core/"
 ROOTSTRAP_ELFS = (
     "lib/ld-2.30.so", "lib/libc-2.30.so", "lib/libdl-2.30.so", "lib/libm-2.30.so",
-    "lib/libpthread-2.30.so", "lib/librt-2.30.so", "lib/libutil-2.30.so", "usr/lib/libGLESv2.so.2.0",
+    "lib/libpthread-2.30.so", "lib/librt-2.30.so", "lib/libutil-2.30.so", "lib/libz.so.1.2.11",
+    "usr/lib/libGLESv2.so.2.0",
 )
 
 
@@ -547,17 +564,20 @@ def inventory(rootstrap: Path, toolchain: Path, readelf: str) -> dict:
                     if soname in libraries and libraries[soname]["symbols"] != record["symbols"]:
                         raise CheckError(f"the SDK has different ARM implementations of {soname}")
                     libraries[soname] = record
-    required = set(NEEDED_ALLOWED) | {ARCHITECTURES["armv7"][2]}
+    required = set(NEEDED_ALLOWED) | {ARCHITECTURES["armv7"][2], "libz.so.1"}
     if libraries.keys() != required:
         raise CheckError(f"SDK SONAME inventory differs from the ARM allowlist: {sorted(required ^ libraries.keys())}")
     return {"sources": {key: {"url": asset["url"], "sha256": asset["sha256"]} for key, asset in assets.items()},
             "libraries": libraries}
 
 
-def verify_inventory(needed: list[str], symbols: list[dict[str, str]], reference: dict) -> list[str]:
+def verify_inventory(needed: list[str], symbols: list[dict[str, str]], reference: dict,
+                     *, resolved_exports: set[str] | None = None) -> list[str]:
     libraries = reference["libraries"]
     missing = sorted(set(needed) - libraries.keys())
     available = {symbol for name in needed if name in libraries for symbol in libraries[name]["symbols"]}
+    if resolved_exports:
+        available |= resolved_exports
     imports = {
         row["name"] + ("@" + row["version"] if row["version"] else "")
         for row in symbols
@@ -565,6 +585,148 @@ def verify_inventory(needed: list[str], symbols: list[dict[str, str]], reference
     }
     problems = [f"Tizen 6.0 SDK has no {name}" for name in missing]
     problems.extend(f"Tizen 6.0 SDK has no export for {symbol}" for symbol in sorted(imports - available))
+    return problems
+
+
+def verify_ffmpeg_objects(objects: dict[str, dict], *, max_version: str, allow_new_glibc: bool = False,
+                          arch: str = "x86_64", reference: dict | None = None) -> list[str]:
+    """Every rule `verify --ffmpeg` states for the three bundled FFmpeg libraries, over canned tool output."""
+    problems: list[str] = []
+    elf_class, machine, loader, _ = ARCHITECTURES[arch]
+    weak_allowed = UNDEFINED_WEAK_OK | (ARMV7_WEAK_OK if arch == "armv7" else set())
+    exports_by_soname: dict[str, set[str]] = {}
+    parsed: dict[str, tuple[list[str], str | None, list[dict[str, str]]]] = {}
+    for soname in FFMPEG_SONAMES:
+        obj = objects.get(soname)
+        if obj is None:
+            problems.append(f"ffmpeg: missing {soname}")
+            continue
+        readelf_d = obj["readelf_d"]
+        readelf_syms = obj["readelf_syms"]
+        needed, got_soname = needed_and_soname(readelf_d)
+        symbols = dynsyms(readelf_syms)
+        parsed[soname] = (needed, got_soname, symbols)
+        exports_by_soname[soname] = {
+            row["name"] + ("@" + row["version"] if row["version"] else "")
+            for row in symbols
+            if row["ndx"] not in ("UND", "ABS") and row["bind"] in ("GLOBAL", "WEAK", "UNIQUE") and row["name"]
+        }
+
+    for soname in FFMPEG_SONAMES:
+        if soname not in objects:
+            continue
+        obj = objects[soname]
+        readelf_h = obj.get("readelf_h")
+        readelf_d = obj["readelf_d"]
+        needed, got_soname, symbols = parsed[soname]
+        if readelf_h is not None:
+            fields = dict(re.findall(r"^\s*(Class|Machine|Flags):\s*([^\n]+)", readelf_h, re.MULTILINE))
+            if (fields.get("Class"), fields.get("Machine")) != (elf_class, machine):
+                problems.append(f"ffmpeg {soname}: expected {elf_class} {machine} for {arch}")
+            flags = fields.get("Flags", "")
+            if arch == "armv7" and ("Version5 EABI" not in flags or "soft-float ABI" not in flags or "hard-float ABI" in flags):
+                problems.append(f"ffmpeg {soname}: expected ARM EABI5 soft-float flags, found {flags!r}")
+        upstream_allowed = FFMPEG_UPSTREAM_NEEDED[soname]
+        allowed = (*FFMPEG_CRT_ALLOWED, *upstream_allowed, loader)
+        bad = [name for name in needed if name not in allowed]
+        if bad:
+            problems.append(f"ffmpeg {soname}: DT_NEEDED outside the allowlist: {' '.join(bad)} (allowed: {' '.join(allowed)})")
+        if "libc.so.6" not in needed:
+            problems.append(f"ffmpeg {soname}: DT_NEEDED lacks libc.so.6")
+        if got_soname != soname:
+            problems.append(f"ffmpeg {soname}: SONAME is {got_soname!r}, not {soname!r}")
+        if obj.get("text_relocations", "TEXTREL" in readelf_d):
+            problems.append(f"ffmpeg {soname}: the library has text relocations (a non-PIC object was linked in)")
+        if obj.get("static_tls", "STATIC_TLS" in readelf_d):
+            problems.append(f"ffmpeg {soname}: the library asks for static TLS (DF_STATIC_TLS)")
+
+        upstream_exports: set[str] = set()
+        for sibling in upstream_allowed:
+            if sibling in needed:
+                upstream_exports |= exports_by_soname.get(sibling, set())
+
+        outside = []
+        for row in symbols:
+            if row["ndx"] != "UND" or not row["name"]:
+                continue
+            sym = row["name"] + (f"@{row['version']}" if row["version"] else "")
+            if row["version"] == "GLIBC_PRIVATE":
+                outside.append(sym)
+            elif sym in upstream_exports:
+                continue
+            elif row["version"].startswith(("GLIBC_", "GCC_")):
+                continue
+            elif row["version"].startswith("ZLIB_") and "libz.so.1" in needed:
+                continue
+            elif not row["version"] and row["name"] in ZLIB_UNVERSIONED_OK and "libz.so.1" in needed:
+                continue
+            elif row["bind"] == "WEAK" and not row["version"] and row["name"] in weak_allowed:
+                continue
+            else:
+                outside.append(sym)
+        if outside:
+            problems.append(f"ffmpeg {soname}: undefined symbols outside the allowlist: {' '.join(sorted(set(outside)))}")
+
+        top = max_glibc(symbols)
+        if top is not None and version_key(top) > version_key(max_version):
+            message = f"ffmpeg {soname}: GLIBC_{top} exceeds the allowed GLIBC_{max_version}"
+            if allow_new_glibc:
+                print("WARNING: " + message, file=sys.stderr)
+            else:
+                problems.append(message)
+
+        if reference is not None:
+            sdk_needed = [name for name in needed if name not in upstream_allowed]
+            for problem in verify_inventory(sdk_needed, symbols, reference, resolved_exports=upstream_exports):
+                problems.append(f"ffmpeg {soname}: {problem}")
+    return problems
+
+
+def verify_ffmpeg_dir(ffmpeg_dir: Path, arch: str, readelf: str, max_version: str, reference: dict | None) -> list[str]:
+    problems: list[str] = []
+    if not ffmpeg_dir.is_dir():
+        return [f"ffmpeg: directory {ffmpeg_dir} does not exist"]
+    swscale = sorted(p.name for p in ffmpeg_dir.glob("libswscale-plx*"))
+    if swscale:
+        problems.append(f"ffmpeg: unexpected {', '.join(swscale)} in {ffmpeg_dir} (--disable-swscale required)")
+    objects: dict[str, dict] = {}
+    sizes: list[tuple[str, int, list[str], str | None]] = []
+    for soname in FFMPEG_SONAMES:
+        path = ffmpeg_dir / soname
+        resolved = path.resolve()
+        if not resolved.is_file():
+            problems.append(f"ffmpeg: {path} is missing")
+            continue
+        readelf_h = run([readelf, "-h", str(resolved)])
+        readelf_d = run([readelf, "-d", str(resolved)])
+        readelf_syms = run([readelf, "--dyn-syms", "-W", str(resolved)])
+        objects[soname] = {
+            "readelf_h": readelf_h,
+            "readelf_d": readelf_d,
+            "readelf_syms": readelf_syms,
+            "text_relocations": "TEXTREL" in readelf_d,
+            "static_tls": "STATIC_TLS" in readelf_d,
+        }
+        needed, _ = needed_and_soname(readelf_d)
+        top = max_glibc(dynsyms(readelf_syms))
+        sizes.append((soname, resolved.stat().st_size, needed, top))
+    if len(objects) == len(FFMPEG_SONAMES):
+        problems.extend(verify_ffmpeg_objects(
+            objects,
+            max_version=max_version,
+            allow_new_glibc=arch == "x86_64" and os.environ.get("PLX_ALLOW_NEW_GLIBC") == "1",
+            arch=arch,
+            reference=reference,
+        ))
+    total_bytes = sum(size for _, size, _, _ in sizes)
+    for soname, size, needed, top in sizes:
+        print(f"{ffmpeg_dir / soname}: {size} bytes")
+        print(f"ffmpeg {soname} DT_NEEDED: " + " ".join(needed))
+        print(f"ffmpeg {soname} highest glibc symbol version: {'GLIBC_' + top if top else 'none'} (ceiling GLIBC_{max_version})")
+    if sizes:
+        print(f"ffmpeg total: {total_bytes} bytes")
+    if reference is not None and not any(p.startswith("ffmpeg ") and "Tizen 6.0 SDK" in p for p in problems):
+        print("Tizen 6.0 ARM SDK: all of FFmpeg's imports and SONAMEs found")
     return problems
 
 
@@ -592,7 +754,7 @@ def verify_ass_file(ass: Path, header_text: str, arch: str, readelf: str, max_ve
 
 
 def verify_file(so: Path, header_text: str, cs_text: str, arch: str, readelf: str, nm: str, against: Path | None,
-                ass: Path | None = None, ass_header_text: str | None = None) -> list[str]:
+                ass: Path | None = None, ass_header_text: str | None = None, ffmpeg: Path | None = None) -> list[str]:
     readelf_h = run([readelf, "-h", str(so)])
     readelf_d = run([readelf, "-d", str(so)])
     readelf_syms = run([readelf, "--dyn-syms", "-W", str(so)])
@@ -607,8 +769,8 @@ def verify_file(so: Path, header_text: str, cs_text: str, arch: str, readelf: st
                              arch=arch, readelf_h=readelf_h)
     needed, _ = needed_and_soname(readelf_d)
     symbols = dynsyms(readelf_syms)
-    if against is not None:
-        reference = json.loads(against.read_text())
+    reference = json.loads(against.read_text()) if against is not None else None
+    if reference is not None:
         sdk_problems = verify_inventory(needed, symbols, reference)
         problems.extend(sdk_problems)
         if not sdk_problems:
@@ -619,8 +781,9 @@ def verify_file(so: Path, header_text: str, cs_text: str, arch: str, readelf: st
     top = max_glibc(dynsyms(readelf_syms))
     print(f"highest glibc symbol version: {'GLIBC_' + top if top else 'none'} (ceiling GLIBC_{max_version})")
     if ass is not None:
-        problems.extend(verify_ass_file(ass, ass_header_text or "", arch, readelf, max_version,
-                                        json.loads(against.read_text()) if against is not None else None))
+        problems.extend(verify_ass_file(ass, ass_header_text or "", arch, readelf, max_version, reference))
+    if ffmpeg is not None:
+        problems.extend(verify_ffmpeg_dir(ffmpeg, arch, readelf, max_version, reference))
     return problems
 
 
@@ -643,6 +806,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("--host-cs", required=True, type=Path)
     p.add_argument("--ass", type=Path, help="also verify the subtitle renderer the package carries (libass-plx)")
     p.add_argument("--ass-header", type=Path, help="include/ass.h: the renderer's exports must be exactly its plx_ass_* functions")
+    p.add_argument("--ffmpeg", "--ffmpeg-dir", dest="ffmpeg", type=Path,
+                   help="also verify the bundled FFmpeg trio (libavutil-plx, libavcodec-plx, libavformat-plx) in DIR")
     p = sub.add_parser("inventory")
     p.add_argument("--rootstrap", required=True, type=Path)
     p.add_argument("--gcc", required=True, type=Path)
@@ -666,15 +831,23 @@ def main(argv: list[str]) -> int:
             raise CheckError("--ass and --ass-header go together: the renderer's exports are checked against the header")
         problems = (check_abi(header_text, cs_text) if args.command == "abi"
                     else verify_file(args.so, header_text, cs_text, args.arch, args.readelf, args.nm, args.against,
-                                     args.ass, args.ass_header.read_text() if args.ass_header else None))
+                                     args.ass, args.ass_header.read_text() if args.ass_header else None, args.ffmpeg))
     except (CheckError, OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
         print(f"check-tizen-so: {error}", file=sys.stderr)
         return 1
     for problem in problems:
         print(f"check-tizen-so: {problem}", file=sys.stderr)
     if not problems:
-        print("check-tizen-so: " + ("the header and the host agree" if args.command == "abi" else
-                                    "the library is as the host expects" + (", and the renderer is self-contained" if args.ass else "")))
+        if args.command == "abi":
+            print("check-tizen-so: the header and the host agree")
+        else:
+            extras = []
+            if args.ass:
+                extras.append("the renderer is self-contained")
+            if args.ffmpeg:
+                extras.append("FFmpeg is verified")
+            suffix = "" if not extras else (", and " + ", ".join(extras))
+            print("check-tizen-so: the library is as the host expects" + suffix)
     return 1 if problems else 0
 
 

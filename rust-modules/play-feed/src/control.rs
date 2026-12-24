@@ -20,10 +20,10 @@ use crate::shared::FEED_TX;
 use crate::side_reader::SideReaderOpen;
 use plx_base::task::MainThread;
 use plx_playback_contract::feed::{
-    AcceptedLoadOutcome, CtorGate, DvWithdrawal, FeedCommand, FeedControl, FeedFacts, FeedLoad, FeedSeek,
-    FeedOpen, FeedStop, FeedTransportAction, LoadTick, OpenRequest, PausedSeekStep,
-    HoldRoute, PresentationTick, ReleaseHandoff, ResetScope, SeekMode, SeekPause, StuckSeekAction,
-    UnblockFacts, UserPauseOutcome, UserResumeOutcome,
+    AcceptedLoadOutcome, CtorGate, DisplayFacts, DvWithdrawal, FeedCommand, FeedControl,
+    FeedFacts, FeedLoad, FeedOpen, FeedSeek, FeedStop, FeedTransportAction, HoldRoute, LoadTick,
+    OpenRequest, PausedSeekStep, PresentationTick, ReleaseHandoff, ResetScope, SeekMode, SeekPause,
+    Stage, StuckSeekAction, UnblockFacts, UserPauseOutcome, UserResumeOutcome,
 };
 use plx_playback_contract::demux::DemuxSession;
 use plx_playback_contract::{
@@ -58,6 +58,62 @@ impl FeedBackend {
     pub fn resources(&self) -> &FeedResources { &self.resources }
 
     pub fn resources_mut(&mut self) -> &mut FeedResources { &mut self.resources }
+}
+
+/// Project a [`VideoSink`]'s display-path facts into the neutral [`DisplayFacts`] value so
+/// callers above `plx_play_feed` never inspect `VideoSink` or `VP_*` directly.
+pub fn display_facts_of(sink: &dyn plx_os::tv::sink::VideoSink) -> DisplayFacts {
+    let lacks_video_path = sink.lacks_video_path();
+    let window_id_present = !sink.window_id().to_bytes().is_empty();
+    match sink.window_mode() {
+        plx_os::tv::sink::VP_EXPORTED => DisplayFacts {
+            lacks_video_path,
+            mode_tag: "exported",
+            diag_label: "exported window (webOS 5+)",
+            window_id_present,
+        },
+        plx_os::tv::sink::VP_ACB => DisplayFacts {
+            lacks_video_path,
+            mode_tag: "acb",
+            diag_label: "ACB (webOS 4)",
+            window_id_present,
+        },
+        _ => DisplayFacts {
+            lacks_video_path,
+            ..DisplayFacts::NONE
+        },
+    }
+}
+
+/// Mute the sink for a paused preroll's Play window (`native_executor::try_prime`, immediately
+/// before that Play; the composition's hook runs this over its own fenced sink): the preroll plays
+/// ONE picture for a viewer who is paused, and the ~0.2-0.3 s until the plane binds is audible.
+pub fn mute_for_preroll_on(sink: &dyn plx_os::tv::sink::VideoSink, mt: &MainThread) {
+    unsafe { sink.set_volume(mt, 0) };
+    let default = plx_os::tv::sink::PIPELINE_DEFAULT_VOLUME;
+    plx_base::eventlog::log(&format!(
+        "preroll: volume set 0 (pipeline default {default} is restored later; no readback)"
+    ));
+}
+
+/// Mirror the ACB PLAYSTATE on transport pause/resume once the plane is streaming (`Stage::Streaming`).
+pub fn acb_mirror_playstate_on(
+    sink: &dyn plx_os::tv::sink::VideoSink,
+    plane: &plx_os::tv::plane::PlaneOwner,
+    mt: &MainThread,
+    stage: Stage,
+    playing: bool,
+) {
+    if !plane.handle() || stage < Stage::Streaming {
+        return;
+    }
+    unsafe {
+        if playing {
+            sink.plane_resume(mt);
+        } else {
+            sink.plane_pause(mt);
+        }
+    }
 }
 
 /// The feed alone composes with the runner directly, as a URI-only set does: it answers only for
@@ -185,6 +241,14 @@ impl FeedLoad for FeedBackend {
     fn reap_abandoned_load(&mut self, mt: &MainThread) -> bool {
         let hooks = self.resources.hooks();
         reap_abandoned_load_resource(&mut self.resources, mt, &hooks.release)
+    }
+
+    fn display_facts(&self) -> DisplayFacts {
+        display_facts_of((self.resources.hooks().feed.sink)())
+    }
+
+    fn acb_ok(&self) -> bool {
+        self.resources.hooks().release.plane.any_handle()
     }
 }
 
@@ -358,7 +422,15 @@ impl FeedControl for FeedBackend {
             native_acknowledged);
     }
 
-    fn take_preroll_volume(&mut self) -> Option<i32> { FEED_TX.take_preroll_volume() }
+    fn restore_preroll_volume(&mut self, mt: &MainThread) {
+        let Some(volume) = FEED_TX.take_preroll_volume() else { return };
+        unsafe { (self.resources.hooks().feed.sink)().set_volume(mt, volume) };
+        plx_base::eventlog::log(&format!("preroll: volume set {volume} (restored; no readback)"));
+    }
+
+    fn mirror_playstate(&mut self, mt: &MainThread, stage: Stage, playing: bool) {
+        (self.resources.hooks().feed.mirror_playstate)(mt, stage, playing);
+    }
 }
 
 #[cfg(test)]
@@ -726,17 +798,23 @@ pub(crate) mod tests {
         FEED_TX.reset();
     }
 
-    /// The mute a paused preroll saved is the feed's to hand back, once.
+    /// The mute a paused preroll saved is restored once by `restore_preroll_volume`, clearing it.
     #[test]
-    fn the_saved_preroll_volume_is_handed_back_once() {
+    fn the_saved_preroll_volume_is_restored_once() {
         let _serial = plx_base::testlock::serial();
+        // SAFETY: a host test; nothing here touches the thread-affine state the token guards.
+        let mt = unsafe { MainThread::assume() };
         FEED_TX.reset();
         let mut backend = backend();
         let control: &mut dyn FeedControl = &mut backend;
-        assert_eq!(control.take_preroll_volume(), None, "nothing is muted");
+        control.restore_preroll_volume(&mt);
+        assert!(!FEED_TX.preroll_muted(), "nothing was muted");
         FEED_TX.note_preroll_muted(30);
-        assert_eq!(control.take_preroll_volume(), Some(30));
-        assert_eq!(control.take_preroll_volume(), None, "the mute is cleared by the take");
+        assert!(FEED_TX.preroll_muted());
+        control.restore_preroll_volume(&mt);
+        assert!(!FEED_TX.preroll_muted(), "the mute is cleared by the restore");
+        control.restore_preroll_volume(&mt);
+        assert!(!FEED_TX.preroll_muted());
     }
 
     /// The feed's request to seek again reaches the player as a numbered raw fact, together with

@@ -23,19 +23,16 @@
 //! A platform crate names the application crate's types through `host` alone; the hook tables a `Services` is
 //! built from (`plx_os::tv`) come from their own crate, which it depends on directly.
 //!
-//! **The media values.** The application keeps the playback composition (`app::adapters::backends`) until W11a
-//! moves it into the webOS platform, so `host` hands a platform READY [`MediaBoot`] values, and a platform crate names
-//! no `PlayerAdapter` (the type `MediaBoot::compose` takes): [`WEBOS_MEDIA`] is the television's (the plane owner's
-//! boot, then the Feed and the product URI driver), compiled in every build of the application because it carries no `cfg` (the application cannot know which platform names it), and, under
-//! `sim`, `FEED_MEDIA` is the desktop's (the Feed over the simulator's sink, no URI driver) and `HOST_SINK`
-//! is that sink itself (also `play-feed`, the module it lives in). A television build never has the desktop pair.
-//! `SIM_PRESENT` is the one other `sim` value: the simulator's [`Present`] hooks, which draw and so stay in the
-//! application, for the desktop's [`FrameSeam`] to state beside the pacer it owns (a television states `FrameSeam::NONE`).
-//! [`NO_MEDIA`] is the one for a platform with no playback (a Tizen build without its `uri` feature, which composes its own driver): no early init, no driver and no resolver,
-//! so the boot publishes `BackendSet::NONE` and logs `compose: backends=none resolver=no`; it carries no `cfg` either.
-//! Each retires at W11a, when the composition moves into the platform that owns it
-//! (`docs/platform-ports.md`, Target shape 8 and W7). The names this module publishes are a known list that a
-//! pin in this file's tests holds: growing it fails until the addition and its retirement point are recorded there.
+//! **The Feed helpers.** Playback composition lives in each platform crate (`plx_platform_webos::media`,
+//! `plx_platform_desktop`, `plx_platform_tizen`). To keep `plx_platform_webos` and `plx_platform_desktop`
+//! independent of `plx_play_feed` and `plx_media_codecs`, the application publishes [`boot_ffmpeg`] (the
+//! bundled-FFmpeg init shared by webOS and desktop), [`compose_feed`] (installing the Feed backend or,
+//! without `play-feed`, the installed display sink), and [`native_slot_available`] (the URI probe's
+//! `NativeSessionStartGuard` check under `devtriggers` + `play-uri`). `HOST_SINK` (`sim` + `play-feed`)
+//! remains here until W11b-3a replaces it with `HostPacketSink`. `SIM_PRESENT` is the simulator's
+//! [`Present`] hooks, which draw and stay in the application. The names this module publishes are a
+//! known list that a pin in this file's tests holds: growing it fails until the addition and its
+//! retirement point are recorded there.
 //!
 //! **The hosted contract's exit half.** A platform whose process belongs to a host (Target shape 7) starts its own loop
 //! thread, calls [`run`] on it, and must answer the host's `on_stopped(code, clean)` exactly once, whichever of two
@@ -78,7 +75,7 @@ pub use plx_shell_sdl::{GlProfile, InitHooks, InitSteps, OpenAsk, Placement, Sdl
 pub use plx_ui::consts::{Action, RawKey};
 /// The simulator's video sink, the Feed backend's host sink built with the simulator's decoded picture: what the desktop
 /// platform's `Services` hold as their video sink and display binding. Under the cfg of the module it lives in, so a
-/// television build never has it. Retires at W11a with `FEED_MEDIA`.
+/// television build never has it. Retires at W11b-3a.
 #[cfg(all(feature = "sim", feature = "play-feed"))]
 pub use crate::app::adapters::hostsim::HOST_SINK;
 
@@ -88,31 +85,26 @@ pub use crate::app::adapters::hostsim::HOST_SINK;
 #[cfg(feature = "sim")]
 pub const SIM_PRESENT: Present = crate::app::adapters::sim_present::PRESENT;
 
-/// The television's [`MediaBoot`]: the plane owner's and bundled FFmpeg's boot (`backends::acb_init`, once per process,
-/// on a boot that touches the television) and the composition of the Feed plus the product URI driver (`backends::compose_native`). Compiled in every
-/// build, because it carries no `cfg`: the application cannot know which platform names it. Retires at W11a, when the composition moves into the webOS platform.
-pub const WEBOS_MEDIA: MediaBoot = MediaBoot {
-    early_init: crate::app::adapters::backends::acb_init,
-    compose: crate::app::adapters::backends::compose_native,
-};
+/// Boot bundled FFmpeg (`plx_media_codecs::ffi::boot`), once per process, for platforms that bundle it
+/// (webOS, including `PLAYBACK_BACKENDS=uri`, and the desktop simulator).
+pub fn boot_ffmpeg() {
+    crate::app::adapters::backends::boot_ffmpeg();
+}
 
-/// The desktop's [`MediaBoot`]: bundled FFmpeg boot (`backends::feed_early_init`), and the Feed over the simulator's
-/// sink as the only driver, with no URI driver and so no resolver. `sim` builds only. Retires at W11a with [`WEBOS_MEDIA`].
-#[cfg(feature = "sim")]
-pub const FEED_MEDIA: MediaBoot = MediaBoot {
-    early_init: crate::app::adapters::backends::feed_early_init,
-    compose: crate::app::adapters::backends::compose_feed_alone,
-};
+/// Compose the Feed backend (or, in a build without `play-feed`, the installed display sink) into `adapter`.
+pub fn compose_feed(adapter: &mut plx_media::player::adapter::PlayerAdapter) {
+    crate::app::adapters::backends::compose_feed(adapter);
+}
 
-/// The [`MediaBoot`] of a platform with no playback: no early init, a composition that installs no driver
-/// (`BackendSet::NONE`, no resolver). Compiled in every build, like [`WEBOS_MEDIA`], because it carries no `cfg`:
-/// a hosted platform that is neither the television nor the simulator (the Tizen build without its `uri` feature) states it. The boot
-/// still publishes the composition through the one path, so the log reads `compose: backends=none resolver=no`.
-/// Retires at W11a with [`WEBOS_MEDIA`], when each platform composes its own drivers.
-pub const NO_MEDIA: MediaBoot = MediaBoot {
-    early_init: crate::app::adapters::backends::no_early_init,
-    compose: crate::app::adapters::backends::compose_none,
-};
+/// Whether the Feed's native session slot is free for the URI-mode probe (`devtriggers` + `play-uri`).
+#[cfg(all(feature = "devtriggers", feature = "play-uri"))]
+pub fn native_slot_available() -> bool {
+    crate::app::adapters::backends::native_slot_available()
+}
+
+/// Test-only seams for sibling platform crates (`plx_platform_webos`).
+#[cfg(feature = "test-support")]
+pub mod testing;
 
 /// Boot the application on `platform` and return the status it ended with: the application's entry
 /// (`run_application`), which installs the platform's services, brings the window up through its
@@ -401,11 +393,8 @@ mod surface_pin_tests {
          recorded list. To add a name, record the addition and its retirement point in docs/platform-ports.md \
          (Target shape 8's interface bullet and the W7 entry), then add it to HOST_ITEMS with the `cfg` its item carries.";
 
-    /// Every name `host.rs` re-exports or defines `pub`, each with the predicate of the `cfg` its item must carry (whitespace
-    /// removed; empty for none). The first groups are the interface of a platform's own types and entry; the media values
-    /// and the simulator's sink are there because the application keeps the playback composition until W11a, which retires
-    /// each of them (`docs/platform-ports.md`, Target shape 8 and W7).
-    const HOST_ITEMS: [(&str, &str); 50] = [
+    /// Every name `host.rs` makes `pub` are exactly HOST_ITEMS, each under exactly its `cfg`. The first groups are the interface of a platform's own types and entry; the Feed helpers and `HOST_SINK` stay until W11b moves Feed composition behind `PacketSink`.
+    const HOST_ITEMS: [(&str, &str); 51] = [
         // What a platform builds, implements and reports input through, and the entry that boots it.
         ("Platform", ""),
         ("Shell", ""),
@@ -457,10 +446,11 @@ mod surface_pin_tests {
         ("SdlFlavor", ""),
         ("GlProfile", ""),
         ("SdlQuit", ""),
-        // The media values: each retires at W11a.
-        ("WEBOS_MEDIA", ""),
-        ("NO_MEDIA", ""),
-        ("FEED_MEDIA", r#"feature="sim""#),
+        // Shared Feed helpers (until W11b) and test seams.
+        ("boot_ffmpeg", ""),
+        ("compose_feed", ""),
+        ("native_slot_available", r#"all(feature="devtriggers",feature="play-uri")"#),
+        ("testing", r#"feature="test-support""#),
         ("HOST_SINK", r#"all(feature="sim",feature="play-feed")"#),
         ("SIM_PRESENT", r#"feature="sim""#),
     ];
@@ -581,53 +571,5 @@ mod surface_pin_tests {
         let list = ["#[cfg(feature = \"sim\")]", "pub use a::{", "    B,", "    C,", "};"].join("\n");
         assert_eq!(pub_uses(&list), [(2, "a::{B,C,};".to_string())]);
         assert!(public_statements(&list)[0].attrs.iter().any(|a| confines_to_sim(a)));
-    }
-}
-
-/// `NO_MEDIA` is a media boot in EVERY build (no `sim`, no webOS), so its test is too.
-#[cfg(test)]
-mod no_media_tests {
-    use super::*;
-
-    /// A platform with no playback composes no driver and no resolver, and the boot's one publisher logs exactly that:
-    /// there is no second logging path for "nothing composed".
-    #[test]
-    fn the_no_playback_boot_composes_nothing_and_the_boot_logs_it() {
-        let mt = unsafe { MainThread::assume() };
-        let mut adapter = plx_media::player::adapter::PlayerAdapter::new(mt);
-        let composed = (NO_MEDIA.compose)(&mut adapter, false);
-        assert!(composed.resolver.is_none(), "no URI driver, so no resolver");
-        assert_eq!(adapter.composed_backends(), plx_playback_contract::BackendSet::NONE, "and no driver of any kind");
-        let controlled = (NO_MEDIA.compose)(&mut adapter, true);
-        assert!(controlled.resolver.is_none(), "a controlled boot composes nothing either");
-
-        let mut session = plx_media::route::PlaybackSession::IDLE;
-        let log = plx_base::eventlog::with_private_log(|| {
-            (NO_MEDIA.early_init)(adapter.mt());
-            crate::app::platform::publish_composition(&mut session, &adapter, composed);
-            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
-        });
-        assert!(!log.contains("ff:"), "NO_MEDIA must not probe bundled FFmpeg: {log:?}");
-        assert!(log.contains("compose: backends=none resolver=no"), "{log:?}");
-        assert_eq!(session.backends(), plx_playback_contract::BackendSet::NONE);
-    }
-}
-
-#[cfg(all(test, feature = "sim"))]
-mod media_boot_tests {
-    use super::*;
-
-    /// `FEED_MEDIA` is the media boot the desktop platform states (`plx_platform_desktop`'s `MEDIA`): it composes the
-    /// Feed over the host sink and no URI driver, so the session holds no resolver and offers no `Uri`.
-    #[test]
-    fn the_desktop_feed_boot_composes_the_feed_and_no_resolver() {
-        let mt = unsafe { MainThread::assume() };
-        (FEED_MEDIA.early_init)(&mt);
-        let mut adapter = plx_media::player::adapter::PlayerAdapter::new(mt);
-        let composed = (FEED_MEDIA.compose)(&mut adapter, false);
-        assert!(composed.resolver.is_none());
-        assert!(!adapter.composed_backends().uri);
-        #[cfg(feature = "play-feed")]
-        assert!(adapter.composed_backends().feed, "the Feed is the desktop's driver");
     }
 }

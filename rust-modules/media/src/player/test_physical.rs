@@ -10,32 +10,30 @@ use super::adapter::PlayerAdapter;
 use plx_base::task::MainThread;
 use plx_play_feed::control::FeedBackend;
 use plx_play_feed::feed_resources::{FeedResources, LoadReceipt};
-use plx_play_feed::native_executor::{FeedHooks, LaunchHooks, NativeHooks, PrepareHooks, ReleaseHooks};
+use plx_play_feed::ffi_host::HostSinkProxy;
+use plx_play_feed::native_executor::NativeHooks;
 use plx_play_feed::pcm_lead::PcmLead;
 use plx_play_feed::physical::FeedSet;
 use plx_play_feed::sf_event::SfEventHooks;
 use plx_play_feed::shared::FEED_SHARED;
-use plx_play_feed::sink_fence::SinkFence;
-use plx_os::tv::sink::{RefusingSink, UnloadTicket, VideoSink};
 use plx_telemetry::telemetry::classes::DemuxExitClass;
 use std::os::raw::c_char;
 
-/// The host sink these fixtures run over: the Feed backend's stand-in with no picture to draw.
-/// (The simulator's own, with its decoded picture, is the application's: `app::adapters::hostsim`.)
-static HOST_SINK: plx_play_feed::ffi_host::HostSink =
-    plx_play_feed::ffi_host::HostSink::new(plx_play_feed::ffi_host::Hooks::over(&plx_play_feed::ffi_host::NoFrames));
-
 /// The seam itself, unfenced: the host sink, in every test build.
-pub(crate) fn raw_sink() -> &'static dyn VideoSink { &HOST_SINK }
-
-const FENCE: SinkFence = SinkFence::new(raw_sink, &RefusingSink(raw_sink));
+pub(crate) fn raw_sink() -> HostSinkProxy {
+    HostSinkProxy(plx_play_feed::ffi_host::raw_no_frames_sink)
+}
 
 /// The sink the fixtures reach the seam through, fenced while an off-frame `Unload` owns the
-/// native object: what the application's composition hands the adapter beside the set.
-pub(crate) fn sink() -> &'static dyn VideoSink { FENCE.current() }
+/// native object.
+pub(crate) fn sink() -> HostSinkProxy {
+    HostSinkProxy(plx_play_feed::ffi_host::fenced_no_frames_sink)
+}
 
 /// [`super::diag`] over the fixtures' sink, for a test that holds no adapter.
-pub(crate) fn diag(ps: &crate::route::PlaybackSession) -> super::Diag { super::diag_on(ps, sink()) }
+pub(crate) fn diag(ps: &crate::route::PlaybackSession) -> super::Diag {
+    super::diag_with(ps, sink().display_facts(), plx_play_feed::ffi_host::acb_ok_for_test())
+}
 
 thread_local! {
     /// The test feed clock: each read advances it by `FEED_TEST_CLOCK_STEP_US`, which is 0 unless
@@ -54,24 +52,10 @@ fn feed_clock_us() -> u64 {
     })
 }
 
-fn mirror_playstate(mt: &MainThread, stage: plx_playback_contract::feed::Stage, playing: bool) {
-    super::acb_mirror_playstate_on(sink(), mt, stage, playing);
-}
-
-fn mute_for_preroll(mt: &MainThread) { super::mute_for_preroll_on(sink(), mt); }
-
 /// The Load worker over the fixtures' fenced sink.
 pub(crate) fn load_thread(payload: plx_play_feed::SendPtr<c_char>, native_epoch: u32,
     receipt: Option<LoadReceipt>, pcm_lead: PcmLead) {
-    plx_play_feed::native_load::load_thread(sink, payload, native_epoch, receipt, pcm_lead);
-}
-
-fn spawn_unload(ticket: UnloadTicket) -> Option<std::thread::JoinHandle<()>> {
-    let worker = plx_play_feed::ffi_host::UnloadWorker::enter();
-    plx_base::task::spawn("sf-unload", move || {
-        let _worker = worker;
-        unsafe { raw_sink().unload(&ticket) }
-    })
+    plx_play_feed::ffi_host::fenced_load_thread(payload, native_epoch, receipt, pcm_lead);
 }
 
 /// The HTTPS credential facade is media's (`curlio`); the Feed only calls this function. The
@@ -82,29 +66,17 @@ fn demux_transport() -> plx_play_feed::DemuxTransport {
 
 /// The hooks the fixtures' Feed runs over: the application's table (`app::adapters::backends`)
 /// with the host sink and the stepped test clock in place of the television's.
-pub(super) const TEST_HOOKS: NativeHooks = NativeHooks {
-    prepare: PrepareHooks {
-        sink,
-        on_exported_window_create: super::engine::exported_window_created,
-        load_refusal_latch: DemuxExitClass::LoadRefused.latch(),
-        receiver_lease_refused_latch: DemuxExitClass::ReceiverLeaseRefused.latch(),
-        receiver_seam_unavailable_latch: DemuxExitClass::ReceiverSeamUnavailable.latch(),
-        side_reader_job: super::subside::JOB,
-    },
-    launch: LaunchHooks {
-        demux_transport,
-        load_thread,
-        sink,
-    },
-    feed: FeedHooks { sink, mirror_playstate, mute_for_preroll, feed_clock_us },
-    release: ReleaseHooks {
-        raw_sink,
-        plane: plx_os::tv::plane::installed(),
-        on_release_step: super::engine::release_step,
-        on_exported_window_destroy: super::engine::exported_window_destroyed,
-        spawn_unload,
-    },
-};
+pub(super) const TEST_HOOKS: NativeHooks = plx_play_feed::ffi_host::no_frames_test_hooks(
+    demux_transport,
+    super::engine::exported_window_created,
+    DemuxExitClass::LoadRefused.latch(),
+    DemuxExitClass::ReceiverLeaseRefused.latch(),
+    DemuxExitClass::ReceiverSeamUnavailable.latch(),
+    super::subside::JOB,
+    feed_clock_us,
+    super::engine::release_step,
+    super::engine::exported_window_destroyed,
+);
 
 /// Hand the pipeline callback its hooks, as the application's boot does before the first `Load`.
 pub(super) fn install_sf_event_hooks() {
@@ -131,7 +103,7 @@ impl PlayerAdapter {
         let mut adapter = Self::new(mt);
         {
             install_sf_event_hooks();
-            assert!(adapter.install_physical(Box::new(feed_set()), sink, start_hooks()).is_ok(),
+            assert!(adapter.install_physical(Box::new(feed_set()), start_hooks()).is_ok(),
                 "a fresh adapter takes its physical set");
         }
         adapter

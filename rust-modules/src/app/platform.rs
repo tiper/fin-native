@@ -47,7 +47,7 @@ use std::os::raw::c_void;
 /// shell crate's own types, re-exported rather than copied: they hold no SDL type. `host` re-exports them all,
 /// beside the SDL helpers below that take them, for a platform crate.
 pub(crate) use plx_shell_sdl::{InitHooks, OpenAsk, Placement};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use plx_shell_sdl::{GlProfile, InitSteps, SdlFlavor, SdlQuit};
 
 /// The window a platform asks for, stated by the platform: its title and where, and how big. The
@@ -274,7 +274,7 @@ pub unsafe fn sdl_open(mt: &MainThread, hooks: &InitHooks, ask: &OpenAsk) -> Res
 /// A surface with no window, for the shells of a process that owns none: a host test, and the loop's
 /// rig. Its swap is `SDL_GL_SwapWindow(NULL)` and its poll is SDL's real process-global queue, which is
 /// what the rig's null handle and the tests that push events have always had. Test builds only.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn detached_surface() -> Box<dyn Surface> {
     Box::new(plx_shell_sdl::Window::DETACHED)
 }
@@ -467,17 +467,17 @@ impl Platform {
 
 /// The shell of a process with no platform: a host test, where nothing owns a window or a bus. Test
 /// builds only, so no entry can boot the application on it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct HostShell;
 
 /// What the test-only shells state about their SDL: the stock layout and a core profile, as a
 /// desktop's, because the rig's tests that reach SDL's real queue run on a desktop's SDL. Test builds only.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) const HOST_TEST_SDL: InitHooks =
     InitHooks { steps: InitSteps::NONE, flavor: SdlFlavor::Stock, gl: GlProfile::Core41, quit: SdlQuit::App };
 
 /// The window the test-only shells ask for: the canvas, no retry. Test builds only.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const HOST_TEST_WINDOW: WindowPlan = WindowPlan {
     title: c"host-test",
     placement: Placement::Panel {
@@ -486,7 +486,7 @@ const HOST_TEST_WINDOW: WindowPlan = WindowPlan {
     },
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Shell for HostShell {
     fn sdl(&self) -> InitHooks {
         HOST_TEST_SDL
@@ -523,10 +523,10 @@ impl Shell for HostShell {
 }
 
 /// The frame probe of a process with no platform: always unarmed. Test builds only.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct HostProbe;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl FrameProbe for HostProbe {
     fn request(&self) {}
     fn prepare_begin(&self) {}
@@ -660,21 +660,21 @@ impl SwapShell {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl MediaBoot {
     /// The media boot of a process with no platform: nothing to initialize and no driver to install.
     pub(crate) const HOST_TEST: MediaBoot = MediaBoot { early_init: host_test_early_init, compose: host_test_compose };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn host_test_early_init(_mt: &MainThread) {}
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn host_test_compose(_adapter: &mut PlayerAdapter, _controlled: bool) -> Composition {
     Composition::default()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Platform {
     /// No platform: the loop's host tests, which build an `App` without an entry and say so by passing
     /// this to it. Every entry is what the no-port defaults answered before the shell and the probe

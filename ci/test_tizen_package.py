@@ -48,12 +48,14 @@ def fake_root(tmp: Path) -> Path:
 
 
 def built(tmp: Path, arch: str = "x86_64") -> tuple[Path, Path]:
-    """A library and its renderer, side by side in one architecture's build directory."""
+    """A library, its renderer, and the bundled FFmpeg trio side by side in one architecture's build directory."""
     so = tmp / arch / "libplx.so"
     so.parent.mkdir(exist_ok=True)
     so.write_bytes(b"elf")
     ass = so.parent / ("libass-plx-host.so.0" if arch == "x86_64" else "libass-plx.so.0")
     ass.write_bytes(ELF)
+    for name in package.FFMPEG_NAMES:
+        (so.parent / name).write_bytes(ELF + b" " + name.encode())
     return so, ass
 
 
@@ -325,6 +327,8 @@ class Staging(unittest.TestCase):
             so, ass = built(Path(tmp))
             host = package.stage(root, so, ass, None, None)
             self.assertEqual((host / "res/libass-plx-host.so.0").read_bytes(), ELF)
+            for name in package.FFMPEG_NAMES:
+                self.assertEqual((host / "res" / name).read_bytes(), ELF + b" " + name.encode())
             for name in ("appfont-cjk.ttf", "appfont-arabic.ttf", "appfont-arabic-bold.ttf", "appfont-hebrew.ttf", "appfont-hebrew-bold.ttf",
                          "subfont-arimo-bold.ttf", "OFL-subtitle-fonts.txt", "subscene-day.jpg", "subscene-night.jpg", "subscene-dusk.jpg"):
                 self.assertTrue((host / "res" / name).is_file(), name)
@@ -339,6 +343,18 @@ class Staging(unittest.TestCase):
             self.assertFalse((host / "res/libass-plx-host.so.0").exists())
             self.assertTrue((host / "res/libass-plx.so.0").is_file())
             self.assertFalse((host / "res/fonts/subs/NotoSansThai-Bold.ttf").exists())
+
+    def test_stage_refuses_missing_ffmpeg_or_unexpected_swscale(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = fake_root(Path(tmp))
+            so, ass = built(Path(tmp))
+            (so.parent / package.FFMPEG_NAMES[1]).unlink()
+            with self.assertRaisesRegex(package.PackageError, package.FFMPEG_NAMES[1]):
+                package.stage(root, so, ass, None, None)
+            (so.parent / package.FFMPEG_NAMES[1]).write_bytes(ELF)
+            (so.parent / "libswscale-plx.so.10").write_bytes(ELF)
+            with self.assertRaisesRegex(package.PackageError, "libswscale-plx.so.10"):
+                package.stage(root, so, ass, None, None)
 
     def test_a_renderer_of_another_name_or_architecture_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -362,11 +378,14 @@ class Staging(unittest.TestCase):
 
 
 def members(names, ass: Path, so_bytes=b"elf"):
-    """The members of a fake package: the library, the renderer under its name, the subtitle manifest and the face it names, the rest text."""
+    """The members of a fake package: the library, the renderer, the FFmpeg trio, the subtitle manifest and the face it names, the rest text."""
     out = []
+    ffmpeg_set = {f"res/{n}": (ass.parent / n).read_bytes() for n in package.FFMPEG_NAMES}
     for name in names:
         if name == "lib/libplx.so":
             out.append((name, so_bytes))
+        elif name in ffmpeg_set:
+            out.append((name, ffmpeg_set[name]))
         elif name.endswith("/manifest.json"):
             out.append((name, json.dumps({"faces": [{"file": "NotoSansThai-Bold.ttf"}]})))
         else:
@@ -433,7 +452,7 @@ class PackageCheck(unittest.TestCase):
     def test_the_renderer_must_be_there_and_be_the_verified_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             tpk, so = self.make(Path(tmp), package.REQUIRED_IN_TPK, drop=("res/libass-plx-host.so.0",))
-            with self.assertRaisesRegex(package.PackageError, "not exactly res/libass-plx-host.so.0"):
+            with self.assertRaisesRegex(package.PackageError, r"not exactly .*res/libass-plx-host\.so\.0"):
                 package.verify_tpk(tpk, so, self.ass, None, None)
         with tempfile.TemporaryDirectory() as tmp:
             tpk, so = self.make(Path(tmp), package.REQUIRED_IN_TPK)
@@ -442,10 +461,22 @@ class PackageCheck(unittest.TestCase):
                 package.verify_tpk(tpk, so, self.ass, None, None)
 
     def test_a_second_native_library_outside_lib_is_refused(self):
-        for name in ("res/libass-plx.so.0", "res/libfreetype.so.6", "res/fonts/subs/plugin.ttf"):
+        for name in ("res/libass-plx.so.0", "res/libfreetype.so.6", "res/libswscale-plx.so.10", "res/fonts/subs/plugin.ttf"):
             with tempfile.TemporaryDirectory() as tmp:
                 tpk, so = self.make(Path(tmp), package.REQUIRED_IN_TPK, extra=((name, ELF),))
                 with self.assertRaisesRegex(package.PackageError, re.escape(name) + r".*section 2\.8"):
+                    package.verify_tpk(tpk, so, self.ass, None, None)
+
+    def test_every_ffmpeg_library_must_be_there_and_match_the_verified_one(self):
+        for name in package.FFMPEG_NAMES:
+            with tempfile.TemporaryDirectory() as tmp:
+                tpk, so = self.make(Path(tmp), [n for n in package.REQUIRED_IN_TPK if n != f"res/{name}"])
+                with self.assertRaisesRegex(package.PackageError, re.escape(f"res/{name}")):
+                    package.verify_tpk(tpk, so, self.ass, None, None)
+            with tempfile.TemporaryDirectory() as tmp:
+                tpk, so = self.make(Path(tmp), package.REQUIRED_IN_TPK)
+                (so.parent / name).write_bytes(ELF + b" rebuilt")
+                with self.assertRaisesRegex(package.PackageError, f"packaged {re.escape(name)} differs"):
                     package.verify_tpk(tpk, so, self.ass, None, None)
 
     def test_a_subtitle_face_the_manifest_names_must_be_packaged(self):

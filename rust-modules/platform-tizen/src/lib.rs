@@ -58,7 +58,10 @@ pub use host_abi::{PlxHostApi, PlxHostCue, PlxHostEvent};
 
 use plx_os::tv::authority::Authority;
 use plx_os::tv::secure::StoreMode;
-use plx_os::tv::{IdentityHooks, Libraries, LegacyWebosMedia, SecureHooks, Services, StorageHooks, SystemHooks};
+use plx_os::tv::{
+    CapsSource, IdentityHooks, Libraries, LegacyWebosMedia, SecureHooks, Services, SoundHooks, StorageHooks,
+    SystemHooks,
+};
 use plxnative_modules::host::{self, Platform};
 
 /// The process's one hosted run: the host's callbacks, the input queue, the stop gate. The four exports and
@@ -87,6 +90,7 @@ static SERVICES: Services = Services {
         start_capability_probe: IdentityHooks::NONE.start_capability_probe,
         repair_native_video: IdentityHooks::NONE.repair_native_video,
         packet_probe: Some(esprobe::command),
+        caps_source: CapsSource::Computed { build: identity::tizen_caps, measured: false },
         device_files: IdentityHooks::NONE.device_files,
         system_locale: identity::system_locale,
         sound_output: IdentityHooks::NONE.sound_output,
@@ -103,6 +107,7 @@ static SERVICES: Services = Services {
     layout: layout::LAYOUT,
     libraries: Libraries { curl: &["libcurl.so.4"], egl: &["libEGL.so.1"] },
     crash_capture: plx_os::tv::crash_capture::Hooks::NONE,
+    sound: SoundHooks::NONE,
     legacy_webos_media: LegacyWebosMedia::NONE,
 };
 
@@ -110,12 +115,23 @@ static SHELL: surface::TizenShell = surface::TizenShell { hosted: &HOSTED };
 
 static PROBE: surface::NoProbe = surface::NoProbe;
 
+#[cfg(not(feature = "uri"))]
+fn no_early_init(_mt: &host::MainThread) {}
+
+#[cfg(not(feature = "uri"))]
+fn compose_none(_adapter: &mut plx_media::player::adapter::PlayerAdapter, _controlled: bool) -> host::Composition {
+    host::Composition::default()
+}
+
 /// What the platform composes for playback. With the `uri` feature: the Tizen URI driver over the host's native
-/// player ([`player::MEDIA`]). Without it: `host::NO_MEDIA`, no driver and no resolver.
+/// player ([`player::MEDIA`]). Without it: no driver and no resolver.
 #[cfg(feature = "uri")]
 const MEDIA: host::MediaBoot = player::MEDIA;
 #[cfg(not(feature = "uri"))]
-const MEDIA: host::MediaBoot = host::NO_MEDIA;
+const MEDIA: host::MediaBoot = host::MediaBoot {
+    early_init: no_early_init,
+    compose: compose_none,
+};
 
 /// The Tizen platform: what [`exports`]' loop thread hands `host::run`.
 pub(crate) static PLATFORM: Platform = Platform::new(&SERVICES, &SHELL, &PROBE, MEDIA);
@@ -132,6 +148,10 @@ mod tests {
         assert_eq!(SERVICES.storage.authority, Authority::Files);
         assert!(SERVICES.identity.repair_native_video.is_none());
         assert!(SERVICES.identity.packet_probe.is_some(), "Settings > Diagnostics offers the packet-player probe");
+        assert!(matches!(
+            SERVICES.identity.caps_source,
+            CapsSource::Computed { build, measured: false } if build() == plx_os::devcaps::Caps::assumed()
+        ));
         assert!(matches!((SERVICES.identity.sound_output)(), plx_os::tv::sound::Reply::NoPlatform));
         assert_eq!(SERVICES.legacy_webos_media.display_sink.window_mode(), plx_os::tv::sink::VP_NONE);
         assert!(!SERVICES.legacy_webos_media.sink.feed_abi_is_cow(), "the refusing sink, not a native one");
@@ -181,6 +201,21 @@ mod tests {
             .map(|(rel, _)| rel)
             .collect();
         assert!(hits.is_empty(), "SDL is named in the Tizen platform: {hits:?}");
+    }
+
+    #[cfg(not(feature = "uri"))]
+    #[test]
+    fn the_no_playback_boot_composes_nothing_and_early_init_is_quiet() {
+        let log = plx_base::eventlog::with_private_log(|| {
+            let mt = unsafe { host::MainThread::assume() };
+            (MEDIA.early_init)(&mt);
+            let mut adapter = plx_media::player::adapter::PlayerAdapter::new(mt);
+            let composed = (MEDIA.compose)(&mut adapter, false);
+            assert!(composed.resolver.is_none());
+            assert_eq!(adapter.composed_backends(), plx_playback_contract::BackendSet::NONE);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(!log.contains("ff: "), "early_init does not start FFmpeg: {log}");
     }
 
     /// **The application is reached through `host` and nothing else** (Decision 3's amendment): every path

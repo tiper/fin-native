@@ -14,7 +14,7 @@
 #   present  — the present gate's worker door: ONE atomic static in machine/src/present.rs and ONE
 #              `wake_from_worker`.
 #   effect   — `Effect::` spelled nowhere (the enum is `Fx::`, the app's `AppFx::`).
-#   sink     — `tv::sink::installed` and `VideoSink` only under player/, tv/, tv.rs, platform-webos's `webos/` and `port.rs`, platform-desktop's `lib.rs` and app/adapters/backends.rs
+#   sink     — `tv::sink::installed` and `VideoSink` only under player/, tv/, tv.rs, platform-webos's `webos/`, `port.rs`, `media.rs` and `dev/`, platform-desktop's `lib.rs` and app/adapters/backends.rs
 #              (step L15: the Starfish/ACB verbs are the player's alone).
 #
 # Phase 4 rule (D3 rewrite, phase 12):
@@ -1168,11 +1168,9 @@ else fail "frame: $frame_bad line(s) of a privileged OS-primitive call outside a
 fi # frame
 
 # sink: the Starfish/ACB verbs (`tv::sink::VideoSink`) are the player's alone (step L15). Only
-# `player/`, the native `webos/` port and `port.rs` of `platform-webos/`, `lib.rs` of `platform-desktop/`
-# (`port.rs` and `lib.rs` name one each) and `tv.rs` with `tv/` (which hold it) name `tv::sink::installed` or `VideoSink`; so does
-# `app/adapters/backends.rs`, the boot composition that resolves the installed display once for the
-# ACB plane's boot and hands it on (it was `player/plane_boot.rs`; the composition root is where the
-# driver set is built). Every other module reaches the television through the narrower `tv` interfaces,
+# `player/`, the native `webos/` port, `port.rs`, `media.rs`, and `dev/` of `platform-webos/`, `lib.rs` of `platform-desktop/`
+# and `tv.rs` with `tv/` (which hold it) name `tv::sink::installed` or `VideoSink`; so does
+# `app/adapters/backends.rs`, the Feed composition root (`compose_feed` resolving `sink::installed`). Every other module reaches the television through the narrower `tv` interfaces,
 # the rest of the platform crates among them (`platform-webos/`'s `system.rs`, `keymanager.rs`, `webos.rs` and `lib.rs`,
 # `platform-desktop/`'s `bin/sim.rs`): the exemption is those three paths, not the crates. A backend crate (`play-feed/`,
 # `play-uri/`) receives an injected sink: it may name the sink traits but never resolves `installed` or `display_installed`.
@@ -1187,7 +1185,7 @@ while IFS= read -r line; do
   case "$p" in "$SRC_PLAY_FEED"/*|"$SRC_PLAY_URI"/*)
     case "$line" in *tv::sink::installed*|*tv::sink::display_installed*) ;; *) continue ;; esac ;;
   esac
-  case "$p" in "$SRC_MEDIA"/player/*|"$SRC_OS"/tv/*|"$SRC_OS"/tv.rs|"$SRC_PLATFORM_WEBOS"/webos/*|"$SRC_PLATFORM_WEBOS"/port.rs|"$SRC_PLATFORM_DESKTOP"/lib.rs|"$SRC"/app/adapters/backends.rs) continue ;; esac
+  case "$p" in "$SRC_MEDIA"/player/*|"$SRC_OS"/tv/*|"$SRC_OS"/tv.rs|"$SRC_PLATFORM_WEBOS"/webos/*|"$SRC_PLATFORM_WEBOS"/port.rs|"$SRC_PLATFORM_WEBOS"/media.rs|"$SRC_PLATFORM_WEBOS"/dev/*|"$SRC_PLATFORM_DESKTOP"/lib.rs|"$SRC"/app/adapters/backends.rs) continue ;; esac
   if is_wholly_test "$p"; then continue; fi
   echo "    $line"; sink_bad=$((sink_bad+1))
 done < <(grep_code 'tv::sink::(installed|display_installed)|\b(VideoSink|DisplaySink)\b' "$SRC" "$SRC_OS" "$SRC_UI" "$SRC_MEDIA" "$SRC_PLAYBACK_CONTRACT" "$SRC_PLAY_URI" "$SRC_PLAY_FEED" "$SRC_MEDIA_CODECS" "$SRC_APPKIT" "$SRC_SCREENS" "$SRC_OWP" "$SRC_SHELL_SDL" "$SRC_PLATFORM_WEBOS" "$SRC_PLATFORM_DESKTOP" "$SRC_PLATFORM_TIZEN")
