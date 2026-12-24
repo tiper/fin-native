@@ -466,9 +466,23 @@ pub(super) fn add_user(next: &mut plx_plex::plex::session::Session, committed: &
 /// still registered, and they are retired as a profile switch retires them; otherwise the previous
 /// user's server stays listed beside the new user's, answered by the one client the backend has.
 pub(super) fn seat_signed_in_roster(registry: &mut [owner::RegistryPlan], op: owner::SessionOp) {
-    if op != owner::SessionOp::Login {
-        return;
+    if op == owner::SessionOp::Login {
+        replace_live_roster(registry);
     }
+}
+
+/// **A user's sign-out leaves only the remaining user's servers live** (the session owner's plan
+/// for the sign-out's picker): the signed-out user's server would otherwise stay registered with
+/// its token, and picking the remaining user, which reuses this install, would list its libraries
+/// beside those of a server it already has.
+pub(super) fn seat_remaining_roster(registry: &mut [owner::RegistryPlan], signing_out: bool) {
+    if signing_out {
+        replace_live_roster(registry);
+    }
+}
+
+/// Every install in `registry` retires the live servers, as a profile switch does.
+fn replace_live_roster(registry: &mut [owner::RegistryPlan]) {
     for plan in registry {
         if let owner::RegistryPlan::Install { commit, .. } = plan {
             *commit = owner::RosterCommit::Switch;
@@ -705,7 +719,7 @@ mod tests {
 
     // ---- Several users ----
 
-    /// A sign-in's install retires the servers the previous user left registered; nothing else's does.
+    /// A sign-in's install retires the servers the previous user left registered; a picker's does not.
     #[test]
     fn a_sign_in_installs_its_servers_in_place_of_the_previous_users() {
         let install = || vec![owner::RegistryPlan::Install { sources: Vec::new(), primary: Some(0),
