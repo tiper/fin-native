@@ -3606,6 +3606,8 @@ fn install_roster(sources: &[SourceRef], primary: Option<usize>, client_id: &str
         // so this `else` is unreachable today and is a `continue` rather than an `expect` because
         // a roster entry has never been allowed to cost more than itself (`de_soft_vec`).
         let Some(origin) = s.origin() else { continue };
+        // Registering logs the address, and the session that publishes these names may not be saved yet.
+        plx_base::eventlog::scrub::add_identities(&[&s.name, &s.machine_id, origin.host()]);
         // Applied atomically inside the same write (#95 step 8) — a re-pointed slot's fresh
         // `Client` gets its connection facts from THIS call rather than a separate one after.
         let connection =

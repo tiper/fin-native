@@ -64,9 +64,9 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
 - Runtime root (`base/src/paths.rs`): every FinNative install, the stable one included, takes
   `/tmp/<app id>`, because a stable PlxNative on the same set owns the bare `/tmp`. The app ids are
   `io.github.tiper.finnative[.debug]`, and the saved-state keys read `finstate.*`.
-- The log scrubber's names (`base/src/eventlog/scrub.rs`): the saved session's, and a Jellyfin sign-in or
-  profile switch adds its server's before the registry installs it (`add_identities`, called by `name_to_scrubber`
-  in `session/src/auth/finnative.rs`).
+- The log scrubber's names (`base/src/eventlog/scrub.rs`): the saved session's, and those of each server
+  the registry is about to install, which it logs by address before the session is saved (`add_identities`, called
+  by `install_roster` in `session/src/auth.rs`).
 - Link order (`media-codecs/src/ffi.rs`): `libswresample` sits between avcodec and avutil in the load order.
 - Profile switch (`Account`, `plex/src/plex/session.rs`): a backend with no plex.tv account cannot switch
   profiles until two of its users are saved (`can_switch_profiles`).

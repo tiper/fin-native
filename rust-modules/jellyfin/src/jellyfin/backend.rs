@@ -246,13 +246,14 @@ impl JfBackend {
         let base = saved_base(&saved.server);
         let Some(origin) = Origin::parse(&base) else { return };
         let machine_id = super::ids::normalize(&saved.server.machine_id);
+        let token = saved.pms_token();
         let allowed = || grant::credential_allowed_for(&machine_id, &origin);
         if allowed() || PlaintextAsk::capture(&saved.account_token).refused(&machine_id) {
             return;
         }
         let seen = self.proofs.load(Ordering::Acquire);
         let _one = self.proving.lock().unwrap_or_else(|p| p.into_inner());
-        if allowed() || self.proofs.load(Ordering::Acquire) != seen || !still_saved(saved.pms_token()) {
+        if allowed() || self.proofs.load(Ordering::Acquire) != seen || !still_saved(token) {
             return;
         }
         let proved = prove_grant(
@@ -263,10 +264,10 @@ impl JfBackend {
                 self.remember_name(&base, &info.server_name);
                 Some(super::ids::normalize(&info.id))
             },
-            |ask| vouch_saved(ask, saved.pms_token(), &machine_id, &origin),
+            |ask| vouch_saved(ask, token, &machine_id, &origin),
         );
         // Not counted once the sign-in moved on: a call waiting with the new one proves its own server.
-        if still_saved(saved.pms_token()) {
+        if still_saved(token) {
             self.proofs.fetch_add(1, Ordering::Release);
         }
         if let Err(why) = proved {
@@ -1633,27 +1634,29 @@ mod resume_tests {
         assert!(with_user(&switched, SERVER, &user()).is_none());
     }
 
+    /// Save a sign-in on [`SERVER`] with `token`, or none when it is empty.
+    pub(super) fn save_sign_in(token: &str) {
+        let server = ServerRef { machine_id: SERVER.into(), token: token.into(), ..Default::default() };
+        plx_plex::plex::session::save(&Session { client_id: "cid-test".into(), server, ..Default::default() });
+    }
+
     /// A resume that finishes after its sign-in moved on (a switch, a sign-out) installs nothing,
     /// and leaves a call waiting with the new sign-in to resume it; the saved sign-in's is installed.
     #[test]
     fn a_resume_overtaken_by_a_switch_or_a_sign_out_is_not_installed() {
         use super::super::client::tests::client;
-        use plx_plex::plex::session::{save, TempSession};
+        use plx_plex::plex::session::TempSession;
         use std::sync::atomic::Ordering;
         let _serial = plx_base::testlock::serial();
         let _session = TempSession::new("late-resume");
         let backend = JfBackend::default();
-        let signed_in_with = |token: &str| {
-            let server = ServerRef { machine_id: SERVER.into(), token: token.into(), ..Default::default() };
-            save(&Session { client_id: "cid-test".into(), server, ..Default::default() });
-        };
         for now in ["another user's token", ""] {
-            signed_in_with(now);
+            save_sign_in(now);
             assert!(backend.settle_resume(Some(client(vec![]).0), "token").is_none());
             assert!(backend.installed().is_none());
             assert_eq!(backend.resumes.load(Ordering::Acquire), 0, "a waiting call resumes for itself");
         }
-        signed_in_with("token");
+        save_sign_in("token");
         assert!(backend.settle_resume(None, "token").is_none(), "the server did not accept it");
         assert_eq!(backend.resumes.load(Ordering::Acquire), 1, "the calls that waited fail with it");
         let resumed = backend.settle_resume(Some(client(vec![]).0), "token").expect("still the saved sign-in");
@@ -1824,15 +1827,10 @@ mod grant_tests {
             |_| { mints.set(mints.get() + 1); if mints.get() == 1 { Err(STALE) } else { Ok(()) } });
         assert_eq!(proved, Ok(()));
         assert_eq!((probes.get(), mints.get()), (2, 2), "the second mint rests on a second answer");
-
-        let mints = Cell::new(0);
-        assert_eq!(prove_grant(SERVER, PlaintextAsk::undecided, || Some(SERVER.into()), |_| { mints.set(mints.get() + 1); Err(STALE) }),
-            Err(STALE));
-        assert_eq!(mints.get(), 2, "stale twice stays stale");
     }
 
     /// Each mint rests on a capture taken before the probe behind it, so a refusal, a sign-out or a
-    /// network change while the server is being asked makes that mint stale.
+    /// network change while the server is being asked makes that mint stale. Stale twice stays stale.
     #[test]
     fn a_grant_is_captured_before_the_server_is_asked() {
         let steps = std::cell::RefCell::new(Vec::new());
@@ -1848,13 +1846,11 @@ mod grant_tests {
     /// backend.)
     #[test]
     fn a_proof_overtaken_by_a_switch_or_a_sign_out_grants_nothing() {
-        use plx_plex::plex::session::{save, ServerRef, Session, TempSession};
         let _serial = plx_base::testlock::serial();
-        let _session = TempSession::new("late-proof");
+        let _session = plx_plex::plex::session::TempSession::new("late-proof");
         let lan = super::Origin::http("192.168.1.20", 8096);
         let mint_with = |saved: &str| {
-            let server = ServerRef { machine_id: SERVER.into(), token: saved.into(), ..Default::default() };
-            save(&Session { client_id: "cid-test".into(), server, ..Default::default() });
+            super::resume_tests::save_sign_in(saved);
             super::vouch_saved(&PlaintextAsk::undecided(), "token", SERVER, &lan)
         };
         assert_eq!(mint_with("another user's token"), Err(Unproved::SignInMoved));

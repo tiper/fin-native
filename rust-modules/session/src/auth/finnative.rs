@@ -253,14 +253,6 @@ fn quick_connect(epoch: u64, jf: &mut JfClient, output: &dyn owner::ObservationS
     None
 }
 
-/// The registry logs a server's address as it installs it, before the save that publishes the
-/// session's names: the log's scrubber learns this server's here.
-fn name_to_scrubber(source: &SourceRef) {
-    let host = source.origin().map(|o| o.host().to_owned());
-    plx_base::eventlog::scrub::add_identities(
-        [source.name.clone(), source.machine_id.clone()].into_iter().chain(host));
-}
-
 /// Hand a signed-in server to the session owner as the primary: the same observations a plex.tv
 /// sign-in ends with. `install` gives the backend its client, once its servers were published:
 /// a sign-in abandoned before that installs none.
@@ -288,7 +280,6 @@ fn finish(epoch: u64, jf: JfClient, info: &PublicSystemInfo, session: Session, o
     source.extensions.0.insert(backend::BASE_KEY.into(), jf.base().into());
     // Who signed in, so a launch resumes without asking the server again.
     backend::save_user(&mut source.extensions, &backend::user_record(&session));
-    name_to_scrubber(&source);
     let server = super::server_ref(&source);
     if !output.progress(AuthProgress::Registry(RegistryProgress::Install {
         epoch,
@@ -316,10 +307,7 @@ pub(super) fn endpoint_worker(
         return None;
     }
     reprove(session, machine_id, |base| backend::curl_client(base, &session.client_id).probe().ok(),
-        |id, origin| {
-            vouch_again_when_stale(ask, || capture_again(ACCOUNT_MARKER, output), id, origin,
-                CredentialPolicy::build(), live_grant)
-        })
+        |id, origin| grant_saved(ask, output, id, origin))
 }
 
 /// [`endpoint_worker`] with its IO passed in: `probe` asks a base who it is, `grant` vouches for
@@ -410,6 +398,11 @@ fn vouch_again_when_stale(
 fn capture_again(account_token: &str, output: &dyn owner::ObservationSink) -> Option<PlaintextAsk> {
     let ask = PlaintextAsk::capture(account_token);
     output.live().then_some(ask)
+}
+
+/// [`vouch_again_when_stale`], live, for a saved server: what a re-proof and a switch grant with.
+fn grant_saved(ask: &PlaintextAsk, output: &dyn owner::ObservationSink, machine_id: &str, origin: &Origin) -> Result<(), MintRefusal> {
+    vouch_again_when_stale(ask, || capture_again(ACCOUNT_MARKER, output), machine_id, origin, CredentialPolicy::build(), live_grant)
 }
 
 /// The live mint behind [`vouch`].
@@ -516,10 +509,7 @@ pub(super) fn switch_worker(
         session,
         tile,
         |base| backend::curl_client(base, &session.client_id).probe().ok(),
-        |id, origin| {
-            vouch_again_when_stale(ask, || capture_again(ACCOUNT_MARKER, output), id, origin,
-                CredentialPolicy::build(), live_grant)
-        },
+        |id, origin| grant_saved(ask, output, id, origin),
         |base, token| backend::curl_client(base, &session.client_id).who_is(token),
     );
     output.live().then_some(outcome)
@@ -542,7 +532,6 @@ fn switch_with(
         log("auth: switch -> no saved sign-in for this user");
         return failed(msg::browse_auth_sign_in_again(&tile.title));
     };
-    saved.sources.iter().for_each(name_to_scrubber);
     let at = plx_plex::plex::session::Session { sources: saved.sources.clone(), ..Default::default() };
     if reprove(&at, &saved.server.machine_id, probe, grant).is_none() {
         return super::offline_switch_outcome(session, tile, None);
@@ -636,6 +625,14 @@ mod tests {
 
     const SERVER: &str = "0123456789abcdef0123456789abcdef";
 
+    /// An output that is `live` or not, and hands every observation to `take`.
+    struct Sink<F> { live: bool, take: F }
+    impl<F: Fn(AuthProgress) -> bool> owner::ObservationSink for Sink<F> {
+        fn live(&self) -> bool { self.live }
+        fn progress(&self, value: AuthProgress) -> bool { (self.take)(value) }
+        fn terminal(&self, value: AuthProgress) -> bool { (self.take)(value) }
+    }
+
     fn saved(origin: &str) -> Saved {
         let mut source = SourceRef { machine_id: SERVER.into(), origin_url: origin.into(), ..Default::default() };
         source.extensions.0.insert(backend::BASE_KEY.into(), format!("{origin}/jellyfin").into());
@@ -712,14 +709,9 @@ mod tests {
     /// Work that was abandoned takes no second capture.
     #[test]
     fn abandoned_work_is_not_captured_again() {
-        struct Sink(bool);
-        impl owner::ObservationSink for Sink {
-            fn live(&self) -> bool { self.0 }
-            fn progress(&self, _: AuthProgress) -> bool { self.0 }
-            fn terminal(&self, _: AuthProgress) -> bool { self.0 }
-        }
-        assert!(capture_again(ACCOUNT_MARKER, &Sink(true)).is_some());
-        assert!(capture_again(ACCOUNT_MARKER, &Sink(false)).is_none());
+        let sink = |live| Sink { live, take: |_| true };
+        assert!(capture_again(ACCOUNT_MARKER, &sink(true)).is_some());
+        assert!(capture_again(ACCOUNT_MARKER, &sink(false)).is_none());
     }
 
     #[test]
@@ -774,26 +766,20 @@ mod tests {
     /// installed one.
     #[test]
     fn an_abandoned_sign_in_installs_no_client() {
-        use std::cell::RefCell;
-        struct Sink<'a> { steps: &'a RefCell<Vec<&'static str>>, takes: usize }
-        impl owner::ObservationSink for Sink<'_> {
-            fn live(&self) -> bool { true }
-            fn progress(&self, value: AuthProgress) -> bool {
-                if self.steps.borrow().len() == self.takes { return false; }
-                self.steps.borrow_mut().push(match value {
+        let info = answers(SERVER).expect("a server");
+        let run = |takes| {
+            let steps = std::cell::RefCell::new(Vec::new());
+            let take = |value| {
+                if steps.borrow().len() == takes { return false; }
+                steps.borrow_mut().push(match value {
                     AuthProgress::Registry(_) => "servers",
+                    AuthProgress::Login(LoginProgress::SignedIn { .. }) => "signed in",
                     _ => "authorized",
                 });
                 true
-            }
-            fn terminal(&self, _: AuthProgress) -> bool { self.steps.borrow_mut().push("signed in"); true }
-        }
-        let _serial = plx_base::testlock::serial();
-        let info = answers(SERVER).expect("a server");
-        let run = |takes| {
-            let steps = RefCell::new(Vec::new());
+            };
             let jf = backend::curl_client("http://192.168.1.20:8096", "cid-test");
-            finish(1, jf, &info, me("a1", "tok-a").expect("a user"), &Sink { steps: &steps, takes },
+            finish(1, jf, &info, me("a1", "tok-a").expect("a user"), &Sink { live: true, take },
                 |_| steps.borrow_mut().push("client"));
             steps.into_inner()
         };
@@ -802,45 +788,22 @@ mod tests {
         assert_eq!(run(usize::MAX), ["authorized", "servers", "client", "signed in"]);
     }
 
-    /// The registry logs a new server's address as it installs it, before the sign-in is saved: the
-    /// log's scrubber has to know the names by then.
+    /// The registry logs a server's address as it installs it, before the sign-in or the switch it is
+    /// installed for is saved: the log's scrubber has to know the names by then.
     #[test]
-    fn a_new_servers_names_are_scrubbed_before_it_is_installed() {
-        struct Sink;
-        impl owner::ObservationSink for Sink {
-            fn live(&self) -> bool { true }
-            fn progress(&self, value: AuthProgress) -> bool {
-                if let AuthProgress::Registry(RegistryProgress::Install { sources, .. }) = value {
-                    log(&format!("registered at {}:8096 as {}", sources[0].address, sources[0].name));
-                }
-                true
-            }
-            fn terminal(&self, _: AuthProgress) -> bool { true }
-        }
-        let info = PublicSystemInfo { server_name: "Attic shelf".into(), ..answers(SERVER).expect("a server") };
+    fn a_server_is_named_to_the_scrubber_before_its_install_is_logged() {
         let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("unsaved-server");
+        plx_plex::plex::reset_servers_for_test();
+        let (_, mut sources) = signed_on(OTHER, "b2", "tok-b");
+        sources[0].origin_url = "http://attic.example.test:8096".into();
         plx_base::eventlog::with_private_log(|| {
-            let jf = backend::curl_client("http://attic.example.test:8096", "cid-test");
-            finish(1, jf, &info, me("a1", "tok-a").expect("a user"), &Sink, |_| ());
+            let install = owner::RegistryPlan::Install { sources, primary: Some(0), commit: owner::RosterCommit::Switch };
+            assert!(super::super::execute_session_registry(&install, "cid-test"));
             let written = std::fs::read_to_string(plx_base::eventlog::events_log()).expect("the log");
-            assert!(written.contains("registered at <name>:8096 as <name>"), "{written}");
+            assert!(written.contains("registered at <name>:8096"), "{written}");
         });
-    }
-
-    /// A switch to a user of another server installs a server the scrubber's list, the seated
-    /// session's, does not name; the server need not answer for it.
-    #[test]
-    fn a_switched_to_servers_names_are_scrubbed() {
-        let (server, mut sources) = signed_on(OTHER, "b2", "tok-b");
-        sources[0].origin_url = "http://cellar.example.test:8096".into();
-        sources[0].name = "Cellar shelf".into();
-        let mut session = session_on(SERVER, "a1", "tok-a");
-        session.profiles = signed_in(&server, &sources).into_iter().collect();
-        let tile = tile(&session.profiles[0], None);
-        let _serial = plx_base::testlock::serial();
-        switch_with(&session, &tile, |_| None, |_, _| unreachable!(), |_, _| unreachable!());
-        let line = plx_base::eventlog::scrub::scrub_local("registered at cellar.example.test:8096 as Cellar shelf");
-        assert_eq!(line, "registered at <name>:8096 as <name>");
+        plx_plex::plex::reset_servers_for_test();
     }
 
     // ---- Several users ----
