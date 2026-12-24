@@ -25,9 +25,11 @@ use super::paths::{self, ImageKind, ItemsQuery, SortBy};
 use super::time::ms_to_ticks;
 use super::tmdb;
 use super::translate::{self, Ctx};
+use plx_base::task::beside;
 use plx_os::i18n::msg;
 use plx_plex::plex::account::PreferenceError;
 use plx_plex::plex::discover::CreditGroup;
+use plx_plex::plex::notify::Notification;
 use plx_plex::plex::{DeleteResult, Hub, LibrarySection, MediaContainer, Metadata, OnDeckHub, Trickplay};
 use serde::de::DeserializeOwned;
 use std::collections::HashSet;
@@ -213,8 +215,17 @@ pub struct JfClient {
     /// [`Self::session`] keeps the name and avatar it signed in with.
     renamed: Mutex<Option<Session>>,
     /// The Home deck as last read, deep enough for the windows asked of it ([`Self::deck`]);
-    /// forgotten by every write about an item and by every live update.
+    /// forgotten by every write about an item and by every live update that names one
+    /// ([`Self::heard`]).
     recent_deck: Recent<Arc<DeckRead>, ()>,
+    /// The Recently Added list whose pages were asked for last ([`Self::latest_page`]), by its
+    /// request; forgotten as [`Self::recent_deck`] is.
+    recent_latest: Recent<Arc<Vec<BaseItemDto>>, ()>,
+    /// The person asked about last, by their id: `None` for one the server does not know.
+    recent_person: Recent<Option<Arc<BaseItemDto>>, ()>,
+    /// The titles of the person asked about last, by the person's id; forgotten as
+    /// [`Self::recent_deck`] is.
+    recent_person_titles: Recent<Arc<QueryResult<BaseItemDto>>, ()>,
     transport: Box<dyn Transport>,
 }
 
@@ -224,7 +235,8 @@ const RECENT_ITEM: Duration = Duration::from_secs(30);
 /// How long a playing item is held at most: a playback that is never reported as stopped (the app
 /// ended, the socket dropped) does not keep it for good.
 const PLAYBACK_MAX: Duration = Duration::from_secs(12 * 3600);
-/// How long the user's Home settings are reused by a library page's shelves; Home reads them anew.
+/// How long the user's Home settings are reused by a library page's shelves, and how old the
+/// libraries and settings a Home opened again starts from may be while it reads them anew.
 const RECENT_CONFIG: Duration = Duration::from_secs(5 * 60);
 /// How long a read answers the next call that wants it fresh (Home's settings and libraries, the
 /// launch's check of the saved name and avatar): long enough for a launch's calls to share one.
@@ -233,59 +245,81 @@ pub(crate) const FRESH: Duration = Duration::from_secs(10);
 /// A value read from the server, and when, shared by the calls that want it while it is recent
 /// enough for them. Calls that arrive while it is read wait for that read and take its answer,
 /// a failure included, rather than send another (a server that does not answer is waited on once).
+/// A read that [`Self::forget`] overtook answers its own caller only; those that waited read again.
+///
+/// One value is held, under the key it was asked for with ([`Self::get_for`]): asking for another
+/// key reads that one in its place. A value there is only one of has the empty key.
 struct Recent<T, E> {
-    last: Mutex<Option<(Instant, Result<T, E>)>>,
+    last: Mutex<Option<(String, Instant, Result<T, E>)>>,
     reading: Mutex<()>,
+    /// Moves with each [`Self::forget`], so a read that one overtook is not held.
+    forgets: AtomicU32,
     /// Moves after each read, so a call that waited on [`Self::reading`] knows one just ran.
     reads: AtomicU32,
 }
 
 impl<T, E> Default for Recent<T, E> {
     fn default() -> Self {
-        Self { last: Mutex::new(None), reading: Mutex::new(()), reads: AtomicU32::new(0) }
+        Self { last: Mutex::new(None), reading: Mutex::new(()), forgets: AtomicU32::new(0), reads: AtomicU32::new(0) }
     }
 }
 
 impl<T: Clone, E: Clone> Recent<T, E> {
     /// The value as read in the last `fresh_for`, else `read` now.
     fn get(&self, fresh_for: Duration, read: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        self.get_for("", fresh_for, read)
+    }
+
+    /// [`Self::get`] for the value `key` names.
+    fn get_for(&self, key: &str, fresh_for: Duration, read: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         let seen = self.reads.load(Ordering::Acquire);
-        if let Some(Ok(v)) = self.within(fresh_for) {
+        if let Some(Ok(v)) = self.within(key, fresh_for) {
             return Ok(v);
         }
         let _one = self.reading.lock().unwrap_or_else(|p| p.into_inner());
         if self.reads.load(Ordering::Acquire) != seen {
-            if let Some(answer) = self.within(Duration::MAX) {
+            if let Some(answer) = self.within(key, Duration::MAX) {
                 return answer;
             }
         }
+        let forgets = self.forgets.load(Ordering::Acquire);
         let answer = read();
-        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), answer.clone()));
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        if self.forgets.load(Ordering::Acquire) == forgets {
+            *last = Some((key.to_owned(), Instant::now(), answer.clone()));
+        }
         self.reads.fetch_add(1, Ordering::Release);
         answer
     }
 
-    fn within(&self, fresh_for: Duration) -> Option<Result<T, E>> {
+    /// The value as read in the last `fresh_for`, without ever reading it.
+    fn held(&self, fresh_for: Duration) -> Option<T> {
+        self.within("", fresh_for)?.ok()
+    }
+
+    fn within(&self, key: &str, fresh_for: Duration) -> Option<Result<T, E>> {
         self.last.lock().unwrap_or_else(|p| p.into_inner()).as_ref()
-            .filter(|(at, _)| at.elapsed() < fresh_for)
-            .map(|(_, answer)| answer.clone())
+            .filter(|(of, at, _)| of == key && at.elapsed() < fresh_for)
+            .map(|(.., answer)| answer.clone())
     }
 
     fn put(&self, v: T) {
-        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), Ok(v)));
+        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some((String::new(), Instant::now(), Ok(v)));
     }
 
     fn forget(&self) {
-        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
+        self.forgets.fetch_add(1, Ordering::Release);
+        *last = None;
     }
 }
 
 /// `a` here and `b` on a thread of its own, at once: two requests that need nothing from each
-/// other. `b`'s answer is `None` only when its thread panicked.
-pub(crate) fn both<A, B: Send>(a: impl FnOnce() -> A, b: impl FnOnce() -> B + Send) -> (A, Option<B>) {
+/// other ([`beside`]).
+pub(crate) fn both<A, B: Send>(a: impl FnOnce() -> A, b: impl FnOnce() -> B + Send) -> (A, B) {
     std::thread::scope(|s| {
-        let b = s.spawn(b);
-        (a(), b.join().ok())
+        let b = beside(s, "jf-both", b);
+        (a(), b.finish())
     })
 }
 
@@ -348,6 +382,9 @@ impl JfClient {
             recent_prefs: Recent::default(),
             renamed: Mutex::new(None),
             recent_deck: Recent::default(),
+            recent_latest: Recent::default(),
+            recent_person: Recent::default(),
+            recent_person_titles: Recent::default(),
             transport,
         }
     }
@@ -407,12 +444,22 @@ impl JfClient {
     /// A write changed what the server says about an item: the next read asks it again.
     fn forget_recent(&self) {
         *self.recent_item.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        self.forget_deck();
+        self.forget_lists();
     }
 
-    /// The server's lists moved: the next read of the deck asks again.
-    pub(crate) fn forget_deck(&self) {
+    /// A live update: one that names changed items has the next read of the held lists ask again.
+    /// A `Ping` (the keep-alive, and every message that names none) moves no list.
+    pub(crate) fn heard(&self, n: &Notification) {
+        if *n != Notification::Ping {
+            self.forget_lists();
+        }
+    }
+
+    /// Forget the held lists of items: the deck, Recently Added and a person's titles.
+    fn forget_lists(&self) {
         self.recent_deck.forget();
+        self.recent_latest.forget();
+        self.recent_person_titles.forget();
     }
 
     fn token(&self) -> Option<&str> {
@@ -454,7 +501,7 @@ impl JfClient {
     }
 
     /// The signed-in user (`/Users/{id}`), as read in the last `fresh_for`, else read now. Calls
-    /// that arrive while a read runs wait for it and take its answer.
+    /// that arrive while a read runs share it ([`Recent`]).
     pub fn user_value(&self, fresh_for: Duration) -> Result<Arc<serde_json::Value>, PreferenceError> {
         if self.user_id().is_empty() {
             return Err(PreferenceError::Unavailable);
