@@ -91,6 +91,21 @@ pub fn live_refusal() -> MediaContainer {
     unplayable("The server could not start this channel.")
 }
 
+/// The server refused the item outright, naming why (`PlaybackInfoResponse.ErrorCode`). A user at
+/// their stream limit gets the stream-limit code (2007): the player asks once more when the
+/// playback before this one has ended.
+pub fn playback_refusal(error_code: &str) -> MediaContainer {
+    match error_code {
+        "NotAllowed" => unplayable("This server's user is not allowed to play this."),
+        "NoCompatibleStream" => unplayable("The server has no version of this that it can play on this TV."),
+        "RateLimitExceeded" => MediaContainer {
+            general_decision_code: Some(2007),
+            ..unplayable("This server's user is already playing as many streams as the server allows.")
+        },
+        _ => unplayable(&format!("The server refused to play this ({error_code}).")),
+    }
+}
+
 /// The server may not encode a stream this device cannot decode, so it would send it as it is.
 pub fn copy_refusal(kind: &str, codec: &str) -> MediaContainer {
     MediaContainer {
@@ -114,9 +129,10 @@ pub fn library_item<'a>(spec: &TranscodeSpec<'a>) -> Option<&'a str> {
     }
 }
 
-/// The media source id a part key carries (`...&mediaSourceId=<id>`).
-pub fn media_source_of(part_key: &str) -> Option<&str> {
-    super::paths::query_value(part_key, "mediaSourceId").filter(|v| !v.is_empty())
+/// The media source id a part key carries (`...&mediaSourceId=<id>`), as the server named it: every
+/// path built from it encodes it again.
+pub fn media_source_of(part_key: &str) -> Option<String> {
+    super::paths::query_value(part_key, "mediaSourceId").filter(|v| !v.is_empty()).map(super::paths::decode_value)
 }
 
 /// Plan `spec` for item `m`: the version at `spec.media_index` (the player's `mediaIndex`), which a
@@ -131,7 +147,7 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
     media.part.truncate(1);
     let (bitrate, width, height) = (media.bitrate, media.width, media.height);
     let part = media.part.first_mut()?;
-    let media_source_id = media_source_of(&part.key)?.to_string();
+    let media_source_id = media_source_of(&part.key)?;
     let streams = std::mem::take(&mut part.stream);
     let embed = embedded_track(&streams, spec.embedded_subtitle_stream_id);
     let mut video = None;
@@ -573,7 +589,31 @@ mod tests {
     fn hls_is_refused_with_the_unplayable_code() {
         let r = hls_refusal();
         assert_eq!(r.general_decision_code, Some(2000));
-        assert_eq!(media_source_of("/Videos/a/stream.mkv?static=true&mediaSourceId=x9"), Some("x9"));
+        assert_eq!(media_source_of("/Videos/a/stream.mkv?static=true&mediaSourceId=x9").as_deref(), Some("x9"));
         assert_eq!(media_source_of("/Videos/a/stream.mkv"), None);
+    }
+
+    /// Only the stream limit carries the code the player retries once; an error this client does not
+    /// know is still a refusal, and names itself.
+    #[test]
+    fn a_refusal_carries_its_code_and_its_reason() {
+        let refused = |error| {
+            let r = playback_refusal(error);
+            (r.general_decision_code, r.general_decision_text)
+        };
+        assert_eq!(refused("NotAllowed").0, Some(2000));
+        assert_eq!(refused("NoCompatibleStream").0, Some(2000));
+        assert_eq!(refused("RateLimitExceeded").0, Some(2007));
+        let (code, text) = refused("Newer");
+        assert!(code == Some(2000) && text.contains("Newer"), "{text}");
+    }
+
+    /// A plugin's or channel's source id is no GUID: it comes back from the part key as it went in.
+    #[test]
+    fn a_structured_source_id_survives_the_part_key() {
+        for id in ["ms:1/a b", "100%", "a%2Fb&c=d", "canção"] {
+            let key = crate::jellyfin::translate::part_key("abc", id, "mkv");
+            assert_eq!(media_source_of(&key).as_deref(), Some(id), "{key}");
+        }
     }
 }

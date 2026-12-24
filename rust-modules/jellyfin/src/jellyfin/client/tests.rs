@@ -813,7 +813,7 @@ fn playback_info_asks_with_the_profile_and_its_stream_is_ours_to_stop() {
             "TranscodingUrl":"/videos/e1/stream.mkv?DeviceId=dev1&PlaySessionId=srv&api_key=old&TranscodeReasons=SubtitleCodecNotSupported"}]}"#,
     )]);
     let profile = serde_json::json!({"Name": "test"});
-    let v = c.playback_info("e1", Some("ms1"), Some(1), Some(3), &profile).unwrap();
+    let v = c.playback_info("e1", Some("ms1"), Some(1), Some(3), &profile).verdict().unwrap();
     assert!(!v.direct_play && v.video_encode && !v.audio_encode);
     {
         // The policy read runs beside the verdict, so the log's order is not fixed.
@@ -843,8 +843,24 @@ fn playback_info_reads_whether_the_user_may_transcode() {
         ),
         ("/Users/u1", 200, r#"{"Id":"u1","Policy":{"EnableVideoPlaybackTranscoding":false,"EnableAudioPlaybackTranscoding":true}}"#),
     ]);
-    let v = c.playback_info("e1", Some("ms1"), None, None, &serde_json::json!({})).unwrap();
+    let v = c.playback_info("e1", Some("ms1"), None, None, &serde_json::json!({})).verdict().unwrap();
     assert!(!v.direct_play && !v.video_encode && v.audio_encode);
+}
+
+/// A refusal is told apart from an ask that gave no verdict, whose HTTP status is kept for the log.
+#[test]
+fn playback_info_tells_a_refusal_from_no_verdict() {
+    use crate::jellyfin::playback_info::Outcome;
+    let ask = |routes| signed_in(routes).0.playback_info("e1", Some("ms1"), None, None, &serde_json::json!({}));
+    let answered = |status, body| ask(vec![("/Items/e1/PlaybackInfo", status, body)]);
+    for code in ["NotAllowed", "NoCompatibleStream", "RateLimitExceeded"] {
+        let body: &'static str = format!(r#"{{"MediaSources":[],"ErrorCode":"{code}"}}"#).leak();
+        assert_eq!(answered(200, body), Outcome::Refused(code.into()));
+    }
+    assert_eq!(ask(vec![]), Outcome::NoVerdict(None));
+    assert_eq!(answered(500, ""), Outcome::NoVerdict(Some(500)));
+    assert_eq!(answered(200, "not json"), Outcome::NoVerdict(Some(200)));
+    assert_eq!(answered(200, r#"{"MediaSources":[],"ErrorCode":null}"#), Outcome::NoVerdict(Some(200)));
 }
 
 /// The favourite write: POST to add, DELETE to remove, on the current route, and the older
