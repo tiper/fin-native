@@ -434,6 +434,15 @@ pub fn set_identities(mut v: Vec<String>) {
     }
 }
 
+/// Add names to the published ones until the next [`set_identities`]: a server's, when it is about
+/// to be registered and logged before the session that names it is saved.
+pub fn add_identities(names: impl IntoIterator<Item = String>) {
+    if let Ok(mut g) = IDENTITIES.write() {
+        g.extend(names);
+        g.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    }
+}
+
 fn identities() -> Vec<String> {
     IDENTITIES.read().map(|g| g.clone()).unwrap_or_default()
 }

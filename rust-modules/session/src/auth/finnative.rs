@@ -253,6 +253,14 @@ fn quick_connect(epoch: u64, jf: &mut JfClient, output: &dyn owner::ObservationS
     None
 }
 
+/// The registry logs a server's address as it installs it, before the save that publishes the
+/// session's names: the log's scrubber learns this server's here.
+fn name_to_scrubber(source: &SourceRef) {
+    let host = source.origin().map(|o| o.host().to_owned());
+    plx_base::eventlog::scrub::add_identities(
+        [source.name.clone(), source.machine_id.clone()].into_iter().chain(host));
+}
+
 /// Hand a signed-in server to the session owner as the primary: the same observations a plex.tv
 /// sign-in ends with. `install` gives the backend its client, once its servers were published:
 /// a sign-in abandoned before that installs none.
@@ -280,6 +288,7 @@ fn finish(epoch: u64, jf: JfClient, info: &PublicSystemInfo, session: Session, o
     source.extensions.0.insert(backend::BASE_KEY.into(), jf.base().into());
     // Who signed in, so a launch resumes without asking the server again.
     backend::save_user(&mut source.extensions, &backend::user_record(&session));
+    name_to_scrubber(&source);
     let server = super::server_ref(&source);
     if !output.progress(AuthProgress::Registry(RegistryProgress::Install {
         epoch,
@@ -533,6 +542,7 @@ fn switch_with(
         log("auth: switch -> no saved sign-in for this user");
         return failed(msg::browse_auth_sign_in_again(&tile.title));
     };
+    saved.sources.iter().for_each(name_to_scrubber);
     let at = plx_plex::plex::session::Session { sources: saved.sources.clone(), ..Default::default() };
     if reprove(&at, &saved.server.machine_id, probe, grant).is_none() {
         return super::offline_switch_outcome(session, tile, None);
@@ -778,6 +788,7 @@ mod tests {
             }
             fn terminal(&self, _: AuthProgress) -> bool { self.steps.borrow_mut().push("signed in"); true }
         }
+        let _serial = plx_base::testlock::serial();
         let info = answers(SERVER).expect("a server");
         let run = |takes| {
             let steps = RefCell::new(Vec::new());
@@ -789,6 +800,47 @@ mod tests {
         assert_eq!(run(0), [""; 0]);
         assert_eq!(run(1), ["authorized"]);
         assert_eq!(run(usize::MAX), ["authorized", "servers", "client", "signed in"]);
+    }
+
+    /// The registry logs a new server's address as it installs it, before the sign-in is saved: the
+    /// log's scrubber has to know the names by then.
+    #[test]
+    fn a_new_servers_names_are_scrubbed_before_it_is_installed() {
+        struct Sink;
+        impl owner::ObservationSink for Sink {
+            fn live(&self) -> bool { true }
+            fn progress(&self, value: AuthProgress) -> bool {
+                if let AuthProgress::Registry(RegistryProgress::Install { sources, .. }) = value {
+                    log(&format!("registered at {}:8096 as {}", sources[0].address, sources[0].name));
+                }
+                true
+            }
+            fn terminal(&self, _: AuthProgress) -> bool { true }
+        }
+        let info = PublicSystemInfo { server_name: "Attic shelf".into(), ..answers(SERVER).expect("a server") };
+        let _serial = plx_base::testlock::serial();
+        plx_base::eventlog::with_private_log(|| {
+            let jf = backend::curl_client("http://attic.example.test:8096", "cid-test");
+            finish(1, jf, &info, me("a1", "tok-a").expect("a user"), &Sink, |_| ());
+            let written = std::fs::read_to_string(plx_base::eventlog::events_log()).expect("the log");
+            assert!(written.contains("registered at <name>:8096 as <name>"), "{written}");
+        });
+    }
+
+    /// A switch to a user of another server installs a server the scrubber's list, the seated
+    /// session's, does not name; the server need not answer for it.
+    #[test]
+    fn a_switched_to_servers_names_are_scrubbed() {
+        let (server, mut sources) = signed_on(OTHER, "b2", "tok-b");
+        sources[0].origin_url = "http://cellar.example.test:8096".into();
+        sources[0].name = "Cellar shelf".into();
+        let mut session = session_on(SERVER, "a1", "tok-a");
+        session.profiles = signed_in(&server, &sources).into_iter().collect();
+        let tile = tile(&session.profiles[0], None);
+        let _serial = plx_base::testlock::serial();
+        switch_with(&session, &tile, |_| None, |_, _| unreachable!(), |_, _| unreachable!());
+        let line = plx_base::eventlog::scrub::scrub_local("registered at cellar.example.test:8096 as Cellar shelf");
+        assert_eq!(line, "registered at <name>:8096 as <name>");
     }
 
     // ---- Several users ----
