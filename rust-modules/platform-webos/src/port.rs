@@ -53,6 +53,7 @@ static SERVICES: plx_os::tv::Services = plx_os::tv::Services {
         #[cfg(feature = "hosted-entry")]
         repair_native_video: None,
         packet_probe: None,
+        caps_source: plx_os::tv::CapsSource::WebosTable,
         device_files: crate::webos::DEVICE_FILES,
         system_locale: crate::webos::system_locale,
         sound_output: crate::webos::sound_output,
@@ -443,6 +444,7 @@ mod tests {
     fn the_webos_table_states_the_storage_helper_as_the_authority() {
         assert_eq!(SERVICES.storage.authority, Authority::Helper);
         assert_eq!(SERVICES.secure.mode, plx_os::tv::secure::StoreMode::Durable);
+        assert!(matches!(SERVICES.identity.caps_source, plx_os::tv::CapsSource::WebosTable));
     }
 
     /// **The webOS library names and install fallback, pinned element for element.** The lists are what the

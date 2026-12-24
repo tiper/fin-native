@@ -54,6 +54,15 @@ pub struct Services {
     pub legacy_webos_media: LegacyWebosMedia,
 }
 
+/// Where [`crate::devcaps::probe`] obtains this platform's codec capabilities.
+#[derive(Clone, Copy)]
+pub enum CapsSource {
+    /// Read webOS's device codec capability table and gstcool.conf via `tv::device::files()`.
+    WebosTable,
+    /// Platform-supplied capabilities (`build` constructs `Caps`, `measured` states whether per-codec ceilings are verified).
+    Computed { build: fn() -> crate::devcaps::Caps, measured: bool },
+}
+
 /// What the device is, what it can do and what is wrong with it.
 pub struct IdentityHooks {
     pub probe_device: fn(),
@@ -65,6 +74,8 @@ pub struct IdentityHooks {
     /// The packet-player probe ([`packet_probe::command`]), for a platform that offers one. `None` is a platform
     /// without it: the probe answers [`packet_probe::Status::Unavailable`] and Settings shows no row for it.
     pub packet_probe: Option<fn(packet_probe::Command) -> packet_probe::Status>,
+    /// Where the boot capability probe gets its codec capabilities ([`device::caps_source`]).
+    pub caps_source: CapsSource,
     /// The files the capability probe parses, read the platform's way ([`device::files`]).
     pub device_files: device::Files,
     pub system_locale: fn() -> LocaleReply,
@@ -129,6 +140,7 @@ impl IdentityHooks {
         start_capability_probe: nothing,
         repair_native_video: None,
         packet_probe: None,
+        caps_source: CapsSource::WebosTable,
         device_files: device::Files::NONE,
         system_locale: || LocaleReply::NoPlatform,
         sound_output: || sound::Reply::NoPlatform,
@@ -234,6 +246,7 @@ mod tests {
                 start_capability_probe,
                 repair_native_video,
                 packet_probe,
+                caps_source,
                 device_files,
                 system_locale,
                 sound_output,
@@ -270,6 +283,8 @@ mod tests {
         assert!(packet_probe.is_none(), "no packet-player probe");
         assert_eq!(packet_probe::command(packet_probe::Command::Status), packet_probe::Status::Unavailable);
         assert_eq!(native_video::repair(), Err(native_video::Failure::Unsupported));
+        assert!(matches!(caps_source, CapsSource::WebosTable));
+        assert!(matches!(device::caps_source(), CapsSource::WebosTable));
         assert_eq!(
             (device_files.read)("/etc/umediaserver/device_codec_capability_config.json").unwrap_err().kind(),
             std::io::ErrorKind::NotFound,

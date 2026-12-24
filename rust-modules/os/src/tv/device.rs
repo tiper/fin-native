@@ -236,6 +236,11 @@ impl Files {
     };
 }
 
+/// The installed platform's [`super::CapsSource`].
+pub fn caps_source() -> super::CapsSource {
+    super::services().identity.caps_source
+}
+
 /// The installed platform's [`Files`].
 pub fn files() -> Files {
     super::services().identity.device_files

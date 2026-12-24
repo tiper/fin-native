@@ -47,7 +47,10 @@ use plxnative_modules::host::{
 use plx_os::devcaps::dv::{self, DvCapability, DvProbe, ProbeSource};
 use plx_os::devcaps::edid::{self, EdidDts, EdidDtsProbe};
 use plx_os::tv::toast::{Identity, Outcome, Sent};
-use plx_os::tv::{IdentityHooks, Layout, Libraries, LegacyWebosMedia, SecureHooks, Services, SoundHooks, StorageHooks, SystemHooks};
+use plx_os::tv::{
+    CapsSource, IdentityHooks, Layout, Libraries, LegacyWebosMedia, SecureHooks, Services, SoundHooks, StorageHooks,
+    SystemHooks,
+};
 use std::ffi::CStr;
 use std::os::raw::{c_int, c_void};
 
@@ -71,6 +74,7 @@ static SERVICES: Services = Services {
         start_capability_probe,
         repair_native_video: IdentityHooks::NONE.repair_native_video,
         packet_probe: IdentityHooks::NONE.packet_probe,
+        caps_source: CapsSource::Computed { build: plx_os::devcaps::Caps::assumed, measured: false },
         device_files: IdentityHooks::NONE.device_files,
         system_locale: IdentityHooks::NONE.system_locale,
         sound_output: IdentityHooks::NONE.sound_output,
@@ -431,6 +435,10 @@ mod tests {
     #[test]
     fn the_desktop_table_keeps_the_account_in_files() {
         assert_eq!(SERVICES.storage.authority, plx_os::tv::authority::Authority::Files);
+        assert!(matches!(
+            SERVICES.identity.caps_source,
+            CapsSource::Computed { measured: false, .. }
+        ));
     }
 
     /// **The desktop states the union of library names and no install prefix.** The lists are the ones a

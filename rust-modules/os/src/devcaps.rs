@@ -1731,32 +1731,9 @@ fn read_caps(files: &Files) -> (Caps, bool) {
     (caps, measured)
 }
 
-/// Read the table once and log what was derived. Called at boot right after `webos::probe`,
-/// before anything can fail; safe when the file does not exist (older/odd firmware → assumed).
-/// The files are read the platform's way (`tv::device::files`); this model only parses them.
-pub fn probe() {
-    let files = crate::tv::device::files();
-    let (caps, measured) = read_caps(&files);
-    let _ = MEASURED.set(measured);
-    let info = crate::tv::device::info();
-    let (wide, learn, forget) = (
-        plx_base::devtrig::flag("nativeaudiowide"),
-        plx_base::devtrig::flag("nativeaudiolearn"),
-        plx_base::devtrig::flag("nativeaudioforget"),
-    );
-    // The layers in order: the table, minus the codecs gstcool.conf lists as switched off (above), minus
-    // [`EXCLUSIONS`]. That is the boot snapshot, and it is final. The refusals this install learned
-    // come after, from the stored record alone, at each play's start ([`start_caps`]): named or
-    // proved, a refusal reaches a play only once its queued write has landed. `nativeaudiowide` skips
-    // the AUDIO exclusions (a row's `dv_first_picture` stays, it is not an audio fact) and the learned
-    // layer (`nativeaudiolearn` beside it keeps the layer),
-    // `nativeaudioforget` the record.
-    let stack = audio_stack_from(|path| (files.exists)(path));
-    let _ = AUDIO_STACK.set(stack);
-    let mut boot = caps.clone();
-    let excluded = apply_exclusions(&mut boot, &info.webos.codename, wide, EXCLUSIONS);
-    if plx_base::devtrig::flag("appdecodelossy") {
-        boot = boot.with_app_lossy();
+fn apply_boot_devtriggers(boot: &mut Caps, app_decode_lossy: bool, dv_first_picture: Option<&str>) {
+    if app_decode_lossy {
+        *boot = boot.clone().with_app_lossy();
         #[cfg(feature = "devtriggers")]
         plx_base::eventlog::log(&format!(
             "devcaps: appdecodelossy trigger: every lossy APP_DECODED row decoded in the app (All, in force: {:?})",
@@ -1766,41 +1743,145 @@ pub fn probe() {
     // `dvfirstpicture` (a file holding `idr` or `any`) overrides the firmware row for this run: `idr`
     // forces it on, to exercise the landing guard on the dev set; `any` forces it off, so the no-picture
     // watchdog can be exercised on a set the row covers.
-    match plx_base::devtrig::read("dvfirstpicture").as_deref() {
+    match dv_first_picture {
         Some("idr") => boot.dv_first_picture = DvFirstPicture::IdrOnly,
         Some("any") => boot.dv_first_picture = DvFirstPicture::AnyIrap,
         _ => {}
     }
     #[cfg(feature = "devtriggers")]
-    if plx_base::devtrig::read("dvfirstpicture").is_some() {
+    if dv_first_picture.is_some() {
         plx_base::eventlog::log(&format!(
             "devcaps: dvfirstpicture trigger: the Dolby Vision splitter takes {:?} first",
             boot.dv_first_picture
         ));
     }
-    let lossy_rows = || APP_DECODED.iter().filter(|r| r.lossy);
-    plx_base::eventlog::log(&format!(
-        "devcaps: app lossy decode {:?}: enabled [{}] unmeasured [{}]",
-        boot.app_lossy,
-        lossy_rows().filter(|r| lossy_row_enabled(r, boot.app_lossy)).map(|r| r.id).collect::<Vec<_>>().join(","),
-        lossy_rows().filter(|r| r.measured.is_none()).map(|r| r.id).collect::<Vec<_>>().join(","),
-    ));
-    plx_base::eventlog::log(&format!(
-        "devcaps: firmware={:?} build={:?} audio stack={} audio layers: table+gst={} | exclusions: {} | -> audio={}{}{}",
-        info.webos.codename,
-        info.build,
-        stack.label(),
-        caps.audio,
-        if excluded.is_empty() { "none".to_string() } else { excluded.join(" ") },
-        boot.audio,
-        match (wide, learn) {
-            (true, true) => " (nativeaudiowide: audio exclusions ignored; nativeaudiolearn: refusals still learned)",
-            (true, false) => " (nativeaudiowide: audio exclusions and learned entries ignored)",
-            _ => "",
+}
+
+struct BootTriggers {
+    wide: bool,
+    learn: bool,
+    forget: bool,
+    app_decode_lossy: bool,
+    dv_first_picture: Option<String>,
+}
+
+fn format_video_rows(c: &Caps) -> String {
+    let av1_row = if c.av1 {
+        format!(" av1={}x{}@{}", c.av1_row.0, c.av1_row.1, c.av1_row.2)
+    } else {
+        String::new()
+    };
+    let vp9_row = if c.vp9 {
+        format!(" vp9={}x{}@{}", c.vp9_row.0, c.vp9_row.1, c.vp9_row.2)
+    } else {
+        String::new()
+    };
+    format!(
+        "hevc={} {}x{} vp9={} av1={} audio={} rows: h264={}x{}@{} hevc={}x{}@{}{vp9_row}{av1_row} vp9bits={}",
+        c.hevc,
+        c.hevc_max.0,
+        c.hevc_max.1,
+        c.vp9,
+        c.av1,
+        c.audio,
+        c.h264_row.0,
+        c.h264_row.1,
+        c.h264_row.2,
+        c.hevc_row.0,
+        c.hevc_row.1,
+        c.hevc_row.2,
+        c.vp9_bit_depth
+    )
+}
+
+fn probe_from(
+    source: crate::tv::CapsSource,
+    files: &Files,
+    info: &crate::tv::device::Info,
+    triggers: &BootTriggers,
+) -> (Boot, AudioStack, bool) {
+    match source {
+        crate::tv::CapsSource::WebosTable => {
+            let (caps, measured) = read_caps(files);
+            let (wide, learn, forget) = (triggers.wide, triggers.learn, triggers.forget);
+            // The layers in order: the table, minus the codecs gstcool.conf lists as switched off (above), minus
+            // [`EXCLUSIONS`]. That is the boot snapshot, and it is final. The refusals this install learned
+            // come after, from the stored record alone, at each play's start ([`start_caps`]): named or
+            // proved, a refusal reaches a play only once its queued write has landed. `nativeaudiowide` skips
+            // the AUDIO exclusions (a row's `dv_first_picture` stays, it is not an audio fact) and the learned
+            // layer (`nativeaudiolearn` beside it keeps the layer),
+            // `nativeaudioforget` the record.
+            let stack = audio_stack_from(|path| (files.exists)(path));
+            let mut boot = caps.clone();
+            let excluded = apply_exclusions(&mut boot, &info.webos.codename, wide, EXCLUSIONS);
+            apply_boot_devtriggers(&mut boot, triggers.app_decode_lossy, triggers.dv_first_picture.as_deref());
+            let lossy_rows = || APP_DECODED.iter().filter(|r| r.lossy);
+            plx_base::eventlog::log(&format!(
+                "devcaps: app lossy decode {:?}: enabled [{}] unmeasured [{}]",
+                boot.app_lossy,
+                lossy_rows().filter(|r| lossy_row_enabled(r, boot.app_lossy)).map(|r| r.id).collect::<Vec<_>>().join(","),
+                lossy_rows().filter(|r| r.measured.is_none()).map(|r| r.id).collect::<Vec<_>>().join(","),
+            ));
+            plx_base::eventlog::log(&format!(
+                "devcaps: firmware={:?} build={:?} audio stack={} audio layers: table+gst={} | exclusions: {} | -> audio={}{}{}",
+                info.webos.codename,
+                info.build,
+                stack.label(),
+                caps.audio,
+                if excluded.is_empty() { "none".to_string() } else { excluded.join(" ") },
+                boot.audio,
+                match (wide, learn) {
+                    (true, true) => " (nativeaudiowide: audio exclusions ignored; nativeaudiolearn: refusals still learned)",
+                    (true, false) => " (nativeaudiowide: audio exclusions and learned entries ignored)",
+                    _ => "",
+                },
+                if forget { " (nativeaudioforget: stored refusals ignored this run)" } else { "" },
+            ));
+            (Boot::new(boot, info.webos.codename.clone(), info.build.clone(), (wide, learn, forget)), stack, measured)
+        }
+        crate::tv::CapsSource::Computed { build, measured } => {
+            let mut boot = build();
+            let stack = AudioStack::Other;
+            apply_boot_devtriggers(&mut boot, triggers.app_decode_lossy, triggers.dv_first_picture.as_deref());
+            plx_base::eventlog::log(&format!(
+                "devcaps: {} (platform, measured={measured}, audio stack={})",
+                format_video_rows(&boot),
+                stack.label(),
+            ));
+            (Boot::new(boot, info.webos.codename.clone(), info.build.clone(), (false, false, false)), stack, measured)
+        }
+    }
+}
+
+/// Probe and log the device's decode capabilities once at boot. Called right after `webos::probe`,
+/// before anything can fail; safe when the table does not exist (older/odd firmware → assumed).
+/// Dispatches on [`tv::device::caps_source`]: [`CapsSource::WebosTable`](crate::tv::CapsSource::WebosTable)
+/// reads the platform's files (`tv::device::files`), while
+/// [`CapsSource::Computed`](crate::tv::CapsSource::Computed) constructs the platform-supplied capabilities directly.
+pub fn probe() {
+    let source = crate::tv::device::caps_source();
+    let files = crate::tv::device::files();
+    let info = crate::tv::device::info();
+    let triggers = match source {
+        crate::tv::CapsSource::WebosTable => BootTriggers {
+            wide: plx_base::devtrig::flag("nativeaudiowide"),
+            learn: plx_base::devtrig::flag("nativeaudiolearn"),
+            forget: plx_base::devtrig::flag("nativeaudioforget"),
+            app_decode_lossy: plx_base::devtrig::flag("appdecodelossy"),
+            dv_first_picture: plx_base::devtrig::read("dvfirstpicture"),
         },
-        if forget { " (nativeaudioforget: stored refusals ignored this run)" } else { "" },
-    ));
-    let _ = BOOT.set(Boot::new(boot, info.webos.codename.clone(), info.build.clone(), (wide, learn, forget)));
+        crate::tv::CapsSource::Computed { .. } => BootTriggers {
+            wide: false,
+            learn: false,
+            forget: false,
+            app_decode_lossy: plx_base::devtrig::flag("appdecodelossy"),
+            dv_first_picture: plx_base::devtrig::read("dvfirstpicture"),
+        },
+    };
+    let (boot, stack, measured) = probe_from(source, &files, info, &triggers);
+    let _ = MEASURED.set(measured);
+    let _ = AUDIO_STACK.set(stack);
+    let _ = BOOT.set(boot);
 }
 
 /// Whether [`caps`] reflects THIS set's table or the assumed profile — see [`MEASURED`].
@@ -3464,5 +3545,116 @@ mod tests {
         assert_eq!(stripped, base);
         assert!(!stripped.receiver_takes("dts", 6, 48_000, true));
         assert!(!stripped.receiver_takes("truehd", 8, 48_000, false));
+    }
+
+    #[test]
+    fn computed_caps_source_skips_webos_files_and_logs_platform_summary() {
+        let panicking_files = Files {
+            read: |path| panic!("Computed must not read webOS file {path}"),
+            exists: |path| panic!("Computed must not stat webOS path {path}"),
+        };
+        let info = crate::tv::device::Info::default();
+        let triggers = BootTriggers {
+            wide: false,
+            learn: false,
+            forget: false,
+            app_decode_lossy: false,
+            dv_first_picture: None,
+        };
+        let log = plx_base::eventlog::with_private_log(|| {
+            let (boot, stack, measured) = probe_from(
+                crate::tv::CapsSource::Computed { build: Caps::assumed, measured: false },
+                &panicking_files,
+                &info,
+                &triggers,
+            );
+            assert!(!measured);
+            assert_eq!(stack, AudioStack::Other);
+            assert_eq!(*boot.caps, Caps::assumed());
+            assert!(!boot.learns);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(!log.contains("49SM9000PLA"), "no bogus 49SM9000PLA log line: {log}");
+        assert!(!log.contains(CAPS_TABLE), "no webOS table path logged: {log}");
+        assert!(
+            log.contains("devcaps: hevc=true 3840x2176") && log.contains("(platform, measured=false, audio stack=other)"),
+            "expected clean platform devcaps summary: {log}"
+        );
+    }
+
+    #[test]
+    fn computed_caps_source_honors_measured_flag_and_devtriggers() {
+        fn custom_caps() -> Caps {
+            Caps {
+                av1: true,
+                av1_row: (3840, 2176, 60),
+                ..Caps::assumed()
+            }
+        }
+        let info = crate::tv::device::Info::default();
+        let triggers = BootTriggers {
+            wide: false,
+            learn: false,
+            forget: false,
+            app_decode_lossy: true,
+            dv_first_picture: Some("idr".to_owned()),
+        };
+        let log = plx_base::eventlog::with_private_log(|| {
+            let (boot, stack, measured) = probe_from(
+                crate::tv::CapsSource::Computed { build: custom_caps, measured: true },
+                &Files::NONE,
+                &info,
+                &triggers,
+            );
+            assert!(measured);
+            assert_eq!(stack, AudioStack::Other);
+            assert!(boot.caps.av1);
+            assert_eq!(boot.caps.av1_row, (3840, 2176, 60));
+            assert_eq!(boot.caps.app_lossy, AppLossy::All);
+            assert_eq!(boot.caps.dv_first_picture, DvFirstPicture::IdrOnly);
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(
+            log.contains("av1=3840x2176@60") && log.contains("(platform, measured=true, audio stack=other)"),
+            "expected measured platform summary: {log}"
+        );
+    }
+
+    #[test]
+    fn webos_table_caps_source_preserves_table_and_exclusion_logs() {
+        let info = crate::tv::device::Info {
+            release: "6.5.3".into(),
+            build: "6.5.3-47".into(),
+            major: 6,
+            webos: crate::tv::device::WebosDetail {
+                codename: "kisscurl-koli".into(),
+                api: "6.5.3".into(),
+                name: "webOS TV".into(),
+            },
+        };
+        let triggers = BootTriggers {
+            wide: false,
+            learn: false,
+            forget: false,
+            app_decode_lossy: false,
+            dv_first_picture: None,
+        };
+        let log = plx_base::eventlog::with_private_log(|| {
+            let (boot, stack, measured) = probe_from(
+                crate::tv::CapsSource::WebosTable,
+                &SERVES_TABLE_AND_CONF,
+                &info,
+                &triggers,
+            );
+            assert!(measured);
+            assert_eq!(stack, AudioStack::Liblxa);
+            assert!(!boot.caps.audio_has("dts"));
+            assert_eq!(boot.caps.audio_channels.get("opus"), Some(&2));
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(log.contains("(device table)"), "{log}");
+        assert!(log.contains("devcaps: app lossy decode"), "{log}");
+        assert!(log.contains("devcaps: firmware=\"kisscurl-koli\" build=\"6.5.3-47\" audio stack=liblxa"), "{log}");
+        assert!(log.contains("exclusions: opus<=2"), "{log}");
     }
 }

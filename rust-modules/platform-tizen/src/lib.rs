@@ -58,7 +58,10 @@ pub use host_abi::{PlxHostApi, PlxHostCue, PlxHostEvent};
 
 use plx_os::tv::authority::Authority;
 use plx_os::tv::secure::StoreMode;
-use plx_os::tv::{IdentityHooks, Libraries, LegacyWebosMedia, SecureHooks, Services, SoundHooks, StorageHooks, SystemHooks};
+use plx_os::tv::{
+    CapsSource, IdentityHooks, Libraries, LegacyWebosMedia, SecureHooks, Services, SoundHooks, StorageHooks,
+    SystemHooks,
+};
 use plxnative_modules::host::{self, Platform};
 
 /// The process's one hosted run: the host's callbacks, the input queue, the stop gate. The four exports and
@@ -87,6 +90,7 @@ static SERVICES: Services = Services {
         start_capability_probe: IdentityHooks::NONE.start_capability_probe,
         repair_native_video: IdentityHooks::NONE.repair_native_video,
         packet_probe: Some(esprobe::command),
+        caps_source: CapsSource::Computed { build: identity::tizen_caps, measured: false },
         device_files: IdentityHooks::NONE.device_files,
         system_locale: identity::system_locale,
         sound_output: IdentityHooks::NONE.sound_output,
@@ -144,6 +148,10 @@ mod tests {
         assert_eq!(SERVICES.storage.authority, Authority::Files);
         assert!(SERVICES.identity.repair_native_video.is_none());
         assert!(SERVICES.identity.packet_probe.is_some(), "Settings > Diagnostics offers the packet-player probe");
+        assert!(matches!(
+            SERVICES.identity.caps_source,
+            CapsSource::Computed { build, measured: false } if build() == plx_os::devcaps::Caps::assumed()
+        ));
         assert!(matches!((SERVICES.identity.sound_output)(), plx_os::tv::sound::Reply::NoPlatform));
         assert_eq!(SERVICES.legacy_webos_media.display_sink.window_mode(), plx_os::tv::sink::VP_NONE);
         assert!(!SERVICES.legacy_webos_media.sink.feed_abi_is_cow(), "the refusing sink, not a native one");
