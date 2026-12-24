@@ -190,7 +190,7 @@ fn first_letter(name: &str) -> Option<char> {
         '\u{80}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}' => return None,
         letter => letter,
     };
-    letter.is_alphabetic().then(|| letter.to_uppercase().next()).flatten()
+    letter.to_uppercase().next().filter(|letter| letter.is_alphabetic())
 }
 
 /// The Favorites tab's listing, as [`shelf_key`] takes it: the user's favourite movies and shows.

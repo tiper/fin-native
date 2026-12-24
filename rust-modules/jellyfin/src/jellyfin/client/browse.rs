@@ -263,8 +263,8 @@ impl JfClient {
         let guid = self.section_guid(section_key)?;
         let mut letters = translate::Letters::default();
         for start in (0..).step_by(LETTERS_PAGE as usize) {
-            let page = LibraryPage { start, size: LETTERS_PAGE, ..q.clone() };
-            let query = ItemsQuery { names_only: true, ..grid_query(&guid, &page) };
+            let asked = LibraryPage { start, size: LETTERS_PAGE, ..q.clone() };
+            let query = ItemsQuery { names_only: true, ..grid_query(&guid, &asked) };
             let page: QueryResult<BaseItemDto> = self.get(&paths::items(self.user_id(), &query))?;
             for item in &page.items {
                 // Show order lists a season or an episode by its show.
@@ -433,7 +433,6 @@ fn grid_query<'a>(guid: &'a str, q: &LibraryPage<'a>) -> ItemsQuery<'a> {
         // Plex's `Size=0` is a count probe; here a zero limit would list everything.
         count_only: q.size == 0,
         filters: if q.unwatched_only { Some("IsUnplayed") } else { None },
-        name_starts_with: q.starts_with,
         genre_ids: q.genre_id,
         fields: Some(paths::GRID_FIELDS),
         ..Default::default()

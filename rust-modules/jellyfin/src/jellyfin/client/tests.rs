@@ -363,7 +363,6 @@ fn a_librarys_collections_are_listed_from_the_whole_server() {
                 sort_by: SortBy::Title,
                 descending: false,
                 unwatched_only: false,
-                starts_with: None,
                 genre_id: None,
                 start: 0,
                 size: 40,
@@ -392,7 +391,6 @@ fn a_collections_count_probe_asks_for_the_total_and_no_rows() {
                 sort_by: SortBy::Title,
                 descending: false,
                 unwatched_only: false,
-                starts_with: None,
                 genre_id: None,
                 start: 0,
                 size: 0,
@@ -419,7 +417,6 @@ fn a_library_page_maps_its_section_key_back_to_the_view() {
                 sort_by: SortBy::Title,
                 descending: false,
                 unwatched_only: true,
-                starts_with: None,
                 genre_id: None,
                 start: 40,
                 size: 40,
@@ -433,7 +430,7 @@ fn a_library_page_maps_its_section_key_back_to_the_view() {
     drop(log); // an unknown key lists the libraries again, through the same fake
     assert!(c.library_items(9, &LibraryPage {
         item_types: "Movie", sort_by: SortBy::Title, descending: false, unwatched_only: false,
-        starts_with: None, genre_id: None, start: 0, size: 10 }).is_none(), "a key never issued has no view");
+        genre_id: None, start: 0, size: 10 }).is_none(), "a key never issued has no view");
 }
 
 #[test]
@@ -461,7 +458,7 @@ fn a_chosen_genre_narrows_the_library_page() {
     c.libraries().unwrap();
     c.library_items(1, &LibraryPage {
         item_types: "Movie", sort_by: SortBy::Title, descending: false, unwatched_only: false,
-        starts_with: None, genre_id: Some("g 1"), start: 0, size: 40 }).unwrap();
+        genre_id: Some("g 1"), start: 0, size: 40 }).unwrap();
     let log = fake.log.lock().unwrap();
     assert!(log[1].0.contains("&genreIds=g%201"), "{}", log[1].0);
 }
@@ -483,7 +480,7 @@ fn a_librarys_letters_are_counted_over_every_page_of_names() {
     c.libraries().unwrap();
     let letters = c.library_letters(1, &LibraryPage {
         item_types: "Movie", sort_by: SortBy::Title, descending: false, unwatched_only: true,
-        starts_with: None, genre_id: Some("g1"), start: 0, size: 0 }).unwrap();
+        genre_id: Some("g1"), start: 0, size: 0 }).unwrap();
     let rows: Vec<_> = letters.directory.iter().map(|d| (d.key.as_str(), d.title.as_str(), d.size)).collect();
     assert_eq!(rows, [("A", "A", LETTERS_PAGE + 1), ("B", "B", 1)]);
     assert_eq!(fake.log.lock().unwrap().len(), 3, "the libraries, then two pages");

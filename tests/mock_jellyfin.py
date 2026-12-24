@@ -70,7 +70,8 @@ and sends in UTC. `--utc-offset HOURS` is the server's zone (`2`: 22:00 the even
 Titles: every generated title starts with `s`, so an A-Z order has one letter. `--titles "9 s,Ábaco,Zebra"`
 names the libraries instead: one film and one show per title given, still with generated ids. These
 titles are the one exception to the closed alphabet, so a run recorded with them is not committed. A sort
-by name ignores case and accents and show order does not, as in Jellyfin 10.11.
+by name ignores case and accents and show order does not, as Jellyfin 10.11 sorts, whatever version
+the mock reports (`SERVER_VERSION`).
 
 Run: python3 -I tests/mock_jellyfin.py --port 8096
 Then sign in from the simulator at http://127.0.0.1:8096 as mock / mock.
@@ -681,9 +682,6 @@ class MockJellyfin:
         term = first(q, "searchTerm").lower()
         if term:
             pool = [i for i in pool if term in i["Name"].lower()]
-        start = first(q, "nameStartsWith").lower()
-        if start:
-            pool = [i for i in pool if i["Name"].lower().startswith(start)]
         people = set(first(q, "personIds").split(",")) - {""}
         if people:
             pool = [i for i in pool if people & {p["Id"] for p in i.get("People", [])}]
@@ -711,17 +709,16 @@ class MockJellyfin:
     def sort(self, pool: list[dict], sort_by: str, order: str) -> list[dict]:
         key = (sort_by.split(",")[0] or "SortName").lower()
         fields = {"sortname": lambda i: clean(i["Name"]), "name": lambda i: clean(i["Name"]),
-                  "seriessortname": lambda i: (i.get("SeriesName", ""), i.get("ParentIndexNumber", 0), i.get("IndexNumber", 0)),
+                  "seriessortname": lambda i: i.get("SeriesName", ""),
                   "datecreated": lambda i: i.get("DateCreated", ""), "premieredate": lambda i: i.get("PremiereDate", ""),
                   "productionyear": lambda i: i.get("ProductionYear", 0),
                   "communityrating": lambda i: i.get("CommunityRating", 0),
                   "runtime": lambda i: i.get("RunTimeTicks", 0),
                   "dateplayed": lambda i: self.lib.data(i["Id"]).get("LastPlayedDate") or "",
                   "random": lambda i: i["Id"]}
-        out = sorted(pool, key=fields.get(key, fields["sortname"]))
-        if order.split(",")[0].lower() == "descending":
-            out.reverse()
-        return out
+        if key == "seriessortname":  # each show's seasons and episodes stay in order when the shows reverse
+            pool = sorted(pool, key=lambda i: (i.get("ParentIndexNumber", 0), i.get("IndexNumber", 0)))
+        return sorted(pool, key=fields.get(key, fields["sortname"]), reverse=order.split(",")[0].lower() == "descending")
 
     def resume(self, q: dict) -> dict:
         lib = self.lib

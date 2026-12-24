@@ -93,7 +93,6 @@ fn grid(item_types: &str, start: i64, size: i64) -> LibraryPage<'_> {
         sort_by: SortBy::Title,
         descending: false,
         unwatched_only: false,
-        starts_with: None,
         genre_id: None,
         start,
         size,

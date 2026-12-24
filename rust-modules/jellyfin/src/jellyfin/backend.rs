@@ -823,7 +823,6 @@ fn title_listing<'a>(kind: &str, filters: &'a [(String, String)]) -> LibraryPage
         sort_by: if matches!(item_types, "Season" | "Episode") { SortBy::Show } else { SortBy::Title },
         descending: false,
         unwatched_only: [filter("unwatched"), filter("unwatchedLeaves")].contains(&Some("1")),
-        starts_with: filter("firstCharacter"),
         genre_id: filter("genre"),
         start: 0,
         size: 0,
