@@ -584,7 +584,6 @@ pub struct LibraryPage<'a> {
     pub sort_by: SortBy,
     pub descending: bool,
     pub unwatched_only: bool,
-    pub starts_with: Option<&'a str>,
     /// The genre the Genre filter chose: a Jellyfin genre id (a `/Genres` row's `Id`).
     pub genre_id: Option<&'a str>,
     pub start: i64,

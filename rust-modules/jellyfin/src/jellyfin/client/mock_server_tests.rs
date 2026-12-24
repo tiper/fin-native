@@ -93,7 +93,6 @@ fn grid(item_types: &str, start: i64, size: i64) -> LibraryPage<'_> {
         sort_by: SortBy::Title,
         descending: false,
         unwatched_only: false,
-        starts_with: None,
         genre_id: None,
         start,
         size,
@@ -148,6 +147,46 @@ fn libraries_grids_and_home_read_the_servers_answers() {
 
     let home = c.home_hubs().unwrap();
     assert!(home.hub.iter().any(|h| !h.metadata.is_empty()), "Home has a recently-added shelf");
+}
+
+/// `query`'s letters, each with the grid title its jump lands on (`name` reads what the letter is of).
+fn jumps(c: &JfClient, section_key: i64, query: &LibraryPage<'_>, name: fn(&Metadata) -> &str) -> Vec<String> {
+    let rows = c.library_items(section_key, query).unwrap().metadata;
+    let letters = c.library_letters(section_key, query).unwrap().directory;
+    assert_eq!(letters.iter().map(|l| l.size).sum::<i64>(), rows.len() as i64, "every title is counted");
+    let mut start = 0;
+    letters
+        .iter()
+        .map(|l| {
+            let landed = format!("{} {}", l.title, name(&rows[start]));
+            start += l.size as usize;
+            landed
+        })
+        .collect()
+}
+
+#[test]
+fn a_letter_starts_where_the_grid_lists_its_first_title() {
+    const TITLES: &str = "9 Lanes,Zebra,ábaco,Bridge,[Rec],Eagle,Édito,edge,Bay,Ørsted,Pine,東";
+    let Some(m) = mock(&["--titles", TITLES]) else { return };
+    let c = signed_in(&m);
+    let movies = section(&c, "movie");
+    let all = grid("Movie", 0, 100);
+    let title: fn(&Metadata) -> &str = |m| &m.title;
+    assert_eq!(jumps(&c, movies, &all, title), ["# 9 Lanes", "A ábaco", "B Bay", "E Eagle", "O Ørsted", "P Pine", "Z Zebra", "東 東"]);
+
+    for genre in c.library_genres(movies, "Movie").unwrap().directory {
+        jumps(&c, movies, &LibraryPage { genre_id: Some(&genre.key), ..all.clone() }, title);
+    }
+
+    let bay = films(&c, 100).into_iter().find(|f| f.title == "Bay").unwrap();
+    assert!(c.mark_played(&bay.rating_key));
+    let unwatched = jumps(&c, movies, &LibraryPage { unwatched_only: true, ..all }, title);
+    assert_eq!(unwatched[2], "B Bridge", "the watched film is not counted");
+
+    let episodes = LibraryPage { sort_by: SortBy::Show, ..grid("Episode", 0, 200) };
+    let by_show = jumps(&c, section(&c, "show"), &episodes, |m| &m.grandparent_title);
+    assert_eq!(by_show[..3], ["# 9 Lanes", "B Bay", "E Eagle"], "an episode is listed under its show");
 }
 
 #[test]

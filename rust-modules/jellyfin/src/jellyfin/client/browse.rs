@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// How many names [`JfClient::library_letters`] reads at a time: a long library is read in pages, so
+/// a slow server answers each within an ordinary request's limit.
+pub(super) const LETTERS_PAGE: i64 = 1_000;
+
 impl JfClient {
     // ---- libraries and home ----
 
@@ -280,29 +284,29 @@ impl JfClient {
     /// libraries list shows.
     pub fn library_items(&self, section_key: i64, q: &LibraryPage<'_>) -> Option<MediaContainer> {
         let guid = self.section_guid(section_key)?;
-        // A collection (BoxSet) lives in the server's own collections folder, never under the
-        // library its members are in, so collections are listed server-wide.
-        let collections = q.item_types == "BoxSet";
-        let path = paths::items(
-            self.user_id(),
-            &ItemsQuery {
-                parent_id: (!collections).then_some(guid.as_str()),
-                include_item_types: Some(q.item_types),
-                recursive: true,
-                sort_by: Some(q.sort_by),
-                descending: q.descending,
-                start_index: q.start,
-                limit: q.size,
-                // Plex's `Size=0` is a count probe; here a zero limit would list everything.
-                count_only: q.size == 0,
-                filters: if q.unwatched_only { Some("IsUnplayed") } else { None },
-                name_starts_with: q.starts_with,
-                genre_ids: q.genre_id,
-                fields: Some(paths::GRID_FIELDS),
-                ..Default::default()
-            },
-        );
-        self.listing(&path, Some(&guid))
+        self.listing(&paths::items(self.user_id(), &grid_query(&guid, q)), Some(&guid))
+    }
+
+    /// The A-Z rail's letters (`Client::section_directory`, `firstCharacter`): how many titles of
+    /// the listing `q` describes each one starts, whatever page `q` names. The rail jumps by the sum
+    /// of the counts before a letter, so they are counted from the listing itself, in its own order
+    /// ([`translate::Letters`]).
+    pub fn library_letters(&self, section_key: i64, q: &LibraryPage<'_>) -> Option<MediaContainer> {
+        let guid = self.section_guid(section_key)?;
+        let mut letters = translate::Letters::default();
+        for start in (0..).step_by(LETTERS_PAGE as usize) {
+            let asked = LibraryPage { start, size: LETTERS_PAGE, ..q.clone() };
+            let query = ItemsQuery { names_only: true, ..grid_query(&guid, &asked) };
+            let page: QueryResult<BaseItemDto> = self.get(&paths::items(self.user_id(), &query))?;
+            for item in &page.items {
+                // Show order lists a season or an episode by its show.
+                letters.count(if q.sort_by == paths::SortBy::Show { item.series_name.as_deref().unwrap_or_default() } else { &item.name });
+            }
+            if start + LETTERS_PAGE >= page.total_record_count {
+                break;
+            }
+        }
+        Some(letters.rows())
     }
 
     /// The genres a library's grid can be narrowed to (`Client::section_directory`, `genre`): a
@@ -455,6 +459,28 @@ struct LatestWanted {
 /// The Home keys of `user`'s `Configuration`, each at its default when it is missing.
 fn home_config_of(user: &serde_json::Value) -> UserHomeConfig {
     user.get("Configuration").and_then(|c| UserHomeConfig::deserialize(c).ok()).unwrap_or_default()
+}
+
+/// The items query of one page of a library's grid.
+fn grid_query<'a>(guid: &'a str, q: &LibraryPage<'a>) -> ItemsQuery<'a> {
+    // A collection (BoxSet) lives in the server's own collections folder, never under the
+    // library its members are in, so collections are listed server-wide.
+    let collections = q.item_types == "BoxSet";
+    ItemsQuery {
+        parent_id: (!collections).then_some(guid),
+        include_item_types: Some(q.item_types),
+        recursive: true,
+        sort_by: Some(q.sort_by),
+        descending: q.descending,
+        start_index: q.start,
+        limit: q.size,
+        // Plex's `Size=0` is a count probe; here a zero limit would list everything.
+        count_only: q.size == 0,
+        filters: if q.unwatched_only { Some("IsUnplayed") } else { None },
+        genre_ids: q.genre_id,
+        fields: Some(paths::GRID_FIELDS),
+        ..Default::default()
+    }
 }
 
 /// Next Up's `page` without the `dismissed` episodes, cut to `size` items from `start` (all of

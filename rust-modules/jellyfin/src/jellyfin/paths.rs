@@ -110,8 +110,6 @@ pub struct ItemsQuery<'a> {
     pub count_only: bool,
     /// `IsUnplayed`, `IsPlayed`, `IsResumable`, `IsFavorite`, comma-separated.
     pub filters: Option<&'a str>,
-    /// The A–Z rail: items whose sort name starts with this.
-    pub name_starts_with: Option<&'a str>,
     pub search_term: Option<&'a str>,
     pub ids: Option<&'a str>,
     /// Items this person appears in (cast or crew).
@@ -121,6 +119,9 @@ pub struct ItemsQuery<'a> {
     /// `Video`, `Audio`, ... comma-separated: a playlist's is what it holds.
     pub media_types: Option<&'a str>,
     pub fields: Option<&'a str>,
+    /// Ask for names alone, over a whole listing: no user data, no images, and no
+    /// fields, whatever `fields` says.
+    pub names_only: bool,
 }
 
 pub fn public_info() -> String {
@@ -299,9 +300,6 @@ pub fn items(user_id: &str, q: &ItemsQuery<'_>) -> String {
     if let Some(v) = q.filters {
         add("filters", v);
     }
-    if let Some(v) = q.name_starts_with {
-        add("nameStartsWith", v);
-    }
     if let Some(v) = q.search_term {
         add("searchTerm", v);
     }
@@ -317,7 +315,11 @@ pub fn items(user_id: &str, q: &ItemsQuery<'_>) -> String {
     if let Some(v) = q.media_types {
         add("mediaTypes", v);
     }
-    add("fields", q.fields.unwrap_or(LIST_FIELDS));
+    if q.names_only {
+        p.push_str("&enableUserData=false&enableImages=false");
+    } else {
+        add("fields", q.fields.unwrap_or(LIST_FIELDS));
+    }
     p.push_str(&format!("&startIndex={}&enableTotalRecordCount=true", q.start_index.max(0)));
     if q.count_only {
         p.push_str("&limit=0");
@@ -832,13 +834,12 @@ mod tests {
                 start_index: 48,
                 limit: 24,
                 filters: Some("IsUnplayed"),
-                name_starts_with: Some("B"),
                 ..Default::default()
             },
         );
         assert!(p.starts_with("/Items?userId=u1&parentId=lib1&includeItemTypes=Movie&recursive=true"), "{p}");
         assert!(p.contains("&sortBy=DateCreated%2CName&sortOrder=Descending"), "{p}");
-        assert!(p.contains("&filters=IsUnplayed&nameStartsWith=B"), "{p}");
+        assert!(p.contains("&filters=IsUnplayed"), "{p}");
         assert!(p.ends_with("&startIndex=48&enableTotalRecordCount=true&limit=24"), "{p}");
         let shows_reversed = items("u1", &ItemsQuery { sort_by: Some(SortBy::Show), descending: true, ..Default::default() });
         assert!(shows_reversed.contains("&sortOrder=Descending%2CAscending%2CAscending"), "{shows_reversed}");

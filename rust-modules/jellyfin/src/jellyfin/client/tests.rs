@@ -1,4 +1,5 @@
 use super::*;
+use super::browse::LETTERS_PAGE;
 use plx_plex::plex::PlaylistEdit;
 
 /// Canned answers by path prefix, recording every request.
@@ -362,7 +363,6 @@ fn a_librarys_collections_are_listed_from_the_whole_server() {
                 sort_by: SortBy::Title,
                 descending: false,
                 unwatched_only: false,
-                starts_with: None,
                 genre_id: None,
                 start: 0,
                 size: 40,
@@ -391,7 +391,6 @@ fn a_collections_count_probe_asks_for_the_total_and_no_rows() {
                 sort_by: SortBy::Title,
                 descending: false,
                 unwatched_only: false,
-                starts_with: None,
                 genre_id: None,
                 start: 0,
                 size: 0,
@@ -418,7 +417,6 @@ fn a_library_page_maps_its_section_key_back_to_the_view() {
                 sort_by: SortBy::Title,
                 descending: false,
                 unwatched_only: true,
-                starts_with: None,
                 genre_id: None,
                 start: 40,
                 size: 40,
@@ -432,7 +430,7 @@ fn a_library_page_maps_its_section_key_back_to_the_view() {
     drop(log); // an unknown key lists the libraries again, through the same fake
     assert!(c.library_items(9, &LibraryPage {
         item_types: "Movie", sort_by: SortBy::Title, descending: false, unwatched_only: false,
-        starts_with: None, genre_id: None, start: 0, size: 10 }).is_none(), "a key never issued has no view");
+        genre_id: None, start: 0, size: 10 }).is_none(), "a key never issued has no view");
 }
 
 #[test]
@@ -460,9 +458,32 @@ fn a_chosen_genre_narrows_the_library_page() {
     c.libraries().unwrap();
     c.library_items(1, &LibraryPage {
         item_types: "Movie", sort_by: SortBy::Title, descending: false, unwatched_only: false,
-        starts_with: None, genre_id: Some("g 1"), start: 0, size: 40 }).unwrap();
+        genre_id: Some("g 1"), start: 0, size: 40 }).unwrap();
     let log = fake.log.lock().unwrap();
     assert!(log[1].0.contains("&genreIds=g%201"), "{}", log[1].0);
+}
+
+#[test]
+fn a_librarys_letters_are_counted_over_every_page_of_names() {
+    let page = |names: &[&str]| {
+        let items: Vec<_> = names.iter().map(|n| serde_json::json!({ "Name": n })).collect();
+        serde_json::json!({ "Items": items, "TotalRecordCount": LETTERS_PAGE + 2 }).to_string()
+    };
+    let first = page(&vec!["Alpha"; LETTERS_PAGE as usize]);
+    let second_path = format!("/Items?userId=u1&parentId=libm&includeItemTypes=Movie&recursive=true&sortBy=Name\
+        &sortOrder=Ascending&filters=IsUnplayed&genreIds=g1&enableUserData=false&enableImages=false&startIndex={LETTERS_PAGE}&");
+    let (c, fake) = signed_in(vec![
+        ("/UserViews", 200, VIEWS),
+        (second_path.leak(), 200, page(&["Amber", "Beta"]).leak()),
+        ("/Items?", 200, first.leak()),
+    ]);
+    c.libraries().unwrap();
+    let letters = c.library_letters(1, &LibraryPage {
+        item_types: "Movie", sort_by: SortBy::Title, descending: false, unwatched_only: true,
+        genre_id: Some("g1"), start: 0, size: 0 }).unwrap();
+    let rows: Vec<_> = letters.directory.iter().map(|d| (d.key.as_str(), d.title.as_str(), d.size)).collect();
+    assert_eq!(rows, [("A", "A", LETTERS_PAGE + 1), ("B", "B", 1)]);
+    assert_eq!(fake.log.lock().unwrap().len(), 3, "the libraries, then two pages");
 }
 
 #[test]

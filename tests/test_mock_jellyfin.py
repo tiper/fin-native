@@ -130,6 +130,17 @@ class Library(unittest.TestCase):
         around = get(self.m, f"/Shows/{series['Id']}/Episodes?adjacentTo={eps[1]['Id']}")["Items"]
         self.assertEqual([e["Id"] for e in around], [e["Id"] for e in eps[:3]])
 
+    def test_show_order_reversed_keeps_each_shows_episodes_in_order(self):
+        def listed(order):
+            rows = get(self.m, "/Items?recursive=true&includeItemTypes=Episode"
+                               f"&sortBy=SeriesSortName,ParentIndexNumber,IndexNumber&sortOrder={order}")["Items"]
+            shows = list(dict.fromkeys(e["SeriesName"] for e in rows))
+            return shows, [[e["Id"] for e in rows if e["SeriesName"] == show] for show in shows]
+
+        shows, episodes = listed("Ascending,Ascending,Ascending")
+        self.assertGreater(len(shows), 1)
+        self.assertEqual(listed("Descending,Ascending,Ascending"), (shows[::-1], episodes[::-1]))
+
     def test_a_reported_position_continues_and_finishing_an_episode_offers_the_next(self):
         series = get(self.m, f"/Items?parentId={self.shows}&includeItemTypes=Series")["Items"][0]
         eps = get(self.m, f"/Shows/{series['Id']}/Episodes")["Items"]
