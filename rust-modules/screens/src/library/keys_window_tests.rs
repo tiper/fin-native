@@ -285,3 +285,40 @@ fn a_focus_far_from_the_scroll_keeps_its_key_through_pruning() {
     assert!(grid_keys(&page) <= 2 * page.pair.detail.projected() + 256);
     assert_eq!(page.pair.detail.index_of(elem), Some(index));
 }
+
+/// Resting on a letter remembers its first slot. While the reader is still on the rail that key
+/// can go: the page holding the slot lands, or the server removes the title. OK and Left still
+/// open the grid where the letter starts.
+#[test]
+fn a_letter_opens_on_its_first_slot_whatever_became_of_the_card_under_the_rail() {
+    let _guard = plx_base::testlock::serial();
+    let sid = plx_plex::plex::ServerId::from_raw(0);
+    let listing = |ids: Vec<usize>| ListingSnapshot::fixture(sid, ids.into_iter().map(|i| Some(movie(i))).collect(),
+        vec![("A".into(), 126), ("B".into(), 74)]).with_total(200);
+    let (first_page, all) = (listing((0..60).collect()), listing((0..200).collect()));
+    let removed = listing((0..126).chain(127..201).collect());
+    for (case, before, after) in [("its page landed", first_page, all.clone()), ("its title was removed", all, removed)] {
+        for key in [Key::Ok, Key::Left] {
+            let mut fixture = Fixture::new();
+            fixture.listing = before.clone();
+            let mut page = fixture.screen();
+            page.initial = false;
+            let mut engine = FocusEngine::new();
+            let start = page.pair.detail.elem_at(5).unwrap();
+            seat(&mut page, &mut engine, &fixture, start);
+            direction(&mut page, &mut engine, &fixture, Dir::Right);
+            assert_eq!(direction(&mut page, &mut engine, &fixture, Dir::Down), 1, "the letter remembers its first slot");
+            settle(&mut page, &mut engine, &fixture, 0);
+
+            fixture.listing = after.clone();
+            settle(&mut page, &mut engine, &fixture, 2_000);
+            if key == Key::Left {
+                direction(&mut page, &mut engine, &fixture, Dir::Left);
+            } else {
+                let grid = plx_ui::screen::FocusTarget::ContainerGroup(page.pair.groups_config().detail);
+                engine.enter(OWNER, &page, grid, None, &fixture.cx(engine.current(OWNER)));
+            }
+            assert_eq!(page.pair.detail.index_of(engine.current(OWNER).unwrap().elem), Some(126), "{case}, {key:?}");
+        }
+    }
+}

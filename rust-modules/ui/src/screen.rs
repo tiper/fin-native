@@ -504,6 +504,10 @@ impl Dir {
             _ => None,
         }
     }
+
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Dir::Up | Dir::Down)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -531,7 +535,8 @@ pub enum Seat {
     RememberedFirst,
     /// The group's remembered element when it is within `rows` element-sizes of the key the move
     /// leaves, else the one projected under that key; `u8::MAX` is "remembered, else projected"
-    /// ([`crate::page_regions::CONTENT_HEAD_SEAT`]).
+    /// ([`crate::page_regions::CONTENT_HEAD_SEAT`]). A key nothing places any more is
+    /// reconciled first, except on an UP/DOWN press, which lands on the projected element.
     RememberedNear { rows: u8 },
     First,
     Projected,
