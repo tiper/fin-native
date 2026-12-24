@@ -386,7 +386,8 @@ mod tests {
     /// Jellyfin) cannot build it. Watched, a buffer that fell to 1.8 s an hour into a film fired
     /// `auto: Original -> HLS EmergencyLowBuffer`, the demux stopped to hand Original over, the
     /// fallback was refused (`AUTO_HLS_REJECTED`) and playback ended on the error screen. Unwatched,
-    /// the demux keeps feeding Original and the set rebuffers.
+    /// the demux keeps feeding Original and the Feed holds the clock through a stall
+    /// (`is_progressive_original`), as under a manual Original.
     #[test]
     fn auto_does_not_watch_original_when_the_server_cannot_build_hls() {
         let mut ps = crate::route::PlaybackSession::IDLE;
@@ -404,6 +405,14 @@ mod tests {
         assert!(
             auto_original_watch_on(&ps, false).is_none(),
             "a server without it has nowhere to fall back to, so nothing may stop the Original",
+        );
+        assert!(
+            !is_progressive_original_on(&ps, true),
+            "a watched Original leaves a starved link to the watchdog's HLS exit",
+        );
+        assert!(
+            is_progressive_original_on(&ps, false),
+            "with no HLS exit the Feed holds the clock through a stall, as under a manual Original",
         );
 
         restore_quality(Quality::Original);
