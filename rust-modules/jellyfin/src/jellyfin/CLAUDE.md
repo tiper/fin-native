@@ -85,6 +85,10 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   the side reader is not admitted to read carries that one track (`SubtitleMethod=Embed`, from
   `TranscodeSpec::embedded_subtitle_stream_id`), and the player draws it from the stream as its track 0
   instead of the server burning it in. A pick of another such track rebuilds the remux.
+- Stall hold at Auto (`route::is_progressive_original`, `HoldRoute::ProgressiveOriginal`): upstream never holds a
+  playback with `cur_auto_original_watched` set, because Auto's Original -> HLS exit answers a starved link. A
+  Jellyfin server cannot build the fixed-HLS transcode (`fixed_hls_available`), so that exit never opens and an
+  Auto direct play is held and reads Buffering, as under Quality=Original.
 - Deep links accept GUID keys, not only digits; the player window title is `FinNative`; the per-profile player settings are
   one more than upstream's ten (`audio_conversion`).
 - Settings > Playback lists Convert audio after Direct play (`settings_nav_structure_tests.rs`).
