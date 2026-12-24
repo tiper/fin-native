@@ -52,6 +52,7 @@ static SERVICES: Services = Services {
     layout: plx_os::tv::Layout::DERIVED,
     libraries: plx_os::tv::Libraries::HOST,
     crash_capture: plx_os::tv::crash_capture::Hooks::NONE,
+    sound: plx_os::tv::SoundHooks::NONE,
     legacy_webos_media: plx_os::tv::LegacyWebosMedia::NONE,
 };
 
@@ -188,16 +189,14 @@ static PLATFORM: Platform =
 
 fn assert_sync<T: Sync>(_: &T) {}
 
-/// What the two real platform crates name from `host` beyond the construction types, type-checked here as a sibling crate
-/// sees it (W7b): the SDL helpers, and the ready media values with the simulator's sink. Nothing runs; a name that stopped
-/// being `pub`, or changed its shape, or lost its `cfg`, is a compile error.
+/// What the platform crates name from `host` beyond the construction types, type-checked here as a sibling crate
+/// sees it (W7b): the SDL helpers, `boot_ffmpeg`/`compose_feed`, and the simulator's sink. Nothing runs; a name that
+/// stopped being `pub`, or changed its shape, or lost its `cfg`, is a compile error.
 const _: fn() = || {
     let _: unsafe fn(&MainThread, &plxnative_modules::host::InitHooks) -> Result<(), Exit> = plxnative_modules::host::sdl_init;
     let _: unsafe fn(&MainThread, &plxnative_modules::host::InitHooks, &OpenAsk) -> Result<Box<dyn Surface>, Exit> = plxnative_modules::host::sdl_open;
-    let _: MediaBoot = plxnative_modules::host::WEBOS_MEDIA;
-    let _: MediaBoot = plxnative_modules::host::NO_MEDIA;
-    #[cfg(feature = "sim")]
-    let _: MediaBoot = plxnative_modules::host::FEED_MEDIA;
+    let _: fn() = plxnative_modules::host::boot_ffmpeg;
+    let _: fn(&mut plx_media::player::adapter::PlayerAdapter) = plxnative_modules::host::compose_feed;
     #[cfg(all(feature = "sim", feature = "play-feed"))]
     let _ = &plxnative_modules::host::HOST_SINK;
 };

@@ -25,7 +25,7 @@ fn ordinary_revision() -> u64 {
 
 enum NativeEndpoint {
     Live(plx_session::auth::ClientLifecycle),
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Fixture(EndpointCapture),
 }
 
@@ -33,7 +33,7 @@ impl NativeEndpoint {
     fn logical(&self, sid: u16) -> ServerLifecycle {
         match self {
             Self::Live(native) => native.logical(sid),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Self::Fixture(native) => native.lifecycle,
         }
     }
@@ -41,14 +41,14 @@ impl NativeEndpoint {
 
 enum Resources {
     Live { publisher: plx_plex::plex::session::ProfilePublisher },
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Fixture(FixtureResources),
 }
 
 /// Test resource boundary, not a decision machine. Writes use the same CredentialPatch merge
 /// as live disk. Registry operations are recorded; only explicitly injected native endpoint
 /// slots execute the shared registry implementation (using its non-network test constructor).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) struct FixtureResources {
     pub disk: plx_plex::plex::session::Session,
     pub endpoints: BTreeMap<u16, EndpointCapture>,
@@ -78,7 +78,8 @@ pub(crate) struct FixtureResources {
 }
 
 /// Where a fixture adapter's one cache refresh stands.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
+#[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
 pub(crate) enum FixtureRefresh {
     /// Nothing was asked for, or the answer has been taken.
     Idle,
@@ -89,7 +90,7 @@ pub(crate) enum FixtureRefresh {
 }
 
 /// The Report ID a fixture adapter answers a one-off with.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) const FIXTURE_RECEIPT: &str = "fixture-receipt";
 
 /// A report the owner shows a Report ID for, being followed to its delivery.
@@ -143,7 +144,7 @@ fn settle_incident_watch(
 
 /// Only auxiliary IO is stubbed: this mode executes the real disk and registry paths.
 /// Tests must hold the resource serial lock and a scoped TempSession throughout its lifetime.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct ResourceTestIo {
     recording_root: Option<std::path::PathBuf>,
     recently_unreachable: bool,
@@ -200,11 +201,11 @@ struct TransferMetadata {
 type DiskCommit = Result<Option<plx_plex::plex::session::async_persistence::LiveWrite>, ()>;
 
 /// Disk fencing and mutation execute together under session::IO on the persistence worker.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static CREDENTIAL_IO_STARTED: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> = std::sync::Mutex::new(None);
 
 fn write_credentials(plan: &CommitPlan, cancelled: &AtomicBool) -> DiskCommit {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(started) = CREDENTIAL_IO_STARTED.lock().unwrap().take() { let _ = started.send(()); }
     let Some(patch) = &plan.credentials else { return Ok(None); };
     if plan.authority == plx_plex::plex::session::SaveAuthority::FreshReauthentication {
@@ -320,9 +321,9 @@ pub(crate) struct SessionAdapter {
     /// screen.
     incident_watch: Option<IncidentWatch>,
     spawn: fn(&'static str, Box<dyn FnOnce() + Send>) -> bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fixture_work: BTreeMap<u32, Box<dyn FnOnce(WorkerOutput, plx_session::auth::owner::SessionWork) + Send>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     resource_test_io: Option<ResourceTestIo>,
     // Construction proves the live adapter originated on main without duplicating or moving the
     // Player adapter's exclusive token. The owned adapter remains !Send/!Sync afterwards.
@@ -345,7 +346,7 @@ impl SessionAdapter {
             self.spawn = |name, job| plx_base::task::spawn_small(name, job);
             match &mut self.resources {
                 Resources::Live { publisher } => publisher.resume_live(),
-                #[cfg(test)] Resources::Fixture(_) => {}
+                #[cfg(any(test, feature = "test-support"))] Resources::Fixture(_) => {}
             }
         }
     }
@@ -359,7 +360,8 @@ impl SessionAdapter {
         adapter.replay_resources = replay;
         adapter
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn live_resources_for_test(mt: &plx_base::task::MainThread,
         recently_unreachable: bool) -> Self {
         plx_base::testlock::assert_held("live Session resource test");
@@ -376,17 +378,18 @@ impl SessionAdapter {
             publisher: plx_plex::plex::session::ProfilePublisher::new(_mt),
         })
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn live_recording_resources_for_test(mt: &plx_base::task::MainThread, root: std::path::PathBuf) -> Self {
         assert!(root.is_absolute() && root.is_dir());
         let mut adapter = Self::live_resources_for_test(mt, false);
         adapter.resource_test_io.as_mut().unwrap().recording_root = Some(root);
         adapter
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fixture() -> Self { Self::fixture_with(plx_plex::plex::session::Session::default()) }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fixture_with(disk: plx_plex::plex::session::Session) -> Self {
         Self::empty(|_, _| false, Resources::Fixture(FixtureResources {
             disk, endpoints: BTreeMap::new(), native_endpoints: BTreeMap::new(), registry_writes: Vec::new(), profile: None,
@@ -396,13 +399,15 @@ impl SessionAdapter {
         }))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn fixture_resources(&mut self) -> &mut FixtureResources {
         let Resources::Fixture(resources) = &mut self.resources else { panic!("not a fixture adapter") };
         resources
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn inject_fixture_work(&mut self, req: u32,
         run: impl FnOnce(WorkerOutput, plx_session::auth::owner::SessionWork) + Send + 'static) {
         assert!(matches!(self.resources, Resources::Fixture(_)) || self.resource_test_io.is_some());
@@ -414,8 +419,8 @@ impl SessionAdapter {
                 SESSION_OWNER_RESERVATIONS, SESSION_TOTAL_RESERVATIONS)),
             launches: BTreeMap::new(), native: BTreeMap::new(), resources, controlled_home: false, replay_resources: false,
             receipts: BTreeMap::new(), live_completion: None, captures: Default::default(), cache_refresh: None, erasures: Default::default(), commits: Default::default(), incident_watch: None, spawn, main_thread: PhantomData, recording_leftovers: 0,
-            #[cfg(test)] fixture_work: BTreeMap::new(),
-            #[cfg(test)] resource_test_io: None }
+            #[cfg(any(test, feature = "test-support"))] fixture_work: BTreeMap::new(),
+            #[cfg(any(test, feature = "test-support"))] resource_test_io: None }
     }
 
     pub(crate) fn begin_capture(&mut self, req: u32, epoch: u64, request: SessionReadRequest)
@@ -450,7 +455,7 @@ impl SessionAdapter {
     /// store jobs.
     pub(crate) fn begin_cache_refresh(&mut self, req: u32, generation: u64)
         -> Option<plx_plex::plex::session::CacheRefreshOutcome> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Resources::Fixture(fixture) = &mut self.resources {
             debug_assert!(matches!(fixture.cache_refresh, FixtureRefresh::Idle), "one refresh in flight");
             fixture.cache_refresh = FixtureRefresh::Held(req,
@@ -468,7 +473,7 @@ impl SessionAdapter {
     pub(crate) fn take_cache_refresh(&mut self)
         -> Option<(u32, plx_plex::plex::session::CacheRefreshOutcome)> {
         use plx_plex::plex::session::CacheRefreshOutcome;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Resources::Fixture(fixture) = &mut self.resources {
             return match std::mem::replace(&mut fixture.cache_refresh, FixtureRefresh::Idle) {
                 FixtureRefresh::Ran(req, outcome) => Some((req, outcome)),
@@ -487,7 +492,7 @@ impl SessionAdapter {
 
     /// The request of the refresh this adapter holds (running, parked, or finished and not yet taken).
     pub(crate) fn cache_refresh_req(&self) -> Option<u32> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Resources::Fixture(fixture) = &self.resources {
             return match &fixture.cache_refresh {
                 FixtureRefresh::Idle => None,
@@ -505,7 +510,8 @@ impl SessionAdapter {
     /// The job takes the session IO lock on the CALLER's thread, so the caller must not hold it
     /// (`session::with_io_for_test`) and must not be inside a `FrameScope`: the first deadlocks and
     /// the second trips `task::assert_may_block`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn run_held_cache_refresh(&mut self) -> bool {
         let Resources::Fixture(fixture) = &mut self.resources else { return false };
         match std::mem::replace(&mut fixture.cache_refresh, FixtureRefresh::Idle) {
@@ -518,7 +524,7 @@ impl SessionAdapter {
     }
 
     pub(crate) fn capture(&mut self, req: u32, epoch: u64, request: SessionReadRequest) -> SessionReadReply {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(io) = &self.resource_test_io {
             if matches!(request, SessionReadRequest::ProfilePolicy) {
                 return SessionReadReply { addr: Addr { to: MachineId::Session, req: RequestId(req) },
@@ -544,7 +550,7 @@ impl SessionAdapter {
                     SessionReadValue::Endpoint(endpoint)
                 }
             },
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Resources::Fixture(resources) => match request {
                 SessionReadRequest::LoginClientId => {
                     if resources.disk.client_id.is_empty() { resources.disk.client_id = resources.minted_client_id.clone(); }
@@ -575,7 +581,7 @@ impl SessionAdapter {
     fn lifecycle_current(&self, req: u32, expected: ServerLifecycle) -> bool {
         match (&self.resources, self.native.get(&req)) {
             (_, Some(NativeEndpoint::Live(native))) => native.is_current(expected),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             (Resources::Fixture(resources), Some(NativeEndpoint::Fixture(captured))) =>
                 captured.lifecycle == expected && resources.endpoints.get(&expected.sid)
                     .is_some_and(|current| current.lifecycle == expected && current.machine_id == captured.machine_id),
@@ -587,7 +593,7 @@ impl SessionAdapter {
         if machine_id.is_empty() { return false; }
         match self.native.get(&req) {
             Some(NativeEndpoint::Live(native)) => native.machine_id() == machine_id,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Some(NativeEndpoint::Fixture(captured)) => captured.machine_id == machine_id,
             None => false,
         }
@@ -668,7 +674,8 @@ impl SessionAdapter {
         self.commit_with_disk(permit, &completed.plan, Some(completed.disk))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn persistence_pending(&self) -> bool { !self.commits.is_empty() || !self.erasures.is_empty() || !self.captures.is_empty() }
 
     pub(crate) fn commit(&mut self, permit: CommitPermit<'_>, plan: &CommitPlan) -> CommitReply {
@@ -758,7 +765,7 @@ impl SessionAdapter {
                     return permit.reply(CommitAdmission::Admitted { revision, purpose: plan.purpose });
                 }
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Resources::Fixture(resources) => {
                 let mut admitted = None;
                 if let Some(patch) = &plan.credentials {
@@ -841,7 +848,7 @@ impl SessionAdapter {
                 publisher.publish(publication.profile, publication.scope.0, publication.stamp);
                 seats_the_process.then_some(seat)
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Resources::Fixture(resources) => {
                 resources.profile = Some(publication);
                 Some(seat)
@@ -857,7 +864,7 @@ impl SessionAdapter {
             plx_plex::plex::revoke_all();
             plx_plex::plex::session::revoke_cached_session();
             let diagnostics = all_local;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             let diagnostics = diagnostics && self.resource_test_io.is_none();
             if diagnostics { plx_os::storage::diagnostics::disable(); }
             self.erasures.push_back(PendingErase {
@@ -936,7 +943,7 @@ impl SessionAdapter {
         let recording_leftovers = if all_local { std::mem::take(&mut self.recording_leftovers) } else { 0 };
         recording_leftovers + match &mut self.resources {
             Resources::Live { .. } => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 if let Some(io) = &mut self.resource_test_io {
                     io.erase_sweeps.push(all_local);
                     return recording_leftovers + if all_local {
@@ -954,7 +961,7 @@ impl SessionAdapter {
                     leftovers.len()
                 } else { 0 }
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Resources::Fixture(resources) => {
                 resources.disk = Default::default();
                 resources.endpoints.clear();
@@ -966,12 +973,12 @@ impl SessionAdapter {
 
     pub(crate) fn coordinator(&mut self, action: plx_session::auth::owner::CoordinatorAction) {
         use plx_session::auth::owner::CoordinatorAction;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(io) = &mut self.resource_test_io {
             io.coordinator_events.push(action);
             return;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Resources::Fixture(resources) = &mut self.resources {
             resources.coordinator_events.push(action);
             return;
@@ -1018,7 +1025,7 @@ impl SessionAdapter {
         report: plx_session::auth::owner::IncidentReport) -> plx_session::auth::owner::IncidentDelivery {
         use plx_session::auth::owner::{IncidentDelivery, IncidentLane, IncidentReport};
         use plx_telemetry::telemetry::incident::{self, IncidentContext};
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Resources::Fixture(resources) = &mut self.resources {
             resources.incident_reports.push((lane, report));
             return match lane {
@@ -1026,7 +1033,7 @@ impl SessionAdapter {
                 IncidentLane::OneOff => IncidentDelivery::OneOff { receipt: Some(FIXTURE_RECEIPT.into()) },
             };
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self.resource_test_io.is_some() {
             // Real disk and registry, never a real report.
             return match lane {
@@ -1055,7 +1062,7 @@ impl SessionAdapter {
         if self.controlled_home { return false; }
         match &mut self.resources {
             Resources::Live { .. } => plx_os::tv::home::take_root_press(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Resources::Fixture(resources) => std::mem::replace(&mut resources.root_press_available, false),
         }
     }
@@ -1069,7 +1076,7 @@ impl SessionAdapter {
                     super::super::input::AfterCancel::Home => plx_os::tv::home::go_home(),
                 }
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Resources::Fixture(resources) => {
                 resources.back_results.push(resumed);
                 if resumed { resources.root_press_available = true; }
@@ -1080,7 +1087,7 @@ impl SessionAdapter {
     pub(crate) fn profile_resource_view(&self) -> Option<std::sync::Arc<plx_plex::plex::session::CurrentProfile>> {
         match &self.resources {
             Resources::Live { publisher } => Some(publisher.snapshot()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Resources::Fixture(_) => None,
         }
     }
@@ -1088,7 +1095,7 @@ impl SessionAdapter {
     pub(crate) fn publishes_globally(&self) -> bool {
         match &self.resources {
             Resources::Live { publisher } => !publisher.is_scoped(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Resources::Fixture(_) => false,
         }
     }
@@ -1121,7 +1128,7 @@ impl SessionAdapter {
             plx_plex::plex::grant::identity_changed();
         }
         let ask = plx_plex::plex::grant::PlaintextAsk::capture(input.account_token());
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let launched = if let Some(run) = self.fixture_work.remove(&req.0) {
             self.launch_correlated(req, key, admission, stream, |job| { job(); true },
                 move |output| run(output, input))
@@ -1129,7 +1136,7 @@ impl SessionAdapter {
             self.launch_correlated(req, key, admission, stream, |job| spawn(name, job),
                 move |output| plx_session::auth::run_session_work(key, input, ask, &output))
         };
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         let launched = self.launch_correlated(req, key, admission, stream, |job| spawn(name, job),
             move |output| plx_session::auth::run_session_work(key, input, ask, &output));
         match launched {
@@ -1142,7 +1149,8 @@ impl SessionAdapter {
 
     /// The owner has already decided to request this work. Resource admission is a separate
     /// result, returned synchronously on capacity rejection without an auxiliary refusal queue.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn launch(
         &mut self,
         req: RequestId,

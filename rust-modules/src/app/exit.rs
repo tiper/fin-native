@@ -128,21 +128,22 @@ pub(crate) fn entry<T>(
 /// The sentinel on `App` that shows the leak: a counter its `Drop` increments, shared with the test
 /// that holds the other end. It is a FIELD, not a static, so dropping the `App` drops it whatever
 /// the `App`'s other fields are (and no `statics` line is owed).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(crate) struct DropProbe(std::sync::Arc<AtomicUsize>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl DropProbe {
     /// The counter, to be read after the `App` has gone wherever the test sent it. Only the
     /// hostsim lifecycle tests build an `App` to read it from.
     #[cfg_attr(not(all(feature = "sim", feature = "play-feed")), allow(dead_code))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn counter(&self) -> std::sync::Arc<AtomicUsize> {
         std::sync::Arc::clone(&self.0)
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for DropProbe {
     fn drop(&mut self) {
         self.0.fetch_add(1, Ordering::SeqCst);

@@ -6,11 +6,11 @@ use plx_telemetry::telemetry::consent::Consent;
 
 enum Resources {
     Live,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Fixture(FixtureResources),
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub(crate) struct FixtureResources {
     pub transitions: Vec<(Consent, Consent)>,
@@ -28,7 +28,7 @@ impl ConsentAdapter {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fixture() -> Self {
         Self {
             resources: Resources::Fixture(FixtureResources::default()),
@@ -41,7 +41,7 @@ impl ConsentAdapter {
     pub(crate) fn commit(&mut self, previous: &Consent, next: &Consent) {
         match &mut self.resources {
             Resources::Live => plx_telemetry::telemetry::transition::commit(previous, next),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Resources::Fixture(resources) => {
                 resources.transitions.push((previous.clone(), next.clone()));
             }
@@ -53,12 +53,13 @@ impl ConsentAdapter {
     pub(crate) fn forget(&mut self, prior: &Consent) {
         match &mut self.resources {
             Resources::Live => plx_telemetry::telemetry::transition::forget(prior),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Resources::Fixture(resources) => resources.forgotten.push(prior.clone()),
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn fixture_resources(&self) -> &FixtureResources {
         match &self.resources {
             Resources::Fixture(resources) => resources,

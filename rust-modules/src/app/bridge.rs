@@ -62,7 +62,7 @@ use plx_ui::containers::modal::{HostRender, HostUpdate, Phase, Style};
 use plx_ui::dispatch::{CxParts, Dispatcher, FrameReport, Rig, Split};
 #[cfg(test)]
 use plx_screens::registry::every_surface_arg;
-#[cfg(test)]
+#[cfg(any(test, all(feature = "test-support", feature = "sim")))]
 use plx_ui::dispatch::NoTap;
 use plx_ui::frame::Budget;
 use plx_machine::machine::{
@@ -1022,14 +1022,15 @@ impl BridgeRetained {
     /// The same bridge over a measure that needs no fonts — the ONLY constructor a host test may
     /// use. See [`Bridge::measure`] for what happens to a test that reaches for `new` instead: it
     /// dies inside `text.rs` on a `debug_assert!`, several frames away from anything it asserted.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn for_test(now_us: fn() -> u64) -> (super::runtime_owners::RuntimeOwners, Self) {
         Self::for_test_on(now_us, super::platform::Platform::HOST_TEST.shell)
     }
 
     /// [`Self::for_test`] on a given platform's shell, for a test that counts what the bridge's
     /// callers ask of the shell (the PLAY key's and Back's pointer hide).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn for_test_on(now_us: fn() -> u64, shell: &'static dyn Shell)
         -> (super::runtime_owners::RuntimeOwners, Self) {
         static FIXTURE: plx_ui::fixture::FixtureMeasure = plx_ui::fixture::FixtureMeasure;
@@ -2822,7 +2823,8 @@ fn start_jobs(&mut self, jobs: Vec<plx_data::stores::StoreJob>) -> usize {
     /// backstop would start it a frame late), and a nonzero `late_store_jobs` is a sender the
     /// backstop has ALREADY rescued, which the job check alone cannot see once `update()` has run
     /// its pump.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     pub(crate) fn assert_no_store_jobs_left_for_test(&self) {
         assert!(!self.stores.has_jobs(),
             "a store job sits on an outbox: its sender neither ran through its store's Bridge drain (metadata_run / metadata_pump_season / person_pump / collection_pump / livetv_run / livetv_pump / catalog_open / catalog_pump / subsearch_pump / search_run / search_pump / reconcile_pump / browse_run / browse_discover_pump / hubs_run / viewstate_run / viewstate_pump / notify_pump / start_store_jobs_in / start_store_jobs_of) nor drained with Bridge::start_store_jobs");
@@ -4807,12 +4809,12 @@ pub(crate) fn frame_with_tap(
 }
 
 /// App-backed hostsim frames borrow the same player/resources as the shipping loop.
-#[cfg(all(test, feature = "sim"))]
+#[cfg(all(any(test, feature = "test-support"), feature = "sim"))]
 pub(crate) fn app_frame(app: &mut super::App, tick: Tick, inputs: Vec<InputEvent<u32>>) -> (&'static str, FrameReport) {
     app_frame_with_tap(app, tick, inputs, &mut NoTap)
 }
 
-#[cfg(all(test, feature = "sim"))]
+#[cfg(all(any(test, feature = "test-support"), feature = "sim"))]
 pub(crate) fn app_frame_with_tap(app: &mut super::App, tick: Tick, inputs: Vec<InputEvent<u32>>,
     tap: &mut dyn plx_ui::dispatch::Tap<AppHost>) -> (&'static str, FrameReport) {
     let mut bridge = app.runtime.bridge(&mut app.bridge);

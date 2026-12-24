@@ -35,7 +35,7 @@ default = ["play-uri", "play-feed", "devtools", "devtriggers", "threadcheck"]
 # The two backends. `uri-transport` and `feed-sink` are this crate's own: the real com.webos.media LS2
 # worker and the native packet-feed bindings live in `webos/`, so only a build that includes the
 # backend compiles them.
-play-uri = ["plxnative-modules/play-uri", "uri-transport"]
+play-uri = ["plxnative-modules/play-uri", "uri-transport", "dep:plx_play_uri"]
 play-feed = ["plxnative-modules/play-feed", "feed-sink"]
 # Native packet-feed bindings; display binding is independently available.
 feed-sink = []
@@ -52,6 +52,15 @@ sim = ["plxnative-modules/sim"]
 # External product crates (e.g. Store builds) supply `plex_run` / `plx_launch_args` themselves and
 # enter through `run_with_extension`.
 hosted-entry = []
+test-support = [
+    "plxnative-modules/test-support",
+    "plx_base/test-support",
+    "plx_os/test-support",
+    "plx_telemetry/test-support",
+    "plx_media/test-support",
+    "plx_playback_contract/test-support",
+    "plx_play_uri?/test-support",
+]
 
 [dependencies]
 plxnative-modules = { path = "..", default-features = false }
@@ -60,15 +69,23 @@ plx_os = { path = "../os" }
 plx_gfx = { path = "../gfx" }
 plx_telemetry = { path = "../telemetry" }
 plx_shell_sdl = { path = "../shell-sdl" }
+plx_media = { path = "../media", default-features = false }
+plx_playback_contract = { path = "../playback-contract" }
+plx_play_uri = { path = "../play-uri", optional = true }
 libc = "0.2"
 serde_json = { version = "1", default-features = false, features = ["alloc", "std"] }
 
 [dev-dependencies]
-# The `cfg(test)` seams of the layers below (`testlock`, `tv`'s sandbox and secure-store seams, the
-# telemetry consent fixtures): a dependency is never built `cfg(test)`, so the tests here ask by feature.
+# The `cfg(test)` seams of this crate and the layers below (`testlock`, `tv`'s sandbox and secure-store seams, the
+# telemetry consent fixtures, `host::testing`): a dependency is never built `cfg(test)`, so the tests here ask by feature.
+plx_platform_webos = { path = ".", default-features = false, features = ["test-support"] }
 plx_base = { path = "../base", features = ["test-support"] }
 plx_os = { path = "../os", features = ["test-support"] }
 plx_telemetry = { path = "../telemetry", features = ["test-support"] }
+plx_media = { path = "../media", default-features = false, features = ["test-support"] }
+plx_playback_contract = { path = "../playback-contract", features = ["test-support"] }
+plx_plex = { path = "../plex", features = ["test-support"] }
+plx_data = { path = "../data", features = ["test-support"] }
 
 [lints]
 workspace = true

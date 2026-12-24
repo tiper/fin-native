@@ -47,7 +47,7 @@ use plxnative_modules::host::{
 use plx_os::devcaps::dv::{self, DvCapability, DvProbe, ProbeSource};
 use plx_os::devcaps::edid::{self, EdidDts, EdidDtsProbe};
 use plx_os::tv::toast::{Identity, Outcome, Sent};
-use plx_os::tv::{IdentityHooks, Layout, Libraries, LegacyWebosMedia, SecureHooks, Services, StorageHooks, SystemHooks};
+use plx_os::tv::{IdentityHooks, Layout, Libraries, LegacyWebosMedia, SecureHooks, Services, SoundHooks, StorageHooks, SystemHooks};
 use std::ffi::CStr;
 use std::os::raw::{c_int, c_void};
 
@@ -92,14 +92,11 @@ static SERVICES: Services = Services {
         egl: &["libEGLfk.so.2", "libEGL.so.1", "libEGL.so"],
     },
     crash_capture: plx_os::tv::crash_capture::Hooks::NONE,
+    sound: SoundHooks::NONE,
     legacy_webos_media: LegacyWebosMedia {
         sink: SINK,
         display_sink: DISPLAY,
         uri_media: LegacyWebosMedia::NONE.uri_media,
-        start_sound_output_watch: LegacyWebosMedia::NONE.start_sound_output_watch,
-        stop_sound_output_watch: LegacyWebosMedia::NONE.stop_sound_output_watch,
-        poll_sound_output: LegacyWebosMedia::NONE.poll_sound_output,
-        kadp_feed_available: LegacyWebosMedia::NONE.kadp_feed_available,
     },
 };
 
@@ -282,7 +279,22 @@ impl FrameProbe for DesktopProbe {
 /// sink's `VP_EXPORTED`/`VP_NONE` boot would state), and the Feed over the host sink as its only driver.
 /// It composes no URI driver (that is the television's ACB driver), so it returns no resolver and the
 /// session is published the Feed alone.
-const MEDIA: MediaBoot = host::FEED_MEDIA;
+fn feed_early_init(_mt: &host::MainThread) {
+    host::boot_ffmpeg();
+}
+
+fn compose_feed_alone(
+    adapter: &mut plx_media::player::adapter::PlayerAdapter,
+    _controlled: bool,
+) -> host::Composition {
+    host::compose_feed(adapter);
+    host::Composition::default()
+}
+
+const MEDIA: MediaBoot = MediaBoot {
+    early_init: feed_early_init,
+    compose: compose_feed_alone,
+};
 
 /// The desktop platform: what [`run`] hands `host::run`.
 static PLATFORM: Platform = Platform::new(
@@ -483,7 +495,9 @@ mod tests {
     #[test]
     fn the_desktop_platform_composes_the_feed_and_no_resolver() {
         use plx_media::player::adapter::PlayerAdapter;
-        let mut adapter = PlayerAdapter::new(unsafe { host::MainThread::assume() });
+        let mt = unsafe { host::MainThread::assume() };
+        (MEDIA.early_init)(&mt);
+        let mut adapter = PlayerAdapter::new(mt);
         let composed = (MEDIA.compose)(&mut adapter, false);
         assert!(composed.resolver.is_none());
         assert!(!adapter.composed_backends().uri);

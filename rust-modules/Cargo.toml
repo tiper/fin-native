@@ -138,6 +138,26 @@ lab-diagnostics = ["plx_base/lab-diagnostics", "plx_net/lab-diagnostics", "plx_o
 # `make`, `make check`, harness run or `RELEASE=1` build has it; only the dump build names it.
 # `plx_ui` is the one crate with a `cfg` on it.
 placeholder-sentinel = ["plx_ui/placeholder-sentinel"]
+# Test-only seams exposed through `host::testing` for sibling platform crates (`plx_platform_webos`); never in a shipped build.
+test-support = [
+    "plx_base/test-support",
+    "plx_machine/test-support",
+    "plx_os/test-support",
+    "plx_gfx/test-support",
+    "plx_net/test-support",
+    "plx_ui/test-support",
+    "plx_plex/test-support",
+    "plx_telemetry/test-support",
+    "plx_data/test-support",
+    "plx_session/test-support",
+    "plx_play_uri?/test-support",
+    "plx_play_feed?/test-support",
+    "plx_media/test-support",
+    "plx_media_codecs/test-support",
+    "plx_appkit/test-support",
+    "plx_screens/test-support",
+    "plx_shell_sdl/test-support",
+]
 
 # **There is no `telemetry` cargo feature, and this comment is here so nobody adds one back.**
 #

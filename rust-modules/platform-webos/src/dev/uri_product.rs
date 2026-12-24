@@ -42,10 +42,9 @@
 //! one. The log prefix is `uri-dev:`, and every refusal contains `ignored`, the word the
 //! harness's `no_error` grade keys on.
 
-use crate::app::adapters::backends::UriProduct;
-use plx_media::route::uri_preflight::{KnownSource, OriginalQualifier, OriginalRequest,
+use crate::media::UriProduct;
+use plx_media::route::uri_preflight::{KnownSource, Origin, OriginalQualifier, OriginalRequest,
     UriDecline, Verdict};
-use plx_plex::plex::Origin;
 use plx_play_uri::backend::Binding;
 use plx_playback_contract::Capabilities;
 use std::sync::Arc;

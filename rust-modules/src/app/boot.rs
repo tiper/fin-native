@@ -1590,7 +1590,7 @@ pub(crate) unsafe fn construct(
         rec: super::recorder::Recplay::Off,
         boot_initial: initial,
         telemetry_guard: None,
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         drop_probe: Default::default(),
 
         glass,

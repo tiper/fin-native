@@ -442,8 +442,9 @@ pub(crate) struct App {
     /// The sentinel that proves the returning exit leaks the `App` (`exit::entry`): a counter its
     /// own drop increments, so dropping the `App` drops it whatever the other fields are. A field,
     /// not a static. Read by the hostsim lifecycle tests, which build the `App` the rig needs.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[cfg_attr(not(all(feature = "sim", feature = "play-feed")), allow(dead_code))]
+    #[cfg_attr(all(not(test), feature = "test-support"), allow(dead_code))]
     drop_probe: exit::DropProbe,
 
     /// The frame plan's GLASS half (spec §8.3): the layer/region source registry, shared chrome

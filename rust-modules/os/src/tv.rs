@@ -25,7 +25,7 @@ use std::sync::OnceLock;
 /// What the platform's settings service said about the locale. i18n owns the parse and the log lines.
 pub enum LocaleReply { NoPlatform, Unavailable, Reply(String) }
 
-/// What the lower layers read from the platform, in eight groups. Installed once ([`install`]) before
+/// What the lower layers read from the platform, in nine groups. Installed once ([`install`]) before
 /// anything reads it, and read only by `tv`'s own modules, so no other module can issue a verb the
 /// interfaces below do not offer. The exceptions are [`layout`](Services::layout) and
 /// [`libraries`](Services::libraries): they are no verbs, and the application's `Platform::install_services`
@@ -50,6 +50,7 @@ pub struct Services {
     /// with neither states [`Libraries::NONE`].
     pub libraries: Libraries,
     pub crash_capture: crash_capture::Hooks,
+    pub sound: SoundHooks,
     pub legacy_webos_media: LegacyWebosMedia,
 }
 
@@ -90,6 +91,22 @@ pub struct SystemHooks {
     pub open_updater: fn(Option<&str>) -> updater::Attempt,
 }
 
+/// Which sound output the television is playing through (`tv_speaker`, `bt_soundbar`, ...),
+/// its active-output watch, and the Feed HBR carrier availability check.
+pub struct SoundHooks {
+    /// Start watching the television's active sound output under `token` (blocks up to 300 ms for
+    /// the initial reply; fails closed). If `stop_watch(token)` or a newer
+    /// `start_watch` arrives while waiting, the started handle is dropped immediately.
+    pub start_watch: fn(u64) -> sound::WatchStart,
+    /// Stop the running (or in-flight starting) sound-output watch ONLY if it belongs to `token`
+    /// (non-blocking; never touches a newer token's watch).
+    pub stop_watch: fn(u64),
+    /// Non-blocking poll of the running sound-output watch.
+    pub poll_watch: fn() -> sound::WatchStatus,
+    /// Whether the Feed backend's `KADP_AUDIO_FeedRenderer` interposer resolved `libkadaptor.so.2`.
+    pub hbr_carrier_available: fn() -> bool,
+}
+
 /// The Starfish, ACB and `com.webos.media` verbs: webOS's own playback seam, named for what it is.
 pub struct LegacyWebosMedia {
     /// The Starfish-shaped verb sink (see `sink::VideoSink`); the OS-neutral sink is step L15b.
@@ -100,17 +117,6 @@ pub struct LegacyWebosMedia {
     /// The URI media pipe; a platform without one provides `NoUriMedia`.
     /// Read only by [`uri::installed`].
     pub uri_media: &'static dyn uri::UriMedia,
-    /// Start watching the television's active sound output under `token` (blocks up to 300 ms for
-    /// the initial reply; fails closed). If `stop_sound_output_watch(token)` or a newer
-    /// `start_sound_output_watch` arrives while waiting, the started handle is dropped immediately.
-    pub start_sound_output_watch: fn(u64) -> sound::WatchStart,
-    /// Stop the running (or in-flight starting) sound-output watch ONLY if it belongs to `token`
-    /// (non-blocking; never touches a newer token's watch).
-    pub stop_sound_output_watch: fn(u64),
-    /// Non-blocking poll of the running sound-output watch.
-    pub poll_sound_output: fn() -> sound::WatchStatus,
-    /// Whether the Feed backend's `KADP_AUDIO_FeedRenderer` interposer resolved `libkadaptor.so.2`.
-    pub kadp_feed_available: fn() -> bool,
 }
 
 fn nothing() {}
@@ -152,16 +158,22 @@ impl SystemHooks {
     };
 }
 
+impl SoundHooks {
+    /// No sound-output watch and no HBR carrier seam: every watch is unavailable/disconnected.
+    pub const NONE: Self = Self {
+        start_watch: |_| sound::WatchStart::Unavailable,
+        stop_watch: |_| {},
+        poll_watch: || sound::WatchStatus::Disconnected,
+        hbr_carrier_available: || false,
+    };
+}
+
 impl LegacyWebosMedia {
     /// No Starfish, no ACB and no URI pipe: every verb is refused.
     pub const NONE: Self = Self {
         sink: &sink::NoSink,
         display_sink: &sink::NoSink,
         uri_media: &uri::NoUriMedia,
-        start_sound_output_watch: |_| sound::WatchStart::Unavailable,
-        stop_sound_output_watch: |_| {},
-        poll_sound_output: || sound::WatchStatus::Disconnected,
-        kadp_feed_available: || false,
     };
 }
 
@@ -177,6 +189,7 @@ impl Services {
         layout: Layout::DERIVED,
         libraries: Libraries::HOST,
         crash_capture: crash_capture::Hooks::NONE,
+        sound: SoundHooks::NONE,
         legacy_webos_media: LegacyWebosMedia::NONE,
     };
 }
@@ -232,14 +245,16 @@ mod tests {
             layout: Layout { payload_dir, state_root, fallback_dir },
             libraries: Libraries { curl, egl },
             crash_capture: crash_capture::Hooks { start, stop, set_user, record_window },
+            sound: SoundHooks {
+                start_watch,
+                stop_watch,
+                poll_watch,
+                hbr_carrier_available,
+            },
             legacy_webos_media: LegacyWebosMedia {
                 sink,
                 display_sink,
                 uri_media,
-                start_sound_output_watch,
-                stop_sound_output_watch,
-                poll_sound_output,
-                kadp_feed_available,
             },
         } = Services::HOST_TEST;
 
@@ -263,10 +278,10 @@ mod tests {
         assert!(!(device_files.exists)("/"), "and nothing exists");
         assert!(matches!(system_locale(), LocaleReply::NoPlatform));
         assert!(matches!(sound_output(), sound::Reply::NoPlatform));
-        assert_eq!(start_sound_output_watch(1), sound::WatchStart::Unavailable);
-        assert_eq!(poll_sound_output(), sound::WatchStatus::Disconnected);
-        stop_sound_output_watch(1);
-        assert!(!kadp_feed_available());
+        assert_eq!(start_watch(1), sound::WatchStart::Unavailable);
+        assert_eq!(poll_watch(), sound::WatchStatus::Disconnected);
+        stop_watch(1);
+        assert!(!hbr_carrier_available());
         assert!(device_id().is_none());
 
         let sealed = secure::Sealed {

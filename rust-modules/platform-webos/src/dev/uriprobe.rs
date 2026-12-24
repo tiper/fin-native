@@ -19,7 +19,7 @@ use plx_media::route::RouteStartAttempt;
 use plx_play_uri::uriprobe::{AbrBps, Firmware, Kind, Settle, Trigger, Variant};
 use plx_play_uri::uriprobe_drive::{DriverConfig, UriSession as CoreSession};
 
-/// Install the probe on the player adapter, once, at boot (`backends::compose_with`).
+/// Install the probe on the player adapter, once, at boot (`crate::media::compose_with`).
 pub(crate) fn install(adapter: &mut PlayerAdapter) {
     adapter.install_uri_probe(Box::new(Probe));
 }
@@ -37,14 +37,7 @@ impl UriProbe for Probe {
     /// The Feed's native object is free of an earlier session when its start guard can be armed
     /// (a parked timed-out Load still owns it otherwise). A build with no Feed has no session to wait on.
     fn native_slot_available(&self) -> bool {
-        #[cfg(feature = "play-feed")]
-        {
-            plx_play_feed::native_executor::NativeSessionStartGuard::arm(&plx_play_feed::shared::FEED_SHARED).is_some()
-        }
-        #[cfg(not(feature = "play-feed"))]
-        {
-            true
-        }
+        plxnative_modules::host::native_slot_available()
     }
 }
 

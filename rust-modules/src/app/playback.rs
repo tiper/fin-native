@@ -107,13 +107,13 @@ pub(crate) fn is_started(ps: &plx_media::route::PlaybackSession) -> Option<bool>
 
 enum MoreTarget<'a> {
     Pages(&'a mut plx_ui::dispatch::Dispatcher<super::bridge::AppHost>),
-    #[cfg(any(test, feature = "devtriggers"))]
+    #[cfg(any(test, feature = "devtriggers", all(feature = "test-support", feature = "sim", feature = "play-feed")))]
     Present(&'a mut plx_machine::present::Present),
 }
 
 /// Perform what the `…` popover reported. Shared by the OK key and the pointer click, so
 /// the two paths can never come to disagree about what a row does.
-#[cfg(all(test, feature = "sim", feature = "play-feed"))]
+#[cfg(all(feature = "test-support", feature = "sim", feature = "play-feed"))]
 pub(crate) fn apply_more_action(ps: &mut plx_media::route::PlaybackSession, pa: &mut plx_media::player::adapter::PlayerAdapter, bridge: &mut super::bridge::Bridge, a: plx_appkit::more_menu::Action, present: &mut plx_machine::present::Present) {
     apply_more_action_with_pages(ps, pa, bridge, MoreTarget::Present(present), a);
 }
@@ -199,7 +199,7 @@ fn apply_quality_with_pages(
                 ps, pa, bridge.metadata_mut(), Some(pages),
                 plx_media::player::Recovery::PickQuality(quality), || {},
             ),
-            #[cfg(any(test, feature = "devtriggers"))]
+            #[cfg(any(test, feature = "devtriggers", all(feature = "test-support", feature = "sim", feature = "play-feed")))]
             MoreTarget::Present(_) => perform_recovery_with_pages(
                 ps, pa, bridge.metadata_mut(), None,
                 plx_media::player::Recovery::PickQuality(quality), || {},
@@ -209,7 +209,7 @@ fn apply_quality_with_pages(
             Recovered::Started => {
                 let present = match target {
                     MoreTarget::Pages(pages) => &mut pages.present,
-                    #[cfg(any(test, feature = "devtriggers"))]
+                    #[cfg(any(test, feature = "devtriggers", all(feature = "test-support", feature = "sim", feature = "play-feed")))]
                     MoreTarget::Present(present) => present,
                 };
                 present.note_in_scope(

@@ -7,7 +7,7 @@
 fn display() -> &'static dyn plx_os::tv::sink::DisplaySink {
     #[cfg(feature = "sim")]
     {
-        &crate::app::adapters::hostsim::HOST_SINK
+        &plxnative_modules::host::HOST_SINK
     }
     #[cfg(not(feature = "sim"))]
     {
@@ -209,7 +209,7 @@ impl Rig {
         plane: &'static plx_os::tv::plane::PlaneOwner, firmware: Firmware) -> Rig {
         let mut ps = PlaybackSession::IDLE;
         plx_media::route::reset_player_control_for_test(&ps);
-        let pa = crate::app::adapters::backends::test_adapter();
+        let pa = plxnative_modules::host::testing::test_adapter();
         let ticket = plx_media::route::begin_route_start().expect("a start owner");
         assert!(plx_media::route::prepare_route_start(ticket));
         let attempt = plx_media::route::claim_route_start_attempt(ticket).expect("an attempt");
@@ -582,34 +582,17 @@ fn uriprobe_driver_delayed_initial_play_reply_cannot_grade_resume() {
 
 /// The tests which need the host sink to export a window (the webOS 5+ path) or the whole
 /// engine around the driver: `make test-hostsim C=plx_media T=uriprobe`.
-#[cfg(feature = "sim")]
+#[cfg(all(feature = "sim", feature = "play-feed"))]
 mod hostsim {
     use super::*;
-    #[cfg(feature = "play-feed")]
-    use plx_play_feed::shared::FEED_SHARED;
+    use plxnative_modules::host::testing::{
+        reset_feed_session_for_test, AbandonedFeedSession, ExportedWindowSeam as ExportedHost,
+    };
     use std::time::Instant;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
-
-    /// The host sink exports a window (`VP_EXPORTED`, id `clocksink-window`) while this lives
-    /// and is put back as it was found.
-    struct ExportedHost;
-
-    impl ExportedHost {
-        fn arm() -> ExportedHost {
-            plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-            plx_play_feed::ffi_host::force_clocksink_for_test(true);
-            ExportedHost
-        }
-    }
-
-    impl Drop for ExportedHost {
-        fn drop(&mut self) {
-            plx_play_feed::ffi_host::force_clocksink_for_test(false);
-        }
-    }
 
     #[test]
     fn uriprobe_driver_on_an_exporting_set_names_the_window_in_the_load_and_places_it_on_videoinfo() {
@@ -911,7 +894,7 @@ mod hostsim {
     impl Fork {
         fn new() -> Fork {
             let host = ExportedHost::arm();
-            plx_play_feed::ff_test_support::reset_session_for_test(&mut plx_media::player::reset_common_for_test);
+            reset_feed_session_for_test();
             plx_plex::plex::reset_servers_for_test();
             let pms = CountingPms::start();
             let mut ps = PlaybackSession::IDLE;
@@ -923,7 +906,7 @@ mod hostsim {
             assert!(ps.qualify_resolved_feed_offer(plx_media::route::backend_policy::OfferId::FEED_ORIGINAL,
                 plx_media::route::CandidatePurpose::NewCandidate),
                 "the prepared fixture source must qualify its stable Feed recipe");
-            let mut pa = crate::app::adapters::backends::test_adapter();
+            let mut pa = plxnative_modules::host::testing::test_adapter();
             // The composition installs the probe at boot (`backends::compose_with`); the fork is a boot.
             super::super::install(&mut pa);
             Fork { ps, pa, pms, _host: host }
@@ -1019,8 +1002,7 @@ mod hostsim {
         let mut fork = Fork::new();
         // A timed-out Load an earlier Engine parked: every native start is refused, and the
         // probe's window verbs would reach the same seam under it.
-        let epoch = FEED_SHARED.begin_native_session().expect("the native session is idle");
-        assert!(FEED_SHARED.abandon_native_session(epoch));
+        let abandoned = AbandonedFeedSession::begin();
         let log = logged(|| {
             plx_base::devtrig::with_private_triggers(|| {
                 plx_base::devtrig::write_test_file("uriprobe", "");
@@ -1032,7 +1014,7 @@ mod hostsim {
                 plx_media::player::stop_bufferfeed(&mut fork.ps, &mut fork.pa);
             });
         });
-        assert!(FEED_SHARED.retire_native_session(epoch), "the parked phase was left as found");
+        abandoned.retire();
         assert!(line_with(&log, "probe NOT started").contains("earlier session"), "{log}");
         assert!(!log.contains("uriprobe: t="), "the machine never ran: nothing was opened\n{log}");
         assert!(viewing_writes(&fork.requests_after_stop()).is_empty());
