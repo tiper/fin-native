@@ -885,7 +885,7 @@ pub fn key_extracted_subtitles(m: &mut Metadata, plays: impl Fn(&Media) -> bool)
             continue;
         }
         for part in &mut media.part {
-            let Some(source) = super::transcode::media_source_of(&part.key).map(str::to_owned) else { continue };
+            let Some(source) = super::transcode::media_source_of(&part.key) else { continue };
             for s in part.stream.iter_mut().filter(|s| extractable(s)) {
                 s.key = paths::subtitle_file(&item, &source, s.index, "srt");
             }

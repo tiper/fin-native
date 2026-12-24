@@ -765,10 +765,28 @@ pub fn query_value<'a>(url: &'a str, key: &str) -> Option<&'a str> {
         .map(|(_, v)| v)
 }
 
-/// The comma-separated list in `key`'s value. The server may escape the commas (`%2C`).
+/// The text a percent-encoded query value stands for (`enc` undone). An escape that is not two hex
+/// digits is kept as it is.
+pub fn decode_value(value: &str) -> String {
+    let hex = |b: &u8| char::from(*b).to_digit(16);
+    let mut rest = value.as_bytes();
+    let mut out = Vec::with_capacity(rest.len());
+    while let [first, tail @ ..] = rest {
+        let escaped = match rest {
+            [b'%', hi, lo, ..] => hex(hi).zip(hex(lo)),
+            _ => None,
+        };
+        let (byte, next) = escaped.map_or((*first, tail), |(hi, lo)| ((hi * 16 + lo) as u8, &rest[3..]));
+        out.push(byte);
+        rest = next;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The comma-separated list in `key`'s value. The server may escape it (its commas as `%2C`).
 pub fn query_list(url: &str, key: &str) -> Vec<String> {
     query_value(url, key)
-        .map(|v| v.replace("%2C", ",").replace("%2c", ",").split(',').map(str::to_string).collect())
+        .map(|v| decode_value(v).split(',').map(str::to_string).collect())
         .unwrap_or_default()
 }
 

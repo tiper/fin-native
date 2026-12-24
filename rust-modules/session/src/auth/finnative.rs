@@ -152,7 +152,8 @@ pub(super) fn login_worker(epoch: u64, client_id: &str, ask: &PlaintextAsk, outp
             log("auth: the network moved while signing in; vouching again");
             match jf.probe() {
                 Ok(again) if normalize(&again.id) == machine_id => {
-                    vouch(&PlaintextAsk::capture(""), &machine_id, &origin, CredentialPolicy::build(), live_grant)
+                    let ask = capture_again("", output).ok_or(MintRefusal::Stale)?;
+                    vouch(&ask, &machine_id, &origin, CredentialPolicy::build(), live_grant)
                 }
                 _ => Err(MintRefusal::Stale),
             }
@@ -187,7 +188,11 @@ pub(super) fn login_worker(epoch: u64, client_id: &str, ask: &PlaintextAsk, outp
         },
     };
     log("auth: jellyfin signed in");
-    finish(epoch, jf, &info, session, output);
+    finish(epoch, jf, &info, session, output, |jf| {
+        if let Some(b) = backend::instance() {
+            b.set_client(Some(jf));
+        }
+    });
 }
 
 /// A failed sign-in, read out with the incident the sign-in screen reports it under.
@@ -249,8 +254,10 @@ fn quick_connect(epoch: u64, jf: &mut JfClient, output: &dyn owner::ObservationS
 }
 
 /// Hand a signed-in server to the session owner as the primary: the same observations a plex.tv
-/// sign-in ends with.
-fn finish(epoch: u64, jf: JfClient, info: &PublicSystemInfo, session: Session, output: &dyn owner::ObservationSink) {
+/// sign-in ends with. `install` gives the backend its client, once its servers were published:
+/// a sign-in abandoned before that installs none.
+fn finish(epoch: u64, jf: JfClient, info: &PublicSystemInfo, session: Session, output: &dyn owner::ObservationSink,
+    install: impl FnOnce(JfClient)) {
     // No plex.tv account: the account token is a marker (see the module doc).
     if !output.progress(LoginProgress::Authorized { epoch, token: ACCOUNT_MARKER.into() }.into()) {
         return;
@@ -274,9 +281,6 @@ fn finish(epoch: u64, jf: JfClient, info: &PublicSystemInfo, session: Session, o
     // Who signed in, so a launch resumes without asking the server again.
     backend::save_user(&mut source.extensions, &backend::user_record(&session));
     let server = super::server_ref(&source);
-    if let Some(b) = backend::instance() {
-        b.set_client(Some(jf));
-    }
     if !output.progress(AuthProgress::Registry(RegistryProgress::Install {
         epoch,
         expected: None,
@@ -285,6 +289,7 @@ fn finish(epoch: u64, jf: JfClient, info: &PublicSystemInfo, session: Session, o
     })) {
         return;
     }
+    install(jf);
     output.terminal(LoginProgress::SignedIn { epoch, server, sources: vec![source], users: Vec::new() }.into());
 }
 
@@ -302,10 +307,7 @@ pub(super) fn endpoint_worker(
         return None;
     }
     reprove(session, machine_id, |base| backend::curl_client(base, &session.client_id).probe().ok(),
-        |id, origin| {
-            vouch_again_when_stale(ask, || PlaintextAsk::capture(ACCOUNT_MARKER), id, origin,
-                CredentialPolicy::build(), live_grant)
-        })
+        |id, origin| grant_saved(ask, output, id, origin))
 }
 
 /// [`endpoint_worker`] with its IO passed in: `probe` asks a base who it is, `grant` vouches for
@@ -336,7 +338,8 @@ fn reprove(
 
 /// Grant `machine_id` at `origin` when it may not carry a credential yet — `policy` refuses it and
 /// no live grant admits it (see the module doc) — through `mint`. A server whose grant was never answered for has it recorded as allowed,
-/// so Settings' *Unencrypted connections* lists it and can turn it off.
+/// so Settings' *Unencrypted connections* lists it and can turn it off. Not once the grant is
+/// gone again: a refusal answered since the mint withdrew it.
 fn vouch(
     ask: &PlaintextAsk,
     machine_id: &str,
@@ -351,7 +354,7 @@ fn vouch(
         return Err(MintRefusal::NotConsented);
     }
     mint(ask, machine_id, origin)?;
-    if ask.choice(machine_id) == PlaintextChoice::Undecided {
+    if ask.choice(machine_id) == PlaintextChoice::Undecided && grant::granted_now(machine_id, origin) {
         let account = grant::account_key(ACCOUNT_MARKER);
         if grant::record(&account, machine_id, PlaintextChoice::Allowed).is_err() {
             log("auth: the allowed plaintext server was not saved");
@@ -374,18 +377,32 @@ fn settled(
 }
 
 /// [`vouch`] for work whose capture may be old when it gets here (the boot's re-proof of a saved
-/// server): a stale grant is asked for once more, under the capture `fresh` takes now.
+/// server): a stale grant is asked for once more, under the capture `fresh` takes now
+/// ([`capture_again`]).
 fn vouch_again_when_stale(
     ask: &PlaintextAsk,
-    fresh: impl FnOnce() -> PlaintextAsk,
+    fresh: impl FnOnce() -> Option<PlaintextAsk>,
     machine_id: &str,
     origin: &Origin,
     policy: CredentialPolicy,
     mint: impl Fn(&PlaintextAsk, &str, &Origin) -> Result<(), MintRefusal>,
 ) -> Result<(), MintRefusal> {
     settled(vouch(ask, machine_id, origin, policy, &mint), || {
-        vouch(&fresh(), machine_id, origin, policy, &mint)
+        vouch(&fresh().ok_or(MintRefusal::Stale)?, machine_id, origin, policy, &mint)
     })
+}
+
+/// A new capture for work whose first one went stale, `None` once the work is abandoned: the
+/// sign-out or sign-in that ended it is then what moved the generations, and it may not mint under
+/// the next ones. Captured before asking, so work that ends right after holds a stale capture.
+fn capture_again(account_token: &str, output: &dyn owner::ObservationSink) -> Option<PlaintextAsk> {
+    let ask = PlaintextAsk::capture(account_token);
+    output.live().then_some(ask)
+}
+
+/// [`vouch_again_when_stale`], live, for a saved server: what a re-proof and a switch grant with.
+fn grant_saved(ask: &PlaintextAsk, output: &dyn owner::ObservationSink, machine_id: &str, origin: &Origin) -> Result<(), MintRefusal> {
+    vouch_again_when_stale(ask, || capture_again(ACCOUNT_MARKER, output), machine_id, origin, CredentialPolicy::build(), live_grant)
 }
 
 /// The live mint behind [`vouch`].
@@ -466,9 +483,23 @@ pub(super) fn add_user(next: &mut plx_plex::plex::session::Session, committed: &
 /// still registered, and they are retired as a profile switch retires them; otherwise the previous
 /// user's server stays listed beside the new user's, answered by the one client the backend has.
 pub(super) fn seat_signed_in_roster(registry: &mut [owner::RegistryPlan], op: owner::SessionOp) {
-    if op != owner::SessionOp::Login {
-        return;
+    if op == owner::SessionOp::Login {
+        replace_live_roster(registry);
     }
+}
+
+/// **A user's sign-out leaves only the remaining user's servers live** (the session owner's plan
+/// for the sign-out's picker): the signed-out user's server would otherwise stay registered with
+/// its token, and picking the remaining user, which reuses this install, would list its libraries
+/// beside those of a server it already has.
+pub(super) fn seat_remaining_roster(registry: &mut [owner::RegistryPlan], signing_out: bool) {
+    if signing_out {
+        replace_live_roster(registry);
+    }
+}
+
+/// Every install in `registry` retires the live servers, as a profile switch does.
+fn replace_live_roster(registry: &mut [owner::RegistryPlan]) {
     for plan in registry {
         if let owner::RegistryPlan::Install { commit, .. } = plan {
             *commit = owner::RosterCommit::Switch;
@@ -492,10 +523,7 @@ pub(super) fn switch_worker(
         session,
         tile,
         |base| backend::curl_client(base, &session.client_id).probe().ok(),
-        |id, origin| {
-            vouch_again_when_stale(ask, || PlaintextAsk::capture(ACCOUNT_MARKER), id, origin,
-                CredentialPolicy::build(), live_grant)
-        },
+        |id, origin| grant_saved(ask, output, id, origin),
         |base, token| backend::curl_client(base, &session.client_id).who_is(token),
     );
     output.live().then_some(outcome)
@@ -611,6 +639,14 @@ mod tests {
 
     const SERVER: &str = "0123456789abcdef0123456789abcdef";
 
+    /// An output that is `live` or not, and hands every observation to `take`.
+    struct Sink<F> { live: bool, take: F }
+    impl<F: Fn(AuthProgress) -> bool> owner::ObservationSink for Sink<F> {
+        fn live(&self) -> bool { self.live }
+        fn progress(&self, value: AuthProgress) -> bool { (self.take)(value) }
+        fn terminal(&self, value: AuthProgress) -> bool { (self.take)(value) }
+    }
+
     fn saved(origin: &str) -> Saved {
         let mut source = SourceRef { machine_id: SERVER.into(), origin_url: origin.into(), ..Default::default() };
         source.extensions.0.insert(backend::BASE_KEY.into(), format!("{origin}/jellyfin").into());
@@ -666,7 +702,7 @@ mod tests {
         let allowed = PlaintextAsk::undecided().with(SERVER, PlaintextChoice::Allowed);
         let minted = std::cell::Cell::new(0);
         let captured = std::cell::Cell::new(0);
-        let fresh = || { captured.set(captured.get() + 1); PlaintextAsk::undecided().with(SERVER, PlaintextChoice::Allowed) };
+        let fresh = || { captured.set(captured.get() + 1); Some(PlaintextAsk::undecided().with(SERVER, PlaintextChoice::Allowed)) };
         let stale_once = |_: &PlaintextAsk, _: &str, _: &Origin| {
             minted.set(minted.get() + 1);
             if minted.get() == 1 { Err(MintRefusal::Stale) } else { Ok(()) }
@@ -674,11 +710,22 @@ mod tests {
         assert_eq!(vouch_again_when_stale(&allowed, fresh, SERVER, &lan, CredentialPolicy::HttpsOnly, stale_once), Ok(()));
         assert_eq!((minted.get(), captured.get()), (2, 1));
         let always = |_: &PlaintextAsk, _: &str, _: &Origin| Err(MintRefusal::Stale);
-        assert_eq!(vouch_again_when_stale(&allowed, || allowed.clone(), SERVER, &lan, CredentialPolicy::HttpsOnly, always),
+        assert_eq!(vouch_again_when_stale(&allowed, || Some(allowed.clone()), SERVER, &lan, CredentialPolicy::HttpsOnly, always),
             Err(MintRefusal::Stale), "stale twice stays stale");
+        minted.set(0);
+        assert_eq!(vouch_again_when_stale(&allowed, || None, SERVER, &lan, CredentialPolicy::HttpsOnly, stale_once),
+            Err(MintRefusal::Stale), "abandoned work mints nothing under the next sign-in's generations");
         let refusing = |_: &PlaintextAsk, _: &str, _: &Origin| Err(MintRefusal::NotPrivateLiteral);
         assert_eq!(vouch_again_when_stale(&allowed, || panic!("no second capture"), SERVER, &lan, CredentialPolicy::HttpsOnly, refusing),
             Err(MintRefusal::NotPrivateLiteral));
+    }
+
+    /// Work that was abandoned takes no second capture.
+    #[test]
+    fn abandoned_work_is_not_captured_again() {
+        let sink = |live| Sink { live, take: |_| true };
+        assert!(capture_again(ACCOUNT_MARKER, &sink(true)).is_some());
+        assert!(capture_again(ACCOUNT_MARKER, &sink(false)).is_none());
     }
 
     #[test]
@@ -703,9 +750,79 @@ mod tests {
             Err(MintRefusal::NotPrivateLiteral));
     }
 
+    /// A refusal answered between the mint and its record stands: the grant it withdrew is not
+    /// recorded as allowed. A grant nobody refused is, so Settings can list it.
+    #[test]
+    fn a_refusal_that_overtakes_the_record_stands() {
+        use plx_plex::plex::session::TempSession;
+        let _serial = plx_base::testlock::serial();
+        let _session = TempSession::new("late-refusal");
+        let lan = Origin::http("192.168.1.20", 8096);
+        for refused in [true, false] {
+            grant::reset_for_test();
+            let granted = vouch(&PlaintextAsk::undecided(), SERVER, &lan, CredentialPolicy::HttpsOnly, |ask, id, origin| {
+                grant::mint(ask.scope(), id, origin, &grant::eligible_evidence_for_test())?;
+                if refused {
+                    grant::answer(&grant::account_key(ACCOUNT_MARKER), id, PlaintextChoice::Revoked);
+                }
+                Ok(())
+            });
+            assert_eq!(granted, Ok(()));
+            let expected = if refused { PlaintextChoice::Revoked } else { PlaintextChoice::Allowed };
+            assert_eq!(PlaintextAsk::capture(ACCOUNT_MARKER).choice(SERVER), expected);
+        }
+        plx_base::storage_worker::drain_for_test();
+        grant::reset_for_test();
+    }
+
+    /// The backend takes a sign-in's client only once its servers were published, and before the
+    /// sign-in completes, so Home's first read finds it; an abandoned sign-in leaves the
+    /// installed one.
+    #[test]
+    fn an_abandoned_sign_in_installs_no_client() {
+        let info = answers(SERVER).expect("a server");
+        let run = |takes| {
+            let steps = std::cell::RefCell::new(Vec::new());
+            let take = |value| {
+                if steps.borrow().len() == takes { return false; }
+                steps.borrow_mut().push(match value {
+                    AuthProgress::Registry(_) => "servers",
+                    AuthProgress::Login(LoginProgress::SignedIn { .. }) => "signed in",
+                    _ => "authorized",
+                });
+                true
+            };
+            let jf = backend::curl_client("http://192.168.1.20:8096", "cid-test");
+            finish(1, jf, &info, me("a1", "tok-a").expect("a user"), &Sink { live: true, take },
+                |_| steps.borrow_mut().push("client"));
+            steps.into_inner()
+        };
+        assert_eq!(run(0), [""; 0]);
+        assert_eq!(run(1), ["authorized"]);
+        assert_eq!(run(usize::MAX), ["authorized", "servers", "client", "signed in"]);
+    }
+
+    /// The registry logs a server's address as it installs it, before the sign-in or the switch it is
+    /// installed for is saved: the log's scrubber has to know the names by then.
+    #[test]
+    fn a_server_is_named_to_the_scrubber_before_its_install_is_logged() {
+        let _serial = plx_base::testlock::serial();
+        let _session = plx_plex::plex::session::TempSession::new("unsaved-server");
+        plx_plex::plex::reset_servers_for_test();
+        let (_, mut sources) = signed_on(OTHER, "b2", "tok-b");
+        sources[0].origin_url = "http://attic.example.test:8096".into();
+        plx_base::eventlog::with_private_log(|| {
+            let install = owner::RegistryPlan::Install { sources, primary: Some(0), commit: owner::RosterCommit::Switch };
+            assert!(super::super::execute_session_registry(&install, "cid-test"));
+            let written = std::fs::read_to_string(plx_base::eventlog::events_log()).expect("the log");
+            assert!(written.contains("registered at <name>:8096"), "{written}");
+        });
+        plx_plex::plex::reset_servers_for_test();
+    }
+
     // ---- Several users ----
 
-    /// A sign-in's install retires the servers the previous user left registered; nothing else's does.
+    /// A sign-in's install retires the servers the previous user left registered; a picker's does not.
     #[test]
     fn a_sign_in_installs_its_servers_in_place_of_the_previous_users() {
         let install = || vec![owner::RegistryPlan::Install { sources: Vec::new(), primary: Some(0),

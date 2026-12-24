@@ -1964,7 +1964,7 @@ fn refetch_art<T>(
         let disk = if crate::dev::scenarios::imagecache_bypass_armed() {
             None
         } else {
-            plx_os::imgcache::classify(&disk_namespace(client), key_s)
+            alt_key::classify(&disk_namespace(client), key_s)
         };
         if let Some(k) = &disk {
             plx_os::imgcache::write_at(cache_gen, k, &bytes);

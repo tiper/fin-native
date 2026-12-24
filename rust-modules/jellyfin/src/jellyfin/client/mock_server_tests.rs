@@ -223,7 +223,7 @@ fn a_play_reported_stopped_part_way_is_continued_and_one_played_out_is_marked() 
     let pair = films(&c, 2);
     let (half, whole) = (&pair[0], &pair[1]);
 
-    let verdict = c.playback_info(&half.rating_key, None, None, None, &serde_json::json!({})).unwrap();
+    let verdict = c.playback_info(&half.rating_key, None, None, None, &serde_json::json!({})).verdict().unwrap();
     assert!(verdict.direct_play && verdict.url.is_none(), "{verdict:?}");
 
     let report = |item: &Metadata, position_ms| {
@@ -247,11 +247,20 @@ fn a_play_reported_stopped_part_way_is_continued_and_one_played_out_is_marked() 
 }
 
 #[test]
+fn a_server_that_refuses_an_item_names_its_error() {
+    use crate::jellyfin::playback_info::Outcome;
+    let Some(m) = mock(&["--playback-error", "NotAllowed"]) else { return };
+    let c = signed_in(&m);
+    let rk = films(&c, 1)[0].rating_key.clone();
+    assert_eq!(c.playback_info(&rk, None, None, None, &serde_json::json!({})), Outcome::Refused("NotAllowed".into()));
+}
+
+#[test]
 fn a_server_that_must_convert_says_why() {
     let Some(m) = mock(&["--transcode-reasons", "AudioCodecNotSupported"]) else { return };
     let c = signed_in(&m);
     let rk = films(&c, 1)[0].rating_key.clone();
-    let v = c.playback_info(&rk, None, None, None, &serde_json::json!({})).unwrap();
+    let v = c.playback_info(&rk, None, None, None, &serde_json::json!({})).verdict().unwrap();
     assert!(!v.direct_play && v.audio_encode && !v.video_encode, "{v:?}");
     assert_eq!(v.reasons, ["AudioCodecNotSupported"]);
 }
@@ -263,7 +272,7 @@ fn a_verdict_is_for_the_audio_track_it_was_read_for() {
     let Some(m) = mock(&["--transcode-reasons", "AudioCodecNotSupported"]) else { return };
     let c = signed_in(&m);
     let film = films(&c, 1).remove(0);
-    let verdict = c.playback_info(&film.rating_key, None, Some(1), None, &serde_json::json!({})).unwrap();
+    let verdict = c.playback_info(&film.rating_key, None, Some(1), None, &serde_json::json!({})).verdict().unwrap();
     assert!(verdict.url.as_deref().is_some_and(|u| u.contains("AudioStreamIndex=1")), "{verdict:?}");
     let caps = plx_os::devcaps::Caps::assumed();
     let no_audio = |_: &str, _: i64, _: i64| false;

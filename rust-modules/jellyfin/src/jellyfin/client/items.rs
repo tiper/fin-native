@@ -25,7 +25,7 @@ impl JfClient {
         let kind = image_tags::kind(item_id);
         let kind = kind.as_deref();
         let has_segments = !matches!(kind, Some("show" | "season" | "collection"));
-        let (dto, beside) = both(
+        let (dto, (segs, deck)) = both(
             || self.get::<BaseItemDto>(&paths::item(self.user_id(), item_id)),
             || match kind {
                 Some("show") => (None, Some(self.on_deck(item_id))),
@@ -39,7 +39,6 @@ impl JfClient {
         if let (Some(data), Some(mark)) = (&mut dto.user_data, crate::jellyfin::favorites::held(self.user_id(), &normalize(item_id))) {
             data.is_favorite = mark;
         }
-        let (segs, deck) = beside.unwrap_or_default();
         let segs = segs.map(|page| page.items);
         *self.recent_item.lock().unwrap_or_else(|p| p.into_inner()) =
             Some((item_id.to_owned(), Instant::now() + RECENT_ITEM, dto.clone(), segs.clone()));
@@ -140,7 +139,6 @@ impl JfClient {
             || self.get::<QueryResult<BaseItemDto>>(&paths::resume(self.user_id(), Some(series_id), 0, 1, false)),
             || self.get::<QueryResult<BaseItemDto>>(&paths::series_next_up(self.user_id(), series_id)),
         );
-        let next = next.flatten();
         let from_resume = resume.and_then(|page| page.items.into_iter().find(|i| i.kind == "Episode"));
         let item = from_resume.or_else(|| next?.items.into_iter().next())?;
         translate::metadata(&item, &self.ctx(None))
@@ -261,7 +259,6 @@ impl JfClient {
             || self.get::<Vec<BaseItemDto>>(&paths::special_features(self.user_id(), item_id)),
             || self.get::<Vec<BaseItemDto>>(&paths::local_trailers(self.user_id(), item_id)),
         );
-        let trailers = trailers.flatten();
         if features.is_none() && trailers.is_none() {
             return None;
         }
@@ -391,9 +388,8 @@ impl JfClient {
         }
         // Read anew, beside the clearing: the write replaces the whole record, so it starts from
         // the server's. Next Up beside them, for the dismissed episodes still in it.
-        let (cleared, read) = both(clear, || both(|| self.display_prefs(Duration::ZERO), || self.next_up_ids()));
-        let Some((prefs, next_up)) = read else { return false };
-        cleared && prefs.is_ok_and(|prefs| self.dismiss_next_up(item_id, &prefs, next_up.flatten().as_deref()))
+        let (cleared, (prefs, next_up)) = both(clear, || both(|| self.display_prefs(Duration::ZERO), || self.next_up_ids()));
+        cleared && prefs.is_ok_and(|prefs| self.dismiss_next_up(item_id, &prefs, next_up.as_deref()))
     }
 
     /// The ids of the whole of Next Up, or `None` when the server doesn't answer.
@@ -441,7 +437,7 @@ impl JfClient {
 
     /// How many episodes the dismissed list held when it was last read, at any age; 0 before.
     pub(super) fn dismissed_known(&self) -> usize {
-        self.recent_prefs.within(Duration::MAX).and_then(Result::ok).map_or(0, |p| dismissed_in(&p).len())
+        self.recent_prefs.held(Duration::MAX).map_or(0, |p| dismissed_in(&p).len())
     }
 
     /// Continue Watching inside one library (a library page's first shelf).

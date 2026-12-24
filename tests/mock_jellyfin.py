@@ -33,7 +33,8 @@ included) answer without one, as a real server's do.
 
 Playback: `/Items/{id}/PlaybackInfo` answers a direct play by default. `--transcode-reasons R1,R2`
 answers every item with `SupportsDirectPlay: false` and a `TranscodingUrl` naming those
-`TranscodeReasons` (commas escaped as `%2C`, as the real server writes them, and the `audioStreamIndex` the request named, else the default audio track), which is how the verdict path (`playback_info::verdict`) is reached. `--media
+`TranscodeReasons` (commas escaped as `%2C`, as the real server writes them, and the `audioStreamIndex` the request named, else the default audio track), which is how the verdict path (`playback_info::verdict`) is reached.
+`--playback-error NotAllowed` refuses every item with that `ErrorCode` and no source. `--media
 FILE` serves that one file, with byte ranges, for every `/Videos/{id}/stream*` request; without it
 the stream answers 404 (the desktop simulator plays no video). Progress the app reports
 (`/Sessions/Playing/Progress`, `/Stopped`) moves the item's resume point, so Continue Watching and
@@ -387,7 +388,8 @@ class MockJellyfin:
                  quick_connect_polls: int = 1, transcode_reasons: str = "", media: str | None = None,
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000,
                  embedded_media: str | None = None, audio2: str = "ac3", syncplay_room: str = "",
-                 token_device: str = "", utc_offset: float = 0, titles: tuple[str, ...] = ()) -> None:
+                 token_device: str = "", utc_offset: float = 0, playback_error: str = "",
+                 titles: tuple[str, ...] = ()) -> None:
         self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2, utc_offset=utc_offset,
                            titles=titles)
         w = self.lib.w
@@ -408,6 +410,7 @@ class MockJellyfin:
         self.quick_connect_polls = quick_connect_polls
         self.quick_connect: dict[str, int] = {}
         self.transcode_reasons = transcode_reasons
+        self.playback_error = playback_error
         self.media = media
         self.embedded_media = embedded_media
         self.display_prefs: dict = {"Id": "finnative", "Client": "finnative", "CustomPrefs": {}}
@@ -827,6 +830,8 @@ class MockJellyfin:
         return 204, "text/plain", b""
 
     def playback_info(self, item_id: str, audio_index: str = "") -> dict:
+        if self.playback_error:
+            return {"MediaSources": [], "ErrorCode": self.playback_error}
         lib = self.lib
         item = lib.items[item_id]
         session = lib.w._hex(f"play:{item_id}:{self.requests}", 32)
@@ -1287,6 +1292,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--password", default="mock")
     ap.add_argument("--quick-connect-polls", type=int, default=1)
     ap.add_argument("--transcode-reasons", default="")
+    ap.add_argument("--playback-error", default="", help="the ErrorCode every PlaybackInfo refuses with, such as NotAllowed")
     ap.add_argument("--media", help="a video file served for every stream request")
     ap.add_argument("--subtitle-codecs", default=",".join(SUBTITLES),
                     help="the codecs of the subtitle streams every item lists, in order (pgssub, dvdsub, ass, subrip)")
@@ -1307,7 +1313,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"--media {a.media}: no such file")
     mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media,
                        tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room,
-                       a.token_device, a.utc_offset, a.titles)
+                       a.token_device, a.utc_offset, a.playback_error, a.titles)
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:

@@ -64,6 +64,9 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
 - Runtime root (`base/src/paths.rs`): every FinNative install, the stable one included, takes
   `/tmp/<app id>`, because a stable PlxNative on the same set owns the bare `/tmp`. The app ids are
   `io.github.tiper.finnative[.debug]`, and the saved-state keys read `finstate.*`.
+- The log scrubber's names (`base/src/eventlog/scrub.rs`): the saved session's, and those of each server
+  the registry is about to install, which it logs by address before the session is saved (`add_identities`, called
+  by `install_roster` in `session/src/auth.rs`).
 - Link order (`media-codecs/src/ffi.rs`): `libswresample` sits between avcodec and avutil in the load order.
 - Profile switch (`Account`, `plex/src/plex/session.rs`): a backend with no plex.tv account cannot switch
   profiles until two of its users are saved (`can_switch_profiles`).
@@ -82,6 +85,10 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   the side reader is not admitted to read carries that one track (`SubtitleMethod=Embed`, from
   `TranscodeSpec::embedded_subtitle_stream_id`), and the player draws it from the stream as its track 0
   instead of the server burning it in. A pick of another such track rebuilds the remux.
+- Stall hold at Auto (`route::is_progressive_original`, `HoldRoute::ProgressiveOriginal`): upstream never holds a
+  playback with `cur_auto_original_watched` set, because Auto's Original -> HLS exit answers a starved link. A
+  Jellyfin server cannot build the fixed-HLS transcode (`fixed_hls_available`), so that exit never opens and an
+  Auto direct play is held and reads Buffering, as under Quality=Original.
 - Deep links accept GUID keys, not only digits; the player window title is `FinNative`; the per-profile player settings are
   one more than upstream's ten (`audio_conversion`).
 - Settings > Playback lists Convert audio after Direct play (`settings_nav_structure_tests.rs`).

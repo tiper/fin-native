@@ -614,7 +614,7 @@ fn a_persons_career_comes_from_tmdb_and_names_the_titles_the_library_holds() {
     let (_, _, _, headers) = log.iter().find(|(p, ..)| p == TMDB).expect("TMDB was asked");
     assert!(!headers.iter().any(|h| h.contains("tok")), "the server's token never goes to TMDB");
     let held = &log.iter().find(|(p, ..)| p.starts_with("/Items?")).unwrap().0;
-    assert!(held.contains("personIds=p1") && held.contains("fields=ProviderIds"), "{held}");
+    assert!(held.contains("personIds=p1") && held.contains("ProviderIds"), "{held}");
     drop(log);
 
     assert_eq!(c.person_credits_with("p2", Some("KEY")).map(|g| g.len()), Some(0), "no TMDB id on the person");
@@ -834,7 +834,7 @@ fn playback_info_asks_with_the_profile_and_its_stream_is_ours_to_stop() {
             "TranscodingUrl":"/videos/e1/stream.mkv?DeviceId=dev1&PlaySessionId=srv&api_key=old&TranscodeReasons=SubtitleCodecNotSupported"}]}"#,
     )]);
     let profile = serde_json::json!({"Name": "test"});
-    let v = c.playback_info("e1", Some("ms1"), Some(1), Some(3), &profile).unwrap();
+    let v = c.playback_info("e1", Some("ms1"), Some(1), Some(3), &profile).verdict().unwrap();
     assert!(!v.direct_play && v.video_encode && !v.audio_encode);
     {
         // The policy read runs beside the verdict, so the log's order is not fixed.
@@ -864,8 +864,24 @@ fn playback_info_reads_whether_the_user_may_transcode() {
         ),
         ("/Users/u1", 200, r#"{"Id":"u1","Policy":{"EnableVideoPlaybackTranscoding":false,"EnableAudioPlaybackTranscoding":true}}"#),
     ]);
-    let v = c.playback_info("e1", Some("ms1"), None, None, &serde_json::json!({})).unwrap();
+    let v = c.playback_info("e1", Some("ms1"), None, None, &serde_json::json!({})).verdict().unwrap();
     assert!(!v.direct_play && !v.video_encode && v.audio_encode);
+}
+
+/// A refusal is told apart from an ask that gave no verdict, whose HTTP status is kept for the log.
+#[test]
+fn playback_info_tells_a_refusal_from_no_verdict() {
+    use crate::jellyfin::playback_info::Outcome;
+    let ask = |routes| signed_in(routes).0.playback_info("e1", Some("ms1"), None, None, &serde_json::json!({}));
+    let answered = |status, body| ask(vec![("/Items/e1/PlaybackInfo", status, body)]);
+    for code in ["NotAllowed", "NoCompatibleStream", "RateLimitExceeded"] {
+        let body: &'static str = format!(r#"{{"MediaSources":[],"ErrorCode":"{code}"}}"#).leak();
+        assert_eq!(answered(200, body), Outcome::Refused(code.into()));
+    }
+    assert_eq!(ask(vec![]), Outcome::NoVerdict(None));
+    assert_eq!(answered(500, ""), Outcome::NoVerdict(Some(500)));
+    assert_eq!(answered(200, "not json"), Outcome::NoVerdict(Some(200)));
+    assert_eq!(answered(200, r#"{"MediaSources":[],"ErrorCode":null}"#), Outcome::NoVerdict(Some(200)));
 }
 
 /// The favourite write: POST to add, DELETE to remove, on the current route, and the older
@@ -1591,4 +1607,132 @@ fn each_playlist_edit_is_one_call() {
             (Verb::Delete, "/Items/p1", None),
         ]
     );
+}
+
+/// The person page asks for the biography, the filmography and the titles, two of them from the
+/// person's own item and two from the person's titles: each is read once. Another person's are
+/// read anew.
+#[test]
+fn a_person_page_reads_the_person_and_their_titles_once() {
+    let (c, fake) = signed_in(vec![
+        ("/Items/p1?", 200, r#"{"Id":"p1","Name":"Ana Moreira","Type":"Person","ProviderIds":{"Tmdb":"31"}}"#),
+        ("/Items/p2?", 404, ""),
+        ("https://api.themoviedb.org/3/person/31/", 200, r#"{"cast":[],"crew":[]}"#),
+        ("/Items?userId=u1", 200, r#"{"Items":[{"Id":"m1","Name":"Film","Type":"Movie"}]}"#),
+    ]);
+    let reads = |prefix: &str| fake.log.lock().unwrap().iter().filter(|(p, ..)| p.starts_with(prefix)).count();
+    assert_eq!(c.person_profile("p1").unwrap().title, "Ana Moreira");
+    assert!(c.person_credits_with("p1", Some("KEY")).is_some());
+    assert_eq!(c.person_media("p1").unwrap().metadata.len(), 1);
+    assert_eq!((reads("/Items/p1?"), reads("/Items?userId=u1")), (1, 1));
+    assert!(c.person_profile("p2").unwrap().title.is_empty(), "never the person read before");
+    assert!(c.person_media("p2").is_some());
+    assert_eq!((reads("/Items/p2?"), reads("/Items?userId=u1")), (1, 2));
+    c.forget_recent();
+    assert!(c.person_media("p2").is_some());
+    assert_eq!(reads("/Items?userId=u1"), 3, "a write is followed by a fresh read");
+}
+
+/// The server cannot page Recently Added, so its pages are cut from one read; another library, or
+/// a write about an item, reads again.
+#[test]
+fn the_pages_of_recently_added_share_one_read() {
+    let (c, fake) = signed_in(vec![
+        ("/Users/u1", 200, r#"{"Configuration":{}}"#),
+        ("/UserViews", 200, VIEWS),
+        ("/Items/Latest", 200, r#"[{"Id":"m1","Name":"A","Type":"Movie"},{"Id":"m2","Name":"B","Type":"Movie"},{"Id":"m3","Name":"C","Type":"Movie"}]"#),
+    ]);
+    let reads = || fake.log.lock().unwrap().iter().filter(|(p, ..)| p.starts_with("/Items/Latest")).count();
+    let page = |key, start, size| {
+        let m = c.latest_page(key, start, size).unwrap();
+        let titles = m.metadata.iter().map(|m| m.title.as_str()).collect::<String>();
+        (titles, m.size, m.offset, m.total_size)
+    };
+    assert_eq!(page(1, 0, 2), ("AB".to_string(), 2, 0, 3));
+    assert_eq!(page(1, 2, 2), ("C".to_string(), 1, 2, 3));
+    assert_eq!(page(1, 4, 2), (String::new(), 0, 4, 3), "past the end");
+    assert_eq!(reads(), 1);
+    page(2, 0, 2);
+    assert_eq!(reads(), 2, "another library is another list");
+    c.forget_recent();
+    page(2, 2, 2);
+    assert_eq!(reads(), 3, "a write is followed by a fresh read");
+}
+
+/// Hold [`VIEWS`], and settings that exclude its films, as read at `at`.
+fn hold_since(c: &JfClient, at: Instant) {
+    c.recent_libraries.put(Arc::new(serde_json::from_str(VIEWS).unwrap()));
+    c.recent_user.put(Arc::new(serde_json::json!({"Configuration": {"LatestItemsExcludes": ["lib-m"]}})));
+    c.recent_libraries.last.lock().unwrap().as_mut().unwrap().1 = at;
+    c.recent_user.last.lock().unwrap().as_mut().unwrap().1 = at;
+}
+
+/// A Home opened again asks for its shelves from the libraries and settings it holds, and reads
+/// those two again beside them: here neither answers any more, and the shelves still come.
+#[test]
+fn home_opened_again_does_not_need_the_libraries_and_settings_to_answer() {
+    let (c, fake) = signed_in(vec![
+        ("/UserViews", 500, ""),
+        ("/Users/u1", 500, ""),
+        ("/Items/Latest", 200, r#"[{"Id":"s2","Name":"New","Type":"Series"}]"#),
+    ]);
+    hold_since(&c, Instant::now() - FRESH * 2);
+    let home = c.home_hubs().expect("a Home without the libraries' answer");
+    let ids: Vec<_> = home.hub.iter().map(|h| h.hub_identifier.as_str()).collect();
+    assert_eq!(ids, ["home.television.recent"], "the held settings still exclude a library");
+    let log = fake.log.lock().unwrap();
+    for refreshed in ["/UserViews", "/Users/u1"] {
+        assert_eq!(log.iter().filter(|(p, ..)| p.starts_with(refreshed)).count(), 1, "{refreshed} is read again");
+    }
+}
+
+/// Libraries or settings that changed while nobody listened: the shelves asked for from the held
+/// ones are asked for again once both reads answer, so Home shows the new ones.
+#[test]
+fn home_opened_again_follows_what_changed_meanwhile() {
+    let (c, fake) = signed_in(vec![
+        ("/UserViews", 200, VIEWS),
+        ("/Users/u1", 200, r#"{"Configuration":{"OrderedViews":["lib-t","lib-m"]}}"#),
+        ("/Items/Latest", 200, r#"[{"Id":"s2","Name":"New","Type":"Series"}]"#),
+    ]);
+    hold_since(&c, Instant::now() - FRESH * 2);
+    let ids = |c: &JfClient| c.home_hubs().unwrap().hub.into_iter().map(|h| h.hub_identifier).collect::<Vec<_>>();
+    assert_eq!(ids(&c), ["home.television.recent", "home.movies.recent"]);
+    let reads = || fake.log.lock().unwrap().iter().filter(|(p, ..)| p.starts_with("/Items/Latest")).count();
+    assert_eq!(reads(), 3, "the held settings' one shelf, then both");
+    ids(&c);
+    assert_eq!(reads(), 5, "nothing changed since: each shelf once");
+}
+
+/// A read that something overtook is answered to its caller and not held.
+#[test]
+fn a_read_overtaken_by_a_change_is_not_held() {
+    let recent = Recent::<i32, ()>::default();
+    assert_eq!(recent.get(FRESH, || { recent.forget(); Ok(1) }), Ok(1));
+    assert_eq!(recent.held(FRESH), None);
+    assert_eq!(recent.get(FRESH, || Ok(2)), Ok(2));
+    assert_eq!(recent.held(FRESH), Some(2));
+}
+
+/// The socket's keep-alive, twice a minute, is not a change: the lists stay held through it.
+#[test]
+fn a_keep_alive_forgets_nothing() {
+    let (c, _) = signed_in(vec![("/UserItems/Resume", 200, "{}"), ("/Shows/NextUp", 200, "{}"), ("/DisplayPreferences/", 200, "{}")]);
+    c.deck(0, 12).unwrap();
+    c.heard(&Notification::Ping);
+    assert!(c.recent_deck.held(FRESH).is_some());
+    c.heard(&Notification::Play(Vec::new()));
+    assert!(c.recent_deck.held(FRESH).is_none());
+}
+
+#[test]
+fn a_window_keeps_its_slice_and_the_total() {
+    let c = MediaContainer {
+        metadata: (0..5).map(|i| Metadata { rating_key: i.to_string(), ..Default::default() }).collect(),
+        ..Default::default()
+    };
+    let w = window(c, 2, 2);
+    let keys: Vec<_> = w.metadata.iter().map(|m| m.rating_key.as_str()).collect();
+    assert_eq!(keys, ["2", "3"]);
+    assert_eq!((w.size, w.total_size, w.offset), (2, 5, 2));
 }

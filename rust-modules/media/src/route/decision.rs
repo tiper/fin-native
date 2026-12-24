@@ -12754,7 +12754,14 @@ pub fn is_preview(ps: &PlaybackSession) -> bool {
 /// keeps Auto's own Original -> HLS exit (`auto_original_watch`) as the answer to a starved link.
 /// A trailer preview is the caller's to exclude.
 pub fn is_progressive_original(ps: &PlaybackSession) -> bool {
-    !uses_hls_transport(ps) && cur_ceiling(ps).is_none() && !ps.cur_auto_original_watched
+    is_progressive_original_on(ps, plx_plex::plex::fixed_hls_available())
+}
+
+/// [`is_progressive_original`] on a server that can (`fixed_hls`) or cannot build the fixed-HLS
+/// transcode. Without it Auto's Original watchdog never stands ([`auto_original_watch_on`]), so a
+/// watched Original is held like a manual one.
+pub(super) fn is_progressive_original_on(ps: &PlaybackSession, fixed_hls: bool) -> bool {
+    !uses_hls_transport(ps) && cur_ceiling(ps).is_none() && !(fixed_hls && ps.cur_auto_original_watched)
 }
 
 pub fn clear_preview(ps: &mut PlaybackSession) {
