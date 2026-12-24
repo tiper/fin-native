@@ -1056,7 +1056,7 @@ pub(crate) fn commit_track(
         // Forced only (FO): the panel matched the forced track for the playing audio (or nothing),
         // the route holds the mode and remembers `ForcedOnly { lang }` when it changed, and draws
         // the sidecar matched or drops any other (`route::commit_forced_only_and_sidecar`).
-        TrackCommit::SubtitleForcedOnly { render_ordinal, stream_id, sidecar, lang, changed } => {
+        TrackCommit::SubtitleForcedOnly { render_ordinal, stream_id, lang, changed } => {
             if ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri) {
                 let memo = changed.then(||
                     plx_plex::plex::session::prefs::SubtitleMemo::ForcedOnly {
@@ -1065,7 +1065,7 @@ pub(crate) fn commit_track(
                     plx_media::route::SubMode::ForcedOnly, Some(lang), memo);
                 return true;
             }
-            pa.commit_forced_only_track(ps, render_ordinal, stream_id, sidecar, &lang, changed);
+            pa.commit_forced_only_track(ps, render_ordinal, stream_id, &lang, changed);
         }
         TrackCommit::SubtitleTone(tone) => plx_media::player::set_subtitle_tone(tone),
         // live first, persisted after, nothing republished on completion (`route::select_subtitle_size`)
@@ -3766,7 +3766,7 @@ mod commit_track_pair_tests {
 
         for commit in [
             TrackCommit::SubtitleForcedOnly { render_ordinal: -1, stream_id: 9,
-                sidecar: download.sidecar_source(), lang: "eng".into(), changed: true },
+                lang: "eng".into(), changed: true },
             TrackCommit::Audio { carried: CarriedAudio::from_stream(&second_audio, 1), memo: None },
         ] {
             commit_track(&mut ps, &mut pa, &mut meta, commit);

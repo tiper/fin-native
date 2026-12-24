@@ -33,13 +33,13 @@ fn the_adapter_doors_refuse_when_no_feed_is_composed() {
     assert!(!pa.set_play_rate(&mut ps, 1500));
     assert!(!pa.commit_audio_track(&mut ps, audio.clone(), None));
     assert!(!pa.commit_subtitle_track(&mut ps, 0, 0, None, String::new(), None));
-    assert!(!pa.commit_forced_only_track(&mut ps, 0, 0, None, "eng", false));
+    assert!(!pa.commit_forced_only_track(&mut ps, 0, 0, "eng", false));
     assert!(!pa.commit_audio_enhancement(&mut ps, plx_plex::plex::AudioEnhancements::NONE));
     // The same doors over a Feed-composed session run their Feed arm.
     let mut ps = session(BackendSet::FEED);
     assert!(pa.request_seek(&mut ps, 5_000_000_000));
     assert!(pa.commit_subtitle_track(&mut ps, 0, 0, None, String::new(), None));
-    assert!(pa.commit_forced_only_track(&mut ps, 0, 0, None, "eng", false));
+    assert!(pa.commit_forced_only_track(&mut ps, 0, 0, "eng", false));
     assert!(pa.commit_audio_enhancement(&mut ps, plx_plex::plex::AudioEnhancements::NONE));
 }
 

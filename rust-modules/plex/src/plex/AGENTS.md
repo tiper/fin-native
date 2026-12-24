@@ -599,7 +599,7 @@ a dead source is **absent** from Home and states itself in its own library secti
   (`decision::memory::parked_write_stale`: the route was replaced, the viewer picked), it PUTs like any subtitle
   commit, except that over a Part with an external stream (W5) it PUTs nothing. It never
   replaces a sidecar on screen, and compares with what the landing SHOWS (read from the session after
-  the sidecar restore, `settle_landing_selection`), not with the plan, which names no sidecar. Leaving
+  the sidecar restore, `settle_landing_selection`), not with the plan, which does not name a sidecar the server selected. Leaving
   Forced only is a remembered change even onto the very track it drew.
   `version_choices` (`VersionChoiceEntry`, one `Media.id` per item and profile: what Resume and Play start, selected on the
   Select Version list or played as a specific version, read by `route::chosen_version` and written by `route::choose_version`) is

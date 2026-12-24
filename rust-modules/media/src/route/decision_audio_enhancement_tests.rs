@@ -4376,6 +4376,10 @@ fn side_reader_target_names_the_selected_tracks_ordinal() {
         assert!(side_reader_target(&ps).is_none(), "an unmeasured bitrate: no reader");
         ps.cur_transport_kbps = 7_400;
         assert!(side_reader_target(&ps).is_some());
+        // A copy remux under a fixed quality has no Original candidate, but the same clock to find.
+        let original = ps.auto_original.take();
+        assert!(side_reader_target(&ps).is_some_and(|t| t.clock_only()));
+        ps.auto_original = original;
         // Refused (failed) reader: the burn is the route, no reader.
         commit_subtitle_selection(&mut ps, 4, 77, true);
         ps.side_subs_refused = true;
