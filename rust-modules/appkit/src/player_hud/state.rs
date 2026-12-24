@@ -815,8 +815,9 @@ pub const SCRUB_LOST_MS: u32 = 400; // holding but no repeat this long → lost 
 /// thumb cannot release and press again that fast, so a same-direction `Down` inside this window
 /// is the same hold. Short enough that a true release lands imperceptibly later.
 pub const SCRUB_RELEASE_DEBOUNCE_MS: u32 = 50;
-/// How long the lost-keyup net waits after such a bounce: the re-press restarts the remote's
-/// ~500 ms auto-repeat delay (measured 499-519 ms), so no repeat can arrive sooner.
+/// How long the lost-keyup net waits after such a bounce, or before a hold's first repeat:
+/// the press starts the remote's ~500 ms auto-repeat delay (measured 499-519 ms), so no repeat can
+/// arrive sooner.
 pub const SCRUB_REPEAT_RESTART_MS: u32 = 700;
 
 /// Sets the Skip interval for one test and puts the prior value back on drop. The caller holds

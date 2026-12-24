@@ -2169,9 +2169,9 @@ fn apply_seek_to(ps: &mut plx_media::route::PlaybackSession,
 /// Activate the Skip pill or the Up Next item the cursor is on, then keep the transport up. Same
 /// value the draw used: the slot is the page's own. (Its `true` answer used to clear the loop's
 /// client-side hold-repeat sym as well, so an async route flip could not repeat a held key into
-/// the next screen. That timer is gone with phase 10 — see `App::down_sym` — and the discrete
-/// lists it drove pace their own `Edge::Repeat`, which a route change ends by retiring the
-/// surface that was receiving them.)
+/// the next screen. That timer is gone with phase 10 — see `App::down_sym` — and
+/// surfaces pace their own `Edge::Repeat`. A card page's held direction is the loop's
+/// (`run::step_held_direction`), and it ends on a page that declares no `held_step_ms`.)
 #[allow(clippy::too_many_arguments)]
 fn activate_stand_in(
     player: &mut plx_media::player::machine::Player,

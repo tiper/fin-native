@@ -1357,7 +1357,7 @@ pub(crate) unsafe fn construct(
     #[cfg(feature = "devtools")]
     let buffer_flip_count = 0u8;
 
-    // All that is left of `HeldKey` on the loop's side (phase 10) — see `App::down_sym`.
+    // All that is left of the loop's old `HeldKey` (phase 10, not `appkit::held_key`'s) — see `App::down_sym`.
     let down_sym = 0u32;
     // Item 13: rate-limits a hardware auto-repeat forwarded into the Settings family, which is
     // owned by the dispatcher since phase 5b — so the gate is applied at the loop's hand-over,
@@ -1553,6 +1553,7 @@ pub(crate) unsafe fn construct(
         buffer_flip_count,
         down_sym,
         modal_repeat,
+        held_direction: HeldDirection::IDLE,
         diagnostics: crate::app::diagnostics::Diagnostics::default(),
         lab_toast: Default::default(),
         player,
