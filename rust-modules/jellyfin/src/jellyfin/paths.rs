@@ -110,7 +110,8 @@ pub struct ItemsQuery<'a> {
     pub count_only: bool,
     /// `IsUnplayed`, `IsPlayed`, `IsResumable`, `IsFavorite`, comma-separated.
     pub filters: Option<&'a str>,
-    /// The A–Z rail: items whose sort name starts with this.
+    /// Items whose sort name starts with this. The A–Z rail does not ask by it: it jumps by the
+    /// counts of `JfClient::library_letters`.
     pub name_starts_with: Option<&'a str>,
     pub search_term: Option<&'a str>,
     pub ids: Option<&'a str>,
@@ -121,6 +122,9 @@ pub struct ItemsQuery<'a> {
     /// `Video`, `Audio`, ... comma-separated: a playlist's is what it holds.
     pub media_types: Option<&'a str>,
     pub fields: Option<&'a str>,
+    /// Ask for names alone, over a whole listing: no user data, no images, and no
+    /// fields, whatever `fields` says.
+    pub names_only: bool,
 }
 
 pub fn public_info() -> String {
@@ -317,7 +321,11 @@ pub fn items(user_id: &str, q: &ItemsQuery<'_>) -> String {
     if let Some(v) = q.media_types {
         add("mediaTypes", v);
     }
-    add("fields", q.fields.unwrap_or(LIST_FIELDS));
+    if q.names_only {
+        p.push_str("&enableUserData=false&enableImages=false");
+    } else {
+        add("fields", q.fields.unwrap_or(LIST_FIELDS));
+    }
     p.push_str(&format!("&startIndex={}&enableTotalRecordCount=true", q.start_index.max(0)));
     if q.count_only {
         p.push_str("&limit=0");

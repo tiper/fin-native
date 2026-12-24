@@ -123,13 +123,74 @@ pub fn container(page: &QueryResult<BaseItemDto>, ctx: &Ctx<'_>) -> MediaContain
 
 /// A genre list as the directory rows of a Plex `/genre` value list: the id is the key.
 pub fn genre_rows(page: &QueryResult<BaseItemDto>) -> MediaContainer {
-    let directory: Vec<LibrarySection> = page
+    directory_of(page
         .items
         .iter()
         .filter(|g| !g.id.is_empty() && !g.name.is_empty())
         .map(|g| LibrarySection { key: g.id.clone(), title: g.name.clone(), ..Default::default() })
-        .collect();
+        .collect())
+}
+
+/// A whole directory, as the container that answers it.
+fn directory_of(directory: Vec<LibrarySection>) -> MediaContainer {
     MediaContainer { size: directory.len() as i64, total_size: directory.len() as i64, directory, ..Default::default() }
+}
+
+/// The first letters of a title listing, each with how many of its titles it starts: `#` for what
+/// comes before the first letter, then the letters.
+///
+/// The rail lays the Latin letters out as `#`, A to Z whatever order they come in, and a letter's
+/// jump is the sum of the counts before it, so the letters only ever ascend here: a title the server
+/// sorts out of that order (an `É` or a lowercase name after Z, where it compares raw names) counts
+/// with the letter it is listed under, and every jump lands right.
+#[derive(Default)]
+pub struct Letters(Vec<(char, i64)>);
+
+impl Letters {
+    /// Count the listing's next title.
+    pub fn count(&mut self, name: &str) {
+        let letter = first_letter(name);
+        match self.0.last_mut() {
+            Some((open, count)) if letter.is_none_or(|letter| letter <= *open) => *count += 1,
+            _ => self.0.push((letter.unwrap_or('#'), 1)),
+        }
+    }
+
+    /// The letters as Plex's `firstCharacter` rows.
+    pub fn rows(self) -> MediaContainer {
+        directory_of(self.0.into_iter()
+            .map(|(letter, size)| LibrarySection { key: letter.into(), title: letter.into(), size, ..Default::default() })
+            .collect())
+    }
+}
+
+/// The capital a name is filed under, its accent dropped as the server's own order drops it. `None`
+/// for a digit, a sign and a Latin letter not listed here (`Æ`, `Ế`), which count with the letter
+/// before them.
+fn first_letter(name: &str) -> Option<char> {
+    let letter = match name.chars().next()?.to_lowercase().next()? {
+        'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' => 'd',
+        'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' => 'i',
+        'ĺ' | 'ļ' | 'ľ' | 'ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ò'..='ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's',
+        'ţ' | 'ť' | 'ț' => 't',
+        'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ý' | 'ÿ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        'ё' => 'е',
+        'й' => 'и',
+        'ў' => 'у',
+        '\u{80}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}' => return None,
+        letter => letter,
+    };
+    letter.is_alphabetic().then(|| letter.to_uppercase().next()).flatten()
 }
 
 /// The Favorites tab's listing, as [`shelf_key`] takes it: the user's favourite movies and shows.
@@ -935,6 +996,21 @@ mod tests {
         let drawn = read(r#"{"Id":"cd34","Type":"Playlist","Name":"Mix","ImageTags":{"Primary":"t1"}}"#);
         assert_eq!(drawn.thumb, "/Items/cd34/Images/Primary?quality=90&tag=t1");
         assert_eq!(read(r#"{"Id":"ef56","Type":"BoxSet","Name":"Set"}"#).thumb, "");
+    }
+
+    #[test]
+    fn letters_only_ascend_so_every_jump_lands_on_its_first_title() {
+        let letters = |names: &[&str]| -> String {
+            let mut letters = Letters::default();
+            names.iter().for_each(|name| letters.count(name));
+            letters.rows().directory.iter().map(|l| format!("{}{} ", l.title, l.size)).collect()
+        };
+        // Accents dropped by the server's order, then raw names, where they and lowercase follow Z.
+        assert_eq!(letters(&["300", "¡Ay!", "Água", "avó", "Édito", "Øst", "Zoo"]), "#2 A2 E1 O1 Z1 ");
+        assert_eq!(letters(&["Alba", "Ida", "Zoo", "edge", "iBot", "Água", "…and"]), "A1 I1 Z5 ");
+        assert_eq!(letters(&["Bay", "Æon", "Cat"]), "B2 C1 ", "an unplaceable letter opens none");
+        assert_eq!(letters(&["1984", "Zoo", "Ёлка", "Иван", "Йога", "Кино"]), "#1 Z1 Е1 И2 К1 ");
+        assert_eq!(letters(&[]), "");
     }
 
     #[test]

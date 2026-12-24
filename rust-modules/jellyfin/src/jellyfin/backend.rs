@@ -813,6 +813,23 @@ fn grid_types(kind: &str, plex_type: Option<&str>) -> &'static str {
     }
 }
 
+/// The listing Plex's `filters` ask of a `kind` library, in its title order: seasons and episodes by
+/// their show, the rest by name. The A-Z rail offers itself over that order alone.
+fn title_listing<'a>(kind: &str, filters: &'a [(String, String)]) -> LibraryPage<'a> {
+    let filter = |key: &str| filters.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+    let item_types = grid_types(kind, filter("type"));
+    LibraryPage {
+        item_types,
+        sort_by: if matches!(item_types, "Season" | "Episode") { SortBy::Show } else { SortBy::Title },
+        descending: false,
+        unwatched_only: [filter("unwatched"), filter("unwatchedLeaves")].contains(&Some("1")),
+        starts_with: filter("firstCharacter"),
+        genre_id: filter("genre"),
+        start: 0,
+        size: 0,
+    }
+}
+
 impl Backend for Shared {
     /// What the server calls itself (Dashboard → General → Server name).
     fn friendly_name(&self) -> Option<String> {
@@ -956,36 +973,22 @@ impl Backend for Shared {
         let c = self.0.client()?;
         let kind = c.library_kind(q.section_key).unwrap_or_default();
         let (sort_by, descending) = sort_of(q.sort);
-        let filter = |key: &str| q.filters.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-        let unwatched_only = [filter("unwatched"), filter("unwatchedLeaves")].contains(&Some("1"));
-        let starts_with = filter("firstCharacter");
-        let item_types = grid_types(&kind, filter("type"));
-        let mut page = c.library_items(
-            q.section_key,
-            &LibraryPage {
-                item_types,
-                sort_by,
-                descending,
-                unwatched_only,
-                starts_with,
-                genre_id: filter("genre"),
-                start: q.start,
-                size: q.size,
-            },
-        )?;
+        let asked = LibraryPage { sort_by, descending, start: q.start, size: q.size, ..title_listing(&kind, q.filters) };
+        let mut page = c.library_items(q.section_key, &asked)?;
         if q.include_meta {
-            page.meta = Some(sort_menu(item_types));
+            page.meta = Some(sort_menu(asked.item_types));
         }
         Some(page)
     }
     fn section_directory(&self, section_key: i64, directory: &str, filters: &[(String, String)]) -> Option<MediaContainer> {
-        if directory != "genre" {
-            return None;
-        }
         let c = self.0.client()?;
         let kind = c.library_kind(section_key).unwrap_or_default();
-        let wire = filters.iter().find(|(k, _)| k == "type").map(|(_, v)| v.as_str());
-        c.library_genres(section_key, grid_types(&kind, wire))
+        let listing = title_listing(&kind, filters);
+        match directory {
+            "genre" => c.library_genres(section_key, listing.item_types),
+            "firstCharacter" => c.library_letters(section_key, &listing),
+            _ => None,
+        }
     }
     /// The A-Z rail bands a listing by counting the items at or past each edge (`rating>>=9.49`,
     /// `addedAt>=<epoch>`); Jellyfin's item query has no such range filters for most of the fields
@@ -1766,7 +1769,18 @@ mod grant_tests {
 
 #[cfg(test)]
 mod grid_tests {
-    use super::grid_types;
+    use super::*;
+
+    #[test]
+    fn the_rail_counts_the_listing_the_grid_shows() {
+        let terms = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        let filters = terms(&[("type", "4"), ("unwatchedLeaves", "1"), ("genre", "g1")]);
+        let episodes = title_listing("show", &filters);
+        assert_eq!((episodes.item_types, episodes.sort_by), ("Episode", sort_of(SHOW_ORDER_EPISODES).0));
+        assert_eq!((episodes.unwatched_only, episodes.genre_id), (true, Some("g1")));
+        let films = title_listing("movie", &[]);
+        assert_eq!((films.item_types, films.sort_by, films.unwatched_only), (MOVIE_TYPES, sort_of("titleSort").0, false));
+    }
 
     #[test]
     fn the_type_menu_picks_what_a_library_lists() {

@@ -67,6 +67,11 @@ Dates: a release, a birth and a death are calendar dates, which a server stores 
 and sends in UTC. `--utc-offset HOURS` is the server's zone (`2`: 22:00 the evening before, `-5`:
 05:00 the same day); the dates meant stay the same.
 
+Titles: every generated title starts with `s`, so an A-Z order has one letter. `--titles "9 s,Ábaco,Zebra"`
+names the libraries instead: one film and one show per title given, still with generated ids. These
+titles are the one exception to the closed alphabet, so a run recorded with them is not committed. A sort
+by name ignores case and accents and show order does not, as in Jellyfin 10.11.
+
 Run: python3 -I tests/mock_jellyfin.py --port 8096
 Then sign in from the simulator at http://127.0.0.1:8096 as mock / mock.
 """
@@ -86,6 +91,7 @@ import struct
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -112,6 +118,12 @@ def iso_to_unix(stamp: str) -> int:
         return calendar.timegm(time.strptime(stamp[:19], "%Y-%m-%dT%H:%M:%S"))
     except ValueError:
         return 0
+
+
+def clean(name: str) -> str:
+    """A name as the server sorts it: no case, no accents."""
+    plain = name.lower().translate(str.maketrans("øł", "ol"))
+    return "".join(c for c in unicodedata.normalize("NFD", plain) if not unicodedata.combining(c))
 
 
 class Words:
@@ -173,7 +185,9 @@ class Library:
 
     def __init__(self, seed: int, movies: int = 12, series: int = 3, seasons: int = 2, episodes: int = 4,
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000, audio2: str = "ac3",
-                 utc_offset: float = 0) -> None:
+                 utc_offset: float = 0, titles: tuple[str, ...] = ()) -> None:
+        if titles:
+            movies = series = len(titles)
         w = self.w = Words(seed)
         self.utc_offset = utc_offset
         self.audio2 = audio2
@@ -198,12 +212,16 @@ class Library:
 
         for m in range(movies):
             label = f"movie{m}"
-            self._add(self._video(label, "Movie", self.movies_view, minutes=w.number(label, 80, 150),
-                                  created=EPOCH + m * 86_400, year=2000 + m))
+            film = self._add(self._video(label, "Movie", self.movies_view, minutes=w.number(label, 80, 150),
+                                         created=EPOCH + m * 86_400, year=2000 + m))
+            if titles:
+                film["Name"] = titles[m]
 
         for s in range(series):
             sl = f"series{s}"
             ser = self._add(self._common(sl, "Series", self.shows_view, created=EPOCH + s * 86_400, year=2010 + s))
+            if titles:
+                ser["Name"] = titles[s]
             ser["ChildCount"] = seasons
             ser["RecursiveItemCount"] = seasons * episodes
             for n in range(1, seasons + 1):
@@ -368,8 +386,9 @@ class MockJellyfin:
                  quick_connect_polls: int = 1, transcode_reasons: str = "", media: str | None = None,
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000,
                  embedded_media: str | None = None, audio2: str = "ac3", syncplay_room: str = "",
-                 token_device: str = "", utc_offset: float = 0) -> None:
-        self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2, utc_offset=utc_offset)
+                 token_device: str = "", utc_offset: float = 0, titles: tuple[str, ...] = ()) -> None:
+        self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2, utc_offset=utc_offset,
+                           titles=titles)
         w = self.lib.w
         self.server_id = w.id("server")
         self.server_name = w.word("server")
@@ -691,7 +710,8 @@ class MockJellyfin:
 
     def sort(self, pool: list[dict], sort_by: str, order: str) -> list[dict]:
         key = (sort_by.split(",")[0] or "SortName").lower()
-        fields = {"sortname": lambda i: i["Name"], "name": lambda i: i["Name"],
+        fields = {"sortname": lambda i: clean(i["Name"]), "name": lambda i: clean(i["Name"]),
+                  "seriessortname": lambda i: (i.get("SeriesName", ""), i.get("ParentIndexNumber", 0), i.get("IndexNumber", 0)),
                   "datecreated": lambda i: i.get("DateCreated", ""), "premieredate": lambda i: i.get("PremiereDate", ""),
                   "productionyear": lambda i: i.get("ProductionYear", 0),
                   "communityrating": lambda i: i.get("CommunityRating", 0),
@@ -1283,12 +1303,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--token-device", default="", help="the DeviceId the sign-in is recorded under, as an older install's")
     ap.add_argument("--utc-offset", type=float, default=0, metavar="HOURS",
                     help="the server's zone, in hours east of UTC: release, birth and death dates are its midnight")
+    ap.add_argument("--titles", type=lambda v: tuple(t for t in v.split(",") if t), default=(),
+                    help="comma-separated titles: one film and one show each, in place of the generated ones")
     a = ap.parse_args(argv)
     if a.media and not os.path.isfile(a.media):
         ap.error(f"--media {a.media}: no such file")
     mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media,
                        tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room,
-                       a.token_device, a.utc_offset)
+                       a.token_device, a.utc_offset, a.titles)
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:

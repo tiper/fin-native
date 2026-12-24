@@ -1,4 +1,5 @@
 use super::*;
+use super::browse::LETTERS_PAGE;
 use plx_plex::plex::PlaylistEdit;
 
 /// Canned answers by path prefix, recording every request.
@@ -463,6 +464,29 @@ fn a_chosen_genre_narrows_the_library_page() {
         starts_with: None, genre_id: Some("g 1"), start: 0, size: 40 }).unwrap();
     let log = fake.log.lock().unwrap();
     assert!(log[1].0.contains("&genreIds=g%201"), "{}", log[1].0);
+}
+
+#[test]
+fn a_librarys_letters_are_counted_over_every_page_of_names() {
+    let page = |names: &[&str]| {
+        let items: Vec<_> = names.iter().map(|n| serde_json::json!({ "Name": n })).collect();
+        serde_json::json!({ "Items": items, "TotalRecordCount": LETTERS_PAGE + 2 }).to_string()
+    };
+    let first = page(&vec!["Alpha"; LETTERS_PAGE as usize]);
+    let second_path = format!("/Items?userId=u1&parentId=libm&includeItemTypes=Movie&recursive=true&sortBy=Name\
+        &sortOrder=Ascending&filters=IsUnplayed&genreIds=g1&enableUserData=false&enableImages=false&startIndex={LETTERS_PAGE}&");
+    let (c, fake) = signed_in(vec![
+        ("/UserViews", 200, VIEWS),
+        (second_path.leak(), 200, page(&["Amber", "Beta"]).leak()),
+        ("/Items?", 200, first.leak()),
+    ]);
+    c.libraries().unwrap();
+    let letters = c.library_letters(1, &LibraryPage {
+        item_types: "Movie", sort_by: SortBy::Title, descending: false, unwatched_only: true,
+        starts_with: None, genre_id: Some("g1"), start: 0, size: 0 }).unwrap();
+    let rows: Vec<_> = letters.directory.iter().map(|d| (d.key.as_str(), d.title.as_str(), d.size)).collect();
+    assert_eq!(rows, [("A", "A", LETTERS_PAGE + 1), ("B", "B", 1)]);
+    assert_eq!(fake.log.lock().unwrap().len(), 3, "the libraries, then two pages");
 }
 
 #[test]
