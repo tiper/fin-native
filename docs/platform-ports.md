@@ -2079,26 +2079,102 @@ W3d. Neutral types (L15b item 2 prerequisites; part of item 3).
   device run on mock media. Risk: UNVERIFIED how PMS's decision answers `X-Plex-Platform: Tizen`: measured
   on the mock, then on a household-owned test server only with the owner's consent.
 
-### W11 (T). The OS-neutral Feed sink (L15b item 1) and `plx_acb`, in two halves (critic M3, review M7)
-- W11a: `tv/plane.rs`, `tv::uri` and the `plane_*` verbs leave `os` for `plx_acb`; the Feed-side
-  results (`resume_acb`, `AcbPlaneUnload`, F31) become neutral; the LG transports are injected into the LG drivers instead of read through globals
-  (`legacy_webos_media` disappears, and with it Decision 2's exemption: every hook is then plainly
-  required). The exit condition is that neither `media` nor the app crate names
-  them (F8; W6b moves the app's names). Until it lands, no document calls the contract neutral. It also
-  edits the pinned `os/Cargo.toml` if the `uri-transport`/`feed-sink` features move: a certificate
-  review. `ci/check-deps.sh` carries the `os/src/tv/plane.rs` entry of `MACHINES` and its path in the scan `find`
-  with the file to `plx_acb`.
-- W11b: the ACB bind sequence, `sf_on_event`/`acb_on_event` and `sink_counter_kind` move behind a neutral
-  Feed sink (`docs/module-layers.md:407-412`).
-- Order: after W7; independent of W9-W10. Verify: the TV log graded before and after (F22),
-  fw-compat-reviewer, `profile-tv` for frame claims, the release-profile size budget, a build-bench
-  table. Risk: F22; the riskiest webOS change. It gates neither W9 nor W10.
+### W11 (T). The OS-neutral Feed sink (L15b item 1), `plx_acb`, and `CapsSource` (planned; critic M3, review M7, amended 2026-12-23)
 
-### W12 (H, after W10 and W11). Tizen feed over esplusplayer (optional)
-- A Feed sink over `dlopen("libesplusplayer.so")` (T6), after Option B is chosen. Verify: struct layouts
-  against the set's binary (report 2e), a device run on mock media. Risk: firmware-dependent ABI and
-  certificate policy. The packet-player probe settled both for one retail Tizen 9.0 set: its layouts are the build's, and it opens
-  without the Partner privilege (`docs/tizen.md`, "The packet player"). The port's design is there too.
+Note on current HEAD vs W11a drift: `uri-transport` and `feed-sink` already live on `plx_platform_webos/Cargo.toml`
+(verified by `ci/test_platform_features.py`), not on `os/Cargo.toml`.
+
+- **W11a-1 (N, T-light) — Platform composition & `Services.sound` split:** retires `host::WEBOS_MEDIA`,
+  `host::FEED_MEDIA`, and `host::NO_MEDIA` (`host::HOST_SINK` stays until W11b-3a replaces it with `HostPacketSink`). `app/adapters/backends.rs`
+  splits its platform-specific composition into `plx_platform_webos::media` (`acb_init`, `compose_native`,
+  `install_uri_product`, `uri_product_binding`, `ProductQualifier`, `UriProduct`), `plx_platform_desktop`, and
+  `plx_platform_tizen`, while shared `install_feed`, `demux_session`, `START_HOOKS`, `test_adapter()`, and
+  `native_slot_available()` stay in `host::feed` (`cfg(feature = "play-feed")`). `src/dev/{uriprobe*,uri_exported,uri_product}.rs`
+  and the webOS product tests from `src/app/run_uri_boot_tests.rs` move into `plx_platform_webos` (over
+  `host::testing` under an exempt `test-support` feature on `plxnative-modules`). The four sound functions in
+  `LegacyWebosMedia` (`start/stop/poll_sound_output` and `kadp_feed_available` as `hbr_carrier_available`) split out
+  into `Services.sound: SoundHooks`. Re-seals both certificates.
+- **W11a-2 (N, T) — `plx_media` and `app` drop `VideoSink`, `DisplaySink`, `PlaneOwner`, and `VP_*`:** removes
+  `SinkProvider`, `display_sink()`, and `lacks_video_path()` from `media/src/player/adapter.rs`, removes `plane()` and
+  the `VP_*` re-export from `media/src/player/mod.rs`, drops `transport`/`display`/`plane` from
+  `uriprobe_drive::ProbeOpen`, and routes preroll mute/restore, ACB playstate mirroring, and diagnostics through
+  `FeedControl` / `FeedCommand` and neutral `DisplayFacts`.
+- **W11b-1 (N) — Neutral `PacketSink` contract & conformance kit:** adds `plx_playback_contract::packet_sink`
+  (`PacketSink`, `SinkTraits`, `SessionOpen`, `StreamConfig`, `AccessUnit` with `duration`, `SinkPhase`, `SinkEvent`,
+  `ReleaseTicket`, `ConfigureTiming::{AtOpen, AfterProbe}`, `PrerollStyle`, `SeekStyle`, `ClockKind`, `PictureSignal`,
+  `DisplayKind`, `RateSupport`) and `packet_sink_fake` (`#[cfg(any(test, feature = "test-support"))]`: `FakeNative` and
+  `run_packet_sink_conformance`). `playback-contract/src/lib.rs` is not certificate-pinned.
+- **W11b-2 (N, T) — `plx_play_feed` speaks `PacketSink`; single `StarfishPacketSink` in-crate adapter** (`DisplayMode::Acb(plane)` vs `DisplayMode::Exported` chosen once at boot from `plx_platform_webos::media`, matching `plx_play_uri::backend::Binding`; no `StarfishCore` + `DisplayStrategy` sub-split):
+  - **W11b-2a (events, clock, submit, `iec61937`):** `sf_on_event` posts into an epoch-scoped mailbox drained by
+    `drain_events(&MainThread)` rather than mutating `FEED_SHARED`; `AuNode` gains `dur_ns` from `AVPacket.duration`;
+    `native_executor` calls `PacketSink::submit` and `PacketSink::clock()`; `play-feed/src/receiver.rs` moves to
+    `plx_media_codecs::iec61937`, and HBR `receiver_carrier` staging + `SILENT_EAC3` / `'B'` rollback move behind
+    `StarfishPacketSink::submit` (while `DemuxEffect::NativeAudioRate` and `dg_native_audio_rate` stay in `plx_play_feed`).
+  - **W11b-2b (open, configure, ACB bind, preroll):** `OpenStream` / `feed_open.rs` neutralize to `SessionOpen`;
+    contract `Stage` becomes `SinkPhase`; `ff.rs` publishes `DemuxStreamFacts` after probe plus `ContainerHdr` for
+    HEVC and AV1 as well as VP9, and reads `SinkTraits.bitstream` for ADTS vs raw framing; `build_av_payload`, window
+    splice, `native_load`, `native_gate`, `pcm_lead`, VP9 `sourceInfo` envelope rewrite, and `StarfishAcbBindMachine`
+    (`ci/machines.ini`, `MACHINES`) move under `play-feed/src/starfish/`, with scripted ACB test coverage (`ScriptedPlaneSink`).
+  - **W11b-2c (seek, pause/rate/volume, EOS, release):** `SeekMode` leaves `playback-contract` into the Starfish
+    adapter; `UnloadTicket` becomes `ReleaseTicket`; `sink_fence` and `native_release` move behind `release` / `finish_release`.
+- **W11b-3a (N) — Neutral `HostPacketSink` on desktop:** new `plx_play_feed::host_sink::HostPacketSink` (`sim` /
+  `test-support`: `AppComposited`, `Polled` clock, `Event` first picture); `host::HOST_SINK` and
+  `plx_platform_desktop` compose it directly without Starfish types or new crate dependencies, decoupling
+  `run_uri_boot_tests.rs`'s `VP_EXPORTED` window-contention tests off `host::HOST_SINK`.
+- **W11b-3b (N) — Migrate `media` and `app` tests onto neutral sink:** removes `ffi_host` and `plx_os::tv::{sink, plane}`
+  references from `media` and `app` tests (enumerating Starfish-specific tests staged until W11b-4 with a before/after
+  test-count ledger).
+- **W11a-3 (N, T) — Extract `plx_acb` (`[acb]`, `uses = base machine os`):** ordered after W11b-3b so neither desktop
+  nor `media` tests name moved traits. Moves `os/src/tv/{sink, plane, uri}.rs` to `rust-modules/acb/` (`plx_acb` has
+  no `serde_json` dependency), deletes `LegacyWebosMedia` and `tv::{sink,uri}::installed()`, updates `play-uri`,
+  `play-feed`, `platform-webos`, `ci/module-layers.ini`, `ci/check-deps.sh` (`SRC_ACB`, `MACHINES` `acb/src/plane.rs`),
+  `Makefile`, build-bench/CI crate lists, and re-seals both certificates.
+- **W11b-4 (N, T) — Extract `plx_feed_starfish` (`[feed_starfish]`, `uses = base machine os net acb playback_contract media_codecs`):**
+  moves `starfish/`, `sf_event.rs` (including `sink_counter_kind`), `era_callbacks.rs`, `pcm_lead.rs`,
+  `receiver_carrier.rs` (KADP `plx_kadp_*` / `plx_receiver_feed`), `native_load.rs`, `native_release.rs`,
+  `native_gate.rs`, `sink_fence.rs`, `seek.rs`, JSON payload builders, VP9 envelope rewrite, `StarfishSeam` (the
+  `VideoSink` methods minus display verbs, removed from `plx_acb`), `HostSeam`, and the Starfish-only tests out of
+  `plx_play_feed` (`[play_feed]` drops `acb` and all Starfish/ACB/KADP symbols; `feed-starfish/src/lib.rs` joins
+  `serde_json` certificate owners; `ci/allow/forks/play-feed.txt`'s two `ffi_host` fork entries move to
+  `ci/allow/forks/feed-starfish.txt`; re-seals both certificates). `plx_platform_webos` implements `StarfishSeam` and
+  composes `StarfishPacketSink`.
+- **W11c (N) — `CapsSource` as a platform value (independent of W11b; after W11a-1):** adds `caps_source: CapsSource`
+  (`WebosTable | Computed(fn() -> Caps)`) to `tv::IdentityHooks`, dispatching `devcaps::probe()`. webOS states
+  `WebosTable`, desktop states `Computed(Caps::assumed)`, and Tizen states `Computed(identity::tizen_caps)`
+  (`OnceLock`-backed `TIZEN_CAPS`); re-seals both certificates (`platform-tizen/src/lib.rs` is pinned).
+- Order: W11b-1 and W11a-1 start immediately after P0; W11a-3 lands after W11b-3b; W11c is independent of W11b.
+  Verify: TV logs graded before/after on the 4.5 dev set (F22), `fw-compat-reviewer`, `profile-tv` for frame claims,
+  `ARM_PROFILE=release` size budget, `build-bench` on Cargo/layout changes; webOS 5+ `VP_EXPORTED` is covered by
+  `ScriptedWindowSink` / `HostSeam` and nightly tester reports. Risk: F22 (ACB bind interleaving); gates neither W9 nor W10.
+
+### W12 (H, after W10, W11b-4, and W11c). Tizen Feed over `libesplusplayer.so` (`EsPlusSink`, planned)
+- **W12a-1 (H-light) — Bundled FFmpeg 9.0 for Tizen (`armv7` & `x86_64`):** `ci/build-ffmpeg.sh` builds `-plx` shared
+  libraries (`libavutil-plx`, `libavcodec-plx`, `libavformat-plx`) with `--disable-swscale` (and Tizen 6.0 `libz.so.1`
+  checked or `--disable-zlib`), staged under `res/` by `tizen/package.py` (`verify_tpk`), checked per arch by
+  `ci/check-tizen-so.py --ffmpeg` and `ci/ffabi-assert.c`, with `THIRD-PARTY-NOTICES.md` §2.8 / §1.1 and measured
+  package size delta (`libplx.so` baseline 22,596,196 B).
+- **W12a-2 (N/H) — Tizen compiles the Feed engine (`TIZEN_FEED`):** `mk/platform-tizen.mk` adds `TIZEN_FEED ?= 0`
+  (enabling `play-feed` via `platform-tizen`'s existing weak forward, plus an optional pure `feed = []` gate; no
+  strong forward or new `dep:`), lazy absolute-path `ffi::boot()` at first Feed/subtitle use (never at boot),
+  `aq.rs` Linux checks verified for Tizen, and `ci/gen-third-party-notices.py --check --verify-graph` run.
+- **W12b-1 (N, then H) — `EsPlusSink` machine + runner:** shares `espp` (`dynlib!` + `Mailbox`/`UserData`) with
+  `esprobe/`, adds pure `EsPlusMachine` (`ci/machines.ini`, `MACHINES`) and `EsPlusSink` (`esplus-worker` sole handle
+  owner, `Hosted::on_host` for `esplusplayer_set_ecore_display`, `ConfigureTiming::AfterProbe`,
+  `PrerollStyle::FeedUntilPrepared { per_stream: true }`, `ClockKind::Polled`, `PictureSignal::None`,
+  `SeekStyle::InPlace { resume: PerStreamOffset }`, `RateSupport::None` initially, mailbox freed only on
+  `destroy == 0` else `ReleaseOutcome::Leaked`). Verified via conformance kit over a fake `espp` table and emulator
+  video-only playback.
+- **W12b-2 (H) — Compose Feed + URI; `TIZEN_CAPS`; Home; picture; nightly (`TIZEN_FEED=1`):** `player/compose.rs`
+  installs both `TizenUriDriver` and `EsPlusSink` (`BackendSet::BOTH`); `identity.rs` provides conservative
+  retail-verified `TIZEN_CAPS`; Home parks via `Stop(Suspend)` -> `EsPlusSink::release` and reopens at saved position
+  on `DidForeground`; picture uses the `(0, 0, 0, 0)` hole with straight alpha; `TIZEN_FEED ?= 1` enabled for nightly
+  builds (`tizen-tpk-nightly`). Verified on emulator and retail tester (picture, sound, seek, pause, stop, HDR10, remux).
+- **W12b-3 (H) — App-decoded audio, picture subtitles, speed, and stable readiness:** wires `ff_pcm` PCM S16LE
+  submission (FLAC/ALAC and retail-verified DTS/TrueHD), PGS/VobSub GL overlay over the hole, `RateSupport` (`None`
+  or runtime `esplus_rate` `dynlib!` probe + `SpeedDecoder` PCM), and flips `TIZEN_FEED ?= 1` as default for `RELEASE=1`
+  stable builds (`TIZEN_FEED=0` stays the kill switch).
+- Risk: firmware-dependent ABI and certificate policy, already settled for one retail Tizen 9.0 set by the packet-player
+  probe (layouts equal, opens without Partner privilege; `docs/tizen.md`, "The packet player").
 
 ### W13 (N). The macOS app and the Windows simulator as product platforms
 - A Keychain key store, and a URI driver over AVPlayer or a Feed sink over VideoToolbox ("A Mac playback

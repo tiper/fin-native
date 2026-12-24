@@ -354,7 +354,7 @@ proves the references are gone and nothing more; L15b is open.
 | **L15e** events, the shell and composition — **W5a to W5c, W6, W6b, W6c and W7a landed** | — | W5 (`HostEvent` with `Option<Action>`) landed in three PRs, lifecycle and quit (W5a, #1484), keys and text (W5b, #1487) and the pointer and wheel (W5c, #1492), and so did W6b (platform-supplied composition in two boot phases, #1489) and W6 (`plx_shell_sdl`, a `[shell_sdl]` layer: SDL's bring-up, the window, the swap, the event decode and the text-input calls moved out of the application behind its private `Shell` and `Surface`, and the LG half stays in `system.rs`). W6c (a URI-only and a two-driver composition play an ordinary title) landed (#1494), and W7a published the construction interface through `plxnative_modules::host` alone (`rust-modules/src/host.rs`, tested from outside the crate by `rust-modules/tests/host_interface.rs`, `make test-host-interface`). |
 | **L15f** extract the platform crates — **W7b landed** | — | `rust-modules/platform-webos` (`plx_platform_webos`, the crate the ARM staticlib is built from) and `rust-modules/platform-desktop` (`plx_platform_desktop`, which also holds the `plxnative-sim` binary) are crates above `app`, over the narrow public `host` module W7a published (the row above); `port`, `system`, `webos` and `keymanager` left `plx_os` and the application, and the gate learned "a platform is a crate above `app`" (`[platform X]` carries `uses`, its member is the crate's `mount`, nothing names it, no platform names another). After L15d, before L15g and L15h (the storage-authority part of W8a, #1488, #1490 and #1491, landed ahead of W7; the rest of W8 still follows W7). |
 | **L15g** the webOS facts and the remaining `sim` feature lines (L15b item 3) — **W8a started** | — | W8a has begun: the platform states where the account's records live (`tv::Services.storage`, #1488), and telemetry's consent store (#1490) and plex's session persistence (#1491) follow it instead of the `target_arch = "arm"` fence. Still planned: the rest of W8a, one PR per directory (`os`, `src`, `base`, `storage` and `play-feed`; telemetry's nine `target_arch = "arm"` lines in `telemetry/src/telemetry/native.rs`, the Sentry Native crash capture, are not among them and no step owns them yet, the follow-up for Tizen ARM retail builds that #1490 names), sorting the `target_arch = "arm"` and `target_os = "linux"` sites into "is webOS" (a platform value or runner) and "is 32-bit ARM" or "is Linux" (stays); then W8b, the library name lists, `paths` and the packaging, and W8c, the `feature = "sim"` lines left in the tree (none of them in the fence now; `git grep -h 'feature = "sim"' -- '*.rs' | wc -l` counts them). W8c-4 landed the rename of the Cargo feature from `hostsim` to `sim`. |
-| **L15h** the OS-neutral Feed sink (L15b item 1) — **planned** | — | W11: `plx_acb` (an `[acb]` layer) takes the ACB plane owner and the URI media verbs out of `os`, the Feed-side ACB results become neutral, and the bind sequence moves behind a neutral sink. Needs the television. |
+| **L15h** the OS-neutral Feed sink (L15b item 1) — **planned** | — | Planned in W11 (not yet at HEAD, where `VideoSink`/`DisplaySink`/`tv::plane`/`tv::uri` still sit in `plx_os::tv` and `HostSink` in `plx_play_feed::ffi_host`): `plx_playback_contract::packet_sink` defines the neutral `PacketSink` contract (+ `packet_sink_fake`); `plx_media_codecs::iec61937` takes `play-feed/src/receiver.rs`; `plx_play_feed` speaks `PacketSink` and gains the neutral desktop sink `HostPacketSink`; `plx_acb` (`[acb]`, `uses = base machine os`) extracts `tv::{sink, plane, uri}` out of `os` (after `Services.sound` splits out of `LegacyWebosMedia` and `media`/desktop tests migrate off `tv::{sink, plane}`); and `plx_feed_starfish` (`[feed_starfish]`, `uses = base machine os net acb playback_contract media_codecs`) takes the single `StarfishPacketSink` (`DisplayMode::Acb` vs `DisplayMode::Exported`), `sf_on_event`, `sink_counter_kind`, `pcm_lead`, `receiver_carrier`, JSON payload builders, the ACB bind machine, and `StarfishSeam`, while `plx_platform_webos` implements `StarfishSeam` and composes it. Needs the television. |
 
 ### L15: the webOS port
 
@@ -448,12 +448,30 @@ Open. L15 made every reference to the webOS code visible and one-directional. It
 interfaces something another OS could implement, because the verbs and several types in them are
 still webOS's. Three things were left, and item 2 is done:
 
-1. **An OS-neutral video sink.** A sink another OS can implement takes codec configuration and
-   timestamped access units, and it seeks, flushes, pauses and reports events. The ACB bind
-   sequence that `pump`'s `Stage` machine walks, the callback decode in
-   `sf_on_event`/`acb_on_event` and `sink_counter_kind(ty, major)` in `player/mod.rs` move behind
-   it, into the port. This changes where the stages and the callback decode live and when they
-   run, so it needs the television: see the reasons above.
+1. **An OS-neutral video sink (planned in W11 / L15h; still open at HEAD).** At HEAD, the Feed
+   still drives Starfish through `plx_os::tv::sink::VideoSink` (`StarfishSink` on webOS, `HostSink`
+   in `plx_play_feed::ffi_host`), the ACB bind sequence runs in `feed_pump`, and `sf_on_event` /
+   `sink_counter_kind(ty, major)` live in `plx_play_feed::sf_event` (`rust-modules/play-feed/src/sf_event.rs`,
+   not `player/mod.rs`). Under the W11 plan:
+   - `plx_playback_contract::packet_sink` defines the neutral `PacketSink` contract (codec
+     configuration, timestamped access units with duration, `SinkTraits`, `SinkPhase`, `SinkEvent`,
+     `ReleaseTicket`, plus `packet_sink_fake` for conformance tests);
+   - `plx_media_codecs::iec61937` takes `play-feed/src/receiver.rs` so both `plx_play_feed` and
+     `plx_feed_starfish` share the IEC 61937 packers;
+   - `plx_play_feed::host_sink::HostPacketSink` replaces `ffi_host::HostSink` as the desktop
+     simulator's neutral `PacketSink`, and `media`/`app` tests migrate off `ffi_host` and
+     `tv::{sink, plane}` so `[platform desktop]`, `[media]`, and `[app]` never depend on `acb` or
+     `feed_starfish`;
+   - `plx_acb` (`[acb]`, `uses = base machine os`) extracts `tv::{sink, plane, uri}` out of `plx_os`
+     (after `Services.sound` splits out of `LegacyWebosMedia`), deleting `LegacyWebosMedia`;
+   - `plx_feed_starfish` (`[feed_starfish]`, `uses = base machine os net acb playback_contract media_codecs`)
+     takes the single `StarfishPacketSink` (`DisplayMode::Acb(plane)` vs `DisplayMode::Exported`),
+     the ACB bind machine, `sf_on_event`, `sink_counter_kind(ty, major)`, `pcm_lead`,
+     `receiver_carrier`, JSON payload builders, `StarfishSeam` (the Starfish-only half of `VideoSink`),
+     and the Starfish-only `HostSeam` test double, while `plx_platform_webos` implements
+     `StarfishSeam` and `acb_on_event`.
+   This changes where the stages and the callback decode live and when they run, so it needs the
+   television: see the reasons above.
 2. **The simulator as its own platform (done, W4; its own crate since W7b).** `plx_platform_desktop` is a second implementation of the
    same interfaces: it states every hook of `tv::Services` (the shared `NONE` groups where a host has
    nothing to say, its own capability probe, root press, toast and sink) with a no-op `Shell` and

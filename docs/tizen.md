@@ -772,35 +772,33 @@ seek and EOS behave as on the emulator. PCM prepares and plays, so the TrueHD an
 comes, so the sink cannot wait for one. Still not measured: whether the panel showed a picture (the row runs under the opaque Settings
 page), whether anything was heard, and Dolby Vision.
 
-### The port (design; not built)
+### The port (design; planned — not yet implemented at HEAD)
 
-- **The seam.** The Feed engine reaches the set through `plx_os::tv::sink::VideoSink`, which is Starfish-shaped (`feed_abi_is_cow`, the
-  ACB window) and installed through `LegacyWebosMedia.sink`, which Tizen leaves at `NONE`. The OS-neutral sink is step L15b; the Tizen
-  sink is that interface's second implementation, so L15b lands first, cut from what both need: open with stream infos, submit (a full
-  queue answered, not dropped), EOS, seek with a per-stream resume offset, pause, resume, the clock, close, and events.
-- **Direct `dlopen`, not host verbs.** The packet path is a call per frame; `libplx.so` calls `libesplusplayer.so` itself, as the probe
-  does. The only host-thread call is `set_ecore_display`, through `Hosted::on_host`.
-- **Threads and Sans-IO.** The sink is a runner, not a machine: it owns the player handle on one worker (`plx_base::task::spawn`, inside
-  the existing ledgers), submits from the engine's feed, and turns every callback into one event posted to a mailbox (the probe's
-  `Mailbox`, keyed by `user_data`, never a static), which the engine drains as it drains Starfish's. The library's reference to a
-  mailbox is given back only after a destroy that returned 0; a player left undestroyed (a display bind that never answered, a refused
-  destroy, an unwinding worker) keeps its mailbox, and one whose bind is pending gets no call at all (the probe's `UserData`). The
-  engine's machines are unchanged.
-- **FFmpeg in the TPK.** The same bundled FFmpeg 9.0 (`ci/build-ffmpeg.sh`: LGPL, `-plx` suffix, no network), built for armv7 with the
-  pinned NDK the Tizen armv7 link already uses and for x86_64 for the emulator, staged under `res/` and checked by `verify_tpk` the way
-  #1576 stages `libass-plx`, and opened by absolute path from the payload directory, as `media-codecs/src/ffi.rs` opens it on webOS. Its
-  size in the package is measured at that step, not here.
-- **TrueHD and DTS** are decoded in the app to PCM, as on webOS (`ff_pcm::PcmDecoder`), and submitted as PCM, if a retail set prepares
-  PCM. The emulator did not, but the tester's retail set did (`pcm_s16le` PASS, above). A set that refuses PCM sends those titles to
-  the server's audio transcode.
-- **PGS and VobSub** are decoded in the app with FFmpeg and drawn by the GL overlay above the plane, as on webOS; the window's hole and
-  straight-alpha mixing ("The video plane", above) apply unchanged.
-- **A mid-play track switch** is a reload, the webOS rule: close the player and open a new one at the current position, never a stream
-  swap on a live player.
-- **Composition.** `player/compose.rs` installs only `TizenUriDriver`. With the Feed sink it installs both, and the Feed's own checks (the
-  library opens and its sizes match) run at its first use, never at boot: a viewer who never needs the Feed pays no `dlopen` of the
-  player stack (review-checklist item 3), and the planner chooses between them per title as it does on webOS: the URI driver
-  for the host player's direct play, Feed for what needs the app's demux (remux, app-decoded audio, picture subtitles).
+Status at HEAD: `platform-tizen/src/esprobe/` (`api.rs`, `machine.rs`, `run.rs`), `platform-tizen/Cargo.toml`'s weak `play-feed = ["plxnative-modules?/play-feed"]` forward, and `TIZEN_URI` / `TIZEN_FEATURES` in `mk/platform-tizen.mk` already exist; `PacketSink`, `EsPlusSink`, `CapsSource` / `TIZEN_CAPS`, `TIZEN_FEED`, and bundled Tizen FFmpeg are **planned** in W11–W12 and not yet implemented in the tree.
+
+- **The seam (`PacketSink`, planned in W11b / W12b-1).** Today at HEAD, the Feed engine reaches the television through `plx_os::tv::sink::VideoSink` (Starfish-shaped) and `LegacyWebosMedia.sink` (which Tizen leaves at `NONE`). W11b replaces that seam with `plx_playback_contract::packet_sink::PacketSink` (`open`, `configure`, `submit`, `start`, `pause`, `resume`, `set_volume`, `set_rate`, `seek`, `end_of_stream`, `place`, `clock`, `drain_events`, `release`, `finish_release`, `display_facts`), `SinkTraits`, `SessionOpen`, `StreamConfig`, `AccessUnit` (carrying duration), `SinkPhase`, `SinkEvent`, and `ReleaseTicket`.
+- **Startup split (`ConfigureTiming::AfterProbe`, planned in W11b / W12b-1).** Unlike webOS (`AtOpen`, where Starfish `Load` launches concurrently from route metadata), `EsPlusSink` declares `ConfigureTiming::AfterProbe`: `open` prepares the `libesplusplayer.so` handle and binds `set_ecore_display` on the host thread concurrently with the HTTP/FFmpeg probe, and `configure(StreamConfig)` runs only once both `Opened(Ok)` and `DemuxStreamFacts` (`codec_data`, coded size, fps, audio rate/channels/bitrate, container HDR) are ready, before any `submit`.
+- **`EsPlusSink` `SinkTraits` (planned in W12b-1):**
+  - `bitstream`: `AnnexB { in_band_params: true }` for H.264/HEVC, `LengthPrefixed { needs_codec_data: true }` for AV1 (`av1C`), and `aac_adts: true`;
+  - `clock: ClockKind::Polled` (worker polls `esplusplayer_get_playing_time` into an atomic `ClockSample`);
+  - `first_picture: PictureSignal::None` (`first_video_decoding_done` never fires, so the engine's picture gate triggers when the `Polled` clock advances past start after `Prepared`);
+  - `presented_counter: false`;
+  - `seek: SeekStyle::InPlace { resume: SeekResume::PerStreamOffset }` (`esplusplayer_seek(ms)` -> `ready_to_seek(stream, offset)` -> `seek_done`, never `flush`);
+  - `preroll: PrerollStyle::FeedUntilPrepared { per_stream: true }` (`ready_to_prepare` -> submit AUs -> `prepare_async_done(true)` -> `start`);
+  - `configure: ConfigureTiming::AfterProbe`;
+  - `release: ReleaseStyle::Blocking { off_frame: true }` (worker-owned `stop`/`close`/`destroy`; `UserData(*const Mailbox)` freed only when `destroy == 0`, else `ReleaseOutcome::Leaked`);
+  - `display: DisplayKind::HardwarePlane { hole: true, straight_alpha: true }`;
+  - `rate: RateSupport::None` in W12b-1/W12b-2 (`esplusplayer_set_playback_rate` is not bound in `esprobe/api.rs` and is unverified on retail), optionally probing a separate `esplus_rate` `dynlib!` table + `SpeedDecoder` PCM in W12b-3 or failing closed to `RateSupport::None`;
+  - `audio_pts_offset: false`, `track_switch: TrackSwitch::Reopen`.
+- **Direct `dlopen`, not host verbs (planned in W12b-1).** The packet path is a call per frame; `libplx.so` calls `libesplusplayer.so` directly via a shared `espp` module extracted from `esprobe/` (`api.rs`, `run.rs`), opening lazily at first Feed use and verifying `get_size_of_*` struct layouts. The only host-thread call is `set_ecore_display`, through `Hosted::on_host`.
+- **Threads and Sans-IO (planned in W12b-1).** `EsPlusMachine` (`ci/machines.ini`, `MACHINES`) stays pure Sans-IO while `EsPlusSink` owns the `libesplusplayer.so` handle on one `esplus-worker` (`plx_base::task::spawn`, strictly never called on the UI thread), answers `Submit::Full` from a bounded AU queue on backpressure without dropping AUs, and posts every callback as an epoch-scoped event to a `Mailbox` keyed by `user_data` (freed only after a `destroy` that returned 0; a player left undestroyed keeps its mailbox until process exit). The engine's machines are unchanged.
+- **Capabilities (`TIZEN_CAPS` via `CapsSource`, planned in W11c / W12b-2).** Today at HEAD, Tizen falls back to `Caps::assumed()` (`49SM9000PLA`). W11c moves the source behind `IdentityHooks.caps_source: CapsSource` (`WebosTable` vs `Computed(fn() -> Caps)`), and W12b-2 supplies conservative retail-verified `TIZEN_CAPS` (`OnceLock`-backed in `platform-tizen/src/identity.rs`: H.264/HEVC/VP9 8-bit/AV1 up to `3840x2176@60`, `audio: "aac,ac3,eac3"` at 6 ch, `app_lossy: AppLossy::Off` until W12b-3 PCM verification, `dv_first_picture: AnyIrap`, `dv_matroska: false`, `dts_restored: false`).
+- **Build flag (`TIZEN_FEED`, planned in W12a-2 / W12b-2 / W12b-3).** Today at HEAD, `mk/platform-tizen.mk` passes only `TIZEN_URI ?= 1` (`TIZEN_FEATURES` omits `play-feed`). Planned: W12a-2 adds `TIZEN_FEED ?= 0` (enabling `play-feed` via `platform-tizen`'s existing weak forward, plus an optional pure `feed = []` gate), W12b-2 flips `TIZEN_FEED ?= 1` for nightly builds (`tizen-tpk-nightly`), and W12b-3 sets `TIZEN_FEED ?= 1` as the default for `RELEASE=1` stable builds (`TIZEN_FEED=0` stays the kill switch).
+- **FFmpeg in the TPK (`--disable-swscale`, planned in W12a-1).** The same bundled FFmpeg 9.0 (`ci/build-ffmpeg.sh`: LGPL, `-plx` suffix, no network) builds for `tizen-armv7` (pinned webOS NDK) and `tizen-x86_64` (Linux host/cross toolchain) with `--disable-swscale` (omitting `libswscale-plx`, checking `libz.so.1` in the Tizen 6.0 rootstrap or using `--disable-zlib`), is verified per arch by `ci/check-tizen-so.py --ffmpeg` (cross-trio `av_*` symbol resolution + glibc ceiling) and `ci/ffabi-assert.c`, is staged under `res/` beside `libass-plx` (`tizen/package.py` `verify_tpk`) with `THIRD-PARTY-NOTICES.md` §2.8 referencing §1.1, has its stripped `.so` + `libplx.so` size delta measured at W12a-1 (`libplx.so` baseline `22,596,196` bytes), and is opened lazily by absolute path from the payload directory (`ffi::boot()` at first Feed / picture-subtitle use, never at boot).
+- **TrueHD and DTS (planned in W12b-3)** are decoded in the app to PCM S16LE (`ff_pcm::PcmDecoder`), as on webOS, and submitted as PCM if retail-verified (`pcm_s16le` PASS on the 2023 UA65CU7700); sets or codecs without PCM admission fall back to server audio transcode.
+- **PGS and VobSub (planned in W12b-3)** are decoded in the app with FFmpeg and drawn by the GL overlay above the plane, as on webOS; the window's `(0, 0, 0, 0)` hole and straight-alpha mixing ("The video plane", above) apply unchanged.
+- **A mid-play track switch** is a reload (`TrackSwitch::Reopen`), the webOS rule: close the player and open a new one at the current position, never a stream swap on a live player.
+- **Composition and Home lifecycle (planned in W12b-2).** `player/compose.rs` today installs only `TizenUriDriver`. With `EsPlusSink` it installs both (`BackendSet::BOTH`), running the Feed's `dlopen` and layout check lazily on first use, never at boot: a viewer who never needs Feed pays no `dlopen` of the player stack, and the planner routes direct-play progressive titles to URI and remux/HLS/transcode/app-PCM/PGS-VobSub/speed to Feed. Home follows the library's `player::lifecycle` owner (`DidBackground` parks via `Stop(Suspend)` -> `EsPlusSink::release`; `DidForeground` reopens at the saved position).
 
 **What the tester's log answered** ("On a retail set", above):
 - a retail Tizen 9.0 set opens `libesplusplayer.so`, with sizes equal to this build's armv7 structs;
