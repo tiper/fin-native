@@ -115,6 +115,23 @@ pub enum DecodeKind {
     Bitmap,
 }
 
+/// How long a [`DecodeKind::Text`] cue stays when its packet carries no duration.
+const UNTIMED_TEXT_NS: i64 = 4_000_000_000;
+
+impl DecodeKind {
+    /// When a text or ASS packet's cue ends, or `None` if it is never shown. FFmpeg reports 0 both for
+    /// an absent duration and for an authored 0. Plain text gets a default end. An ASS event whose End
+    /// is its Start is never shown (libass's test is `start <= now < end`), and typeset karaoke is
+    /// full of them; a default end would leave its transition shapes over the lyrics.
+    pub fn cue_end_ns(&self, start_ns: i64, duration_ns: i64) -> Option<i64> {
+        match self {
+            Self::Text { .. } | Self::Ass { .. } if duration_ns > 0 => Some(start_ns.saturating_add(duration_ns)),
+            Self::Text { .. } => Some(start_ns.saturating_add(UNTIMED_TEXT_NS)),
+            Self::Ass { .. } | Self::Bitmap => None,
+        }
+    }
+}
+
 /// One decoded, owned observation. Raw text stays in its container encoding for the caller's
 /// per-track charset step. Bitmap data has already passed its byte budget inside the decoder.
 pub enum RawCue {
@@ -389,5 +406,21 @@ mod side_stop_tests {
         stop.clear_sock();
         stop.trigger();
         assert_eq!(sock.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DecodeKind;
+
+    #[test]
+    fn only_plain_text_is_shown_without_a_duration() {
+        let text = DecodeKind::Text { max_bytes: 1 };
+        let ass = DecodeKind::Ass { max_bytes: 1 };
+        for kind in [&text, &ass] {
+            assert_eq!(kind.cue_end_ns(7, 40_000_000), Some(40_000_007));
+        }
+        assert_eq!(text.cue_end_ns(7, 0), Some(4_000_000_007));
+        assert_eq!(ass.cue_end_ns(7, 0), None);
     }
 }

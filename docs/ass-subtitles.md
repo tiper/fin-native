@@ -144,9 +144,10 @@ track inventory and each track's dialect all match), so a long cue the reopened 
 stays up. The window follows the same floor as the other cue stores (the playhead less the longest
 subtitle delay and 2 s) and the same event and byte bounds as the ASS tracks.
 An empty normalized header or a missing header reports an invalid track. The source store drops
-empty normalized packets and packets with an internal zero byte. These packets cannot prevent
-valid captions on the same track from rendering. External ASS files retain their existing
-validation rules.
+empty normalized packets and packets with an internal zero byte. An authored event of zero length
+is never shown, so the demuxer drops its packet; a plain-text cue without a duration lasts 4 s.
+These packets cannot prevent valid captions on the same track from rendering. External ASS files
+retain their existing validation rules.
 `Shared` owns the ASS source store and renderer mailbox alongside the other playback transport
 state. `player::ass_source` retains immutable snapshots and a bounded event window, including the
 history needed for subtitle delay. It keeps all embedded ASS tracks so selecting another language
