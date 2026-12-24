@@ -51,8 +51,11 @@ server's playback settings in the Jellyfin dashboard, or try a different version
 
 ## Seeking or resuming fails through Cloudflare
 
-A server behind Cloudflare can answer FinNative's first request for a position in a file with the
-whole file instead, which FinNative refuses, so seeking or resuming can fail there. Connecting to the server's local address on your home network avoids it.
+A CDN edge such as Cloudflare can answer FinNative's first request for a position in a file with
+the whole file instead. FinNative asks once more and honours the second answer, so seeking and
+resuming fail only when the server answers that retry with the whole file too, which means it
+ignores positions altogether. Connecting to the server's local address on your home network avoids
+the edge.
 
 ## Playback reports `jail_missing_rtkmem`
 

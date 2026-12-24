@@ -10,7 +10,7 @@ GPL-3.0-or-later (see `LICENSE`; the brand reservation and the non-affiliation s
 
 Where this file says **PlxNative** (now Płyń), it means that engine, which FinNative ships whole: everything
 said here about PlxNative's binary, libraries and releases holds for FinNative's package and its
-releases too. Code FinNative takes from other Jellyfin clients is in section 2.10.
+releases too.
 
 The file is organised by **relationship**. Both the applicable license and the actual
 relationship affect obligations; dynamic linking is not a blanket exemption:
@@ -682,19 +682,7 @@ party starts from it until its first refresh (SDK.md §3.1). A release `plxnativ
 the public relays once the viewer has accepted the privacy notice, so the list is installed with it. The rest of
 `rust-modules/owp/fixtures/` is test data and is not installed (section 6).
 
-### 2.10 Code adapted from other Jellyfin clients for webOS
-
-FinNative takes code and designs from three other Jellyfin clients for LG webOS. Each one is
-credited at the place it is used, in the source file named below.
-
-| Project | Licence | What FinNative takes, and where |
-|---|---|---|
-| **Native Jelly** — <https://github.com/sostk/native-jelly>, by sostk, itself a fork of PlxNative | GPL-3.0-or-later | The BlurHash decoder that turns a Jellyfin image's BlurHash into the four ambient corner colours (`rust-modules/jellyfin/src/jellyfin/blurhash.rs`) |
-| **Butaca** — <https://github.com/gnacho/butaca>, by gnacho, itself a fork of PlxNative | GPL-3.0-or-later | Asking the server for its playback decision with a device profile, `POST /Items/{id}/PlaybackInfo` (`rust-modules/jellyfin/src/jellyfin/playback_info.rs`) |
-| **WebOS-Jellyfin-Native** — <https://github.com/SchulzCode/WebOS-Jellyfin-Native>, Copyright (C) 2026 SchulzCode, at commit `63daba7` | 0BSD | Converting audio the television cannot decode to AC3 (`rust-modules/media/src/ff_audio.rs`, from its `src/player/audio.rs`), and opening an item from the launch parameters (`rust-modules/src/app/launch.rs`, from its `src/app.rs`) |
-
-Native Jelly and Butaca are GPL-3.0-or-later, the licence of this package, so their code is covered
-by `LICENSE`. 0BSD asks for no notice; WebOS-Jellyfin-Native is credited all the same.
+### 2.10 BlurHash
 
 The BlurHash decoder follows Wolt's reference algorithm, **BlurHash** (<https://github.com/woltapp/blurhash>),
 Copyright (c) 2018 Wolt Enterprises, MIT (`licenses/MIT.txt`).

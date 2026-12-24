@@ -7,8 +7,6 @@
 //! picture because the profile does not list them. Its answer is a verdict (direct play, or not)
 //! and, when not, the `TranscodingUrl` it would serve: the progressive Matroska stream this
 //! client already plays (the profile's only transcoding target), never Jellyfin's HLS.
-//!
-//! Taken from gnacho/butaca (GPL-3.0-or-later), which asks the server the same way.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
