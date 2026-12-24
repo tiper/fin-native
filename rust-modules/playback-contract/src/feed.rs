@@ -802,6 +802,32 @@ impl Default for FeedRaw {
     fn default() -> Self { Self::IDLE }
 }
 
+/// Display-path facts reported by the composed sink or feed backend without exposing any
+/// platform video-sink or plane type to `plx_media` or `app`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayFacts {
+    pub lacks_video_path: bool,
+    pub mode_tag: &'static str,
+    pub diag_label: &'static str,
+    pub window_id_present: bool,
+}
+
+impl DisplayFacts {
+    /// No video path (equivalent to `VP_NONE` / no display sink installed).
+    pub const NONE: Self = Self {
+        lacks_video_path: true,
+        mode_tag: "none",
+        diag_label: "NONE — no video path",
+        window_id_present: false,
+    };
+}
+
+impl Default for DisplayFacts {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
 /// One sample of the feed: the mapped facts and the raw ones. `Copy`, addressed by the attempt
 /// that is ingesting it. The demux ABR and the feed-written diagnostics are in `raw`
 /// ([`FeedRaw::abr`], [`FeedRaw::diag`]).
@@ -951,6 +977,10 @@ pub trait FeedLoad {
     /// Release the abandoned Load if its worker has returned (the ordinary Unload, gate, retire
     /// and D1 release); `true` when one was released.
     fn reap_abandoned_load(&mut self, mt: &MainThread) -> bool;
+    /// Display-path facts of the sink composed under this feed.
+    fn display_facts(&self) -> DisplayFacts;
+    /// Whether an ACB plane handle has been created for this process.
+    fn acb_ok(&self) -> bool;
 }
 
 /// The native open, in the phases the route's start drives. The prepared open stays inside the
@@ -1054,9 +1084,10 @@ pub trait FeedControl: FeedSeek + FeedLoad + FeedOpen + FeedStop {
     fn user_pause(&mut self, mt: &MainThread) -> UserPauseOutcome;
     /// The viewer's Resume: the mirror of [`Self::user_pause`] (see [`UserResumeOutcome`]).
     fn user_resume(&mut self, mt: &MainThread) -> UserResumeOutcome;
-    /// Take the sink volume a paused preroll's Play window muted, clearing the mute: `None` when
-    /// nothing is muted. The caller sets the volume back, so the answer is a value, not an intent.
-    fn take_preroll_volume(&mut self) -> Option<i32>;
+    /// Restore the sink volume muted by a paused preroll's Play window, if one is muted.
+    fn restore_preroll_volume(&mut self, mt: &MainThread);
+    /// Mirror ACB playstate on transport pause/resume when the plane is streaming.
+    fn mirror_playstate(&mut self, mt: &MainThread, stage: Stage, playing: bool);
     /// The next native transport action the driver queued for the player's transport door. The
     /// player runs it (the sink, the readout) and answers with [`Self::note_transport_result`]
     /// before taking another; nothing in the runner's event stream carries it, because the
@@ -1075,6 +1106,12 @@ pub trait FeedControl: FeedSeek + FeedLoad + FeedOpen + FeedStop {
 /// none, answers `None` and hands an offered driver back.
 pub trait PhysicalSet: DriverSet<Context = MainThread> {
     fn feed(&mut self) -> Option<&mut dyn FeedControl>;
+
+    /// Display-path facts of the installed feed backend, or `None` when no feed is installed.
+    fn feed_display_facts(&self) -> Option<DisplayFacts> { None }
+
+    /// Whether an ACB plane handle has been created for the installed feed backend.
+    fn feed_acb_ok(&self) -> bool { false }
 
     /// The installed URI driver, if the composition built one.
     fn uri(&self) -> Option<&(dyn UriDriver<Context = MainThread> + 'static)> { None }

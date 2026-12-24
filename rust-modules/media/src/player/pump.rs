@@ -235,7 +235,7 @@ fn finish_preview_open_failure(
     if crate::player::preview::abandoning() {
         return;
     }
-    if pa.display_sink().lacks_video_path() {
+    if pa.lacks_video_path() {
         crate::player::preview::note_admission_refused();
     } else {
         crate::player::preview::note_failed(601);
@@ -6887,9 +6887,9 @@ mod flight_tests {
     }
 }
 
-/// #568, at the PUMP level: a direct-play seek on a `VP_EXPORTED` (webOS 5+) session, driven by
+/// #568, at the PUMP level: a direct-play seek on an exported-window (webOS 5+) session, driven by
 /// the real `pump` ticks and the real `feed_stream` against the host sink with the clock sink
-/// armed (which reports `VP_EXPORTED`). `reload_at` has no route to reload in a unit rig (an empty
+/// armed (which reports exported-window mode). `reload_at` has no route to reload in a unit rig (an empty
 /// URL is ignored), so each call is read off `engine::RELOAD_AT_LOG`; the rig stands in for the
 /// reload's EFFECT (a new Engine) where the next seek needs one.
 #[cfg(test)]
@@ -7284,7 +7284,7 @@ mod native_seek_pump_tests {
         }
         assert_eq!(ffi_host::seek_log_for_test(), vec![TARGET_NS / 1_000_000], "one native Seek, at the keyframe");
         assert_eq!(ffi_host::flush_calls_for_test(), 0, "Seek flushes itself; the pump must not");
-        assert_eq!(ffi_host::segment_calls_for_test(), 0, "the private Segment verbs never run on VP_EXPORTED");
+        assert_eq!(ffi_host::segment_calls_for_test(), 0, "the private Segment verbs never run in exported-window mode");
         assert!(reloads().is_empty(), "no fresh Load");
         assert!(!rig.eng().flushed && !rig.eng().rebase_pending, "the seek is applied");
         assert_eq!(plx_play_feed::seek::seek_mode(), SeekMode::NativeSeek);
@@ -7344,7 +7344,7 @@ mod native_seek_pump_tests {
         assert_eq!(reloads(), vec![TARGET_NS]);
 
         // The reload starts a NEW session in the same playback: it must not re-offer the Seek.
-        let mode = plx_play_feed::seek::session_seek_mode(true, false, crate::player::VP_EXPORTED, None);
+        let mode = crate::player::test_physical::sink().session_seek_mode_for_test(true, false);
         assert_eq!(mode, SeekMode::Reload, "the downgrade survives reload_at");
         plx_play_feed::seek::set_seek_mode(mode);
         // Stand in for the reload's new Engine.
@@ -8048,7 +8048,7 @@ mod native_seek_pump_tests {
         assert!(at("play") < at("pause"), "{verbs:?}");
         // No getVolume is bound (it returns an int on 4.5, not the header's string), so the restore
         // is the pipeline default by construction, not a value read back.
-        let default = plx_os::tv::sink::PIPELINE_DEFAULT_VOLUME;
+        let default = plx_play_feed::ffi_host::PIPELINE_DEFAULT_VOLUME;
         assert_eq!(default, 100, "libpf CustomPipeline::getVolume's default");
         assert!(at("pause") < at(&format!("volume:{default}")), "restored after the re-pause: {verbs:?}");
         assert_eq!(ffi_host::host_volume_for_test(), default);
@@ -8149,15 +8149,14 @@ mod native_seek_pump_tests {
     struct AcbGuard;
     impl AcbGuard {
         fn arm() -> AcbGuard {
-            crate::player::plane().reset_for_test();
-            crate::player::plane().boot(plx_os::tv::plane::PlaneFacts { handle: true, player_type: 10 });
+            plx_play_feed::physical::probe::boot_acb_plane_for_test();
             ffi_host::reset_acb_for_test(true);
             AcbGuard
         }
     }
     impl Drop for AcbGuard {
         fn drop(&mut self) {
-            crate::player::plane().reset_for_test();
+            plx_play_feed::physical::probe::reset_acb_plane_for_test();
             ffi_host::reset_acb_for_test(false);
         }
     }

@@ -22,18 +22,15 @@
 //! live `&mut` to the engine no longer requires a convention: it does not compile. The native
 //! feed owns that borrow; common callers receive addressed facts or coarse physical actions.
 //!
-//! The rest of `player/engine.rs` keeps its `mt: &MainThread` parameters unchanged. They gate a
-//! DIFFERENT thing — the ACB/Starfish seam (`tv::sink::VideoSink`'s methods, whose bind order is a
-//! sequence of calls with no locking behind it) — and that surface is not this module's.
+//! The rest of `player/engine.rs` keeps its `mt: &MainThread` parameters unchanged. They gate the
+//! main-thread-affine native playback seam, and that surface is owned by the backend crates.
 
 #[cfg(test)]
 use plx_play_feed::feed_state::Engine;
 use super::timeline;
 use super::backend;
-use plx_playback_contract::feed::{FeedTransportAction, OpenRequest};
-use plx_playback_contract::feed::{PhysicalSet, UriOnlySet};
+use plx_playback_contract::feed::{DisplayFacts, FeedTransportAction, OpenRequest, PhysicalSet, UriOnlySet};
 use plx_base::task::MainThread;
-use plx_os::tv::sink::{NoSink, VideoSink};
 use std::collections::VecDeque;
 
 const MAX_METRIC_NOTICES: usize = 32;
@@ -165,41 +162,41 @@ mod composed_backends_tests {
         assert_eq!(session.observer().attempt(), AttemptId::new(1, 1));
     }
 
-    /// The sink a composition installs is asked afresh at every use (the Feed's fence changes its
-    /// answer while an off-frame `Unload` owns the object), and until one is installed the adapter
-    /// reaches the seam through a sink that refuses every verb.
+    /// The adapter defaults to `DisplayFacts::NONE` (`lacks_video_path = true`) until a Feed
+    /// composition or `install_display_facts` supplies the platform's display facts.
     #[test]
-    fn the_adapters_sink_is_inert_until_installed_and_asked_afresh_at_every_use() {
-        use plx_os::tv::sink::{NoSink, VideoSink, VP_NONE};
-        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        static ASKED: AtomicUsize = AtomicUsize::new(0);
-        fn counted() -> &'static dyn VideoSink {
-            ASKED.fetch_add(1, SeqCst);
-            &NoSink
-        }
+    fn the_adapters_display_facts_default_to_none_and_read_from_installed_facts_or_feed() {
         let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
-        assert_eq!(adapter.display_sink().window_mode(), VP_NONE);
-        assert_eq!(ASKED.load(SeqCst), 0, "nothing installed yet: the inert sink answered");
-        assert!(adapter.install_display_sink(counted));
-        let _ = (adapter.display_sink(), adapter.display_sink());
-        assert_eq!(ASKED.load(SeqCst), 2, "the provider is asked at each use, not once at install");
+        assert_eq!(adapter.display_facts(), DisplayFacts::NONE);
+        assert!(adapter.lacks_video_path());
+        let custom = DisplayFacts {
+            lacks_video_path: false,
+            mode_tag: "exported",
+            diag_label: "exported window (webOS 5+)",
+            window_id_present: true,
+        };
+        assert!(adapter.install_display_facts(custom));
+        assert_eq!(adapter.display_facts(), custom);
+        assert!(!adapter.lacks_video_path());
+        let fed = PlayerAdapter::new_fed(unsafe { MainThread::assume() });
+        assert_eq!(fed.display_facts(), crate::player::test_physical::sink().display_facts());
     }
 
-    /// A set the adapter refuses brings its sink with it: the adapter keeps the one it had.
+    /// A set the adapter refuses leaves the adapter's display facts untouched.
     #[test]
-    fn a_refused_physical_set_leaves_the_adapters_sink_alone() {
-        use plx_os::tv::sink::{NoSink, VideoSink};
-        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        static ASKED: AtomicUsize = AtomicUsize::new(0);
-        fn counted() -> &'static dyn VideoSink {
-            ASKED.fetch_add(1, SeqCst);
-            &NoSink
-        }
+    fn a_refused_physical_set_leaves_the_adapters_display_facts_alone() {
         let mut adapter = PlayerAdapter::new_fed(unsafe { MainThread::assume() });
-        assert!(adapter.install_physical(Box::new(UriOnlySet::new()), counted, crate::player::test_physical::start_hooks()).is_err(),
+        let custom = DisplayFacts {
+            lacks_video_path: false,
+            mode_tag: "acb",
+            diag_label: "ACB (webOS 4)",
+            window_id_present: false,
+        };
+        assert!(adapter.install_display_facts(custom));
+        assert!(adapter.install_physical(Box::new(UriOnlySet::new()), crate::player::test_physical::start_hooks()).is_err(),
             "a Feed is already installed");
-        let _ = adapter.display_sink();
-        assert_eq!(ASKED.load(SeqCst), 0, "the refused set's sink was not installed");
+        assert_eq!(adapter.display_facts(), crate::player::test_physical::sink().display_facts(),
+            "the Feed set still answers its live display facts");
     }
 
     #[test]
@@ -471,11 +468,6 @@ struct BoundFeed {
     foreground_follows_load: bool,
 }
 
-/// The seam's sink, asked afresh at every use. A provider and not a stored reference because the
-/// Feed's composition hands a fence in front of the real sink, and which of the two answers
-/// changes while an off-frame `Unload` owns the native object.
-pub type SinkProvider = fn() -> &'static dyn VideoSink;
-
 /// Captures the session one demux attempt is handed: the Feed's clock, adaptive actuator, callback
 /// observer and effect sink over the composition's caption half and media hooks
 /// ([`super::demux_session`]). Built by the application, which names the Feed; media asks for it
@@ -491,10 +483,6 @@ pub struct StartHooks {
     /// The reader of the `plxnative-playurl` dev trigger (`None` in a build without `devtriggers`).
     pub play_url: plx_playback_contract::playurl::PlayUrlSource,
 }
-
-/// What an adapter reaches the seam through until the composition installs a sink: every verb
-/// refused ([`NoSink`]).
-fn inert_sink() -> &'static dyn VideoSink { &NoSink }
 
 /// Common coordinator and main-thread proof, as one owned value (`App.adapters.player`).
 /// **A foreground restore of a URI original** (`player::begin_resume`'s URI branch). A URI original plan installs no
@@ -521,10 +509,9 @@ pub struct PlayerAdapter {
     /// no Feed, the set is the contract's [`UriOnlySet`]. The adapter reaches it only through
     /// [`PhysicalSet`].
     pub(super) physical: Box<dyn PhysicalSet>,
-    /// The sink the seam is reached through, composed beside the set ([`Self::install_physical`],
-    /// [`Self::install_display_sink`]) and read through [`Self::display_sink`]. Until the
-    /// composition installs one it refuses every verb ([`inert_sink`]).
-    sink: SinkProvider,
+    /// Fallback display-path facts used when no Feed backend is installed (`UriOnlySet`),
+    /// configured via [`Self::install_display_facts`]; defaults to [`DisplayFacts::NONE`].
+    display_facts: DisplayFacts,
     /// The start path's hooks, composed beside the set ([`Self::install_physical`]); `None` until
     /// then, so a start over the URI-only set that reaches for one is refused.
     start_hooks: Option<StartHooks>,
@@ -630,7 +617,7 @@ impl PlayerAdapter {
         Self {
             mt,
             physical: Box::new(UriOnlySet::new()),
-            sink: inert_sink,
+            display_facts: DisplayFacts::NONE,
             start_hooks: None,
             #[cfg(test)]
             probe: None,
@@ -683,7 +670,6 @@ impl PlayerAdapter {
             super::test_physical::feed_set());
         super::test_physical::install_sf_event_hooks();
         adapter.physical = physical;
-        adapter.sink = super::test_physical::sink;
         adapter.start_hooks = Some(super::test_physical::start_hooks());
         adapter.probe = Some(probe);
         adapter
@@ -1260,19 +1246,17 @@ impl PlayerAdapter {
     }
 
     /// Install the physical set the application composed (the Feed backend and the URI driver's
-    /// seat) with the sink its verbs go through and the hooks its start path calls, replacing the
-    /// [`UriOnlySet`] and the inert sink the adapter starts with. It is the composition's one call,
-    /// made before the first Start; a set that would lose something is handed back untouched: the
-    /// current set seats a URI driver, a Feed is already installed, or a native attempt is still
-    /// being released.
-    pub fn install_physical(&mut self, set: Box<dyn PhysicalSet>, display_sink: SinkProvider,
+    /// seat) with the hooks its start path calls, replacing the [`UriOnlySet`] the adapter starts
+    /// with. It is the composition's one call, made before the first Start; a set that would lose
+    /// something is handed back untouched: the current set seats a URI driver, a Feed is already
+    /// installed, or a native attempt is still being released.
+    pub fn install_physical(&mut self, set: Box<dyn PhysicalSet>,
         start_hooks: StartHooks) -> Result<(), Box<dyn PhysicalSet>> {
         if self.physical.uri().is_some() || self.physical.feed().is_some()
             || self.backend_exit_disposition() != ExitDisposition::Clean {
             return Err(set);
         }
         self.physical = set;
-        self.sink = display_sink;
         self.start_hooks = Some(start_hooks);
         Ok(())
     }
@@ -1290,22 +1274,28 @@ impl PlayerAdapter {
         self.start_hooks.and_then(|hooks| (hooks.play_url)())
     }
 
-    /// Install the sink of a composition with no Feed set (the URI-only build hands the platform
-    /// sink). False, and nothing changes, while a native attempt is still being released.
-    pub fn install_display_sink(&mut self, display_sink: SinkProvider) -> bool {
+    /// Install the display-path facts of a composition with no Feed set (the URI-only build).
+    /// False, and nothing changes, while a native attempt is still being released.
+    pub fn install_display_facts(&mut self, facts: DisplayFacts) -> bool {
         if self.backend_exit_disposition() != ExitDisposition::Clean { return false; }
-        self.sink = display_sink;
+        self.display_facts = facts;
         true
     }
 
-    /// The composed sink, right now: the Feed's fence answers in its place while an off-frame
-    /// `Unload` owns the native object, so a main-thread verb cannot reach what the worker is
-    /// inside (PLX-NATIVE-1Q). Every media-side verb that is not a hook goes through here.
-    pub fn display_sink(&self) -> &'static dyn VideoSink { (self.sink)() }
+    /// Display-path facts of the composed Feed backend, or the fallback installed via
+    /// [`Self::install_display_facts`].
+    pub fn display_facts(&self) -> DisplayFacts {
+        self.physical.feed_display_facts().unwrap_or(self.display_facts)
+    }
+
+    /// Whether an ACB plane handle has been created for the composed Feed backend.
+    pub(super) fn feed_acb_ok(&self) -> bool {
+        self.physical.feed_acb_ok()
+    }
 
     /// Whether a Load on the composed sink has no video path behind it (the simulator with its clock sink
     /// off): the application's preview admission asks it without naming the sink.
-    pub fn lacks_video_path(&self) -> bool { self.display_sink().lacks_video_path() }
+    pub fn lacks_video_path(&self) -> bool { self.display_facts().lacks_video_path }
 
     /// Escrow an exact resolved URL and its source-specific native track map. The route owner
     /// still has to supply a qualified offer and send an addressed Start through the runner.
@@ -2222,9 +2212,16 @@ impl PlayerAdapter {
         self.physical.feed().map_or(plx_playback_contract::feed::UserResumeOutcome::NoHold,
             |feed| feed.user_resume(&self.mt))
     }
-    /// The volume a paused preroll's mute saved, taken from the feed; `None` when nothing is muted.
-    pub(super) fn feed_take_preroll_volume(&mut self) -> Option<i32> {
-        self.physical.feed().and_then(|feed| feed.take_preroll_volume())
+    /// Restore the sink volume a paused preroll muted via the feed backend.
+    pub(super) fn feed_restore_preroll_volume(&mut self) {
+        let mt = &self.mt;
+        if let Some(feed) = self.physical.feed() { feed.restore_preroll_volume(mt); }
+    }
+    /// Mirror ACB playstate via the feed backend.
+    pub(super) fn feed_mirror_playstate(&mut self, stage: plx_playback_contract::feed::Stage,
+        playing: bool) {
+        let mt = &self.mt;
+        if let Some(feed) = self.physical.feed() { feed.mirror_playstate(mt, stage, playing); }
     }
     /// Retiring a preview: the feed defers the join of a Load that has not returned and marks the
     /// preview abandoned (see [`FeedLoad::defer_preview_join`]); `true` when it deferred.
@@ -2575,12 +2572,8 @@ impl PlayerAdapter {
         self.physical.feed().is_some_and(|feed| feed.reap_abandoned_load(&self.mt))
     }
 
-    /// The token, for the ACB/Starfish seam. `tv::sink::VideoSink`'s methods still take one — see the
-    /// module doc for why that surface keeps its own argument.
-    ///
-    /// Does not wait for a pending off-frame release: a caller holding the token may call any verb,
-    /// and while the object is `Releasing` [`Self::display_sink`] answers a sink on which every verb
-    /// is a no-op, so none of them reaches the object the worker is inside.
+    /// The main-thread proof token. Does not wait for a pending off-frame release: the Feed's
+    /// fence refuses main-thread verbs while the worker is inside `Unload`.
     #[inline]
     pub fn mt(&self) -> &MainThread {
         &self.mt

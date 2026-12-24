@@ -144,7 +144,7 @@ impl From<&plx_media::player::Diag> for Player {
     fn from(d: &plx_media::player::Diag) -> Self {
         Player {
             vp_mode: d.vp_mode_str(),
-            window_id: d.window_id.clone(),
+            window_id: if d.display.window_id_present { "ready".to_string() } else { String::new() },
             acb_ok: d.acb_ok,
             stage: d.stage,
             load_completed: d.load_completed,
@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(env["route"], "player");
         assert_eq!(env["app"]["version"], env!("PLX_VERSION"));
         // the never-started session reads honestly rather than as a healthy one
-        assert_eq!(env["player"]["vp_mode"], "NONE — no video path");
+        assert_eq!(env["player"]["vp_mode"], "—");
         assert_eq!(env["player"]["feed_state"], "— nothing fed yet");
         let rec: serde_json::Value = serde_json::from_str(lines[2]).expect("record is JSON");
         assert_eq!(rec["t_ms"], 20);

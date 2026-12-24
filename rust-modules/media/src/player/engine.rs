@@ -41,8 +41,6 @@ pub(crate) use plx_play_feed::load_video_refused;
 #[cfg(test)]
 use plx_playback_contract::feed::Stage;
 #[cfg(test)]
-use plx_play_feed::seek::{inplace_layout_known, old_abi_seek_tested, select_seek_mode};
-#[cfg(test)]
 use plx_playback_contract::feed::SeekMode;
 #[cfg(test)]
 use super::log;
@@ -502,10 +500,9 @@ mod native_lifecycle_host_seam_tests {
         let consent = Consented::grant_in_cycle();
         let mt = unsafe { MainThread::assume() };
         let epoch = loaded_epoch(&mt);
-        crate::player::plane().reset_for_test();
-        crate::player::plane().boot(plx_os::tv::plane::PlaneFacts { handle: true, player_type: 10 });
+        plx_play_feed::physical::probe::boot_acb_plane_for_test();
         release_native_object(&mt, epoch);
-        crate::player::plane().reset_for_test();
+        plx_play_feed::physical::probe::reset_acb_plane_for_test();
         let recorded = plx_telemetry::telemetry::window::take_recorded_for_test();
         let at = |label| recorded.iter().position(|l| *l == label);
         assert!(
@@ -528,7 +525,7 @@ mod native_lifecycle_host_seam_tests {
         release_native_object(&mt, epoch);
         assert!(
             plx_telemetry::telemetry::window::take_recorded_for_test().is_empty(),
-            "the seam's destroy_window is a no-op outside VP_EXPORTED, so it is not a step",
+            "the seam's destroy_window is a no-op outside exported-window mode, so it is not a step",
         );
         drop(consent);
     }
@@ -936,7 +933,7 @@ mod payload_tests {
     /// the splice anchor must be the composed key rather than a second spelling of it.
     ///
     /// This is the whole safety argument for making the id dynamic. The webOS 5+ `windowId` path
-    /// cannot be exercised on this project's 4.5 dev set (`vp_mode()` returns `VP_ACB` there and
+    /// cannot be exercised on this project's 4.5 dev set (window_mode returns ACB there and
     /// `with_window_id` returns early), so its failure — a black video plane with working audio,
     /// and no error line — would not be seen until somebody else's television. Pinning the
     /// composed bytes here is the only gate available for it.
@@ -2931,10 +2928,10 @@ mod off_frame_release_tests {
                 "{} waited for the running Unload (PLX-NATIVE-1Q)",
                 if use_split { "split()" } else { "mt()" }
             );
-            // …and a verb through the adapter's sink (the composition's fence) does not reach the
-            // object the worker is inside.
+            // …and a verb through the adapter's fenced sink does not reach the object the worker
+            // is inside.
             assert_eq!(
-                unsafe { pa.display_sink().pause(pa.mt()) },
+                pa.probe().pause_fenced_sink(pa.mt()),
                 0,
                 "a main-thread verb reached the object while it was Releasing"
             );
@@ -5565,14 +5562,14 @@ mod audio_under_video_backpressure_tests {
     }
 }
 
-/// **Issue #568: on webOS 5+ (`VP_EXPORTED`) every direct-play seek was a full fresh Starfish
+/// **Issue #568: on webOS 5+ (exported window) every direct-play seek was a full fresh Starfish
 /// `Load` (black screen, the DV/HDR badge re-popping).** `scrub: tap commit 905s` was followed by
 /// `reload_at: fresh Load at 905s`, because the Kodi in-place path reaches LG-private objects and
 /// was switched off there. The seek now goes through LG's public `StarfishMediaAPIs::Seek`.
 ///
 /// These drive the real mode selection, the pump's reload-or-in-place decision and the real
 /// [`feed_stream`] re-anchor against the host sink with the clock sink armed, which reports
-/// `VP_EXPORTED` exactly as a webOS 5+ set does.
+/// exported-window mode exactly as a webOS 5+ set does.
 #[cfg(test)]
 mod native_seek_tests {
     use plx_play_feed::shared::{FEED_SHARED, FEED_TX};
@@ -5624,23 +5621,17 @@ mod native_seek_tests {
         feed_both_lanes(&mt, eng);
     }
 
-    /// The mode a set on release `major` (old-ABI Feed when `cow`) gets from a window of kind
-    /// `window_mode`, composed from the same facts `select_seek_mode_for_load` composes.
-    fn mode_for(major: u32, cow: bool, window_mode: c_int) -> SeekMode {
-        select_seek_mode(inplace_layout_known(major, cow), old_abi_seek_tested(major), window_mode, None)
-    }
-
     #[test]
     fn a_webos5_session_seeks_natively_and_never_reloads() {
         let _serial = plx_base::testlock::serial();
         let _restore = arm(None);
-        let sink_mode = crate::player::test_physical::sink().window_mode();
-        assert_eq!(sink_mode, crate::player::VP_EXPORTED, "PRECONDITION: the armed host sink is the webOS 5+ one");
-        let mode = mode_for(5, false, sink_mode);
-        assert_eq!(mode, SeekMode::NativeSeek, "VP_EXPORTED selects LG's public Seek");
+        let facts = crate::player::test_physical::sink().display_facts();
+        assert_eq!(facts.mode_tag, "exported", "PRECONDITION: the armed host sink is the webOS 5+ one");
+        let mode = crate::player::test_physical::sink().select_seek_mode_for_test(true, false);
+        assert_eq!(mode, SeekMode::NativeSeek, "exported-window mode selects LG's public Seek");
         assert!(
             !crate::player::pump::seek_reloads(mode),
-            "a mid-play direct-play seek on VP_EXPORTED must NOT be a fresh Load (#568)"
+            "a mid-play direct-play seek in exported-window mode must NOT be a fresh Load (#568)"
         );
     }
 

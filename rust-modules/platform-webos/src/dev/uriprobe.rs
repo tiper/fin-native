@@ -64,9 +64,43 @@ fn running_firmware() -> Firmware {
 /// One URI session held by the player adapter. The URL stays inside the independent driver.
 pub(crate) struct UriSession(CoreSession<RouteStartAttempt>);
 
+fn installed_display() -> &'static dyn plx_os::tv::sink::DisplaySink {
+    #[cfg(all(feature = "sim", feature = "play-feed"))]
+    {
+        &plxnative_modules::host::HOST_SINK
+    }
+    #[cfg(not(all(feature = "sim", feature = "play-feed")))]
+    {
+        plx_os::tv::sink::display_installed()
+    }
+}
+
 impl UriSession {
     fn open(input: ProbeOpen<'_>, variant: Variant, bps: AbrBps, firmware: Firmware, mt: &MainThread) -> UriSession {
-        let ProbeOpen { attempt, url, transport, display, plane, log, app_id, segmented_hls, release_allowance_ms } = input;
+        Self::open_with_ports_impl(
+            input,
+            variant,
+            bps,
+            firmware,
+            mt,
+            plx_os::tv::uri::installed(),
+            installed_display(),
+            plx_os::tv::plane::installed(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_with_ports_impl(
+        input: ProbeOpen<'_>,
+        variant: Variant,
+        bps: AbrBps,
+        firmware: Firmware,
+        mt: &MainThread,
+        transport: &'static dyn plx_os::tv::uri::UriMedia,
+        display: &'static dyn plx_os::tv::sink::DisplaySink,
+        plane: &'static plx_os::tv::plane::PlaneOwner,
+    ) -> UriSession {
+        let ProbeOpen { attempt, url, log, app_id, segmented_hls, release_allowance_ms } = input;
         let kind = if segmented_hls { Kind::Hls } else { Kind::Direct };
         let config = DriverConfig {
             attempt, variant, bps, kind, url: url.to_owned(),

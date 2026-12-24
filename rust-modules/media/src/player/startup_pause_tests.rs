@@ -66,10 +66,10 @@ fn a_pause_during_the_first_load_primes_one_frame_and_ends_paused(mut rig: Rig, 
     let verbs = verb_order_for_test();
     let at = |verb: &str| verbs.iter().position(|seen| seen == verb)
         .unwrap_or_else(|| panic!("{what}: no {verb} in {verbs:?}"));
-    let restored = format!("volume:{}", plx_os::tv::sink::PIPELINE_DEFAULT_VOLUME);
+    let restored = format!("volume:{}", plx_play_feed::ffi_host::PIPELINE_DEFAULT_VOLUME);
     assert!(at("volume:0") < at("play") && at("play") < at("pause") && at("pause") < at(&restored),
         "{what}: muted before the prime Play, restored after the re-pause: {verbs:?}");
-    assert_eq!(host_volume_for_test(), plx_os::tv::sink::PIPELINE_DEFAULT_VOLUME, "{what}: the volume is back");
+    assert_eq!(host_volume_for_test(), plx_play_feed::ffi_host::PIPELINE_DEFAULT_VOLUME, "{what}: the volume is back");
     assert!(!rig.pa.engine().expect("the Engine").startup_play_commanded,
         "{what}: the preroll invents no viewer Play");
     assert_eq!(rig.pa.backend_viewer_paused(), Some(true), "{what}: the goal is still paused");

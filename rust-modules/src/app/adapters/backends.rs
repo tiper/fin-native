@@ -46,11 +46,17 @@ pub(crate) fn compose_feed(adapter: &mut PlayerAdapter) {
     if !adapter.composed_backends().feed && !install_feed(adapter, &TV_HOOKS) {
         log("feed: physical set installation refused");
     }
-    // A build with no Feed reaches the seam through the platform's own sink, unfenced: there is no
-    // off-frame `Unload` to fence it from.
+    // A build with no Feed has no off-frame `Unload` and reports only whether the platform sink
+    // lacks a video path.
     #[cfg(not(feature = "play-feed"))]
-    if !adapter.install_display_sink(sink::installed) {
-        log("player: display sink installation refused");
+    {
+        let facts = plx_playback_contract::feed::DisplayFacts {
+            lacks_video_path: sink::installed().lacks_video_path(),
+            ..plx_playback_contract::feed::DisplayFacts::NONE
+        };
+        if !adapter.install_display_facts(facts) {
+            log("player: display facts installation refused");
+        }
     }
 }
 
@@ -86,9 +92,17 @@ macro_rules! native_hooks_over {
         const FENCE: SinkFence = SinkFence::new($raw, &RefusingSink($raw));
         fn fenced() -> &'static dyn VideoSink { FENCE.current() }
         fn mirror_playstate(mt: &MainThread, stage: Stage, playing: bool) {
-            plx_media::player::acb_mirror_playstate_on(fenced(), mt, stage, playing);
+            plx_play_feed::control::acb_mirror_playstate_on(
+                fenced(),
+                plx_os::tv::plane::installed(),
+                mt,
+                stage,
+                playing,
+            );
         }
-        fn mute_for_preroll(mt: &MainThread) { plx_media::player::mute_for_preroll_on(fenced(), mt); }
+        fn mute_for_preroll(mt: &MainThread) {
+            plx_play_feed::control::mute_for_preroll_on(fenced(), mt);
+        }
         fn load_thread(
             payload: SendPtr<std::os::raw::c_char>,
             native_epoch: u32,
@@ -219,8 +233,7 @@ fn test_clock_us() -> u64 { 0 }
 #[cfg(feature = "play-feed")]
 pub(crate) fn install_feed(adapter: &mut PlayerAdapter, hooks: &'static NativeHooks) -> bool {
     let set = FeedSet::new(FeedBackend::new(FeedResources::new(&FEED_SHARED, hooks)));
-    let display_sink = set.display_sink();
-    if adapter.install_physical(Box::new(set), display_sink, START_HOOKS).is_err() {
+    if adapter.install_physical(Box::new(set), START_HOOKS).is_err() {
         return false;
     }
     let _ = plx_play_feed::sf_event::install(

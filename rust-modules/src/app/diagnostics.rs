@@ -975,19 +975,19 @@ fn plane_line(d: &plx_media::player::Diag) -> (String, bool) {
     // The firmware family is dropped from the two healthy labels — `vp_mode_str`'s
     // "(webOS 4)" / "(webOS 5+)" restates what the header's own `webOS 4.10.2` already says, and
     // it is 11 characters this row does not have. The FAULT arm keeps its full sentence.
-    let mode = match d.vp_mode {
-        plx_os::tv::sink::VP_EXPORTED => plx_os::i18n::msg::browse_diagnostics_exported_window(),
-        plx_os::tv::sink::VP_ACB => "ACB",
+    let mode = match d.display.mode_tag {
+        "exported" => plx_os::i18n::msg::browse_diagnostics_exported_window(),
+        "acb" => "ACB",
         _ => plx_os::i18n::msg::browse_diagnostics_no_video_path(),
     };
-    match d.vp_mode {
-        plx_os::tv::sink::VP_EXPORTED => {
+    match d.display.mode_tag {
+        "exported" => {
             // The identifier itself is not useful evidence and is the only unbounded string in a
             // field row.  The state we need is whether the compositor gave us one at all.
-            let win = if d.window_id.is_empty() {
-                plx_os::i18n::msg::browse_diagnostics_no_window()
-            } else {
+            let win = if d.display.window_id_present {
                 plx_os::i18n::msg::browse_diagnostics_window_ready()
+            } else {
+                plx_os::i18n::msg::browse_diagnostics_no_window()
             };
             // `rv == 0` is "the seam had no window or no symbol", NOT "SDL refused" — worded so a
             // reader is not sent looking for a rejection that never happened.
@@ -998,10 +998,10 @@ fn plane_line(d: &plx_media::player::Diag) -> (String, bool) {
             };
             (
                 format!("{mode} · {win} · {placed}"),
-                d.window_id.is_empty() || d.place_rv == i32::MIN || d.place_rv == 0,
+                !d.display.window_id_present || d.place_rv == i32::MIN || d.place_rv == 0,
             )
         }
-        plx_os::tv::sink::VP_ACB => (
+        "acb" => (
             format!(
                 "{mode} · {}",
                 match (d.acb_ok, d.stage) {
@@ -1013,9 +1013,9 @@ fn plane_line(d: &plx_media::player::Diag) -> (String, bool) {
             ),
             !d.acb_ok,
         ),
-        // `VP_NONE` and anything unrecognised: there is no video path at all, which is always a
+        // "none" and anything unrecognised: there is no video path at all, which is always a
         // fault and is the first row a reader should reach on a set that shows no picture.
-        plx_os::tv::sink::VP_NONE | _ => (mode.to_string(), true),
+        _ => (mode.to_string(), true),
     }
 }
 
@@ -2418,10 +2418,22 @@ mod tests {
         // Every video-plane shape and every Auto shape: the exported path states more about the
         // plane than ACB does, and Auto trades the FFmpeg row for its five model rows — neither
         // may change the budget.
-        for vp in [
-            plx_os::tv::sink::VP_ACB,
-            plx_os::tv::sink::VP_EXPORTED,
-            plx_os::tv::sink::VP_NONE,
+        let acb_display = plx_playback_contract::feed::DisplayFacts {
+            lacks_video_path: false,
+            mode_tag: "acb",
+            diag_label: "ACB (webOS 4)",
+            window_id_present: false,
+        };
+        let exported_display = plx_playback_contract::feed::DisplayFacts {
+            lacks_video_path: false,
+            mode_tag: "exported",
+            diag_label: "exported window (webOS 5+)",
+            window_id_present: true,
+        };
+        for display in [
+            acb_display,
+            exported_display,
+            plx_playback_contract::feed::DisplayFacts::NONE,
         ] {
             for abr_mode in [
                 0,
@@ -2429,13 +2441,13 @@ mod tests {
                 plx_playback_contract::readout::ABR_MODE_HLS,
             ] {
                 let d = plx_media::player::Diag {
-                    vp_mode: vp,
+                    display,
                     abr_mode,
                     ..Default::default()
                 };
                 let [left, right] = columns(&ps, &d, (0, 0, 0), 1_000, None);
-                assert_eq!(left.len(), LEFT_ROWS, "vp={vp} abr={abr_mode}: left");
-                assert_eq!(right.len(), RIGHT_ROWS, "vp={vp} abr={abr_mode}: right");
+                assert_eq!(left.len(), LEFT_ROWS, "mode={} abr={abr_mode}: left", display.mode_tag);
+                assert_eq!(right.len(), RIGHT_ROWS, "mode={} abr={abr_mode}: right", display.mode_tag);
             }
         }
     }
@@ -2558,7 +2570,12 @@ mod tests {
         // The widest realistic values: a three-stage codec chain, a 4K raster with a position and
         // a skew, and the full model line with every optional part present.
         let d = plx_media::player::Diag {
-            vp_mode: plx_os::tv::sink::VP_EXPORTED,
+            display: plx_playback_contract::feed::DisplayFacts {
+                lacks_video_path: false,
+                mode_tag: "exported",
+                diag_label: "exported window (webOS 5+)",
+                window_id_present: true,
+            },
             abr_mode: plx_playback_contract::readout::ABR_MODE_HLS,
             video_w: 3_840,
             video_h: 2_160,
@@ -2587,7 +2604,6 @@ mod tests {
             pushed_any: true,
             fed_v: 5_000,
             fed_a: 4_800,
-            window_id: "_Window_Id_0".to_string(),
             place_rv: 1,
             placed_w: 3_840,
             placed_h: 2_160,
@@ -2873,10 +2889,22 @@ mod tests {
     #[test]
     fn the_chart_keeps_its_band_whatever_the_rows_do() {
         let ps = plx_media::route::PlaybackSession::IDLE;
-        for vp in [
-            plx_os::tv::sink::VP_ACB,
-            plx_os::tv::sink::VP_EXPORTED,
-            plx_os::tv::sink::VP_NONE,
+        let acb_display = plx_playback_contract::feed::DisplayFacts {
+            lacks_video_path: false,
+            mode_tag: "acb",
+            diag_label: "ACB (webOS 4)",
+            window_id_present: false,
+        };
+        let exported_display = plx_playback_contract::feed::DisplayFacts {
+            lacks_video_path: false,
+            mode_tag: "exported",
+            diag_label: "exported window (webOS 5+)",
+            window_id_present: true,
+        };
+        for display in [
+            acb_display,
+            exported_display,
+            plx_playback_contract::feed::DisplayFacts::NONE,
         ] {
             for abr_mode in [
                 0,
@@ -2884,7 +2912,7 @@ mod tests {
                 plx_playback_contract::readout::ABR_MODE_HLS,
             ] {
                 let d = plx_media::player::Diag {
-                    vp_mode: vp,
+                    display,
                     abr_mode,
                     ..Default::default()
                 };
@@ -2895,7 +2923,8 @@ mod tests {
                 let band = h - PAD - HEAD_H - FieldList::height(rl);
                 assert!(
                     band >= 60.0,
-                    "vp={vp} abr={abr_mode}: chart band is {band}px, it would not draw"
+                    "mode={} abr={abr_mode}: chart band is {band}px, it would not draw",
+                    display.mode_tag
                 );
             }
         }

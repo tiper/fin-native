@@ -19,8 +19,7 @@
 //! the Load worker (`plx_play_feed::native_load::load_thread`) calls `sf_load` off-main by design (see `ffi`), and a real stop's
 //! `sf_unload` runs on the `sf-unload` worker on an `UnloadTicket` (`plx_play_feed::feed_state::PendingRelease`): the
 //! rest of that release (gate, retire, ACB UNLOADED, D1, `destroy_window`) stays on the main thread,
-//! and the composed sink (`PlayerAdapter::display_sink`) answers a no-op sink to every other main-thread
-//! verb until it is done.
+//! the composed feed's fence answers a no-op sink to every other main-thread verb until it is done.
 #![allow(non_upper_case_globals)]
 pub mod adapter;
 #[cfg(test)]
@@ -83,6 +82,7 @@ mod timeline;
 pub mod transport;
 pub mod video_geometry;
 
+#[cfg(test)]
 use plx_base::task::MainThread;
 #[cfg(test)]
 use plx_play_feed::shared::FEED_SHARED;
@@ -96,12 +96,6 @@ use subtitle_bitmap::SubBitmap;
 pub use plx_data::metadata::track_names::TrackNames;
 use plx_playback_contract::feed::HlsPauseCompletion;
 use plx_playback_contract::feed::{UserPauseOutcome, UserResumeOutcome};
-
-/// The process's ACB plane owner: the one holder of the video-plane binding for every backend,
-/// booted once by the application's `acb_init` (`app/adapters/backends.rs`). It replaces the old `ACB_OK` / `PTYPE` statics.
-pub(crate) fn plane() -> &'static plx_os::tv::plane::PlaneOwner {
-    plx_os::tv::plane::installed()
-}
 
 /// `/tmp/plxnative-tracknames[=<audio>;<subs>]` — **stand in for the container's own track names**,
 /// which nothing off-device can read.
@@ -160,6 +154,7 @@ pub fn seed_dev_track_names() {
     ));
     *SHARED.track_names_lenient() = TrackNames { audio, subs };
 }
+#[cfg(test)]
 use std::os::raw::c_int;
 use plx_playback_contract::feed::FeedCommand;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -420,27 +415,13 @@ pub(crate) fn pause_result(ps: &mut crate::route::PlaybackSession, pa: &mut adap
         }
     }
 } // playback_pause
-/// Mute the sink for a paused preroll's Play window (`native_executor::try_prime`, immediately before that
-/// Play; the composition's hook runs this over its own fenced sink): the preroll plays ONE picture for a viewer who is paused, and the ~0.2-0.3 s until the
-/// plane binds is audible. The mute is the pipeline's own `setVolume` (per pipeline: the next Load
-/// starts at the default); [`restore_preroll_volume`] sets that default back. The volume is never
-/// read: `getVolume` is not bound (it returns an int on 4.5 where the NDK header says a string, and
-/// the wrong guess killed the app), so the log says what was SET, not what the pipeline reports.
-pub fn mute_for_preroll_on(sink: &dyn plx_os::tv::sink::VideoSink, mt: &plx_base::task::MainThread) {
-    unsafe { sink.set_volume(mt, 0) };
-    let default = plx_os::tv::sink::PIPELINE_DEFAULT_VOLUME;
-    log(&format!("preroll: volume set 0 (pipeline default {default} is restored later; no readback)"));
-}
-
-/// Give back the volume [`mute_for_preroll_on`] took. Idempotent (nothing muted: nothing happens), so
+/// Give back the volume the preroll mute took. Idempotent (nothing muted: nothing happens), so
 /// every path that ends or abandons the preroll can call it: `resume`, the accepted re-pause, and
 /// the pump's per-tick sweep, which catches a preroll closed by a path with no adapter in hand
 /// (`abandon_seek`). A stop or reload needs no restore: the volume belonged to the pipeline that
 /// went with it (`Transport::reset` forgets the mute).
 pub(crate) fn restore_preroll_volume(pa: &mut adapter::PlayerAdapter) {
-    let Some(volume) = pa.feed_take_preroll_volume() else { return };
-    unsafe { pa.display_sink().set_volume(pa.mt(), volume) };
-    log(&format!("preroll: volume set {volume} (restored; no readback)"));
+    pa.feed_restore_preroll_volume();
 }
 
 pub fn resume(ps: &mut crate::route::PlaybackSession, pa: &mut adapter::PlayerAdapter) -> bool {
@@ -594,30 +575,7 @@ pub fn acb_mirror_playstate(ps: &crate::route::PlaybackSession, pa: &mut adapter
     let Some(stage) = ps.readout().raw().load.stage else {
         return;
     };
-    acb_mirror_playstate_on(pa.display_sink(), pa.mt(), stage, playing);
-}
-
-/// [`acb_mirror_playstate`] over the sink the caller reaches the seam through, for a caller that
-/// already holds the session's `&mut Engine` and so cannot ask the adapter for it a second time:
-/// `native_executor::try_prime`, inside the feed, through the composition's hook. Splitting the two
-/// is what the owned slot forces: with `ENGINE` a `static mut` handing out `&'static mut`, the
-/// prime path re-entered the slot it was already holding, which is the aliasing the token could
-/// only assert was safe.
-pub fn acb_mirror_playstate_on(sink: &dyn plx_os::tv::sink::VideoSink, mt: &MainThread,
-    stage: plx_playback_contract::feed::Stage, playing: bool) {
-    if !plane().handle() {
-        return;
-    }
-    if !acb_playstate_ready(stage) {
-        return;
-    }
-    unsafe {
-        if playing {
-            sink.plane_resume(mt);
-        } else {
-            sink.plane_pause(mt);
-        }
-    }
+    pa.feed_mirror_playstate(stage, playing);
 }
 
 fn acb_playstate_ready(stage: plx_playback_contract::feed::Stage) -> bool {
@@ -1858,7 +1816,6 @@ pub use engine::aq_caps;
 /// `abr::sim` keeps its own copy by value, so its parity test can catch a changed physical
 /// throttle without making the simulated plant read its subject's geometry.
 pub use engine::feed_leads_ms;
-pub use plx_os::tv::sink::{VP_ACB, VP_EXPORTED, VP_NONE};
 /// The video codec a `dg_load_v` code names (video 1 = H264, 2 = H265, 3 = AV1, 4 = VP9; 0 = not built).
 /// The codes are written from `engine::LoadVideo::diag_code`, the names from its `payload_name`.
 pub fn load_v_name(code: u8) -> &'static str {
@@ -1887,8 +1844,7 @@ pub struct Diag {
     /// Whether the session's composition holds a Feed (`PlaybackSession::backends`): the lab's
     /// wire spellings of the Feed's rows read `—` when none does.
     pub feed_composed: bool,
-    pub vp_mode: c_int,
-    pub window_id: String,
+    pub display: plx_playback_contract::feed::DisplayFacts,
     /// An ACB handle has been created (either backend's; Feed's at the boot, the URI engine's at the
     /// first Experimental offer or, while a release is in flight, at the Start's gate). A URI-only ACB
     /// build therefore reads false until then.
@@ -1965,11 +1921,7 @@ impl Diag {
         if !self.feed_composed {
             return "—";
         }
-        match self.vp_mode {
-            VP_EXPORTED => "exported window (webOS 5+)",
-            VP_ACB => "ACB (webOS 4)",
-            _ => "NONE — no video path",
-        }
+        self.display.diag_label
     }
     /// What the Load payload named as the video codec, or `—` before one was built.
     pub fn load_v_str(&self) -> &'static str {
@@ -2017,12 +1969,14 @@ impl Diag {
 }
 
 pub fn diag(ps: &crate::route::PlaybackSession, pa: &adapter::PlayerAdapter) -> Diag {
-    diag_on(ps, pa.display_sink())
+    diag_with(ps, pa.display_facts(), pa.feed_acb_ok())
 }
 
-/// [`diag`] over the sink the caller reaches the seam through (the window facts are its two
-/// queries).
-pub(crate) fn diag_on(ps: &crate::route::PlaybackSession, display: &dyn plx_os::tv::sink::VideoSink) -> Diag {
+pub(crate) fn diag_with(
+    ps: &crate::route::PlaybackSession,
+    display: plx_playback_contract::feed::DisplayFacts,
+    acb_ok: bool,
+) -> Diag {
     let view = ps.attempt_view();
     let backend = view.backend();
     let observed = *view.facts();
@@ -2034,9 +1988,6 @@ pub(crate) fn diag_on(ps: &crate::route::PlaybackSession, display: &dyn plx_os::
         // never display the previous Engine's feed counts or a guessed zero as an observation.
         return common;
     }
-    // The sink hands back the seam's own static buffer — never NULL, "" when no window was
-    // created — so this is a copy of a bounded char[64], not a borrow with a lifetime to reason about.
-    let window_id = display.window_id().to_string_lossy().into_owned();
     // The feed-written rows are the readout's last sample of the Feed (`FeedRaw::diag`): the pump
     // samples at its start and end of every frame, and a teardown's `SessionReset` returns them to
     // the idle set the mailboxes were just reset to.
@@ -2047,9 +1998,8 @@ pub(crate) fn diag_on(ps: &crate::route::PlaybackSession, display: &dyn plx_os::
         backend,
         observed,
         feed_composed: ps.backends().feed,
-        vp_mode: display.window_mode(),
-        window_id,
-        acb_ok: plane().any_handle(),
+        display,
+        acb_ok,
         place_rv: fd.place_rv,
         placed_w: fd.placed_w,
         placed_h: fd.placed_h,

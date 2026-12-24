@@ -1562,6 +1562,139 @@ impl DisplaySink for HostSink {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub const PIPELINE_DEFAULT_VOLUME: c_int = plx_os::tv::sink::PIPELINE_DEFAULT_VOLUME;
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn acb_ok_for_test() -> bool {
+    plx_os::tv::plane::installed().any_handle()
+}
+
+/// Zero-sized proxy over a [`VideoSink`] provider for `plx_media`'s host tests so they can
+/// exercise the host seam without importing `plx_os::tv::sink::VideoSink`.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy)]
+pub struct HostSinkProxy(pub fn() -> &'static dyn VideoSink);
+
+#[cfg(any(test, feature = "test-support"))]
+impl HostSinkProxy {
+    /// # Safety
+    /// Forwards to [`VideoSink::load`] with the same NUL-terminated payload contract.
+    pub unsafe fn load(&self, payload: *const c_char, epoch: u32) -> c_int { (self.0)().load(payload, epoch) }
+    /// # Safety
+    /// Forwards to [`VideoSink::ready`].
+    pub unsafe fn ready(&self, mt: &MainThread) -> c_int { (self.0)().ready(mt) }
+    /// # Safety
+    /// Forwards to [`VideoSink::is_load_completed`].
+    pub unsafe fn is_load_completed(&self, mt: &MainThread) -> c_int { (self.0)().is_load_completed(mt) }
+    /// # Safety
+    /// Forwards to [`VideoSink::play`].
+    pub unsafe fn play(&self, mt: &MainThread) -> c_int { (self.0)().play(mt) }
+    /// # Safety
+    /// Forwards to [`VideoSink::quarantine`].
+    pub unsafe fn quarantine(&self, mt: &MainThread) { (self.0)().quarantine(mt) }
+    pub fn display_facts(&self) -> plx_playback_contract::feed::DisplayFacts {
+        crate::control::display_facts_of((self.0)())
+    }
+    pub fn select_seek_mode_for_test(&self, layout_known: bool, old_abi_seek: bool)
+        -> plx_playback_contract::feed::SeekMode
+    {
+        crate::seek::select_seek_mode(layout_known, old_abi_seek, (self.0)().window_mode(), None)
+    }
+    pub fn session_seek_mode_for_test(&self, layout_known: bool, old_abi_seek: bool)
+        -> plx_playback_contract::feed::SeekMode
+    {
+        crate::seek::session_seek_mode(layout_known, old_abi_seek, (self.0)().window_mode(), None)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static NO_FRAMES_HOST_SINK: HostSink = HostSink::new(Hooks::over(&NoFrames));
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn raw_no_frames_sink() -> &'static dyn VideoSink { &NO_FRAMES_HOST_SINK }
+
+#[cfg(any(test, feature = "test-support"))]
+static NO_FRAMES_FENCE: crate::sink_fence::SinkFence = crate::sink_fence::SinkFence::new(
+    raw_no_frames_sink,
+    &plx_os::tv::sink::RefusingSink(raw_no_frames_sink),
+);
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn fenced_no_frames_sink() -> &'static dyn VideoSink { NO_FRAMES_FENCE.current() }
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn fenced_load_thread(
+    payload: crate::SendPtr<c_char>,
+    native_epoch: u32,
+    receipt: Option<crate::feed_resources::LoadReceipt>,
+    pcm_lead: crate::pcm_lead::PcmLead,
+) {
+    crate::native_load::load_thread(fenced_no_frames_sink, payload, native_epoch, receipt, pcm_lead);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::too_many_arguments)]
+pub const fn no_frames_test_hooks(
+    demux_transport: fn() -> crate::ff::DemuxTransport,
+    on_exported_window_create: fn(),
+    load_refusal_latch: u8,
+    receiver_lease_refused_latch: u8,
+    receiver_seam_unavailable_latch: u8,
+    side_reader_job: &'static dyn plx_playback_contract::subtitle::SideReaderJobPort,
+    feed_clock_us: fn() -> u64,
+    on_release_step: fn(crate::native_release::ReleaseStep),
+    on_exported_window_destroy: fn(),
+) -> crate::native_executor::NativeHooks {
+    fn mirror_playstate(mt: &MainThread, stage: crate::shared::Stage, playing: bool) {
+        crate::control::acb_mirror_playstate_on(
+            fenced_no_frames_sink(),
+            plx_os::tv::plane::installed(),
+            mt,
+            stage,
+            playing,
+        );
+    }
+    fn mute_for_preroll(mt: &MainThread) {
+        crate::control::mute_for_preroll_on(fenced_no_frames_sink(), mt);
+    }
+    fn spawn_unload(ticket: plx_os::tv::sink::UnloadTicket) -> Option<std::thread::JoinHandle<()>> {
+        let worker = UnloadWorker::enter();
+        plx_base::task::spawn("sf-unload", move || {
+            let _worker = worker;
+            unsafe { raw_no_frames_sink().unload(&ticket) }
+        })
+    }
+    crate::native_executor::NativeHooks {
+        prepare: crate::native_executor::PrepareHooks {
+            sink: fenced_no_frames_sink,
+            on_exported_window_create,
+            load_refusal_latch,
+            receiver_lease_refused_latch,
+            receiver_seam_unavailable_latch,
+            side_reader_job,
+        },
+        launch: crate::native_executor::LaunchHooks {
+            demux_transport,
+            load_thread: fenced_load_thread,
+            sink: fenced_no_frames_sink,
+        },
+        feed: crate::native_executor::FeedHooks {
+            sink: fenced_no_frames_sink,
+            mirror_playstate,
+            mute_for_preroll,
+            feed_clock_us,
+        },
+        release: crate::native_executor::ReleaseHooks {
+            raw_sink: raw_no_frames_sink,
+            plane: plx_os::tv::plane::installed(),
+            on_release_step,
+            on_exported_window_destroy,
+            spawn_unload,
+        },
+    }
+}
+
 /// **The one simulator sink this crate's tests share.** A process builds one `HostSink`: it adopts
 /// its [`Hooks`] at the first `Load` (or stop request) and every later report goes through those, so
 /// two tests that each built a sink of their own would each run with whichever hooks got there first.

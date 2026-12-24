@@ -25,13 +25,13 @@ impl UriSession {
         sink: &'static dyn plx_os::tv::sink::DisplaySink, plane: &'static plx_os::tv::plane::PlaneOwner,
         attempt: RouteStartAttempt, variant: Variant, bps: AbrBps, firmware: Firmware, url: &str) -> UriSession {
         let input = ProbeOpen {
-            attempt, url, transport, display: sink, plane,
+            attempt, url,
             log: plx_base::eventlog::log,
             app_id: plx_base::paths::app_id().to_owned(),
             segmented_hls: plx_media::route::is_segmented_hls(ps),
             release_allowance_ms: u64::try_from(plx_media::player::release::RELEASE_DEADLINE.as_millis()).unwrap_or(u64::MAX),
         };
-        UriSession::open(input, variant, bps, firmware, mt)
+        UriSession::open_with_ports_impl(input, variant, bps, firmware, mt, transport, sink, plane)
     }
     fn poll(&self) -> Result<plx_os::tv::uri::UriPoll, String> { self.0.poll() }
     fn is_done(&self) -> bool { self.0.is_done() }
