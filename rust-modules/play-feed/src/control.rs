@@ -131,7 +131,8 @@ impl DriverSet for FeedBackend {
         self.driver.dispatch(&mut self.resources, mt, attempt, command, operation)
     }
 
-    fn poll(&mut self, _mt: &MainThread) -> Vec<BackendEvent> {
+    fn poll(&mut self, mt: &MainThread) -> Vec<BackendEvent> {
+        self.drain_events(mt);
         self.driver.poll(&mut self.resources)
     }
 
@@ -182,17 +183,28 @@ impl FeedSeek for FeedBackend {
 }
 
 impl FeedLoad for FeedBackend {
+    fn drain_events(&mut self, mt: &MainThread) {
+        let sink = crate::starfish::StarfishPacketSink::for_shared(
+            self.resources.hooks().feed.sink,
+            self.resources.shared(),
+        );
+        crate::starfish::drain_shared_into(self.resources.shared(), &sink, mt);
+    }
+
     fn tick_load(&mut self, mt: &MainThread, now: u32, segmented_hls: bool,
         speed_deadline_ms: u32, no_audio: bool) -> LoadTick {
+        self.drain_events(mt);
         feed_pump::tick_load(&mut self.resources, mt, now, segmented_hls, speed_deadline_ms, no_audio)
     }
 
     fn tick_presentation(&mut self, mt: &MainThread, route: HoldRoute, immersive: bool)
         -> PresentationTick {
+        self.drain_events(mt);
         feed_pump::tick_presentation(&mut self.resources, mt, route, immersive)
     }
 
     fn ctor_gate(&mut self, mt: &MainThread) -> CtorGate {
+        self.drain_events(mt);
         feed_pump::ctor_gate(&mut self.resources, mt)
     }
 

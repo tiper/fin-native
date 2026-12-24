@@ -4,6 +4,7 @@
 pub mod ffi;
 #[cfg(any(test, feature = "test-support"))]
 pub mod host_test_support;
+pub mod iec61937;
 pub mod mp3_pcm;
 pub mod pcm;
 pub mod speed_audio;

@@ -166,6 +166,7 @@ mod composed_backends_tests {
     /// composition or `install_display_facts` supplies the platform's display facts.
     #[test]
     fn the_adapters_display_facts_default_to_none_and_read_from_installed_facts_or_feed() {
+        let _serial = plx_base::testlock::serial();
         let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
         assert_eq!(adapter.display_facts(), DisplayFacts::NONE);
         assert!(adapter.lacks_video_path());
@@ -185,6 +186,7 @@ mod composed_backends_tests {
     /// A set the adapter refuses leaves the adapter's display facts untouched.
     #[test]
     fn a_refused_physical_set_leaves_the_adapters_display_facts_alone() {
+        let _serial = plx_base::testlock::serial();
         let mut adapter = PlayerAdapter::new_fed(unsafe { MainThread::assume() });
         let custom = DisplayFacts {
             lacks_video_path: false,
@@ -2166,6 +2168,10 @@ impl PlayerAdapter {
     /// Address the physical callback snapshot to the current route-owned attempt.
     pub(super) fn publish_feed_attempt_view(&mut self, ps: &mut crate::route::PlaybackSession) {
         let Some(attempt) = self.active_feed_attempt() else { return; };
+        let mt = &self.mt;
+        if let Some(feed) = self.physical.feed() {
+            feed.drain_events(mt);
+        }
         let Some(facts) = self.sample_feed() else { return; };
         let _ = ps.ingest_feed_facts(attempt, facts);
     }

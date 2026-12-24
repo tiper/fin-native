@@ -47,7 +47,7 @@
     "platform-desktop/Cargo.toml": "3e564b14b4719833ab80d0e96086b87a6879a4fe58c55dbdccd75bebd895750a",
     "platform-tizen/Cargo.toml": "eef9b68d8467a4a798d627a78cb2da876d79503e56f174d2ce9af8f64593d897",
     "platform-webos/Cargo.toml": "28fbc05bcf8f9720ef2b354c1168487b2f06948640fcae7b0b10d454b11e9cc4",
-    "play-feed/Cargo.toml": "a80e0d36bdf010044624fd47a15d7ea07d9a52f30bbc553b77927f773ea93435",
+    "play-feed/Cargo.toml": "bd2c2375950944767630c7f6c6bd45be78d8c2ba59062f533a455035ec08c5d9",
     "play-uri/Cargo.toml": "48528dd164a910a32f5396ab8f5bc4c6c13f6fd5f1136ee080f8424fe663280b",
     "playback-contract/Cargo.toml": "bde335ea645552d4f7481b007b80204ecb5bb592caaca22af58a8361cd050dcf",
     "plex/Cargo.toml": "88bb82ba5e65d48e865912d5a728361e3bb52dea9b3719098613050b5f3cab71",

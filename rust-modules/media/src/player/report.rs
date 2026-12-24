@@ -1799,6 +1799,7 @@ mod tests {
         assert_eq!(error_context(&ps).pipeline_error, 0, "no callback, nothing to report");
         let epoch = FEED_SHARED.begin_native_session().expect("session");
         plx_play_feed::sf_event::sf_on_event(epoch, 18, 601, c"Resource Allocation Error".as_ptr());
+        plx_play_feed::starfish::drain_shared_for_test();
         observe_facts(&mut ps, attempt, crate::player::attempt_view::AttemptFacts {
             pipeline_error: Some(FEED_SHARED.dg_cb_err_num.load(Relaxed)),
                 refusal_path: Some(FEED_SHARED.refusal_path()),
@@ -2209,6 +2210,7 @@ mod tests {
             crate::player::reset_session_for_test();
             let epoch = FEED_SHARED.begin_native_session().expect("session");
             plx_play_feed::sf_event::sf_on_event(epoch, 18, 601, c"Resource Allocation Error".as_ptr());
+            plx_play_feed::starfish::drain_shared_for_test();
             let attempt = begin_view(&mut ps);
             observe_facts(&mut ps, attempt, crate::player::attempt_view::AttemptFacts {
                 pipeline_error: Some(FEED_SHARED.dg_cb_err_num.load(Relaxed)),

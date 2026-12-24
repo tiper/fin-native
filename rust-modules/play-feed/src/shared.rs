@@ -317,6 +317,7 @@ pub struct Shared {
     /// this is set (`feed_pump::stuck_seek_due`, #1436). A decision branches on this flag; none may
     /// branch on the `dg_sink_displayed_cb` census, which is the era watch's observation.
     pub(crate) sink_counter_seen: AtomicBool,
+    pub(crate) starfish_mailbox: crate::starfish::StarfishMailbox,
     /// **The raw pts of the first audio AU the demuxer pushed since its last open or seek**.
     /// Written by `ff::demux` BEFORE that push, so the feed thread that pops the AU
     /// sees it. The audio lane uses it to tell the real start of a late audio track (an MKV
@@ -755,6 +756,7 @@ impl Shared {
     pub const fn new() -> Self {
         Shared {
             native_session: NativeGate::new(),
+            starfish_mailbox: crate::starfish::StarfishMailbox::new(),
             dg_stage: AtomicU8::new(0),
             dg_cb_count: AtomicU32::new(0),
             dg_pos_ticks: AtomicU32::new(0),
@@ -862,7 +864,13 @@ impl Shared {
 
     /// Open one native epoch; the feed gate owns its clock and callback admission.
     pub fn begin_native_session(&self) -> Option<u32> {
-        self.native_session.begin_native_session()
+        let ep = self.native_session.begin_native_session()?;
+        self.starfish_mailbox.arm_epoch(plx_playback_contract::packet_sink::SinkEpoch(ep));
+        Some(ep)
+    }
+
+    pub(crate) fn from_sink_ns_local(&self, ns: i64) -> i64 {
+        scale_ns(ns, self.applied_rate_permille.load(Ordering::Relaxed), RATE_NORMAL)
     }
 
     /// Publish the Load-returned gate before the addressed receipt enters the inbox.
@@ -921,15 +929,27 @@ impl Shared {
     }
 
     pub fn retire_native_session(&self, epoch: u32) -> bool {
-        self.native_session.retire_native_session(epoch)
+        let retired = self.native_session.retire_native_session(epoch);
+        if retired {
+            self.starfish_mailbox.disarm();
+        }
+        retired
     }
 
     pub fn begin_native_release(&self, epoch: u32) -> bool {
-        self.native_session.begin_native_release(epoch)
+        let started = self.native_session.begin_native_release(epoch);
+        if started {
+            self.starfish_mailbox.disarm();
+        }
+        started
     }
 
     pub fn abandon_native_session(&self, epoch: u32) -> bool {
-        self.native_session.abandon_native_session(epoch)
+        let abandoned = self.native_session.abandon_native_session(epoch);
+        if abandoned {
+            self.starfish_mailbox.disarm();
+        }
+        abandoned
     }
 
     pub fn native_releasing(&self) -> bool {
@@ -953,6 +973,7 @@ impl Shared {
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_force_native_idle(&self) {
         self.native_session.test_force_native_idle();
+        self.starfish_mailbox.disarm();
     }
 
     pub fn native_unload_completed(&self, epoch: u32) -> bool {
@@ -960,7 +981,12 @@ impl Shared {
     }
 
     pub fn begin_native_media_discontinuity(&self, epoch: u32) -> bool {
-        self.native_session.begin_native_media_discontinuity(epoch)
+        let entered = self.native_session.begin_native_media_discontinuity(epoch);
+        if entered {
+            self.starfish_mailbox
+                .discard_queued_presentation_events(plx_playback_contract::packet_sink::SinkEpoch(epoch));
+        }
+        entered
     }
 
     #[cfg(feature = "test-support")]
@@ -1023,12 +1049,14 @@ impl Shared {
     /// taken before the plane was connected, so it is not a picture on the panel.
     pub fn forget_displayed_before_bind(&self) {
         self.sink_displayed_live.store(false, Ordering::Relaxed);
+        self.starfish_mailbox.mark_bind_fence();
     }
 
     /// Has the sink counted a displayed frame since the plane bind (or since the session began,
     /// where there is no bind to wait for)?
     pub fn displayed_after_bind(&self) -> bool {
         self.sink_displayed_live.load(Ordering::Relaxed)
+            && self.starfish_mailbox.post_bind_displayed_ok()
     }
 
     pub fn publish_video_raster(&self, width: i32, height: i32) {
@@ -1140,6 +1168,7 @@ impl Shared {
         self.dg_demux_exit.store(0, Ordering::Relaxed);
         self.hbr_carrier_epoch.store(0, Ordering::Release);
         crate::ff::receiver_carrier::active_carrier().disarm();
+        self.starfish_mailbox.disarm();
         self.dg_net_rx.store(0, Ordering::Relaxed);
         self.dg_load_at.store(0, Ordering::Relaxed);
         self.dg_frame_at.store(0, Ordering::Relaxed);

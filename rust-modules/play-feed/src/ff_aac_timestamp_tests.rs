@@ -275,7 +275,7 @@ fn a_timestamp_free_tuner_cut_keeps_its_aac_frame_spacing() {
             .map(|au| AudioStamp { au, raw_ns: None, duration_ns: Some(21_333_333) })
             .collect();
         let mut aus: Vec<HlsAu> = (0..3)
-            .map(|_| HlsAu { data: Vec::new(), pts_ns: 0, key: 1, es: 2 })
+            .map(|_| HlsAu { data: Vec::new(), pts_ns: 0, dur_ns: -1, key: 1, es: 2 })
             .collect();
         let (synthesized, tail) = stamp_segment_audio(&mut stamps, stream_start_ns, clock, &mut aus).unwrap();
         assert_eq!(synthesized, 3);

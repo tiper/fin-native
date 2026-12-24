@@ -10,6 +10,7 @@
 
 use crate::shared::{self, FEED_SHARED};
 use plx_base::eventlog::log;
+use plx_playback_contract::packet_sink::{OpenFacts, SinkEpoch, SinkErrorClass, SinkEvent, Timestamp};
 use plx_playback_contract::RATE_NORMAL;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_uint};
@@ -105,9 +106,9 @@ pub fn source_aspect(bytes: &[u8]) -> Option<(u32, u32)> {
 /// (`audio/x-raw … <kHz> <channels> …`). 48 kHz stereo is what the payload declared; anything
 /// else means the declaration was not understood — measured: `"sampleRate":48000` came back as
 /// 44.099998 and the audio drifted and resynced every few seconds.
-fn note_speed_audio_report(b: &[u8]) {
-    if FEED_SHARED.applied_rate_permille.load(Relaxed) == RATE_NORMAL || !b.starts_with(b"audio/") {
-        return;
+fn speed_audio_report_verdict(applied_rate_permille: i32, b: &[u8]) -> Option<bool> {
+    if applied_rate_permille == RATE_NORMAL || !b.starts_with(b"audio/") {
+        return None;
     }
     let text = String::from_utf8_lossy(b);
     let mut f = text.split_whitespace();
@@ -115,8 +116,25 @@ fn note_speed_audio_report(b: &[u8]) {
     let khz: f64 = f.nth(2).and_then(|v| v.parse().ok()).unwrap_or(0.0);
     let channels: i32 = f.next().and_then(|v| v.parse().ok()).unwrap_or(0);
     let ok = kind == "audio/x-raw" && (khz - 48.0).abs() < 0.01 && channels == 2;
-    FEED_SHARED.speed_audio_verdict.store(if ok { shared::SPEED_AUDIO_OK } else { shared::SPEED_AUDIO_BAD }, Relaxed);
     log(&format!("speed: pipeline audio {kind} {khz} kHz x{channels} -> {}", if ok { "ok" } else { "NOT what was declared" }));
+    Some(ok)
+}
+
+#[cfg(test)]
+fn note_speed_audio_report(b: &[u8]) {
+    if let Some(ok) = speed_audio_report_verdict(FEED_SHARED.applied_rate_permille.load(Relaxed), b) {
+        FEED_SHARED.speed_audio_verdict.store(
+            if ok { shared::SPEED_AUDIO_OK } else { shared::SPEED_AUDIO_BAD },
+            Relaxed,
+        );
+    }
+}
+
+pub(crate) fn notify_audio_rebuild_presented() {
+    match HOOKS.get() {
+        Some(hooks) => (hooks.audio_rebuild_presented)(),
+        None => HOOK_ABSENT.call_once(|| log("smp: no SfEventHooks installed - an audio pick's rebuild is never marked finished")),
+    }
 }
 
 /// pipeline event on the LIBRARY thread. type 0 = `PF_EVENT_TYPE_FRAMEREADY` (num = fed pts).
@@ -147,7 +165,9 @@ pub extern "C" fn sf_on_event(epoch: c_uint, ty: c_int, num: i64, s: *const c_ch
             23 => shared::NativeEventClass::UnloadCompleted,
             _ => shared::NativeEventClass::Other,
         };
-        FEED_SHARED.with_native_session_scoped(epoch, class, num, |scope| sf_on_event_inner(ty, num, s, scope));
+        FEED_SHARED.with_native_session_scoped(epoch, class, num, |scope| {
+            sf_on_event_into(&FEED_SHARED, epoch, ty, num, s, scope);
+        });
     }));
 }
 /// The two libpf frame counters a callback type can name, once the webOS 4 vs 5+ numbering
@@ -191,10 +211,18 @@ pub fn displayed_counter_type(major: u32) -> c_int {
         .unwrap_or(0)
 }
 
+/// The raw callback type [`sink_counter_kind`] reads as the dropped-frame counter on this major.
+pub fn dropped_counter_type(major: u32) -> c_int {
+    (46..=49)
+        .find(|&ty| sink_counter_kind(ty, major) == Some(SinkCounter::Dropped))
+        .unwrap_or(0)
+}
+
 /// Account one callback type 46 to 49 against `shared`, reading the numbering shift through
 /// `major` (the callback thread passes the device's own). A displayed-frame counter with a
 /// positive `num` is the only presentation instrument measured on the device (`presented: 24.1
 /// fps` in `docs/measurements/`); `FRAMEREADY` (type 0) is a 5 Hz position tick and never counts.
+#[cfg(test)]
 pub(crate) fn note_sink_counter(shared: &shared::Shared, ty: c_int, num: i64, major: u32) {
     match sink_counter_kind(ty, major) {
         Some(SinkCounter::Displayed) => {
@@ -211,6 +239,23 @@ pub(crate) fn note_sink_counter(shared: &shared::Shared, ty: c_int, num: i64, ma
 }
 
 pub fn sf_on_event_inner(ty: c_int, num: i64, s: *const c_char, scope: shared::EventScope) {
+    let epoch = FEED_SHARED
+        .starfish_mailbox
+        .current_epoch()
+        .map_or(0, |e| e.0);
+    sf_on_event_into(&FEED_SHARED, epoch, ty, num, s, scope);
+}
+
+/// Post one pipeline callback onto `shared.starfish_mailbox` without mutating [`Shared`] directly;
+/// main-thread `PacketSink::drain_events` + `apply_events_to_shared` drains and applies the events.
+pub fn sf_on_event_into(
+    shared: &shared::Shared,
+    epoch: u32,
+    ty: c_int,
+    num: i64,
+    s: *const c_char,
+    scope: shared::EventScope,
+) {
     if scope == shared::EventScope::Release {
         // The lifecycle evidence of an object being released after the main thread reset the
         // session state (`UNLOADCOMPLETED` arrives ~110 ms into the off-frame Unload): log it, but
@@ -218,31 +263,11 @@ pub fn sf_on_event_inner(ty: c_int, num: i64, s: *const c_char, scope: shared::E
         log(&format!("smp_cb type={ty} num={num} (release evidence, not counted)"));
         return;
     }
+    let sink_epoch = SinkEpoch(epoch);
+    let seen_picture =
+        shared.starfish_mailbox.seen_first_frame(sink_epoch) || shared.seen_frame.load(Relaxed);
+
     if ty != 0 {
-        // The diagnostics census, beside the log line that already records every event. A COUNT is
-        // what the read-out needs: "Load completed and then nothing ever called us" is the sharpest
-        // symptom the stuck-buffering reports could carry, and it is invisible in a log the user
-        // cannot reach. Kept here rather than in the `ty` dispatch below so an event we do not
-        // handle still counts — an unhandled callback is still the pipeline talking.
-        let n = FEED_SHARED.dg_cb_count.fetch_add(1, Relaxed) + 1;
-        // Latch the FIRST error, with the callback index it arrived at. Sticky, because a later
-        // healthy callback must not erase the one event that explains the session — and the index
-        // separates "refused immediately" from "died after a long healthy run". Only `ty == 18`:
-        // it is the one ERROR type this project has ever acted on, and it sits below the 0x1c point
-        // where the numbering shifts between webOS 4 and 5+, so it means the same on both. Naming
-        // any higher type would be a confident lie on the firmware we cannot test.
-        //
-        // The firmware's own error NUMBER rides in the same latch (`601` = resource allocation),
-        // clamped to the `i32` range: it is the one integer a handled `tv_pipeline` report carries
-        // about the refusal. The callback's STRING (`s`, logged below) is never kept: it is free
-        // text and can hold a URI or a path.
-        if ty == 18 && FEED_SHARED.dg_cb_err.load(Relaxed) == 0 {
-            FEED_SHARED.dg_cb_err.store(ty, Relaxed);
-            FEED_SHARED.dg_cb_err_at.store(n, Relaxed);
-            FEED_SHARED
-                .dg_cb_err_num
-                .store(num.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32, Relaxed);
-        }
         let preview = if s.is_null() {
             String::new()
         } else {
@@ -253,153 +278,139 @@ pub fn sf_on_event_inner(ty: c_int, num: i64, s: *const c_char, scope: shared::E
                 .collect()
         };
         log(&format!("smp_cb type={ty} num={num} str={preview}"));
-        // The video sink's own frame counters, forwarded by libpf every 200 ms (see the payload
-        // note in engine.rs: `streamQualityInfo` / `streamQualityInfoNonFlushable`). Logged under
-        // a firmware-independent name because these two sit ABOVE the 0x1c point where the
-        // callback numbering shifts by two between webOS 4 and 5+ (`docs/webos5-port.md` §5):
-        // 46/47 on this set are 48/49 on a webOS 5+ set. The harness reads THIS line, never
-        // the raw type.
-        note_sink_counter(&FEED_SHARED, ty, num, plx_os::tv::device::info().major);
-        // **A refusal before the first picture is a VERDICT, not a statistic.** Until 2026-09-03
-        // the latch above was all this arm did, and `docs/webos10-lab-report.md` §3.5 records the
-        // result on a set that refused the Load asynchronously (`Load()` returned ok=1, then
-        // `type=18 num=601 Resource Allocation Error`): `load_failed` stayed false, the pump waited
-        // in Connecting for a `loadCompleted` that could never come, the demuxer kept downloading,
-        // the adaptive controller stepped down against an estimator that would never see a frame,
-        // and the failure read-out — the one screen built to survive a phone photograph — never
-        // ran, for ~70 s, on the failure it most exists for. Publishing the same flag the
-        // synchronous refusal publishes (`native_load::load_thread` on `sf_load == 0`) hands it to the
-        // pump's existing `load_failed` arm, whose failed-open ladder (`recovery::OpenRecovery`)
-        // picks: the HLS rollback if one is pending, else the conversion of a stream the attempt can
-        // do without (the DTS of #695), else the cold Auto Original's HLS contingency, else `Error`
-        // with `FailureKind::TvPipeline`.
-        //
-        // Scoped to `!seen_frame` — SESSION-scoped, never `frames == 0`, which a seek zeroes (see
-        // player/CLAUDE.md, "`frames` is SEEK-scoped"). A `loadCompleted` already received is NOT
-        // an exemption: a completed Load is the pipeline accepting a declaration, and a refusal
-        // that lands after it but before any picture is still a session that never started. A
-        // type=18 after a picture stays diagnostic-only here except for the one number that has
-        // been measured (the decoder release, below): what the others mean mid-play is unmeasured,
-        // and the lab could not say whether 18 is the only refusal type either — so their `num` is
-        // logged rather than filtered on.
-        if ty == 18 && !FEED_SHARED.seen_frame.load(Relaxed) {
-            log(&format!(
-                "smp: Load refused by the pipeline before any picture (type=18 num={num}) — failing the source"
-            ));
-            FEED_SHARED.note_refusal_path(shared::RefusalPath::Async);
-            FEED_SHARED.load_failed.store(true, std::sync::atomic::Ordering::Release);
-            if num == AUDIO_CODEC_NOT_SUPPORTED && crate::ff::native_audio::fed().is_some() {
-                FEED_SHARED.raise_native_audio_refused();
+
+        let major = plx_os::tv::device::info().major;
+        if ty == 18 {
+            shared.starfish_mailbox.post(
+                sink_epoch,
+                SinkEvent::Error {
+                    class: SinkErrorClass::Pipeline,
+                    code: num,
+                },
+            );
+            if !seen_picture
+                && num == AUDIO_CODEC_NOT_SUPPORTED
+                && crate::ff::native_audio::fed().is_some()
+            {
+                shared.starfish_mailbox.post(sink_epoch, SinkEvent::AudioRefused);
+            } else if seen_picture && num == DECODER_REVOKED_BY_POLICY {
+                shared.starfish_mailbox.post(sink_epoch, SinkEvent::DecoderRevoked);
             }
-        } else if ty == 18 && num == DECODER_REVOKED_BY_POLICY {
-            // **After a picture, ONE number is measured: the decoder taken back.** A paused direct
-            // play left until the screensaver came on (dev set, 2026-10-13) got exactly this, with
-            // no app-switch edge, and the pipeline refused every Play after it for good — so this
-            // is not a statistic either. The app loop parks the session the way an app switch does
-            // and rebuilds it on the viewer's next press (`take_decoder_revoked`). Every other
-            // number after a picture stays diagnostic-only, as above.
-            log("smp: the pipeline released the video decoder (type=18 num=600) — parking the session");
-            FEED_SHARED.raise_decoder_revoked();
+        } else {
+            match sink_counter_kind(ty, major) {
+                Some(SinkCounter::Displayed) => {
+                    shared
+                        .starfish_mailbox
+                        .post(sink_epoch, SinkEvent::Presented { displayed: num });
+                }
+                Some(SinkCounter::Dropped) => {
+                    shared
+                        .starfish_mailbox
+                        .post(sink_epoch, SinkEvent::Dropped { n: num });
+                }
+                None if (46..=49).contains(&ty) => {
+                    shared.starfish_mailbox.post(
+                        sink_epoch,
+                        SinkEvent::Diagnostic("sink_other_cb", ty.to_string()),
+                    );
+                }
+                None => {
+                    if ty == PIPELINE_END_OF_STREAM
+                        && seen_picture
+                        && !shared.starfish_mailbox.seen_eos(sink_epoch)
+                        && !shared.pipeline_eos.load(Relaxed)
+                    {
+                        shared.starfish_mailbox.post(sink_epoch, SinkEvent::Eos);
+                    } else {
+                        shared.starfish_mailbox.post(
+                            sink_epoch,
+                            SinkEvent::Diagnostic("cb", ty.to_string()),
+                        );
+                    }
+                }
+            }
         }
-    }
-    // The pipeline's end-of-stream (`Shared::pipeline_eos`): only after a picture, where it can
-    // mean the film was played out.
-    if ty == PIPELINE_END_OF_STREAM
-        && FEED_SHARED.seen_frame.load(Relaxed)
-        && !FEED_SHARED.pipeline_eos.swap(true, Relaxed)
-    {
-        log("smp: the pipeline reached end-of-stream");
-    }
-    if ty == 0 {
-        // a POSITION UPDATE — map fed pts -> real content position.
-        //
-        // **It is not one per presented frame, and `vtick`/`vgap` cannot see a dropped frame.**
-        // Measured 2026-08-21 across every Profile 5 run: `vtick=5 vgap=201ms`, unvarying, on
-        // clean and visibly stuttering playback alike. The pipeline emits this at 5 Hz — it is a
-        // position report, not a vsync. This comment used to say "a frame was PRESENTED" and the
-        // `dg_vpres_*` block below still describes a cadence probe; both were written from the
-        // callback's NAME rather than from its rate, and an instrument that reads a flat 201 ms
-        // through the fault it exists to catch is worse than no instrument, because it is quoted.
-        //
-        // The real per-frame cadence is only observable from LG's own tracing — `GST_DEBUG=
-        // dualsequencer:6` via `/tmp/plxnative-gstlog`, whose `push_dual` and `lxvideosink`
-        // timestamps give one line per frame. That was long avoided as perturbing; it is not, at
-        // level 6: the same scene measured 123 LUT misses uninstrumented and 122 with the trace
-        // running. Level 9 IS perturbing and is what that reputation came from.
-        //
-        // `pres_fed` below is still sound — the feed-ahead throttle wants a position, and a 200 ms
-        // granularity against a 1.6 s budget is ample. Only the TIMING half was wrong.
+    } else {
+        // a POSITION UPDATE — post callback arrival timestamp, FirstPicture (once), and fed PTS.
         let t = shared::vclock_ms();
-        let prev = FEED_SHARED.dg_vpres_at.swap(t, Relaxed);
-        FEED_SHARED.dg_vpres_ct.fetch_add(1, Relaxed);
-        if prev != 0 {
-            let gap = t.saturating_sub(prev);
-            FEED_SHARED.dg_vpres_gap_sum.fetch_add(gap, Relaxed);
-            FEED_SHARED.dg_vpres_gap_ct.fetch_add(1, Relaxed);
+        shared.starfish_mailbox.post(
+            sink_epoch,
+            SinkEvent::Diagnostic("vpres_ms", t.to_string()),
+        );
+        if !seen_picture {
+            shared.starfish_mailbox.post(sink_epoch, SinkEvent::FirstPicture);
         }
-        FEED_SHARED.frames.fetch_add(1, Relaxed);
-        FEED_SHARED.seen_frame.store(true, Relaxed); // session-scoped: unlike `frames`, a seek won't clear it
-        // the rebuild an audio pick asked for has put its picture up: the switch is over
-        match HOOKS.get() {
-            Some(hooks) => (hooks.audio_rebuild_presented)(),
-            None => HOOK_ABSENT.call_once(|| log("smp: no SfEventHooks installed - an audio pick's rebuild is never marked finished")),
-        }
-        // back from the pipeline's timeline to film time (`from_sink_ns`; identity at 1x)
-        let num = crate::shared::from_sink_ns(num);
-        FEED_SHARED.pres_fed.store(num, Relaxed); // raw fed pts, for the feed-ahead throttle
-        let content_ns = num - FEED_SHARED.pts_shift.load(Relaxed) + FEED_SHARED.disp_base.load(Relaxed);
-        FEED_SHARED.playpos_ns.store(content_ns, Relaxed);
-        FEED_SHARED.reported_playpos_ns.store(content_ns, Relaxed);
-        FEED_SHARED.dg_pos_ticks.fetch_add(1, std::sync::atomic::Ordering::Release);
+        let fed_ns = shared.from_sink_ns_local(num);
+        shared.starfish_mailbox.post(
+            sink_epoch,
+            SinkEvent::Position {
+                media: Timestamp(fed_ns),
+            },
+        );
     }
+
     if s.is_null() {
         return;
     }
     let b = unsafe { CStr::from_ptr(s) }.to_bytes();
 
-    if let Some(fps_milli) = source_fps_milli(b) {
-        FEED_SHARED.video_fps_milli.store(fps_milli, Relaxed);
+    let fps_milli = source_fps_milli(b);
+    let aspect = if find(b, b"\"video\"") {
+        source_aspect(b)
+    } else {
+        None
+    };
+    if fps_milli.is_some() || aspect.is_some() {
+        shared
+            .starfish_mailbox
+            .post(sink_epoch, SinkEvent::SourceFacts { aspect, fps_milli });
     }
-    note_speed_audio_report(b);
-    if find(b, b"\"video\"") {
-        if let Some((num, den)) = source_aspect(b) {
-            FEED_SHARED.publish_video_aspect(num, den);
-        }
+    if let Some(ok) = speed_audio_report_verdict(shared.applied_rate_permille.load(Relaxed), b) {
+        shared
+            .starfish_mailbox
+            .post(sink_epoch, SinkEvent::SpeedAudioOk(ok));
     }
 
+    if !shared.starfish_mailbox.has_media_id(sink_epoch)
+        && shared.media_id.lock().unwrap_or_else(|e| e.into_inner()).is_none()
     {
-        let mut mid = FEED_SHARED.media_id.lock().unwrap();
-        if mid.is_none() {
-            if let Some(id) =
-                between(b, b"\"context\":\"", b'"').or_else(|| between(b, b"\"mediaId\":\"", b'"'))
-            {
-                if let Ok(c) = std::ffi::CString::new(id.clone()) {
-                    log(&format!(
-                        "SMP context/mediaId={}",
-                        String::from_utf8_lossy(&id)
-                    ));
-                    *mid = Some(c);
-                }
+        if let Some(id) =
+            between(b, b"\"context\":\"", b'"').or_else(|| between(b, b"\"mediaId\":\"", b'"'))
+        {
+            if let Ok(c) = std::ffi::CString::new(id.clone()) {
+                log(&format!(
+                    "SMP context/mediaId={}",
+                    String::from_utf8_lossy(&id)
+                ));
+                shared.starfish_mailbox.post_raw_media_id(sink_epoch, c);
             }
         }
     }
 
-    if !FEED_SHARED.load_completed.load(Relaxed) && (find(b, b"loadCompleted") || find(b, b"\"loaded\""))
+    if !shared.starfish_mailbox.seen_load_completed(sink_epoch)
+        && !shared.load_completed.load(Relaxed)
+        && (find(b, b"loadCompleted") || find(b, b"\"loaded\""))
     {
-        FEED_SHARED.load_completed.store(true, Relaxed);
-        log("SMP loadCompleted");
+        shared.starfish_mailbox.post(
+            sink_epoch,
+            SinkEvent::Opened(Ok(OpenFacts {
+                audio_pts_offset_ns: 0,
+                applied_rate_permille: shared.applied_rate_permille.load(Relaxed),
+            })),
+        );
     }
 
+    if !shared.starfish_mailbox.has_source_info(sink_epoch)
+        && shared.source_info.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+        && find(b, b"\"video\":")
+        && find(b, b"\"context\":")
     {
         // capture the WHOLE sourceInfo envelope VERBATIM (byte-for-byte + NUL), never re-encoded
-        let mut si = FEED_SHARED.source_info.lock().unwrap();
-        if si.is_none() && find(b, b"\"video\":") && find(b, b"\"context\":") {
-            let mut v = Vec::with_capacity(b.len() + 1);
-            v.extend_from_slice(b);
-            v.push(0);
-            log(&format!("SMP sourceInfoRaw captured ({} bytes)", b.len()));
-            *si = Some(v);
-        }
+        let mut v = Vec::with_capacity(b.len() + 1);
+        v.extend_from_slice(b);
+        v.push(0);
+        log(&format!("SMP sourceInfoRaw captured ({} bytes)", b.len()));
+        shared.starfish_mailbox.post_raw_source_info(sink_epoch, v);
     }
 }
 

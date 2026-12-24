@@ -4415,6 +4415,7 @@ mod flight_tests {
 
         plx_play_feed::native_audio::publish_fed(plx_play_feed::native_audio::Kind::Dts, 6);
         plx_play_feed::ffi_host::force_loaded_for_test(false);
+        plx_play_feed::starfish::drain_shared_for_test();
         FEED_SHARED.load_completed.store(false, Relaxed);
         let epoch = engine_epoch(&mut rig).expect("the rig's Engine");
         assert!(FEED_SHARED.native_load_returned(epoch));
@@ -8190,9 +8191,15 @@ mod native_seek_pump_tests {
         rig.frame();
         assert!(FEED_TX.seek_preroll_active(), "the reload preroll opened");
         ffi_host::reset_acb_for_test(true);
+        let epoch = rig.eng().native_epoch;
         let mut closed_at = None;
         for tick in 1..=6 {
-            FEED_SHARED.frames.store(tick, Relaxed);
+            plx_play_feed::sf_event::sf_on_event(
+                epoch,
+                0,
+                i64::from(tick) * 200_000_000,
+                std::ptr::null(),
+            );
             rig.frame();
             rig.frame();
             if !FEED_TX.seek_preroll_active() {
@@ -8391,6 +8398,7 @@ mod end_of_film_tests {
             ffi_host::advance_clock_for_test(clock_ms);
             ffi_host::tick_for_test();
             if let Some(wall) = self.wall_ms.as_mut() {
+                plx_play_feed::starfish::drain_shared_for_test();
                 *wall += TICK_MS as u32;
                 FEED_SHARED.dg_vpres_at.store(*wall, std::sync::atomic::Ordering::Relaxed);
             }

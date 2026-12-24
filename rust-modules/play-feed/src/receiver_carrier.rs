@@ -9,7 +9,7 @@
 //! `/dev/earc_route` lease `File`, and executes the machine's effects.
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use super::receiver::{CARRIER_BYTES, FRAME_NS};
+use plx_media_codecs::iec61937::{CARRIER_BYTES, FRAME_NS};
 pub use plx_playback_contract::feed::HbrArmError;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, OnceLock};

@@ -3972,7 +3972,10 @@ mod tests {
     fn a_type_18_before_any_picture_publishes_load_failed_and_after_one_does_not() {
         let _guard = plx_base::testlock::serial();
         let refusal = c"Resource Allocation Error".as_ptr();
-        let refuse = |epoch: u32| sf_on_event(epoch, 18, 601, refusal);
+        let refuse = |epoch: u32| {
+            sf_on_event(epoch, 18, 601, refusal);
+            plx_play_feed::starfish::drain_shared_for_test();
+        };
         let failed = || FEED_SHARED.load_failed.load(std::sync::atomic::Ordering::Acquire);
 
         // 1. before loadCompleted
@@ -3986,6 +3989,7 @@ mod tests {
         crate::player::reset_session_for_test();
         let epoch = FEED_SHARED.begin_native_session().expect("session");
         sf_on_event(epoch, 2, 0, c"{\"loadCompleted\":true}".as_ptr());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert!(FEED_SHARED.load_completed.load(std::sync::atomic::Ordering::Acquire));
         refuse(epoch);
         assert!(
@@ -3998,6 +4002,7 @@ mod tests {
         crate::player::reset_session_for_test();
         let epoch = FEED_SHARED.begin_native_session().expect("session");
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert!(FEED_SHARED.seen_frame.load(std::sync::atomic::Ordering::Acquire));
         refuse(epoch);
         assert!(!failed(), "a type=18 on an established session is not a Load refusal");
@@ -4031,7 +4036,10 @@ mod tests {
             plx_play_feed::native_audio::publish_fed(plx_play_feed::native_audio::Kind::Opus, 2);
         };
         let flagged = || FEED_SHARED.native_audio_refusals.load(Acquire) != 0;
-        let refuse = |epoch: u32, num: i64| sf_on_event(epoch, 18, num, c"Audio Codec Not Supported".as_ptr());
+        let refuse = |epoch: u32, num: i64| {
+            sf_on_event(epoch, 18, num, c"Audio Codec Not Supported".as_ptr());
+            plx_play_feed::starfish::drain_shared_for_test();
+        };
 
         // Native audio fed, num 200, no picture: flagged (and the Load is failed as ever).
         crate::player::reset_session_for_test();
@@ -4060,6 +4068,7 @@ mod tests {
         native();
         let epoch = FEED_SHARED.begin_native_session().expect("session");
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         refuse(epoch, 200);
         assert!(!flagged());
         FEED_SHARED.retire_native_session(epoch);
@@ -4077,9 +4086,11 @@ mod tests {
         crate::player::reset_session_for_test();
         let epoch = FEED_SHARED.begin_native_session().expect("session");
         sf_on_event(epoch, 28, 1, c"true".as_ptr());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert!(!FEED_SHARED.pipeline_eos.load(Relaxed), "not before a picture");
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
         sf_on_event(epoch, 28, 1, c"true".as_ptr());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert!(FEED_SHARED.pipeline_eos.load(Relaxed), "the pipeline said it reached the end");
         let mut ps = crate::route::PlaybackSession::IDLE;
         let mut pa = adapter::PlayerAdapter::new_fed(unsafe { plx_base::task::MainThread::assume() });
@@ -4117,14 +4128,18 @@ mod tests {
         let epoch = FEED_SHARED.begin_native_session().expect("session");
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
         sf_on_event(epoch, 18, 601, c"Resource Allocation Error".as_ptr());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert!(!take(&mut ps), "another number after a picture stays diagnostic");
         sf_on_event(epoch, 18, 600, released);
+        plx_play_feed::starfish::drain_shared_for_test();
         assert!(!failed(), "an established session is not a Load refusal");
         assert!(take(&mut ps), "the release is reported");
         assert!(!take(&mut ps), "…once");
         sf_on_event(epoch, 18, 600, released);
+        plx_play_feed::starfish::drain_shared_for_test();
         assert!(take(&mut ps), "a second release is a new edge");
         sf_on_event(epoch, 18, 600, released);
+        plx_play_feed::starfish::drain_shared_for_test();
         FEED_SHARED.retire_native_session(epoch);
         crate::player::reset_session_for_test();
         ps.step_readout(readout::ReadoutEvent::SessionReset);
@@ -4132,6 +4147,7 @@ mod tests {
 
         let epoch = FEED_SHARED.begin_native_session().expect("session");
         sf_on_event(epoch, 18, 600, released);
+        plx_play_feed::starfish::drain_shared_for_test();
         assert!(failed(), "before any picture it is still the Load refusal it always was");
         assert!(!take(&mut ps), "a Load refusal is not a revocation");
         FEED_SHARED.retire_native_session(epoch);
@@ -4207,13 +4223,17 @@ mod tests {
         };
         let epoch = FEED_SHARED.begin_native_session().expect("session");
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(ingest(&mut ps), (1, 0), "the session's first callback has no predecessor");
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(ingest(&mut ps), (2, 1), "the second one measures the first gap");
         FEED_SHARED.dg_vpres_at.store(0, Relaxed); // a seek's re-count zeroes the stamp
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(ingest(&mut ps), (3, 1), "the callback after a seek is a tick with no gap");
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null()); // after a hold: the stamp survived it
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(ingest(&mut ps), (4, 2));
         FEED_SHARED.retire_native_session(epoch);
         crate::player::reset_session_for_test();
@@ -4233,13 +4253,17 @@ mod tests {
         let epoch = FEED_SHARED.begin_native_session().expect("session");
         assert_eq!(num(), 0, "nothing recorded yet");
         sf_on_event(epoch, 2, 0, c"{\"loadCompleted\":true}".as_ptr());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(num(), 0, "a healthy callback is not an error");
         sf_on_event(epoch, 18, 601, c"Resource Allocation Error".as_ptr());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(num(), 601);
         sf_on_event(epoch, 2, 0, c"{}".as_ptr());
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(num(), 601, "a later healthy callback does not erase the latch");
         sf_on_event(epoch, 18, 99, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(num(), 601, "the FIRST error is the one that explains the session");
         assert_eq!(FEED_SHARED.dg_cb_err.load(std::sync::atomic::Ordering::Acquire), 18);
         FEED_SHARED.retire_native_session(epoch);
@@ -4262,6 +4286,7 @@ mod tests {
             crate::player::reset_session_for_test();
             let epoch = FEED_SHARED.begin_native_session().expect("session");
             sf_on_event(epoch, 18, given, std::ptr::null());
+            plx_play_feed::starfish::drain_shared_for_test();
             assert_eq!(num(), want, "num {given}");
             FEED_SHARED.retire_native_session(epoch);
         }
@@ -4325,11 +4350,13 @@ mod tests {
         let current = FEED_SHARED.begin_native_session().expect("session B");
 
         sf_on_event(retired, 0, 7_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         let stale_mutated = FEED_SHARED.seen_frame.load(std::sync::atomic::Ordering::Acquire)
             || FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire) != 0
             || FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire) != 0
             || FEED_SHARED.playpos_ns.load(std::sync::atomic::Ordering::Acquire) != 0;
         sf_on_event(current, 0, 8_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         let current_landed = FEED_SHARED.seen_frame.load(std::sync::atomic::Ordering::Acquire)
             && FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire) == 8_000_000_000;
 
@@ -4412,6 +4439,7 @@ mod tests {
         assert!(FEED_SHARED.begin_native_media_discontinuity(epoch));
 
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 0);
         assert_eq!(
             FEED_SHARED.playpos_ns.load(std::sync::atomic::Ordering::Acquire),
@@ -4424,6 +4452,7 @@ mod tests {
 
         assert!(FEED_SHARED.arm_native_presentations(epoch));
         sf_on_event(epoch, 0, 8_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 1);
         assert_eq!(
             FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire),
@@ -4445,25 +4474,30 @@ mod tests {
         // callback is latched during the call and discarded with its failed transaction.
         assert!(FEED_SHARED.begin_native_presentation_probe(epoch));
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 0);
         assert!(FEED_SHARED.reject_native_presentation_probe(epoch));
         sf_on_event(epoch, 0, 7_500_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 0);
 
         // On the retained AU's accepted retry, a callback which arrives before Feed returns is
         // replayed exactly once at commit and later callbacks flow normally.
         assert!(FEED_SHARED.begin_native_presentation_probe(epoch));
         sf_on_event(epoch, 0, 8_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 0);
         assert!(FEED_SHARED.commit_native_presentation_probe(epoch, |num| {
             sf_on_event_inner(0, num, std::ptr::null(), plx_play_feed::shared::EventScope::Live)
         }));
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 1);
         assert_eq!(
             FEED_SHARED.pres_fed.load(std::sync::atomic::Ordering::Acquire),
             8_000_000_000
         );
         sf_on_event(epoch, 0, 8_200_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert_eq!(FEED_SHARED.frames.load(std::sync::atomic::Ordering::Acquire), 2);
 
         assert!(FEED_SHARED.retire_native_session(epoch));
@@ -5552,6 +5586,7 @@ mod audio_switch_tests {
         assert!(audio_switching(), "the reload keeps the pick's meaning");
         let epoch = FEED_SHARED.begin_native_session().expect("session");
         sf_on_event(epoch, 0, 7_000_000_000, std::ptr::null());
+        plx_play_feed::starfish::drain_shared_for_test();
         assert!(!audio_switching(), "the first picture ends the switch");
         // a later seek-style reload is no longer a switch
         crate::player::reset_session_for_reload_for_test();

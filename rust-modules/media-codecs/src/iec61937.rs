@@ -1,7 +1,7 @@
 // Wire formats:
 // - DTS core IEC 61937 burst packer ported from Mokto/tvlauncher@876fd1ba4131
 //   src/ff/lossless.rs (GPL-3.0).
-// - Silent E-AC-3 32 ms carrier frame (`receiver/silent-eac3.bin`) from
+// - Silent E-AC-3 32 ms carrier frame (`iec61937/silent-eac3.bin`) from
 //   sostk/native-jelly@6460301 (GPL-3.0).
 // - DTS-HD Type IV (`spdif_header_dts4`, `spdif_dts4_subtype`, `dtshd_fallback_time`) and
 //   TrueHD MAT (`spdif_header_truehd`) ported from FFmpeg 9.1
@@ -15,16 +15,16 @@
 
 /// Size of one HBR carrier chunk substituted into `KADP_AUDIO_FeedRenderer` (three 32 768 B
 /// 48 kHz/512-sample DTS-HD bursts, or 32 ms of 192 kHz 8-channel 16-bit IEC 61937 HBR).
-pub(crate) const CARRIER_BYTES: usize = 98_304;
+pub const CARRIER_BYTES: usize = 98_304;
 
 /// Duration of one 98 304-byte carrier chunk / silent E-AC-3 frame in nanoseconds (32 ms).
-pub(crate) const FRAME_NS: i64 = 32_000_000;
+pub const FRAME_NS: i64 = 32_000_000;
 
 /// 32 ms silent E-AC-3 frame fed into Starfish's ES pipeline as the timing carrier for HBR.
-pub(crate) const SILENT_EAC3: &[u8] = include_bytes!("receiver/silent-eac3.bin");
+pub const SILENT_EAC3: &[u8] = include_bytes!("iec61937/silent-eac3.bin");
 
 /// DTS-HD extension substream (EXSS) syncword (`DCA_SYNCWORD_SUBSTREAM`).
-pub(crate) const EXSS_SYNC: [u8; 4] = [0x64, 0x58, 0x20, 0x25];
+pub const EXSS_SYNC: [u8; 4] = [0x64, 0x58, 0x20, 0x25];
 
 const DTS_CORE_SYNC: [u8; 4] = [0x7f, 0xfe, 0x80, 0x01];
 const DTSHD_RATE: usize = 768_000;
@@ -39,7 +39,7 @@ const DCA_SAMPLE_RATES: [usize; 16] = [
 
 /// Whether `raw` contains a DTS-HD extension substream syncword (`0x64 0x58 0x20 0x25`) after the
 /// `core_len`-byte DTS core frame.
-pub(crate) fn dts_has_exss(raw: &[u8], core_len: usize) -> bool {
+pub fn dts_has_exss(raw: &[u8], core_len: usize) -> bool {
     raw.get(core_len..)
         .is_some_and(|tail| tail.windows(EXSS_SYNC.len()).any(|w| w == EXSS_SYNC))
 }
@@ -48,7 +48,7 @@ pub(crate) fn dts_has_exss(raw: &[u8], core_len: usize) -> bool {
 /// IEC 61937 type-I (0x0b), type-II (0x0c), or type-III (0x0d) burst laid out as S16LE
 /// stereo PCM frames. Returns `None` for any frame that is not a supported 48 kHz core
 /// or cannot fit in its repetition period.
-pub(crate) fn dts_iec61937(core: &[u8]) -> Option<Vec<u8>> {
+pub fn dts_iec61937(core: &[u8]) -> Option<Vec<u8>> {
     if core.len() < 9 || core[..4] != DTS_CORE_SYNC || (core[8] >> 2) & 0x0f != 13 {
         return None;
     }
@@ -130,7 +130,7 @@ const fn spdif_dts4_subtype(period: usize) -> Option<u8> {
 /// - Frames exceeding `pkt_offset - 20` trigger FFmpeg's `dtshd_fallback_time` (60 s) core-only
 ///   hold-off, counted and logged.
 #[derive(Default)]
-pub(crate) struct DtsHd {
+pub struct DtsHd {
     stream: CarrierChunks,
     anchor: Option<i64>,
     dtshd_skip: usize,
@@ -139,7 +139,7 @@ pub(crate) struct DtsHd {
 }
 
 impl DtsHd {
-    pub(crate) fn push(
+    pub fn push(
         &mut self,
         raw: &[u8],
         core: &[u8],
@@ -230,7 +230,7 @@ impl DtsHd {
     }
 
     /// Flush any buffered partial 98 304-byte carrier chunk at clean EOF (zero-padded).
-    pub(crate) fn finish(&mut self) -> Vec<(i64, Vec<u8>)> {
+    pub fn finish(&mut self) -> Vec<(i64, Vec<u8>)> {
         let Some(anchor) = self.anchor else {
             return Vec::new();
         };
@@ -242,11 +242,11 @@ impl DtsHd {
             .collect()
     }
 
-    pub(crate) fn overflow_events(&self) -> u64 {
+    pub fn overflow_events(&self) -> u64 {
         self.overflow_events
     }
 
-    pub(crate) fn fallback_frames(&self) -> u64 {
+    pub fn fallback_frames(&self) -> u64 {
         self.fallback_frames
     }
 }
@@ -274,7 +274,7 @@ const MAT_CODES: [(usize, &[u8]); 3] = [
 /// 2560-byte slot from `input_timing`, with MAT start/middle/end codes at fixed offsets, and
 /// streamed into 98 304-byte [`CarrierChunks`].
 #[derive(Default)]
-pub(crate) struct Mat {
+pub struct Mat {
     buf: Vec<u8>,
     filled: usize,
     prev_time: u16,
@@ -285,7 +285,7 @@ pub(crate) struct Mat {
 }
 
 impl Mat {
-    pub(crate) fn au(&mut self, pkt: &[u8], pts: i64) -> Result<Vec<(i64, Vec<u8>)>, &'static str> {
+    pub fn au(&mut self, pkt: &[u8], pts: i64) -> Result<Vec<(i64, Vec<u8>)>, &'static str> {
         if pkt.len() < 10 {
             return Err("TrueHD access unit shorter than 10 bytes");
         }
@@ -373,7 +373,7 @@ impl Mat {
 
     /// Finalize any buffered partial MAT frame (writing remaining `MAT_MIDDLE`/`MAT_END` codes and
     /// zero-padding unused slots) and zero-pad the final partial 98 304-byte carrier chunk at EOF.
-    pub(crate) fn finish(&mut self) -> Vec<(i64, Vec<u8>)> {
+    pub fn finish(&mut self) -> Vec<(i64, Vec<u8>)> {
         let Some(anchor) = self.anchor else {
             return Vec::new();
         };

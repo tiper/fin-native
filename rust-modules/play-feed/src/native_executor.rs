@@ -12,15 +12,20 @@ use crate::seek::SeekMode;
 use crate::side_reader::SideReaderPort;
 use crate::shared::PhysicalShared;
 use crate::shared::{HlsPlayCompletion, HlsPrimeKind, Stage, Transport};
+use crate::starfish::StarfishPacketSink;
 use crate::SendPtr;
 use plx_base::task::MainThread;
 use plx_os::tv::sink::VideoSink;
 use plx_os::tv::sink::UnloadTicket;
 use plx_os::devcaps::AudioStack;
 use plx_net::stream::HttpStream;
+use plx_playback_contract::packet_sink::{
+    AccessUnit, AuSide, ClockSample, KeyKind, PacketSink, StreamKind, Submit, Timestamp,
+};
 use std::os::raw::{c_char, c_int, c_void};
 use std::ffi::CString;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 static VTOT: AtomicI64 = AtomicI64::new(0);
 static ATOT: AtomicI64 = AtomicI64::new(0);
@@ -337,6 +342,7 @@ pub fn feed_sample(
     if naus < 2 {
         return;
     }
+    let packet_sink = StarfishPacketSink::for_engine(sink, eng.shared, eng.native_epoch, eng.hbr_carrier);
     let mut fed = 0;
     while fed < 60 {
         if s.next >= naus - 1 {
@@ -346,8 +352,15 @@ pub fn feed_sample(
         let off = s.au[s.next];
         let end = s.au[s.next + 1];
         let pts = (s.loops * (naus as i64 - 1) + s.next as i64) * 41708333;
-        let r = unsafe { sink().feed(mt, s.data[off..].as_ptr(), (end - off) as u32, pts, 1) };
-        if (r as u8) != b'O' {
+        let au = AccessUnit {
+            stream: StreamKind::Video,
+            data: &s.data[off..end],
+            pts: Timestamp(pts),
+            duration: Some(Duration::from_nanos(41_708_333)),
+            key: KeyKind::NotKey,
+            side: AuSide::None,
+        };
+        if packet_sink.submit(mt, &au) != Submit::Accepted {
             break;
         }
         s.next += 1;
@@ -1505,7 +1518,7 @@ pub fn try_prime(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks
         let landing = eng.segment_landing.as_mut().filter(|seek| seek.play.is_none());
         let baseline = landing.is_some().then(|| crate::feed_state::SegmentPlay {
             position_tick: shared.dg_pos_ticks.load(Ordering::Acquire),
-            displayed: shared.sink_displayed_sequence.load(Ordering::Acquire),
+            displayed: shared.starfish_mailbox.displayed_sequence(),
             waiting_since: None,
         });
         let played = unsafe { (hooks.sink)().play(mt) };
@@ -1660,6 +1673,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         }
         let n = eng.pending_video.as_ref().unwrap().0;
         let (es, key, pts, len, data) = unsafe { aq::au_fields(n) };
+        let dur_ns = unsafe { aq::au_duration_ns(n) };
         // An Engine started with no seek armed has no rebase to carry its landing: its first video
         // keyframe is the one the Dolby Vision guard asks about ([`crate::dv_start`]).
         if !eng.rebase_pending && es == 1 && key != 0 && eng.dv_start.awaiting_landing() && meet_dv_landing(eng, pts, key) {
@@ -1824,8 +1838,18 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // Skipped while priming (to reach PRIME_NS before Play; the per-tick slice below is waived
         // until the lane holds its prime depth, then spreads the rest). Each lane's queue is
         // pts-ordered, so if the head is over budget everything behind it is too; breaking is right.
+        let packet_sink = StarfishPacketSink::for_engine(
+            hooks.sink,
+            shared,
+            eng.native_epoch,
+            eng.hbr_carrier,
+        );
+        let clock_raw = match packet_sink.clock() {
+            ClockSample::Known { media, .. } => media.0,
+            ClockSample::Unknown => PRES_NONE,
+        };
         let pres = eng.feed_pace.reference_at(
-            shared.pres_fed.load(Ordering::Relaxed),
+            clock_raw,
             crate::shared::vclock_ms(),
             shared.applied_rate_permille.load(Ordering::Relaxed),
         );
@@ -1862,14 +1886,32 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
             false
         };
         let sink_pts = to_sink_ns(fp, shared);
-        let r = plx_base::diag::spans::span("sfv", || unsafe { (hooks.sink)().feed(mt, data, len as u32, sink_pts, es) });
+        let stream = if es == 2 { StreamKind::Audio } else { StreamKind::Video };
+        let au = AccessUnit {
+            stream,
+            data: unsafe { au_bytes(data, len) },
+            pts: Timestamp(sink_pts),
+            duration: u64::try_from(dur_ns).ok().map(Duration::from_nanos),
+            key: key_kind_of(key),
+            side: AuSide::None,
+        };
+        let submit_res = packet_sink.submit(mt, &au);
+        let r = submit_reply_char(submit_res);
         if presentation_probe {
-            if (r as u8) == b'O' {
+            if submit_res == Submit::Accepted {
                 if !shared.commit_native_presentation_probe(eng.native_epoch, |num| {
-                    crate::sf_event::sf_on_event_inner(0, num, std::ptr::null(), crate::shared::EventScope::Live)
+                    crate::sf_event::sf_on_event_into(
+                        shared,
+                        eng.native_epoch,
+                        0,
+                        num,
+                        std::ptr::null(),
+                        crate::shared::EventScope::Live,
+                    );
                 }) {
                     plx_base::eventlog::log("rebase: native presentation probe lost its epoch after accepted Feed");
                 }
+                crate::starfish::drain_shared_into(shared, &packet_sink, mt);
             } else if !shared.reject_native_presentation_probe(eng.native_epoch) {
                 plx_base::eventlog::log("rebase: native presentation probe lost its epoch after rejected Feed");
             }
@@ -1880,7 +1922,7 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
         // for as long as the check lived inside this loop — where it was video-only, and one
         // frame early. `feed_both_lanes` made the same slip reachable from the AUDIO lane, which
         // the old check could not prime from at all, so the latent sloppiness became a defect.
-        if (r as u8) == b'O' && fp > eng.max_fed_video_pts {
+        if r == 'O' && fp > eng.max_fed_video_pts {
             eng.max_fed_video_pts = fp;
         }
         // prime-then-play: once PRIME_NS of the fresh (post-seek/resume) stream is buffered,
@@ -1899,16 +1941,15 @@ fn feed_stream(mt: &MainThread, eng: &mut Engine, transport: &Transport, hooks: 
             if v <= 4 || v % 100 == 0 {
                 let qb = aq::aq_bytes(qp);
                 plx_base::eventlog::log(&format!(
-                    "feed v#{v} sz={len} fed={fp} reply={} qbytes={qb}",
-                    r as u8 as char
+                    "feed v#{v} sz={len} fed={fp} reply={r} qbytes={qb}"
                 ));
             }
         }
-        if (r as u8) != b'O' {
+        if r != 'O' {
             // 'B' BufferFull -> keep pending, retry next tick (VIDEO lane only)
             shared
                 .dg_feed_state
-                .store(if (r as u8) == b'B' { 2 } else { 3 }, Ordering::Relaxed);
+                .store(if r == 'B' { 2 } else { 3 }, Ordering::Relaxed);
             break;
         }
         if eng.presentation_rearm_pending {
@@ -2024,8 +2065,18 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
     // arm writes it, on this same thread), and one pres_fed sample per tick is plenty against the
     // multi-second audio budget.
     let shift = shared.pts_shift.load(Ordering::Relaxed);
+    let packet_sink = StarfishPacketSink::for_engine(
+        hooks.sink,
+        shared,
+        eng.native_epoch,
+        eng.hbr_carrier,
+    );
+    let clock_raw = match packet_sink.clock() {
+        ClockSample::Known { media, .. } => media.0,
+        ClockSample::Unknown => PRES_NONE,
+    };
     let pres = eng.feed_pace.reference_at(
-        shared.pres_fed.load(Ordering::Relaxed),
+        clock_raw,
         crate::shared::vclock_ms(),
         shared.applied_rate_permille.load(Ordering::Relaxed),
     );
@@ -2047,6 +2098,7 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         }
         let n = eng.pending_audio.as_ref().unwrap().0;
         let (es, _key, pts, len, data) = unsafe { aq::au_fields(n) };
+        let dur_ns = unsafe { aq::au_duration_ns(n) };
         let mut fp = pts + shift;
         let first_pts = shared.first_audio_pts.load(Ordering::Acquire);
         let opens = first_pts != i64::MIN && pts == first_pts;
@@ -2104,36 +2156,21 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
             break;
         }
         let sink_pts = audio_sink_pts(fp, eng.pcm_sink_lead_ns, shared.applied_rate_permille.load(Ordering::Relaxed));
-        let (feed_ptr, feed_len, staged_seq) = if eng.hbr_carrier {
-            let chunk = unsafe { std::slice::from_raw_parts(data, len as usize) };
-            let Some(seq) = crate::ff::receiver_carrier::active_carrier().stage(
-                eng.native_epoch,
-                sink_pts.max(0) as u64,
-                chunk.to_vec(),
-            ) else {
-                break; // carrier queue full; keep pending_audio for next tick
-            };
-            (
-                crate::ff::receiver::SILENT_EAC3.as_ptr(),
-                crate::ff::receiver::SILENT_EAC3.len() as u32,
-                Some(seq),
-            )
-        } else {
-            (data, len as u32, None)
+        let stream = if es == 1 { StreamKind::Video } else { StreamKind::Audio };
+        let au = AccessUnit {
+            stream,
+            data: unsafe { au_bytes(data, len) },
+            pts: Timestamp(sink_pts),
+            duration: u64::try_from(dur_ns).ok().map(Duration::from_nanos),
+            key: KeyKind::NotKey,
+            side: AuSide::None,
         };
-        let r = plx_base::diag::spans::span("sfa", || unsafe {
-            (hooks.sink)().feed(mt, feed_ptr, feed_len, sink_pts, es)
-        });
-        if (r as u8) != b'O' {
-            if let Some(seq) = staged_seq {
-                crate::ff::receiver_carrier::active_carrier().reject(eng.native_epoch, seq);
-            }
-        }
+        let r = submit_reply_char(packet_sink.submit(mt, &au));
         // Accepted only — see the video lane's note.
-        if (r as u8) == b'O' && fp > eng.max_fed_audio_pts {
+        if r == 'O' && fp > eng.max_fed_audio_pts {
             eng.max_fed_audio_pts = fp;
         }
-        if (r as u8) == b'O' && opens {
+        if r == 'O' && opens {
             if eng.audio_start_fp.is_none() && fp - eng.max_fed_video_pts > MAX_FEED_AHEAD_NS {
                 plx_base::eventlog::log(&format!(
                     "feed: audio starts {}ms after the video fed so far; fed ahead of the clock",
@@ -2146,21 +2183,49 @@ fn feed_audio_lane(mt: &MainThread, eng: &mut Engine, hooks: &FeedHooks) {
         if a <= 4 || a % 200 == 0 {
             let qb = aq::aq_bytes(qp);
             plx_base::eventlog::log(&format!(
-                "feed a#{a} sz={len} fed={fp} reply={} qbytes={qb}",
-                r as u8 as char
+                "feed a#{a} sz={len} fed={fp} reply={r} qbytes={qb}"
             ));
         }
-        if (r as u8) == b'O' {
+        if r == 'O' {
             ATOT.fetch_add(1, Ordering::Relaxed); // accepted, not attempted — see feed_stream
             if let Some(line) = record_native_audio_packet_size(len as u32) {
                 plx_base::eventlog::log(&format!("native audio: packet sizes of the first AUs fed: {line}"));
             }
         }
-        if (r as u8) != b'O' {
+        if r != 'O' {
             break; // 'B' BufferFull -> keep pending, retry next tick (AUDIO lane only)
         }
         eng.pending_audio = None;
         fed += 1;
+    }
+}
+
+unsafe fn au_bytes<'a>(data: *const u8, len: c_int) -> &'a [u8] {
+    if data.is_null() || len <= 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(data, len as usize) }
+    }
+}
+
+fn key_kind_of(key: c_int) -> KeyKind {
+    if let Some(nal) = aq::hevc_irap_not_idr(key) {
+        KeyKind::HevcIrapNotIdr(nal)
+    } else if key != 0 {
+        KeyKind::Key
+    } else {
+        KeyKind::NotKey
+    }
+}
+
+fn submit_reply_char(s: Submit) -> char {
+    match s {
+        Submit::Accepted => 'O',
+        Submit::Full => 'B',
+        Submit::Rejected(c) => u8::try_from(c)
+            .ok()
+            .filter(|&b| b != 0)
+            .map_or('E', |b| b as char),
     }
 }
 

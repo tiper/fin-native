@@ -938,6 +938,8 @@ pub trait FeedSeek {
 
 /// The Load-side verbs and pure queries of the feed backend.
 pub trait FeedLoad {
+    /// Drain any pending epoch-scoped sink events onto the main thread before sampling or stepping.
+    fn drain_events(&mut self, _mt: &MainThread) {}
     /// Physical Load and Play transition. `no_audio` is the common player's no-audio arming.
     fn tick_load(&mut self, mt: &MainThread, now: u32, segmented_hls: bool,
         speed_deadline_ms: u32, no_audio: bool) -> LoadTick;

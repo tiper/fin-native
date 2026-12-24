@@ -19,8 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 pub use plx_media_codecs::ffi::*;
 
-#[path = "receiver.rs"]
-pub(crate) mod receiver;
+pub(crate) use plx_media_codecs::iec61937 as receiver;
 #[path = "receiver_carrier.rs"]
 pub(crate) mod receiver_carrier;
 
@@ -2566,6 +2565,16 @@ pub fn rebase_ts(t: i64, by: i64) -> i64 {
     }
 }
 
+unsafe fn pkt_duration_ns(pkt: *const AVPacket, st: *mut AVStream) -> i64 {
+    let dur = (*pkt).duration;
+    if dur > 0 {
+        let ns = av_rescale_q(dur, stream_time_base(st), NS_TB);
+        if ns > 0 { ns } else { -1 }
+    } else {
+        -1
+    }
+}
+
 /// Move a demuxed packet onto the rebased clock ([`stream_origin_ns`]), in its stream's time base,
 /// so everything downstream (the lanes' pts, subtitle cues, the side reader's anchor) reads 0-based
 /// time without knowing about it. `origin_ns == 0` is a no-op.
@@ -4805,6 +4814,7 @@ pub struct SegmentTransfer {
 pub struct HlsAu {
     pub data: Vec<u8>,
     pub pts_ns: i64,
+    pub dur_ns: i64,
     pub key: c_int,
     pub es: c_int,
 }
@@ -5203,9 +5213,11 @@ pub unsafe fn hls_demux_segment(
                 av_packet_unref(input.pkt);
                 return Err(HlsExit::Failed(HLS_MISSING_IDR));
             }
+            let dur_ns = pkt_duration_ns(input.pkt, vst);
             aus.push(HlsAu {
                 data: aubuf.clone(),
                 pts_ns: pts,
+                dur_ns,
                 key: if is_key { 1 } else { 0 },
                 es: 1,
             });
@@ -5253,6 +5265,7 @@ pub unsafe fn hls_demux_segment(
             aus.push(HlsAu {
                 data,
                 pts_ns: 0,
+                dur_ns: duration_ns.unwrap_or(-1),
                 key: 1,
                 es: 2,
             });
@@ -5402,11 +5415,12 @@ fn hls_feed_segment(
             session.media().publish(DemuxEffect::FirstAudioPts(au.pts_ns));
             *first_audio_published = true;
         }
-        if crate::aq::aq_push(
+        if crate::aq::aq_push_dur(
             queue,
             au.data.as_ptr(),
             au.data.len() as c_int,
             au.pts_ns,
+            au.dur_ns,
             au.key,
             au.es,
         ) != 0
@@ -8496,11 +8510,12 @@ pub fn demux(
                             };
                             let gate = audio_push_gate(aq_p, headroom.video_reach_ns());
                             for (chunk_pts, chunk) in tail_chunks {
-                                if crate::aq::aq_push_gated(
+                                if crate::aq::aq_push_gated_dur(
                                     aqa_p,
                                     chunk.as_ptr(),
                                     chunk.len() as c_int,
                                     chunk_pts,
+                                    receiver::FRAME_NS,
                                     1,
                                     2,
                                     gate,
@@ -8673,11 +8688,13 @@ pub fn demux(
                                 break;
                             }
                         }
-                        let pushed = crate::aq::aq_push_with_drain(
+                        let dur_ns = pkt_duration_ns(pkt, vst);
+                        let pushed = crate::aq::aq_push_with_drain_dur(
                             aq_p,
                             aubuf.as_ptr(),
                             aubuf.len() as c_int,
                             pts,
+                            dur_ns,
                             kf.au_key(),
                             1,
                             || state.drain_wire(),
@@ -8695,6 +8712,7 @@ pub fn demux(
                     } else if si == ai && FEED_AUDIO.load(Ordering::Relaxed) {
                         let ast = *streams.add(ai as usize);
                         let pts = pts_ns(pkt, ast);
+                        let dur_ns = pkt_duration_ns(pkt, ast);
                         if headroom.first_audio_ns.is_none() {
                             // Before the push, so the feed thread that pops this AU sees it: the
                             // audio lane feeds a late-starting track's first AU on this mark.
@@ -8720,11 +8738,12 @@ pub fn demux(
                             // frames of Matroska/MP4, not stacked on a transport stream's own (#1084)
                             let raw = std::slice::from_raw_parts((*pkt).data, (*pkt).size.max(0) as usize);
                             let framed = adts_framed(raw, aac_adts).unwrap_or(std::borrow::Cow::Borrowed(raw));
-                            crate::aq::aq_push_gated(
+                            crate::aq::aq_push_gated_dur(
                                 aqa_p,
                                 framed.as_ptr(),
                                 framed.len() as c_int,
                                 pts,
+                                dur_ns,
                                 1,
                                 2,
                                 gate,
@@ -8767,8 +8786,8 @@ pub fn demux(
                                     break;
                                 }
                             };
-                            crate::aq::aq_push_gated(
-                                aqa_p, burst.as_ptr(), burst.len() as c_int, pts, 1, 2, gate,
+                            crate::aq::aq_push_gated_dur(
+                                aqa_p, burst.as_ptr(), burst.len() as c_int, pts, dur_ns, 1, 2, gate,
                                 || state.drain_wire(),
                             )
                         } else if receiver_mode == ReceiverMode::HbrDts {
@@ -8795,8 +8814,8 @@ pub fn demux(
                             };
                             let mut push_rc = 0;
                             for (chunk_pts, chunk) in chunks {
-                                push_rc = crate::aq::aq_push_gated(
-                                    aqa_p, chunk.as_ptr(), chunk.len() as c_int, chunk_pts, 1, 2, gate,
+                                push_rc = crate::aq::aq_push_gated_dur(
+                                    aqa_p, chunk.as_ptr(), chunk.len() as c_int, chunk_pts, receiver::FRAME_NS, 1, 2, gate,
                                     || state.drain_wire(),
                                 );
                                 if push_rc != 0 {
@@ -8827,8 +8846,8 @@ pub fn demux(
                             };
                             let mut push_rc = 0;
                             for (chunk_pts, chunk) in chunks {
-                                push_rc = crate::aq::aq_push_gated(
-                                    aqa_p, chunk.as_ptr(), chunk.len() as c_int, chunk_pts, 1, 2, gate,
+                                push_rc = crate::aq::aq_push_gated_dur(
+                                    aqa_p, chunk.as_ptr(), chunk.len() as c_int, chunk_pts, receiver::FRAME_NS, 1, 2, gate,
                                     || state.drain_wire(),
                                 );
                                 if push_rc != 0 {
@@ -8845,16 +8864,17 @@ pub fn demux(
                                 av_packet_unref(pkt);
                                 break;
                             };
-                            crate::aq::aq_push_gated(
-                                aqa_p, core.as_ptr(), core.len() as c_int, pts, 1, 2, gate,
+                            crate::aq::aq_push_gated_dur(
+                                aqa_p, core.as_ptr(), core.len() as c_int, pts, dur_ns, 1, 2, gate,
                                 || state.drain_wire(),
                             )
                         } else {
-                            crate::aq::aq_push_gated(
+                            crate::aq::aq_push_gated_dur(
                                 aqa_p,
                                 (*pkt).data,
                                 (*pkt).size,
                                 pts,
+                                dur_ns,
                                 1,
                                 2,
                                 gate,

@@ -148,6 +148,7 @@ impl FeedSeek for SharedFeedSet {
 
 impl FeedLoad for SharedFeedSet {
     forward_mut! {
+        drain_events(mt: &MainThread);
         tick_load(mt: &MainThread, now: u32, segmented_hls: bool,
             speed_deadline_ms: u32, no_audio: bool) -> LoadTick;
         tick_presentation(mt: &MainThread, route: HoldRoute, immersive: bool)

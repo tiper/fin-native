@@ -19,7 +19,7 @@ crate-type = ["rlib"]
 # The simulator's stand-in for the Starfish/ACB seam (`ffi_host`, which the application hands its
 # callback, rebase and frame sink as `Hooks`) and the `sim` test hooks of `shared`.
 sim = []
-test-support = ["plx_media_codecs/test-support"]
+test-support = ["plx_media_codecs/test-support", "plx_os/test-support"]
 devtriggers = ["plx_media_codecs/devtriggers"]
 
 [dependencies]
@@ -42,6 +42,8 @@ serde = { version = "1", default-features = false, features = ["derive", "alloc"
 # So `cargo test -p plx_play_feed` alone builds (the layer crates' rule): the tests share
 # `plx_base::testlock`, which the unit suite otherwise gets from its sibling packages' features.
 plx_base = { path = "../base", features = ["test-support"] }
+plx_os = { path = "../os", features = ["test-support"] }
+plx_playback_contract = { path = "../playback-contract", features = ["test-support"] }
 
 [lints]
 workspace = true
