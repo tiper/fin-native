@@ -1806,7 +1806,7 @@ pub struct Plan {
     pub tsession: String,
     pub sess: String,
     pub part_id: i64,
-    /// The key of the Part this plan plays (a FinNative row, played by its key, names none).
+    /// The played Part's key, the path [`part_id`](Self::part_id) is read from.
     pub part: String,
     /// The played version's `mediaIndex`: 0 for the default, else the picked version's position
     /// in the item this resolve fetched. `part_id` and the source codecs are that version's too.

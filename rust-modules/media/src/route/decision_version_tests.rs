@@ -371,6 +371,31 @@ fn a_picked_version_transcodes_from_its_own_index() {
     }
 }
 
+/// The clock reader is admitted on, and opens, the version that plays. The request names the default's
+/// part; under a fixed quality the copy remux has no Original candidate to name the other one.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn the_clock_reader_reads_the_version_that_plays() {
+    let (plan, _) = resolve_with("rk-4k", FOUR_K_DEFAULT, MDE_TRANSCODE_COPY, |env| {
+        env.direct_play_mode = DirectPlayMode::Disabled;
+        env.quality = Quality::P1080;
+        env.version = Some(plx_plex::plex::MediaId(3086));
+    });
+    assert!(plan.contract.remux && plan.auto_original.is_none(), "setup: a copy remux, not the Original's: {}", plan.url);
+    let mut ps = crate::route::PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let sid = plx_plex::plex::register_for_test("versions", "127.0.0.1", 32411, "token", "versions-client");
+    plx_plex::plex::client_for(sid).unwrap().set_link(plx_plex::plex::probe::Location::Local);
+    seed_request_for_test(&mut ps, "rk-4k");
+    ps.request.as_mut().expect("seeded").part = FOUR_K_DEFAULT.0.into();
+    test_support::apply_plan(&mut ps, plan, "rk-4k");
+    commit_subtitle_selection(&mut ps, -1, 79, true);
+    let target = side_reader_target(&ps).expect("the 1080p version's bitrate admits the reader");
+    assert!(target.clock_only());
+    assert_eq!((target.part.as_str(), target.part_kbps), ("/library/parts/3134/1/file.mkv", 2_372));
+    plx_plex::plex::reset_servers_for_test();
+}
+
 #[test]
 #[cfg(feature = "devtriggers")]
 fn a_version_the_item_no_longer_lists_plays_the_default() {

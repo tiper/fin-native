@@ -241,11 +241,50 @@ fn a_refused_rebuild_draws_the_forced_sidecar_again() {
         lane.rig.refuse_decisions(1);
         assert!(commit_audio_pick(&mut lane.ps, eac3(36_016, 2), None));
         assert_eq!(on_screen(&lane), followed, "setup: the subtitle follows the audio");
+        // OK on the checked Forced only row commits what is shown once more, and changes nothing.
+        let ordinal = lane.ps.cur_sub_ordinal;
+        commit_forced_only_and_sidecar(&mut lane.ps, ordinal, followed.0, "eng", false);
         assert!(!lane.fly(), "the server refused the rebuild");
         assert_eq!((cur_audio_sid(&lane.ps), on_screen(&lane)), (HELD_AUDIO, (HELD_SUB, true)), "after {followed:?}");
         crate::player::sidecar::reset();
         lane.finish();
     }
+}
+
+/// **A quality change is not an audio pick.** One queued before a direct play's first frame leaves the
+/// audio alone, so the forced track the container's names reveal on that frame is what plays: refused,
+/// the change takes back its own ceiling and not the track, which nothing would look for again.
+#[test]
+fn a_refused_quality_change_keeps_the_forced_track_the_names_revealed() {
+    const FORCED: i64 = 55_003;
+    let unnamed = |id: i64| plx_data::metadata::Stream {
+        id, lang_code: "eng".into(), codec: "srt".into(), ..Default::default()
+    };
+    let item = plx_data::metadata::PlayingItem {
+        audio: vec![eac3_track()],
+        ..plx_data::metadata::PlayingItem::with_subs(vec![unnamed(55_001), unnamed(FORCED)])
+    };
+    let memo = SubtitleMemo::ForcedOnly { lang: "eng".into() };
+    let mut lane = Lane::start(FlightRig::start_direct);
+    let mut ctx = TrackContext::of_landing(&item, "eng", Some(&memo));
+    ctx.owe_rematch(Some(&memo), 0);
+    lane.ps.track_ctx = Some(ctx);
+    lane.ps.sub_mode = SubMode::ForcedOnly;
+    lane.ps.cur_sub_sid = 0;
+    lane.ps.cur_src = (28_000, 1_920, 1_080);
+    commit_in_place_route_projection(&lane.ps, false);
+
+    lane.rig.refuse_decisions(1);
+    apply_quality_choice(&mut lane.ps, Quality::P720);
+    assert!(pending_user_route_intent(UserRouteIntent::Retranscode), "setup: the change waits for a rebuild");
+    publish_container_names(&mut lane.ps, &["", "Forced"]);
+    on_decoded_frame(&mut lane.ps);
+    assert_eq!((lane.ps.cur_sub_sid, lane.ps.cur_sub_ordinal), (FORCED, 1), "setup: the names reveal the track");
+
+    assert!(!lane.fly(), "the server refused the rebuild");
+    assert_eq!((lane.ps.cur_sub_sid, lane.ps.cur_sub_ordinal), (FORCED, 1), "the track is still shown");
+    assert_eq!(lane.ps.cur_contract.ceiling, None, "and the refused quality is not the route's");
+    lane.finish();
 }
 
 /// The same pick, accepted: remembered when its claim is prepared, and the server's selection is the

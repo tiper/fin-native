@@ -561,7 +561,9 @@ pub fn commit_forced_only_pick(
 ) {
     // An OK on the checked row changes nothing, so it writes no selection over an external file (W5).
     let put = changed || !session_part_has_external(ps);
-    let rebuilds = commit_subtitle_selection_inner(ps, sub_idx, stream_id, client_renderable, put, true);
+    // The same OK, on the subtitle of an audio pick still to be taken, records nothing either.
+    let applied = changed || !audio_pick_outstanding(ps);
+    let rebuilds = commit_subtitle_selection_inner(ps, sub_idx, stream_id, client_renderable, put, applied);
     ps.sub_mode = SubMode::ForcedOnly;
     if changed {
         if let Some(ctx) = ps.track_ctx.as_mut() {
@@ -652,7 +654,7 @@ pub fn commit_forced_only_and_sidecar(
 fn commit_derived_subtitle(ps: &mut PlaybackSession, picked: (i64, i32), forced_only: bool, put: bool) {
     let (id, ordinal) = picked;
     let client_renderable = ordinal >= 0 || parked_sidecar(ps, id).is_some();
-    let applied = !retranscode_outstanding();
+    let applied = !audio_pick_outstanding(ps);
     commit_subtitle_selection_inner(ps, ordinal, id, client_renderable, put, applied);
     draw_parked_sidecar(ps, id);
     if forced_only {
