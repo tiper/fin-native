@@ -78,7 +78,18 @@ else
 fi
 NDK=${WEBOS_SDK:-$HOME/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot}
 SYSROOT="$NDK/arm-webos-linux-gnueabi/sysroot"
+# `TIZEN_ARCH=armv7|x86_64` builds the Tizen FFmpeg trio (`libavutil-plx`, `libavcodec-plx`,
+# `libavformat-plx`, with `--disable-swscale`). `HOST` and `TIZEN_ARCH` are mutually exclusive.
 HOST=${HOST:-}
+TIZEN_ARCH=${TIZEN_ARCH:-}
+if [ -n "$HOST" ] && [ -n "$TIZEN_ARCH" ]; then
+  echo "ffmpeg: HOST and TIZEN_ARCH cannot both be set" >&2
+  exit 1
+fi
+if [ -n "$TIZEN_ARCH" ] && [ "$TIZEN_ARCH" != "armv7" ] && [ "$TIZEN_ARCH" != "x86_64" ]; then
+  echo "ffmpeg: TIZEN_ARCH must be armv7 or x86_64 (got '$TIZEN_ARCH')" >&2
+  exit 1
+fi
 # WHERE EACH HALF LIVES, and why they are no longer in the same place.
 #
 # The PREFIX — the 3.8 MB of installed libraries and headers — stays inside the checkout, exactly
@@ -111,6 +122,10 @@ HOST=${HOST:-}
 # copy instead of downloading it twice.
 if [ -n "$HOST" ]; then
   PREFIX="$ROOT/vendor/ffmpeg-prefix-host"
+elif [ "$TIZEN_ARCH" = "armv7" ]; then
+  PREFIX="$ROOT/vendor/ffmpeg-prefix-tizen-armv7"
+elif [ "$TIZEN_ARCH" = "x86_64" ]; then
+  PREFIX="$ROOT/vendor/ffmpeg-prefix-tizen-x86_64"
 else
   PREFIX="$ROOT/vendor/ffmpeg-prefix"
 fi
@@ -144,8 +159,11 @@ fi
 # misleading "C compiler test failed", so --cross-prefix must be absolute.
 CROSS="$NDK/bin/arm-webos-linux-gnueabi-"
 
-if [ -z "$HOST" ]; then
+if [ -z "$HOST" ] && [ "$TIZEN_ARCH" != "x86_64" ]; then
   [ -x "${CROSS}gcc" ] || { echo "ffmpeg: no NDK at $NDK — run 'make setup-env'" >&2; exit 1; }
+elif [ "$TIZEN_ARCH" = "x86_64" ]; then
+  command -v cc >/dev/null 2>&1 || { echo "ffmpeg: cc is required for TIZEN_ARCH=x86_64" >&2; exit 1; }
+  command -v strip >/dev/null 2>&1 || { echo "ffmpeg: strip is required for TIZEN_ARCH=x86_64" >&2; exit 1; }
 fi
 
 
@@ -212,6 +230,10 @@ fi
 if [ -n "$HOST" ]; then
   # No --arch/--cpu/--target-os: configure detects this Mac, which is the point.
   set -- --prefix=/plx
+elif [ "$TIZEN_ARCH" = "x86_64" ]; then
+  set -- --prefix=/plx \
+    --arch=x86_64 --target-os=linux --cc=cc --disable-x86asm \
+    --extra-ldflags='-Wl,--build-id=sha1'
 else
   # `--build-id=sha1` gives each shared object the same stable identity the app binary carries
   # (ci/check-elf.sh), which is what pairs a crash frame inside it with the symbols
@@ -241,7 +263,7 @@ set -- "$@" \
   --enable-decoder=aac,ac3,eac3,dca,mp3,mp2,flac,opus,vorbis,truehd,mlp,alac,pcm_s16le,pcm_s24le,pcm_s16be,pcm_s24be,pcm_s32le,pcm_s32be \
   --enable-protocol=file
 
-if [ "${RELEASE:-}" = "1" ]; then
+if [ -n "$TIZEN_ARCH" ] || [ "${RELEASE:-}" = "1" ]; then
   set -- "$@" --disable-swscale
 else
   set -- "$@" --enable-encoder=mpeg1video --enable-muxer=mpegts
@@ -253,7 +275,13 @@ fi
 # and a host build share this script and must not share a tree), the NDK and sysroot paths that
 # end up on the configure line, and the flag list itself — which is what keeps a RELEASE tree and
 # a dev tree apart.
-if [ -n "$HOST" ]; then ARCHTAG=host; else ARCHTAG=arm; fi
+if [ -n "$HOST" ]; then
+  ARCHTAG=host
+elif [ -n "$TIZEN_ARCH" ]; then
+  ARCHTAG="tizen-$TIZEN_ARCH"
+else
+  ARCHTAG=arm
+fi
 CACHE_ROOT=${PLX_BUILD_CACHE-$HOME/.cache/plxnative}
 # ABSOLUTE, because this script `cd`s into $SRC before it uses $WORK again. A relative root such
 # as `PLX_BUILD_CACHE=.plx-cache` would leave $WORK relative too, and after the `cd` every later
@@ -264,7 +292,7 @@ if [ -n "$CACHE_ROOT" ]; then
   CACHE_ROOT=$(cd "$CACHE_ROOT" && pwd)
 fi
 FLAGS_ALL=$*
-if [ -n "$CACHE_ROOT" ]; then
+if [ -n "$CACHE_ROOT" ] || [ -n "$TIZEN_ARCH" ]; then
   # THE COMPILER IS AN INPUT, and naming only the PATH to it is not naming it. `WEBOS_SDK` is a
   # fixed location — `make setup-env` reinstalls the NDK in place — so an upgraded toolchain
   # produces an unchanged key, and FFmpeg's makefiles have no dependency on the compiler's own
@@ -278,7 +306,7 @@ if [ -n "$CACHE_ROOT" ]; then
   # `arm-webos-linux-gnueabi-*` name in the NDK points at one `toolchain-wrapper` — whose metadata
   # does not move when the wrapper behind it is replaced; `-L` follows to the file that actually
   # changed.
-  if [ -n "$HOST" ]; then
+  if [ -n "$HOST" ] || [ "$TIZEN_ARCH" = "x86_64" ]; then
     TOOLCHAIN="$(cc -dumpmachine 2>/dev/null)|$(cc --version 2>/dev/null | head -1)"
   else
     # `${CROSS}gcc` is a symlink to `toolchain-wrapper`, and so is every other tool name in this
@@ -305,6 +333,25 @@ if [ -n "$CACHE_ROOT" ]; then
   INHERITED="$(shasum -a 256 "$ROOT/ci/arm-cc.py" "$ROOT/ci/check-link-evidence.py" | cut -d' ' -f1)|${CFLAGS-}|${CPPFLAGS-}|${LDFLAGS-}|${CXXFLAGS-}|${PKG_CONFIG_PATH-}"
   KEY=$(printf '%s|%s|%s|%s|%s|%s|%s|%s' "$VERSION" "$SHA256" "$ARCHTAG" "$CROSS" "$SYSROOT" "$TOOLCHAIN" "$INHERITED" "$FLAGS_ALL" \
         | shasum -a 256 | cut -c1-16)
+  if [ -n "$TIZEN_ARCH" ]; then
+    TIZEN_KEY=$(printf '%s|%s' "$KEY" "$(shasum -a 256 "$0" "$ROOT/ci/stage-link-evidence.py" | cut -d' ' -f1)" \
+                | shasum -a 256 | cut -c1-16)
+    if [ -f "$PREFIX/.plx-tizen-key" ] && [ "$(cat "$PREFIX/.plx-tizen-key")" = "$TIZEN_KEY" ] \
+       && [ -f "$PREFIX/include/libavformat/avformat.h" ] \
+       && [ -f "$PREFIX/lib/libavutil-plx.so.61" ] && [ -f "$PREFIX/lib/libavcodec-plx.so.63" ] \
+       && [ -f "$PREFIX/lib/libavformat-plx.so.63" ]; then
+      echo "ffmpeg: prefix up to date ($PREFIX)"
+      for f in "$PREFIX"/lib/lib*-plx.so.*; do
+        case "$f" in *.link.*) continue ;; esac
+        if [ -f "$f" ] && [ ! -L "$f" ]; then
+          printf '  %-28s %6s KB\n' "$(basename "$f")" "$(( $(wc -c < "$f") / 1024 ))"
+        fi
+      done
+      exit 0
+    fi
+  fi
+fi
+if [ -n "$CACHE_ROOT" ]; then
   WORK="$CACHE_ROOT/ffmpeg/$ARCHTAG-$VERSION-$KEY"
   # One tree, N checkouts, so two of them can arrive at once — a fleet launches its lanes
   # together, which is exactly the case that would have them configure over each other's
@@ -386,7 +433,13 @@ if [ -n "$CACHE_ROOT" ]; then
   trap 'release_lock; trap - INT  EXIT; kill -INT  $$' INT
   trap 'release_lock; trap - TERM EXIT; kill -TERM $$' TERM
 else
-  if [ -n "$HOST" ]; then WORK="$ROOT/vendor/ffmpeg-build-host"; else WORK="$ROOT/vendor/ffmpeg-build"; fi
+  if [ -n "$HOST" ]; then
+    WORK="$ROOT/vendor/ffmpeg-build-host"
+  elif [ -n "$TIZEN_ARCH" ]; then
+    WORK="$ROOT/vendor/ffmpeg-build-tizen-$TIZEN_ARCH"
+  else
+    WORK="$ROOT/vendor/ffmpeg-build"
+  fi
 fi
 SRC="$WORK/ffmpeg-$VERSION"
 mkdir -p "$WORK" "$TARDIR"
@@ -475,7 +528,7 @@ if [ ! -d "$SRC" ]; then
 fi
 
 cd "$SRC"
-if [ -z "$HOST" ]; then
+if [ -z "$HOST" ] && [ "$TIZEN_ARCH" != "x86_64" ]; then
   # Relative configure spelling avoids embedding the checkout path in avutil_configuration.
   cp "$ROOT/ci/arm-cc.py" ./plx-arm-cc.py
   cp "$ROOT/ci/check-link-evidence.py" ./check-link-evidence.py
@@ -500,7 +553,7 @@ make install DESTDIR="$WORK/destdir" > "$WORK/install.log" 2>&1
 mkdir -p "$PREFIX"
 cp -R "$WORK/destdir/plx/." "$PREFIX/"
 # Strip each real ELF, then prove the exact strip transformation against its link receipt.
-if [ -z "$HOST" ]; then
+if [ -z "$HOST" ] && [ "$TIZEN_ARCH" != "x86_64" ]; then
   for elf in "$SRC"/libavutil/libavutil-plx.so.* "$SRC"/libavcodec/libavcodec-plx.so.* "$SRC"/libavformat/libavformat-plx.so.* "$SRC"/libswscale/libswscale-plx.so.*; do
     case "$elf" in *.link.*) continue ;; esac
     [ -f "$elf" ] && [ ! -L "$elf" ] || continue
@@ -514,6 +567,15 @@ if [ -z "$HOST" ]; then
     "${CROSS}strip" --strip-unneeded "$target"
     python3 "$ROOT/ci/stage-link-evidence.py" "$elf" "$target" --stripped
   done
+elif [ "$TIZEN_ARCH" = "x86_64" ]; then
+  for target in "$PREFIX"/lib/libavutil-plx.so.* "$PREFIX"/lib/libavcodec-plx.so.* "$PREFIX"/lib/libavformat-plx.so.*; do
+    case "$target" in *.link.*) continue ;; esac
+    [ -f "$target" ] && [ ! -L "$target" ] || continue
+    strip --strip-unneeded "$target"
+  done
+fi
+if [ -n "$TIZEN_ARCH" ] && [ -n "${TIZEN_KEY-}" ]; then
+  printf '%s' "$TIZEN_KEY" > "$PREFIX/.plx-tizen-key"
 fi
 
 # LAST USED, not last built. `--cache` prunes trees nobody has needed for a month, and a

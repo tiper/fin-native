@@ -599,21 +599,19 @@ Diagnostics > Packet player test, the elementary-stream player `libesplusplayer.
 up (`rust-modules/platform-tizen/src/esprobe/api.rs`, `esprobe/run.rs` `fallback_presence`). The .NET host also opens
 two by name when it P/Invokes them (`tizen/host/PlxHost/PlayerNative.cs`): the device's media player library `libcapi-media-player.so.0`, which plays the
 video the application asks for (the host's `player_open` and `player_verb`; it is probed with `dlopen` at start and a device without it simply plays nothing),
-and `libecore_wl2.so.1` again, to find the window `libplx.so` made. All of them are the Tizen image's own; none is staged. The library also tries names this package does NOT ship, which fail to open: the bundled FFmpeg (`libavformat-plx.so.63`,
-`libavcodec-plx.so.63`, `libavutil-plx.so.61`, and the dev capture's scaler; `rust-modules/media-codecs/src/ffi.rs:310-455`, the `ff: ... MISSING` lines of
-`docs/tizen.md`), the renderer's name of the OTHER architecture (each package carries one of `libass-plx.so.0` and `libass-plx-host.so.0`) and, in a `devtriggers` build with the dev capture on, `libturbojpeg.so.0` in the application directory (`rust-modules/src/capture.rs:472`).
+and `libecore_wl2.so.1` again, to find the window `libplx.so` made. All of them are the Tizen image's own; none is staged. The Tizen packages built with `tizen-ffmpeg` carry the bundled FFmpeg trio in `res/` (`res/libavutil-plx.so.61`, `res/libavcodec-plx.so.63`, `res/libavformat-plx.so.63`), built by `ci/build-ffmpeg.sh` with `TIZEN_ARCH=armv7|x86_64` and `--disable-swscale` (so `libswscale-plx` is never shipped) and checked by `ci/check-tizen-so.py verify --ffmpeg`; those libraries dynamically load the television's own `libz.so.1`. The library also tries names this package does NOT ship, which fail to open: the dev capture's scaler (`libswscale-plx`), the renderer's name of the OTHER architecture (each package carries one of `libass-plx.so.0` and `libass-plx-host.so.0`) and, in a `devtriggers` build with the dev capture on, `libturbojpeg.so.0` in the application directory (`rust-modules/src/capture.rs:472`).
 Not compiled into this library at all: the webOS port (`libhelpers.so.2`, `rust-modules/platform-webos/src/system.rs:985`), the separate storage
 service binary (`luna-service2` and `glib-2.0`, `rust-modules/os/src/storage_service/bus.rs:23,42`), Sentry Native (declared by the webOS platform, `rust-modules/platform-webos/src/crash_capture.rs`) and zlib (the `lab-diagnostics` feature, `rust-modules/base/src/diag.rs:7`, which
 `TIZEN_FEATURES` does not enable). EGL lookups by `rust-modules/gfx/src/egl.rs:110` only look at an EGL already mapped (`RTLD_NOLOAD`) and open nothing.
-The package's only assemblies are our own `bin/PlxHost.dll` (with its `bin/PlxHost.pdb`) and its only native libraries are `lib/libplx.so` and the
-renderer in `res/` (beside them it holds the manifest, the signatures, `PlxHost.deps.json`, the rest of `res/` and `shared/res/`). `PlxHost.deps.json` of the emulator-run package gives runtime
+The package's only assemblies are our own `bin/PlxHost.dll` (with its `bin/PlxHost.pdb`) and its only native libraries are `lib/libplx.so`, the
+renderer in `res/`, and the three bundled FFmpeg libraries in `res/` (`res/libavutil-plx.so.61`, `res/libavcodec-plx.so.63`, `res/libavformat-plx.so.63`; beside them it holds the manifest, the signatures, `PlxHost.deps.json`, the rest of `res/` and `shared/res/`). `PlxHost.deps.json` of the emulator-run package gives runtime
 assets for `PlxHost/1.0.0` alone, and lists four referenced packages with no runtime or native assets: `Tizen.NET` and `Tizen.NET.API8` (both
 8.0.0.15631), which the device's runtime provides; `Tizen.NET.Sdk` 1.1.9, which is build-time only; and `Microsoft.NETCore.Platforms` 3.1.0, a metadata
 package with no assemblies. None of them is carried. `verify_tpk`
-(`tizen/package.py`, `ALLOWED_BIN`, `ALLOWED_LIB`, `ASS_NAMES`) refuses a package with any other file under `bin/` or `lib/` or any other ELF object
+(`tizen/package.py`, `ALLOWED_BIN`, `ALLOWED_LIB`, `ASS_NAMES`, `FFMPEG_NAMES`) refuses a package with any other file under `bin/` or `lib/` or any other ELF object
 outside `lib/`, so a new assembly or native library needs an entry in this section first. Every other heading of this file has exactly one disposition for the `.tpk`:
 
-- **1.1 FFmpeg: does not apply.** Not linked and not staged; the library's attempt to open its own FFmpeg names finds nothing.
+- **1.1 FFmpeg: applies as written**, to packages built with `tizen-ffmpeg`, which stage `res/libavutil-plx.so.61`, `res/libavcodec-plx.so.63`, and `res/libavformat-plx.so.63` (`--disable-swscale`, so `libswscale-plx` is omitted); the "app directory" there is `res/`. The bundled FFmpeg dynamically loads the television's own `libz.so.1` (not redistributed; Tizen 6.0 provides zlib 1.2.11).
 - **1.2 Native ASS rendering: applies as written**, to the renderer in `res/` (above); the "app directory" there is `res/`. The FreeType and zlib
   texts section 5 attributes to 1.2 serve this section's SDL2_ttf FreeType as well.
 - **1.3 Libraries provided by your television: applies with a difference.** `libplx.so` links the Tizen image's glibc dynamically
@@ -642,7 +640,7 @@ outside `lib/`, so a new assembly or native library needs an entry in this secti
   `libwayland-client` (through Ecore_Wl2), `libcapi-media-player.so.0` (opened by the host at run time, above) and, on request, `libgstreamer-1.0.so.0` and
   `libesplusplayer.so` (opened at run time, above). SDL2, SDL2_ttf and FreeType are NOT
   dynamically linked (statically linked, above), and the renderer's FreeType, FriBidi, HarfBuzz, libunibreak and libass are its own (1.2), never
-  the image's. Not loaded by this library: zlib, luna-service2 and GLib (above).
+  the image's. Not loaded by `libplx.so`: luna-service2 and GLib (above); `libz.so.1` is loaded by the bundled FFmpeg in `res/`.
 - **4 Not determined: applies with a difference.** Its "licence not established" list is the `.ipk`'s (LG's `libGLESv2.so.2`, `libAcbAPI`,
   `libplayerAPIs`, `libpf`); the Tizen library does not link the last three. The Tizen image's own `libGLESv2.so.2` is required by the library and
   its licence is likewise not established; the licences of the other Tizen-image libraries listed in 3 (libEGL, Ecore, `libwayland-egl`,
@@ -653,7 +651,7 @@ outside `lib/`, so a new assembly or native library needs an entry in this secti
   The `.tpk` ships the same `licenses/*.txt` set under `res/licenses/` (and `LICENSE`, `LICENSING.md`, `TRADEMARKS.md` beside them rather than at a
   package root); the texts this package's contents need are `Zlib.txt` and `FreeType.txt` (this section and 1.2), `libass-ISC.txt`,
   `HarfBuzz-Old-MIT.txt` and `libunibreak-Zlib.txt` (1.2), `MIT.txt`, `Apache-2.0.txt`, `LLVM-exception.txt`, `Unicode-3.0.txt`, `ICU4X.txt`,
-  `libm.txt` and `qrcodegen.txt` (2.2, 2.4, 2.9), `LGPL-2.1.txt` (1.2's FriBidi, 1.3), `res/OFL.txt`, and `res/OFL-subtitle-fonts.txt` (2.3). `verify_tpk` refuses a package without
+  `libm.txt` and `qrcodegen.txt` (2.2, 2.4, 2.9), `LGPL-2.1.txt` (1.1's FFmpeg, 1.2's FriBidi, 1.3), `res/OFL.txt`, and `res/OFL-subtitle-fonts.txt` (2.3). `verify_tpk` refuses a package without
   the 1.2 texts.
 - **6 Deliberately not listed: applies as written.** libjpeg-turbo (looked up in the application directory by the dev capture, and not staged),
   jsmpeg and the Open Watch Party test data are not in the `.tpk` either (nothing of them is staged or linked).

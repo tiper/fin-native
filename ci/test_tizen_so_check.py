@@ -530,6 +530,7 @@ class RendererRules(unittest.TestCase):
             header.write_text(HEADER)
             cs.write_text(CSHARP)
             so.write_bytes(b"")
+            self.assertEqual(checker.main(["abi", "--header", str(header), "--host-cs", str(cs)]), 0)
             code = checker.main(["verify", str(so), "--header", str(header), "--host-cs", str(cs), "--ass", str(so)])
             self.assertEqual(code, 1)
 
@@ -537,15 +538,151 @@ class RendererRules(unittest.TestCase):
         mk = (HERE.parent / "mk/platform-tizen.mk").read_text(encoding="utf-8")
         verify_line = mk[mk.index("TIZEN_VERIFY ="):mk.index("\ntizen-verify:\n")]
         self.assertIn("--ass $(TIZEN_ASS) --ass-header $(TIZEN_ASS_HEADER)", verify_line)
+        self.assertIn("--ffmpeg $(TIZEN_BUILD)", verify_line)
         self.assertIn("TIZEN_ASS_HEADER   = include/ass.h", mk)
         for arch, name in (("armv7", "libass-plx.so.0"), ("x86_64", "libass-plx-host.so.0")):
             self.assertEqual(checker.ASS_SONAMES[arch], name)
         self.assertEqual(mk.count("TIZEN_ASS_NAME     = libass-plx.so.0"), 1)
         self.assertEqual(mk.count("TIZEN_ASS_NAME     = libass-plx-host.so.0"), 1)
-        self.assertIn("tizen-so: tizen-sdl tizen-libass", mk)
-        for goal in ("package.py stage --so $(TIZEN_SO) --ass $(TIZEN_ASS)", "package.py tpk --so $(TIZEN_SO) --ass $(TIZEN_ASS)",
-                     "--ass tizen/out/nightly/$(TIZEN_ARCH)/$(TIZEN_ASS_NAME)"):
+        self.assertIn("tizen-so: tizen-sdl tizen-libass tizen-ffmpeg", mk)
+        for goal in ("package.py stage --so $(TIZEN_SO) --ass $(TIZEN_ASS) --ffmpeg-dir $(TIZEN_BUILD)",
+                     "package.py tpk --so $(TIZEN_SO) --ass $(TIZEN_ASS) --ffmpeg-dir $(TIZEN_BUILD)",
+                     "--ass tizen/out/nightly/$(TIZEN_ARCH)/$(TIZEN_ASS_NAME) --ffmpeg-dir tizen/out/nightly/$(TIZEN_ARCH)"):
             self.assertIn(goal, mk)
+
+
+AVUTIL_READELF_D = """
+Dynamic section at offset 0x1000 contains 10 entries:
+ 0x0000000000000001 (NEEDED)             Shared library: [libm.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [libpthread.so.0]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x000000000000000e (SONAME)             Library soname: [libavutil-plx.so.61]
+"""
+
+AVCODEC_READELF_D = """
+Dynamic section at offset 0x1000 contains 10 entries:
+ 0x0000000000000001 (NEEDED)             Shared library: [libavutil-plx.so.61]
+ 0x0000000000000001 (NEEDED)             Shared library: [libm.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [libz.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x000000000000000e (SONAME)             Library soname: [libavcodec-plx.so.63]
+"""
+
+AVFORMAT_READELF_D = """
+Dynamic section at offset 0x1000 contains 10 entries:
+ 0x0000000000000001 (NEEDED)             Shared library: [libavcodec-plx.so.63]
+ 0x0000000000000001 (NEEDED)             Shared library: [libavutil-plx.so.61]
+ 0x0000000000000001 (NEEDED)             Shared library: [libz.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x000000000000000e (SONAME)             Library soname: [libavformat-plx.so.63]
+"""
+
+AVUTIL_READELF_SYMS = """
+Symbol table '.dynsym' contains 6 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND memcpy@GLIBC_2.14 (2)
+     2: 0000000000000000     0 NOTYPE  WEAK   DEFAULT  UND __gmon_start__
+     3: 0000000000001000    40 FUNC    GLOBAL DEFAULT   12 av_malloc@@LIBAVUTIL_PLX_61
+     4: 0000000000001100    40 FUNC    GLOBAL DEFAULT   12 av_frame_alloc@@LIBAVUTIL_PLX_61
+"""
+
+AVCODEC_READELF_SYMS = """
+Symbol table '.dynsym' contains 6 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND av_malloc@LIBAVUTIL_PLX_61 (3)
+     2: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND inflate
+     3: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND memcpy@GLIBC_2.14 (2)
+     4: 0000000000002000    40 FUNC    GLOBAL DEFAULT   12 avcodec_find_decoder@@LIBAVCODEC_PLX_63
+"""
+
+AVFORMAT_READELF_SYMS = """
+Symbol table '.dynsym' contains 7 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND av_frame_alloc@LIBAVUTIL_PLX_61 (3)
+     2: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND avcodec_find_decoder@LIBAVCODEC_PLX_63 (4)
+     3: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND inflateValidate@ZLIB_1.2.9 (5)
+     4: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND inflateEnd
+     5: 0000000000003000    40 FUNC    GLOBAL DEFAULT   12 avformat_open_input@@LIBAVFORMAT_PLX_63
+"""
+
+
+def make_ffmpeg_objects(arch="x86_64"):
+    hdr = ARM_HEADER if arch == "armv7" else "  Class: ELF64\n  Machine: Advanced Micro Devices X86-64\n"
+    glibc = "GLIBC_2.4" if arch == "armv7" else "GLIBC_2.14"
+    return {
+        "libavutil-plx.so.61": {"readelf_h": hdr, "readelf_d": AVUTIL_READELF_D,
+                                "readelf_syms": AVUTIL_READELF_SYMS.replace("GLIBC_2.14", glibc)},
+        "libavcodec-plx.so.63": {"readelf_h": hdr, "readelf_d": AVCODEC_READELF_D,
+                                 "readelf_syms": AVCODEC_READELF_SYMS.replace("GLIBC_2.14", glibc)},
+        "libavformat-plx.so.63": {"readelf_h": hdr, "readelf_d": AVFORMAT_READELF_D, "readelf_syms": AVFORMAT_READELF_SYMS},
+    }
+
+
+class FfmpegRules(unittest.TestCase):
+    """Bundled FFmpeg trio (`verify --ffmpeg`): three SONAMEs, no swscale, cross-trio symbol checks, zlib + glibc."""
+
+    def test_trio_passes_on_x86_64_and_armv7_with_sdk_inventory(self):
+        self.assertEqual(checker.verify_ffmpeg_objects(make_ffmpeg_objects("x86_64"), max_version="2.40", arch="x86_64"), [])
+        import json
+        ref = json.loads((HERE / "testdata/tizen60-armv7-abi.json").read_text())
+        self.assertEqual(checker.verify_ffmpeg_objects(make_ffmpeg_objects("armv7"), max_version="2.30", arch="armv7", reference=ref), [])
+
+    def test_libz_is_still_rejected_on_libplx_so(self):
+        problems = verify(readelf_d=READELF_D + " 0x0000000000000001 (NEEDED)             Shared library: [libz.so.1]\n")
+        self.assertTrue(any("allowlist" in p and "libz.so.1" in p for p in problems), problems)
+
+    def test_unexpected_dt_needed_on_ffmpeg_is_refused(self):
+        objs = make_ffmpeg_objects()
+        objs["libavcodec-plx.so.63"]["readelf_d"] += " 0x0000000000000001 (NEEDED)             Shared library: [libx264.so.164]\n"
+        problems = checker.verify_ffmpeg_objects(objs, max_version="2.40")
+        self.assertTrue(any("libavcodec-plx.so.63" in p and "libx264.so.164" in p for p in problems), problems)
+        # Upstream inversion: avutil cannot depend on avcodec
+        objs = make_ffmpeg_objects()
+        objs["libavutil-plx.so.61"]["readelf_d"] += " 0x0000000000000001 (NEEDED)             Shared library: [libavcodec-plx.so.63]\n"
+        problems = checker.verify_ffmpeg_objects(objs, max_version="2.40")
+        self.assertTrue(any("libavutil-plx.so.61" in p and "libavcodec-plx.so.63" in p for p in problems), problems)
+
+    def test_missing_cross_trio_av_symbol_is_refused(self):
+        objs = make_ffmpeg_objects()
+        objs["libavformat-plx.so.63"]["readelf_syms"] += "     6: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND av_missing_fn@LIBAVUTIL_PLX_61 (3)\n"
+        problems = checker.verify_ffmpeg_objects(objs, max_version="2.40")
+        self.assertTrue(any("av_missing_fn@LIBAVUTIL_PLX_61" in p for p in problems), problems)
+
+    def test_textrel_and_static_tls_are_refused(self):
+        objs = make_ffmpeg_objects()
+        objs["libavcodec-plx.so.63"]["text_relocations"] = True
+        objs["libavformat-plx.so.63"]["static_tls"] = True
+        problems = checker.verify_ffmpeg_objects(objs, max_version="2.40")
+        self.assertTrue(any("libavcodec-plx.so.63" in p and "text relocations" in p for p in problems), problems)
+        self.assertTrue(any("libavformat-plx.so.63" in p and "static TLS" in p for p in problems), problems)
+
+    def test_glibc_ceiling_and_wrong_soname_are_refused(self):
+        objs = make_ffmpeg_objects("armv7")
+        objs["libavformat-plx.so.63"]["readelf_syms"] += "     6: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND pidfd_open@GLIBC_2.31 (2)\n"
+        problems = checker.verify_ffmpeg_objects(objs, max_version="2.30", arch="armv7")
+        self.assertTrue(any("GLIBC_2.31 exceeds" in p for p in problems), problems)
+        objs = make_ffmpeg_objects()
+        objs["libavutil-plx.so.61"]["readelf_d"] = AVUTIL_READELF_D.replace("[libavutil-plx.so.61]", "[libavutil.so.61]")
+        problems = checker.verify_ffmpeg_objects(objs, max_version="2.40")
+        self.assertTrue(any("SONAME" in p and "libavutil-plx.so.61" in p for p in problems), problems)
+
+    def test_swscale_in_ffmpeg_dir_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            (d / "libswscale-plx.so.10").write_bytes(b"\x7fELF")
+            problems = checker.verify_ffmpeg_dir(d, "x86_64", "readelf", "2.40", None)
+            self.assertTrue(any("libswscale-plx.so.10" in p for p in problems), problems)
+
+    def test_tizen60_abi_reference_includes_real_libz_exports(self):
+        import json
+        ref = json.loads((HERE / "testdata/tizen60-armv7-abi.json").read_text())
+        self.assertIn("libz.so.1", ref["libraries"])
+        zsyms = set(ref["libraries"]["libz.so.1"]["symbols"])
+        self.assertTrue({"inflate", "inflateEnd", "inflateInit2_", "inflateReset", "inflateValidate@ZLIB_1.2.9"} <= zsyms)
+        self.assertNotIn("libz.so.1", checker.NEEDED_ALLOWED)
 
 
 if __name__ == "__main__":

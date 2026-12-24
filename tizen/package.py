@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Stage and package the Tizen build (`make PLATFORM=tizen tizen-stage | tizen-signing | tizen-tpk`; docs/tizen.md).
 
-    python3 tizen/package.py stage         --so PATH --ass PATH [--mock-host HOST:PORT] [--log-host IPV4:PORT]
+    python3 tizen/package.py stage         --so PATH --ass PATH [--ffmpeg-dir DIR] [--mock-host HOST:PORT] [--log-host IPV4:PORT]
     python3 tizen/package.py check-signing
-    python3 tizen/package.py tpk           --so PATH --ass PATH [--mock-host HOST:PORT] [--log-host IPV4:PORT]
+    python3 tizen/package.py tpk           --so PATH --ass PATH [--ffmpeg-dir DIR] [--mock-host HOST:PORT] [--log-host IPV4:PORT]
 
 `stage` fills the .NET host project (tizen/host/PlxHost/) with everything the package carries that is not source: the library, the
 subtitle renderer (`--ass`, `libass-plx`, staged as `res/<its name>` because the application opens it from its application directory,
@@ -95,6 +95,8 @@ SUBS_FONT_DIR = "fonts/subs"
 SUBS_MANIFEST = "manifest.json"
 # The renderer's names, one per architecture (ci/check-tizen-so.py, ASS_SONAMES; both are in the candidate list `dynlib!` tries).
 ASS_NAMES = ("libass-plx.so.0", "libass-plx-host.so.0")
+# Bundled FFmpeg (ci/build-ffmpeg.sh with TIZEN_ARCH, --disable-swscale): staged into res/ beside libass-plx.
+FFMPEG_NAMES = ("libavutil-plx.so.61", "libavcodec-plx.so.63", "libavformat-plx.so.63")
 # The notices travel WITH the package, as they do in the .ipk (Makefile, APP_FILES and LICENSE_FILES): this package statically links SDL2 and
 # SDL2_ttf (zlib) and FreeType (the FreeType License, which requires the credit to be shown in the documentation shipped with the product),
 # so a copy in the repository does not discharge it for someone who received only the .tpk. THIRD-PARTY-NOTICES.md names its licence texts
@@ -104,16 +106,18 @@ NOTICES_FILE = "THIRD-PARTY-NOTICES.md"
 LICENSE_DOCS = ("LICENSE", "LICENSING.md", "TRADEMARKS.md")
 # The generated, gitignored files of the host project, removed before every staging.
 GENERATED = ("lib", "bin", "obj", "res/dev-boot.json", "res/log-host.txt", *(target for _, target in PAYLOAD), "res/fonts", "res/esprobe",
-             *(f"res/{name}" for name in ASS_NAMES), f"res/{NOTICES_FILE}", "res/licenses")
+             *(f"res/{name}" for name in ASS_NAMES), *(f"res/{name}" for name in FFMPEG_NAMES),
+             f"res/{NOTICES_FILE}", "res/licenses")
 # What bin/ and lib/ may hold: nothing but our own assembly (and its symbols) and the library. The four packages PlxHost.deps.json lists carry no
 # runtime or native assets into the package: Tizen.NET and Tizen.NET.API8 are referenced and provided by the device's runtime,
 # Tizen.NET.Sdk is build-time only, and Microsoft.NETCore.Platforms is a metadata package with no assemblies. THIRD-PARTY-NOTICES.md section 2.8
 # says so: a new assembly or native library needs an entry there FIRST.
 ALLOWED_BIN = ("bin/PlxHost.dll", "bin/PlxHost.pdb")
 ALLOWED_LIB = ("lib/libplx.so",)
-# The renderer's licence texts (THIRD-PARTY-NOTICES.md 1.2): libass, HarfBuzz, libunibreak, FriBidi's LGPL; FreeType's and zlib's are above.
+# The renderer's and FFmpeg's licence texts (THIRD-PARTY-NOTICES.md 1.1, 1.2): LGPL-2.1, libass, HarfBuzz, libunibreak, FriBidi, FreeType, zlib.
 REQUIRED_IN_TPK = ("tizen-manifest.xml", "bin/PlxHost.dll", "lib/libplx.so", *(target for _, target in PAYLOAD if target.startswith("res/")),
                    f"res/{SUBS_FONT_DIR}/{SUBS_MANIFEST}",
+                   *(f"res/{name}" for name in FFMPEG_NAMES),
                    f"res/{NOTICES_FILE}", "res/licenses/LICENSE", "res/licenses/Zlib.txt", "res/licenses/FreeType.txt",
                    "res/licenses/libass-ISC.txt", "res/licenses/HarfBuzz-Old-MIT.txt", "res/licenses/libunibreak-Zlib.txt",
                    "res/licenses/LGPL-2.1.txt", "author-signature.xml", "signature1.xml")
@@ -211,13 +215,31 @@ def check_ass(so: Path, ass: Path) -> None:
         raise PackageError(f"{ass} is not beside {so}: the renderer and the library are built for one architecture, into one directory")
 
 
+def check_ffmpeg(ffmpeg_dir: Path) -> list[Path]:
+    """The three bundled FFmpeg libraries staged beside libplx.so (with no libswscale-plx)."""
+    if not ffmpeg_dir.is_dir():
+        raise PackageError(f"{ffmpeg_dir} is missing; build it first: make PLATFORM=tizen tizen-ffmpeg")
+    swscale = sorted(p.name for p in ffmpeg_dir.glob("libswscale-plx*"))
+    if swscale:
+        raise PackageError(f"{ffmpeg_dir} carries {', '.join(swscale)}: Tizen FFmpeg must be built with --disable-swscale")
+    libs = []
+    for name in FFMPEG_NAMES:
+        path = ffmpeg_dir / name
+        if not path.is_file():
+            raise PackageError(f"{path} is missing; build it first: make PLATFORM=tizen tizen-ffmpeg")
+        libs.append(path)
+    return libs
+
+
 def stage(root: Path, so: Path, ass: Path, mock: str | None, log: str | None, *,
-          host: Path | None = None, nightly: bool = False) -> Path:
+          host: Path | None = None, nightly: bool = False, ffmpeg_dir: Path | None = None) -> Path:
     """Fill the host project. Returns the project directory."""
     host = host or root / HOST_DIR
     if not so.is_file():
         raise PackageError(f"{so} is missing; build it first: make PLATFORM=tizen tizen-so tizen-verify")
     check_ass(so, ass)
+    ffmpeg_dir = ffmpeg_dir or so.parent
+    ffmpeg_libs = check_ffmpeg(ffmpeg_dir)
     for name in GENERATED:
         target = host / name
         if target.is_dir() and not target.is_symlink():
@@ -235,6 +257,8 @@ def stage(root: Path, so: Path, ass: Path, mock: str | None, log: str | None, *,
         (host / target).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, host / target)
     shutil.copyfile(ass, host / "res" / ass.name)
+    for lib in ffmpeg_libs:
+        shutil.copyfile(lib, host / "res" / lib.name)
     subs = root / "pkg" / SUBS_FONT_DIR
     if not (subs / SUBS_MANIFEST).is_file():
         raise PackageError(f"pkg/{SUBS_FONT_DIR}/{SUBS_MANIFEST} is missing from the checkout")
@@ -311,15 +335,17 @@ def compile_tpk(host: Path, env: dict[str, str]) -> Path:
     return built[0]
 
 
-def build_tpk(root: Path, so: Path, ass: Path, mock: str | None, log: str | None, env: dict[str, str]) -> Path:
+def build_tpk(root: Path, so: Path, ass: Path, mock: str | None, log: str | None, env: dict[str, str], *,
+              ffmpeg_dir: Path | None = None) -> Path:
     check_signing(env)
     run_host_tests(root, env)
-    host = stage(root, so, ass, mock, log)
+    ffmpeg_dir = ffmpeg_dir or so.parent
+    host = stage(root, so, ass, mock, log, ffmpeg_dir=ffmpeg_dir)
     built = compile_tpk(host, env)
     out = root / "tizen/out"
     out.mkdir(parents=True, exist_ok=True)
     tpk = out / f"Plyn-{so.parent.name}.tpk"
-    verify_tpk(built, so, ass, mock, log)
+    verify_tpk(built, so, ass, mock, log, ffmpeg_dir=ffmpeg_dir)
     shutil.copyfile(built, tpk)
     return tpk
 
@@ -377,11 +403,13 @@ def verify_nightly(tpk: Path, version: str, author: bytes, distributor: bytes) -
                 raise PackageError(f"{name} does not use the certificate generated for this build")
 
 
-def build_nightly(root: Path, so: Path, ass: Path, label: str, env: dict[str, str]) -> Path:
+def build_nightly(root: Path, so: Path, ass: Path, label: str, env: dict[str, str], *,
+                  ffmpeg_dir: Path | None = None) -> Path:
     version = check_nightly(label, None, None, env)
     if so.parent.name not in {"armv7", "x86_64"}:
         raise PackageError("build the library under tizen/out/<arch> first")
     run_host_tests(root, env)
+    ffmpeg_dir = ffmpeg_dir or so.parent
     out = root / "tizen/out"
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="nightly-", dir=out) as directory:
@@ -390,7 +418,7 @@ def build_nightly(root: Path, so: Path, ass: Path, label: str, env: dict[str, st
         host.mkdir()
         for name in (PROJECT, *HOST_SOURCES, MANIFEST):
             shutil.copyfile(root / HOST_DIR / name, host / name)
-        stage(root, so, ass, None, None, host=host, nightly=True)
+        stage(root, so, ass, None, None, host=host, nightly=True, ffmpeg_dir=ffmpeg_dir)
         staged_so = host / "lib/libplx.so"
         if label.encode() not in staged_so.read_bytes():
             raise PackageError("the staged library does not report this night's label")
@@ -404,7 +432,7 @@ def build_nightly(root: Path, so: Path, ass: Path, label: str, env: dict[str, st
         distributor, distributor_der = throwaway_certificate(scratch, "distributor", password)
         signing = dict(zip(SIGNING_VARS, (str(author), password, str(distributor), password)))
         built = compile_tpk(host, {**env, **signing})
-        verify_tpk(built, staged_so, host / "res" / ass.name, None, None)
+        verify_tpk(built, staged_so, host / "res" / ass.name, None, None, ffmpeg_dir=ffmpeg_dir)
         verify_nightly(built, version, author_der, distributor_der)
         output = out / f"plxnative-tizen-v{label}-{so.parent.name}.tpk"
         built.replace(output)
@@ -412,8 +440,10 @@ def build_nightly(root: Path, so: Path, ass: Path, label: str, env: dict[str, st
     return output
 
 
-def verify_tpk(tpk: Path, so: Path, ass: Path, mock: str | None, log: str | None) -> None:
-    """The package holds what it must, the dev-boot files exactly when asked for, and the two libraries that were verified."""
+def verify_tpk(tpk: Path, so: Path, ass: Path, mock: str | None, log: str | None, *,
+               ffmpeg_dir: Path | None = None) -> None:
+    """The package holds what it must, the dev-boot files exactly when asked for, and the libraries that were verified."""
+    ffmpeg_dir = ffmpeg_dir or so.parent
     with zipfile.ZipFile(tpk) as package:
         names = set(package.namelist())
         for need in REQUIRED_IN_TPK:
@@ -430,15 +460,21 @@ def verify_tpk(tpk: Path, so: Path, ass: Path, mock: str | None, log: str | None
                                    f"needs a THIRD-PARTY-NOTICES.md section 2.8 entry first (and an update of ALLOWED_BIN/ALLOWED_LIB)")
         if package.read("lib/libplx.so") != so.read_bytes():
             raise PackageError(f"the packaged libplx.so differs from {so}")
-        # The renderer: exactly one, the verified one, and no other native library anywhere outside lib/ (an ELF in res/ would be loaded
-        # by name as this one is, so it needs the same notices entry and allowlist as one under lib/).
+        # The renderer and the bundled FFmpeg trio: exactly these four native libraries outside lib/.
         renderer = f"res/{ass.name}"
+        expected_elves = sorted([renderer, *(f"res/{n}" for n in FFMPEG_NAMES)])
         elves = sorted(n for n in names if not n.endswith("/") and not n.startswith("lib/") and package.read(n)[:4] == b"\x7fELF")
-        if elves != [renderer]:
-            raise PackageError(f"{tpk.name} carries the native libraries {elves} outside lib/, not exactly {renderer}: a new native library "
-                               f"needs a THIRD-PARTY-NOTICES.md section 2.8 entry first (and an update of ASS_NAMES)")
+        if elves != expected_elves:
+            raise PackageError(f"{tpk.name} carries the native libraries {elves} outside lib/, not exactly {expected_elves}: a new native library "
+                               f"needs a THIRD-PARTY-NOTICES.md section 2.8 entry first (and an update of ASS_NAMES/FFMPEG_NAMES)")
         if package.read(renderer) != ass.read_bytes():
             raise PackageError(f"the packaged {ass.name} differs from {ass}")
+        for name in FFMPEG_NAMES:
+            src = ffmpeg_dir / name
+            if not src.is_file():
+                raise PackageError(f"{src} is missing")
+            if package.read(f"res/{name}") != src.read_bytes():
+                raise PackageError(f"the packaged {name} differs from {src}")
         try:
             faces = json.loads(package.read(f"res/{SUBS_FONT_DIR}/{SUBS_MANIFEST}"))["faces"]
             wanted = [f"res/{SUBS_FONT_DIR}/{face['file']}" for face in faces]
@@ -458,6 +494,7 @@ def main(argv: list[str]) -> int:
         if name != "check-nightly":
             p.add_argument("--so", required=True, type=Path)
             p.add_argument("--ass", required=True, type=Path, help="the subtitle renderer (libass-plx) built beside the library")
+            p.add_argument("--ffmpeg-dir", type=Path, help="directory holding the verified FFmpeg trio (default: beside --so)")
         if name in ("tpk-nightly", "check-nightly"):
             p.add_argument("--label", required=True)
         p.add_argument("--mock-host")
@@ -469,13 +506,13 @@ def main(argv: list[str]) -> int:
             check_signing(dict(os.environ))
             print("signing: the four PLX_TIZEN_* variables are set")
         elif args.command == "stage":
-            stage(ROOT, args.so, args.ass, args.mock_host, args.log_host)
+            stage(ROOT, args.so, args.ass, args.mock_host, args.log_host, ffmpeg_dir=args.ffmpeg_dir)
         elif args.command in ("check-nightly", "tpk-nightly"):
             check_nightly(args.label, args.mock_host, args.log_host, dict(os.environ))
             if args.command == "tpk-nightly":
-                build_nightly(ROOT, args.so, args.ass, args.label, dict(os.environ))
+                build_nightly(ROOT, args.so, args.ass, args.label, dict(os.environ), ffmpeg_dir=args.ffmpeg_dir)
         else:
-            build_tpk(ROOT, args.so, args.ass, args.mock_host, args.log_host, dict(os.environ))
+            build_tpk(ROOT, args.so, args.ass, args.mock_host, args.log_host, dict(os.environ), ffmpeg_dir=args.ffmpeg_dir)
     except (PackageError, OSError, ValueError, ET.ParseError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         print(f"tizen/package.py: {error}", file=sys.stderr)
         return 1
