@@ -5242,14 +5242,20 @@ pub fn seed_named_hubs_for_directory_test(
 pub fn seed_recent_window_for_test(state: &mut PmsState, adapter: &Arc<PmsAdapter>, offset: usize, items: usize, more: bool) {
     seed_named_hubs_for_test(state, adapter, items,
         &[("home.movies.recent", "/hubs/home/recentlyAdded?type=1", "Recent")]);
-    let shelf = &mut state.srcs[0].last.as_mut().unwrap().shelves[0];
-    shelf.offset = offset;
-    shelf.end = offset + items;
-    shelf.positions = (offset..offset + items).collect();
-    shelf.more = more;
-    for (i, item) in shelf.items.iter_mut().enumerate() { Arc::make_mut(item).rk = (offset + i + 1).to_string(); }
+    window_first_shelf(state, offset).more = more;
     let build = merge(&state.srcs);
     commit(state, build, None);
+}
+
+/// Stand the first shelf's window at `offset`, its cards renamed `offset + 1..`.
+#[cfg(any(test, feature = "test-support"))]
+fn window_first_shelf(state: &mut PmsState, offset: usize) -> &mut Shelf {
+    let shelf = &mut state.srcs[0].last.as_mut().unwrap().shelves[0];
+    shelf.offset = offset;
+    shelf.end = offset + shelf.items.len();
+    shelf.positions = (offset..shelf.end).collect();
+    for (i, item) in shelf.items.iter_mut().enumerate() { Arc::make_mut(item).rk = (offset + i + 1).to_string(); }
+    shelf
 }
 
 /// Give every card of the first shelf its own `UltraBlurColors` envelope (`blur_of(index)`), so a
@@ -5276,6 +5282,17 @@ pub fn edit_first_shelf_for_test(state: &mut PmsState, edit: impl FnOnce(&mut Ve
     edit(&mut shelf.items);
     shelf.positions = (0..shelf.items.len()).collect();
     let build = merge(&state.srcs);
+    commit(state, build, None);
+}
+
+/// Page the first shelf to `offset`, its cards renamed `offset + 1..`, and publish it the way a page
+/// landing does: the banner keeps its titles even though the shelf no longer holds their cards.
+/// Call after a `seed_*_for_test`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn page_first_shelf_for_test(state: &mut PmsState, offset: usize) {
+    window_first_shelf(state, offset);
+    let mut build = merge(&state.srcs);
+    preserve_heroes(state, &mut build);
     commit(state, build, None);
 }
 

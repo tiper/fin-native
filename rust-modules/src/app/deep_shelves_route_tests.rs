@@ -1,9 +1,10 @@
 //! **Deep pages under a key** (#858, #860, #861): the Library's Recommended page keeps its place when a
 //! publication arrives, a deep Home walked with a held Down reaches every row on a card that has landed,
-//! and a Home card's Detail returns onto that card at rest.
+//! a Home card's Detail returns onto that card at rest, and the banner's Info opens its title after
+//! the shelf that held it paged on.
 
 use super::*;
-use super::test_support::{tick, DipImage, World};
+use super::test_support::{detail_arg, tick, DipImage, World};
 use plx_ui::containers::transition::PageDip;
 
 /// **A publication that adds a shelf leaves the focused card where it is, and the new shelf is
@@ -203,4 +204,22 @@ fn home_back_from_detail_returns_its_focused_card_lifted_and_every_word_where_it
     }
     assert!(home > 30, "premise: Home was on top for most of the BACK ({home} frames)");
     assert_eq!(w.home_card(), (at, rk), "BACK lands on the card it left");
+}
+
+/// **The banner's Info opens its title after the shelf that held its card paged on.** Paging a shelf
+/// keeps the banner's titles (`preserve_heroes`) even when the new window no longer holds their cards;
+/// the press must find the title in the catalog, not only in the shelves' windows, or OK does nothing
+/// until the shelf pages back.
+#[test]
+fn the_banner_info_opens_its_title_after_its_shelf_paged_on() {
+    let mut w = World::home_with_disc("route-home-hero-paged", [7; 12]);
+    plx_data::pms::page_first_shelf_for_test(w.bridge.bridge().stores.hubs.state_mut(), 12);
+    w.frames(30);
+    assert_eq!(w.with_home(|home, cx, _| home.hero_item(cx).map(|m| m.rk.clone())).flatten().as_deref(), Some("1"),
+        "premise: the banner still stands for the paged-away title");
+    w.press(Key::Right);
+    w.press(Key::Right);
+    w.press(Key::Ok);
+    w.frames(60);
+    assert!(w.on(&detail_arg("1")), "OK on Info opens the banner's title");
 }
