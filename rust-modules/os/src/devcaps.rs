@@ -511,6 +511,10 @@ fn refusal_ceiling(channels: u32) -> u32 {
 /// gst's rank file: which decoder elements the firmware leaves switched on.
 const GST_CONF: &str = "/etc/gst/gstcool.conf";
 
+/// gst-omx's decoder table on Realtek and MStar SoCs (absent on LX SoCs; copied into
+/// `jail_native*.conf` for `$rtk == true` and `$mstar == true`).
+const GST_OMX_CONF: &str = "/etc/xdg/gstomx.conf";
+
 /// For each audio codec the pipeline can be fed, the gst decoder elements that can decode it: LG's
 /// hardware `<codec>_audiodec` FIRST (the one [`apply_gst_decoders`] needs listed off before it drops a
 /// codec), then the software decoders (`avdec_dca` is DTS's, which webosbrew's `dts_restore` re-ranks;
@@ -556,6 +560,13 @@ pub fn gst_conf_dts_restored(conf: &str) -> bool {
         .any(|e| ranks.get(*e).is_some_and(|r| *r > 0))
 }
 
+/// Drop `codec` from `caps.audio` and remove its channel ceiling (including the row Force Direct
+/// Play needs for DTS).
+fn drop_audio_codec(caps: &mut Caps, codec: &str) {
+    caps.audio = caps.audio.split(',').filter(|c| *c != codec).collect::<Vec<_>>().join(",");
+    caps.audio_channels.remove(codec);
+}
+
 /// Drop from `caps` the audio codecs that `gstcool.conf` **positively shows are switched off**, and
 /// say what happened as `(dropped, kept because the file never names a decoder for them)`.
 ///
@@ -563,10 +574,13 @@ pub fn gst_conf_dts_restored(conf: &str) -> bool {
 /// the firmware left switched on. **Absence of a line is never evidence**: it means the default rank,
 /// and the software decoders it lists (`avdec_*`, `faad`) are at rank 0 in every conf read, beside
 /// hardware elements at 290, because the pipeline uses LG's hardware ones. The conf never removes
-/// [`BASELINE_AUDIO`]. For other codecs, drop the row only when the hardware element is explicitly off
-/// and every listed decoder for that codec is off. DTS retains the older, conservative rule (#899):
-/// a table can advertise DTS without a working decoder, so if its only listed decoder is
-/// `avdec_dca=0`, remove the row. A dts_restore patch that ranks `avdec_dca` back on keeps it.
+/// [`BASELINE_AUDIO`]. For other codecs — including DTS — drop the row only when the hardware
+/// element (`<codec>_audiodec`) is explicitly off (`<= 0`) and every listed decoder for that codec
+/// is off. Non-LX SoCs (Realtek `W19P`/`W24H` B4 `k24`, MStar `W18A`/`W19R`) and 2017 LX (`W17H`)
+/// never list `*_audiodec` lines at all while keeping `[sw_decoder] avdec_dca=0`, so a
+/// software-only `avdec_dca=0` is never evidence that hardware DTS is absent (#1847); Realtek and
+/// MStar OMX DTS presence is checked separately via [`apply_gst_omx_decoders`]. A `dts_restore`
+/// patch that ranks `avdec_dca` back on keeps DTS even if `dts_audiodec=0`.
 /// A positive rank cannot add a codec to the table. An empty or unreadable file changes nothing.
 /// A dropped codec also loses its channel ceiling, including the row Force Direct Play needs for DTS.
 pub fn apply_gst_decoders(caps: &mut Caps, conf: &str) -> (Vec<&'static str>, Vec<&'static str>) {
@@ -582,16 +596,71 @@ pub fn apply_gst_decoders(caps: &mut Caps, conf: &str) -> (Vec<&'static str>, Ve
             continue;
         }
         let hardware_off = ranks.get(elements[0]).is_some_and(|r| *r <= 0);
-        if (*codec == "dts" || hardware_off)
+        if hardware_off
             && !BASELINE_AUDIO.contains(codec)
             && listed.iter().all(|r| *r <= 0)
         {
-            caps.audio = caps.audio.split(',').filter(|c| *c != *codec).collect::<Vec<_>>().join(",");
-            caps.audio_channels.remove(*codec);
+            drop_audio_codec(caps, codec);
             dropped.push(*codec);
         }
     }
     (dropped, unlisted)
+}
+
+/// Drop DTS from `caps` when `/etc/xdg/gstomx.conf` (present on Realtek and MStar SoCs, absent on
+/// LX) defines OMX audio decoders (`GstOMXAC3Dec` / `GstOMXAACDec` / `[omxac3dec*]` / `[omxaacdec*]`)
+/// without any DTS OMX decoder (`GstOMXDTSDec` / `[omxdtsdec*]`), unless a `dts_restore` /
+/// `dts_restore_plus` patch is installed (`caps.dts_restored`).
+///
+/// Verified across 28 unpacked webOS 3.4–11.2 firmware images (2016–2025):
+/// - Realtek/MStar with hardware DTS (`W16K`, `W18A`, `W19P`, `W19R`, `W24H` LG B4 `k24`) and the
+///   shared 2024/2025 Realtek image (`W25H` `k24n`) define `[omxdtsdec]` or `[omxdtsdec1]`
+///   (`type-name=GstOMXDTSDec`). `rank` is intentionally ignored because 2024–2025 Realtek sets
+///   `rank=0` on every OMX section and registers them dynamically through `libgstrtkcodec`.
+/// - Stock 2020–2022 Realtek/MStar without DTS (`W20H`, `W20P`, `W21A`, `W21P`, `W21U`, `W22P`)
+///   omit `[omxdtsdec]` completely while keeping all other OMX audio decoders.
+/// - Empty, malformed, or video-only files fail open and change nothing.
+pub fn apply_gst_omx_decoders(caps: &mut Caps, conf: &str) -> Vec<&'static str> {
+    if !caps.audio_has("dts") || caps.dts_restored {
+        return Vec::new();
+    }
+    let mut in_section = false;
+    let mut has_other_audio_omx = false;
+    let mut has_dts_omx = false;
+    for raw in conf.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            in_section = true;
+            let name = section.trim().to_ascii_lowercase();
+            if name.starts_with("omxdtsdec") {
+                has_dts_omx = true;
+            } else if name.starts_with("omxac3dec") || name.starts_with("omxaacdec") {
+                has_other_audio_omx = true;
+            }
+        } else if in_section {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("type-name") {
+                    let ty = value.trim();
+                    if ty.eq_ignore_ascii_case("GstOMXDTSDec") {
+                        has_dts_omx = true;
+                    } else if ty.eq_ignore_ascii_case("GstOMXAC3Dec")
+                        || ty.eq_ignore_ascii_case("GstOMXAACDec")
+                    {
+                        has_other_audio_omx = true;
+                    }
+                }
+            }
+        }
+    }
+    if has_other_audio_omx && !has_dts_omx {
+        drop_audio_codec(caps, "dts");
+        vec!["dts"]
+    } else {
+        Vec::new()
+    }
 }
 
 
@@ -1696,6 +1765,10 @@ fn read_caps(files: &Files) -> (Caps, bool) {
                 plx_base::eventlog::log(&format!(
                     "devcaps: gstcool dropped={gst_dropped:?} kept-unlisted={gst_unlisted:?}"
                 ));
+                if let Ok(omx_conf) = (files.read)(GST_OMX_CONF) {
+                    let omx_dropped = apply_gst_omx_decoders(&mut c, &omx_conf);
+                    plx_base::eventlog::log(&format!("devcaps: gstomx dropped={omx_dropped:?}"));
+                }
                 plx_base::eventlog::log(&format!(
                     "devcaps: hevc={} {}x{} vp9={} av1={} audio={} rows: h264={}x{}@{} hevc={}x{}@{}{vp9_row}{av1_row} vp9bits={} (device table)",
                     c.hevc,
@@ -2471,12 +2544,16 @@ mod tests {
     }
 
     #[test]
-    fn dts_loses_its_row_when_its_only_listed_decoder_is_off() {
+    fn software_only_avdec_dca_zero_without_hardware_line_keeps_dts() {
+        // Realtek (`W19P`, `W24H` LG B4 `k24`), MStar (`W18A`, `W19R`) and 2017 LX (`W17H`) list
+        // `avdec_dca=0` in `[sw_decoder]` without any LX `dts_audiodec` entry (#1847).
         let conf = GST_C1.replace("dts_audiodec=290\n", "");
         let mut c = native_set();
+        let before = c.clone();
         let (dropped, _) = apply_gst_decoders(&mut c, &conf);
-        assert_eq!(dropped, ["dts"]);
-        assert!(!c.audio_has("dts") && !c.forced_admits_dts());
+        assert!(dropped.is_empty(), "{dropped:?}");
+        assert_eq!(c, before);
+        assert!(c.audio_has("dts") && c.forced_admits_dts());
     }
 
     #[test]
@@ -2534,12 +2611,13 @@ mod tests {
     }
 
     #[test]
-    fn a_conf_with_only_software_audio_decoders_keeps_the_baseline() {
+    fn a_conf_with_only_software_audio_decoders_drops_nothing() {
         let mut c = native_set();
+        let before = c.clone();
         let (dropped, _) = apply_gst_decoders(&mut c, GST_SOFTWARE_ONLY);
-        assert_eq!(dropped, ["dts"]);
-        assert_eq!(c.audio, "aac,ac3,eac3,opus,flac,alac,pcm");
-        assert!(!c.forced_admits_dts());
+        assert!(dropped.is_empty(), "{dropped:?}");
+        assert_eq!(c, before);
+        assert!(c.audio_has("dts") && c.forced_admits_dts());
     }
 
     /// **The floor.** Even where a hardware element IS listed at rank 0 (and the software one too),
@@ -3500,6 +3578,162 @@ mod tests {
         let (restored_caps, measured) = read_caps(&files);
         assert!(measured);
         assert!(restored_caps.dts_restored);
+    }
+
+    /// The LG B4 OLED (`k24`, Realtek, webOS 9.2.4-48 `ombre-okapi`, software 23.23.30,
+    /// `HE_DTV_W24H_AFADATAA`, #1847): `gstcool.conf` has no LX `*_audiodec` lines and lists
+    /// `avdec_dca=0` in `[sw_decoder]`, while `/etc/xdg/gstomx.conf` defines `[omxdtsdec1]`
+    /// (`GstOMXDTSDec`, `rank=0` like every OMX codec under `rtkcodecbin`). Must keep DTS.
+    #[test]
+    fn lg_b4_k24_keeps_dts_across_gstcool_and_gstomx() {
+        const B4_GSTCOOL: &str = "\
+[rank]\n\
+mpegpsdemux=310\n\
+alsasink=0\n\
+pulsesink=0\n\
+decproxy=300\n\
+mediainfo=64\n\
+osssink=0\n\
+oss4sink=0\n\
+omxlpcmdec=290\n\
+dvdlpcmdec=0\n\
+adpcmdec=256\n\
+avenc_ac3=0\n\
+avenc_eac3=0\n\
+\n\
+[sw_decoder]\n\
+avdec_mp3=0\n\
+avdec_aac=0\n\
+avdec_ac3=0\n\
+avdec_dca=0\n\
+avdec_eac3=0\n\
+faad=0\n\
+vorbisdec=0\n\
+\n\
+[default_sink]\n\
+video=dvovideosink\n\
+audio=rtkalsasink\n";
+        const B4_GSTOMX: &str = "\
+[omxaacdec1]\n\
+type-name=GstOMXAACDec\n\
+core-name=/usr/lib/libomx_core.so\n\
+component-name=omx_adec\n\
+rank=0\n\
+\n\
+[omxac3dec1]\n\
+type-name=GstOMXAC3Dec\n\
+core-name=/usr/lib/libomx_core.so\n\
+component-name=omx_adec\n\
+rank=0\n\
+\n\
+[omxdtsdec1]\n\
+type-name=GstOMXDTSDec\n\
+core-name=/usr/lib/libomx_core.so\n\
+component-name=omx_adec\n\
+rank=0\n";
+        let files = Files {
+            read: |path| match path {
+                CAPS_TABLE => Ok(REAL.to_owned()),
+                GST_CONF => Ok(B4_GSTCOOL.to_owned()),
+                GST_OMX_CONF => Ok(B4_GSTOMX.to_owned()),
+                _ => Err(std::io::ErrorKind::NotFound.into()),
+            },
+            exists: |_| false,
+        };
+        let (caps, measured) = read_caps(&files);
+        assert!(measured);
+        assert!(caps.audio_has("dts"), "B4 k24 must keep DTS (got {})", caps.audio);
+        assert!(caps.audio_supports("dca", 6), "B4 k24 must direct-play DTS 5.1");
+        assert!(caps.forced_admits_dts(), "B4 k24 must admit DTS in Force Direct Play");
+    }
+
+    /// Realtek & MStar OMX decoder table (`/etc/xdg/gstomx.conf`) across firmware generations:
+    /// - 2016–2019 Realtek/MStar (`W16K`, `W18A`, `W19P`, `W19R`) have `[omxdtsdec]` -> keep DTS.
+    /// - 2020–2022 Realtek/MStar (`W20H`, `W20P`, `W21A`, `W21P`, `W21U`, `W22P`) omit it while
+    ///   listing other OMX audio decoders -> drop DTS (and Force Direct Play loses its DTS row).
+    /// - Patched `dts_restore` / `dts_restore_plus` sets keep DTS even without `[omxdtsdec]`.
+    /// - Empty, malformed, comment-only, or video-only `gstomx.conf` fails open.
+    #[test]
+    fn gstomx_conf_distinguishes_realtek_mstar_dts_generations_and_fails_open() {
+        const OMX_2019_RTK_WITH_DTS: &str = "\
+[omxaacdec]\ntype-name=GstOMXAACDec\nrank=257\n\
+[omxac3dec]\ntype-name=GstOMXAC3Dec\nrank=257\n\
+[omxdtsdec]\ntype-name=GstOMXDTSDec\nrank=257\n";
+        const OMX_2021_MSTAR_NO_DTS: &str = "\
+[omxac3dec]\ntype-name=GstOMXAC3Dec\ncomponent-name=OMX.MS.AC3.Decoder\nrank=256\n\
+[omxaacdec]\ntype-name=GstOMXAACDec\ncomponent-name=OMX.MS.AAC.Decoder\nrank=256\n";
+        const OMX_COMMENTED_OUT_DTS: &str = "\
+[omxaacdec]\ntype-name=GstOMXAACDec\nrank=257\n\
+# [omxdtsdec]\n; type-name=GstOMXDTSDec\n";
+        const OMX_VIDEO_ONLY: &str = "\
+[omxh264dec]\ntype-name=GstOMXH264Dec\nrank=257\n\
+[omxh265dec]\ntype-name=GstOMXH265Dec\nrank=257\n";
+
+        // 2019 Realtek with `[omxdtsdec]` keeps DTS.
+        let mut c = native_set();
+        let before = c.clone();
+        assert!(apply_gst_omx_decoders(&mut c, OMX_2019_RTK_WITH_DTS).is_empty());
+        assert_eq!(c, before);
+
+        // 2021 MStar / 2020-2022 Realtek without `[omxdtsdec]` drops DTS and its forced row.
+        let mut c = native_set();
+        assert_eq!(apply_gst_omx_decoders(&mut c, OMX_2021_MSTAR_NO_DTS), ["dts"]);
+        assert!(!c.audio_has("dts") && !c.forced_admits_dts());
+        assert!(c.audio_has("ac3") && c.audio_has("aac") && c.audio_has("opus"));
+
+        // Commented-out `[omxdtsdec]` does not count as present.
+        let mut c = native_set();
+        assert_eq!(apply_gst_omx_decoders(&mut c, OMX_COMMENTED_OUT_DTS), ["dts"]);
+        assert!(!c.audio_has("dts"));
+
+        // Patched `dts_restore` set keeps DTS even when `gstomx.conf` lacks `[omxdtsdec]`.
+        let files_restored = Files {
+            read: |path| match path {
+                CAPS_TABLE => Ok(REAL.to_owned()),
+                GST_CONF => Ok("[sw_decoder]\navdec_dca=290\n".to_owned()),
+                GST_OMX_CONF => Ok(OMX_2021_MSTAR_NO_DTS.to_owned()),
+                _ => Err(std::io::ErrorKind::NotFound.into()),
+            },
+            exists: |_| false,
+        };
+        let (restored, measured) = read_caps(&files_restored);
+        assert!(measured && restored.dts_restored);
+        assert!(restored.audio_has("dts") && restored.forced_admits_dts());
+
+        // Stock 2020-2022 Realtek/MStar end-to-end through `read_caps`: `gstcool.conf` has
+        // `avdec_dca=0` (drops nothing), `gstomx.conf` lacks `[omxdtsdec]` (drops DTS).
+        let files_stock_no_dts = Files {
+            read: |path| match path {
+                CAPS_TABLE => Ok(REAL.to_owned()),
+                GST_CONF => Ok(GST_SOFTWARE_ONLY.to_owned()),
+                GST_OMX_CONF => Ok(OMX_2021_MSTAR_NO_DTS.to_owned()),
+                _ => Err(std::io::ErrorKind::NotFound.into()),
+            },
+            exists: |_| false,
+        };
+        let (stock_no_dts, measured) = read_caps(&files_stock_no_dts);
+        assert!(measured && !stock_no_dts.dts_restored);
+        assert!(!stock_no_dts.audio_has("dts") && !stock_no_dts.forced_admits_dts());
+
+        // 2017 LX (`W17H`: `audiodec=290`, `avdec_dca=0`, no `gstomx.conf`) keeps DTS.
+        let files_w17h = Files {
+            read: |path| match path {
+                CAPS_TABLE => Ok(REAL.to_owned()),
+                GST_CONF => Ok("[rank]\naudiodec=290\n[sw_decoder]\navdec_ac3=0\navdec_dca=0\n".to_owned()),
+                _ => Err(std::io::ErrorKind::NotFound.into()),
+            },
+            exists: |_| false,
+        };
+        let (w17h, measured) = read_caps(&files_w17h);
+        assert!(measured && w17h.audio_has("dts") && w17h.forced_admits_dts());
+
+        // Empty, garbage, or video-only `gstomx.conf` fails open.
+        for bad in ["", "\n\n", "garbage", OMX_VIDEO_ONLY] {
+            let mut c = native_set();
+            let before = c.clone();
+            assert!(apply_gst_omx_decoders(&mut c, bad).is_empty(), "{bad:?}");
+            assert_eq!(c, before, "{bad:?}");
+        }
     }
 
     #[test]
