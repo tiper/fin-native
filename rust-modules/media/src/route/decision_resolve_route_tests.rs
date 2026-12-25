@@ -712,7 +712,7 @@ fn rejected_route_effect_restores_the_whole_applied_projection() {
     );
     assert_eq!(restored.contract.ceiling, Some(crate::abr::Rung::P480.ceiling()));
     assert_eq!(restored.audio.as_ref().map_or(0, |a| a.sid), 17);
-    assert_eq!(restored.subtitle_sid, 23);
+    assert_eq!(restored.subtitle.sid, 23);
     assert_eq!(restored.stream_vcodec, "h264");
     assert_eq!(restored.stream_acodec, "aac");
     assert!(!restored.auto_original_watched);
@@ -774,7 +774,7 @@ fn hls_commit_during_a_staged_user_contract_merges_only_physical_fields() {
         restored.audio.as_ref().map_or(0, |a| a.sid), 17,
         "unaccepted track leaked into applied route"
     );
-    assert_eq!(restored.subtitle_sid, 23);
+    assert_eq!(restored.subtitle.sid, 23);
 
     install_route_projection(&mut ps, &previous);
     restore_quality(Quality::Original);
@@ -4156,6 +4156,30 @@ fn confirm_uri_sidecar_pick_updates_session_selection_and_resets_offset_on_chang
     assert_eq!(crate::player::subtitle_offset_ms(), -800);
     crate::player::set_subtitle_offset(0);
     crate::player::sidecar::reset();
+}
+
+/// A subtitle the URI driver confirmed is part of the applied route: a resolve cancelled afterwards (a
+/// speed change, then an app switch) puts back that pick, not the Forced only it replaced.
+#[test]
+fn a_cancelled_resolve_keeps_the_subtitle_the_uri_driver_confirmed() {
+    let confirms: [(fn(&mut PlaybackSession), _); 2] = [
+        (|ps| confirm_uri_subtitle_pick(ps, -1, 0, None, false), (0, SubMode::Off)),
+        (|ps| confirm_uri_sidecar_pick(ps, 81, None), (81, SubMode::Track)),
+    ];
+    for (confirm, picked) in confirms {
+        let mut ps = PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        ps.cur_sub_sid = 55;
+        ps.sub_mode = SubMode::ForcedOnly;
+        reset_player_control_for_test(&ps);
+        PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner()).phase = ControlPhase::Stable;
+
+        confirm(&mut ps);
+        begin_playback_request().expect("a new resolve");
+        cancel_playback_request(&mut ps, true);
+        assert_eq!((cur_sub_sid(&ps), cur_sub_mode(&ps)), picked);
+        reset_player_control_for_test(idle_session_for_test());
+    }
 }
 
 /// The guards that skip qualification altogether leave a reason too, and a play the URI engine took

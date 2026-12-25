@@ -83,6 +83,18 @@ fn an_engineless_rollback_dispatched_inside_a_failed_trial_flies_and_keeps_the_s
     cleanup_trial(&mut ps, rig);
 }
 
+/// A subtitle chosen while the trial owned the route outlives its rollback, and so does its mode: Forced
+/// only with no matching track shows nothing and is still Forced only, not the Off it resembles.
+#[test]
+fn a_rollback_keeps_the_subtitle_mode_picked_during_the_trial() {
+    let (mut ps, rig) = armed_trial(30);
+    commit_forced_only_pick(&mut ps, -1, 0, false, "eng", false);
+    FlightRig::fail_original_trial_load(&mut ps);
+    assert!(rollback_original_recovery(&mut ps).is_some(), "setup: the trial rolls back");
+    assert_eq!((ps.cur_sub_sid, cur_sub_mode(&ps)), (0, SubMode::ForcedOnly));
+    cleanup_trial(&mut ps, rig);
+}
+
 /// An app-switch suspend (`begin_engine_teardown(true)`) while the flight flies drops it, as it
 /// drops every start-owned flight, but the transaction returns to the TRIAL's `Prepared`, not to
 /// `Stable`: the snapshot and `PendingOriginal` are untouched, the foreground restore can reserve

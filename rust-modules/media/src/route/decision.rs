@@ -552,8 +552,8 @@ pub struct PlaybackSession {
     write_back: Option<ParkedWriteBack>,
     /// Which of the three subtitle states the playback is in ([`SubMode`]): `cur_sub_sid` alone
     /// cannot tell Forced only from a pick of the forced track it drew. Set by a landing from the
-    /// plan (or the retry that led to it), by every ordinary subtitle commit from the stream it
-    /// picked, and back to Forced only by the commits derived from it.
+    /// plan (or the retry that led to it) and by every subtitle commit with its track; a refused
+    /// rebuild restores both with the applied route.
     sub_mode: SubMode,
     /// What the audio follow and the first-frame names re-match need of the playing item (neither
     /// can read the metadata store); NOT published ([`Self::publication`]). `None` without an item.
@@ -2861,14 +2861,46 @@ pub enum RouteApplyResult {
     Cancelled,
 }
 
+/// The subtitle of the live route: the track, how it is drawn, and the mode that chose it. One value,
+/// so a rejected pick cannot leave the restored route with part of itself.
+#[derive(Clone, Copy)]
+struct AppliedSubtitle {
+    sid: i64,
+    sidecar: bool,
+    client_drawable: bool,
+    /// Which of the Part's subtitle streams the app reads and draws (`cur_sub_ordinal`).
+    ordinal: i32,
+    mode: SubMode,
+}
+
+impl AppliedSubtitle {
+    fn of(ps: &PlaybackSession) -> Self {
+        Self {
+            sid: ps.cur_sub_sid,
+            sidecar: ps.cur_sub_sidecar,
+            client_drawable: ps.cur_sub_client_drawable,
+            ordinal: ps.cur_sub_ordinal,
+            mode: ps.sub_mode,
+        }
+    }
+
+    fn install(self, ps: &mut PlaybackSession) {
+        ps.cur_sub_sid = self.sid;
+        ps.cur_sub_sidecar = self.sidecar;
+        ps.cur_sub_client_drawable = self.client_drawable;
+        ps.cur_sub_ordinal = self.ordinal;
+        ps.sub_mode = self.mode;
+    }
+}
+
 /// The part of [`Session`] which describes bytes already accepted as the live route.
 ///
 /// User controls are allowed to stage a different projection in `Session` while their PMS/native
 /// effect is being built, because `Session` is main-thread-confined.  They are not allowed to make
 /// that proposal look applied after the effect is refused.  `PlayerControl` therefore retains this
 /// value at a commit and restores it on `Rejected`/`Cancelled`. A subtitle applied in place while
-/// another change is queued or claimed updates the subtitle fields alone
-/// ([`commit_in_place_route_projection`]), so a new one is added there too.
+/// another change is queued or claimed updates `subtitle` alone
+/// ([`commit_in_place_route_projection`]).
 #[derive(Clone)]
 pub(super) struct AppliedRouteProjection {
     url: String,
@@ -2880,13 +2912,7 @@ pub(super) struct AppliedRouteProjection {
     auto_original_watched: bool,
     auto_original: Option<AutoOriginalCandidate>,
     audio: Option<CarriedAudio>,
-    subtitle_sid: i64,
-    subtitle_sidecar: bool,
-    subtitle_client_drawable: bool,
-    /// Which of the Part's subtitle streams the app reads and draws (`cur_sub_ordinal`). It names
-    /// the track `subtitle_sid` selects, so it is restored with it: a rejected pick must not leave
-    /// the rolled-back route reading the rejected track.
-    subtitle_ordinal: i32,
+    subtitle: AppliedSubtitle,
     /// The app's own drawing is retired for this playback (`side_subs_refused`). Part of the route
     /// because it decides the stream's shape (a burn): a rebuild the server rejects restores the
     /// route it was raised against, and with it the drawing the rejected rebuild was to replace.
@@ -2913,10 +2939,7 @@ fn route_projection(ps: &PlaybackSession) -> AppliedRouteProjection {
         auto_original_watched: s.cur_auto_original_watched,
         auto_original: s.auto_original.clone(),
         audio: s.cur_audio.clone(),
-        subtitle_sid: s.cur_sub_sid,
-        subtitle_sidecar: s.cur_sub_sidecar,
-        subtitle_client_drawable: s.cur_sub_client_drawable,
-        subtitle_ordinal: s.cur_sub_ordinal,
+        subtitle: AppliedSubtitle::of(s),
         side_subs_refused: s.side_subs_refused,
         stream_vcodec: s.stream_vcodec.clone(),
         stream_acodec: s.stream_acodec.clone(),
@@ -2938,10 +2961,7 @@ fn install_route_projection(ps: &mut PlaybackSession, projection: &AppliedRouteP
         s.cur_auto_original_watched = projection.auto_original_watched;
         s.auto_original = projection.auto_original.clone();
         s.cur_audio = projection.audio.clone();
-        s.cur_sub_sid = projection.subtitle_sid;
-        s.cur_sub_sidecar = projection.subtitle_sidecar;
-        s.cur_sub_client_drawable = projection.subtitle_client_drawable;
-        s.cur_sub_ordinal = projection.subtitle_ordinal;
+        projection.subtitle.install(s);
         s.side_subs_refused = projection.side_subs_refused;
         s.stream_vcodec = projection.stream_vcodec.clone();
         s.stream_acodec = projection.stream_acodec.clone();
@@ -2970,7 +2990,7 @@ fn publish_applied_route_projection(ps: &PlaybackSession) {
 fn commit_in_place_route_projection(ps: &PlaybackSession, quality_contract: bool) {
     let projection = route_projection(ps);
     let audio_stream_id = projection.audio.as_ref().map_or(0, |a| a.sid);
-    let subtitle_stream_id = projection.subtitle_sid;
+    let subtitle_stream_id = projection.subtitle.sid;
     let mut control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
     match control.phase {
         ControlPhase::Stable | ControlPhase::StagingUser(_) | ControlPhase::Completing(_)
@@ -2996,12 +3016,9 @@ fn commit_in_place_route_projection(ps: &PlaybackSession, quality_contract: bool
             // The subtitle is newer than the pick still queued or claimed, so a refusal keeps it. The
             // rest of the session is that pick's, which the server has not agreed to.
             if let Some(applied) = control.applied_projection.as_mut() {
-                applied.subtitle_sid = projection.subtitle_sid;
-                applied.subtitle_sidecar = projection.subtitle_sidecar;
-                applied.subtitle_client_drawable = projection.subtitle_client_drawable;
-                applied.subtitle_ordinal = projection.subtitle_ordinal;
+                applied.subtitle = projection.subtitle;
                 if let Some(candidate) = applied.auto_original.as_mut() {
-                    candidate.retarget_subtitle(Some(projection.subtitle_ordinal));
+                    candidate.retarget_subtitle(Some(projection.subtitle.ordinal));
                 }
             }
             if let Some(timeline) = control.timeline.as_mut() {
@@ -7376,10 +7393,11 @@ struct PendingOriginal {
     /// by the time the failure is detected the playhead no longer remembers where the film was.
     offset_secs: i64,
     /// The route as it stood the instant before this recovery overwrote it. Restored verbatim
-    /// through [`install_route_projection`] on rollback, except `subtitle_sid`/`auto_original`:
+    /// through [`install_route_projection`] on rollback, except `subtitle`, `side_subs_refused` and
+    /// `auto_original`:
     /// a client-side edit made while the trial owned the route is not part of what rollback
     /// undoes (it travels with `candidate_projection` instead — see
-    /// `commit_in_place_route_projection`), so the restore site puts those two fields back the
+    /// `commit_in_place_route_projection`), so the restore site puts those fields back the
     /// way it found them.
     previous: AppliedRouteProjection,
     /// The exact previously admitted Feed recipe. The Original trial replaces `planned_feed_offer`
@@ -7612,12 +7630,9 @@ pub fn rollback_original_recovery(ps: &mut PlaybackSession) -> Option<OriginalRo
         (plx_plex::plex::TranscodeDelivery::FixedHls { .. }, Some(rung)) => Some(rung),
         _ => None,
     };
-    // `subtitle_sid`/`auto_original` are not part of what a rollback undoes (see the doc comment
-    // on `PendingOriginal::previous`): put back whatever the trial left there.
-    let kept_subtitle_sid = ps.cur_sub_sid;
-    let kept_subtitle_sidecar = ps.cur_sub_sidecar;
-    let kept_subtitle_drawable = ps.cur_sub_client_drawable;
-    let kept_subtitle_ordinal = ps.cur_sub_ordinal;
+    // `subtitle`, `side_subs_refused` and `auto_original` are not part of what a rollback undoes (see
+    // the doc comment on `PendingOriginal::previous`): put back whatever the trial left there.
+    let kept_subtitle = AppliedSubtitle::of(ps);
     let kept_side_refused = ps.side_subs_refused;
     let kept_auto_original = ps.auto_original.clone();
     install_route_projection(ps, &pending.previous);
@@ -7626,10 +7641,7 @@ pub fn rollback_original_recovery(ps: &mut PlaybackSession) -> Option<OriginalRo
     // Rollback has yet to obtain its new physical Start. The policy will spend its one
     // rollback allowance only at admission, never by inheriting the old admitted marker.
     ps.admitted_feed_offer = None;
-    ps.cur_sub_sid = kept_subtitle_sid;
-    ps.cur_sub_sidecar = kept_subtitle_sidecar;
-    ps.cur_sub_client_drawable = kept_subtitle_drawable;
-    ps.cur_sub_ordinal = kept_subtitle_ordinal;
+    kept_subtitle.install(ps);
     ps.side_subs_refused = kept_side_refused;
     ps.auto_original = kept_auto_original;
     if let Some(rung) = restored_hls {
@@ -17152,7 +17164,8 @@ pub(super) fn commit_subtitle_selection_routed(
     stream_id: i64,
     client_renderable: bool,
 ) -> bool {
-    commit_subtitle_selection_inner(ps, sub_idx, stream_id, client_renderable, true, true)
+    let mode = SubMode::of_stream(stream_id);
+    commit_subtitle_selection_inner(ps, sub_idx, stream_id, client_renderable, mode, true, true)
 }
 
 /// [`commit_subtitle_selection`] with the direct-play selection PUT optional. `put == false` is for
@@ -17162,19 +17175,20 @@ pub(super) fn commit_subtitle_selection_routed(
 /// re-match, the audio follow, an OK on the checked Forced only row) over a Part that carries an
 /// external stream, where W5 forbids any subtitle write. Everything else a commit does (the burn refresh, the
 /// side reader, the route projection) is unchanged. `applied == false` is for a subtitle derived from an
-/// audio pick the route has not taken yet: what a refusal restores is the route before both.
+/// audio pick the route has not taken yet: what a refusal restores is the route before both. `mode` is
+/// [`SubMode::of_stream`] for an ordinary pick, and Forced only for one that mode made.
 fn commit_subtitle_selection_inner(
     ps: &mut PlaybackSession,
     sub_idx: i32,
     stream_id: i64,
     client_renderable: bool,
+    mode: SubMode,
     put: bool,
     applied: bool,
 ) -> bool {
-    // An ORDINARY commit settles the mode from the stream it picks (Forced only is put back by the
-    // commits derived from it), and a viewer's pick ends any owed container-name re-match: the
-    // viewer has decided what is on screen.
-    ps.sub_mode = SubMode::of_stream(stream_id);
+    // The mode is written with the pick, so the projection published below records both. A viewer's
+    // pick ends any owed container-name re-match: the viewer has decided what is on screen.
+    ps.sub_mode = mode;
     if let Some(ctx) = ps.track_ctx.as_mut() {
         ctx.rematch = None;
     }

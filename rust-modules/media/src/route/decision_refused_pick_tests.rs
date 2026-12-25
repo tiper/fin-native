@@ -251,6 +251,51 @@ fn a_refused_rebuild_draws_the_forced_sidecar_again() {
     }
 }
 
+/// **The mode half.** What a refusal puts back is the subtitle AND how it was chosen: Forced only left
+/// for a burn is Forced only again, and one entered on a burn is not. Forced only's own in-place commits
+/// record the mode with the track, whether they apply at once or while the refused claim flies.
+#[test]
+fn a_refused_rebuild_puts_the_subtitle_mode_back() {
+    let forced_only = |lane: &mut Lane, ordinal, id, drawable| {
+        commit_forced_only_pick(&mut lane.ps, ordinal, id, drawable, "eng", true);
+    };
+    let shown = |lane: &Lane| (lane.ps.cur_sub_sid, cur_sub_mode(&lane.ps));
+
+    let mut lane = Lane::start(FlightRig::start);
+    forced_only(&mut lane, -1, HELD_SUB, true);
+    assert!(claim_route_action().is_none(), "setup: applied in place");
+    lane.rig.refuse_decisions(1);
+    lane.burn_pick();
+    assert_eq!(shown(&lane), (BURN_SUB, SubMode::Track), "setup: the pick leaves Forced only");
+    assert!(!lane.fly(), "the server refused the rebuild");
+    assert_eq!(shown(&lane), (HELD_SUB, SubMode::ForcedOnly), "leaving Forced only");
+    lane.finish();
+
+    let mut lane = Lane::start(FlightRig::start);
+    lane.rig.refuse_decisions(1);
+    forced_only(&mut lane, 2, BURN_SUB, false);
+    assert_eq!(shown(&lane), (BURN_SUB, SubMode::ForcedOnly), "setup: the pick enters Forced only");
+    assert!(!lane.fly(), "the server refused the rebuild");
+    assert_eq!(shown(&lane), (HELD_SUB, SubMode::Track), "entering Forced only");
+    lane.finish();
+
+    let mut lane = Lane::start(FlightRig::start);
+    lane.rig.refuse_decisions(1);
+    lane.rig.hold_answers();
+    lane.burn_pick();
+    let action = claim_route_action().expect("claim");
+    assert!(matches!(
+        execute_retranscode_claim(&mut lane.ps, &action, OFFSET_SECS, -1, 0),
+        RetranscodeClaimDispatch::Pending
+    ));
+    forced_only(&mut lane, -1, HELD_SUB, true);
+    lane.rig.release_answers();
+    let (action, tail) = lane.await_landing();
+    assert!(!lane.settle(&action, tail), "the server refused the rebuild");
+    assert_eq!(shown(&lane), (HELD_SUB, SubMode::ForcedOnly), "Forced only picked while the claim flew");
+    lane.finish();
+}
+
 /// **A quality change is not an audio pick.** One queued before a direct play's first frame leaves the
 /// audio alone, so the forced track the container's names reveal on that frame is what plays: refused,
 /// the change takes back its own ceiling and not the track, which nothing would look for again.

@@ -471,6 +471,7 @@ pub fn confirm_uri_subtitle_pick(ps: &mut PlaybackSession, ordinal: i32, stream_
     // (`UriDriver::delivers_captions`) has the app draw the embedded track at `ordinal`.
     ps.cur_sub_client_drawable = app_draws && stream_id > 0 && ordinal >= 0;
     ps.cur_memory_note = false;
+    commit_in_place_route_projection(ps, false);
     queue_session_subtitle(ps);
     if let Some(memo) = memo.filter(|_| changed) {
         remember_track_pick(ps, TrackPick::Subtitle(memo));
@@ -496,6 +497,7 @@ pub fn confirm_uri_sidecar_pick(ps: &mut PlaybackSession, stream_id: i64, memo: 
     ps.cur_sub_sidecar = true;
     ps.cur_sub_client_drawable = true;
     ps.cur_memory_note = false;
+    commit_in_place_route_projection(ps, false);
     queue_session_subtitle(ps);
     if let Some(memo) = memo.filter(|_| changed) {
         remember_track_pick(ps, TrackPick::Subtitle(memo));
@@ -563,8 +565,8 @@ pub fn commit_forced_only_pick(
     let put = changed || !session_part_has_external(ps);
     // The same OK, on the subtitle of an audio pick still to be taken, records nothing either.
     let applied = changed || !audio_pick_outstanding(ps);
-    let rebuilds = commit_subtitle_selection_inner(ps, sub_idx, stream_id, client_renderable, put, applied);
-    ps.sub_mode = SubMode::ForcedOnly;
+    let rebuilds =
+        commit_subtitle_selection_inner(ps, sub_idx, stream_id, client_renderable, SubMode::ForcedOnly, put, applied);
     if changed {
         if let Some(ctx) = ps.track_ctx.as_mut() {
             ctx.forced_lang = lang.to_string();
@@ -647,19 +649,16 @@ pub fn commit_forced_only_and_sidecar(
 /// A subtitle commit the PLAYBACK derives from the mode, not one the viewer made: the audio follow
 /// and the container-name re-match. It goes through the one commit every pick does (the burn
 /// refresh, the selection PUT, the side reader), draws or drops the sidecar that goes with it and
-/// writes no memory; `forced_only` puts the mode
-/// back, which the ordinary commit settles from the stream alone. `put` is the commit's own
-/// direct-play selection PUT: neither sends it over a Part with an external stream (W5), nor the
-/// re-match while a live write-back that carries its result is parked.
+/// writes no memory; `forced_only` keeps the mode, which an ordinary commit settles from the stream
+/// alone. `put` is the commit's own direct-play selection PUT: neither sends it over a Part with an
+/// external stream (W5), nor the re-match while a live write-back that carries its result is parked.
 fn commit_derived_subtitle(ps: &mut PlaybackSession, picked: (i64, i32), forced_only: bool, put: bool) {
     let (id, ordinal) = picked;
     let client_renderable = ordinal >= 0 || parked_sidecar(ps, id).is_some();
     let applied = !audio_pick_outstanding(ps);
-    commit_subtitle_selection_inner(ps, ordinal, id, client_renderable, put, applied);
+    let mode = if forced_only { SubMode::ForcedOnly } else { SubMode::of_stream(id) };
+    commit_subtitle_selection_inner(ps, ordinal, id, client_renderable, mode, put, applied);
     draw_parked_sidecar(ps, id);
-    if forced_only {
-        ps.sub_mode = SubMode::ForcedOnly;
-    }
 }
 
 /// **Keep the parked subtitles in step with the playing item**: one downloaded during playback joins
