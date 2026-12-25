@@ -87,7 +87,7 @@ class Determinism(unittest.TestCase):
         m = MockJellyfin()
         everything = get(m, "/Items?recursive=true")["Items"] + get(m, "/UserViews")["Items"]
         everything += get(m, "/LiveTv/Channels")["Items"]
-        everything += get(m, "/Items?recursive=true&includeItemTypes=Playlist")["Items"]
+        everything += get(m, "/Items?recursive=true&includeItemTypes=Playlist,BoxSet")["Items"]
         for key, value in strings(everything):
             if key in FREE_KEYS or key.endswith("Id") or key.endswith("Ids") or key.endswith("Tag") or key.endswith("Tags"):
                 continue
@@ -191,6 +191,28 @@ class Library(unittest.TestCase):
         self.assertEqual(call(self.m, "DELETE", f"/Items/{series['Id']}")[0], 204)
         self.assertEqual(call(self.m, "GET", f"/Items/{eps[0]['Id']}")[0], 404)
         self.assertEqual(get(self.m, f"/Playlists/{playlist}/Items")["Items"], [])
+
+    def test_an_items_collections_are_listed_by_name_with_their_members(self):
+        def held(item):
+            return get(self.m, f"/Items/{item['Id']}/Collections?fields=ChildCount")["Items"]
+
+        films = [i for i in self.m.lib.items.values() if i["Type"] == "Movie"]
+        self.assertEqual([[c["ChildCount"] for c in held(f)] for f in films],
+                         [[4]] * 4 + [[1], [1, 2], [2], [2], [2], [2], [2], []])
+        self.assertEqual(held(films[7])[0]["Name"], held(films[9])[0]["Name"])
+        self.assertNotEqual(held(films[7])[0]["Id"], held(films[9])[0]["Id"])
+        collection = held(films[0])[0]["Id"]
+        members = get(self.m, f"/Items?parentId={collection}&sortBy=PremiereDate,Name")["Items"]
+        self.assertEqual([i["Id"] for i in members], [f["Id"] for f in films[:4]])
+        call(self.m, "DELETE", f"/Items/{films[1]['Id']}")
+        self.assertEqual(held(films[0])[0]["ChildCount"], 3)
+        call(self.m, "DELETE", f"/Items/{collection}")
+        self.assertEqual((held(films[0]), films[0]["Id"] in self.m.lib.items), ([], True))
+
+    def test_a_server_before_12_has_no_collections_of_an_item(self):
+        old = MockJellyfin(server_version="10.11.5")
+        film = next(i["Id"] for i in old.lib.items.values() if i["Type"] == "Movie")
+        self.assertEqual(call(old, "GET", f"/Items/{film}/Collections")[0], 404)
 
     def test_an_image_is_a_png(self):
         movie = get(self.m, f"/Items?parentId={self.movies}&includeItemTypes=Movie&recursive=true")["Items"][0]

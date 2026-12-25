@@ -428,6 +428,11 @@ pub fn similar(user_id: &str, item_id: &str, limit: i64) -> String {
     )
 }
 
+/// The collections an item is in, by name (Jellyfin 12.0+).
+pub fn collections_of(user_id: &str, item_id: &str) -> String {
+    format!("/Items/{}/Collections?userId={}&fields=ChildCount", enc(item_id), enc(user_id))
+}
+
 /// The item's own trailer files. Answers a bare JSON array; `SpecialFeatures` leaves them out.
 pub fn local_trailers(user_id: &str, item_id: &str) -> String {
     format!("/Items/{}/LocalTrailers?userId={}", enc(item_id), enc(user_id))

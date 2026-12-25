@@ -297,6 +297,45 @@ fn a_verdict_is_for_the_audio_track_it_was_read_for() {
     assert!(!verdict.is_for_audio(planned(stream_id(2)).audio_index), "the other track");
 }
 
+/// The films in the order they came out, which is the order the mock hands them to its collections.
+fn films_by_release(c: &JfClient) -> Vec<Metadata> {
+    let mut films = films(c, 100);
+    films.sort_by_key(|f| f.year);
+    films
+}
+
+#[test]
+fn a_films_collection_is_the_first_with_company_and_its_link_finds_it() {
+    use plx_plex::plex::collections::{related_collection_hub, resolve_tag};
+    let Some(m) = mock(&[]) else { return };
+    let c = signed_in(&m);
+    let films = films_by_release(&c);
+    let collections = c.library_items(section(&c, "movie"), &grid("BoxSet", 0, 100)).unwrap().metadata;
+    // The films of the shelf on film `n`'s page, having opened the collection its heading links to.
+    let shelf = |n: usize| {
+        let hub = c.collection_hub(&films[n].rating_key)?;
+        let (section, tag) = related_collection_hub(&hub.hub_identifier, &hub.key).expect("a collection hub");
+        assert!(c.library_kind(section).is_some(), "the link names a library: {}", hub.key);
+        let linked = resolve_tag(&collections, tag, "").expect("the link names a collection");
+        let rks = |rows: &[Metadata]| rows.iter().map(|r| r.rating_key.clone()).collect::<Vec<_>>();
+        assert_eq!(rks(&hub.metadata), rks(&c.children(linked, 0, 100).unwrap().metadata), "the link opens what the shelf lists");
+        assert_eq!((hub.title.as_str(), hub.total_size), (linked.title.as_str(), linked.child_count));
+        Some(hub.metadata.iter().map(|r| films.iter().position(|f| f.rating_key == r.rating_key).unwrap()).collect::<Vec<_>>())
+    };
+    assert_eq!(shelf(0), Some(vec![0, 1, 2, 3]));
+    assert_eq!(shelf(4), None, "the only film of its collection");
+    assert_eq!(shelf(5), Some(vec![5, 6]), "its first collection holds it alone");
+    assert_eq!((shelf(7), shelf(9)), (Some(vec![7, 8]), Some(vec![9, 10])), "two collections of one name");
+    assert_eq!(shelf(11), None, "in no collection");
+}
+
+#[test]
+fn a_server_without_the_collections_route_has_no_collection_shelf() {
+    let Some(m) = mock(&["--server-version", "10.11.5"]) else { return };
+    let c = signed_in(&m);
+    assert!(c.collection_hub(&films_by_release(&c)[0].rating_key).is_none());
+}
+
 #[test]
 fn a_playlist_is_made_filled_reordered_renamed_and_deleted() {
     let Some(m) = mock(&[]) else { return };

@@ -251,6 +251,20 @@ impl JfClient {
         self.listing(&paths::similar(self.user_id(), item_id, size), None)
     }
 
+    /// The collection the item is in, as the hub its page draws the collection shelf from: the first
+    /// by name that holds another title too. `None` for an item in no such collection, and on a
+    /// server before Jellyfin 12, which answers a 404.
+    pub fn collection_hub(&self, item_id: &str) -> Option<Hub> {
+        let collections = self.listing(&paths::collections_of(self.user_id(), item_id), None)?.metadata;
+        let collection = collections.into_iter().find(|c| c.child_count > 1)?;
+        let members = self.children(&collection, 0, HOME_SHELF_SIZE)?;
+        // The heading finds its collection in a library's listing of them, and every library lists the
+        // whole server's (`grid_query`), so the first will do.
+        let libraries = self.libraries_recent(Duration::MAX)?;
+        let key = format!("/library/sections/{}/all?tagId={}", libraries.directory.first()?.key, collection.index);
+        Some(translate::hub("collection.related", &collection.title, &key, members))
+    }
+
     /// Trailers and extras (`Client::extras`).
     pub fn extras(&self, item_id: &str) -> Option<MediaContainer> {
         // Jellyfin keeps trailers apart from the other extras, so they are a read of their own,

@@ -68,11 +68,15 @@ Dates: a release, a birth and a death are calendar dates, which a server stores 
 and sends in UTC. `--utc-offset HOURS` is the server's zone (`2`: 22:00 the evening before, `-5`:
 05:00 the same day); the dates meant stay the same.
 
+Collections: the library seeds some (`Library.add_collections`), listed as `BoxSet`, and
+`/Items/{id}/Collections` answers the ones holding an item by name, as Jellyfin 12 does. `--server-version
+10.11.5` is a server from before that route, which answers it 404.
+
 Titles: every generated title starts with `s`, so an A-Z order has one letter. `--titles "9 s,Ábaco,Zebra"`
 names the libraries instead: one film and one show per title given, still with generated ids. These
 titles are the one exception to the closed alphabet, so a run recorded with them is not committed. A sort
 by name ignores case and accents and show order does not, as Jellyfin 10.11 sorts, whatever version
-the mock reports (`SERVER_VERSION`).
+the mock reports (`--server-version`).
 
 Run: python3 -I tests/mock_jellyfin.py --port 8096
 Then sign in from the simulator at http://127.0.0.1:8096 as mock / mock.
@@ -102,7 +106,8 @@ TICKS = 10_000_000  # Jellyfin's ticks per second
 EPOCH = 1_767_225_600  # 2026-01-01T00:00:00Z: every generated item date is an offset from it
 QUICK_CONNECT_CODE = "123456"
 AUTH_PARAM = re.compile(r'(\w+)="([^"]*)"')  # one `Name="value"` of an Authorization header
-SERVER_VERSION = "10.10.7"
+SERVER_VERSION = "12.0.0"
+COLLECTIONS_OF_ITEM_SINCE = 12  # the first major version with `/Items/{id}/Collections`
 DISCOVERY_PORT = 7359  # fixed by the protocol: only `--discovery` binds it, never a test
 
 
@@ -199,6 +204,7 @@ class Library:
         self.order: list[str] = []
         self.user_data: dict[str, dict] = {}
         self.playlists: dict[str, list[tuple[str, str]]] = {}  # playlist id -> (entry id, item id), in order
+        self.collections: dict[str, list[str]] = {}  # collection id -> item ids
         self.genres = [{"Id": w.id(f"genre{g}"), "Name": w.word(f"genre{g}"), "Type": "Genre"} for g in range(4)]
         # born 1915 to 1970, died 1997 to 2011
         self.people = [{"Id": w.id(f"person{p}"), "Name": w.word(f"person{p}"), "Type": "Person",
@@ -249,6 +255,7 @@ class Library:
             self.channels.append(ch)
         movies = [i["Id"] for i in self.items.values() if i["Type"] == "Movie"]
         self.add_playlist(w.word("playlist0"), movies[:3])
+        self.add_collections(movies, [i["Id"] for i in self.items.values() if i["Type"] == "Series"])
 
     # ---- generation ----
 
@@ -311,15 +318,34 @@ class Library:
                for leaf in ([i] if self.items[i]["Type"] in ("Movie", "Episode") else [e["Id"] for e in self.leaves(i)])]
         entries.extend((self.w._hex(f"entry:{playlist_id}:{len(entries) + n}:{i}", 32), i) for n, i in enumerate(ids))
 
+    def add_collections(self, movies: list[str], series: list[str]) -> None:
+        """By film, in the order generated: 0 to 3 share a collection, 4 has one to itself, 5 has one to
+        itself and, later by name, one with 6; 7 and 8, and 9 and 10, have two of one name; the rest are in
+        none. The first two shows share one. A library too small for a collection goes without it."""
+        w = self.w
+        alone, pair = sorted((w.word("collection2"), w.word("collection3")))
+        for name, ids in ((w.word("collection0"), movies[:4]), (w.word("collection1"), movies[4:5]),
+                          (alone, movies[5:6]), (pair, movies[5:7]),
+                          (w.word("collection4"), movies[7:9]), (w.word("collection4"), movies[9:11]),
+                          (w.word("collection5"), series[:2])):
+            if ids:
+                label = f"collection:{len(self.collections)}"
+                self.collections[w.id(label)] = ids
+                self._add({"Id": w.id(label), "Name": name, "Type": "BoxSet", "ParentId": "",
+                           "ImageTags": {"Primary": w._hex(label + ":p", 8)}})
+
     def remove(self, item_id: str) -> None:
-        """`DELETE /Items/{id}`: the item, its children and every playlist entry naming them."""
+        """`DELETE /Items/{id}`: the item, its children and every playlist entry and collection naming them."""
         gone = {item_id} | {i["Id"] for i in self.descendants(item_id)}
         for i in gone:
             self.items.pop(i, None)
             self.playlists.pop(i, None)
+            self.collections.pop(i, None)
         self.order = [i for i in self.order if i not in gone]
         for entries in self.playlists.values():
             entries[:] = [e for e in entries if e[1] not in gone]
+        for members in self.collections.values():
+            members[:] = [i for i in members if i not in gone]
 
     # ---- reading ----
 
@@ -339,6 +365,8 @@ class Library:
         out["UserData"] = dict(self.data(item_id))
         if item_id in self.playlists:
             out["ChildCount"] = len(self.playlists[item_id])
+        if item_id in self.collections:
+            out["ChildCount"] = len(self.collections[item_id])
         return out
 
     def children(self, parent_id: str) -> list[dict]:
@@ -389,7 +417,7 @@ class MockJellyfin:
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000,
                  embedded_media: str | None = None, audio2: str = "ac3", syncplay_room: str = "",
                  token_device: str = "", utc_offset: float = 0, playback_error: str = "",
-                 titles: tuple[str, ...] = ()) -> None:
+                 titles: tuple[str, ...] = (), server_version: str = SERVER_VERSION) -> None:
         self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2, utc_offset=utc_offset,
                            titles=titles)
         w = self.lib.w
@@ -403,6 +431,7 @@ class MockJellyfin:
                                        "HidePlayedInLatest": True},
                      "Policy": {"IsAdministrator": False, "EnableVideoPlaybackTranscoding": True,
                                 "EnableAudioPlaybackTranscoding": True, "EnableContentDeletion": True}}
+        self.server_version = server_version
         self.password = password
         self.token = w._hex("token", 32)
         self.token_device = token_device
@@ -474,7 +503,7 @@ class MockJellyfin:
 
         # -- the server and signing in --
         if low == ["system", "info", "public"]:
-            return js({"Id": self.server_id, "ServerName": self.server_name, "Version": SERVER_VERSION,
+            return js({"Id": self.server_id, "ServerName": self.server_name, "Version": self.server_version,
                        "ProductName": "Jellyfin Server", "LocalAddress": "", "StartupWizardCompleted": True})
         if low == ["users", "authenticatebyname"]:
             if payload.get("Username") == self.user["Name"] and payload.get("Pw") == self.password:
@@ -605,6 +634,11 @@ class MockJellyfin:
             same = [lib.view(i["Id"]) for i in lib.items.values()
                     if i["Type"] == item["Type"] and i["Id"] != item_id and i.get("Genres") == item.get("Genres")]
             return js(page(same, 0, int(first(q, "limit", "12") or 12)))
+        if sub == "collections":
+            if int(self.server_version.split(".")[0]) < COLLECTIONS_OF_ITEM_SINCE:
+                return 404, "text/plain", b"mock_jellyfin: this version has no such route"
+            held = self.sort([lib.items[c] for c, members in lib.collections.items() if item_id in members], "SortName", "")
+            return js(page([lib.view(c["Id"]) for c in held], 0, None))
         if sub in ("localtrailers", "specialfeatures"):
             return js([])
         if sub == "remotesearch":
@@ -674,6 +708,8 @@ class MockJellyfin:
         kinds = self.kinds(q)
         if first(q, "ids"):
             pool = [lib.items[i] for i in first(q, "ids").split(",") if i in lib.items]
+        elif parent in lib.collections:
+            pool = [lib.items[i] for i in lib.collections[parent]]
         elif parent:
             pool = lib.descendants(parent) if recursive else lib.children(parent)
         else:
@@ -681,7 +717,7 @@ class MockJellyfin:
         if kinds:
             pool = [i for i in pool if i["Type"] in kinds]
         elif not first(q, "ids"):
-            pool = [i for i in pool if i["Type"] not in ("Person", "Genre", "TvChannel", "CollectionFolder", "Playlist")]
+            pool = [i for i in pool if i["Type"] not in ("Person", "Genre", "TvChannel", "CollectionFolder", "Playlist", "BoxSet")]
         term = first(q, "searchTerm").lower()
         if term:
             pool = [i for i in pool if term in i["Name"].lower()]
@@ -1308,12 +1344,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="the server's zone, in hours east of UTC: release, birth and death dates are its midnight")
     ap.add_argument("--titles", type=lambda v: tuple(t for t in v.split(",") if t), default=(),
                     help="comma-separated titles: one film and one show each, in place of the generated ones")
+    ap.add_argument("--server-version", default=SERVER_VERSION,
+                    help=f"the version it reports; before {COLLECTIONS_OF_ITEM_SINCE}, /Items/{{id}}/Collections answers 404")
     a = ap.parse_args(argv)
     if a.media and not os.path.isfile(a.media):
         ap.error(f"--media {a.media}: no such file")
     mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media,
                        tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room,
-                       a.token_device, a.utc_offset, a.playback_error, a.titles)
+                       a.token_device, a.utc_offset, a.playback_error, a.titles, a.server_version)
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:
