@@ -965,6 +965,13 @@ pub fn state(ps: &crate::route::PlaybackSession) -> PlaybackState {
     if !ps.backends().feed {
         return PlaybackState::Idle;
     }
+    // The pump's terminal read-out outranks a seek it interrupted: a source that failed between
+    // an in-place seek and its landing leaves the seek in flight for good (nothing lands it), and
+    // the failed Engine is kept or released only by `release_failed_engine`. Ranked below it, the
+    // viewer got a Seeking spinner over a dead Engine and the busy HUD's key rules (0.11.0-rc.3).
+    if ps.readout().state() == PlaybackState::Error {
+        return PlaybackState::Error;
+    }
     if ps.readout().seeking() {
         return PlaybackState::Seeking;
     }

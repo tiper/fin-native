@@ -744,7 +744,8 @@ something.
   proof stays), while a second one is a foreign Load and drops the machine to `Opening`, the proof
   lost. A refusal the machine does not handle fails the Engine
   (`recover_failed_open`), never silence; in `Failed` that re-asserts the read-out once a frame
-  until the Engine is released, which a pre-picture Engine (`frames == 0`) never is
+  until the Engine is released, which an Engine that has shown no picture this session
+  (`frames == 0` and no `seen_frame`: a seek zeroes `frames` but not `seen_frame`) never is
   (`release_failed_engine`). **Who owns a refusal is who
   observes it:** the machine owns a
   refusal the pump sees AFTER a Load call returned (`type=18` once `route_start_status` read `Started`,
