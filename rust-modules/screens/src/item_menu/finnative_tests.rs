@@ -20,12 +20,12 @@ fn favourite_rows(kind: i32, marked: Option<bool>) -> Vec<(ItemRow, Action, Stri
         .collect()
 }
 
-/// A movie, show or episode the server keeps a mark for gets ONE row stating what its press does:
+/// A movie, show, episode or collection the server keeps a mark for gets ONE row stating what its press does:
 /// *Add to favourites* while unmarked, *Remove from favourites* while marked, each naming the item.
 /// A season, or a server that keeps no favourites (`None`, Plex), gets none.
 #[test]
 fn the_favourite_row_states_its_press_and_names_the_item() {
-    for kind in [0, 1, 3] {
+    for kind in [0, 1, 3, plx_data::pms::KIND_COLLECTION] {
         assert_eq!(
             favourite_rows(kind, Some(false)),
             [(
@@ -138,12 +138,25 @@ fn a_playlist_card_menu_is_edit_playlist_alone() {
         t.binding_at(0).map(|b| b.action.clone()),
         Some(Action::Fin(FinAction::EditPlaylist { rk: "77".into(), title: "Mix".into() }))
     );
-    assert!(playlist_menu(&m).is_none(), "a collection that does not say it is a playlist (Plex: none does)");
+    assert!(collection_menu(&m).is_none(), "neither a playlist nor on a server that keeps favourites (Plex)");
     let playlist = PmsMovie { subtype: Some("playlist".into()), ..m };
-    assert!(playlist_menu(&playlist).is_some());
+    assert!(collection_menu(&playlist).is_some() && has_collection_menu(&playlist));
     let unkeyed = PmsMovie { rk: String::new(), ..playlist };
-    assert!(playlist_menu(&unkeyed).is_none());
+    assert!(collection_menu(&unkeyed).is_none());
     assert!(!is_playlist_card(&PmsMovie { rk: "77".into(), kind: 0, ..Default::default() }));
+}
+
+/// Any other collection's menu is its favourite mark alone: no Play, watched or playlist row.
+#[test]
+fn a_collection_card_menu_is_its_favourite_mark_alone() {
+    let m = PmsMovie { rk: "77".into(), kind: plx_data::pms::KIND_COLLECTION, ..Default::default() };
+    for (marked, row) in [(false, FinRow::Favorite), (true, FinRow::Unfavorite)] {
+        let mut t = FormTable::<ItemRow, Action, MenuPage>::with_class(crate::registry::BAND, Class::Action);
+        t.set(mark_menu(&m, Some(marked)).expect("a menu"), None);
+        assert_eq!(t.table.n_rows(), 1);
+        assert_eq!(t.id_at(0), Some(&ItemRow::Fin(row)));
+    }
+    assert!(mark_menu(&m, None).is_none(), "no favourites on the server: no menu");
 }
 
 /// The commit gives *Add to Playlist* the card the menu stood beside; every other action passes as it is.

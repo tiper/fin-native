@@ -5,7 +5,8 @@
 //! item's mark as it reads the item ([`listed`]), and the item menu and the detail page read it back
 //! by ratingKey ([`state`]). A press flips the mark at once and writes it on a worker ([`set`]); a
 //! write the server refuses flips it back, and one it takes leaves Home owing a refetch
-//! ([`take_landed`]) where a favourite episode joins or leaves the Favorites shelf; movies and
+//! ([`take_landed`]) where a favourite episode joins or leaves the Favorites shelf, and a favourite collection's own
+//! shelf comes or goes; movies and
 //! shows are the Favorites tab's, which reads its list again when [`revision`] moves.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -161,7 +162,7 @@ pub fn owe_home() {
 
 /// Has a favourite write (or any other [`owe_home`]) landed since the last call? FRAME THREAD: the app
 /// refetches Home's hubs when it has, which is what puts an episode on (or takes it off) the Favorites
-/// shelf: nothing short of the server's own answer edits Home's rows.
+/// shelf and a collection's shelf on (or off) Home: nothing short of the server's own answer edits Home's rows.
 pub fn take_landed() -> bool {
     LANDED.swap(false, Ordering::AcqRel)
 }

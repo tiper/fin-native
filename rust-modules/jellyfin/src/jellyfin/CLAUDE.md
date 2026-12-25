@@ -92,10 +92,15 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
 - Deep links accept GUID keys, not only digits; the player window title is `FinNative`; the per-profile player settings are
   one more than upstream's ten (`audio_conversion`).
 - Settings > Playback lists Convert audio after Direct play (`settings_nav_structure_tests.rs`).
-- The item menu (`screens/src/item_menu.rs`) does not refuse a playlist card: `has_actions` admits it
-  (`finnative::is_playlist_card`) and `build_card` answers its Edit Playlist menu first, so a hold opens that
-  menu, not the Collection page; Home's shelves carry playlist cards (`plx_plex::plex::is_playlist_row` in
-  `data/src/pms.rs`'s `shelf_card`).
+- The item menu (`screens/src/item_menu.rs`) does not refuse a playlist card, nor any collection card on a server
+  that keeps favourites: `has_actions` admits them (`finnative::has_collection_menu`) and `build_card` answers
+  their own menu first (Edit Playlist, or the favourite mark), so a hold opens that menu where upstream's opens
+  none, and the hold hint stands on those cards too (`hint_input`, `screens/src/library/mod.rs`). Home's
+  shelves carry playlist cards (`plx_plex::plex::is_playlist_row` in `data/src/pms.rs`'s `shelf_card`).
+- A promoted collection hub (`plex/src/plex/collections.rs`) names no section on a Jellyfin server: a favourite
+  collection's Home shelf is `custom.collection.jf.<id>.<id>`, and its members are listed with no library
+  (`collection_page`). It needs both to rank with none and stand before the first one: where the id names no
+  section, `ShelfLibrary::projected` (`data/src/pms.rs`) asks the cards.
 - Composite rating keys (`plex/src/plex/artwork.rs`) accept lowercase hexadecimal, since a Jellyfin id is a GUID.
 - The server-unreachable text reads "Can't reach your server" (overlay), not "your Plex server".
 - Search arrival raises the keyboard (`search_owned_tests.rs`), so its first probe reads `editing=1`.
