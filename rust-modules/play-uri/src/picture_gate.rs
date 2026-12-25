@@ -7,7 +7,7 @@
 //! 1. the service has said `playing` ([`Event::ServicePlaying`]);
 //! 2. the plane owner has seen the firmware complete BOTH the full-screen window and the PLAYING
 //!    `setState` with event 1, each matched on its own task id ([`Event::PlaneShown`], from
-//!    `tv::plane::Shown::Done`);
+//!    `plx_acb::plane::Shown::Done`);
 //! 3. the service's clock then ADVANCES: a [`Event::Clock`] sample strictly above the sample before
 //!    it, observed after both (1) and (2).
 //!

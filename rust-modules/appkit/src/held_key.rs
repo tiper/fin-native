@@ -1,6 +1,7 @@
-//! **The key-hold half of a hold-to-scrub gesture**, owned once for both transports that have one:
-//! the player HUD's scrubber (`screens::player::input::Scrub`) and the trailer transport's
-//! (`screens::detail::trailer::Transport`).
+//! **The key-hold half of a hold gesture**, owned once for everything that has one: the player HUD's
+//! scrubber (`screens::player::input::Scrub`), the trailer transport's
+//! (`screens::detail::trailer::Transport`) and the held direction that walks a card page
+//! (`screens::registry::HeldDirection`).
 //!
 //! The two screens cannot name each other (`ci/check-deps.sh`'s `sibling` gate), so before this
 //! type each carried its own copy of the same seven fields and the same five rules. A rule changed
@@ -25,12 +26,12 @@ use crate::player_hud::{
     scrub_speed, SCRUB_LOST_MS, SCRUB_RELEASE_DEBOUNCE_MS, SCRUB_REPEAT_RESTART_MS,
 };
 
-/// A direction key's hold, as far as scrubbing cares.
+/// A direction key's hold, for a scrub or a card page's walk.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeldKey {
     /// -1 back / +1 forward / 0 = no gesture in progress.
     pub dir: i32,
-    /// A repeat arrived: the continuous accelerating scrub is engaged.
+    /// The hold is acting: a repeat arrived, or the caller did not wait for one ([`engage`](Self::engage)).
     pub engaged: bool,
     /// When the hold engaged — the acceleration ramp is measured from here.
     pub since: u32,
@@ -40,7 +41,8 @@ pub struct HeldKey {
     alive: u32,
     /// A held key's release is waiting out the bounce window and commits at this tick (`0` = none).
     release_at: u32,
-    /// The key bounced and came back, so the repeat delay restarted and no repeat has arrived yet.
+    /// The remote's repeat delay is running and no repeat has arrived yet: the key bounced and came
+    /// back, or the hold was engaged ahead of the first repeat.
     rearmed: bool,
 }
 
@@ -122,10 +124,22 @@ impl HeldKey {
         if self.engaged {
             return false;
         }
+        self.start_run(now);
+        true
+    }
+
+    /// The hold has lasted long enough to act on without waiting for the remote's first repeat. No
+    /// repeat proved the key down yet, so the lost-keyup net waits out the whole repeat delay from
+    /// the press.
+    pub fn engage(&mut self, now: u32) {
+        self.start_run(now);
+        self.rearmed = true;
+    }
+
+    fn start_run(&mut self, now: u32) {
         self.engaged = true;
         self.since = now;
         self.t = now;
-        true
     }
 
     /// The key went up. A held key's release is deferred (see the module doc) and this returns
@@ -159,8 +173,8 @@ impl HeldKey {
         (self.dir as f64 * speed as f64 * sdt as f64 * 1e9) as i64
     }
 
-    /// Has the key gone quiet for longer than a held key can — a keyup that never arrived? After
-    /// a bounce the quiet is the restarted repeat delay, which is longer.
+    /// Has the key gone quiet for longer than a held key can — a keyup that never arrived? While
+    /// the remote's repeat delay is running the quiet may last longer.
     pub fn lost(&self, now: u32) -> bool {
         let after = if self.rearmed { SCRUB_REPEAT_RESTART_MS } else { SCRUB_LOST_MS };
         now.wrapping_sub(self.alive) > after

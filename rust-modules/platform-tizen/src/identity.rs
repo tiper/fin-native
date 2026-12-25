@@ -8,8 +8,11 @@
 //! session store's migration and the Feed's era all read it), and `0` is the answer they handle for "not a
 //! webOS set", which is what a host test and the desktop leave it at.
 use crate::layout;
+use plx_os::devcaps::{AppLossy, Caps, DvFirstPicture, ReceiverAdmission};
 use plx_os::tv::device::{publish_platform, Platform};
 use plx_os::tv::LocaleReply;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// The version string the PMS sees for the Tizen version `version`.
 pub fn pms_version(version: &str) -> String {
@@ -24,10 +27,14 @@ pub fn pms_version(version: &str) -> String {
 // In this crate, arm means the retail armv7 configuration.
 #[cfg(target_arch = "arm")]
 pub const BUILD: &str = "super alpha; not run on a retail set";
-#[cfg(all(not(target_arch = "arm"), not(feature = "uri")))]
+#[cfg(all(not(target_arch = "arm"), not(feature = "uri"), not(feature = "play-feed")))]
 pub const BUILD: &str = "emulator only; no playback";
-#[cfg(all(not(target_arch = "arm"), feature = "uri"))]
+#[cfg(all(not(target_arch = "arm"), feature = "uri", not(feature = "play-feed")))]
 pub const BUILD: &str = "emulator only; direct play through the host's native player, not run on a retail set";
+#[cfg(all(not(target_arch = "arm"), not(feature = "uri"), feature = "play-feed"))]
+pub const BUILD: &str = "emulator only; ES+ Feed playback, not run on a retail set";
+#[cfg(all(not(target_arch = "arm"), feature = "uri", feature = "play-feed"))]
+pub const BUILD: &str = "emulator only; direct play and ES+ Feed playback, not run on a retail set";
 
 /// The boot-time device probe: publish the platform and say, once, what this build is.
 pub fn probe_device() {
@@ -51,10 +58,41 @@ pub fn system_locale() -> LocaleReply {
     LocaleReply::Reply(locale_reply(layout::stored().map_or("en-US", |l| l.locale.as_str())))
 }
 
-/// Platform-supplied codec capabilities for Tizen (`W12b-2` replaces this with retail-verified
-/// `TIZEN_CAPS` when Feed composes).
-pub fn tizen_caps() -> plx_os::devcaps::Caps {
-    plx_os::devcaps::Caps::assumed()
+/// Conservative, retail-verified codec capabilities for Samsung Tizen 6.0+ ES+ (`W12b-2` Decision `O4`).
+///
+/// Advertises `h264`, `hevc` (HDR10 via 10-bit profile `*` ceiling), `vp9` (`vp9_bit_depth: 8`), and
+/// `av1` up to 3840x2176@60, plus `aac`, `ac3`, and `eac3` (6ch) native audio. Does NOT claim DTS
+/// or TrueHD before `W12b-3` adds `ff_pcm` app-decoded lossy audio (`app_lossy: AppLossy::Off`).
+static TIZEN_CAPS: OnceLock<Caps> = OnceLock::new();
+
+pub fn tizen_caps() -> Caps {
+    TIZEN_CAPS
+        .get_or_init(|| Caps {
+            hevc: true,
+            hevc_max: (3840, 2176),
+            h264_row: (3840, 2176, 60),
+            hevc_row: (3840, 2176, 60),
+            vp9: true,
+            vp9_row: (3840, 2176, 60),
+            vp9_bit_depth: 8,
+            av1: true,
+            av1_row: (3840, 2176, 60),
+            audio: "aac,ac3,eac3".to_owned(),
+            audio_channels: BTreeMap::from([
+                ("aac".to_owned(), 6),
+                ("ac3".to_owned(), 6),
+                ("eac3".to_owned(), 6),
+            ]),
+            native_ceiling: BTreeMap::new(),
+            video_ceiling: BTreeMap::new(),
+            app_lossy: AppLossy::Off,
+            app_lossy_in_force: BTreeSet::new(),
+            dv_first_picture: DvFirstPicture::AnyIrap,
+            dv_matroska: false,
+            dts_restored: false,
+            receiver: ReceiverAdmission::NONE,
+        })
+        .clone()
 }
 
 #[cfg(test)]
@@ -96,5 +134,49 @@ mod tests {
             log.lines().filter(|l| l.contains("platform: Tizen")).collect::<Vec<_>>(),
             [format!("platform: Tizen unknown ({BUILD})")]
         );
+    }
+
+    /// **Decision `O4`: conservative, retail-verified Tizen 6.0+ ES+ capabilities.**
+    /// Claims `h264`/`hevc`/`vp9`/`av1` at 3840x2176@60 (`vp9_bit_depth: 8`) and `aac,ac3,eac3`
+    /// 6ch native audio, with `AppLossy::Off` and no DTS/TrueHD until `W12b-3`.
+    #[test]
+    fn tizen_caps_are_conservative_and_retail_verified() {
+        let caps = tizen_caps();
+        assert!(caps.hevc);
+        assert_eq!(caps.hevc_max, (3840, 2176));
+        assert_eq!(caps.h264_row, (3840, 2176, 60));
+        assert_eq!(caps.hevc_row, (3840, 2176, 60));
+        assert!(caps.vp9);
+        assert_eq!(caps.vp9_row, (3840, 2176, 60));
+        assert_eq!(caps.vp9_bit_depth, 8);
+        assert!(caps.av1);
+        assert_eq!(caps.av1_row, (3840, 2176, 60));
+        assert_eq!(caps.audio, "aac,ac3,eac3");
+        assert!(!caps.audio.contains("dts") && !caps.audio.contains("dca") && !caps.audio.contains("truehd"));
+        assert_eq!(caps.audio_channels.get("aac"), Some(&6));
+        assert_eq!(caps.audio_channels.get("ac3"), Some(&6));
+        assert_eq!(caps.audio_channels.get("eac3"), Some(&6));
+        assert!(!caps.audio_channels.contains_key("dts"));
+        assert!(!caps.audio_channels.contains_key("dca"));
+        assert!(!caps.audio_channels.contains_key("truehd"));
+        assert_eq!(caps.app_lossy, AppLossy::Off);
+        assert!(caps.app_lossy_in_force.is_empty());
+        assert_eq!(caps.dv_first_picture, DvFirstPicture::AnyIrap);
+        assert!(!caps.dv_matroska);
+        assert!(!caps.dts_restored);
+        assert_eq!(caps.receiver, ReceiverAdmission::NONE);
+        assert_eq!(caps, tizen_caps());
+    }
+
+    #[test]
+    fn build_string_reflects_playback_features() {
+        #[cfg(all(not(target_arch = "arm"), not(feature = "uri"), not(feature = "play-feed")))]
+        assert!(BUILD.contains("no playback"));
+        #[cfg(all(not(target_arch = "arm"), feature = "uri", not(feature = "play-feed")))]
+        assert!(BUILD.contains("direct play"));
+        #[cfg(all(not(target_arch = "arm"), not(feature = "uri"), feature = "play-feed"))]
+        assert!(BUILD.contains("ES+ Feed playback"));
+        #[cfg(all(not(target_arch = "arm"), feature = "uri", feature = "play-feed"))]
+        assert!(BUILD.contains("direct play and ES+ Feed playback"));
     }
 }

@@ -2,9 +2,11 @@
 //! Common route ownership stays in the player coordinator.
 
 use crate::aq::{AuNode, AuQueue};
-use crate::shared::{PhysicalShared, Stage};
+use crate::shared::{PhysicalShared, SinkPhase};
 use plx_net::stream::HttpStream;
-use std::os::raw::{c_int, c_void};
+use plx_playback_contract::packet_sink::PacketSink;
+use std::os::raw::c_void;
+use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::Ordering;
 
@@ -126,15 +128,7 @@ pub struct Engine {
     pub attempt: plx_playback_contract::AttemptId,
     /// Firmware callback context for this exact native `Load`.
     pub native_epoch: u32,
-    pub stage: Stage,
-    pub video_info_sent: bool, // videoInfoSent
-    /// ACB route: `FEED_SHARED.frames` when the plane bind completed (`Stage::Streaming`), until a tick
-    /// beyond it is seen. A paused preroll re-pauses only after that tick: a picture presented
-    /// before the bind is not on the panel.
-    pub bound_at_frames: Option<i32>,
-    /// webOS 5+ only: the source size the exported window was last placed with, so a corrective
-    /// re-place happens exactly once if the demuxer publishes the real one later. 0 = never placed.
-    pub placed_src: (c_int, c_int),
+    pub stage: SinkPhase,
     pub eos_pushed: bool, // Kodi VIDEO_DRAIN: pushEOS() sent once at true EOF
     pub rebase_pending: bool, // g_rebase_pending
     // In-place seek only: keyframes this far AHEAD of the seek target are stale frames the demuxer
@@ -216,25 +210,26 @@ pub struct Engine {
     pub hs: Box<HttpStream>, // demux socket (M owns; D uses via raw ptr)
     pub pending_video: Option<AuBox>, // bf_pending, VIDEO lane (held across BufferFull)
     pub pending_audio: Option<AuBox>, // bf_pending, AUDIO lane
-    #[allow(dead_code)]
-    pub payload: std::ffi::CString, // bf_payload (kept alive for the session)
     pub source: Source,
     pub stream_th: Option<std::thread::JoinHandle<()>>,
-    pub load_th: Option<std::thread::JoinHandle<()>>,
     /// Attempt-scoped common reader IO; its stop runs before the paired demux join.
     pub side_reader: Box<dyn crate::side_reader::SideReaderPort>,
-    /// Preview Load that must land unbound. The media join waits until the thread has returned.
+    /// Preview Load that must land unbound.
     pub preview_abandon: bool,
-    /// Whether this session's era-chosen sink counter has shown up (the callback-era watch).
-    pub era_watch: crate::era_callbacks::Watch,
     /// The Dolby Vision landing guard ([`crate::dv_start`]), re-armed at every landing.
     pub dv_start: crate::dv_start::Guard,
-    /// Whether this session feeds silent E-AC-3 carrier frames while staging 98 304 B HBR chunks
-    /// into [`crate::ff::receiver_carrier::active_carrier`] at each frame's `sink_pts`.
+    /// Whether this session uses an HBR carrier on the sink side.
     pub hbr_carrier: bool,
+    /// Lasting `PacketSink` instance for this engine lifetime.
+    pub packet_sink: Arc<dyn PacketSink>,
 }
 
 impl Engine {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn host_http_stream_for_test() -> Box<HttpStream> {
+        plx_net::stream::http_stream_boxed()
+    }
+
     pub fn uses_stream_queues(&self) -> bool {
         matches!(self.source, Source::Stream)
     }
@@ -265,28 +260,30 @@ pub fn engines_dropped_for_test() -> usize {
     ENGINES_DROPPED.load(Ordering::SeqCst)
 }
 
-pub struct AbandonedLoad {
-    pub attempt: plx_playback_contract::AttemptId,
-    pub epoch: u32,
-    pub load_th: std::thread::JoinHandle<()>,
-    /// The Load payload `sf_load` was handed as a raw pointer. Must outlive the thread.
-    pub _payload: std::ffi::CString,
-    pub abandoned_at: std::time::Instant,
+/// What owns an off-frame native release until its worker finishes and [`PacketSink::finish_release`]
+/// runs on the main thread.
+pub enum PendingReleaseOwner {
+    /// A stopped live [`Engine`], which keeps buffers and `Load` payload alive while `Unload` runs.
+    Engine(Engine),
+    /// A prepared open aborted before an [`Engine`] was constructed. Keeps [`NativeSessionStartGuard`]
+    /// armed so `retire_native_session` does not overwrite `NativeSessionPhase::Releasing` before
+    /// `UnloadCompleted` arrives.
+    AbortedOpen(crate::native_executor::NativeSessionStartGuard),
 }
 
 pub struct PendingRelease {
     pub epoch: u32,
-    /// Taken by the join ([`join_finished_release`]); `None` afterwards.
-    pub unload_th: Option<std::thread::JoinHandle<()>>,
     pub handed_off_at: std::time::Instant,
-    /// The Engine the object belonged to. It used to drop at the end of `teardown`, after the
-    /// release; it still drops after it (the Load payload in particular outlives the Unload).
-    pub _engine: Engine,
+    pub packet_sink: Arc<dyn PacketSink>,
+    pub owner: PendingReleaseOwner,
 }
 
 impl PendingRelease {
-    pub fn attempt(&self) -> plx_playback_contract::AttemptId {
-        self._engine.attempt
+    pub fn attempt(&self) -> Option<plx_playback_contract::AttemptId> {
+        match &self.owner {
+            PendingReleaseOwner::Engine(engine) => Some(engine.attempt),
+            PendingReleaseOwner::AbortedOpen(_) => None,
+        }
     }
 
     pub fn epoch(&self) -> u32 {
@@ -299,14 +296,12 @@ impl PendingRelease {
 
     /// The `Unload` has returned, so joining its worker cannot block.
     pub fn is_finished(&self) -> bool {
-        self.unload_th.as_ref().is_none_or(|t| t.is_finished())
+        self.packet_sink.release_worker_finished()
     }
 
     /// The release machine has observed this worker return; joining it cannot block the frame.
     pub fn join_returned_worker(&mut self) {
-        if let Some(thread) = self.unload_th.take() {
-            plx_base::task::join("sf-unload", thread);
-        }
+        self.packet_sink.join_release_worker();
     }
 }
 

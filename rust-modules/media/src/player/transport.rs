@@ -193,8 +193,6 @@ mod transport_pause_contract_tests {
         }
         impl Drop for Restore {
             fn drop(&mut self) {
-                crate::player::force_pause_result_for_test(None);
-                crate::player::force_play_result_for_test(None);
                 FEED_TX.commit_paused(self.paused);
                 FEED_SHARED
                     .hls_rebuffering
@@ -209,27 +207,28 @@ mod transport_pause_contract_tests {
         let mut pa = crate::player::adapter::PlayerAdapter::new_fed(unsafe {
             plx_base::task::MainThread::assume()
         });
+        pa.host_sink().clock_run(0);
 
-        crate::player::force_pause_result_for_test(Some(0));
+        pa.host_sink().set_pause_refusal(true);
         assert!(!set_transport_paused(&mut ps, &mut pa, true));
         assert!(
             !paused(&ps),
             "feed must continue when the native clock refused Pause"
         );
 
-        crate::player::force_pause_result_for_test(Some(1));
+        pa.host_sink().set_pause_refusal(false);
         assert!(set_transport_paused(&mut ps, &mut pa, true));
         assert!(paused(&ps));
         crate::player::assert_transport_copies_agree(&ps);
 
-        crate::player::force_play_result_for_test(Some(0));
+        pa.host_sink().set_play_refusal(true);
         assert!(!set_transport_paused(&mut ps, &mut pa, false));
         assert!(
             paused(&ps),
             "feed must remain stopped when the native clock refused Play"
         );
 
-        crate::player::force_play_result_for_test(Some(1));
+        pa.host_sink().set_play_refusal(false);
         assert!(set_transport_paused(&mut ps, &mut pa, false));
         assert!(!paused(&ps));
         crate::player::assert_transport_copies_agree(&ps);
@@ -243,8 +242,6 @@ mod transport_pause_contract_tests {
         struct Restore(bool);
         impl Drop for Restore {
             fn drop(&mut self) {
-                crate::player::force_pause_result_for_test(None);
-                crate::player::force_play_result_for_test(None);
                 FEED_SHARED.reset_hls_clock_for_test();
                 FEED_TX.commit_paused(self.0);
             }
@@ -255,7 +252,7 @@ mod transport_pause_contract_tests {
         let mut pa = crate::player::adapter::PlayerAdapter::new_fed(unsafe {
             plx_base::task::MainThread::assume()
         });
-        crate::player::force_pause_result_for_test(Some(1));
+        pa.host_sink().clock_run(0);
         assert!(set_transport_paused(&mut ps, &mut pa, true));
 
         struct Actuator<'a> {
@@ -327,12 +324,13 @@ mod transport_pause_contract_tests {
             &ForegroundEvent::Park { saved_ns: 42_000_000_000, viewer_paused: true },
             &mut Vec::new(),
         );
+        let sink = pa.host_sink_arc();
         let mut actuator = Actuator {
             pa: &mut pa,
             prepares: 0,
             loads: 0,
         };
-        crate::player::force_play_result_for_test(Some(0));
+        sink.set_play_refusal(true);
         assert_eq!(
             drive_foreground(&mut lifecycle, &mut ps, ForegroundInput::PlayKey, &mut actuator,),
             ForegroundActivation::Launched,
@@ -353,7 +351,7 @@ mod transport_pause_contract_tests {
         assert!(paused(&ps), "a refused native Play keeps the feed held");
         crate::player::assert_transport_copies_agree(&ps);
 
-        crate::player::force_play_result_for_test(Some(1));
+        sink.set_play_refusal(false);
         assert_eq!(
             drive_foreground(&mut lifecycle, &mut ps, ForegroundInput::PlayKey, &mut actuator,),
             ForegroundActivation::Handled,

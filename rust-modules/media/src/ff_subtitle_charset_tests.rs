@@ -89,7 +89,7 @@ fn a_gbk_subrip_track_reads_as_chinese_not_replacement_characters() {
     assert!(bodies.iter().all(|b| !b.contains('\u{fffd}')));
 }
 
-/// A packet with no duration gets `start + 4 s` (`SubTracks::decode`), so the cue overlaps whatever
+/// A text packet with no duration gets `start + 4 s` (`DecodeKind::cue_end_ns`), so the cue overlaps whatever
 /// comes next and the newest-wins view must clip it (plan §0 D10). ffmpeg always writes a
 /// BlockDuration, so the fixture's packets are made durationless here, after the demuxer has read
 /// them: both cues then run 4 s from their own starts, and the first overlaps the second.
@@ -143,3 +143,39 @@ fn a_packet_without_a_duration_is_clipped_by_the_cue_after_it() {
 /// `ff::subtitle_charset_tests` filter `make check-ffmpeg` already runs.
 #[path = "ff_font_memory_tests.rs"]
 mod font_memory;
+
+/// An authored ASS event whose End is its Start is never shown, and Matroska carries it as a packet
+/// of duration 0. Typeset karaoke is full of them, each one holding the last step of a transition.
+#[test]
+#[ignore = "requires the bundled host FFmpeg; run make check-ffmpeg"]
+fn a_zero_length_ass_packet_is_no_cue() {
+    let _g = plx_base::testlock::serial();
+    let _ffmpeg = bind_host_ffmpeg();
+    ass_source::reset();
+    let mut cues = [0, 0];
+    unsafe {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ass-terminated-header.mkv");
+        let path = CString::new(path.to_str().unwrap()).unwrap();
+        let mut fmt = avformat_alloc_context();
+        assert!(!fmt.is_null());
+        assert!(avformat_open_input(&mut fmt, path.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut()) >= 0);
+        let mut pkt = av_packet_alloc();
+        let (mut subs, _, _) = fixture_subs(fmt, "fixture:zero-length-ass");
+        while av_read_frame(fmt, pkt) >= 0 {
+            let index = pkt.as_ref().expect("av_packet_alloc").stream_index;
+            if let Some(pos) = subs.position(index).filter(|&pos| matches!(subs.plan()[pos], DecodeKind::Ass { .. })) {
+                let st = *fmt.as_ref().expect("avformat_open_input succeeded").streams.add(index as usize);
+                cues[0] += usize::from(subs.decode(pos, pkt, st, true, crate::player::SUB_BITMAP_BUDGET).is_some());
+                pkt.as_mut().expect("av_packet_alloc").duration = 0;
+                cues[1] += usize::from(subs.decode(pos, pkt, st, true, crate::player::SUB_BITMAP_BUDGET).is_some());
+            }
+            av_packet_unref(pkt);
+        }
+        subs.close();
+        av_packet_free(&mut pkt);
+        avformat_close_input(&mut fmt);
+    }
+    ass_source::reset();
+    assert!(cues[0] > 0, "the fixture's own packets are timed and give cues");
+    assert_eq!(cues[1], 0, "the same packets with no length give none");
+}

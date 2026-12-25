@@ -61,10 +61,10 @@ impl DriverSet for FeedSet {
         events
     }
 
-    fn discard_staged(&mut self, backend: BackendKind, attempt: AttemptId, key: SourceKey) {
+    fn discard_staged(&mut self, backend: BackendKind, mt: &MainThread, attempt: AttemptId, key: SourceKey) {
         match backend {
-            BackendKind::Feed => self.feed.discard_staged(BackendKind::Feed, attempt, key),
-            BackendKind::Uri => self.seat.discard_staged(BackendKind::Uri, attempt, key),
+            BackendKind::Feed => self.feed.discard_staged(BackendKind::Feed, mt, attempt, key),
+            BackendKind::Uri => self.seat.discard_staged(BackendKind::Uri, mt, attempt, key),
         }
     }
 
@@ -82,6 +82,10 @@ impl PhysicalSet for FeedSet {
     fn feed_display_facts(&self) -> Option<DisplayFacts> { Some(self.feed.display_facts()) }
 
     fn feed_acb_ok(&self) -> bool { self.feed.acb_ok() }
+
+    fn feed_rate_support(&self) -> plx_playback_contract::packet_sink::RateSupport {
+        self.feed.rate_support()
+    }
 
     fn uri(&self) -> Option<&(dyn UriDriver<Context = MainThread> + 'static)> { self.seat.uri() }
 

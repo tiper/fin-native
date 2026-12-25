@@ -684,6 +684,18 @@ class FfmpegRules(unittest.TestCase):
         self.assertTrue({"inflate", "inflateEnd", "inflateInit2_", "inflateReset", "inflateValidate@ZLIB_1.2.9"} <= zsyms)
         self.assertNotIn("libz.so.1", checker.NEEDED_ALLOWED)
 
+    def test_o5_size_ceilings_accept_measured_and_refuse_overrun(self):
+        # Measured PR #1860 (run 51672278607) baselines with TIZEN_FEED=1 enabled.
+        self.assertIsNone(checker.check_so_size("x86_64", "tvdev", 49_519_848))
+        self.assertIsNone(checker.check_so_size("armv7", "release", 29_504_472))
+        self.assertIsNone(checker.check_ffmpeg_total_size("x86_64", 2_195_248))
+        self.assertIsNone(checker.check_ffmpeg_total_size("armv7", 2_003_940))
+
+        self.assertIn("O5 ceiling", checker.check_so_size("armv7", "release", 32_500_001))
+        self.assertIn("O5 ceiling", checker.check_so_size("x86_64", "tvdev", 55_000_001))
+        self.assertIn("O5 ceiling", checker.check_ffmpeg_total_size("armv7", 2_300_001))
+        self.assertIn("O5 ceiling", checker.check_ffmpeg_total_size("x86_64", 2_500_001))
+
 
 if __name__ == "__main__":
     unittest.main()

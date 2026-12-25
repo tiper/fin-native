@@ -2759,7 +2759,7 @@ fn external_player_readout_maps_idle_preview_resolving_playing_paused_and_stoppe
     ps.step_readout(crate::player::readout::ReadoutEvent::Presented(
         crate::player::readout::Presentation {
             tick: plx_playback_contract::feed::PresentationTick {
-                stage: plx_playback_contract::feed::Stage::Playing,
+                stage: plx_playback_contract::feed::SinkPhase::Priming,
                 eos_pushed: false,
             },
             rebuffering: false,
@@ -2917,7 +2917,7 @@ fn external_player_readout_preserves_queue_across_resolving_and_feed_reload() {
     // 5. Non-seek Feed launch (Stage::Loading right after SessionReset, before first pump) stays Buffering.
     ps.step_readout(crate::player::readout::ReadoutEvent::SessionReset);
     let mut loading_raw = plx_playback_contract::feed::FeedRaw::IDLE;
-    loading_raw.load.stage = Some(plx_playback_contract::feed::Stage::Loading);
+    loading_raw.load.stage = Some(plx_playback_contract::feed::SinkPhase::Opening);
     ps.step_readout(crate::player::readout::ReadoutEvent::FactsIngested(loading_raw));
     let reload_loading = external_player_readout(&ps);
     assert_eq!(reload_loading.state, ExternalPlaybackState::Buffering);

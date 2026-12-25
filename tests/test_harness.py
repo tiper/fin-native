@@ -8937,6 +8937,7 @@ class DepGates(unittest.TestCase):
         "rust-modules/machine/src",
         "rust-modules/net/src",
         "rust-modules/os/src",
+        "rust-modules/acb/src",
         "rust-modules/gfx/src",
         "rust-modules/ui/src",
         "rust-modules/plex/src",
@@ -8944,8 +8945,10 @@ class DepGates(unittest.TestCase):
         "rust-modules/data/src",
         "rust-modules/session/src",
         "rust-modules/media/src",
-        # `SRC_PLAY_FEED`: the fork ledger holds the simulator's sink (`ffi_host.rs`), which lives here.
+        # `SRC_PLAY_FEED` / `SRC_FEED_STARFISH`: the fork ledger holds `play-feed`'s playurl (`parse_playurl`)
+        # and `feed-starfish`'s host sink double (`ffi_host.rs`).
         "rust-modules/play-feed/src",
+        "rust-modules/feed-starfish/src",
         "rust-modules/appkit/src",
         "rust-modules/screens/src",
         # `SRC_PLATFORM_WEBOS` / `SRC_PLATFORM_DESKTOP` / `SRC_PLATFORM_TIZEN`: the platform crates' sources. `fnlen` reads the webOS
@@ -8961,12 +8964,15 @@ class DepGates(unittest.TestCase):
         "rust-modules/data/Cargo.toml",
         "rust-modules/session/Cargo.toml",
         "rust-modules/media/Cargo.toml",
+        "rust-modules/play-feed/Cargo.toml",
+        "rust-modules/feed-starfish/Cargo.toml",
         "rust-modules/appkit/Cargo.toml",
         "rust-modules/appkit/build.rs",
         "rust-modules/screens/Cargo.toml",
         "rust-modules/screens/build.rs",
         "rust-modules/os/Cargo.toml",
         "rust-modules/os/build.rs",
+        "rust-modules/acb/Cargo.toml",
         "rust-modules/gfx/Cargo.toml",
         "rust-modules/gfx/build.rs",
         "rust-modules/ui/Cargo.toml",
@@ -10509,10 +10515,10 @@ impl PersonOwnerGateFixture {
     @_grades("sink")
     def test_sink_gate_catches_the_video_sink_named_outside_the_player(self):
         """Step L15: the Starfish/ACB verbs are the player's alone. RED: a module outside
-        `player/`, the platform crates and `tv/` that reaches `tv::sink::installed()` must fail `sink`."""
+        `player/`, `acb/` and the platform-webos native port that reaches `sink::installed()` must fail `sink`."""
         r = self._plant(
             "_check_deps_selftest_sink_out.rs",
-            "pub fn pause_it() {\n    let _ = plx_os::tv::sink::installed();\n}\n",
+            "pub fn pause_it() {\n    let _ = plx_acb::sink::installed();\n}\n",
         )
         out = r.stdout + r.stderr
         self.assertNotEqual(r.returncode, 0, out)
@@ -10524,7 +10530,7 @@ impl PersonOwnerGateFixture {
         """GREEN: the same call from a file under `player/` leaves `sink` (and the script) green."""
         r = self._plant(
             "player/_check_deps_selftest_sink_in.rs",
-            "pub fn pause_it() {\n    let _ = plx_os::tv::sink::installed();\n}\n",
+            "pub fn pause_it() {\n    let _ = plx_acb::sink::installed();\n}\n",
         )
         out = r.stdout + r.stderr
         self.assertEqual(r.returncode, 0, out)
@@ -10532,12 +10538,11 @@ impl PersonOwnerGateFixture {
 
     @_grades("sink")
     def test_sink_gate_reads_the_platform_crates_beyond_the_three_files_that_name_it(self):
-        """W7b: the exemption is `platform-webos`'s `webos/` and `port.rs` and `platform-desktop`'s `lib.rs`
-        (what `os/webos/*`, `port.rs` and `platform_desktop.rs` were before the platform crates), not the two
-        crates. RED: the webOS crate's other files (`system.rs`, `keymanager.rs`, `webos.rs` and `lib.rs`
-        sit beside `port.rs`) and the desktop crate's other files (the simulator binary among them) must
+        """W7b/W11a-3: the exemption is `platform-webos`'s `webos/`, `port.rs`, `media.rs` and `dev/`, not the
+        whole platform crates. RED: the webOS crate's other files (`system.rs`, `keymanager.rs`, `webos.rs` and `lib.rs`
+        sit beside `port.rs`) and the desktop crate's files (both `lib.rs` and the simulator binary) must
         still fail `sink`, and each is named."""
-        call = "pub fn f() {\n    let _ = plx_os::tv::sink::installed();\n}\n"
+        call = "pub fn f() {\n    let _ = plx_acb::sink::installed();\n}\n"
         r = self._plant_all([
             ("_check_deps_selftest_sink_webos_root.rs", call, "platform-webos"),
             ("_check_deps_selftest_sink_desktop_root.rs", call, "platform-desktop"),
@@ -10557,7 +10562,7 @@ impl PersonOwnerGateFixture {
         """GREEN: a file under `platform-webos`'s `webos/` (the native port) may name the sink."""
         r = self._plant(
             "webos/_check_deps_selftest_sink_in.rs",
-            "pub fn pause_it() {\n    let _ = plx_os::tv::sink::installed();\n}\n",
+            "pub fn pause_it() {\n    let _ = plx_acb::sink::installed();\n}\n",
             crate_dir="platform-webos",
         )
         out = r.stdout + r.stderr

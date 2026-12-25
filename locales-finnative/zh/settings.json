@@ -56,7 +56,7 @@
   "settings.hud.app_range_detail": "作者称此 HUD 无法在此版本 FinNative 上运行。请寻找为其制作的版本，或选择其他 HUD。",
   "settings.libraries.more": "你排除的媒体库仍会保留在你的 Jellyfin 服务器和其他设备上。",
   "settings.audio.page_copy": "音频和字幕语言偏好会与你的 Jellyfin 用户同步。此个人资料和样式仅在此电视上生效。",
-  "settings.audio.automatic_forced.copy": "使用与当前音轨语言相符的内嵌强制字幕。没有匹配项时不显示字幕，绝不使用完整字幕。仅在此电视上生效，不更改 Jellyfin 用户。播放器中或播放前的选择、记住的剧集字幕设置以及已选的外部字幕优先。",
+  "settings.audio.automatic_forced.copy": "使用与当前音轨语言相符的强制字幕。没有匹配项时不显示字幕，绝不使用完整字幕。仅在此电视上生效，不更改 Jellyfin 用户。播放器中或播放前的选择、记住的剧集字幕设置以及已选的外部字幕优先。",
   "settings.audio.local_override_focus": "这些设置仍会与 Jellyfin 同步，供其他应用使用。在此电视上，按音轨语言显示强制字幕优先于 Jellyfin 的自动设置。",
   "settings.hud.newer_format": "需要更新版本的 FinNative",
   "settings.legal.privacy.watch_party_body": "Watch Party 让不同地点的人一起观看同一部影片，各自播放自己的副本。它基于开放协议 Open Watch Party 及其公共中继运行，这些中继按 Open Watch Party 隐私声明（openwatch.party/privacy）运营。只有在此电视上显示其声明并由你选择“继续”后，FinNative 才会连接它们。创建房间时，FinNative 会同时连接所有公共中继，因此每个中继都会短暂看到此电视的 IP 地址；加入房间时只连接持有该房间的中继。该中继会接收其他人看到的你的名字（截取至 32 个字符的 Plex 个人资料名称）、应用名称和版本，以及你在房间中的状态：你是否为主持人、是否已连接、播放器状态、你的副本是否与房间一致及其时长相差多少，还有播放偏移。你主持时，它还会接收你正在播放内容的描述：类型、标题和年份、目录标识符；剧集则包括剧名、季数和集数；以及时长、你副本的大小和文件名。房间里的每个人都会收到相同的信息，但不会收到你的 IP 地址，中继仅在内存中保留该地址。在主持人锁定房间前，任何持有房间代码的人都可以加入。FinNative 的开发者不会收到其中任何信息，房间代码、名字和标题也绝不会写入事件日志。",

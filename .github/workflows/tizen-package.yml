@@ -104,6 +104,11 @@ jobs:
           ( cd "$source_dir" && sha256sum ./*.tar.gz > SHA256SUMS )
           tar -C "$source_dir" -cf tizen-assets/tizen-sdl-source.tar .
           ( cd tizen-assets && sha256sum "$tpk" tizen-sdl-source.tar > nightly-tizen.sha256 )
+      - name: Link and verify TIZEN_FEED=0 fallback library
+        env:
+          WEBOS_SDK: ${{ steps.ndk.outputs.sdk-dir }}
+          TIZEN_ARCH: ${{ inputs.arch }}
+        run: make PLATFORM=tizen TIZEN_ARCH="$TIZEN_ARCH" RELEASE=1 TIZEN_FEED=0 print-tizen-config tizen-so tizen-verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.arch == 'x86_64' && 'tizen-emulator-assets' || 'tizen-assets' }}

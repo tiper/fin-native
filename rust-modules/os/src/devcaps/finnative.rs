@@ -12,14 +12,14 @@ use super::{audio_codec_id, audio_track_fits, is_pcm_codec, Caps};
 /// others are exactly what the pipeline cannot take, so by default the server converts the file.
 pub const TV_CONVERTED_AUDIO_CODECS: &str = "truehd,flac,alac,opus,vorbis,pcm,dts";
 
-/// The FFmpeg the app ships can convert: `ff::boot` found the `ac3` encoder and the decoders.
+/// The FFmpeg the app ships can convert: `publish_audio_converter` found the `ac3` encoder and the decoders.
 /// False until it has looked, which is every host test.
 static TV_AUDIO_CONVERTER: AtomicBool = AtomicBool::new(false);
 /// The seated profile picked "on the TV" (written by the media layer's live cell for
 /// `AudioConversion`, which is where the choice lives; this copy is for the readers below it).
 static TV_AUDIO_CONVERSION: AtomicBool = AtomicBool::new(false);
 
-/// `ff::boot`'s answer: can the bundled FFmpeg convert?
+/// `publish_audio_converter`'s answer: can the bundled FFmpeg convert?
 pub fn set_tv_audio_converter(available: bool) {
     TV_AUDIO_CONVERTER.store(available, Relaxed);
 }

@@ -202,7 +202,7 @@ pub(super) fn side_reader_refusal(ps: &PlaybackSession) -> Option<String> {
             "link {:?} at {:?} kbps, part {:?} at {} kbps",
             cur_client(ps).and_then(|c| c.link()),
             ps.cur_side_link_kbps,
-            ps.auto_original.as_ref().map_or("", |c| c.probe_part.as_str()),
+            ps.cur_part,
             ps.cur_transport_kbps,
         ));
     } else if !ps.cur_contract.remux {

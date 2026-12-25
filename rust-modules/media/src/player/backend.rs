@@ -229,7 +229,7 @@ impl BackendRunner {
                     }, None, None, at, result);
                 }
                 Fx::DiscardStaged { backend, attempt, key } => {
-                    drivers.discard_staged(backend, attempt, key);
+                    drivers.discard_staged(backend, ctx, attempt, key);
                 }
                 notice @ (Fx::Rejected { .. } | Fx::CommandRefused { .. }
                     | Fx::AcceptedControl { .. } | Fx::StartupFailed { .. }
@@ -323,7 +323,7 @@ mod tests {
             } else { DispatchResult::Queued }
         }
         fn poll(&mut self, _ctx: &()) -> Vec<BackendEvent> { std::mem::take(&mut self.events) }
-        fn discard_staged(&mut self, backend: BackendKind, attempt: AttemptId, key: SourceKey) {
+        fn discard_staged(&mut self, backend: BackendKind, _ctx: &(), attempt: AttemptId, key: SourceKey) {
             self.discarded.push((backend, attempt, key));
         }
         fn exit_disposition(&self) -> ExitDisposition { self.exit }
@@ -428,7 +428,7 @@ mod tests {
             self.seen.push(std::ptr::from_ref(ctx) as usize);
             Vec::new()
         }
-        fn discard_staged(&mut self, _backend: BackendKind, _attempt: AttemptId, _key: SourceKey) {}
+        fn discard_staged(&mut self, _backend: BackendKind, _ctx: &Token, _attempt: AttemptId, _key: SourceKey) {}
         fn exit_disposition(&self) -> ExitDisposition { ExitDisposition::Clean }
     }
     #[test]

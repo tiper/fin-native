@@ -994,9 +994,7 @@ unsafe fn play_loaded_hero(
 /// [`menu_play_tick`], never resolved on the press frame.
 ///
 /// Runs in the default feature set too: `menu_play_tick`'s landed arm reaches `start_playback` and
-/// the video sink, but a test installs no `tv::Services`, so `tv::sink::installed()` is the host-test
-/// default (`tv::sink::NoSink`) and a bare `cargo test --lib` meets a sink that answers every verb with nothing
-/// (the native sink lives in the webOS platform crate, and is never linked here).
+/// the video sink, and a bare `cargo test --lib` runs without a platform sink installed.
 #[cfg(test)]
 mod activate_card_tests {
     use super::*;
@@ -1620,7 +1618,8 @@ mod item_menu_player_return_tests;
 // fingerprint each press produces against a recorded table.
 
 /// A key-up: the reliable release (this remote sends exactly one per press). Retires this sym from
-/// the physically-down slot. Gesture release belongs exclusively to the dispatcher.
+/// the physically-down slot. The press's release belongs to the dispatcher, a held direction's to
+/// `run::held_direction_takes`.
 ///
 /// This runs unconditionally: physical-key bookkeeping is independent of input ownership.
 /// The forwarded event releases the dispatcher press exactly once.
@@ -1637,7 +1636,8 @@ pub(crate) fn on_key_up(sym: c_uint, down_sym: &mut u32) {
     }
 }
 
-// Auto-repeat liveness, press cancellation and gesture ticks belong to Dispatcher.input.
+// Auto-repeat liveness, press cancellation and gesture ticks belong to Dispatcher.input, except those
+// of a direction held on a card page (`run::held_direction_takes`, `run::step_held_direction`).
 
 
 /// What EVERY fresh press does before the ladder sees it: remember the sym as physically down,

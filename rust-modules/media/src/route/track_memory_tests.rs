@@ -250,16 +250,36 @@ fn forced_only_pick_finds_a_track_only_the_containers_name_reveals() {
     );
 }
 
-/// A sidecar is not in the container (its ordinal names no track), and an embedded track in a codec
-/// the demuxer does not render is not a candidate.
+fn sidecar(id: i64, lang: &str, title: &str) -> Stream {
+    Stream { external: true, key: format!("/library/streams/{id}"), ..sub(id, lang, title) }
+}
+
+/// Forced only takes what the app can draw: a text sidecar when the file has no embedded forced
+/// track, the embedded one when it has both (neither SDH), and never a sidecar or an embedded track in a codec
+/// nothing here renders.
 #[test]
-fn forced_only_pick_never_takes_a_sidecar_or_an_undrawable_codec() {
-    let mut subs = vec![sub(1, "eng", "Forced"), sub(2, "eng", "Forced")];
-    subs[0].external = true;
+fn forced_only_pick_takes_a_drawable_sidecar_after_an_embedded_track() {
+    let mut subs = vec![sidecar(1, "eng", "Forced"), sub(2, "eng", "Forced")];
+    assert_eq!(forced_only_pick(&subs, &names(&["Forced"]), "eng", ""), Some(1), "embedded before a sidecar");
     subs[1].codec = "dvb_teletext".into();
-    assert_eq!(forced_only_pick(&subs, &names(&["Forced"]), "eng", ""), None);
-    subs[1].codec = "srt".into();
-    assert_eq!(forced_only_pick(&subs, &names(&["Forced"]), "eng", ""), Some(1));
+    assert_eq!(forced_only_pick(&subs, &names(&["Forced"]), "eng", ""), Some(0), "the sidecar is the one left to draw");
+    assert_eq!(forced_only_pick(&[sidecar(3, "eng", "")], &names(&[]), "eng", ""), None, "never the full file");
+    for undrawable in [
+        Stream { codec: "pgs".into(), ..subs[0].clone() },
+        Stream { key: String::new(), ..subs[0].clone() },
+    ] {
+        subs[0] = undrawable;
+        assert_eq!(forced_only_pick(&subs, &names(&["Forced"]), "eng", ""), None, "{} {:?}", subs[0].codec, subs[0].key);
+    }
+}
+
+/// The first-frame re-match joins the CONTAINER's names, which say nothing of a sidecar, so it looks
+/// among the embedded tracks alone.
+#[test]
+fn rematch_with_names_never_takes_a_sidecar() {
+    let subs = vec![sub(55001, "eng", ""), sidecar(55011, "eng", "Forced")];
+    let forced_only = SubtitleMemo::ForcedOnly { lang: "eng".into() };
+    assert_eq!(rematch_with_names(&subs, &names(&[""]), &forced_only, "eng", 0), None);
 }
 
 /// **The first decoded frame's re-match**: what the memo picks over the named streams, when it

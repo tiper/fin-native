@@ -51,8 +51,14 @@ impl<P: HostPlayer> TizenUriDriver<P> {
                     Fx::Log(line) => log(&line),
                     Fx::Open { epoch, url, area } => {
                         // The URL is lent to the host for this call and dropped with `url`: it carries the Plex token.
-                        if let Err(refusal) = self.port.open(epoch, &url, area) {
-                            result = self.machine.open_refused(epoch, refusal);
+                        match self.port.open(epoch, &url, area) {
+                            Ok(()) => {
+                                #[cfg(feature = "play-feed")]
+                                plx_media::ff::prewarm_lazy_boot_async();
+                            }
+                            Err(refusal) => {
+                                result = self.machine.open_refused(epoch, refusal);
+                            }
                         }
                     }
                     Fx::Verb { epoch, verb } => {
@@ -125,7 +131,7 @@ impl<P: HostPlayer> DriverSet for TizenUriDriver<P> {
         events.into_iter().map(|event| BackendEvent { backend: BackendKind::Uri, event }).collect()
     }
 
-    fn discard_staged(&mut self, backend: BackendKind, attempt: AttemptId, key: SourceKey) {
+    fn discard_staged(&mut self, backend: BackendKind, _ctx: &Self::Context, attempt: AttemptId, key: SourceKey) {
         if backend == BackendKind::Uri {
             self.machine.discard_staged(attempt, key);
         }

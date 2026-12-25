@@ -21,14 +21,14 @@
 use super::api::{self, AudioStreamInfo, EsPacket, VideoStreamInfo};
 use super::clip::Clip;
 use super::machine::{Callback, Cmd, Outcome, Probe, Stream};
+use crate::espp::{
+    self, ApiLoadError, DisplayBindResult, EsCallback, EsHandle, EsPlusOps, EsStream, Mailbox, RealEsPlusOps, UserData,
+};
 use crate::hosted::Hosted;
-use plx_base::dynlib::Loaded;
 use plx_base::eventlog::log;
-use std::collections::VecDeque;
-use std::ffi::{c_char, c_int, c_void};
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::ffi::c_char;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -36,120 +36,33 @@ use std::time::{Duration, Instant};
 /// cannot interrupt a call that never returns; [`super::command`] reports such a run done a grace period later.
 pub(super) const PROBE_DEADLINE: Duration = Duration::from_secs(180);
 /// How long the worker waits for the host's main thread to bind the display.
-const DISPLAY_WAIT: Duration = Duration::from_secs(5);
+const DISPLAY_WAIT: Duration = espp::DISPLAY_WAIT;
 /// The worker's longest sleep between commands.
 const IDLE_WAIT: Duration = Duration::from_millis(10);
-/// The screen the window covers; the library's window is the screen's size (`ecore::Window::create`).
-const AREA: [c_int; 4] = [0, 0, 1920, 1080];
 
-pub struct Mailbox {
-    queue: Mutex<VecDeque<Callback>>,
-    wake: Condvar,
-    worker: ThreadId,
-    on_worker: AtomicU32,
-    elsewhere: AtomicU32,
-}
-
-impl Mailbox {
-    fn new(worker: ThreadId) -> Mailbox {
-        Mailbox { queue: Mutex::new(VecDeque::new()), wake: Condvar::new(), worker, on_worker: AtomicU32::new(0), elsewhere: AtomicU32::new(0) }
-    }
-
-    fn push(&self, cb: Callback) {
-        if std::thread::current().id() == self.worker {
-            self.on_worker.fetch_add(1, Ordering::Relaxed);
-        } else {
-            self.elsewhere.fetch_add(1, Ordering::Relaxed);
-        }
-        self.queue.lock().unwrap_or_else(|e| e.into_inner()).push_back(cb);
-        self.wake.notify_one();
-    }
-
-    fn drain(&self, wait: Duration) -> Vec<Callback> {
-        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if q.is_empty() && !wait.is_zero() {
-            q = self.wake.wait_timeout(q, wait).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
-        }
-        q.drain(..).collect()
+fn stream_of(s: EsStream) -> Stream {
+    match s {
+        EsStream::Video => Stream::Video,
+        EsStream::Audio => Stream::Audio,
     }
 }
 
-/// One player's `user_data`: a counted reference to its mailbox, made with `Arc::into_raw`. Dropping it gives nothing
-/// back (a raw pointer has no destructor), so every end but [`UserData::release`] leaks the reference on purpose,
-/// unwinding included; see the module doc.
-struct UserData(*const Mailbox);
-
-impl UserData {
-    fn new(mailbox: &Arc<Mailbox>) -> UserData {
-        UserData(Arc::into_raw(Arc::clone(mailbox)))
+fn callback_of(cb: EsCallback) -> Callback {
+    match cb {
+        EsCallback::Error(code) => Callback::Error(code),
+        EsCallback::Buffer(s, status) => Callback::Buffer(stream_of(s), status),
+        EsCallback::ResourceConflicted => Callback::ResourceConflicted,
+        EsCallback::Eos => Callback::Eos,
+        EsCallback::ReadyToPrepare(s) => Callback::ReadyToPrepare(stream_of(s)),
+        EsCallback::PrepareDone(ok) => Callback::PrepareDone(ok),
+        EsCallback::FirstFrame => Callback::FirstFrame,
+        EsCallback::SeekDone => Callback::SeekDone,
+        EsCallback::ReadyToSeek(s, offset) => Callback::ReadyToSeek(stream_of(s), offset),
     }
-
-    fn ptr(&self) -> *mut c_void {
-        self.0 as *mut c_void
-    }
-
-    /// Give the reference back.
-    ///
-    /// # Safety
-    /// The player it was handed to is destroyed (`esplusplayer_destroy` returned 0), so no callback can come later.
-    unsafe fn release(self) {
-        drop(Arc::from_raw(self.0));
-    }
-}
-
-/// The mailbox a callback's `user_data` names. SAFETY (callers): `user` is a [`UserData`] pointer, whose reference is
-/// given back only after its player was destroyed.
-unsafe fn mailbox<'a>(user: *mut c_void) -> Option<&'a Mailbox> {
-    (user as *const Mailbox).as_ref()
-}
-
-fn stream_of(t: c_int) -> Stream {
-    if t == api::STREAM_VIDEO {
-        Stream::Video
-    } else {
-        Stream::Audio
-    }
-}
-
-fn post(user: *mut c_void, cb: Callback) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: see `mailbox`.
-        if let Some(m) = unsafe { mailbox(user) } {
-            m.push(cb);
-        }
-    }));
-}
-
-unsafe extern "C" fn on_error(code: c_int, user: *mut c_void) {
-    post(user, Callback::Error(code));
-}
-unsafe extern "C" fn on_buffer(t: c_int, status: c_int, user: *mut c_void) {
-    post(user, Callback::Buffer(stream_of(t), status));
-}
-unsafe extern "C" fn on_conflict(user: *mut c_void) {
-    post(user, Callback::ResourceConflicted);
-}
-unsafe extern "C" fn on_eos(user: *mut c_void) {
-    post(user, Callback::Eos);
-}
-unsafe extern "C" fn on_ready_to_prepare(t: c_int, user: *mut c_void) {
-    post(user, Callback::ReadyToPrepare(stream_of(t)));
-}
-unsafe extern "C" fn on_prepare_done(ok: bool, user: *mut c_void) {
-    post(user, Callback::PrepareDone(ok));
-}
-unsafe extern "C" fn on_first_frame(user: *mut c_void) {
-    post(user, Callback::FirstFrame);
-}
-unsafe extern "C" fn on_seek_done(user: *mut c_void) {
-    post(user, Callback::SeekDone);
-}
-unsafe extern "C" fn on_ready_to_seek(t: c_int, offset: u64, user: *mut c_void) {
-    post(user, Callback::ReadyToSeek(stream_of(t), offset));
 }
 
 struct Player {
-    handle: *mut c_void,
+    handle: EsHandle,
     mailbox: Arc<Mailbox>,
     /// The library's reference to `mailbox`: given back only after a destroy that returned 0.
     user: UserData,
@@ -158,51 +71,28 @@ struct Player {
     display_pending: bool,
 }
 
-struct Runner {
-    hosted: &'static Hosted,
+struct Runner<'a> {
+    ops: &'a dyn EsPlusOps,
     player: Option<Player>,
     worker: ThreadId,
     /// The optional first-decoded-picture export is bound.
     first_frame: bool,
 }
 
-impl Runner {
+impl<'a> Runner<'a> {
     fn open(&mut self) -> Outcome {
-        // SAFETY: a bound table (the runner loads it before any scenario); no argument.
-        let handle = unsafe { api::esplusplayer_create() };
+        let handle = self.ops.create();
         if handle.is_null() {
             return Outcome::Open(Err(("create", 0)));
         }
         let mailbox = Arc::new(Mailbox::new(self.worker));
-        let data = UserData::new(&mailbox);
-        let user = data.ptr();
+        let data = UserData::new(mailbox.clone());
+        let user = data.ptr_usize();
         self.player = Some(Player { handle, mailbox, user: data, display_pending: false });
-        // SAFETY: a live handle and callbacks of the declared types; `user` outlives the player (see `UserData`). Every
-        // callback is set before `open`, as the binding sets them.
-        let steps: [(&'static str, c_int); 8] = unsafe {
-            [
-                ("set_error_cb", api::esplusplayer_set_error_cb(handle, on_error, user)),
-                ("set_buffer_status_cb", api::esplusplayer_set_buffer_status_cb(handle, on_buffer, user)),
-                ("set_resource_conflicted_cb", api::esplusplayer_set_resource_conflicted_cb(handle, on_conflict, user)),
-                ("set_eos_cb", api::esplusplayer_set_eos_cb(handle, on_eos, user)),
-                ("set_ready_to_prepare_cb", api::esplusplayer_set_ready_to_prepare_cb(handle, on_ready_to_prepare, user)),
-                ("set_prepare_async_done_cb", api::esplusplayer_set_prepare_async_done_cb(handle, on_prepare_done, user)),
-                ("set_seek_done_cb", api::esplusplayer_set_seek_done_cb(handle, on_seek_done, user)),
-                ("set_ready_to_seek_cb", api::esplusplayer_set_ready_to_seek_cb(handle, on_ready_to_seek, user)),
-            ]
-        };
-        if let Some(&(step, rc)) = steps.iter().find(|(_, rc)| *rc != 0) {
+        if let Err((step, rc)) = self.ops.register_callbacks(handle, user, self.first_frame) {
             return Outcome::Open(Err((step, rc)));
         }
-        if self.first_frame {
-            // SAFETY: as above; the optional table was bound before the first scenario.
-            let rc = unsafe { api::esplusplayer_set_first_video_decoding_done_cb(handle, on_first_frame, user) };
-            if rc != 0 {
-                return Outcome::Open(Err(("set_first_video_decoding_done_cb", rc)));
-            }
-        }
-        // SAFETY: a live handle with its callbacks set.
-        let rc = unsafe { api::esplusplayer_open(handle) };
+        let rc = self.ops.open(handle);
         if rc != 0 {
             return Outcome::Open(Err(("open", rc)));
         }
@@ -211,65 +101,52 @@ impl Runner {
 
     fn display(&mut self) -> Outcome {
         let Some(player) = self.player.as_mut() else { return Outcome::NoDisplay("no player") };
-        let handle = player.handle as usize;
-        let (tx, rx) = mpsc::channel::<Result<(c_int, c_int), &'static str>>();
-        let job = Box::new(move || {
-            let answer = catch_unwind(AssertUnwindSafe(|| bind_display(handle as *mut c_void))).unwrap_or(Err("the bind panicked"));
-            let _ = tx.send(answer);
-        });
-        if !self.hosted.on_host(job) {
-            return Outcome::NoDisplay("the host refused the main-thread job");
-        }
-        match rx.recv_timeout(DISPLAY_WAIT) {
-            Ok(Ok((rc, mode))) => {
+        match self.ops.bind_display(player.handle, espp::DEFAULT_DISPLAY_AREA, DISPLAY_WAIT) {
+            DisplayBindResult::Bound { rc, mode } => {
                 log(&format!("esprobe: set_ecore_display -> {rc}, set_display_mode(letter box) -> {mode}"));
                 Outcome::Rc(rc)
             }
-            Ok(Err(why)) => Outcome::NoDisplay(why),
-            Err(_) => {
+            DisplayBindResult::Failed(why) => Outcome::NoDisplay(why),
+            DisplayBindResult::TimedOut => {
                 player.display_pending = true;
                 Outcome::NoDisplay("no answer from the host's main thread")
             }
         }
     }
 
-    fn handle(&self) -> *mut c_void {
-        self.player.as_ref().map_or(std::ptr::null_mut(), |p| p.handle)
+    fn handle(&self) -> EsHandle {
+        self.player.as_ref().map_or(EsHandle::NULL, |p| p.handle)
     }
 
     fn stream_info(&self, probe: &Probe, s: Stream) -> Outcome {
         let Some(clip) = probe.clip(s) else { return Outcome::Rc(-22) };
         let (cd, cd_len) = codec_data(clip);
         let h = self.handle();
-        // SAFETY: a live handle; the struct and the codec data it points at live across the call (the library copies
-        // what it keeps, as the binding's own call frees both right after).
-        let rc = unsafe {
-            match s {
-                Stream::Video => {
-                    let mut info = VideoStreamInfo {
-                        codec_data: cd,
-                        codec_data_length: cd_len,
-                        mime_type: api::mime(clip.codec),
-                        width: clip.a,
-                        height: clip.b,
-                        max_width: clip.a,
-                        max_height: clip.b,
-                        framerate_num: clip.c,
-                        framerate_den: clip.d.max(1),
-                    };
-                    api::esplusplayer_set_video_stream_info(h, &mut info)
-                }
-                Stream::Audio => {
-                    let mut info = AudioStreamInfo {
-                        codec_data: cd,
-                        codec_data_length: cd_len,
-                        mime_type: api::mime(clip.codec),
-                        bitrate: clip.c,
-                        channels: clip.a,
-                        sample_rate: clip.b,
-                    };
-                    api::esplusplayer_set_audio_stream_info(h, &mut info)
-                }
+        let rc = match s {
+            Stream::Video => {
+                let mut info = VideoStreamInfo {
+                    codec_data: cd,
+                    codec_data_length: cd_len,
+                    mime_type: api::mime(clip.codec),
+                    width: clip.a,
+                    height: clip.b,
+                    max_width: clip.a,
+                    max_height: clip.b,
+                    framerate_num: clip.c,
+                    framerate_den: clip.d.max(1),
+                };
+                self.ops.set_video_stream_info(h, &mut info)
+            }
+            Stream::Audio => {
+                let mut info = AudioStreamInfo {
+                    codec_data: cd,
+                    codec_data_length: cd_len,
+                    mime_type: api::mime(clip.codec),
+                    bitrate: clip.c,
+                    channels: clip.a,
+                    sample_rate: clip.b,
+                };
+                self.ops.set_audio_stream_info(h, &mut info)
             }
         };
         Outcome::Rc(rc)
@@ -285,19 +162,16 @@ impl Runner {
             buffer_size: packet.data.len() as u32,
             pts: packet.pts_ms,
             duration: packet.duration_ms,
-            matroska_color_info: if with_colour { (&mut colour as *mut api::MatroskaColor).cast() } else { std::ptr::null_mut() },
+            matroska_color_info: if with_colour { (&mut colour as *mut espp::MatroskaColor).cast() } else { std::ptr::null_mut() },
             hdr10p_metadata_size: 0,
             hdr10p_metadata: std::ptr::null_mut(),
         };
-        // SAFETY: a live handle; the packet, its data and the colour live across the call, and the library copies the
-        // payload before it returns (the binding frees its own copy right after the call).
-        Outcome::Rc(unsafe { api::esplusplayer_submit_packet(self.handle(), &mut es) })
+        Outcome::Rc(self.ops.submit_packet(self.handle(), &mut es))
     }
 
     fn time(&self) -> Outcome {
         let mut ms: u64 = 0;
-        // SAFETY: a live handle and a valid out pointer.
-        let rc = unsafe { api::esplusplayer_get_playing_time(self.handle(), &mut ms) };
+        let rc = self.ops.get_playing_time(self.handle(), &mut ms);
         Outcome::Time(if rc == 0 { Ok(ms) } else { Err(rc) })
     }
 
@@ -310,8 +184,7 @@ impl Runner {
             return (Outcome::Teardown(-1, -1, -1), Some(player.mailbox));
         }
         let h = player.handle;
-        // SAFETY: a live handle, released here exactly once.
-        let (stop, close, destroy) = unsafe { (api::esplusplayer_stop(h), api::esplusplayer_close(h), api::esplusplayer_destroy(h)) };
+        let (stop, close, destroy) = (self.ops.stop(h), self.ops.close(h), self.ops.destroy(h));
         if destroy == 0 {
             // SAFETY: the player is destroyed, so no callback of it can come later.
             unsafe { player.user.release() };
@@ -323,22 +196,20 @@ impl Runner {
 
     fn perform(&mut self, probe: &Probe, cmd: Cmd) -> (Outcome, Option<Arc<Mailbox>>) {
         let h = self.handle();
-        // SAFETY (every arm): `h` is the live handle `open` made; the machine asks for no call before `Open` succeeded
-        // and none after `Teardown`.
         let outcome = match cmd {
             Cmd::Open => self.open(),
             Cmd::Display => self.display(),
             Cmd::StreamInfo(s) => self.stream_info(probe, s),
-            Cmd::Prepare => Outcome::Rc(unsafe { api::esplusplayer_prepare_async(h) }),
+            Cmd::Prepare => Outcome::Rc(self.ops.prepare_async(h)),
             Cmd::Submit(s, i) => self.submit(probe, s, i),
             Cmd::Eos(s) => {
                 let t = if s == Stream::Video { api::STREAM_VIDEO } else { api::STREAM_AUDIO };
-                Outcome::Rc(unsafe { api::esplusplayer_submit_eos_packet(h, t) })
+                Outcome::Rc(self.ops.submit_eos_packet(h, t))
             }
-            Cmd::Start => Outcome::Rc(unsafe { api::esplusplayer_start(h) }),
-            Cmd::Pause => Outcome::Rc(unsafe { api::esplusplayer_pause(h) }),
-            Cmd::Resume => Outcome::Rc(unsafe { api::esplusplayer_resume(h) }),
-            Cmd::Seek(ms) => Outcome::Rc(unsafe { api::esplusplayer_seek(h, ms) }),
+            Cmd::Start => Outcome::Rc(self.ops.start(h)),
+            Cmd::Pause => Outcome::Rc(self.ops.pause(h)),
+            Cmd::Resume => Outcome::Rc(self.ops.resume(h)),
+            Cmd::Seek(ms) => Outcome::Rc(self.ops.seek(h, ms)),
             Cmd::Time => self.time(),
             Cmd::Teardown => return self.teardown(),
         };
@@ -352,29 +223,6 @@ fn codec_data(clip: &Clip) -> (*mut c_char, u32) {
     } else {
         (clip.codec_data.as_ptr() as *mut c_char, clip.codec_data.len() as u32)
     }
-}
-
-/// HOST THREAD. Find the library's window and bind the player to it as an overlay; the two return codes.
-fn bind_display(handle: *mut c_void) -> Result<(c_int, c_int), &'static str> {
-    if !api::ecore_find::load(None).ok() {
-        return Err("libecore_wl2.so.1 lacks the window lookup");
-    }
-    // SAFETY: a bound table, called on the Ecore main thread; NULL asks for the connected display.
-    let display = unsafe { api::ecore_wl2_connected_display_get(std::ptr::null()) };
-    if display.is_null() {
-        return Err("no connected Ecore display");
-    }
-    // SAFETY: as above, with the display just found.
-    let window = unsafe { api::ecore_wl2_display_window_find(display, 1) };
-    if window.is_null() {
-        return Err("Ecore window 1 not found");
-    }
-    let [x, y, w, h] = AREA;
-    // SAFETY: a live player handle (the worker waits for this job) and the library's own window.
-    let rc = unsafe { api::esplusplayer_set_ecore_display(handle, api::DISPLAY_OVERLAY, window, x, y, w, h) };
-    // SAFETY: as above.
-    let mode = if rc == 0 { unsafe { api::esplusplayer_set_display_mode(handle, api::DISPLAY_MODE_LETTER_BOX) } } else { 0 };
-    Ok((rc, mode))
 }
 
 /// The public fallback's presence, as a note (no PASS or FAIL: nothing of it is called): whether the native media
@@ -393,14 +241,6 @@ fn fallback_presence() -> String {
         format!("fallback {LIB}: the media-stream push family is present ({})", SYMBOLS.join(", "))
     } else {
         format!("fallback {LIB}: lacks {}", missing.join(", "))
-    }
-}
-
-fn describe(what: &str, loaded: Loaded) -> Result<String, String> {
-    match loaded {
-        Loaded::Ok(soname) => Ok(format!("{what} bound from {soname}")),
-        Loaded::NoLibrary => Err(format!("{what}: libesplusplayer.so did not open")),
-        Loaded::Incomplete(soname, n) => Err(format!("{what}: {soname} lacks {n} symbol(s) (named above)")),
     }
 }
 
@@ -423,46 +263,31 @@ pub fn run(
         probe.record(pass, &step, &detail);
     }
     probe.note(fallback_presence());
-    match describe("the player API", api::esplus::load(None)) {
-        Ok(detail) => probe.record(true, "api", &detail),
-        Err(detail) => {
+    let ops = RealEsPlusOps::new(hosted);
+    let ready = match ops.load_api() {
+        Ok(ready) => ready,
+        Err(ApiLoadError::Api(detail)) => {
             probe.record(false, "api", &detail);
             flush_lines(&mut probe);
             return (probe.pass, probe.fail);
         }
-    }
-    let sizes = match describe("the size exports", api::esplus_sizes::load(None)) {
-        // SAFETY: a bound table; the functions take nothing and return a size.
-        Ok(_) => unsafe {
-            [
-                i64::from(api::get_size_of_esplusplayer_es_packet()),
-                i64::from(api::get_size_of_esplusplayer_video_stream_info()),
-                i64::from(api::get_size_of_esplusplayer_audio_stream_info()),
-            ]
-        },
-        Err(detail) => {
+        Err(ApiLoadError::Layout { api_detail, detail }) => {
+            probe.record(true, "api", &api_detail);
             probe.record(false, "layout", &detail);
             flush_lines(&mut probe);
             return (probe.pass, probe.fail);
         }
     };
-    let ours = api::compiled_sizes();
-    let detail = format!("es_packet {} / {}, video_stream_info {} / {}, audio_stream_info {} / {} (library / this build)",
-        sizes[0], ours[0], sizes[1], ours[1], sizes[2], ours[2]);
-    if !api::layout_matches(sizes) {
-        probe.record(false, "layout", &detail);
-        flush_lines(&mut probe);
-        return (probe.pass, probe.fail);
-    }
-    probe.record(true, "layout", &detail);
+    probe.record(true, "api", &ready.api_detail);
+    probe.record(true, "layout", &ready.layout_detail);
 
-    let first_frame = api::esplus_first_frame::load(None).ok();
+    let first_frame = ready.first_frame;
     if !first_frame {
         probe.note("the first-decoded-picture export is missing: no first-frame step".to_owned());
     }
     let mut probe = probe.with_scenarios(scenarios);
     probe.watch_first_frame(first_frame);
-    let mut runner = Runner { hosted, player: None, worker: std::thread::current().id(), first_frame };
+    let mut runner = Runner { ops: &ops, player: None, worker: std::thread::current().id(), first_frame };
     let started = Instant::now();
     let now = || started.elapsed().as_millis() as u64;
     let mut current: Option<Arc<Mailbox>> = None;
@@ -481,7 +306,7 @@ pub fn run(
         let mailbox = runner.player.as_ref().map(|p| Arc::clone(&p.mailbox)).or_else(|| current.clone());
         if let Some(m) = &mailbox {
             for cb in m.drain(Duration::ZERO) {
-                probe.callback(cb, now());
+                probe.callback(callback_of(cb), now());
             }
         }
         match probe.next(now()) {
@@ -501,7 +326,7 @@ pub fn run(
             None => {
                 if let Some(m) = &mailbox {
                     for cb in m.drain(IDLE_WAIT) {
-                        probe.callback(cb, now());
+                        probe.callback(callback_of(cb), now());
                     }
                 } else {
                     std::thread::sleep(IDLE_WAIT);
@@ -518,6 +343,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
 
     /// **A player's mailbox outlives every end but a destroy.** The library holds the mailbox as `user_data`; a worker
     /// that unwinds with the player open, or a player left undestroyed, must leave that memory alive for a late
@@ -525,18 +351,19 @@ mod tests {
     #[test]
     fn a_players_mailbox_outlives_every_end_but_a_destroy() {
         let mailbox = Arc::new(Mailbox::new(std::thread::current().id()));
-        let unwound = UserData::new(&mailbox);
-        let user = unwound.ptr();
+        let unwound = UserData::new(mailbox.clone());
+        let user = unwound.ptr_usize() as *mut std::ffi::c_void;
         assert_eq!(Arc::strong_count(&mailbox), 2);
         let _ = catch_unwind(AssertUnwindSafe(move || {
             let _held = unwound;
             panic!("the worker unwinds with a player open");
         }));
         assert_eq!(Arc::strong_count(&mailbox), 2, "the unwind kept the library's reference");
-        post(user, Callback::Eos);
-        assert!(matches!(mailbox.drain(Duration::ZERO)[..], [Callback::Eos]), "a late callback still lands");
+        // SAFETY: `unwound` deliberately leaked `user` without calling `release()`.
+        unsafe { espp::post_callback(user, EsCallback::Eos) };
+        assert!(matches!(mailbox.drain(Duration::ZERO)[..], [EsCallback::Eos]), "a late callback still lands");
 
-        let destroyed = UserData::new(&mailbox);
+        let destroyed = UserData::new(mailbox.clone());
         assert_eq!(Arc::strong_count(&mailbox), 3);
         // SAFETY: no player was ever given this reference.
         unsafe { destroyed.release() };

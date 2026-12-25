@@ -80,6 +80,7 @@ pub const CUE_TEXT_MAX: u32 = 4096;
 /// The language code a `PLAYER_AUDIO_LANGUAGE` word carries: two or three ASCII letters, first character in the lowest
 /// byte and zero-padded. Anything else (no code, a tag with a region, a byte that is not a letter) is `None`, which the
 /// driver treats as a track whose language is unknown.
+#[cfg_attr(not(any(test, feature = "uri")), allow(dead_code))] // the Tizen URI driver (the `uri` feature) reads it
 pub fn language_of_word(word: i64) -> Option<String> {
     let bytes = word.to_le_bytes();
     let len = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());

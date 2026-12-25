@@ -6,13 +6,10 @@ pub mod home;
 pub mod launch;
 pub mod native_video;
 pub mod packet_probe;
-pub mod plane;
 pub mod secure;
-pub mod sink;
 pub mod sound;
 pub mod toast;
 pub mod updater;
-pub mod uri;
 
 pub use authority::StorageHooks;
 /// The layout group's type is `plx_base`'s (`paths` cannot read `tv`); platforms name it from here, like the other groups.
@@ -25,7 +22,7 @@ use std::sync::OnceLock;
 /// What the platform's settings service said about the locale. i18n owns the parse and the log lines.
 pub enum LocaleReply { NoPlatform, Unavailable, Reply(String) }
 
-/// What the lower layers read from the platform, in nine groups. Installed once ([`install`]) before
+/// What the lower layers read from the platform, in eight groups. Installed once ([`install`]) before
 /// anything reads it, and read only by `tv`'s own modules, so no other module can issue a verb the
 /// interfaces below do not offer. The exceptions are [`layout`](Services::layout) and
 /// [`libraries`](Services::libraries): they are no verbs, and the application's `Platform::install_services`
@@ -33,8 +30,7 @@ pub enum LocaleReply { NoPlatform, Unavailable, Reply(String) }
 /// frame probe are NOT here: only the loop reads them, so they belong to the application's own `Platform`.
 ///
 /// Every hook is required. A platform states each field of each group, and a named `NONE` is that
-/// statement; a gap filled in by `Default` is not allowed. The one exemption is
-/// [`LegacyWebosMedia`], which a platform without the Starfish and ACB verbs leaves at its `NONE`.
+/// statement; a gap filled in by `Default` is not allowed.
 pub struct Services {
     pub identity: IdentityHooks,
     pub secure: SecureHooks,
@@ -51,7 +47,6 @@ pub struct Services {
     pub libraries: Libraries,
     pub crash_capture: crash_capture::Hooks,
     pub sound: SoundHooks,
-    pub legacy_webos_media: LegacyWebosMedia,
 }
 
 /// Where [`crate::devcaps::probe`] obtains this platform's codec capabilities.
@@ -118,18 +113,6 @@ pub struct SoundHooks {
     pub hbr_carrier_available: fn() -> bool,
 }
 
-/// The Starfish, ACB and `com.webos.media` verbs: webOS's own playback seam, named for what it is.
-pub struct LegacyWebosMedia {
-    /// The Starfish-shaped verb sink (see `sink::VideoSink`); the OS-neutral sink is step L15b.
-    /// Read only by [`sink::installed`], the one way out of `tv` for it.
-    pub sink: &'static dyn sink::VideoSink,
-    /// Shared display binding, available independently of a packet-feed executor.
-    pub display_sink: &'static dyn sink::DisplaySink,
-    /// The URI media pipe; a platform without one provides `NoUriMedia`.
-    /// Read only by [`uri::installed`].
-    pub uri_media: &'static dyn uri::UriMedia,
-}
-
 fn nothing() {}
 
 impl IdentityHooks {
@@ -180,15 +163,6 @@ impl SoundHooks {
     };
 }
 
-impl LegacyWebosMedia {
-    /// No Starfish, no ACB and no URI pipe: every verb is refused.
-    pub const NONE: Self = Self {
-        sink: &sink::NoSink,
-        display_sink: &sink::NoSink,
-        uri_media: &uri::NoUriMedia,
-    };
-}
-
 impl Services {
     /// No platform installed: host unit tests (nothing installs one). Every entry is what today's
     /// `cfg(any(test, feature = "test-support"))` arm answered, minus the off-device log lines the other entries would
@@ -202,7 +176,6 @@ impl Services {
         libraries: Libraries::HOST,
         crash_capture: crash_capture::Hooks::NONE,
         sound: SoundHooks::NONE,
-        legacy_webos_media: LegacyWebosMedia::NONE,
     };
 }
 
@@ -213,8 +186,7 @@ static INSTALLED: OnceLock<&'static Services> = OnceLock::new();
 pub fn install(services: &'static Services) -> Result<(), &'static Services> { INSTALLED.set(services) }
 
 /// The installed services. Only `tv`'s own modules read them, so no other module can issue a
-/// verb the interfaces below do not offer; the sink leaves through [`sink::installed`] and the
-/// URI media pipe through `uri::installed`.
+/// verb the interfaces below do not offer.
 pub(in crate::tv) fn services() -> &'static Services { INSTALLED.get().copied().unwrap_or_else(absent) }
 
 /// Nothing installed. A host test expects that; the shipping build never should, and a silent
@@ -263,11 +235,6 @@ mod tests {
                 stop_watch,
                 poll_watch,
                 hbr_carrier_available,
-            },
-            legacy_webos_media: LegacyWebosMedia {
-                sink,
-                display_sink,
-                uri_media,
             },
         } = Services::HOST_TEST;
 
@@ -333,11 +300,6 @@ mod tests {
         assert_eq!(fallback_dir, plx_base::paths::NO_FALLBACK_DIR, "and no install prefix to fall back to");
 
         assert_eq!((curl, egl), (Libraries::HOST.curl, Libraries::HOST.egl), "no platform: the union, the process's own default");
-
-        assert!(!sink.feed_abi_is_cow(), "the refusing sink, not a native one");
-        assert_eq!(display_sink.window_mode(), sink::VP_NONE);
-        assert_eq!(display_sink.window_id(), c"");
-        assert_eq!(uri_media.open(uri::Shape::Anon), Err("no bus".into()));
     }
 
     /// Nothing is installed in a test process, so every reader falls back to the host-test services.
@@ -354,6 +316,5 @@ mod tests {
         assert!(secure::seal_for("plyn.store.v1", b"secret").is_none());
         assert!(device::device_id().is_none());
         assert_eq!(native_video::repair(), Err(native_video::Failure::Unsupported));
-        assert_eq!(uri::installed().open(uri::Shape::Anon), Err("no bus".into()));
     }
 }

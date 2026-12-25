@@ -166,6 +166,7 @@ mod composed_backends_tests {
     /// composition or `install_display_facts` supplies the platform's display facts.
     #[test]
     fn the_adapters_display_facts_default_to_none_and_read_from_installed_facts_or_feed() {
+        let _serial = plx_base::testlock::serial();
         let mut adapter = PlayerAdapter::new(unsafe { MainThread::assume() });
         assert_eq!(adapter.display_facts(), DisplayFacts::NONE);
         assert!(adapter.lacks_video_path());
@@ -179,12 +180,13 @@ mod composed_backends_tests {
         assert_eq!(adapter.display_facts(), custom);
         assert!(!adapter.lacks_video_path());
         let fed = PlayerAdapter::new_fed(unsafe { MainThread::assume() });
-        assert_eq!(fed.display_facts(), crate::player::test_physical::sink().display_facts());
+        assert_eq!(fed.display_facts(), crate::player::test_physical::neutral_display_facts());
     }
 
     /// A set the adapter refuses leaves the adapter's display facts untouched.
     #[test]
     fn a_refused_physical_set_leaves_the_adapters_display_facts_alone() {
+        let _serial = plx_base::testlock::serial();
         let mut adapter = PlayerAdapter::new_fed(unsafe { MainThread::assume() });
         let custom = DisplayFacts {
             lacks_video_path: false,
@@ -195,7 +197,7 @@ mod composed_backends_tests {
         assert!(adapter.install_display_facts(custom));
         assert!(adapter.install_physical(Box::new(UriOnlySet::new()), crate::player::test_physical::start_hooks()).is_err(),
             "a Feed is already installed");
-        assert_eq!(adapter.display_facts(), crate::player::test_physical::sink().display_facts(),
+        assert_eq!(adapter.display_facts(), crate::player::test_physical::neutral_display_facts(),
             "the Feed set still answers its live display facts");
     }
 
@@ -519,6 +521,8 @@ pub struct PlayerAdapter {
     /// ([`Self::new_probed`]); `None` on an adapter built by [`Self::new`].
     #[cfg(test)]
     probe: Option<plx_play_feed::physical::probe::Probe>,
+    #[cfg(test)]
+    host_sink: Option<std::sync::Arc<plx_play_feed::host_sink::HostPacketSink>>,
     /// The one neutral attempt owner, over the physical executors above.
     backend: backend::BackendRunner,
     /// Recent typed measurements for local diagnostics. Older notices are evicted; the
@@ -621,6 +625,8 @@ impl PlayerAdapter {
             start_hooks: None,
             #[cfg(test)]
             probe: None,
+            #[cfg(test)]
+            host_sink: None,
             backend: backend::BackendRunner::new(),
             metric_notices: VecDeque::new(),
             next_source_key: 0,
@@ -666,13 +672,46 @@ impl PlayerAdapter {
     #[cfg(test)]
     pub fn new_probed(mt: MainThread) -> Self {
         let mut adapter = Self::new(mt);
-        let (probe, physical) = plx_play_feed::physical::probe::Probe::new(
-            super::test_physical::feed_set());
-        super::test_physical::install_sf_event_hooks();
+        let (set, host_sink) = super::test_physical::neutral_feed_set();
+        let (probe, physical) = plx_play_feed::physical::probe::Probe::new(set);
         adapter.physical = physical;
         adapter.start_hooks = Some(super::test_physical::start_hooks());
         adapter.probe = Some(probe);
+        adapter.host_sink = Some(host_sink);
         adapter
+    }
+
+    #[cfg(test)]
+    pub(super) fn drain_feed_events_for_test(&mut self) {
+        if let Some(feed) = self.physical.feed() {
+            feed.drain_events(&self.mt);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_host_sink_for_test(
+        &mut self,
+        sink: std::sync::Arc<plx_play_feed::host_sink::HostPacketSink>,
+    ) {
+        self.host_sink = Some(sink);
+    }
+
+    /// The neutral [`HostPacketSink`] installed behind this test adapter (`new_fed` / `new_probed`).
+    #[cfg(test)]
+    pub(super) fn host_sink(&self) -> &plx_play_feed::host_sink::HostPacketSink {
+        self.host_sink
+            .as_deref()
+            .expect("this fixture needs an adapter built by PlayerAdapter::new_fed or new_probed")
+    }
+
+    /// Cloned `Arc<HostPacketSink>` handle for fixtures that inspect sink state while `&mut pa` is borrowed.
+    #[cfg(test)]
+    pub(super) fn host_sink_arc(&self) -> std::sync::Arc<plx_play_feed::host_sink::HostPacketSink> {
+        std::sync::Arc::clone(
+            self.host_sink
+                .as_ref()
+                .expect("this fixture needs an adapter built by PlayerAdapter::new_fed or new_probed"),
+        )
     }
 
     /// The fixtures' handle on the boxed Feed set.
@@ -1124,6 +1163,26 @@ impl PlayerAdapter {
         -> backend::RunResult {
         let result = self.backend.send_at(&mut *self.physical, &self.mt, intent, origin, at);
         let result = self.finish_backend_actions(ps, result, at);
+        if let Intent::Start { backend: BackendKind::Feed, attempt, .. } = intent {
+            let refused = result.playback.iter().any(|notice| matches!(notice,
+                plx_playback_contract::Fx::Rejected {
+                    backend: BackendKind::Feed, attempt: rejected, ..
+                } | plx_playback_contract::Fx::CommandRefused {
+                    backend: BackendKind::Feed, attempt: rejected, ..
+                } if *rejected == attempt));
+            if refused && !self.release.is_busy() {
+                if let Some(plx_playback_contract::feed::ReleaseHandoff { epoch, at: handed_at }) =
+                    self.physical.feed().and_then(|feed| feed.pending_release_handoff())
+                {
+                    let mut fx = Vec::new();
+                    self.release_step(ps, &super::release::ReleaseEvent::UnloadHandedOff {
+                        epoch,
+                        at: handed_at,
+                    }, &mut fx);
+                    self.release_fx.extend(fx);
+                }
+            }
+        }
         {
             if let Intent::Stop { backend: BackendKind::Uri, attempt, .. } = intent {
                 let refused = result.playback.iter().any(|notice| matches!(notice,
@@ -1223,6 +1282,11 @@ impl PlayerAdapter {
     /// (a URI driver the product install refused is not offered) and never reads a Cargo feature.
     pub fn composed_backends(&self) -> plx_playback_contract::BackendSet {
         plx_playback_contract::BackendSet::from_capabilities(&*self.physical)
+    }
+
+    /// Playback speed capability advertised by the composed Feed backend's packet sink.
+    pub fn composed_feed_rate(&self) -> plx_playback_contract::packet_sink::RateSupport {
+        self.physical.feed_rate_support()
     }
 
     pub fn backend_exit_disposition(&self) -> ExitDisposition {
@@ -1938,9 +2002,16 @@ impl PlayerAdapter {
         feed.open_stage(attempt, key, session)
     }
 
-    /// Drop the parked open of a start that was lost before it was staged.
-    pub(super) fn open_abort(&mut self) {
-        if let Some(feed) = self.physical.feed() { feed.open_abort(); }
+    /// Drop the parked open of a start that was lost before it was staged, handing off any
+    /// resulting async `Unload` to the release machine.
+    pub(super) fn open_abort(&mut self, ps: &mut crate::route::PlaybackSession) {
+        if let Some(plx_playback_contract::feed::ReleaseHandoff { epoch, at }) =
+            self.physical.feed().and_then(|feed| feed.open_abort(&self.mt))
+        {
+            let mut fx = Vec::new();
+            self.release_step(ps, &super::release::ReleaseEvent::UnloadHandedOff { epoch, at }, &mut fx);
+            self.release_fx.extend(fx);
+        }
     }
 
     /// The foreground restore's start was just deferred: follow it.
@@ -2166,6 +2237,10 @@ impl PlayerAdapter {
     /// Address the physical callback snapshot to the current route-owned attempt.
     pub(super) fn publish_feed_attempt_view(&mut self, ps: &mut crate::route::PlaybackSession) {
         let Some(attempt) = self.active_feed_attempt() else { return; };
+        let mt = &self.mt;
+        if let Some(feed) = self.physical.feed() {
+            feed.drain_events(mt);
+        }
         let Some(facts) = self.sample_feed() else { return; };
         let _ = ps.ingest_feed_facts(attempt, facts);
     }
@@ -2218,7 +2293,7 @@ impl PlayerAdapter {
         if let Some(feed) = self.physical.feed() { feed.restore_preroll_volume(mt); }
     }
     /// Mirror ACB playstate via the feed backend.
-    pub(super) fn feed_mirror_playstate(&mut self, stage: plx_playback_contract::feed::Stage,
+    pub(super) fn feed_mirror_playstate(&mut self, stage: plx_playback_contract::feed::SinkPhase,
         playing: bool) {
         let mt = &self.mt;
         if let Some(feed) = self.physical.feed() { feed.mirror_playstate(mt, stage, playing); }
@@ -2317,11 +2392,10 @@ impl PlayerAdapter {
     pub(super) fn begin_seek_discontinuity(&mut self) -> bool {
         self.physical.feed().is_some_and(|feed| feed.begin_seek_discontinuity())
     }
-    pub(super) fn apply_inplace_seek_pre(&mut self, target_ns: i64,
-        mode: plx_playback_contract::feed::SeekMode, coalesced: u32) {
+    pub(super) fn apply_inplace_seek_pre(&mut self, target_ns: i64, coalesced: u32) {
         let mt = &self.mt;
         if let Some(feed) = self.physical.feed() {
-            feed.apply_inplace_seek_pre(mt, target_ns, mode, coalesced);
+            feed.apply_inplace_seek_pre(mt, target_ns, coalesced);
         }
     }
     pub(super) fn apply_inplace_seek_post(&mut self, target_ns: i64, now: u32) {
@@ -2341,7 +2415,7 @@ impl PlayerAdapter {
         let mt = &self.mt;
         self.physical.feed().map_or(
             plx_playback_contract::feed::PresentationTick {
-                stage: plx_playback_contract::feed::Stage::Loading, eos_pushed: false,
+                stage: plx_playback_contract::feed::SinkPhase::Opening, eos_pushed: false,
             },
             |feed| feed.tick_presentation(mt, route, immersive))
     }
@@ -2449,6 +2523,15 @@ impl PlayerAdapter {
         let (handle, urgent) = runner.stop();
         self.timeline_urgent_carry = for_reload && (self.timeline_urgent_carry || urgent);
         Some(handle)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn bind_test_feed_attempt(&mut self) {
+        self.feed_attempt = Some(BoundFeed {
+            attempt: crate::route::RouteStartAttempt::fixture(),
+            trace_generation: 0,
+            foreground_follows_load: false,
+        });
     }
 
     /// Install the freshly-built session. Overwriting a live slot would DROP an Engine whose
@@ -2656,7 +2739,7 @@ mod uri_stop_refusal_tests {
         fn poll(&mut self, _: &MainThread) -> Vec<BackendEvent> {
             self.0.take().into_iter().collect()
         }
-        fn discard_staged(&mut self, _: BackendKind, _: plx_playback_contract::AttemptId,
+        fn discard_staged(&mut self, _: BackendKind, _: &MainThread, _: plx_playback_contract::AttemptId,
             _: SourceKey) {}
         fn exit_disposition(&self) -> ExitDisposition { ExitDisposition::Clean }
     }
@@ -3128,7 +3211,7 @@ mod load_outcome_tests {
         pa.drain_load_outcomes(&mut ps);
         assert_eq!(crate::route::route_start_status(attempt), crate::route::RouteStartStatus::Pending);
 
-        let mut eng = crate::player::engine::streaming_engine_for_test(8);
+        let mut eng = crate::player::engine::streaming_neutral_engine_for_test(8, pa.host_sink_arc());
         eng.attempt = attempt.contract_id();
         pa.install(eng);
         pa.bind_feed_attempt(attempt, 0);
@@ -3160,7 +3243,7 @@ mod load_outcome_tests {
         let mut ps = crate::route::PlaybackSession::IDLE;
         let mut pa = PlayerAdapter::new_probed(unsafe { MainThread::assume() });
         assert!(!pa.is_live() && pa.active_feed_attempt().is_none());
-        let mut eng = crate::player::engine::streaming_engine_for_test(8);
+        let mut eng = crate::player::engine::streaming_neutral_engine_for_test(8, pa.host_sink_arc());
         eng.attempt = attempt.contract_id();
         pa.install(eng);
         pa.bind_feed_attempt(attempt, 7);
@@ -3186,7 +3269,7 @@ mod load_outcome_tests {
         assert!(!pa.mark_foreground_follows_feed_load(bound), "nothing is bound");
         assert!(!pa.foreground_follows_feed_load());
 
-        let mut eng = crate::player::engine::streaming_engine_for_test(8);
+        let mut eng = crate::player::engine::streaming_neutral_engine_for_test(8, pa.host_sink_arc());
         eng.attempt = bound.contract_id();
         pa.install(eng);
         pa.bind_feed_attempt(bound, 0);
@@ -3221,7 +3304,7 @@ mod load_outcome_tests {
         early.deliver(8, true, Some(123));
         pa.drain_load_outcomes(&mut ps);
 
-        let mut eng = crate::player::engine::streaming_engine_for_test(8);
+        let mut eng = crate::player::engine::streaming_neutral_engine_for_test(8, pa.host_sink_arc());
         eng.attempt = attempt.contract_id();
         pa.install(eng);
         pa.bind_feed_attempt(attempt, 41);

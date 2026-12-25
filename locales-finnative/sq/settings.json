@@ -48,7 +48,7 @@
   "settings.audio.detail": "Preferencat e gjuhës të sinkronizuara me përdoruesin tënd Jellyfin.",
   "settings.audio.loading": "Po ngarkohen preferencat e llogarisë…",
   "settings.audio.page_copy": "Preferencat e gjuhës së audios dhe titrave sinkronizohen me përdoruesin tënd Jellyfin. Ky profil dhe Stili vlejnë vetëm në këtë televizor.",
-  "settings.audio.automatic_forced.copy": "Përdor titrat e detyruar të integruar në gjuhën e audios, ose asnjë nëse nuk ka përputhje. Nuk përdor kurrë titra të plotë. Vlen vetëm në këtë televizor dhe nuk ndryshon përdoruesin Jellyfin. Përparësi kanë zgjedhjet në luajtës dhe para luajtjes, ato të ruajtura për serialin dhe titrat e jashtëm të përzgjedhur.",
+  "settings.audio.automatic_forced.copy": "Përdor titrat e detyruar në gjuhën e audios, ose asnjë nëse nuk ka përputhje. Nuk përdor kurrë titra të plotë. Vlen vetëm në këtë televizor dhe nuk ndryshon përdoruesin Jellyfin. Përparësi kanë zgjedhjet në luajtës dhe para luajtjes, ato të ruajtura për serialin dhe titrat e jashtëm të përzgjedhur.",
   "settings.audio.local_override_focus": "Këto vlera vazhdojnë të sinkronizohen me Jellyfin për aplikacionet e tjera. Në këtë televizor, titrat e detyruar sipas gjuhës së audios kanë përparësi ndaj cilësimeve automatike të Jellyfin.",
   "settings.audio.saving": "Po ruhet në llogarinë tënde…",
   "settings.audio.sign_in_again": "Hyr sërish me këtë përdorues Jellyfin për të ndryshuar preferencat e tij.",

@@ -489,6 +489,7 @@ fn clock_and_press(app: &mut App, fr: &mut Frame) {
     });
     // Dispatcher::frame alone ticks the owned press and delivers its hold/commit events.
     fr.underlay_moving = false;
+    step_held_direction(app, fr.now);
 }
 
 /// **Make sure the player has a compiled HUD**, on each player frame in `prepare_window` (inside the frame
@@ -1668,6 +1669,7 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
         // issued two seeks. The publish that followed went with it: nothing here moves a
         // published field any more.
         on_key_up(sym, &mut app.down_sym);
+        held_direction_takes(app, key, press.pair(), plx_machine::machine::Edge::Up, tree_tick.ms);
         return;
     }
     // A repeat is only a repeat if we watched the key go down. See `App::down_sym`:
@@ -1675,6 +1677,9 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
     // the FIRST of their own gesture, and dropping those loses one press in two.
     if state & 0x100 != 0 && sym == app.down_sym {
         if tree_owns_key {
+            if held_direction_takes(app, key, press.pair(), plx_machine::machine::Edge::Repeat, tree_tick.ms) {
+                return;
+            }
             // **Item 13 survives the migration, and only the DIRECTIONS are gated.**
             // A held key repeats every ~50 ms; a settings row or a line of reading
             // text per beat is a blur nobody can track, and the focus engine has no
@@ -1777,6 +1782,9 @@ unsafe fn ingest_key(app: &mut App, press: KeyPress) {
     // it. Nothing is stranded by going to the television's Home — the question is
     // neither answered nor dismissed, and selecting the tile again comes back to it.
     if tree_owns_key {
+        if held_direction_takes(app, key, press.pair(), plx_machine::machine::Edge::Down, tree_tick.ms) {
+            return;
+        }
         // Ingress already resolved the driver's repeat-marked fresh press.
         let state = if ordered_player_key { state & !0x100 } else { state };
         app.inputs.push(super::bridge::key_input(sym, wcode, state, tree_tick, plx_machine::machine::Source::Sdl));
@@ -2777,7 +2785,8 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // the item context menu, the last consumer, in 10. With no arm left to fire, `HeldKey::arm`
         // had no caller and `App::held_key`'s `sym`/`since`/`last_rep`/`alive` had no producer;
         // `down_sym`, which is a fact about the PHYSICAL key rather than about this timer, survives
-        // as `App::down_sym`.)
+        // as `App::down_sym`. A card page's held direction is on the frame's clock again since, through
+        // one mechanism and with nothing in the pages: `step_held_direction`.)
         // (The HUD used to be held up from here while a panel was open. The panel that IS open
         // says so itself now, from its own `Tick` — `PlayerOverlayScreen::step` pushes
         // `PlayerReq::ExtendHud`.)
@@ -5535,6 +5544,44 @@ fn controlled_replay(app: &App) -> bool {
     app.boot_initial.is_some() && matches!(&app.rec, super::recorder::Recplay::Replaying(_))
 }
 
+/// **Does the held direction take this key edge**, so that the page must not see it? On a page that
+/// declares a pace (`Screen::held_step_ms`) it takes a held direction's hardware repeats, which only
+/// prove the key is still down (the steps are [`step_held_direction`]'s), and the press of a key
+/// that bounced.
+fn held_direction_takes(app: &mut App, key: Key, raw: RawKey, edge: plx_machine::machine::Edge, now: u32) -> bool {
+    use plx_machine::machine::Edge;
+    if edge == Edge::Up {
+        app.held_direction.release(now, raw.sym);
+        return false;
+    }
+    let paced = matches!(key, Key::Up | Key::Down | Key::Left { alt: false } | Key::Right { alt: false })
+        && super::bridge::held_step_ms(&app.pages).is_some();
+    match edge {
+        Edge::Repeat if paced => app.held_direction.repeat(now, raw),
+        Edge::Down if paced => app.held_direction.press(now, raw),
+        Edge::Down => {
+            app.held_direction.stop();
+            false
+        }
+        _ => false,
+    }
+}
+
+/// The held direction's step for this frame, as the repeat the page already understands.
+fn step_held_direction(app: &mut App, now: u32) {
+    let Some(step_ms) = super::bridge::held_step_ms(&app.pages) else {
+        app.held_direction.stop();
+        return;
+    };
+    if let Some(RawKey { sym, wcode }) = app.held_direction.tick(now, step_ms) {
+        app.inputs.push(super::bridge::key_input(sym, wcode, 0x101,
+            plx_machine::machine::Tick { ms: now, dt_us: 0 }, plx_machine::machine::Source::Sdl));
+    }
+}
+
+/// Thins the hardware repeats the held direction does not take: every key on a surface or on a page
+/// that declares no pace, and on a card page the keys that are no direction and the repeat that
+/// starts a hold.
 fn admit_held_repeat(
     gate: &mut RepeatGate,
     pages: &plx_ui::dispatch::Dispatcher<super::bridge::AppHost>,
@@ -5580,17 +5627,25 @@ unsafe fn controlled_key_input(app: &mut App, event: plx_machine::machine::Input
         || !super::bridge::owns_input(&app.pages) {
         app.rec.refuse("unsupported controlled key destination"); return;
     }
+    let (pressed, raw) = (classify(sym, wcode), RawKey { sym, wcode });
     match edge {
-        Edge::Up => on_key_up(sym, &mut app.down_sym),
+        Edge::Up => {
+            on_key_up(sym, &mut app.down_sym);
+            held_direction_takes(app, pressed, raw, edge, event.at.ms);
+        }
+        // A recorded repeat is a step the page was handed, already paced.
+        Edge::Repeat if sym == app.down_sym && controlled_replay(app) => {}
         Edge::Repeat if sym == app.down_sym => {
-            if !admit_held_repeat(&mut app.modal_repeat, &app.pages, event.at.ms) { return; }
+            if held_direction_takes(app, pressed, raw, edge, event.at.ms)
+                || !admit_held_repeat(&mut app.modal_repeat, &app.pages, event.at.ms) { return; }
         }
         _ => {
             app.last_input = event.at.ms;
             let viewer_paused = viewer_paused_for(&app.player.session, &app.adapters.player);
-            begin_fresh_press(&mut app.player.session, classify(sym, wcode), sym, wcode,
+            begin_fresh_press(&mut app.player.session, pressed, sym, wcode,
                 event.at.ms, viewer_paused, &mut app.down_sym,
                 None, &mut app.ptr, app.platform.shell);
+            if !controlled_replay(app) && held_direction_takes(app, pressed, raw, Edge::Down, event.at.ms) { return; }
         }
     }
     app.inputs.push(event);
@@ -6338,6 +6393,198 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(tapes[0], tapes[1], "the tape is byte-equal whichever way an edge arrives");
     }
 
+    #[test]
+    fn host_did_background_releases_feed_and_did_foreground_reopens_at_parked_position() {
+        use plx_play_feed::host_sink::{HostHooks, HostPacketSink, NoFrames};
+        use plx_playback_contract::packet_sink::{
+            AccessUnit, ClockSample, OpenAnswer, PacketSink, Rect, ReleaseOutcome, ReleaseTail,
+            ReleaseTicket, SeekAnswer, SeekPrepare, SeekStyle, SessionOpen, SinkEpoch, SinkEvent,
+            SinkPhase, SinkTraits, Size, StreamConfig, StreamKind, Submit, Timestamp, Verb,
+        };
+        use std::sync::atomic::AtomicUsize;
+
+        struct RecordingFeedSink {
+            inner: HostPacketSink,
+            open_events: Mutex<Vec<(Timestamp, i64)>>,
+            release_calls: AtomicUsize,
+        }
+
+        impl RecordingFeedSink {
+            fn new() -> Self {
+                Self {
+                    inner: HostPacketSink::new(HostHooks::over(&NoFrames)),
+                    open_events: Mutex::new(Vec::new()),
+                    release_calls: AtomicUsize::new(0),
+                }
+            }
+
+            fn open_events(&self) -> Vec<(Timestamp, i64)> {
+                self.open_events.lock().unwrap().clone()
+            }
+
+            fn release_calls(&self) -> usize {
+                self.release_calls.load(Ordering::Acquire)
+            }
+        }
+
+        impl PacketSink for RecordingFeedSink {
+            fn traits(&self) -> &SinkTraits { self.inner.traits() }
+            fn open(&self, mt: &plx_base::task::MainThread, session: &SessionOpen, epoch: SinkEpoch) -> OpenAnswer {
+                let armed_seek_ns = plx_play_feed::shared::FEED_SHARED.seek_to_ns.load(Ordering::Acquire);
+                self.open_events.lock().unwrap().push((session.start, armed_seek_ns));
+                self.inner.open(mt, session, epoch)
+            }
+            fn configure(&self, mt: &plx_base::task::MainThread, streams: &StreamConfig) -> Verb {
+                self.inner.configure(mt, streams)
+            }
+            fn submit(&self, mt: &plx_base::task::MainThread, au: &AccessUnit<'_>) -> Submit {
+                self.inner.submit(mt, au)
+            }
+            fn start(&self, mt: &plx_base::task::MainThread) -> Verb { self.inner.start(mt) }
+            fn pause(&self, mt: &plx_base::task::MainThread) -> Verb { self.inner.pause(mt) }
+            fn resume(&self, mt: &plx_base::task::MainThread) -> Verb { self.inner.resume(mt) }
+            fn set_volume(&self, mt: &plx_base::task::MainThread, percent: u8) -> Verb {
+                self.inner.set_volume(mt, percent)
+            }
+            fn set_rate(&self, mt: &plx_base::task::MainThread, permille: i32) -> Verb {
+                self.inner.set_rate(mt, permille)
+            }
+            fn seek(&self, mt: &plx_base::task::MainThread, target: Timestamp) -> SeekAnswer {
+                self.inner.seek(mt, target)
+            }
+            fn end_of_stream(&self, mt: &plx_base::task::MainThread, stream: StreamKind) -> Verb {
+                self.inner.end_of_stream(mt, stream)
+            }
+            fn place(&self, mt: &plx_base::task::MainThread, src: Size, dst: Rect) -> Verb {
+                self.inner.place(mt, src, dst)
+            }
+            fn clock(&self) -> ClockSample { self.inner.clock() }
+            fn drain_events(&self, mt: &plx_base::task::MainThread, out: &mut Vec<SinkEvent>) {
+                self.inner.drain_events(mt, out);
+            }
+            fn release(&self, ticket: ReleaseTicket) -> ReleaseOutcome {
+                self.release_calls.fetch_add(1, Ordering::AcqRel);
+                self.inner.release(ticket)
+            }
+            fn finish_release(&self, mt: &plx_base::task::MainThread) -> std::task::Poll<ReleaseTail> {
+                self.inner.finish_release(mt)
+            }
+            fn display_facts(&self) -> plx_playback_contract::feed::DisplayFacts {
+                self.inner.display_facts()
+            }
+            fn phase(&self) -> SinkPhase { self.inner.phase() }
+            fn ctor_ready(&self, mt: &plx_base::task::MainThread) -> bool { self.inner.ctor_ready(mt) }
+            fn open_worker_finished(&self) -> bool { self.inner.open_worker_finished() }
+            fn ensure_demux_ready(&self) -> bool { self.inner.ensure_demux_ready() }
+            fn join_open_worker(&self, may_abandon: bool) -> bool {
+                self.inner.join_open_worker(may_abandon)
+            }
+            fn has_abandoned_open(&self) -> bool { self.inner.has_abandoned_open() }
+            fn reap_abandoned_open(&self, mt: &plx_base::task::MainThread) -> Option<plx_playback_contract::ReleaseStatus> {
+                self.inner.reap_abandoned_open(mt)
+            }
+            fn prepare_release(&self, sync_only: bool) { self.inner.prepare_release(sync_only); }
+            fn release_pending(&self) -> bool { self.inner.release_pending() }
+            fn release_worker_finished(&self) -> bool { self.inner.release_worker_finished() }
+            fn join_release_worker(&self) { self.inner.join_release_worker(); }
+            fn prepare_seek(&self, mt: &plx_base::task::MainThread) -> SeekPrepare { self.inner.prepare_seek(mt) }
+            fn effective_seek_style(&self) -> SeekStyle { self.inner.effective_seek_style() }
+            fn on_begin_playback(&self, mt: &plx_base::task::MainThread, paused: bool, seek_preroll: bool) {
+                self.inner.on_begin_playback(mt, paused, seek_preroll);
+            }
+            fn mirror_display_playstate(&self, mt: &plx_base::task::MainThread, phase: SinkPhase, playing: bool) {
+                self.inner.mirror_display_playstate(mt, phase, playing);
+            }
+            fn display_plane_ready(&self) -> bool { self.inner.display_plane_ready() }
+            fn plane_active(&self) -> bool { self.inner.plane_active() }
+            fn open_refusal_is_demux(&self) -> bool { self.inner.open_refusal_is_demux() }
+            fn on_new_playback(&self) { self.inner.on_new_playback(); }
+            fn leak_for_exit(&self) { self.inner.leak_for_exit(); }
+        }
+
+        let _serial = plx_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED host_did_background_releases_feed_and_did_foreground_reopens_at_parked_position: \
+                 lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+
+        let sink = Arc::new(RecordingFeedSink::new());
+        rig.app.adapters.player = plx_media::player::adapter::PlayerAdapter::new(unsafe {
+            plx_base::task::MainThread::assume()
+        });
+        crate::host::compose_feed_with(
+            &mut rig.app.adapters.player,
+            Some(Arc::clone(&sink) as Arc<dyn PacketSink>),
+        );
+        assert!(rig.app.adapters.player.composed_backends().feed);
+        assert_eq!(
+            rig.app.adapters.player.composed_feed_rate(),
+            sink.traits().rate
+        );
+        crate::app::platform::publish_composition(
+            &mut rig.app.player.session,
+            &rig.app.adapters.player,
+            crate::app::platform::Composition { resolver: None },
+        );
+        assert_eq!(rig.app.player.session.feed_rate(), sink.traits().rate);
+
+        start_film(&mut rig);
+        assert!(rig.app.adapters.player.is_live());
+        assert_eq!(sink.open_events(), vec![(Timestamp(0), -1)]);
+        assert_eq!(sink.release_calls(), 0);
+
+        plx_play_feed::shared::FEED_SHARED.disp_base.store(0, Ordering::Relaxed);
+        plx_play_feed::shared::FEED_SHARED.playpos_ns.store(45_000_000_000, Ordering::Relaxed);
+        plx_media::player::publish_feed_sample_for_test(
+            &mut rig.app.player.session,
+            &mut rig.app.adapters.player,
+        );
+        assert!(plx_media::player::transport::set_transport_paused(
+            &mut rig.app.player.session,
+            &mut rig.app.adapters.player,
+            true,
+        ));
+        assert!(plx_media::player::transport::viewer_paused_for(
+            &rig.app.player.session,
+            &rig.app.adapters.player,
+        ));
+        assert_eq!(intended_pos(&rig.app.player.session), 45_000_000_000);
+
+        let mut fr = Frame::begin(&rig.app.player.session, rig.app.runtime.metadata_view());
+        unsafe {
+            ingest_host_event(
+                &mut rig.app,
+                &mut fr,
+                HostEvent::Lifecycle(Lifecycle::DidBackground),
+                |_| {},
+            );
+        }
+        assert_eq!(
+            sink.release_calls(),
+            1,
+            "DidBackground must invoke sink.release(...) through host_background -> park_playback"
+        );
+        assert!(!rig.app.adapters.player.is_live());
+        assert!(rig.app.player.lifecycle.awaiting_load());
+
+        unsafe {
+            ingest_host_event(
+                &mut rig.app,
+                &mut fr,
+                HostEvent::Lifecycle(Lifecycle::DidForeground),
+                |_| {},
+            );
+        }
+        assert_eq!(
+            sink.open_events(),
+            vec![(Timestamp(0), -1), (Timestamp(0), 45_000_000_000)],
+            "DidForeground must reopen sink.open(...) with the 45_000_000_000 resume position armed"
+        );
+        assert_eq!(intended_pos(&rig.app.player.session), 45_000_000_000);
+        assert!(rig.app.adapters.player.is_live());
+    }
+
     // ---- W5b: a key edge as a `HostEvent` -------------------------------------------------------
     //
     // As above, each key is delivered two ways: as the SDL bytes the drain decodes, and as the
@@ -6402,11 +6649,132 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(seen[0], seen[1], "a host's key and an SDL key leave the same inputs and the same down slot");
     }
 
-    /// **Held direction repeats pace a card page (~110 ms) while overlays keep `RepeatGate::STEP_MS`
-    /// (160 ms) and OK repeats stay ungated**, across SDL, hosted `HostEvent::Key`, and
-    /// `controlled_key_input`.
+    /// Run whole frames 10 ms apart over `span`: each delivers the edges of Right in `script` that have
+    /// come due since the last one, then takes the frame's clock step. Answers when the page was
+    /// handed a step (a press or a repeat).
+    fn held_steps(app: &mut App, hosted: bool, span: std::ops::RangeInclusive<u32>,
+        script: &[(u32, plx_machine::machine::Edge)]) -> Vec<u32> {
+        use plx_machine::machine::{Edge, InputKind};
+        let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
+        let mut script = script.iter().peekable();
+        let mut steps = Vec::new();
+        for now in span.step_by(10) {
+            clock::set_replay(now);
+            while let Some((_, edge)) = script.next_if(|(at, _)| *at <= now) {
+                deliver_key(app, &mut fr, hosted, plx_ui::consts::Action::Right, *edge);
+            }
+            fr.now = now;
+            clock_and_press(app, &mut fr);
+            steps.extend(app.inputs.drain(..)
+                .filter(|input| matches!(input.kind, InputKind::Key { edge: Edge::Down | Edge::Repeat, .. }))
+                .map(|input| input.at.ms));
+        }
+        steps
+    }
+
+    /// What the remote sends for a key held from `down`: the press, then a repeat every 50 ms from
+    /// 500 ms on.
+    fn remote_hold(down: u32, until: u32) -> Vec<(u32, plx_machine::machine::Edge)> {
+        use plx_machine::machine::Edge;
+        std::iter::once((down, Edge::Down))
+            .chain((down + 500..until).step_by(50).map(|at| (at, Edge::Repeat)))
+            .collect()
+    }
+
+    fn home_app() -> App {
+        let mut app = app();
+        super::super::bridge::show_page(&mut app.pages, AppArg::Home);
+        frame(&mut app, 0);
+        app
+    }
+
+    /// **A held direction steps a card page every 110 ms of the frame clock**, whatever the
+    /// remote's own repeats do, and stops with the key.
     #[test]
-    fn held_direction_repeats_pace_card_pages_faster_than_surfaces_and_leave_ok_ungated() {
+    fn a_held_direction_steps_a_card_page_at_an_even_pace() {
+        use plx_machine::machine::Edge;
+        let _serial = plx_base::testlock::serial();
+        for hosted in [false, true] {
+            let mut app = home_app();
+            let mut script = remote_hold(1_000, 2_000);
+            script.push((2_000, Edge::Up));
+            assert_eq!(
+                held_steps(&mut app, hosted, 1_000..=3_000, &script),
+                [1_000, 1_380, 1_490, 1_600, 1_710, 1_820, 1_930],
+                "hosted {hosted}"
+            );
+        }
+    }
+
+    /// **The remote's key bounce is not a press.** Mid-hold the driver delivers `Up` and a fresh
+    /// `Down` 0-17 ms later, then stays quiet for its ~500 ms repeat delay: the page gets no extra
+    /// step and no gap.
+    #[test]
+    fn a_key_bounce_mid_hold_neither_adds_a_step_nor_stalls_the_run() {
+        use plx_machine::machine::Edge;
+        let _serial = plx_base::testlock::serial();
+        for gap in [0, 17] {
+            let mut app = home_app();
+            let mut script = remote_hold(1_000, 1_750);
+            script.push((1_750, Edge::Up));
+            script.extend(remote_hold(1_750 + gap, 2_400));
+            script.push((2_400, Edge::Up));
+            assert_eq!(
+                held_steps(&mut app, false, 1_000..=3_000, &script),
+                [1_000, 1_380, 1_490, 1_600, 1_710, 1_820, 1_930, 2_040, 2_150, 2_260, 2_370],
+                "bounce of {gap} ms"
+            );
+        }
+    }
+
+    /// **The release is the last word**: a key-up after a bounce ends the run at once, with no step
+    /// inside its bounce window or after it, and the press that follows is a press.
+    #[test]
+    fn a_release_after_a_bounce_ends_the_run() {
+        use plx_machine::machine::Edge;
+        let _serial = plx_base::testlock::serial();
+        let mut app = home_app();
+        let mut script = remote_hold(1_000, 1_610);
+        script.extend([(1_610, Edge::Up), (1_620, Edge::Down), (1_700, Edge::Up), (1_900, Edge::Down), (1_960, Edge::Up)]);
+        assert_eq!(
+            held_steps(&mut app, false, 1_000..=3_000, &script),
+            [1_000, 1_380, 1_490, 1_600, 1_900]
+        );
+    }
+
+    /// **A lost key-up costs no press after the run it left has ended.** The run ends on its own, and
+    /// the next tap of the same key, which the driver then stamps as a repeat, still steps the page.
+    #[test]
+    fn a_tap_after_a_lost_key_up_still_steps() {
+        use plx_machine::machine::Edge;
+        let _serial = plx_base::testlock::serial();
+        let mut app = home_app();
+        let mut script = remote_hold(1_000, 1_600);
+        script.extend([(5_000, Edge::Repeat), (5_200, Edge::Up)]);
+        assert_eq!(
+            held_steps(&mut app, false, 1_000..=6_000, &script),
+            [1_000, 1_380, 1_490, 1_600, 1_710, 1_820, 1_930, 5_000]
+        );
+    }
+
+    /// **A stalled frame owes one step, never a burst**, and the pace resumes from it.
+    #[test]
+    fn a_stalled_frame_yields_one_step_and_the_pace_resumes() {
+        let _serial = plx_base::testlock::serial();
+        let mut app = home_app();
+        let script = remote_hold(1_000, 2_300);
+        let (before, after) = script.split_at(script.partition_point(|(at, _)| *at <= 1_600));
+        assert_eq!(held_steps(&mut app, false, 1_000..=1_600, before),
+            [1_000, 1_380, 1_490, 1_600]);
+        assert_eq!(held_steps(&mut app, false, 2_000..=2_240, after),
+            [2_000, 2_110, 2_220], "400 ms with no frame");
+    }
+
+    /// **A held direction steps a card page on the frame's clock while overlays keep
+    /// `RepeatGate::STEP_MS` (160 ms) and OK repeats stay ungated**, across SDL, hosted
+    /// `HostEvent::Key`, and `controlled_key_input`.
+    #[test]
+    fn a_held_direction_leaves_surfaces_their_own_gate_and_ok_repeats_ungated() {
         use plx_machine::machine::{Edge, InputEvent, InputKind, Key, Source, Tick};
         use plx_ui::consts::{Action, raw_pair};
         let _serial = plx_base::testlock::serial();
@@ -6415,9 +6783,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
         };
 
         for hosted in [false, true] {
-            let mut app = app();
-            super::super::bridge::show_page(&mut app.pages, AppArg::Home);
-            frame(&mut app, 0);
+            let mut app = home_app();
             let mut fr = Frame::begin(&app.player.session, app.runtime.metadata_view());
             assert_eq!(
                 super::super::bridge::held_step_ms(&app.pages),
@@ -6434,8 +6800,8 @@ pub(in crate::app) mod lifecycle_regression_tests {
             }
             assert_eq!(
                 repeated_ms(&mut app),
-                vec![1_500, 1_650, 1_750, 1_850, 1_950],
-                "50 ms repeats on Home pace to ~110 ms (hosted {hosted})"
+                Vec::<u32>::new(),
+                "the remote's repeats step no card page themselves (hosted {hosted})"
             );
             clock::set_replay(2_000);
             deliver_key(&mut app, &mut fr, hosted, Action::Right, Edge::Up);
@@ -6454,7 +6820,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             );
             assert_eq!(
                 app.modal_repeat.last,
-                Some(1_940),
+                None,
                 "ok || short-circuit leaves the repeat gate untouched (hosted {hosted})"
             );
             clock::set_replay(2_300);
@@ -6485,9 +6851,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
             deliver_key(&mut app, &mut fr, hosted, Action::Down, Edge::Up);
         }
 
-        let mut app = app();
-        super::super::bridge::show_page(&mut app.pages, AppArg::Home);
-        frame(&mut app, 0);
+        let mut app = home_app();
         let (sym, wcode) = raw_pair(Action::Right);
         let key_ev = |ms: u32, edge: Edge| InputEvent {
             at: Tick { ms, dt_us: 0 },
@@ -6496,13 +6860,16 @@ pub(in crate::app) mod lifecycle_regression_tests {
         };
         unsafe { controlled_key_input(&mut app, key_ev(1_000, Edge::Down)); }
         app.inputs.clear();
-        for ms in (1_500..=1_950).step_by(50) {
-            unsafe { controlled_key_input(&mut app, key_ev(ms, Edge::Repeat)); }
+        for ms in (1_380..=1_710).step_by(10) {
+            if ms >= 1_500 && ms % 50 == 0 {
+                unsafe { controlled_key_input(&mut app, key_ev(ms, Edge::Repeat)); }
+            }
+            step_held_direction(&mut app, ms);
         }
         assert_eq!(
             repeated_ms(&mut app),
-            vec![1_500, 1_650, 1_750, 1_850, 1_950],
-            "controlled_key_input shares the same ~110 ms held-repeat pace on Home"
+            vec![1_380, 1_490, 1_600, 1_710],
+            "controlled_key_input holds the direction the same way on Home"
         );
     }
 

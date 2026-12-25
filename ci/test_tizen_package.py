@@ -507,6 +507,11 @@ class PackageCheck(unittest.TestCase):
             with self.assertRaisesRegex(package.PackageError, "differs"):
                 package.verify_tpk(tpk, so, self.ass, None, None)
 
+    def test_o5_tpk_size_ceiling(self):
+        package.check_tpk_size(26_314_174, "plxnative-tizen-v0.12.0-nightly-20261224-armv7.tpk")
+        with self.assertRaisesRegex(package.PackageError, "O5 ceiling"):
+            package.check_tpk_size(30_000_001, "oversized.tpk")
+
 
 class LogReceiver(unittest.TestCase):
     """tools/tizen-log-receiver.py's sequence bookkeeping: a gap is the only evidence a UDP log is incomplete."""

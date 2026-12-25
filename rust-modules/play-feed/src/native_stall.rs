@@ -29,8 +29,8 @@ pub struct Probe {
     pub fed: Option<(crate::native_audio::Kind, u32)>,
     /// `sf_load` returned for this session's epoch.
     pub load_returned: bool,
-    /// The pipeline has reached `Stage::Playing` and the feed gate is open
-    /// (`eng.stage >= Stage::Playing && FEED_TX.feed_allowed()`): waiting on `loadCompleted` or a
+    /// The pipeline has reached `SinkPhase::Priming` and the feed gate is open
+    /// (`eng.stage >= SinkPhase::Priming && FEED_TX.feed_allowed()`): waiting on `loadCompleted` or a
     /// viewer pause before frame 1 holds feeding intentionally rather than stalling in the decoder.
     pub feed_open: bool,
     /// An in-place seek or keyframe rebase is holding the audio feeder back

@@ -1,4 +1,5 @@
 //! Shared fixtures and helpers for the `route::decision` test modules split out below.
+#![allow(dead_code)]
 
 use super::*;
 

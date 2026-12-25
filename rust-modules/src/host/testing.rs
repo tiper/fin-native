@@ -13,50 +13,6 @@ pub fn publish_composition(
 }
 
 #[cfg(all(feature = "sim", feature = "play-feed"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WindowCounts {
-    pub creates: u32,
-    pub destroys: u32,
-    pub live: u32,
-    pub peak: u32,
-    pub slot: bool,
-}
-
-#[cfg(all(feature = "sim", feature = "play-feed"))]
-pub fn window_counts() -> WindowCounts {
-    let counts = plx_play_feed::ffi_host::window_counts_for_test();
-    WindowCounts {
-        creates: counts.creates,
-        destroys: counts.destroys,
-        live: counts.live,
-        peak: counts.peak,
-        slot: counts.slot,
-    }
-}
-
-/// Arms the host seam's exported-window path (`VP_EXPORTED`, `vp_create_window` answering) and
-/// zeroes the window instrument; disarms and zeroes it again on drop, panic or not.
-#[cfg(all(feature = "sim", feature = "play-feed"))]
-pub struct ExportedWindowSeam;
-
-#[cfg(all(feature = "sim", feature = "play-feed"))]
-impl ExportedWindowSeam {
-    pub fn arm() -> Self {
-        plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
-        Self
-    }
-}
-
-#[cfg(all(feature = "sim", feature = "play-feed"))]
-impl Drop for ExportedWindowSeam {
-    fn drop(&mut self) {
-        plx_play_feed::ffi_host::force_clocksink_for_test(false);
-        plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-    }
-}
-
-#[cfg(all(feature = "sim", feature = "play-feed"))]
 pub fn reset_feed_session_for_test() {
     plx_play_feed::ff_test_support::reset_session_for_test(&mut plx_media::player::reset_common_for_test);
 }

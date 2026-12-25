@@ -18,7 +18,7 @@ import re
 import tarfile
 
 CERTIFICATE_PATH = Path(__file__).with_name('proofs') / 'serde-json-immutable.json'
-CERTIFICATE_SHA256 = '031dba3a9ded6a0bf561dd742757371432cab0161c07d98a1f188ea9752309a3'
+CERTIFICATE_SHA256 = '03a88aaac055ce08a334e37c286efe4cff7494b3390c0758b31e493bcf1ec84a'
 SCHEMA = 'plx.readonly.locked-json.v1'
 REGISTRY = 'registry+https://github.com/rust-lang/crates.io-index'
 SUPPORTED = ['alloc', 'arbitrary_precision', 'default', 'float_roundtrip', 'raw_value', 'std', 'unbounded_depth']

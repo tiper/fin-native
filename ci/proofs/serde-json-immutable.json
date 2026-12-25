@@ -371,12 +371,14 @@
       ".cargo/config": null,
       ".cargo/config.toml": "82f061c716740e16cfee63a74d87159e0e0dc253e1092b87c54190c603515b14"
     },
-    "lock_sha256": "3159577b836991120bd12fee34f83585192894362b555251fff087cd7f69a6a3",
+    "lock_sha256": "b9131b69105372c5736e086a9306bbe22594ea57927408857a35675e54ee9255",
     "manifests": {
-      "Cargo.toml": "64b8af97a412a23d23d74288dc17e7c849174ceae64da87d2f0a51767cafa610",
+      "Cargo.toml": "2b94a350723f99be848d1ddc744f4b241422b035fcc190f67452e1f44df8a5db",
+      "acb/Cargo.toml": "50ed194d11dcbc1591c4cc657b27bce314231740a1902ce1c944015c7f7f2ec3",
       "appkit/Cargo.toml": "5cc1214cba7746fe0f2d4cfa5047b599e0d5124abe7bdaebe210381021b88c4a",
       "base/Cargo.toml": "70381756942ed7c9e61532bcb3bdab9a135ebcca5de2e343669b12f2d6086bc7",
       "data/Cargo.toml": "a593eb0dc89108bf0aeaa97ae81f357c45c935d55e288b9393db8f902db409dd",
+      "feed-starfish/Cargo.toml": "4b78e99db5d482b15c498130559a4d461de3bc8f82342e8c4517339b0cb0a8ee",
       "gfx/Cargo.toml": "b273a3362b4e28356789ac0b0089747d6ce6c5dcbd032753c1e6b187423b05e7",
       "jellyfin/Cargo.toml": "1e2bee52f1b0307e55d29b8bf5e7444f248a86421e1ff55fb490500de0e50765",
       "machine/Cargo.toml": "ac864d90649890758fa1ea8bae030139c478af437d81efb4f0e707e6c3136095",
@@ -387,9 +389,9 @@
       "owp/Cargo.toml": "2c1354bce16b34f0d006fc04cd4c8eb22ef91f00063b53a1113e32f475ecae33",
       "platform-desktop/Cargo.toml": "3e564b14b4719833ab80d0e96086b87a6879a4fe58c55dbdccd75bebd895750a",
       "platform-tizen/Cargo.toml": "eef9b68d8467a4a798d627a78cb2da876d79503e56f174d2ce9af8f64593d897",
-      "platform-webos/Cargo.toml": "28fbc05bcf8f9720ef2b354c1168487b2f06948640fcae7b0b10d454b11e9cc4",
-      "play-feed/Cargo.toml": "a80e0d36bdf010044624fd47a15d7ea07d9a52f30bbc553b77927f773ea93435",
-      "play-uri/Cargo.toml": "48528dd164a910a32f5396ab8f5bc4c6c13f6fd5f1136ee080f8424fe663280b",
+      "platform-webos/Cargo.toml": "b468deb4ab004db8e1f83a5396af08c13a352ca2daae428b24ea3b65ee5308a4",
+      "play-feed/Cargo.toml": "44ec85f73ec35063ebb2c8d5a0e4fad238fdb994fc6acec3ae0f799fe7f840a4",
+      "play-uri/Cargo.toml": "9c486d71015da665cc5adb7ebe9a738bef2921fde55c4f599991e94c19dbc66f",
       "playback-contract/Cargo.toml": "bde335ea645552d4f7481b007b80204ecb5bb592caaca22af58a8361cd050dcf",
       "plex/Cargo.toml": "6adab213443a74960acf8afbbc5125dce8923b7dd9282fc505a151d07a19aa69",
       "screens/Cargo.toml": "772bc873f1779152f52807f1f5d6ea2dfa5a46cab42523b86821f50aa0627d2b",
@@ -429,6 +431,21 @@
         "edition": "2021",
         "lib": "data/src/lib.rs",
         "lib_sha256": "969171d5b720810156f14d050ffffa04ca38a1c01524743f4721e198c566aba9"
+      },
+      "feed-starfish/Cargo.toml": {
+        "dependency": [
+          {
+            "default-features": false,
+            "features": [
+              "alloc",
+              "std"
+            ],
+            "version": "1"
+          }
+        ],
+        "edition": "2021",
+        "lib": "feed-starfish/src/lib.rs",
+        "lib_sha256": "d32408df3b342fddc6a29297d1e837e29b319562da9e58b31c8a6ec9bf509f7d"
       },
       "jellyfin/Cargo.toml": {
         "dependency": [
@@ -531,7 +548,7 @@
         ],
         "edition": "2021",
         "lib": "platform-tizen/src/lib.rs",
-        "lib_sha256": "6e51100d0acf98c7dd153d39432f9dfb88e8fa70b4b7f82c8a3bb5cea5b44c0e"
+        "lib_sha256": "7c9e33c3b9af7a62bab7f99acd8e8ee110a3c9c41fab657405a53320be8f7e7d"
       },
       "platform-webos/Cargo.toml": {
         "dependency": [
@@ -546,7 +563,7 @@
         ],
         "edition": "2021",
         "lib": "platform-webos/src/lib.rs",
-        "lib_sha256": "8d3e4cbbb732fb6291cf4eccccd6c977d92ce8d839e6125fe8e4f033b855e6d6"
+        "lib_sha256": "40108f94e8662c0f0aab06b26c56e9efebfe8f3f93e85c044e71758d705bc0ac"
       },
       "play-feed/Cargo.toml": {
         "dependency": [
@@ -561,7 +578,7 @@
         ],
         "edition": "2021",
         "lib": "play-feed/src/lib.rs",
-        "lib_sha256": "46f87b2f563eb5da7862dd6ebac40f89296c942ed95371cd2ec6ecda1a71010a"
+        "lib_sha256": "81792b73fe892265430a64f2c3f495db05a0dd2f902e8c7e45ab5006f8899d89"
       },
       "play-uri/Cargo.toml": {
         "dependency": [

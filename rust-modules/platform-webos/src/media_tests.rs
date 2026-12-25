@@ -7,11 +7,14 @@ mod uri_boot_tests {
         install_and_publish_uri_product, install_uri_backend_with_ports, ProductQualifier,
         UriDriverSettings, UriProduct,
     };
-    use plxnative_modules::host::testing::{
-        publish_composition, window_counts, ExportedWindowSeam as ExportedSeam,
-        SpeedDecoderGuard, UriBootRig as Rig, WindowCounts,
+    use plx_feed_starfish::ffi_host::{
+        raw_no_frames_sink, window_counts_for_test as window_counts,
+        ExportedWindowSeam as ExportedSeam, WindowCounts,
     };
-    use plxnative_modules::host::{Composition, HOST_SINK};
+    use plxnative_modules::host::testing::{
+        publish_composition, SpeedDecoderGuard, UriBootRig as Rig,
+    };
+    use plxnative_modules::host::Composition;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -21,8 +24,8 @@ mod uri_boot_tests {
     fn install_product_on(
         rig: &mut Rig,
         product: UriProduct,
-        bus: &'static impl plx_os::tv::uri::UriMedia,
-        display: &'static impl plx_os::tv::sink::DisplaySink,
+        bus: &'static impl plx_acb::uri::UriMedia,
+        display: &'static impl plx_acb::sink::DisplaySink,
     ) -> bool {
         let (session, adapter) = rig.session_and_adapter_mut();
         install_and_publish_uri_product(adapter, session, product, bus, display)
@@ -76,8 +79,8 @@ mod uri_boot_tests {
     use plx_play_uri::backend::{Binding, NativeTrackIndex, UriSource};
     use plx_playback_contract::{BackendKind, Capabilities, Fidelity, Requirements,
         SourceKind, TrackChoice, TrackKind, TrackSelection};
-    use plx_os::tv::sink::{DisplaySink, NoSink, VP_EXPORTED};
-    use plx_os::tv::uri::{CloseStatus, RequestId, SessionId, Shape, UriMedia,
+    use plx_acb::sink::{DisplaySink, NoSink, VP_EXPORTED};
+    use plx_acb::uri::{CloseStatus, RequestId, SessionId, Shape, UriMedia,
         UriPoll, UriReply};
     use std::ffi::{c_char, c_int, c_long, CStr};
 
@@ -240,7 +243,7 @@ mod uri_boot_tests {
             NoSink.plane_probe_connect_dass(mt)
         }
         unsafe fn plane_finish(&self, mt: &plx_base::task::MainThread)
-            -> plx_os::tv::sink::PlaneFinish {
+            -> plx_acb::sink::PlaneFinish {
             NoSink.plane_finish(mt)
         }
         unsafe fn plane_bind(&self, mt: &plx_base::task::MainThread, id: *const c_char) {
@@ -255,9 +258,9 @@ mod uri_boot_tests {
             NoSink.plane_start(mt, x, y, w, h)
         }
         unsafe fn plane_unload(&self, mt: &plx_base::task::MainThread)
-            -> plx_os::tv::sink::PlaneUnload { NoSink.plane_unload(mt) }
+            -> plx_acb::sink::PlaneUnload { NoSink.plane_unload(mt) }
         fn plane_completions(&self, mt: &plx_base::task::MainThread)
-            -> Vec<plx_os::tv::sink::PlaneCompletion> { NoSink.plane_completions(mt) }
+            -> Vec<plx_acb::sink::PlaneCompletion> { NoSink.plane_completions(mt) }
         unsafe fn plane_pause(&self, mt: &plx_base::task::MainThread) {
             NoSink.plane_pause(mt)
         }
@@ -1474,18 +1477,17 @@ mod uri_boot_tests {
     /// `Display`'s: refused.
     struct CountingDisplay;
     impl DisplaySink for CountingDisplay {
-        fn window_mode(&self) -> c_int { HOST_SINK.window_mode() }
-        fn window_id(&self) -> &'static CStr { HOST_SINK.window_id() }
+        fn window_mode(&self) -> c_int { raw_no_frames_sink().window_mode() }
+        fn window_id(&self) -> &'static CStr { raw_no_frames_sink().window_id() }
         unsafe fn create_window(&self, mt: &plx_base::task::MainThread) -> *const c_char {
-            HOST_SINK.create_window(mt)
+            raw_no_frames_sink().create_window(mt)
         }
         unsafe fn place_window(&self, mt: &plx_base::task::MainThread, src_w: c_int, src_h: c_int,
             dst_x: c_int, dst_y: c_int, dst_w: c_int, dst_h: c_int) -> c_int {
-            HOST_SINK
-                .place_window(mt, src_w, src_h, dst_x, dst_y, dst_w, dst_h)
+            raw_no_frames_sink().place_window(mt, src_w, src_h, dst_x, dst_y, dst_w, dst_h)
         }
         unsafe fn destroy_window(&self, mt: &plx_base::task::MainThread) {
-            HOST_SINK.destroy_window(mt)
+            raw_no_frames_sink().destroy_window(mt)
         }
         unsafe fn plane_create(&self, mt: &plx_base::task::MainThread,
             app_id: *const c_char, player_type: c_int) -> c_long {
@@ -1508,7 +1510,7 @@ mod uri_boot_tests {
             NoSink.plane_probe_connect_dass(mt)
         }
         unsafe fn plane_finish(&self, mt: &plx_base::task::MainThread)
-            -> plx_os::tv::sink::PlaneFinish { NoSink.plane_finish(mt) }
+            -> plx_acb::sink::PlaneFinish { NoSink.plane_finish(mt) }
         unsafe fn plane_bind(&self, mt: &plx_base::task::MainThread, id: *const c_char) {
             NoSink.plane_bind(mt, id)
         }
@@ -1521,9 +1523,9 @@ mod uri_boot_tests {
             NoSink.plane_start(mt, x, y, w, h)
         }
         unsafe fn plane_unload(&self, mt: &plx_base::task::MainThread)
-            -> plx_os::tv::sink::PlaneUnload { NoSink.plane_unload(mt) }
+            -> plx_acb::sink::PlaneUnload { NoSink.plane_unload(mt) }
         fn plane_completions(&self, mt: &plx_base::task::MainThread)
-            -> Vec<plx_os::tv::sink::PlaneCompletion> { NoSink.plane_completions(mt) }
+            -> Vec<plx_acb::sink::PlaneCompletion> { NoSink.plane_completions(mt) }
         unsafe fn plane_pause(&self, mt: &plx_base::task::MainThread) { NoSink.plane_pause(mt) }
         unsafe fn plane_resume(&self, mt: &plx_base::task::MainThread) { NoSink.plane_resume(mt) }
     }
@@ -1687,9 +1689,9 @@ mod uri_boot_tests {
     /// The URI driver composed over a scripted ACB display (`create_ids` is what its creates answer)
     /// with production's ACB evidence and `qualifier` standing in for the viewer's engine choice.
     fn compose_acb(rig: &mut Rig, create_ids: &[c_long], qualifier: Arc<dyn OriginalQualifier>)
-        -> (&'static Bus, &'static plx_os::tv::sink::ScriptedPlaneSink) {
-        use plx_os::tv::sink::{PlaneUnload, ScriptedPlaneSink};
-        plx_os::tv::plane::installed().reset_for_test();
+        -> (&'static Bus, &'static plx_acb::sink::ScriptedPlaneSink) {
+        use plx_acb::sink::{PlaneUnload, ScriptedPlaneSink};
+        plx_acb::plane::installed().reset_for_test();
         plx_plex::plex::client_for(rig.sid()).unwrap()
             .set_link(plx_plex::plex::probe::Location::Local);
         let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
@@ -1760,7 +1762,7 @@ mod uri_boot_tests {
         let resolved = resolve_pending(&mut rig);
         let (offered, log) = offer_with_log(&mut rig, resolved.uri_offer.expect("original offered"));
         assert!(offered.is_ok());
-        assert_eq!(display.created_player_types(), [plx_os::tv::plane::URI_PLAYER_TYPE],
+        assert_eq!(display.created_player_types(), [plx_acb::plane::URI_PLAYER_TYPE],
             "the offer made the handle, before any Start");
         assert!(log.contains("acb handle=uri ptype=0 create=22 initialized=true\n"), "{log}");
         assert!(bus.shapes().is_empty(), "nothing is opened by an offer");
@@ -1769,7 +1771,7 @@ mod uri_boot_tests {
         window_frame(&mut rig);
         assert_eq!(bus.shapes(), [Shape::Named], "the service is opened over the handle the offer made");
         assert_eq!(display.created_player_types(), [0], "the Start made no second handle");
-        plx_os::tv::plane::installed().reset_for_test();
+        plx_acb::plane::installed().reset_for_test();
     }
 
     /// A create that fails declines the offer with the reason, and the same play goes to Feed.
@@ -1788,7 +1790,7 @@ mod uri_boot_tests {
         assert_eq!(rig.adapter().backend_snapshot().backend, Some(BackendKind::Feed));
         assert!(bus.shapes().is_empty(), "the URI service was never opened");
         assert_eq!(display.created_player_types(), [0], "one attempt");
-        plx_os::tv::plane::installed().reset_for_test();
+        plx_acb::plane::installed().reset_for_test();
     }
 
     /// The failed create is recorded: a later offer in the same process declines at once and makes
@@ -1812,7 +1814,7 @@ mod uri_boot_tests {
             "{log}");
         assert!(!log.contains("acb handle=uri"), "no second attempt is logged: {log}");
         assert_eq!(display.created_player_types(), [0], "a failed create is not retried");
-        plx_os::tv::plane::installed().reset_for_test();
+        plx_acb::plane::installed().reset_for_test();
     }
 
     /// A viewer on Standard (the production qualifier answers `NotOptedIn`) is never offered the URI
@@ -1831,7 +1833,7 @@ mod uri_boot_tests {
         window_frame(&mut rig);
         assert!(display.created_player_types().is_empty(), "no handle was made for a Standard play");
         assert!(bus.shapes().is_empty());
-        plx_os::tv::plane::installed().reset_for_test();
+        plx_acb::plane::installed().reset_for_test();
     }
 
     /// **A Home round trip with a URI-original attempt reopens the same item at the saved position.** The
@@ -1890,7 +1892,7 @@ mod uri_boot_tests {
         assert_eq!(bus.calls("seek"), 1, "the reopened source is sought to the restore's position before its first Play");
         let sought: serde_json::Value = serde_json::from_str(&bus.last_payload("seek")).unwrap();
         assert_eq!(sought["position"], restore_ms);
-        plx_os::tv::plane::installed().reset_for_test();
+        plx_acb::plane::installed().reset_for_test();
     }
     /// A first URI attempt (the item, resumed at 12 s) driven to Playing: the open, the seek to the saved position, the first
     /// Play and the clock it reports, so that the attempt's own position is 12 s.
@@ -1963,7 +1965,7 @@ mod uri_boot_tests {
         assert!(queues.len() >= 2, "the restore resolved again: {requests:#?}");
         assert!(stopped[0] < queues[1], "A is stopped before B's resolve starts: {requests:#?}");
         assert!(requests[stopped[0]].contains("time=12000"), "A's stop carries A's own position: {}", requests[stopped[0]]);
-        plx_os::tv::plane::installed().reset_for_test();
+        plx_acb::plane::installed().reset_for_test();
     }
 
     /// **A host terminate while a URI attempt is parked still reports it stopped, at its own position.** The host's terminate reaches
@@ -1994,7 +1996,7 @@ mod uri_boot_tests {
         let stops = stops(&rig);
         assert_eq!(stops.len(), 1, "the exit reported the parked attempt stopped: {all:?}");
         assert!(stops[0].contains("time=12000"), "at its own position: {}", stops[0]);
-        plx_os::tv::plane::installed().reset_for_test();
+        plx_acb::plane::installed().reset_for_test();
     }
 
     /// **A restore the request door refuses has already reported the parked attempt stopped, and the exit does not report it
@@ -2035,7 +2037,7 @@ mod uri_boot_tests {
         plx_media::route::drain_scrobble();
         let all = rig.requests();
         assert_eq!(stops(&rig).len(), 1, "the exit does not report the already reported attempt again: {all:?}");
-        plx_os::tv::plane::installed().reset_for_test();
+        plx_acb::plane::installed().reset_for_test();
     }
 
     /// **An ended URI attempt with no player page is stopped once, not on every frame of its release.** The EOS orphan
@@ -2086,7 +2088,7 @@ mod uri_boot_tests {
             std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
         });
         assert_eq!(stops(&log), 1, "the one stop, once the release is done: {log}");
-        plx_os::tv::plane::installed().reset_for_test();
+        plx_acb::plane::installed().reset_for_test();
     }
 
     // ---- #1064 (Subtitles: Off) & #1665 (multi-audio sourceInfo matching) ----------------------

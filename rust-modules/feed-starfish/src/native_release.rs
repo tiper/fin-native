@@ -1,7 +1,7 @@
 //! Physical native release tail. The common owner supplies its sink, callback epoch and
 //! telemetry observer; this module executes the audited gate, retire, plane, D1 order.
 
-use crate::shared::PhysicalShared;
+use plx_play_feed::shared::PhysicalShared;
 use plx_base::task::MainThread;
 
 /// The five main-thread native verbs needed after Unload returns. The common composition
@@ -33,8 +33,6 @@ pub fn native_object_disposition(
     }
 }
 
-// The common telemetry owner records these at the exact native transition; the step is contract
-// vocabulary so the owner names it without naming this crate.
 pub use plx_playback_contract::feed::ReleaseStep;
 
 /// Execute the tail after Unload returns. Keep the C callback gate ahead of Rust epoch
