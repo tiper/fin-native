@@ -629,6 +629,7 @@ pub(crate) mod tests {
     /// constructor gate is still awaiting, with no Load budget epoch to check.
     #[test]
     fn a_forwarded_verb_answers_like_the_function_it_wraps() {
+        let _serial = plx_base::testlock::serial();
         // SAFETY: a host test; nothing here touches the thread-affine state the token guards.
         let mt = unsafe { MainThread::assume() };
         let mut backend = backend();
@@ -643,6 +644,7 @@ pub(crate) mod tests {
     #[test]
     fn a_feed_with_no_session_has_no_sample_and_nothing_to_defer() {
         use plx_playback_contract::feed::LoadRaw;
+        let _serial = plx_base::testlock::serial();
         let mut backend = backend();
         assert_eq!(backend.resources().load_raw(), LoadRaw::IDLE);
         let control: &mut dyn FeedControl = &mut backend;
@@ -1154,6 +1156,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_backend_is_a_feed_only_driver_set_that_is_idle_without_a_session() {
+        let _serial = plx_base::testlock::serial();
         // SAFETY: a host test; nothing here touches the thread-affine state the token guards.
         let mt = unsafe { MainThread::assume() };
         let mut backend = backend();

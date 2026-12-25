@@ -231,11 +231,12 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   (`HOSTSIM_SUITE`: all of `UNIT_SUITE` except `plx_net`, `plx_ui`, `plx_appkit`, `plx_screens`,
   `plx_media_codecs`, `plx_play_uri`, `plx_playback_contract` and `plx_owp`, which have no `sim` cfg and run the
   same test names in both passes, and `plx_platform_tizen`, whose crate is `#![cfg(feature = "tizen")]`: both passes compile it
-  EMPTY, and its tests run only under `cargo test --lib -p plx_platform_tizen --features tizen`, which the `tizen-so` job of `.github/workflows/tizen.yml` runs (the only CI job that does, and only for a change under that workflow's path filter); `ci/test_test_crate.py` fails if one gains the feature or a cfg)**,
-  which is not a duplicate run. The host feed seam (`play-feed/src/ffi_host.rs`) exists in the hostsim
+  EMPTY, and its tests run across all four feature configurations (`--features tizen`, `--features tizen,uri`, `--no-default-features --features tizen,play-feed`, `--no-default-features --features tizen,uri,play-feed`) in the `tizen-so` job of `.github/workflows/tizen.yml` (the only CI job that does, and only for a change under that workflow's path filter); `ci/test_test_crate.py` fails if one gains the feature or a cfg)**,
+  which is not a duplicate run. The neutral host packet sink (`play-feed/src/host_sink.rs`, `HostPacketSink`)
+  and the Starfish-only host double (`feed-starfish/src/ffi_host.rs`, `HostSink` / `sf_feed`) exist in the hostsim
   configuration and, since W8c-1, in every test build (`cfg(test)`, or a dependent that enables
-  `test-support`), so a test that drives an access unit through `sf_feed` runs in the default pass
-  too. Until then it existed ONLY under hostsim and every such test was compiled out of the default
+  `test-support`), so tests that drive access units through `HostPacketSink` or `sf_feed` run in the default pass
+  too. Until then the host seam existed ONLY under hostsim and every such test was compiled out of the default
   pass and could not fail it — which is how the prime-livelock regression
   (`player::engine::prime_livelock_tests`) sat outside the gate entirely while 1398 default-feature
   tests passed. A test that needs `sim` itself (a runtime root the environment can steer, the
@@ -2128,9 +2129,8 @@ controller.** `make sim-macos` builds a HOST copy of the same bundled FFmpeg 9.0
 `ci/build-ffmpeg.sh` component list (`HOST=1`, into `vendor/ffmpeg-prefix-host`, staged into
 `pkg/` as `libavformat-plx.63.dylib` beside the ARM `.so.63`), and `media-codecs/src/ffi.rs` carries a second ABI
 table selected on `target_pointer_width` with `ci/ffabi-assert.c` holding both. Arm
-`plxnative-clocksink` (`play-feed/src/ffi_host.rs` — AUs accepted and discarded, a presentation clock
-clamped to the last fed PTS, position reported at the television's measured 5 Hz) and the whole
-pipeline between the socket and the decoder runs on the Mac: both AVIO transports, `ff.rs`'s
+`plxnative-clocksink` (`play-feed/src/host_sink.rs`, `HostPacketSink` — AUs handed to `SimVideo` or discarded, a `ClockKind::Polled` presentation clock
+clamped to the last fed PTS) and the whole pipeline between the socket and the decoder runs on the Mac: both AVIO transports, `ff.rs`'s
 demux, the AU queues and their byte-cap backpressure, the feed-ahead throttle, rung transactions,
 seek. The Windows `sim-wsl` target deliberately omits FFmpeg and stops at the host no-video seam.
 Measured the day the macOS path landed: 94 `abr:` lines and a rung commit in one 30 s host run against

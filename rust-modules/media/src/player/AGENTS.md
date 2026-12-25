@@ -139,15 +139,15 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
   handled BACK for 113-150 ms on every return (`teardown spans:` line, `sf_unload:`); the sched
   trace put the main thread in D state in `ioctl` (~31 ms), then in `futex` (~74 ms), inside that
   call. For a real stop or a Plex server termination, `teardown` moves the native phase to
-  `Releasing`, hands the Unload to an `sf-unload` worker with an `UnloadTicket`, and parks the
+  `Releasing`, hands the Unload to an `sf-unload` worker with a `ReleaseTicket`, and parks the
   worker on the adapter. The rest of the release — callback gate, epoch retire, ACB
   `setState(UNLOADED)`, D1 or quarantine, `destroy_window` — stays on the main thread and runs in
   `route_start::poll_release` (a pure machine, `release.rs`, decides): on the first frame after the Unload
   returns (`run.rs` → `poll_release_frame`). Nothing blocks on the worker: a start over a running
   Unload returns `BufferfeedStartOutcome::Deferred` (the player reads Connecting) and runs the frame
   the tail has run; `pa.mt()`/`pa.split()` hand out the token at once while the sink the composition handed the adapter
-  (`PlayerAdapter::display_sink`; the Feed's `plx_play_feed::sink_fence::SinkFence`) answers `RefusingSink` (every verb refused, the memoized
-  queries real) for the `Releasing` phase; `shutdown` waits via
+  (`StarfishPacketSink` on webOS, reached through `PhysicalSet::feed()`, whose `plx_feed_starfish::sink_fence::SinkFence` answers `plx_feed_starfish::seam::RefusingStarfish` — every verb refused, the memoized
+  queries real — while `native_releasing()` holds); `shutdown` waits via
   `exit_native`, bounded by `RELEASE_DEADLINE` (10 s), and skips `SDL_Quit` when a worker is still in
   firmware. Past the deadline a start is refused with `FailureKind::ReleaseTimeout` (Try Again), and the
   object is leaked, never destroyed under the worker, until the Unload returns. The foreground restore
