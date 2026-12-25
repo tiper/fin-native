@@ -662,11 +662,13 @@ fn ver(v: c_uint) -> String {
 /// Kept separate from the version check that follows it because the two failures are different
 /// facts about the television and deserve different log lines: "there is no libavformat here at
 /// all" versus "there is one and it is the wrong major".
-fn load_libraries() -> bool {
-    // The bundled FFmpeg lives beside the binary, which is on no library search path — so it is
-    // opened by ABSOLUTE PATH. That is not a convenience: webOS 11.2.0 ships FFmpeg 6 itself, and
-    // a bare SONAME there could open the television's copy instead of ours.
-    let dir = Some(plx_base::paths::app_dir());
+fn load_libraries_in(dir: &std::path::Path) -> bool {
+    // The bundled FFmpeg lives beside the binary (webOS/sim) or in `res/` (Tizen), which is on
+    // no library search path — so it is opened by ABSOLUTE PATH. That is not a convenience: webOS
+    // 11.2.0 ships FFmpeg 6 itself, and a bare SONAME there could open the television's copy
+    // instead of ours.
+    let dir = Some(dir);
+    SWS_OK.store(false, Ordering::Relaxed);
 
     // DEPENDENCY ORDER, and it is load-bearing. libavformat NEEDs libavcodec NEEDs libavutil by
     // SONAME, and these libraries carry no rpath (FFmpeg's configure evals its flags, so
@@ -774,10 +776,39 @@ pub fn majors() -> (u32, u32, u32) {
 
 /// Check the bundled ABI once after process initialization, before codec work begins.
 pub fn boot() {
-    if !load_libraries() {
+    let _ = boot_in(plx_base::paths::app_dir());
+}
+
+/// Lazily load and verify bundled FFmpeg from an explicit absolute directory (such as Tizen's
+/// `layout::LAYOUT.payload_dir()`, never at startup/boot). Refuses relative, empty, or missing
+/// directories without falling back to system library paths, and returns whether `abi_ok()` holds.
+pub fn boot_at(dir: &std::path::Path) -> bool {
+    if !dir.is_absolute() {
+        ABI_OK.store(false, Ordering::Relaxed);
+        SWS_OK.store(false, Ordering::Relaxed);
+        plx_base::eventlog::log(&format!(
+            "ff: refusing non-absolute FFmpeg directory ({}) — playback will refuse",
+            dir.display()
+        ));
+        return false;
+    }
+    if !dir.is_dir() {
+        ABI_OK.store(false, Ordering::Relaxed);
+        SWS_OK.store(false, Ordering::Relaxed);
+        plx_base::eventlog::log(&format!(
+            "ff: FFmpeg directory missing ({}) — playback will refuse",
+            dir.display()
+        ));
+        return false;
+    }
+    boot_in(dir)
+}
+
+fn boot_in(dir: &std::path::Path) -> bool {
+    if !load_libraries_in(dir) {
         ABI_OK.store(false, Ordering::Relaxed);
         plx_base::eventlog::log("ff: FFmpeg unavailable — the app runs, playback will refuse");
-        return;
+        return false;
     }
     unsafe {
         let (fmt, cod, utl) = (avformat_version(), avcodec_version(), avutil_version());
@@ -793,7 +824,93 @@ pub fn boot() {
                  libav*-plx; refusing to demux",
             );
         }
+        !bad
     }
 }
 
 pub fn sws_ok() -> bool { SWS_OK.load(Ordering::Relaxed) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    struct AbiRestore {
+        prev_abi: bool,
+        prev_sws: bool,
+    }
+
+    impl AbiRestore {
+        fn capture() -> Self {
+            Self {
+                prev_abi: ABI_OK.load(Ordering::Relaxed),
+                prev_sws: SWS_OK.load(Ordering::Relaxed),
+            }
+        }
+    }
+
+    impl Drop for AbiRestore {
+        fn drop(&mut self) {
+            ABI_OK.store(self.prev_abi, Ordering::Relaxed);
+            SWS_OK.store(self.prev_sws, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn boot_at_refuses_empty_and_relative_paths_without_system_fallback() {
+        let _lock = plx_base::testlock::serial();
+        let _restore = AbiRestore::capture();
+        for bad in [Path::new(""), Path::new("relative/ffmpeg"), Path::new(".")] {
+            ABI_OK.store(true, Ordering::Relaxed);
+            SWS_OK.store(true, Ordering::Relaxed);
+            let log = plx_base::eventlog::with_private_log(|| {
+                assert!(!boot_at(bad), "non-absolute path must be refused: {}", bad.display());
+                std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+            });
+            assert!(!abi_ok(), "ABI_OK must clear on refusal");
+            assert!(!sws_ok(), "SWS_OK must clear on refusal");
+            assert_eq!(majors(), (0, 0, 0));
+            assert!(log.contains("non-absolute"), "expected refusal log, got: {log}");
+        }
+    }
+
+    #[test]
+    fn boot_at_refuses_missing_directory_and_clears_state() {
+        let _lock = plx_base::testlock::serial();
+        let _restore = AbiRestore::capture();
+        let tmp = std::env::temp_dir().join(format!("plx-ff-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        ABI_OK.store(true, Ordering::Relaxed);
+        SWS_OK.store(true, Ordering::Relaxed);
+        let log = plx_base::eventlog::with_private_log(|| {
+            assert!(!boot_at(&tmp));
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        assert!(!abi_ok());
+        assert!(!sws_ok());
+        assert!(log.contains("FFmpeg directory missing"), "expected missing dir log, got: {log}");
+    }
+
+    #[test]
+    fn boot_at_probes_explicit_directory_and_fails_cleanly_when_libraries_absent() {
+        let _lock = plx_base::testlock::serial();
+        let _restore = AbiRestore::capture();
+        let dir = std::env::temp_dir().join(format!("plx-ff-empty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        // Even with a non-loadable placeholder file under the target SONAME, dlopen fails safely.
+        let placeholder = dir.join(avutil::candidates()[0]);
+        std::fs::write(&placeholder, b"not a shared object").expect("write placeholder");
+        ABI_OK.store(true, Ordering::Relaxed);
+        SWS_OK.store(true, Ordering::Relaxed);
+        let log = plx_base::eventlog::with_private_log(|| {
+            assert!(!boot_at(&dir));
+            std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!abi_ok());
+        assert!(!sws_ok());
+        assert!(log.contains("avutil is MISSING"), "expected library probe log, got: {log}");
+        assert!(log.contains("FFmpeg unavailable"), "expected unavailable log, got: {log}");
+    }
+}

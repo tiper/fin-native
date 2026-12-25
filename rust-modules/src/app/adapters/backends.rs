@@ -32,6 +32,12 @@ pub(crate) fn boot_ffmpeg() {
     plx_media_codecs::ffi::boot();
 }
 
+/// Lazily boot bundled FFmpeg from an explicit absolute directory (such as Tizen `res/`),
+/// returning whether the bundled ABI verified.
+pub(crate) fn boot_ffmpeg_at(dir: &std::path::Path) -> bool {
+    plx_media_codecs::ffi::boot_at(dir)
+}
+
 /// Compose the Feed into `adapter` using the simulator's neutral [`super::hostsim::HOST_SINK`]
 /// when `sim` is enabled, or install display facts when no Feed sink is supplied.
 pub(crate) fn compose_feed(adapter: &mut PlayerAdapter) {

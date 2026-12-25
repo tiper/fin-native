@@ -1252,7 +1252,7 @@ Ecore names to `remote_token_key` pairs".
   `acb_init`, `compose_native`, `compose_feed`) until W11a moves it into the webOS platform, and the simulator's video
   sink (`HOST_SINK`, `adapters/hostsim.rs`) draws the decoded picture, which only the application may. So `host` hands a
   platform READY values, and neither platform crate names `PlayerAdapter` in its production code:
-  - `boot_ffmpeg`, `compose_feed`, `compose_feed_with` (accepting a platform-supplied
+  - `boot_ffmpeg`, `boot_ffmpeg_at` (lazy explicit-directory FFmpeg boot for hosted platforms such as Tizen), `compose_feed`, `compose_feed_with` (accepting a platform-supplied
     `Arc<dyn PacketSink>` from `plx_platform_webos`), and `native_slot_available()` stay in
     `host` (`compose_feed_with` passes the Starfish sink on webOS while keeping desktop/tests on
     the neutral `HostPacketSink`).

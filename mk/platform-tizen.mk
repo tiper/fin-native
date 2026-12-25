@@ -17,10 +17,12 @@
 # Tizen 6.0 and newer. The retail library still needs a device run.
 #
 # THE PLAYBACK FEATURE is this crate's own `uri` (W10 part B: the Tizen URI driver over the host's native media player), NOT the
-# application's `play-uri` (the webOS ACB/LS2 driver, never on a Tizen build) or `play-feed`, and `PLAYBACK_BACKENDS` is NOT touched
+# application's `play-uri` (the webOS ACB/LS2 driver, never on a Tizen build), and `PLAYBACK_BACKENDS` is NOT touched
 # (`PLAYBACK_BACKENDS=none` is a parse-time error for any goal outside the Makefile's side-effect-free list). The shipped Tizen
 # build plays, so `TIZEN_URI` is 1 and the feature list below names `uri`; `TIZEN_URI=0` builds the library WITHOUT it, which composes no
 # driver (`compose: backends=none resolver=no`, the Play control's no-driver path), for the checks that want that boot.
+# `TIZEN_FEED` defaults to 0; `TIZEN_FEED=1` appends `play-feed` (via `plx_platform_tizen`'s weak forward) so the neutral Feed engine
+# compiles and links on Tizen (not yet composed until W12b-2).
 #
 # Emulator linking needs Linux x86_64. ARM linking needs an installed NDK.
 # Packaging needs .NET 8 with Tizen.NET.Sdk. The dev target uses a Samsung certificate profile in the environment.
@@ -68,12 +70,15 @@ TIZEN_PROFILE     ?= $(if $(RELEASE),release,tvdev)
 $(if $(filter release tvdev,$(TIZEN_PROFILE)),,$(error unknown TIZEN_PROFILE "$(TIZEN_PROFILE)" -- one of: release tvdev))
 TIZEN_PROFILE_FLAG = $(if $(filter release,$(TIZEN_PROFILE)),--release,--profile $(TIZEN_PROFILE))
 # The crate's feature set. `tizen` is the crate's own gate (its library is empty without it); `uri` is its playback (the driver and its
-# composition: `TIZEN_URI=0` leaves it out); `devtriggers` is the compile-time seam the dev boot's preset reads, and a `RELEASE=1` library does
-# not carry it (the webOS rule: a shipped build cannot arm a dev boot). Neither application backend (`play-uri`, `play-feed`) is named.
+# composition: `TIZEN_URI=0` leaves it out); `play-feed` is enabled only when `TIZEN_FEED=1` (compiles the neutral Feed engine;
+# `TIZEN_FEED=0` by default until W12b-2); `devtriggers` is the compile-time seam the dev boot's preset reads, and a `RELEASE=1` library does
+# not carry it (the webOS rule: a shipped build cannot arm a dev boot). `play-uri` is never named.
 TIZEN_COMMA        = ,
 TIZEN_URI         ?= 1
-$(if $(filter 0 1,$(TIZEN_URI)),,$(error TIZEN_URI "$(TIZEN_URI)" is not 0 or 1))
-TIZEN_FEATURES    ?= tizen$(if $(filter 1,$(TIZEN_URI)),$(TIZEN_COMMA)uri)$(if $(RELEASE),,$(TIZEN_COMMA)devtriggers)
+$(if $(and $(filter 1,$(words $(TIZEN_URI))),$(filter 0 1,$(TIZEN_URI))),,$(error TIZEN_URI "$(TIZEN_URI)" is not 0 or 1))
+TIZEN_FEED        ?= 0
+$(if $(and $(filter 1,$(words $(TIZEN_FEED))),$(filter 0 1,$(TIZEN_FEED))),,$(error TIZEN_FEED "$(TIZEN_FEED)" is not 0 or 1))
+TIZEN_FEATURES    ?= tizen$(if $(filter 1,$(TIZEN_URI)),$(TIZEN_COMMA)uri)$(if $(filter 1,$(TIZEN_FEED)),$(TIZEN_COMMA)play-feed)$(if $(RELEASE),,$(TIZEN_COMMA)devtriggers)
 
 # Derived output. The cargo tree has its own directory (the `target*` glob of tools/build-gc.sh sweeps it); everything else this file
 # writes is under tizen/out and tizen/sdl-build (.gitignore).
@@ -218,7 +223,7 @@ tizen-tpk: tizen-signing tizen-so
 # The configuration, for the CI job's log and a PR body (docs/platform-ports.md: "their variables are printed by the CI job").
 print-tizen-config:
 	@printf '%s\n' 'PLATFORM=$(PLATFORM)' 'TIZEN_ARCH=$(TIZEN_ARCH)' 'TIZEN_RUST_TARGET=$(TIZEN_RUST_TARGET)' 'TIZEN_TFM=$(TIZEN_TFM)' \
-	  'TIZEN_PROFILE=$(TIZEN_PROFILE)' 'TIZEN_FEATURES=$(TIZEN_FEATURES)' 'RUST_TOOLCHAIN=$(RUST_TOOLCHAIN)' 'TIZEN_CC=$(TIZEN_CC)' \
+	  'TIZEN_PROFILE=$(TIZEN_PROFILE)' 'TIZEN_FEATURES=$(TIZEN_FEATURES)' 'TIZEN_FEED=$(TIZEN_FEED)' 'RUST_TOOLCHAIN=$(RUST_TOOLCHAIN)' 'TIZEN_CC=$(TIZEN_CC)' \
 	  'TIZEN_STATICLIB=$(TIZEN_A)' 'TIZEN_SO=$(TIZEN_SO)' 'TIZEN_ASS=$(TIZEN_ASS)' 'TIZEN_FFMPEG_PREFIX=$(TIZEN_FFMPEG_PREFIX)' \
 	  'TIZEN_FFMPEG_STAGED=$(TIZEN_FFMPEG_STAGED)' 'TIZEN_SYSLIBS=$(TIZEN_SYSLIBS)'
 
@@ -226,7 +231,7 @@ tizen-tpk-nightly:
 	@test '$(RELEASE)' = 1 || { echo 'tizen-tpk-nightly needs RELEASE=1' >&2; exit 1; }
 	python3 tizen/package.py check-nightly --label '$(TIZEN_NIGHTLY_LABEL)' $(if $(TIZEN_MOCK_HOST),--mock-host '$(TIZEN_MOCK_HOST)') $(if $(TIZEN_LOG_HOST),--log-host '$(TIZEN_LOG_HOST)')
 	$(MAKE) PLATFORM=tizen TIZEN_ARCH=$(TIZEN_ARCH) RELEASE=1 FLAVOR=nightly TIZEN_PROFILE=release \
-	  TIZEN_FEATURES=tizen,uri PLX_NIGHTLY_DATE='$(lastword $(subst -, ,$(TIZEN_NIGHTLY_LABEL)))' tizen-so tizen-verify
+	  TIZEN_FEATURES=tizen,uri$(if $(filter 1,$(TIZEN_FEED)),$(TIZEN_COMMA)play-feed) PLX_NIGHTLY_DATE='$(lastword $(subst -, ,$(TIZEN_NIGHTLY_LABEL)))' tizen-so tizen-verify
 	python3 tizen/package.py tpk-nightly --so tizen/out/nightly/$(TIZEN_ARCH)/libplx.so --ass tizen/out/nightly/$(TIZEN_ARCH)/$(TIZEN_ASS_NAME) --ffmpeg-dir tizen/out/nightly/$(TIZEN_ARCH) --label '$(TIZEN_NIGHTLY_LABEL)'
 
 # The disk budget at the two build entries of this file (docs/disk-budget.md): both start cargo. ORDER-ONLY, as every entry is. The estimate

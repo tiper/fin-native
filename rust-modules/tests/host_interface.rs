@@ -195,6 +195,7 @@ const _: fn() = || {
     let _: unsafe fn(&MainThread, &plxnative_modules::host::InitHooks) -> Result<(), Exit> = plxnative_modules::host::sdl_init;
     let _: unsafe fn(&MainThread, &plxnative_modules::host::InitHooks, &OpenAsk) -> Result<Box<dyn Surface>, Exit> = plxnative_modules::host::sdl_open;
     let _: fn() = plxnative_modules::host::boot_ffmpeg;
+    let _: fn(&std::path::Path) -> bool = plxnative_modules::host::boot_ffmpeg_at;
     let _: fn(&mut plx_media::player::adapter::PlayerAdapter) = plxnative_modules::host::compose_feed;
 };
 

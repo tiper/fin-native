@@ -262,14 +262,36 @@ class TizenConfiguration(unittest.TestCase):
         self.assertEqual(self.config("RELEASE=")["TIZEN_FEATURES"], "tizen,uri,devtriggers")
 
     def test_the_shipped_tizen_build_plays_and_a_no_driver_build_stays_possible(self):
-        """The Tizen library is built WITH its own `uri` feature (the URI driver over the host's media player), never with the
-        application's `play-uri` or `play-feed`; `TIZEN_URI=0` is the way to build without it."""
+        """The default Tizen library is built WITH its own `uri` feature (and `TIZEN_FEED=0`, so no `play-feed`), never
+        `play-uri`; `TIZEN_URI=0` drops `uri`, and `TIZEN_FEED=1` adds `play-feed` while keeping `play-uri` absent."""
         for args in ((), ("RELEASE=1",)):
-            features = self.config(*args)["TIZEN_FEATURES"].split(",")
+            cfg = self.config(*args)
+            self.assertEqual(cfg["TIZEN_FEED"], "0")
+            features = cfg["TIZEN_FEATURES"].split(",")
             self.assertIn("uri", features)
             self.assertFalse({"play-uri", "play-feed"} & set(features), features)
         self.assertEqual(self.config("TIZEN_URI=0")["TIZEN_FEATURES"], "tizen,devtriggers")
         self.assertEqual(self.config("TIZEN_URI=0", "RELEASE=1")["TIZEN_FEATURES"], "tizen")
+
+    def test_tizen_feed_gate_enables_play_feed_without_play_uri_and_validates_values(self):
+        cfg = self.config("TIZEN_FEED=1")
+        self.assertEqual(cfg["TIZEN_FEED"], "1")
+        self.assertEqual(cfg["TIZEN_FEATURES"], "tizen,uri,play-feed,devtriggers")
+        self.assertNotIn("play-uri", cfg["TIZEN_FEATURES"].split(","))
+
+        rel = self.config("TIZEN_FEED=1", "RELEASE=1")
+        self.assertEqual(rel["TIZEN_FEED"], "1")
+        self.assertEqual(rel["TIZEN_FEATURES"], "tizen,uri,play-feed")
+        self.assertEqual(rel["TIZEN_PROFILE"], "release")
+
+        self.assertEqual(self.config("TIZEN_URI=0", "TIZEN_FEED=1")["TIZEN_FEATURES"], "tizen,play-feed,devtriggers")
+        self.assertEqual(self.config("TIZEN_URI=0", "TIZEN_FEED=1", "RELEASE=1")["TIZEN_FEATURES"], "tizen,play-feed")
+
+        for bad in ("2", "yes", "", "0 1"):
+            with self.subTest(bad=bad):
+                proc = make("PLATFORM=tizen", f"TIZEN_FEED={bad}", "print-tizen-config")
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn(f'TIZEN_FEED "{bad}" is not 0 or 1', proc.stderr)
 
 
     def test_the_verification_comes_after_the_link(self):

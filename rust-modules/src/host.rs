@@ -26,7 +26,8 @@
 //! **The Feed helpers.** Playback composition lives in each platform crate (`plx_platform_webos::media`,
 //! `plx_platform_desktop`, `plx_platform_tizen`). To keep `plx_platform_webos` and `plx_platform_desktop`
 //! independent of `plx_play_feed` and `plx_media_codecs`, the application publishes [`boot_ffmpeg`] (the
-//! bundled-FFmpeg init shared by webOS and desktop), [`compose_feed`] (installing the Feed backend or,
+//! bundled-FFmpeg init shared by webOS and desktop), [`boot_ffmpeg_at`] (lazy explicit-directory init for
+//! hosted platforms such as Tizen), [`compose_feed`] (installing the Feed backend or,
 //! without `play-feed`, the installed display sink), and [`native_slot_available`] (the URI probe's
 //! `NativeSessionStartGuard` check under `devtriggers` + `play-uri`). `SIM_PRESENT` is the simulator's
 //! [`Present`] hooks, which draw and stay in the application. The names this module publishes are a
@@ -83,6 +84,12 @@ pub const SIM_PRESENT: Present = crate::app::adapters::sim_present::PRESENT;
 /// (webOS, including `PLAYBACK_BACKENDS=uri`, and the desktop simulator).
 pub fn boot_ffmpeg() {
     crate::app::adapters::backends::boot_ffmpeg();
+}
+
+/// Lazily boot bundled FFmpeg (`plx_media_codecs::ffi::boot_at`) from an explicit absolute directory
+/// (such as Tizen's `layout::LAYOUT.payload_dir()`), returning whether the bundled ABI verified.
+pub fn boot_ffmpeg_at(dir: &std::path::Path) -> bool {
+    crate::app::adapters::backends::boot_ffmpeg_at(dir)
 }
 
 /// Compose the Feed backend (or, in a build without `play-feed`, the installed display sink) into `adapter`.
@@ -397,7 +404,7 @@ mod surface_pin_tests {
          (Target shape 8's interface bullet and the W7 entry), then add it to HOST_ITEMS with the `cfg` its item carries.";
 
     /// Every name `host.rs` makes `pub` are exactly HOST_ITEMS, each under exactly its `cfg`. The first groups are the interface of a platform's own types and entry; the Feed helpers stay until W11b moves Feed composition behind `PacketSink`.
-    const HOST_ITEMS: [(&str, &str); 51] = [
+    const HOST_ITEMS: [(&str, &str); 52] = [
         // What a platform builds, implements and reports input through, and the entry that boots it.
         ("Platform", ""),
         ("Shell", ""),
@@ -451,6 +458,7 @@ mod surface_pin_tests {
         ("SdlQuit", ""),
         // Shared Feed helpers (until W11b) and test seams.
         ("boot_ffmpeg", ""),
+        ("boot_ffmpeg_at", ""),
         ("compose_feed", ""),
         ("compose_feed_with", ""),
         ("native_slot_available", r#"all(feature="devtriggers",feature="play-uri")"#),
