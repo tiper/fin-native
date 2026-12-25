@@ -55,7 +55,7 @@ impl Sim {
                 origin: Origin::Authored,
                 content: Content::Embedded {
                     header: Arc::from(&b"[Script Info]\n"[..]),
-                    events: Arc::from([]),
+                    events: Events::default(),
                     fonts: Arc::from([]),
                 },
             }),
@@ -701,14 +701,14 @@ fn event_at(start_ms: i64) -> Event {
     Event { start_ms, duration_ms: 1000, payload: Arc::from(&b"0,0,Default,,0,0,0,,x"[..]) }
 }
 
-fn script_of(revision: u64, events: Vec<Event>) -> Arc<Source> {
+fn script_of(revision: u64, events: Events) -> Arc<Source> {
     Arc::new(Source {
         id: 1,
         revision,
         origin: Origin::Authored,
         content: Content::Embedded {
             header: Arc::from(&b"[Script Info]\n"[..]),
-            events: events.into(),
+            events,
             fonts: Arc::from([]),
         },
     })
@@ -760,7 +760,7 @@ fn target_of(frame: &Frame) -> Option<i64> {
 fn warm(workers: usize, cost_ms: i64) -> (Mailbox, Arc<Source>, Key) {
     let mut mb = Mailbox::new();
     mb.set_workers(workers);
-    let (source, key) = (script_of(1, Vec::new()), key_of(1, 1));
+    let (source, key) = (script_of(1, Events::default()), key_of(1, 1));
     mb.request(key, 1000, &source, playing(1.0, 33));
     let job = mb.take().expect("the first frame is a Normal job");
     mb.finish(&job, Some(moving(&job, cost_ms, END)));
@@ -776,7 +776,7 @@ struct Busy {
 struct Rig {
     mb: Mailbox,
     source: Arc<Source>,
-    events: Vec<Event>,
+    events: EventLog,
     key: Key,
     pace: Pace,
     cost_ms: i64,
@@ -814,10 +814,11 @@ impl Rig {
     fn new(workers: usize, cost_ms: i64) -> Self {
         let mut mb = Mailbox::new();
         mb.set_workers(workers);
+        let events = EventLog::default();
         Self {
             mb,
-            source: script_of(1, Vec::new()),
-            events: Vec::new(),
+            source: script_of(1, events.snapshot()),
+            events,
             key: key_of(1, 1),
             pace: playing(1.0, 33),
             cost_ms,
@@ -924,7 +925,7 @@ impl Rig {
     fn append(&mut self, start_ms: i64) {
         self.events.push(event_at(start_ms));
         let revision = self.source.revision + 1;
-        self.source = script_of(revision, self.events.clone());
+        self.source = script_of(revision, self.events.snapshot());
         self.key = Key { revision, ..self.key };
     }
 
@@ -1342,13 +1343,17 @@ fn when_the_moving_cue_ends_the_pipeline_stops_and_the_still_picture_takes_over(
 
 #[test]
 fn the_earliest_change_of_an_append_is_the_first_event_it_adds() {
-    let old = script_of(1, vec![event_at(100), event_at(200)]);
-    let appended = script_of(2, vec![event_at(100), event_at(200), event_at(900), event_at(700)]);
+    let mut log: EventLog = [event_at(100), event_at(200)].into_iter().collect();
+    let old = script_of(1, log.snapshot());
+    assert_eq!(earliest_change_ms(&old, &script_of(2, log.snapshot())), i64::MAX, "nothing new");
+    log.push(event_at(900));
+    log.push(event_at(700));
+    let appended = script_of(2, log.snapshot());
     assert_eq!(earliest_change_ms(&old, &appended), 700, "the earliest start among the new events");
-    assert_eq!(earliest_change_ms(&old, &script_of(2, vec![event_at(100), event_at(200)])), i64::MAX, "nothing new");
     // expiry from the front and an append: only the added event counts, what expired is in the past
-    let slid = script_of(3, vec![event_at(200), event_at(800)]);
-    assert_eq!(earliest_change_ms(&old, &slid), 800);
+    log.retire_before(1101);
+    log.push(event_at(800));
+    assert_eq!(earliest_change_ms(&appended, &script_of(3, log.snapshot())), 800);
     // anything the renderer cannot express as an append can change every playhead
     let mut other_id = (*appended).clone();
     other_id.id = 2;
@@ -1356,7 +1361,7 @@ fn the_earliest_change_of_an_append_is_the_first_event_it_adds() {
     let mut restyled = (*appended).clone();
     restyled.content = Content::Embedded {
         header: Arc::from(&b"[Script Info]\nTitle: x\n"[..]),
-        events: Arc::from([event_at(100), event_at(200), event_at(900)]),
+        events: log.snapshot(),
         fonts: Arc::from([]),
     };
     assert_eq!(earliest_change_ms(&old, &restyled), i64::MIN);

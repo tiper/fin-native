@@ -174,11 +174,11 @@ fn terminated_ass_header_and_packets_render_through_main_subtitle_ingestion() {
             };
             assert_eq!(header.as_ref(), &TERMINATED_ASS_HEADER[..520]);
             assert_eq!(
-                events[0].payload.as_ref(),
+                events.first().unwrap().payload.as_ref(),
                 b"0,0,Default,,0,0,0,,FIRST TEST CAPTION"
             );
             assert_eq!(
-                events[1].payload.as_ref(),
+                events.iter().nth(1).unwrap().payload.as_ref(),
                 b"1,0,Default,,0,0,0,,SECOND TEST CAPTION"
             );
             assert_eq!(
