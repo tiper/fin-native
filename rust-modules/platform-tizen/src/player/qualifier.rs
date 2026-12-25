@@ -85,6 +85,13 @@ impl OriginalQualifier for TizenQualifier {
         if let Some(gap) = request.standard.first_gap() {
             return Verdict::Unknown(gap);
         }
+        if !plx_media::route::uri_preflight::vp9_bit_depth_allowed(
+            &request.video_codec,
+            request.video_bit_depth,
+            crate::identity::tizen_caps().vp9_bit_depth,
+        ) {
+            return Verdict::Unknown(UriDecline::StandardVideo);
+        }
         // Lossless PCM-path codecs (FLAC, ALAC, LPCM) are decoded in the app to S16LE on Feed;
         // never hand them to the URI player directly.
         if plx_os::devcaps::is_pcm_codec(&request.audio_codec) {

@@ -434,6 +434,7 @@ pub(super) fn fourk_item_with_subs(
         height: 2160,
         bitrate: 48_000,
         video_kbps: 0,
+        video_bit_depth: None,
         dovi: plx_data::metadata::Dovi::NONE,
         markers: Vec::new(),
         chapters: Vec::new(),

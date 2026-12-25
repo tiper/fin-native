@@ -317,6 +317,26 @@ pub(crate) fn pipeline_drops_dts(
         && edid_dts == plx_os::devcaps::edid::EdidDts::Unsupported
 }
 
+/// Whether a VP9 original's `video_bit_depth` clears the device's `vp9_bit_depth` ceiling.
+///
+/// When `video_codec` is `"vp9"` (case-insensitive) and `vp9_bit_depth > 0`:
+/// - a known bit depth (`Some(bd)`) must not exceed `vp9_bit_depth`;
+/// - an unknown bit depth (`None` or `Some(0)`) is declined whenever `vp9_bit_depth == 8`,
+///   so an unmeasured 10-bit VP9 stream cannot reach an 8-bit-only URI decoder.
+pub fn vp9_bit_depth_allowed(
+    video_codec: &str,
+    video_bit_depth: Option<u8>,
+    vp9_bit_depth: u32,
+) -> bool {
+    if !video_codec.eq_ignore_ascii_case("vp9") || vp9_bit_depth == 0 {
+        return true;
+    }
+    match video_bit_depth.filter(|&bd| bd > 0) {
+        Some(bd) => u32::from(bd) <= vp9_bit_depth,
+        None => vp9_bit_depth != 8,
+    }
+}
+
 /// URI source facts gathered from the selected PMS Part before Feed picks a sibling or encoder.
 /// The Part URL and stream identifiers are intentionally absent from Debug/log output.
 pub struct OriginalRequest {
@@ -331,6 +351,8 @@ pub struct OriginalRequest {
     pub source_url: String,
     pub duration_ms: Option<u64>,
     pub video_codec: String,
+    /// Selected video stream's `bitDepth` (`Some(bd)` when `bd > 0`, `None` when unknown).
+    pub video_bit_depth: Option<u8>,
     /// Exact selected-source layering; a positive DV verdict must certify this record.
     pub dolby_vision: plx_data::metadata::Dovi,
     pub dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode,
@@ -1298,7 +1320,7 @@ mod tests {
                 subtitle_sid: 0, audio_contract: plx_plex::plex::AudioEnhancements::NONE },
             server_origin: plx_plex::plex::Origin::http("192.0.2.5", 32499),
             source_url: "https://example.invalid/part.mkv".to_owned(), duration_ms: Some(60_000),
-            video_codec: "h264".to_owned(), dolby_vision: plx_data::metadata::Dovi::NONE,
+            video_codec: "h264".to_owned(), video_bit_depth: None, dolby_vision: plx_data::metadata::Dovi::NONE,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
             dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in,
             standard: PLAYS, audio_codec: "aac".to_owned(), audio_ordinal: Some(1), has_multiple_audio_tracks: false, audio_language: String::new(), audio_channels: 0,
@@ -1478,7 +1500,7 @@ mod tests {
                 subtitle_sid: 0, audio_contract: plx_plex::plex::AudioEnhancements::NONE },
             server_origin: plx_plex::plex::Origin::http("192.0.2.5", 32499),
             source_url: "https://example.invalid/part.mkv".to_owned(), duration_ms: Some(60_000),
-            video_codec: "hevc".to_owned(), dolby_vision: dovi,
+            video_codec: "hevc".to_owned(), video_bit_depth: None, dolby_vision: dovi,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
             dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in: false,
             standard: PLAYS, audio_codec: "ac3".to_owned(), audio_ordinal: Some(0), has_multiple_audio_tracks: false, audio_language: String::new(), audio_channels: 0,
@@ -1931,5 +1953,23 @@ mod tests {
             answer(&wrong_placement.qualify(&off, sidecar_request(Some(srt)))),
             ("unknown", Some(UriDecline::SubtitleNotCarried)),
         );
+    }
+
+    #[test]
+    fn vp9_bit_depth_allowed_enforces_eight_bit_ceiling_and_unknown_depth() {
+        assert!(vp9_bit_depth_allowed("vp9", Some(8), 8));
+        assert!(vp9_bit_depth_allowed("VP9", Some(8), 8));
+        assert!(!vp9_bit_depth_allowed("vp9", Some(10), 8));
+        assert!(!vp9_bit_depth_allowed("vp9", None, 8));
+        assert!(!vp9_bit_depth_allowed("vp9", Some(0), 8));
+
+        assert!(vp9_bit_depth_allowed("vp9", Some(8), 10));
+        assert!(vp9_bit_depth_allowed("vp9", Some(10), 10));
+        assert!(!vp9_bit_depth_allowed("vp9", Some(12), 10));
+        assert!(vp9_bit_depth_allowed("vp9", None, 10));
+
+        assert!(vp9_bit_depth_allowed("vp9", Some(10), 0));
+        assert!(vp9_bit_depth_allowed("hevc", Some(10), 8));
+        assert!(vp9_bit_depth_allowed("h264", None, 8));
     }
 }

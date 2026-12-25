@@ -951,6 +951,7 @@ fn request(standard: StandardDirectPlay, audio_sid: i64, audio_ordinal: Option<i
         source_url: URL.to_owned(),
         duration_ms: Some(450_000),
         video_codec: "h264".into(),
+        video_bit_depth: None,
         dolby_vision: plx_data::metadata::Dovi::default(),
         dolby_vision_mode: Default::default(),
         dolby_vision_base_layer_only: false,
@@ -1635,7 +1636,29 @@ fn every_player_event_is_logged_once_and_positions_and_buffering_are_rate_limite
         "tizen-uri: player event SeekDone epoch=1 a=7 b=-2",
         "tizen-uri: player event Stall epoch=1 a=0 b=0",
     ], "the second position inside 10 s is not logged");
-    assert!(lines(&mut machine, 5_000, &[ev(PlayerKind::Position, 2_000, 0)]).is_empty());
+    assert_eq!(lines(&mut machine, 5_000, &[ev(PlayerKind::Position, 2_000, 0)]).is_empty(), true);
     assert_eq!(lines(&mut machine, 10_010, &[ev(PlayerKind::Position, 3_000, 0)]),
         ["tizen-uri: player event Position epoch=1 a=3000 b=0"], "once every 10 s");
+}
+
+#[test]
+fn vp9_eight_bit_qualifies_for_uri_while_ten_bit_and_unknown_depth_decline() {
+    let mut vp9_8bit = request(plays(), 31342, Some(0));
+    vp9_8bit.video_codec = "vp9".into();
+    vp9_8bit.video_bit_depth = Some(8);
+    assert!(
+        matches!(resolver().qualify(&off(), vp9_8bit), Verdict::Known(_)),
+        "8-bit VP9 must qualify for Tizen URI"
+    );
+
+    for (label, depth) in [("10-bit", Some(10)), ("unknown None", None), ("unknown Some(0)", Some(0))] {
+        let mut req = request(plays(), 31342, Some(0));
+        req.video_codec = "vp9".into();
+        req.video_bit_depth = depth;
+        let verdict = resolver().qualify(&off(), req);
+        assert!(
+            matches!(verdict, Verdict::Unknown(UriDecline::StandardVideo)),
+            "{label} VP9 must decline TizenQualifier with StandardVideo"
+        );
+    }
 }

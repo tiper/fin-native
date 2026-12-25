@@ -413,6 +413,7 @@ struct WorkerPlayer {
 
 struct WorkerState {
     api_first_frame: Option<bool>,
+    logged_unverified_color: bool,
     player: Option<WorkerPlayer>,
     sticky_leak: bool,
     start_baseline_ms: Option<u64>,
@@ -1001,6 +1002,28 @@ fn run_next_au(
             (std::ptr::null_mut(), 0)
         }
     };
+    let matroska_color_info = match color_box.as_mut() {
+        Some(c) if ops.matroska_color_verified() => (c as *mut MatroskaColor).cast(),
+        Some(_) => {
+            if !w.logged_unverified_color {
+                w.logged_unverified_color = true;
+                log("esplus: omitting MatroskaColor metadata (get_size_of_esplusplayer_matroska_color_info unverified)");
+                let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                if core.machine.current_epoch() == Some(au.epoch) {
+                    core.events.push_back((
+                        au.epoch,
+                        SinkEvent::Diagnostic(
+                            "matroska_color",
+                            "omitted (get_size_of_esplusplayer_matroska_color_info unverified)".to_owned(),
+                        ),
+                    ));
+                    shared.wake.notify_all();
+                }
+            }
+            std::ptr::null_mut()
+        }
+        None => std::ptr::null_mut(),
+    };
     let mut pkt = EsPacket {
         stream_type: match au.stream {
             StreamKind::Video => espp::STREAM_VIDEO,
@@ -1014,10 +1037,7 @@ fn run_next_au(
         buffer_size: au.data.len() as u32,
         pts: au.pts_ms,
         duration: au.duration_ms,
-        matroska_color_info: match color_box.as_mut() {
-            Some(c) => (c as *mut MatroskaColor).cast(),
-            None => std::ptr::null_mut(),
-        },
+        matroska_color_info,
         hdr10p_metadata_size: hdr10p_len,
         hdr10p_metadata: hdr10p_ptr,
     };
@@ -1286,6 +1306,7 @@ fn run_pending_eos(
 fn worker_loop(ops: Arc<dyn EsPlusOps>, shared: Arc<SinkShared>) {
     let mut w = WorkerState {
         api_first_frame: None,
+        logged_unverified_color: false,
         player: None,
         sticky_leak: false,
         start_baseline_ms: None,

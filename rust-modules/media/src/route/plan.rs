@@ -2323,8 +2323,10 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // this offer is made before it.
                 let dovi = plan.playing.as_ref().map_or(plx_data::metadata::Dovi::NONE, |item| item.dovi);
                 let dv_decision = frozen_dv_decision(env.dolby_vision_mode, env.dv_capability, dovi, vcodec);
+                let video_bit_depth = plan.playing.as_ref().and_then(|p| p.video_bit_depth).filter(|&bd| bd > 0);
                 let source_decodable = video_direct_plays(vcodec, width, height,
-                    dv_decision.presentation, &env.caps);
+                    dv_decision.presentation, &env.caps)
+                    && super::uri_preflight::vp9_bit_depth_allowed(vcodec, video_bit_depth, env.caps.vp9_bit_depth);
                 // The track the URI source would play is the intended one, with no sibling stand-in, and
                 // only the set's own decoder reaches it ([`uri_original_audio_plays`]).
                 let audio_plays = source_audio.as_ref().is_some_and(|(position, codec, _)| {
@@ -2355,6 +2357,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     source_url: client.direct_play_url(part, &session).to_url(),
                     duration_ms: plan.playing.as_ref().and_then(|p| p.duration_ms),
                     video_codec: vcodec.to_owned(),
+                    video_bit_depth,
                     dolby_vision: dovi,
                     dolby_vision_mode: env.dolby_vision_mode,
                     dolby_vision_base_layer_only: dv_decision.presentation.declared().is_some()

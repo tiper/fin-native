@@ -3,19 +3,27 @@
 //!
 //! **Where every declaration comes from.** No header for `libesplusplayer.so` ships in the Tizen
 //! SDK this repository uses, so nothing here is written from a header. Each function, struct and
-//! constant comes from the firmware's own managed binding, `Tizen.TV.Multimedia.ESPlayer.dll`
-//! (csapi-tv-multimedia 1.1.18, read from the TV 10.0 emulator image's
+//! constant is the firmware's own managed binding, `Tizen.TV.Multimedia.ESPlayer.dll`
+//! (`csapi-tv-multimedia 1.1.18`, read from the TV 10.0 emulator image's
 //! `/usr/share/dotnet.tizen/framework/`): its `Interop.NativeESPlusPlayer` P/Invokes name the symbol
 //! and argument types, its `Native*` structs give field order, and its enums give the native
-//! constants. `libesplusplayer.so` exports `get_size_of_esplusplayer_{es_packet,video_stream_info,
-//! audio_stream_info}`, which [`layout_matches`] verifies lazily before anything is submitted.
+//! constants. The library itself (`esplusplayer 1.11.3` on that image, SONAME `libesplusplayer.so`)
+//! exports `get_size_of_esplusplayer_{es_packet,video_stream_info,audio_stream_info}` (`64`, `40`,
+//! and `32` bytes), which [`probe_api`] / [`layout_matches`] verifies lazily before anything is
+//! submitted, so a set (armv7 included) whose packet or stream-info struct sizes differ from this
+//! build's is a logged refusal, never a misread buffer. It has no mandatory `get_size_of_*` export
+//! for [`MatroskaColor`] (`136` bytes here, from the binding's `ESMatroskaColor`), so [`probe_api`]
+//! checks the optional `get_size_of_esplusplayer_matroska_color_info` export (`esplus_color_size`)
+//! and sets `ApiReady::matroska_color` (and [`EsPlusOps::matroska_color_verified`]) `true` ONLY
+//! when exported and equal to `size_of::<MatroskaColor>()`; otherwise callers omit
+//! `matroska_color_info` (`null`) rather than risking an out-of-bounds read on unknown firmware.
 
 use crate::hosted::Hosted;
 use plx_base::dynlib::Loaded;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 use std::time::Duration;
@@ -82,7 +90,14 @@ pub struct MasteringMetadata {
     pub luminance_min: f64,
 }
 
-/// The colour description a video packet may carry (`ESMatroskaColor`, Matroska `Colour`).
+/// The colour description a video packet may carry (`ESMatroskaColor`, Matroska `Colour`, `136`
+/// bytes in `csapi-tv-multimedia 1.1.18` / `Tizen.TV.Multimedia.ESPlayer.dll`).
+///
+/// Unlike `EsPacket`, `VideoStreamInfo`, and `AudioStreamInfo`, `libesplusplayer.so` has no
+/// mandatory `get_size_of_*` export for this struct, so callers attach it only when
+/// [`EsPlusOps::matroska_color_verified`] proves the optional
+/// `get_size_of_esplusplayer_matroska_color_info` symbol is exported and matches
+/// `size_of::<MatroskaColor>()`.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct MatroskaColor {
@@ -309,6 +324,14 @@ plx_base::dynlib! {
 }
 
 plx_base::dynlib! {
+    /// Optional size export for [`MatroskaColor`] (`ESMatroskaColor`). Absent on firmwares like
+    /// `esplusplayer 1.11.3`; when missing or mismatched, `matroska_color_info` is omitted (`null`).
+    pub esplus_color_size: ["libesplusplayer.so"] {
+        fn get_size_of_esplusplayer_matroska_color_info() -> c_int;
+    }
+}
+
+plx_base::dynlib! {
     /// The optional first-decoded-picture callback export.
     pub esplus_first_frame: ["libesplusplayer.so"] {
         fn esplusplayer_set_first_video_decoding_done_cb(h: *mut c_void, cb: VoidCb, user: *mut c_void) -> c_int;
@@ -509,6 +532,7 @@ pub struct ApiReady {
     pub api_detail: String,
     pub layout_detail: String,
     pub first_frame: bool,
+    pub matroska_color: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -530,6 +554,19 @@ pub fn describe_loaded(what: &str, loaded: Loaded) -> Result<String, String> {
         Loaded::NoLibrary => Err(format!("{what}: libesplusplayer.so did not open")),
         Loaded::Incomplete(soname, n) => Err(format!("{what}: {soname} lacks {n} symbol(s) (named above)")),
     }
+}
+
+/// Verify the optional `MatroskaColor` native size export against `size_of::<MatroskaColor>()`.
+///
+/// Returns `false` immediately when `loaded` is `Err(_)` without invoking `query_size`.
+pub(crate) fn verify_matroska_color_size<E>(
+    loaded: Result<(), E>,
+    query_size: impl FnOnce() -> c_int,
+) -> bool {
+    if loaded.is_err() {
+        return false;
+    }
+    c_int::try_from(std::mem::size_of::<MatroskaColor>()).ok() == Some(query_size())
 }
 
 /// Lazy `dlopen("libesplusplayer.so")` + struct size verification (`layout_matches`).
@@ -557,7 +594,14 @@ pub fn probe_api() -> Result<ApiReady, ApiLoadError> {
         return Err(ApiLoadError::Layout { api_detail, detail: layout_detail });
     }
     let first_frame = esplus_first_frame::load(None).ok();
-    Ok(ApiReady { api_detail, layout_detail, first_frame })
+    let matroska_color = verify_matroska_color_size(
+        describe_loaded("the MatroskaColor size export", esplus_color_size::load(None)).map(|_| ()),
+        || {
+            // SAFETY: `esplus_color_size` just bound cleanly; this function takes no args.
+            unsafe { get_size_of_esplusplayer_matroska_color_info() }
+        },
+    );
+    Ok(ApiReady { api_detail, layout_detail, first_frame, matroska_color })
 }
 
 /// Register all ES+ callbacks before `esplusplayer_open`.
@@ -667,16 +711,20 @@ pub trait EsPlusOps: Send + Sync {
     fn submit_hint_full(&self) -> bool {
         false
     }
+    fn matroska_color_verified(&self) -> bool {
+        false
+    }
 }
 
 /// Real `libesplusplayer.so` implementation backed by `plx_base::dynlib!` and [`Hosted::on_host`].
 pub struct RealEsPlusOps {
     hosted: &'static Hosted,
+    matroska_color: AtomicBool,
 }
 
 impl RealEsPlusOps {
     pub const fn new(hosted: &'static Hosted) -> Self {
-        Self { hosted }
+        Self { hosted, matroska_color: AtomicBool::new(false) }
     }
 
     #[cfg(feature = "play-feed")]
@@ -690,7 +738,9 @@ impl RealEsPlusOps {
 
 impl EsPlusOps for RealEsPlusOps {
     fn load_api(&self) -> Result<ApiReady, ApiLoadError> {
-        probe_api()
+        let ready = probe_api()?;
+        self.matroska_color.store(ready.matroska_color, Ordering::Release);
+        Ok(ready)
     }
 
     fn create(&self) -> EsHandle {
@@ -780,5 +830,36 @@ impl EsPlusOps for RealEsPlusOps {
     #[cfg(feature = "play-feed")]
     fn boot_ffmpeg(&self) -> bool {
         Self::boot_ffmpeg_shared()
+    }
+
+    fn matroska_color_verified(&self) -> bool {
+        self.matroska_color.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matroska_color_size_check_requires_present_and_matching_export() {
+        assert_eq!(std::mem::size_of::<MatroskaColor>(), 136);
+
+        let mut called = false;
+        assert!(!verify_matroska_color_size(Err("missing symbol"), || {
+            called = true;
+            136
+        }));
+        assert!(!called, "missing export must not invoke size query");
+
+        for bad in [132, 140, 0, -1] {
+            assert!(
+                !verify_matroska_color_size::<()>(Ok(()), || bad),
+                "mismatched export size {bad} must fail verification"
+            );
+        }
+
+        let expected = c_int::try_from(std::mem::size_of::<MatroskaColor>()).unwrap();
+        assert!(verify_matroska_color_size::<()>(Ok(()), || expected));
     }
 }

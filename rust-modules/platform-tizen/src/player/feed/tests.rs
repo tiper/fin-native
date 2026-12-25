@@ -92,6 +92,7 @@ struct FakeEsPlusOps {
     submit_full_hint: AtomicBool,
     ffmpeg_boot_ok: AtomicBool,
     ffmpeg_boot_calls: AtomicUsize,
+    matroska_color_verified: AtomicBool,
     user_ptrs: Mutex<Vec<(usize, usize)>>, // (handle, user_ptr)
     submitted: Mutex<Vec<RecordedPacket>>,
 }
@@ -108,6 +109,7 @@ impl FakeEsPlusOps {
             submit_full_hint: AtomicBool::new(false),
             ffmpeg_boot_ok: AtomicBool::new(true),
             ffmpeg_boot_calls: AtomicUsize::new(0),
+            matroska_color_verified: AtomicBool::new(true),
             user_ptrs: Mutex::new(Vec::new()),
             submitted: Mutex::new(Vec::new()),
         }
@@ -182,6 +184,7 @@ impl EsPlusOps for FakeEsPlusOps {
             api_detail: "the player API bound from fake".to_owned(),
             layout_detail: "es_packet 64 / 64 (fake)".to_owned(),
             first_frame: script.has_first_frame,
+            matroska_color: self.matroska_color_verified.load(Ordering::Acquire),
         })
     }
 
@@ -337,6 +340,10 @@ impl EsPlusOps for FakeEsPlusOps {
 
     fn submit_hint_full(&self) -> bool {
         self.submit_full_hint.load(Ordering::Acquire)
+    }
+
+    fn matroska_color_verified(&self) -> bool {
+        self.matroska_color_verified.load(Ordering::Acquire)
     }
 }
 
@@ -2207,4 +2214,59 @@ fn machine_rejects_start_and_seek_in_priming_and_honors_start_paused() {
             EsPlusEffect::RunWorkerPause { epoch: ep },
         ]
     );
+}
+
+#[test]
+fn unverified_matroska_color_omits_color_metadata_and_logs_once() {
+    assert_eq!(std::mem::size_of::<espp::MatroskaColor>(), 136);
+    let m = mt();
+    let ops = Arc::new(FakeEsPlusOps::new());
+    ops.matroska_color_verified.store(false, Ordering::Release);
+    let sink = EsPlusSink::with_ops(Arc::clone(&ops) as Arc<dyn EsPlusOps>);
+    let probe = EsPlusProbe { ops: Arc::clone(&ops) };
+
+    let session = sample_session_open();
+    assert_eq!(sink.open(&m, &session, SinkEpoch(1)), OpenAnswer::Started);
+    probe.native_opened(&sink, SinkEpoch(1));
+
+    let mut cfg = sample_stream_config(sink.traits());
+    cfg.video.as_mut().unwrap().bit_depth = 10;
+    cfg.video.as_mut().unwrap().color = Some(ContainerHdr {
+        trc: 16,
+        pri: 9,
+        mc: 9,
+        mastering: None,
+        cll: Some((1000, 400)),
+    });
+    assert_eq!(sink.configure(&m, &cfg), Verb::Ok);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+
+    probe.native_ready_for_data(&sink, SinkEpoch(1), StreamKind::Video);
+    probe.native_ready_for_data(&sink, SinkEpoch(1), StreamKind::Audio);
+    probe.native_prepared(&sink, SinkEpoch(1));
+    assert_eq!(sink.start(&m), Verb::Ok);
+
+    let vau = sample_video_au(Timestamp(10_000_000), BitstreamFormat::AnnexB { in_band_params: true });
+    assert_eq!(sink.submit(&m, &vau), Submit::Accepted);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+
+    // Seek re-arms HDR color on the sink machine, which must still be omitted and not re-emitted.
+    assert_eq!(sink.seek(&m, Timestamp(5_000_000_000)), SeekAnswer::Accepted);
+    probe.complete_seek(&sink, SinkEpoch(1), Timestamp(5_000_000_000));
+    assert_eq!(sink.submit(&m, &vau), Submit::Accepted);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+
+    let mut events = Vec::new();
+    sink.drain_events(&m, &mut events);
+    assert_eq!(sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+
+    let pkts = ops.submitted_packets();
+    assert_eq!(pkts.len(), 2);
+    assert!(pkts.iter().all(|p| !p.has_color), "unverified MatroskaColor must be omitted: {pkts:?}");
+    let diag_count = events
+        .iter()
+        .filter(|ev| matches!(ev, SinkEvent::Diagnostic("matroska_color", _)))
+        .count();
+    assert_eq!(diag_count, 1, "expected exactly one matroska_color diagnostic event, got: {events:?}");
 }

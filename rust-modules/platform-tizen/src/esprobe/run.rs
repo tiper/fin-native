@@ -155,7 +155,7 @@ impl<'a> Runner<'a> {
     fn submit(&self, probe: &Probe, s: Stream, index: usize) -> Outcome {
         let Some((packet, clip)) = probe.packet(s, index) else { return Outcome::Rc(api::SUBMIT_INVALID_PACKET) };
         let mut colour = api::hdr10_colour();
-        let with_colour = clip.hdr10 && index == 0;
+        let with_colour = clip.hdr10 && index == 0 && self.ops.matroska_color_verified();
         let mut es = EsPacket {
             stream_type: if s == Stream::Video { api::STREAM_VIDEO } else { api::STREAM_AUDIO },
             buffer: packet.data.as_ptr() as *mut c_char,
@@ -284,6 +284,9 @@ pub fn run(
     let first_frame = ready.first_frame;
     if !first_frame {
         probe.note("the first-decoded-picture export is missing: no first-frame step".to_owned());
+    }
+    if !ready.matroska_color {
+        probe.note("matroska_color_info size export missing or mismatched: HDR10 packets omit colour metadata".to_owned());
     }
     let mut probe = probe.with_scenarios(scenarios);
     probe.watch_first_frame(first_frame);

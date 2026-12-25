@@ -260,10 +260,14 @@ impl FeedLoad for FeedBackend {
         if let Some(cfg) = cfg {
             self.resources.probe_join_mut().on_stream_facts(cfg);
         }
-        if matches!(
-            self.resources.probe_join_mut().maybe_configure(&*sink, mt),
-            Some(plx_playback_contract::packet_sink::Verb::Refused(_))
-        ) {
+        if let Some(plx_playback_contract::packet_sink::Verb::Refused(code)) =
+            self.resources.probe_join_mut().maybe_configure(&*sink, mt)
+        {
+            let err_events = [plx_playback_contract::packet_sink::SinkEvent::Error {
+                class: plx_playback_contract::packet_sink::SinkErrorClass::Codec,
+                code: i64::from(code),
+            }];
+            apply_events_to_shared(shared, &err_events);
             shared
                 .load_failed
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -1659,6 +1663,16 @@ pub(crate) mod tests {
         assert!(
             FEED_SHARED.load_failed.load(AOrd::Acquire),
             "configure Verb::Refused must mark load_failed"
+        );
+        assert_eq!(
+            FEED_SHARED.dg_cb_err_num.load(AOrd::Relaxed),
+            -22,
+            "configure Verb::Refused must preserve error code in dg_cb_err_num"
+        );
+        assert_eq!(
+            FEED_SHARED.dg_cb_err.load(AOrd::Relaxed),
+            18,
+            "configure Verb::Refused must latch dg_cb_err"
         );
         assert!(
             b1.poll(&mt).into_iter().any(|ev| matches!(

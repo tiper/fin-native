@@ -228,6 +228,7 @@ mod tests {
                     api_detail: "stub".into(),
                     layout_detail: "stub".into(),
                     first_frame: true,
+                    matroska_color: false,
                 })
             }
             fn create(&self) -> EsHandle {
@@ -956,6 +957,7 @@ mod tests {
                 source_url: "http://10.0.2.2:32499/library/parts/7/1/file.mkv".into(),
                 duration_ms: Some(450_000),
                 video_codec: "h264".into(),
+                video_bit_depth: None,
                 dolby_vision: plx_data::metadata::Dovi::default(),
                 dolby_vision_mode: Default::default(),
                 dolby_vision_base_layer_only: false,

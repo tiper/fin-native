@@ -63,10 +63,12 @@ pub fn system_locale() -> LocaleReply {
 /// Conservative, retail-verified codec capabilities for Samsung Tizen 6.0+ ES+ (`W12b-2` / `W12b-3` Decision `O4`).
 ///
 /// Advertises `h264`, `hevc` (HDR10 via 10-bit profile `*` ceiling), `vp9` (`vp9_bit_depth: 8`), and
-/// `av1` up to 3840x2176@60, plus `aac`, `ac3`, and `eac3` (6ch) native audio. With `play-feed`
-/// enabled (`TIZEN_FEED=1`), also advertises app-decoded lossless `flac,alac,pcm` (2ch S16LE via
-/// `ff_pcm`) and `AppLossy::Measured`; when `play-feed` is off (`TIZEN_FEED=0`), stays at
-/// `aac,ac3,eac3` + `AppLossy::Off`. Never claims hardware DTS or TrueHD.
+/// `av1` up to 3840x2176@60 on retail `arm` builds only (`av1: false` on x86_64 emulator builds,
+/// where ES+ rejects AV1 with `not_supported_video_codec`), plus `aac`, `ac3`, and `eac3` (6ch)
+/// native audio. With `play-feed` enabled (`TIZEN_FEED=1`), also advertises app-decoded lossless
+/// `flac,alac,pcm` (2ch S16LE via `ff_pcm`) and `AppLossy::Measured`; when `play-feed` is off
+/// (`TIZEN_FEED=0`), stays at `aac,ac3,eac3` + `AppLossy::Off`. Never claims hardware DTS or
+/// TrueHD.
 static TIZEN_CAPS: OnceLock<Caps> = OnceLock::new();
 
 pub fn tizen_caps() -> Caps {
@@ -99,8 +101,8 @@ pub fn tizen_caps() -> Caps {
                 vp9: true,
                 vp9_row: (3840, 2176, 60),
                 vp9_bit_depth: 8,
-                av1: true,
-                av1_row: (3840, 2176, 60),
+                av1: cfg!(target_arch = "arm"),
+                av1_row: if cfg!(target_arch = "arm") { (3840, 2176, 60) } else { (0, 0, 0) },
                 audio,
                 audio_channels,
                 native_ceiling: BTreeMap::new(),
@@ -158,9 +160,10 @@ mod tests {
     }
 
     /// **Decision `O4` / `W12b-3`: conservative, retail-verified Tizen 6.0+ ES+ capabilities.**
-    /// Claims `h264`/`hevc`/`vp9`/`av1` at 3840x2176@60 (`vp9_bit_depth: 8`), native `aac,ac3,eac3`
-    /// 6ch, app-decoded lossless `flac,alac,pcm` 2ch via `ff_pcm` S16LE, and `AppLossy::Measured`,
-    /// with no hardware DTS/TrueHD claims.
+    /// Claims `h264`/`hevc`/`vp9` at 3840x2176@60 (`vp9_bit_depth: 8`), `av1` at 3840x2176@60 on
+    /// `arm` only (`false` on x86_64 emulator), native `aac,ac3,eac3` 6ch, app-decoded lossless
+    /// `flac,alac,pcm` 2ch via `ff_pcm` S16LE, and `AppLossy::Measured`, with no hardware
+    /// DTS/TrueHD claims.
     #[test]
     fn tizen_caps_are_conservative_and_retail_verified() {
         let caps = tizen_caps();
@@ -171,8 +174,11 @@ mod tests {
         assert!(caps.vp9);
         assert_eq!(caps.vp9_row, (3840, 2176, 60));
         assert_eq!(caps.vp9_bit_depth, 8);
-        assert!(caps.av1);
-        assert_eq!(caps.av1_row, (3840, 2176, 60));
+        assert_eq!(caps.av1, cfg!(target_arch = "arm"));
+        assert_eq!(
+            caps.av1_row,
+            if cfg!(target_arch = "arm") { (3840, 2176, 60) } else { (0, 0, 0) }
+        );
         #[cfg(feature = "play-feed")]
         {
             assert_eq!(caps.audio, "aac,ac3,eac3,flac,alac,pcm");

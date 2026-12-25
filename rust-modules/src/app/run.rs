@@ -9651,6 +9651,7 @@ pub(in crate::app) mod lifecycle_regression_tests {
                 height: 0,
                 bitrate: 0,
                 video_kbps: 0,
+                video_bit_depth: None,
                 dovi: Default::default(),
                 markers: Vec::new(),
                 chapters: (1..=2).map(chapter).collect(),
