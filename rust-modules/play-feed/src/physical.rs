@@ -83,6 +83,10 @@ impl PhysicalSet for FeedSet {
 
     fn feed_acb_ok(&self) -> bool { self.feed.acb_ok() }
 
+    fn feed_rate_support(&self) -> plx_playback_contract::packet_sink::RateSupport {
+        self.feed.rate_support()
+    }
+
     fn uri(&self) -> Option<&(dyn UriDriver<Context = MainThread> + 'static)> { self.seat.uri() }
 
     fn uri_mut(&mut self) -> Option<&mut (dyn UriDriver<Context = MainThread> + 'static)> {

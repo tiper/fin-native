@@ -208,6 +208,9 @@ impl plx_playback_contract::packet_sink::PacketSink for StaticPacketSink {
     fn display_facts(&self) -> plx_playback_contract::feed::DisplayFacts {
         self.0.display_facts()
     }
+    fn ensure_demux_ready(&self) -> bool {
+        self.0.ensure_demux_ready()
+    }
 }
 
 #[cfg(feature = "play-feed")]

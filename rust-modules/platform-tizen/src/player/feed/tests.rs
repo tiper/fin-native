@@ -44,7 +44,6 @@ fn sample_video_au(pts: Timestamp, _format: BitstreamFormat) -> AccessUnit<'stat
 #[derive(Clone, Debug)]
 struct RecordedPacket {
     stream_type: c_int,
-    data: Vec<u8>,
     pts_ms: u64,
     has_color: bool,
 }
@@ -57,6 +56,8 @@ struct FakeScript {
     bind_display_timeout: bool,
     destroy_rc: c_int,
     hold_destroy: bool,
+    hold_boot_ffmpeg: bool,
+    hold_boot_ffmpeg_entered: bool,
     hold_submit: bool,
     hold_submit_entered: bool,
     submit_full_count: usize,
@@ -86,6 +87,8 @@ struct FakeEsPlusOps {
     create_calls: AtomicUsize,
     destroy_calls: AtomicUsize,
     submit_full_hint: AtomicBool,
+    ffmpeg_boot_ok: AtomicBool,
+    ffmpeg_boot_calls: AtomicUsize,
     user_ptrs: Mutex<Vec<(usize, usize)>>, // (handle, user_ptr)
     submitted: Mutex<Vec<RecordedPacket>>,
 }
@@ -100,6 +103,8 @@ impl FakeEsPlusOps {
             create_calls: AtomicUsize::new(0),
             destroy_calls: AtomicUsize::new(0),
             submit_full_hint: AtomicBool::new(false),
+            ffmpeg_boot_ok: AtomicBool::new(true),
+            ffmpeg_boot_calls: AtomicUsize::new(0),
             user_ptrs: Mutex::new(Vec::new()),
             submitted: Mutex::new(Vec::new()),
         }
@@ -116,6 +121,22 @@ impl FakeEsPlusOps {
     fn set_hold_destroy(&self, hold: bool) {
         self.script.lock().unwrap().hold_destroy = hold;
         self.cond.notify_all();
+    }
+
+    fn set_hold_boot_ffmpeg(&self, hold: bool) {
+        let mut s = self.script.lock().unwrap();
+        s.hold_boot_ffmpeg = hold;
+        if !hold {
+            s.hold_boot_ffmpeg_entered = false;
+        }
+        self.cond.notify_all();
+    }
+
+    fn wait_boot_ffmpeg_held(&self) {
+        let mut s = self.script.lock().unwrap();
+        while !s.hold_boot_ffmpeg_entered {
+            s = self.cond.wait(s).unwrap();
+        }
     }
 
     fn set_hold_submit(&self, hold: bool) {
@@ -228,15 +249,8 @@ impl EsPlusOps for FakeEsPlusOps {
         }
         s.ops_log.push(format!("pkt:{}:{}", pkt.stream_type, pkt.pts));
         drop(s);
-        let data = if pkt.buffer.is_null() || pkt.buffer_size == 0 {
-            Vec::new()
-        } else {
-            // SAFETY: worker guarantees `pkt.buffer` lives across `submit_packet`.
-            unsafe { std::slice::from_raw_parts(pkt.buffer as *const u8, pkt.buffer_size as usize).to_vec() }
-        };
         self.submitted.lock().unwrap().push(RecordedPacket {
             stream_type: pkt.stream_type,
-            data,
             pts_ms: pkt.pts,
             has_color: !pkt.matroska_color_info.is_null(),
         });
@@ -302,6 +316,17 @@ impl EsPlusOps for FakeEsPlusOps {
             s = self.cond.wait(s).unwrap();
         }
         s.destroy_rc
+    }
+
+    fn boot_ffmpeg(&self) -> bool {
+        self.ffmpeg_boot_calls.fetch_add(1, Ordering::AcqRel);
+        let mut s = self.script.lock().unwrap();
+        while s.hold_boot_ffmpeg {
+            s.hold_boot_ffmpeg_entered = true;
+            self.cond.notify_all();
+            s = self.cond.wait(s).unwrap();
+        }
+        self.ffmpeg_boot_ok.load(Ordering::Acquire)
     }
 
     fn submit_hint_full(&self) -> bool {
@@ -1714,4 +1739,119 @@ fn overlapping_seeks_serialize_and_coalesce_to_latest_target() {
     assert_eq!(sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
     assert!(sink.wait_idle(Duration::from_secs(2)));
     assert_eq!(sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+}
+
+#[test]
+fn open_never_blocks_frame_on_ffmpeg_boot_and_demux_readiness_awaits_result() {
+    let m = mt();
+    let ops = Arc::new(FakeEsPlusOps::new());
+    ops.set_hold_boot_ffmpeg(true);
+    let sink = Arc::new(EsPlusSink::with_ops(ops.clone()));
+    assert_eq!(ops.ffmpeg_boot_calls.load(Ordering::Acquire), 0, "no FFmpeg boot at sink creation");
+
+    // 1) Frame thread returns OpenAnswer::Started immediately even while esplus-worker blocks in boot_ffmpeg().
+    let session = sample_session_open();
+    assert_eq!(sink.open(&m, &session, SinkEpoch(1)), OpenAnswer::Started);
+    ops.wait_boot_ffmpeg_held();
+    assert_eq!(sink.phase(), SinkPhase::Opening);
+    assert_eq!(ops.load_calls.load(Ordering::Acquire), 0);
+
+    // 2) Off-frame ensure_demux_ready() blocks until boot_ffmpeg() resolves and returns its exact bool.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let demux_sink = Arc::clone(&sink);
+    let waiter = std::thread::spawn(move || {
+        let ready = demux_sink.ensure_demux_ready();
+        let _ = tx.send(ready);
+    });
+    assert!(
+        matches!(rx.recv_timeout(Duration::from_millis(30)), Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
+        "ensure_demux_ready must block while boot_ffmpeg() is in flight"
+    );
+
+    ops.ffmpeg_boot_ok.store(true, Ordering::Release);
+    ops.set_hold_boot_ffmpeg(false);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), true);
+    waiter.join().unwrap();
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    assert_eq!(ops.load_calls.load(Ordering::Acquire), 1);
+
+    assert_eq!(sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+
+    // 3) When boot_ffmpeg() returns false inside esplus-worker: ensure_demux_ready() returns false,
+    //    load/create are never called, SinkEvent::Error + Opened(Err) are emitted, and sink returns to Idle.
+    ops.ffmpeg_boot_ok.store(false, Ordering::Release);
+    ops.set_hold_boot_ffmpeg(true);
+    assert_eq!(sink.open(&m, &session, SinkEpoch(2)), OpenAnswer::Started);
+    ops.wait_boot_ffmpeg_held();
+
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    let demux_sink2 = Arc::clone(&sink);
+    let waiter2 = std::thread::spawn(move || {
+        let ready = demux_sink2.ensure_demux_ready();
+        let _ = tx2.send(ready);
+    });
+    ops.set_hold_boot_ffmpeg(false);
+    assert_eq!(rx2.recv_timeout(Duration::from_secs(2)).unwrap(), false);
+    waiter2.join().unwrap();
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+
+    assert_eq!(ops.load_calls.load(Ordering::Acquire), 1, "no libesplusplayer load after FFmpeg boot failure");
+    assert_eq!(ops.create_calls.load(Ordering::Acquire), 1, "no esplusplayer_create after FFmpeg boot failure");
+    assert_eq!(sink.phase(), SinkPhase::Idle);
+
+    let mut events = Vec::new();
+    sink.drain_events(&m, &mut events);
+    assert!(
+        events.iter().any(|e| matches!(e, SinkEvent::Error { class: SinkErrorClass::Pipeline, code: -2 })),
+        "expected SinkEvent::Error on FFmpeg boot failure: {events:?}"
+    );
+    assert!(
+        events.iter().any(|e| matches!(e, SinkEvent::Opened(Err(_)))),
+        "expected SinkEvent::Opened(Err) on FFmpeg boot failure: {events:?}"
+    );
+}
+
+#[test]
+fn unsupported_non_normal_rate_is_refused_and_clock_converts_by_rate() {
+    use plx_playback_contract::packet_sink::OpenFacts;
+
+    let _serial = plx_base::testlock::serial();
+    let m = mt();
+    let ops = Arc::new(FakeEsPlusOps::new());
+    let sink = Arc::new(EsPlusSink::with_ops(ops.clone()));
+
+    // 1) ESPLUS_TRAITS.rate is RateSupport::None -> non-1x opens are refused cleanly without touching worker/FFmpeg.
+    let mut bad_rate = sample_session_open();
+    bad_rate.rate_permille = 1500;
+    assert_eq!(sink.open(&m, &bad_rate, SinkEpoch(1)), OpenAnswer::Refused);
+    assert_eq!(sink.phase(), SinkPhase::Idle);
+    assert_eq!(ops.ffmpeg_boot_calls.load(Ordering::Acquire), 0);
+    assert_eq!(ops.load_calls.load(Ordering::Acquire), 0);
+
+    // 2) rate_permille == 0 normalizes to RATE_NORMAL (1000) and surfaces OpenFacts { applied_rate_permille: 1000 }.
+    let mut default_rate = sample_session_open();
+    default_rate.rate_permille = 0;
+    assert_eq!(sink.open(&m, &default_rate, SinkEpoch(2)), OpenAnswer::Started);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    let mut events = Vec::new();
+    sink.drain_events(&m, &mut events);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            SinkEvent::Opened(Ok(OpenFacts { applied_rate_permille: 1000, .. }))
+        )),
+        "expected applied_rate_permille=1000 in Opened(Ok): {events:?}"
+    );
+
+    assert_eq!(sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+
+    // 3) ES+ media ms -> content ns scales linearly with rate_permille (e.g. 60s media at 1.5x == 90s content).
+    assert_eq!(super::run::esplus_media_ms_to_content_ns(60_000, 1000), 60_000_000_000);
+    assert_eq!(super::run::esplus_media_ms_to_content_ns(60_000, 1500), 90_000_000_000);
+    assert_eq!(super::run::esplus_media_ms_to_content_ns(60_000, 500), 30_000_000_000);
+    assert_eq!(super::run::esplus_media_ms_to_content_ns(45_000, 2000), 90_000_000_000);
 }

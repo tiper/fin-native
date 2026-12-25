@@ -1069,6 +1069,11 @@ pub trait PhysicalSet: DriverSet<Context = MainThread> {
     /// Whether an ACB plane handle has been created for the installed feed backend.
     fn feed_acb_ok(&self) -> bool { false }
 
+    /// Playback speed capability advertised by the installed feed backend's sink traits.
+    fn feed_rate_support(&self) -> crate::packet_sink::RateSupport {
+        crate::packet_sink::RateSupport::AtOpen { min_permille: 500, max_permille: 2000 }
+    }
+
     /// The installed URI driver, if the composition built one.
     fn uri(&self) -> Option<&(dyn UriDriver<Context = MainThread> + 'static)> { None }
 

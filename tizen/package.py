@@ -440,6 +440,14 @@ def build_nightly(root: Path, so: Path, ass: Path, label: str, env: dict[str, st
     return output
 
 
+TPK_MAX_BYTES = 30_000_000
+
+
+def check_tpk_size(size_bytes: int, name: str) -> None:
+    if size_bytes > TPK_MAX_BYTES:
+        raise PackageError(f"{name} is {size_bytes} bytes, above {TPK_MAX_BYTES}-byte O5 ceiling")
+
+
 def verify_tpk(tpk: Path, so: Path, ass: Path, mock: str | None, log: str | None, *,
                ffmpeg_dir: Path | None = None) -> None:
     """The package holds what it must, the dev-boot files exactly when asked for, and the libraries that were verified."""
@@ -483,7 +491,9 @@ def verify_tpk(tpk: Path, so: Path, ass: Path, mock: str | None, log: str | None
         lost = [name for name in wanted if name not in names]
         if not wanted or lost:
             raise PackageError(f"{tpk.name} lacks the subtitle faces its manifest names: {lost or 'the manifest names none'}")
-    print(f"package: {tpk} ({tpk.stat().st_size} bytes)")
+    tpk_size = tpk.stat().st_size
+    check_tpk_size(tpk_size, tpk.name)
+    print(f"package: {tpk} ({tpk_size} bytes)")
 
 
 def main(argv: list[str]) -> int:

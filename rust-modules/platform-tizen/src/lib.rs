@@ -48,7 +48,7 @@ mod keys;
 mod launch;
 mod layout;
 mod log_udp;
-#[cfg(feature = "uri")]
+#[cfg(any(feature = "uri", feature = "play-feed"))]
 mod player;
 mod surface;
 
@@ -90,7 +90,7 @@ static SERVICES: Services = Services {
         start_capability_probe: IdentityHooks::NONE.start_capability_probe,
         repair_native_video: IdentityHooks::NONE.repair_native_video,
         packet_probe: Some(esprobe::command),
-        caps_source: CapsSource::Computed { build: identity::tizen_caps, measured: false },
+        caps_source: CapsSource::Computed { build: identity::tizen_caps, measured: true },
         device_files: IdentityHooks::NONE.device_files,
         system_locale: identity::system_locale,
         sound_output: IdentityHooks::NONE.sound_output,
@@ -114,19 +114,19 @@ static SHELL: surface::TizenShell = surface::TizenShell { hosted: &HOSTED };
 
 static PROBE: surface::NoProbe = surface::NoProbe;
 
-#[cfg(not(feature = "uri"))]
+#[cfg(not(any(feature = "uri", feature = "play-feed")))]
 fn no_early_init(_mt: &host::MainThread) {}
 
-#[cfg(not(feature = "uri"))]
+#[cfg(not(any(feature = "uri", feature = "play-feed")))]
 fn compose_none(_adapter: &mut plx_media::player::adapter::PlayerAdapter, _controlled: bool) -> host::Composition {
     host::Composition::default()
 }
 
-/// What the platform composes for playback. With the `uri` feature: the Tizen URI driver over the host's native
-/// player ([`player::MEDIA`]). Without it: no driver and no resolver.
-#[cfg(feature = "uri")]
+/// What the platform composes for playback: Tizen URI driver and/or ES+ Feed sink over the host's
+/// native player ([`player::MEDIA`]), or neither when both playback features are off.
+#[cfg(any(feature = "uri", feature = "play-feed"))]
 const MEDIA: host::MediaBoot = player::MEDIA;
-#[cfg(not(feature = "uri"))]
+#[cfg(not(any(feature = "uri", feature = "play-feed")))]
 const MEDIA: host::MediaBoot = host::MediaBoot {
     early_init: no_early_init,
     compose: compose_none,
@@ -149,7 +149,7 @@ mod tests {
         assert!(SERVICES.identity.packet_probe.is_some(), "Settings > Diagnostics offers the packet-player probe");
         assert!(matches!(
             SERVICES.identity.caps_source,
-            CapsSource::Computed { build, measured: false } if build() == plx_os::devcaps::Caps::assumed()
+            CapsSource::Computed { build, measured: true } if build() == identity::tizen_caps()
         ));
         assert!(matches!((SERVICES.identity.sound_output)(), plx_os::tv::sound::Reply::NoPlatform));
     }
@@ -200,7 +200,7 @@ mod tests {
         assert!(hits.is_empty(), "SDL is named in the Tizen platform: {hits:?}");
     }
 
-    #[cfg(not(feature = "uri"))]
+    #[cfg(not(any(feature = "uri", feature = "play-feed")))]
     #[test]
     fn the_no_playback_boot_composes_nothing_and_early_init_is_quiet() {
         let log = plx_base::eventlog::with_private_log(|| {

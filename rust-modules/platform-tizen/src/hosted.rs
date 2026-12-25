@@ -219,6 +219,11 @@ impl Hosted {
         Ok(())
     }
 
+    #[cfg(all(test, feature = "play-feed"))]
+    pub(crate) fn set_running_for_test(&self, running: bool) {
+        self.running.store(running, Ordering::SeqCst);
+    }
+
     /// How many inputs were refused for a full queue.
     #[cfg(test)]
     pub fn dropped(&self) -> usize {

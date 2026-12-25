@@ -6386,6 +6386,198 @@ pub(in crate::app) mod lifecycle_regression_tests {
         assert_eq!(tapes[0], tapes[1], "the tape is byte-equal whichever way an edge arrives");
     }
 
+    #[test]
+    fn host_did_background_releases_feed_and_did_foreground_reopens_at_parked_position() {
+        use plx_play_feed::host_sink::{HostHooks, HostPacketSink, NoFrames};
+        use plx_playback_contract::packet_sink::{
+            AccessUnit, ClockSample, OpenAnswer, PacketSink, Rect, ReleaseOutcome, ReleaseTail,
+            ReleaseTicket, SeekAnswer, SeekPrepare, SeekStyle, SessionOpen, SinkEpoch, SinkEvent,
+            SinkPhase, SinkTraits, Size, StreamConfig, StreamKind, Submit, Timestamp, Verb,
+        };
+        use std::sync::atomic::AtomicUsize;
+
+        struct RecordingFeedSink {
+            inner: HostPacketSink,
+            open_events: Mutex<Vec<(Timestamp, i64)>>,
+            release_calls: AtomicUsize,
+        }
+
+        impl RecordingFeedSink {
+            fn new() -> Self {
+                Self {
+                    inner: HostPacketSink::new(HostHooks::over(&NoFrames)),
+                    open_events: Mutex::new(Vec::new()),
+                    release_calls: AtomicUsize::new(0),
+                }
+            }
+
+            fn open_events(&self) -> Vec<(Timestamp, i64)> {
+                self.open_events.lock().unwrap().clone()
+            }
+
+            fn release_calls(&self) -> usize {
+                self.release_calls.load(Ordering::Acquire)
+            }
+        }
+
+        impl PacketSink for RecordingFeedSink {
+            fn traits(&self) -> &SinkTraits { self.inner.traits() }
+            fn open(&self, mt: &plx_base::task::MainThread, session: &SessionOpen, epoch: SinkEpoch) -> OpenAnswer {
+                let armed_seek_ns = plx_play_feed::shared::FEED_SHARED.seek_to_ns.load(Ordering::Acquire);
+                self.open_events.lock().unwrap().push((session.start, armed_seek_ns));
+                self.inner.open(mt, session, epoch)
+            }
+            fn configure(&self, mt: &plx_base::task::MainThread, streams: &StreamConfig) -> Verb {
+                self.inner.configure(mt, streams)
+            }
+            fn submit(&self, mt: &plx_base::task::MainThread, au: &AccessUnit<'_>) -> Submit {
+                self.inner.submit(mt, au)
+            }
+            fn start(&self, mt: &plx_base::task::MainThread) -> Verb { self.inner.start(mt) }
+            fn pause(&self, mt: &plx_base::task::MainThread) -> Verb { self.inner.pause(mt) }
+            fn resume(&self, mt: &plx_base::task::MainThread) -> Verb { self.inner.resume(mt) }
+            fn set_volume(&self, mt: &plx_base::task::MainThread, percent: u8) -> Verb {
+                self.inner.set_volume(mt, percent)
+            }
+            fn set_rate(&self, mt: &plx_base::task::MainThread, permille: i32) -> Verb {
+                self.inner.set_rate(mt, permille)
+            }
+            fn seek(&self, mt: &plx_base::task::MainThread, target: Timestamp) -> SeekAnswer {
+                self.inner.seek(mt, target)
+            }
+            fn end_of_stream(&self, mt: &plx_base::task::MainThread, stream: StreamKind) -> Verb {
+                self.inner.end_of_stream(mt, stream)
+            }
+            fn place(&self, mt: &plx_base::task::MainThread, src: Size, dst: Rect) -> Verb {
+                self.inner.place(mt, src, dst)
+            }
+            fn clock(&self) -> ClockSample { self.inner.clock() }
+            fn drain_events(&self, mt: &plx_base::task::MainThread, out: &mut Vec<SinkEvent>) {
+                self.inner.drain_events(mt, out);
+            }
+            fn release(&self, ticket: ReleaseTicket) -> ReleaseOutcome {
+                self.release_calls.fetch_add(1, Ordering::AcqRel);
+                self.inner.release(ticket)
+            }
+            fn finish_release(&self, mt: &plx_base::task::MainThread) -> std::task::Poll<ReleaseTail> {
+                self.inner.finish_release(mt)
+            }
+            fn display_facts(&self) -> plx_playback_contract::feed::DisplayFacts {
+                self.inner.display_facts()
+            }
+            fn phase(&self) -> SinkPhase { self.inner.phase() }
+            fn ctor_ready(&self, mt: &plx_base::task::MainThread) -> bool { self.inner.ctor_ready(mt) }
+            fn open_worker_finished(&self) -> bool { self.inner.open_worker_finished() }
+            fn ensure_demux_ready(&self) -> bool { self.inner.ensure_demux_ready() }
+            fn join_open_worker(&self, may_abandon: bool) -> bool {
+                self.inner.join_open_worker(may_abandon)
+            }
+            fn has_abandoned_open(&self) -> bool { self.inner.has_abandoned_open() }
+            fn reap_abandoned_open(&self, mt: &plx_base::task::MainThread) -> Option<plx_playback_contract::ReleaseStatus> {
+                self.inner.reap_abandoned_open(mt)
+            }
+            fn prepare_release(&self, sync_only: bool) { self.inner.prepare_release(sync_only); }
+            fn release_pending(&self) -> bool { self.inner.release_pending() }
+            fn release_worker_finished(&self) -> bool { self.inner.release_worker_finished() }
+            fn join_release_worker(&self) { self.inner.join_release_worker(); }
+            fn prepare_seek(&self, mt: &plx_base::task::MainThread) -> SeekPrepare { self.inner.prepare_seek(mt) }
+            fn effective_seek_style(&self) -> SeekStyle { self.inner.effective_seek_style() }
+            fn on_begin_playback(&self, mt: &plx_base::task::MainThread, paused: bool, seek_preroll: bool) {
+                self.inner.on_begin_playback(mt, paused, seek_preroll);
+            }
+            fn mirror_display_playstate(&self, mt: &plx_base::task::MainThread, phase: SinkPhase, playing: bool) {
+                self.inner.mirror_display_playstate(mt, phase, playing);
+            }
+            fn display_plane_ready(&self) -> bool { self.inner.display_plane_ready() }
+            fn plane_active(&self) -> bool { self.inner.plane_active() }
+            fn open_refusal_is_demux(&self) -> bool { self.inner.open_refusal_is_demux() }
+            fn on_new_playback(&self) { self.inner.on_new_playback(); }
+            fn leak_for_exit(&self) { self.inner.leak_for_exit(); }
+        }
+
+        let _serial = plx_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED host_did_background_releases_feed_and_did_foreground_reopens_at_parked_position: \
+                 lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+
+        let sink = Arc::new(RecordingFeedSink::new());
+        rig.app.adapters.player = plx_media::player::adapter::PlayerAdapter::new(unsafe {
+            plx_base::task::MainThread::assume()
+        });
+        crate::host::compose_feed_with(
+            &mut rig.app.adapters.player,
+            Some(Arc::clone(&sink) as Arc<dyn PacketSink>),
+        );
+        assert!(rig.app.adapters.player.composed_backends().feed);
+        assert_eq!(
+            rig.app.adapters.player.composed_feed_rate(),
+            sink.traits().rate
+        );
+        crate::app::platform::publish_composition(
+            &mut rig.app.player.session,
+            &rig.app.adapters.player,
+            crate::app::platform::Composition { resolver: None },
+        );
+        assert_eq!(rig.app.player.session.feed_rate(), sink.traits().rate);
+
+        start_film(&mut rig);
+        assert!(rig.app.adapters.player.is_live());
+        assert_eq!(sink.open_events(), vec![(Timestamp(0), -1)]);
+        assert_eq!(sink.release_calls(), 0);
+
+        plx_play_feed::shared::FEED_SHARED.disp_base.store(0, Ordering::Relaxed);
+        plx_play_feed::shared::FEED_SHARED.playpos_ns.store(45_000_000_000, Ordering::Relaxed);
+        plx_media::player::publish_feed_sample_for_test(
+            &mut rig.app.player.session,
+            &mut rig.app.adapters.player,
+        );
+        assert!(plx_media::player::transport::set_transport_paused(
+            &mut rig.app.player.session,
+            &mut rig.app.adapters.player,
+            true,
+        ));
+        assert!(plx_media::player::transport::viewer_paused_for(
+            &rig.app.player.session,
+            &rig.app.adapters.player,
+        ));
+        assert_eq!(intended_pos(&rig.app.player.session), 45_000_000_000);
+
+        let mut fr = Frame::begin(&rig.app.player.session, rig.app.runtime.metadata_view());
+        unsafe {
+            ingest_host_event(
+                &mut rig.app,
+                &mut fr,
+                HostEvent::Lifecycle(Lifecycle::DidBackground),
+                |_| {},
+            );
+        }
+        assert_eq!(
+            sink.release_calls(),
+            1,
+            "DidBackground must invoke sink.release(...) through host_background -> park_playback"
+        );
+        assert!(!rig.app.adapters.player.is_live());
+        assert!(rig.app.player.lifecycle.awaiting_load());
+
+        unsafe {
+            ingest_host_event(
+                &mut rig.app,
+                &mut fr,
+                HostEvent::Lifecycle(Lifecycle::DidForeground),
+                |_| {},
+            );
+        }
+        assert_eq!(
+            sink.open_events(),
+            vec![(Timestamp(0), -1), (Timestamp(0), 45_000_000_000)],
+            "DidForeground must reopen sink.open(...) with the 45_000_000_000 resume position armed"
+        );
+        assert_eq!(intended_pos(&rig.app.player.session), 45_000_000_000);
+        assert!(rig.app.adapters.player.is_live());
+    }
+
     // ---- W5b: a key edge as a `HostEvent` -------------------------------------------------------
     //
     // As above, each key is delivered two ways: as the SDL bytes the drain decodes, and as the

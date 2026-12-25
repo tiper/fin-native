@@ -10,15 +10,18 @@
 //!
 //! The host side (the C# video thread over `libcapi-media-player.so.0`) is `tizen/host/PlxHost/PlxPlayer.cs`.
 pub(crate) mod compose;
+#[cfg(feature = "uri")]
 pub mod driver;
 #[cfg(feature = "play-feed")]
-#[allow(dead_code)] // W12b-1: composed into player/compose.rs in W12b-2.
 pub mod feed;
+#[cfg(feature = "uri")]
 pub(crate) mod machine;
+#[cfg(feature = "uri")]
 pub mod port;
+#[cfg(feature = "uri")]
 pub mod qualifier;
 
 pub(crate) use compose::MEDIA;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "uri"))]
 mod tests;

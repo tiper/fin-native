@@ -400,7 +400,7 @@ pub enum SinkPhase {
     Quarantined,
 }
 
-pub trait PacketSink: Sync {
+pub trait PacketSink: Send + Sync {
     fn traits(&self) -> &SinkTraits;
     fn open(&self, mt: &MainThread, session: &SessionOpen, epoch: SinkEpoch) -> OpenAnswer;
     fn configure(&self, mt: &MainThread, streams: &StreamConfig) -> Verb;
@@ -426,6 +426,11 @@ pub trait PacketSink: Sync {
         false
     }
     fn open_worker_finished(&self) -> bool {
+        true
+    }
+    /// Wait off the frame thread for any sink-side demux/FFmpeg initialization started by
+    /// [`open`](Self::open) to complete before entering the demuxer.
+    fn ensure_demux_ready(&self) -> bool {
         true
     }
     fn join_open_worker(&self, _may_abandon: bool) -> bool {

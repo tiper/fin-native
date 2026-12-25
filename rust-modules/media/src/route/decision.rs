@@ -462,6 +462,9 @@ pub struct PlaybackSession {
     /// the set its drivers form (`install_backends`). Policy asks it which physical backend can be offered,
     /// never which drivers were compiled in.
     backends: plx_playback_contract::BackendSet,
+    /// Playback speed support advertised by the composed Feed sink (default 500..=2000 for tests
+    /// that do not publish composition).
+    feed_rate: plx_playback_contract::packet_sink::RateSupport,
     /// Captured IO composition for source qualification; it owns no route or native session.
     uri_preflight_port: Option<super::uri_preflight::ResolvePort>,
     /// current subtitle selection (0 = none) — the picked Plex stream id, regardless of how it
@@ -1754,6 +1757,15 @@ impl PlaybackSession {
 
     pub fn backends(&self) -> plx_playback_contract::BackendSet { self.backends }
 
+    /// Playback speed capability advertised by the composed Feed backend (`app::platform::publish_composition`).
+    pub fn install_feed_rate(&mut self, rate: plx_playback_contract::packet_sink::RateSupport) {
+        self.feed_rate = rate;
+    }
+
+    pub fn feed_rate(&self) -> plx_playback_contract::packet_sink::RateSupport {
+        self.feed_rate
+    }
+
     /// Whether some composed backend could carry a viewer's pick of a source track the playing URI attempt cannot
     /// switch to natively. A Feed always can (it re-plays the source with that selection); without one the URI
     /// resolver's provider must say it certifies such an output
@@ -2104,6 +2116,10 @@ impl PlaybackSession {
         confirmed_pick_spends: Vec::new(),
         reconfigure_pause_goal: None,
         backends: plx_playback_contract::BackendSet::FEED,
+        feed_rate: plx_playback_contract::packet_sink::RateSupport::AtOpen {
+            min_permille: 500,
+            max_permille: 2000,
+        },
         uri_preflight_port: None,
         direct_play_mode: DirectPlayMode::Auto,
         jail_load_blocked: false,
@@ -2228,6 +2244,7 @@ impl PlaybackSession {
             confirmed_pick_spends: _,
             reconfigure_pause_goal,
             backends,
+            feed_rate,
             uri_preflight_port: _,
             direct_play_mode,
             jail_load_blocked,
@@ -2337,6 +2354,7 @@ impl PlaybackSession {
             confirmed_pick_spends: Vec::new(),
             reconfigure_pause_goal: *reconfigure_pause_goal,
             backends: *backends,
+            feed_rate: *feed_rate,
             uri_preflight_port: None,
             side_link_port: None,
             direct_play_mode: *direct_play_mode,
@@ -14455,6 +14473,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             confirmed_pick_spends,
             reconfigure_pause_goal,
             backends: s.backends,
+            feed_rate: s.feed_rate,
             uri_preflight_port: s.uri_preflight_port.clone(),
             side_link_port: s.side_link_port.clone(),
             direct_play_mode: plan.direct_play_mode,

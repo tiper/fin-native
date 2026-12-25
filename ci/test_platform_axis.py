@@ -287,6 +287,20 @@ class TizenConfiguration(unittest.TestCase):
         self.assertEqual(self.config("TIZEN_URI=0", "TIZEN_FEED=1")["TIZEN_FEATURES"], "tizen,play-feed,devtriggers")
         self.assertEqual(self.config("TIZEN_URI=0", "TIZEN_FEED=1", "RELEASE=1")["TIZEN_FEATURES"], "tizen,play-feed")
 
+        nightly = self.config("FLAVOR=nightly", "RELEASE=1")
+        self.assertEqual(nightly["TIZEN_FEED"], "1", "W12b-2 O7: nightly enables TIZEN_FEED=1 by default")
+        self.assertEqual(nightly["TIZEN_FEATURES"], "tizen,uri,play-feed")
+        self.assertNotIn("play-uri", nightly["TIZEN_FEATURES"].split(","))
+
+        nightly_off = self.config("FLAVOR=nightly", "RELEASE=1", "TIZEN_FEED=0")
+        self.assertEqual(nightly_off["TIZEN_FEED"], "0")
+        self.assertEqual(nightly_off["TIZEN_FEATURES"], "tizen,uri")
+
+        nightly_dry = make("PLATFORM=tizen", "RELEASE=1", "tizen-tpk-nightly", dry=True)
+        self.assertEqual(nightly_dry.returncode, 0, nightly_dry.stderr)
+        self.assertIn("TIZEN_FEED=1", nightly_dry.stdout)
+        self.assertNotIn("TIZEN_FEATURES=tizen,uri ", nightly_dry.stdout)
+
         for bad in ("2", "yes", "", "0 1"):
             with self.subTest(bad=bad):
                 proc = make("PLATFORM=tizen", f"TIZEN_FEED={bad}", "print-tizen-config")

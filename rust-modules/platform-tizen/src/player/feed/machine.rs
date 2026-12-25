@@ -68,6 +68,7 @@ pub struct ActiveSession {
     pub display_bound: bool,
     pub send_color_next_video: bool,
     pub first_picture_emitted: bool,
+    pub rate_permille: i32,
     pub streams: StreamReady,
 }
 
@@ -89,6 +90,7 @@ pub enum EsPlusPhase {
         epoch: SinkEpoch,
         has_video: bool,
         has_audio: bool,
+        rate_permille: i32,
     },
     /// Opened cleanly; waiting for `configure(&StreamConfig)` (`ConfigureTiming::AfterProbe`).
     Configuring {
@@ -123,6 +125,7 @@ pub enum EsPlusEvent {
         epoch: SinkEpoch,
         has_video: bool,
         has_audio: bool,
+        rate_permille: i32,
     },
     ApiLoadFailed {
         epoch: SinkEpoch,
@@ -198,7 +201,7 @@ pub enum EsPlusEffect {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmittedSinkEvent {
-    OpenedOk,
+    OpenedOk { applied_rate_permille: i32 },
     OpenedErr { code: i64 },
     ReadyForData { stream: StreamKind },
     Prepared { ok: bool },
@@ -214,9 +217,9 @@ pub enum EmittedSinkEvent {
 impl EmittedSinkEvent {
     pub fn into_sink_event(self) -> SinkEvent {
         match self {
-            Self::OpenedOk => SinkEvent::Opened(Ok(OpenFacts {
+            Self::OpenedOk { applied_rate_permille } => SinkEvent::Opened(Ok(OpenFacts {
                 audio_pts_offset_ns: 0,
-                applied_rate_permille: plx_playback_contract::RATE_NORMAL,
+                applied_rate_permille,
             })),
             Self::OpenedErr { code } => SinkEvent::Opened(Err(OpenFailure {
                 kind: OpenFailureKind::Refused,
@@ -269,18 +272,8 @@ impl EsPlusMachine {
         Self { state: EsPlusPhase::Idle }
     }
 
-    pub fn step(&mut self, event: EsPlusEvent) -> Vec<EsPlusEffect> {
-        let mut fx = Vec::new();
-        self.transition(event, &mut fx);
-        fx
-    }
-
     pub fn step_into(&mut self, event: EsPlusEvent, fx: &mut Vec<EsPlusEffect>) {
         self.transition(event, fx);
-    }
-
-    pub fn state(&self) -> EsPlusPhase {
-        self.state
     }
 
     pub fn phase(&self) -> SinkPhase {
@@ -337,6 +330,20 @@ impl EsPlusMachine {
 
     pub fn is_quarantined(&self) -> bool {
         matches!(self.state, EsPlusPhase::Quarantined)
+    }
+
+    pub fn current_rate_permille(&self) -> i32 {
+        match self.state {
+            EsPlusPhase::Opening { rate_permille, .. } => rate_permille,
+            EsPlusPhase::Configuring { session }
+            | EsPlusPhase::Priming { session }
+            | EsPlusPhase::Prepared { session }
+            | EsPlusPhase::Presenting { session, .. } => session.rate_permille,
+            EsPlusPhase::Idle
+            | EsPlusPhase::Unavailable(_)
+            | EsPlusPhase::Releasing { .. }
+            | EsPlusPhase::Quarantined => plx_playback_contract::RATE_NORMAL,
+        }
     }
 
     pub fn can_publish_clock(&self) -> bool {
@@ -398,9 +405,9 @@ impl EsPlusMachine {
 
     fn transition(&mut self, event: EsPlusEvent, fx: &mut Vec<EsPlusEffect>) {
         match event {
-            EsPlusEvent::OpenRequested { epoch, has_video, has_audio } => match self.state {
+            EsPlusEvent::OpenRequested { epoch, has_video, has_audio, rate_permille } => match self.state {
                 EsPlusPhase::Idle => {
-                    self.state = EsPlusPhase::Opening { epoch, has_video, has_audio };
+                    self.state = EsPlusPhase::Opening { epoch, has_video, has_audio, rate_permille };
                     fx.push(EsPlusEffect::RunWorkerOpen { epoch });
                 }
                 EsPlusPhase::Unavailable(_)
@@ -424,7 +431,7 @@ impl EsPlusMachine {
                 }
             }
             EsPlusEvent::OpenCompleted { epoch, bound, rc, leaked } => match self.state {
-                EsPlusPhase::Opening { epoch: active, has_video, has_audio } => {
+                EsPlusPhase::Opening { epoch: active, has_video, has_audio, rate_permille } => {
                     if active == epoch {
                         if rc == 0 && !leaked {
                             self.state = EsPlusPhase::Configuring {
@@ -433,6 +440,7 @@ impl EsPlusMachine {
                                     display_bound: bound,
                                     send_color_next_video: false,
                                     first_picture_emitted: false,
+                                    rate_permille,
                                     streams: StreamReady {
                                         has_video,
                                         has_audio,
@@ -442,7 +450,9 @@ impl EsPlusMachine {
                             };
                             fx.push(EsPlusEffect::EmitSink {
                                 epoch,
-                                kind: EmittedSinkEvent::OpenedOk,
+                                kind: EmittedSinkEvent::OpenedOk {
+                                    applied_rate_permille: rate_permille,
+                                },
                             });
                         } else {
                             self.state =
@@ -501,7 +511,7 @@ impl EsPlusMachine {
             },
             EsPlusEvent::ConfigureApplied { epoch, has_video, has_audio, has_hdr_color } => {
                 match self.state {
-                    EsPlusPhase::Opening { epoch: active, .. } => {
+                    EsPlusPhase::Opening { epoch: active, rate_permille, .. } => {
                         if active == epoch {
                             self.state = EsPlusPhase::Priming {
                                 session: ActiveSession {
@@ -509,6 +519,7 @@ impl EsPlusMachine {
                                     display_bound: false,
                                     send_color_next_video: has_hdr_color,
                                     first_picture_emitted: false,
+                                    rate_permille,
                                     streams: StreamReady {
                                         has_video,
                                         has_audio,

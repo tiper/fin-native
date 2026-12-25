@@ -682,6 +682,35 @@ def verify_ffmpeg_objects(objects: dict[str, dict], *, max_version: str, allow_n
     return problems
 
 
+# Decision O5 measured ceilings (PR #1860 run 51672278607):
+#   x86_64 tvdev:  libplx.so 49,519,848 B (TIZEN_FEED=1, +341,800 B over 49,178,048 B), FFmpeg trio 2,195,248 B
+#   armv7 release: libplx.so 29,504,472 B (TIZEN_FEED=1, +198,600 B over 29,305,872 B), FFmpeg trio 2,003,940 B
+SO_MAX_BYTES = {
+    ("x86_64", "tvdev"): 55_000_000,
+    ("x86_64", "release"): 40_000_000,
+    ("armv7", "tvdev"): 55_000_000,
+    ("armv7", "release"): 32_500_000,
+}
+FFMPEG_MAX_TOTAL_BYTES = {
+    "x86_64": 2_500_000,
+    "armv7": 2_300_000,
+}
+
+
+def check_so_size(arch: str, profile: str, size_bytes: int) -> str | None:
+    limit = SO_MAX_BYTES[(arch, profile)]
+    if size_bytes > limit:
+        return f"libplx.so ({arch}/{profile}) is {size_bytes} bytes, above {limit}-byte O5 ceiling"
+    return None
+
+
+def check_ffmpeg_total_size(arch: str, total_bytes: int) -> str | None:
+    limit = FFMPEG_MAX_TOTAL_BYTES[arch]
+    if total_bytes > limit:
+        return f"ffmpeg total ({arch}) is {total_bytes} bytes, above {limit}-byte O5 ceiling"
+    return None
+
+
 def verify_ffmpeg_dir(ffmpeg_dir: Path, arch: str, readelf: str, max_version: str, reference: dict | None) -> list[str]:
     problems: list[str] = []
     if not ffmpeg_dir.is_dir():
@@ -725,6 +754,8 @@ def verify_ffmpeg_dir(ffmpeg_dir: Path, arch: str, readelf: str, max_version: st
         print(f"ffmpeg {soname} highest glibc symbol version: {'GLIBC_' + top if top else 'none'} (ceiling GLIBC_{max_version})")
     if sizes:
         print(f"ffmpeg total: {total_bytes} bytes")
+        if (ceiling_err := check_ffmpeg_total_size(arch, total_bytes)) is not None:
+            problems.append(ceiling_err)
     if reference is not None and not any(p.startswith("ffmpeg ") and "Tizen 6.0 SDK" in p for p in problems):
         print("Tizen 6.0 ARM SDK: all of FFmpeg's imports and SONAMEs found")
     return problems
@@ -754,7 +785,8 @@ def verify_ass_file(ass: Path, header_text: str, arch: str, readelf: str, max_ve
 
 
 def verify_file(so: Path, header_text: str, cs_text: str, arch: str, readelf: str, nm: str, against: Path | None,
-                ass: Path | None = None, ass_header_text: str | None = None, ffmpeg: Path | None = None) -> list[str]:
+                ass: Path | None = None, ass_header_text: str | None = None, ffmpeg: Path | None = None,
+                profile: str | None = None) -> list[str]:
     readelf_h = run([readelf, "-h", str(so)])
     readelf_d = run([readelf, "-d", str(so)])
     readelf_syms = run([readelf, "--dyn-syms", "-W", str(so)])
@@ -775,7 +807,11 @@ def verify_file(so: Path, header_text: str, cs_text: str, arch: str, readelf: st
         problems.extend(sdk_problems)
         if not sdk_problems:
             print("Tizen 6.0 ARM SDK: all required imports and SONAMEs found")
-    print(f"{so}: {so.stat().st_size} bytes")
+    so_size = so.stat().st_size
+    effective_profile = profile or ("release" if arch == "armv7" else "tvdev")
+    if (so_err := check_so_size(arch, effective_profile, so_size)) is not None:
+        problems.append(so_err)
+    print(f"{so}: {so_size} bytes")
     print("DT_NEEDED: " + " ".join(needed))
     print("exports: " + " ".join(sorted({row["name"] for row in dynsyms(readelf_syms) if row["ndx"] not in ("UND", "ABS") and row["bind"] in ("GLOBAL", "WEAK")})))
     top = max_glibc(dynsyms(readelf_syms))
@@ -799,6 +835,8 @@ def main(argv: list[str]) -> int:
     p = sub.add_parser("verify")
     p.add_argument("so", type=Path)
     p.add_argument("--arch", choices=ARCHITECTURES, default="x86_64")
+    p.add_argument("--profile", choices=("tvdev", "release"), default=None,
+                   help="Cargo profile for O5 libplx.so ceiling (defaults to release on armv7, tvdev on x86_64)")
     p.add_argument("--readelf", default="readelf")
     p.add_argument("--nm", default="nm")
     p.add_argument("--against", type=Path, help="check the ARM link against the Tizen 6.0 SDK inventory")
@@ -831,7 +869,8 @@ def main(argv: list[str]) -> int:
             raise CheckError("--ass and --ass-header go together: the renderer's exports are checked against the header")
         problems = (check_abi(header_text, cs_text) if args.command == "abi"
                     else verify_file(args.so, header_text, cs_text, args.arch, args.readelf, args.nm, args.against,
-                                     args.ass, args.ass_header.read_text() if args.ass_header else None, args.ffmpeg))
+                                     args.ass, args.ass_header.read_text() if args.ass_header else None, args.ffmpeg,
+                                     profile=args.profile))
     except (CheckError, OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
         print(f"check-tizen-so: {error}", file=sys.stderr)
         return 1

@@ -391,12 +391,24 @@ pub fn launch_native_open(
             let acodec = open.audio_codec().to_string();
             let demux_transport =
                 (hooks.demux_transport)().with_bitstream(packet_sink.traits().bitstream);
-            let session = open.session.take().expect("one demux session per captured feed open");
+            let mut session = open.session.take().expect("one demux session per captured feed open");
             let abr = open.hls_abr.take();
             let auto_original = open.auto_original.take();
             // A clock-only reader (a sidecar) reads no subtitle: the demuxer keeps what it enumerates.
             shared.side_subs_owner.store(side_reader.embedded_owner(), Ordering::Release);
+            let sink_for_demux = Arc::clone(&packet_sink);
             stream_th = plx_base::task::spawn_off_frame_keeping("demux", move |off| {
+                if !sink_for_demux.ensure_demux_ready() {
+                    session
+                        .media()
+                        .record("demux: refusing — packet sink FFmpeg/demux readiness failed");
+                    session.media().publish(plx_playback_contract::demux::DemuxEffect::FailFault(
+                        plx_playback_contract::demux::DemuxFault::NoAccessUnits,
+                    ));
+                    crate::aq::aq_set_stopped(aqp.0);
+                    crate::aq::aq_set_stopped(aqap.0);
+                    return;
+                }
                 crate::demux(off, origin, path, acodec, demux_transport, session, abr, auto_original, aqp, aqap, hsp)
             });
             if stream_th.is_none() {
@@ -3100,6 +3112,241 @@ mod neutral_open_tests {
         assert!(TEST_SHARED.begin_native_release(ep2), "ep2 stays un-retired while PendingRelease owns the guard");
         assert!(TEST_SHARED.native_releasing(), "ep2 enters Releasing cleanly");
         drop(rel2);
+        TEST_SHARED.reset_session();
+    }
+
+    #[test]
+    fn demux_worker_aborts_cleanly_without_ffmpeg_when_ensure_demux_ready_returns_false() {
+        use plx_playback_contract::demux::{
+            DemuxAdaptive, DemuxClock, DemuxEffect, DemuxFault, DemuxMedia, DemuxObserver,
+            DemuxSession, DemuxSubtitle,
+        };
+        use plx_playback_contract::packet_sink::{
+            AccessUnit, ClockSample, OpenAnswer, PacketSink, ReleaseOutcome, ReleaseTail,
+            ReleaseTicket, SeekAnswer, SessionOpen, SinkEpoch, SinkEvent, StreamKind, Submit,
+            Timestamp, Verb,
+        };
+        use plx_playback_contract::subtitle::{DecodeKind, Manifest, RawCue, TrackInfo};
+        use std::sync::atomic::Ordering as AOrd;
+        use std::task::Poll;
+
+        static TEST_SHARED: PhysicalShared = PhysicalShared::new();
+
+        struct NotReadySink {
+            ready_calls: std::sync::atomic::AtomicUsize,
+        }
+        impl PacketSink for NotReadySink {
+            fn traits(&self) -> &plx_playback_contract::packet_sink::SinkTraits {
+                &crate::host_sink::HostPacketSink::TRAITS
+            }
+            fn open(&self, _mt: &MainThread, _s: &SessionOpen, _e: SinkEpoch) -> OpenAnswer {
+                OpenAnswer::Started
+            }
+            fn configure(&self, _mt: &MainThread, _s: &plx_playback_contract::packet_sink::StreamConfig) -> Verb { Verb::Ok }
+            fn submit(&self, _mt: &MainThread, _au: &AccessUnit<'_>) -> Submit { Submit::Accepted }
+            fn start(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn pause(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn resume(&self, _mt: &MainThread) -> Verb { Verb::Ok }
+            fn set_volume(&self, _mt: &MainThread, _p: u8) -> Verb { Verb::Ok }
+            fn set_rate(&self, _mt: &MainThread, _r: i32) -> Verb { Verb::Ok }
+            fn seek(&self, _mt: &MainThread, _t: Timestamp) -> SeekAnswer { SeekAnswer::Accepted }
+            fn end_of_stream(&self, _mt: &MainThread, _s: StreamKind) -> Verb { Verb::Ok }
+            fn place(&self, _mt: &MainThread, _s: plx_playback_contract::packet_sink::Size, _d: plx_playback_contract::packet_sink::Rect) -> Verb { Verb::Ok }
+            fn clock(&self) -> ClockSample { ClockSample::Unknown }
+            fn drain_events(&self, _mt: &MainThread, _out: &mut Vec<SinkEvent>) {}
+            fn release(&self, _t: ReleaseTicket) -> ReleaseOutcome { ReleaseOutcome::Released }
+            fn finish_release(&self, _mt: &MainThread) -> Poll<ReleaseTail> { Poll::Ready(ReleaseTail::Done) }
+            fn display_facts(&self) -> plx_playback_contract::feed::DisplayFacts {
+                plx_playback_contract::feed::DisplayFacts::NONE
+            }
+            fn ensure_demux_ready(&self) -> bool {
+                self.ready_calls.fetch_add(1, AOrd::AcqRel);
+                false
+            }
+        }
+
+        struct NoSubs;
+        impl DemuxSubtitle for NoSubs {
+            fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn max_header_bytes(&self) -> usize { 0 }
+            fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
+            fn record_tracks(&self) {}
+            fn selected_track(&self) -> i32 { -1 }
+            fn bitmap_budget(&self) -> usize { 0 }
+            fn emit(&mut self, _: u64, _: RawCue) {}
+            fn seek(&mut self, _: u64) {}
+        }
+        struct RecordingMedia {
+            inner: Box<dyn DemuxSession>,
+            faults: Arc<std::sync::Mutex<Vec<DemuxFault>>>,
+        }
+        impl DemuxMedia for RecordingMedia {
+            fn publish(&mut self, effect: DemuxEffect) {
+                if let DemuxEffect::FailFault(f) = effect {
+                    self.faults.lock().unwrap().push(f);
+                }
+                self.inner.media().publish(effect);
+            }
+            fn record(&self, _line: &str) {}
+        }
+        struct RecordingSession(RecordingMedia);
+        impl DemuxSession for RecordingSession {
+            fn observer(&self) -> Arc<dyn DemuxObserver> { self.0.inner.observer() }
+            fn clock(&self) -> &dyn DemuxClock { self.0.inner.clock() }
+            fn clock_mut(&mut self) -> &mut dyn DemuxClock { self.0.inner.clock_mut() }
+            fn adaptive_ref(&self) -> &dyn DemuxAdaptive { self.0.inner.adaptive_ref() }
+            fn adaptive(&mut self) -> &mut dyn DemuxAdaptive { self.0.inner.adaptive() }
+            fn media(&mut self) -> &mut dyn DemuxMedia { &mut self.0 }
+            fn subtitle(&mut self) -> &mut dyn DemuxSubtitle { self.0.inner.subtitle() }
+        }
+
+        struct NoSideReader;
+        impl SideReaderPort for NoSideReader {
+            fn embedded_owner(&self) -> bool { false }
+            fn start_after_load_spawn(&mut self) {}
+            fn stop_before_demux_join(&mut self, _: &str) {}
+        }
+        struct NoSideJob;
+        impl plx_playback_contract::subtitle::SideReaderJobPort for NoSideJob {
+            fn read_once(
+                &self, _: &plx_playback_contract::subtitle::ReadCfg,
+                _: &std::sync::Arc<crate::side_reader::SideStop>,
+                _: &plx_playback_contract::subtitle::Anchor, _: &mut Option<i64>,
+                _: &dyn Fn(i64) -> i64, _: &dyn Fn() -> i64, _: &dyn Fn() -> (i64, i64),
+                _: &dyn Fn() -> plx_playback_contract::subtitle::CaptionRetention,
+                _: &dyn Fn(i64), _: &dyn Fn(i64),
+            ) -> crate::side_reader::RunEnd { crate::side_reader::RunEnd::Stopped }
+            fn desired_sub_idx(&self) -> i32 { -1 }
+            fn request_subtitle(&self, _: i32) {}
+            fn clear_bitmaps(&self) {}
+        }
+        static NO_SIDE_JOB: NoSideJob = NoSideJob;
+
+        fn test_transport() -> DemuxTransport {
+            struct NoRange;
+            impl plx_net::range_io::RangeFactory for NoRange {
+                fn reserve_open(
+                    &self,
+                ) -> Result<plx_net::range_io::OpenReservation, plx_net::range_io::OpenErr> {
+                    unreachable!("must not touch transport when ensure_demux_ready fails")
+                }
+                fn open_reserved(
+                    &self,
+                    _: &str,
+                    _: i64,
+                    _: plx_net::range_io::OpenReservation,
+                ) -> Result<Box<dyn plx_net::range_io::RangeReader>, plx_net::range_io::OpenErr> {
+                    unreachable!("must not touch transport when ensure_demux_ready fails")
+                }
+                fn open_reserved_on_origin(
+                    &self,
+                    _: &str,
+                    _: &plx_net::net::origin::Origin,
+                    _: plx_net::range_io::OpenReservation,
+                    _: Option<std::time::Instant>,
+                    _: &mut dyn plx_base::checkpoint::Checkpoint,
+                ) -> Result<Box<dyn plx_net::range_io::RangeReader>, plx_net::range_io::OpenErr> {
+                    unreachable!("must not touch transport when ensure_demux_ready fails")
+                }
+            }
+            fn no_gate(_: &plx_net::net::origin::Origin, _: &str, _: &[&str]) -> bool { false }
+            DemuxTransport::new(Arc::new(NoRange), no_gate)
+        }
+        fn test_clock() -> u64 { 0 }
+        fn no_latch(_: DemuxFault) -> u8 { 7 }
+        fn keep_names(n: plx_playback_contract::tracks::TrackNames) -> plx_playback_contract::tracks::TrackNames { n }
+
+        let _serial = plx_base::testlock::serial();
+        TEST_SHARED.reset_session();
+        let mt = unsafe { MainThread::assume() };
+        let sink = Arc::new(NotReadySink {
+            ready_calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        static HOOKS: FeedEngineHooks = FeedEngineHooks {
+            demux_transport: test_transport,
+            load_refusal_latch: 1,
+            receiver_lease_refused_latch: 2,
+            receiver_seam_unavailable_latch: 3,
+            side_reader_job: &NO_SIDE_JOB,
+            feed_clock_us: test_clock,
+        };
+        let mut feed = FeedResources::new(&TEST_SHARED, &HOOKS, sink.clone());
+        let transport = Transport::new();
+        let clock_start = ClockStartGuard::arm(&TEST_SHARED, false, false).expect("clock_start");
+        let native_start = NativeSessionStartGuard::arm(&TEST_SHARED).expect("native_start");
+        let attempt = plx_playback_contract::AttemptId::new(1, 1);
+        let faults = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let inner = crate::demux_clock::FeedDemuxSession::capture(
+            attempt,
+            native_start.epoch(),
+            crate::demux_clock::DemuxMediaHooks {
+                exit_latch: no_latch,
+                replace_track_names: keep_names,
+            },
+            |_| NoSubs,
+        );
+        let mut open = PhysicalOpen {
+            origin: plx_net::net::origin::Origin::parse("http://127.0.0.1:1/").expect("origin"),
+            path: "/library/parts/1/file.mkv".into(),
+            sink_open: SessionOpen {
+                start: Timestamp(0),
+                rate_permille: 1000,
+                video: None,
+                audio: None,
+                hints: OpenHints {
+                    app_id: "test".into(),
+                    with_fps: false,
+                    suppress_dv_node: false,
+                    start_paused: false,
+                    seek_preroll: false,
+                    no_audio: true,
+                    is_sample: false,
+                    force_direct_play: false,
+                    envelope_override: None,
+                    original_dv: Default::default(),
+                },
+            },
+            hls_abr: None,
+            auto_original: None,
+            original_dv: Default::default(),
+            session: Some(Box::new(RecordingSession(RecordingMedia {
+                inner,
+                faults: faults.clone(),
+            }))),
+        };
+        let _ = &mut open;
+        let prepared = NativePrepared {
+            open: Some(open),
+            sample: None,
+            stream: true,
+            clock_start,
+            native_start,
+            user_held: false,
+            side_reader: Box::new(NoSideReader),
+            dv_landing: plx_playback_contract::feed::DvLandingPlan::INERT,
+            no_audio: true,
+            packet_sink: sink.clone(),
+        };
+        assert!(launch_native_open(&mut feed, &mt, &transport, attempt, prepared, &HOOKS).is_ok());
+        let mut eng = feed.take().expect("engine installed");
+        let thread = eng.stream_th.take().expect("demux thread spawned");
+        plx_base::task::join("demux", thread);
+
+        assert_eq!(sink.ready_calls.load(AOrd::Acquire), 1);
+        assert_eq!(*faults.lock().unwrap(), vec![DemuxFault::NoAccessUnits]);
+        let aqv = eng.aq_video.as_mut().expect("video queue");
+        let aqa = eng.aq_audio.as_mut().expect("audio queue");
+        assert!(crate::aq::aq_producer_done(&mut **aqv));
+        assert!(crate::aq::aq_producer_done(&mut **aqa));
+        let mut v_eof = 0;
+        assert!(crate::aq::aq_pop(&mut **aqv, &mut v_eof).is_null());
+        assert_eq!(v_eof, 0, "failed readiness must stop video queue without clean EOF");
+        let mut a_eof = 0;
+        assert!(crate::aq::aq_pop(&mut **aqa, &mut a_eof).is_null());
+        assert_eq!(a_eof, 0, "failed readiness must stop audio queue without clean EOF");
+        drain_aq(&mut eng);
+        crate::aq::aq_destroy(&mut **eng.aq_video.as_mut().unwrap());
+        crate::aq::aq_destroy(&mut **eng.aq_audio.as_mut().unwrap());
         TEST_SHARED.reset_session();
     }
 }

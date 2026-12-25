@@ -1284,6 +1284,11 @@ impl PlayerAdapter {
         plx_playback_contract::BackendSet::from_capabilities(&*self.physical)
     }
 
+    /// Playback speed capability advertised by the composed Feed backend's packet sink.
+    pub fn composed_feed_rate(&self) -> plx_playback_contract::packet_sink::RateSupport {
+        self.physical.feed_rate_support()
+    }
+
     pub fn backend_exit_disposition(&self) -> ExitDisposition {
         if self.backend.snapshot().phase != plx_playback_contract::Phase::Vacant {
             return ExitDisposition::PreserveNativeOwnership;

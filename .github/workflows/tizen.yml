@@ -162,6 +162,9 @@ jobs:
         # is the build without the driver, which `TIZEN_URI=0` still makes.
         run: cd rust-modules && CARGO_INCREMENTAL=0 cargo "+$RUST_TOOLCHAIN" test --lib -p plx_platform_tizen --features tizen,uri
 
+      - name: The platform crate's own host tests with Tizen Feed only (no uri, no play-uri)
+        run: cd rust-modules && CARGO_INCREMENTAL=0 cargo "+$RUST_TOOLCHAIN" test --lib -p plx_platform_tizen --no-default-features --features tizen,play-feed
+
       - name: The platform crate's own host tests with Tizen Feed enabled (no play-uri)
         run: cd rust-modules && CARGO_INCREMENTAL=0 cargo "+$RUST_TOOLCHAIN" test --lib -p plx_platform_tizen --no-default-features --features tizen,uri,play-feed
 

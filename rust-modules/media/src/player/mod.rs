@@ -2363,6 +2363,13 @@ pub fn speed_offer(ps: &crate::route::PlaybackSession) -> Vec<i32> {
 /// Start admission uses this after URI→Feed reconfiguration, while the visible speed menu still
 /// asks [`speed_offer`] about the current executor. It does not certify native application.
 pub(crate) fn feed_speed_offer(ps: &crate::route::PlaybackSession) -> Vec<i32> {
+    let (min_permille, max_permille) = match ps.feed_rate() {
+        plx_playback_contract::packet_sink::RateSupport::None => return Vec::new(),
+        plx_playback_contract::packet_sink::RateSupport::AtOpen { min_permille, max_permille }
+        | plx_playback_contract::packet_sink::RateSupport::Live { min_permille, max_permille } => {
+            (min_permille, max_permille)
+        }
+    };
     if crate::route::is_preview(ps) || crate::route::is_segmented_hls(ps) || speed_unsupported(ps) {
         return Vec::new();
     }
@@ -2371,6 +2378,9 @@ pub(crate) fn feed_speed_offer(ps: &crate::route::PlaybackSession) -> Vec<i32> {
         return Vec::new();
     }
     speeds_within(crate::route::stream_fps(ps), feed_open::speed_fps_ceiling_now(ps))
+        .into_iter()
+        .filter(|&r| r >= min_permille && r <= max_permille)
+        .collect()
 }
 
 /// The most frames per second a speed may ask the decoder to show: at speed `r` a `fps` source is
@@ -3254,6 +3264,30 @@ mod tests {
     fn a_rate_is_named_by_its_multiplier() {
         let names: Vec<String> = PLAY_RATES.iter().map(|r| rate_name(*r)).collect();
         assert_eq!(names, ["0.5×", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×"]);
+    }
+
+    #[test]
+    fn rate_support_none_withholds_and_range_clamps_speed_offers() {
+        use plx_playback_contract::packet_sink::RateSupport;
+
+        let _serial = plx_base::testlock::serial();
+        struct Restore;
+        impl Drop for Restore {
+            fn drop(&mut self) { crate::ff::force_speed_decoder_for_test(false); }
+        }
+        let _restore = Restore;
+        crate::ff::force_speed_decoder_for_test(true);
+
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        ps.install_feed_rate(RateSupport::None);
+        assert!(feed_speed_offer(&ps).is_empty(), "RateSupport::None must withhold speed offers");
+        assert!(speed_offer(&ps).is_empty(), "RateSupport::None must withhold visible speed menu");
+
+        ps.install_feed_rate(RateSupport::AtOpen { min_permille: 1000, max_permille: 1500 });
+        assert_eq!(feed_speed_offer(&ps), vec![1000, 1250, 1500]);
+
+        ps.install_feed_rate(RateSupport::AtOpen { min_permille: 500, max_permille: 2000 });
+        assert_eq!(feed_speed_offer(&ps), PLAY_RATES.to_vec());
     }
 
     #[test]

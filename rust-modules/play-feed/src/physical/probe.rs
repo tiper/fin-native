@@ -121,6 +121,9 @@ impl PhysicalSet for SharedFeedSet {
     fn feed(&mut self) -> Option<&mut dyn FeedControl> { Some(self) }
     fn feed_display_facts(&self) -> Option<DisplayFacts> { self.0.borrow().feed_display_facts() }
     fn feed_acb_ok(&self) -> bool { self.0.borrow().feed_acb_ok() }
+    fn feed_rate_support(&self) -> plx_playback_contract::packet_sink::RateSupport {
+        self.0.borrow().feed_rate_support()
+    }
 }
 
 impl FeedSeek for SharedFeedSet {

@@ -71,6 +71,10 @@ impl FeedBackend {
     pub fn resources(&self) -> &FeedResources { &self.resources }
 
     pub fn resources_mut(&mut self) -> &mut FeedResources { &mut self.resources }
+
+    pub(crate) fn rate_support(&self) -> plx_playback_contract::packet_sink::RateSupport {
+        self.resources.sink().traits().rate
+    }
 }
 
 /// The feed alone composes with the runner directly, as a URI-only set does: it answers only for

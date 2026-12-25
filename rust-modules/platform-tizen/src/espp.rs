@@ -20,7 +20,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 use std::time::Duration;
 
-#[cfg(all(feature = "uri", feature = "play-feed"))]
+#[cfg(feature = "play-feed")]
 use plx_playback_contract::video::ContainerHdr;
 
 /// The default screen rectangle (`ecore::Window::create`).
@@ -128,7 +128,7 @@ pub fn hdr10_colour() -> MatroskaColor {
     }
 }
 
-#[cfg(all(feature = "uri", feature = "play-feed"))]
+#[cfg(feature = "play-feed")]
 pub fn matroska_color_of(hdr: &ContainerHdr, bit_depth: u8) -> MatroskaColor {
     let rat = |(num, den): (i32, i32)| -> f64 {
         if den != 0 {
@@ -197,7 +197,7 @@ pub const AUDIO_MIME_AC3: c_int = 4;
 pub const AUDIO_MIME_EAC3: c_int = 5;
 pub const AUDIO_MIME_PCM_S16LE: c_int = 8;
 
-#[cfg(all(feature = "uri", feature = "play-feed"))]
+#[cfg(feature = "play-feed")]
 pub fn video_mime(codec: &str) -> Option<c_int> {
     if codec.eq_ignore_ascii_case("h264") {
         Some(VIDEO_MIME_H264)
@@ -212,7 +212,7 @@ pub fn video_mime(codec: &str) -> Option<c_int> {
     }
 }
 
-#[cfg(all(feature = "uri", feature = "play-feed"))]
+#[cfg(feature = "play-feed")]
 pub fn audio_mime(codec: &str) -> Option<c_int> {
     if codec.eq_ignore_ascii_case("aac") {
         Some(AUDIO_MIME_AAC)
@@ -659,7 +659,11 @@ pub trait EsPlusOps: Send + Sync {
     fn stop(&self, h: EsHandle) -> c_int;
     fn close(&self, h: EsHandle) -> c_int;
     fn destroy(&self, h: EsHandle) -> c_int;
-    #[cfg(all(feature = "uri", feature = "play-feed"))]
+    #[cfg(feature = "play-feed")]
+    fn boot_ffmpeg(&self) -> bool {
+        true
+    }
+    #[cfg(feature = "play-feed")]
     fn submit_hint_full(&self) -> bool {
         false
     }
@@ -673,6 +677,14 @@ pub struct RealEsPlusOps {
 impl RealEsPlusOps {
     pub const fn new(hosted: &'static Hosted) -> Self {
         Self { hosted }
+    }
+
+    #[cfg(feature = "play-feed")]
+    pub(crate) fn boot_ffmpeg_shared() -> bool {
+        static FFMPEG_BOOTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *FFMPEG_BOOTED.get_or_init(|| {
+            plxnative_modules::host::boot_ffmpeg_at(&crate::layout::payload_dir())
+        })
     }
 }
 
@@ -763,5 +775,10 @@ impl EsPlusOps for RealEsPlusOps {
     fn destroy(&self, h: EsHandle) -> c_int {
         // SAFETY: `h` is a live handle, torn down once.
         unsafe { esplusplayer_destroy(h.as_ptr()) }
+    }
+
+    #[cfg(feature = "play-feed")]
+    fn boot_ffmpeg(&self) -> bool {
+        Self::boot_ffmpeg_shared()
     }
 }

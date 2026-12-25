@@ -668,7 +668,7 @@ fn load_libraries_in(dir: &std::path::Path) -> bool {
     // 11.2.0 ships FFmpeg 6 itself, and a bare SONAME there could open the television's copy
     // instead of ours.
     let dir = Some(dir);
-    SWS_OK.store(false, Ordering::Relaxed);
+    SWS_OK.store(false, Ordering::Release);
 
     // DEPENDENCY ORDER, and it is load-bearing. libavformat NEEDs libavcodec NEEDs libavutil by
     // SONAME, and these libraries carry no rpath (FFmpeg's configure evals its flags, so
@@ -708,7 +708,7 @@ fn load_libraries_in(dir: &std::path::Path) -> bool {
     // no configuration ever tested here.
     match swscale::load(dir) {
         plx_base::dynlib::Loaded::Ok(soname) => {
-            SWS_OK.store(true, Ordering::Relaxed);
+            SWS_OK.store(true, Ordering::Release);
             plx_base::eventlog::log(&format!("ff: bound swscale -> {soname}"));
         }
         _ => {
@@ -721,12 +721,16 @@ fn load_libraries_in(dir: &std::path::Path) -> bool {
 /// Can the bundled FFmpeg decode the route's audio codec `codec` (`route::stream_acodec`'s
 /// lower-case name) for a playback-speed session? Asked at Load, because a speed session declares
 /// PCM and so must decode — a codec missing from `ci/build-ffmpeg.sh`'s list means 1x instead.
+///
+/// Non-blocking on the frame thread: when bundled FFmpeg has not booted yet, this starts the
+/// off-frame prewarm once and returns `false` until the worker completes with `Release` ordering.
 pub fn speed_decoder_available(codec: &str) -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if FORCE_SPEED_DECODER.load(Ordering::Relaxed) {
         return true;
     }
     if !abi_ok() {
+        prewarm_lazy_boot_async();
         return false;
     }
     let name = match codec {
@@ -735,6 +739,156 @@ pub fn speed_decoder_available(codec: &str) -> bool {
     };
     let Ok(c) = std::ffi::CString::new(name) else { return false };
     unsafe { !avcodec_find_decoder_by_name(c.as_ptr()).is_null() }
+}
+
+static LAZY_BOOT: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+static LAZY_BOOT_RESULT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static PREWARM_STARTED: AtomicBool = AtomicBool::new(false);
+static PREWARM_HANDLE: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> =
+    std::sync::Mutex::new(None);
+
+#[cfg(any(test, feature = "test-support"))]
+mod test_lazy_boot {
+    use super::*;
+    use std::sync::Mutex;
+
+    pub(super) struct Override {
+        boot: fn() -> bool,
+        result: Option<bool>,
+    }
+
+    pub(super) static OVERRIDE: Mutex<Option<Override>> = Mutex::new(None);
+    static RUN_LOCK: Mutex<()> = Mutex::new(());
+
+    pub(super) fn is_active() -> bool {
+        OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    pub(super) fn has_result() -> bool {
+        OVERRIDE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|o| o.result.is_some())
+    }
+
+    pub(super) fn try_run() -> Option<bool> {
+        let _run_guard = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let boot = {
+            let guard = OVERRIDE.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard.as_ref()?;
+            if let Some(res) = entry.result {
+                return Some(res);
+            }
+            entry.boot
+        };
+        let res = boot();
+        let mut guard = OVERRIDE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.as_mut() {
+            return Some(*entry.result.get_or_insert(res));
+        }
+        Some(res)
+    }
+
+    pub struct Guard {
+        prev_abi: bool,
+        prev_sws: bool,
+    }
+
+    impl Guard {
+        pub fn new(boot: fn() -> bool) -> Self {
+            plx_base::testlock::assert_held("LazyBootTestGuard::new");
+            super::wait_prewarm_for_test();
+            PREWARM_STARTED.store(false, Ordering::Release);
+            let prev_abi = ABI_OK.swap(false, Ordering::SeqCst);
+            let prev_sws = SWS_OK.swap(false, Ordering::SeqCst);
+            *OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(Override { boot, result: None });
+            Self { prev_abi, prev_sws }
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            super::wait_prewarm_for_test();
+            PREWARM_STARTED.store(false, Ordering::Release);
+            *OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            ABI_OK.store(self.prev_abi, Ordering::SeqCst);
+            SWS_OK.store(self.prev_sws, Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub type LazyBootTestGuard = test_lazy_boot::Guard;
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn wait_prewarm_for_test() {
+    let handle = PREWARM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(h) = handle {
+        let _ = h.join();
+    }
+}
+
+pub fn lazy_boot_registered() -> bool {
+    LAZY_BOOT.get().is_some()
+}
+
+pub fn lazy_boot_settled() -> Option<bool> {
+    LAZY_BOOT_RESULT.get().copied()
+}
+
+/// Register the platform's lazy FFmpeg booter once without performing IO or logging.
+pub fn register_lazy_boot(boot: fn() -> bool) {
+    let _ = LAZY_BOOT.set(boot);
+}
+
+/// Run the registered lazy FFmpeg booter at most once across concurrent callers and return its
+/// cached result. Returns `false` when no lazy booter was registered.
+pub fn ensure_lazy_booted() -> bool {
+    if abi_ok() {
+        return true;
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(res) = test_lazy_boot::try_run() {
+        return res;
+    }
+    let Some(&boot) = LAZY_BOOT.get() else {
+        return false;
+    };
+    *LAZY_BOOT_RESULT.get_or_init(|| boot())
+}
+
+/// Prewarm the registered lazy FFmpeg booter off the frame thread on worker `"ff-boot"`.
+pub fn prewarm_lazy_boot_async() {
+    if abi_ok() {
+        return;
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    if test_lazy_boot::is_active() {
+        if test_lazy_boot::has_result() || PREWARM_STARTED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        match plx_base::task::spawn("ff-boot", || {
+            let _ = ensure_lazy_booted();
+        }) {
+            Some(h) => *PREWARM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(h),
+            None => PREWARM_STARTED.store(false, Ordering::Release),
+        }
+        return;
+    }
+    if LAZY_BOOT.get().is_none() || LAZY_BOOT_RESULT.get().is_some() {
+        return;
+    }
+    if PREWARM_STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    match plx_base::task::spawn("ff-boot", || {
+        let _ = ensure_lazy_booted();
+    }) {
+        Some(h) => *PREWARM_HANDLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(h),
+        None => PREWARM_STARTED.store(false, Ordering::Release),
+    }
 }
 
 /// Test-only: answer [`speed_decoder_available`] as if the bundled FFmpeg had every decoder, so a
@@ -750,13 +904,13 @@ pub fn force_speed_decoder_for_test(on: bool) {
 /// about the demuxer: false means every playback will refuse before it opens a socket, which from
 /// the outside looks identical to a stall.
 pub fn abi_ok() -> bool {
-    ABI_OK.load(std::sync::atomic::Ordering::Relaxed)
+    ABI_OK.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// Preserve the previous gate across a nested host FFmpeg fixture.
 #[cfg(any(test, feature = "test-support"))]
 pub fn swap_abi_for_test(on: bool) -> bool {
-    ABI_OK.swap(on, Ordering::Relaxed)
+    ABI_OK.swap(on, Ordering::AcqRel)
 }
 
 /// The three FFmpeg majors actually bound, for the read-out's build line. Zeroes before [`boot`]
@@ -784,8 +938,8 @@ pub fn boot() {
 /// directories without falling back to system library paths, and returns whether `abi_ok()` holds.
 pub fn boot_at(dir: &std::path::Path) -> bool {
     if !dir.is_absolute() {
-        ABI_OK.store(false, Ordering::Relaxed);
-        SWS_OK.store(false, Ordering::Relaxed);
+        ABI_OK.store(false, Ordering::Release);
+        SWS_OK.store(false, Ordering::Release);
         plx_base::eventlog::log(&format!(
             "ff: refusing non-absolute FFmpeg directory ({}) — playback will refuse",
             dir.display()
@@ -793,8 +947,8 @@ pub fn boot_at(dir: &std::path::Path) -> bool {
         return false;
     }
     if !dir.is_dir() {
-        ABI_OK.store(false, Ordering::Relaxed);
-        SWS_OK.store(false, Ordering::Relaxed);
+        ABI_OK.store(false, Ordering::Release);
+        SWS_OK.store(false, Ordering::Release);
         plx_base::eventlog::log(&format!(
             "ff: FFmpeg directory missing ({}) — playback will refuse",
             dir.display()
@@ -806,7 +960,7 @@ pub fn boot_at(dir: &std::path::Path) -> bool {
 
 fn boot_in(dir: &std::path::Path) -> bool {
     if !load_libraries_in(dir) {
-        ABI_OK.store(false, Ordering::Relaxed);
+        ABI_OK.store(false, Ordering::Release);
         plx_base::eventlog::log("ff: FFmpeg unavailable — the app runs, playback will refuse");
         return false;
     }
@@ -816,7 +970,7 @@ fn boot_in(dir: &std::path::Path) -> bool {
             "ff: avformat={} avcodec={} avutil={}", ver(fmt), ver(cod), ver(utl)
         ));
         let bad = (fmt >> 16, cod >> 16, utl >> 16) != (63, 63, 61);
-        ABI_OK.store(!bad, Ordering::Relaxed);
+        ABI_OK.store(!bad, Ordering::Release);
         if bad {
             plx_base::eventlog::log(
                 "ff: BUNDLED FFmpeg is not the one this build expects (want avformat 63 / \
@@ -828,7 +982,7 @@ fn boot_in(dir: &std::path::Path) -> bool {
     }
 }
 
-pub fn sws_ok() -> bool { SWS_OK.load(Ordering::Relaxed) }
+pub fn sws_ok() -> bool { SWS_OK.load(Ordering::Acquire) }
 
 #[cfg(test)]
 mod tests {
@@ -912,5 +1066,81 @@ mod tests {
         assert!(!sws_ok());
         assert!(log.contains("avutil is MISSING"), "expected library probe log, got: {log}");
         assert!(log.contains("FFmpeg unavailable"), "expected unavailable log, got: {log}");
+    }
+
+    #[test]
+    fn ensure_lazy_booted_without_registration_returns_false() {
+        let _lock = plx_base::testlock::serial();
+        let _restore = AbiRestore::capture();
+        ABI_OK.store(false, Ordering::SeqCst);
+        assert!(!lazy_boot_registered());
+        assert!(!ensure_lazy_booted());
+        assert!(!speed_decoder_available("aac"));
+        assert!(!abi_ok());
+    }
+
+    #[test]
+    fn speed_decoder_available_never_blocks_frame_and_runs_lazy_boot_at_most_once() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{Condvar, Mutex};
+
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static GATE: (Mutex<(bool, bool)>, Condvar) =
+            (Mutex::new((false, false)), Condvar::new());
+
+        fn blocking_boot() -> bool {
+            CALLS.fetch_add(1, Ordering::AcqRel);
+            let (lock, cvar) = &GATE;
+            let mut st = lock.lock().unwrap();
+            st.0 = true;
+            cvar.notify_all();
+            while !st.1 {
+                st = cvar.wait(st).unwrap();
+            }
+            let dir = std::env::var_os("PLX_FFMPEG_DIR")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pkg"));
+            if dir.is_dir() {
+                boot_at(&dir)
+            } else {
+                false
+            }
+        }
+
+        let _lock = plx_base::testlock::serial();
+        CALLS.store(0, Ordering::Release);
+        {
+            let mut st = GATE.0.lock().unwrap();
+            *st = (false, false);
+        }
+        let _guard = LazyBootTestGuard::new(blocking_boot);
+
+        // First frame check starts off-frame prewarm and returns false immediately without
+        // waiting for the held booter (if it blocked here, releasing GATE below could never run).
+        assert!(!speed_decoder_available("aac"));
+        {
+            let (lock, cvar) = &GATE;
+            let mut st = lock.lock().unwrap();
+            while !st.0 {
+                st = cvar.wait(st).unwrap();
+            }
+            // Repeated checks while boot is in flight also return immediately without spawning again.
+            assert!(!speed_decoder_available("aac"));
+            st.1 = true;
+            cvar.notify_all();
+        }
+
+        wait_prewarm_for_test();
+        let booted = ensure_lazy_booted();
+        assert_eq!(booted, abi_ok());
+        if booted {
+            assert!(
+                speed_decoder_available("aac"),
+                "once async prewarm publishes ABI_OK=true, subsequent frame checks probe the decoder"
+            );
+        } else {
+            assert!(!speed_decoder_available("ac3"));
+        }
+        assert_eq!(CALLS.load(Ordering::Acquire), 1, "lazy boot must run at most once");
     }
 }
