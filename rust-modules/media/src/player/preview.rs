@@ -517,7 +517,7 @@ pub fn after_pump(
     if preview && live && occupies() {
         if seen_frame {
             note_picture(now_ms);
-        } else if ps.readout().raw().load.stage.is_some_and(|stage| stage >= plx_playback_contract::feed::Stage::Playing) {
+        } else if ps.readout().raw().load.stage.is_some_and(|stage| stage >= plx_playback_contract::feed::SinkPhase::Priming) {
             let _ = transition_input("bound", PreviewInput::Bound);
         }
     }
@@ -694,20 +694,17 @@ pub fn retire(
 /// private `player::engine` internals.
 #[cfg(test)]
 pub(crate) fn install_playing_preview_for_test(pa: &mut super::adapter::PlayerAdapter) {
-    plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-    plx_play_feed::ffi_host::force_clocksink_for_test(true);
     let epoch = plx_play_feed::shared::FEED_SHARED
         .begin_native_session()
         .expect("native session");
-    assert_eq!(
-        unsafe { crate::player::test_physical::sink().load(c"{}".as_ptr(), epoch) },
-        1
-    );
+    let mut eng = super::engine::streaming_neutral_engine_for_test(epoch, pa.host_sink_arc());
+    plx_play_feed::shared::FEED_SHARED
+        .load_completed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     assert!(plx_play_feed::shared::FEED_SHARED
         .mark_native_load_returned(epoch, None)
         .is_some());
-    let mut eng = super::engine::streaming_engine_for_test(epoch);
-    eng.stage = plx_playback_contract::feed::Stage::Playing;
+    eng.stage = plx_playback_contract::feed::SinkPhase::Priming;
     pa.install(eng);
     note_admitted();
     note_picture(50);
@@ -717,8 +714,6 @@ pub(crate) fn install_playing_preview_for_test(pa: &mut super::adapter::PlayerAd
 #[cfg(test)]
 pub(crate) fn reset_playing_preview_for_test(pa: &mut super::adapter::PlayerAdapter) {
     super::route_start::finish_release_for_test(pa);
-    plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-    plx_play_feed::ffi_host::force_clocksink_for_test(false);
     plx_play_feed::shared::FEED_SHARED.test_force_native_idle();
 }
 
@@ -919,7 +914,7 @@ mod tests {
     /// build over a refusing sink — those remain proven by `ArmOpen`'s own body (it only
     /// touches engine-level `FEED_SHARED` atomics) and by device verification, not by this test.
     ///
-    /// It builds its adapter over the host sink (`test_physical::sink`, `ffi_host::HostSink`) like
+    /// It builds its adapter over the neutral host sink (`HostPacketSink`) like
     /// `player::engine`'s own `PlayerAdapter`-constructing tests (`lifecycle_clock_tests`,
     /// `replay_after_stop_tests`), so it runs in every test pass.
     #[test]
@@ -1215,7 +1210,7 @@ mod tests {
 #[cfg(test)]
 mod abandoned_load_tests {
     use super::*;
-    use plx_playback_contract::feed::Stage;
+    use plx_playback_contract::feed::SinkPhase;
     use plx_play_feed::shared::FEED_SHARED;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -1224,8 +1219,6 @@ mod abandoned_load_tests {
     impl Drop for Cleanup {
         fn drop(&mut self) {
             reset_for_test();
-            plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-            plx_play_feed::ffi_host::force_clocksink_for_test(false);
             FEED_SHARED.test_force_native_idle();
             crate::player::reset_session_for_test();
             crate::route::reset_player_control_for_test(crate::route::idle_session_for_test());
@@ -1238,21 +1231,19 @@ mod abandoned_load_tests {
         release: &Arc<AtomicBool>) -> crate::player::adapter::PlayerAdapter {
         crate::player::reset_session_for_test();
         crate::route::reset_player_control_for_test(ps);
-        plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let mut pa = crate::player::adapter::PlayerAdapter::new_probed(unsafe { plx_base::task::MainThread::assume() });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
-        assert_eq!(unsafe { crate::player::test_physical::sink().load(c"{}".as_ptr(), epoch) }, 1);
+        let mut eng = crate::player::engine::streaming_neutral_engine_for_test(epoch, pa.host_sink_arc());
+        FEED_SHARED.load_completed.store(true, Ordering::Relaxed);
         assert!(FEED_SHARED.mark_native_load_returned(epoch, None).is_some());
-        let mut eng = crate::player::engine::streaming_engine_for_test(epoch);
         let attempt = crate::route::RouteStartAttempt::fixture();
         eng.attempt = attempt.contract_id();
-        eng.stage = Stage::Loading;
+        eng.stage = SinkPhase::Opening;
         let hold = Arc::clone(release);
-        eng.load_th = plx_base::task::spawn("media", move || {
+        let worker = plx_base::task::spawn("media", move || {
             while !hold.load(Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_millis(1)); }
-        });
-        assert!(eng.load_th.is_some(), "the Load stand-in thread started");
+        }).expect("the Load stand-in thread started");
+        pa.host_sink().set_open_worker(worker);
         pa.install(eng);
         ps.begin_attempt_view(attempt, crate::player::attempt_view::Backend::Feed);
         crate::route::mark_preview_for_test(ps);
@@ -1261,8 +1252,9 @@ mod abandoned_load_tests {
 
     /// Wait (bounded) until the Engine's Load thread has returned.
     fn await_load_return(pa: &mut crate::player::adapter::PlayerAdapter) {
+        use plx_playback_contract::packet_sink::PacketSink;
         let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !pa.engine().is_none_or(|eng| eng.load_th.as_ref().is_none_or(|th| th.is_finished())) {
+        while !pa.host_sink().open_worker_finished() {
             assert!(std::time::Instant::now() < give_up, "the Load thread never returned");
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -1282,11 +1274,11 @@ mod abandoned_load_tests {
         assert!(pa.engine().unwrap().preview_abandon, "the deferral marks the preview abandoned");
 
         pa.engine().unwrap().preview_abandon = false;
-        pa.engine().unwrap().stage = Stage::Playing;
+        pa.engine().unwrap().stage = SinkPhase::Priming;
         assert!(!pa.defer_preview_join(), "past the Load stage the join is the stop's");
         assert!(!pa.engine().unwrap().preview_abandon, "and nothing is marked");
 
-        pa.engine().unwrap().stage = Stage::Loading;
+        pa.engine().unwrap().stage = SinkPhase::Opening;
         release.store(true, Ordering::SeqCst);
         await_load_return(&mut pa);
         assert!(!pa.defer_preview_join(), "the Load thread has returned");
@@ -1348,7 +1340,8 @@ mod abandoned_load_tests {
         stop_bufferfeed(&mut ps, &mut pa);
         assert!(pa.is_live() && pa.engine().unwrap().preview_abandon,
             "PRECONDITION: the stop deferred and left the Engine installed");
-        let unloads = plx_play_feed::ffi_host::unload_calls_for_test();
+        let sink = pa.host_sink_arc();
+        let releases = sink.release_calls();
         // Each idle step is where the Load stand-in returns, as the real one does between polls.
         let exit = exit_native_with(&mut ps, &mut pa, std::time::Instant::now, || {
             release.store(true, Ordering::SeqCst);
@@ -1356,7 +1349,7 @@ mod abandoned_load_tests {
         });
         assert_eq!(exit, NativeExit::Clean);
         assert!(!pa.is_live(), "the deferred stop ran: the Engine left the adapter");
-        assert_eq!(plx_play_feed::ffi_host::unload_calls_for_test(), unloads + 1,
+        assert_eq!(sink.release_calls(), releases + 1,
             "the native object was Unloaded before the display was called clean");
         assert!(!pa.has_pending_release() && !pa.release_busy());
     }
@@ -1376,7 +1369,8 @@ mod abandoned_load_tests {
         stop_bufferfeed(&mut ps, &mut pa);
         assert!(pa.is_live() && pa.engine().unwrap().preview_abandon,
             "PRECONDITION: the stop deferred and left the Engine installed");
-        let unloads = plx_play_feed::ffi_host::unload_calls_for_test();
+        let sink = pa.host_sink_arc();
+        let releases = sink.release_calls();
         let dropped = plx_play_feed::feed_state::engines_dropped_for_test();
         let t0 = std::time::Instant::now();
         let mut ticks = 0u64;
@@ -1386,7 +1380,7 @@ mod abandoned_load_tests {
         assert!(!pa.is_live() && pa.engine().is_none(), "the Engine left the adapter");
         assert_eq!(plx_play_feed::feed_state::engines_dropped_for_test(), dropped,
             "leaked, not dropped under the thread that reads its payload");
-        assert_eq!(plx_play_feed::ffi_host::unload_calls_for_test(), unloads,
+        assert_eq!(sink.release_calls(), releases,
             "no Unload is issued over a Load still inside the call");
     }
 }

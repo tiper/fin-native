@@ -34,7 +34,7 @@ const READOUT_QUEUE_DEPTH: usize = 16;
 /// only writer of edits, and an open carries one worker (an HLS worker or the Original watchdog,
 /// which edits nothing), so the inbox's single counter cannot mix two sequences.
 #[derive(Clone, Copy)]
-pub(crate) struct AbrShipment {
+pub struct AbrShipment {
     pub(crate) readout: AbrReadout,
     pub(crate) seed: Option<(SeedReadout, Instant)>,
     pub(crate) failure: Option<(u64, FailureEdit)>,
@@ -44,7 +44,7 @@ pub(crate) struct AbrShipment {
 /// on the main thread, beside the attempt the open was claimed under; the pump drains it into the
 /// session's readout. Dropping it is the normal stop: the worker's next send finds no receiver and
 /// carries on.
-pub(crate) struct AbrInbox {
+pub struct AbrInbox {
     receiver: Receiver<AbrShipment>,
     /// The number of the last failure edit handed out: the next call hands out only a later one.
     taken_failure: Cell<u64>,
@@ -63,7 +63,7 @@ impl AbrInbox {
 
 /// One open's channel: the worker's sender (clone it into each adaptive session the open carries)
 /// and the player's inbox.
-pub(crate) fn readout_channel() -> (SyncSender<AbrShipment>, AbrInbox) {
+pub fn readout_channel() -> (SyncSender<AbrShipment>, AbrInbox) {
     let (tx, rx) = sync_channel(READOUT_QUEUE_DEPTH);
     (tx, AbrInbox { receiver: rx, taken_failure: Cell::new(0) })
 }
@@ -85,7 +85,7 @@ pub struct PlayerAdaptiveEffects {
 }
 
 impl PlayerAdaptiveEffects {
-    pub(crate) fn new(tx: SyncSender<AbrShipment>) -> Self {
+    pub fn new(tx: SyncSender<AbrShipment>) -> Self {
         Self { tx, latest: AbrShipment { readout: AbrReadout::IDLE, seed: None, failure: None } }
     }
 

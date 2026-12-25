@@ -413,6 +413,7 @@ pub(crate) fn publish_composition(
         plx_media::route::PartThroughput,
     )));
     session.install_backends(set);
+    session.install_feed_rate(adapter.composed_feed_rate());
 }
 
 /// Everything the application needs from its platform. Built by the platform's entry (the webOS crate's `port.rs`) with [`Platform::new`] and passed to `run_application`, which keeps it as `App::platform`.

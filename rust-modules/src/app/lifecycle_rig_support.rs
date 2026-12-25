@@ -47,6 +47,7 @@ pub(crate) fn app_on(platform: &'static crate::app::platform::Platform) -> App {
         buffer_flip_count: Default::default(),
         down_sym: Default::default(),
         modal_repeat: RepeatGate::IDLE,
+        held_direction: HeldDirection::IDLE,
         diagnostics: Default::default(),
         lab_toast: Default::default(),
         player: plx_media::player::machine::Player::new(),

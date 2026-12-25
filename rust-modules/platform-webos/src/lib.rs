@@ -30,6 +30,8 @@ mod keymanager;
 mod media;
 #[cfg(all(test, feature = "sim", feature = "play-feed", feature = "play-uri", feature = "test-support"))]
 mod media_tests;
+#[cfg(all(test, feature = "play-feed", feature = "test-support"))]
+mod starfish_player_tests;
 mod port;
 mod system;
 mod webos;

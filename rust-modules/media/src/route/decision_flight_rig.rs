@@ -1,4 +1,5 @@
 //! **The rig `player::pump`'s flight tests drive.** A pump test lives in `player` (the pump and the
+#![allow(dead_code)]
 //! hostsim Engine fixtures are private there), but the route fixtures it needs — a loopback Plex
 //! server that answers `/decision`, a playing transcode installed on it — are `route`'s own test
 //! seams. This is the one door between them; it is `cfg(test)` only.
@@ -52,7 +53,7 @@ enum Shape {
     DirectAutoOriginal,
 }
 
-pub(crate) struct FlightRig {
+pub struct FlightRig {
     /// `None` only once [`FlightRig::close`] has handed the lock to the test.
     _serial: Option<plx_base::testlock::Serial>,
     done: std::sync::mpsc::Sender<()>,
@@ -87,7 +88,7 @@ const HOLD_SAFETY: std::time::Duration = std::time::Duration::from_secs(8);
 impl FlightRig {
     /// A playing progressive-MKV transcode (`rig-1`) on a fresh loopback server, installed into
     /// `ps`. Holds the crate-wide test serialization lock until dropped.
-    pub(crate) fn start(ps: &mut PlaybackSession, delay: std::time::Duration) -> FlightRig {
+    pub fn start(ps: &mut PlaybackSession, delay: std::time::Duration) -> FlightRig {
         Self::start_shaped(ps, delay, Shape::Progressive)
     }
 
@@ -112,7 +113,7 @@ impl FlightRig {
 
     /// [`FlightRig::start`] on a direct play of the Part (`rig-1` is the logical session; no encoder
     /// runs), the shape the in-app audio decode re-opens ([`Shape::Direct`]).
-    pub(crate) fn start_direct(ps: &mut PlaybackSession, delay: std::time::Duration) -> FlightRig {
+    pub fn start_direct(ps: &mut PlaybackSession, delay: std::time::Duration) -> FlightRig {
         Self::start_shaped(ps, delay, Shape::Direct)
     }
 
@@ -285,24 +286,9 @@ impl FlightRig {
         candidate.probe_part = part.into();
         candidate.direct = false;
         ps.auto_original = Some(candidate);
+        ps.cur_part = part.into();
         ps.cur_transport_kbps = 7_400;
         ps.cur_side_link_kbps = None;
-        let sid = ps.cur_sid;
-        let rk = ps.cur_rk.clone();
-        ps.request = Some(PlaybackRequest {
-            sid,
-            rk,
-            part: part.into(),
-            vcodec: "hevc".into(),
-            acodec: "opus".into(),
-            title: String::new(),
-            ctx: String::new(),
-            preview: false,
-            live: None,
-            version: None,
-            show_rk: String::new(),
-            adopted_play_queue: None,
-        });
         commit_subtitle_selection(ps, 2, 77, true);
     }
 
@@ -311,7 +297,7 @@ impl FlightRig {
     /// belongs to no attempt (trace generation 0), and the ledger ignores a note from generation 0
     /// that the engine was reopened: a test that reads `attempt_origin` / `attempt_ordinal` back
     /// calls this first. The drop puts the generation and the report's latches back.
-    pub(crate) fn begin_attempt(&mut self, ps: &PlaybackSession) {
+    pub fn begin_attempt(&mut self, ps: &PlaybackSession) {
         let generation = crate::player::report::requested(
             ps,
             plx_plex::plex::ServerId::UNSET,
@@ -331,7 +317,7 @@ impl FlightRig {
     /// would have ([`PlaybackSession::begin_attempt`]). The rig already began it on the thread's
     /// `devcaps::caps()` when it started; a test that installs its set AFTER the rig (a
     /// `firmware_on_this_thread_for_test` guard taken once the route is up) re-begins on that set.
-    pub(crate) fn plan_on(ps: &mut PlaybackSession, caps: std::sync::Arc<plx_os::devcaps::Caps>) {
+    pub fn plan_on(ps: &mut PlaybackSession, caps: std::sync::Arc<plx_os::devcaps::Caps>) {
         ps.begin_attempt(caps);
         // The rig keeps its already installed physical Feed source while beginning a fresh
         // capability attempt. Recreate the resolved recipe and its actual admission, as the
@@ -344,7 +330,7 @@ impl FlightRig {
     /// Declare the audio the playing route feeds the pipeline, as the plan of a direct play of
     /// `codec` with `channels` channels would have: `stream_acodec` and the carried track, which the
     /// failed-open ladder's facts read ([`stream_audio`]). The rig's own route declares AC3.
-    pub(crate) fn declare_audio(ps: &mut PlaybackSession, codec: &str, channels: i64) {
+    pub fn declare_audio(ps: &mut PlaybackSession, codec: &str, channels: i64) {
         ps.stream_acodec = codec.into();
         ps.cur_audio = Some(CarriedAudio { codec: codec.into(), channels, ..CarriedAudio::named(960_002, 1) });
     }

@@ -1013,6 +1013,7 @@ pub(crate) fn commit_track(
     commit: plx_appkit::track_menu::TrackCommit,
 ) -> bool {
     use plx_appkit::track_menu::TrackCommit;
+    plx_media::route::refresh_track_subs(ps, meta.view());
     match commit {
         TrackCommit::Audio { carried, memo } => {
             if ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri) {
@@ -1053,8 +1054,8 @@ pub(crate) fn commit_track(
             return pa.commit_subtitle_track(ps, render_ordinal, stream_id, sidecar_key, sidecar_codec, memo);
         }
         // Forced only (FO): the panel matched the forced track for the playing audio (or nothing),
-        // the route holds the mode and remembers `ForcedOnly { lang }` when it changed, and drops
-        // any sidecar (`route::commit_forced_only_and_sidecar`).
+        // the route holds the mode and remembers `ForcedOnly { lang }` when it changed, and draws
+        // the sidecar matched or drops any other (`route::commit_forced_only_and_sidecar`).
         TrackCommit::SubtitleForcedOnly { render_ordinal, stream_id, lang, changed } => {
             if ps.attempt_view().backend() == Some(plx_media::player::attempt_view::Backend::Uri) {
                 let memo = changed.then(||
@@ -2169,9 +2170,9 @@ fn apply_seek_to(ps: &mut plx_media::route::PlaybackSession,
 /// Activate the Skip pill or the Up Next item the cursor is on, then keep the transport up. Same
 /// value the draw used: the slot is the page's own. (Its `true` answer used to clear the loop's
 /// client-side hold-repeat sym as well, so an async route flip could not repeat a held key into
-/// the next screen. That timer is gone with phase 10 — see `App::down_sym` — and the discrete
-/// lists it drove pace their own `Edge::Repeat`, which a route change ends by retiring the
-/// surface that was receiving them.)
+/// the next screen. That timer is gone with phase 10 — see `App::down_sym` — and
+/// surfaces pace their own `Edge::Repeat`. A card page's held direction is the loop's
+/// (`run::step_held_direction`), and it ends on a page that declares no `held_step_ms`.)
 #[allow(clippy::too_many_arguments)]
 fn activate_stand_in(
     player: &mut plx_media::player::machine::Player,
@@ -3739,6 +3740,39 @@ mod commit_track_pair_tests {
             ]
         );
         assert!(!plx_media::route::play_pending());
+        plx_media::route::reset_player_control_for_test(&ps);
+        plx_plex::plex::reset_servers_for_test();
+    }
+
+    /// A forced subtitle downloaded during playback is not among the streams the landing parked. An
+    /// audio switch under Forced only still finds it, so it stays on screen (and, being external,
+    /// keeps the server's selection from moving off it).
+    #[test]
+    fn forced_only_keeps_a_downloaded_sidecar_through_an_audio_switch() {
+        use plx_data::metadata::{PlayingItem, Stream};
+        use plx_media::route::{cur_sub_mode, cur_sub_sid, CarriedAudio, SubMode};
+        let _serial = plx_base::testlock::serial();
+        let (mut ps, _) = plx_media::route::enhancement_test_session(
+            plx_media::route::EnhTestFixture { remux: None, ..Default::default() });
+        plx_media::route::set_forced_only_lang_for_test(&mut ps, "eng");
+        let mut pa = plx_media::player::adapter::PlayerAdapter::new(unsafe { plx_base::task::MainThread::assume() });
+        let download = Stream { id: 9, external: true, forced: true, key: "/library/streams/9".into(),
+            codec: "srt".into(), lang_code: "eng".into(), ..Default::default() };
+        let second_audio = Stream { id: 72, index: 2, codec: "ac3".into(), channels: 2,
+            lang_code: "eng".into(), ..Default::default() };
+        let mut meta = plx_data::stores::metadata::MetadataStore::default();
+        assert!(meta.run(plx_data::stores::metadata::MetadataCmd::InstallPlaying(Some(PlayingItem {
+            audio: vec![second_audio.clone()], ..PlayingItem::with_subs(vec![download.clone()]) }))));
+
+        for commit in [
+            TrackCommit::SubtitleForcedOnly { render_ordinal: -1, stream_id: 9,
+                lang: "eng".into(), changed: true },
+            TrackCommit::Audio { carried: CarriedAudio::from_stream(&second_audio, 1), memo: None },
+        ] {
+            commit_track(&mut ps, &mut pa, &mut meta, commit);
+            assert_eq!((cur_sub_sid(&ps), cur_sub_mode(&ps)), (9, SubMode::ForcedOnly));
+        }
+        plx_media::player::sidecar::reset();
         plx_media::route::reset_player_control_for_test(&ps);
         plx_plex::plex::reset_servers_for_test();
     }

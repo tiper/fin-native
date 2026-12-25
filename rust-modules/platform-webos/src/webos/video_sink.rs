@@ -2,24 +2,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Own Rust mirror of src/starfish.h, written from the public ABI contract.
 //! webos::video_sink — the starfish.c and video_plane.c seams (sf_* / acb_* / vp_* verbs). These stay
-//! C (the mangled-C++ + ACB ABI). The library thread calls back into the Feed backend's `sf_on_event` (`plx_play_feed`'s
-//! `sf_event.rs`) and into this module's own `acb_on_event`, which only records the completion in
-//! the plane mailbox that `tv::plane::PlaneOwner` drains.
+//! C (the mangled-C++ + ACB ABI). The library thread calls back into `plx_feed_starfish::sf_event`
+//! (`sf_on_event`) and into this module's own `acb_on_event`, which only records the completion in
+//! the plane mailbox that `plx_acb::plane::PlaneOwner` drains.
 //! Signatures mirror `src/starfish.h` exactly; `long` is 32-bit on the arm target -> c_long.
 //!
-//! **Everything here but `load` and `unload` takes a [`MainThread`]** (`unload` takes an
-//! `UnloadTicket`, which only a `&MainThread` can issue, so a real stop's Unload can run on the
-//! `sf-unload` worker — `plx_play_feed::feed_state::PendingRelease`), because the seam has no locking of
-//! its own: the ACB bind order is a bare call sequence, and `sf_feed` races the pump's own
-//! bookkeeping. The raw declarations live in a private `sys` module so the token is the only way
-//! to reach them — a `use crate::webos::video_sink::sys` from elsewhere does not compile, which is
-//! what makes this a guarantee rather than a note.
+//! **Everything here but `load` and `unload` takes a [`MainThread`]** (`unload` takes a
+//! [`ReleaseTicket`](plx_base::task::ReleaseTicket), which only a `&MainThread` can issue, so a real
+//! stop's Unload can run on the `sf-unload` worker), because the seam has no locking of its own:
+//! the ACB bind order is a bare call sequence, and `sf_feed` races the pump's own bookkeeping.
+//! The raw declarations live in a private `sys` module so the token is the only way to reach them —
+//! a `use crate::webos::video_sink::sys` from elsewhere does not compile, which is what makes this
+//! a guarantee rather than a note.
 //!
-//! Shared display methods remain available without `feed-sink`; packet-feed declarations and
-//! the `VideoSink` implementation require that feature.
+//! Shared display methods (`DisplaySink`) remain available without `feed-sink`; packet-feed
+//! declarations and the [`StarfishSeam`] implementation require that feature.
 //!
-//! The wrappers are the methods of [`StarfishSink`], the television's `tv::sink::VideoSink`; the
-//! port table installs it (`port.rs`) and the player's composed sink reaches it. They stay `unsafe fn`,
+//! The wrappers are the methods of [`StarfishSink`], the television's `StarfishSeam`; the
+//! port table installs it (`port.rs`) and `StarfishPacketSink` reaches it. They stay `unsafe fn`,
 //! one-for-one with the declarations. Several take raw pointers, and the pointer-free ones still
 //! carry ordering preconditions the C side does not check (`acb_start` before the bind completes,
 //! `sf_play` after `sf_destroy`). Calling any of them remains something to think about; the token
@@ -27,7 +27,7 @@
 //!
 //! This module is not compiled for this crate's own tests (`webos.rs` declares it `#[cfg(not(test))]`), so only the
 //! television build of this crate, the ARM staticlib, carries these externs. No desktop crate links this one:
-//! the simulator's own `VideoSink` is the Feed backend's `ffi_host`.
+//! the host mock's `StarfishSeam` lives in `plx_feed_starfish::ffi_host`.
 use plx_base::task::MainThread;
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int, c_long};
@@ -101,8 +101,8 @@ mod sys {
 /// The completion mailbox the firmware's thread fills (`acb_on_event` below) and
 /// `PlaneOwner::pump` drains on the main thread. Sized well above the handful of tasks one frame
 /// can have in flight; an overflow is counted and surfaces as a `Dropped` marker, never silently.
-static COMPLETIONS: std::sync::LazyLock<plx_os::tv::plane::CompletionQueue> =
-    std::sync::LazyLock::new(|| plx_os::tv::plane::CompletionQueue::new(64));
+static COMPLETIONS: std::sync::LazyLock<plx_acb::plane::CompletionQueue> =
+    std::sync::LazyLock::new(|| plx_acb::plane::CompletionQueue::new(64));
 
 /// The completion callback of `libAcbAPI`, forwarded by `acb_cb` in `src/video_plane.c` on the
 /// LIBRARY'S thread: `id` is the handle `plane_create` returned for the core that issued the call
@@ -128,14 +128,14 @@ pub extern "C" fn acb_on_event(id: c_long, task: c_long, ev: c_long, reply: *con
 /// private `sys` declarations above.
 pub struct StarfishSink;
 
-#[cfg(feature = "feed-sink")]
-impl plx_os::tv::sink::VideoSink for StarfishSink {
+#[cfg(all(feature = "feed-sink", feature = "play-feed"))]
+impl plx_feed_starfish::seam::StarfishSeam for StarfishSink {
     /// The television's pipeline is there: a refused `Load` is the firmware's own answer.
     #[inline]
     fn lacks_video_path(&self) -> bool { false }
 
     /// **One of the two verbs of this seam that is NOT main-thread (the other is `unload`, on its
-    /// `UnloadTicket`), and the missing token is how you can tell.** `Load` blocks for the pipeline construction and the library owns its own GMainContext
+    /// `ReleaseTicket`), and the missing token is how you can tell.** `Load` blocks for the pipeline construction and the library owns its own GMainContext
     /// behind it, so it runs on the media worker (`native_load::load_thread`) by design — putting it on
     /// the main thread would stall the frame loop for the whole load. What keeps that safe is NOT
     /// `sf_ready()` — that reads true the moment the object is constructed, before the real Load call
@@ -208,7 +208,7 @@ impl plx_os::tv::sink::VideoSink for StarfishSink {
         sys::sf_feed(p, size, pts, es_data)
     }
     #[inline]
-    unsafe fn unload(&self, _: &plx_os::tv::sink::UnloadTicket) {
+    unsafe fn unload(&self, _: &plx_base::task::ReleaseTicket) {
         sys::sf_unload()
     }
     #[inline]
@@ -229,7 +229,7 @@ impl plx_os::tv::sink::VideoSink for StarfishSink {
     }
 }
 
-impl plx_os::tv::sink::DisplaySink for StarfishSink {
+impl plx_acb::sink::DisplaySink for StarfishSink {
     /// Resolved once inside the seam and cached there, so this is cheap to call repeatedly. Takes no
     /// token: it only reads a memoized int and touches no pipeline state.
     #[inline]
@@ -298,10 +298,10 @@ impl plx_os::tv::sink::DisplaySink for StarfishSink {
     unsafe fn plane_loaded(&self, _: &MainThread) -> c_int { sys::acb_loaded() }
     #[cfg(feature = "devtriggers")]
     unsafe fn plane_probe_connect_dass(&self, _: &MainThread) -> c_int { sys::acb_probe_connect_dass() }
-    unsafe fn plane_finish(&self, _: &MainThread) -> plx_os::tv::sink::PlaneFinish {
+    unsafe fn plane_finish(&self, _: &MainThread) -> plx_acb::sink::PlaneFinish {
         let (mut display_task, mut playing_task): (c_long, c_long) = (0, 0);
         let rv = sys::acb_finish(&mut display_task, &mut playing_task);
-        plx_os::tv::sink::PlaneFinish { rv, display_task, playing_task }
+        plx_acb::sink::PlaneFinish { rv, display_task, playing_task }
     }
     unsafe fn plane_bind(&self, _: &MainThread, media_id: *const c_char) {
         sys::acb_bind(media_id)
@@ -319,13 +319,13 @@ impl plx_os::tv::sink::DisplaySink for StarfishSink {
         sys::acb_start(x, y, w, h)
     }
     #[inline]
-    unsafe fn plane_unload(&self, _: &MainThread) -> plx_os::tv::sink::PlaneUnload {
+    unsafe fn plane_unload(&self, _: &MainThread) -> plx_acb::sink::PlaneUnload {
         let mut task: c_long = 0;
         let rv = sys::acb_unload(&mut task);
-        plx_os::tv::sink::PlaneUnload { rv, task }
+        plx_acb::sink::PlaneUnload { rv, task }
     }
     #[inline]
-    fn plane_completions(&self, _: &MainThread) -> Vec<plx_os::tv::plane::PlaneCompletion> {
+    fn plane_completions(&self, _: &MainThread) -> Vec<plx_acb::plane::PlaneCompletion> {
         COMPLETIONS.drain()
     }
     #[inline]

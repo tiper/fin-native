@@ -1,8 +1,8 @@
 {
  "_comment": "Inputs of ci/gen-third-party-notices.py (THIRD-PARTY-NOTICES.md section 2.4). Versions are NOT here: they come from rust-modules/Cargo.lock and the std snapshot below.",
  "toolchain": {
-  "pin": "1.100.1",
-  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "pin": "1.101.0",
+  "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
   "backtrace": "0.3.76"
  },
  "std_lock": {
@@ -12,7 +12,7 @@
   "compiler_builtins": "0.1.160",
   "gimli": "0.34.0",
   "hashbrown": "0.17.1",
-  "libc": "0.2.189",
+  "libc": "0.2.191",
   "memchr": "2.8.3",
   "miniz_oxide": "0.9.1",
   "object": "0.39.1",

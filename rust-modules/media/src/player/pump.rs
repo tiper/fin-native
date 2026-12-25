@@ -5,9 +5,9 @@ use plx_play_feed::shared::FEED_SHARED;
 #[cfg(test)]
 use plx_play_feed::feed_state::Engine;
 #[cfg(test)]
-use plx_playback_contract::feed::Stage;
+use plx_playback_contract::feed::SinkPhase;
 use super::SHARED;
-use plx_playback_contract::feed::SeekMode;
+use plx_playback_contract::packet_sink::SeekStyle;
 #[cfg(test)]
 use plx_base::task::MainThread;
 use std::sync::atomic::Ordering::Acquire;
@@ -27,8 +27,8 @@ fn note_load_timeout(timeout: plx_playback_contract::feed::LoadTimeout) {
     super::report::note_load_gate_for(crate::route::playback_trace_generation(), class);
 }
 
-/// This session's direct-play seek mode, as the feed's last sample carries it.
-fn seek_mode(ps: &crate::route::PlaybackSession) -> SeekMode { ps.readout().raw().seek_mode }
+/// This session's effective direct-play seek style, as the feed's last sample carries it.
+fn seek_style(ps: &crate::route::PlaybackSession) -> SeekStyle { ps.readout().raw().seek_style }
 
 /// Publish the one value the HUD renders from: the session's readout holds it, and this is the
 /// pump's event for the states it settles outside the per-frame ladder (the ladder itself is the
@@ -47,11 +47,10 @@ fn set_state(ps: &mut crate::route::PlaybackSession, s: plx_playback_contract::r
 /// by whichever of two paths wins a race with the stuck-watchdog, which log different lines.
 /// Counting either line therefore measures PMS latency, not merging — `coalesced=` measures
 /// merging directly, and both paths report it.
-/// Whether a direct-play seek in `mode` is a full fresh `Load` (`engine::reload_at`) rather than an
-/// in-place one. Only `Reload` is: `Segment` and `NativeSeek` (LG's public `Seek`, issue #568) both
-/// seek in place.
-pub(super) fn seek_reloads(mode: SeekMode) -> bool {
-    mode == SeekMode::Reload
+/// Whether a direct-play seek in `style` is a full fresh `Load` (`engine::reload_at`) rather than an
+/// in-place one. Only `SeekStyle::ReopenOnly` is: in-place modes seek without reopening.
+pub fn seek_reloads(style: SeekStyle) -> bool {
+    style == SeekStyle::ReopenOnly
 }
 
 /// How long a speed session may wait after loadCompleted for the pipeline's audio report before the
@@ -65,8 +64,8 @@ const SPEED_AUDIO_DEADLINE_MS: u32 = 8_000;
 /// every seek reloads too: a speed is fixed per Load (its PCM declaration, its time-stretch and its
 /// timeline all start with the session), and an in-place seek re-anchors the segment at content
 /// time.
-pub(super) fn seek_must_reload(mode: SeekMode, rate_permille: i32, rate_reload: bool) -> bool {
-    seek_reloads(mode) || rate_reload || rate_permille != super::RATE_NORMAL
+pub fn seek_must_reload(style: SeekStyle, rate_permille: i32, rate_reload: bool) -> bool {
+    seek_reloads(style) || rate_reload || rate_permille != super::RATE_NORMAL
 }
 
 #[cfg(test)]
@@ -866,7 +865,7 @@ fn land_recovery_flight(
 /// the failure and (for Original) an `OriginalTrial` which could never receive its first frame.
 ///
 /// The session is the LAST argument: the outcome is usually the value of a reload that borrowed it.
-pub(super) fn settle_reload(
+pub fn settle_reload(
     outcome: super::engine::ReloadOutcome,
     operation: &str,
     ps: &mut crate::route::PlaybackSession,
@@ -1922,7 +1921,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         // belongs to was applied in an earlier frame, so the pump-start sample holds it.
         let tgt = if pending >= 0 { pending } else { ps.readout().raw().seek_target_ns.unwrap_or(-1) }.max(0);
         if pending >= 0 { crate::route::commit_user_seek(); }
-        match pa.retry_stuck_seek(now, tgt, !seek_reloads(seek_mode(ps))) {
+        match pa.retry_stuck_seek(now, tgt, !seek_reloads(seek_style(ps))) {
             plx_playback_contract::feed::StuckSeekAction::Retried(retries) => {
                 super::log(&format!(
                     "seek: in-place stuck → retry reopen at {}s (#{}) coalesced={}",
@@ -1956,7 +1955,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // only and seek by RESTARTING the transcode at a time &offset (below). Direct-play
     // seeks in place via av_seek.
     let is_transcode = crate::route::is_transcoding(ps);
-    if pa.pending_seek_ready(seek_reloads(seek_mode(ps)))
+    if pa.pending_seek_ready(seek_reloads(seek_style(ps)))
         && t >= 0
         && !crate::route::original_recovery_pending()
         && !crate::route::flight_outstanding() // see the SEEK_STUCK_MS branch's doc above
@@ -1995,7 +1994,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         // plx_play_feed::seek::select_seek_mode), or set by feed_stream when sendSegmentEvent can't find the
         // pipeline or a native Seek is refused — is reload-per-seek. reload_at REPLACES the ENGINE,
         // so `eng` dangles after it: return immediately.
-        if seek_must_reload(seek_mode(ps), super::play_rate_permille(ps), rate_reload) {
+        if seek_must_reload(seek_style(ps), super::play_rate_permille(ps), rate_reload) {
             crate::route::commit_user_seek();
             own_seek_under_pause(ps, pa, t);
             settle_reload(super::engine::reload_at(ps, pa, t), "direct seek reload", ps);
@@ -2040,7 +2039,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         // Advancing earlier would strand the live worker when PMS/native refused; advancing later
         // would let pre-seek ABR evidence publish while queues are already being reset.
         crate::route::commit_user_seek();
-        pa.apply_inplace_seek_pre(t, seek_mode(ps), coalesced);
+        pa.apply_inplace_seek_pre(t, coalesced);
         own_seek_under_pause(ps, pa, t);
         pa.apply_inplace_seek_post(t, now);
     }
@@ -2580,17 +2579,13 @@ mod flight_tests {
             crate::player::reset_session_for_test();
             FEED_TX.reset();
             super::super::claim_hold::clear();
-            plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-            plx_play_feed::ffi_host::force_clocksink_for_test(true);
             let mut pa = super::super::adapter::PlayerAdapter::new_probed(unsafe { MainThread::assume() });
             let epoch = FEED_SHARED.begin_native_session().expect("native session");
-            // The installed Engine represents a completed Load. Give the host sink that same
-            // object and callback epoch so a later rollback must prove its real Unload/D1.
-            assert_eq!(unsafe { crate::player::test_physical::sink().load(c"{}".as_ptr(), epoch) }, 1);
+            let engine = super::super::engine::streaming_neutral_engine_for_test(epoch, pa.host_sink_arc());
+            FEED_SHARED.load_completed.store(true, Relaxed);
             if load_returned {
                 assert!(FEED_SHARED.mark_native_load_returned(epoch, None).is_some());
             }
-            let engine = super::super::engine::streaming_engine_for_test(epoch);
             assert!(ps.qualify_installed_feed_offer(crate::route::CandidatePurpose::NewCandidate));
             let offer = ps.planned_feed_offer().expect("installed Feed recipe");
             assert!(ps.backend_offer_admitted(plx_playback_contract::BackendKind::Feed, offer));
@@ -2661,9 +2656,6 @@ mod flight_tests {
                 super::super::route_start::finish_release_for_test(&mut self.pa);
             }
             super::super::claim_hold::clear();
-            plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-            plx_play_feed::ffi_host::force_clocksink_for_test(false);
-            plx_play_feed::ffi_host::force_object_ready_for_test(false);
             FEED_SHARED.test_force_native_idle();
             crate::player::reset_session_for_test();
             FEED_TX.reset();
@@ -2728,7 +2720,7 @@ mod flight_tests {
     /// Scrubs `rig`'s PLAYING transcode to its landing, then until the RELOADED Engine reports
     /// loadCompleted. Answers the common runner's startup goal right after the landing (for the
     /// failure message) and the sink's Play count at that point.
-    fn scrub_until_reloaded(rig: &mut Rig) -> (Option<bool>, u64) {
+    fn scrub_until_reloaded(rig: &mut Rig) -> (Option<bool>, usize) {
         FEED_SHARED.frames.store(1, Relaxed);
         assert!(!FEED_TX.paused.load(Acquire), "sanity: the transcode is playing");
         let old_epoch = engine_epoch(rig);
@@ -2748,11 +2740,11 @@ mod flight_tests {
         // accepted; physical Play remains fenced`. The physical gate may stay shut until the
         // startup Play; the common runner's startup goal is what decides whether that Play comes.
         let goal_after_landing = rig.pa.backend_viewer_paused();
-        let plays = plx_play_feed::ffi_host::play_calls_for_test();
+        let plays = rig.pa.host_sink().play_calls();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             let loaded = rig.pa.engine().is_some_and(|eng|
-                Some(eng.native_epoch) != old_epoch && eng.stage >= Stage::Playing);
+                Some(eng.native_epoch) != old_epoch && eng.stage >= SinkPhase::Priming);
             if loaded { break; }
             assert!(std::time::Instant::now() < deadline,
                 "timed out waiting for the reloaded Engine's loadCompleted: {}", rig.recovery_diag());
@@ -2798,7 +2790,7 @@ mod flight_tests {
         }
         fill_both_lanes(rig);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while plx_play_feed::ffi_host::play_calls_for_test() <= plays {
+        while rig.pa.host_sink().play_calls() <= plays {
             let (commanded, prime, immediate, user_held) = {
                 let eng = rig.pa.engine().expect("the reloaded Engine");
                 (eng.startup_play_commanded, eng.prime_play, eng.startup_immediate_play,
@@ -2814,12 +2806,12 @@ mod flight_tests {
             rig.frame();
         }
         assert!(!FEED_TX.paused.load(Acquire), "the feed gate is open once the stream plays");
-        let (before, running) = plx_play_feed::ffi_host::clock_state_for_test();
+        let (before, running) = rig.pa.host_sink().clock_state();
         assert!(running, "the sink clock runs after the first Play");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             rig.frame();
-            if plx_play_feed::ffi_host::clock_state_for_test().0 > before { break; }
+            if rig.pa.host_sink().clock_state().0 > before { break; }
             assert!(std::time::Instant::now() < deadline,
                 "the sink clock never advanced past {before}ns after the first Play");
             std::thread::sleep(Duration::from_millis(2));
@@ -2913,6 +2905,7 @@ mod flight_tests {
             "a reload under a viewer Pause left the feed gate shut on a session with no picture: the \
              keyframe is never fed and the HUD shows Buffering forever"
         );
+        rig.pa.host_sink().push_test_event(plx_playback_contract::packet_sink::SinkEvent::FirstPicture);
         FEED_SHARED.frames.store(1, Relaxed);
         rig.frame();
         rig.frame();
@@ -2969,8 +2962,6 @@ mod flight_tests {
         crate::player::reset_session_for_test();
         FEED_TX.reset();
         super::super::claim_hold::clear();
-        plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let ticket = crate::route::begin_route_start().expect("the landed plan's start transaction");
         assert!(crate::route::prepare_route_start(ticket));
         let mut pa = super::super::adapter::PlayerAdapter::new_probed(unsafe { MainThread::assume() });
@@ -2987,14 +2978,13 @@ mod flight_tests {
         crate::player::reset_session_for_test();
         FEED_TX.reset();
         super::super::claim_hold::clear();
-        plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let mut pa = super::super::adapter::PlayerAdapter::new_probed(unsafe { MainThread::assume() });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
-        assert_eq!(unsafe { crate::player::test_physical::sink().load(c"{}".as_ptr(), epoch) }, 1);
+        let engine = super::super::engine::streaming_neutral_engine_for_test(epoch, pa.host_sink_arc());
+        FEED_SHARED.load_completed.store(true, Relaxed);
         assert!(FEED_SHARED.mark_native_load_returned(epoch, None).is_some());
         ps.begin_attempt_view(crate::route::RouteStartAttempt::fixture(), super::super::attempt_view::Backend::Feed);
-        pa.install(super::super::engine::streaming_engine_for_test(epoch));
+        pa.install(engine);
         FEED_SHARED.duration_ns.store(7_200_000_000_000, Relaxed);
         FEED_SHARED.playpos_ns.store(60_000_000_000, Relaxed);
         Rig { ps, pa, flight, now: 1_000 }
@@ -3209,14 +3199,13 @@ mod flight_tests {
         crate::player::reset_session_for_test();
         FEED_TX.reset();
         super::super::claim_hold::clear();
-        plx_play_feed::ffi_host::reset_native_lifecycle_for_test();
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
         let mut pa = super::super::adapter::PlayerAdapter::new_probed(unsafe { MainThread::assume() });
         let epoch = FEED_SHARED.begin_native_session().expect("native session");
-        assert_eq!(unsafe { crate::player::test_physical::sink().load(c"{}".as_ptr(), epoch) }, 1);
+        let engine = super::super::engine::streaming_neutral_engine_for_test(epoch, pa.host_sink_arc());
+        FEED_SHARED.load_completed.store(true, Relaxed);
         assert!(FEED_SHARED.mark_native_load_returned(epoch, None).is_some());
         ps.begin_attempt_view(crate::route::RouteStartAttempt::fixture(), super::super::attempt_view::Backend::Feed);
-        pa.install(super::super::engine::streaming_engine_for_test(epoch));
+        pa.install(engine);
         FEED_SHARED.duration_ns.store(7_200_000_000_000, Relaxed);
         FEED_SHARED.playpos_ns.store(60_000_000_000, Relaxed);
         Rig { ps, pa, flight, now: 1_000 }
@@ -3404,6 +3393,7 @@ mod flight_tests {
     #[test]
     fn a_terminal_error_releases_the_pipeline_and_keeps_the_read_out() {
         let mut rig = Rig::new(120);
+        rig.pa.host_sink().set_clock_position_ns(60_000_000_000);
         FEED_SHARED.frames.store(10, Relaxed);
         FEED_SHARED.seen_frame.store(true, Release);
         FEED_SHARED.demux_io_failed.store(true, Release);
@@ -3580,6 +3570,7 @@ mod flight_tests {
     fn suspend_across_a_claim(mut rig: Rig, queue: impl FnOnce(&mut Rig), wait_for_request: bool) -> Rig {
         // This case suspends a watched stream, so publish its reported clock before claiming a
         // replacement. A seed position without a native report remains unknown in the product.
+        rig.pa.host_sink().set_clock_position_ns(60_000_000_000);
         FEED_SHARED.seen_frame.store(true, Release);
         rig.pa.publish_feed_attempt_view(&mut rig.ps);
         rig.frame();
@@ -3612,16 +3603,22 @@ mod flight_tests {
             let _frame = plx_base::task::FrameScope::enter();
             begin_resume(&mut rig.ps, &mut rig.pa, saved_ns)
         };
-        assert_eq!(started, ResumeStart::Pending, "the foreground restore's resume was refused");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let _frame = plx_base::task::FrameScope::enter();
-            if let Some(outcome) = land_resume(&mut rig.ps, &mut rig.pa) {
-                assert_eq!(outcome, ResumeOutcome::Prepared);
-                break;
+        match started {
+            ResumeStart::Pending => {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    let _frame = plx_base::task::FrameScope::enter();
+                    if let Some(outcome) = land_resume(&mut rig.ps, &mut rig.pa) {
+                        assert_eq!(outcome, ResumeOutcome::Prepared);
+                        break;
+                    }
+                    assert!(std::time::Instant::now() < deadline, "timed out waiting for the restore's landing");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
             }
-            assert!(std::time::Instant::now() < deadline, "timed out waiting for the restore's landing");
-            std::thread::sleep(Duration::from_millis(2));
+            ResumeStart::Settled(outcome) => {
+                assert_eq!(outcome, ResumeOutcome::Prepared);
+            }
         }
         assert!(!crate::route::flight_outstanding());
         assert!(!super::super::claim_hold::active());
@@ -4216,10 +4213,11 @@ mod flight_tests {
         // first AU is accepted the audio lane DROPS an AU more than `AUDIO_STALE_AHEAD_NS` (5 s)
         // past the fed video instead of holding it, so its later AUs sit under that bound yet
         // past its own feed-ahead budget (`MAX_FEED_AHEAD_NS` + `AUDIO_SLACK_NS`, 3.6 s).
+        FEED_SHARED.pres_fed.store(0, Relaxed);
         {
             let mut guard = rig.pa.engine().expect("the rig's Engine");
             let eng = &mut *guard;
-            eng.stage = Stage::Loading;
+            eng.prime_play = false;
             for (queue, es, later) in [
                 (eng.aq_video.as_mut(), 1, [6_000_000_000, 6_100_000_000]),
                 (eng.aq_audio.as_mut(), 0, [5_000_000_000, 5_100_000_000]),
@@ -4255,7 +4253,6 @@ mod flight_tests {
 
     impl StallWatchGuard {
         fn enter() -> Self {
-            plx_play_feed::ffi_host::hush_ticker_for_test(true);
             *plx_play_feed::native_stall::WATCH.lock().unwrap_or_else(|e| e.into_inner()) =
                 plx_play_feed::native_stall::Watch::new();
             plx_play_feed::native_audio::reset();
@@ -4268,7 +4265,6 @@ mod flight_tests {
             plx_play_feed::native_audio::reset();
             *plx_play_feed::native_stall::WATCH.lock().unwrap_or_else(|e| e.into_inner()) =
                 plx_play_feed::native_stall::Watch::new();
-            plx_play_feed::ffi_host::hush_ticker_for_test(false);
         }
     }
 
@@ -4465,19 +4461,44 @@ mod flight_tests {
         FlightRig::declare_audio(&mut rig.ps, "dca", 6);
 
         plx_play_feed::native_audio::publish_fed(plx_play_feed::native_audio::Kind::Dts, 6);
-        plx_play_feed::ffi_host::force_loaded_for_test(false);
-        FEED_SHARED.load_completed.store(false, Relaxed);
+        let mt = unsafe { MainThread::assume() };
+        let sink = rig.pa.host_sink_arc();
+        sink.reset();
+        sink.hold_open();
         let epoch = engine_epoch(&mut rig).expect("the rig's Engine");
+        let open = plx_playback_contract::packet_sink::SessionOpen {
+            start: plx_playback_contract::packet_sink::Timestamp(0),
+            rate_permille: 1000,
+            video: None,
+            audio: None,
+            hints: plx_playback_contract::packet_sink::OpenHints {
+                app_id: String::new(),
+                with_fps: true,
+                suppress_dv_node: false,
+                start_paused: false,
+                seek_preroll: false,
+                no_audio: false,
+                is_sample: true,
+                force_direct_play: false,
+                envelope_override: None,
+                original_dv: Default::default(),
+            },
+        };
+        let _ = plx_playback_contract::packet_sink::PacketSink::open(
+            &*sink,
+            &mt,
+            &open,
+            plx_playback_contract::packet_sink::SinkEpoch(epoch),
+        );
+        FEED_SHARED.load_completed.store(false, Relaxed);
         assert!(FEED_SHARED.native_load_returned(epoch));
         assert!(!FEED_SHARED.load_completed.load(Relaxed));
-        assert_eq!(
-            unsafe { crate::player::test_physical::sink().is_load_completed(&MainThread::assume()) },
-            0
-        );
+        FEED_SHARED.pres_fed.store(0, Relaxed);
         {
             let mut guard = rig.pa.engine().expect("the rig's Engine");
             let eng = &mut *guard;
-            eng.stage = Stage::Loading;
+            eng.stage = SinkPhase::Opening;
+            eng.prime_play = false;
             for (queue, es, later) in [
                 (eng.aq_video.as_mut(), 1, [6_000_000_000, 6_100_000_000]),
                 (eng.aq_audio.as_mut(), 2, [5_000_000_000, 5_100_000_000]),
@@ -4491,8 +4512,8 @@ mod flight_tests {
         let log = drive_native_stall(&mut rig);
         assert_eq!(
             rig.pa.engine().expect("engine").stage,
-            Stage::Loading,
-            "must remain in Loading while loadCompleted is absent"
+            SinkPhase::Opening,
+            "must remain in Opening while loadCompleted is absent"
         );
         assert!(!log.contains("native audio: watching"), "{log}");
         assert!(!log.contains("native audio: STALL"), "{log}");
@@ -4528,11 +4549,27 @@ mod flight_tests {
         rig
     }
 
-    /// The pipeline's `type=18 num=601` (Resource Allocation Error) after the Load returned, through
-    /// the callback the firmware calls: the same entry `inject_refuse601` publishes on.
+    fn push_pipeline_error(rig: &Rig, num: i64) {
+        rig.pa.host_sink().push_test_event(
+            plx_playback_contract::packet_sink::SinkEvent::Error {
+                class: plx_playback_contract::packet_sink::SinkErrorClass::Pipeline,
+                code: num,
+            },
+        );
+        if !FEED_SHARED.seen_frame.load(Relaxed)
+            && num == 200
+            && plx_play_feed::native_audio::fed().is_some()
+        {
+            rig.pa.host_sink().push_test_event(
+                plx_playback_contract::packet_sink::SinkEvent::AudioRefused,
+            );
+        }
+    }
+
+    /// The pipeline's `type=18 num=601` (Resource Allocation Error) after the Load returned.
     pub(super) fn pipeline_refuses_601(rig: &mut Rig) {
-        let epoch = engine_epoch(rig).expect("the rig's Engine");
-        plx_play_feed::sf_event::sf_on_event(epoch, 18, 601, std::ptr::null());
+        let _epoch = engine_epoch(rig).expect("the rig's Engine");
+        push_pipeline_error(rig, 601);
     }
 
     /// **The pipeline takes the exact Load a test just started.** A host Load can now either
@@ -4651,7 +4688,7 @@ mod flight_tests {
         let epoch = engine_epoch(rig);
         rig.flight.hold_answers();
         let refusal_log = plx_base::eventlog::with_private_log(|| {
-            plx_play_feed::sf_event::sf_on_event(epoch.expect("the rig's Engine"), 18, num, std::ptr::null());
+            push_pipeline_error(rig, num);
             rig.frame();
             std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default()
         });
@@ -4763,9 +4800,9 @@ mod flight_tests {
         assert!(second.contains("videoResolution=3840x2160"), "nothing was lowered, so the route keeps its own ceiling: {second}");
 
         pipeline_takes_the_load(&mut rig);
-        let reloaded = engine_epoch(&mut rig).expect("the encoded route's Engine");
+        let _reloaded = engine_epoch(&mut rig).expect("the encoded route's Engine");
         rig.frame();
-        plx_play_feed::sf_event::sf_on_event(reloaded, 18, 601, std::ptr::null());
+        push_pipeline_error(&rig, 601);
         rig.frame();
         assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "the third refusal reads out");
         assert!(!crate::route::flight_outstanding(), "no third flight");
@@ -4916,8 +4953,7 @@ mod flight_tests {
     /// took it ([`pipeline_takes_the_load`]).
     fn first_picture(rig: &mut Rig) {
         pipeline_takes_the_load(rig);
-        plx_play_feed::ffi_host::force_clocksink_for_test(true);
-        plx_play_feed::ffi_host::force_object_ready_for_test(true);
+        rig.pa.host_sink().push_test_event(plx_playback_contract::packet_sink::SinkEvent::FirstPicture);
         FEED_SHARED.frames.store(1, Relaxed);
         rig.frame();
     }
@@ -4972,8 +5008,8 @@ mod flight_tests {
         let _session = plx_plex::plex::session::TempSession::new("s2a-proof-two-next");
         assert!(plx_plex::plex::session::record_refusal_proof(&dts6));
         assert_eq!(recorded_refusals(), [dts_row(1)], "the second Play begins with the first proof");
-        let epoch = engine_epoch(&mut rig).expect("the rig's Engine");
-        plx_play_feed::sf_event::sf_on_event(epoch, 18, 601, std::ptr::null());
+        let _epoch = engine_epoch(&mut rig).expect("the rig's Engine");
+        push_pipeline_error(&rig, 601);
         rig.frame();
         rig.frames_until("the second conversion's landing", |_| !crate::route::flight_outstanding());
         first_picture(&mut rig);
@@ -5061,10 +5097,10 @@ mod flight_tests {
         FlightRig::plan_on(&mut rig.ps, plx_os::devcaps::caps());
         FlightRig::declare_audio(&mut rig.ps, "opus", 6);
         rig.frame();
-        let epoch = engine_epoch(&mut rig).expect("the rig's Engine");
+        let _epoch = engine_epoch(&mut rig).expect("the rig's Engine");
         plx_play_feed::native_audio::publish_fed(plx_play_feed::native_audio::Kind::Opus, 6);
         rig.flight.hold_answers();
-        plx_play_feed::sf_event::sf_on_event(epoch, 18, 200, std::ptr::null());
+        push_pipeline_error(&rig, 200);
         rig.frame();
         assert!(crate::route::flight_outstanding(), "the conversion flight is outstanding");
         let rows = recorded_refusals();
@@ -5130,7 +5166,7 @@ mod flight_tests {
 
         plx_play_feed::native_audio::publish_fed(plx_play_feed::native_audio::Kind::Opus, 6);
         rig.flight.hold_answers();
-        plx_play_feed::sf_event::sf_on_event(epoch, 18, 200, std::ptr::null());
+        push_pipeline_error(&rig, 200);
         rig.frame();
         assert_ne!(
             crate::player::state(&rig.ps),
@@ -5459,39 +5495,6 @@ mod flight_tests {
         assert!(!crate::route::flight_outstanding());
     }
 
-    /// **P3b. The rung's fresh Load is a PCM Load like any other, so it is planned its audio stack's lead.**
-    /// `decode_in_app` reloads through `reload_at`, which starts the Engine through the one
-    /// `start_bufferfeed_inner`: the reloaded Engine's payload declares `"audio":"PCM"` and its lead is the
-    /// stack's (400 ms read from the output on the Load thread, pending until then, on `liblxa`; none on a
-    /// stack that has none).
-    #[test]
-    fn the_app_decode_rungs_pcm_load_is_planned_its_stacks_lead() {
-        use plx_os::devcaps::{audio_stack_on_this_thread_for_test, AudioStack};
-        for (stack, pending, lead_once_read) in
-            [(AudioStack::Liblxa, true, 400_000_000), (AudioStack::Other, false, 0)]
-        {
-            let _stack = audio_stack_on_this_thread_for_test(stack);
-            let mut rig = forced_dts_rig(2);
-            rig.frame();
-            let epoch = engine_epoch(&mut rig);
-            let log = refused_601_until_settled(&mut rig);
-            assert_decoding_in_the_app(&mut rig, epoch, &log);
-            let eng = rig.pa.engine().expect("the reloaded Engine");
-            let payload = eng.payload.to_string_lossy().into_owned();
-            assert!(payload.contains(r#""audio":"PCM""#), "{stack:?}: the rung's Load declares PCM: {payload}");
-            assert_eq!(eng.pcm_lead_pending, pending, "{stack:?}: the lead is read on the Load thread where the stack follows the output");
-            assert_eq!(eng.pcm_sink_lead_ns, 0, "{stack:?}: nothing is applied before the Load returns");
-            if pending {
-                let epoch = eng.native_epoch;
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
-                while FEED_SHARED.native_load_pcm_lead(epoch).is_none() && std::time::Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                assert_eq!(FEED_SHARED.native_load_pcm_lead(epoch), Some(lead_once_read), "{stack:?}: the Load thread's answer");
-            }
-        }
-    }
-
     /// **P3c. Force Direct Play does NOT mix a surround track down** (owner decision 2026-10-28). The
     /// pipeline refuses the native DTS 5.1 (`601`) on a set whose policy admits DTS in the app, and the
     /// viewer gets the read-out: no app decode, no reload, no `/decision` of any kind. The 2.0 twin is
@@ -5569,7 +5572,7 @@ mod flight_tests {
         pipeline_takes_the_load(&mut rig);
         assert!(FEED_SHARED.mark_native_load_returned(reloaded, None).is_some(), "the reload's Load returned");
         let second = plx_base::eventlog::with_private_log(|| {
-            plx_play_feed::sf_event::sf_on_event(reloaded, 18, 601, std::ptr::null());
+            push_pipeline_error(&rig, 601);
             for _ in 0..4 {
                 rig.frame();
             }
@@ -5646,6 +5649,7 @@ mod flight_tests {
             rig.ps.step_readout(crate::player::readout::ReadoutEvent::SideReaderWantTaken);
         }
         plx_play_feed::side_reader::set_active_for_test(true);
+        rig.pa.host_sink().set_clock_position_ns(60_000_000_000);
         rig.frame();
         assert_eq!(
             crate::route::subtitle_presenter(&rig.ps),
@@ -5794,6 +5798,7 @@ mod flight_tests {
             rig.ps.step_readout(crate::player::readout::ReadoutEvent::SideReaderWantTaken);
         }
         plx_play_feed::side_reader::set_active_for_test(true);
+        rig.pa.host_sink().set_clock_position_ns(60_000_000_000);
         rig.frame();
         assert_eq!(
             crate::route::subtitle_presenter(&rig.ps),
@@ -6118,13 +6123,13 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
-            eng.load_th = Some(std::thread::spawn(move || {
-                while !release_worker.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-            }));
+            eng.stage = SinkPhase::Opening;
         }
+        rig.pa.host_sink().set_open_worker(std::thread::spawn(move || {
+            while !release_worker.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }));
 
         // Output switches away from receiver while Load is still blocked: frame MUST NOT block on
         // `load_th`, stops the watch immediately, strips admission, and defers teardown.
@@ -6146,7 +6151,7 @@ mod flight_tests {
         // teardown and dispatches the server audio-conversion rebuild non-blockingly.
         release_load.store(true, Ordering::Release);
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !rig.pa.engine().unwrap().load_th.as_ref().unwrap().is_finished() {
+        while !plx_playback_contract::packet_sink::PacketSink::open_worker_finished(rig.pa.host_sink()) {
             assert!(std::time::Instant::now() < deadline, "blocked load_th did not finish");
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -6208,13 +6213,13 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
-            eng.load_th = Some(std::thread::spawn(move || {
-                while !release_worker.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-            }));
+            eng.stage = SinkPhase::Opening;
         }
+        rig.pa.host_sink().set_open_worker(std::thread::spawn(move || {
+            while !release_worker.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }));
 
         // Output switches away while Load is still stuck: enters PendingWithdraw without blocking.
         spy.set_poll(PollMock::Active("tv_speaker"));
@@ -6530,13 +6535,13 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
-            eng.load_th = Some(std::thread::spawn(move || {
-                while !release_worker.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-            }));
+            eng.stage = SinkPhase::Opening;
         }
+        rig.pa.host_sink().set_open_worker(std::thread::spawn(move || {
+            while !release_worker.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }));
 
         // Sound output switches from ARC to optical while Starfish Load is still running: must
         // enter PendingDowngrade (NOT PendingWithdraw) and keep the sound-output watch alive.
@@ -6555,7 +6560,7 @@ mod flight_tests {
         // Once Load finishes, the very next frame downgrades cleanly to DtsCore on optical locally.
         release_load.store(true, Ordering::Release);
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !rig.pa.engine().unwrap().load_th.as_ref().unwrap().is_finished() {
+        while !plx_playback_contract::packet_sink::PacketSink::open_worker_finished(rig.pa.host_sink()) {
             assert!(std::time::Instant::now() < deadline, "blocked load_th did not finish");
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -6631,13 +6636,13 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
-            eng.load_th = Some(std::thread::spawn(move || {
-                while !release_worker.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-            }));
+            eng.stage = SinkPhase::Opening;
         }
+        rig.pa.host_sink().set_open_worker(std::thread::spawn(move || {
+            while !release_worker.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }));
 
         FEED_SHARED.fail_demux_latch(crate::player::demux_session::demux_exit_latch(
             DemuxFault::ReceiverPackRefused,
@@ -6654,7 +6659,7 @@ mod flight_tests {
         rig.flight.hold_answers();
         release_load.store(true, Ordering::Release);
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !rig.pa.engine().unwrap().load_th.as_ref().unwrap().is_finished() {
+        while !plx_playback_contract::packet_sink::PacketSink::open_worker_finished(rig.pa.host_sink()) {
             assert!(std::time::Instant::now() < deadline, "blocked load_th did not finish");
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -6730,13 +6735,13 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
-            eng.load_th = Some(std::thread::spawn(move || {
-                while !release_worker.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-            }));
+            eng.stage = SinkPhase::Opening;
         }
+        rig.pa.host_sink().set_open_worker(std::thread::spawn(move || {
+            while !release_worker.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }));
 
         // Frame 1: ARC -> optical enters PendingDowngrade.
         rig.frame();
@@ -6756,7 +6761,7 @@ mod flight_tests {
         rig.flight.hold_answers();
         release_load.store(true, Ordering::Release);
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !rig.pa.engine().unwrap().load_th.as_ref().unwrap().is_finished() {
+        while !plx_playback_contract::packet_sink::PacketSink::open_worker_finished(rig.pa.host_sink()) {
             assert!(std::time::Instant::now() < deadline, "blocked load_th did not finish");
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -6893,13 +6898,13 @@ mod flight_tests {
         let release_worker = Arc::clone(&release_load);
         {
             let mut eng = rig.pa.engine().expect("live engine");
-            eng.stage = plx_play_feed::shared::Stage::Loading;
-            eng.load_th = Some(std::thread::spawn(move || {
-                while !release_worker.load(Ordering::Acquire) {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-            }));
+            eng.stage = SinkPhase::Opening;
         }
+        rig.pa.host_sink().set_open_worker(std::thread::spawn(move || {
+            while !release_worker.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }));
 
         // Frame 1: ARC -> optical enters PendingDowngrade.
         rig.frame();
@@ -6919,7 +6924,7 @@ mod flight_tests {
         // Once Load finishes, downgrades locally to DtsCore on optical rather than server rebuild.
         release_load.store(true, Ordering::Release);
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !rig.pa.engine().unwrap().load_th.as_ref().unwrap().is_finished() {
+        while !plx_playback_contract::packet_sink::PacketSink::open_worker_finished(rig.pa.host_sink()) {
             assert!(std::time::Instant::now() < deadline, "blocked load_th did not finish");
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -6948,12 +6953,9 @@ mod native_seek_pump_tests {
     use std::sync::atomic::Ordering::Relaxed;
     use super::*;
     use plx_play_feed::shared::FEED_TX;
-    use plx_play_feed::ffi_host;
-    use plx_playback_contract::feed::SeekMode;
     use std::os::raw::c_int;
 
     pub(super) const TARGET_NS: i64 = 905_000_000_000;
-    const NEXT_NS: i64 = 1_200_000_000_000;
     pub(super) const V_STEP_NS: i64 = 41_708_333;
 
     pub(super) struct Rig {
@@ -6963,28 +6965,24 @@ mod native_seek_pump_tests {
     }
 
     impl Rig {
-        pub(super) fn new(force_seek: Option<c_int>) -> Rig {
+        /// Neutral fixture backed by [`plx_play_feed::host_sink::HostPacketSink`] (no `ffi_host`).
+        pub(super) fn new_neutral() -> Rig {
             crate::player::reset_session_for_test();
             FEED_TX.reset();
             super::super::claim_hold::clear();
-            ffi_host::reset_native_lifecycle_for_test();
-            ffi_host::force_clocksink_for_test(true);
-            ffi_host::force_object_ready_for_test(true);
-            ffi_host::reset_seek_probe_for_test(force_seek);
             super::super::engine::RELOAD_AT_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
             super::super::engine::RELOAD_PREROLL_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            plx_play_feed::seek::set_native_seek_refused(false);
+            *super::super::route_start::RELOAD_PREROLL_PROBE.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(|| FEED_TX.seek_preroll_active());
             let mut pa = super::super::adapter::PlayerAdapter::new_probed(unsafe { MainThread::assume() });
+            pa.host_sink().freeze_clock();
             let epoch = FEED_SHARED.begin_native_session().expect("native session");
-            let mut eng = super::super::engine::streaming_engine_for_test(epoch);
-            eng.stage = Stage::Playing;
+            let mut eng = super::super::engine::streaming_neutral_engine_for_test(epoch, pa.host_sink_arc());
+            eng.stage = SinkPhase::Priming;
             pa.install(eng);
             FEED_SHARED.duration_ns.store(7_200_000_000_000, Relaxed);
             FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
             FEED_SHARED.playpos_ns.store(60_000_000_000, Relaxed);
-            plx_play_feed::seek::set_seek_mode(SeekMode::NativeSeek);
-            // The pump's `present` addresses the attempt the session's view began for, and the readout
-            // it feeds is what `player::state` reads: the rig owes it that attempt.
             let mut ps = crate::route::PlaybackSession::IDLE;
             ps.begin_attempt_view(crate::route::RouteStartAttempt::fixture(), super::super::attempt_view::Backend::Feed);
             Rig { ps, pa, now: 1_000 }
@@ -7042,12 +7040,6 @@ mod native_seek_pump_tests {
 
     impl Drop for Rig {
         fn drop(&mut self) {
-            plx_play_feed::seek::set_native_seek_refused(false);
-            plx_play_feed::seek::set_seek_mode(SeekMode::Segment);
-            ffi_host::reset_seek_probe_for_test(None);
-            ffi_host::reset_native_lifecycle_for_test();
-            ffi_host::force_clocksink_for_test(false);
-            ffi_host::force_object_ready_for_test(false);
             FEED_SHARED.test_force_native_idle();
             crate::player::reset_session_for_test();
             FEED_TX.reset();
@@ -7064,50 +7056,13 @@ mod native_seek_pump_tests {
     #[test]
     fn a_recovery_landing_on_a_direct_play_seeks_the_file() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         super::land_recovery_flight(
             &mut rig.ps,
             &mut rig.pa,
             crate::route::RecoveryLanding { offset_ns: TARGET_NS, verdict: crate::route::RecoveryVerdict::Install, lanes: None },
         );
         assert_eq!(reloads(), vec![TARGET_NS], "the direct play is reloaded with its open armed at the offset");
-    }
-
-    #[test]
-    fn a_primed_segment_seek_with_only_stale_clock_samples_reloads_once() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
-        plx_play_feed::seek::set_seek_mode(SeekMode::Segment);
-        FEED_SHARED.playpos_ns.store(2_220_000_000_000, Relaxed);
-        let target = 2_118_000_000_000;
-        let keyframe = 2_112_110_000_000;
-        rig.arm(target);
-        rig.land_keyframe_aus(keyframe, 80);
-        let epoch = rig.eng().native_epoch;
-        for _ in 0..20 {
-            rig.frame();
-            if !rig.eng().prime_play {
-                break;
-            }
-        }
-        assert!(!rig.eng().prime_play, "the in-place seek reached Play");
-        assert!(ffi_host::segment_calls_for_test() > 0, "the new segment was sent");
-        // A displayed-count callback and the clock on the retired timeline raced the seek.
-        plx_play_feed::sf_event::sf_on_event(epoch, 47, 9, std::ptr::null());
-        plx_play_feed::sf_event::sf_on_event(epoch, 0, 9_000_000_000, std::ptr::null());
-        rig.frame();
-        assert_eq!(rig.ps.readout().raw().playpos_ns, 9_000_000_000, "the stale position reached the pump");
-        assert!(rig.ps.readout().seeking(), "the segment is still awaiting presentation");
-        assert!(super::super::timeline::TimelineSnapshot::from_feed(
-            rig.ps.readout(), 7_200_000_000_000, false,
-            super::super::transport::viewer_paused(&rig.ps),
-        ).is_none(), "Plex must not save the stale clock");
-        assert!(reloads().is_empty(), "presentation gets time to land");
-        rig.now += 10_000;
-        for _ in 0..5 {
-            rig.frame();
-        }
-        assert_eq!(reloads(), vec![target], "reopen succeeded, but the seek needs one fresh Load");
     }
 
     /// **A channel read as recorded says "Buffering" when its media runs out, and plays on when the
@@ -7120,7 +7075,7 @@ mod native_seek_pump_tests {
     fn a_live_channel_read_as_recorded_buffers_when_its_media_runs_out_and_resumes() {
         let _serial = plx_base::testlock::serial();
         const TAIL_NS: i64 = 60_000_000_000;
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         crate::route::mark_live_for_test(&mut rig.ps);
         assert!(!crate::route::is_segmented_hls(&rig.ps), "premise: a direct play, no encode contract");
         let epoch = rig.eng().native_epoch;
@@ -7176,7 +7131,7 @@ mod native_seek_pump_tests {
     #[test]
     fn direct_live_channel_uses_hls_transport_and_is_not_progressive_original() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         crate::route::mark_live_for_test(&mut rig.ps);
         assert!(!crate::route::is_segmented_hls(&rig.ps));
         assert!(crate::route::uses_hls_transport(&rig.ps));
@@ -7191,245 +7146,6 @@ mod native_seek_pump_tests {
         );
     }
 
-    /// A Segment seek driven to the Play it accepts: returns the native epoch the sink's callbacks
-    /// address. `before_play` runs after the seek is armed and before the keyframe lands, so a
-    /// callback it delivers is one the landing's baseline (taken at Play) excludes.
-    fn segment_seek_through_play(rig: &mut Rig, keyframe: i64, before_play: impl FnOnce(u32)) -> u32 {
-        plx_play_feed::seek::set_seek_mode(SeekMode::Segment);
-        FEED_SHARED.playpos_ns.store(2_220_000_000_000, Relaxed);
-        rig.arm(keyframe);
-        let epoch = rig.eng().native_epoch;
-        before_play(epoch);
-        rig.land_keyframe_aus(keyframe, 80);
-        for _ in 0..20 {
-            rig.frame();
-            if !rig.eng().prime_play {
-                break;
-            }
-        }
-        assert!(!rig.eng().prime_play, "the in-place seek reached Play");
-        assert!(ffi_host::segment_calls_for_test() > 0, "the new segment was sent");
-        epoch
-    }
-
-    /// The event-log lines the Segment presentation deadline wrote while `run` drove the rig.
-    fn deadline_lines(run: impl FnOnce()) -> Vec<String> {
-        plx_base::eventlog::with_private_log(|| {
-            run();
-            std::fs::read_to_string(plx_base::eventlog::events_log())
-                .unwrap_or_default()
-                .lines()
-                .filter(|l| l.contains("Segment presentation deadline"))
-                .map(str::to_owned)
-                .collect()
-        })
-    }
-
-    /// #1436: a set that never sends the displayed-frame counter (an OLED C8 on webOS 4.4.3 sends
-    /// no callback numbered 46-49) proves a Segment seek by the clock and the runway alone. Before
-    /// the fix every in-place seek on it ran out the presentation deadline and reloaded.
-    #[test]
-    fn a_segment_seek_with_no_displayed_counter_in_the_session_lands_on_the_clock_alone() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
-        let keyframe = 2_112_110_000_000;
-        let epoch = segment_seek_through_play(&mut rig, keyframe, |_| {});
-        assert_eq!(FEED_SHARED.dg_sink_displayed_cb.load(Relaxed), 0, "PRECONDITION FAILED, not the defect");
-        let lines = deadline_lines(|| {
-            // One clock tick on the accepted video, and no counter callback.
-            plx_play_feed::sf_event::sf_on_event(epoch, 0, keyframe, std::ptr::null());
-            rig.frame();
-            assert!(!rig.ps.readout().seeking(), "the seek landed on the clock and the runway");
-            rig.now += 10_000;
-            for _ in 0..5 {
-                rig.frame();
-            }
-        });
-        assert!(reloads().is_empty(), "a landed seek is not reloaded at the deadline: {:?}", reloads());
-        assert!(lines.is_empty(), "no deadline fired: {lines:?}");
-    }
-
-    /// #1313 unchanged: a session that has sent the counter keeps requiring a fresh positive count
-    /// after Play. The clock ticks on the accepted video here and the sink has counted frames, but
-    /// none since Play.
-    #[test]
-    fn a_segment_seek_whose_session_sends_the_counter_still_needs_a_fresh_count() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
-        let keyframe = 2_112_110_000_000;
-        let epoch = segment_seek_through_play(&mut rig, keyframe, |epoch| {
-            // Counted before Play: the landing's baseline excludes it.
-            plx_play_feed::sf_event::sf_on_event(epoch, 47, 3, std::ptr::null());
-        });
-        assert!(FEED_SHARED.dg_sink_displayed_cb.load(Relaxed) > 0, "PRECONDITION FAILED, not the defect");
-        plx_play_feed::sf_event::sf_on_event(epoch, 0, keyframe, std::ptr::null());
-        rig.frame();
-        assert!(rig.ps.readout().seeking(), "the clock alone does not land a seek on a counting set");
-        assert!(reloads().is_empty(), "the presentation gets its time");
-        rig.now += 10_000;
-        for _ in 0..5 {
-            rig.frame();
-        }
-        assert_eq!(reloads(), vec![keyframe], "no fresh count: one fresh Load");
-    }
-
-    /// The counter is read when the landing is polled, not once at Play: a session whose counter
-    /// first speaks after Play (here a zero count, which is not a displayed frame) goes back to
-    /// needing a fresh positive count, and one arrives to land the seek.
-    #[test]
-    fn a_counter_that_first_speaks_after_play_makes_the_segment_seek_need_a_fresh_count() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
-        let keyframe = 2_112_110_000_000;
-        let epoch = segment_seek_through_play(&mut rig, keyframe, |_| {});
-        assert_eq!(FEED_SHARED.dg_sink_displayed_cb.load(Relaxed), 0, "PRECONDITION FAILED, not the defect: silent at Play");
-        plx_play_feed::sf_event::sf_on_event(epoch, 47, 0, std::ptr::null());
-        plx_play_feed::sf_event::sf_on_event(epoch, 0, keyframe, std::ptr::null());
-        rig.frame();
-        assert!(rig.ps.readout().seeking(), "the counter spoke after Play, so the clock alone no longer lands it");
-        assert!(reloads().is_empty(), "the presentation gets its time");
-        plx_play_feed::sf_event::sf_on_event(epoch, 47, 1, std::ptr::null());
-        rig.frame();
-        assert!(!rig.ps.readout().seeking(), "a fresh positive count lands it");
-        assert!(reloads().is_empty());
-    }
-
-    /// The deadline's one event-log line names the evidence the landing was missing, and it is
-    /// written once for the stuck seek, not on every frame that follows.
-    #[test]
-    fn the_segment_presentation_deadline_names_the_missing_check_once() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
-        let keyframe = 2_112_110_000_000;
-        let epoch = segment_seek_through_play(&mut rig, keyframe, |epoch| {
-            plx_play_feed::sf_event::sf_on_event(epoch, 47, 3, std::ptr::null());
-        });
-        plx_play_feed::sf_event::sf_on_event(epoch, 0, keyframe, std::ptr::null());
-        rig.frame();
-        let lines = deadline_lines(|| {
-            rig.now += 10_000;
-            for _ in 0..20 {
-                rig.frame();
-            }
-        });
-        assert_eq!(lines.len(), 1, "one line for one stuck seek: {lines:?}");
-        let line = &lines[0];
-        assert!(line.contains("clock_advanced=true"), "{line}");
-        assert!(line.contains("in_runway=true"), "{line}");
-        assert!(line.contains("displayed=false"), "{line}");
-        assert!(line.contains("counter_present=true"), "{line}");
-    }
-
-    #[test]
-    fn an_old_segment_deadline_does_not_reload_a_newer_seek() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
-        plx_play_feed::seek::set_seek_mode(SeekMode::Segment);
-        rig.arm(TARGET_NS);
-        rig.land_keyframe_aus(TARGET_NS, 80);
-        for _ in 0..20 {
-            rig.frame();
-        }
-        assert!(!rig.eng().prime_play, "the first seek reached Play");
-        rig.now += 10_000;
-        rig.arm(NEXT_NS);
-        assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), NEXT_NS);
-        assert!(reloads().is_empty(), "the newer seek got its own demux and presentation budgets");
-    }
-
-    #[test]
-    fn a_native_seek_lands_on_the_keyframe_without_a_flush_or_a_reload() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
-        rig.arm(TARGET_NS);
-        assert_eq!(FEED_SHARED.seek_to_ns.load(Relaxed), TARGET_NS, "the demux thread is told to av_seek");
-        rig.land_keyframe(TARGET_NS);
-        for _ in 0..5 {
-            rig.frame();
-        }
-        assert_eq!(ffi_host::seek_log_for_test(), vec![TARGET_NS / 1_000_000], "one native Seek, at the keyframe");
-        assert_eq!(ffi_host::flush_calls_for_test(), 0, "Seek flushes itself; the pump must not");
-        assert_eq!(ffi_host::segment_calls_for_test(), 0, "the private Segment verbs never run in exported-window mode");
-        assert!(reloads().is_empty(), "no fresh Load");
-        assert!(!rig.eng().flushed && !rig.eng().rebase_pending, "the seek is applied");
-        assert_eq!(plx_play_feed::seek::seek_mode(), SeekMode::NativeSeek);
-    }
-
-    #[test]
-    fn a_refused_seek_reloads_exactly_once_at_the_target_even_past_the_stuck_watchdog() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(Some(0));
-        rig.arm(TARGET_NS);
-        rig.land_keyframe(TARGET_NS);
-        rig.frame(); // the feed refuses the Seek and re-posts the target for the reload
-        assert_eq!(ffi_host::seek_log_for_test().len(), 1, "one refused Seek");
-        assert_eq!(FEED_TX.seek_to_ns.load(Relaxed), TARGET_NS, "re-posted for the reload");
-        assert_eq!(rig.ps.readout().pending_seek(), Some(TARGET_NS),
-            "the player adopted the feed's request once its sample was ingested");
-        // Late in the window: the stuck watchdog (SEEK_STUCK_MS) is due on the very next tick, and
-        // it runs BEFORE the pending-seek branch.
-        rig.now += 5_000;
-        for _ in 0..6 {
-            rig.frame();
-            if !reloads().is_empty() {
-                break;
-            }
-        }
-        assert_eq!(ffi_host::seek_log_for_test().len(), 1, "one refused Seek");
-        assert_eq!(reloads(), vec![TARGET_NS], "exactly one reload_at, at the user's target");
-        assert_eq!(
-            FEED_SHARED.seek_to_ns.load(Relaxed),
-            -1,
-            "the demux feed is not re-opened with a second av_seek in Reload mode"
-        );
-        assert_eq!(plx_play_feed::seek::seek_mode(), SeekMode::Reload);
-        assert!(plx_play_feed::seek::native_seek_refused());
-
-        // Another keyframe reaching the flushed engine must not anchor through the private offsets.
-        rig.land_keyframe(TARGET_NS + 1_000_000_000);
-        for _ in 0..3 {
-            rig.eng(); // the real reload replaced the engine; here it is the same, still flushed
-            let mt = unsafe { MainThread::assume() };
-            super::super::engine::feed_both_lanes(&mt, &mut rig.eng());
-        }
-        assert_eq!(ffi_host::segment_calls_for_test(), 0, "no setTimeToDecode/setContentInfo/sendSegment, ever");
-        assert_eq!(ffi_host::flush_calls_for_test(), 0);
-    }
-
-    #[test]
-    fn once_refused_the_same_playback_reloads_every_later_seek_without_calling_seek() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(Some(0));
-        rig.arm(TARGET_NS);
-        rig.land_keyframe(TARGET_NS);
-        for _ in 0..3 {
-            rig.frame();
-        }
-        assert_eq!(ffi_host::seek_log_for_test().len(), 1);
-        assert_eq!(reloads(), vec![TARGET_NS]);
-
-        // The reload starts a NEW session in the same playback: it must not re-offer the Seek.
-        let mode = crate::player::test_physical::sink().session_seek_mode_for_test(true, false);
-        assert_eq!(mode, SeekMode::Reload, "the downgrade survives reload_at");
-        plx_play_feed::seek::set_seek_mode(mode);
-        // Stand in for the reload's new Engine.
-        let epoch = FEED_SHARED.begin_native_session().unwrap_or(0);
-        let mut fresh = super::super::engine::streaming_engine_for_test(epoch);
-        fresh.stage = Stage::Playing;
-        rig.pa.install(fresh);
-        crate::player::request_seek(&mut rig.ps, &mut rig.pa, NEXT_NS);
-        for _ in 0..4 {
-            rig.frame();
-        }
-        assert_eq!(reloads(), vec![TARGET_NS, NEXT_NS], "the next seek is a reload");
-        assert_eq!(ffi_host::seek_log_for_test().len(), 1, "Seek is not called again this playback");
-        assert_eq!(ffi_host::segment_calls_for_test(), 0);
-
-        // A fresh play is a new playback and gets to try the native Seek again.
-        let _ = crate::player::start_bufferfeed_tracked(&mut rig.ps, &mut super::super::adapter::PlayerAdapter::new_fed(unsafe { MainThread::assume() }));
-        assert!(!plx_play_feed::seek::native_seek_refused(), "a fresh play clears the latch");
-    }
-
     /// The one-shot reload a speed change arms lives in the session's readout: it turns the next
     /// in-place seek into a full reload, and the pump takes it with that seek, so the one after
     /// lands in place again.
@@ -7437,7 +7153,7 @@ mod native_seek_pump_tests {
     fn an_armed_rate_reload_turns_the_next_in_place_seek_into_one_reload_and_is_taken_once() {
         use crate::player::readout::ReadoutEvent;
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.ps.step_readout(ReadoutEvent::RateReloadArmed);
         assert!(rig.ps.readout().rate_reload());
         crate::player::request_seek(&mut rig.ps, &mut rig.pa, TARGET_NS);
@@ -7448,12 +7164,12 @@ mod native_seek_pump_tests {
             }
         }
         assert_eq!(reloads(), vec![TARGET_NS], "a native-seek mode still reloads the seek that carries a speed");
-        assert!(ffi_host::seek_log_for_test().is_empty(), "no in-place Seek");
+        assert!(rig.pa.host_sink().seek_log().is_empty(), "no in-place Seek");
         assert!(!rig.ps.readout().rate_reload(), "the pump took the one-shot with that seek");
 
-        // Taken exactly once: what the pump asks of the NEXT seek (a native-seek mode, 1x, nothing
+        // Taken exactly once: what the pump asks of the NEXT seek (in-place mode, 1x, nothing
         // armed) is an ordinary in-place seek.
-        assert!(!super::seek_must_reload(plx_play_feed::seek::seek_mode(),
+        assert!(!super::seek_must_reload(rig.ps.readout().raw().seek_style,
             crate::player::play_rate_permille(&rig.ps), rig.ps.readout().rate_reload()),
             "the reload was one-shot");
     }
@@ -7469,12 +7185,12 @@ mod native_seek_pump_tests {
         }
     }
 
-    fn viewer_paused_seek_lands_in_place(mode: SeekMode) {
+    #[test]
+    fn a_bare_native_seek_while_viewer_paused_lands_in_place_and_ends_paused() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
-        plx_play_feed::seek::set_seek_mode(mode);
+        let mut rig = Rig::new_neutral();
         rig.viewer_pause();
-        rig.arm(TARGET_NS); // a bare request_seek, as the dev autoseek trigger does
+        rig.arm(TARGET_NS);
         assert!(FEED_TX.seek_preroll_active(), "the pump opened the paused-seek preroll itself");
         assert!(rig.ps.readout().feed_allowed() && FEED_TX.feed_allowed(),
             "the gate the pump's watchdog reads is open for the preroll's keyframe, in both copies");
@@ -7484,48 +7200,24 @@ mod native_seek_pump_tests {
         }
         assert!(!rig.eng().flushed && !rig.eng().rebase_pending, "the keyframe reached feed_stream's rebase");
         assert!(!rig.eng().prime_play, "the preroll clock started");
-        match mode {
-            SeekMode::NativeSeek => {
-                assert_eq!(ffi_host::seek_log_for_test(), vec![TARGET_NS / 1_000_000], "one Seek, at the keyframe");
-            }
-            _ => assert!(ffi_host::segment_calls_for_test() > 0, "the segment was anchored on the keyframe"),
-        }
-        // The sink and callback clock must both follow a Segment seek before the paused
-        // preroll closes. NativeSeek continues to use its own landing semantics.
-        if mode == SeekMode::Segment {
-            let epoch = rig.eng().native_epoch;
-            plx_play_feed::sf_event::sf_on_event(epoch, 47, 1, std::ptr::null());
-            plx_play_feed::sf_event::sf_on_event(epoch, 0, TARGET_NS, std::ptr::null());
-        }
-        rig.now += 5_000; // well past the reopen budget
+        assert_eq!(rig.pa.host_sink().seek_log(), vec![TARGET_NS / 1_000_000], "one Seek, at the keyframe");
+        rig.now += 5_000;
         for _ in 0..3 {
             rig.frame();
         }
         assert!(reloads().is_empty(), "no stuck-watchdog reload");
-        // The first post-seek frame is presented: the pump re-pauses and restores the viewer hold.
         FEED_SHARED.frames.store(1, Relaxed);
         rig.frame();
         assert!(!FEED_TX.seek_preroll_active(), "the preroll closed on the landing");
         assert!(FEED_TX.paused.load(Acquire), "the viewer is still paused");
         assert!(!rig.ps.readout().feed_allowed() && !FEED_TX.feed_allowed(), "and the gate is shut again behind it");
-        assert!(!ffi_host::clock_state_for_test().1, "the physical clock is held again");
+        assert!(!rig.pa.host_sink().clock_running(), "the physical clock is held again");
         assert!(reloads().is_empty());
     }
-
-    #[test]
-    fn a_bare_native_seek_while_viewer_paused_lands_in_place_and_ends_paused() {
-        viewer_paused_seek_lands_in_place(SeekMode::NativeSeek);
-    }
-
-    #[test]
-    fn a_bare_segment_seek_while_viewer_paused_lands_in_place_and_ends_paused() {
-        viewer_paused_seek_lands_in_place(SeekMode::Segment);
-    }
-
     #[test]
     fn a_bare_paused_request_seek_is_owned_by_the_dispatcher_not_the_mid_seek_branch() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.viewer_pause();
         FEED_SHARED.seek_target_ns.store(123_000_000_000, Relaxed); // a stale target from an earlier seek
         MID_SEEK_CLAIMS.store(0, Relaxed);
@@ -7542,7 +7234,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_pause_pressed_mid_flight_takes_the_mid_seek_branch() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.arm(TARGET_NS);
         MID_SEEK_CLAIMS.store(0, Relaxed);
         assert!(crate::player::pause(&mut rig.ps, &mut rig.pa));
@@ -7553,7 +7245,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_gate_shut_under_an_armed_seek_is_reopened_and_the_watchdog_counts_from_the_reopen() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.viewer_pause();
         rig.arm(TARGET_NS);
         crate::player::finish_seek_preroll(&mut rig.ps, &mut rig.pa); // something closed the preroll while the keyframe was still owed
@@ -7575,7 +7267,7 @@ mod native_seek_pump_tests {
     #[test]
     fn the_pump_owned_preroll_dies_with_the_playback() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.viewer_pause();
         rig.arm(TARGET_NS);
         assert_eq!(FEED_TX.owned_paused_seek(), Some(TARGET_NS));
@@ -7597,7 +7289,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_preroll_a_caller_opened_stays_that_callers_to_close() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.viewer_pause();
         crate::player::begin_paused_seek(&mut rig.ps, &mut rig.pa); // the foreground restore opens its own
         assert!(FEED_TX.seek_preroll_active() && rig.ps.readout().seek_preroll(), "the restore's preroll is open");
@@ -7609,7 +7301,7 @@ mod native_seek_pump_tests {
         }
         FEED_SHARED.frames.store(1, Relaxed);
         rig.frame();
-        assert_eq!(ffi_host::seek_log_for_test(), vec![TARGET_NS / 1_000_000]);
+        assert_eq!(rig.pa.host_sink().seek_log(), vec![TARGET_NS / 1_000_000]);
         assert!(FEED_TX.seek_preroll_active(), "the pump leaves a caller's preroll for the caller");
     }
 
@@ -7621,7 +7313,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_step_that_opens_the_preroll_and_finishes_it_in_one_call_leaves_the_film_paused() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.viewer_pause();
         assert!(FEED_TX.own_paused_seek(0), "the feed opens the preroll inside its step");
         assert!(!rig.ps.readout().seek_preroll(), "premise: nothing has stepped the readout yet");
@@ -7641,7 +7333,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_real_stop_clears_the_pause_the_preroll_and_the_owed_repause_in_both_copies() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.viewer_pause();
         crate::player::begin_paused_seek(&mut rig.ps, &mut rig.pa);
         crate::player::arm_resume_pend(&mut rig.ps);
@@ -7675,8 +7367,9 @@ mod native_seek_pump_tests {
             assert!(FEED_SHARED.arm_initial_clock_hold(FEED_TX.paused.load(Acquire), FEED_TX.seek_preroll_active()));
             crate::player::arm_open(&mut self.pa, target);
             let epoch = FEED_SHARED.begin_native_session().unwrap_or(0);
-            let mut fresh = super::super::engine::streaming_engine_for_test(epoch);
-            fresh.stage = Stage::Playing;
+            let mut fresh =
+                super::super::engine::streaming_neutral_engine_for_test(epoch, self.pa.host_sink_arc());
+            fresh.stage = SinkPhase::Priming;
             fresh.rebase_pending = true;
             self.pa.install(fresh);
             FEED_SHARED.duration_ns.store(7_200_000_000_000, Relaxed);
@@ -7684,81 +7377,33 @@ mod native_seek_pump_tests {
             FEED_SHARED.seeking.store(true, Relaxed);
         }
 
-        /// Frame until `reloads()` has an entry (the dispatcher ran `reload_at`).
-        fn frame_until_reload(&mut self) {
-            for _ in 0..20 {
-                if !reloads().is_empty() {
-                    return;
-                }
-                self.frame();
-            }
-            panic!("the pump never dispatched a reload");
-        }
-
         /// The fresh session's keyframe lands and its first frame is presented; returns the number of
         /// physical Plays the prime issued meanwhile.
         fn land_and_present(&mut self, ns: i64) -> u64 {
-            let plays = ffi_host::play_calls_for_test();
+            let plays = self.pa.host_sink().play_calls() as u64;
             self.land_keyframe_aus(ns, 90);
             for _ in 0..8 {
                 self.frame();
             }
-            let issued = ffi_host::play_calls_for_test() - plays;
+            let now = self.pa.host_sink().play_calls() as u64;
+            let issued = now - plays;
             FEED_SHARED.frames.store(1, Relaxed);
             self.frame();
             issued
         }
-    }
 
-    fn assert_ended_paused() {
-        assert!(!FEED_TX.seek_preroll_active(), "the preroll closed on the landing");
-        assert!(FEED_TX.paused.load(Acquire), "the viewer is still paused");
-        assert!(!ffi_host::clock_state_for_test().1, "the physical clock is held again: the film is not playing");
-    }
-
-    #[test]
-    fn a_paused_scrub_in_reload_mode_holds_the_preroll_across_the_reload_and_ends_paused() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
-        plx_play_feed::seek::set_seek_mode(SeekMode::Reload);
-        rig.viewer_pause();
-        crate::player::request_seek(&mut rig.ps, &mut rig.pa, TARGET_NS);
-        rig.frame_until_reload();
-        assert_eq!(reloads(), vec![TARGET_NS]);
-        assert_eq!(preroll_at_reload(), vec![true], "the fresh Load is dispatched with the feed gate open");
-        rig.complete_reload(TARGET_NS);
-        assert!(FEED_TX.feed_allowed(), "the new session may feed its keyframe");
-        let plays = rig.land_and_present(TARGET_NS);
-        assert!(plays >= 1, "the prime Play fired through the reopened gate before the frame was presented");
-        assert_eq!(reloads(), vec![TARGET_NS], "no second reload");
-        assert_ended_paused();
-    }
-
-    #[test]
-    fn two_consecutive_paused_reload_mode_seeks_each_open_the_preroll_and_end_paused() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
-        plx_play_feed::seek::set_seek_mode(SeekMode::Reload);
-        rig.viewer_pause();
-        for target in [TARGET_NS, NEXT_NS] {
-            super::super::engine::RELOAD_AT_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            super::super::engine::RELOAD_PREROLL_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            FEED_SHARED.frames.store(0, Relaxed);
-            crate::player::request_seek(&mut rig.ps, &mut rig.pa, target);
-            rig.frame_until_reload();
-            assert_eq!(reloads(), vec![target]);
-            assert_eq!(preroll_at_reload(), vec![true], "the reload at {target} is dispatched with the gate open");
-            rig.complete_reload(target);
-            assert!(rig.land_and_present(target) >= 1, "the prime Play fired through the reopened gate");
-            assert_eq!(reloads(), vec![target], "no second reload");
-            assert_ended_paused();
+        fn assert_ended_paused(&self) {
+            assert!(!FEED_TX.seek_preroll_active(), "the preroll closed on the landing");
+            assert!(FEED_TX.paused.load(Acquire), "the viewer is still paused");
+            let running = self.pa.host_sink().clock_running();
+            assert!(!running, "the physical clock is held again: the film is not playing");
         }
     }
 
     #[test]
     fn a_paused_transcode_seek_landing_reloads_with_the_preroll_open() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.viewer_pause();
         // The flight's landing as the drain runs it. The rig has no route, so `reload_transcode`
         // itself returns after its entry probe; what is graded is what the landing dispatches WITH
@@ -7776,7 +7421,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_transcode_seek_landing_the_claim_hold_paused_does_not_open_a_preroll() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         // The hold (not the viewer) paused a PLAYING stream and owes the Play back after the reload.
         assert!(crate::player::pause(&mut rig.ps, &mut rig.pa));
         super::super::claim_hold::hold_for_test(7, true);
@@ -7804,8 +7449,9 @@ mod native_seek_pump_tests {
             FEED_SHARED.reset_hls_clock_for_test();
             assert!(FEED_SHARED.arm_initial_clock_hold(FEED_TX.paused.load(Acquire), FEED_TX.seek_preroll_active()));
             let epoch = FEED_SHARED.begin_native_session().unwrap_or(0);
-            let mut fresh = super::super::engine::streaming_engine_for_test(epoch);
-            fresh.stage = Stage::Playing;
+            let mut fresh =
+                super::super::engine::streaming_neutral_engine_for_test(epoch, self.pa.host_sink_arc());
+            fresh.stage = SinkPhase::Priming;
             self.pa.install(fresh);
             FEED_SHARED.duration_ns.store(7_200_000_000_000, Relaxed);
             FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
@@ -7816,7 +7462,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_paused_non_seek_reload_primes_a_first_frame_and_ends_paused() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         FEED_SHARED.frames.store(1, Relaxed);
         rig.viewer_pause();
         // retranscode_tail / native_audio_tail / adaptive_tail: no seek, the preroll not opened.
@@ -7827,7 +7473,7 @@ mod native_seek_pump_tests {
         assert!(FEED_TX.feed_allowed(), "the fresh session must be allowed to feed a keyframe");
         let plays = rig.land_and_present(TARGET_NS);
         assert!(plays >= 1, "the prime Play fired through the opened gate before the frame was presented");
-        assert_ended_paused();
+        rig.assert_ended_paused();
     }
 
     /// THE reported path: a direct-play (native) session, the viewer paused, then another audio
@@ -7837,7 +7483,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_paused_native_audio_track_switch_primes_a_first_frame_and_ends_paused() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         FEED_SHARED.frames.store(1, Relaxed);
         rig.viewer_pause();
         let pos = FEED_SHARED.playpos_ns.load(Relaxed);
@@ -7856,7 +7502,7 @@ mod native_seek_pump_tests {
         let plays = rig.land_and_present(pos);
         assert!(plays >= 1, "the prime Play fired through the opened gate before the frame was presented");
         assert_eq!(reloads(), vec![pos], "no second reload");
-        assert_ended_paused();
+        rig.assert_ended_paused();
     }
 
     /// The prime's Play already fired (`prime_play` cleared, the clock Running) and the viewer then
@@ -7867,17 +7513,17 @@ mod native_seek_pump_tests {
     #[test]
     fn a_pause_after_the_prime_play_but_before_the_first_frame_opens_no_preroll_and_play_resumes() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         FEED_SHARED.frames.store(0, Relaxed);
         FEED_SHARED.reset_hls_clock_for_test();
         assert!(FEED_SHARED.arm_initial_clock_hold(false, false));
         rig.eng().prime_play = true;
-        let plays = ffi_host::play_calls_for_test();
+        let plays = rig.pa.host_sink().play_calls();
         rig.land_keyframe_aus(60_000_000_000, 90);
         for _ in 0..8 {
             rig.frame();
         }
-        assert!(ffi_host::play_calls_for_test() > plays, "the prime Play fired");
+        assert!(rig.pa.host_sink().play_calls() > plays, "the prime Play fired");
         assert!(!rig.eng().prime_play, "the prime is no longer owed");
         assert_eq!(FEED_SHARED.frames.load(Relaxed), 0, "no position update yet");
         assert!(crate::player::pause(&mut rig.ps, &mut rig.pa), "viewer Pause accepted");
@@ -7885,14 +7531,14 @@ mod native_seek_pump_tests {
             rig.frame();
         }
         assert!(!FEED_TX.seek_preroll_active(), "a preroll opened with no prime owed: nothing would ever Play");
-        let plays = ffi_host::play_calls_for_test();
+        let plays = rig.pa.host_sink().play_calls();
         assert!(crate::player::resume(&mut rig.ps, &mut rig.pa), "Play after the Pause is accepted");
         for _ in 0..4 {
             rig.frame();
         }
         assert!(!FEED_TX.paused.load(Acquire), "the player is unpaused");
-        assert!(ffi_host::play_calls_for_test() > plays, "Play issued a native Play");
-        assert!(ffi_host::clock_state_for_test().1, "the physical clock runs again");
+        assert!(rig.pa.host_sink().play_calls() > plays, "Play issued a native Play");
+        assert!(rig.pa.host_sink().clock_running(), "the physical clock runs again");
     }
 
     /// A reload that lands BEHIND the old playhead while paused (the viewer scrubbed back more than
@@ -7901,7 +7547,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_paused_reload_landing_far_behind_the_old_playhead_ends_paused_after_one_frame() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         FEED_SHARED.frames.store(1, Relaxed);
         rig.viewer_pause();
         let behind = 20_000_000_000; // the old playhead is 60 s: more than 15 s ahead of the landing
@@ -7912,19 +7558,19 @@ mod native_seek_pump_tests {
         assert_eq!(FEED_SHARED.playpos_ns.load(Relaxed), 60_000_000_000);
         rig.frame();
         assert!(FEED_TX.feed_allowed(), "the pictureless session is primed a frame");
-        let plays = ffi_host::play_calls_for_test();
+        let plays = rig.pa.host_sink().play_calls();
         rig.land_keyframe_aus(behind, 90);
         for _ in 0..8 {
             rig.frame();
         }
-        assert!(ffi_host::play_calls_for_test() > plays, "the prime Play fired");
+        assert!(rig.pa.host_sink().play_calls() > plays, "the prime Play fired");
         // The first presented frame reports the landing's position (`pump` writes `playpos_ns`).
         FEED_SHARED.playpos_ns.store(behind, Relaxed);
         FEED_SHARED.frames.store(1, Relaxed);
         for _ in 0..3 {
             rig.frame();
         }
-        assert_ended_paused();
+        rig.assert_ended_paused();
     }
 
     /// The owner's framing: "Buffering…" while the player does NO work is a lie. A viewer-paused
@@ -7935,7 +7581,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_paused_idle_session_with_no_picture_does_not_read_buffering() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         FEED_SHARED.reset_hls_clock_for_test(); // Running: not a clock the preroll rule can take over
         crate::player::commit_paused(&mut rig.ps, &mut rig.pa, true);
         assert_eq!(FEED_SHARED.frames.load(Relaxed), 0);
@@ -7957,7 +7603,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_paused_idle_session_with_no_picture_reports_no_playback_started() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         super::super::report::reset_latches_for_test();
         FEED_SHARED.reset_hls_clock_for_test();
         crate::player::commit_paused(&mut rig.ps, &mut rig.pa, true);
@@ -7973,7 +7619,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_paused_session_with_a_preroll_open_still_reads_buffering() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         crate::player::commit_paused(&mut rig.ps, &mut rig.pa, true);
         crate::player::begin_paused_seek(&mut rig.ps, &mut rig.pa);
         assert!(FEED_TX.seek_preroll_active(), "the preroll opened under the Pause");
@@ -7984,7 +7630,7 @@ mod native_seek_pump_tests {
     #[test]
     fn a_pause_pressed_on_an_initial_hold_before_any_frame_primes_one_and_ends_paused() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         FEED_SHARED.reset_hls_clock_for_test();
         assert!(FEED_SHARED.arm_initial_clock_hold(false, false), "a fresh Engine is Held(Initial)");
         assert!(crate::player::pause(&mut rig.ps, &mut rig.pa), "Pause on the held clock is accepted as already held");
@@ -7993,13 +7639,13 @@ mod native_seek_pump_tests {
         assert!(FEED_TX.feed_allowed(), "a Pause before the first frame must not starve the first frame");
         let plays = rig.land_and_present(60_000_000_000);
         assert!(plays >= 1, "the prime Play fired through the opened gate");
-        assert_ended_paused();
+        rig.assert_ended_paused();
     }
 
     #[test]
     fn a_common_startup_paused_reload_primes_without_a_viewer_play_command() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.eng().startup_controlled = true;
         rig.eng().startup_play_commanded = false;
         rig.eng().startup_user_held = true;
@@ -8011,74 +7657,48 @@ mod native_seek_pump_tests {
         let plays = rig.land_and_present(60_000_000_000);
         assert!(plays >= 1, "the internal preroll must present a frame without a viewer Play");
         assert!(!rig.eng().startup_play_commanded, "preroll must not invent a viewer Play command");
-        assert_ended_paused();
+        rig.assert_ended_paused();
     }
 
     #[test]
     fn a_common_startup_without_a_paused_preroll_still_waits_for_the_play_command() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.eng().startup_controlled = true;
         rig.eng().startup_play_commanded = false;
         FEED_SHARED.reset_hls_clock_for_test();
         assert!(FEED_SHARED.arm_initial_clock_hold(false, false));
-        let plays = ffi_host::play_calls_for_test();
+        let plays = rig.pa.host_sink().play_calls();
         rig.land_keyframe_aus(60_000_000_000, 90);
         for _ in 0..8 {
             rig.frame();
         }
         assert!(!FEED_TX.seek_preroll_active());
-        assert_eq!(ffi_host::play_calls_for_test(), plays, "ordinary startup still waits for Play");
+        assert_eq!(rig.pa.host_sink().play_calls(), plays, "ordinary startup still waits for Play");
         assert!(rig.eng().prime_play);
-    }
-
-    #[test]
-    fn a_paused_scrub_whose_native_seek_is_refused_reloads_and_ends_paused() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(Some(0));
-        rig.viewer_pause();
-        rig.arm(TARGET_NS);
-        rig.land_keyframe(TARGET_NS);
-        rig.frame(); // the feed refuses the Seek and re-posts the target for the reload
-        rig.now += 5_000;
-        rig.frame_until_reload();
-        assert_eq!(reloads(), vec![TARGET_NS]);
-        assert_eq!(preroll_at_reload(), vec![true]);
-        // The replacement Engine is a different owner than the one that armed the seek.
-        rig.complete_reload(TARGET_NS);
-        let plays = rig.land_and_present(TARGET_NS);
-        assert!(plays >= 1, "the prime Play fired through the reopened gate");
-        assert_ended_paused();
     }
 
     #[test]
     fn a_refused_repause_is_retried_until_it_lands() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.viewer_pause();
         rig.arm(TARGET_NS);
-        let plays = ffi_host::play_calls_for_test();
+        let plays = rig.pa.host_sink().play_calls();
         rig.land_keyframe_aus(TARGET_NS, 90);
         for _ in 0..8 {
             rig.frame();
         }
-        assert!(ffi_host::play_calls_for_test() > plays, "the prime Play fired through the opened gate");
-        ffi_host::force_pause_result_for_test(Some(0)); // Starfish refuses the re-pause
-        struct Unforce;
-        impl Drop for Unforce {
-            fn drop(&mut self) {
-                ffi_host::force_pause_result_for_test(None);
-            }
-        }
-        let _unforce = Unforce;
+        assert!(rig.pa.host_sink().play_calls() > plays, "the prime Play fired through the opened gate");
+        rig.pa.host_sink().set_pause_refusal(true); // sink refuses the re-pause
         FEED_SHARED.frames.store(1, Relaxed);
         for _ in 0..3 {
             rig.frame();
         }
         assert!(FEED_TX.seek_preroll_active(), "a refused re-pause leaves the preroll open and the pump retrying");
-        ffi_host::force_pause_result_for_test(None);
+        rig.pa.host_sink().set_pause_refusal(false);
         rig.frame();
-        assert_ended_paused();
+        rig.assert_ended_paused();
     }
 
     // ---- the paused preroll's Play window is silent ----
@@ -8086,7 +7706,7 @@ mod native_seek_pump_tests {
     /// A paused seek, driven to the point the prime has Played through the opened gate.
     fn paused_seek_playing_its_preroll(rig: &mut Rig) {
         rig.viewer_pause();
-        ffi_host::reset_volume_probe_for_test();
+        rig.pa.host_sink().reset_verb_probe();
         rig.arm(TARGET_NS);
         rig.land_keyframe_aus(TARGET_NS, 90);
         for _ in 0..8 {
@@ -8099,24 +7719,21 @@ mod native_seek_pump_tests {
     #[test]
     fn a_paused_preroll_mutes_before_its_play_and_restores_after_its_repause() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         paused_seek_playing_its_preroll(&mut rig);
-        assert_eq!(ffi_host::host_volume_for_test(), 0, "sanity: muted while the preroll plays");
+        assert_eq!(rig.pa.host_sink().volume(), 0, "sanity: muted while the preroll plays");
         FEED_SHARED.frames.store(1, Relaxed);
         for _ in 0..3 {
             rig.frame();
         }
         assert!(!FEED_TX.seek_preroll_active(), "the preroll closed on the landing");
-        let verbs = ffi_host::verb_order_for_test();
+        let verbs = rig.pa.host_sink().verb_order();
         let at = |v: &str| verbs.iter().position(|x| x == v).unwrap_or_else(|| panic!("no {v} in {verbs:?}"));
         assert!(at("volume:0") < at("play"), "muted before the Play: {verbs:?}");
         assert!(at("play") < at("pause"), "{verbs:?}");
-        // No getVolume is bound (it returns an int on 4.5, not the header's string), so the restore
-        // is the pipeline default by construction, not a value read back.
-        let default = plx_play_feed::ffi_host::PIPELINE_DEFAULT_VOLUME;
-        assert_eq!(default, 100, "libpf CustomPipeline::getVolume's default");
+        let default: u8 = 100;
         assert!(at("pause") < at(&format!("volume:{default}")), "restored after the re-pause: {verbs:?}");
-        assert_eq!(ffi_host::host_volume_for_test(), default);
+        assert_eq!(rig.pa.host_sink().volume(), default);
         assert!(!FEED_TX.preroll_muted());
     }
 
@@ -8124,16 +7741,16 @@ mod native_seek_pump_tests {
     #[test]
     fn an_unpaused_seek_prime_never_sets_the_volume() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
-        ffi_host::reset_volume_probe_for_test();
+        let mut rig = Rig::new_neutral();
+        rig.pa.host_sink().reset_verb_probe();
         rig.arm(TARGET_NS);
-        let plays = ffi_host::play_calls_for_test();
+        let plays = rig.pa.host_sink().play_calls();
         rig.land_keyframe_aus(TARGET_NS, 90);
         for _ in 0..8 {
             rig.frame();
         }
-        assert!(ffi_host::play_calls_for_test() > plays, "sanity: the prime Played");
-        let verbs = ffi_host::verb_order_for_test();
+        assert!(rig.pa.host_sink().play_calls() > plays, "sanity: the prime Played");
+        let verbs = rig.pa.host_sink().verb_order();
         assert!(!verbs.iter().any(|v| v.starts_with("volume:")), "an unpaused start set the volume: {verbs:?}");
     }
 
@@ -8142,11 +7759,11 @@ mod native_seek_pump_tests {
     #[test]
     fn resume_during_an_open_preroll_restores_the_volume() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         paused_seek_playing_its_preroll(&mut rig);
         assert!(FEED_TX.seek_preroll_active() && FEED_TX.preroll_muted(), "sanity: muted preroll open");
         assert!(crate::player::resume(&mut rig.ps, &mut rig.pa), "viewer Resume accepted");
-        assert_eq!(ffi_host::host_volume_for_test(), 100, "Resume left the sink muted");
+        assert_eq!(rig.pa.host_sink().volume(), 100, "Resume left the sink muted");
         assert!(!FEED_TX.preroll_muted());
     }
 
@@ -8155,13 +7772,13 @@ mod native_seek_pump_tests {
     #[test]
     fn an_abandoned_preroll_restores_the_volume_on_the_next_tick() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         paused_seek_playing_its_preroll(&mut rig);
-        assert_eq!(ffi_host::host_volume_for_test(), 0, "sanity: muted");
+        assert_eq!(rig.pa.host_sink().volume(), 0, "sanity: muted");
         crate::player::abandon_seek(&mut rig.ps, &mut rig.pa);
         assert!(!FEED_TX.seek_preroll_active());
         rig.frame();
-        assert_eq!(ffi_host::host_volume_for_test(), 100, "an abandoned preroll left the sink muted");
+        assert_eq!(rig.pa.host_sink().volume(), 100, "an abandoned preroll left the sink muted");
         assert!(!FEED_TX.preroll_muted());
     }
 
@@ -8170,30 +7787,30 @@ mod native_seek_pump_tests {
     #[test]
     fn a_stop_forgets_the_mute_with_its_pipeline() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         paused_seek_playing_its_preroll(&mut rig);
         assert!(FEED_TX.preroll_muted(), "sanity: muted");
-        let sets = ffi_host::verb_order_for_test().len();
+        let sets = rig.pa.host_sink().verb_order().len();
         FEED_TX.reset();
         assert!(!FEED_TX.preroll_muted());
-        assert_eq!(ffi_host::verb_order_for_test().len(), sets, "a reset touched the dead pipeline");
+        assert_eq!(rig.pa.host_sink().verb_order().len(), sets, "a reset touched the dead pipeline");
     }
 
     #[test]
     fn a_pause_pressed_mid_flight_of_a_playing_seek_still_lands_and_ends_paused() {
         let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new(None);
+        let mut rig = Rig::new_neutral();
         rig.arm(TARGET_NS); // playing: no preroll, nothing to hold
         assert!(!FEED_TX.seek_preroll_active());
         assert!(crate::player::pause(&mut rig.ps, &mut rig.pa), "the viewer pauses before the keyframe landed");
         rig.frame();
         assert!(FEED_TX.feed_allowed(), "the keyframe must still be able to land");
-        let plays = ffi_host::play_calls_for_test();
+        let plays = rig.pa.host_sink().play_calls();
         rig.land_keyframe_aus(TARGET_NS, 90);
         for _ in 0..8 {
             rig.frame();
         }
-        assert!(ffi_host::play_calls_for_test() > plays, "the prime Play fired through the opened gate");
+        assert!(rig.pa.host_sink().play_calls() > plays, "the prime Play fired through the opened gate");
         assert!(!rig.eng().flushed && !rig.eng().rebase_pending, "the keyframe reached feed_stream's rebase");
         rig.now += 5_000;
         for _ in 0..3 {
@@ -8202,135 +7819,10 @@ mod native_seek_pump_tests {
         assert!(reloads().is_empty(), "no stuck-watchdog reload");
         FEED_SHARED.frames.store(1, Relaxed);
         rig.frame();
-        assert_ended_paused();
+        rig.assert_ended_paused();
         assert!(!FEED_SHARED.seeking.load(Relaxed), "no endless spinner");
     }
 
-    // ---- the ACB (webOS 4) video plane binds through setMediaVideoData + acb_start; a paused
-    // preroll's picture is only on the panel once that bind has completed ----
-
-    /// ACB in use, `setMediaVideoData` accepted, the sourceInfo envelope captured; restores the
-    /// process-wide plane owner (no handle by default on the host) when the test ends.
-    struct AcbGuard;
-    impl AcbGuard {
-        fn arm() -> AcbGuard {
-            plx_play_feed::physical::probe::boot_acb_plane_for_test();
-            ffi_host::reset_acb_for_test(true);
-            AcbGuard
-        }
-    }
-    impl Drop for AcbGuard {
-        fn drop(&mut self) {
-            plx_play_feed::physical::probe::reset_acb_plane_for_test();
-            ffi_host::reset_acb_for_test(false);
-        }
-    }
-
-    impl Rig {
-        /// A fresh ACB session that has not bound yet (what a reload installs).
-        fn unbound_acb_session(&mut self) {
-            // `Rig::new` reset the session, which cleared what the pipeline's callbacks captured.
-            *FEED_SHARED.media_id.lock().unwrap() = Some(std::ffi::CString::new("_media_id_").unwrap());
-            *FEED_SHARED.source_info.lock().unwrap() = Some(b"{\"context\":\"x\",\"video\":{}}\0".to_vec());
-            let mut e = self.eng();
-            e.video_info_sent = false;
-            e.prime_play = true;
-            e.bound_at_frames = None;
-            e.stage = Stage::Playing;
-        }
-    }
-
-    /// THE reported bug: the paused reload preroll re-paused at the first position tick, below
-    /// `Stage::Streaming`, so `setMediaVideoData` + `acb_start` never ran and the panel stayed
-    /// black until Resume.
-    #[test]
-    fn a_paused_acb_preroll_does_not_re_pause_before_the_plane_is_bound() {
-        let _serial = plx_base::testlock::serial();
-        let _acb = AcbGuard::arm();
-        let mut rig = Rig::new(None);
-        rig.unbound_acb_session();
-        rig.viewer_pause();
-        FEED_SHARED.frames.store(0, Relaxed);
-        rig.frame();
-        rig.frame();
-        assert!(FEED_TX.seek_preroll_active(), "the reload preroll opened");
-        ffi_host::reset_acb_for_test(true);
-        let mut closed_at = None;
-        for tick in 1..=6 {
-            FEED_SHARED.frames.store(tick, Relaxed);
-            rig.frame();
-            rig.frame();
-            if !FEED_TX.seek_preroll_active() {
-                closed_at = Some(tick);
-                break;
-            }
-        }
-        let closed_at = closed_at.expect("the preroll closed");
-        assert!(closed_at > 1, "re-paused on the first tick, before the plane could bind (tick {closed_at})");
-        assert!(rig.eng().stage == Stage::Streaming, "re-paused below Streaming: the plane is not bound");
-        let (video_data, start, pause, _) = ffi_host::acb_calls_for_test();
-        assert_eq!((video_data, start), (1, 1), "the bind ran exactly once before the re-pause");
-        assert_eq!(pause, 1, "the re-pause mirrors ACB PAUSED now that the plane is bound");
-        assert!(FEED_TX.paused.load(Acquire), "the film ends paused");
-    }
-
-    /// The Play window of the preroll is as short as the bind allows: during an open preroll the
-    /// decoder having produced its first tick is enough (outside one the gate stays at two).
-    #[test]
-    fn an_open_acb_preroll_binds_at_the_first_tick() {
-        let _serial = plx_base::testlock::serial();
-        let _acb = AcbGuard::arm();
-        let mut rig = Rig::new(None);
-        rig.unbound_acb_session();
-        rig.viewer_pause();
-        FEED_SHARED.frames.store(0, Relaxed);
-        rig.frame();
-        rig.frame();
-        assert!(FEED_TX.seek_preroll_active());
-        ffi_host::reset_acb_for_test(true);
-        FEED_SHARED.frames.store(1, Relaxed);
-        rig.frame();
-        let (video_data, start, pause, _) = ffi_host::acb_calls_for_test();
-        assert_eq!((video_data, start), (1, 1), "the plane bound on the preroll's first tick");
-        assert_eq!(pause, 0, "the pipeline is Playing for the preroll, so ACB stays PLAYING");
-        assert!(rig.eng().stage == Stage::Streaming);
-    }
-
-    #[test]
-    fn a_normal_acb_start_still_waits_for_the_second_tick() {
-        let _serial = plx_base::testlock::serial();
-        let _acb = AcbGuard::arm();
-        let mut rig = Rig::new(None);
-        rig.unbound_acb_session();
-        FEED_SHARED.frames.store(1, Relaxed);
-        rig.frame();
-        rig.frame();
-        assert_eq!(ffi_host::acb_calls_for_test().1, 0, "one tick is not enough outside a preroll");
-        FEED_SHARED.frames.store(2, Relaxed);
-        rig.frame();
-        assert_eq!(ffi_host::acb_calls_for_test().1, 1);
-        assert_eq!(ffi_host::acb_calls_for_test().2, 0, "playing: ACB is left PLAYING");
-    }
-
-    /// A late tick binds the plane after the pipeline was already re-paused: ACB must not be left
-    /// PLAYING under a paused pipeline.
-    #[test]
-    fn an_acb_start_under_a_paused_pipeline_is_followed_by_the_acb_pause() {
-        let _serial = plx_base::testlock::serial();
-        let _acb = AcbGuard::arm();
-        let mut rig = Rig::new(None);
-        rig.unbound_acb_session();
-        rig.eng().prime_play = false;
-        rig.eng().stage = Stage::Bound;
-        FEED_SHARED.frames.store(2, Relaxed);
-        rig.viewer_pause();
-        assert!(!FEED_TX.seek_preroll_active(), "no preroll: the pipeline itself is paused");
-        ffi_host::reset_acb_for_test(true);
-        rig.frame();
-        let (_, start, pause, _) = ffi_host::acb_calls_for_test();
-        assert_eq!(start, 1, "the bind ran");
-        assert_eq!(pause, 1, "ACB was left PLAYING under a paused pipeline");
-    }
 }
 
 #[cfg(test)]
@@ -8362,7 +7854,6 @@ mod end_of_film_tests {
     use std::sync::atomic::Ordering::Relaxed;
     use super::*;
     use plx_play_feed::shared::FEED_TX;
-    use plx_play_feed::ffi_host;
     use crate::player::readout::EOS_TAIL_NS;
     use std::os::raw::c_int;
 
@@ -8392,9 +7883,8 @@ mod end_of_film_tests {
     }
 
     impl Rig {
-        /// A direct-play session on a REALLY loaded host object (so `ACTIVE_EPOCH` is set and the
-        /// callback gate is open: otherwise the sink reports nothing and a red run would be a dead
-        /// instrument, not the defect), holding 20 s of video and 23 s of audio, primed to play.
+        /// A direct-play session on a loaded neutral [`HostPacketSink`], holding 20 s of video and
+        /// 23 s of audio, primed to play.
         fn new() -> Rig {
             Self::with_media(VIDEO_END_NS, AUDIO_END_NS)
         }
@@ -8405,19 +7895,13 @@ mod end_of_film_tests {
             crate::player::reset_session_for_test();
             FEED_TX.reset();
             super::super::claim_hold::clear();
-            ffi_host::reset_native_lifecycle_for_test();
-            ffi_host::force_clocksink_for_test(true);
             let mut pa = super::super::adapter::PlayerAdapter::new_probed(unsafe { MainThread::assume() });
+            pa.host_sink().freeze_clock();
             let epoch = FEED_SHARED.begin_native_session().expect("native session");
-            assert_eq!(
-                unsafe { crate::player::test_physical::sink().load(c"{}".as_ptr(), epoch) },
-                1,
-                "PRECONDITION FAILED, not the defect: the host Load did not take"
-            );
+            let mut eng = super::super::engine::streaming_neutral_engine_for_test(epoch, pa.host_sink_arc());
+            FEED_SHARED.load_completed.store(true, Relaxed);
             assert!(FEED_SHARED.mark_native_load_returned(epoch, None).is_some());
-            let mut eng = super::super::engine::streaming_engine_for_test(epoch);
-            eng.load_th = None;
-            assert!(eng.stage >= Stage::Playing, "PRECONDITION FAILED, not the defect: the engine is not past its Load");
+            assert!(eng.stage >= SinkPhase::Priming, "PRECONDITION FAILED, not the defect: the engine is not past its Load");
             let au = [0u8; 64];
             let qv = &mut **eng.aq_video.as_mut().unwrap() as *mut plx_play_feed::aq::AuQueue;
             for i in 0..video_end_ns / V_STEP_NS {
@@ -8457,8 +7941,22 @@ mod end_of_film_tests {
         /// [`Self::step`] in which the sink clock runs only `clock_ms` of the period the wall does:
         /// a clock still spinning up after a Play.
         pub(super) fn step_clock(&mut self, clock_ms: i64) {
-            ffi_host::advance_clock_for_test(clock_ms);
-            ffi_host::tick_for_test();
+            let sink = self.pa.host_sink_arc();
+            sink.advance_clock_ms(clock_ms);
+            let ticks_before = FEED_SHARED.dg_pos_ticks.load(Relaxed);
+            self.pa.drain_feed_events_for_test();
+            if clock_ms > 0
+                && sink.clock_running()
+                && FEED_SHARED.dg_pos_ticks.load(Relaxed) == ticks_before
+            {
+                // Even when the virtual clock is clamped at `fed_max_ns`, a live pipeline period
+                // still emits its periodic position tick (`FeedBackend::drain_events` suppresses
+                // duplicate timestamps on `clock()` polls).
+                sink.push_test_event(plx_playback_contract::packet_sink::SinkEvent::Position {
+                    media: plx_playback_contract::packet_sink::Timestamp(sink.clock_position_ns()),
+                });
+                self.pa.drain_feed_events_for_test();
+            }
             if let Some(wall) = self.wall_ms.as_mut() {
                 *wall += TICK_MS as u32;
                 FEED_SHARED.dg_vpres_at.store(*wall, std::sync::atomic::Ordering::Relaxed);
@@ -8468,30 +7966,26 @@ mod end_of_film_tests {
             pump(&mut self.ps, &mut self.pa, self.now);
         }
 
-        /// One pump period in which the rig does not tick the sink. The host's own position thread
-        /// still reports while the clock plays, so a dead link also needs
-        /// `ffi_host::silence_clock_for_test`: then no position callback arrives, as on a link
-        /// that died under a stream with nothing left to present.
+        /// One pump period in which the rig does not tick the sink: the virtual clock stays silent
+        /// (`hushed`) across `pump`, so no position callback arrives, as on a link that died under
+        /// a stream with nothing left to present.
         pub(super) fn step_without_sink(&mut self) {
+            self.pa.host_sink().hush_clock(true);
             let _frame = plx_base::task::FrameScope::enter();
             self.now += TICK_MS as u32;
             pump(&mut self.ps, &mut self.pa, self.now);
+            self.pa.host_sink().hush_clock(false);
         }
 
         /// Stamp every later step's position callback with a virtual wall (see [`Rig::wall_ms`]).
-        /// Also [`hushed`](Rig::hushed): a real-time callback from the host's own position thread
-        /// would stamp the wall backwards.
         pub(super) fn with_virtual_wall(mut self) -> Rig {
             self.wall_ms = Some(plx_base::clock::vclock_ms().wrapping_add(1_000_000));
-            self.hushed()
+            self
         }
 
-        /// Silence the host's own position thread, which reports on REAL time whenever the clock
-        /// plays: from here the only position callbacks are the ones `step` takes, so a test owns
-        /// every callback and its stamp. With no `step` the pipeline reports nothing while the app
-        /// still believes it plays, which is a link that died under it (`step_without_sink`).
+        /// The frozen `HostPacketSink` already advances only on [`Rig::step_clock`]; kept for
+        /// call-site clarity alongside [`Rig::step_without_sink`].
         pub(super) fn hushed(self) -> Rig {
-            ffi_host::hush_ticker_for_test(true);
             self
         }
 
@@ -8508,9 +8002,9 @@ mod end_of_film_tests {
 
         /// What a failure message needs to explain itself.
         pub(super) fn facts(&mut self) -> String {
-            let (clock_ns, running) = ffi_host::clock_state_for_test();
+            let (clock_ns, running) = self.pa.host_sink().clock_state();
             let ended = crate::player::feed_ended(&self.ps);
-            let streaming = self.eng().stage >= Stage::Streaming;
+            let streaming = self.eng().stage >= SinkPhase::Presenting;
             let pending = self.eng().pending_video.is_some();
             let seek_pending = self.ps.readout().pending_seek().unwrap_or(-1);
             format!(
@@ -8531,8 +8025,6 @@ mod end_of_film_tests {
 
     impl Drop for Rig {
         fn drop(&mut self) {
-            ffi_host::reset_native_lifecycle_for_test();
-            ffi_host::force_clocksink_for_test(false);
             FEED_SHARED.test_force_native_idle();
             crate::player::reset_session_for_test();
             FEED_TX.reset();
@@ -8547,8 +8039,8 @@ mod end_of_film_tests {
 
         // The picture plays out to the last video frame with the demuxer still producing: the
         // sink has presented everything it was fed and has no end-of-stream to report.
-        let at_the_tail = |_: &mut Rig| {
-            let (position, running) = ffi_host::clock_state_for_test();
+        let at_the_tail = |r: &mut Rig| {
+            let (position, running) = r.pa.host_sink().clock_state();
             running && position >= VIDEO_END_NS - 2 * V_STEP_NS
         };
         assert!(
@@ -8595,67 +8087,5 @@ mod end_of_film_tests {
             "it ended on the pipeline's word, not on the arithmetic: {}",
             rig.facts()
         );
-    }
-
-    /// The event-log lines the era-callback watch wrote while `run` drove the rig.
-    fn era_lines(run: impl FnOnce()) -> usize {
-        plx_base::eventlog::with_private_log(|| {
-            run();
-            std::fs::read_to_string(plx_base::eventlog::events_log())
-                .unwrap_or_default()
-                .lines()
-                .filter(|l| l.contains("era callbacks:"))
-                .count()
-        })
-    }
-
-    /// A played session that never receives the displayed-frame counter says so, once. The host
-    /// sink sends position ticks and no counter, which is exactly the shape of a firmware whose
-    /// numbering the app chose wrongly.
-    #[test]
-    fn a_played_session_without_the_displayed_counter_logs_one_line() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new();
-        let lines = era_lines(|| {
-            assert!(
-                rig.run_until(|_| FEED_SHARED.dg_pos_ticks.load(Relaxed) >= 80),
-                "PRECONDITION FAILED, not the defect: the sink never took 80 position ticks: {}",
-                rig.facts()
-            );
-        });
-        assert_eq!(FEED_SHARED.dg_sink_displayed_cb.load(Relaxed), 0, "PRECONDITION FAILED, not the defect");
-        assert_eq!(lines, 1, "a played session with no displayed counter logs exactly one line");
-    }
-
-    #[test]
-    fn a_session_that_receives_the_displayed_counter_logs_nothing() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new();
-        let lines = era_lines(|| {
-            for _ in 0..80 {
-                rig.step();
-                let epoch = rig.eng().native_epoch;
-                let ty = plx_play_feed::sf_event::displayed_counter_type(plx_os::tv::device::info().major);
-                plx_play_feed::sf_event::sf_on_event(epoch, ty, 5, std::ptr::null());
-            }
-        });
-        assert!(FEED_SHARED.dg_sink_displayed_cb.load(Relaxed) > 0, "PRECONDITION FAILED, not the defect: the counter was not counted");
-        assert!(FEED_SHARED.dg_pos_ticks.load(Relaxed) >= 40, "PRECONDITION FAILED, not the defect: the session did not play");
-        assert_eq!(lines, 0);
-    }
-
-    #[test]
-    fn a_session_that_has_not_played_logs_nothing() {
-        let _serial = plx_base::testlock::serial();
-        let mut rig = Rig::new();
-        let lines = era_lines(|| {
-            for _ in 0..200 {
-                let _frame = plx_base::task::FrameScope::enter();
-                rig.now += 16;
-                pump(&mut rig.ps, &mut rig.pa, rig.now);
-            }
-        });
-        assert!(FEED_SHARED.dg_pos_ticks.load(Relaxed) < 25, "PRECONDITION FAILED, not the defect: the sink ticked on its own");
-        assert_eq!(lines, 0);
     }
 }

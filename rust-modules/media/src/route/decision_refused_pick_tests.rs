@@ -208,6 +208,85 @@ fn a_refused_rebuild_pick_is_not_remembered_for_the_show() {
     lane.finish();
 }
 
+/// **The screen half.** In Forced only the audio follow drops the English forced file: for a Japanese
+/// forced track only the server can show on this remux, for a Japanese file, or for nothing. Refused,
+/// the English audio plays on and its file is drawn again.
+#[test]
+fn a_refused_rebuild_draws_the_forced_sidecar_again() {
+    let forced = |id: i64, lang: &str| plx_data::metadata::Stream {
+        id, lang_code: lang.into(), codec: "srt".into(), forced: true, ..Default::default()
+    };
+    let file = |id: i64, lang: &str| plx_data::metadata::Stream {
+        external: true, key: format!("/library/streams/{id}"), ..forced(id, lang)
+    };
+    let audio = [(HELD_AUDIO, "eng"), (36_016, "jpn")].map(|(id, lang)| plx_data::metadata::Stream {
+        id, lang_code: lang.into(), codec: "eac3".into(), ..Default::default()
+    });
+    for (japanese, followed) in [
+        (Some(forced(BURN_SUB, "jpn")), (BURN_SUB, false)),
+        (Some(file(BURN_SUB, "jpn")), (BURN_SUB, true)),
+        (None, (0, false)),
+    ] {
+        let subs = std::iter::once(file(HELD_SUB, "eng")).chain(japanese).collect();
+        let item = plx_data::metadata::PlayingItem {
+            audio: audio.to_vec(), ..plx_data::metadata::PlayingItem::with_subs(subs)
+        };
+        let mut lane = Lane::start(FlightRig::start);
+        let on_screen = |lane: &Lane| (lane.ps.cur_sub_sid, crate::player::sidecar::selected());
+        lane.ps.track_ctx = Some(TrackContext::of_landing(&item, "eng", None));
+        commit_forced_only_and_sidecar(&mut lane.ps, -1, HELD_SUB, "eng", false);
+        assert!(claim_route_action().is_none(), "setup: applied in place");
+        assert_eq!(on_screen(&lane), (HELD_SUB, true), "setup: the app draws the file");
+
+        lane.rig.refuse_decisions(1);
+        assert!(commit_audio_pick(&mut lane.ps, eac3(36_016, 2), None));
+        assert_eq!(on_screen(&lane), followed, "setup: the subtitle follows the audio");
+        // OK on the checked Forced only row commits what is shown once more, and changes nothing.
+        let ordinal = lane.ps.cur_sub_ordinal;
+        commit_forced_only_and_sidecar(&mut lane.ps, ordinal, followed.0, "eng", false);
+        assert!(!lane.fly(), "the server refused the rebuild");
+        assert_eq!((cur_audio_sid(&lane.ps), on_screen(&lane)), (HELD_AUDIO, (HELD_SUB, true)), "after {followed:?}");
+        crate::player::sidecar::reset();
+        lane.finish();
+    }
+}
+
+/// **A quality change is not an audio pick.** One queued before a direct play's first frame leaves the
+/// audio alone, so the forced track the container's names reveal on that frame is what plays: refused,
+/// the change takes back its own ceiling and not the track, which nothing would look for again.
+#[test]
+fn a_refused_quality_change_keeps_the_forced_track_the_names_revealed() {
+    const FORCED: i64 = 55_003;
+    let unnamed = |id: i64| plx_data::metadata::Stream {
+        id, lang_code: "eng".into(), codec: "srt".into(), ..Default::default()
+    };
+    let item = plx_data::metadata::PlayingItem {
+        audio: vec![eac3_track()],
+        ..plx_data::metadata::PlayingItem::with_subs(vec![unnamed(55_001), unnamed(FORCED)])
+    };
+    let memo = SubtitleMemo::ForcedOnly { lang: "eng".into() };
+    let mut lane = Lane::start(FlightRig::start_direct);
+    let mut ctx = TrackContext::of_landing(&item, "eng", Some(&memo));
+    ctx.owe_rematch(Some(&memo), 0);
+    lane.ps.track_ctx = Some(ctx);
+    lane.ps.sub_mode = SubMode::ForcedOnly;
+    lane.ps.cur_sub_sid = 0;
+    lane.ps.cur_src = (28_000, 1_920, 1_080);
+    commit_in_place_route_projection(&lane.ps, false);
+
+    lane.rig.refuse_decisions(1);
+    apply_quality_choice(&mut lane.ps, Quality::P720);
+    assert!(pending_user_route_intent(UserRouteIntent::Retranscode), "setup: the change waits for a rebuild");
+    publish_container_names(&mut lane.ps, &["", "Forced"]);
+    on_decoded_frame(&mut lane.ps);
+    assert_eq!((lane.ps.cur_sub_sid, lane.ps.cur_sub_ordinal), (FORCED, 1), "setup: the names reveal the track");
+
+    assert!(!lane.fly(), "the server refused the rebuild");
+    assert_eq!((lane.ps.cur_sub_sid, lane.ps.cur_sub_ordinal), (FORCED, 1), "the track is still shown");
+    assert_eq!(lane.ps.cur_contract.ceiling, None, "and the refused quality is not the route's");
+    lane.finish();
+}
+
 /// The same pick, accepted: remembered when its claim is prepared, and the server's selection is the
 /// pick's.
 #[test]
@@ -331,6 +410,7 @@ fn a_native_pick_after_a_refused_claim_wins() {
     let puts = lane.puts();
     assert_eq!(puts.len(), 2, "no restore after the newer pick: {puts:?}");
     assert_eq!(param(&puts[1], "subtitleStreamID"), Some("0"), "Off is the last word: {puts:?}");
+    assert_eq!((lane.ps.cur_sub_sid, crate::player::sidecar::selected()), (0, false), "the refusal leaves Off on screen");
     lane.finish();
 }
 
@@ -340,6 +420,8 @@ fn a_native_pick_after_a_refused_claim_wins() {
 #[test]
 fn a_refused_audio_rebuild_is_undone_under_an_in_place_subtitle_pick() {
     let mut lane = Lane::start(FlightRig::start);
+    lane.ps.auto_original = Some(test_original_candidate(Some(2)));
+    commit_in_place_route_projection(&lane.ps, false);
     lane.rig.refuse_decisions(1);
     lane.rig.hold_answers();
     let spanish = AudioMemo { lang: "spa".into(), ..japanese_eac3() };
@@ -370,6 +452,9 @@ fn a_refused_audio_rebuild_is_undone_under_an_in_place_subtitle_pick() {
         Some(TrackMemoryEntry::new(MACHINE, SHOW, None, Some(SubtitleMemo::Off))),
         "the refused audio pick is not remembered, the applied Off is"
     );
+    assert_eq!(cur_audio_sid(&lane.ps), HELD_AUDIO);
+    assert_eq!((lane.ps.cur_sub_sid, crate::player::sidecar::selected()), (0, false), "the refusal leaves Off on screen");
+    assert_eq!(lane.ps.auto_original.as_ref().and_then(|c| c.subtitle_ordinal), None, "and on the Original it can return to");
     lane.finish();
 }
 

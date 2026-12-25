@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use plx_base::task::MainThread;
 
 pub use crate::feed::DisplayFacts;
-use crate::feed::{PcmFormat, ReceiverAudioPlan};
+use crate::feed::{OriginalDvFacts, PcmFormat, ReceiverAudioPlan};
 use crate::video::ContainerHdr;
 
 /// Video envelope dimensions and frame-rate override carried in [`OpenHints::envelope_override`].
@@ -21,6 +21,20 @@ pub struct SinkEnvelope {
     pub w: u32,
     pub h: u32,
     pub fps: u32,
+}
+
+impl SinkEnvelope {
+    /// Parses `"WxH@F"` — three positive integers; anything else is `None`.
+    pub fn parse(spec: &str) -> Option<Self> {
+        let (wh, fps) = spec.trim().split_once('@')?;
+        let (w, h) = wh.split_once('x')?;
+        let env = Self {
+            w: w.trim().parse().ok()?,
+            h: h.trim().parse().ok()?,
+            fps: fps.trim().parse().ok()?,
+        };
+        (env.w > 0 && env.h > 0 && env.fps > 0).then_some(env)
+    }
 }
 
 /// Monotonic session epoch minted by the engine. Every callback/event carrying a
@@ -191,6 +205,8 @@ pub enum RouteAudioKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteAudio {
     pub kind: RouteAudioKind,
+    /// Original stream audio codec spelling (e.g. `"aac"`, `"ac3"`, `"dts"`, `"truehd"`).
+    pub codec: String,
     pub channels: i64,
     pub atmos: bool,
     pub pcm_is_lossy: bool,
@@ -209,6 +225,7 @@ pub struct OpenHints {
     pub is_sample: bool,
     pub force_direct_play: bool,
     pub envelope_override: Option<SinkEnvelope>,
+    pub original_dv: OriginalDvFacts,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -293,6 +310,13 @@ pub enum SeekAnswer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeekPrepare {
+    Immediate,
+    SegmentConfirm,
+    ReopenOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClockSample {
     Unknown,
     Known { media: Timestamp, at: Instant },
@@ -348,13 +372,7 @@ pub enum SinkEvent {
 }
 
 /// Exclusive main-thread-issued ownership ticket for `PacketSink::release`.
-#[derive(Debug)]
-pub struct ReleaseTicket(());
-impl ReleaseTicket {
-    pub fn issue(_mt: &MainThread) -> Self {
-        Self(())
-    }
-}
+pub use plx_base::task::ReleaseTicket;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReleaseOutcome {
@@ -382,7 +400,7 @@ pub enum SinkPhase {
     Quarantined,
 }
 
-pub trait PacketSink: Sync {
+pub trait PacketSink: Send + Sync {
     fn traits(&self) -> &SinkTraits;
     fn open(&self, mt: &MainThread, session: &SessionOpen, epoch: SinkEpoch) -> OpenAnswer;
     fn configure(&self, mt: &MainThread, streams: &StreamConfig) -> Verb;
@@ -400,6 +418,60 @@ pub trait PacketSink: Sync {
     fn release(&self, ticket: ReleaseTicket) -> ReleaseOutcome;
     fn finish_release(&self, mt: &MainThread) -> Poll<ReleaseTail>;
     fn display_facts(&self) -> DisplayFacts;
+
+    fn phase(&self) -> SinkPhase {
+        SinkPhase::Idle
+    }
+    fn ctor_ready(&self, _mt: &MainThread) -> bool {
+        false
+    }
+    fn open_worker_finished(&self) -> bool {
+        true
+    }
+    /// Wait off the frame thread for any sink-side demux/FFmpeg initialization started by
+    /// [`open`](Self::open) to complete before entering the demuxer.
+    fn ensure_demux_ready(&self) -> bool {
+        true
+    }
+    fn join_open_worker(&self, _may_abandon: bool) -> bool {
+        false
+    }
+    fn has_abandoned_open(&self) -> bool {
+        false
+    }
+    fn reap_abandoned_open(&self, _mt: &MainThread) -> Option<crate::ReleaseStatus> {
+        None
+    }
+    fn prepare_release(&self, _sync_only: bool) {}
+    fn release_pending(&self) -> bool {
+        false
+    }
+    fn release_worker_finished(&self) -> bool {
+        true
+    }
+    fn join_release_worker(&self) {}
+    fn prepare_seek(&self, _mt: &MainThread) -> SeekPrepare {
+        match self.effective_seek_style() {
+            SeekStyle::ReopenOnly => SeekPrepare::ReopenOnly,
+            SeekStyle::InPlace { .. } | SeekStyle::FlushAndRefeed => SeekPrepare::Immediate,
+        }
+    }
+    fn effective_seek_style(&self) -> SeekStyle {
+        self.traits().seek
+    }
+    fn on_begin_playback(&self, _mt: &MainThread, _paused: bool, _seek_preroll: bool) {}
+    fn mirror_display_playstate(&self, _mt: &MainThread, _phase: SinkPhase, _playing: bool) {}
+    fn display_plane_ready(&self) -> bool {
+        true
+    }
+    fn plane_active(&self) -> bool {
+        false
+    }
+    fn open_refusal_is_demux(&self) -> bool {
+        false
+    }
+    fn on_new_playback(&self) {}
+    fn leak_for_exit(&self) {}
 }
 
 #[cfg(test)]

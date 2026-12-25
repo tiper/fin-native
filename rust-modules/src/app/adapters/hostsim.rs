@@ -1,19 +1,22 @@
-//! The simulator's side of the playback seam: the host sink the desktop platform's `SERVICES` holds, and the decoded
-//! picture that sink is built with. The sink itself is the Feed backend's stand-in
-//! (`plx_play_feed::ffi_host`); what lives here is what only the application may name, because it
-//! draws: `sim_video` composites the picture under the finished UI frame with `plx_gfx`. The media
-//! layer's host tests build their own sink beside it (`player::test_physical`, with no picture).
+//! The simulator's side of the playback seam: the neutral [`HostPacketSink`] the desktop
+//! simulator installs for Feed playback, and the decoded picture that sink is built with. The sink
+//! implements [`plx_playback_contract::packet_sink::PacketSink`] directly without `VideoSink` or
+//! `ffi_host::HostSink`; what lives here is what only the application may name, because it draws:
+//! `sim_video` composites the picture under the finished UI frame with `plx_gfx`.
 //!
 //! `sim` builds only: the television's port holds the Starfish sink.
 
 mod sim_video;
 
-use plx_play_feed::ffi_host::{HostSink, Hooks};
+use plx_play_feed::host_sink::{HostHooks, HostPacketSink};
 
-/// The simulator's video sink, built with the simulator's decoded picture. The desktop platform
-/// (`plx_platform_desktop`, its `src/lib.rs`) holds it as `Services.legacy_webos_media.sink`; a hostsim test binary of this crate reads it directly.
-/// `pub` for `host`, which re-exports it (under this module's own cfg) until W11a moves the composition.
-pub static HOST_SINK: HostSink = HostSink::new(Hooks::over(&sim_video::SimVideo));
+fn sim_clock_ns() -> i64 {
+    HOST_SINK.sink_clock_ns()
+}
+
+/// The simulator's neutral packet sink, built with the simulator's decoded picture.
+pub static HOST_SINK: HostPacketSink =
+    HostPacketSink::from_triggers(HostHooks::triggered(&sim_video::SimVideo, sim_clock_ns));
 
 /// The render thread's half of the simulator's picture, once per bound-plane frame, after the
 /// straighten pass and before the capture and the swap: the current decoded frame, composited UNDER

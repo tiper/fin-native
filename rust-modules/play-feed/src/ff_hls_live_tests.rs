@@ -823,15 +823,15 @@ fn hls_feed_segment_publishes_first_audio_pts_once_after_audioless_cuts() {
     let mut first_audio_published = false;
 
     let mut seg0 = decoded_segment();
-    seg0.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 0, key: 1, es: 1 }];
+    seg0.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 0, dur_ns: -1, key: 1, es: 1 }];
     hls_feed_segment(&seg0, &mut *aq, &mut *aqa, &mut session, &mut first_audio_published).unwrap();
     assert!(!first_audio_published);
     assert!(session.media.first_audio_pts.is_empty());
 
     let mut seg5 = decoded_segment();
     seg5.aus = vec![
-        HlsAu { data: vec![0; 16], pts_ns: 4_928_000_000, key: 1, es: 2 },
-        HlsAu { data: vec![0; 16], pts_ns: 4_949_000_000, key: 1, es: 2 },
+        HlsAu { data: vec![0; 16], pts_ns: 4_928_000_000, dur_ns: -1, key: 1, es: 2 },
+        HlsAu { data: vec![0; 16], pts_ns: 4_949_000_000, dur_ns: -1, key: 1, es: 2 },
     ];
     hls_feed_segment(&seg5, &mut *aq, &mut *aqa, &mut session, &mut first_audio_published).unwrap();
     assert!(first_audio_published);
@@ -842,7 +842,7 @@ fn hls_feed_segment_publishes_first_audio_pts_once_after_audioless_cuts() {
     );
 
     let mut seg6 = decoded_segment();
-    seg6.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 6_000_000_000, key: 1, es: 2 }];
+    seg6.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 6_000_000_000, dur_ns: -1, key: 1, es: 2 }];
     hls_feed_segment(&seg6, &mut *aq, &mut *aqa, &mut session, &mut first_audio_published).unwrap();
     assert_eq!(session.media.first_audio_pts, [4_928_000_000], "FirstAudioPts publishes only once");
 
@@ -1203,7 +1203,7 @@ mod hls_feed_segment_failure_tests {
         let mut aqa = crate::aq::aq_new(1024);
         let mut first_audio_published = false;
         let mut seg = decoded_segment();
-        seg.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 0, key: 1, es: 1 }];
+        seg.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 0, dur_ns: -1, key: 1, es: 1 }];
 
         // A null queue causes `aq_push` to return -1 while `aq_is_aborted` is false,
         // modeling an allocation/non-abort failure deterministically.
@@ -1235,7 +1235,7 @@ mod hls_feed_segment_failure_tests {
         crate::aq::aq_abort(&mut *aq);
         let mut first_audio_published = false;
         let mut seg = decoded_segment();
-        seg.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 0, key: 1, es: 1 }];
+        seg.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 0, dur_ns: -1, key: 1, es: 1 }];
 
         let err = hls_feed_segment(
             &seg,
@@ -1264,9 +1264,9 @@ mod hls_feed_segment_failure_tests {
         let mut seg = decoded_segment();
         seg.audio_rate_hz = 96_000;
         seg.aus = vec![
-            HlsAu { data: vec![0; 16], pts_ns: 0, key: 1, es: 1 },
-            HlsAu { data: vec![0; 8], pts_ns: 0, key: 1, es: 2 },
-            HlsAu { data: vec![0; 8], pts_ns: 21_333_333, key: 1, es: 2 },
+            HlsAu { data: vec![0; 16], pts_ns: 0, dur_ns: -1, key: 1, es: 1 },
+            HlsAu { data: vec![0; 8], pts_ns: 0, dur_ns: -1, key: 1, es: 2 },
+            HlsAu { data: vec![0; 8], pts_ns: 21_333_333, dur_ns: -1, key: 1, es: 2 },
         ];
 
         hls_feed_segment(
@@ -1294,7 +1294,7 @@ mod hls_feed_segment_failure_tests {
         let mut first_audio_published = false;
         let mut seg = decoded_segment();
         seg.audio_rate_hz = 96_000;
-        seg.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 0, key: 1, es: 1 }];
+        seg.aus = vec![HlsAu { data: vec![0; 16], pts_ns: 0, dur_ns: -1, key: 1, es: 1 }];
 
         hls_feed_segment(
             &seg,
@@ -1320,7 +1320,7 @@ mod hls_feed_segment_failure_tests {
         let mut first_audio_published = false;
         let mut seg = decoded_segment();
         seg.audio_rate_hz = 96_000;
-        seg.aus = vec![HlsAu { data: vec![0; 8], pts_ns: 0, key: 1, es: 2 }];
+        seg.aus = vec![HlsAu { data: vec![0; 8], pts_ns: 0, dur_ns: -1, key: 1, es: 2 }];
 
         let err = hls_feed_segment(
             &seg,

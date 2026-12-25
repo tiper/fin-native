@@ -48,9 +48,9 @@ pub fn hud_visible(ps: &plx_media::route::PlaybackSession, now: u32, until: u32,
 // (A different `struct HeldKey` stood here, unrelated to `appkit::held_key::HeldKey` — WHICH key the remote is holding, as one value: the sym the
 // CLIENT-SIDE repeat timer was driving, the two instants that timer read, the hardware heartbeat
 // that caught a dropped key-up, and the sym we watched go physically down. Deleted with the timer
-// in restructure phase 10, whose last consumer was the item context menu; every discrete focus
-// list in the app is an owned screen or a surface now and paces its own `Edge::Repeat` through
-// `registry::RepeatGate` at `registry::PANEL_REPEAT_MS`.
+// in restructure phase 10, whose last consumer was the item context menu; panels and
+// menus pace their own `Edge::Repeat` through `registry::RepeatGate` at
+// `registry::PANEL_REPEAT_MS`, and the loop steps a card page (`registry::HeldDirection`).
 //
 // The one field that was never about that timer — `down_sym`, the PHANTOM-repeat discriminator
 // (this television's key driver stamps `state & 0x100` on the first press after a system-keyboard

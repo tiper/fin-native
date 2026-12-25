@@ -1,10 +1,10 @@
 //! Persistent physical feed driver behind the common attempt runner. The route owner stages
 //! one prepared native source under its canonical attempt and a private source key.
 
-use crate::feed_pump::picture_on_panel;
+use crate::feed_pump::picture_confirmed;
 use crate::feed_resources::FeedResources;
 use crate::native_executor::{launch_native_open, play_initial_now, NativePrepared};
-use crate::shared::{Stage, FEED_TX};
+use crate::shared::{SinkPhase, FEED_TX};
 use plx_base::task::MainThread;
 use plx_playback_contract::{
     AttemptId, BackendEvent, BackendKind, Capabilities, CommandId, ContentTime, DispatchResult,
@@ -22,6 +22,8 @@ pub struct FeedDriver {
     ready_emitted: bool,
     /// `Observation::Presented` was published for the active attempt (once per attempt).
     presented_emitted: bool,
+    /// `Observation::Failed` was published for the active attempt (once per attempt).
+    failed_emitted: bool,
     startup_acceptance_emitted: bool,
     startup_play_command: Option<CommandId>,
     deferred_transport_play: Option<(AttemptId, CommandId)>,
@@ -35,6 +37,7 @@ impl FeedDriver {
         Self {
             staged: HashMap::new(), active: None, ready_emitted: false,
             presented_emitted: false,
+            failed_emitted: false,
             startup_acceptance_emitted: false, startup_play_command: None,
             deferred_transport_play: None,
             last_position_tick: 0,
@@ -51,8 +54,8 @@ impl FeedDriver {
     }
 
     pub fn stage(&mut self, attempt: AttemptId, key: SourceKey,
-        prepared: NativePrepared) -> Result<(), Failure> {
-        if self.staged.contains_key(&(attempt, key)) { return Err(Failure::Busy); }
+        prepared: NativePrepared) -> Result<(), NativePrepared> {
+        if self.staged.contains_key(&(attempt, key)) { return Err(prepared); }
         self.staged.insert((attempt, key), prepared);
         Ok(())
     }
@@ -66,12 +69,15 @@ impl FeedDriver {
                     return DispatchResult::Refused(Failure::Stale);
                 };
                 if self.active.is_some() || feed.is_live() {
+                    if let Some(release) = prepared.abort(mt) {
+                        feed.park_release(release);
+                    }
                     self.release_refused_start(attempt);
                     return DispatchResult::Refused(Failure::Busy);
                 }
                 let hooks = feed.hooks();
                 match launch_native_open(
-                    feed, &FEED_TX, attempt, prepared, &hooks.launch) {
+                    feed, mt, &FEED_TX, attempt, prepared, hooks) {
                     Ok(()) => {
                         self.arm_attempt(attempt);
                         DispatchResult::Queued
@@ -84,10 +90,10 @@ impl FeedDriver {
                 }
             }
             Operation::Play if self.active == Some(attempt) => {
+                let Some(eng) = feed.engine() else {
+                    return DispatchResult::Refused(Failure::Stale);
+                };
                 self.deferred_transport_play = None;
-                let hooks = feed.hooks();
-                let Some(eng) = feed.engine() else { return DispatchResult::Refused(Failure::Stale); };
-                if !eng.startup_controlled { return DispatchResult::Refused(Failure::Stale); }
                 if !eng.startup_play_commanded {
                     eng.startup_play_commanded = true;
                     self.startup_play_command = Some(command);
@@ -95,7 +101,7 @@ impl FeedDriver {
                         self.transport_actions.push_back(FeedTransportAction::ResumeInitial {
                             attempt, command });
                     } else if eng.startup_immediate_play {
-                        if play_initial_now(mt, eng, &hooks.feed) == Some(false) {
+                        if play_initial_now(mt, eng) == Some(false) {
                             eng.startup_play_commanded = false;
                             self.startup_play_command = None;
                             return DispatchResult::Refused(Failure::Refused);
@@ -140,18 +146,21 @@ impl FeedDriver {
         self.active = Some(attempt);
         self.ready_emitted = false;
         self.presented_emitted = false;
+        self.failed_emitted = false;
         self.startup_acceptance_emitted = false;
         self.startup_play_command = None;
         self.deferred_transport_play = None;
         self.last_position_tick = 0;
     }
 
-    /// Publish `Observation::Presented` once per attempt, when [`picture_on_panel`] holds for the
-    /// facts of its Engine. The evidence is necessary-condition (plane bound, sink counted
-    /// displayed frames), never a position tick and never photon proof.
+    /// Publish `Observation::Presented` once per attempt, when [`picture_confirmed`] holds for the
+    /// facts of its Engine. Countered sinks require displayed-frame counter evidence; counterless neutral
+    /// sinks (`presented_counter == false`) confirm on [`SinkEvent::FirstPicture`].
     fn note_picture(&mut self, attempt: AttemptId, shared: &crate::shared::Shared,
-        acb_plane: bool, stage: Stage, bound_at_frames: Option<i32>) {
-        if self.presented_emitted || !picture_on_panel(shared, acb_plane, stage, bound_at_frames) {
+        plane_ready: bool, requires_counter: bool) {
+        if self.presented_emitted
+            || !picture_confirmed(shared, plane_ready, requires_counter)
+        {
             return;
         }
         self.presented_emitted = true;
@@ -166,10 +175,17 @@ impl FeedDriver {
 
     pub fn note_load_outcome(&mut self, attempt: AttemptId, ok: bool) {
         if self.active != Some(attempt) { return; }
-        if !ok {
+        if !ok && !self.failed_emitted {
+            self.failed_emitted = true;
             self.events.push_back(BackendEvent { backend: BackendKind::Feed,
                 event: DriverEvent::Observation { attempt,
                     observation: Observation::Failed(Failure::Backend) } });
+        }
+    }
+
+    pub fn note_sink_open_failed(&mut self) {
+        if let Some(attempt) = self.active {
+            self.note_load_outcome(attempt, false);
         }
     }
 
@@ -182,10 +198,12 @@ impl FeedDriver {
         if let Some((attempt, status)) = feed.take_reaped_release() {
             self.note_release(attempt, status);
         }
-        let hooks = feed.hooks();
+        let sink = feed.packet_sink();
+        let plane_ready = sink.display_plane_ready();
+        let requires_counter = sink.traits().presented_counter;
         if let Some(attempt) = self.active {
             if let Some(eng) = feed.engine().filter(|eng| eng.attempt == attempt) {
-                if eng.startup_controlled && eng.stage >= Stage::Playing
+                if eng.startup_controlled && eng.stage >= SinkPhase::Priming
                     && !eng.preview_abandon && !self.ready_emitted {
                     self.ready_emitted = true;
                     self.events.push_back(BackendEvent { backend: BackendKind::Feed,
@@ -195,8 +213,7 @@ impl FeedDriver {
                             }) } });
                 }
                 if !eng.preview_abandon {
-                    self.note_picture(attempt, eng.shared, hooks.release.plane.handle(),
-                        eng.stage, eng.bound_at_frames);
+                    self.note_picture(attempt, eng.shared, plane_ready, requires_counter);
                 }
                 if eng.startup_controlled && eng.startup_play_commanded && !eng.prime_play
                     && !self.startup_acceptance_emitted {
@@ -252,7 +269,6 @@ impl FeedDriver {
         native_acknowledged: bool) {
         if let FeedTransportAction::ResumeInitial { attempt, command } = action {
             if self.active != Some(attempt) { return; }
-            let hooks = feed.hooks();
             let Some(eng) = feed.engine().filter(|eng| eng.attempt == attempt) else { return };
             if !accepted {
                 eng.startup_play_commanded = false;
@@ -263,7 +279,7 @@ impl FeedDriver {
                 return;
             }
             eng.startup_user_held = false;
-            if eng.startup_immediate_play && play_initial_now(mt, eng, &hooks.feed) == Some(false) {
+            if eng.startup_immediate_play && play_initial_now(mt, eng) == Some(false) {
                 eng.startup_play_commanded = false;
                 self.startup_play_command = None;
                 self.events.push_back(BackendEvent { backend: BackendKind::Feed,
@@ -308,13 +324,19 @@ impl FeedDriver {
         }
     }
 
-    pub fn discard_staged(&mut self, attempt: AttemptId, key: SourceKey) {
-        self.staged.remove(&(attempt, key));
+    pub fn discard_staged(&mut self, feed: &FeedResources, mt: &MainThread,
+        attempt: AttemptId, key: SourceKey) {
+        if let Some(prepared) = self.staged.remove(&(attempt, key)) {
+            if let Some(release) = prepared.abort(mt) {
+                feed.park_release(release);
+            }
+        }
     }
 
     pub fn exit_disposition(&self, feed: &FeedResources) -> ExitDisposition {
         if self.active.is_none() && self.staged.is_empty()
-            && !feed.is_live() && !feed.has_pending_release() && !feed.has_abandoned_load()
+            && !feed.is_live() && !feed.has_pending_release()
+            && !feed.sink().release_pending() && !feed.has_abandoned_load()
             && !feed.has_reaped_release() {
             ExitDisposition::Clean
         } else {
@@ -326,29 +348,23 @@ impl FeedDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sf_event::note_sink_counter;
     use crate::shared::Shared;
+    use plx_playback_contract::packet_sink::SinkEvent;
     use std::sync::atomic::Ordering::Relaxed;
 
     const A: AttemptId = AttemptId::new(7, 1);
     const B: AttemptId = AttemptId::new(7, 2);
-    /// The numbering of the sets the displayed counter was measured on, and of webOS 5+.
-    const WEBOS4: u32 = 4;
-    const WEBOS10: u32 = 10;
 
     fn presented(driver: &FeedDriver) -> usize {
         driver.events.iter().filter(|event| matches!(event.event, DriverEvent::Observation {
             observation: Observation::Presented, .. })).count()
     }
-    /// One `type=0` position tick: all `sf_on_event_inner` does to `frames`.
-    fn position_tick(shared: &Shared) { shared.frames.fetch_add(1, Relaxed); }
-    /// What the pump does when the ACB bind completes.
-    fn bind(shared: &Shared) -> Option<i32> {
-        let at = shared.frames.load(Relaxed);
-        shared.forget_displayed_before_bind();
-        Some(at)
+    fn note_displayed(shared: &Shared, num: i64) {
+        crate::shared::apply_events_to_shared(shared, &[SinkEvent::Presented { displayed: num }]);
     }
-    /// An ACB-route driver for attempt A (webOS 4: the handle exists, so the bind is awaited).
+    fn bind(shared: &Shared) {
+        shared.forget_displayed_before_bind();
+    }
     fn acb_driver() -> FeedDriver {
         let mut driver = FeedDriver::new();
         driver.arm_attempt(A);
@@ -358,87 +374,89 @@ mod tests {
     #[test]
     fn acb_a_position_tick_never_presents_but_a_counted_frame_after_the_bind_does() {
         let (shared, mut driver) = (Shared::new(), acb_driver());
-        position_tick(&shared);
-        driver.note_picture(A, &shared, true, Stage::Playing, None);
+        driver.note_picture(A, &shared, false, true);
         assert_eq!(presented(&driver), 0, "a tick before the plane bind is not a picture");
-        let bound = bind(&shared);
-        position_tick(&shared);
-        driver.note_picture(A, &shared, true, Stage::Streaming, bound);
+        bind(&shared);
+        driver.note_picture(A, &shared, true, true);
         assert_eq!(presented(&driver), 0, "a tick after the bind is a clock sample, not a frame");
-        note_sink_counter(&shared, 47, 24, WEBOS4);
-        driver.note_picture(A, &shared, true, Stage::Streaming, bound);
-        driver.note_picture(A, &shared, true, Stage::Streaming, bound);
+        note_displayed(&shared, 24);
+        driver.note_picture(A, &shared, true, true);
+        driver.note_picture(A, &shared, true, true);
         assert_eq!(presented(&driver), 1, "the counted frame presents, once");
     }
 
     #[test]
     fn acb_a_zero_count_is_not_a_displayed_frame() {
         let (shared, mut driver) = (Shared::new(), acb_driver());
-        let bound = bind(&shared);
-        position_tick(&shared);
-        note_sink_counter(&shared, 47, 0, WEBOS4);
-        driver.note_picture(A, &shared, true, Stage::Streaming, bound);
+        bind(&shared);
+        note_displayed(&shared, 0);
+        driver.note_picture(A, &shared, true, true);
         assert_eq!(presented(&driver), 0, "the sink reports 0 until it has shown something");
-        note_sink_counter(&shared, 47, 12, WEBOS4);
-        driver.note_picture(A, &shared, true, Stage::Streaming, bound);
+        note_displayed(&shared, 12);
+        driver.note_picture(A, &shared, true, true);
         assert_eq!(presented(&driver), 1);
     }
 
     #[test]
     fn acb_a_count_taken_before_the_bind_waits_for_the_next_one_after_it() {
         let (shared, mut driver) = (Shared::new(), acb_driver());
-        note_sink_counter(&shared, 47, 24, WEBOS4);
-        driver.note_picture(A, &shared, true, Stage::Playing, None);
-        let bound = bind(&shared);
-        position_tick(&shared);
-        driver.note_picture(A, &shared, true, Stage::Streaming, bound);
+        note_displayed(&shared, 24);
+        driver.note_picture(A, &shared, false, true);
+        bind(&shared);
+        driver.note_picture(A, &shared, true, true);
         assert_eq!(presented(&driver), 0, "the frame counted before the bind was not on the panel");
-        note_sink_counter(&shared, 47, 48, WEBOS4);
-        driver.note_picture(A, &shared, true, Stage::Streaming, bound);
+        note_displayed(&shared, 48);
+        driver.note_picture(A, &shared, true, true);
         assert_eq!(presented(&driver), 1);
     }
 
     #[test]
-    fn acb_a_counted_frame_waits_for_the_tick_that_follows_the_bind() {
+    fn acb_a_counted_frame_waits_for_the_plane_ready_gate() {
         let (shared, mut driver) = (Shared::new(), acb_driver());
-        let bound = bind(&shared);
-        note_sink_counter(&shared, 47, 24, WEBOS4);
-        driver.note_picture(A, &shared, true, Stage::Streaming, bound);
-        assert_eq!(presented(&driver), 0, "`plane_shows_the_picture` still owes its tick");
-        position_tick(&shared);
-        driver.note_picture(A, &shared, true, Stage::Streaming, bound);
+        bind(&shared);
+        note_displayed(&shared, 24);
+        driver.note_picture(A, &shared, false, true);
+        assert_eq!(presented(&driver), 0, "plane_ready must be true");
+        driver.note_picture(A, &shared, true, true);
         assert_eq!(presented(&driver), 1);
     }
 
     #[test]
-    fn without_a_bind_only_the_displayed_counter_of_the_new_numbering_presents() {
+    fn without_a_bind_only_a_positive_displayed_count_presents() {
         let (shared, mut driver) = (Shared::new(), acb_driver());
-        position_tick(&shared);
-        note_sink_counter(&shared, 47, 30, WEBOS10); // 47 is something else on webOS 5+
-        note_sink_counter(&shared, 48, 30, WEBOS10); // the dropped-frame counter
-        note_sink_counter(&shared, 49, 0, WEBOS10);
-        driver.note_picture(A, &shared, false, Stage::Playing, None);
+        note_displayed(&shared, 0);
+        driver.note_picture(A, &shared, true, true);
         assert_eq!(presented(&driver), 0);
-        note_sink_counter(&shared, 49, 6, WEBOS10);
-        driver.note_picture(A, &shared, false, Stage::Playing, None);
+        note_displayed(&shared, 6);
+        driver.note_picture(A, &shared, true, true);
         assert_eq!(presented(&driver), 1, "no bind to wait for: the first positive count presents");
     }
 
     #[test]
     fn a_new_attempt_and_a_session_reset_forget_the_previous_pictures_evidence() {
         let (shared, mut driver) = (Shared::new(), acb_driver());
-        note_sink_counter(&shared, 49, 6, WEBOS10);
-        driver.note_picture(A, &shared, false, Stage::Playing, None);
+        note_displayed(&shared, 6);
+        driver.note_picture(A, &shared, true, true);
         assert_eq!(presented(&driver), 1);
         driver.events.clear();
         driver.arm_attempt(B);
         shared.reset_session();
-        driver.note_picture(B, &shared, false, Stage::Playing, None);
+        driver.note_picture(B, &shared, true, true);
         assert_eq!(presented(&driver), 0, "the counter of attempt A is not attempt B's picture");
-        note_sink_counter(&shared, 49, 2, WEBOS10);
-        driver.note_picture(B, &shared, false, Stage::Playing, None);
+        note_displayed(&shared, 2);
+        driver.note_picture(B, &shared, true, true);
         assert_eq!(driver.events, [BackendEvent { backend: BackendKind::Feed,
             event: DriverEvent::Observation { attempt: B, observation: Observation::Presented } }]);
+    }
+
+    #[test]
+    fn counterless_sink_confirms_picture_on_seen_frame_without_displayed_counter() {
+        let (shared, mut driver) = (Shared::new(), acb_driver());
+        driver.note_picture(A, &shared, true, false);
+        assert_eq!(presented(&driver), 0, "seen_frame false must not present yet");
+        shared.seen_frame.store(true, Relaxed);
+        driver.note_picture(A, &shared, true, false);
+        assert_eq!(presented(&driver), 1, "FirstPicture/seen_frame presents without SinkEvent::Presented");
     }
 
     #[test]

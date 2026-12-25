@@ -492,17 +492,15 @@ impl Job {
                 match self.kinds.get(ordinal) {
                     Some(DecodeKind::Bitmap) if decode_image => self.decoders.decode(ordinal, self.pkt, bitmap_budget)
                         .map(|display| RawCue::Bitmap { track: ordinal, pts: pts_ns(self.pkt, st), display }),
-                    Some(DecodeKind::Text { max_bytes }) | Some(DecodeKind::Ass { max_bytes }) => {
+                    Some(kind @ (DecodeKind::Text { max_bytes } | DecodeKind::Ass { max_bytes })) => {
                         let sz = (*self.pkt).size.max(0) as usize;
                         if sz == 0 || sz > *max_bytes || (*self.pkt).data.is_null() { None }
                         else {
                             let raw = std::slice::from_raw_parts((*self.pkt).data, sz);
                             let start = pts_ns(self.pkt, st);
-                            let dur = (*self.pkt).duration;
-                            let end = if dur > 0 {
-                                start + ffi::av_rescale_q(dur, ffi::stream_time_base(st), ffi::NS_TB)
-                            } else { start + 4_000_000_000 };
-                            Some(RawCue::Bytes { track: ordinal, start, end, payload: raw.to_vec() })
+                            let duration_ns = ffi::av_rescale_q((*self.pkt).duration, ffi::stream_time_base(st), ffi::NS_TB);
+                            kind.cue_end_ns(start, duration_ns)
+                                .map(|end| RawCue::Bytes { track: ordinal, start, end, payload: raw.to_vec() })
                         }
                     }
                     _ => None,

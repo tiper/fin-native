@@ -70,14 +70,6 @@ pub struct PcmFormat {
     pub source_rate: u32,
 }
 
-/// The Dolby Vision node a Load declares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DolbyHdrInfo {
-    pub profile_id: i64,
-    pub track_type: &'static str,
-    pub encryption_type: &'static str,
-}
-
 /// Receiver passthrough plan decided once by `route::receiver` and executed by `play-feed`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ReceiverAudioPlan {
@@ -124,25 +116,8 @@ pub enum HbrArmError {
     LeaseRefused(String),
 }
 
-/// Facts frozen by the common route adapter before native Load construction.
-pub struct PayloadFacts {
-    pub pcm: Option<Result<PcmFormat, String>>,
-    pub receiver: ReceiverAudioPlan,
-    pub max_raster: (u16, u16),
-    pub fps: f64,
-    pub dv: Option<DolbyHdrInfo>,
-    pub immersive: bool,
-    pub force_direct_play: bool,
-}
-
-#[derive(Clone, Copy)]
-pub struct PayloadOptions {
-    pub with_fps: bool,
-    pub suppress_dv_node: bool,
-}
-
 /// Evidence about the unchanged source wire, separate from the native Load presentation.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OriginalDvFacts {
     pub present: bool,
     pub profile: i64,
@@ -230,18 +205,12 @@ pub const DG_LOAD_A_CONVERTED_AC3: u8 = 7;
 pub struct OpenStream {
     pub origin: OpenOrigin,
     pub path: String,
-    pub video_codec: String,
-    pub audio_codec: String,
-    pub pcm_is_lossy: bool,
-    pub receiver: ReceiverAudioPlan,
-    pub audio_channels: i64,
+    pub sink_open: crate::packet_sink::SessionOpen,
     /// The route's refused audio is converted by the app on the TV (`route::audio_converts_on_tv`):
     /// "Convert audio: on the TV" may declare AC3 for a track the pipeline cannot take.
     pub audio_converts_on_tv: bool,
     /// The item's runtime in ns (0 = none) for a server stream that carries no length of its own.
     pub duration_hint_ns: i64,
-    pub feed_payload: PayloadFacts,
-    pub payload_options: PayloadOptions,
     pub original_dv: OriginalDvFacts,
     pub hls_abr: Option<Box<dyn AdaptiveSession>>,
     pub auto_original: Option<Box<dyn OriginalSession>>,
@@ -408,7 +377,7 @@ impl HoldRoute {
 /// The physical presentation state after one tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PresentationTick {
-    pub stage: Stage,
+    pub stage: SinkPhase,
     pub eos_pushed: bool,
 }
 
@@ -420,14 +389,7 @@ pub struct AcceptedLoadOutcome {
     pub elapsed_ms: Option<u64>,
 }
 
-/// How a direct-play seek re-anchors the pipeline for one session: an in-place segment seek,
-/// the platform's public native `Seek`, or a full reload.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SeekMode {
-    Segment,
-    NativeSeek,
-    Reload,
-}
+pub use crate::packet_sink::{ReleaseTicket, SeekResume, SeekStyle, SinkPhase};
 
 /// The outcome of an HLS pause the backend issued (the handshake completion).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -495,18 +457,7 @@ pub enum UserResumeOutcome {
     NoHold,
 }
 
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-/// **`Bound` is the ACB bind, and the webOS 5 path SKIPS it** — `VP_EXPORTED` goes
-/// `Playing -> Streaming` directly, because there is no bind sequence to be in the middle of.
-/// So `stage >= Bound` means "bound or later" on webOS 4 and "is Streaming" on webOS 5; a new
-/// test against it has to decide which of those it wants.
-pub enum Stage {
-    Loading = 0,
-    Playing,
-    Bound,
-    Streaming,
-}
+// Re-exported above alongside `ReleaseTicket`, `SeekResume`, `SeekStyle`.
 
 // ---------------------------------------------------------------------------------------------
 // Facts: what the feed observed, by value.
@@ -641,9 +592,9 @@ pub struct FeedRaw {
     /// has said so; `None` before that and for any track the TV decodes by name alone or the app
     /// decodes. The player reads it to tell a native audio refusal from any other.
     pub native_audio: Option<NativeAudio>,
-    /// This session's direct-play seek mode (`Segment` before a Load selects one); the feed
-    /// downgrades it to `Reload` when the pipeline refuses a native `Seek`.
-    pub seek_mode: SeekMode,
+    /// This session's effective direct-play seek style (`SeekStyle::InPlace` before a Load
+    /// selects one, or `SeekStyle::ReopenOnly` when the session or sink requires a full reload per seek).
+    pub seek_style: SeekStyle,
 }
 
 /// The audio a session feeds the pipeline natively: the codec's FFmpeg name and the track's channel
@@ -686,7 +637,7 @@ impl Default for DemuxAbr {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadRaw {
     /// The session's stage; `None` with no Engine.
-    pub stage: Option<Stage>,
+    pub stage: Option<SinkPhase>,
     /// Whether the Load thread has returned (or never ran): `true` with no Engine or no thread. It
     /// only goes `false` to `true` within a session, so a stale sample says "still running", never
     /// the reverse.
@@ -702,7 +653,7 @@ impl LoadRaw {
         route_actions_ready: false };
 
     /// Whether the session has yet to leave its Load stage.
-    pub fn loading(&self) -> bool { self.stage == Some(Stage::Loading) }
+    pub fn loading(&self) -> bool { self.stage == Some(SinkPhase::Opening) }
 }
 
 /// The feed-written values the Stats-for-nerds read-out and the lab snapshot show, taken in the
@@ -809,7 +760,7 @@ impl FeedRaw {
         abr: DemuxAbr::IDLE,
         side_reader_active: false, side_failures: 0, side_exact_delta_ns: None, conversion_keyframe_ns: None,
         native_audio: None,
-        seek_mode: SeekMode::Segment,
+        seek_style: SeekStyle::InPlace { resume: SeekResume::SameTarget },
     };
 }
 
@@ -948,13 +899,14 @@ pub trait FeedSeek {
     fn prepare_seek_pause(&mut self, mt: &MainThread) -> SeekPause;
     /// Open the native media discontinuity an in-place seek crosses; an action, so `&mut self`.
     fn begin_seek_discontinuity(&mut self) -> bool;
-    fn apply_inplace_seek_pre(&mut self, mt: &MainThread, target_ns: i64, mode: SeekMode,
-        coalesced: u32);
+    fn apply_inplace_seek_pre(&mut self, mt: &MainThread, target_ns: i64, coalesced: u32);
     fn apply_inplace_seek_post(&mut self, target_ns: i64, now: u32);
 }
 
 /// The Load-side verbs and pure queries of the feed backend.
 pub trait FeedLoad {
+    /// Drain any pending epoch-scoped sink events onto the main thread before sampling or stepping.
+    fn drain_events(&mut self, _mt: &MainThread) {}
     /// Physical Load and Play transition. `no_audio` is the common player's no-audio arming.
     fn tick_load(&mut self, mt: &MainThread, now: u32, segmented_hls: bool,
         speed_deadline_ms: u32, no_audio: bool) -> LoadTick;
@@ -1016,8 +968,9 @@ pub trait FeedOpen {
     fn open_stage(&mut self, attempt: AttemptId, key: SourceKey, session: Box<dyn DemuxSession>)
         -> Result<(), Failure>;
     /// Drop the parked open after a start that was lost between `open_prepare` and `open_stage`,
-    /// releasing its clock and epoch guards. A no-op with nothing parked.
-    fn open_abort(&mut self);
+    /// releasing its clock and epoch guards. Returns any async off-frame `Unload` handoff started
+    /// by tearing down an already-started sink. A no-op with nothing parked.
+    fn open_abort(&mut self, mt: &MainThread) -> Option<ReleaseHandoff>;
 }
 
 /// Which end of a Feed session a [`FeedStop::reset`] serves.
@@ -1084,6 +1037,9 @@ pub trait FeedStop {
     /// Run the main-thread tail of the release [`Self::take_returned_release`] reported for
     /// `epoch`, and tell the driver how it ended. `false` when no returned release was waiting.
     fn run_release_tail(&mut self, mt: &MainThread, epoch: u32) -> bool;
+    /// Any parked off-frame release whose handoff has not yet been taken from a synchronous
+    /// `stop_finish` (e.g. a startup abort that launched async `Unload`).
+    fn pending_release_handoff(&self) -> Option<ReleaseHandoff> { None }
     /// **A worker still in firmware reads memory its owner is about to drop.** At the exit's
     /// WorkerInFirmware outcome the installed Engine, the parked release and the parked
     /// abandoned Load are leaked for the life of the process instead of dropped under the call.
@@ -1104,7 +1060,7 @@ pub trait FeedControl: FeedSeek + FeedLoad + FeedOpen + FeedStop {
     /// Restore the sink volume muted by a paused preroll's Play window, if one is muted.
     fn restore_preroll_volume(&mut self, mt: &MainThread);
     /// Mirror ACB playstate on transport pause/resume when the plane is streaming.
-    fn mirror_playstate(&mut self, mt: &MainThread, stage: Stage, playing: bool);
+    fn mirror_playstate(&mut self, mt: &MainThread, stage: SinkPhase, playing: bool);
     /// The next native transport action the driver queued for the player's transport door. The
     /// player runs it (the sink, the readout) and answers with [`Self::note_transport_result`]
     /// before taking another; nothing in the runner's event stream carries it, because the
@@ -1129,6 +1085,11 @@ pub trait PhysicalSet: DriverSet<Context = MainThread> {
 
     /// Whether an ACB plane handle has been created for the installed feed backend.
     fn feed_acb_ok(&self) -> bool { false }
+
+    /// Playback speed capability advertised by the installed feed backend's sink traits.
+    fn feed_rate_support(&self) -> crate::packet_sink::RateSupport {
+        crate::packet_sink::RateSupport::AtOpen { min_permille: 500, max_permille: 2000 }
+    }
 
     /// The installed URI driver, if the composition built one.
     fn uri(&self) -> Option<&(dyn UriDriver<Context = MainThread> + 'static)> { None }
@@ -1181,9 +1142,9 @@ impl DriverSet for UriOnlySet {
         self.uri.as_mut().map_or_else(Vec::new, |driver| driver.poll(ctx))
     }
 
-    fn discard_staged(&mut self, backend: BackendKind, attempt: AttemptId, key: SourceKey) {
+    fn discard_staged(&mut self, backend: BackendKind, ctx: &MainThread, attempt: AttemptId, key: SourceKey) {
         if let (BackendKind::Uri, Some(driver)) = (backend, self.uri.as_mut()) {
-            driver.discard_staged(BackendKind::Uri, attempt, key);
+            driver.discard_staged(BackendKind::Uri, ctx, attempt, key);
         }
     }
 
@@ -1282,7 +1243,7 @@ mod tests {
             DispatchResult::Refused(Failure::Unavailable)
         }
         fn poll(&mut self, _ctx: &MainThread) -> Vec<BackendEvent> { Vec::new() }
-        fn discard_staged(&mut self, _backend: BackendKind, _attempt: AttemptId, _key: SourceKey) {}
+        fn discard_staged(&mut self, _backend: BackendKind, _ctx: &MainThread, _attempt: AttemptId, _key: SourceKey) {}
         fn exit_disposition(&self) -> ExitDisposition { ExitDisposition::Clean }
     }
 
@@ -1310,9 +1271,9 @@ mod tests {
         handle.queue([DriverEvent::Release { attempt, status: ReleaseStatus::Released }]);
         let events = set.poll(&mt);
         assert_eq!((events.len(), events[0].backend), (1, BackendKind::Uri));
-        set.discard_staged(BackendKind::Feed, attempt, key);
+        set.discard_staged(BackendKind::Feed, &mt, attempt, key);
         assert!(handle.discarded().is_empty(), "a feed discard never reaches the URI driver");
-        set.discard_staged(BackendKind::Uri, attempt, key);
+        set.discard_staged(BackendKind::Uri, &mt, attempt, key);
         assert_eq!(handle.discarded(), [(attempt, key)]);
         assert_eq!(set.exit_disposition(), ExitDisposition::Clean);
         handle.set_exit_preserved(true);
@@ -1351,10 +1312,10 @@ mod tests {
         assert_eq!(LoadRaw::IDLE.stage, None);
         assert!(LoadRaw::IDLE.load_thread_finished, "no thread is a finished one");
         assert!(!LoadRaw::IDLE.route_actions_ready && !LoadRaw::IDLE.loading());
-        let loading = LoadRaw { stage: Some(Stage::Loading), load_thread_finished: false,
+        let loading = LoadRaw { stage: Some(SinkPhase::Opening), load_thread_finished: false,
             route_actions_ready: false };
         assert!(loading.loading());
-        assert!(!LoadRaw { stage: Some(Stage::Playing), ..loading }.loading());
+        assert!(!LoadRaw { stage: Some(SinkPhase::Priming), ..loading }.loading());
     }
 
     /// Abandoning a preview defers the join only while the Load thread has not returned.

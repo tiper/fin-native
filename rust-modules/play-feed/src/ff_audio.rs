@@ -1,10 +1,11 @@
 //! **"Convert audio: on the TV"**: audio the television's decoder does not take, decoded here and
 //! re-encoded to AC3 so the file still direct-plays.
 //!
-//! The Starfish pipeline decodes AC3, E-AC3, AAC and DTS (`engine::audio_payload_codec`). Every
-//! other codec PMS can carry in a direct-playable container (TrueHD, FLAC, ALAC, Opus, Vorbis,
-//! PCM) is a server transcode by default — the whole file re-muxed or re-encoded so its audio
-//! arrives as one of those four. With Settings > Playback > Convert audio on the TV the profile
+//! The Starfish pipeline decodes AC3, E-AC3, AAC and DTS, and Opus where the set's table lists it
+//! (`plx_feed_starfish::payload::audio_payload_codec`), and the app's PCM path carries mono and
+//! stereo FLAC, ALAC and PCM. Any other track in a direct-playable container (TrueHD, Vorbis,
+//! surround FLAC) is a server transcode by default — the whole file re-muxed or re-encoded so its
+//! audio arrives as a codec the set takes. With Settings > Playback > Convert audio on the TV the profile
 //! offers those codecs for direct play instead (`devcaps::tv_audio_conversion`, `devcaps::tv_convertible`). DTS (and Opus) are
 //! also converted when the set's own table does not take the track (`devcaps::converted_with`),
 //! except a track receiver passthrough takes as it is (`Caps::receiver_takes`: 48 kHz DTS on the core
@@ -67,24 +68,34 @@ pub(super) fn app_decodes_with(converting: bool, name: &str) -> bool {
 /// (`devcaps::track_converted`), which it also hands to the demuxer ([`set_convert_audio`]). Never at
 /// a speed: there the speed decoder feeds every codec as PCM; never under receiver passthrough,
 /// where the receiver decodes the track as it is. `native_executor::prepare_native_open` asks it;
-/// a converted track is AC3 whatever its facts, and opens no PCM decoder.
+/// a converted track is AC3 whatever its facts ([`declare_converted`]), and opens no PCM decoder.
 pub(crate) fn converts_load(session_rate: i32, open: &crate::open::PhysicalOpen) -> bool {
-    let pcm_shape = match crate::app_pcm_for_rate(session_rate, open.feed_payload.pcm.clone()) {
+    let pcm_shape = match crate::app_pcm_for_rate(session_rate, open.pcm()) {
         Some(Ok(f)) => Some((i64::from(f.channels), i64::from(f.sample_rate))),
         _ => None,
     };
     let converted = session_rate == crate::shared::RATE_NORMAL
-        && !open.receiver.is_passthrough()
+        && !open.receiver().is_passthrough()
         && plx_os::devcaps::track_converted(
             &plx_os::devcaps::caps(),
             plx_os::devcaps::tv_audio_conversion(),
-            &open.audio_codec,
-            open.audio_channels,
+            open.audio_codec(),
+            open.audio_channels(),
             pcm_shape,
             open.audio_converts_on_tv,
         );
     set_convert_audio(converted);
     converted
+}
+
+/// Make the sink's open declare the AC3 the app encodes in place of the track it is made from: not
+/// PCM (so no sink lead), and never Atmos, which the encoder does not carry.
+pub(crate) fn declare_converted(open: &mut crate::SessionOpen) {
+    if let Some(audio) = open.audio.as_mut() {
+        audio.codec = "ac3".into();
+        audio.kind = crate::RouteAudioKind::Codec(audio.codec.clone());
+        audio.atmos = false;
+    }
 }
 
 /// The answer `ff::audio_declaration_mismatch` takes when the Load declared the AC3 the app encodes
@@ -268,7 +279,7 @@ pub fn publish_audio_converter() {
 }
 
 /// Can the FFmpeg this app loaded convert at all: the `ac3` encoder and every needed decoder are in
-/// it. `ff::boot` asks once and hands the answer to `devcaps`, so a build whose component list lost
+/// it. [`publish_audio_converter`] asks once and hands the answer to `devcaps`, so a build whose component list lost
 /// one of them offers the server its old profile instead of direct-playing what it cannot decode.
 pub(crate) fn converter_available() -> bool {
     unsafe {

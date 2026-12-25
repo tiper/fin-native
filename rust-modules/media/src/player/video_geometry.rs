@@ -48,20 +48,14 @@ impl Aspect {
 mod tests {
     use super::*;
 
-    /// The parse lives with the callback that reads sourceInfo (`plx_play_feed::sf_event`); the
-    /// reduced pair it returns is what the mailbox publishes and `video_viewport` unpacks.
-    fn source_aspect(json: &[u8]) -> Option<Aspect> {
-        let (num, den) = plx_play_feed::sf_event::source_aspect(json)?;
-        Aspect::unpack((u64::from(num) << 32) | u64::from(den))
-    }
-
     #[test]
     fn picture_fit_covers_pillarbox_letterbox_and_anamorphic_sources() {
-        let fit = |json: &[u8]| source_aspect(json).unwrap().fit(1920, 1080);
-        assert_eq!(fit(br#"{"video":{"width":1440,"height":1080,"pixelAspectRatio":{"width":1,"height":1}}}"#),
-            Viewport { x: 240, y: 0, width: 1440, height: 1080 });
         assert_eq!(
-            fit(br#"{"video":{"width":1920,"height":800}}"#),
+            Aspect::from_raster(1440, 1080).unwrap().fit(1920, 1080),
+            Viewport { x: 240, y: 0, width: 1440, height: 1080 }
+        );
+        assert_eq!(
+            Aspect::from_raster(1920, 800).unwrap().fit(1920, 1080),
             Viewport {
                 x: 0,
                 y: 140,
@@ -69,8 +63,11 @@ mod tests {
                 height: 800
             }
         );
-        assert_eq!(fit(br#"{"video":{"width":720,"height":576,"pixelAspectRatio":{"width":64,"height":45}}}"#),
-            Viewport { x: 0, y: 0, width: 1920, height: 1080 });
+        // 720x576 PAL anamorphic with 64:45 PAR -> 16:9 display aspect.
+        assert_eq!(
+            Aspect::from_raster(720 * 64, 576 * 45).unwrap().fit(1920, 1080),
+            Viewport { x: 0, y: 0, width: 1920, height: 1080 }
+        );
         assert_eq!(
             Aspect::from_raster(3840, 2160).unwrap().fit(1920, 1080),
             Viewport {
@@ -85,7 +82,7 @@ mod tests {
     #[test]
     fn the_published_pair_round_trips_through_the_aspect() {
         assert_eq!(Aspect::unpack(0), None);
-        let aspect = source_aspect(br#"{"video":{"width":1440,"height":1080}}"#).unwrap();
+        let aspect = Aspect::from_raster(1440, 1080).unwrap();
         assert_eq!(Aspect::unpack(aspect.pack()), Some(aspect));
     }
 }

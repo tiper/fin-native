@@ -1,0 +1,47 @@
+[package]
+name = "plx_feed_starfish"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "StarfishMediaAPIs and ACB PacketSink backend, payload builder, sf_on_event, and HBR receiver carrier for webOS."
+repository = "https://github.com/GLinnik21/plx-native"
+publish = false
+
+[package.metadata.plx]
+mount = "feed_starfish"
+
+[lib]
+name = "plx_feed_starfish"
+crate-type = ["rlib"]
+
+[features]
+default = []
+devtriggers = ["plx_base/devtriggers", "plx_os/devtriggers", "plx_acb/devtriggers", "plx_play_feed/devtriggers"]
+test-support = [
+    "plx_base/test-support",
+    "plx_os/test-support",
+    "plx_acb/test-support",
+    "plx_playback_contract/test-support",
+    "plx_play_feed/test-support",
+]
+
+[dependencies]
+plx_base = { path = "../base" }
+plx_os = { path = "../os" }
+plx_acb = { path = "../acb" }
+plx_playback_contract = { path = "../playback-contract" }
+plx_media_codecs = { path = "../media-codecs" }
+plx_play_feed = { path = "../play-feed" }
+libc = "0.2"
+serde_json = { version = "1", default-features = false, features = ["alloc", "std"] }
+
+[dev-dependencies]
+plx_feed_starfish = { path = ".", default-features = false, features = ["devtriggers", "test-support"] }
+plx_base = { path = "../base", features = ["test-support"] }
+plx_os = { path = "../os", features = ["test-support"] }
+plx_acb = { path = "../acb", features = ["test-support"] }
+plx_playback_contract = { path = "../playback-contract", features = ["test-support"] }
+plx_play_feed = { path = "../play-feed", features = ["test-support"] }
+
+[lints]
+workspace = true

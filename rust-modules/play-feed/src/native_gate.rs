@@ -191,6 +191,23 @@ impl NativeGate {
         Some(epoch)
     }
 
+    /// Arm an isolated `Shared` instance at a caller-supplied monotonic `epoch` (used only by
+    /// `StarfishPacketSink::isolated` so standalone conformance runs exercise `Async` release).
+    pub fn arm_isolated_epoch(&self, epoch: u32) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.phase != NativeSessionPhase::Idle || epoch == 0 || epoch <= state.next_epoch {
+            return false;
+        }
+        state.next_epoch = epoch;
+        state.phase = NativeSessionPhase::Active {
+            epoch,
+            presentation_gate: NativePresentationGate::Armed,
+            load_call: LoadCall::InFlight,
+            load_issued_at: Instant::now(),
+        };
+        true
+    }
+
     /// Mark `epoch`'s Starfish `Load` call as returned (issue #74 D.1) — called by
     /// `native_load::load_thread` immediately after the real, blocking `sf_load` call comes back,
     /// BEFORE `route::publish_route_start_result` runs (that mechanism stays separate: a route

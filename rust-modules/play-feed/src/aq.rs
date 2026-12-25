@@ -10,6 +10,8 @@ use std::ptr;
 pub struct AuNode {
     next: *mut AuNode,
     pts: i64,
+    /// Packet duration in nanoseconds (`-1` = unknown / `None`).
+    dur_ns: i64,
     len: c_int,
     /// `0`: not a keyframe. [`AU_KEY`]: a keyframe, which for HEVC means an IDR (NAL 19 or 20) and
     /// for every other codec any keyframe. Any other value is the HEVC `nal_unit_type` of a non-IDR
@@ -95,6 +97,12 @@ pub unsafe fn au_fields(n: *mut AuNode) -> (c_int, c_int, i64, c_int, *const u8)
     )
 }
 
+/// crate-internal: read a popped node's duration in nanoseconds (`-1` = unknown / `None`).
+#[inline]
+pub unsafe fn au_duration_ns(n: *mut AuNode) -> i64 {
+    (*n).dur_ns
+}
+
 /// allocate + initialize a boxed queue with an explicit backpressure byte cap (mirrors
 /// `stream::http_stream_boxed`; the two-lane feed gives each ES its own cap).
 pub fn aq_new(cap: c_long) -> Box<AuQueue> {
@@ -165,7 +173,20 @@ pub fn aq_push(
     key: c_int,
     es: c_int,
 ) -> c_int {
-    aq_push_park(q, data, len, pts, key, es, None, None)
+    aq_push_park(q, data, len, pts, -1, key, es, None, None)
+}
+
+/// [`aq_push`] with explicit packet duration (`-1` = unknown / `None`).
+pub fn aq_push_dur(
+    q: *mut AuQueue,
+    data: *const c_uchar,
+    len: c_int,
+    pts: i64,
+    dur_ns: i64,
+    key: c_int,
+    es: c_int,
+) -> c_int {
+    aq_push_park(q, data, len, pts, dur_ns, key, es, None, None)
 }
 
 /// [`aq_push`] that runs `drain` whenever the queue is full.
@@ -185,7 +206,21 @@ pub fn aq_push_with_drain(
     es: c_int,
     mut drain: impl FnMut() -> bool,
 ) -> c_int {
-    aq_push_park(q, data, len, pts, key, es, Some(&mut drain), None)
+    aq_push_park(q, data, len, pts, -1, key, es, Some(&mut drain), None)
+}
+
+/// [`aq_push_with_drain`] with explicit packet duration (`-1` = unknown / `None`).
+pub fn aq_push_with_drain_dur(
+    q: *mut AuQueue,
+    data: *const c_uchar,
+    len: c_int,
+    pts: i64,
+    dur_ns: i64,
+    key: c_int,
+    es: c_int,
+    mut drain: impl FnMut() -> bool,
+) -> c_int {
+    aq_push_park(q, data, len, pts, dur_ns, key, es, Some(&mut drain), None)
 }
 
 /// **The cross-lane admission rule for a push that is over its lane's soft cap** (issue #600).
@@ -235,7 +270,22 @@ pub fn aq_push_gated(
     gate: PushGate,
     mut drain: impl FnMut() -> bool,
 ) -> c_int {
-    aq_push_park(q, data, len, pts, key, es, Some(&mut drain), Some(gate))
+    aq_push_park(q, data, len, pts, -1, key, es, Some(&mut drain), Some(gate))
+}
+
+/// [`aq_push_gated`] with explicit packet duration (`-1` = unknown / `None`).
+pub fn aq_push_gated_dur(
+    q: *mut AuQueue,
+    data: *const c_uchar,
+    len: c_int,
+    pts: i64,
+    dur_ns: i64,
+    key: c_int,
+    es: c_int,
+    gate: PushGate,
+    mut drain: impl FnMut() -> bool,
+) -> c_int {
+    aq_push_park(q, data, len, pts, dur_ns, key, es, Some(&mut drain), Some(gate))
 }
 
 /// [`aq_push_gated`]: the lane is at its hard ceiling and the other lane is still starved.
@@ -291,6 +341,7 @@ fn aq_push_park(
     data: *const c_uchar,
     len: c_int,
     pts: i64,
+    dur_ns: i64,
     key: c_int,
     es: c_int,
     mut drain: Option<&mut dyn FnMut() -> bool>,
@@ -306,6 +357,7 @@ fn aq_push_park(
         }
         (*n).next = ptr::null_mut();
         (*n).pts = pts;
+        (*n).dur_ns = dur_ns;
         (*n).len = len;
         (*n).key = key;
         (*n).es = es;

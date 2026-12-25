@@ -6,7 +6,8 @@
 //! (`plx_gfx::gfx::straighten`) has already made straight.
 //!
 //! **Why it exists.** The documentation's player figure has to show a real picture under the real
-//! HUD, and the simulator otherwise shows the HUD over black (`play-feed/src/ffi_host.rs`: nothing decodes). It
+//! HUD, and the simulator otherwise shows the HUD over black (`plx_play_feed::host_sink`: nothing
+//! decodes). It
 //! is a screenshot facility, nothing more: every number the clock sink's module doc disowns stays
 //! disowned, and nothing here says anything about LG's decoder.
 //!
@@ -29,7 +30,7 @@
 //! cannot break that: a frame cannot be output before every frame that precedes it in display
 //! order has been fed.
 
-use plx_play_feed::ffi_host;
+use plx_play_feed::host_sink;
 use std::collections::BinaryHeap;
 use std::cmp::Reverse;
 use std::io::{Read, Write};
@@ -89,11 +90,11 @@ impl Drop for Session {
     }
 }
 
-/// The simulator's decoded picture, as the Feed backend's host sink ([`ffi_host`])
+/// The simulator's decoded picture, as `HostPacketSink` (`host_sink::FrameSink`)
 /// is handed it: the sink calls these four at its `Load`, flush/seek, feed and unload.
 pub struct SimVideo;
 
-impl ffi_host::FrameSink for SimVideo {
+impl host_sink::FrameSink for SimVideo {
     fn load(&self, payload: &str, clock: fn() -> i64) {
         load(payload, clock);
     }

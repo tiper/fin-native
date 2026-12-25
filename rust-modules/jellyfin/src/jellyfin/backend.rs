@@ -1766,6 +1766,8 @@ mod resume_tests {
     /// The verdict hook's answer for `film`, whose one source has a structured id, when the server
     /// answers its `PlaybackInfo` with `answer` (`None`: not at all), and the paths it asked.
     fn verdict_of_film(answer: Option<(u16, &'static str)>) -> (Option<plx_plex::plex::MediaContainer>, Vec<String>) {
+        // `Shared::client` follows the saved sign-in, which other tests write.
+        let _serial = plx_base::testlock::serial();
         use super::super::client::tests::client;
         use super::{Backend, JfBackend, Shared};
         use std::sync::Arc;

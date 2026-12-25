@@ -86,7 +86,6 @@ pub trait UriMedia: Sync {
     fn poll(&self, session: SessionId) -> Result<UriPoll, String>;
     fn close(&self, session: SessionId) -> Result<(), String>;
 }
-pub fn installed() -> &'static dyn UriMedia { super::services().legacy_webos_media.uri_media }
 
 pub struct ReplyQueue {
     session: SessionId,
@@ -162,6 +161,5 @@ mod tests {
         assert!(NoUriMedia.call(SessionId::new(1), REQUEST, "load", "{}").is_err());
         assert!(NoUriMedia.poll(SessionId::new(1)).is_err());
         assert!(NoUriMedia.close(SessionId::new(1)).is_err());
-        assert_eq!(installed().open(Shape::Anon), Err("no bus".into()));
     }
 }

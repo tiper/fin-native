@@ -613,7 +613,7 @@ pub fn system_locale() -> plx_os::tv::LocaleReply {
 
 /// What the settings service says about the active sound output; `tv::sound` owns the parse and the
 /// log line. The caller is the player's Load thread (never the frame thread), once per PCM Load, only on
-/// a stack whose lead follows the output (`liblxa`, `audiosink_new`; see `plx_play_feed::pcm_lead::pcm_lead_plan`);
+/// a stack whose lead follows the output (`liblxa`, `audiosink_new`; see `plx_feed_starfish::pcm_lead::pcm_lead_plan`);
 /// other stacks never ask. The Load waits for it.
 ///
 /// **What 300 ms bounds, and what it does not.** It bounds the call: a healthy round trip is tens of
@@ -763,14 +763,16 @@ pub fn bind_window(win: *mut std::os::raw::c_void) {
 #[cfg(test)]
 pub fn bind_window(_win: *mut std::os::raw::c_void) {}
 
-/// The URI media pipe the port installs (`tv::LegacyWebosMedia::uri_media`): the explicitly enabled bus
+/// The URI media pipe the port installs: the explicitly enabled bus
 /// worker on the television, or `NoUriMedia` in a feature-off build or a test.
 /// This does not select the URI playback route.
 #[cfg(all(feature = "uri-transport", not(test)))]
-pub const URI_MEDIA: &dyn plx_os::tv::uri::UriMedia = &ls2::uri::Transport;
+#[cfg_attr(not(feature = "play-uri"), allow(dead_code))]
+pub const URI_MEDIA: &dyn plx_acb::uri::UriMedia = &ls2::uri::Transport;
 
 #[cfg(not(all(feature = "uri-transport", not(test))))]
-pub const URI_MEDIA: &dyn plx_os::tv::uri::UriMedia = &plx_os::tv::uri::NoUriMedia;
+#[cfg_attr(not(feature = "play-uri"), allow(dead_code))]
+pub const URI_MEDIA: &dyn plx_acb::uri::UriMedia = &plx_acb::uri::NoUriMedia;
 
 /// One LS2 request/reply, on the calling thread.
 ///

@@ -53,7 +53,9 @@ pub fn encode_key(flavor: SdlFlavor, sym: c_uint, wcode: c_uint, down: bool) -> 
 /// that a synthetic EDGE "must never look like auto-repeat"), so it is a second, deliberately
 /// separate function rather than a third argument threaded through the first — item 13's
 /// `holdrep:<name>` FIFO token is the only caller, and it exists so a script can exercise the
-/// `Edge::Repeat` a screen receives without a real remote's own repeat cadence.
+/// `Edge::Repeat` a screen receives without a real remote's own repeat cadence. On a
+/// card page the repeat of a direction already held only keeps the hold alive: the loop makes the
+/// steps.
 pub fn encode_key_repeat(flavor: SdlFlavor, sym: c_uint, wcode: c_uint) -> [u8; 128] {
     let mut ev = encode_key(flavor, sym, wcode, true);
     if flavor == SdlFlavor::Stock {

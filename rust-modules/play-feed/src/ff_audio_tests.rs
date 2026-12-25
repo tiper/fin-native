@@ -374,23 +374,36 @@ fn truehd_open(plan: plx_playback_contract::feed::ReceiverAudioPlan) -> crate::o
     crate::open::PhysicalOpen {
         origin: plx_net::net::origin::Origin::new(plx_net::net::origin::Scheme::Http, "127.0.0.1", 8096),
         path: "/Videos/1/stream.mkv".into(),
-        video_codec: "hevc".into(),
-        audio_codec: "truehd".into(),
-        pcm_is_lossy: false,
-        receiver: plan.clone(),
-        audio_channels: 8,
+        sink_open: crate::SessionOpen {
+            start: plx_playback_contract::packet_sink::Timestamp(0),
+            rate_permille: crate::shared::RATE_NORMAL,
+            video: None,
+            audio: Some(crate::RouteAudio {
+                kind: if plan.is_passthrough() {
+                    crate::RouteAudioKind::Iec61937(plan)
+                } else {
+                    crate::RouteAudioKind::Codec("truehd".into())
+                },
+                codec: "truehd".into(),
+                channels: 8,
+                atmos: true,
+                pcm_is_lossy: false,
+            }),
+            hints: crate::OpenHints {
+                app_id: plx_base::paths::app_id().to_string(),
+                with_fps: true,
+                suppress_dv_node: false,
+                start_paused: false,
+                seek_preroll: false,
+                no_audio: false,
+                is_sample: false,
+                force_direct_play: false,
+                envelope_override: None,
+                original_dv: Default::default(),
+            },
+        },
         audio_converts_on_tv: false,
         duration_hint_ns: 0,
-        feed_payload: crate::PayloadFacts {
-            pcm: None,
-            receiver: plan,
-            max_raster: (3840, 2160),
-            fps: 23.976,
-            dv: None,
-            immersive: false,
-            force_direct_play: false,
-        },
-        payload_options: crate::PayloadOptions { with_fps: true, suppress_dv_node: false },
         original_dv: crate::open::OriginalDvFacts { present: false, profile: 0, bl_compat: 0, el_present: false },
         session: None,
         hls_abr: None,
@@ -421,4 +434,15 @@ fn receiver_passthrough_is_never_converted() {
     assert!(converts(normal, ReceiverAudioPlan::Standard));
     assert!(!converts(normal * 2, ReceiverAudioPlan::Standard), "off 1x the speed decoder feeds PCM");
     assert!(!converts(normal, ReceiverAudioPlan::HbrTrueHd { output: "external_arc".into() }));
+}
+
+/// The sink is opened for the AC3 the app makes, whatever the track was.
+#[test]
+fn a_converted_open_declares_plain_ac3() {
+    let mut open = truehd_open(plx_playback_contract::feed::ReceiverAudioPlan::Standard).sink_open;
+    super::declare_converted(&mut open);
+    let audio = open.audio.expect("the track");
+    assert_eq!(audio.codec, "ac3");
+    assert!(matches!(&audio.kind, crate::RouteAudioKind::Codec(c) if c == "ac3"));
+    assert!(!audio.atmos, "the encoder carries no Atmos");
 }

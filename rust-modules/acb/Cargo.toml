@@ -1,0 +1,29 @@
+[package]
+name = "plx_acb"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "webOS ACB video-plane owner, Starfish/ACB sink traits, and com.webos.media transport interfaces."
+repository = "https://github.com/GLinnik21/plx-native"
+publish = false
+
+[package.metadata.plx]
+mount = "acb"
+
+[lib]
+name = "plx_acb"
+crate-type = ["rlib"]
+
+[features]
+default = []
+devtriggers = ["plx_base/devtriggers"]
+test-support = ["plx_base/test-support"]
+
+[dependencies]
+plx_base = { path = "../base" }
+
+[dev-dependencies]
+plx_base = { path = "../base", features = ["test-support"] }
+
+[lints]
+workspace = true

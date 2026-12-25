@@ -3,7 +3,7 @@ name = "plx_play_feed"
 version = "0.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "Buffer-feed execution, guarded transport, FFmpeg demux and native payload construction."
+description = "Neutral buffer-feed execution, guarded transport, and FFmpeg demux over PacketSink."
 repository = "https://github.com/GLinnik21/plx-native"
 publish = false
 
@@ -16,10 +16,9 @@ name = "plx_play_feed"
 crate-type = ["rlib"]
 
 [features]
-# The simulator's stand-in for the Starfish/ACB seam (`ffi_host`, which the application hands its
-# callback, rebase and frame sink as `Hooks`) and the `sim` test hooks of `shared`.
+# Enables test-only seams (`shared` / `host_sink` / `playurl`) and forwards to lower crates.
 sim = []
-test-support = ["plx_media_codecs/test-support"]
+test-support = ["plx_media_codecs/test-support", "plx_os/test-support"]
 devtriggers = ["plx_media_codecs/devtriggers"]
 
 [dependencies]
@@ -33,8 +32,7 @@ plx_net = { path = "../net" }
 libc = "0.2"
 plx_base = { path = "../base" }
 plx_os = { path = "../os" }
-# The sourceInfo envelope rewrite (`vp9_hdr`) and the dev-trigger Load payload (`playurl`) are JSON
-# text. The same specs as plx_os and plx_net, so the lockfile gains no crate.
+# The dev-trigger Load payload (`playurl`) parses JSON. The same specs as plx_os and plx_net, so the lockfile gains no crate.
 serde_json = { version = "1", default-features = false, features = ["alloc", "std"] }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 
@@ -42,6 +40,8 @@ serde = { version = "1", default-features = false, features = ["derive", "alloc"
 # So `cargo test -p plx_play_feed` alone builds (the layer crates' rule): the tests share
 # `plx_base::testlock`, which the unit suite otherwise gets from its sibling packages' features.
 plx_base = { path = "../base", features = ["test-support"] }
+plx_os = { path = "../os", features = ["test-support"] }
+plx_playback_contract = { path = "../playback-contract", features = ["test-support"] }
 
 [lints]
 workspace = true

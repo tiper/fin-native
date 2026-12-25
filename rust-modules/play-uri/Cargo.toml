@@ -15,13 +15,14 @@ name = "plx_play_uri"
 crate-type = ["rlib"]
 
 [features]
-devtriggers = ["plx_base/devtriggers", "plx_os/devtriggers"]
+devtriggers = ["plx_base/devtriggers", "plx_os/devtriggers", "plx_acb/devtriggers"]
 default = []
-test-support = ["plx_base/test-support", "plx_os/test-support"]
+test-support = ["plx_base/test-support", "plx_os/test-support", "plx_acb/test-support"]
 
 [dependencies]
 plx_base = { path = "../base" }
 plx_os = { path = "../os" }
+plx_acb = { path = "../acb" }
 plx_playback_contract = { path = "../playback-contract" }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc", "std"] }
@@ -30,6 +31,7 @@ serde_json = { version = "1", default-features = false, features = ["alloc", "st
 plx_play_uri = { path = ".", features = ["devtriggers"] }
 plx_base = { path = "../base", features = ["test-support"] }
 plx_os = { path = "../os", features = ["test-support"] }
+plx_acb = { path = "../acb", features = ["test-support"] }
 
 [lints]
 workspace = true

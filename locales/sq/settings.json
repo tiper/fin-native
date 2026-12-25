@@ -192,7 +192,7 @@
   "settings.audio.subtitle_language": "Gjuha e titrave",
   "settings.audio.group_profile": "Ky profil",
   "settings.audio.automatic_forced": "Titra të detyruar sipas gjuhës së audios",
-  "settings.audio.automatic_forced.copy": "Përdor titrat e detyruar të integruar në gjuhën e audios, ose asnjë nëse nuk ka përputhje. Nuk përdor kurrë titra të plotë. Vlen vetëm në këtë televizor dhe nuk ndryshon llogarinë Plex. Përparësi kanë zgjedhjet në luajtës dhe para luajtjes, ato të ruajtura për serialin dhe titrat e jashtëm të përzgjedhur.",
+  "settings.audio.automatic_forced.copy": "Përdor titrat e detyruar në gjuhën e audios, ose asnjë nëse nuk ka përputhje. Nuk përdor kurrë titra të plotë. Vlen vetëm në këtë televizor dhe nuk ndryshon llogarinë Plex. Përparësi kanë zgjedhjet në luajtës dhe para luajtjes, ato të ruajtura për serialin dhe titrat e jashtëm të përzgjedhur.",
   "settings.audio.forced_subtitles": "Titrat e detyruara",
   "settings.playback.force_body": "Anashkalon kontrollet e përputhshmërisë së luajtjes dhe përdor gjithmonë cilësinë origjinale. Luajtja mund të mos ketë zë, të shfaqet gabim, të ngrijë ose të rrëzojë aplikacionin. Plyn nuk do të kalojë automatikisht në luajtje të përputhshme dhe mund të mos rikuperohet butë.\n\nAktivizoje këtë vetëm nëse i kupton këto rreziqe dhe di si ta rinisësh aplikacionin dhe ta kthesh Luajtjen direkte në Automatik.",
   "settings.playback.force_note": "Mbishkrim i avancuar. Luajtja mund të dështojë ose të rrëzohet; rikthimi automatik është joaktiv. Kthehu në Automatik nëse ndodhin probleme.",
