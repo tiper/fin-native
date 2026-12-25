@@ -37,6 +37,7 @@
 mod devboot;
 mod ecore;
 mod egl;
+mod espp;
 mod esprobe;
 mod exports;
 mod host_abi;

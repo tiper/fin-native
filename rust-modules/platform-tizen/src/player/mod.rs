@@ -11,6 +11,9 @@
 //! The host side (the C# video thread over `libcapi-media-player.so.0`) is `tizen/host/PlxHost/PlxPlayer.cs`.
 pub(crate) mod compose;
 pub mod driver;
+#[cfg(feature = "play-feed")]
+#[allow(dead_code)] // W12b-1: composed into player/compose.rs in W12b-2.
+pub mod feed;
 pub(crate) mod machine;
 pub mod port;
 pub mod qualifier;

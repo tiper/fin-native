@@ -532,7 +532,7 @@
         ],
         "edition": "2021",
         "lib": "platform-tizen/src/lib.rs",
-        "lib_sha256": "9ff2124fef81a4184ee75f34b4650b3331a5260d73286dce6779cbf35a38d891"
+        "lib_sha256": "44465294ec864d3958eb4a5aeacb5f351cb4edd97fac504895c6cc7e88db32f3"
       },
       "platform-webos/Cargo.toml": {
         "dependency": [
