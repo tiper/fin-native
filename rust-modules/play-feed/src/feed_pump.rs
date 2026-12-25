@@ -834,7 +834,6 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
     // silence or a drifting sound. Video-only Loads (either a video-only source or the `noaudio`
     // trigger) have no audio to judge.
     if FEED_SHARED.applied_rate_permille.load(Relaxed) != crate::shared::RATE_NORMAL
-        && eng.stage >= SinkPhase::Priming
         && !no_audio
         && !FEED_SHARED.load_no_audio.load(Acquire)
         && FEED_TX.seek_to_ns.load(Relaxed) < 0
@@ -844,7 +843,8 @@ pub fn tick_load(feed: &mut FeedResources, mt: &MainThread, now: u32,
                 notice.speed_fallback = Some("the pipeline set up different audio than the PCM declared");
             }
             crate::shared::SPEED_AUDIO_UNKNOWN
-                if now.wrapping_sub(FEED_SHARED.dg_load_at.load(Relaxed)) > speed_deadline_ms =>
+                if eng.stage >= SinkPhase::Priming
+                    && now.wrapping_sub(FEED_SHARED.dg_load_at.load(Relaxed)) > speed_deadline_ms =>
             {
                 notice.speed_fallback = Some("the pipeline never reported its audio");
             }

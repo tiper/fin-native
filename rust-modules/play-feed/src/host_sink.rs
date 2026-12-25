@@ -221,6 +221,7 @@ impl HostPacketSink {
         rate: RateSupport::AtOpen { min_permille: 500, max_permille: 2000 },
         audio_pts_offset: false,
         track_switch: TrackSwitch::Reopen,
+        pcm_s16le_only: false,
     };
 
     /// Always-armed host packet sink for unit tests.

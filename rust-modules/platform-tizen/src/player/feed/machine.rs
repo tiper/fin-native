@@ -211,6 +211,8 @@ pub enum EmittedSinkEvent {
     Underrun { stream: StreamKind },
     Eos,
     DecoderRevoked,
+    AudioRefused,
+    SpeedAudioOk { ok: bool },
     Error { class: SinkErrorClass, code: i64 },
 }
 
@@ -239,6 +241,8 @@ impl EmittedSinkEvent {
             Self::Underrun { stream } => SinkEvent::Underrun { stream },
             Self::Eos => SinkEvent::Eos,
             Self::DecoderRevoked => SinkEvent::DecoderRevoked,
+            Self::AudioRefused => SinkEvent::AudioRefused,
+            Self::SpeedAudioOk { ok } => SinkEvent::SpeedAudioOk(ok),
             Self::Error { class, code } => SinkEvent::Error { class, code },
         }
     }
@@ -626,10 +630,21 @@ impl EsPlusMachine {
                             if ok {
                                 self.state = EsPlusPhase::Prepared { session };
                             }
-                            fx.push(EsPlusEffect::EmitSink {
-                                epoch,
-                                kind: EmittedSinkEvent::Prepared { ok },
-                            });
+                            let speed_with_audio = session.rate_permille
+                                != plx_playback_contract::RATE_NORMAL
+                                && session.streams.has_audio;
+                            if speed_with_audio {
+                                fx.push(EsPlusEffect::EmitSink {
+                                    epoch,
+                                    kind: EmittedSinkEvent::SpeedAudioOk { ok },
+                                });
+                            }
+                            if ok || !speed_with_audio {
+                                fx.push(EsPlusEffect::EmitSink {
+                                    epoch,
+                                    kind: EmittedSinkEvent::Prepared { ok },
+                                });
+                            }
                         }
                     }
                     EsCallback::Buffer(s, status) => {
@@ -755,13 +770,52 @@ impl EsPlusMachine {
                         });
                     }
                     EsCallback::Error(code) => {
-                        fx.push(EsPlusEffect::EmitSink {
-                            epoch,
-                            kind: EmittedSinkEvent::Error {
-                                class: classify_esplus_error(code),
-                                code: i64::from(code),
-                            },
-                        });
+                        let mut suppressed_by_speed = false;
+                        if code == -26476498 {
+                            match self.state {
+                                EsPlusPhase::Configuring { session }
+                                | EsPlusPhase::Priming { session }
+                                | EsPlusPhase::Prepared { session }
+                                | EsPlusPhase::Presenting { session, .. }
+                                    if session.epoch == epoch
+                                        && !session.first_picture_emitted
+                                        && session.streams.has_audio =>
+                                {
+                                    if session.rate_permille
+                                        != plx_playback_contract::RATE_NORMAL
+                                    {
+                                        suppressed_by_speed = true;
+                                        fx.push(EsPlusEffect::EmitSink {
+                                            epoch,
+                                            kind: EmittedSinkEvent::SpeedAudioOk { ok: false },
+                                        });
+                                    } else {
+                                        fx.push(EsPlusEffect::EmitSink {
+                                            epoch,
+                                            kind: EmittedSinkEvent::AudioRefused,
+                                        });
+                                    }
+                                }
+                                EsPlusPhase::Idle
+                                | EsPlusPhase::Unavailable(_)
+                                | EsPlusPhase::Opening { .. }
+                                | EsPlusPhase::Configuring { .. }
+                                | EsPlusPhase::Priming { .. }
+                                | EsPlusPhase::Prepared { .. }
+                                | EsPlusPhase::Presenting { .. }
+                                | EsPlusPhase::Releasing { .. }
+                                | EsPlusPhase::Quarantined => {}
+                            }
+                        }
+                        if !suppressed_by_speed {
+                            fx.push(EsPlusEffect::EmitSink {
+                                epoch,
+                                kind: EmittedSinkEvent::Error {
+                                    class: classify_esplus_error(code),
+                                    code: i64::from(code),
+                                },
+                            });
+                        }
                     }
                     EsCallback::FirstFrame => match self.state {
                         EsPlusPhase::Priming { mut session } => {

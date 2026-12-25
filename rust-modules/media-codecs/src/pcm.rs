@@ -45,8 +45,8 @@ enum Shape {
     /// Any layout and rate: downmixed to stereo ([`speed_audio::downmix_by_mask`]), resampled to 48 kHz, written as S16.
     Lossy,
     /// The decoder's integer frame (S16 or S32, `channels` of 1 or 2, no downmix) read exactly, resampled to the
-    /// declared rate, written as S32.
-    Lossless { channels: usize },
+    /// declared rate, written as S32 (`wide: true`) or S16 (`wide: false` on S16LE-only sinks).
+    Lossless { channels: usize, wide: bool },
 }
 
 /// What a converter has done to a stream so far.
@@ -122,10 +122,16 @@ impl PcmConverter {
     }
 
     /// The lossless shape for a declared `out` that [`resamples`](PcmOut::resamples): `out.source_rate` to `out.rate`,
-    /// `out.channels` (1 or 2) kept, S32. (`bits` is 32 by `route::pcm_format_of`'s rule; `PcmDecoder::open` refuses
-    /// any other.)
+    /// `out.channels` (1 or 2) kept, S32 by default (`wide: out.bits != 16`, or S16 on `pcm_s16le_only` sinks).
     pub fn resampled(out: PcmOut) -> Self {
-        Self::with(Shape::Lossless { channels: out.channels.clamp(1, 2) as usize }, out.source_rate, out.rate)
+        Self::with(
+            Shape::Lossless {
+                channels: out.channels.clamp(1, 2) as usize,
+                wide: out.bits != 16,
+            },
+            out.source_rate,
+            out.rate,
+        )
     }
 
     /// The rate of the frames fed last, and the rate written.
@@ -180,7 +186,7 @@ impl PcmConverter {
                 let stereo = speed_audio::downmix_by_mask(fmt, planar, mask, channels, frames, planes);
                 self.input.extend(stereo.iter().map(|f| [f64::from(f[0]), f64::from(f[1])]));
             }
-            Shape::Lossless { channels: kept } => {
+            Shape::Lossless { channels: kept, .. } => {
                 let (width, scale) = match fmt {
                     SampleFormat::S16 => (2, 1.0 / 32_768.0),
                     SampleFormat::S32 => (4, 1.0 / 2_147_483_648.0),
@@ -217,7 +223,7 @@ impl PcmConverter {
     fn write(&mut self, out: &mut Vec<u8>) {
         let (wide, kept) = match self.shape {
             Shape::Lossy => (false, 2),
-            Shape::Lossless { channels } => (true, channels),
+            Shape::Lossless { channels, wide } => (wide, channels),
         };
         out.reserve(self.output.len() * kept * if wide { 4 } else { 2 });
         for frame in &self.output {

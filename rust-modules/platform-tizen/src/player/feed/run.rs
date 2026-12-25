@@ -60,9 +60,10 @@ pub const ESPLUS_TRAITS: SinkTraits = SinkTraits {
     configure: ConfigureTiming::AfterProbe,
     release: ReleaseStyle::Async,
     display: DisplayKind::HardwarePlane { hole: true, straight_alpha: true },
-    rate: RateSupport::None,
+    rate: RateSupport::AtOpen { min_permille: 500, max_permille: 2000 },
     audio_pts_offset: false,
     track_switch: TrackSwitch::Reopen,
+    pcm_s16le_only: true,
 };
 
 /// Single-writer seqlock for `ClockSample` paired with a wait-free atomic `invalidation_gen`
@@ -730,13 +731,22 @@ fn run_worker_cmd(
                 let rc = ops.set_audio_stream_info(handle, &mut info);
                 if rc != 0 {
                     let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
-                    core.push_emitted(
-                        epoch,
-                        EmittedSinkEvent::Error {
-                            class: SinkErrorClass::Codec,
-                            code: i64::from(rc),
-                        },
-                    );
+                    if core.machine.current_rate_permille() != plx_playback_contract::RATE_NORMAL {
+                        log(&format!(
+                            "esplus: set_audio_stream_info failed at speed ({rc}: {}) -> SpeedAudioOk(false)",
+                            espp::error_name(rc)
+                        ));
+                        core.push_emitted(epoch, EmittedSinkEvent::SpeedAudioOk { ok: false });
+                    } else {
+                        core.push_emitted(epoch, EmittedSinkEvent::AudioRefused);
+                        core.push_emitted(
+                            epoch,
+                            EmittedSinkEvent::Error {
+                                class: SinkErrorClass::Codec,
+                                code: i64::from(rc),
+                            },
+                        );
+                    }
                     shared.wake.notify_all();
                     return;
                 }
@@ -1587,7 +1597,37 @@ impl Drop for EsPlusSink {
     }
 }
 
-fn prepare_configure(streams: &StreamConfig) -> Result<(PreparedConfigure, Option<(ContainerHdr, u8)>), i32> {
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a.max(1)
+}
+
+fn scale_fps(fps_num: u32, fps_den: u32, rate_permille: i32) -> (u32, u32) {
+    let den_in = fps_den.max(1);
+    if fps_num == 0 || rate_permille == plx_playback_contract::RATE_NORMAL {
+        return (fps_num, den_in);
+    }
+    let rate = rate_permille.max(1) as u64;
+    let mut num = u64::from(fps_num).saturating_mul(rate);
+    let mut den = u64::from(den_in).saturating_mul(1_000);
+    let g = gcd_u64(num, den);
+    num /= g;
+    den /= g;
+    while num > u64::from(u32::MAX) || den > u64::from(u32::MAX) {
+        num >>= 1;
+        den = (den >> 1).max(1);
+    }
+    (num.max(1) as u32, den.max(1) as u32)
+}
+
+fn prepare_configure_with_rate(
+    streams: &StreamConfig,
+    rate_permille: i32,
+) -> Result<(PreparedConfigure, Option<(ContainerHdr, u8)>), i32> {
     if streams.video.is_none() && streams.audio.is_none() {
         return Err(-22);
     }
@@ -1600,13 +1640,14 @@ fn prepare_configure(streams: &StreamConfig) -> Result<(PreparedConfigure, Optio
             if let Some(c) = v.color {
                 hdr_color = Some((c, v.bit_depth));
             }
+            let (fps_num, fps_den) = scale_fps(v.fps_num, v.fps_den.max(1), rate_permille);
             Some(PreparedVideo {
                 mime_type,
                 codec_data: v.codec_data.clone().unwrap_or_default(),
                 width: v.coded_size.w,
                 height: v.coded_size.h,
-                fps_num: v.fps_num,
-                fps_den: v.fps_den.max(1),
+                fps_num,
+                fps_den,
             })
         }
         None => None,
@@ -1627,10 +1668,16 @@ fn prepare_configure(streams: &StreamConfig) -> Result<(PreparedConfigure, Optio
                     return Err(-22);
                 }
             };
+            let (codec_data, bitrate) = if mime_type == espp::AUDIO_MIME_PCM_S16LE {
+                let pcm_bps = sample_rate.saturating_mul(channels).saturating_mul(16);
+                (Vec::new(), if pcm_bps > 0 { pcm_bps } else { a.bitrate })
+            } else {
+                (a.codec_data.clone().unwrap_or_default(), a.bitrate)
+            };
             Some(PreparedAudio {
                 mime_type,
-                codec_data: a.codec_data.clone().unwrap_or_default(),
-                bitrate: a.bitrate,
+                codec_data,
+                bitrate,
                 channels,
                 sample_rate,
             })
@@ -1740,13 +1787,6 @@ impl PacketSink for EsPlusSink {
     }
 
     fn configure(&self, _mt: &MainThread, streams: &StreamConfig) -> Verb {
-        let (payload, hdr_color) = match prepare_configure(streams) {
-            Ok(v) => v,
-            Err(code) => return Verb::Refused(code),
-        };
-        let has_video = payload.video.is_some();
-        let has_audio = payload.audio.is_some();
-        let has_hdr_color = hdr_color.is_some();
         let mut fx = Vec::new();
         {
             let mut core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
@@ -1757,6 +1797,14 @@ impl PacketSink for EsPlusSink {
             let Some(epoch) = core.machine.current_epoch() else {
                 return Verb::Refused(-38);
             };
+            let rate_permille = core.machine.current_rate_permille();
+            let (payload, hdr_color) = match prepare_configure_with_rate(streams, rate_permille) {
+                Ok(v) => v,
+                Err(code) => return Verb::Refused(code),
+            };
+            let has_video = payload.video.is_some();
+            let has_audio = payload.audio.is_some();
+            let has_hdr_color = hdr_color.is_some();
             core.configured_video_color = hdr_color;
             core.pending_configure = Some(payload);
             core.machine.step_into(

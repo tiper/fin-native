@@ -83,6 +83,7 @@ pub const STARFISH_TRAITS: SinkTraits = SinkTraits {
     },
     audio_pts_offset: true,
     track_switch: TrackSwitch::Reopen,
+    pcm_s16le_only: false,
 };
 
 /// Variant of [`STARFISH_TRAITS`] advertised when off-frame release hooks are installed.

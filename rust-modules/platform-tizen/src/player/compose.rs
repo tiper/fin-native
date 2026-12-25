@@ -194,6 +194,7 @@ mod tests {
             pub load_calls: AtomicUsize,
             pub create_calls: AtomicUsize,
             pub destroy_calls: AtomicUsize,
+            pub set_audio_rc: std::sync::atomic::AtomicI32,
             pub bind_areas: Mutex<Vec<[c_int; 4]>>,
             pub user_ptrs: Mutex<Vec<usize>>,
             pub seek_targets: Mutex<Vec<u64>>,
@@ -208,6 +209,7 @@ mod tests {
                     load_calls: AtomicUsize::new(0),
                     create_calls: AtomicUsize::new(0),
                     destroy_calls: AtomicUsize::new(0),
+                    set_audio_rc: std::sync::atomic::AtomicI32::new(0),
                     bind_areas: Mutex::new(Vec::new()),
                     user_ptrs: Mutex::new(Vec::new()),
                     seek_targets: Mutex::new(Vec::new()),
@@ -252,7 +254,7 @@ mod tests {
                 0
             }
             fn set_audio_stream_info(&self, _h: EsHandle, _info: &mut AudioStreamInfo) -> c_int {
-                0
+                self.set_audio_rc.load(Ordering::Acquire)
             }
             fn prepare_async(&self, _h: EsHandle) -> c_int {
                 0
@@ -362,18 +364,26 @@ mod tests {
 
     #[cfg(feature = "play-feed")]
     #[test]
-    fn esplus_compose_advertises_rate_support_none_and_withholds_speed_offer() {
+    fn esplus_compose_advertises_at_open_speed_offer_for_supported_tracks() {
         use plx_playback_contract::packet_sink::RateSupport;
 
         let ops = Arc::new(feed_stub::StubEsPlusOps::new());
         let sink: Arc<dyn PacketSink> = Arc::new(EsPlusSink::with_ops(ops));
         let mut adapter = PlayerAdapter::new(mt());
         host::compose_feed_with(&mut adapter, Some(sink));
-        assert_eq!(adapter.composed_feed_rate(), RateSupport::None);
+        assert_eq!(
+            adapter.composed_feed_rate(),
+            RateSupport::AtOpen { min_permille: 500, max_permille: 2000 }
+        );
 
         let mut ps = plx_media::route::PlaybackSession::IDLE;
         ps.install_backends(adapter.composed_backends());
         ps.install_feed_rate(adapter.composed_feed_rate());
+        assert_eq!(
+            plx_media::player::speeds_within(24.0, plx_media::player::SPEED_MAX_FPS),
+            vec![500, 750, 1000, 1250, 1500, 1750, 2000]
+        );
+        // On a cold session without a booted audio decoder, speed_offer remains conservative until FFmpeg opens.
         assert!(plx_media::player::speed_offer(&ps).is_empty());
     }
 
@@ -755,5 +765,315 @@ mod tests {
         assert!(es_sink.wait_idle(Duration::from_secs(2)));
         assert!(matches!(es_sink.finish_release(&m), Poll::Ready(_)));
         assert_eq!(es_sink.phase(), SinkPhase::Idle);
+    }
+
+    #[cfg(feature = "play-feed")]
+    #[test]
+    fn esplus_speed_refusal_falls_back_and_reopens_at_normal_rate() {
+        use plx_media::player::readout::ReadoutEvent;
+        use plx_playback_contract::feed::PcmFormat;
+        use plx_playback_contract::packet_sink::{
+            OpenAnswer, OpenFacts, PacketSink, ReleaseOutcome, ReleaseTail, ReleaseTicket,
+            RouteAudioKind, SinkEpoch, SinkEvent, Verb,
+        };
+        use plx_playback_contract::packet_sink_fake::{sample_session_open, sample_stream_config};
+        use plx_playback_contract::RATE_NORMAL;
+        use std::sync::atomic::Ordering;
+        use std::task::Poll;
+        use std::time::Duration;
+
+        let _serial = plx_base::testlock::serial();
+        let m = mt();
+
+        for (idx, fail_at_prepare) in [(0u32, false), (1u32, true)] {
+            let ops = Arc::new(feed_stub::StubEsPlusOps::new());
+            let es_sink = Arc::new(EsPlusSink::with_ops(ops.clone()));
+            let mut adapter = PlayerAdapter::new(mt());
+            host::compose_feed_with(&mut adapter, Some(Arc::clone(&es_sink) as Arc<dyn PacketSink>));
+
+            let mut ps = plx_media::route::PlaybackSession::IDLE;
+            ps.install_backends(adapter.composed_backends());
+            ps.install_feed_rate(adapter.composed_feed_rate());
+            ps.step_readout(ReadoutEvent::RateSelected { permille: 1500 });
+
+            // Attempt 1 opens at 1500 permille and rejects speed audio via either
+            // set_audio_stream_info(-26476498) or PrepareDone(false).
+            let mut fast_open = sample_session_open();
+            fast_open.rate_permille = 1500;
+            let ep1 = SinkEpoch(10 + idx * 2);
+            assert_eq!(es_sink.open(&m, &fast_open, ep1), OpenAnswer::Started);
+            assert!(es_sink.wait_idle(Duration::from_secs(2)));
+            let mut events = Vec::new();
+            es_sink.drain_events(&m, &mut events);
+            assert!(events.iter().any(|e| matches!(
+                e,
+                SinkEvent::Opened(Ok(OpenFacts { applied_rate_permille: 1500, .. }))
+            )));
+
+            let mut cfg = sample_stream_config(es_sink.traits());
+            cfg.audio.as_mut().unwrap().kind = RouteAudioKind::Pcm(Ok(PcmFormat {
+                sample_rate: 48_000,
+                bits: 16,
+                channels: 2,
+                source_rate: 48_000,
+            }));
+            if !fail_at_prepare {
+                ops.set_audio_rc.store(-26476498, Ordering::Release);
+            }
+            assert_eq!(es_sink.configure(&m, &cfg), Verb::Ok);
+            assert!(es_sink.wait_idle(Duration::from_secs(2)));
+            if fail_at_prepare {
+                let user = ops.last_user();
+                // SAFETY: `user` lives until release/destroy completes.
+                unsafe { crate::espp::on_prepare_done(false, user as *mut std::ffi::c_void) };
+                assert!(es_sink.wait_idle(Duration::from_secs(2)));
+            }
+            events.clear();
+            es_sink.drain_events(&m, &mut events);
+            assert!(
+                events.iter().any(|e| matches!(e, SinkEvent::SpeedAudioOk(false))),
+                "expected SpeedAudioOk(false) for fail_at_prepare={fail_at_prepare}: {events:?}"
+            );
+            assert!(
+                !events.iter().any(|e| matches!(e, SinkEvent::Error { .. } | SinkEvent::Prepared { ok: false })),
+                "speed refusal must not emit Error/Prepared(false): {events:?}"
+            );
+
+            // Speed refusal latches speed_unsupported and brings the session back to RATE_NORMAL (1000).
+            ps.step_readout(ReadoutEvent::SpeedRefused);
+            ps.accept_requested_rate(RATE_NORMAL);
+            assert!(ps.readout().speed_unsupported());
+            assert!(plx_media::player::speed_offer(&ps).is_empty());
+
+            assert_eq!(es_sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+            assert!(es_sink.wait_idle(Duration::from_secs(2)));
+            assert_eq!(es_sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+
+            // Subsequent open runs at RATE_NORMAL (1000) and succeeds.
+            ops.set_audio_rc.store(0, Ordering::Release);
+            let next_rate = plx_media::player::session_rate(
+                ps.requested_rate_permille(),
+                &plx_media::player::speed_offer(&ps),
+            );
+            assert_eq!(next_rate, RATE_NORMAL);
+            let mut normal_open = sample_session_open();
+            normal_open.rate_permille = next_rate;
+            let ep2 = SinkEpoch(11 + idx * 2);
+            assert_eq!(es_sink.open(&m, &normal_open, ep2), OpenAnswer::Started);
+            assert!(es_sink.wait_idle(Duration::from_secs(2)));
+            events.clear();
+            es_sink.drain_events(&m, &mut events);
+            assert!(events.iter().any(|e| matches!(
+                e,
+                SinkEvent::Opened(Ok(OpenFacts { applied_rate_permille: RATE_NORMAL, .. }))
+            )));
+            assert_eq!(es_sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+            assert!(es_sink.wait_idle(Duration::from_secs(2)));
+            assert_eq!(es_sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+        }
+    }
+
+    #[cfg(all(feature = "uri", feature = "play-feed"))]
+    #[test]
+    fn pgs_and_vobsub_subtitles_route_to_feed_and_deliver_overlay_cues() {
+        use plx_media::player::demux_session::PlayerDemuxSubtitle;
+        use plx_media::player::{active_bitmap_key, bitmap_by_key, request_subtitle};
+        use plx_media::route::uri_preflight::{
+            OriginalRequest, SourceSubtitle, SourceSubtitleStream, StandardDirectPlay, UriDecline,
+            Verdict,
+        };
+        use plx_media::route::SourceSelection;
+        use plx_playback_contract::demux::{
+            DemuxCallbackEffect, DemuxObserver, DemuxSubtitle, HlsBufferClocks, PauseClock,
+        };
+        use plx_playback_contract::packet_sink::{
+            DisplayKind, OpenAnswer, PacketSink, ReleaseOutcome, ReleaseTail, ReleaseTicket,
+            SinkEpoch, SinkPhase, Verb,
+        };
+        use plx_playback_contract::packet_sink_fake::{sample_session_open, sample_stream_config};
+        use plx_playback_contract::subtitle::{
+            BitmapDisplay, CaptionRetention, DecodeKind, IndexedRect, Manifest, RawCue, TrackInfo,
+        };
+        use plx_playback_contract::{AttemptId, TrackChoice};
+        use std::task::Poll;
+        use std::time::Duration;
+
+        struct ActiveDemuxObserver;
+        impl DemuxObserver for ActiveDemuxObserver {
+            fn attempt(&self) -> AttemptId { AttemptId::new(9, 1) }
+            fn playpos_ns(&self) -> Option<i64> { Some(0) }
+            fn caption_retention(&self) -> Option<CaptionRetention> {
+                Some(CaptionRetention { playhead_ns: Some(0), seek_target_ns: None })
+            }
+            fn hold_epoch(&self) -> Option<u64> { None }
+            fn rebuffering(&self) -> Option<bool> { None }
+            fn audio_expected(&self) -> Option<bool> { None }
+            fn duration_ns(&self) -> Option<i64> { None }
+            fn declared_video_code(&self) -> Option<u8> { None }
+            fn declared_audio_code(&self) -> Option<u8> { None }
+            fn paused(&self) -> Option<bool> { None }
+            fn pause_clock(&self) -> Option<PauseClock> { None }
+            fn hls_buffer_ms(&self) -> Option<Option<i64>> { None }
+            fn hls_buffer_clocks(&self) -> Option<HlsBufferClocks> { None }
+            fn remaining_playback_ms(&self) -> Option<i64> { None }
+            fn user_sequence(&self) -> Option<u64> { None }
+            fn publish(&self, _: DemuxCallbackEffect) -> bool { true }
+            fn with_active(&self, f: &mut dyn FnMut()) -> bool {
+                f();
+                true
+            }
+        }
+
+        let _serial = plx_base::testlock::serial();
+        let m = mt();
+        request_subtitle(-1);
+
+        let ops = Arc::new(feed_stub::StubEsPlusOps::new());
+        let es_sink = Arc::new(EsPlusSink::with_ops(ops.clone()));
+        let mut adapter = PlayerAdapter::new(mt());
+        let composed = compose_with(
+            &mut adapter,
+            Some(Arc::clone(&es_sink) as Arc<dyn PacketSink>),
+            Some(uri_fake::FakeUriPort::default()),
+        );
+        let resolver = composed.resolver.expect("BackendSet::BOTH installs URI resolver");
+        assert_eq!(adapter.composed_backends(), BackendSet::BOTH);
+
+        // 1) Both PGS and VobSub selected tracks decline URI (SubtitleNotCarried) so Backend::Feed runs.
+        for (sid, codec) in [(9u64, "pgs"), (10u64, "vobsub")] {
+            let req = OriginalRequest {
+                selection: SourceSelection {
+                    server: plx_plex::plex::ServerId::UNSET,
+                    part_id: 7,
+                    audio_sid: 31342,
+                    subtitle_sid: sid as i64,
+                    audio_contract: Default::default(),
+                },
+                server_origin: plx_plex::plex::Origin::http("10.0.2.2", 32499),
+                source_url: "http://10.0.2.2:32499/library/parts/7/1/file.mkv".into(),
+                duration_ms: Some(450_000),
+                video_codec: "h264".into(),
+                dolby_vision: plx_data::metadata::Dovi::default(),
+                dolby_vision_mode: Default::default(),
+                dolby_vision_base_layer_only: false,
+                pipeline_drops_dts: false,
+                uri_opt_in: false,
+                standard: StandardDirectPlay {
+                    video: true,
+                    dolby_vision: true,
+                    audio: true,
+                    container: true,
+                },
+                audio_codec: "aac".into(),
+                audio_ordinal: Some(0),
+                has_multiple_audio_tracks: false,
+                audio_language: String::new(),
+                audio_channels: 2,
+                subtitle_source: Some(SourceSubtitle { codec: codec.into(), embedded: true }),
+                subtitle_streams: vec![SourceSubtitleStream {
+                    sid,
+                    ordinal: 0,
+                    codec: codec.into(),
+                    language: "eng".into(),
+                }]
+                .into(),
+                subtitle_choice: TrackChoice::Selected(sid),
+                source_kbps: None,
+                raster: None,
+                requested_rate_permille: 1000,
+                resume_ns: 0,
+                quality_allows_original: true,
+                link_allows_original: true,
+                auto_allows_original: true,
+                requires_subtitle_burn: false,
+                requires_client_subtitle: false,
+                preview: false,
+            };
+            let verdict = resolver.qualify(&plx_base::task::OffFrame::for_test(), req);
+            assert!(
+                matches!(verdict, Verdict::Unknown(UriDecline::SubtitleNotCarried)),
+                "{codec} selected subtitle must decline URI and route to Feed"
+            );
+        }
+
+        // 2) PlayerDemuxSubtitle plans DecodeKind::Bitmap for both hdmv_pgs_subtitle and dvd_subtitle
+        //    and delivers both PGS and VobSub cues into the GL overlay store.
+        let mut sub = PlayerDemuxSubtitle::new(Arc::new(ActiveDemuxObserver));
+        let kinds = sub.plan(&[
+            TrackInfo { stream_index: 4, codec_name: "hdmv_pgs_subtitle".into(), language: Some("eng".into()) },
+            TrackInfo { stream_index: 5, codec_name: "dvd_subtitle".into(), language: Some("eng".into()) },
+        ]);
+        assert_eq!(kinds.len(), 2);
+        assert!(matches!(kinds[0], DecodeKind::Bitmap), "PGS must plan Bitmap decode");
+        assert!(matches!(kinds[1], DecodeKind::Bitmap), "VobSub must plan Bitmap decode");
+        let gen = sub
+            .begin_sources("tizen-subs", Manifest { headers: vec![None, None], fonts: Vec::new(), font_bytes: 0 })
+            .expect("bitmap tracks begin subtitle generation");
+
+        let mut pgs_palette = Box::new([[0u8; 4]; 256]);
+        pgs_palette[1] = [220, 180, 90, 160];
+        let mut vob_palette = Box::new([[0u8; 4]; 256]);
+        vob_palette[2] = [80, 200, 240, 200];
+        sub.emit(
+            gen,
+            RawCue::Bitmap {
+                track: 0,
+                pts: 2_000_000_000,
+                display: BitmapDisplay::Set {
+                    cw: 1920,
+                    ch: 1080,
+                    total_rects: 1,
+                    shown_ms: Some(3_000),
+                    rects: vec![IndexedRect { x: 100, y: 900, w: 2, h: 1, index: vec![0, 1], palette: pgs_palette }],
+                },
+            },
+        );
+        sub.emit(
+            gen,
+            RawCue::Bitmap {
+                track: 1,
+                pts: 4_000_000_000,
+                display: BitmapDisplay::Set {
+                    cw: 720,
+                    ch: 480,
+                    total_rects: 1,
+                    shown_ms: Some(3_000),
+                    rects: vec![IndexedRect { x: 40, y: 400, w: 1, h: 1, index: vec![2], palette: vob_palette }],
+                },
+            },
+        );
+
+        request_subtitle(0);
+        let pgs_key = active_bitmap_key(2_500_000_000).expect("PGS cue active at 2.5s");
+        let (pgs_cw, pgs_ch, pgs_rects) = bitmap_by_key(pgs_key).expect("PGS cue stored");
+        assert_eq!((pgs_cw, pgs_ch), (1920, 1080));
+        assert_eq!(pgs_rects[0].to_rgba(), vec![0, 0, 0, 0, 220, 180, 90, 160]);
+
+        request_subtitle(1);
+        let vob_key = active_bitmap_key(4_500_000_000).expect("VobSub cue active at 4.5s");
+        let (vob_cw, vob_ch, vob_rects) = bitmap_by_key(vob_key).expect("VobSub cue stored");
+        assert_eq!((vob_cw, vob_ch), (720, 480));
+        assert_eq!(vob_rects[0].to_rgba(), vec![80, 200, 240, 200]);
+
+        // 3) EsPlusSink runs concurrently over HardwarePlane { hole: true, straight_alpha: true }.
+        assert_eq!(
+            es_sink.traits().display,
+            DisplayKind::HardwarePlane { hole: true, straight_alpha: true }
+        );
+        assert_eq!(es_sink.open(&m, &sample_session_open(), SinkEpoch(1)), OpenAnswer::Started);
+        assert!(es_sink.wait_idle(Duration::from_secs(2)));
+        assert_eq!(es_sink.configure(&m, &sample_stream_config(es_sink.traits())), Verb::Ok);
+        let user = ops.last_user();
+        // SAFETY: `user` lives until release/destroy completes.
+        unsafe { feed_stub::post_ready_and_prepared(user) };
+        assert!(es_sink.wait_idle(Duration::from_secs(2)));
+        assert_eq!(es_sink.start(&m), Verb::Ok);
+        assert!(es_sink.wait_idle(Duration::from_secs(2)));
+        assert_eq!(es_sink.phase(), SinkPhase::Presenting);
+
+        assert_eq!(es_sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+        assert!(es_sink.wait_idle(Duration::from_secs(2)));
+        assert_eq!(es_sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+        request_subtitle(-1);
     }
 }

@@ -224,6 +224,7 @@ impl FakePacketSink {
             rate: RateSupport::AtOpen { min_permille: 500, max_permille: 2000 },
             audio_pts_offset: true,
             track_switch: TrackSwitch::Reopen,
+            pcm_s16le_only: false,
         }
     }
 
@@ -247,6 +248,7 @@ impl FakePacketSink {
             rate: RateSupport::None,
             audio_pts_offset: false,
             track_switch: TrackSwitch::Reopen,
+            pcm_s16le_only: true,
         }
     }
 
@@ -270,6 +272,7 @@ impl FakePacketSink {
             rate: RateSupport::AtOpen { min_permille: 500, max_permille: 2000 },
             audio_pts_offset: false,
             track_switch: TrackSwitch::Reopen,
+            pcm_s16le_only: false,
         }
     }
 }

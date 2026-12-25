@@ -45,6 +45,8 @@ pub struct PcmDecoder {
     conv: Option<PcmConverter>,
     /// The codec is a lossy one (`conv` is then the lossy shape): its bad packets are skipped, a lossless one ends the stream.
     lossy: bool,
+    /// Sink only accepts `AUDIO_MIME_PCM_S16LE`: allow narrowing 24/32-bit or resampled lossless decode to S16LE.
+    allow_narrowing: bool,
     /// `core_only` took on a lossy decoder (FFmpeg accepted the option). Reported in the log line
     /// and held by a host test; the decode works without it, only costlier.
     core_only: bool,
@@ -62,6 +64,16 @@ impl PcmDecoder {
     /// Open the FFmpeg decoder for `par`'s codec, refusing a stream that is not the declared shape
     /// or whose codec is not one of the app-decoded set.
     pub unsafe fn open(par: *const AVCodecParameters, out: PcmOut) -> Result<PcmDecoder, String> {
+        Self::open_for_sink(par, out, false)
+    }
+
+    /// Open the FFmpeg decoder, optionally allowing 24-bit / >48 kHz lossless output to narrow to
+    /// 16-bit S16LE when `allow_narrowing` is true (`SinkTraits::pcm_s16le_only`).
+    pub unsafe fn open_for_sink(
+        par: *const AVCodecParameters,
+        out: PcmOut,
+        allow_narrowing: bool,
+    ) -> Result<PcmDecoder, String> {
         let name = std::ffi::CStr::from_ptr(plx_media_codecs::ffi::avcodec_get_name((*par).codec_id)).to_string_lossy();
         let Some(entry) = plx_os::devcaps::app_decoded_by_ffmpeg_name(&name) else {
             return Err(format!("{name} is not an app-decoded codec"));
@@ -81,11 +93,18 @@ impl PcmDecoder {
                     out.source_rate, out.channels
                 ));
             }
-            if out.resamples() && (out.bits != 32 || !(1..=2).contains(&out.channels)) {
-                return Err(format!(
-                    "the file is {rate}Hz but the Load declared {}Hz {}-bit {}ch: only mono or stereo S32 is resampled",
-                    out.rate, out.bits, out.channels
-                ));
+            if out.resamples() {
+                let valid_bits = if allow_narrowing {
+                    out.bits == 32 || out.bits == 16
+                } else {
+                    out.bits == 32
+                };
+                if !valid_bits || !(1..=2).contains(&out.channels) {
+                    return Err(format!(
+                        "the file is {rate}Hz but the Load declared {}Hz {}-bit {}ch: only mono or stereo S32 is resampled",
+                        out.rate, out.bits, out.channels
+                    ));
+                }
             }
         }
         let codec = plx_media_codecs::ffi::avcodec_find_decoder((*par).codec_id);
@@ -122,7 +141,7 @@ impl PcmDecoder {
             out.resamples().then(|| PcmConverter::resampled(out))
         };
         Ok(PcmDecoder {
-            ctx, frame, out, buf: Vec::new(), conv, lossy: entry.lossy, core_only, errors: ErrorBudget::default(),
+            ctx, frame, out, buf: Vec::new(), conv, lossy: entry.lossy, allow_narrowing, core_only, errors: ErrorBudget::default(),
             packet_pts: None, stamp: None,
         })
     }
@@ -267,7 +286,7 @@ impl PcmDecoder {
             return Err(format!("unexpected decoder sample format {format}"));
         };
         let out_width = self.out.bits as usize / 8;
-        if !width_is_exact(width, out_width) {
+        if !self.allow_narrowing && !width_is_exact(width, out_width) {
             return Err(format!(
                 "the file decodes to {}-bit samples but the Load declared {} bits",
                 width * 8, self.out.bits
@@ -739,5 +758,37 @@ mod tests {
         assert_eq!(sample_width(AV_SAMPLE_FMT_S16), Some(2));
         assert_eq!(sample_width(AV_SAMPLE_FMT_S32P), Some(4));
         assert_eq!(sample_width(3), None); // FLT
+    }
+
+    #[test]
+    fn s16le_only_resampler_and_interleave_narrow_lossless_to_s16le() {
+        // 96 kHz S32 -> 48 kHz S16LE via PcmConverter::resampled
+        let shape = PcmOut { rate: 48_000, bits: 16, channels: 2, source_rate: 96_000 };
+        let mut conv = PcmConverter::resampled(shape);
+        let stereo_dc: Vec<i32> = vec![0x4000_0000; 4_000]; // 2_000 stereo frames at half scale
+        let bytes = s32(&stereo_dc);
+        let mut out = Vec::new();
+        conv.convert(
+            Some(0),
+            96_000,
+            SampleFormat::S32,
+            false,
+            2,
+            0,
+            2_000,
+            &[&bytes],
+            &mut out,
+        );
+        let s16_samples = s16_le(&out);
+        assert!(s16_samples.len() > 500 && s16_samples.len() % 2 == 0);
+        for &s in &s16_samples[200..s16_samples.len() - 200] {
+            assert!((i32::from(s) - 0x4000).abs() <= 1, "expected ~0x4000, got {s:#x}");
+        }
+
+        // Bit-exact 24-bit in S32 -> S16LE via interleave_into narrowing
+        let s32_samples = s32(&[0x1234_5600, -0x2345_6700]);
+        let mut narrowed = Vec::new();
+        interleave_into(&mut narrowed, &[&s32_samples], false, 4, 1, 2, 2);
+        assert_eq!(s16_le(&narrowed), vec![0x1234i16, -0x2346i16]);
     }
 }

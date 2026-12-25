@@ -1213,6 +1213,19 @@ fn a_picture_or_unmeasured_subtitle_keeps_the_selected_subtitle_declined() {
     assert!(matches!(resolver().qualify(&off(), burned), Verdict::Refused(UriDecline::SubtitleBurn)));
 }
 
+#[test]
+fn pcm_codecs_decline_uri_so_feed_decodes_to_s16le() {
+    for codec in ["flac", "alac", "pcm"] {
+        let mut req = request(plays(), 31342, Some(0));
+        req.audio_codec = codec.into();
+        let verdict = resolver().qualify(&off(), req);
+        assert!(
+            matches!(verdict, Verdict::Unknown(UriDecline::StandardAudio)),
+            "expected StandardAudio URI decline for {codec} so Feed ff_pcm handles it"
+        );
+    }
+}
+
 fn external_sidecar_request(streams: Vec<SourceSubtitleStream>, sid: i64, codec: &str) -> OriginalRequest {
     let mut req = request(plays(), 31342, Some(0));
     req.selection.subtitle_sid = sid;

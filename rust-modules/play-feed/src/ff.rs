@@ -50,6 +50,7 @@ pub struct DemuxTransport {
     range: Arc<dyn RangeFactory>,
     credential_gate: plx_net::stream::redirect::CredentialGate,
     pub bitstream: plx_playback_contract::packet_sink::BitstreamPrefs,
+    pub pcm_s16le_only: bool,
 }
 impl DemuxTransport {
     pub fn new(range: Arc<dyn RangeFactory>,
@@ -69,6 +70,7 @@ impl DemuxTransport {
                 },
                 aac_adts: true,
             },
+            pcm_s16le_only: false,
         }
     }
 
@@ -77,6 +79,11 @@ impl DemuxTransport {
         bitstream: plx_playback_contract::packet_sink::BitstreamPrefs,
     ) -> Self {
         self.bitstream = bitstream;
+        self
+    }
+
+    pub fn with_pcm_s16le_only(mut self, pcm_s16le_only: bool) -> Self {
+        self.pcm_s16le_only = pcm_s16le_only;
         self
     }
 }
@@ -8149,8 +8156,10 @@ pub fn demux(
                     FEED_AUDIO.load(Ordering::Relaxed) && speed_permille == crate::shared::RATE_NORMAL
                 }) {
                     let opened = match pcm_out() {
-                        Some(out) => crate::ff_pcm::PcmDecoder::open(
-                            stream_codecpar(*streams.add(ai as usize)), out,
+                        Some(out) => crate::ff_pcm::PcmDecoder::open_for_sink(
+                            stream_codecpar(*streams.add(ai as usize)),
+                            out,
+                            transport.pcm_s16le_only,
                         ),
                         None => Err(format!("the Load declared no PCM for a {name} track")),
                     };
@@ -8593,12 +8602,27 @@ pub fn demux(
                             }
                         }
                     };
+                    let (a_codec_data, a_bitrate) = match &kind {
+                        plx_playback_contract::packet_sink::RouteAudioKind::Pcm(Ok(p)) => {
+                            let pcm_bps = p
+                                .sample_rate
+                                .saturating_mul(p.channels)
+                                .saturating_mul(p.bits);
+                            let raw_bps =
+                                u32::try_from((*acp).bit_rate.max(0)).unwrap_or(u32::MAX);
+                            (None, if pcm_bps > 0 { pcm_bps } else { raw_bps })
+                        }
+                        _ => (
+                            a_extra,
+                            u32::try_from((*acp).bit_rate.max(0)).unwrap_or(u32::MAX),
+                        ),
+                    };
                     Some(plx_playback_contract::packet_sink::AudioConfig {
                         kind,
                         sample_rate: (*acp).sample_rate.max(0) as u32,
                         channels: (*acp).ch_layout.nb_channels.max(0) as u32,
-                        bitrate: u32::try_from((*acp).bit_rate.max(0)).unwrap_or(u32::MAX),
-                        codec_data: a_extra,
+                        bitrate: a_bitrate,
+                        codec_data: a_codec_data,
                     })
                 } else {
                     None

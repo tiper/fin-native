@@ -389,8 +389,9 @@ pub fn launch_native_open(
             // `teardown(true) + start_bufferfeed()` (reload_at / reload_transcode /
             // switch_audio_native), which respawns this thread with the new value.
             let acodec = open.audio_codec().to_string();
-            let demux_transport =
-                (hooks.demux_transport)().with_bitstream(packet_sink.traits().bitstream);
+            let demux_transport = (hooks.demux_transport)()
+                .with_bitstream(packet_sink.traits().bitstream)
+                .with_pcm_s16le_only(packet_sink.traits().pcm_s16le_only);
             let mut session = open.session.take().expect("one demux session per captured feed open");
             let abr = open.hls_abr.take();
             let auto_original = open.auto_original.take();
@@ -2077,10 +2078,11 @@ pub fn prepare_native_open(
                 plx_playback_contract::packet_sink::RouteAudioKind::Pcm(Ok(f))
                     if session_rate == crate::shared::RATE_NORMAL =>
                 {
+                    let bits = if sink.traits().pcm_s16le_only { 16 } else { f.bits };
                     crate::set_pcm_out(
                         Some(crate::ff_pcm::PcmOut {
                             rate: f.sample_rate,
-                            bits: f.bits,
+                            bits,
                             channels: f.channels,
                             source_rate: f.source_rate,
                         }),
@@ -2089,7 +2091,7 @@ pub fn prepare_native_open(
                     plx_base::eventlog::log(&format!(
                         "ffmpeg: app-decoded {codec} -> PCM {}Hz {}bit {}ch (lossy={})",
                         f.sample_rate,
-                        f.bits,
+                        bits,
                         f.channels,
                         audio.pcm_is_lossy as i32
                     ));

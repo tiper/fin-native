@@ -71,13 +71,13 @@ $(if $(filter release tvdev,$(TIZEN_PROFILE)),,$(error unknown TIZEN_PROFILE "$(
 TIZEN_PROFILE_FLAG = $(if $(filter release,$(TIZEN_PROFILE)),--release,--profile $(TIZEN_PROFILE))
 # The crate's feature set. `tizen` is the crate's own gate (its library is empty without it); `uri` is its playback (the driver and its
 # composition: `TIZEN_URI=0` leaves it out); `play-feed` is enabled when `TIZEN_FEED=1` (compiles `EsPlusSink` and the neutral Feed engine;
-# `TIZEN_FEED` defaults to `1` on `FLAVOR=nightly` / `tizen-tpk-nightly` in W12b-2 and `0` on non-nightly until W12b-3); `devtriggers` is
-# the compile-time seam the dev boot's preset reads, and a `RELEASE=1` library does not carry it (the webOS rule: a shipped build cannot
-# arm a dev boot). `play-uri` is never named.
+# `TIZEN_FEED` defaults to `1` across both nightly and `RELEASE=1` stable builds since W12b-3, with `TIZEN_FEED=0` kept as the fallback kill
+# switch); `devtriggers` is the compile-time seam the dev boot's preset reads, and a `RELEASE=1` library does not carry it (the webOS
+# rule: a shipped build cannot arm a dev boot). `play-uri` is never named.
 TIZEN_COMMA        = ,
 TIZEN_URI         ?= 1
 $(if $(and $(filter 1,$(words $(TIZEN_URI))),$(filter 0 1,$(TIZEN_URI))),,$(error TIZEN_URI "$(TIZEN_URI)" is not 0 or 1))
-TIZEN_FEED        ?= $(if $(or $(filter nightly,$(FLAVOR)),$(filter tizen-tpk-nightly,$(MAKECMDGOALS))),1,0)
+TIZEN_FEED        ?= 1
 $(if $(and $(filter 1,$(words $(TIZEN_FEED))),$(filter 0 1,$(TIZEN_FEED))),,$(error TIZEN_FEED "$(TIZEN_FEED)" is not 0 or 1))
 TIZEN_FEATURES    ?= tizen$(if $(filter 1,$(TIZEN_URI)),$(TIZEN_COMMA)uri)$(if $(filter 1,$(TIZEN_FEED)),$(TIZEN_COMMA)play-feed)$(if $(RELEASE),,$(TIZEN_COMMA)devtriggers)
 

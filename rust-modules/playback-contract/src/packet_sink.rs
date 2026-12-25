@@ -162,6 +162,9 @@ pub struct SinkTraits {
     pub rate: RateSupport,
     pub audio_pts_offset: bool,
     pub track_switch: TrackSwitch,
+    /// True when PCM submissions must be 16-bit signed little-endian (`AUDIO_MIME_PCM_S16LE` only,
+    /// such as Tizen `esplusplayer`), so 24-bit/hi-res lossless app decode narrows/resamples to S16LE.
+    pub pcm_s16le_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

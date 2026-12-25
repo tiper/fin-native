@@ -85,6 +85,11 @@ impl OriginalQualifier for TizenQualifier {
         if let Some(gap) = request.standard.first_gap() {
             return Verdict::Unknown(gap);
         }
+        // Lossless PCM-path codecs (FLAC, ALAC, LPCM) are decoded in the app to S16LE on Feed;
+        // never hand them to the URI player directly.
+        if plx_os::devcaps::is_pcm_codec(&request.audio_codec) {
+            return Verdict::Unknown(UriDecline::StandardAudio);
+        }
         // `audio_ordinal` is the selected stream's position among the Part's audio streams: the native index the driver
         // asks the host player for (`player::machine::CAPS`). Without it there is nothing to ask.
         if request.selection.audio_sid > 0 && request.audio_ordinal.map_or(true, |ordinal| ordinal < 0) {
