@@ -1,0 +1,6 @@
+{
+  "player.hud.play_pause": "재생/일시정지",
+  "player.hud.skip_back": "뒤로 건너뛰기",
+  "player.hud.skip_forward": "앞으로 건너뛰기",
+  "player.up_next.seconds_left": "다음 에피소드 · {seconds}초"
+}
