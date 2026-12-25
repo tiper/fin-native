@@ -1645,9 +1645,10 @@ pub fn raw_no_frames_sink() -> &'static dyn StarfishSeam { &NO_FRAMES_HOST_SINK 
 static NO_FRAMES_REFUSING: RefusingStarfish = RefusingStarfish(raw_no_frames_sink);
 
 #[cfg(any(test, feature = "test-support"))]
-static NO_FRAMES_FENCE: SinkFence = SinkFence::new(
+static NO_FRAMES_FENCE: SinkFence = SinkFence::for_shared(
     raw_no_frames_sink,
     &NO_FRAMES_REFUSING,
+    &plx_play_feed::shared::FEED_SHARED,
 );
 
 #[cfg(any(test, feature = "test-support"))]
