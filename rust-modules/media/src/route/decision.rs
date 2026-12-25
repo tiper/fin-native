@@ -523,6 +523,11 @@ pub struct PlaybackSession {
     /// (`metadata::sub_render_ordinal`'s own value, the one direct play renders by); negative for a
     /// sidecar and while nothing is selected. What the side reader is told to decode.
     cur_sub_ordinal: i32,
+    /// The film's subtitle track (numbered as [`Self::cur_sub_ordinal`]) that the stream at [`Self::url`]
+    /// was asked to carry: its own `/decision` named that track after the server confirmed the selection
+    /// PUT. `None` for any other stream. Written with `url`, never with a pick, so it goes on naming the
+    /// stream's track when the viewer has picked another since.
+    asked_carried_ordinal: Option<i32>,
     /// The app's own drawing of a subtitle over a remux was refused or failed on this playback,
     /// so the server burn is the only route left for it. Session-scoped: cleared with the item.
     side_subs_refused: bool,
@@ -2168,6 +2173,7 @@ impl PlaybackSession {
         cur_sub_sidecar: false,
         cur_sub_client_drawable: false,
         cur_sub_ordinal: -1,
+        asked_carried_ordinal: None,
         side_subs_refused: false,
         cur_sub_pref_lang: None,
         cur_show_rk: String::new(),
@@ -2296,6 +2302,7 @@ impl PlaybackSession {
             cur_sub_sidecar,
             cur_sub_client_drawable,
             cur_sub_ordinal,
+            asked_carried_ordinal,
             side_subs_refused,
             cur_sub_pref_lang,
             cur_show_rk,
@@ -2403,6 +2410,7 @@ impl PlaybackSession {
             cur_sub_sidecar: *cur_sub_sidecar,
             cur_sub_client_drawable: *cur_sub_client_drawable,
             cur_sub_ordinal: *cur_sub_ordinal,
+            asked_carried_ordinal: *asked_carried_ordinal,
             side_subs_refused: *side_subs_refused,
             cur_sub_pref_lang: cur_sub_pref_lang.clone(),
             cur_show_rk: cur_show_rk.clone(),
@@ -2590,10 +2598,12 @@ pub fn side_link_kbps(ps: &PlaybackSession) -> Option<i64> {
     ps.cur_side_link_kbps
 }
 pub fn set_url(ps: &mut PlaybackSession, s: &str) {
-    ps.url = s.to_owned()
+    ps.url = s.to_owned();
+    ps.asked_carried_ordinal = None;
 }
 pub fn clear_url(ps: &mut PlaybackSession) {
-    ps.url.clear()
+    ps.url.clear();
+    ps.asked_carried_ordinal = None;
 }
 /// Which stop is retiring the playback: the end of the player VISIT, or a REPLACEMENT inside the same
 /// one (a retry, a queue handoff). The teardown path carries it so that the stop itself decides what it
@@ -2862,6 +2872,8 @@ pub enum RouteApplyResult {
 #[derive(Clone)]
 pub(super) struct AppliedRouteProjection {
     url: String,
+    /// What the stream at `url` was asked to carry ([`PlaybackSession::asked_carried_ordinal`]).
+    asked_carried_ordinal: Option<i32>,
     tsession: String,
     contract: plx_plex::plex::EncodeContract,
     enhancement: EnhancementOutcome,
@@ -2894,6 +2906,7 @@ fn route_projection(ps: &PlaybackSession) -> AppliedRouteProjection {
     let s = &*ps;
     AppliedRouteProjection {
         url: s.url.clone(),
+        asked_carried_ordinal: s.asked_carried_ordinal,
         tsession: s.tsession.clone(),
         contract: s.cur_contract,
         enhancement: s.cur_enhancement,
@@ -2918,6 +2931,7 @@ fn route_projection(ps: &PlaybackSession) -> AppliedRouteProjection {
 fn install_route_projection(ps: &mut PlaybackSession, projection: &AppliedRouteProjection) {
     { let s = &mut *ps; {
         s.url = projection.url.clone();
+        s.asked_carried_ordinal = projection.asked_carried_ordinal;
         s.tsession = projection.tsession.clone();
         s.cur_contract = projection.contract;
         s.cur_enhancement = projection.enhancement;
@@ -5139,6 +5153,7 @@ fn sync_active_hls_to_session(ps: &mut PlaybackSession) -> Option<(WorkerTicket,
             .clone()
             .unwrap_or_else(|| route_projection(ps));
         applied.url = hls.url.clone();
+        applied.asked_carried_ordinal = None;
         applied.tsession = ticket.encoder().to_owned();
         applied.contract.ceiling = Some(hls.rung.ceiling());
         applied.contract.remux = false;
@@ -5147,6 +5162,7 @@ fn sync_active_hls_to_session(ps: &mut PlaybackSession) -> Option<(WorkerTicket,
     };
     { let s = &mut *ps; {
         s.url = active.1.url.clone();
+        s.asked_carried_ordinal = None;
         s.tsession = active.0.encoder().to_owned();
         // An adaptive commit changes the encoder, URL and requested rung, not the delivery
         // contract. Preserve the route's negotiated segment duration instead of fabricating one
@@ -5537,6 +5553,7 @@ impl HlsAbrControl {
             plx_plex::plex::TranscodeOffset::from_micros(offset_micros),
             self.audio_stream_id,
             self.subtitle_stream_id,
+            false, // an encoded rendition, never a remux
             plx_plex::plex::EncodeContract {
                 remux: false,
                 no_video_copy: true,
@@ -5986,6 +6003,7 @@ pub fn arm_auto_fixture(
 ) -> Option<String> {
     { let s = &mut *ps; {
         s.url = original_url.to_owned();
+        s.asked_carried_ordinal = None;
         s.cur_rk = "__auto_fixture__".into();
         s.sess = "auto-fixture".into();
         s.cur_contract.delivery = plx_plex::plex::TranscodeDelivery::ProgressiveMkv;
@@ -6060,6 +6078,7 @@ pub fn arm_auto_fixture(
         };
         s.cur_contract.ceiling = Some(rung.ceiling());
         s.url = url.clone();
+        s.asked_carried_ordinal = None;
         s.tsession = encoder.clone();
         s.stream_vcodec = "h264".into();
         s.stream_acodec = "aac".into();
@@ -6559,7 +6578,7 @@ pub(super) fn run_auto_hls(
         },
         AutoHlsRoute::Encode { inputs, contract } => {
             puts.note(select_streams_for_encode(off, inputs));
-            request_retranscode(off, inputs, *contract)
+            request_retranscode(off, inputs, puts, *contract)
                 .ok()
                 .map_or(AutoHlsOutcome::Refused, AutoHlsOutcome::Prepared)
         }
@@ -6599,6 +6618,7 @@ impl AutoHlsInstalled {
             LandedAutoHls::Fixture { encoder, url } => {
                 p.tsession = encoder.clone();
                 p.url = url.clone();
+                p.asked_carried_ordinal = None;
             }
             LandedAutoHls::Encoded(applied) => apply_retranscode_outcome_to_projection(p, applied),
         }
@@ -6827,6 +6847,8 @@ pub(super) struct OriginalRecoveryPlan {
     media_index: usize,
     part_id: i64,
     subtitle_sid: i64,
+    /// The number of `subtitle_sid` when it is a track inside the film's own file ([`embedded_subtitle_ordinal`]).
+    embedded_ordinal: Option<i32>,
     /// What the server held of this Part when the recovery was planned, the same capture a claim's
     /// [`RetranscodeClaimInputs::server_before`] holds: a recovery claim with no encode to fly with
     /// carries no inputs, and its candidate PUT can still end refused.
@@ -6950,6 +6972,7 @@ fn plan_original_recovery(
         media_index: cur_media_index(ps),
         part_id: cur_part_id(ps),
             subtitle_sid: cur_sub_sid(ps),
+        embedded_ordinal: embedded_subtitle_ordinal(ps),
         server_before: ps.server_selection,
         namespace,
         direct_session,
@@ -6977,6 +7000,7 @@ pub(super) enum OriginalRecoveryNet {
 pub(super) struct PreparedOriginalRemux {
     pub(super) replacement: String,
     url: String,
+    asked_carried_ordinal: Option<i32>,
     audio: plx_plex::plex::AudioEnhancements,
     force_burn: bool,
     vcodec: String,
@@ -7244,6 +7268,7 @@ fn recover_original_direct(
     // encoder; the empty marker tells rollback there is nothing new to retire.
     { let s = &mut *ps; {
         s.url = source_url;
+        s.asked_carried_ordinal = None;
         s.tsession.clear();
         s.cur_contract = plx_plex::plex::EncodeContract::original(false, plx_plex::plex::AudioEnhancements::NONE);
         s.cur_enhancement = outcome;
@@ -10653,6 +10678,13 @@ pub(super) struct RebasePlan {
     offset_secs: i64,
     audio_sid: i64,
     subtitle_sid: i64,
+    sid: ServerId,
+    part_id: i64,
+    /// The number of `subtitle_sid` when it is a track inside the film's own file
+    /// ([`embedded_subtitle_ordinal`]) and [`PlaybackSession::server_selection`] records it as the
+    /// server's: a rebuild sends no selection PUT of its own. That record also counts a queued PUT,
+    /// so [`run_rebase`] asks the queue as well.
+    embedded_ordinal: Option<i32>,
     contract: plx_plex::plex::EncodeContract,
     /// The live HLS rung the route is on, when it is on one: the replacement keeps it.
     hls_rung: Option<crate::abr::Rung>,
@@ -10672,11 +10704,13 @@ pub(super) enum RebaseOutcome {
 pub(super) struct PreparedRebase {
     pub(super) replacement: String,
     url: String,
+    asked_carried_ordinal: Option<i32>,
 }
 
 /// What a landed rebuild changed, for the caller that has to describe it.
 pub(super) struct RebaseInstalled {
     pub(super) url: String,
+    asked_carried_ordinal: Option<i32>,
     replacement: String,
     hls_rung: Option<crate::abr::Rung>,
 }
@@ -10687,6 +10721,7 @@ impl RebaseInstalled {
     pub(super) fn apply_to_projection(&self, p: &mut AppliedRouteProjection) {
         p.tsession = self.replacement.clone();
         p.url = self.url.clone();
+        p.asked_carried_ordinal = self.asked_carried_ordinal;
         if let Some(rung) = self.hls_rung {
             p.contract.ceiling = Some(rung.ceiling());
         }
@@ -10829,6 +10864,10 @@ pub(super) fn plan_rebase(
         offset_secs,
         audio_sid: cur_audio_sid(ps),
         subtitle_sid: cur_sub_sid(ps),
+        sid: cur_sid(ps),
+        part_id: cur_part_id(ps),
+        embedded_ordinal: embedded_subtitle_ordinal(ps)
+            .filter(|_| ps.server_selection.is_some_and(|s| s.holds_subtitle(cur_part_id(ps), cur_sub_sid(ps)))),
         contract: ps.cur_contract,
         hls_rung: live_hls.as_ref().map(|(_, hls)| hls.rung),
         route_start,
@@ -10842,6 +10881,7 @@ pub(super) fn plan_rebase(
 /// may have registered: a lost response can still have created the key, and the old route is still
 /// published, so only the uncommitted replacement is cleaned up.
 pub(super) fn run_rebase(off: &plx_base::task::OffFrame, plan: &RebasePlan) -> RebaseOutcome {
+    let embedded_ordinal = plan.embedded_ordinal.filter(|_| !subtitle_put_unproven(plan.sid, plan.part_id));
     let sp = transcode_spec(
         &plan.caps,
         &plan.rk,
@@ -10851,6 +10891,7 @@ pub(super) fn run_rebase(off: &plx_base::task::OffFrame, plan: &RebasePlan) -> R
         plx_plex::plex::TranscodeOffset::from_seconds(plan.offset_secs.max(0)),
         plan.audio_sid,
         plan.subtitle_sid,
+        embedded_ordinal.is_some(),
         plan.contract,
     );
     let c = plan.client;
@@ -10865,6 +10906,7 @@ pub(super) fn run_rebase(off: &plx_base::task::OffFrame, plan: &RebasePlan) -> R
     RebaseOutcome::Prepared(PreparedRebase {
         replacement: plan.replacement.clone(),
         url: c.transcode_start_url(&sp).to_url(),
+        asked_carried_ordinal: asked_carried(&sp, embedded_ordinal),
     })
 }
 
@@ -10882,7 +10924,7 @@ pub(super) fn install_rebase(
         plan.release_start();
         return None;
     };
-    let PreparedRebase { replacement, url } = prepared;
+    let PreparedRebase { replacement, url, asked_carried_ordinal } = prepared;
     let published = if let Some(rung) = plan.hls_rung {
         // This is a NEW PMS response. Carrying the old decoded raster would turn the previous
         // session's observation into a claim about bytes nobody has opened yet; the new demux
@@ -10900,12 +10942,13 @@ pub(super) fn install_rebase(
         let s = &mut *ps;
         s.tsession = replacement.clone();
         s.url = url.clone();
+        s.asked_carried_ordinal = asked_carried_ordinal;
         if let Some(rung) = plan.hls_rung {
             s.cur_contract.ceiling = Some(rung.ceiling());
         }
     }
     replan_receiver_for_current_track(ps);
-    let installed = RebaseInstalled { url, replacement, hls_rung: plan.hls_rung };
+    let installed = RebaseInstalled { url, asked_carried_ordinal, replacement, hls_rung: plan.hls_rung };
     // A claim's snapshot is what `finish_route_action` publishes; every other owner publishes the
     // session as it now stands — except inside an Original trial, whose applied projection is the
     // retained route the rollback restores and which the candidate rebuilt here is not yet.
@@ -11803,13 +11846,25 @@ fn run_queued_selection(_off: &plx_base::task::OffFrame, req: &QueuedSelection) 
 struct SelectionQueue {
     pending: std::collections::VecDeque<QueuedSelection>,
     worker_running: bool,
+    /// The Part whose newest sent PUT naming a subtitle has not been answered with success: still on
+    /// the wire, or failed. [`PlaybackSession::server_selection`] counts a PUT when it is queued, so
+    /// this is the only word that the server may hold another subtitle ([`subtitle_put_unproven`]).
+    unproven: Option<(ServerId, i64)>,
 }
 
 static SELECTION_QUEUE: std::sync::Mutex<SelectionQueue> =
-    std::sync::Mutex::new(SelectionQueue { pending: std::collections::VecDeque::new(), worker_running: false });
+    std::sync::Mutex::new(SelectionQueue { pending: std::collections::VecDeque::new(), worker_running: false, unproven: None });
 
 fn selection_queue() -> std::sync::MutexGuard<'static, SelectionQueue> {
     SELECTION_QUEUE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// May `part` hold another subtitle than [`PlaybackSession::server_selection`] says: is a PUT that names
+/// one still queued or on the wire, or did the newest one fail?
+fn subtitle_put_unproven(sid: ServerId, part: i64) -> bool {
+    let queue = selection_queue();
+    queue.unproven == Some((sid, part))
+        || queue.pending.iter().any(|req| req.sub.is_some() && (req.sid, req.part) == (sid, part))
 }
 
 /// Test-only: every queued PUT has been sent and no worker is still draining.
@@ -11954,9 +12009,15 @@ fn drain_selection_queue(off: &plx_base::task::OffFrame, run: SelectionRunner) {
                 queue.worker_running = false;
                 return;
             };
+            if req.sub.is_some() {
+                queue.unproven = Some((req.sid, req.part));
+            }
             req
         };
         let sent = run(off, &req);
+        if sent && req.sub.is_some() {
+            selection_queue().unproven = None;
+        }
         if let Some(answer) = &req.answer {
             let _ = answer.send(sent);
         }
@@ -14547,6 +14608,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             // Any ordinal the plan carries is something the app's renderer draws.
             cur_sub_client_drawable: plan.sub_render_ordinal.is_some(),
             cur_sub_ordinal: plan.sub_render_ordinal.unwrap_or(-1),
+            asked_carried_ordinal: plan.asked_carried_ordinal,
             side_subs_refused: false,
             cur_sub_pref_lang: plan.sub_pref_lang,
             cur_show_rk,
@@ -14702,6 +14764,7 @@ fn prepare_original_remux(
     let subtitle = plan.subtitle_sid;
     let candidate_audio_sid = candidate.audio.as_ref().map_or(0, |a| a.sid);
     puts.note(put_selection(off, plan.sid, plan.part_id, candidate_audio_sid, subtitle));
+    let embedded_ordinal = plan.embedded_ordinal.filter(|_| puts.holds_subtitle(plan.part_id, subtitle));
     let spec_for = |audio, force_burn| {
         transcode_spec(
             &plan.caps,
@@ -14712,6 +14775,7 @@ fn prepare_original_remux(
             plx_plex::plex::TranscodeOffset::from_seconds(plan.offset_secs.max(0)),
             candidate_audio_sid,
             subtitle,
+            embedded_ordinal.is_some(),
             enhanced_remux_contract(audio, force_burn),
         )
     };
@@ -14768,6 +14832,7 @@ fn prepare_original_remux(
         classify_outcome(&plan.caps, decision.as_ref(), candidate.audio.as_ref(), audio)
     };
     let url = c.transcode_start_url(&spec).to_url();
+    let asked_carried_ordinal = asked_carried(&spec, embedded_ordinal);
     let Some(ticket) = replace_active_encoder_for(expected, &replacement) else {
         let _ = c.transcode_stop(&replacement);
         return None;
@@ -14775,6 +14840,7 @@ fn prepare_original_remux(
     Some(OriginalRemux::Prepared(PreparedOriginalRemux {
         replacement,
         url,
+        asked_carried_ordinal,
         audio,
         force_burn,
         vcodec,
@@ -14796,6 +14862,7 @@ fn install_original_remux(
 ) {
     { let s = &mut *ps; {
         s.url = prepared.url.clone();
+        s.asked_carried_ordinal = prepared.asked_carried_ordinal;
         s.tsession = prepared.replacement.clone();
         s.cur_contract = enhanced_remux_contract(prepared.audio, prepared.force_burn);
         s.cur_enhancement = prepared.enhancement;
@@ -14827,8 +14894,9 @@ fn retranscode_for(ps: &mut PlaybackSession, expected: &WorkerTicket, offset_sec
     let contract = plain_rebuild_precheck(ps, expected)?;
     let inputs = prepare_retranscode_inputs(ps, expected, offset_secs)?;
     let off = plx_base::task::OffFrame::for_test();
-    let _ = select_streams_for_encode(&off, &inputs);
-    match try_retranscode(&off, &inputs, contract) {
+    let mut puts = PutTrail::default();
+    puts.note(select_streams_for_encode(&off, &inputs));
+    match try_retranscode(&off, &inputs, &puts, contract) {
         RetranscodeWorkerOutcome::Applied(applied) => {
             install_retranscode_outcome(ps, &applied);
             stop_encoder_session(applied.client, applied.superseded);
@@ -14970,6 +15038,22 @@ fn original_remux_shape(ps: &PlaybackSession) -> bool {
         && !is_no_video_copy(ps)
 }
 
+/// The track (`ordinal`) a stream built from `sp` was asked to carry, `None` when `sp` asks for none.
+fn asked_carried(sp: &plx_plex::plex::TranscodeSpec, ordinal: Option<i32>) -> Option<i32> {
+    ordinal.filter(|_| sp.embed_subtitle_id > 0)
+}
+
+/// [`PlaybackSession::asked_carried_ordinal`], for the open.
+pub(crate) fn asked_carried_ordinal(ps: &PlaybackSession) -> Option<i32> {
+    ps.asked_carried_ordinal
+}
+
+/// The committed subtitle's number among the film's own subtitle tracks, `None` for a sidecar or Off.
+/// Only such a track can ride a remux ([`plx_plex::plex::TranscodeSpec::embed_subtitle_id`]).
+fn embedded_subtitle_ordinal(ps: &PlaybackSession) -> Option<i32> {
+    (ps.cur_sub_sid != 0 && !ps.cur_sub_sidecar && ps.cur_sub_ordinal >= 0).then_some(ps.cur_sub_ordinal)
+}
+
 /// The Part bitrate the reader is admitted at when NOBODY HAS MEASURED the link: a path that cannot
 /// probe (the detail page's preview), a build whose bounded client is absent, or a probe that failed
 /// or was refused. A conservative fallback, never the policy — a part with a MEASURED link is judged
@@ -15090,6 +15174,8 @@ pub(super) struct RetranscodeClaimInputs {
     part_id: i64,
     audio_sid: i64,
     subtitle_sid: i64,
+    /// The number of `subtitle_sid` when it is a track inside the film's own file ([`embedded_subtitle_ordinal`]).
+    embedded_ordinal: Option<i32>,
     /// What the server held of this Part when the claim was made ([`PlaybackSession::server_selection`],
     /// read on the main thread beside the other inputs): the value a refusal of this claim writes
     /// back over the claim's own selection PUT. Settled at the landing ([`FlightSelection::settle`](super::server_selection::FlightSelection::settle)).
@@ -15116,6 +15202,8 @@ pub(super) struct AppliedRetranscode {
     pub(super) recovery_offer: Option<super::backend_policy::OfferId>,
     pub(super) qsess: String,
     url: String,
+    /// [`PreparedEncode::asked_carried_ordinal`].
+    asked_carried_ordinal: Option<i32>,
     vcodec: String,
     acodec: String,
     dovi: plx_data::metadata::Dovi,
@@ -15228,6 +15316,8 @@ pub(super) fn select_streams_for_encode(
 pub(super) struct PreparedEncode {
     pub(super) qsess: String,
     url: String,
+    /// The film's subtitle track this very `/decision` asked the stream to carry ([`asked_carried`]).
+    asked_carried_ordinal: Option<i32>,
     vcodec: String,
     acodec: String,
     dovi: plx_data::metadata::Dovi,
@@ -15240,6 +15330,7 @@ pub(super) struct PreparedEncode {
 /// One `/decision` attempt, gated on `inputs.expected` throughout — the network body of a
 /// retranscode, run on a flight worker (`route::flight`) rather than the frame thread, less the
 /// selection PUT ([`select_streams_for_encode`]) and less the commit ([`commit_retranscode`]).
+/// `puts` is what that PUT, and any before it on this flight, left the server holding.
 /// Pure with respect
 /// to `PlaybackSession` (never sees one) and to the route: everything it needs is in
 /// `inputs`/`contract`, and everything it decides is returned rather than written. A refusal has
@@ -15247,6 +15338,7 @@ pub(super) struct PreparedEncode {
 pub(super) fn request_retranscode(
     off: &plx_base::task::OffFrame,
     inputs: &RetranscodeClaimInputs,
+    puts: &PutTrail,
     contract: plx_plex::plex::EncodeContract,
 ) -> Result<PreparedEncode, RetranscodeRefusal> {
     if !is_worker_ticket_current(&inputs.expected) {
@@ -15265,6 +15357,7 @@ pub(super) fn request_retranscode(
         None => next_encoder_session(&inputs.namespace),
     };
     let source_name = qsess.clone();
+    let embedded_ordinal = inputs.embedded_ordinal.filter(|_| puts.holds_subtitle(inputs.part_id, inputs.subtitle_sid));
     let mut sp = transcode_spec(
         &inputs.caps,
         &inputs.rk,
@@ -15279,6 +15372,7 @@ pub(super) fn request_retranscode(
         },
         inputs.audio_sid,
         inputs.subtitle_sid,
+        embedded_ordinal.is_some(),
         contract,
     );
     if let Some(live) = &inputs.live {
@@ -15335,6 +15429,7 @@ pub(super) fn request_retranscode(
     );
     Ok(PreparedEncode {
         url: inputs.client.transcode_start_url(&sp).to_url(),
+        asked_carried_ordinal: asked_carried(&sp, embedded_ordinal),
         vcodec: output_codecs.0,
         acodec: output_codecs.1,
         dovi,
@@ -15384,11 +15479,12 @@ pub(super) fn commit_retranscode(
         "retranscode rk={} audio={} sub={} offset={} -> transcode start",
         inputs.rk, inputs.audio_sid, inputs.subtitle_sid, inputs.offset_secs,
     ));
-    let PreparedEncode { qsess, url, vcodec, acodec, dovi, dv_decision, contract, enhancement, lanes } = prepared;
+    let PreparedEncode { qsess, url, asked_carried_ordinal, vcodec, acodec, dovi, dv_decision, contract, enhancement, lanes } = prepared;
     Ok(AppliedRetranscode {
         recovery_offer: None,
         qsess,
         url,
+        asked_carried_ordinal,
         vcodec,
         acodec,
         dovi,
@@ -15407,9 +15503,10 @@ pub(super) fn commit_retranscode(
 pub(super) fn try_retranscode(
     off: &plx_base::task::OffFrame,
     inputs: &RetranscodeClaimInputs,
+    puts: &PutTrail,
     contract: plx_plex::plex::EncodeContract,
 ) -> RetranscodeWorkerOutcome {
-    let prepared = match request_retranscode(off, inputs, contract) {
+    let prepared = match request_retranscode(off, inputs, puts, contract) {
         Ok(prepared) => prepared,
         Err(why) => return RetranscodeWorkerOutcome::Refused(why),
     };
@@ -15453,6 +15550,7 @@ fn prepare_retranscode_inputs(
         part_id: cur_part_id(ps),
         audio_sid: cur_audio_sid(ps),
         subtitle_sid: cur_sub_sid(ps),
+        embedded_ordinal: embedded_subtitle_ordinal(ps),
         server_before: ps.server_selection,
         namespace,
         offset_secs,
@@ -15477,6 +15575,7 @@ pub(super) fn apply_retranscode_outcome_to_projection(p: &mut AppliedRouteProjec
     p.enhancement = applied.enhancement;
     p.tsession = applied.qsess.clone();
     p.url = applied.url.clone();
+    p.asked_carried_ordinal = applied.asked_carried_ordinal;
     p.stream_vcodec = applied.vcodec.clone();
     p.stream_acodec = applied.acodec.clone();
     p.stream_fps = video_copy_fps(&applied.contract, p.src_fps);
@@ -15810,7 +15909,7 @@ fn audio_pick_outstanding(ps: &PlaybackSession) -> bool {
 }
 
 /// The live route is a server remux and the side reader is up when the stream dies. An embedded
-/// subtitle has no other route over a remux (PMS cannot carry it, and `/library/streams` answers
+/// subtitle the remux does not carry has no other route over it (`/library/streams` answers
 /// 501 for embedded ASS), so the failure is [`side_subtitles_failed`]: the refusal sticks for the
 /// item and the stream is rebuilt as the server burn at the current position. Returns whether
 /// that rebuild is the answer, queued or in flight. A second failure — the burn already refused,
@@ -17080,16 +17179,17 @@ fn commit_subtitle_selection_inner(
         ctx.rematch = None;
     }
     let transcoding = is_transcoding(ps);
-    // A live plain remux whose new pick is Off or a subtitle the app draws over it (a sidecar, or
-    // an embedded track the side reader is admitted for) keeps its stream: the server never carried
-    // the subtitle, so nothing about the encode changes; only the side reader follows the pick
-    // (`sync_side_reader`). An embedded pick the reader is not admitted for (a burn), or leaving a
-    // burned one, changes the route's shape and rebuilds.
+    // A live plain remux whose new pick is Off, a sidecar, or the embedded track it already shows
+    // keeps its stream; only the side reader follows (`sync_side_reader`). ANOTHER embedded track
+    // rebuilds the remux so the server carries it inside the stream: reading it from the original
+    // file instead would load the film a second time, which a busy scene does not leave room for.
+    // A burned pick, or leaving a burned one, changes the route's shape and rebuilds as well.
     // Decided before the selection is written, from the pick itself.
     let in_place = transcoding
         && live_family(ps) == RouteFamily::Remux
         && (stream_id == 0
-            || side_subs_allowed_for(ps, stream_id, client_renderable, sub_idx < 0));
+            || ((sub_idx < 0 || stream_id == ps.cur_sub_sid)
+                && side_subs_allowed_for(ps, stream_id, client_renderable, sub_idx < 0)));
     // Burned subtitles are part of the server/decoder contract, so revoke old worker evidence
     // before changing them. A direct-play subtitle is client-rendered and needs no reload; fencing
     // there would kill the valid Original watchdog while leaving the physical route untouched.

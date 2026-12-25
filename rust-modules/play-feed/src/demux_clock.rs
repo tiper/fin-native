@@ -418,6 +418,9 @@ impl DemuxMedia for FeedDemuxMedia {
             DemuxEffect::SideAnchor(anchor) => {
                 *FEED_SHARED.side_anchor.lock().unwrap_or_else(|e| e.into_inner()) = anchor;
             }
+            DemuxEffect::CarriedSubtitle(ordinal) => {
+                FEED_SHARED.carried_sub_ordinal.store(ordinal.unwrap_or(-1), Ordering::Release);
+            }
             DemuxEffect::ContainerHdr(hdr) => {
                 *FEED_SHARED.container_hdr.lock().unwrap() = hdr;
             }
@@ -463,6 +466,7 @@ mod tests {
     struct NoCaptions;
     impl DemuxSubtitle for NoCaptions {
         fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+        fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
         fn max_header_bytes(&self) -> usize { 0 }
         fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
         fn record_tracks(&self) {}

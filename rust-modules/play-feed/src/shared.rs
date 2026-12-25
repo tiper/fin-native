@@ -459,6 +459,10 @@ pub struct Shared {
     /// The side subtitle reader owns this playback's subtitles: `ff::demux` then neither enumerates
     /// the stream's own subtitle tracks nor begins an ASS source, which the reader's would replace.
     pub side_subs_owner: AtomicBool,
+    /// The film's subtitle track (0-based) the main demuxer found INSIDE the remux and pushes itself, or -1.
+    /// Published before `side_anchor`, which the side reader waits for: a reader asked for this very
+    /// track then has nothing to read and never opens the original file.
+    pub carried_sub_ordinal: AtomicI32,
 
     // demux (D) -> main (M)
     pub file_size: AtomicI64, // g_file_size
@@ -794,6 +798,7 @@ impl Shared {
             dg_net_rx: AtomicI64::new(0),
             side_anchor: Mutex::new(None),
             side_subs_owner: AtomicBool::new(false),
+            carried_sub_ordinal: AtomicI32::new(-1),
             dg_load_at: AtomicU32::new(0),
             dg_frame_at: AtomicU32::new(0),
             dg_vpres_ct: AtomicU32::new(0),

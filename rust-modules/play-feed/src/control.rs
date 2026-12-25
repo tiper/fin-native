@@ -1182,6 +1182,7 @@ pub(crate) mod tests {
         struct NoSub;
         impl DemuxSubtitle for NoSub {
             fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
             fn max_header_bytes(&self) -> usize { 0 }
             fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
             fn record_tracks(&self) {}
@@ -1301,6 +1302,7 @@ pub(crate) mod tests {
         struct NoSub;
         impl DemuxSubtitle for NoSub {
             fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
             fn max_header_bytes(&self) -> usize { 0 }
             fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
             fn record_tracks(&self) {}
@@ -1509,6 +1511,7 @@ pub(crate) mod tests {
         struct NoSub;
         impl DemuxSubtitle for NoSub {
             fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
             fn max_header_bytes(&self) -> usize { 0 }
             fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
             fn record_tracks(&self) {}
@@ -1605,6 +1608,7 @@ pub(crate) mod tests {
         struct NoSub;
         impl DemuxSubtitle for NoSub {
             fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
             fn max_header_bytes(&self) -> usize { 0 }
             fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
             fn record_tracks(&self) {}
@@ -1839,6 +1843,7 @@ pub(crate) mod tests {
         struct NoSub;
         impl DemuxSubtitle for NoSub {
             fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
             fn max_header_bytes(&self) -> usize { 0 }
             fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
             fn record_tracks(&self) {}
@@ -2082,6 +2087,7 @@ pub(crate) mod tests {
         struct NoSub;
         impl DemuxSubtitle for NoSub {
             fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
             fn max_header_bytes(&self) -> usize { 0 }
             fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
             fn record_tracks(&self) {}
@@ -2346,6 +2352,7 @@ pub(crate) mod tests {
         struct NoSub;
         impl DemuxSubtitle for NoSub {
             fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
             fn max_header_bytes(&self) -> usize { 0 }
             fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
             fn record_tracks(&self) {}
@@ -2494,6 +2501,7 @@ pub(crate) mod tests {
         struct NoSub;
         impl DemuxSubtitle for NoSub {
             fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
             fn max_header_bytes(&self) -> usize { 0 }
             fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
             fn record_tracks(&self) {}
@@ -2593,6 +2601,7 @@ pub(crate) mod tests {
         struct NoSub;
         impl DemuxSubtitle for NoSub {
             fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
             fn max_header_bytes(&self) -> usize { 0 }
             fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
             fn record_tracks(&self) {}
@@ -2701,6 +2710,7 @@ pub(crate) mod tests {
         struct NoSub;
         impl DemuxSubtitle for NoSub {
             fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+            fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
             fn max_header_bytes(&self) -> usize { 0 }
             fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
             fn record_tracks(&self) {}

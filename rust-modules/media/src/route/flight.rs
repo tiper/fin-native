@@ -325,7 +325,7 @@ fn run_retranscode_claim_worker(
         ClaimWork::Encode(primary_contract) | ClaimWork::EncodeRecovery(primary_contract, _) => {
             let inputs = claim_inputs();
             puts.note(select_streams_for_encode(off, inputs));
-            match try_retranscode(off, inputs, primary_contract) {
+            match try_retranscode(off, inputs, puts, primary_contract) {
                 RetranscodeWorkerOutcome::Applied(mut applied) => {
                     applied.recovery_offer = recovery_recipe;
                     return RetranscodeClaimResult::Retranscode(applied);
@@ -356,7 +356,7 @@ fn run_retranscode_claim_worker(
             // A 2007 stream limit applies to any new encode session; skip the Legacy retry.
             RetranscodeClaimResult::Rejected(LEGACY_REJECTED)
         }
-        RetranscodeFallback::Retranscode(contract) => match try_retranscode(off, claim_inputs(), contract) {
+        RetranscodeFallback::Retranscode(contract) => match try_retranscode(off, claim_inputs(), puts, contract) {
             RetranscodeWorkerOutcome::Applied(applied) => RetranscodeClaimResult::Retranscode(applied),
             RetranscodeWorkerOutcome::Refused(_) => RetranscodeClaimResult::Rejected(LEGACY_REJECTED),
         },

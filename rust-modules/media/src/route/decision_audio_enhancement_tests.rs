@@ -2654,6 +2654,7 @@ fn the_stale_arms_of_the_drain_stop_their_encoder_off_the_frame_thread() {
         user_target: 0,
         selection: None,
         result: RetranscodeClaimResult::Retranscode(AppliedRetranscode {
+            asked_carried_ordinal: None,
             recovery_offer: None,
             qsess: qsess.to_owned(),
             url: String::new(),
@@ -2779,6 +2780,7 @@ fn a_stale_landing_at_drain_time_stops_the_leaked_encoder_instead_of_installing_
         user_target: 0,
         selection: None,
         result: RetranscodeClaimResult::Retranscode(AppliedRetranscode {
+            asked_carried_ordinal: None,
             recovery_offer: None,
             qsess: "leaked-worker-session".to_string(),
             url: format!(
@@ -4087,19 +4089,25 @@ fn transcode_spec_never_names_a_subtitle_on_a_remux() {
     let caps = plx_os::devcaps::caps();
     let remux = enhanced_remux_contract(NONE, false);
     let spec = crate::route::plan::transcode_spec(
-        &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 78, remux,
+        &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 78, false, remux,
     );
     assert_eq!(spec.subtitle_stream_id, 0, "no subtitle id rides a remux");
     assert!(spec.client_subtitles, "the app draws it, and the query says so");
     let none = crate::route::plan::transcode_spec(
-        &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 0, remux,
+        &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 0, false, remux,
     );
     assert!(!none.client_subtitles, "no subtitle, nothing to say");
     // Every burn is a `remux: false` contract and keeps its id.
     let burn = crate::route::plan::transcode_spec(
-        &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 77, enhanced_remux_contract(NONE, true),
+        &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 77, true, enhanced_remux_contract(NONE, true),
     );
-    assert_eq!((burn.subtitle_stream_id, burn.client_subtitles), (77, false));
+    assert_eq!((burn.subtitle_stream_id, burn.client_subtitles, burn.embed_subtitle_id), (77, false, 0));
+    // An embedded track rides inside the remux; a sidecar (above) is the app's own fetch.
+    assert_eq!(spec.embed_subtitle_id, 0);
+    let carried = crate::route::plan::transcode_spec(
+        &caps, "5", 0, "s", "s", plx_plex::plex::TranscodeOffset::Fresh, 14, 78, true, remux,
+    );
+    assert_eq!((carried.subtitle_stream_id, carried.client_subtitles, carried.embed_subtitle_id), (0, true, 78));
 }
 
 #[test]
@@ -4176,6 +4184,17 @@ fn admit_side_reader(ps: &mut PlaybackSession) {
 
 fn pick_embedded(ps: &mut PlaybackSession) {
     commit_subtitle_selection(ps, 2, 77, true);
+}
+
+/// The remux ALREADY plays with embedded track 77 drawn by the app: the applied route a pick's own
+/// rebuild has landed on, installed directly for tests whose server refuses every rebuild.
+fn install_drawn_embedded(ps: &mut PlaybackSession) {
+    crate::player::request_subtitle(2);
+    set_subtitle(ps, 77);
+    ps.cur_sub_sidecar = false;
+    ps.cur_sub_client_drawable = true;
+    ps.cur_sub_ordinal = 2;
+    commit_in_place_route_projection(ps, false);
 }
 
 #[test]
@@ -4595,56 +4614,45 @@ fn a_client_drawn_subtitle_is_never_deselected_by_a_later_selection_put() {
     }
 }
 
+/// Another embedded track is asked for INSIDE the remux, so a pick rebuilds it once and the server is
+/// told which track to carry; a second read of the film beside the stream is only the fallback.
+/// Off, a sidecar and the track already shown touch nothing.
 #[test]
-fn embedded_pick_on_a_live_remux_queues_no_retranscode() {
+fn embedded_pick_on_a_live_remux_rebuilds_it_to_carry_the_track() {
     let mut ps = PlaybackSession::IDLE;
     let _g = fresh_registry(&mut ps);
     let live = Live::start(EnhMode::Honor("ac3"));
     install_truehd_remux(&mut ps, &live);
     admit_side_reader(&mut ps);
     let _ = take_side_reader_want(&mut ps);
-    pick_embedded(&mut ps);
-    assert!(!pending_user_route_intent(UserRouteIntent::Retranscode), "the stream is not touched");
-    assert!(claim_route_action().is_none());
-    assert!(ps.cur_contract.remux, "still the copy");
-    assert_eq!((ps.cur_sub_sid, ps.cur_sub_sidecar, ps.cur_sub_ordinal), (77, false, 2));
-    assert_eq!(take_side_reader_want(&mut ps), Some(Some(2)), "the reader starts on the pick");
-    commit_subtitle_selection(&mut ps, -1, 0, false);
-    assert!(!pending_user_route_intent(UserRouteIntent::Retranscode), "Off needs no rebuild either");
-    assert_eq!(take_side_reader_want(&mut ps), Some(None), "and the reader stops");
-    assert!(decisions(&live.finish()).is_empty());
-    cleanup(&mut ps);
-}
-
-#[test]
-fn switching_embedded_tracks_on_a_live_remux_queues_no_retranscode() {
-    let mut ps = PlaybackSession::IDLE;
-    let _g = fresh_registry(&mut ps);
-    let live = Live::start(EnhMode::Honor("ac3"));
-    install_truehd_remux(&mut ps, &live);
-    admit_side_reader(&mut ps);
-    let _ = take_side_reader_want(&mut ps);
-    let mut asked = Vec::new();
-    pick_embedded(&mut ps);
-    asked.push(take_side_reader_want(&mut ps));
+    for (ordinal, sid) in [(2, 77), (5, 78)] {
+        commit_subtitle_selection(&mut ps, ordinal, sid, true);
+        assert!(pending_user_route_intent(UserRouteIntent::Retranscode), "{sid}: the remux is rebuilt");
+        assert_eq!(take_side_reader_want(&mut ps), None, "the new engine starts the reader");
+        let (action, tail) = claim(&mut ps);
+        land(&mut ps, &action, tail);
+        assert!(ps.cur_contract.remux, "still the copy");
+        assert_eq!((ps.cur_sub_sid, ps.cur_sub_sidecar, ps.cur_sub_ordinal), (sid, false, ordinal));
+        assert_eq!(side_reader_target(&ps).map(|t| t.ordinal), Some(ordinal), "the fallback's target");
+        reset_player_control_for_test(&ps);
+    }
     commit_subtitle_selection(&mut ps, 5, 78, true);
-    asked.push(take_side_reader_want(&mut ps));
-    assert!(!pending_user_route_intent(UserRouteIntent::Retranscode));
-    assert_eq!(ps.cur_sub_sid, 78);
-    // embedded -> sidecar -> embedded: the reader follows each pick, the stream none.
+    assert_eq!(take_side_reader_want(&mut ps), Some(Some(5)), "the track already shown stays in place");
     commit_subtitle_selection(&mut ps, -1, 79, true);
-    asked.push(take_side_reader_want(&mut ps));
+    assert_eq!(take_side_reader_want(&mut ps),
+        Some(Some(plx_playback_contract::subtitle::SIDE_READER_CLOCK_ONLY)), "a sidecar reads no track");
+    commit_subtitle_selection(&mut ps, -1, 0, false);
+    assert_eq!(take_side_reader_want(&mut ps), Some(None), "Off stops the reader");
+    assert!(!pending_user_route_intent(UserRouteIntent::Retranscode), "none of the three rebuilds");
+    // From a sidecar (or Off) back to an embedded track: the stream no longer carries what is picked.
     commit_subtitle_selection(&mut ps, 3, 80, true);
-    asked.push(take_side_reader_want(&mut ps));
-    assert!(!pending_user_route_intent(UserRouteIntent::Retranscode));
-    assert!(claim_route_action().is_none());
-    assert_eq!(
-        asked,
-        vec![Some(Some(2)), Some(Some(5)), Some(Some(plx_playback_contract::subtitle::SIDE_READER_CLOCK_ONLY)), Some(Some(3))],
-        "track 2, switch to 5, a sidecar reads no track (clock only), back to 3"
-    );
-    assert!(ps.cur_contract.remux);
-    assert!(decisions(&live.finish()).is_empty());
+    assert!(pending_user_route_intent(UserRouteIntent::Retranscode));
+    let requests = live.finish();
+    let asked: Vec<_> = decisions(&requests).iter()
+        .map(|d| (query_param(d, "subtitles").map(str::to_owned), query_param(d, "subtitleStreamID").map(str::to_owned)))
+        .collect();
+    let embedded = |id: &str| (Some("embedded".to_owned()), Some(id.to_owned()));
+    assert_eq!(asked, vec![embedded("77"), embedded("78")]);
     cleanup(&mut ps);
 }
 
@@ -4671,8 +4679,8 @@ fn embedded_pick_from_a_live_burn_rebuilds_into_the_remux() {
     let requests = live.finish();
     let d = decisions(&requests);
     let last = d.last().expect("a decision was made");
-    assert_eq!(query_param(last, "subtitles"), Some("none"), "{last}");
-    assert_eq!(query_param(last, "subtitleStreamID"), Some("0"), "{last}");
+    assert_eq!(query_param(last, "subtitles"), Some("embedded"), "{last}");
+    assert_eq!(query_param(last, "subtitleStreamID"), Some("78"), "{last}");
     cleanup(&mut ps);
 }
 
@@ -4715,7 +4723,7 @@ fn a_rejected_burn_pick_restores_the_drawn_tracks_ordinal() {
     let live = always_refusing_live();
     install_truehd_remux(&mut ps, &live);
     admit_side_reader(&mut ps);
-    pick_embedded(&mut ps);
+    install_drawn_embedded(&mut ps);
     assert_eq!(side_reader_target(&ps).map(|t| t.ordinal), Some(2));
     // A track the app cannot draw must burn: a rebuild, which the server refuses.
     commit_subtitle_selection(&mut ps, 5, 78, false);
@@ -4739,7 +4747,7 @@ fn a_cancelled_resolve_restores_the_retained_remuxs_reader_target() {
     let live = Live::start(EnhMode::Honor("ac3"));
     install_truehd_remux(&mut ps, &live);
     admit_side_reader(&mut ps);
-    pick_embedded(&mut ps);
+    install_drawn_embedded(&mut ps);
     assert!(begin_playback_request().is_some());
     // What `request_play_inner` resets for the incoming item.
     ps.cur_sub_sid = 0;
@@ -4765,7 +4773,7 @@ fn a_rejected_burn_after_a_reader_failure_leaves_the_app_drawing() {
     let live = always_refusing_live();
     install_truehd_remux(&mut ps, &live);
     admit_side_reader(&mut ps);
-    pick_embedded(&mut ps);
+    install_drawn_embedded(&mut ps);
     side_subtitles_failed(&mut ps);
     assert!(ps.side_subs_refused);
     let (action, tail) = claim(&mut ps);

@@ -173,6 +173,14 @@ pub struct SubTracks {
     held: ImageBacklog,
 }
 
+/// The film's track this stream carries for the app to draw: its subtitle inventory is the one text
+/// track its own request asked for (none, several or a format not asked for is not it), and that is
+/// the track the viewer wants.
+pub fn carried_track(ask: crate::ff::CarriedAsk, infos: &[TrackInfo]) -> Option<i32> {
+    let lone_text = matches!(infos, [only] if matches!(only.codec_name.as_str(), "subrip" | "srt"));
+    (lone_text && ask.asked >= 0 && ask.asked == ask.wanted).then_some(ask.asked)
+}
+
 impl SubTracks {
     pub unsafe fn inspect(fmt: *mut AVFormatContext, streams: *mut *mut AVStream) -> Vec<TrackInfo> {
         if fmt.is_null() || streams.is_null() { return Vec::new(); }
@@ -543,6 +551,23 @@ mod backlog_tests {
         assert_eq!(SetFraming::of_codec("hdmv_pgs_subtitle"), SetFraming::PgsSegments);
         for codec in ["dvd_subtitle", "dvb_subtitle", "subrip", "ass"] {
             assert_eq!(SetFraming::of_codec(codec), SetFraming::PerPacket, "{codec}");
+        }
+    }
+
+    #[test]
+    fn only_a_lone_subrip_stream_of_the_track_asked_for_and_wanted_is_carried() {
+        let carried_as = |asked: i32, wanted: i32, codecs: &[&str]| {
+            carried_track(crate::ff::CarriedAsk { asked, wanted }, &codecs.iter().map(|codec| TrackInfo {
+                stream_index: 2, codec_name: codec.to_string(), language: None,
+            }).collect::<Vec<_>>())
+        };
+        assert_eq!(carried_as(3, 3, &["subrip"]), Some(3));
+        for other in [&[][..], &["subrip", "subrip"], &["ass"], &["hdmv_pgs_subtitle"]] {
+            assert_eq!(carried_as(3, 3, other), None, "{other:?}");
+        }
+        // The stream was built for track 3 and the viewer has picked track 4, or Off, since.
+        for wanted in [4, -1] {
+            assert_eq!(carried_as(3, wanted, &["subrip"]), None, "{wanted}");
         }
     }
 }

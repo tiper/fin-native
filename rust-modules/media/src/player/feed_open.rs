@@ -175,6 +175,7 @@ impl FeedOpenRequest {
                 path: source.path,
                 sink_open,
                 original_dv,
+                asked_carried_ordinal: route::asked_carried_ordinal(ps),
                 // The exact route attempt and native epoch do not exist until after claim. The
                 // common owner attaches their addressed observer before launching the worker.
                 hls_abr: route::hls_abr_control(ps).map(|control| {

@@ -444,16 +444,24 @@ pub(super) fn transcode_spec<'a>(
     offset: plx_plex::plex::TranscodeOffset,
     aud: i64,
     sub: i64,
+    // `sub` is a track INSIDE the film's file, not a sidecar the app fetches itself, and the server is
+    // known to hold it as the Part's selection (`ServerSelection::holds_subtitle`).
+    embedded: bool,
     contract: plx_plex::plex::EncodeContract,
 ) -> plx_plex::plex::TranscodeSpec<'a> {
-    // **The one wire rule for a remux's subtitle.** PMS cannot carry a subtitle in a remux (M4/M7):
-    // any `subtitleStreamID=<id>&subtitles=burn` turns the copy into a re-encode. A remux contract
-    // therefore never names one — whatever subtitle is on screen over it, the app draws it — and
+    // **The one wire rule for a remux's subtitle.** A remux never BURNS one (M4/M7): any
+    // `subtitleStreamID=<id>&subtitles=burn` turns the copy into a re-encode. A remux contract
+    // therefore never names one to burn — whatever subtitle is on screen over it, the app draws it — and
     // says so (`client_subtitles`) so the server does not fall back to burning the part's own
     // selection. Every burn is a `remux: false` contract and keeps its id. (A cold start that
     // CARRIES a burn into a remux-shaped plan asks for it explicitly: [`transcode_spec_carrying_burn`].)
+    // An EMBEDDED track is asked for inside the remux itself (`embed_subtitle_id`, M11).
+    let embed_subtitle_id = if contract.remux && embedded { sub } else { 0 };
     let (sub, client_subtitles) = if contract.remux { (0, sub != 0) } else { (sub, false) };
-    transcode_spec_carrying_burn(caps, rk, media_index, session, encoder_session, offset, aud, sub, client_subtitles, contract)
+    plx_plex::plex::TranscodeSpec {
+        embed_subtitle_id,
+        ..transcode_spec_carrying_burn(caps, rk, media_index, session, encoder_session, offset, aud, sub, client_subtitles, contract)
+    }
 }
 
 /// [`transcode_spec`] without the remux rule: the subtitle id is sent as given. The cold start's
@@ -481,6 +489,7 @@ pub(super) fn transcode_spec_carrying_burn<'a>(
         audio_stream_id: aud,
         subtitle_stream_id: sub,
         client_subtitles,
+        embed_subtitle_id: 0,
         offset,
     }
 }
@@ -1898,6 +1907,9 @@ pub struct Plan {
     pub sub_sid: i64,
     /// client-renderer ordinal for that subtitle (`metadata::sub_render_ordinal`). None = subs off.
     pub sub_render_ordinal: Option<i32>,
+    /// The film's subtitle track `url` was asked to carry
+    /// ([`PlaybackSession::asked_carried_ordinal`](super::PlaybackSession)).
+    pub(super) asked_carried_ordinal: Option<i32>,
     /// The subtitle-language preference this play resolved under — the SHOW's own pref if it set
     /// one, else the ACCOUNT's — as a BCP-47 code, for the Subtitles menu's "yours" grouping
     /// (`metadata::sub_layout::sub_sections`). `ui/` sees only this code, never a Plex account type.
@@ -3500,6 +3512,17 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // Stay-remux Original does not stop: the play-path decision owns that session.
                 let _ = client.transcode_stop_physical(&session);
             }
+            // The app draws an EMBEDDED track over this remux (`sub_render_ordinal` names it): the
+            // server carries it inside the stream when it can. Not asked for when the PUT above failed:
+            // PMS would carry the selection it still holds, and the side reader reads the right one.
+            let embed_sub_sid = if client_draws
+                && plan.sub_render_ordinal.is_some()
+                && sent.holds_subtitle(plan.part_id, burn_sub_sid)
+            {
+                burn_sub_sid
+            } else {
+                0
+            };
             let mut sp = transcode_spec_carrying_burn(
                 &env.caps,
                 rk,
@@ -3512,6 +3535,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 suppress_server_subtitles,
                 plan.contract,
             );
+            sp.embed_subtitle_id = embed_sub_sid;
             // The enhanced decision rides the MDE's own `session`, as every remux here always has: M5
             // measured that a Part GET on a session that has seen MDE and then an enhanced remux decision
             // still answers 206 from a host, so re-registering the same id is not a hazard to either
@@ -3550,6 +3574,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                     suppress_server_subtitles,
                     plan.contract,
                 );
+                sp.embed_subtitle_id = embed_sub_sid;
                 decision = client.transcode_decision(off, &sp);
             } else if probe_refused_enhancement && pre_audio.any() {
                 // The remote remux probe already asked and was refused; the play was built without it.
@@ -3648,6 +3673,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // declaration the direct play would have made rides it ([`copied_video_dv`] is the rule).
             (plan.dovi, plan.dv_decision) = copied_video_dv(decision.as_ref(), &plan.contract, dovi, dv_decision);
             plan.url = client.transcode_start_url(&sp).to_url();
+            plan.asked_carried_ordinal = plan.sub_render_ordinal.filter(|_| sp.embed_subtitle_id > 0);
             plan.tsession = session.clone();
             if !forced && !env.preview {
                 if let (Some(port), Some(selection), Some(recipe), Some((video_codec, audio_output, output_dovi))) = (

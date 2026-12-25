@@ -182,6 +182,9 @@ pub enum DemuxEffect {
     HttpStatus(i32),
     TrackNames { audio: Vec<String>, subs: Vec<String> },
     SideAnchor(Option<Anchor>),
+    /// The film's subtitle track (0-based) this stream carries itself although a side reader was
+    /// started for it, or `None`. Published BEFORE [`Self::SideAnchor`], which that reader waits for.
+    CarriedSubtitle(Option<i32>),
     ContainerHdr(Option<crate::video::ContainerHdr>),
     /// Probed stream configuration emitted once after `avformat_find_stream_info` for
     /// [`ConfigureTiming::AfterProbe`](crate::packet_sink::ConfigureTiming::AfterProbe) sinks.
@@ -216,6 +219,10 @@ pub trait DemuxMedia {
 /// state or render-store cue crosses this boundary.
 pub trait DemuxSubtitle {
     fn plan(&mut self, tracks: &[TrackInfo]) -> Vec<DecodeKind>;
+    /// [`Self::plan`] for a remux that carries only the film's track `ordinal`: cues are stored
+    /// under that number, not the stream's own, and moved by `display_base_ns`, because a remux
+    /// counts from its own start and the playhead does not.
+    fn plan_carried(&mut self, track: &TrackInfo, ordinal: i32, display_base_ns: i64) -> Vec<DecodeKind>;
     fn max_header_bytes(&self) -> usize;
     fn begin_sources(&mut self, media_key: &str, manifest: Manifest) -> Option<u64>;
     fn record_tracks(&self);

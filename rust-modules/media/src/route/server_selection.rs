@@ -21,7 +21,8 @@
 //!     converts nothing plays the pick), cleared by the stop of a visit;
 //!   * a queued selection ([`ServerSelection::after`] at the queue site; the serial worker has no way
 //!     back to its owner, so a PUT it fails stays recorded: the value then claims a pair the server
-//!     does not hold, and a restore to it is one more write of the pair on screen).
+//!     does not hold, and a restore to it is one more write of the pair on screen; a rebuild that would
+//!     ask for a carried subtitle on its word asks the queue first, `decision::subtitle_put_unproven`).
 //!
 //! A restore ([`ServerSelection::restore_of`]) names only the fields the refused PUT changed and only
 //! those this value knows: where the server's earlier value is unknown, nothing is sent for it. A
@@ -71,6 +72,12 @@ impl ServerSelection {
             Some(b) => Self { part_id: put.part_id, audio: put.audio.or(b.audio), subtitle: put.subtitle.or(b.subtitle) },
             None => put,
         }
+    }
+
+    /// Does the server hold `subtitle` as `part_id`'s selection? A remux carries the selection PMS HOLDS,
+    /// whatever id its query names (docs/pms-api.md M11), so a track is asked for inside one only then.
+    pub(super) fn holds_subtitle(&self, part_id: i64, subtitle: i64) -> bool {
+        self.part_id == part_id && self.subtitle == Some(subtitle)
     }
 
     /// The write that puts the server back to `self` for the fields `sent` changed, or `None` when
@@ -274,6 +281,11 @@ impl PutTrail {
 
     pub(super) fn sent(self) -> Option<ServerSelection> {
         self.0
+    }
+
+    /// Did the server take a PUT that leaves `subtitle` selected ([`ServerSelection::holds_subtitle`])?
+    pub(super) fn holds_subtitle(&self, part_id: i64, subtitle: i64) -> bool {
+        self.0.is_some_and(|s| s.holds_subtitle(part_id, subtitle))
     }
 }
 

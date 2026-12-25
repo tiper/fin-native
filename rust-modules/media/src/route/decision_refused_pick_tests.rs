@@ -709,3 +709,146 @@ fn an_accepted_displaced_pick_landing_as_an_original_trial_is_remembered() {
     );
     lane.finish();
 }
+
+/// The embedded track the live remux draws ([`FlightRig::draw_embedded_subtitle`]) and another one.
+const DRAWN: (i32, i64) = (2, 77);
+const OTHER: (i32, i64) = (5, 78);
+
+/// A lane whose remux draws the embedded track [`DRAWN`].
+fn drawing_lane() -> Lane {
+    let mut lane = Lane::start(FlightRig::start);
+    FlightRig::draw_embedded_subtitle(&mut lane.ps);
+    plx_base::task::drain_workers_for_test();
+    lane
+}
+
+/// **The renderer half.** The retained remux carries only the earlier track, so a refused switch to
+/// another embedded track gives the renderer that track back with the menu.
+#[test]
+fn a_refused_track_switch_keeps_the_earlier_track_drawn() {
+    let mut lane = drawing_lane();
+    lane.rig.refuse_decisions(1);
+    commit_subtitle_and_sidecar(&mut lane.ps, OTHER.0, OTHER.1, None, String::new(), None);
+    assert!(!lane.fly(), "the server refused the rebuild");
+    assert_eq!((lane.ps.cur_sub_ordinal, lane.ps.cur_sub_sid), DRAWN, "the menu's selection");
+    assert_eq!(crate::player::desired_sub_idx(), DRAWN.0, "and the renderer's");
+    crate::player::request_subtitle(-1);
+    lane.finish();
+}
+
+/// The same refusal over a sidecar: the pick dropped the file, so the refusal draws it again.
+#[test]
+fn a_refused_embedded_pick_gives_the_sidecar_back() {
+    let mut lane = drawing_lane();
+    let key = "/library/streams/55".to_string();
+    let item = plx_data::metadata::PlayingItem::with_subs(vec![plx_data::metadata::Stream {
+        id: HELD_SUB, codec: "srt".into(), external: true, key: key.clone(), ..Default::default()
+    }]);
+    lane.ps.track_ctx = Some(TrackContext::of_landing(&item, "", None));
+    commit_subtitle_and_sidecar(&mut lane.ps, -1, HELD_SUB, Some(key), "srt".into(), None);
+    assert!(crate::player::sidecar::selected(), "fixture: the sidecar is drawn");
+    lane.rig.refuse_decisions(1);
+    commit_subtitle_and_sidecar(&mut lane.ps, OTHER.0, OTHER.1, None, String::new(), None);
+    assert!(!crate::player::sidecar::selected());
+    assert!(!lane.fly());
+    assert_eq!((lane.ps.cur_sub_sid, lane.ps.cur_sub_sidecar), (HELD_SUB, true));
+    assert!(crate::player::sidecar::selected(), "the file is drawn again");
+    assert_eq!(crate::player::desired_sub_idx(), -1, "and no embedded track beside it");
+    plx_base::task::drain_workers_for_test();
+    crate::player::sidecar::reset();
+    lane.finish();
+}
+
+/// Off, picked in place while the refused switch flew, is the newer word for the renderer too.
+#[test]
+fn a_refused_track_switch_does_not_draw_over_a_newer_off() {
+    let mut lane = drawing_lane();
+    lane.rig.refuse_decisions(1);
+    lane.rig.hold_answers();
+    commit_subtitle_and_sidecar(&mut lane.ps, OTHER.0, OTHER.1, None, String::new(), None);
+    let action = claim_route_action().expect("claim");
+    assert!(matches!(
+        execute_retranscode_claim(&mut lane.ps, &action, OFFSET_SECS, -1, 0),
+        RetranscodeClaimDispatch::Pending
+    ));
+    commit_subtitle_and_sidecar(&mut lane.ps, -1, 0, None, String::new(), None);
+    lane.rig.release_answers();
+    let (action, tail) = lane.await_landing();
+    assert!(is_rejected(&tail), "{tail:?}");
+    lane.settle(&action, tail);
+    assert_eq!(crate::player::desired_sub_idx(), -1);
+    lane.finish();
+}
+
+/// **PMS carries the selection it HOLDS, whatever id the query names** (docs/pms-api.md M11). A remux
+/// asks for the track only when the server is known to hold it; otherwise the stream comes without
+/// one and the side reader reads the right track from the Part. The seek after it asks by the same rule.
+#[test]
+fn a_track_the_server_did_not_take_is_not_asked_for_inside_the_remux() {
+    for fail in [true, false] {
+        let mut lane = drawing_lane();
+        lane.rig.fail_selection_puts(fail);
+        commit_subtitle_and_sidecar(&mut lane.ps, OTHER.0, OTHER.1, None, String::new(), None);
+        assert!(lane.fly(), "the rebuild itself is accepted");
+        let wire = if fail { ("none", "0") } else { ("embedded", "78") };
+        let asked = |line: &str| (param(line, "subtitles").map(str::to_owned), param(line, "subtitleStreamID").map(str::to_owned));
+        let want = (Some(wire.0.to_owned()), Some(wire.1.to_owned()));
+        assert_eq!(asked(lane.rig.decision_requests().last().expect("the pick's decision")), want, "PUT failed: {fail}");
+        assert_eq!(asked(&lane.ps.url), want, "the stream's own query");
+        {
+            let _frame = plx_base::task::FrameScope::enter();
+            settle_pending_native_start(&mut lane.ps, RouteStartResult::Started);
+        }
+        assert!(transcode_seek(&mut lane.ps, 120).is_some(), "the seek is accepted");
+        assert_eq!(asked(lane.rig.decision_requests().last().expect("the seek's decision")), want, "seek, PUT failed: {fail}");
+        assert_eq!(lane.ps.asked_carried_ordinal, (!fail).then_some(OTHER.0), "what the open is told, PUT failed: {fail}");
+        crate::player::request_subtitle(-1);
+        lane.finish();
+    }
+}
+
+/// **Two quick picks.** The stream built for the first one lands while the second is the selection: the
+/// open names the first track as the one asked for and the second as the one to read, so the demuxer
+/// never takes the first track's text for the second's.
+#[test]
+fn a_stream_built_for_an_earlier_pick_is_not_opened_as_the_newer_one() {
+    const NEWER: (i32, i64) = (6, 79);
+    let mut lane = drawing_lane();
+    lane.rig.hold_answers();
+    commit_subtitle_and_sidecar(&mut lane.ps, OTHER.0, OTHER.1, None, String::new(), None);
+    let action = claim_route_action().expect("claim");
+    assert!(matches!(
+        execute_retranscode_claim(&mut lane.ps, &action, OFFSET_SECS, -1, 0),
+        RetranscodeClaimDispatch::Pending
+    ));
+    commit_subtitle_and_sidecar(&mut lane.ps, NEWER.0, NEWER.1, None, String::new(), None);
+    lane.rig.release_answers();
+    let (_, tail) = lane.await_landing();
+    assert!(!is_rejected(&tail), "{tail:?}");
+    assert_eq!(param(&lane.ps.url, "subtitleStreamID"), Some("78"), "fixture: the first pick's stream");
+    assert_eq!((lane.ps.cur_sub_ordinal, lane.ps.cur_sub_sid), NEWER, "fixture: under the second pick");
+    assert_eq!(asked_carried_ordinal(&lane.ps), Some(OTHER.0));
+    assert_eq!(side_reader_target(&lane.ps).map(|t| t.ordinal), Some(NEWER.0));
+    crate::player::request_subtitle(-1);
+    lane.finish();
+}
+
+/// A pick made in place is recorded as the server's when its PUT is QUEUED. A seek asks for the carried
+/// track only once that PUT was answered with success.
+#[test]
+fn a_seek_after_a_failed_queued_put_asks_for_no_carried_track() {
+    for fail in [true, false] {
+        let mut lane = Lane::start(FlightRig::start);
+        lane.rig.fail_selection_puts(fail);
+        FlightRig::draw_embedded_subtitle(&mut lane.ps);
+        plx_base::task::drain_workers_for_test();
+        assert_eq!(lane.ps.server_selection.and_then(|s| s.subtitle), Some(DRAWN.1), "fixture: recorded either way");
+        assert!(transcode_seek(&mut lane.ps, 120).is_some(), "the seek is accepted");
+        let wire = if fail { ("none", "0") } else { ("embedded", "77") };
+        assert_eq!(param(&lane.ps.url, "subtitles"), Some(wire.0), "PUT failed: {fail}");
+        assert_eq!(param(&lane.ps.url, "subtitleStreamID"), Some(wire.1), "PUT failed: {fail}");
+        assert_eq!(asked_carried_ordinal(&lane.ps), (!fail).then_some(DRAWN.0), "PUT failed: {fail}");
+        crate::player::request_subtitle(-1);
+        lane.finish();
+    }
+}

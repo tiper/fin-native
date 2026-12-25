@@ -258,7 +258,17 @@ pub(super) fn unstated_rate_bound(codec: &str) -> String {
 /// The Load payload cannot drift whatever PMS chooses: `route.rs` reads the OUTPUT codecs off
 /// the /decision response (`decision_codecs`) and describes those, not the profile's wish.
 fn profile_for_delivery(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery) -> String {
-    profile_with(caps, delivery, false)
+    profile_with(caps, delivery, false, false)
+}
+
+/// The text subtitle codecs a remux may carry INSIDE its MKV ([`TranscodeSpec::embed_subtitle_id`]).
+/// SubRip only: an ASS track needs the fonts attached to the original file, which a remux drops,
+/// and the picture formats have not been measured on this path.
+const EMBED_SUBTITLE_CODECS: &str = "srt,subrip";
+
+/// [`profile_for_delivery`] for one transcode request: a remux that carries its subtitle says so.
+fn profile_for_spec(s: &TranscodeSpec) -> String {
+    profile_with(s.caps, s.contract.delivery, false, s.embed_subtitle_id > 0)
 }
 
 /// [`profile_for_delivery`], with `dts_fed_as_core` saying whether a DTS track the server leaves alone
@@ -266,7 +276,14 @@ fn profile_for_delivery(caps: &plx_os::devcaps::Caps, delivery: TranscodeDeliver
 /// DTS-family width ([`plx_os::devcaps::profile_audio_channels`], #1537). Only the direct-play ask
 /// says so ([`profile_for`]): an encoder session's output may go to the TV's own player (the URI
 /// backend's server legs), which reads a copied DTS-HD stream whole, so it keeps the row as it is.
-fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, dts_fed_as_core: bool) -> String {
+///
+/// `embed_subtitle` asks PMS to carry the selected text subtitle in the progressive MKV. Both halves
+/// of the target matter (docs/pms-api.md M11): PMS copies the subtitle only for `container=mkv` WITH
+/// a `subtitleCodec`; `container=matroska` answers `unavailable` whatever codecs are listed. Every
+/// other request keeps the `matroska` spelling it always sent.
+fn profile_with(
+    caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, dts_fed_as_core: bool, embed_subtitle: bool,
+) -> String {
     let dp_video = direct_play_video_codecs(caps).join(",");
     // The table-gated copy codecs, in list order. Each one is advertised only when the table
     // carries ITS row, and each brings the row's own bound (see `row_limits`).
@@ -403,7 +420,13 @@ fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, dts_f
     let target = match delivery {
         TranscodeDelivery::ProgressiveMkv => format!(
             "add-transcode-target(type=videoProfile&context=streaming&protocol=http\
-             &container=matroska&videoCodec={target_video}&audioCodec={target_audio})"
+             &container={container}&videoCodec={target_video}&audioCodec={target_audio}{subtitle})",
+            container = if embed_subtitle { "mkv" } else { "matroska" },
+            subtitle = if embed_subtitle {
+                format!("&subtitleCodec={EMBED_SUBTITLE_CODECS}")
+            } else {
+                String::new()
+            },
         ),
         // This is the exact narrow target measured against the configured PMS. HLS adaptation is
         // encoder-session replacement, so this target intentionally exposes one H.264/AAC
@@ -431,7 +454,7 @@ fn profile_with(caps: &plx_os::devcaps::Caps, delivery: TranscodeDelivery, dts_f
 /// The profile of the direct-play ask ([`Client::mde_decision`]): only the Feed backend direct-plays
 /// what it admits, so a DTS track is fed as its core ([`profile_with`]).
 fn profile_for(caps: &plx_os::devcaps::Caps) -> String {
-    profile_with(caps, TranscodeDelivery::ProgressiveMkv, true)
+    profile_with(caps, TranscodeDelivery::ProgressiveMkv, true, false)
 }
 
 /// The forced-direct-play profile: the engine's own formats, no device limits, no transcode
@@ -612,6 +635,9 @@ impl Client {
                 .int("subtitleStreamID", s.subtitle_stream_id)
                 .int("subtitleSize", 100)
                 .str("subtitles", "burn");
+        } else if s.embed_subtitle_id > 0 {
+            // carried as a text track inside the remux; the app draws it (docs/pms-api.md M11)
+            q = q.int("subtitleStreamID", s.embed_subtitle_id).str("subtitles", "embedded");
         } else if s.client_subtitles {
             // UNMEASURED on a transcode leg (docs/pms-api.md M8): the spelling is the MDE
             // handshake's client-rendered mode (`mde_decision`), not a value first sent here.
@@ -623,7 +649,7 @@ impl Client {
         q = self
             .playback_identity(q)
             .str("X-Plex-Client-Profile-Name", "Generic")
-            .str("X-Plex-Client-Profile-Extra", &profile_for_delivery(s.caps, s.contract.delivery));
+            .str("X-Plex-Client-Profile-Extra", &profile_for_spec(s));
         if let Some(offset) = s.offset.wire_seconds() {
             q = q.str("offset", &offset);
         }
@@ -951,6 +977,7 @@ mod tests {
             audio_stream_id: 0,
             subtitle_stream_id: 0,
             client_subtitles: false,
+            embed_subtitle_id: 0,
             offset: crate::plex::TranscodeOffset::Fresh,
         }
     }
@@ -1188,6 +1215,26 @@ mod tests {
         assert!(q.contains("subtitleStreamID=77") && q.contains("subtitles=burn"), "{q}");
         let q = a_client().transcode_query(&spec(true, false));
         assert!(!q.contains("subtitleStreamID") && !q.contains("subtitles="), "no subtitle, no params: {q}");
+    }
+
+    /// A remux that carries its subtitle names the track, asks for `embedded` and advertises the
+    /// one profile spelling PMS honours: `container=mkv` plus a `subtitleCodec`. Any other remux
+    /// keeps the `matroska` target without one.
+    #[test]
+    fn a_remux_that_carries_its_subtitle_asks_for_it_embedded_in_an_mkv() {
+        let mut s = spec(true, false);
+        s.client_subtitles = true;
+        let target = |s: &TranscodeSpec| {
+            super::profile_for_spec(s).split("add-transcode-target").nth(1).unwrap().to_string()
+        };
+        let plain = target(&s);
+        assert!(plain.contains("&container=matroska&") && !plain.contains("subtitleCodec"), "{plain}");
+        s.embed_subtitle_id = 77;
+        let q = a_client().transcode_query(&s);
+        assert!(q.contains("subtitleStreamID=77") && q.contains("subtitles=embedded"), "{q}");
+        assert!(!q.contains("subtitles=none") && !q.contains("subtitles=burn"), "{q}");
+        let carried = target(&s);
+        assert!(carried.contains("&container=mkv&") && carried.contains("&subtitleCodec=srt,subrip)"), "{carried}");
     }
 
     /// **The Dolby Vision refusal, and the reason this flag exists.** `route::video_direct_plays`
