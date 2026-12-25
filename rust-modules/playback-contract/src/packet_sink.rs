@@ -89,9 +89,9 @@ pub enum ClockKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PictureSignal {
-    /// Sink emits `SinkEvent::FirstPicture` (Starfish displayed counter / Android `onFrameRendered`).
+    /// Sink emits `SinkEvent::FirstPicture` (Starfish displayed counter / Android `onFrameRendered` / `EsPlusSink`).
     Event,
-    /// Engine uses `Polled` clock advance past start after `Prepared` (esplusplayer, Apple).
+    /// Engine uses `Polled` clock advance past start after `Prepared` (Apple).
     None,
 }
 

@@ -7,12 +7,15 @@
 //! libpf has no FLAC or ALAC input — its Load vocabulary is AAC / AC3 / AC3 PLUS / DTS / MP3 / MPEG
 //! / OPUS / VORBIS / WMA / PCM (read from `libpf-1.0` on a webOS 4.4.3 OLED55B8) — but it does take
 //! raw PCM through `contents.pcmInfo` (`plx_play_feed::with_pcm_info`). At a rate of the input's table
-//! (8 to 48 kHz) the PCM decoded from these is bit-exact: at 16 bits as S16, and at 24 bits too, carried
-//! left-justified in S32 exactly as FFmpeg's decoders produce it; a decode that would need narrowing is
-//! refused, never truncated. A track above the table (88.2, 96, 176.4, 192 kHz and up) is resampled by the
+//! (8 to 48 kHz) the PCM decoded from these is bit-exact by default: at 16 bits as S16, and at 24 bits too,
+//! carried left-justified in S32 exactly as FFmpeg's decoders produce it; [`PcmDecoder::open`] refuses a
+//! decode that would need narrowing rather than truncating it. When a sink only accepts 16-bit S16LE
+//! (`SinkTraits::pcm_s16le_only`, e.g. Tizen `ESPLUS_TRAITS`), [`PcmDecoder::open_for_sink`] with
+//! `allow_narrowing = true` allows narrowing 24-bit/hi-res lossless PCM (and resampled output) to S16LE
+//! (`bits = 16`). A track above the table (88.2, 96, 176.4, 192 kHz and up) is resampled by the
 //! app, by `speed_audio::Resampler`, to the table's top rate (44.1 kHz for a multiple of it, else 48 kHz) and
-//! carried as S32 whatever its own depth, at unity gain, without dither or limiter; the clipped samples and
-//! the peak are counted and logged once per stream.
+//! carried as S32 (or narrowed to S16LE when `allow_narrowing` is set with `bits == 16`), at unity gain,
+//! without dither or limiter; the clipped samples and the peak are counted and logged once per stream.
 //!
 //! The Load is built before the demuxer opens the file, so it declares the shape from the PMS
 //! track facts (`route::stream_pcm`), and [`PcmDecoder::open`] refuses a stream whose own rate or

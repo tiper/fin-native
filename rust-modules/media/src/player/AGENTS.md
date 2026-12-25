@@ -209,13 +209,22 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
   the session reset the readout does not: the teardown records it as the terminal
   `AttemptFacts::load_abandoned`.
 
-**The main-thread rule is compiler-enforced.** The seam is the `VideoSink` trait in `plx_acb::sink` (`rust-modules/acb/src/sink.rs`)
-(Starfish-shaped: one method per verb, reached through `PlayerAdapter::display_sink`). `platform-webos/src/webos/video_sink.rs`'s `extern "C"`
-declarations are private to that module and only `StarfishSink` there implements the trait on the
-television; `HostSink` (`play-feed/src/ffi_host.rs`, `plx_play_feed::ffi_host`) is the simulator's. Every verb but `load` and `unload`
-takes a `task::MainThread` (the constant queries `feed_abi_is_cow`, `lacks_video_path`, `window_mode` and `window_id`
-take nothing); `unload` takes an `UnloadTicket`, which only a `&MainThread` can issue and which is
-`Send`, so the main thread decides when an Unload happens and a worker may carry it out.
+**The main-thread rule is compiler-enforced.** The physical Feed seam is the neutral `PacketSink` trait in
+`plx_playback_contract::packet_sink` (`rust-modules/playback-contract/src/packet_sink.rs`), implemented on webOS by
+`StarfishPacketSink` (`plx_feed_starfish::starfish`) over `StarfishSeam` (`plx_feed_starfish::seam`) + `DisplaySink`
+(`plx_acb::sink`), on desktop by `HostPacketSink` (`plx_play_feed::host_sink`, wrapped by `app::adapters::hostsim::HOST_SINK`),
+and on Tizen by `EsPlusSink` (`plx_platform_tizen::player::feed::run`). On webOS, `platform-webos/src/webos/video_sink.rs`'s
+`extern "C"` declarations are private to that module and only `StarfishSink` there implements `StarfishSeam` and `DisplaySink`
+on the television (while `plx_feed_starfish::ffi_host::HostSink` is the Starfish-only `StarfishSeam` test double). Every
+`PacketSink`/`StarfishSeam` verb takes a `task::MainThread` (including `PacketSink::open` and
+`PacketSink::reap_abandoned_open`), except:
+- `StarfishSeam::load` (off-main on the `media` load worker) and `StarfishSeam::unload(&ReleaseTicket)` /
+  `PacketSink::release(ReleaseTicket)` (which take a `ReleaseTicket` — only a `&MainThread` can issue one and it is
+  `Send`, so the main thread decides when a release/unload happens and a worker may carry it out);
+- constant/atomic queries and worker-join probes (`traits`, `phase`, `clock`, `display_facts`, `feed_abi_is_cow`,
+  `lacks_video_path`, `window_mode`, `window_id`, `open_worker_finished`, `open_completes_by_event`,
+  `ensure_demux_ready`, `join_open_worker`, `has_abandoned_open`, `release_pending`, `release_worker_finished`,
+  `join_release_worker`, `effective_seek_style`).
 `MainThread` is a `!Send` ZST the application mints once. Since phase 9 it mints exactly one
 and `boot` MOVES it into `player::adapter::PlayerAdapter` (`App.adapters.player`), which also owns
 the native session that was the `static mut ENGINE`: the seam is reached as `pa.mt()`, the session as `pa.engine()` / `pa.split()`, and a function that

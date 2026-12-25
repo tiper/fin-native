@@ -390,7 +390,7 @@ Report these ONLY from the device, via the **`tv-session`** skill (and `wake-tv`
 - **Anything about LG's DECODER** — resource-allocation refusals, the Load payload's Dolby
   declaration, `SOUND_ERROR_019`, frame pacing, which codecs the panel takes. The 29-symbol
   Starfish/ACB seam does not exist off-device, so by default the simulator's stand-in
-  (`plx_play_feed::ffi_host::HostSink`; a simulator built without `play-feed` installs `NoSink`,
+  (`plx_play_feed::host_sink::HostPacketSink`, wired as `app::adapters::hostsim::HOST_SINK` via `host::compose_feed`; a simulator built without `play-feed` installs no Feed sink,
   see `ci/test_sim_backend.py`) reports the seam's own "no video path" failure and pressing Play
   lands on the app's real failure read-out — correct behaviour, not a bug, and a convenient way to
   look at that screen.

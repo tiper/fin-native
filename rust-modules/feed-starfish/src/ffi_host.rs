@@ -60,25 +60,20 @@
 //!
 //! # How it is reached
 //!
-//! The verbs below are private; [`HostSink`] is the simulator's own `plx_acb::sink::VideoSink`, one
-//! method per verb, held by the desktop platform crate's `SERVICES` (`platform-desktop/src/lib.rs`) for the `sim` build (the application builds it in
-//! `app::adapters::hostsim`, with the simulator's picture) and returned directly by the media
-//! tests' composition (`player::test_physical`) and the application's (`app::adapters::backends`)
-//! in the hostsim tests. It is compiled for the simulator (`sim`) and for every test build (`cfg(test)`, or a
-//! dependent that enables `test-support`), so the tests that need it run in the default pass. The `*_for_test` hooks stay here, next to the statics
-//! they touch, and the tests reach them as `plx_play_feed::ffi_host::<hook>` (media does not re-export
-//! this module).
+//! The verbs below are private; [`HostSink`] is the Starfish-only `StarfishSeam` (`crate::seam::StarfishSeam`) and
+//! `DisplaySink` (`plx_acb::sink::DisplaySink`) test double in `plx_feed_starfish` (the desktop simulator's neutral
+//! `PacketSink` is `HostPacketSink` in `plx_play_feed::host_sink`). It is compiled for the simulator (`sim`) and for every
+//! test build (`cfg(test)`, or a dependent that enables `test-support`), so the tests that need it run in the default
+//! pass. The `*_for_test` hooks stay here, next to the statics they touch, and Starfish-level tests reach them as
+//! `plx_feed_starfish::ffi_host::<hook>`.
 //!
 //! # What it is handed, and why
 //!
-//! This is the Feed backend's stand-in, so it lives in `plx_play_feed`, which may name only the
-//! layers below it. What it is built with arrives as a [`Hooks`] value (the way the firmware is
-//! handed its callback and context at `Load`): the pipeline-event entry (`sf_on_event`, this
-//! crate's `sf_event`) and the inverse of that entry's position rebase, which [`Hooks::over`]
-//! names, and a [`FrameSink`] for the simulator's decoded picture (`plxnative-simvideo`; it draws,
-//! so `plx_gfx` is its home and not this crate's: the application's `app::adapters::hostsim`).
-//! `Load` adopts the hooks; every later report is gated on the epoch only a successful `Load`
-//! sets, so no event can precede them.
+//! This is the Starfish seam's host test double, so it lives in `plx_feed_starfish`. What it is built with arrives as a
+//! [`Hooks`] value (the way the firmware is handed its callback and context at `Load`): the pipeline-event entry
+//! (`sf_on_event`, this crate's `sf_event`) and the inverse of that entry's position rebase, which [`Hooks::over`]
+//! names, and a [`FrameSink`] for a decoded picture consumer (`NoFrames` in headless tests). `Load` adopts the hooks;
+//! every later report is gated on the epoch only a successful `Load` sets, so no event can precede them.
 
 use plx_base::task::MainThread;
 use crate::seam::StarfishSeam;
@@ -1381,9 +1376,8 @@ unsafe fn acb_resume() {
     ACB_RESUME_CALLS.fetch_add(1, Relaxed);
 }
 
-/// The simulator's [`VideoSink`]: every method is the verb of the same name above. It is built with
-/// the application's [`Hooks`] (`HostSink::new` is `const`, so the port table can hold one) and
-/// adopts them at its first `Load`. A process builds one.
+/// The host test double for [`StarfishSeam`]: every method is the verb of the same name above. It is
+/// built with [`Hooks`] (`HostSink::new` is `const`) and adopts them at its first `Load`. A process builds one.
 pub struct HostSink {
     hooks: Hooks,
 }

@@ -60,11 +60,13 @@ pub fn system_locale() -> LocaleReply {
     LocaleReply::Reply(locale_reply(layout::stored().map_or("en-US", |l| l.locale.as_str())))
 }
 
-/// Conservative, retail-verified codec capabilities for Samsung Tizen 6.0+ ES+ (`W12b-2` Decision `O4`).
+/// Conservative, retail-verified codec capabilities for Samsung Tizen 6.0+ ES+ (`W12b-2` / `W12b-3` Decision `O4`).
 ///
 /// Advertises `h264`, `hevc` (HDR10 via 10-bit profile `*` ceiling), `vp9` (`vp9_bit_depth: 8`), and
-/// `av1` up to 3840x2176@60, plus `aac`, `ac3`, and `eac3` (6ch) native audio. Does NOT claim DTS
-/// or TrueHD before `W12b-3` adds `ff_pcm` app-decoded lossy audio (`app_lossy: AppLossy::Off`).
+/// `av1` up to 3840x2176@60, plus `aac`, `ac3`, and `eac3` (6ch) native audio. With `play-feed`
+/// enabled (`TIZEN_FEED=1`), also advertises app-decoded lossless `flac,alac,pcm` (2ch S16LE via
+/// `ff_pcm`) and `AppLossy::Measured`; when `play-feed` is off (`TIZEN_FEED=0`), stays at
+/// `aac,ac3,eac3` + `AppLossy::Off`. Never claims hardware DTS or TrueHD.
 static TIZEN_CAPS: OnceLock<Caps> = OnceLock::new();
 
 pub fn tizen_caps() -> Caps {
