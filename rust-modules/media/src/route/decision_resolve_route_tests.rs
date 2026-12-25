@@ -4182,6 +4182,25 @@ fn a_cancelled_resolve_keeps_the_subtitle_the_uri_driver_confirmed() {
     }
 }
 
+/// So is an audio track it confirmed, with no other change in progress.
+#[test]
+fn a_cancelled_resolve_keeps_the_audio_the_uri_driver_confirmed() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let track = |sid, ordinal| CarriedAudio {
+        sid, ordinal, codec: "aac".into(), channels: 2, can_normalize_loudness: false, immersive: false,
+        sample_rate: 0, bit_depth: 0, dts_extension: false,
+    };
+    ps.cur_audio = Some(track(41, 0));
+    reset_player_control_for_test(&ps);
+
+    confirm_uri_audio_pick(&mut ps, track(42, 1), None);
+    begin_playback_request().expect("a new resolve");
+    cancel_playback_request(&mut ps, true);
+    assert_eq!(cur_audio_sid(&ps), 42);
+    reset_player_control_for_test(idle_session_for_test());
+}
+
 /// The guards that skip qualification altogether leave a reason too, and a play the URI engine took
 /// says nothing.
 #[test]

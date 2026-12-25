@@ -92,6 +92,11 @@ fn a_rollback_keeps_the_subtitle_mode_picked_during_the_trial() {
     FlightRig::fail_original_trial_load(&mut ps);
     assert!(rollback_original_recovery(&mut ps).is_some(), "setup: the trial rolls back");
     assert_eq!((ps.cur_sub_sid, cur_sub_mode(&ps)), (0, SubMode::ForcedOnly));
+    // The restored route fails too, and a new request made over it is cancelled.
+    fail_current_engine();
+    begin_playback_request().expect("a new resolve");
+    cancel_playback_request(&mut ps, true);
+    assert_eq!((ps.cur_sub_sid, cur_sub_mode(&ps)), (0, SubMode::ForcedOnly), "and in the applied route");
     cleanup_trial(&mut ps, rig);
 }
 

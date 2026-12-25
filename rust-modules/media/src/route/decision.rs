@@ -543,7 +543,7 @@ pub struct PlaybackSession {
     /// A remembered subtitle was chosen for this play but the route shows none of it
     /// ([`super::plan::Plan::memory_note`]): the Subtitles menu says why. Set by a landing; cleared
     /// by the first commit that changes the subtitle shown, because a pick the app draws in place
-    /// runs no landing to clear it.
+    /// runs no landing to clear it; put back with the subtitle when that commit is refused.
     cur_memory_note: bool,
     /// **A remembered choice this landing applied that the server does not have yet** (W6),
     /// parked by [`apply_plan`] and sent by [`send_parked_write_back`] on the landing's first
@@ -2871,6 +2871,11 @@ struct AppliedSubtitle {
     /// Which of the Part's subtitle streams the app reads and draws (`cur_sub_ordinal`).
     ordinal: i32,
     mode: SubMode,
+    /// Forced only does not follow the audio while this stands (`cur_memory_note`).
+    memory_note: bool,
+    /// The `(audio, subtitle)` a retry asks for, with the mode above (`source_selection`). One value too: the
+    /// forced track goes with its audio.
+    source: Option<(i64, i64)>,
 }
 
 impl AppliedSubtitle {
@@ -2881,6 +2886,8 @@ impl AppliedSubtitle {
             client_drawable: ps.cur_sub_client_drawable,
             ordinal: ps.cur_sub_ordinal,
             mode: ps.sub_mode,
+            memory_note: ps.cur_memory_note,
+            source: ps.source_selection.map(|source| (source.audio_sid, source.subtitle_sid)),
         }
     }
 
@@ -2890,6 +2897,10 @@ impl AppliedSubtitle {
         ps.cur_sub_client_drawable = self.client_drawable;
         ps.cur_sub_ordinal = self.ordinal;
         ps.sub_mode = self.mode;
+        ps.cur_memory_note = self.memory_note;
+        if let (Some(source), Some(pair)) = (ps.source_selection.as_mut(), self.source) {
+            (source.audio_sid, source.subtitle_sid) = pair;
+        }
     }
 }
 
@@ -2899,8 +2910,8 @@ impl AppliedSubtitle {
 /// effect is being built, because `Session` is main-thread-confined.  They are not allowed to make
 /// that proposal look applied after the effect is refused.  `PlayerControl` therefore retains this
 /// value at a commit and restores it on `Rejected`/`Cancelled`. A subtitle applied in place while
-/// another change is queued or claimed updates `subtitle` alone
-/// ([`commit_in_place_route_projection`]).
+/// another change is queued, claimed or starting updates the subtitle alone
+/// ([`AppliedRouteProjection::take_subtitle`]).
 #[derive(Clone)]
 pub(super) struct AppliedRouteProjection {
     url: String,
@@ -2926,6 +2937,20 @@ pub(super) struct AppliedRouteProjection {
     stream_dovi: plx_data::metadata::Dovi,
     stream_dv_decision: plx_data::metadata::DvDecision,
     stream_immersive: bool,
+}
+
+impl AppliedRouteProjection {
+    /// Take a subtitle newer than the rest of this route, and point the Original it can return to at it. The
+    /// source audio stays this route's: the session's may be a pick still to be accepted.
+    fn take_subtitle(&mut self, mut subtitle: AppliedSubtitle) {
+        if let (Some(new), Some(own)) = (subtitle.source.as_mut(), self.subtitle.source) {
+            new.0 = own.0;
+        }
+        self.subtitle = subtitle;
+        if let Some(candidate) = self.auto_original.as_mut() {
+            candidate.retarget_subtitle(Some(subtitle.ordinal));
+        }
+    }
 }
 
 fn route_projection(ps: &PlaybackSession) -> AppliedRouteProjection {
@@ -3003,23 +3028,23 @@ fn commit_in_place_route_projection(ps: &PlaybackSession, quality_contract: bool
             control.applied_projection = Some(projection);
         }
         ControlPhase::OriginalTrial(_) if !quality_contract => {
-            // A client-rendered subtitle edit belongs to the candidate being graded, not to the
-            // retained HLS rollback route. First-frame confirmation will publish this snapshot.
+            // A client-rendered subtitle edit belongs to the candidate being graded. First-frame
+            // confirmation will publish this snapshot; a rollback carries the subtitle back itself.
             if let Some(pending) = control.pending_original.as_mut() {
                 pending.candidate_projection = projection;
             }
         }
         ControlPhase::Stable | ControlPhase::StagingUser(_) | ControlPhase::Completing(_)
-        | ControlPhase::Applying(_)
+        | ControlPhase::Applying(_) | ControlPhase::Preparing(_) | ControlPhase::Prepared(_)
+        | ControlPhase::Starting(..)
             if !quality_contract =>
         {
-            // The subtitle is newer than the pick still queued or claimed, so a refusal keeps it. The
-            // rest of the session is that pick's, which the server has not agreed to.
+            // The subtitle is newer than the change still queued, claimed or starting, so it outlives
+            // that change whether it is refused or accepted. The rest of the session may be a pick's
+            // the server has not agreed to.
+            control.claim_subtitle = Some(projection.subtitle);
             if let Some(applied) = control.applied_projection.as_mut() {
-                applied.subtitle = projection.subtitle;
-                if let Some(candidate) = applied.auto_original.as_mut() {
-                    candidate.retarget_subtitle(Some(projection.subtitle.ordinal));
-                }
+                applied.take_subtitle(projection.subtitle);
             }
             if let Some(timeline) = control.timeline.as_mut() {
                 timeline.subtitle_stream_id = subtitle_stream_id;
@@ -3248,6 +3273,9 @@ pub(super) struct PlayerControl {
     /// the intent back in `pending_user` for the foreground restore's Engine to claim. Only read
     /// under a matching `Applying(serial)`; a settled claim's record is dead weight, never consulted.
     claimed_user: Option<(u64, UserRouteIntent, bool, PickMemos)>,
+    /// The subtitle applied in place while a change was queued, claimed or starting. Cleared at each claim:
+    /// one set after that is newer than the claim's snapshot, and [`finish_route_action`] lays it over it.
+    claim_subtitle: Option<AppliedSubtitle>,
     /// Issue #266: the pending user intent stands in for a track pick's reload (see
     /// [`reconcile_enhancement`]). Lives and dies with `pending_user`: cleared at every site that
     /// clears it, taken with it at claim, so it can never outlive the pick it describes.
@@ -3370,6 +3398,7 @@ static PLAYER_CONTROL: std::sync::Mutex<PlayerControl> = std::sync::Mutex::new(P
     next_action: 0,
     pending_user: None,
     claimed_user: None,
+    claim_subtitle: None,
     displaced_pick: false,
     pending_memos: PickMemos::NONE,
     pending_auto: None,
@@ -3876,6 +3905,7 @@ pub fn claim_route_action() -> Option<ClaimedRouteAction> {
         RouteIntent::User(user) => Some((serial, user, displaced_pick, memos)),
         RouteIntent::Automatic(_) => None,
     };
+    control.claim_subtitle = None;
     Some(ClaimedRouteAction {
         serial,
         ticket,
@@ -3910,10 +3940,15 @@ pub fn finish_route_action(ps: &mut PlaybackSession, action: &ClaimedRouteAction
         // `execute_retranscode_claim`'s capture of `ClaimSnapshot`). Every other claim settles
         // within the same frame it was claimed in, so nothing else could have advanced
         // `desired_revision`/`ps` in between and reading them live is exactly correct.
-        let (revision, quality, projection) = match &action.claim_snapshot {
+        let (revision, quality, mut projection) = match &action.claim_snapshot {
             Some(snapshot) => (snapshot.revision, snapshot.quality, snapshot.projection.clone()),
             None => (control.desired_revision, control.desired_quality, route_projection(ps)),
         };
+        // A subtitle set in place mid-flight was applied, not queued, and the snapshot misses it.
+        // (Under a claim that burns, the picture has the older one until the next rebuild.)
+        if let Some(subtitle) = control.claim_subtitle {
+            projection.take_subtitle(subtitle);
+        }
         if matches!(action.intent, RouteIntent::User(_)) {
             control.applied_revision = revision;
             control.applied_quality = quality;
@@ -4670,6 +4705,7 @@ pub fn reset_player_control_for_test(ps: &PlaybackSession) {
     control.pending_user = None;
     control.claimed_user = None;
     control.displaced_pick = false;
+    control.claim_subtitle = None;
     control.pending_memos = PickMemos::NONE;
     control.pending_auto = None;
     control.pending_seek_ns = None;
@@ -7664,6 +7700,9 @@ pub fn rollback_original_recovery(ps: &mut PlaybackSession) -> Option<OriginalRo
         control.applied_revision = pending.previous_applied_revision;
         control.applied_quality = pending.previous_applied_quality;
         control.applied_projection = pending.previous_applied_projection.clone();
+        if let Some(applied) = control.applied_projection.as_mut() {
+            applied.take_subtitle(kept_subtitle);
+        }
         // Session + active route + applied contract are now one restored *candidate*. The held
         // HLS cursor still has to be rebased and Loaded; keep every worker blocked across that
         // preparation and let the matching physical Load attempt publish Stable only on success.
@@ -15920,6 +15959,13 @@ fn audio_pick_outstanding(ps: &PlaybackSession) -> bool {
     applied.map_or(0, |a| a.sid) != cur_audio_sid(ps)
 }
 
+/// Whether a change waits behind a claim in flight. An audio picked there is not the route's even when it
+/// is the applied one: the claim may bring another.
+fn queued_behind_a_claim() -> bool {
+    let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+    matches!(control.phase, ControlPhase::Applying(_)) && control.pending_user.is_some()
+}
+
 /// The live route is a server remux and the side reader is up when the stream dies. An embedded
 /// subtitle the remux does not carry has no other route over it (`/library/streams` answers
 /// 501 for embedded ASS), so the failure is [`side_subtitles_failed`]: the refusal sticks for the
@@ -16542,7 +16588,8 @@ fn plan_claim_flight(
 /// stands right now. A second edit that queues while the worker runs advances
 /// `desired_revision`/`desired_quality`/`ps` right away (nothing stops it — the frame thread is
 /// free), so `finish_route_action` must publish THIS snapshot rather than whatever those happen to
-/// hold when the worker lands.
+/// hold when the worker lands. Only a subtitle applied in place meanwhile is laid over it
+/// (`PlayerControl::claim_subtitle`).
 fn snapshotted_claim(ps: &PlaybackSession, action: &ClaimedRouteAction) -> ClaimedRouteAction {
     let (revision, quality) = {
         let control = PLAYER_CONTROL.lock().unwrap_or_else(|e| e.into_inner());
