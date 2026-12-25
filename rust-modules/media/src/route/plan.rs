@@ -23,7 +23,7 @@ use super::track_memory::{blank_lang, match_audio, memory_subtitle, Miss, SubMod
 #[path = "plan_memory.rs"]
 mod memory;
 pub(super) use memory::external_on_part;
-use memory::{consulted_memory, landed_sub_mode, memory_log, memory_subtitle_id, show_memory, write_back_of};
+use memory::{consulted_memory, landed_sub_mode, memory_log, memory_subtitle_id, server_sidecar_stands, show_memory, write_back_of};
 use plx_plex::plex::ServerId;
 use std::sync::atomic::Ordering;
 
@@ -1798,6 +1798,8 @@ pub struct Plan {
     pub tsession: String,
     pub sess: String,
     pub part_id: i64,
+    /// The played Part's key, the path [`part_id`](Self::part_id) is read from.
+    pub part: String,
     /// The played version's `mediaIndex`: 0 for the default, else the picked version's position
     /// in the item this resolve fetched. `part_id` and the source codecs are that version's too.
     pub media_index: usize,
@@ -1930,12 +1932,14 @@ pub struct Plan {
     /// Q-TOP (b) burns only on a route that already re-encodes video, so no burn rides it. The menu
     /// will say why once C4 reads this; the log says `not shown (copy remux)`.
     pub memory_note: bool,
-    /// **The remembered sidecar this resolve chose to draw** (C5): the stream id of THIS episode's
-    /// same-language external file that the profile's remembered external subtitle meant
-    /// ([`memory_subtitle`]). `None` for every other plan, including a remembered
-    /// embedded track and a server-selected sidecar (which the landing finds on its own). The landing restores it
-    /// exactly as it restores the server's selection (`player::sidecar::restore_selection`: the key
-    /// and codec are looked up in the playing item), on the routes where the app draws a sidecar.
+    /// **The sidecar this resolve chose to draw** (C5): the stream id of THIS file's external
+    /// subtitle that the profile's remembered external subtitle, a remembered Forced only or the
+    /// automatic forced rule meant ([`memory_subtitle`]), or the one a retry of Forced only showed. `None`
+    /// for every other plan, including a remembered embedded track and, outside Forced only, a
+    /// server-selected sidecar (which the landing finds on its own). The landing restores it, its key and
+    /// codec looked up in the playing item, on the routes where the app draws a sidecar: in Forced only
+    /// it alone (`player::sidecar::restore_stream`), else after the server's selection
+    /// (`restore_selection`).
     pub memory_sidecar: Option<i64>,
     /// Which of the three subtitle states this landing is in ([`SubMode`]): Forced only when the
     /// profile remembered it for the show (or a retry carried it), so an audio switch re-points it.
@@ -2019,6 +2023,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             sid: env.sid,
             direct_play_mode: env.direct_play_mode,
             part_id: part_id_of(part),
+            part: part.to_owned(),
             src_vcodec: vcodec.to_string(),
             src_acodec: acodec.to_string(),
             // Early failures carry no negative claim about the decoder.
@@ -2120,6 +2125,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             if let Some(v) = played.as_ref() {
                 plan.media_index = v.index;
                 plan.part_id = part_id_of(part);
+                plan.part = part.to_owned();
                 plan.src_vcodec = vcodec.to_string();
                 plan.src_acodec = acodec.to_string();
             }
@@ -2640,26 +2646,28 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let sub_decision = plan.playing.as_ref().map(|p| {
                 pick_subtitle(p, &show_prefs, account, &audio_lang, env.subtitle_override, memory_sub)
             });
-            // The ladder's pick is an EMBEDDED track unless its ordinal is negative: a remembered sidecar
-            // (`track_memory::memory_subtitle`). A sidecar is never a `sub_pick` below (it has no container
-            // ordinal): it takes the same road as a sidecar the server selected, `sidecar_id`.
-            let ladder_pick = sub_decision.as_ref().and_then(|d| d.pick);
-            let sub_pick = ladder_pick.filter(|&(_, ord)| ord >= 0);
-            let memory_sidecar = ladder_pick.filter(|&(_, ord)| ord < 0).map(|(id, _)| id);
+            // The ladder's pick is an EMBEDDED track or a sidecar (`track_memory::memory_subtitle`). A
+            // sidecar is never a `sub_pick` below (it has no container ordinal): it takes the same road
+            // as a sidecar the server selected, `sidecar_id`.
+            let (sub_pick, memory_sidecar) = embedded_or_sidecar(sub_decision.as_ref().and_then(|d| d.pick));
             // FO: which of the three subtitle states this landing is in, and what the audio follow
             // and the first-frame names re-match need of the item (neither can read the metadata store).
             let automatic_forced = sub_decision.is_some_and(|d| d.source == SubPickSource::AutomaticForced);
-            // A drawable selected sidecar wins at rung 2. A selected external stream that
-            // cannot be drawn can still fall through to automatic; never replace its PMS
-            // selection just to try an embedded forced track.
-            let preserve_external = automatic_forced && plan.playing.as_ref().is_some_and(|item|
-                item.subs.iter().any(|sub| sub.external && sub.selected));
             let consulted_memo = if automatic_forced {
                 Some(&forced_memo)
             } else {
                 plan.playing.as_ref().and_then(|p| consulted_memory(p, env.subtitle_override, memory_sub))
             };
             plan.sub_mode = landed_sub_mode(sub_decision.as_ref(), consulted_memo, env);
+            // Forced only, decided by this resolve rather than carried by a retry.
+            let forced_only = plan.sub_mode == SubMode::ForcedOnly && env.subtitle_override.is_none();
+            // A selected external stream can still leave the choice to Forced only (one the app cannot
+            // draw, or a forced sidecar); never replace its PMS selection with what the mode matched.
+            let selected_external = plan.playing.as_ref().filter(|_| forced_only).and_then(|item|
+                item.subs.iter().find(|sub| sub.external && sub.selected)).map(|sub| sub.id);
+            let preserve_external = selected_external.is_some();
+            // The mode names no subtitle to the server, which must not fall back to the selected one.
+            let hides_selection = automatic_forced || preserve_external;
             plan.track_ctx = plan.playing.as_ref().map(|p| {
                 let mut ctx = TrackContext::of_landing(p, &audio_lang, consulted_memo);
                 if env.subtitle_override.is_some() && env.sub_mode == SubMode::ForcedOnly {
@@ -2746,23 +2754,26 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 source_transport_kbps,
                 side_link_kbps,
             );
-            // **A sidecar the app will draw itself** over a remux (the landing's `restore_selection`): the
-            // one the server has selected, or the one the profile's memory chose (`memory_sidecar`; the
-            // ladder consults memory only when the server selected none, so they never both exist). PMS
+            // **A sidecar the app will draw itself** over a remux: the one the profile's
+            // memory or the automatic forced rule chose (`memory_sidecar`), or outside Forced only the one
+            // the server has selected (which the ladder lets stand, so the two never compete). PMS
             // discards a DOWNLOADED subtitle the moment the part's selection moves off it (docs/pms-api.md,
             // 2026-10-06), so the selection PUT must keep naming it; "do not burn" is the wire's
             // `subtitles=none` alone. Not when the viewer's own Off rides this resolve (`subtitle_override`),
             // a burn is already carried, or an embedded pick took the slot.
-            let sidecar_id = (env.sub_sid == 0 && env.subtitle_override.is_none() && sub_pick.is_none()
-                && !automatic_forced)
+            let sidecar_id = (env.sub_sid == 0 && env.subtitle_override.is_none() && sub_pick.is_none())
                 .then(|| {
                     memory_sidecar.or_else(|| {
-                        plan.playing.as_ref().and_then(plx_data::metadata::server_selected_sidecar).map(|s| s.id)
+                        plan.playing.as_ref().filter(|_| !forced_only)
+                            .and_then(plx_data::metadata::server_selected_sidecar).map(|s| s.id)
                     })
                 })
                 .flatten();
-            // What the landing restores besides the server's own selection.
-            plan.memory_sidecar = memory_sidecar.filter(|&id| sidecar_id == Some(id));
+            // What the landing restores: a retry of Forced only names the subtitle it showed.
+            plan.memory_sidecar = memory_sidecar.filter(|&id| sidecar_id == Some(id)).or_else(|| {
+                let shown = env.subtitle_override.filter(|_| plan.sub_mode == SubMode::ForcedOnly)?;
+                plan.playing.as_ref()?.subs.iter().find(|s| s.id == shown && s.sidecar_renderable()).map(|s| s.id)
+            });
             let probe_drawn_sub_sid = if side_draws { sub_pick.map_or(0, |(id, _)| id) } else { sidecar_id.unwrap_or(0) };
             // Step 2: the server carries the intended track (no direct-play pick), but a remux carries NO
             // subtitle (M4/M7) and the client's renderer is silent while transcoding. When a subtitle is to
@@ -2771,7 +2782,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // the route is known), else the encoder carries the intended track. With only a commentary to
             // stand in, the subtitle is shown by the Burn shape instead — decided below, once the route is
             // known to be the remux it replaces. A sidecar is never a `sub_pick` (it has no container
-            // ordinal, remembered or server-selected), so it stays on the remux path.
+            // ordinal, whoever chose it), so it stays on the remux path.
             let mut stand_in_provisional = false;
             let mut commentary_only_stand_in = false;
             if audio_sel.is_none() && stand_in_retry(copy_blocked, sub_pick.is_some(), side_draws, !tracks.is_empty(), !rk.is_empty()) {
@@ -2787,11 +2798,12 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             let mut audio_id = audio_sel.as_ref().map(|(_, _, id)| *id).unwrap_or(0);
             // What a copy carries: the pick, else the intended track the server converts.
             let carry_audio_id = encode_audio_id(true, audio_id, env.audio_sid, tracks, audio_prefs);
-            let sub_pick = if automatic_forced && stand_in_provisional {
+            // A sidecar in the stand-in's language is shown only where the stand-in is heard: the direct play.
+            let (sub_pick, stand_in_sidecar) = if automatic_forced && stand_in_provisional {
                 let lang = playing_audio_language(tracks, audio_sel.as_ref(), env.audio_sid, audio_prefs);
-                plan.playing.as_ref().and_then(|item| automatic_forced_pick(item, &lang))
+                embedded_or_sidecar(plan.playing.as_ref().and_then(|item| automatic_forced_pick(item, &lang)))
             } else {
-                sub_pick
+                (sub_pick, None)
             };
             let subtitle_id = plan
                 .playing
@@ -2995,7 +3007,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             } else if side_draws || plan.memory_sidecar.is_some() {
                 SubtitleEffect::Sidecar
             } else {
-                subtitle_effect_of(plan.playing.as_ref().filter(|_| !automatic_forced), sub_pick)
+                subtitle_effect_of(plan.playing.as_ref().filter(|_| !forced_only), sub_pick)
             };
             // A macro, not a closure: a closure whose return type borrows its own parameter fixes one
             // concrete lifetime at its definition site, but this expression is evaluated below against two
@@ -3110,8 +3122,8 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                                     media_index,
                                     &session,
                                     probe_audio,
-                                    if drawn || automatic_forced { 0 } else { env.sub_sid },
-                                    drawn || automatic_forced,
+                                    if drawn || hides_selection { 0 } else { env.sub_sid },
+                                    drawn || hides_selection,
                                     source_transport_kbps,
                                     pre_audio,
                                 );
@@ -3264,7 +3276,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             // (`force_burn`, `burn_for_audio` and `carried_burn` have rebound `remux` above, so they count). It never forces
             // a re-encode for a subtitle: a copy remux the app cannot draw shows nothing and says so below.
             // A remembered pick is the profile's choice, not a burn the session was already carrying
-            // (`env.sub_sid`), and the ladder only reports it when the server has no sidecar selected.
+            // (`env.sub_sid`), and the ladder only reports it when no server-selected sidecar stands.
             let memory_burn = memory_subtitle_id(sub_decision.as_ref()).filter(|_| env.sub_sid == 0 && reencodes);
             let automatic_encode = automatic_forced && reencodes && !client_draws;
             let automatic_burn = automatic_encode.then(|| {
@@ -3357,6 +3369,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 // direct-play: the pipeline decodes the SOURCE codecs natively, so the Load payload uses
                 // them (h264/hevc + the chosen audio track's codec).
                 fill_direct_plan(&mut plan, client, part, &session, vcodec, acodec, audio_sel.as_ref(), dovi, dv_decision, sub_pick);
+                plan.memory_sidecar = plan.memory_sidecar.or(stand_in_sidecar);
                 // The one route that sends no selection PUT of its own (the others PUT before they start),
                 // so the one where a remembered choice is something the server does not have yet (W3).
                 // The enhancement fallback's direct play below follows that route's PUT and sets nothing.
@@ -3476,7 +3489,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 put_selection(off, env.sid, plan.part_id, encode_audio, burn_sub_sid)
             });
             plan.selection_sent = sent.sent();
-            let suppress_server_subtitles = client_draws || (automatic_forced && burn_sub_sid == 0);
+            let suppress_server_subtitles = client_draws || (hides_selection && burn_sub_sid == 0);
             if remux_probed && adaptive {
                 // Probe registered start.mkv on this playback identity. HLS `/decision` reuses it;
                 // closeResourceSession=1 would 503 the next start. A failed sample already stopped
@@ -3558,8 +3571,9 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
             }
             // Some PMS versions ignore the requested id and burn the selected Part stream
             // (docs/pms-api.md, M10). With a download left selected, only a decision that
-            // explicitly confirms the requested embedded track can authorize this burn.
-            if preserve_external && burn_rides_wire
+            // explicitly confirms the requested track can authorize this burn; the burn of that
+            // download itself needs no confirmation.
+            if selected_external.is_some_and(|id| id != burn_sub_sid) && burn_rides_wire
                 && !decision.as_ref().is_some_and(|mc| decision_burns_subtitle(mc, burn_sub_sid))
             {
                 burn_rides_wire = false;
@@ -4636,16 +4650,29 @@ fn reference_default(tracks: &[plx_data::metadata::Stream], default_acodec: &str
     })
 }
 
-/// The subtitle this app can draw from a resolve's own streams: embedded, keyed, and a codec the
-/// demuxer renders. What a remembered subtitle is matched against
-/// ([`memory_subtitle`]) and what every later re-match of it (`track_memory`) matches
-/// against, so the embedded candidates cannot disagree. One memo is wider at the resolve: a
-/// remembered EXTERNAL track also carries this file's renderable sidecars
-/// (`track_memory::memory_subtitle`), which a re-match over container names never sees; a landing
-/// that shows such a sidecar is therefore left alone by the re-match
-/// (`decision::rematch_subtitle_with_names`).
+/// The EMBEDDED subtitle this app can draw from a resolve's own streams: keyed, and a codec the
+/// demuxer renders. What a remembered embedded track is matched against ([`memory_subtitle`]) and what
+/// the re-match over the container's names (`track_memory::rematch_with_names`) matches against, so the
+/// embedded candidates cannot disagree. A remembered EXTERNAL track and Forced only are wider
+/// ([`drawable`]); the container names no sidecar, so a landing that shows one is left alone by the
+/// re-match (`decision::rematch_subtitle_with_names`).
 pub(super) fn drawable_embedded(s: &plx_data::metadata::Stream) -> bool {
     !s.external && s.id > 0 && embedded_subtitle_renderable(&s.codec)
+}
+
+/// Every subtitle this app can draw itself: [`drawable_embedded`], or a text sidecar it fetches
+/// (`Stream::sidecar_renderable`).
+pub(super) fn drawable(s: &plx_data::metadata::Stream) -> bool {
+    drawable_embedded(s) || (s.id > 0 && s.sidecar_renderable())
+}
+
+/// A ladder pick as the two roads it can take: an embedded track with its container ordinal, or the
+/// stream id of a sidecar (the negative ordinal of `sub_render_ordinal`).
+fn embedded_or_sidecar(pick: Option<(i64, i32)>) -> (Option<(i64, i32)>, Option<i64>) {
+    match pick {
+        Some((id, ord)) if ord < 0 => (None, Some(id)),
+        embedded => (embedded, None),
+    }
 }
 
 /// Whether the client can render this embedded subtitle codec.
@@ -4682,8 +4709,9 @@ fn embedded_subtitle_renderable(codec: &str) -> bool {
 ///     Renderable text sidecars are restored separately by `apply_plan`; image sidecars
 ///     still require a server burn.
 ///   - this is the direct-play path only. A transcode start PUTs `subtitleStreamID=0` only when
-///     the viewer chose Off or nothing is selected; a sidecar the server has selected keeps its
-///     real id (`sidecar_id`): the app draws it over a remux (only the decision/start wire
+///     the viewer chose Off or nothing is selected. Under Forced only it leaves a selected sidecar
+///     alone and shows the one the audio matches; otherwise a selected sidecar keeps its real id
+///     (`sidecar_id`): the app draws it over a remux (only the decision/start wire
 ///     says `subtitles=none`) and the server burns it on a re-encode (`reencode_burns_sidecar`),
 ///     because PMS discards a downloaded subtitle once the selection moves off it
 ///     (`docs/pms-api.md` §8). Honouring an EMBEDDED selection on a transcode means a server-side
@@ -4761,9 +4789,10 @@ fn mde_subtitle_id_of(subs: &[plx_data::metadata::Stream], pick: Option<(i64, i3
 
 /// Account subtitle defaults; each explicit show field overrides its inherited counterpart.
 /// PMS per-part selection wins over both, and what the profile remembered for the show wins over
-/// that selection ([`pick_subtitle`] orders the rungs). Automatic picks stay embedded/client-rendered:
-/// selecting an account default never requests a subtitle burn on the transcode path. (Only a
-/// remembered pick burns, and only where the route re-encodes video anyway: Q-TOP (b).)
+/// that selection ([`pick_subtitle`] orders the rungs). The account and show defaults pick
+/// embedded tracks alone and never request a burn. A remembered pick and the automatic forced rule
+/// (`automatic_forced`) may pick a sidecar too, and burn only where the route re-encodes video anyway
+/// (Q-TOP (b)).
 /// `forced` is the account's forced preference; the tiers that apply it (and the SDH tier) read the
 /// track menu's `sub_traits`, so a track that only NAMES itself Forced or SDH counts as one.
 #[derive(Clone, Copy, Default)]
@@ -4848,8 +4877,8 @@ pub(super) enum SubPickSource {
 
 /// The answer of the subtitle ladder: the track to draw (`sub_pick`'s `(stream id, ordinal)`, `None`
 /// is Off), the rung that decided it, and why a record that was consulted matched nothing. The
-/// ordinal is `sub_render_ordinal`'s: negative only for a remembered sidecar (the one pick that is
-/// no container track), which `build_stream` routes as a sidecar and never as an embedded pick.
+/// ordinal is `sub_render_ordinal`'s: negative only for a sidecar that memory or the automatic forced
+/// rule picked (the one pick that is no container track), which `build_stream` routes as a sidecar and never as an embedded pick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SubDecision {
     pub pick: Option<(i64, i32)>,
@@ -4863,11 +4892,13 @@ pub(super) struct SubDecision {
 /// forced track or nothing): neither falls through.
 ///   1. This playback's own pick, including an explicit pre-play track or Off;
 ///   2. A subtitle the SERVER has selected and the app draws itself
-///      (`metadata::server_selected_sidecar`): memory is not consulted, and the server's pick stands;
+///      ([`server_sidecar_stands`]): memory is not consulted, and the server's pick stands. A forced one
+///      does not stand while Forced only is in force (remembered, or the local rule with nothing
+///      remembered): the mode matches again by the audio;
 ///   3. what the profile remembered for the show: a track (`track_memory::match_subtitle`; a
 ///      remembered sidecar picks this file's same-language sidecar, see [`memory_subtitle`]), Off, or
-///      Forced only (`track_memory::match_forced_only`, judged by the language of the audio that
-///      is PLAYING);
+///      Forced only (`track_memory::match_forced_only`, embedded or a sidecar, judged by the
+///      language of the audio that is PLAYING);
 ///   4. The local automatic forced-only rule; a missing forced match shows nothing;
 ///   5-8. PMS's embedded selection, the show's settings, the account's, else Off
 ///      ([`pick_dp_subtitle_account`]).
@@ -4889,9 +4920,11 @@ pub(super) fn pick_subtitle(
     if item.sub_choice == plx_data::metadata::SubPick::Off {
         return SubDecision { pick: None, source: SubPickSource::Override, miss: None };
     }
-    if item.sub_choice == plx_data::metadata::SubPick::Server
-        && plx_data::metadata::server_selected_sidecar(item).is_some()
-    {
+    let forced_only = match memory {
+        Some(memo) => matches!(memo, SubtitleMemo::ForcedOnly { .. }),
+        None => account.automatic_forced,
+    };
+    if item.sub_choice == plx_data::metadata::SubPick::Server && server_sidecar_stands(item, forced_only) {
         // The landing restores this selection itself: it has no embedded ordinal.
         return SubDecision { pick: None, source: SubPickSource::Server, miss: None };
     }

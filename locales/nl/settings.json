@@ -218,7 +218,7 @@
   "settings.audio.prefer_forced.short": "Liever geforceerd",
   "settings.audio.group_profile": "Dit profiel",
   "settings.audio.automatic_forced": "Geforceerde ondertitels per audiotaal",
-  "settings.audio.automatic_forced.copy": "Gebruikt ingebouwde geforceerde ondertitels in de audiotaal, of geen als er geen overeenkomst is. Gebruikt nooit volledige ondertitels. Geldt alleen op deze tv en wijzigt je Plex-account niet. Keuzes in de speler of vóór het afspelen, onthouden seriekeuzes en geselecteerde externe ondertitels hebben voorrang.",
+  "settings.audio.automatic_forced.copy": "Gebruikt geforceerde ondertitels in de audiotaal, of geen als er geen overeenkomst is. Gebruikt nooit volledige ondertitels. Geldt alleen op deze tv en wijzigt je Plex-account niet. Keuzes in de speler of vóór het afspelen, onthouden seriekeuzes en geselecteerde externe ondertitels hebben voorrang.",
   "settings.audio.local_override_detail": "Niet actief op deze tv",
   "settings.audio.local_override_focus": "Deze waarden worden nog steeds met Plex gesynchroniseerd voor andere apps. Op deze tv krijgen geforceerde ondertitels op basis van audio voorrang op de automatische Plex-instellingen.",
   "settings.audio.only_forced": "Alleen geforceerde ondertitels",

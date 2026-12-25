@@ -142,12 +142,13 @@ Audio **Original** clears the preferred language while enabling automatic select
 mode offers manual selection, "when audio isn't in the subtitle language", and always; **No preference** clears only the
 subtitle language. The "when audio isn't in the subtitle language" mode shows subtitles when the audio that will play is not in the subtitle language (`route/plan.rs` compares the two).
 **Forced subtitles by audio** (Audio & subtitles → This profile) is off by default and applies only on this TV. It does not change your Plex account. The Plex subtitle rows still show their actual values and can be edited for other Plex apps.
-At playback start, an explicit choice (including a pre-play pick or Off) wins, then a selected external subtitle Plyn can draw, then the remembered choice for the show. If none applies, the local setting picks an embedded forced subtitle matching the audio that plays, or none if there is no match; it never falls back to full subtitles. This local default takes priority over Plex’s embedded selection and show or account defaults. For a single title, use **Forced only** in the player. Switching audio in Forced only mode does not change the Plex subtitle selection on a part with an external subtitle.
+At playback start, an explicit choice (including a pre-play pick or Off) wins, then a selected external subtitle Plyn can draw (a forced one is matched again while Forced only is the remembered choice or this setting decides), then the remembered choice for the show. If none applies, the local setting picks a forced subtitle matching the audio that plays (an embedded track or a text sidecar Plyn can draw; not SDH first, then embedded before a sidecar), or none if there is no match; it never falls back to full subtitles. This local default takes priority over Plex’s embedded selection and show or account defaults. For a single title, use **Forced only** in the player. On a direct play, switching audio in Forced only mode does not change the Plex subtitle selection on a part with an external subtitle; a server conversion selects the subtitle it was built for.
 
 The Subtitles menu's second row, **Forced only**, is a third remembered state: the next episode shows its forced subtitle in the
 language of the audio that plays (audio that names none uses the language it was chosen in), or
 nothing (never a full track), and switching the audio switches
-the forced track with it. It sits in the order below exactly where a remembered Off does, and it is
+the forced track with it. It sits in the order below where a remembered Off does, except
+that a forced subtitle file the server has selected is matched again by the audio, and it is
 not remembered again by an OK on the row that already holds it.
 Order: this playback's own pick, then (subtitles only) a subtitle file the
 server has already selected, then what the profile remembered for the show (episodes only), then
@@ -172,7 +173,8 @@ downloaded subtitle; a subtitle pick has no track left to find and writes nothin
 showing are not remembered. A remembered Off and a remembered Forced only beat the account's rule
 and the server's embedded selection, and unlike a remembered track neither falls through to them
 (Forced only with no forced track shows nothing). A subtitle file the server has selected for the
-item, and that the app can draw, still shows first, whichever of the three was remembered. A selected
+item, and that the app can draw, still shows first, whichever of the three was remembered, except
+that a forced one is matched again by the audio under a remembered Forced only. A selected
 subtitle the app cannot draw (a PGS or VobSub file, say) does not outrank them.
 Account defaults do not introduce subtitle burning when playback starts as a transcode. A remembered
 pick is burned only where the video is being re-encoded anyway (a fixed quality, a relay, adaptive

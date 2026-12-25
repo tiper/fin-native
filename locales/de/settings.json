@@ -218,7 +218,7 @@
   "settings.audio.prefer_forced.short": "Erzwungene bevorzugen",
   "settings.audio.group_profile": "Dieses Profil",
   "settings.audio.automatic_forced": "Erzwungene Untertitel je Audiospur",
-  "settings.audio.automatic_forced.copy": "Verwendet eingebettete erzwungene Untertitel in der Audiosprache, sonst keine und nie vollständige Untertitel. Gilt nur auf diesem Fernseher und ändert dein Plex-Konto nicht. Auswahlen im Player und vor der Wiedergabe, gespeicherte Serienauswahlen und ausgewählte externe Untertitel haben Vorrang.",
+  "settings.audio.automatic_forced.copy": "Verwendet erzwungene Untertitel in der Audiosprache, sonst keine und nie vollständige Untertitel. Gilt nur auf diesem Fernseher und ändert dein Plex-Konto nicht. Auswahlen im Player und vor der Wiedergabe, gespeicherte Serienauswahlen und ausgewählte externe Untertitel haben Vorrang.",
   "settings.audio.local_override_detail": "Hier nicht verwendet",
   "settings.audio.local_override_focus": "Diese Werte werden weiterhin für andere Apps mit Plex synchronisiert. Auf diesem Fernseher haben erzwungene Untertitel nach Audiosprache Vorrang vor den automatischen Plex-Einstellungen.",
   "settings.audio.only_forced": "Nur erzwungene Untertitel",

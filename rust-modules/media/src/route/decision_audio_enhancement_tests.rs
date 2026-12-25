@@ -4165,25 +4165,13 @@ fn subtitles_burned_false_only_for_client_over_remux() {
 
 // ---- Subtitles: an embedded subtitle on a local remux is read beside the stream --------------------
 
-/// Make the installed remux one the side reader may read beside: a real server Part path on the
-/// candidate and a moderate, known whole-file bitrate. (The fixture's own Part is not a path.)
+/// Make the installed remux one the side reader may read beside: a real server Part path for the
+/// playing Part and its candidate, and a moderate, known whole-file bitrate. (The fixture's own Part is
+/// not a path.)
 fn admit_side_reader(ps: &mut PlaybackSession) {
-    ps.auto_original.as_mut().expect("a candidate").probe_part = "/library/parts/960001/1/file.mkv".into();
+    ps.cur_part = "/library/parts/960001/1/file.mkv".into();
+    ps.auto_original.as_mut().expect("a candidate").probe_part = ps.cur_part.clone();
     ps.cur_transport_kbps = 7_400;
-    ps.request = Some(PlaybackRequest {
-        sid: ps.cur_sid,
-        rk: "5".into(),
-        part: "/library/parts/960001/1/file.mkv".into(),
-        vcodec: "hevc".into(),
-        acodec: "truehd".into(),
-        title: String::new(),
-        ctx: String::new(),
-        preview: false,
-        live: None,
-        version: None,
-        show_rk: String::new(),
-        adopted_play_queue: None,
-    });
 }
 
 fn pick_embedded(ps: &mut PlaybackSession) {
@@ -4376,6 +4364,10 @@ fn side_reader_target_names_the_selected_tracks_ordinal() {
         assert!(side_reader_target(&ps).is_none(), "an unmeasured bitrate: no reader");
         ps.cur_transport_kbps = 7_400;
         assert!(side_reader_target(&ps).is_some());
+        // A copy remux under a fixed quality has no Original candidate, but the same clock to find.
+        let original = ps.auto_original.take();
+        assert!(side_reader_target(&ps).is_some_and(|t| t.clock_only()));
+        ps.auto_original = original;
         // Refused (failed) reader: the burn is the route, no reader.
         commit_subtitle_selection(&mut ps, 4, 77, true);
         ps.side_subs_refused = true;

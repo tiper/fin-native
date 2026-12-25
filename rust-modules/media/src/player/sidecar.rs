@@ -325,8 +325,8 @@ pub fn reset() {
 /// remembered external subtitle uses the file THIS episode has, never the one it was picked on. The
 /// embedded twin is `route::pick_dp_subtitle`, which leaves an external selection off because nothing
 /// could render it; now something can. `remembered` must still be a sidecar the app can draw
-/// (`Stream::sidecar_renderable`) or it is ignored. Direct play, or a plain remux start (the
-/// caller's gate): a start that burns keeps subtitles off, as before.
+/// (`Stream::sidecar_renderable`) or it is ignored. Direct play, or a copy remux start, outside
+/// Forced only (the caller's gate; it restores its own match with [`restore_stream`]): a start that burns keeps subtitles off, as before.
 pub fn restore_selection(
     server: plx_plex::plex::ServerId, meta: plx_data::metadata::MetadataView<'_>, remembered: Option<i64>,
 ) -> Option<i64> {

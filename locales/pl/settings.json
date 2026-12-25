@@ -224,7 +224,7 @@
   "settings.audio.prefer_forced.short": "Preferuj wymuszone",
   "settings.audio.group_profile": "Ten profil",
   "settings.audio.automatic_forced": "Napisy wymuszone wg języka audio",
-  "settings.audio.automatic_forced.copy": "Używa osadzonych napisów wymuszonych w języku dźwięku lub nie wyświetla żadnych, jeśli brak dopasowania. Nigdy nie używa pełnych napisów. Działa tylko na tym telewizorze bez zmiany konta Plex. Pierwszeństwo mają wybory w odtwarzaczu i przed odtworzeniem, wybory zapamiętane dla serialu oraz wybrane napisy zewnętrzne.",
+  "settings.audio.automatic_forced.copy": "Używa napisów wymuszonych w języku dźwięku lub nie wyświetla żadnych, jeśli brak dopasowania. Nigdy nie używa pełnych napisów. Działa tylko na tym telewizorze bez zmiany konta Plex. Pierwszeństwo mają wybory w odtwarzaczu i przed odtworzeniem, wybory zapamiętane dla serialu oraz wybrane napisy zewnętrzne.",
   "settings.audio.local_override_detail": "Nie działa na tym telewizorze",
   "settings.audio.local_override_focus": "Te wartości nadal synchronizują się z Plex dla innych aplikacji. Na tym telewizorze napisy wymuszone według języka dźwięku mają pierwszeństwo przed automatycznymi ustawieniami Plex.",
   "settings.audio.only_forced": "Tylko napisy wymuszone",

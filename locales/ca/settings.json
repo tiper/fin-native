@@ -221,7 +221,7 @@
   "settings.audio.prefer_forced.short": "Preferir forçats",
   "settings.audio.group_profile": "Aquest perfil",
   "settings.audio.automatic_forced": "Subtítols forçats segons l’àudio",
-  "settings.audio.automatic_forced.copy": "Utilitza subtítols forçats integrats en la llengua de l’àudio, o cap si no n’hi ha. No utilitza mai subtítols complets. Només s’aplica en aquest televisor i no canvia el compte de Plex. Tenen prioritat les tries al reproductor o abans de reproduir, les desades per sèrie i els subtítols externs seleccionats.",
+  "settings.audio.automatic_forced.copy": "Utilitza subtítols forçats en la llengua de l’àudio, o cap si no n’hi ha. No utilitza mai subtítols complets. Només s’aplica en aquest televisor i no canvia el compte de Plex. Tenen prioritat les tries al reproductor o abans de reproduir, les desades per sèrie i els subtítols externs seleccionats.",
   "settings.audio.local_override_detail": "No s’utilitza aquí",
   "settings.audio.local_override_focus": "Aquests valors es continuen sincronitzant amb Plex per a altres aplicacions. En aquest televisor, els subtítols forçats segons l’àudio tenen prioritat sobre els ajustos automàtics de Plex.",
   "settings.audio.only_forced": "Només subtítols forçats",

@@ -218,7 +218,7 @@
   "settings.audio.prefer_forced.short": "Kényszerített előnyben",
   "settings.audio.group_profile": "Ez a profil",
   "settings.audio.automatic_forced": "Kényszerített felirat hangnyelv szerint",
-  "settings.audio.automatic_forced.copy": "A hang nyelvének megfelelő beágyazott kényszerített feliratokat használja, vagy semmilyet, ha nincs találat. Teljes feliratot soha nem használ. Csak ezen a tévén érvényes, a Plex-fiókot nem módosítja. A lejátszóban és a lejátszás előtt tett választás, a sorozathoz mentett választás és a kijelölt külső felirat elsőbbséget élvez.",
+  "settings.audio.automatic_forced.copy": "A hang nyelvének megfelelő kényszerített feliratokat használja, vagy semmilyet, ha nincs találat. Teljes feliratot soha nem használ. Csak ezen a tévén érvényes, a Plex-fiókot nem módosítja. A lejátszóban és a lejátszás előtt tett választás, a sorozathoz mentett választás és a kijelölt külső felirat elsőbbséget élvez.",
   "settings.audio.local_override_detail": "Ezen a tévén inaktív",
   "settings.audio.local_override_focus": "Ezek az értékek továbbra is szinkronizálódnak a Plexszel a többi alkalmazáshoz. Ezen a tévén a hang nyelve alapján választott kényszerített feliratok elsőbbséget élveznek a Plex automatikus beállításaival szemben.",
   "settings.audio.only_forced": "Csak kényszerített feliratok",
