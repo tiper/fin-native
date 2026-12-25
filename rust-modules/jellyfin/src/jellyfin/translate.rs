@@ -17,7 +17,7 @@ use crate::jellyfin::dto::{
     RemoteSubtitleInfo, UserLanguageConfig, UserLanguageUpdate,
 };
 use crate::jellyfin::blurhash;
-use crate::jellyfin::ids::{normalize, SectionIds};
+use crate::jellyfin::ids::{self, normalize, SectionIds};
 use crate::jellyfin::image_tags;
 use crate::jellyfin::languages;
 use crate::jellyfin::paths::{self, ImageKind};
@@ -341,6 +341,11 @@ pub fn metadata(i: &BaseItemDto, ctx: &Ctx<'_>) -> Option<Metadata> {
             }
         }
         _ => {}
+    }
+
+    if i.kind == "BoxSet" {
+        // The tag a film's page links its collection by (`Client::collection_hub`): two may share a title.
+        m.index = ids::number(&id);
     }
 
     if i.kind == "Playlist" {
@@ -691,13 +696,7 @@ fn resolution(width: i64, height: i64) -> &'static str {
 /// integer used as a cache and selection key, so it is a stable 63-bit hash of the GUID. The GUID
 /// itself rides in the part key, which is what every request is built from.
 pub fn part_id(media_source_id: &str) -> i64 {
-    // FNV-1a, folded to a positive i64.
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in normalize(media_source_id).bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    (h >> 1) as i64
+    ids::number(media_source_id)
 }
 
 /// The part key for a media source: the direct-play route without its token, which the backend's

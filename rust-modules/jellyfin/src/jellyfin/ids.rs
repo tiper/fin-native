@@ -55,6 +55,18 @@ pub fn normalize(guid: &str) -> String {
     guid.chars().filter(|c| *c != '-').map(|c| c.to_ascii_lowercase()).collect()
 }
 
+/// A stable positive number for a GUID, where the model identifies by an integer what no request is
+/// built from.
+pub fn number(guid: &str) -> i64 {
+    // FNV-1a, folded to a positive i64.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in normalize(guid).bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    (h >> 1) as i64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

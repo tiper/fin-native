@@ -11,7 +11,7 @@
 use super::auth::ClientIdentity;
 use super::favorites;
 use super::playlists;
-use super::client::{CurlTransport, JfClient, LibraryPage, PlayState, PlaybackReport, Session as SignedIn, HOME_SHELF_SIZE};
+use super::client::{both, CurlTransport, JfClient, LibraryPage, PlayState, PlaybackReport, Session as SignedIn, HOME_SHELF_SIZE};
 use super::live;
 use super::livetv;
 use super::paths::{self, SortBy};
@@ -1103,8 +1103,12 @@ impl Backend for Shared {
         self.0.client()?.extras(rating_key)
     }
     fn related(&self, rating_key: &str) -> Option<MediaContainer> {
-        let items = self.0.client()?.similar(rating_key, HOME_SHELF_SIZE)?;
-        Some(hubs(vec![translate::hub("similar", msg::browse_jf_more_like_this(), "", items)]))
+        // Either is shown without the other; only when neither answers is there no answer.
+        let c = self.0.client()?;
+        let (similar, collection) = both(|| c.similar(rating_key, HOME_SHELF_SIZE), || c.collection_hub(rating_key));
+        let similar = similar.map(|items| translate::hub("similar", msg::browse_jf_more_like_this(), "", items));
+        let found: Vec<Hub> = collection.into_iter().chain(similar).collect();
+        (!found.is_empty()).then(|| hubs(found))
     }
     fn favorite_mark(&self, rating_key: &str) -> Option<bool> {
         Some(self.0.installed().is_some_and(|c| favorites::state(c.user_id(), rating_key)))
@@ -1763,25 +1767,52 @@ mod resume_tests {
         assert_eq!(reports, ["/Sessions/Playing", "/Sessions/Playing/Progress"]);
     }
 
+    /// This backend signed in to a server with these canned answers, and that server. Hold the
+    /// serial lock: `Shared::client` follows the saved sign-in, which other tests write.
+    fn answering(routes: Vec<(&'static str, u16, &'static str)>) -> (super::Shared, std::sync::Arc<super::super::client::tests::Fake>) {
+        let (mut client, server) = super::super::client::tests::client(routes);
+        client.resume_saved(user());
+        let backend = std::sync::Arc::new(super::JfBackend::default());
+        backend.set_client(Some(client));
+        (super::Shared(backend), server)
+    }
+
+    /// The hubs of `film`'s page when its similar titles and its collections answer with these statuses.
+    fn related_of_film(similar: u16, collections: u16) -> Option<Vec<String>> {
+        use super::Backend;
+        let _serial = plx_base::testlock::serial();
+        const FILMS: &str = r#"{"Items":[{"Id":"film","Type":"Movie"},{"Id":"other","Type":"Movie"}],"TotalRecordCount":2}"#;
+        let (backend, _) = answering(vec![
+            ("/Items/film/Similar", similar, FILMS),
+            ("/Items/film/Collections", collections, r#"{"Items":[{"Id":"b1","Name":"Set","Type":"BoxSet","ChildCount":2}]}"#),
+            ("/Items?", 200, FILMS),
+            ("/UserViews", 200, r#"{"Items":[{"Id":"libm","Name":"Movies","CollectionType":"movies"}]}"#),
+        ]);
+        Some(backend.related("film")?.hub.into_iter().map(|h| h.hub_identifier).collect())
+    }
+
+    #[test]
+    fn a_collection_and_the_similar_titles_do_not_wait_on_each_other() {
+        let hubs = |ids: &[&str]| Some(ids.iter().map(|id| id.to_string()).collect::<Vec<_>>());
+        assert_eq!(related_of_film(200, 200), hubs(&["collection.related", "similar"]), "the collection first");
+        assert_eq!(related_of_film(200, 404), hubs(&["similar"]), "a server before 12");
+        assert_eq!(related_of_film(500, 200), hubs(&["collection.related"]));
+        assert_eq!(related_of_film(500, 404), None, "nothing answered: the page can ask again");
+    }
+
     /// The verdict hook's answer for `film`, whose one source has a structured id, when the server
     /// answers its `PlaybackInfo` with `answer` (`None`: not at all), and the paths it asked.
     fn verdict_of_film(answer: Option<(u16, &'static str)>) -> (Option<plx_plex::plex::MediaContainer>, Vec<String>) {
-        // `Shared::client` follows the saved sign-in, which other tests write.
+        use super::Backend;
         let _serial = plx_base::testlock::serial();
-        use super::super::client::tests::client;
-        use super::{Backend, JfBackend, Shared};
-        use std::sync::Arc;
         let mut routes = vec![(
             "/Items/film?",
             200,
             r#"{"Id":"film","Name":"Film","Type":"Movie","MediaSources":[{"Id":"ms:1/a b","Container":"mkv","MediaStreams":[]}]}"#,
         )];
         routes.extend(answer.map(|(status, body)| ("/Items/film/PlaybackInfo", status, body)));
-        let (mut client, server) = client(routes);
-        client.resume_saved(user());
-        let backend = Arc::new(JfBackend::default());
-        backend.set_client(Some(client));
-        let mc = Shared(backend).mde_decision("film", 0, "play1", 0, 0, &plx_os::devcaps::Caps::assumed(), false);
+        let (backend, server) = answering(routes);
+        let mc = backend.mde_decision("film", 0, "play1", 0, 0, &plx_os::devcaps::Caps::assumed(), false);
         let asked = server.log.lock().unwrap().iter().map(|(path, ..)| path.clone()).collect();
         (mc, asked)
     }
