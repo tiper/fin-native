@@ -291,8 +291,10 @@ pub fn apply_events_to_shared(shared: &Shared, events: &[SinkEvent]) {
                         Ordering::Relaxed,
                     );
                 }
-                shared.note_refusal_path(RefusalPath::Async);
-                shared.load_failed.store(true, Ordering::Release);
+                if !speed_bad {
+                    shared.note_refusal_path(RefusalPath::Async);
+                    shared.load_failed.store(true, Ordering::Release);
+                }
             }
             SinkEvent::FirstPicture => {
                 shared.seen_frame.store(true, Ordering::Relaxed);

@@ -68,6 +68,7 @@ pub struct ActiveSession {
     pub display_bound: bool,
     pub send_color_next_video: bool,
     pub first_picture_emitted: bool,
+    pub start_paused: bool,
     pub rate_permille: i32,
     pub streams: StreamReady,
 }
@@ -444,6 +445,7 @@ impl EsPlusMachine {
                                     display_bound: bound,
                                     send_color_next_video: false,
                                     first_picture_emitted: false,
+                                    start_paused: false,
                                     rate_permille,
                                     streams: StreamReady {
                                         has_video,
@@ -523,6 +525,7 @@ impl EsPlusMachine {
                                     display_bound: false,
                                     send_color_next_video: has_hdr_color,
                                     first_picture_emitted: false,
+                                    start_paused: false,
                                     rate_permille,
                                     streams: StreamReady {
                                         has_video,
@@ -868,15 +871,19 @@ impl EsPlusMachine {
                 }
             }
             EsPlusEvent::StartRequested { epoch } => match self.state {
-                EsPlusPhase::Priming { session } | EsPlusPhase::Prepared { session } => {
+                EsPlusPhase::Prepared { session } => {
                     if session.epoch == epoch {
+                        let paused = session.start_paused;
                         self.state = EsPlusPhase::Presenting {
                             session,
-                            paused: false,
+                            paused,
                             seek: SeekPhase::Idle,
                             eos_emitted: false,
                         };
                         fx.push(EsPlusEffect::RunWorkerStart { epoch });
+                        if paused {
+                            fx.push(EsPlusEffect::RunWorkerPause { epoch });
+                        }
                     }
                 }
                 EsPlusPhase::Presenting { session, .. } => {
@@ -888,13 +895,24 @@ impl EsPlusMachine {
                 | EsPlusPhase::Unavailable(_)
                 | EsPlusPhase::Opening { .. }
                 | EsPlusPhase::Configuring { .. }
+                | EsPlusPhase::Priming { .. }
                 | EsPlusPhase::Releasing { .. }
                 | EsPlusPhase::Quarantined => {}
             },
-            EsPlusEvent::PauseRequested { epoch } => {
-                if let EsPlusPhase::Presenting { session, paused: _, seek, eos_emitted } =
-                    self.state
-                {
+            EsPlusEvent::PauseRequested { epoch } => match self.state {
+                EsPlusPhase::Priming { mut session } => {
+                    if session.epoch == epoch {
+                        session.start_paused = true;
+                        self.state = EsPlusPhase::Priming { session };
+                    }
+                }
+                EsPlusPhase::Prepared { mut session } => {
+                    if session.epoch == epoch {
+                        session.start_paused = true;
+                        self.state = EsPlusPhase::Prepared { session };
+                    }
+                }
+                EsPlusPhase::Presenting { session, paused: _, seek, eos_emitted } => {
                     if session.epoch == epoch {
                         self.state = EsPlusPhase::Presenting {
                             session,
@@ -905,11 +923,27 @@ impl EsPlusMachine {
                         fx.push(EsPlusEffect::RunWorkerPause { epoch });
                     }
                 }
-            }
-            EsPlusEvent::ResumeRequested { epoch } => {
-                if let EsPlusPhase::Presenting { session, paused: _, seek, eos_emitted } =
-                    self.state
-                {
+                EsPlusPhase::Idle
+                | EsPlusPhase::Unavailable(_)
+                | EsPlusPhase::Opening { .. }
+                | EsPlusPhase::Configuring { .. }
+                | EsPlusPhase::Releasing { .. }
+                | EsPlusPhase::Quarantined => {}
+            },
+            EsPlusEvent::ResumeRequested { epoch } => match self.state {
+                EsPlusPhase::Priming { mut session } => {
+                    if session.epoch == epoch {
+                        session.start_paused = false;
+                        self.state = EsPlusPhase::Priming { session };
+                    }
+                }
+                EsPlusPhase::Prepared { mut session } => {
+                    if session.epoch == epoch {
+                        session.start_paused = false;
+                        self.state = EsPlusPhase::Prepared { session };
+                    }
+                }
+                EsPlusPhase::Presenting { session, paused: _, seek, eos_emitted } => {
                     if session.epoch == epoch {
                         self.state = EsPlusPhase::Presenting {
                             session,
@@ -920,24 +954,14 @@ impl EsPlusMachine {
                         fx.push(EsPlusEffect::RunWorkerResume { epoch });
                     }
                 }
-            }
+                EsPlusPhase::Idle
+                | EsPlusPhase::Unavailable(_)
+                | EsPlusPhase::Opening { .. }
+                | EsPlusPhase::Configuring { .. }
+                | EsPlusPhase::Releasing { .. }
+                | EsPlusPhase::Quarantined => {}
+            },
             EsPlusEvent::SeekRequested { epoch, target_ms } => match self.state {
-                EsPlusPhase::Priming { mut session } | EsPlusPhase::Prepared { mut session } => {
-                    if session.epoch == epoch {
-                        session.streams.video_ready = false;
-                        session.streams.audio_ready = false;
-                        session.streams.video_eos = false;
-                        session.streams.audio_eos = false;
-                        session.send_color_next_video = true;
-                        self.state = EsPlusPhase::Presenting {
-                            session,
-                            paused: false,
-                            seek: SeekPhase::InFlight { pending_next: None },
-                            eos_emitted: false,
-                        };
-                        fx.push(EsPlusEffect::RunWorkerSeek { epoch, target_ms });
-                    }
-                }
                 EsPlusPhase::Presenting {
                     mut session,
                     paused,
@@ -975,6 +999,8 @@ impl EsPlusMachine {
                 | EsPlusPhase::Unavailable(_)
                 | EsPlusPhase::Opening { .. }
                 | EsPlusPhase::Configuring { .. }
+                | EsPlusPhase::Priming { .. }
+                | EsPlusPhase::Prepared { .. }
                 | EsPlusPhase::Releasing { .. }
                 | EsPlusPhase::Quarantined => {}
             },

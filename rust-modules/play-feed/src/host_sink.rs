@@ -1067,7 +1067,12 @@ impl PacketSink for HostPacketSink {
     }
 
     fn join_open_worker(&self, _may_abandon: bool) -> bool {
-        if let Some(th) = self.open_worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let th = self
+            .open_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(th) = th {
             plx_base::task::join("media", th);
         }
         false

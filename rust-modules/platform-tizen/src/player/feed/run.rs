@@ -478,15 +478,12 @@ fn run_worker_cmd(
         WorkerCmd::Open { epoch, area } => {
             w.start_baseline_ms = None;
             let ffmpeg_ok = ops.boot_ffmpeg();
-            let mut aborted = false;
-            let mut reset_clock = false;
-            {
-                let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
-                core.boot_ffmpeg_ready = Some(ffmpeg_ok);
-                if !ffmpeg_ok {
-                    aborted = true;
-                    log("esplus: bundled FFmpeg boot failed; aborting Feed open");
-                    let mut fx = Vec::new();
+            if !ffmpeg_ok {
+                log("esplus: bundled FFmpeg boot failed; aborting Feed open");
+                let mut fx = Vec::new();
+                let reset_clock = {
+                    let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                    core.boot_ffmpeg_ready = Some(false);
                     if core.machine.current_epoch() == Some(epoch) {
                         core.push_emitted(
                             epoch,
@@ -505,14 +502,12 @@ fn run_worker_cmd(
                         },
                         &mut fx,
                     );
-                    reset_clock = core.apply_effects(fx);
+                    core.apply_effects(fx)
+                };
+                if reset_clock {
+                    shared.clock.invalidate();
                 }
-            }
-            if reset_clock {
-                shared.clock.invalidate();
-            }
-            shared.wake.notify_all();
-            if aborted {
+                shared.wake.notify_all();
                 return;
             }
             let first_frame = match w.api_first_frame {
@@ -527,6 +522,7 @@ fn run_worker_cmd(
                         let mut fx = Vec::new();
                         {
                             let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                            core.boot_ffmpeg_ready = Some(false);
                             core.machine.step_into(
                                 EsPlusEvent::ApiLoadFailed {
                                     epoch,
@@ -544,6 +540,7 @@ fn run_worker_cmd(
                         let mut fx = Vec::new();
                         {
                             let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                            core.boot_ffmpeg_ready = Some(false);
                             core.machine.step_into(
                                 EsPlusEvent::ApiLoadFailed {
                                     epoch,
@@ -560,9 +557,11 @@ fn run_worker_cmd(
             };
 
             let still_active = {
-                let core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                core.boot_ffmpeg_ready = Some(true);
                 core.machine.current_epoch() == Some(epoch)
             };
+            shared.wake.notify_all();
             if !still_active {
                 return;
             }
@@ -1880,7 +1879,7 @@ impl PacketSink for EsPlusSink {
         {
             let mut core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
             let phase = core.machine.phase();
-            if phase != SinkPhase::Priming && phase != SinkPhase::Prepared && phase != SinkPhase::Presenting {
+            if phase != SinkPhase::Prepared && phase != SinkPhase::Presenting {
                 return Verb::Refused(-38);
             }
             let Some(epoch) = core.machine.current_epoch() else {
@@ -1897,7 +1896,11 @@ impl PacketSink for EsPlusSink {
         let mut fx = Vec::new();
         {
             let mut core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
-            if core.machine.phase() != SinkPhase::Presenting {
+            let phase = core.machine.phase();
+            if phase != SinkPhase::Priming
+                && phase != SinkPhase::Prepared
+                && phase != SinkPhase::Presenting
+            {
                 return Verb::Refused(-38);
             }
             let Some(epoch) = core.machine.current_epoch() else {
@@ -1945,8 +1948,12 @@ impl PacketSink for EsPlusSink {
         {
             let mut core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
             let phase = core.machine.phase();
-            if phase != SinkPhase::Priming && phase != SinkPhase::Prepared && phase != SinkPhase::Presenting {
-                return SeekAnswer::Refused;
+            if phase != SinkPhase::Presenting {
+                return if matches!(phase, SinkPhase::Priming | SinkPhase::Prepared) {
+                    SeekAnswer::NeedsReopen
+                } else {
+                    SeekAnswer::Refused
+                };
             }
             let Some(epoch) = core.machine.current_epoch() else {
                 return SeekAnswer::Refused;
@@ -2092,6 +2099,19 @@ impl PacketSink for EsPlusSink {
     fn open_worker_finished(&self) -> bool {
         let core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
         !matches!(core.machine.phase(), SinkPhase::Opening)
+    }
+
+    fn open_completes_by_event(&self) -> bool {
+        true
+    }
+
+    fn effective_seek_style(&self) -> SeekStyle {
+        let core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
+        if core.machine.phase() == SinkPhase::Presenting {
+            SeekStyle::FlushAndRefeed
+        } else {
+            SeekStyle::ReopenOnly
+        }
     }
 
     fn ensure_demux_ready(&self) -> bool {

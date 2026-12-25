@@ -1909,7 +1909,8 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         // belongs to was applied in an earlier frame, so the pump-start sample holds it.
         let tgt = if pending >= 0 { pending } else { ps.readout().raw().seek_target_ns.unwrap_or(-1) }.max(0);
         if pending >= 0 { crate::route::commit_user_seek(); }
-        match pa.retry_stuck_seek(now, tgt, !seek_reloads(seek_style(ps))) {
+        let requeued_reload = ps.readout().raw().seek_requeue.epoch != 0;
+        match pa.retry_stuck_seek(now, tgt, !(seek_reloads(seek_style(ps)) || requeued_reload)) {
             plx_playback_contract::feed::StuckSeekAction::Retried(retries) => {
                 super::log(&format!(
                     "seek: in-place stuck → retry reopen at {}s (#{}) coalesced={}",
@@ -1928,8 +1929,10 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // A live transcode has NO Content-Length (file_size stays -1), so gate it on duration
     // only and seek by RESTARTING the transcode at a time &offset (below). Direct-play
     // seeks in place via av_seek.
+    let requeued_reload = ps.readout().raw().seek_requeue.epoch != 0;
+    let reload_seek = seek_reloads(seek_style(ps)) || requeued_reload;
     let is_transcode = crate::route::is_transcoding(ps);
-    if pa.pending_seek_ready(seek_reloads(seek_style(ps)))
+    if pa.pending_seek_ready(reload_seek)
         && t >= 0
         && !crate::route::original_recovery_pending()
         && !crate::route::flight_outstanding() // see the SEEK_STUCK_MS branch's doc above
@@ -1968,7 +1971,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         // plx_play_feed::seek::select_seek_mode), or set by feed_stream when sendSegmentEvent can't find the
         // pipeline or a native Seek is refused — is reload-per-seek. reload_at REPLACES the ENGINE,
         // so `eng` dangles after it: return immediately.
-        if seek_must_reload(seek_style(ps), super::play_rate_permille(ps), rate_reload) {
+        if seek_must_reload(seek_style(ps), super::play_rate_permille(ps), rate_reload) || requeued_reload {
             crate::route::commit_user_seek();
             own_seek_under_pause(ps, pa, t);
             settle_reload(super::engine::reload_at(ps, pa, t), "direct seek reload", ps);
@@ -5325,6 +5328,35 @@ mod flight_tests {
             assert_eq!(rig.flight.decisions(), 1, "one conversion flight, never a second");
             assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
         });
+    }
+
+    #[test]
+    fn needs_reopen_requeue_triggers_reload_immediately_without_stuck_seek_retries() {
+        let mut rig = Rig::direct(60);
+        let initial_epoch = engine_epoch(&mut rig).expect("initial engine");
+        {
+            let mut eng = rig.pa.engine().expect("engine");
+            eng.flushed = true;
+            eng.rebase_pending = true;
+        }
+        FEED_SHARED.file_size.store(100_000_000, Relaxed);
+        FEED_SHARED.seek_requeue_target.store(15_000_000_000, Relaxed);
+        FEED_SHARED.seek_requeue_epoch.fetch_add(1, Release);
+
+        // Even with FlushAndRefeed effective_seek_style (e.g. a NeedsReopen race), the very next
+        // pump frame reloads cleanly instead of waiting through 1200ms stuck-seek retries.
+        let (requeued, pending) = {
+            rig.frame();
+            (
+                engine_epoch(&mut rig).expect("reloaded engine"),
+                rig.ps.readout().pending_seek(),
+            )
+        };
+        assert_ne!(
+            requeued, initial_epoch,
+            "NeedsReopen requeue must reload Engine immediately without waiting for stuck-seek retries"
+        );
+        assert_eq!(pending, None);
     }
 
     // ---- S4 enable: the app decodes what the pipeline refused --------------------------------------

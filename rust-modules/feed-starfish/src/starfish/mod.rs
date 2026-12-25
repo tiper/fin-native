@@ -1585,11 +1585,11 @@ impl PacketSink for StarfishPacketSink {
         Some(status)
     }
 
-    fn prepare_release(&self, sync_only: bool) {
+    fn prepare_release(&self, mt: &MainThread, sync_only: bool) {
         if sync_only {
             self.mark_sync_only_release();
         } else {
-            let ready = unsafe { (self.sink)().ready(&MainThread::assume()) != 0 };
+            let ready = unsafe { (self.sink)().ready(mt) != 0 };
             if !ready {
                 self.mark_sync_only_release();
             }

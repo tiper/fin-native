@@ -888,6 +888,10 @@ fn submit_full_during_concurrent_seek_drops_stale_packet_without_refeed() {
     probe.native_opened(&sink, SinkEpoch(1));
     assert_eq!(sink.configure(&m, &sample_stream_config(sink.traits())), Verb::Ok);
     probe.native_ready_for_data(&sink, SinkEpoch(1), StreamKind::Video);
+    probe.native_ready_for_data(&sink, SinkEpoch(1), StreamKind::Audio);
+    probe.native_prepared(&sink, SinkEpoch(1));
+    assert_eq!(sink.start(&m), Verb::Ok);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
 
     // Hold worker inside submit_packet on pre-seek packet (pts=11ms), and arm SUBMIT_FULL.
     ops.set_hold_submit(true);
@@ -2090,4 +2094,117 @@ fn picture_subtitles_route_to_feed_over_transparent_hole_display() {
     assert_eq!(sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
     assert!(sink.wait_idle(Duration::from_secs(2)));
     assert_eq!(sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+}
+
+#[test]
+fn load_api_failure_unblocks_ensure_demux_ready_with_false() {
+    let m = mt();
+    let ops = Arc::new(FakeEsPlusOps::new());
+    ops.script.lock().unwrap().load_error = Some(ApiLoadError::Api("missing libesplusplayer.so".into()));
+    let sink = Arc::new(EsPlusSink::with_ops(ops.clone()));
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let demux_sink = Arc::clone(&sink);
+    let waiter = std::thread::spawn(move || {
+        let _ = tx.send(demux_sink.ensure_demux_ready());
+    });
+
+    assert_eq!(sink.open(&m, &sample_session_open(), SinkEpoch(1)), OpenAnswer::Started);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        false,
+        "ops.load_api() failure must unblock ensure_demux_ready() returning false"
+    );
+    waiter.join().unwrap();
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink.feed_unavailable(), Some(FeedUnavailableReason::DlopenFailed));
+    assert_eq!(ops.create_calls.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn machine_rejects_start_and_seek_in_priming_and_honors_start_paused() {
+    use super::machine::{EsPlusEffect, EsPlusEvent};
+
+    let m = mt();
+    let (sink, _ops, probe) = new_fake_sink();
+    assert!(sink.open_completes_by_event());
+    assert_eq!(sink.effective_seek_style(), plx_playback_contract::packet_sink::SeekStyle::ReopenOnly);
+    assert_eq!(sink.open(&m, &sample_session_open(), SinkEpoch(1)), OpenAnswer::Started);
+    assert_eq!(sink.effective_seek_style(), plx_playback_contract::packet_sink::SeekStyle::ReopenOnly);
+    probe.native_opened(&sink, SinkEpoch(1));
+    assert_eq!(sink.effective_seek_style(), plx_playback_contract::packet_sink::SeekStyle::ReopenOnly);
+    assert_eq!(sink.configure(&m, &sample_stream_config(sink.traits())), Verb::Ok);
+    assert_eq!(sink.phase(), SinkPhase::Priming);
+    assert_eq!(sink.effective_seek_style(), plx_playback_contract::packet_sink::SeekStyle::ReopenOnly);
+
+    // Priming refuses start() and resume(), accepts pause(), and returns NeedsReopen for seek().
+    assert_eq!(sink.start(&m), Verb::Refused(-38));
+    assert_eq!(sink.resume(&m), Verb::Refused(-38));
+    assert_eq!(sink.seek(&m, Timestamp(5_000_000_000)), SeekAnswer::NeedsReopen);
+    assert_eq!(sink.phase(), SinkPhase::Priming);
+    assert_eq!(sink.pause(&m), Verb::Ok);
+    assert_eq!(sink.phase(), SinkPhase::Priming);
+
+    // Prepared still refuses resume() and returns NeedsReopen for seek(), while start() succeeds.
+    probe.native_prepared(&sink, SinkEpoch(1));
+    assert_eq!(sink.phase(), SinkPhase::Prepared);
+    assert_eq!(sink.effective_seek_style(), plx_playback_contract::packet_sink::SeekStyle::ReopenOnly);
+    assert_eq!(sink.resume(&m), Verb::Refused(-38));
+    assert_eq!(sink.seek(&m, Timestamp(5_000_000_000)), SeekAnswer::NeedsReopen);
+    assert_eq!(sink.start(&m), Verb::Ok);
+    assert_eq!(sink.phase(), SinkPhase::Presenting);
+    assert_eq!(
+        sink.effective_seek_style(),
+        plx_playback_contract::packet_sink::SeekStyle::FlushAndRefeed
+    );
+    assert_eq!(sink.release(ReleaseTicket::issue(&m)), ReleaseOutcome::Released);
+    assert!(sink.wait_idle(Duration::from_secs(2)));
+    assert_eq!(sink.finish_release(&m), Poll::Ready(ReleaseTail::Done));
+
+    // Verify pure machine effects directly: StartRequested rejected in Priming;
+    // PauseRequested in Priming/Prepared triggers RunWorkerStart + RunWorkerPause at Start.
+    let mut machine = EsPlusMachine::new();
+    let mut fx = Vec::new();
+    let ep = SinkEpoch(9);
+    machine.step_into(
+        EsPlusEvent::OpenRequested { epoch: ep, has_video: true, has_audio: true, rate_permille: 1000 },
+        &mut fx,
+    );
+    machine.step_into(
+        EsPlusEvent::OpenCompleted { epoch: ep, bound: true, rc: 0, leaked: false },
+        &mut fx,
+    );
+    machine.step_into(
+        EsPlusEvent::ConfigureApplied { epoch: ep, has_video: true, has_audio: true, has_hdr_color: false },
+        &mut fx,
+    );
+    fx.clear();
+    machine.step_into(EsPlusEvent::StartRequested { epoch: ep }, &mut fx);
+    assert!(fx.is_empty(), "StartRequested in Priming must be rejected: {fx:?}");
+    assert_eq!(machine.phase(), SinkPhase::Priming);
+    machine.step_into(EsPlusEvent::SeekRequested { epoch: ep, target_ms: 5_000 }, &mut fx);
+    assert!(fx.is_empty(), "SeekRequested in Priming must be rejected: {fx:?}");
+    assert_eq!(machine.phase(), SinkPhase::Priming);
+
+    machine.step_into(EsPlusEvent::PauseRequested { epoch: ep }, &mut fx);
+    assert!(fx.is_empty(), "PauseRequested in Priming records start_paused without RunWorkerPause");
+    machine.step_into(
+        EsPlusEvent::NativeCallback { epoch: ep, cb: espp::EsCallback::PrepareDone(true) },
+        &mut fx,
+    );
+    assert_eq!(machine.phase(), SinkPhase::Prepared);
+    fx.clear();
+    machine.step_into(EsPlusEvent::SeekRequested { epoch: ep, target_ms: 5_000 }, &mut fx);
+    assert!(fx.is_empty(), "SeekRequested in Prepared must be rejected: {fx:?}");
+    assert_eq!(machine.phase(), SinkPhase::Prepared);
+
+    machine.step_into(EsPlusEvent::StartRequested { epoch: ep }, &mut fx);
+    assert_eq!(machine.phase(), SinkPhase::Presenting);
+    assert_eq!(
+        fx,
+        vec![
+            EsPlusEffect::RunWorkerStart { epoch: ep },
+            EsPlusEffect::RunWorkerPause { epoch: ep },
+        ]
+    );
 }

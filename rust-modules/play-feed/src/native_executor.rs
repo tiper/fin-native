@@ -14,9 +14,9 @@ use crate::SendPtr;
 use plx_base::task::MainThread;
 use plx_net::stream::HttpStream;
 use plx_playback_contract::packet_sink::{
-    AccessUnit, AuSide, ClockSample, KeyKind, OpenAnswer, OpenHints, PacketSink, ReleaseTail,
-    ReleaseTicket, RouteVideo, SeekAnswer, SeekStyle, SessionOpen, SinkEpoch, StreamKind, Submit,
-    Timestamp, Verb,
+    AccessUnit, AuSide, ClockSample, KeyKind, OpenAnswer, OpenHints, PacketSink, PrerollStyle,
+    ReleaseTail, ReleaseTicket, RouteVideo, SeekAnswer, SeekStyle, SessionOpen, SinkEpoch,
+    StreamKind, Submit, Timestamp, Verb,
 };
 use std::os::raw::{c_int, c_void};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -175,7 +175,7 @@ pub fn abort_prepared_open(
         native_start.commit();
         return None;
     }
-    packet_sink.prepare_release(false);
+    packet_sink.prepare_release(mt, false);
     let _ = packet_sink.release(ReleaseTicket::issue(mt));
     if packet_sink.release_pending() {
         return Some(PendingRelease {
@@ -436,9 +436,20 @@ pub fn launch_native_open(
     // `prepare_native_open`.
     let native_epoch = native_start.epoch();
     let receipt = feed.load_receipt(attempt, native_epoch);
-    if packet_sink.open_worker_finished() && !shared.native_load_returned(native_epoch) {
-        shared.mark_native_load_returned(native_epoch, None);
-        receipt.deliver(native_epoch, true, Some(0));
+    if !shared.native_load_returned(native_epoch) {
+        if packet_sink.open_worker_finished() {
+            shared.mark_native_load_returned(native_epoch, None);
+            receipt.deliver(native_epoch, true, Some(0));
+        } else if packet_sink.open_completes_by_event() {
+            feed.park_load_receipt(native_epoch, receipt);
+        } else {
+            // Worker-owned async sinks (StarfishPacketSink) signal Load completion directly
+            // from their open thread via `mark_native_load_returned` + `record_native_load_result`;
+            // never park an event-driven receipt that could settle from a pre-return callback.
+            feed.cancel_load_receipt(receipt.token());
+        }
+    } else {
+        feed.cancel_load_receipt(receipt.token());
     }
     // The side subtitle reader (dev trigger `plxnative-subside`), started once the demuxer is
     // spawned and the open is staged: it waits for the demuxer's first keyframe before it
@@ -464,6 +475,7 @@ pub fn launch_native_open(
         seek_retries: 0,
         flushed: false,
         presentation_rearm_pending: false,
+        seek_clock_gated: false,
         progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
         hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
         hls_video_headroom_granted: false,
@@ -661,7 +673,7 @@ impl NativeStop {
         if self.abandoned_load {
             feed.note_abandoned_attempt(self.eng.attempt);
         } else {
-            self.eng.packet_sink.prepare_release(for_reload && !self.terminal);
+            self.eng.packet_sink.prepare_release(mt, for_reload && !self.terminal);
             let _ = self.eng.packet_sink.release(ReleaseTicket::issue(mt));
             if self.eng.packet_sink.release_pending() {
                 self.async_release = true;
@@ -1076,6 +1088,15 @@ pub fn hls_candidate_snapshot_stable(start: u64, end: u64) -> bool {
 /// The same clock reservation and completion rule is used by the progressive legacy fixture.
 /// `Some(false)` is a native refusal; `None` means the clock gate deferred the verb.
 pub fn play_initial_now(mt: &MainThread, eng: &mut Engine) -> Option<bool> {
+    if matches!(
+        eng.packet_sink.traits().preroll,
+        PrerollStyle::FeedUntilPrepared { .. }
+    ) && eng.packet_sink.phase() < SinkPhase::Prepared
+    {
+        eng.prime_play = true;
+        plx_base::eventlog::log("SMP Play deferred until Prepared; priming before start");
+        return None;
+    }
     let shared = eng.shared;
     let generation = shared.hls_candidate_generation.load(Ordering::Acquire);
     let recovery = shared.hls_recovery();
@@ -1291,10 +1312,28 @@ pub fn try_prime(
         }
         _ => None,
     };
+    let feed_until_prepared = matches!(
+        eng.packet_sink.traits().preroll,
+        PrerollStyle::FeedUntilPrepared { .. }
+    );
+    let sink_phase = eng.packet_sink.phase();
+    if feed_until_prepared && sink_phase < SinkPhase::Prepared {
+        return;
+    }
+    let producer_eof = producer_done
+        && eng.pending_video.is_none()
+        && aq::aq_bytes(vq) == 0
+        && (!audio_expected || (eng.pending_audio.is_none() && aq::aq_bytes(aq_audio) == 0));
     let ready = match prime_kind {
         HlsPrimeKind::ProgressiveRebuffer { .. } => progressive_release.is_some(),
         HlsPrimeKind::Rebuffer if producer_done => true,
-        _ => decoder_ready && boundary_ready,
+        HlsPrimeKind::Fresh
+            if feed_until_prepared
+                && (producer_eof || (!eng.rebase_pending && observed_runway_ns == 0)) =>
+        {
+            true
+        }
+        _ => (decoder_ready && boundary_ready) || (feed_until_prepared && producer_eof),
     };
     if ready && transport.feed_allowed() {
         let Some((play_token, recovery)) = shared.reserve_hls_prime_play_with_drawdown(
@@ -1329,7 +1368,11 @@ pub fn try_prime(
             displayed: shared.sink_mailbox.displayed_sequence(),
             waiting_since: None,
         });
-        let played = eng.packet_sink.resume(mt) == Verb::Ok;
+        let played = if feed_until_prepared && sink_phase == SinkPhase::Prepared {
+            eng.packet_sink.start(mt) == Verb::Ok
+        } else {
+            eng.packet_sink.resume(mt) == Verb::Ok
+        };
         match shared.complete_hls_prime_play(play_token, played) {
             HlsPlayCompletion::Accepted { resume_acb } => {
                 if resume_acb {
@@ -1431,8 +1474,23 @@ pub fn feed_both_lanes(
     transport: &Transport,
     feed_clock_us: fn() -> u64,
 ) {
-    feed_stream(mt, eng, transport, feed_clock_us);
-    feed_audio_lane(mt, eng, feed_clock_us);
+    feed_both_lanes_gated(mt, eng, transport, feed_clock_us, true, true);
+}
+
+pub fn feed_both_lanes_gated(
+    mt: &MainThread,
+    eng: &mut Engine,
+    transport: &Transport,
+    feed_clock_us: fn() -> u64,
+    allow_video: bool,
+    allow_audio: bool,
+) {
+    if allow_video {
+        feed_stream(mt, eng, transport, feed_clock_us);
+    }
+    if allow_audio {
+        feed_audio_lane(mt, eng, feed_clock_us);
+    }
     try_prime(mt, eng, transport, feed_clock_us);
 }
 
@@ -1537,6 +1595,7 @@ fn feed_stream(
                             shared.pts_shift.store(0, Ordering::Relaxed);
                             segment_installed = true;
                             eng.flushed = false;
+                            eng.seek_clock_gated = false;
                         }
                         SeekAnswer::Refused => {
                             // `Segment` mode `sendSegment=0`: future seeks of this session
@@ -1544,6 +1603,7 @@ fn feed_stream(
                             // presentation probes.
                             segment_installed = false;
                             eng.flushed = false;
+                            eng.seek_clock_gated = false;
                         }
                         SeekAnswer::NeedsReopen => {
                             if !was_reload {
@@ -2430,6 +2490,7 @@ mod neutral_open_tests {
             seek_retries: 0,
             flushed: false,
             presentation_rearm_pending: false,
+            seek_clock_gated: false,
             progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
             hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
             hls_video_headroom_granted: false,
@@ -2563,6 +2624,7 @@ mod neutral_open_tests {
             seek_retries: 0,
             flushed: false,
             presentation_rearm_pending: false,
+            seek_clock_gated: false,
             progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
             hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
             hls_video_headroom_granted: false,
@@ -2676,6 +2738,7 @@ mod neutral_open_tests {
             seek_retries: 0,
             flushed: true,
             presentation_rearm_pending: false,
+            seek_clock_gated: false,
             progressive_hold: crate::feed_state::ProgressiveHoldWatch::default(),
             hls_debt: crate::feed_state::ProgressiveHoldWatch::default(),
             hls_video_headroom_granted: false,
