@@ -213,7 +213,7 @@ pub trait Backend: Send + Sync {
         false
     }
     /// Whether a conversion can carry any embedded subtitle the app draws, picture and ASS included,
-    /// as a stream of its own (`TranscodeSpec::embedded_subtitle_stream_id`).
+    /// as a stream of its own (`TranscodeSpec::embed_subtitle_id`).
     fn conversion_carries_subtitles(&self) -> bool {
         false
     }
