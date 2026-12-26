@@ -290,7 +290,7 @@ def _selftest() -> int:
           f"a bare `make` builds the binary (default goal is {goal_name!r}, want 'all')")
 
     # THE RUNTIME ROOT, the last flavour rule spelled in two languages with nothing comparing them.
-    # FinNative: `Makefile`'s RUNDIR and `paths::resolve_runtime_dir` must agree that on the
+    # FinNative: RUNDIR (set in `mk/finnative.mk`) and `paths::resolve_runtime_dir` must agree that on the
     # television EVERY install, stable included, is /tmp/<app id> (the bare /tmp is a stable
     # PlxNative's); only a host build keeps /tmp. On a divergence the APP writes its triggers, its
     # FIFO and its three logs into one root while `tests/run.py`, `tv-session.sh`, `crash-report.sh`
@@ -298,9 +298,9 @@ def _selftest() -> int:
     # reports "no line found", which this repository documents as indistinguishable from a total
     # regression. It cannot be caught on the television either: the harness's `install:` check can
     # only fire once it has found the log it is looking for.
-    mk_rundir = re.search(r"(?m)^RUNDIR\s*=\s*(\S+)\s*$", mk)
+    mk_rundir = re.search(r"(?m)^RUNDIR\s*=\s*(\S+)\s*$", (ROOT / "mk/finnative.mk").read_text())
     check(mk_rundir is not None and mk_rundir.group(1) == "/tmp/$(APPID)",
-          "Makefile RUNDIR: every install is /tmp/<app id>")
+          "mk/finnative.mk RUNDIR: every install is /tmp/<app id>")
     check('const DEFAULT_RUNTIME_DIR: &str = "/tmp"' in rust
           and "if ENV_STEERABLE && app_id == STABLE_APP_ID {" in rust
           and "return PathBuf::from(DEFAULT_RUNTIME_DIR);" in rust
