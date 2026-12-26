@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod finnative; // FinNative's film-time anchor and per-Load setup, one call at each site
+
 static VTOT: AtomicI64 = AtomicI64::new(0);
 static ATOT: AtomicI64 = AtomicI64::new(0);
 static VATT: AtomicI64 = AtomicI64::new(0);
@@ -845,50 +847,6 @@ pub const STALE_BACKJUMP_NS: i64 = 2_000_000_000;
 pub const SEEK_STALE_AHEAD_NS: i64 = 6_000_000_000;
 pub const SEEK_STALE_BEHIND_NS: i64 = 30_000_000_000;
 pub const MAX_REBASE_DROPS: i32 = 240;
-/// How far above the offset it was asked at a conversion's first keyframe may land and still be read
-/// as carrying film time ([`anchored_disp_base`]). Below, the bound is the seek guard's own
-/// [`SEEK_STALE_BEHIND_NS`], which already tolerates sparse keyframes (an x264 default GOP at
-/// 23.976 fps is 10.4 s).
-const FILM_TIME_KEYFRAME_AHEAD_NS: i64 = 1_000_000_000;
-
-/// The display base for a conversion restarted at `offset_ns` whose first keyframe carries `pts`,
-/// once that keyframe is rebased to fed-pts 0 (`playpos = fed + pts + base`).
-///
-/// A server that keeps the file's timestamps (Jellyfin's `CopyTimestamps`) starts a copied video
-/// on the keyframe at or before the offset, in film time. The player used to label that keyframe
-/// with the offset, so the playhead led the picture by the snap (0.6 s to 5 s measured) and a
-/// subtitle in file time showed early. A keyframe in film time is its own position (base 0). A
-/// keyframe at 0 (a server that restarted its timestamps) keeps the offset reading, `offset +
-/// fed`. Below [`SEEK_STALE_BEHIND_NS`] the two readings differ by less than that window,
-/// and film time is what the anchored request asked for. Armed per Load by `FeedCommand::Rebase`'s
-/// `anchor` (`Shared::anchor_rebase`).
-pub fn anchored_disp_base(pts: i64, offset_ns: i64) -> i64 {
-    if keyframe_in_film_time(pts, offset_ns) { 0 } else { offset_ns.saturating_sub(pts) }
-}
-
-/// Does a conversion's first keyframe `pts` carry film time, for a restart asked at `offset_ns`?
-fn keyframe_in_film_time(pts: i64, offset_ns: i64) -> bool {
-    pts >= offset_ns.saturating_sub(SEEK_STALE_BEHIND_NS)
-        && pts <= offset_ns.saturating_add(FILM_TIME_KEYFRAME_AHEAD_NS)
-}
-
-/// What the player is told of the landed conversion keyframe (`FeedRaw::conversion_keyframe_ns`):
-/// its film time, or `-1` when it carries none.
-pub fn published_conversion_keyframe(pts: i64, offset_ns: i64) -> i64 {
-    if keyframe_in_film_time(pts, offset_ns) { pts.max(0) } else { -1 }
-}
-
-/// Re-anchor the landed conversion keyframe `pts` ([`anchored_disp_base`]) and log it.
-fn anchor_disp_base(shared: &PhysicalShared, pts: i64) {
-    let offset = shared.disp_base.load(Ordering::Relaxed);
-    let base = anchored_disp_base(pts, offset);
-    shared.disp_base.store(base, Ordering::Relaxed);
-    shared.conversion_keyframe_ns.store(published_conversion_keyframe(pts, offset), Ordering::Relaxed);
-    plx_base::eventlog::log(&format!(
-        "rebase: conversion keyframe pts={}ms at offset {}ms -> disp_base={}ms",
-        pts / 1_000_000, offset / 1_000_000, base / 1_000_000
-    ));
-}
 // Audio counterpart of the rebase guard: an audio AU this far AHEAD of the video high-water is a
 // stale drifted frame (the demuxer's pre-reopen audio after a seek). Feeding it poisons
 // max_fed_audio_pts (and then the backjump guard drops all LEGIT audio until the demux catches
@@ -1671,9 +1629,7 @@ fn feed_stream(
                     // reload / initial-resume seek: rebase the landed keyframe to fed-pts 0 (the
                     // fresh Load's pipeline expects a 0-based feed; disp_base carries the offset).
                     shared.pts_shift.store(-pts, Ordering::Relaxed);
-                    if shared.anchor_rebase.swap(false, Ordering::Relaxed) {
-                        anchor_disp_base(shared, pts);
-                    }
+                    finnative::anchor_landed_keyframe(shared, pts);
                 }
                 eng.rebase_pending = false; // releases the AUDIO lane (which holds until this clears)
                 eng.seek_base_pts = pts + shared.pts_shift.load(Ordering::Relaxed); // fed-pts base
@@ -2077,7 +2033,6 @@ pub fn prepare_native_open(
     let stream_no_audio =
         no_audio || (stream && open.as_ref().is_some_and(|o| o.audio_codec().is_empty()));
     crate::set_feed_audio(!stream_no_audio);
-    crate::set_convert_audio(false); // Off unless `converts_load` below answers for a converted AC3.
     shared
         .receiver_lease_refused_latch
         .store(hooks.receiver_lease_refused_latch, Ordering::Release);
@@ -2089,8 +2044,6 @@ pub fn prepare_native_open(
     // the pipeline is scaled by it (`shared::to_sink_ns`). After any `reset_session`, which puts
     // it back to 1x.
     shared.applied_rate_permille.store(session_rate, Ordering::Relaxed);
-    // The item's runtime, for a server stream whose container carries none (`Shared::adopt_duration_hint`).
-    shared.duration_hint_ns.store(open.as_ref().map_or(0, |o| o.duration_hint_ns), Ordering::Relaxed);
     crate::ff::set_receiver_plan(&plx_playback_contract::feed::ReceiverAudioPlan::Standard);
     crate::set_pcm_out(None, false);
     if session_rate != crate::shared::RATE_NORMAL {
@@ -2134,11 +2087,7 @@ pub fn prepare_native_open(
     };
     session_open.rate_permille = session_rate;
     session_open.hints.no_audio |= stream_no_audio;
-    let converted = !session_open.hints.no_audio
-        && open.as_ref().is_some_and(|o| crate::ff::audio::converts_load(session_rate, o));
-    if converted {
-        crate::ff::audio::declare_converted(&mut session_open);
-    }
+    let converted = finnative::prepare_load(shared, open.as_ref(), &mut session_open, session_rate);
 
     let clock_start = ClockStartGuard::arm(shared, user_held, seek_preroll).ok_or_else(|| {
         plx_base::eventlog::log("start_bufferfeed: clock state is not idle (refusing overlapping start)");
@@ -2400,41 +2349,8 @@ mod progressive_stall_tests {
 }
 
 #[cfg(test)]
-mod anchored_disp_base_tests {
-    use super::{anchored_disp_base, published_conversion_keyframe};
-    const S: i64 = 1_000_000_000;
-
-    #[test]
-    fn a_keyframe_in_film_time_is_its_own_position_and_one_at_zero_keeps_the_offset() {
-        // (keyframe pts, offset, base): position = fed + pts + base.
-        for (pts, offset, base, why) in [
-            (47_900_000_000, 50 * S, 0, "a resume at 50 s lands on the keyframe at 47.9 s, which it reads"),
-            (290 * S, 300 * S, 0, "one GOP below the offset is still film time"),
-            (301 * S, 300 * S, 0, "a second above it too"),
-            (289_570_000_000, 300 * S, 0, "a long 10.43 s GOP below it too"),
-            (270 * S, 300 * S, 0, "up to the seek guard's 30 s"),
-            (269 * S, 300 * S, 31 * S, "further below is not film time"),
-            (302 * S, 300 * S, -2 * S, "nor further above"),
-            (0, 600 * S, 600 * S, "a server that restarted at 0 reads offset + fed"),
-            (40_000_000, 600 * S, 600 * S - 40_000_000, "from a keyframe near 0 too"),
-            (0, 0, 0, "the start"),
-            (0, 4 * S, 0, "near the start the anchored request's film time wins"),
-        ] {
-            assert_eq!(anchored_disp_base(pts, offset), base, "{why}");
-        }
-    }
-
-    #[test]
-    fn only_a_keyframe_in_film_time_is_published_to_the_player() {
-        assert_eq!(published_conversion_keyframe(47_900_000_000, 50 * S), 47_900_000_000);
-        assert_eq!(published_conversion_keyframe(0, 4 * S), 0, "the start is film time");
-        assert_eq!(published_conversion_keyframe(0, 600 * S), -1, "a stream restarted at 0 names no film time");
-        assert_eq!(published_conversion_keyframe(269 * S, 300 * S), -1, "nor one too far below the offset");
-    }
-}
-
-#[cfg(test)]
 mod neutral_open_tests {
+    mod finnative_tests; // FinNative
     use super::*;
     use crate::feed_state::PRES_NONE;
 
@@ -2527,56 +2443,6 @@ mod neutral_open_tests {
             session: None,
             hls_abr: None,
             auto_original: None,
-        }
-    }
-
-    /// FinNative: a track the app converts opens the sink as AC3 and names itself so in the
-    /// read-out, which is also what the demuxer checks its source codec against. Off 1x it is PCM.
-    #[test]
-    fn a_converted_track_opens_as_the_apps_own_ac3() {
-        struct Reset;
-        impl Drop for Reset {
-            fn drop(&mut self) {
-                plx_os::devcaps::set_tv_audio_conversion(false);
-                plx_os::devcaps::set_tv_audio_converter(false);
-                crate::set_convert_audio(false);
-                TEST_SHARED.reset_session();
-            }
-        }
-        let _serial = plx_base::testlock::serial();
-        let _reset = Reset;
-        plx_os::devcaps::set_tv_audio_converter(true);
-        plx_os::devcaps::set_tv_audio_conversion(true);
-        let mt = unsafe { MainThread::assume() };
-        for (rate, declared) in [
-            (crate::shared::RATE_NORMAL, plx_playback_contract::feed::DG_LOAD_A_CONVERTED_AC3),
-            (crate::shared::RATE_NORMAL * 3 / 2, 5),
-        ] {
-            TEST_SHARED.reset_session();
-            let mut open = dts_core_open();
-            let audio = open.sink_open.audio.as_mut().expect("audio");
-            audio.codec = "truehd".into();
-            audio.kind = crate::RouteAudioKind::Codec("truehd".into());
-            let sink: Arc<dyn PacketSink> = Arc::new(crate::host_sink::HostPacketSink::new(
-                crate::host_sink::HostHooks::over(&crate::host_sink::NoFrames),
-            ));
-            let prepared = prepare_native_open(
-                &mt,
-                &TEST_SHARED,
-                false,
-                false,
-                Some(open),
-                None,
-                true,
-                rate,
-                Box::new(NoSideReader),
-                false,
-                plx_playback_contract::feed::DvLandingPlan::INERT,
-                &HOOKS,
-                &sink,
-            );
-            assert!(prepared.is_ok(), "rate {rate}");
-            assert_eq!(TEST_SHARED.dg_load_a.load(Ordering::Relaxed), declared, "rate {rate}");
         }
     }
 

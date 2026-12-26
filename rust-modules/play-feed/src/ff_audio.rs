@@ -67,7 +67,7 @@ pub(super) fn app_decodes_with(converting: bool, name: &str) -> bool {
 /// as PCM, `devcaps::audio_track_fits`), is declared AC3 and converted here, from this one answer
 /// (`devcaps::track_converted`), which it also hands to the demuxer ([`set_convert_audio`]). Never at
 /// a speed: there the speed decoder feeds every codec as PCM; never under receiver passthrough,
-/// where the receiver decodes the track as it is. `native_executor::prepare_native_open` asks it;
+/// where the receiver decodes the track as it is. `native_executor::finnative::prepare_load` asks it;
 /// a converted track is AC3 whatever its facts ([`declare_converted`]), and opens no PCM decoder.
 pub(crate) fn converts_load(session_rate: i32, open: &crate::open::PhysicalOpen) -> bool {
     let pcm_shape = match crate::app_pcm_for_rate(session_rate, open.pcm()) {
