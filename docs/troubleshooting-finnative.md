@@ -166,7 +166,7 @@ titles and subtitle text are never written. What remains can include item identi
 server. Someone with access to the same server could match
 one to a title, so think before you post a log in a public issue. The crash and stderr logs are
 not cleaned line by line the same way; they hold fault addresses and whatever the TV's libraries
-print. [The privacy policy](../PRIVACY.md) and [what the app
+print. [The privacy policy](privacy-finnative.md) and [what the app
 writes](install-finnative.md#what-it-writes) spell this out. Never post an access token or a
 passphrase, even if you see one in a file.
 
