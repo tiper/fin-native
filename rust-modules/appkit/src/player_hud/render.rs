@@ -1526,6 +1526,10 @@ mod tests {
         }
 
         fn scene(detail: Detail, appear: f32, closing: bool) -> Census {
+            scene_as(detail, appear, closing, true)
+        }
+
+        fn scene_as(detail: Detail, appear: f32, closing: bool, is_episode: bool) -> Census {
             let _serial = plx_base::testlock::serial();
             let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
             let mut store = plx_data::stores::metadata::MetadataStore::default();
@@ -1533,7 +1537,7 @@ mod tests {
             let hud = crate::player_hud::loaded::load_classic("0.0.0-test", plx_os::i18n::english(), &FM);
             assert!(hud.compiled.lookup(OPEN_INFO, Slot::Discs, true, true, false).is_some(), "classic has an info state");
             let ps = plx_media::route::PlaybackSession::IDLE;
-            let model = HudModel::default();
+            let model = HudModel { is_episode, ..HudModel::default() };
             let up = Countdown::default();
             let mut row = HudMotion::new();
             row.set_section_appear_for_test(Section::Info, appear);
@@ -1550,6 +1554,79 @@ mod tests {
                 row.follow(0);
             }
             census(|| with_df(|df| assert!(draw(&hud.compiled, &frame, df, &mut row, Painter::root()))))
+        }
+
+        /// **A movie's Info card places a vertical 2:3 poster (120x180) and starts the text column
+        /// right beside it** (`x = 108 + 120 + 34 = 262`), rather than letterboxing a vertical poster
+        /// inside a 16:9 320x180 box.
+        #[test]
+        fn a_movie_info_card_uses_a_vertical_poster_and_shifts_the_text_column_beside_it() {
+            let movie = scene_as(playing(), 1.0, false, false);
+            let (card, pad) = card_geometry();
+            let poster = Rect::new(card.x + pad, card.y + (card.h - 180.0) * 0.5, 120.0, 180.0);
+            assert!(
+                movie.3.iter().any(|(_, r, a)| *r == poster && (*a - 1.0).abs() < 0.001),
+                "movie Info card paints its 120x180 vertical poster slot: {:?}",
+                movie.3
+            );
+            assert!(
+                !movie.3.iter().any(|(_, r, _)| r.w == 320.0 && r.h == 180.0),
+                "movie Info card must not paint a 320x180 landscape still slot: {:?}",
+                movie.3
+            );
+            let title = movie.1.iter().find(|r| r.text == "The Long Title").expect("title run");
+            assert_eq!(title.at.x, poster.x + poster.w + 34.0, "text column sits 34px right of the vertical poster");
+        }
+
+        /// **A portrait `info.still` slot resolves at `POSTER_RES` without blur derivation**, sharing
+        /// the Home/Library/Detail poster cache key and never generating blurred pillarboxes, whereas
+        /// a landscape slot (episode still or legacy 16:9 HUD) keeps `480x270` + `Derive::STILL`.
+        #[test]
+        fn portrait_info_poster_resolves_poster_res_without_blur_and_landscape_keeps_still_derive() {
+            use plx_machine::machine::PosterKey;
+            use plx_ui::art_fit::Derive;
+            use plx_ui::tex::{Source, Warm};
+            use std::sync::Mutex;
+            static PROBES: Mutex<Vec<(i32, i32, bool, Option<Derive>)>> = Mutex::new(Vec::new());
+            struct Spy;
+            impl Source for Spy {
+                fn probe(&self, _: u16, _: &str, w: i32, h: i32, png: bool, derive: Option<Derive>) -> Option<PosterKey> {
+                    PROBES.lock().unwrap().push((w, h, png, derive));
+                    None
+                }
+                fn warm(&self, _: u16, _: &str, _: i32, _: i32, _: bool, _: Option<Derive>) -> Warm { Warm::Known }
+                fn logo(&self, _: u16, _: &str) -> Option<PosterKey> { None }
+                fn logo_warm(&self, _: u16, _: &str) -> Warm { Warm::Known }
+                fn unresident(&self, _: PosterKey, _: bool) {}
+                fn idle(&self) -> bool { true }
+            }
+            static SPY: Spy = Spy;
+            let _serial = plx_base::testlock::serial();
+            let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+            plx_ui::tex::install(&SPY);
+
+            let mut store = plx_data::stores::metadata::MetadataStore::default();
+            plx_data::metadata::set_current_for_test(store.state_mut(), Some(playing()));
+            let hud = crate::player_hud::loaded::load_classic("0.0.0-test", plx_os::i18n::english(), &FM);
+            let ps = plx_media::route::PlaybackSession::IDLE;
+            let up = Countdown::default();
+            let (pw, ph) = plx_ui::widgets::POSTER_RES;
+
+            for (is_episode, expect) in [(false, (pw, ph, false, None)), (true, (480, 270, false, Some(Derive::STILL)))] {
+                PROBES.lock().unwrap().clear();
+                let model = HudModel { is_episode, ..HudModel::default() };
+                let mut row = HudMotion::new();
+                row.set_section_appear_for_test(Section::Info, 1.0);
+                let frame = Frame {
+                    press: Default::default(),
+                    entry: EntryId(0), ps: &ps, model: &model, up: &up,
+                    slot: ControlSlot::Discs(Controls::NONE), busy: Busy::None,
+                    focus: GROUP_SCRUB, btn: 0, tab: 0, open: OPEN_INFO,
+                    now: 1_000, transport: false, measure: &FM, meta: store.view(), room_line: None,
+                };
+                with_df(|df| assert!(draw(&hud.compiled, &frame, df, &mut row, Painter::root())));
+                assert_eq!(*PROBES.lock().unwrap(), vec![expect], "is_episode={is_episode}");
+            }
         }
 
         /// **The card's appear is the card's**: at every point of the spring the section path draws what the
