@@ -106,8 +106,8 @@ impl Lane {
             }
             // The trial's own `PendingOriginal` owns commit and rollback from here.
             ClaimTail::Original(_) => true,
-            ClaimTail::Rejected(_) => {
-                finish_route_action(&mut self.ps, action, RouteApplyResult::Rejected);
+            ClaimTail::Rejected(_, refusal) => {
+                finish_rejected_route_action(&mut self.ps, action, refusal);
                 false
             }
         }
@@ -164,7 +164,7 @@ impl Lane {
 }
 
 fn is_rejected(tail: &ClaimTail) -> bool {
-    matches!(tail, ClaimTail::Rejected(_))
+    matches!(tail, ClaimTail::Rejected(..))
 }
 
 /// A selection PUT line's `key` parameter.
@@ -1068,5 +1068,272 @@ fn a_refused_pick_puts_the_memory_note_back() {
     assert!(!cur_memory_note(&lane.ps), "setup: the pick ended the note");
     assert!(!lane.fly(), "the server refused the burn");
     assert_eq!((cur_sub_mode(&lane.ps), cur_memory_note(&lane.ps)), (SubMode::ForcedOnly, true));
+    lane.finish();
+}
+
+/// Regression test (Discussion #1833): a refused live burn-in retranscode must log the numeric PMS
+/// decision codes and safe classification without leaking server prose / paths / tokens, propagate
+/// `RetranscodeRefusal::Server(codes)` through `ClaimTail::Rejected`, and publish a `RouteNotice`
+/// for the player HUD.
+#[test]
+fn retranscode_refusal_logs_numeric_decision_codes_without_leaking_prose() {
+    plx_base::eventlog::with_private_log(|| {
+        let mut lane = Lane::start(FlightRig::start);
+        lane.rig.answer_decisions_with(
+            br#"{"MediaContainer":{"generalDecisionCode":2000,"transcodeDecisionCode":4007,"transcodeDecisionText":"Cannot convert /private/user/secret.mkv on host-secret","Metadata":[]}}"#,
+        );
+        // Run `request_retranscode` directly on the test thread so `with_private_log` captures the
+        // worker's log line in isolation from any parallel test binary.
+        let action_for_log = {
+            lane.burn_pick();
+            claim_route_action().expect("queued burn claim")
+        };
+        let inputs = prepare_retranscode_inputs(&lane.ps, &action_for_log.ticket, OFFSET_SECS)
+            .expect("retranscode inputs");
+        let contract = plain_rebuild_precheck(&mut lane.ps, &action_for_log.ticket).expect("contract");
+        let err = request_retranscode(
+            &plx_base::task::OffFrame::for_test(),
+            &inputs,
+            &PutTrail::default(),
+            contract,
+        )
+        .err()
+        .expect("server must refuse decision");
+        assert_eq!(
+            err,
+            RetranscodeRefusal::Server(DecisionCodes { general: Some(2000), transcode: Some(4007) })
+        );
+        let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+        assert!(
+            log.contains("retranscode decision refused")
+                && log.contains("general=Some(2000)")
+                && log.contains("transcode=Some(4007)")
+                && log.contains("2000/4007"),
+            "expected numeric PMS decision codes and safe class in log, got:\n{log}"
+        );
+        assert!(
+            !log.contains("/private/user/secret.mkv") && !log.contains("host-secret"),
+            "must never leak raw server prose/paths into event log:\n{log}"
+        );
+        // Settle the direct claim so the flight test below starts clean from Stable.
+        assert!(finish_rejected_route_action(&mut lane.ps, &action_for_log, err));
+        assert_eq!(
+            route_notice(&lane.ps).map(|n| n.kind),
+            Some(RouteNoticeKind::SubtitleRefused(RetranscodeRefusal::Server(DecisionCodes {
+                general: Some(2000),
+                transcode: Some(4007),
+            })))
+        );
+
+        // Now verify the full async worker flight propagates `RetranscodeRefusal::Server(codes)`
+        // through `ClaimTail::Rejected` and publishes the HUD notice.
+        lane.burn_pick();
+        lane.launch();
+        let (action, tail) = lane.await_landing();
+        assert_eq!(
+            tail,
+            ClaimTail::Rejected(
+                RETRANSCODE_REJECTED,
+                RetranscodeRefusal::Server(DecisionCodes { general: Some(2000), transcode: Some(4007) }),
+            )
+        );
+        assert!(!lane.settle(&action, tail));
+        assert_eq!(cur_sub_sid(&lane.ps), HELD_SUB, "previous subtitle is restored");
+        assert_eq!(
+            route_notice(&lane.ps).map(|n| n.kind),
+            Some(RouteNoticeKind::SubtitleRefused(RetranscodeRefusal::Server(DecisionCodes {
+                general: Some(2000),
+                transcode: Some(4007),
+            })))
+        );
+        lane.finish();
+    });
+}
+
+/// Refusing a live subtitle pick with `generalDecisionCode == 2007` propagates
+/// `RetranscodeRefusal::StreamLimit` and publishes a stream-limit route notice.
+#[test]
+fn retranscode_stream_limit_refusal_propagates_and_publishes_stream_limit_notice() {
+    let mut lane = Lane::start(FlightRig::start);
+    lane.rig.answer_decisions_with(
+        br#"{"MediaContainer":{"generalDecisionCode":2007,"generalDecisionText":"Playback stopped due to stream limit","Metadata":[]}}"#,
+    );
+    lane.burn_pick();
+    lane.launch();
+    let (action, tail) = lane.await_landing();
+    assert_eq!(tail, ClaimTail::Rejected(RETRANSCODE_REJECTED, RetranscodeRefusal::StreamLimit));
+    assert!(!lane.settle(&action, tail));
+    assert_eq!(
+        route_notice(&lane.ps).map(|n| n.kind),
+        Some(RouteNoticeKind::SubtitleRefused(RetranscodeRefusal::StreamLimit))
+    );
+    lane.finish();
+}
+
+/// A pre-selected Detail subtitle withheld on a copy remux survives a later refused live pick
+/// (restored by `AppliedSubtitle`) while still publishing the live refusal notice and keeping
+/// `cur_memory_note` untouched.
+#[test]
+fn preselected_subtitle_note_survives_refused_live_pick() {
+    let mut lane = Lane::start(FlightRig::start);
+    lane.ps.cur_sub_sid = 0;
+    lane.ps.cur_preselected_sub_note = true;
+    lane.ps.cur_memory_note = false;
+    publish_applied_route_projection(&lane.ps);
+    lane.rig.refuse_decisions(1);
+    lane.burn_pick();
+    assert_eq!(cur_subtitle_withheld(&lane.ps), None, "setup: staging a different pick clears the note");
+    assert!(!lane.fly(), "server refused the burn");
+    assert_eq!(cur_sub_sid(&lane.ps), 0, "Off is restored");
+    assert!(!cur_memory_note(&lane.ps), "PR #1870 track-memory note stays false");
+    assert_eq!(
+        cur_subtitle_withheld(&lane.ps),
+        Some(SubtitleWithheld::Preselected),
+        "pre-selected note is put back with the restored route"
+    );
+    assert!(matches!(
+        route_notice(&lane.ps).map(|n| n.kind),
+        Some(RouteNoticeKind::SubtitleRefused(RetranscodeRefusal::Server(_)))
+    ));
+    lane.finish();
+}
+
+/// Silent background automatic route probes must never publish a user-facing HUD refusal notice.
+#[test]
+fn automatic_refusal_publishes_no_user_route_notice() {
+    let mut lane = Lane::start(FlightRig::start_hls);
+    lane.rig.refuse_decisions(1);
+    let res = publish_automatic_route_intent(AutomaticRouteIntent::HlsToOriginal {
+        ticket: worker_ticket(),
+        evidence_kbps: 80_000,
+        position_ns: 60_000_000_000,
+    });
+    assert_eq!(res, AutomaticIntentResult::Accepted);
+    let action = claim_route_action().expect("automatic claim");
+    assert!(finish_rejected_route_action(&mut lane.ps, &action, RetranscodeRefusal::Other));
+    assert_eq!(route_notice(&lane.ps), None, "automatic background refusal must stay silent in HUD");
+    lane.finish();
+}
+
+/// Stopping playback clears any active one-shot `route_notice` so the next playback's loading screen
+/// never flashes the previous item's notice, while keeping `next_notice_serial` strictly monotonic.
+#[test]
+fn stopped_playback_clears_route_notice_and_keeps_serial_monotonic() {
+    let mut ps = PlaybackSession::IDLE;
+    ps.push_route_notice(RouteNoticeKind::SubtitleRefused(RetranscodeRefusal::Other));
+    let first = route_notice(&ps).expect("first notice");
+    retire_stopped_playback(&mut ps, StopKind::Visit);
+    assert_eq!(route_notice(&ps), None, "stop must clear the outgoing playback's notice");
+    ps.push_route_notice(RouteNoticeKind::PreselectedSubtitleWithheld);
+    let second = route_notice(&ps).expect("second notice");
+    assert!(second.serial > first.serial, "serial must advance past the prior playback: {first:?} -> {second:?}");
+}
+
+/// With `ForcedOnly` active, picking a different audio track can derive a new forced subtitle via
+/// `follow_audio_with_forced_only`. When PMS refuses that audio rebuild, the HUD notice must blame
+/// audio (`AudioRefused`), not subtitles (`SubtitleRefused`).
+#[test]
+fn refused_audio_rebuild_with_forced_only_derived_subtitle_blames_audio() {
+    let mut lane = Lane::start(FlightRig::start);
+    lane.ps.sub_mode = SubMode::ForcedOnly;
+    lane.ps.cur_sub_sid = HELD_SUB;
+    lane.ps.cur_sub_derived = false;
+    lane.ps.track_ctx = Some(TrackContext {
+        audio: vec![(HELD_AUDIO, "eng".into()), (36_016, "jpn".into())],
+        audio_lang: "eng".into(),
+        subs: vec![
+            plx_data::metadata::Stream {
+                id: HELD_SUB,
+                lang_code: "eng".into(),
+                forced: true,
+                codec: "srt".into(),
+                ..Default::default()
+            },
+            plx_data::metadata::Stream {
+                id: 96_050,
+                lang_code: "jpn".into(),
+                forced: true,
+                codec: "srt".into(),
+                ..Default::default()
+            },
+        ],
+        forced_lang: "eng".into(),
+        rematch: None,
+    });
+    publish_applied_route_projection(&lane.ps);
+
+    lane.rig.refuse_decisions(1);
+    assert!(commit_audio_pick(&mut lane.ps, eac3(36_016, 2), Some(japanese_eac3())));
+    assert_eq!(cur_sub_sid(&lane.ps), 96_050, "setup: audio pick derived the Japanese forced subtitle");
+    assert!(!lane.fly(), "server refused the audio rebuild");
+    assert!(
+        matches!(
+            route_notice(&lane.ps).map(|n| n.kind),
+            Some(RouteNoticeKind::AudioRefused(RetranscodeRefusal::Server(_)))
+        ),
+        "expected AudioRefused when ForcedOnly derived the subtitle change, got {:?}",
+        route_notice(&lane.ps)
+    );
+    lane.finish();
+}
+
+/// Enhanced `request_retranscode` calls log explicit PMS numeric refusal codes (`2000`) before
+/// returning `RetranscodeRefusal::Enhancement`, while ignored `audio=copy` responses stay separate.
+#[test]
+fn enhanced_retranscode_refusal_logs_numeric_codes_without_logging_ignored_copy() {
+    let mut lane = Lane::start(FlightRig::start);
+    let action = {
+        lane.burn_pick();
+        claim_route_action().expect("queued claim")
+    };
+    let inputs = prepare_retranscode_inputs(&lane.ps, &action.ticket, OFFSET_SECS).expect("inputs");
+    let mut contract = plain_rebuild_precheck(&mut lane.ps, &action.ticket).expect("contract");
+    contract.audio = plx_plex::plex::AudioEnhancements { boost_dialog: true, normalize_loudness: false };
+
+    // Case 1: explicit PMS 2000 refusal logs numeric codes before enhancement fallback.
+    plx_base::eventlog::with_private_log(|| {
+        lane.rig.answer_decisions_with(
+            br#"{"MediaContainer":{"generalDecisionCode":2000,"mdeDecisionCode":2000,"transcodeDecisionCode":4020,"transcodeDecisionText":"Server declined /secret/enh","Metadata":[]}}"#,
+        );
+        let err = request_retranscode(
+            &plx_base::task::OffFrame::for_test(),
+            &inputs,
+            &PutTrail::default(),
+            contract,
+        )
+        .err()
+        .expect("enhanced 2000 must refuse");
+        assert_eq!(err, RetranscodeRefusal::Enhancement);
+        let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+        assert!(
+            log.contains("retranscode decision refused")
+                && log.contains("general=Some(2000)")
+                && log.contains("transcode=Some(4020)"),
+            "expected numeric codes logged for enhanced 2000 refusal, got:\n{log}"
+        );
+        assert!(!log.contains("/secret/enh"), "must never leak server prose:\n{log}");
+    });
+
+    // Case 2: ignored audio=copy (1001) falls back as Enhancement WITHOUT logging a decision refusal.
+    plx_base::eventlog::with_private_log(|| {
+        lane.rig.answer_decisions_with(
+            br#"{"MediaContainer":{"generalDecisionCode":1001,"Metadata":[{"Media":[{"Part":[{"decision":"transcode","Stream":[{"streamType":2,"decision":"copy"}]}]}]}]}}"#,
+        );
+        let err = request_retranscode(
+            &plx_base::task::OffFrame::for_test(),
+            &inputs,
+            &PutTrail::default(),
+            contract,
+        )
+        .err()
+        .expect("ignored audio=copy must refuse enhancement");
+        assert_eq!(err, RetranscodeRefusal::Enhancement);
+        let log = std::fs::read_to_string(plx_base::eventlog::events_log()).unwrap_or_default();
+        assert!(
+            !log.contains("retranscode decision refused"),
+            "ignored audio=copy must stay separate from explicit decision refusals:\n{log}"
+        );
+    });
+    assert!(finish_rejected_route_action(&mut lane.ps, &action, RetranscodeRefusal::Enhancement));
     lane.finish();
 }

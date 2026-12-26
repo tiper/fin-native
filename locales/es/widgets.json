@@ -272,5 +272,11 @@
   "widgets.tracks.style_edge": "Borde",
   "widgets.tracks.style_background": "Fondo",
   "widgets.tracks.style_font_fallback": "Sin letras de {language}: se muestra en Noto",
-  "widgets.tracks.style_font_fallback_note": "Esta fuente no tiene letras de {language}; se muestran en Noto."
+  "widgets.tracks.style_font_fallback_note": "Esta fuente no tiene letras de {language}; se muestran en Noto.",
+  "widgets.tracks.sub_selected_note": "Los subtítulos que elegiste no se pueden mostrar con este vídeo.",
+  "widgets.player.refused_stream_limit": "Límite de reproducciones alcanzado en tu servidor Plex.",
+  "widgets.player.refused_subtitles": "Tu servidor Plex no pudo cambiar los subtítulos.",
+  "widgets.player.refused_audio": "Tu servidor Plex no pudo cambiar el audio.",
+  "widgets.player.refused_quality": "Tu servidor Plex no pudo cambiar la calidad del vídeo.",
+  "widgets.player.refused_change": "Tu servidor Plex no pudo aplicar ese cambio."
 }

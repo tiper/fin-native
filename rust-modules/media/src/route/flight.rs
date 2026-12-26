@@ -155,7 +155,7 @@ pub(super) enum RetranscodeClaimResult {
     /// installs it ([`install_auto_hls_outcome`]) and the pump reloads onto the HLS route.
     AutoHls(Box<AutoHlsLanding>),
     NativeAudio { ordinal: i32, codec: String },
-    Rejected(&'static str),
+    Rejected(&'static str, RetranscodeRefusal),
 }
 
 pub(super) struct AutoHlsLanding {
@@ -202,7 +202,7 @@ impl RetranscodeClaimResult {
                 let AutoHlsLanding { plan, outcome } = *landing;
                 discard_auto_hls(plan, outcome);
             }
-            Self::NativeAudio { .. } | Self::Rejected(_) => {}
+            Self::NativeAudio { .. } | Self::Rejected(..) => {}
         }
     }
 }
@@ -299,14 +299,16 @@ fn run_retranscode_claim_worker(
     if let ClaimWork::Rebase(plan) = work {
         let outcome = run_rebase(off, &plan);
         return match (outcome, fallback) {
-            (RebaseOutcome::Refused, RetranscodeFallback::RejectWith(reason)) => RetranscodeClaimResult::Rejected(reason),
+            (RebaseOutcome::Refused(why), RetranscodeFallback::RejectWith(reason)) => {
+                RetranscodeClaimResult::Rejected(reason, why)
+            }
             (outcome, _) => RetranscodeClaimResult::Rebase(Box::new(RebaseLanding { plan: *plan, outcome })),
         };
     }
     // The automatic fallback carries its own inputs in its plan, like a rebuild.
     if let ClaimWork::AutoHls(plan) = work {
         return match run_auto_hls(off, &plan, puts) {
-            AutoHlsOutcome::Refused => RetranscodeClaimResult::Rejected(AUTO_HLS_REJECTED),
+            AutoHlsOutcome::Refused => RetranscodeClaimResult::Rejected(AUTO_HLS_REJECTED, RetranscodeRefusal::Other),
             outcome => RetranscodeClaimResult::AutoHls(Box::new(AutoHlsLanding { plan: *plan, outcome })),
         };
     }
@@ -319,8 +321,7 @@ fn run_retranscode_claim_worker(
         ClaimWork::EncodeRecovery(_, id) => Some(*id),
         _ => None,
     };
-    let mut primary_stream_limit = false;
-    match work {
+    let primary_refusal = match work {
         ClaimWork::Rebase(_) | ClaimWork::AutoHls(_) => unreachable!("handled above"),
         ClaimWork::Encode(primary_contract) | ClaimWork::EncodeRecovery(primary_contract, _) => {
             let inputs = claim_inputs();
@@ -330,35 +331,35 @@ fn run_retranscode_claim_worker(
                     applied.recovery_offer = recovery_recipe;
                     return RetranscodeClaimResult::Retranscode(applied);
                 }
-                RetranscodeWorkerOutcome::Refused(RetranscodeRefusal::StreamLimit) => {
-                    primary_stream_limit = true;
-                }
-                RetranscodeWorkerOutcome::Refused(RetranscodeRefusal::Other) => {}
+                RetranscodeWorkerOutcome::Refused(why) => why,
             }
         }
-        ClaimWork::RecoverOriginal(plan) => {
-            if let Some(net) = run_original_recovery(off, &plan, puts) {
+        ClaimWork::RecoverOriginal(plan) => match run_original_recovery(off, &plan, puts) {
+            Ok(net) => {
                 return RetranscodeClaimResult::OriginalRecovery(Box::new(OriginalRecoveryLanding { plan: *plan, net }));
             }
-            // The recovery's own selection PUT named the candidate's track; a rebuild owed to a
-            // displaced pick names the session's, so it sends its own, once, like any other claim.
-            if matches!(fallback, RetranscodeFallback::Retranscode(_)) {
-                puts.note(select_streams_for_encode(off, claim_inputs()));
+            Err(why) => {
+                // The recovery's own selection PUT named the candidate's track; a rebuild owed to a
+                // displaced pick names the session's, so it sends its own, once, like any other claim.
+                if matches!(fallback, RetranscodeFallback::Retranscode(_)) {
+                    puts.note(select_streams_for_encode(off, claim_inputs()));
+                }
+                why
             }
-        }
-    }
+        },
+    };
     match fallback {
-        RetranscodeFallback::RejectWith(reason) => RetranscodeClaimResult::Rejected(reason),
+        RetranscodeFallback::RejectWith(reason) => RetranscodeClaimResult::Rejected(reason, primary_refusal),
         RetranscodeFallback::Native { ordinal, codec } => {
             RetranscodeClaimResult::NativeAudio { ordinal, codec }
         }
-        RetranscodeFallback::Retranscode(_) if primary_stream_limit => {
+        RetranscodeFallback::Retranscode(_) if primary_refusal == RetranscodeRefusal::StreamLimit => {
             // A 2007 stream limit applies to any new encode session; skip the Legacy retry.
-            RetranscodeClaimResult::Rejected(LEGACY_REJECTED)
+            RetranscodeClaimResult::Rejected(LEGACY_REJECTED, RetranscodeRefusal::StreamLimit)
         }
         RetranscodeFallback::Retranscode(contract) => match try_retranscode(off, claim_inputs(), puts, contract) {
             RetranscodeWorkerOutcome::Applied(applied) => RetranscodeClaimResult::Retranscode(applied),
-            RetranscodeWorkerOutcome::Refused(_) => RetranscodeClaimResult::Rejected(LEGACY_REJECTED),
+            RetranscodeWorkerOutcome::Refused(why) => RetranscodeClaimResult::Rejected(LEGACY_REJECTED, why),
         },
     }
 }
@@ -454,7 +455,7 @@ fn spawn_flight_worker(
             }
             run_retranscode_claim_worker(off, inputs.as_ref(), work, fallback, &mut puts)
         }))
-        .unwrap_or(RetranscodeClaimResult::Rejected(RETRANSCODE_WORKER_PANICKED));
+        .unwrap_or(RetranscodeClaimResult::Rejected(RETRANSCODE_WORKER_PANICKED, RetranscodeRefusal::Other));
         let selection = selection_of.map(|(sid, before)| FlightSelection { sid, before, sent: puts.sent() });
         post_claim_landing(RetranscodeClaimLanding { owner, pending_seek, user_target, result, selection });
     })
@@ -872,7 +873,7 @@ fn install_claim_landing(
                 ClaimTail::Retranscode
             } else {
                 stop_discarded_landing(applied);
-                ClaimTail::Rejected(RETRANSCODE_REJECTED)
+                ClaimTail::Rejected(RETRANSCODE_REJECTED, RetranscodeRefusal::Other)
             }
         }
         RetranscodeClaimResult::OriginalRecovery(recovery) => {
@@ -889,7 +890,7 @@ fn install_claim_landing(
                     settle_claim_memos(ps, action.serial(), true);
                     ClaimTail::Original(reload)
                 }
-                None => ClaimTail::Rejected(ENHANCEMENT_REJECTED),
+                None => ClaimTail::Rejected(ENHANCEMENT_REJECTED, RetranscodeRefusal::Other),
             }
         }
         RetranscodeClaimResult::Rebase(landing) => {
@@ -902,7 +903,7 @@ fn install_claim_landing(
                     advance_claim_snapshot(&mut action, |p| installed.apply_to_projection(p));
                     ClaimTail::Adaptive
                 }
-                None => ClaimTail::Rejected(ADAPTIVE_REJECTED),
+                None => ClaimTail::Rejected(ADAPTIVE_REJECTED, RetranscodeRefusal::Other),
             }
         }
         RetranscodeClaimResult::AutoHls(landing) => {
@@ -919,12 +920,12 @@ fn install_claim_landing(
                     }
                     ClaimTail::Retranscode
                 }
-                None => ClaimTail::Rejected(AUTO_HLS_REJECTED),
+                None => ClaimTail::Rejected(AUTO_HLS_REJECTED, RetranscodeRefusal::Other),
             }
         }
         RetranscodeClaimResult::NativeAudio { ordinal, codec } => {
             if !ps.backends().feed {
-                ClaimTail::Rejected("native audio requires Feed")
+                ClaimTail::Rejected("native audio requires Feed", RetranscodeRefusal::Other)
             } else {
                 // `stage_native_audio` moves `ps.stream_acodec`; it touches no other projection field
                 // (the desired audio index and cues live outside it).
@@ -933,12 +934,12 @@ fn install_claim_landing(
                 ClaimTail::NativeAudio
             }
         }
-        RetranscodeClaimResult::Rejected(reason) => ClaimTail::Rejected(reason),
+        RetranscodeClaimResult::Rejected(reason, refusal) => ClaimTail::Rejected(reason, refusal),
     };
     // The PUTs the worker sent stand or are undone with the claim: the landing is this flight's
     // current one (the drain checked), so nothing superseded it.
     if let Some(selection) = selection {
-        selection.settle(ps, !matches!(tail, ClaimTail::Rejected(_)));
+        selection.settle(ps, !matches!(tail, ClaimTail::Rejected(..)));
     }
     (action, tail)
 }

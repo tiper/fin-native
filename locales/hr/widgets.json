@@ -272,5 +272,11 @@
   "widgets.tracks.style_edge": "Rub",
   "widgets.tracks.style_background": "Pozadina",
   "widgets.tracks.style_font_fallback": "Nema slova za {language}, prikaz u fontu Noto",
-  "widgets.tracks.style_font_fallback_note": "Ovaj font nema slova za {language}, pa se prikazuju fontom Noto."
+  "widgets.tracks.style_font_fallback_note": "Ovaj font nema slova za {language}, pa se prikazuju fontom Noto.",
+  "widgets.tracks.sub_selected_note": "Odabrani titlovi ne mogu se prikazati uz ovaj videozapis.",
+  "widgets.player.refused_stream_limit": "Dosegnuto je ograničenje tokova na Plex poslužitelju.",
+  "widgets.player.refused_subtitles": "Plex poslužitelj nije mogao promijeniti titlove.",
+  "widgets.player.refused_audio": "Plex poslužitelj nije mogao promijeniti zvuk.",
+  "widgets.player.refused_quality": "Plex poslužitelj nije mogao promijeniti kvalitetu videa.",
+  "widgets.player.refused_change": "Plex poslužitelj nije mogao primijeniti tu promjenu."
 }

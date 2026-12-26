@@ -268,5 +268,11 @@
   "widgets.tracks.style_edge": "Szegély",
   "widgets.tracks.style_background": "Háttér",
   "widgets.tracks.style_font_fallback": "Nincs betűje ehhez: {language}, Noto pótolja",
-  "widgets.tracks.style_font_fallback_note": "Ebben a betűtípusban nincsenek betűk ehhez: {language}, ezért Noto betűtípussal jelennek meg."
+  "widgets.tracks.style_font_fallback_note": "Ebben a betűtípusban nincsenek betűk ehhez: {language}, ezért Noto betűtípussal jelennek meg.",
+  "widgets.tracks.sub_selected_note": "A választott feliratok ennél a videónál nem jeleníthetők meg.",
+  "widgets.player.refused_stream_limit": "A Plex-szerver elérte a párhuzamos lejátszások korlátját.",
+  "widgets.player.refused_subtitles": "A Plex-szerver nem tudta átváltani a feliratot.",
+  "widgets.player.refused_audio": "A Plex-szerver nem tudta átváltani a hangot.",
+  "widgets.player.refused_quality": "A Plex-szerver nem tudta módosítani a videó minőségét.",
+  "widgets.player.refused_change": "A Plex-szerver nem tudta alkalmazni ezt a módosítást."
 }

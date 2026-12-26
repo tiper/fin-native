@@ -264,5 +264,11 @@
   "widgets.live.next_at": "다음 방송 {time}",
   "widgets.live.entry_none": "{number}번 채널 없음",
   "widgets.live.entry_more": "+{count}개 더 · ▲ ▼ 스크롤",
-  "widgets.live.playing": "재생 중"
+  "widgets.live.playing": "재생 중",
+  "widgets.tracks.sub_selected_note": "선택한 자막은 이 동영상에 표시할 수 없습니다.",
+  "widgets.player.refused_stream_limit": "Plex 서버의 동시 스트림 한도에 도달했습니다.",
+  "widgets.player.refused_subtitles": "Plex 서버가 자막을 전환하지 못했습니다.",
+  "widgets.player.refused_audio": "Plex 서버가 오디오를 전환하지 못했습니다.",
+  "widgets.player.refused_quality": "Plex 서버가 동영상 화질을 변경하지 못했습니다.",
+  "widgets.player.refused_change": "Plex 서버가 해당 변경을 적용하지 못했습니다."
 }

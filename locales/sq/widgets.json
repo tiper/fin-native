@@ -268,5 +268,11 @@
   "widgets.tracks.style_edge": "Skaji",
   "widgets.tracks.style_background": "Sfondi",
   "widgets.tracks.style_font_fallback": "Pa shkronja për {language}, shfaqet me Noto",
-  "widgets.tracks.style_font_fallback_note": "Ky font nuk ka shkronja për {language}, prandaj shfaqen me Noto."
+  "widgets.tracks.style_font_fallback_note": "Ky font nuk ka shkronja për {language}, prandaj shfaqen me Noto.",
+  "widgets.tracks.sub_selected_note": "Titrat që zgjodhe nuk mund të shfaqen me këtë video.",
+  "widgets.player.refused_stream_limit": "U arrit kufiri i transmetimeve në serverin tënd Plex.",
+  "widgets.player.refused_subtitles": "Serveri yt Plex nuk mundi t’i ndërronte titrat.",
+  "widgets.player.refused_audio": "Serveri yt Plex nuk mundi ta ndërronte audion.",
+  "widgets.player.refused_quality": "Serveri yt Plex nuk mundi ta ndryshonte cilësinë e videos.",
+  "widgets.player.refused_change": "Serveri yt Plex nuk mundi ta zbatonte këtë ndryshim."
 }

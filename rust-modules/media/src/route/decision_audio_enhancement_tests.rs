@@ -205,7 +205,7 @@ fn settle(ps: &mut PlaybackSession, action: &ClaimedRouteAction, tail: ClaimTail
             finish_route_action(ps, action, RouteApplyResult::Prepared)
         }
         ClaimTail::Original(_) => true,
-        ClaimTail::Rejected(_) => finish_route_action(ps, action, RouteApplyResult::Rejected),
+        ClaimTail::Rejected(_, refusal) => finish_rejected_route_action(ps, action, refusal),
     }
 }
 
@@ -785,7 +785,7 @@ fn a_release_claim_whose_remux_is_refused_is_rejected_after_a_worker_flight() {
     drop(_frame);
 
     let (action, tail, ..) = await_landing(&mut ps, "release claim worker never landed");
-    assert_eq!(tail, ClaimTail::Rejected(ENHANCEMENT_REJECTED));
+    assert!(matches!(tail, ClaimTail::Rejected(ENHANCEMENT_REJECTED, _)), "{tail:?}");
     settle(&mut ps, &action, tail);
     assert!(!original_recovery_pending(), "a refused release arms no way back");
     assert_eq!(ps.cur_contract.audio, PREF, "the enhanced route the viewer is hearing is untouched");
@@ -837,7 +837,7 @@ fn a_stale_release_landing_installs_nothing_and_stops_both_encoders() {
 
     let before_url = ps.url.clone();
     let (action, tail, ..) = take_ready_retranscode_claim(&mut ps).expect("the landing posted above");
-    assert_eq!(tail, ClaimTail::Rejected(ENHANCEMENT_REJECTED));
+    assert!(matches!(tail, ClaimTail::Rejected(ENHANCEMENT_REJECTED, _)), "{tail:?}");
     assert_eq!(ps.url, before_url, "a stale landing must never write over the live route");
     assert!(!original_recovery_pending(), "and arms no PendingOriginal");
     settle(&mut ps, &action, tail);
@@ -870,7 +870,7 @@ fn a_refused_spawn_settles_like_a_refused_decision_not_a_stuck_applying() {
         RetranscodeClaimDispatch::Pending | RetranscodeClaimDispatch::PendingNoHold => panic!("a forced spawn refusal must resolve synchronously"),
     };
     assert!(
-        matches!(tail, ClaimTail::Rejected(_)),
+        matches!(tail, ClaimTail::Rejected(..)),
         "a refused spawn must settle as a rejection, got {tail:?}",
     );
     settle(&mut ps, &action, tail);
@@ -901,7 +901,7 @@ fn a_refused_retranscode_still_stops_the_speculative_encoder() {
     install(&mut ps, &live, Delivery::Direct, a1(), Some(candidate(true, a1(), None)), 0);
     assert!(toggle(&mut ps, PREF));
     let (action, tail) = claim(&mut ps);
-    assert_eq!(tail, ClaimTail::Rejected(ENHANCEMENT_REJECTED));
+    assert!(matches!(tail, ClaimTail::Rejected(ENHANCEMENT_REJECTED, _)), "{tail:?}");
     settle(&mut ps, &action, tail);
     assert_eq!(
         ps.cur_enhancement,
@@ -1536,7 +1536,7 @@ fn subtitle_off_then_rejected_decision_keeps_sub0_no_burn_on_seek() {
     install(&mut ps, &live, Delivery::Direct, a1(), Some(candidate(true, a1(), Some(2))), 77);
     commit_subtitle_selection(&mut ps, -1, 0, false);
     let (action, tail) = claim(&mut ps);
-    assert_eq!(tail, ClaimTail::Rejected(ENHANCEMENT_REJECTED));
+    assert!(matches!(tail, ClaimTail::Rejected(ENHANCEMENT_REJECTED, _)), "{tail:?}");
     settle(&mut ps, &action, tail);
     assert_eq!(ps.cur_sub_sid, 0, "the Off was applied in place and survives the rejection");
     assert!(!is_transcoding(&ps));
@@ -1838,7 +1838,7 @@ fn bare_toggle_rejected_retained_row_shows_applied() {
     assert_eq!(displayed_audio_enhancements(&ps), PREF, "in flight: what was asked");
     let (action, tail) = claim(&mut ps);
     assert!(!action.displaced_pick);
-    assert_eq!(tail, ClaimTail::Rejected(ENHANCEMENT_REJECTED));
+    assert!(matches!(tail, ClaimTail::Rejected(ENHANCEMENT_REJECTED, _)), "{tail:?}");
     settle(&mut ps, &action, tail);
     assert_eq!(displayed_audio_enhancements(&ps), NONE, "settled: what plays");
     assert!(!is_transcoding(&ps), "current stream retained");
@@ -2311,10 +2311,9 @@ fn legacy_primary_rejection_keeps_the_legacy_rejected_label() {
             tail
         }
     };
-    assert_eq!(
-        tail,
-        ClaimTail::Rejected(LEGACY_REJECTED),
-        "a Legacy primary's own reload must keep its own label, not the plain retranscode's",
+    assert!(
+        matches!(tail, ClaimTail::Rejected(LEGACY_REJECTED, _)),
+        "a Legacy primary's own reload must keep its own label, not the plain retranscode's: {tail:?}",
     );
     live.finish();
     reset_player_control_for_test(&mut ps);
@@ -2368,7 +2367,7 @@ fn a_worker_panic_still_releases_applying_instead_of_hanging_forever() {
     assert!(matches!(dispatch, RetranscodeClaimDispatch::Pending));
 
     let (action, tail, ..) = await_landing(&mut ps, "a panicked worker left Applying stuck");
-    assert_eq!(tail, ClaimTail::Rejected(RETRANSCODE_WORKER_PANICKED));
+    assert_eq!(tail, ClaimTail::Rejected(RETRANSCODE_WORKER_PANICKED, RetranscodeRefusal::Other));
     settle(&mut ps, &action, tail);
     assert_eq!(phase(), ControlPhase::Stable, "the panic must still release the reducer");
     assert_eq!(ps.cur_enhancement, EnhancementOutcome::Off, "nothing reached PMS session state");
@@ -2689,7 +2688,7 @@ fn the_stale_arms_of_the_drain_stop_their_encoder_off_the_frame_thread() {
     {
         let _frame = plx_base::task::FrameScope::enter();
         let (_, tail, ..) = take_ready_retranscode_claim(&mut ps).expect("the landing posted above");
-        assert_eq!(tail, ClaimTail::Rejected(RETRANSCODE_REJECTED));
+        assert!(matches!(tail, ClaimTail::Rejected(RETRANSCODE_REJECTED, _)), "{tail:?}");
     }
     wait_until("the stale-ticket encoder stop", || stop_seen(&log, "stale-ticket-session"));
 
@@ -2804,7 +2803,7 @@ fn a_stale_landing_at_drain_time_stops_the_leaked_encoder_instead_of_installing_
     let (_, tail, ..) = take_ready_retranscode_claim(&mut ps).expect("the landing posted above");
     assert_eq!(
         tail,
-        ClaimTail::Rejected(RETRANSCODE_REJECTED),
+        ClaimTail::Rejected(RETRANSCODE_REJECTED, RetranscodeRefusal::Other),
         "a landing whose ticket went stale in the drain gap must be rejected, not installed",
     );
     assert_eq!(
@@ -3187,7 +3186,7 @@ fn a_user_claim_queued_mid_automatic_flight_waits_for_the_landing_and_runs_after
 
     let (landed, tail, ..) = await_landing(&mut ps, "automatic Original worker never landed");
     assert_eq!(landed.serial, action.serial);
-    assert_eq!(tail, ClaimTail::Rejected(AUTO_ORIGINAL_REJECTED), "a refused automatic Original is a plain rejection");
+    assert!(matches!(tail, ClaimTail::Rejected(AUTO_ORIGINAL_REJECTED, _)), "a refused automatic Original is a plain rejection: {tail:?}");
     assert!(settle(&mut ps, &action, tail));
     assert_eq!(phase(), ControlPhase::Stable);
     assert!(!original_recovery_pending());
@@ -3229,7 +3228,7 @@ fn a_refused_automatic_original_holds_the_source_gate_on_its_own_encoder_only() 
     drop(_frame);
     assert!(matches!(dispatch, RetranscodeClaimDispatch::Pending), "a remux reaches PMS: {dispatch:?}");
     let (_, tail, ..) = await_landing(&mut ps, "automatic Original worker never landed");
-    assert_eq!(tail, ClaimTail::Rejected(AUTO_ORIGINAL_REJECTED));
+    assert!(matches!(tail, ClaimTail::Rejected(AUTO_ORIGINAL_REJECTED, _)), "{tail:?}");
     assert!(settle(&mut ps, &action, tail));
 
     let (reopened, same) = hls_abr_control(&ps).expect("the retained HLS worker's capture");
@@ -3423,7 +3422,7 @@ fn a_refused_automatic_hls_flight_leaves_the_session_and_the_history_untouched()
 
     assert!(matches!(dispatch_auto_hls(&mut ps, &action), RetranscodeClaimDispatch::PendingNoHold));
     let (_, tail, ..) = await_landing(&mut ps, "the refusal never landed");
-    assert_eq!(tail, ClaimTail::Rejected(AUTO_HLS_REJECTED));
+    assert!(matches!(tail, ClaimTail::Rejected(AUTO_HLS_REJECTED, _)), "{tail:?}");
     assert_eq!(route_fields(&ps), before, "a refusal restores nothing because it wrote nothing");
     assert_eq!(ps.auto_switches, 0, "the anti-flap history prices what the viewer saw");
     assert!(settle(&mut ps, &action, tail));
@@ -3484,7 +3483,7 @@ fn an_automatic_hls_landing_the_route_moved_past_stops_only_its_replacement() {
 
     let ready = take_ready_flight(&mut ps, false).expect("the flight is still the current one");
     let ReadyFlight::Claim { tail, .. } = ready else { panic!("a claim's landing") };
-    assert_eq!(tail, ClaimTail::Rejected(AUTO_HLS_REJECTED));
+    assert!(matches!(tail, ClaimTail::Rejected(AUTO_HLS_REJECTED, _)), "{tail:?}");
     assert_eq!(route_fields(&ps), before, "a refused install writes nothing");
     assert_eq!(ps.auto_switches, 0);
     wait_until("the replacement's stop", || !replacement_stops(&log).is_empty());
@@ -3510,7 +3509,7 @@ fn a_user_claim_queued_mid_automatic_hls_flight_waits_for_the_landing_and_runs_a
 
     let (landed, tail, ..) = await_landing(&mut ps, "the automatic fallback never landed");
     assert_eq!(landed.serial, action.serial());
-    assert_eq!(tail, ClaimTail::Rejected(AUTO_HLS_REJECTED));
+    assert!(matches!(tail, ClaimTail::Rejected(AUTO_HLS_REJECTED, _)), "{tail:?}");
     assert!(settle(&mut ps, &landed, tail));
     assert_eq!(phase(), ControlPhase::Stable);
     let user = claim_route_action().expect("the queued user claim runs once the automatic flight has landed");
@@ -4729,7 +4728,7 @@ fn a_rejected_burn_pick_restores_the_drawn_tracks_ordinal() {
     commit_subtitle_selection(&mut ps, 5, 78, false);
     assert_eq!(ps.cur_sub_ordinal, 5);
     let (action, tail) = claim(&mut ps);
-    assert!(matches!(tail, ClaimTail::Rejected(_)), "{tail:?}");
+    assert!(matches!(tail, ClaimTail::Rejected(..)), "{tail:?}");
     settle(&mut ps, &action, tail);
     assert_eq!(ps.cur_sub_sid, 77, "the rejected pick is rolled back");
     assert_eq!(ps.cur_sub_ordinal, 2, "and so is the ordinal that names the track the reader reads");
@@ -4777,7 +4776,7 @@ fn a_rejected_burn_after_a_reader_failure_leaves_the_app_drawing() {
     side_subtitles_failed(&mut ps);
     assert!(ps.side_subs_refused);
     let (action, tail) = claim(&mut ps);
-    assert!(matches!(tail, ClaimTail::Rejected(_)), "{tail:?}");
+    assert!(matches!(tail, ClaimTail::Rejected(..)), "{tail:?}");
     settle(&mut ps, &action, tail);
     assert!(!ps.side_subs_refused, "the refusal belonged to the rejected rebuild");
     assert_eq!(subtitle_presenter(&ps), SubtitlePresenter::ClientOverRemux, "no selected subtitle nobody draws");

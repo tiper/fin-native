@@ -436,12 +436,13 @@ where
     let Some(state) = state_for(compiled, base, f) else { return DrawReceipt::default() };
     let layers = Layers::of(compiled, state, base, f, inline, row);
     let compact = state_for(compiled, 0, f);
+    let mut room = RoomLineTrack::default();
     if inline {
         let mut held: Vec<&str> = transport_ids(state).collect();
         for source in inline_sources(compiled, base, f).into_iter().filter(|source| source.key.open != base) {
             let fading = owed(source, &layers, |id| held.contains(&id));
             if !fading.is_empty() {
-                receipt.offer_drawn |= walk(compiled, source, f, df, row, p, &layers, Pick::Bands(&fading));
+                receipt.offer_drawn |= walk(compiled, source, f, df, row, p, &layers, Pick::Bands(&fading), &mut room);
                 held.extend(fading);
             }
         }
@@ -449,11 +450,11 @@ where
         if let Some(compact) = compact {
             let fading = owed(compact, &layers, |id| y_in(state, id).is_some());
             if !fading.is_empty() {
-                receipt.offer_drawn |= walk(compiled, compact, f, df, row, p, &layers, Pick::Bands(&fading));
+                receipt.offer_drawn |= walk(compiled, compact, f, df, row, p, &layers, Pick::Bands(&fading), &mut room);
             }
         }
     }
-    receipt.offer_drawn |= walk(compiled, state, f, df, row, p, &layers, Pick::All);
+    receipt.offer_drawn |= walk(compiled, state, f, df, row, p, &layers, Pick::All, &mut room);
     if !inline {
         let mut walked: Vec<&str> = Vec::new();
         for section in [Section::Chapters, Section::Info] {
@@ -465,11 +466,13 @@ where
                 let only_here = owed(leaving, &layers, |id| {
                     y_in(state, id).is_some() || compact.is_some_and(|c| y_in(c, id).is_some()) || walked.contains(&id)
                 });
-                receipt.offer_drawn |= walk(compiled, leaving, f, df, row, p, &layers, Pick::Leaving(bit, &only_here));
+                receipt.offer_drawn |=
+                    walk(compiled, leaving, f, df, row, p, &layers, Pick::Leaving(bit, &only_here), &mut room);
                 walked.extend(only_here);
             }
         }
     }
+    room.draw_fallback(f, p.alpha(row.preview.motion.chrome_alpha(f.now)));
     receipt
 }
 
@@ -493,7 +496,52 @@ pub fn draw_state<H: Host>(compiled: &Compiled, state: &CompiledState, f: &Frame
 where
     H::Elem: IndexElem,
 {
-    walk(compiled, state, f, df, row, p, &Layers::settled(), Pick::All);
+    let mut room = RoomLineTrack::default();
+    walk(compiled, state, f, df, row, p, &Layers::settled(), Pick::All, &mut room);
+    room.draw_fallback(f, p.alpha(row.preview.motion.chrome_alpha(f.now)));
+}
+
+/// Tracks whether any `walk` in this frame drew `Frame::room_line` in a visible `title.kicker`,
+/// plus the highest anchor rect seen across all walks, so the kickerless fallback draws at most
+/// once per frame after every walk finishes (never twice while a modal section is fading out).
+#[derive(Default)]
+struct RoomLineTrack {
+    drawn: bool,
+    eligible: bool,
+    anchor: Option<(Rect, Painter)>,
+}
+
+impl RoomLineTrack {
+    fn record_anchor(&mut self, rect: Rect, painter: Painter) {
+        if self.anchor.is_none_or(|(best, _)| rect.y < best.y) {
+            self.anchor = Some((rect, painter));
+        }
+    }
+
+    fn draw_fallback(&self, f: &Frame<'_>, pc: Painter) {
+        let Some(line) = f.room_line else { return };
+        if self.drawn || !self.eligible {
+            return;
+        }
+        let classic = TitleLook::default();
+        let (anchor, q) = self.anchor.unwrap_or((
+            Rect::new(classic.x, classic.title_y, plx_ui::consts::SCR_W - 2.0 * classic.x, 0.0),
+            pc,
+        ));
+        let line_h = 34.0;
+        let gap = if anchor.h <= 12.0 { 12.0 } else { 0.0 };
+        let y = (anchor.y - line_h - gap).max(plx_ui::theme::space::MD);
+        let rect = Rect::new(anchor.x, y, anchor.w, line_h);
+        TitleLine {
+            rect,
+            size: classic.kicker_size,
+            bold: true,
+            ink: plx_ui::theme::TEXT_PRIMARY,
+            max_lines: 1,
+            leading: line_h,
+        }
+        .draw(q, line, f.measure);
+    }
 }
 
 /// **Which spans a walk takes.**
@@ -531,6 +579,7 @@ fn walk<H: Host>(
     p: Painter,
     layers: &Layers<'_>,
     pick: Pick<'_>,
+    room: &mut RoomLineTrack,
 ) -> bool where
     H::Elem: IndexElem,
 {
@@ -544,6 +593,9 @@ fn walk<H: Host>(
     // the card has the room; the bar, the knob and both clocks stay. The same alpha restores them.
     let chrome_a = row.preview.motion.chrome_alpha(f.now);
     let chrome = chrome_a > 0.004;
+    if !hides_transport && chrome {
+        room.eligible = true;
+    }
     let pc = p.alpha(chrome_a);
     let walked = p;
     if (!f.transport && !layers.moving) || !chrome {
@@ -593,10 +645,21 @@ fn walk<H: Host>(
                 _ if hides_transport && !is_section_tab(op) => {}
                 DrawOp::Text { bind, rect, size, bold, ink, alpha, max_lines, leading } => match text_of(bind) {
                     Some(Text::Kicker) => {
-                        if let Some(previous) = kicker_rect.take() { draw_title(f, row, q, Some(previous), None); }
+                        if let Some(previous) = kicker_rect.take() {
+                            room.drawn |= draw_title(f, row, q, Some(previous), None);
+                        }
                         kicker_rect = Some(TitleLine::of(f, *rect, *size, bold, ink, *alpha, *max_lines, *leading));
                     }
-                    Some(Text::Title) => draw_title(f, row, q, kicker_rect.take(), Some(TitleLine::of(f, *rect, *size, bold, ink, *alpha, *max_lines, *leading))),
+                    Some(Text::Title) => {
+                        room.record_anchor(*rect, q);
+                        room.drawn |= draw_title(
+                            f,
+                            row,
+                            q,
+                            kicker_rect.take(),
+                            Some(TitleLine::of(f, *rect, *size, bold, ink, *alpha, *max_lines, *leading)),
+                        );
+                    }
                     None => sections::text(f, q, *rect, bind, *size, bold, ink, *alpha, *max_lines, *leading),
                 },
                 DrawOp::Control(c) => {
@@ -660,6 +723,7 @@ fn walk<H: Host>(
                         end_time_lane: clock_rects.end_time,
                     };
                     draw_playbar_look(q, live, look, f.measure);
+                    room.record_anchor(*track, q);
                     bar = Some((live, *track));
                 }
                 DrawOp::Ground { rect, ink, radius } => sections::ground(q, *rect, *radius, ink, f),
@@ -672,7 +736,9 @@ fn walk<H: Host>(
                 DrawOp::Strip { .. } => sections::strip(f, df, row, q, op, moved, compiled),
             }
         }
-        if let Some(kicker) = kicker_rect.take() { draw_title(f, row, q, Some(kicker), None); }
+        if let Some(kicker) = kicker_rect.take() {
+            room.drawn |= draw_title(f, row, q, Some(kicker), None);
+        }
         if let Some((tabs_right, cy)) = tab_band {
             let shares_standin_band = !span.band.is_empty()
                 && state.spans.iter().any(|s| {
@@ -790,8 +856,8 @@ impl TitleLine {
 
 /// The title pair, in the cell the compile placed it: the kicker's rect and size, and the main line's. The
 /// main line's right edge is the bound both lines fit before (the `w: fill` cell's, golden-pinned for classic in
-/// `classic-title-right.golden.tsv`).
-fn draw_title(f: &Frame<'_>, row: &mut HudMotion, q: Painter, kicker: Option<TitleLine>, main: Option<TitleLine>) {
+/// `classic-title-right.golden.tsv`). Returns whether `f.room_line` was visibly drawn in the kicker.
+fn draw_title(f: &Frame<'_>, row: &mut HudMotion, q: Painter, kicker: Option<TitleLine>, main: Option<TitleLine>) -> bool {
     let separate = main.is_none_or(|main| main.max_lines > 1 || kicker.is_some_and(|k| k.max_lines > 1 || k.rect.x != main.rect.x || k.rect.w != main.rect.w));
     if separate {
         let words = |ptr: *const std::os::raw::c_char| if ptr.is_null() { String::new() } else { unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned() };
@@ -801,12 +867,13 @@ fn draw_title(f: &Frame<'_>, row: &mut HudMotion, q: Painter, kicker: Option<Tit
             (words(plx_media::route::ctxline_cptr(f.ps)), words(plx_media::route::title_cptr(f.ps)))
         };
         let context = f.room_line.map_or(context, str::to_owned);
+        let drew_room = f.room_line.is_some() && kicker.is_some();
         if let Some(line) = kicker { line.draw(q, &context, f.measure); }
         if let Some(line) = main { line.draw(q, &title, f.measure); }
         row.reset_title();
-        return;
+        return drew_room;
     }
-    let Some(main) = main else { return };
+    let Some(main) = main else { return false };
     let classic = TitleLook::default();
     let look = TitleLook {
         x: main.rect.x,
@@ -823,10 +890,12 @@ fn draw_title(f: &Frame<'_>, row: &mut HudMotion, q: Painter, kicker: Option<Tit
     let right = main.rect.x + main.rect.w;
     let paused = f.model.paused;
     let room_line = f.room_line.and_then(|line| CString::new(line).ok());
+    let mut drew_room = false;
     if let Some(line) = room_line {
         let episode = f.meta.now_playing().filter(|n| n.is_real_episode).and_then(|n| CString::new(n.title.clone()).ok());
         let title = episode.as_ref().map_or(plx_media::route::title_cptr(f.ps), |title| title.as_ptr());
         draw_player_title_at(q, look, Kicker::Context(line.as_ptr()), title, right, f.measure, paused, &row.title_clock);
+        drew_room = look.kicker_visible;
     } else if let Some(n) = f.meta.now_playing().filter(|n| n.is_real_episode) {
         let kicker = CString::new(plx_ui::fmt::episode_kicker(n.season, n.index, &n.ep_title)).unwrap_or_default();
         // an interior-NUL title drew nothing before the title was factored out: it still does
@@ -845,6 +914,7 @@ fn draw_title(f: &Frame<'_>, row: &mut HudMotion, q: Painter, kicker: Option<Tit
             &row.title_clock,
         );
     }
+    drew_room
 }
 
 /// The glyph a disc draws: one of the app's, or a package asset's SVG.

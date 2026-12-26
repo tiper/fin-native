@@ -1944,6 +1944,11 @@ pub struct Plan {
     /// Q-TOP (b) burns only on a route that already re-encodes video, so no burn rides it. The menu
     /// will say why once C4 reads this; the log says `not shown (copy remux)`.
     pub memory_note: bool,
+    /// A subtitle explicitly picked before playback (Detail: `SubPick::Track`) could not be shown
+    /// on this copy remux: the Subtitles menu and player HUD explain why Off is on screen.
+    /// Distinct from [`Self::memory_note`] so track-memory write-back and Forced-only rules remain
+    /// unchanged.
+    pub preselected_sub_note: bool,
     /// **The sidecar this resolve chose to draw** (C5): the stream id of THIS file's external
     /// subtitle that the profile's remembered external subtitle, a remembered Forced only or the
     /// automatic forced rule meant ([`memory_subtitle`]), or the one a retry of Forced only showed. `None`
@@ -3369,6 +3374,20 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                 .filter(|id| env.sub_sid == 0 && !directplay && !rk.is_empty() && plan.sub_sid != *id);
             if memory_unshown.is_some() {
                 plan.memory_note = true;
+            }
+            // A subtitle explicitly selected before playback (Detail: `SubPick::Track`) that a copy
+            // remux cannot draw or carry: distinct from `memory_note` so track-memory write-back and
+            // Forced-only behavior remain untouched while the viewer still gets an explanation.
+            let preselected_unshown = plan
+                .playing
+                .as_ref()
+                .and_then(|p| match p.sub_choice {
+                    plx_data::metadata::SubPick::Track(id) if id > 0 => Some(id),
+                    _ => None,
+                })
+                .filter(|id| env.sub_sid == 0 && !directplay && remux && !rk.is_empty() && plan.sub_sid != *id);
+            if preselected_unshown.is_some() {
+                plan.preselected_sub_note = true;
             }
             log_memory(memory_unshown.is_some());
             if env.preview {
