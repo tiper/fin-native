@@ -65,14 +65,13 @@ pub(super) fn prepare_load(
     session_open: &mut SessionOpen,
     session_rate: i32,
 ) -> bool {
+    crate::set_convert_audio(false); // Off unless `converts_load` below answers for a converted AC3.
     // The item's runtime, for a server stream whose container carries none (`Shared::adopt_duration_hint`).
     shared.duration_hint_ns.store(open.map_or(0, |o| o.duration_hint_ns), Ordering::Relaxed);
     let converted = !session_open.hints.no_audio
         && open.is_some_and(|o| crate::ff::audio::converts_load(session_rate, o));
     if converted {
         crate::ff::audio::declare_converted(session_open);
-    } else {
-        crate::set_convert_audio(false);
     }
     converted
 }
