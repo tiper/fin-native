@@ -83,8 +83,13 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   keeps the file's timestamps anchors on its first keyframe (`anchored_disp_base`, `conversion_keeps_file_time`).
 - Embedded subtitles (`transcode.rs`, `route/decision/finnative.rs`): a remux of a file whose embedded track
   the side reader is not admitted to read carries that one track (`SubtitleMethod=Embed`, from
-  `TranscodeSpec::embedded_subtitle_stream_id`), and the player draws it from the stream as its track 0
-  instead of the server burning it in. A pick of another such track rebuilds the remux.
+  `TranscodeSpec::embed_subtitle_id`), in any format the app draws, and the player publishes its cues under
+  the track's own number (`CarriedAsk::as_is`) instead of the server burning it in. A pick of another such
+  track rebuilds the remux; until it lands the picture carries the earlier track, which is not drawn. No
+  selection PUT is involved: the request names the track, so `PutTrail::holds_subtitle` passes without one.
+  A start or a re-resolve keeps the track drawn on a remote link, a heavy file or declared Dolby Vision too
+  (`carries_drawn`). Under `as_is`, `CarriedAsk::wanted` is the track asked for, or -1 where the side reader
+  is admitted, never a newer pick, and the cues are already in film time.
 - Stall hold at Auto (`route::is_progressive_original`, `HoldRoute::ProgressiveOriginal`): upstream never holds a
   playback with `cur_auto_original_watched` set, because Auto's Original -> HLS exit answers a starved link. A
   Jellyfin server cannot build the fixed-HLS transcode (`fixed_hls_available`), so that exit never opens and an

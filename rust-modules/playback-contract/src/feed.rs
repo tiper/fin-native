@@ -216,6 +216,10 @@ pub struct OpenStream {
     /// very stream, `None` when it asked for none. Not the viewer's selection, which may have moved on
     /// since ([`SideReaderRequest`] has that one).
     pub asked_carried_ordinal: Option<i32>,
+    /// On a server that carries the film's own track as it is, in any embedded format and on the film's
+    /// clock (FinNative's Jellyfin): the track the demuxer draws from the stream, -1 for none. `None` on
+    /// Plex, which carries text only, on the remux's clock.
+    pub wanted_carried_ordinal: Option<i32>,
     pub hls_abr: Option<Box<dyn AdaptiveSession>>,
     pub auto_original: Option<Box<dyn OriginalSession>>,
 }

@@ -393,7 +393,8 @@ pub fn launch_native_open(
                 .with_bitstream(packet_sink.traits().bitstream)
                 .with_pcm_s16le_only(packet_sink.traits().pcm_s16le_only)
                 .with_carried_subtitle(open.asked_carried_ordinal.map(|asked| crate::ff::CarriedAsk {
-                    asked, wanted: side_reader.embedded_ordinal(),
+                    asked, wanted: open.wanted_carried_ordinal.unwrap_or_else(|| side_reader.embedded_ordinal()),
+                    as_is: open.wanted_carried_ordinal.is_some(),
                 }));
             let mut session = open.session.take().expect("one demux session per captured feed open");
             let abr = open.hls_abr.take();
@@ -2479,6 +2480,7 @@ mod neutral_open_tests {
         let plan = plx_playback_contract::feed::ReceiverAudioPlan::DtsCore { output: "external_arc".into() };
         PhysicalOpen {
             asked_carried_ordinal: None,
+            wanted_carried_ordinal: None,
             origin: plx_net::net::origin::Origin::new(
                 plx_net::net::origin::Scheme::Http,
                 "127.0.0.1",
@@ -3503,6 +3505,7 @@ mod neutral_open_tests {
         );
         let mut open = PhysicalOpen {
             asked_carried_ordinal: None,
+            wanted_carried_ordinal: None,
             origin: plx_net::net::origin::Origin::parse("http://127.0.0.1:1/").expect("origin"),
             path: "/library/parts/1/file.mkv".into(),
             sink_open: SessionOpen {
