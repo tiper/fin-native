@@ -1657,7 +1657,7 @@ impl RootPage {
     fn view(&self) -> TableScreen<'_> {
         TableScreen::new(
             Header::new(
-                RouteLayout::screen(),
+                RouteLayout::root(),
                 None,
                 plx_os::i18n::msg::settings_title(),
                 plx_os::i18n::msg::settings_root_copy(),
@@ -1835,7 +1835,7 @@ impl Machine<InnerHost> for RootPage {
                 if landed { fx.invalidate(plx_machine::present::Provenance::Landing(MachineId::Session)); }
 
                 self.form.table
-                    .update(t.dt(), RouteLayout::screen().sectioned_table().h);
+                    .update(t.dt(), RouteLayout::root().sectioned_table().h);
                 self.follow.update(t.dt());
                 Handled::Yes
             }
