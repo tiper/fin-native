@@ -77,6 +77,7 @@
   "widgets.hint.return": "Druk op {key} om terug te gaan",
   "widgets.hint.scroll": "Scrollen",
   "widgets.hint.hold_options": "Houd {key} vast voor opties",
+  "widgets.hint.controls": "Druk op {key} om te verbergen",
   "widgets.failure.no_pass": "Deze server heeft geen {subscription}",
   "widgets.tracks.playing": "speelt",
   "widgets.tracks.forced": "Geforceerd",

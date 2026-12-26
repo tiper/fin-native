@@ -77,6 +77,7 @@
   "widgets.hint.return": "Prem {key} per tornar",
   "widgets.hint.scroll": "Desplaça't",
   "widgets.hint.hold_options": "Mantén premut {key} per veure les opcions",
+  "widgets.hint.controls": "Prem {key} per amagar",
   "widgets.failure.no_pass": "Aquest servidor no té {subscription}",
   "widgets.tracks.playing": "en reproducció",
   "widgets.tracks.forced": "Forçats",

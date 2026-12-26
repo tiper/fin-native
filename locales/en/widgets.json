@@ -353,6 +353,13 @@
       "key": "str"
     }
   },
+  "widgets.hint.controls": {
+    "value": "Press {key} to dismiss",
+    "description": "Complete sentence in the player HUD's bottom-right corner while Skip Intro, Skip Credits, or Up Next replaces the transport discs, teaching that pressing BACK dismisses the offer and restores the transport discs. {key} is the BACK button rendered as a keycap; keep exactly one occurrence.",
+    "args": {
+      "key": "str"
+    }
+  },
   "widgets.failure.no_pass": {
     "value": "This server has no {subscription}",
     "description": "Player error caption or supporting subscription fact.",

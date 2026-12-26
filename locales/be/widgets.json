@@ -77,6 +77,7 @@
   "widgets.hint.return": "Націсніце {key}, каб вярнуцца",
   "widgets.hint.scroll": "Пракрутка",
   "widgets.hint.hold_options": "Утрымлівайце {key}, каб адкрыць меню",
+  "widgets.hint.controls": "Націсніце {key}, каб схаваць",
   "widgets.failure.no_pass": "На гэтым серверы няма {subscription}",
   "widgets.tracks.playing": "прайграецца",
   "widgets.tracks.forced": "Прымусовыя",

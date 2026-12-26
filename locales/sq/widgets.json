@@ -77,6 +77,7 @@
   "widgets.hint.return": "Shtyp {key} për t’u kthyer",
   "widgets.hint.scroll": "Lëviz",
   "widgets.hint.hold_options": "Mbaj {key} për opsione",
+  "widgets.hint.controls": "Shtyp {key} për ta fshehur",
   "widgets.failure.no_pass": "Ky server nuk ka {subscription}",
   "widgets.tracks.playing": "po luhet",
   "widgets.tracks.forced": "E detyruar",

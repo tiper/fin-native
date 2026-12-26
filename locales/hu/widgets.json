@@ -77,6 +77,7 @@
   "widgets.hint.return": "A visszatéréshez nyomja meg: {key}",
   "widgets.hint.scroll": "Görgetés",
   "widgets.hint.hold_options": "Az opciókhoz tartsa nyomva: {key}",
+  "widgets.hint.controls": "Elrejtéshez nyomja meg: {key}",
   "widgets.failure.no_pass": "Ennek a szervernek nincs {subscription} előfizetése",
   "widgets.tracks.playing": "lejátszás alatt",
   "widgets.tracks.forced": "Kényszerített",

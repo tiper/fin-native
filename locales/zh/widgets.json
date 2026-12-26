@@ -77,6 +77,7 @@
   "widgets.hint.return": "按 {key} 返回",
   "widgets.hint.scroll": "滚动",
   "widgets.hint.hold_options": "长按 {key} 打开选项",
+  "widgets.hint.controls": "按 {key} 隐藏",
   "widgets.failure.no_pass": "此服务器没有 {subscription}",
   "widgets.tracks.playing": "播放中",
   "widgets.tracks.forced": "强制",

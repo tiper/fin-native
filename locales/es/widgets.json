@@ -77,6 +77,7 @@
   "widgets.hint.return": "Pulsa {key} para volver",
   "widgets.hint.scroll": "Desplazarse",
   "widgets.hint.hold_options": "Mantén {key} para ver opciones",
+  "widgets.hint.controls": "Pulsa {key} para ocultar",
   "widgets.failure.no_pass": "Este servidor no tiene {subscription}",
   "widgets.tracks.playing": "en reproducción",
   "widgets.tracks.forced": "Forzados",

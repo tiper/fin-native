@@ -77,6 +77,7 @@
   "widgets.hint.return": "Нажмите {key} для возврата",
   "widgets.hint.scroll": "Прокрутка",
   "widgets.hint.hold_options": "Удерживайте {key} для параметров",
+  "widgets.hint.controls": "Нажмите {key}, чтобы скрыть",
   "widgets.failure.no_pass": "У этого сервера нет {subscription}",
   "widgets.tracks.playing": "воспроизводится",
   "widgets.tracks.forced": "Принудительные",

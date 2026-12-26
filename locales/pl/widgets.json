@@ -77,6 +77,7 @@
   "widgets.hint.return": "Naciśnij {key}, aby wrócić",
   "widgets.hint.scroll": "Przewiń",
   "widgets.hint.hold_options": "Przytrzymaj {key}, aby wyświetlić opcje",
+  "widgets.hint.controls": "Naciśnij {key}, aby ukryć",
   "widgets.failure.no_pass": "Ten serwer nie ma {subscription}",
   "widgets.tracks.playing": "odtwarzana",
   "widgets.tracks.forced": "Wymuszone",
