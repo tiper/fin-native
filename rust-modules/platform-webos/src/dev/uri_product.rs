@@ -520,6 +520,7 @@ mod tests {
             source_url: "http://pms.invalid/library/parts/9/file.mkv".to_owned(),
             duration_ms: Some(90_000),
             video_codec: "h264".to_owned(),
+            video_bit_depth: None,
             dolby_vision: plx_data::metadata::Dovi::NONE,
             dolby_vision_mode: plx_plex::plex::session::DolbyVisionMode::Auto,
             dolby_vision_base_layer_only: false, pipeline_drops_dts: false, uri_opt_in: false,

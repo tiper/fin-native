@@ -111,8 +111,11 @@ mod one_shape_tests {
             let _g = language_on_this_thread_for_test(language);
             let lead = msg::watchlist_state_coming_on("");
             let (medium, long) = (coming_on("2027-03-12", MonthWidth::Medium).unwrap(), coming_on("2027-03-12", MonthWidth::Long).unwrap());
-            assert!(medium.starts_with(lead.trim_end()), "{tag}: {medium} vs {lead:?}");
-            assert!(long.starts_with(lead.trim_end()), "{tag}: {long} vs {lead:?}");
+            // The catalogue's words stand before the date ("Coming 12 Mar") or, in a verb-final language,
+            // after it (Korean "3월 12일 공개 예정").
+            for phrase in [&medium, &long] {
+                assert!(phrase.starts_with(lead.trim_end()) || phrase.ends_with(lead.trim_start()), "{tag}: {phrase} vs {lead:?}");
+            }
         }
     }
 }
@@ -707,9 +710,9 @@ mod tests {
     /// **The collection page's heading uses the noun its count uses** (design review N-g), in every
     /// shipped language: "Films" over "6 films", "Shows" over "3 shows", "Items" over "12 items".
     /// A singular stem may match where an inflected plural does not: Russian "Фильмы" shares
-    /// "фильм" with "1 фильм", but not the whole noun with "2 фильма" or "5 фильмов". Chinese is
-    /// checked by containment instead: its count carries a measure word ("1 部电影"), and Han has
-    /// no uppercase for the heading rule to look for.
+    /// "фильм" with "1 фильм", but not the whole noun with "2 фильма" or "5 фильмов". Chinese and
+    /// Korean are checked by containment instead: their counts carry a measure word ("1 部电影",
+    /// "영화 1편"), and neither script has an uppercase for the heading rule to look for.
     #[test]
     fn the_collection_heading_names_the_noun_the_count_uses() {
         use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
@@ -718,10 +721,11 @@ mod tests {
             for subtype in [Some("movie"), Some("show"), Some("episode"), None] {
                 let heading = collection_noun(subtype);
                 let counts: Vec<_> = [1, 2, 5].into_iter().map(|n| collection_count(subtype, n)).collect();
-                if language == plx_os::i18n::Preference::Zh {
-                    // Chinese counts with a MEASURE WORD between number and noun ("1 部电影"), so
-                    // the count's tail is not the bare noun; the heading's noun is the one the count
-                    // carries. Han script has no letter case, so the capital rule does not apply.
+                if matches!(language, plx_os::i18n::Preference::Zh | plx_os::i18n::Preference::Ko) {
+                    // Chinese puts a MEASURE WORD between number and noun ("1 部电影") and Korean puts
+                    // the noun first ("영화 1편"), so the count's tail is not the bare noun; the
+                    // heading's noun is the one the count carries. Neither Han nor Hangul has letter
+                    // case, so the capital rule does not apply.
                     assert!(counts.iter().all(|count| count.contains(heading)),
                         "{} {subtype:?}: {heading:?} over {counts:?}", language.tag());
                     continue;

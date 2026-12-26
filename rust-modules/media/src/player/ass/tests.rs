@@ -95,25 +95,64 @@ fn a_frame_says_whether_the_picture_after_its_window_moves_too() {
     assert!(!validity.animated && !moves_on, "a still picture does not move on");
 }
 
-#[test]
-fn window_retirement_keeps_native_fonts_and_retained_overlapping_events() {
-    let long = event(0, 0, 20_000);
-    let ended = event(1, 0, 1000);
-    let old = source(vec![long.clone(), ended, event(2, 2000, 3000)]);
-    let new = source(vec![long, event(2, 2000, 3000), event(3, 6000, 2000)]);
-    assert_eq!(append_from(&old, &new), Some(2));
+/// `log` as the renderer is given it.
+fn source_of(log: &EventLog) -> Source {
+    let mut out = source(Vec::new());
+    let Content::Embedded { events, .. } = &mut out.content else { unreachable!() };
+    *events = log.snapshot();
+    out
 }
 
 #[test]
-fn append_preserves_readorder_but_replacement_cannot_append() {
-    let old = source(vec![event(0, 0, 1000)]);
-    let new = source(vec![event(0, 0, 1000), event(1, 0, 1000)]);
-    assert_eq!(append_from(&old, &new), Some(1));
-    let replacement = source(vec![event(2, 0, 1000)]);
-    assert_eq!(append_from(&old, &replacement), None);
-    let mut seek = new;
-    seek.id = 2;
+fn an_appended_and_pruned_window_is_not_loaded_again() {
+    let mut log = EventLog::default();
+    [event(0, 0, 20_000), event(1, 0, 1000), event(2, 2000, 3000)].into_iter().for_each(|e| log.push(e));
+    let old = source_of(&log);
+    log.retire_before(1001);
+    log.push(event(3, 6000, 2000));
+    let new = source_of(&log);
+    assert_eq!(append_from(&old, &new), Some(Append { prune_before_ms: Some(1001), from_seq: 3 }));
+    assert_eq!(earliest_change_ms(&old, &new), 6000, "expiry changes no frame ahead of the playhead");
+    assert_eq!(append_from(&new, &old), None, "an earlier snapshot is no append");
+}
+
+#[test]
+fn another_timeline_header_font_list_or_layout_is_loaded_again() {
+    let mut log = EventLog::default();
+    log.push(event(0, 0, 1000));
+    let old = source_of(&log);
+    log.push(event(1, 0, 1000));
+    let new = source_of(&log);
+    assert!(append_from(&old, &new).is_some());
+    let seek = Source { id: 2, ..new.clone() };
     assert_eq!(append_from(&old, &seek), None);
+    let mut restyled = new.clone();
+    let Content::Embedded { header, .. } = &mut restyled.content else { unreachable!() };
+    *header = Arc::from(&b"[Script Info]\nTitle: x\n"[..]);
+    assert_eq!(append_from(&old, &restyled), None);
+    let mut fonts = new;
+    let Content::Embedded { fonts: held, .. } = &mut fonts.content else { unreachable!() };
+    *held = Arc::from([Font { name: "f.ttf".into(), data: Arc::from(&b"x"[..]) }]);
+    assert_eq!(append_from(&old, &fonts), None);
+    log.cut(&[true, false]);
+    assert_eq!(append_from(&old, &source_of(&log)), None);
+    assert_eq!(earliest_change_ms(&old, &source_of(&log)), i64::MIN);
+}
+
+/// What an append adds is read before the renderer takes it, and so is the size of the whole.
+#[test]
+fn an_append_is_validated_by_what_it_adds() {
+    let mut log = EventLog::default();
+    log.push(event(0, 0, 1000));
+    let seq = log.snapshot().appended_to(&log.snapshot()).unwrap().from_seq;
+    let bad = Event { duration_ms: 0, ..event(1, 0, 1000) };
+    log.push(bad);
+    assert_eq!(validate_from(&source_of(&log), seq), Err(Fault::InvalidEvents));
+    let heavy = Event { payload: vec![b'x'; MAX_EVENT_BYTES].into(), ..event(2, 0, 1000) };
+    let mut log = (0..32).map(|_| heavy.clone()).collect::<EventLog>();
+    let seq = log.snapshot().appended_to(&log.snapshot()).unwrap().from_seq;
+    log.push(event(3, 0, 1000));
+    assert_eq!(validate_from(&source_of(&log), seq), Err(Fault::TrackTooLarge));
 }
 
 #[test]
@@ -555,6 +594,47 @@ fn native_cjk_line_in_an_unknown_family_style_still_renders() {
         korean.rects, chinese.rects,
         "distinct glyphs, not identical missing-glyph boxes"
     );
+}
+
+/// The store's window is cut back in whole groups that end together. A renderer that followed it, one that
+/// skipped the revisions in between and one opened on the result hold the same events, so whichever worker
+/// draws a frame, and at whatever subtitle delay, the picture is the same and nothing was loaded again.
+#[test]
+#[ignore = "requires the pinned native host libass artifact and packaged fonts"]
+fn native_every_renderer_draws_a_cut_window_alike_without_loading_it_again() {
+    let script = script("");
+    let Content::Script { bytes: header, .. } = &script.content else { panic!() };
+    let sign = |id: u32, start_ms, duration_ms, x: i32| Event {
+        start_ms,
+        duration_ms,
+        payload: format!("{id},0,Default,,0,0,0,,{{\\an7\\pos({x},20)\\p1}}m 0 0 l 20 0 20 20 0 20").into_bytes().into(),
+    };
+    let track = |revision, log: &EventLog| {
+        Arc::new(Source {
+            id: 1,
+            revision,
+            origin: Origin::Authored,
+            content: Content::Embedded { header: header.clone(), events: log.snapshot(), fonts: Arc::from([]) },
+        })
+    };
+    let mut log: EventLog = [sign(0, 0, 1000, 20), sign(1, 0, 1000, 80), sign(2, 0, 2000, 140)].into_iter().collect();
+    let shown = |frame: &Frame| [25, 85, 145, 205].map(|x| pixel(frame, x, 25)[3] == 255);
+    let (mut followed, mut skipped, mut opened) = (Engine::default(), Engine::default(), Engine::default());
+    for engine in [&mut followed, &mut skipped] {
+        assert_eq!(shown(&render(engine, &track(1, &log), 500)), [true, true, true, false]);
+    }
+    log.push(sign(3, 500, 2000, 200));
+    render(&mut followed, &track(2, &log), 600);
+    log.retire_before(1001);
+    let cut = track(3, &log);
+    // a viewer who raises the delay asks for a playhead the cut events covered
+    for now_ms in [700, 1600] {
+        for engine in [&mut followed, &mut skipped] {
+            assert_eq!(shown(&render(engine, &cut, now_ms)), [false, false, true, true], "at {now_ms} ms");
+            assert!(!engine.resynced, "the track was appended to, not loaded again");
+        }
+        assert_eq!(shown(&render(&mut opened, &cut, now_ms)), [false, false, true, true], "at {now_ms} ms");
+    }
 }
 
 /// The TV stress fixture regressed from 60 to 52 UI FPS when distant captions
@@ -1132,7 +1212,7 @@ fn native_a_font_a_later_event_names_is_added_after_load_and_draws_as_if_loaded_
     let packet = |read_order: u32, tag: &str, glyph: char| {
         format!("{read_order},0,Default,,0,0,0,,{{\\an7\\pos(10,10){tag}}}{glyph}").into_bytes()
     };
-    let events = |count: usize| -> Arc<[Event]> {
+    let events = |count: usize| -> Events {
         let all = [
             (0, 1000, packet(0, "", 'A')),
             (2000, 1000, packet(1, r"\fnPlx Late", '\u{E003}')),
@@ -1712,7 +1792,7 @@ fn restyle_applies_to_text_origin_tracks_of_equal_fonts_and_a_different_header_o
         id: 1,
         revision: 1,
         origin: Origin::Authored,
-        content: Content::Embedded { header: Arc::from(header), events: Arc::from([]), fonts: Arc::from([]) },
+        content: Content::Embedded { header: Arc::from(header), events: Events::default(), fonts: Arc::from([]) },
     };
     assert!(restyles(&authored(b"a"), &authored(b"b")), "an authored header rebuilt for the colour pick, one timeline, is a restyle");
     let mut other_track = authored(b"b");

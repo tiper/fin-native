@@ -68,9 +68,10 @@ where every caption setting is stepped in a list panel over sample pictures.
   (`SubtitlePresenter::ClientOverRemux`): the video stays a copy, and Timing and Style are live with no reason.
   So is an embedded track on a local-link remux whose measured link can carry the film and the
   reader's second read (`route::decision::side_reader_inputs_admit`: 240 % of the Part's rate, or the
-  conservative 30 Mbit/s Part ceiling where nothing was measured): the side reader
-  (`plx_play_feed::side_reader`) reads the track from the film's own Part beside the stream, and a pick, a switch
-  or Off changes nothing about the stream itself.
+  conservative 30 Mbit/s Part ceiling where nothing was measured): a pick or a switch rebuilds the
+  remux once so the server carries a SubRip track inside it (`docs/pms-api.md` M11), and Off changes
+  nothing about the stream. A track the server leaves out (ASS, picture formats) is read by the side
+  reader (`plx_play_feed::side_reader`) from the film's own Part beside the stream.
 - Per active renderer: image -> Size, Position, Font, Edge and Background disabled ("Image subtitles keep their
   look; gray only dims."); native ASS/SSA -> the same ("Styled subtitles keep
   ..."). Color stays pickable under every renderer: a gray tints any renderer's pixels

@@ -1471,7 +1471,7 @@ mod uri_boot_tests {
     // ---- the exported window: never two live at once (the webOS 5+ plan, PR 2) -----------------
 
     /// The display the URI driver is given in the window rig. Its window verbs go to the host
-    /// seam's `HOST_SINK`, the sink Feed's hooks run over in this rig (`backends::TEST_HOOKS`), so
+    /// seam's `raw_no_frames_sink()`, the sink Feed's composition runs over in this rig, so
     /// ONE instrument (`window_counts`, the C seam's single window
     /// slot) counts the windows the URI driver makes and the windows Feed makes. Its plane verbs are
     /// `Display`'s: refused.

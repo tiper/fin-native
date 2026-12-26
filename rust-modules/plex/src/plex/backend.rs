@@ -212,8 +212,8 @@ pub trait Backend: Send + Sync {
     fn runs_watch_party(&self) -> bool {
         false
     }
-    /// Whether a conversion can carry the subtitle the app draws as a stream of its own
-    /// (`TranscodeSpec::embedded_subtitle_stream_id`), which PMS cannot.
+    /// Whether a conversion can carry any embedded subtitle the app draws, picture and ASS included,
+    /// as a stream of its own (`TranscodeSpec::embedded_subtitle_stream_id`).
     fn conversion_carries_subtitles(&self) -> bool {
         false
     }

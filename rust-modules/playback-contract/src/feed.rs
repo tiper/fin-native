@@ -212,6 +212,10 @@ pub struct OpenStream {
     /// The item's runtime in ns (0 = none) for a server stream that carries no length of its own.
     pub duration_hint_ns: i64,
     pub original_dv: OriginalDvFacts,
+    /// The film's subtitle track (0-based) the request behind `path` asked the server to carry in this
+    /// very stream, `None` when it asked for none. Not the viewer's selection, which may have moved on
+    /// since ([`SideReaderRequest`] has that one).
+    pub asked_carried_ordinal: Option<i32>,
     pub hls_abr: Option<Box<dyn AdaptiveSession>>,
     pub auto_original: Option<Box<dyn OriginalSession>>,
 }

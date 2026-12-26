@@ -1387,3 +1387,78 @@ fn retiring_a_trailer_preview_retires_the_session_its_decision_reserved() {
         "a trailer writes no watch state: {requests:?}");
     plx_plex::plex::reset_servers_for_test();
 }
+
+/// VP9 originals respect `Caps::vp9_bit_depth` during URI preflight: 8-bit VP9 qualifies, while
+/// 10-bit VP9 and unknown-depth VP9 decline on an 8-bit-capped set (`UriDecline::StandardVideo`)
+/// and route to Feed / server conversion instead.
+#[test]
+fn vp9_uri_preflight_enforces_vp9_bit_depth_ceiling() {
+    use crate::route::uri_preflight::{CarrierQualifier, ProductEvidence, ResolvePort, UriDecline};
+    use plx_playback_contract::Capabilities;
+
+    const VP9_8BIT: &[u8] = br#"{"MediaContainer":{"Metadata":[{"ratingKey":"rk-v","type":"movie","duration":450000,"Media":[
+      {"id":3086,"bitrate":2372,"width":1920,"height":1080,"videoResolution":"1080","videoCodec":"vp9","audioCodec":"aac","container":"mkv",
+       "Part":[{"id":3134,"key":"/library/parts/3134/1/file.mkv","container":"mkv","Stream":[
+         {"id":31341,"streamType":1,"codec":"vp9","bitDepth":8,"index":0},
+         {"id":31342,"streamType":2,"codec":"aac","channels":2,"index":1,"languageCode":"eng","default":true,"selected":true}]}]}]}]}}"#;
+    const VP9_10BIT: &[u8] = br#"{"MediaContainer":{"Metadata":[{"ratingKey":"rk-v","type":"movie","duration":450000,"Media":[
+      {"id":3086,"bitrate":2372,"width":1920,"height":1080,"videoResolution":"1080","videoCodec":"vp9","audioCodec":"aac","container":"mkv",
+       "Part":[{"id":3134,"key":"/library/parts/3134/1/file.mkv","container":"mkv","Stream":[
+         {"id":31341,"streamType":1,"codec":"vp9","bitDepth":10,"index":0},
+         {"id":31342,"streamType":2,"codec":"aac","channels":2,"index":1,"languageCode":"eng","default":true,"selected":true}]}]}]}]}}"#;
+    const VP9_UNKNOWN_DEPTH: &[u8] = br#"{"MediaContainer":{"Metadata":[{"ratingKey":"rk-v","type":"movie","duration":450000,"Media":[
+      {"id":3086,"bitrate":2372,"width":1920,"height":1080,"videoResolution":"1080","videoCodec":"vp9","audioCodec":"aac","container":"mkv",
+       "Part":[{"id":3134,"key":"/library/parts/3134/1/file.mkv","container":"mkv","Stream":[
+         {"id":31341,"streamType":1,"codec":"vp9","index":0},
+         {"id":31342,"streamType":2,"codec":"aac","channels":2,"index":1,"languageCode":"eng","default":true,"selected":true}]}]}]}]}}"#;
+
+    let run_case = |body: &'static [u8], vp9_bit_depth: u32, name: &str| -> Plan {
+        let mut ps = crate::route::PlaybackSession::IDLE;
+        let _g = fresh_registry(&mut ps);
+        assert!(plx_net::net::global_init());
+        let all = Capabilities {
+            progressive_uri: true, hls_uri: false, packet_feed: false,
+            pause: true, seek: true, audio_track: true, subtitle_track: true,
+            audio_off: false, subtitle_off: false,
+        };
+        let (port, done, server) = versions_pms_with(body, MDE_TRANSCODE_VIDEO);
+        let sid = plx_plex::plex::register_for_test(name, "127.0.0.1", port, "token", name);
+        let mut env = ResolveEnv::snapshot(&ps,
+            plx_data::stores::metadata::MetadataStore::default().view(), sid, "rk-v");
+        env.caps = std::sync::Arc::new(plx_os::devcaps::Caps {
+            vp9: true,
+            vp9_row: (3840, 2176, 60),
+            vp9_bit_depth,
+            ..plx_os::devcaps::Caps::assumed()
+        });
+        env.uri_engine = plx_plex::plex::session::UriEngine::On;
+        env.uri_preflight_port = Some(ResolvePort::new(
+            ProductEvidence {
+                display: plx_playback_contract::uri::DisplayEvidence::ready("test"),
+                callable: all,
+                certified: all,
+            },
+            std::sync::Arc::new(CarrierQualifier),
+        ));
+        let plan = build_stream(&plx_base::task::OffFrame::for_test(), "rk-v",
+            "/library/parts/3134/1/file.mkv", "vp9", "aac", &env);
+        done.send(()).unwrap();
+        let _ = server.join().unwrap();
+        plx_plex::plex::reset_servers_for_test();
+        plan
+    };
+
+    let p8 = run_case(VP9_8BIT, 8, "vp9-8bit");
+    assert!(p8.uri_original.is_some(), "8-bit VP9 must qualify for URI: {:?}", p8.uri_decline);
+
+    let p10 = run_case(VP9_10BIT, 8, "vp9-10bit");
+    assert!(p10.uri_original.is_none(), "10-bit VP9 must decline URI on 8-bit caps");
+    assert_eq!(p10.uri_decline, Some(UriDecline::StandardVideo));
+
+    let p_unk = run_case(VP9_UNKNOWN_DEPTH, 8, "vp9-unknown");
+    assert!(p_unk.uri_original.is_none(), "unknown-depth VP9 must decline URI on 8-bit caps");
+    assert_eq!(p_unk.uri_decline, Some(UriDecline::StandardVideo));
+
+    let p10_webos4 = run_case(VP9_10BIT, 10, "vp9-10bit-webos4");
+    assert!(p10_webos4.uri_original.is_some(), "10-bit VP9 qualifies when vp9_bit_depth == 10: {:?}", p10_webos4.uri_decline);
+}

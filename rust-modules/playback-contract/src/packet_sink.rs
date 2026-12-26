@@ -89,9 +89,9 @@ pub enum ClockKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PictureSignal {
-    /// Sink emits `SinkEvent::FirstPicture` (Starfish displayed counter / Android `onFrameRendered`).
+    /// Sink emits `SinkEvent::FirstPicture` (Starfish displayed counter / Android `onFrameRendered` / `EsPlusSink`).
     Event,
-    /// Engine uses `Polled` clock advance past start after `Prepared` (esplusplayer, Apple).
+    /// Engine uses `Polled` clock advance past start after `Prepared` (Apple).
     None,
 }
 
@@ -162,6 +162,9 @@ pub struct SinkTraits {
     pub rate: RateSupport,
     pub audio_pts_offset: bool,
     pub track_switch: TrackSwitch,
+    /// True when PCM submissions must be 16-bit signed little-endian (`AUDIO_MIME_PCM_S16LE` only,
+    /// such as Tizen `esplusplayer`), so 24-bit/hi-res lossless app decode narrows/resamples to S16LE.
+    pub pcm_s16le_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,6 +431,11 @@ pub trait PacketSink: Send + Sync {
     fn open_worker_finished(&self) -> bool {
         true
     }
+    /// True when an asynchronous [`open`](Self::open) settles via [`SinkEvent::Opened`] rather
+    /// than via the sink's open thread calling `mark_native_load_returned` directly.
+    fn open_completes_by_event(&self) -> bool {
+        false
+    }
     /// Wait off the frame thread for any sink-side demux/FFmpeg initialization started by
     /// [`open`](Self::open) to complete before entering the demuxer.
     fn ensure_demux_ready(&self) -> bool {
@@ -442,7 +450,7 @@ pub trait PacketSink: Send + Sync {
     fn reap_abandoned_open(&self, _mt: &MainThread) -> Option<crate::ReleaseStatus> {
         None
     }
-    fn prepare_release(&self, _sync_only: bool) {}
+    fn prepare_release(&self, _mt: &MainThread, _sync_only: bool) {}
     fn release_pending(&self) -> bool {
         false
     }

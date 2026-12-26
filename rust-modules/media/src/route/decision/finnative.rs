@@ -128,10 +128,13 @@ fn carries(ps: &PlaybackSession, sidecar: bool) -> bool {
     carries_pick(sidecar) && !side_reader_admitted(ps)
 }
 
-/// Does a pick of `stream_id` rebuild the remux to carry it? Not for the track the stream already
-/// carries.
-pub(super) fn embeds_pick(ps: &PlaybackSession, stream_id: i64, sidecar: bool) -> bool {
-    stream_id != ps.cur_sub_sid && carries(ps, sidecar)
+/// Does an admitted reader follow a pick of an embedded track beside the same stream? On a server
+/// whose conversion carries its subtitle only a track the reader may not read needs a new one.
+pub(super) fn reader_follows_pick(ps: &PlaybackSession, stream_id: i64, client_renderable: bool, sidecar: bool) -> bool {
+    carries_pick(sidecar)
+        && side_reader_admitted(ps)
+        && live_family(ps) == RouteFamily::Remux
+        && side_subs_allowed_for(ps, stream_id, client_renderable, sidecar)
 }
 
 /// Does the live remux carry the selected track, which the app reads from the stream?

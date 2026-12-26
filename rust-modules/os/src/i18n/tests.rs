@@ -272,9 +272,9 @@ fn settings_replies_are_typed_and_refusals_do_not_look_like_success() {
 }
 #[test]
 fn all_catalog_glyphs_exist_in_the_shipped_text_faces() {
-    // The corpus is drawn through the renderer's fallback chain, not one face: Chinese needs
-    // `appfont-cjk.ttf`, everything else in the shipped catalogs is in Inter. Asserting only the
-    // base face would pass the Latin/Cyrillic half and fail on the first Han character.
+    // The corpus is drawn through the renderer's fallback chain, not one face: Chinese and
+    // Korean need `appfont-cjk.ttf`, everything else in the shipped catalogs is in Inter. Asserting
+    // only the base face would pass the Latin/Cyrillic half and fail on the first Han or Hangul character.
     let cjk = plx_base::fontcov::shipped("appfont-cjk.ttf").as_ref().unwrap();
     for name in ["appfont.ttf", "appfont-bold.ttf"] {
         let cov = plx_base::fontcov::shipped(name).as_ref().unwrap();
@@ -521,6 +521,22 @@ fn chinese_resolves_simplified_tags_and_keeps_traditional_ones_on_english() {
 }
 
 #[test]
+fn korean_resolves_its_tags_and_writes_dates_year_first() {
+    for tag in ["ko", "ko-KR", "ko_KR.UTF-8", "ko-Kore-KR", "ko-KP"] {
+        let cx = LocaleContext::resolve(Preference::System, Some(tag), None, None, None);
+        assert_eq!(cx.language(), Language::Ko, "{tag}");
+    }
+    let ko = LocaleContext::resolve(Preference::Ko, None, None, None, None);
+    assert_eq!(ko.format_locale(), "ko-KR");
+    assert_eq!(ko.number(12345), "12,345");
+    assert_eq!(ko.month_day(3, 12, MonthWidth::Medium).as_deref(), Some("3월 12일"));
+    assert_eq!(ko.month_day(3, 12, MonthWidth::Long).as_deref(), Some("3월 12일"));
+    assert_eq!(ko.month_year(2024, 10).as_deref(), Some("2024년 10월"));
+    assert_eq!(ko.month_short(1).as_deref(), Some("1월"));
+    assert_eq!(ko.month_short(12).as_deref(), Some("12월"));
+}
+
+#[test]
 fn pseudo_locale_month_day_captions_follow_english() {
     let pseudo = LocaleContext::pseudo_for_test();
     assert_eq!(pseudo.month_day(3, 12, MonthWidth::Medium).as_deref(), Some("12 Mar"));
@@ -642,12 +658,12 @@ fn every_shipped_language_has_its_own_icu_data_not_root() {
                 ("plurals", answered_by::<icu_plurals::provider::PluralsCardinalV1>(&icu_plurals::provider::Baked, &locale)),
             ] {
                 if let Some(got) = got {
-                    // CLDR stores nothing Chinese-specific in either table: its decimal separators
-                    // are root's, and its only cardinal plural category is `other`, which is root's
-                    // rule. `und` is therefore the correct answer for zh in BOTH, not a missing-locale
-                    // fallback; the Chinese-specific data this crate owns (month names, the catalog's
-                    // plural forms) is covered by the month and catalog tests.
-                    let expected = if lang == Language::Zh { "und" } else { lang.tag() };
+                    // CLDR stores nothing Chinese- or Korean-specific in either table: their decimal
+                    // separators are root's, and their only cardinal plural category is `other`, which
+                    // is root's rule. `und` is therefore the correct answer for zh and ko in BOTH, not a
+                    // missing-locale fallback; the data this crate owns for them (month names, the
+                    // catalog's plural forms) is covered by the month and catalog tests.
+                    let expected = if matches!(lang, Language::Zh | Language::Ko) { "und" } else { lang.tag() };
                     assert_eq!(
                         got.language.as_str(),
                         expected,
@@ -893,11 +909,11 @@ fn month_year_is_the_ymmm_skeleton_in_every_shipped_language_and_never_numeric()
         for month in 1..=12 {
             let text = cx.month_year(2024, month).expect("a real month");
             // The year is the only number in it: the month is a name, in the language's own letters.
-            // Chinese is the exception the CLDR skeleton itself makes: its month names ARE numbers
-            // ("10月"), so only the year is checked there.
+            // Chinese and Korean are the exception the CLDR skeleton itself makes: their month names
+            // ARE numbers ("10月", "10월"), so only the year is checked there.
             assert!(text.contains("2024"), "{tag} {month}: {text}");
             let name = text.replacen("2024", "", 1);
-            if cx.language() != Language::Zh {
+            if !matches!(cx.language(), Language::Zh | Language::Ko) {
                 assert!(!name.chars().any(|c| c.is_ascii_digit() || c == '/'), "{tag} {month}: {text}");
             }
             assert!(name.chars().any(char::is_alphabetic), "{tag} {month}: {text}");
@@ -916,8 +932,8 @@ fn month_short_is_the_month_year_names_month_in_every_shipped_language() {
         let mut seen: Vec<String> = Vec::new();
         for month in 1..=12 {
             let name = cx.month_short(month).expect("a real month");
-            // Chinese's month names carry the month number itself ("10月").
-            if cx.language() != Language::Zh {
+            // Chinese and Korean month names carry the month number itself ("10月", "10월").
+            if !matches!(cx.language(), Language::Zh | Language::Ko) {
                 assert!(!name.is_empty() && name.chars().all(|c| !c.is_ascii_digit() && c != '/'), "{tag} {month}: {name:?}");
             }
             // The one selection: the month `month_year` writes before the year is this name.

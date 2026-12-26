@@ -6,8 +6,10 @@ use crate::receiver_carrier::{HbrArmError, SessionCarrier};
 use crate::seam::StarfishSeam;
 use plx_base::eventlog::log;
 use plx_play_feed::shared::Shared;
+use std::ffi::CString;
 use std::os::raw::{c_char, c_int};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use plx_play_feed::SendPtr;
@@ -85,6 +87,19 @@ impl NativeLoadPort for SharedLoadPort {
             self.shared.note_demux_exit_latch(latch);
         }
     }
+}
+
+pub fn load_thread_owned(
+    sink: fn() -> &'static dyn StarfishSeam,
+    shared: &'static Shared,
+    carrier: &'static SessionCarrier,
+    payload: Arc<CString>,
+    native_epoch: u32,
+    pcm_lead: PcmLead,
+) {
+    let ptr = SendPtr(payload.as_ptr() as *mut c_char);
+    load_thread(sink, shared, carrier, ptr, native_epoch, pcm_lead);
+    drop(payload);
 }
 
 pub fn load_thread(

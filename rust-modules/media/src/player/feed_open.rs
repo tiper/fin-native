@@ -177,6 +177,7 @@ impl FeedOpenRequest {
                 audio_converts_on_tv: route::audio_converts_on_tv(ps),
                 duration_hint_ns: super::SHARED.duration_hint_ns.load(std::sync::atomic::Ordering::Relaxed),
                 original_dv,
+                asked_carried_ordinal: route::asked_carried_ordinal(ps),
                 // The exact route attempt and native epoch do not exist until after claim. The
                 // common owner attaches their addressed observer before launching the worker.
                 hls_abr: route::hls_abr_control(ps).map(|control| {

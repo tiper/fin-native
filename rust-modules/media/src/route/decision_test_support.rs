@@ -434,6 +434,7 @@ pub(super) fn fourk_item_with_subs(
         height: 2160,
         bitrate: 48_000,
         video_kbps: 0,
+        video_bit_depth: None,
         dovi: plx_data::metadata::Dovi::NONE,
         markers: Vec::new(),
         chapters: Vec::new(),
@@ -677,6 +678,8 @@ pub(super) enum PartAnswer {
     /// remux that is still live), `206`/`200` for any other session id or none. This is what a
     /// real PMS measured on 2026-10-06 (`docs/pms-api.md` M8).
     RefuseSession(&'static str),
+    /// The Part is served, but a selection PUT to it is answered `500`.
+    RefuseSelection,
     /// The connection is closed with no response at all: curl reports `CURLE_GOT_NOTHING`, a
     /// transport failure of the OPEN (no header ever arrives), which is the shape of #1425's
     /// `Open(Transport(_))` (a preflight that gets no answer), not a status the server chose.
@@ -706,7 +709,9 @@ pub(super) fn enhancement_pms_parts(
                     let live_session_part = line.starts_with("GET /library/parts/")
                         && matches!(parts, PartAnswer::RefuseSession(id)
                             if query_param(&line, "X-Plex-Session-Identifier") == Some(id));
-                    if live_session_part
+                    if line.starts_with("PUT /library/parts/") && matches!(parts, PartAnswer::RefuseSelection) {
+                        write_status(&mut socket, 500);
+                    } else if live_session_part
                         || (line.starts_with("GET /library/parts/") && matches!(parts, PartAnswer::Refuse))
                     {
                         write_status(&mut socket, 503);

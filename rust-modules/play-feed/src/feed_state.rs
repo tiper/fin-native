@@ -146,6 +146,9 @@ pub struct Engine {
     /// The post-seek keyframe has installed its segment but has not yet been accepted by
     /// Starfish. Native presentation callbacks remain fenced until that exact AU returns `O`.
     pub presentation_rearm_pending: bool,
+    /// True from `apply_inplace_seek_post` until `feed_stream` invokes `packet_sink.seek`;
+    /// gates polled clock reads so pre-seek cached timestamps never end a seek early.
+    pub seek_clock_gated: bool,
     /// The progressive hold's clock-debt detector and its hold count: stepped by the pump's begin
     /// decision, named by the resume line.
     pub progressive_hold: ProgressiveHoldWatch,

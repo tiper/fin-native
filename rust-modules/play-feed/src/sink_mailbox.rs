@@ -268,6 +268,11 @@ impl SinkMailbox {
 
 /// Apply drained [`SinkEvent`]s onto `shared` on the main thread.
 pub fn apply_events_to_shared(shared: &Shared, events: &[SinkEvent]) {
+    let speed_bad = shared.applied_rate_permille.load(Ordering::Relaxed) != shared::RATE_NORMAL
+        && (shared.speed_audio_verdict.load(Ordering::Relaxed) == shared::SPEED_AUDIO_BAD
+            || events
+                .iter()
+                .any(|ev| matches!(ev, SinkEvent::SpeedAudioOk(false))));
     for ev in events {
         match ev {
             SinkEvent::Opened(Ok(_facts)) => {
@@ -286,8 +291,10 @@ pub fn apply_events_to_shared(shared: &Shared, events: &[SinkEvent]) {
                         Ordering::Relaxed,
                     );
                 }
-                shared.note_refusal_path(RefusalPath::Async);
-                shared.load_failed.store(true, Ordering::Release);
+                if !speed_bad {
+                    shared.note_refusal_path(RefusalPath::Async);
+                    shared.load_failed.store(true, Ordering::Release);
+                }
             }
             SinkEvent::FirstPicture => {
                 shared.seen_frame.store(true, Ordering::Relaxed);
@@ -359,7 +366,7 @@ pub fn apply_events_to_shared(shared: &Shared, events: &[SinkEvent]) {
                         Ordering::Relaxed,
                     );
                 }
-                if !shared.seen_frame.load(Ordering::Relaxed) {
+                if !shared.seen_frame.load(Ordering::Relaxed) && !speed_bad {
                     log(&format!(
                         "smp: Load refused by the pipeline before any picture (type=18 num={code}) — failing the source"
                     ));
@@ -385,9 +392,14 @@ pub fn apply_events_to_shared(shared: &Shared, events: &[SinkEvent]) {
                     }
                 }
             }
-            SinkEvent::Diagnostic(_, _)
+            SinkEvent::Prepared { ok: false } => {
+                if !speed_bad {
+                    shared.load_failed.store(true, Ordering::Release);
+                }
+            }
+            SinkEvent::Prepared { ok: true }
+            | SinkEvent::Diagnostic(_, _)
             | SinkEvent::ReadyForData { .. }
-            | SinkEvent::Prepared { .. }
             | SinkEvent::PictureRouted
             | SinkEvent::SeekReady { .. }
             | SinkEvent::SeekDone

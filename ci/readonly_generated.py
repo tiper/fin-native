@@ -13,7 +13,7 @@ import re
 from readonly_dependencies import _local_sha, _sha, _json, _manifest_paths, _configs, _workspace_hashes, WORKSPACE_HASHING
 
 CERTIFICATE_PATH = Path(__file__).with_name('proofs') / 'platform-generated-enums.json'
-CERTIFICATE_SHA256 = '8a2aea706ae2b514431ed795483d99081e9237dd60dcf518484fc046ed0b4296'
+CERTIFICATE_SHA256 = '23e9a144cc53d0de07ce9b52665416174de7e83e42b2ced177d2dae4f2c4f381'
 SOURCES = ['os/Cargo.toml', 'os/src/lib.rs', 'os/src/i18n/mod.rs',
            'os/build.rs', 'os/build_support/catalog.rs', 'build_support/install_identities.rs',
            'machine/src/lib.rs', 'machine/src/machine.rs']
@@ -42,8 +42,9 @@ I18N_SOURCES = ['40a13d07a43c772b10587e510a69502684abfa1f582ce355b22fd935a8c46f4
                 '9cfedcf1aa68bc126966a701a2616e4c3e63c96a1bbc2558db0969b29325a52a',
                 'e2bf6873ecd8f95814780d6aadded307565d2be6b158d458fb9f240df9e2e5f7',
                 'bfc9f05064533a745820ef658179be513a3f9366097fbbe3034f2aec9a76c31e',
+                '89293a2ece7b5d609e9e5fe603d0de9b4f3813ae886b2758e9c9eb4ec7efd03e',
                 # FinNative: only CONTRIBUTE_URL names the fork.
-                'f4140ac31947a775ea386ee42ee74625cbbff517cec57915b8b55d60034d5d6a']
+                'be82801ac1069d6a14b28fe24858f52521a961f0e2068d97f87a1b5f8bc1e865']
 
 def source_hashes(root):
     sources = {p: _local_sha((root / p).read_bytes()) for p in SOURCES}
@@ -84,7 +85,8 @@ def produce_certificate(root):
                        'PR1385: Canon byte-feed loops inlined (impl Canon and canon_tests only, FNV-1a byte stream unchanged); newtype macro and its ten u32 invocations unchanged',
                        'UI FIFO on PR1385: AppCommandId(u64), AppCommandOutcome and generic AppCommand<F,R> appended after unchanged doc-only newtype producer and its ten u32 invocations; none certified as generated declarations',
                        'Owned runtime: HoldHintRead/Event, ModalRead, PageImageRead, Cx/Fx projections, AppEffect partition and PresentationAuthority/Receipt added outside the unchanged doc-only newtype macro and ten u32 invocations; Arc-bearing receipts and effect contracts are not certified; canonical include namespace unchanged',
-                       'Simplified Chinese: catalog rows and month-name tables, plus the HUD measure\'s CJK fallback; generated enum template and include namespace unchanged'],
+                       'Simplified Chinese: catalog rows and month-name tables, plus the HUD measure\'s CJK fallback; generated enum template and include namespace unchanged',
+                       'Korean: catalog rows and month-name tables, plus the Kore script tag; generated enum template and include namespace unchanged'],
             'assumptions': __doc__.splitlines()}
 
 
@@ -117,7 +119,7 @@ def language_variants(text):
             raise ValueError('native name')
         if not isinstance(item['region'], str) or not re.fullmatch(re.escape(tag) + '-[A-Z]{2}', item['region']):
             raise ValueError('region')
-        if item['script'] not in ('Latn', 'Cyrl', 'Hans'): raise ValueError('script')
+        if item['script'] not in ('Latn', 'Cyrl', 'Hans', 'Kore'): raise ValueError('script')
         plurals = item['plurals']
         if not isinstance(plurals, list) or any(not isinstance(p, str) for p in plurals) or len(set(plurals)) != len(plurals) or 'other' not in plurals or set(plurals) - {'zero', 'one', 'two', 'few', 'many', 'other'}:
             raise ValueError('plurals')

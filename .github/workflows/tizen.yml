@@ -146,8 +146,8 @@ jobs:
       - name: Verify the library, the renderer, and FFmpeg (DT_NEEDED allowlists, undefined symbols, exports, glibc ceiling)
         run: make PLATFORM=tizen tizen-verify
 
-      - name: Build and verify the emulator library with TIZEN_FEED=1
-        run: make PLATFORM=tizen TIZEN_FEED=1 print-tizen-config tizen-so tizen-verify
+      - name: Build and verify the URI-only fallback emulator library with TIZEN_FEED=0
+        run: make PLATFORM=tizen TIZEN_FEED=0 print-tizen-config tizen-so tizen-verify
 
       - name: The platform crate's own host tests with the Tizen feature
         # The pattern followed is `ci.yml`'s host unit job: `cargo test --lib -p <crates>` from rust-modules, on the pinned toolchain. That job

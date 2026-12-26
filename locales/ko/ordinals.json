@@ -1,0 +1,13 @@
+{
+  "ordinal.first": "첫 번째",
+  "ordinal.second": "두 번째",
+  "ordinal.third": "세 번째",
+  "ordinal.fourth": "네 번째",
+  "ordinal.fifth": "다섯 번째",
+  "ordinal.sixth": "여섯 번째",
+  "ordinal.seventh": "일곱 번째",
+  "ordinal.eighth": "여덟 번째",
+  "ordinal.ninth": "아홉 번째",
+  "ordinal.tenth": "열 번째",
+  "ordinal.other": "{n}번째"
+}

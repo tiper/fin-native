@@ -139,15 +139,15 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
   handled BACK for 113-150 ms on every return (`teardown spans:` line, `sf_unload:`); the sched
   trace put the main thread in D state in `ioctl` (~31 ms), then in `futex` (~74 ms), inside that
   call. For a real stop or a Plex server termination, `teardown` moves the native phase to
-  `Releasing`, hands the Unload to an `sf-unload` worker with an `UnloadTicket`, and parks the
+  `Releasing`, hands the Unload to an `sf-unload` worker with a `ReleaseTicket`, and parks the
   worker on the adapter. The rest of the release — callback gate, epoch retire, ACB
   `setState(UNLOADED)`, D1 or quarantine, `destroy_window` — stays on the main thread and runs in
   `route_start::poll_release` (a pure machine, `release.rs`, decides): on the first frame after the Unload
   returns (`run.rs` → `poll_release_frame`). Nothing blocks on the worker: a start over a running
   Unload returns `BufferfeedStartOutcome::Deferred` (the player reads Connecting) and runs the frame
   the tail has run; `pa.mt()`/`pa.split()` hand out the token at once while the sink the composition handed the adapter
-  (`PlayerAdapter::display_sink`; the Feed's `plx_play_feed::sink_fence::SinkFence`) answers `RefusingSink` (every verb refused, the memoized
-  queries real) for the `Releasing` phase; `shutdown` waits via
+  (`StarfishPacketSink` on webOS, reached through `PhysicalSet::feed()`, whose `plx_feed_starfish::sink_fence::SinkFence` answers `plx_feed_starfish::seam::RefusingStarfish` — every verb refused, the memoized
+  queries real — while `native_releasing()` holds); `shutdown` waits via
   `exit_native`, bounded by `RELEASE_DEADLINE` (10 s), and skips `SDL_Quit` when a worker is still in
   firmware. Past the deadline a start is refused with `FailureKind::ReleaseTimeout` (Try Again), and the
   object is leaked, never destroyed under the worker, until the Unload returns. The foreground restore
@@ -209,13 +209,22 @@ and seeks by time via `av_seek_frame` (libavformat's own Cues index).
   the session reset the readout does not: the teardown records it as the terminal
   `AttemptFacts::load_abandoned`.
 
-**The main-thread rule is compiler-enforced.** The seam is the `VideoSink` trait in `plx_acb::sink` (`rust-modules/acb/src/sink.rs`)
-(Starfish-shaped: one method per verb, reached through `PlayerAdapter::display_sink`). `platform-webos/src/webos/video_sink.rs`'s `extern "C"`
-declarations are private to that module and only `StarfishSink` there implements the trait on the
-television; `HostSink` (`play-feed/src/ffi_host.rs`, `plx_play_feed::ffi_host`) is the simulator's. Every verb but `load` and `unload`
-takes a `task::MainThread` (the constant queries `feed_abi_is_cow`, `lacks_video_path`, `window_mode` and `window_id`
-take nothing); `unload` takes an `UnloadTicket`, which only a `&MainThread` can issue and which is
-`Send`, so the main thread decides when an Unload happens and a worker may carry it out.
+**The main-thread rule is compiler-enforced.** The physical Feed seam is the neutral `PacketSink` trait in
+`plx_playback_contract::packet_sink` (`rust-modules/playback-contract/src/packet_sink.rs`), implemented on webOS by
+`StarfishPacketSink` (`plx_feed_starfish::starfish`) over `StarfishSeam` (`plx_feed_starfish::seam`) + `DisplaySink`
+(`plx_acb::sink`), on desktop by `HostPacketSink` (`plx_play_feed::host_sink`, wrapped by `app::adapters::hostsim::HOST_SINK`),
+and on Tizen by `EsPlusSink` (`plx_platform_tizen::player::feed::run`). On webOS, `platform-webos/src/webos/video_sink.rs`'s
+`extern "C"` declarations are private to that module and only `StarfishSink` there implements `StarfishSeam` and `DisplaySink`
+on the television (while `plx_feed_starfish::ffi_host::HostSink` is the Starfish-only `StarfishSeam` test double). Every
+`PacketSink`/`StarfishSeam` verb takes a `task::MainThread` (including `PacketSink::open` and
+`PacketSink::reap_abandoned_open`), except:
+- `StarfishSeam::load` (off-main on the `media` load worker) and `StarfishSeam::unload(&ReleaseTicket)` /
+  `PacketSink::release(ReleaseTicket)` (which take a `ReleaseTicket` — only a `&MainThread` can issue one and it is
+  `Send`, so the main thread decides when a release/unload happens and a worker may carry it out);
+- constant/atomic queries and worker-join probes (`traits`, `phase`, `clock`, `display_facts`, `feed_abi_is_cow`,
+  `lacks_video_path`, `window_mode`, `window_id`, `open_worker_finished`, `open_completes_by_event`,
+  `ensure_demux_ready`, `join_open_worker`, `has_abandoned_open`, `release_pending`, `release_worker_finished`,
+  `join_release_worker`, `effective_seek_style`).
 `MainThread` is a `!Send` ZST the application mints once. Since phase 9 it mints exactly one
 and `boot` MOVES it into `player::adapter::PlayerAdapter` (`App.adapters.player`), which also owns
 the native session that was the `static mut ENGINE`: the seam is reached as `pa.mt()`, the session as `pa.engine()` / `pa.split()`, and a function that
@@ -539,9 +548,12 @@ something.
 - **Opus and DTS go to LG's own decoder natively only as far as the set is known to take them** (`ff_native_audio.rs`,
   `devcaps.rs`). What a set announces is layered, in this order and logged at boot as `devcaps: ...
   audio layers:`: the codec table, minus the codecs disabled by `/etc/gst/gstcool.conf`
-  (`apply_gst_decoders` keeps `aac`, `ac3` and `eac3` even if the file lists their decoders at rank 0.
-  For other codecs it needs an explicitly disabled hardware element and no enabled decoder.
-  DTS keeps the existing exception: it is dropped if the only listed decoder is `avdec_dca=0`),
+  (`apply_gst_decoders` keeps `aac`, `ac3` and `eac3` even if the file lists their decoders at rank 0;
+  for other codecs, including DTS, it needs an explicitly disabled hardware element `<codec>_audiodec<=0`
+  and no enabled decoder, because Realtek/MStar/2017 LX never list `*_audiodec` lines while keeping
+  `avdec_dca=0`, #1847) and `/etc/xdg/gstomx.conf` (`apply_gst_omx_decoders` drops DTS on unpatched
+  Realtek/MStar sets whose OMX decoder table lists other audio decoders such as `GstOMXAC3Dec`/`GstOMXAACDec`
+  without `GstOMXDTSDec`/`[omxdtsdec*]`, leaving 2016–2019/2024+ DTS sets and LX sets without `gstomx.conf` untouched),
   minus `devcaps::EXCLUSIONS` (rows per firmware codename, each carrying its
   evidence: the C1's `kisscurl-koli` limits Opus to stereo, and records that Vorbis is refused; a row
   may also declare the Dolby Vision splitter IDR-first (`jhericurl-jervisbay`, webOS 5.5.0-19), which
@@ -732,7 +744,8 @@ something.
   proof stays), while a second one is a foreign Load and drops the machine to `Opening`, the proof
   lost. A refusal the machine does not handle fails the Engine
   (`recover_failed_open`), never silence; in `Failed` that re-asserts the read-out once a frame
-  until the Engine is released, which a pre-picture Engine (`frames == 0`) never is
+  until the Engine is released, which an Engine that has shown no picture this session
+  (`frames == 0` and no `seen_frame`: a seek zeroes `frames` but not `seen_frame`) never is
   (`release_failed_engine`). **Who owns a refusal is who
   observes it:** the machine owns a
   refusal the pump sees AFTER a Load call returned (`type=18` once `route_start_status` read `Started`,

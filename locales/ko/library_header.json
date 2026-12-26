@@ -1,0 +1,7 @@
+{
+  "library_header.collections": "컬렉션",
+  "library_header.recommended": "추천",
+  "library_header.sort_filter": "정렬 및 필터",
+  "library_header.filtered_of": "{total}개 중 {shown}개",
+  "library_header.show": "표시"
+}
