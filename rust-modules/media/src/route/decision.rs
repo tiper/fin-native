@@ -6752,7 +6752,6 @@ pub(super) fn install_auto_hls_outcome(
         let mut projection = route_projection(ps);
         installed.apply_to_projection(&mut projection);
         install_route_projection(ps, &projection);
-        finnative::request_carried_track(ps);
     }
     // The route now plays the HLS recipe, not the Original's: a later reload, and a failed
     // Original trial's rollback, must name the recipe the viewer is actually watching.
@@ -10929,7 +10928,7 @@ pub(super) fn plan_rebase(
         sid: cur_sid(ps),
         part_id: cur_part_id(ps),
         embedded_ordinal: embedded_subtitle_ordinal(ps)
-            .filter(|_| ps.server_selection.is_some_and(|s| s.holds_subtitle(cur_part_id(ps), cur_sub_sid(ps)))),
+            .filter(|_| ps.server_selection.is_some_and(|s| s.holds_subtitle(cur_part_id(ps), cur_sub_sid(ps))) || plx_plex::plex::conversion_carries_subtitles()),
         contract: ps.cur_contract,
         hls_rung: live_hls.as_ref().map(|(_, hls)| hls.rung),
         route_start,
@@ -10943,7 +10942,7 @@ pub(super) fn plan_rebase(
 /// may have registered: a lost response can still have created the key, and the old route is still
 /// published, so only the uncommitted replacement is cleaned up.
 pub(super) fn run_rebase(off: &plx_base::task::OffFrame, plan: &RebasePlan) -> RebaseOutcome {
-    let embedded_ordinal = plan.embedded_ordinal.filter(|_| !subtitle_put_unproven(plan.sid, plan.part_id));
+    let embedded_ordinal = plan.embedded_ordinal.filter(|_| !subtitle_put_unproven(plan.sid, plan.part_id) || plx_plex::plex::conversion_carries_subtitles());
     let sp = transcode_spec(
         &plan.caps,
         &plan.rk,
@@ -12260,7 +12259,7 @@ impl ResolveEnv {
             // The app draws the carried subtitle (a sidecar, or an embedded track over a remux):
             // a re-resolve that keeps it in a remux must not send it as a burn.
             sub_drawn: (cur_sub_sid(ps) != 0 && ps.cur_sub_client_drawable && !ps.side_subs_refused
-                && (ps.cur_sub_sidecar || side_reader_admitted(ps)))
+                && (ps.cur_sub_sidecar || side_reader_admitted(ps) || plx_plex::plex::conversion_carries_subtitles()))
                 .then_some(ps.cur_sub_ordinal),
             subtitle_override: None,
             automatic_forced_subtitles: super::automatic_forced_subtitles(),
@@ -14787,7 +14786,6 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut plx_data::stores::metadata::M
             plan.sub_sid
         ));
         crate::player::request_subtitle(ord);
-        finnative::request_carried_track(ps);
         log_side_reader_refusal(ps);
     }
     // A retry or a remembered per-item correction carried its subtitle offset through the reset
@@ -15122,7 +15120,6 @@ fn asked_carried(sp: &plx_plex::plex::TranscodeSpec, ordinal: Option<i32>) -> Op
 /// [`PlaybackSession::asked_carried_ordinal`], for the open.
 pub(crate) fn asked_carried_ordinal(ps: &PlaybackSession) -> Option<i32> {
     ps.asked_carried_ordinal
-        .filter(|_| !plx_plex::plex::conversion_carries_subtitles()) // FinNative: such a server's carried track is the stream's own (`request_carried_track`)
 }
 
 /// The committed subtitle's number among the film's own subtitle tracks, `None` for a sidecar or Off.
@@ -15669,8 +15666,6 @@ pub(super) fn install_retranscode_outcome(ps: &mut PlaybackSession, applied: &Ap
     let mut projection = route_projection(ps);
     apply_retranscode_outcome_to_projection(&mut projection, applied);
     install_route_projection(ps, &projection);
-    // An audio switch out of direct play lands a remux that carries the drawn track as track 0.
-    finnative::request_carried_track(ps);
     let s = &*ps;
     // Logged HERE, where the outcome actually becomes the session's, and not in the worker: a
     // landing that goes stale before the drain must not print "enhancement: applied" for a route
@@ -17262,6 +17257,9 @@ fn commit_subtitle_selection_inner(
     put: bool,
     applied: bool,
 ) -> bool {
+    if finnative::repeats_pending_pick(ps, sub_idx, stream_id, mode) {
+        return true;
+    }
     // The mode is written with the pick, so the projection published below records both. A viewer's
     // pick ends any owed container-name re-match: the viewer has decided what is on screen.
     ps.sub_mode = mode;
@@ -17280,6 +17278,7 @@ fn commit_subtitle_selection_inner(
         && (stream_id == 0
             || ((sub_idx < 0 || stream_id == ps.cur_sub_sid)
                 && side_subs_allowed_for(ps, stream_id, client_renderable, sub_idx < 0)));
+    let in_place = in_place && !finnative::awaits_carried(ps, stream_id, sub_idx);
     let in_place = in_place || finnative::reader_follows_pick(ps, stream_id, client_renderable, sub_idx < 0);
     // Burned subtitles are part of the server/decoder contract, so revoke old worker evidence
     // before changing them. A direct-play subtitle is client-rendered and needs no reload; fencing
@@ -17342,7 +17341,6 @@ fn commit_subtitle_selection_inner(
     ps.cur_sub_sidecar = stream_id != 0 && sub_idx < 0;
     ps.cur_sub_client_drawable = stream_id != 0 && client_renderable;
     ps.cur_sub_ordinal = if stream_id != 0 { sub_idx } else { -1 };
-    finnative::request_carried_track(ps);
     if !transcoding || in_place {
         // This is an immediate client-rendered change: unlike a burn/audio rebuild it is already
         // part of the applied stream contract. Publish projection + reporter tracks as one reducer

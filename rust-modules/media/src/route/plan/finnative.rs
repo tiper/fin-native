@@ -60,6 +60,13 @@ pub(super) fn log_play_start(
     ));
 }
 
+/// Does the conversion carry an embedded subtitle the app draws? It needs
+/// the remux's shape alone: nothing reads the film a second time, so neither the link nor a declared
+/// Dolby Vision video, which the copy keeps, speaks against it.
+pub(super) fn carries_drawn(video_dp: bool, copy_blocked: bool, part: &str, quality: Quality) -> bool {
+    plx_plex::plex::conversion_carries_subtitles() && side_reader_shape(video_dp, copy_blocked, part, quality, false, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

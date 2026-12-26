@@ -112,12 +112,13 @@ pub(super) fn seek_offset(target_ns: i64, keeps_file_time: bool) -> plx_plex::pl
 
 // ---- A subtitle the conversion carries ------------------------------------------------------------
 //
-// A server that can (`plx_plex::plex::conversion_carries_subtitles`) muxes the picture or ASS track
+// A server that can (`plx_plex::plex::conversion_carries_subtitles`) muxes any embedded track
 // the app draws into the remux itself, so where the side reader is not admitted the track is drawn
-// from the stream's own subtitle packets instead of the server burning it in. The stream holds that
-// one track, so it is the demuxer's track 0.
+// from the stream's own subtitle packets instead of the server burning it in. The stream is asked
+// for that one track and draws it under its number in the film (`plx_play_feed::ff::CarriedAsk`).
 
 /// Can the conversion carry this pick: a track of the file (not a sidecar) with a server that can?
+/// Its request names the track itself, so it waits for no selection PUT the way Plex's does.
 pub(super) fn carries_pick(sidecar: bool) -> bool {
     !sidecar && plx_plex::plex::conversion_carries_subtitles()
 }
@@ -147,24 +148,27 @@ pub(super) fn embedded_in_stream(ps: &PlaybackSession) -> bool {
         && carries(ps, ps.cur_sub_sidecar)
 }
 
-/// Ask the demuxer for the track the remux carries: its only subtitle, which is its track 0 whatever
-/// the track's place in the file. Run wherever the selection lands (a plan, a pick).
-pub(super) fn request_carried_track(ps: &PlaybackSession) {
-    if let Some(track) = carried_track(ps, carries_pick(ps.cur_sub_sidecar)) {
-        crate::player::request_subtitle(track);
-    }
+/// Is this the selection again while a stream for it is still being built? Then it is that pick: it is
+/// neither applied yet, whatever the live stream carries, nor in need of a second stream.
+pub(super) fn repeats_pending_pick(ps: &PlaybackSession, sub_idx: i32, stream_id: i64, mode: SubMode) -> bool {
+    (stream_id, sub_idx, mode) == (ps.cur_sub_sid, ps.cur_sub_ordinal, ps.sub_mode)
+        && stream_id != 0
+        && is_transcoding(ps)
+        && carries(ps, sub_idx < 0)
+        && retranscode_outstanding()
 }
 
-/// The demuxer track the live remux carries the selected subtitle as, if it does (`carries_pick`
-/// is [`carries_pick`] for the selection, passed in so the rule is decidable from values alone).
-fn carried_track(ps: &PlaybackSession, carries_pick: bool) -> Option<i32> {
-    (ps.cur_sub_sid != 0
-        && ps.cur_sub_client_drawable
-        && ps.cur_sub_ordinal >= 0
-        && is_transcoding(ps)
-        && carries_pick
-        && !side_reader_admitted(ps))
-    .then_some(0)
+/// The track the demuxer draws from the live stream, for the open: the one the stream was asked for, or
+/// -1 where the side reader is admitted and draws every pick itself. `None` for a server that carries no
+/// track as it is, whose demuxer goes by the reader's own (`plx_play_feed::ff::CarriedAsk::wanted`).
+pub(crate) fn wanted_carried_ordinal(ps: &PlaybackSession) -> Option<i32> {
+    carries_pick(false).then(|| ps.asked_carried_ordinal.filter(|_| !side_reader_admitted(ps)).unwrap_or(-1))
+}
+
+/// Is this embedded pick drawn only from the stream, and the live one was asked for another track? Then
+/// it needs its own stream even where it is already the selection.
+pub(super) fn awaits_carried(ps: &PlaybackSession, stream_id: i64, sub_idx: i32) -> bool {
+    stream_id != 0 && carries(ps, sub_idx < 0) && ps.asked_carried_ordinal != Some(sub_idx)
 }
 
 // ---- Why the side reader is not reading -------------------------------------------------------
@@ -226,27 +230,6 @@ pub(super) fn side_reader_refusal(ps: &PlaybackSession) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// A live conversion carries the selected embedded track as its only subtitle, track 0, whatever
-    /// the track's place in the file: a pick, a landing and a route change (an audio switch out of
-    /// direct play) all ask for it through `request_carried_track`.
-    #[test]
-    fn a_conversion_carries_the_selected_track_as_track_zero() {
-        let mut ps = PlaybackSession::IDLE;
-        ps.cur_sub_sid = 7;
-        ps.cur_sub_client_drawable = true;
-        ps.cur_sub_ordinal = 22;
-        ps.tsession = "encoder".into();
-        assert_eq!(carried_track(&ps, true), Some(0));
-        assert_eq!(carried_track(&ps, false), None, "a server that cannot carry it");
-        ps.tsession.clear();
-        assert_eq!(carried_track(&ps, true), None, "direct play reads the file's own track");
-        ps.tsession = "encoder".into();
-        ps.cur_sub_ordinal = -1;
-        assert_eq!(carried_track(&ps, true), None, "a sidecar is drawn from its file");
-        ps.cur_sub_ordinal = 22;
-        ps.cur_sub_sid = 0;
-        assert_eq!(carried_track(&ps, true), None, "nothing selected");
-    }
     use std::sync::Arc;
     use super::super::test_support::{apply_plan, fresh_registry, HD};
 

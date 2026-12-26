@@ -285,7 +285,7 @@ impl PutTrail {
 
     /// Did the server take a PUT that leaves `subtitle` selected ([`ServerSelection::holds_subtitle`])?
     pub(super) fn holds_subtitle(&self, part_id: i64, subtitle: i64) -> bool {
-        self.0.is_some_and(|s| s.holds_subtitle(part_id, subtitle))
+        self.0.is_some_and(|s| s.holds_subtitle(part_id, subtitle)) || plx_plex::plex::conversion_carries_subtitles()
     }
 }
 

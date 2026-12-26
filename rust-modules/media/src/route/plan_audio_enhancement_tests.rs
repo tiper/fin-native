@@ -1734,3 +1734,6 @@ fn a_preview_under_original_is_unchanged() {
     assert_eq!(r.plan.contract.ceiling, None);
     assert!(!log.contains("route: Auto"), "Original names no Auto route: {log}");
 }
+
+#[path = "plan_carried_subtitle_finnative_tests.rs"]
+mod carried_subtitle_finnative_tests;

@@ -458,14 +458,12 @@ pub(super) fn transcode_spec<'a>(
     // says so (`client_subtitles`) so the server does not fall back to burning the part's own
     // selection. Every burn is a `remux: false` contract and keeps its id. (A cold start that
     // CARRIES a burn into a remux-shaped plan asks for it explicitly: [`transcode_spec_carrying_burn`].)
-    let carried = if contract.remux { sub } else { 0 };
     // An EMBEDDED track is asked for inside the remux itself (`embed_subtitle_id`, M11).
     let embed_subtitle_id = if contract.remux && embedded { sub } else { 0 };
     let (sub, client_subtitles) = if contract.remux { (0, sub != 0) } else { (sub, false) };
     plx_plex::plex::TranscodeSpec {
         embed_subtitle_id,
         ..transcode_spec_carrying_burn(caps, rk, media_index, session, encoder_session, offset, aud, sub, client_subtitles, contract)
-        .carrying_subtitle(carried)
     }
 }
 
@@ -494,7 +492,6 @@ pub(super) fn transcode_spec_carrying_burn<'a>(
         audio_stream_id: aud,
         subtitle_stream_id: sub,
         client_subtitles,
-        embedded_subtitle_stream_id: 0,
         embed_subtitle_id: 0,
         offset,
     }
@@ -3021,6 +3018,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                                 source_transport_kbps,
                                 side_link_kbps,
                             ))
+                        || carries_drawn(video_dp, copy_blocked, part, playback_quality)
                 });
             // Issue #266: the audio enhancement decorates the Original route only (I5), so it is judged
             // against the candidate captured above — its DV facts (I7), its carried track, and the family
@@ -3133,6 +3131,7 @@ pub(super) fn build_stream(off: &plx_base::task::OffFrame, rk: &str, part: &str,
                                 // when it moves) and is told apart from a burn by the wire's `subtitles=none`.
                                 let drawn = env.sub_sid == 0 && probe_drawn_sub_sid != 0;
                                 let probe_sub = if drawn { probe_drawn_sub_sid } else { env.sub_sid };
+                                let drawn = drawn || carried_draw && plx_plex::plex::conversion_carries_subtitles();
                                 sent.note(if preserve_external {
                                     super::decision::put_audio_selection(off, env.sid, plan.part_id, probe_audio)
                                 } else {
@@ -4660,6 +4659,7 @@ fn side_reader_draws(
     embedded_sub
         && side_reader_shape(video_dp, copy_blocked, part, quality, dv_declared, local_link)
         && super::decision::side_reader_inputs_admit(local_link, part, part_kbps, link_kbps)
+        || embedded_sub && carries_drawn(video_dp, copy_blocked, part, quality)
 }
 
 /// **Is the cold-start stand-in pick (`StandIn::Any`) tried when the intended track has no

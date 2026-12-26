@@ -1070,3 +1070,6 @@ fn a_refused_pick_puts_the_memory_note_back() {
     assert_eq!((cur_sub_mode(&lane.ps), cur_memory_note(&lane.ps)), (SubMode::ForcedOnly, true));
     lane.finish();
 }
+
+#[path = "decision_carried_pick_finnative_tests.rs"]
+mod carried_pick_finnative_tests;

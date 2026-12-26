@@ -67,6 +67,9 @@ pub struct CarriedAsk {
     /// The track the viewer had selected when the stream was opened, -1 for none. It differs from
     /// `asked` when a newer pick was made while the stream was being built.
     pub wanted: i32,
+    /// The server carries the track as it is, in any format and on the film's clock
+    /// ([`plx_playback_contract::feed::OpenStream::wanted_carried_ordinal`]).
+    pub as_is: bool,
 }
 
 impl DemuxTransport {
@@ -8468,7 +8471,7 @@ pub fn demux(
                 // by its place in this stream it would pass for the film's first one.
                 let side_owner = (side_owner || carried_ask.is_some()) && carried.is_none();
                 let mut sub_tracks = if let Some((ordinal, infos)) = carried {
-                    let base = session.clock().display_base_ns();
+                    let base = if carried_ask.is_some_and(|ask| ask.as_is) { 0 } else { session.clock().display_base_ns() };
                     let plan = session.subtitle().plan_carried(&infos[0], ordinal, base);
                     SubTracks::open(streams, infos, plan)
                 } else if side_owner {

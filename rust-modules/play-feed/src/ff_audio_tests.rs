@@ -373,6 +373,7 @@ fn a_gap_in_the_source_reanchors_the_clock() {
 fn truehd_open(plan: plx_playback_contract::feed::ReceiverAudioPlan) -> crate::open::PhysicalOpen {
     crate::open::PhysicalOpen {
         asked_carried_ordinal: None,
+        wanted_carried_ordinal: None,
         origin: plx_net::net::origin::Origin::new(plx_net::net::origin::Scheme::Http, "127.0.0.1", 8096),
         path: "/Videos/1/stream.mkv".into(),
         sink_open: crate::SessionOpen {

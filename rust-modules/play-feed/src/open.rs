@@ -10,6 +10,8 @@ pub struct PhysicalOpen {
     pub original_dv: OriginalDvFacts,
     /// [`plx_playback_contract::feed::OpenStream::asked_carried_ordinal`].
     pub asked_carried_ordinal: Option<i32>,
+    /// [`plx_playback_contract::feed::OpenStream::wanted_carried_ordinal`].
+    pub wanted_carried_ordinal: Option<i32>,
     pub session: Option<Box<dyn plx_playback_contract::demux::DemuxSession>>,
     pub hls_abr: Option<Box<dyn plx_playback_contract::adaptive::AdaptiveSession>>,
     pub auto_original: Option<Box<dyn plx_playback_contract::adaptive::OriginalSession>>,
@@ -68,6 +70,7 @@ impl From<plx_playback_contract::feed::OpenStream> for PhysicalOpen {
             duration_hint_ns: stream.duration_hint_ns,
             original_dv: stream.original_dv,
             asked_carried_ordinal: stream.asked_carried_ordinal,
+            wanted_carried_ordinal: stream.wanted_carried_ordinal,
             session: None,
             hls_abr: stream.hls_abr,
             auto_original: stream.auto_original,

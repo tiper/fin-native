@@ -177,7 +177,7 @@ pub struct SubTracks {
 /// track its own request asked for (none, several or a format not asked for is not it), and that is
 /// the track the viewer wants.
 pub fn carried_track(ask: crate::ff::CarriedAsk, infos: &[TrackInfo]) -> Option<i32> {
-    let lone_text = matches!(infos, [only] if matches!(only.codec_name.as_str(), "subrip" | "srt"));
+    let lone_text = matches!(infos, [only] if ask.as_is || matches!(only.codec_name.as_str(), "subrip" | "srt"));
     (lone_text && ask.asked >= 0 && ask.asked == ask.wanted).then_some(ask.asked)
 }
 
@@ -557,7 +557,7 @@ mod backlog_tests {
     #[test]
     fn only_a_lone_subrip_stream_of_the_track_asked_for_and_wanted_is_carried() {
         let carried_as = |asked: i32, wanted: i32, codecs: &[&str]| {
-            carried_track(crate::ff::CarriedAsk { asked, wanted }, &codecs.iter().map(|codec| TrackInfo {
+            carried_track(crate::ff::CarriedAsk { asked, wanted, as_is: false }, &codecs.iter().map(|codec| TrackInfo {
                 stream_index: 2, codec_name: codec.to_string(), language: None,
             }).collect::<Vec<_>>())
         };
@@ -568,6 +568,23 @@ mod backlog_tests {
         // The stream was built for track 3 and the viewer has picked track 4, or Off, since.
         for wanted in [4, -1] {
             assert_eq!(carried_as(3, wanted, &["subrip"]), None, "{wanted}");
+        }
+    }
+
+    /// A server that carries the track as it is may be asked for any format.
+    #[test]
+    fn a_track_carried_as_it_is_keeps_its_own_number_in_any_format() {
+        let carried = |wanted: i32, codecs: &[&str]| {
+            carried_track(crate::ff::CarriedAsk { asked: 3, wanted, as_is: true }, &codecs.iter().map(|codec| TrackInfo {
+                stream_index: 2, codec_name: codec.to_string(), language: None,
+            }).collect::<Vec<_>>())
+        };
+        for codec in ["subrip", "ass", "hdmv_pgs_subtitle", "dvd_subtitle"] {
+            assert_eq!(carried(3, &[codec]), Some(3), "{codec}");
+            assert_eq!(carried(-1, &[codec]), None, "{codec}: the side reader draws it");
+        }
+        for other in [&[][..], &["ass", "ass"]] {
+            assert_eq!(carried(3, other), None, "{other:?}");
         }
     }
 }

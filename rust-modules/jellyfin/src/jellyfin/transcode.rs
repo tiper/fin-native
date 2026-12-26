@@ -149,7 +149,7 @@ pub fn plan(mut m: Metadata, spec: &TranscodeSpec<'_>, dev: &Device<'_>) -> Opti
     let part = media.part.first_mut()?;
     let media_source_id = media_source_of(&part.key)?;
     let streams = std::mem::take(&mut part.stream);
-    let embed = embedded_track(&streams, spec.embedded_subtitle_stream_id);
+    let embed = embedded_track(&streams, spec.embed_subtitle_id);
     let mut video = None;
     let mut audio = None;
     let audio_at = pick_audio(&streams, spec.audio_stream_id);
@@ -352,7 +352,6 @@ mod tests {
             audio_stream_id: 0,
             subtitle_stream_id: 0,
             client_subtitles: false,
-            embedded_subtitle_stream_id: 0,
             embed_subtitle_id: 0,
             offset: TranscodeOffset::Fresh,
         }
@@ -485,7 +484,7 @@ mod tests {
     fn a_remux_carries_the_track_the_app_draws_and_nothing_a_file_stands_in_for() {
         let mut s = spec(true, None);
         s.client_subtitles = true;
-        s.embedded_subtitle_stream_id = stream_id(9);
+        s.embed_subtitle_id = stream_id(9);
         let embed = |m: Metadata, s: &TranscodeSpec<'_>| plan(m, s, &device()).unwrap();
         let p = embed(item("h264", &[("aac", 2)]), &s);
         assert_eq!(p.subtitle, Some(SubtitleDelivery::Embed(9)));
@@ -497,7 +496,7 @@ mod tests {
         let mut m = item("h264", &[("aac", 2)]);
         m.media[0].part[0].stream.iter_mut().find(|t| t.stream_type == 3).unwrap().codec = "srt".into();
         assert_eq!(embed(m, &s).subtitle, Some(SubtitleDelivery::Embed(9)), "a text track of a file that plays as it is");
-        s.embedded_subtitle_stream_id = 0;
+        s.embed_subtitle_id = 0;
         assert_eq!(embed(item("h264", &[("aac", 2)]), &s).subtitle, None, "no track asked for");
     }
 

@@ -221,9 +221,6 @@ pub struct TranscodeSpec<'a> {
     /// `subtitles=none` (the client-rendered mode the MDE handshake already uses) instead of
     /// leaving PMS on `auto`. Only ever set with `subtitle_stream_id == 0`.
     pub client_subtitles: bool,
-    /// The subtitle an alternative backend carries inside a remux for the app to draw (0 = none), in
-    /// any embedded format. The PMS wire never reads this: its text track is [`Self::embed_subtitle_id`].
-    pub embedded_subtitle_stream_id: i64,
     /// The selected EMBEDDED subtitle the server should carry as a text track inside this REMUX
     /// (0 = none), so the app need not read the film a second time for it. Only ever set with
     /// `client_subtitles`. A server that cannot (or a codec we do not ask for) leaves it out and
@@ -239,14 +236,6 @@ pub struct TranscodeSpec<'a> {
 pub enum TranscodeSource<'a> {
     Library(&'a str),
     Live(&'a str),
-}
-
-impl TranscodeSpec<'_> {
-    /// The same request, naming the subtitle a backend that can carries inside its remux
-    /// ([`Self::embedded_subtitle_stream_id`]).
-    pub fn carrying_subtitle(self, stream_id: i64) -> Self {
-        Self { embedded_subtitle_stream_id: stream_id, ..self }
-    }
 }
 
 /// A bound a playback must come in under, in the units PMS's own params use: `maxVideoBitrate` is
