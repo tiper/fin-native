@@ -1039,7 +1039,8 @@ FFMPEG_INC    = $(FFMPEG_PREFIX)/include
 # Staged into pkg/ under their SONAMEs, which is the name media-codecs/src/ffi.rs dlopens by absolute path.
 FFMPEG_SONAMES = libavutil-plx.so.61 libavcodec-plx.so.63 libavformat-plx.so.63 \
                  $(if $(RELEASE),,libswscale-plx.so.10)
-# FinNative: libswresample ships too (the audio converter and the Opus decoder need it).
+# FinNative: libswresample ships too (the audio converter and the Opus decoder need it). Deploy's sweep
+# below does not retire it: an older libswresample major stays on the set after a soname bump.
 FFMPEG_SONAMES += libswresample-plx.so.7
 FFMPEG_STAGED = $(addprefix pkg/,$(FFMPEG_SONAMES))
 
@@ -1507,7 +1508,7 @@ deploy: pkg/plxnative pkg/plxnative-storage $(FFMPEG_STAGED) $(SENTRY_NATIVE_STA
 	# live .63/.61. Harmless (media-codecs/src/ffi.rs opens by exact name) but it accumulates, and it ships nothing:
 	# the .ipk only ever contains the current set. Removal comes AFTER the copy so there is never
 	# a moment with no FFmpeg on the device.
-	$(SSH) 'cd $(APPDIR) && for f in libav*-plx.so.* libswresample-plx.so.* libswscale-plx.so.*; do case " $(FFMPEG_SONAMES) " in *" $$f "*) ;; *) rm -f "$$f";; esac; done'
+	$(SSH) 'cd $(APPDIR) && for f in libav*-plx.so.* libswscale-plx.so.*; do case " $(FFMPEG_SONAMES) " in *" $$f "*) ;; *) rm -f "$$f";; esac; done'
 
 	$(SCP) pkg/plxnative tv:$(APPDIR)/plxnative.new
 	@# The lab session file, under LAB=1 only. Shipped by deploy as well as by the .ipk so the
@@ -2209,14 +2210,14 @@ check-python-harness:
 .PHONY: check-c-unit
 check-c-unit:
 	@set -e; d=$$(mktemp -d "$${TMPDIR:-/tmp}/plx-c-unit.XXXXXX"); trap 'rm -rf "'"$$d"'"' EXIT; \
-	cc -O1 -Wall -Wextra -Werror -Isrc -DPLX_APPID_STABLE='"$(APPID_STABLE)"' -o "$$d/crashfmt" ci/crashfmt-test.c && "$$d/crashfmt"; \
-	cc -O1 -Wall -Wextra -Werror -Isrc -DPLX_APPID_STABLE='"$(APPID_STABLE)"' -o "$$d/crashtrace" ci/crashtrace-test.c src/crashtrace.c && "$$d/crashtrace"; \
+	cc -O1 -Wall -Wextra -Werror -Isrc -o "$$d/crashfmt" ci/crashfmt-test.c && "$$d/crashfmt"; \
+	cc -O1 -Wall -Wextra -Werror -Isrc -o "$$d/crashtrace" ci/crashtrace-test.c src/crashtrace.c && "$$d/crashtrace"; \
 	cc -O1 -Wall -Wextra -Werror -Isrc -o "$$d/private-log" ci/private-log-test.c && "$$d/private-log"; \
 	if [ "$$(uname -s)" = Linux ]; then \
 	  cc -O1 -Wall -Wextra -Werror -shared -fPIC -o "$$d/libexitcaller.so" ci/exit-interpose-lib.c; \
-	  cc -O1 -Wall -Wextra -Werror -Isrc -DPLX_APPID_STABLE='"$(APPID_STABLE)"' -o "$$d/exit-interposed" ci/exit-interpose-test.c src/crashtrace.c src/exit.c $(EXIT_INTERPOSER_LDFLAG) -ldl -lpthread; \
+	  cc -O1 -Wall -Wextra -Werror -Isrc -o "$$d/exit-interposed" ci/exit-interpose-test.c src/crashtrace.c src/exit.c $(EXIT_INTERPOSER_LDFLAG) -ldl -lpthread; \
 	  "$$d/exit-interposed" "$$d/libexitcaller.so" interposed; \
-	  cc -O1 -Wall -Wextra -Werror -Isrc -DPLX_APPID_STABLE='"$(APPID_STABLE)"' -o "$$d/exit-control" ci/exit-interpose-test.c src/crashtrace.c -ldl -lpthread; \
+	  cc -O1 -Wall -Wextra -Werror -Isrc -o "$$d/exit-control" ci/exit-interpose-test.c src/crashtrace.c -ldl -lpthread; \
 	  "$$d/exit-control" "$$d/libexitcaller.so" control; \
 	  cc -O1 -Wall -Wextra -Werror -shared -fPIC -o "$$d/libaccesscaller.so" ci/access-interpose-lib.c; \
 	  cc -O1 -Wall -Wextra -Werror -o "$$d/access-interposed" ci/access-interpose-test.c src/access.c $(ACCESS_INTERPOSER_LDFLAG) -ldl; \

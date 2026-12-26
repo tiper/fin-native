@@ -8,13 +8,15 @@ stops. This tool merges each such conflict again word by word: where FinNative's
 words to the common base (and changed nothing upstream wrote), it takes upstream's line and puts the
 added words back at the same place. Where both sides added words at one spot, FinNative's come first.
 A count FinNative raises is written as upstream's number plus its own (`assert_eq!(rows.len(), 20 + 1,
-...`), so it is an insertion too and follows upstream's number.
+...`), so it is an insertion too and follows upstream's number. The Makefile's one such line is the
+crate directory FinNative adds to `RUST_INPUTS`, a list upstream extends with every new crate.
 
 Every other conflict is left as it was, markers and all, for a human. A file whose conflicts are all
 resolved is staged.
 
 usage: merge-fork-tokens.py [--repo DIR] [--no-add] [PATH...]       inside a merge (default: every
-                                                                    unmerged .rs or .py file; PATHs from the top)
+                                                                    unmerged .rs or .py file and the Makefile;
+                                                                    PATHs from the top)
        merge-fork-tokens.py --files OURS BASE THEIRS [-o OUT]       three files, outside a merge
 Exit: 0 every conflict resolved, 1 some left (named on stderr), 2 not in a merge, 3 a git command failed.
 """
@@ -132,7 +134,7 @@ def main():
     if git(repo, 'rev-parse', '-q', '--verify', 'MERGE_HEAD', check=False) is None:
         print('not in a merge', file=sys.stderr)
         return 2
-    paths = a.paths or git(repo, 'diff', '--name-only', '--diff-filter=U', '--', '*.rs', '*.py').splitlines()
+    paths = a.paths or git(repo, 'diff', '--name-only', '--diff-filter=U', '--', '*.rs', '*.py', 'Makefile').splitlines()
     failed, resolved = [], []
     for p in paths:
         # Index stages: 1 the common base, 2 ours, 3 theirs.
