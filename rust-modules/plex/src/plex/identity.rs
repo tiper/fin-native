@@ -88,11 +88,16 @@ pub fn version() -> &'static str {
 /// so far has reported, so a build or a test that never publishes still sends exactly what it sent.
 pub const PLATFORM: &str = "webOS";
 
+/// Pure helper for [`platform`]: returns the sanitized platform name or falls back to [`PLATFORM`].
+fn platform_from(platform: Option<&plx_os::tv::device::Platform>) -> &'static str {
+    platform.and_then(|p| sanitize_model(p.name)).unwrap_or(PLATFORM)
+}
+
 /// `X-Plex-Platform`: the name the platform published at boot, else [`PLATFORM`]. Read per request,
 /// like [`platform_version`], so a request built before the boot probe (a host test) still names a
 /// platform and one built after it names the real one.
 pub fn platform() -> &'static str {
-    plx_os::tv::device::platform().map_or(PLATFORM, |p| p.name)
+    platform_from(plx_os::tv::device::platform())
 }
 
 /// `X-Plex-Platform-Version`: the version the platform published at boot ([`platform`]'s
@@ -125,17 +130,22 @@ pub fn language() -> Option<&'static str> {
     Some(plx_os::i18n::current().language().tag())
 }
 
-/// Device CLASS — what kind of thing this is. Generic on purpose: this app runs on any
-/// webOS panel, not on the model it was developed against.
+/// Default device CLASS until the platform states its own
+/// ([`plx_os::tv::device::publish_platform`]). Generic on purpose: webOS builds run on any webOS
+/// panel, and host tests that publish no platform keep the exact value every release so far sent.
 pub const DEVICE: &str = "LG webOS TV";
 
-/// Fallback value for `X-Plex-Model` when the boot hardware probe (`plx_os::tv::device::device`)
-/// could not read the television's model name (e.g. host/simulator builds or a sandboxed jail where
-/// `/var/run/nyx/device_info.json` is unreadable).
+/// Default fallback value for `X-Plex-Model` until the platform states its own device class and
+/// when the boot hardware probe (`plx_os::tv::device::device`) could not read the television's
+/// model name (e.g. host/simulator builds or a sandboxed jail where `/var/run/nyx/device_info.json`
+/// is unreadable).
 pub const MODEL: &str = "LG webOS TV";
 
-/// Validate a probed hardware model string for HTTP header and query safety: trimmed, non-empty,
-/// and free of control characters (`\r`, `\n`, `\0`, …).
+/// Default fallback hardware label inside `X-Plex-Device-Name` until the platform states its own.
+const FALLBACK_DEVICE_LABEL: &str = "LG TV";
+
+/// Validate a probed hardware model or platform identity string for HTTP header and query safety:
+/// trimmed, non-empty, and free of control characters (`\r`, `\n`, `\0`, …).
 fn sanitize_model(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
@@ -144,23 +154,37 @@ fn sanitize_model(raw: &str) -> Option<&str> {
     Some(trimmed)
 }
 
-/// Pure helper for [`model`]: returns the sanitized probed model or falls back to [`MODEL`].
-fn model_from(raw: &str) -> &str {
-    sanitize_model(raw).unwrap_or(MODEL)
+/// Pure helper for [`device`]: returns the platform's sanitized device class or falls back to [`DEVICE`].
+fn device_from(platform: Option<&plx_os::tv::device::Platform>) -> &'static str {
+    platform.and_then(|p| sanitize_model(p.device)).unwrap_or(DEVICE)
+}
+
+/// `X-Plex-Device`: the device class the platform published at boot (e.g. `"LG webOS TV"`,
+/// `"Samsung Tizen TV"`), else [`DEVICE`].
+pub fn device() -> &'static str {
+    device_from(plx_os::tv::device::platform())
+}
+
+/// Pure helper for [`model`]: returns the sanitized probed model or falls back to `fallback`.
+fn model_from<'a>(raw: &'a str, fallback: &'a str) -> &'a str {
+    sanitize_model(raw).unwrap_or(fallback)
 }
 
 /// `X-Plex-Model`: the real television model probed at boot (`plx_os::tv::device::device().model`,
-/// e.g. `"OLED55C1"`), falling back to [`MODEL`] (`"LG webOS TV"`) when unknown or unreadable.
+/// e.g. `"OLED55C1"` on webOS or `"UA65CU7700RSHE"` on Tizen), falling back to the platform's
+/// device class ([`device`], or [`MODEL`] before boot) when unknown or unreadable.
 ///
 /// Safe by boot order: `tv::probe_device()` runs before any Plex request, just like
 /// [`platform_version`].
 pub fn model() -> &'static str {
-    model_from(&plx_os::tv::device::device().model)
+    let fallback = plx_os::tv::device::platform()
+        .and_then(|p| sanitize_model(p.device))
+        .unwrap_or(MODEL);
+    model_from(&plx_os::tv::device::device().model, fallback)
 }
 
-/// Who MADE the hardware. The one field in this file that is a fact about the panel rather than a
-/// claim about this app, and it is safe to state because it is not a choice: the binary is
-/// cross-compiled for LG's webOS, links LG's `libplayerAPIs`, and starts on nothing else.
+/// Default hardware vendor until the platform states its own
+/// ([`plx_os::tv::device::publish_platform`]).
 ///
 /// It rides the **plex.tv** headers only. That surface is the account's authorized-device list,
 /// where a user picks their television out of a column of them and revokes it — the place the
@@ -168,10 +192,29 @@ pub fn model() -> &'static str {
 /// it acts on the codec profile, not on who built the set. See that method's doc for the split.
 pub const VENDOR: &str = "LG";
 
+/// Pure helper for [`vendor`]: returns the platform's sanitized vendor or falls back to [`VENDOR`].
+fn vendor_from(platform: Option<&plx_os::tv::device::Platform>) -> &'static str {
+    platform.and_then(|p| sanitize_model(p.vendor)).unwrap_or(VENDOR)
+}
+
+/// `X-Plex-Device-Vendor`: who made the hardware as published by the platform at boot
+/// (e.g. `"LG"`, `"Samsung"`), else [`VENDOR`].
+pub fn vendor() -> &'static str {
+    vendor_from(plx_os::tv::device::platform())
+}
+
+/// Pure helper returning the platform's fallback label for `X-Plex-Device-Name`, else `"LG TV"`.
+fn fallback_label_from(platform: Option<&plx_os::tv::device::Platform>) -> &'static str {
+    platform
+        .and_then(|p| sanitize_model(p.device_fallback_label))
+        .unwrap_or(FALLBACK_DEVICE_LABEL)
+}
+
 /// Pure helper for [`device_name`]: formats `"Plyn (<model>)"` (or `"Plyn <flavour> (<model>)"`),
-/// falling back to `"LG TV"` when the probed model is empty or unsafe for HTTP headers.
-fn format_device_name(flavour: Option<&str>, raw_model: &str) -> String {
-    let hw = sanitize_model(raw_model).unwrap_or("LG TV");
+/// falling back to `fallback_label` (e.g. `"LG TV"`, `"Samsung TV"`) when the probed model is
+/// empty or unsafe for HTTP headers.
+fn format_device_name(flavour: Option<&str>, raw_model: &str, fallback_label: &str) -> String {
+    let hw = sanitize_model(raw_model).unwrap_or(fallback_label);
     match flavour {
         None => format!("Plyn ({hw})"),
         Some(f) => format!("Plyn {f} ({hw})"),
@@ -180,9 +223,11 @@ fn format_device_name(flavour: Option<&str>, raw_model: &str) -> String {
 
 /// The FRIENDLY name, which is what a user actually reads in plex.tv's device list, in the
 /// server's Now Playing / Watch History, and in Plex Companion's cast target list. Names the app
-/// and this television's probed model (`"Plyn (OLED55C1)"`) when `/var/run/nyx/device_info.json`
-/// answered at boot, falling back to `"Plyn (LG TV)"` when unknown — so multiple LG TVs on the
-/// same server are distinguishable without ever claiming a room this app cannot see.
+/// and this television's probed model (e.g. `"Plyn (OLED55C1)"` on webOS or
+/// `"Plyn (UA65CU7700RSHE)"` on Tizen) when the boot hardware probe answered, falling back to the
+/// platform's generic TV label (`"Plyn (LG TV)"`, `"Plyn (Samsung TV)"`) when unknown — so
+/// multiple TVs on the same server are distinguishable without ever claiming a room this app
+/// cannot see.
 ///
 /// **A flavoured install says so.** Two builds can sit on one television now
 /// ([`plx_base::paths::app_id`]) and they hold separate session files, so each mints its own
@@ -197,6 +242,7 @@ pub fn device_name() -> &'static str {
         format_device_name(
             plx_base::paths::flavour(),
             &plx_os::tv::device::device().model,
+            fallback_label_from(plx_os::tv::device::platform()),
         )
     })
 }
@@ -247,6 +293,11 @@ impl Drop for ProvidesGuard {
     }
 }
 
+/// Pure helper for [`user_agent`].
+fn user_agent_for(version: &str, device: &str) -> String {
+    format!("{PRODUCT}/{version} ({device})")
+}
+
 /// The `User-Agent` every request sends: the libcurl requests (plex.tv, discover.provider.plex.tv,
 /// the player's HTTPS source) and the hand-built plaintext request in `net/src/stream.rs`.
 ///
@@ -254,7 +305,7 @@ impl Drop for ProvidesGuard {
 /// arguably the worse one, since it is what lands in Plex's own server logs, and it named no
 /// version that has ever existed.
 pub fn user_agent() -> String {
-    format!("{PRODUCT}/{} ({DEVICE})", version())
+    user_agent_for(version(), device())
 }
 
 #[cfg(test)]
@@ -266,8 +317,11 @@ mod tests {
         for s in [
             super::PRODUCT,
             super::DEVICE,
+            super::device(),
             super::device_name(),
             super::MODEL,
+            super::VENDOR,
+            super::vendor(),
             &super::user_agent(),
         ] {
             let low = s.to_ascii_lowercase();
@@ -287,10 +341,12 @@ mod tests {
     fn no_specific_model_is_asserted() {
         for s in [
             super::DEVICE,
+            super::device(),
             super::MODEL,
             super::model(),
             super::device_name(),
             super::VENDOR,
+            super::vendor(),
         ] {
             assert!(
                 !s.contains("49SM9000"),
@@ -299,13 +355,12 @@ mod tests {
         }
     }
 
-    /// The vendor is the panel's, and it is the ONE identity field that is not this app's to
-    /// choose — the binary starts on LG's webOS and on nothing else. Pinned so that "make the
-    /// identity honest" can never be read as a reason to blank it: an empty header value is a
-    /// claim too, and a wrong one.
+    /// The default vendor is LG (for unpublished host tests and webOS), and `vendor()` returns it
+    /// until another platform publishes its own.
     #[test]
     fn the_vendor_names_the_hardware_this_binary_runs_on() {
         assert_eq!(super::VENDOR, "LG");
+        assert_eq!(super::vendor(), "LG");
         assert!(!super::VENDOR.to_ascii_lowercase().starts_with("plex"));
     }
 
@@ -314,6 +369,7 @@ mod tests {
     /// (with flavour suffix on flavoured installs).
     #[test]
     fn only_a_flavoured_install_renames_the_device() {
+        assert_eq!(super::device(), super::DEVICE);
         assert_eq!(super::model(), super::MODEL);
         let name = super::device_name();
         match plx_base::paths::flavour() {
@@ -328,21 +384,24 @@ mod tests {
     /// in Now Playing, Watch History, Authorized Devices, and Companion.
     #[test]
     fn probed_model_appears_in_model_and_device_name() {
-        assert_eq!(super::model_from("OLED55C1"), "OLED55C1");
-        assert_eq!(super::model_from("  49SM9000PLA  "), "49SM9000PLA");
-        assert_eq!(super::format_device_name(None, "OLED55C1"), "Plyn (OLED55C1)");
+        assert_eq!(super::model_from("OLED55C1", super::MODEL), "OLED55C1");
+        assert_eq!(super::model_from("  49SM9000PLA  ", super::MODEL), "49SM9000PLA");
         assert_eq!(
-            super::format_device_name(Some("Nightly"), "OLED55C1"),
+            super::format_device_name(None, "OLED55C1", "LG TV"),
+            "Plyn (OLED55C1)"
+        );
+        assert_eq!(
+            super::format_device_name(Some("Nightly"), "OLED55C1", "LG TV"),
             "Plyn Nightly (OLED55C1)"
         );
         assert_eq!(
-            super::format_device_name(None, "  OLED65G4PSA  "),
+            super::format_device_name(None, "  OLED65G4PSA  ", "LG TV"),
             "Plyn (OLED65G4PSA)"
         );
     }
 
     /// Empty, whitespace-only, or control-character-bearing model values (e.g. header injection)
-    /// are refused and fall back to the generic labels.
+    /// are refused and fall back to the platform's generic labels.
     #[test]
     fn unsafe_or_empty_model_falls_back_to_generic_identity() {
         for bad in [
@@ -353,14 +412,131 @@ mod tests {
             "OLED\0C1",
             "OLED\tC1",
         ] {
-            assert_eq!(super::model_from(bad), super::MODEL, "bad={bad:?}");
-            assert_eq!(super::format_device_name(None, bad), "Plyn (LG TV)", "bad={bad:?}");
+            assert_eq!(super::model_from(bad, super::MODEL), super::MODEL, "bad={bad:?}");
             assert_eq!(
-                super::format_device_name(Some("Debug"), bad),
+                super::format_device_name(None, bad, "LG TV"),
+                "Plyn (LG TV)",
+                "bad={bad:?}"
+            );
+            assert_eq!(
+                super::format_device_name(Some("Debug"), bad, "LG TV"),
                 "Plyn Debug (LG TV)",
                 "bad={bad:?}"
             );
         }
+    }
+
+    /// WebOS platform publication keeps every wire identity field byte-for-byte identical to the
+    /// historic LG defaults, with or without a probed model or flavour suffix.
+    #[test]
+    fn webos_platform_keeps_lg_identity_unchanged() {
+        let webos = plx_os::tv::device::Platform {
+            name: "webOS",
+            version: "6.5.2".into(),
+            device: "LG webOS TV",
+            vendor: "LG",
+            device_fallback_label: "LG TV",
+        };
+        assert_eq!(super::platform_from(Some(&webos)), "webOS");
+        assert_eq!(super::device_from(Some(&webos)), "LG webOS TV");
+        assert_eq!(super::vendor_from(Some(&webos)), "LG");
+        assert_eq!(super::fallback_label_from(Some(&webos)), "LG TV");
+        assert_eq!(
+            super::model_from("", super::device_from(Some(&webos))),
+            "LG webOS TV"
+        );
+        assert_eq!(
+            super::format_device_name(None, "", super::fallback_label_from(Some(&webos))),
+            "Plyn (LG TV)"
+        );
+        assert_eq!(
+            super::format_device_name(
+                Some("nightly"),
+                "",
+                super::fallback_label_from(Some(&webos)),
+            ),
+            "Plyn nightly (LG TV)"
+        );
+        assert_eq!(
+            super::user_agent_for("0.11.0", super::device_from(Some(&webos))),
+            "Plyn/0.11.0 (LG webOS TV)"
+        );
+    }
+
+    /// A Samsung Tizen platform reports Samsung/Tizen identity across device, vendor, user agent,
+    /// probed hardware model (`UA65CU7700RSHE`), fallback when unreadable/unsafe, and flavoured builds.
+    #[test]
+    fn tizen_platform_reports_samsung_identity_with_probed_model_and_fallbacks() {
+        let tizen = plx_os::tv::device::Platform {
+            name: "Tizen",
+            version: "9.0".into(),
+            device: "Samsung Tizen TV",
+            vendor: "Samsung",
+            device_fallback_label: "Samsung TV",
+        };
+        let device = super::device_from(Some(&tizen));
+        let fallback_label = super::fallback_label_from(Some(&tizen));
+        assert_eq!(super::platform_from(Some(&tizen)), "Tizen");
+        assert_eq!(device, "Samsung Tizen TV");
+        assert_eq!(super::vendor_from(Some(&tizen)), "Samsung");
+        assert_eq!(fallback_label, "Samsung TV");
+        assert_eq!(
+            super::user_agent_for("0.11.0", device),
+            "Plyn/0.11.0 (Samsung Tizen TV)"
+        );
+
+        // Probed Samsung model (from real Tizen 9 nightly log: UA65CU7700RSHE).
+        assert_eq!(super::model_from("UA65CU7700RSHE", device), "UA65CU7700RSHE");
+        assert_eq!(
+            super::model_from("  UA65CU7700RSHE  ", device),
+            "UA65CU7700RSHE"
+        );
+        assert_eq!(
+            super::format_device_name(None, "UA65CU7700RSHE", fallback_label),
+            "Plyn (UA65CU7700RSHE)"
+        );
+        assert_eq!(
+            super::format_device_name(Some("nightly"), "UA65CU7700RSHE", fallback_label),
+            "Plyn nightly (UA65CU7700RSHE)"
+        );
+
+        // Unreadable, empty, or control-char-bearing model values fall back to Samsung labels.
+        for bad in [
+            "",
+            "   ",
+            "UA65CU7700RSHE\r\nX-Plex-Token: stolen",
+            "UA65CU7700RSHE\nEvil: 1",
+            "UA65\0CU7700",
+            "UA65\tCU7700",
+        ] {
+            assert_eq!(super::model_from(bad, device), "Samsung Tizen TV", "bad={bad:?}");
+            assert_eq!(
+                super::format_device_name(None, bad, fallback_label),
+                "Plyn (Samsung TV)",
+                "bad={bad:?}"
+            );
+            assert_eq!(
+                super::format_device_name(Some("nightly"), bad, fallback_label),
+                "Plyn nightly (Samsung TV)",
+                "bad={bad:?}"
+            );
+        }
+    }
+
+    /// Empty or control-char-bearing Platform fields fall back safely to defaults.
+    #[test]
+    fn unsafe_platform_fields_fall_back_to_defaults() {
+        let bad = plx_os::tv::device::Platform {
+            name: "Tizen\r\nEvil: 1",
+            version: "9.0".into(),
+            device: "   ",
+            vendor: "Samsung\0",
+            device_fallback_label: "\t",
+        };
+        assert_eq!(super::platform_from(Some(&bad)), super::PLATFORM);
+        assert_eq!(super::device_from(Some(&bad)), super::DEVICE);
+        assert_eq!(super::vendor_from(Some(&bad)), super::VENDOR);
+        assert_eq!(super::fallback_label_from(Some(&bad)), "LG TV");
     }
 
     /// On the host there is no `/var/run/nyx/os_info.json`, so this exercises exactly the

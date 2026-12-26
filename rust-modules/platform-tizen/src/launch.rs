@@ -24,6 +24,8 @@ pub struct Launch {
     pub locale: String,
     /// The Tizen version as the host read it (`10.0`); `unknown` when it sent none.
     pub platform_version: String,
+    /// The TV model name as the host read it (`UA65CU7700RSHE`); `None` when absent or empty.
+    pub model_name: Option<String>,
     /// Where the log's datagrams go; `None` is the channel off.
     pub log_udp: Option<SocketAddrV4>,
     pub dev: Dev,
@@ -114,6 +116,8 @@ impl Launch {
         let locale = string_of(obj, "locale")?.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "en-US".to_string());
         let platform_version =
             string_of(obj, "platform_version")?.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "unknown".to_string());
+        let model_name =
+            string_of(obj, "model_name")?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
         let log_udp = match string_of(obj, "log_udp")?.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
             None => None,
             Some(target) => match target.parse::<SocketAddrV4>() {
@@ -131,7 +135,7 @@ impl Launch {
             },
             Some(_) => return refuse("`dev` is not an object"),
         };
-        Ok(Launch { payload_dir, state_dir, pms, locale, platform_version, log_udp, dev })
+        Ok(Launch { payload_dir, state_dir, pms, locale, platform_version, model_name, log_udp, dev })
     }
 }
 
@@ -163,6 +167,7 @@ mod tests {
         assert_eq!(l.state_dir, PathBuf::from("/data"));
         assert_eq!(l.pms, Some((c"10.0.2.2".to_owned(), 32499)));
         assert_eq!((l.locale.as_str(), l.platform_version.as_str()), ("en-US", "unknown"));
+        assert_eq!(l.model_name, None);
         assert_eq!(l.log_udp, None, "the log channel is off unless named");
         assert_eq!(l.dev, Dev::default());
     }
@@ -170,14 +175,24 @@ mod tests {
     #[test]
     fn every_key_is_read_and_an_unknown_key_is_ignored() {
         let l = Launch::parse(&with(
-            r#""locale":"be-BY","platform_version":"10.0","log_udp":" 10.0.2.2:5514 ","future_key":{"a":1},
+            r#""locale":"be-BY","platform_version":"10.0","model_name":"  UA65CU7700RSHE  ","log_udp":" 10.0.2.2:5514 ","future_key":{"a":1},
                "dev":{"token":"placeholder","pms_origin":"http://10.0.2.2:32499","other":1}"#,
         ))
         .expect("parses");
         assert_eq!((l.locale.as_str(), l.platform_version.as_str()), ("be-BY", "10.0"));
+        assert_eq!(l.model_name.as_deref(), Some("UA65CU7700RSHE"));
         assert_eq!(l.log_udp, Some("10.0.2.2:5514".parse().unwrap()));
         assert_eq!(l.dev.token.as_deref(), Some("placeholder"));
         assert_eq!(l.dev.pms_origin.as_deref(), Some("http://10.0.2.2:32499"));
+    }
+
+    #[test]
+    fn model_name_accepts_optional_string_and_refuses_wrong_type_or_nul() {
+        for off in [r#""model_name":"""#, r#""model_name":"   ""#, r#""model_name":null"#] {
+            assert_eq!(Launch::parse(&with(off)).unwrap().model_name, None, "{off}");
+        }
+        assert!(refused(&with(r#""model_name":42"#)).contains("`model_name`"));
+        assert!(refused(&with(r#""model_name":"UA65\u0000CU""#)).contains("`model_name`"));
     }
 
     /// A malformed string is a refusal, whatever is malformed, and the reason names the key and never the text.

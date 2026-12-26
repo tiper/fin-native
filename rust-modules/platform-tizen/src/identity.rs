@@ -1,17 +1,19 @@
-//! What the Tizen build says it is: the platform the Plex server sees, and the locale the host stored.
+//! What the Tizen build says it is: the platform and hardware model the Plex server sees, and the locale the host stored.
 //!
-//! The name and version the Plex server reads come from the published `Platform`. The
-//! x86_64 emulator build adds `(emulator)`. The armv7 build reports the version as supplied
-//! by the host and logs its super-alpha status.
+//! The name, version, device class, vendor and fallback TV label the Plex server reads come from the
+//! published `Platform`; the real television model (`http://tizen.org/system/model_name`, passed in
+//! `launch_json`) is published as `Hardware::model`. The x86_64 emulator build adds `(emulator)` to
+//! the platform version; the armv7 build reports the version as supplied by the host and logs its
+//! super-alpha status.
 //!
-//! No `Info` or `Hardware` is published: their `major` is the webOS firmware major (the capability tables, the
-//! session store's migration and the Feed's era all read it), and `0` is the answer they handle for "not a
-//! webOS set", which is what a host test and the desktop leave it at.
+//! No `Info` is published: its `major` is the webOS firmware major (the capability tables, the
+//! session store's migration and the Feed's era all read it), and `0` is the answer they handle for
+//! "not a webOS set", which is what a host test and the desktop leave it at.
 use crate::layout;
 use plx_os::devcaps::{AppLossy, Caps, DvFirstPicture, ReceiverAdmission};
 #[cfg(feature = "play-feed")]
 use plx_os::devcaps::{PCM_AUDIO_CODECS, PCM_MAX_CHANNELS};
-use plx_os::tv::device::{publish_platform, Platform};
+use plx_os::tv::device::{publish_hardware, publish_platform, Hardware, Platform};
 use plx_os::tv::LocaleReply;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -38,10 +40,47 @@ pub const BUILD: &str = "emulator only; ES+ Feed playback, not run on a retail s
 #[cfg(all(not(target_arch = "arm"), feature = "uri", feature = "play-feed"))]
 pub const BUILD: &str = "emulator only; direct play and ES+ Feed playback, not run on a retail set";
 
-/// The boot-time device probe: publish the platform and say, once, what this build is.
+/// `X-Plex-Device` (and fallback `X-Plex-Model`) on Samsung Tizen televisions.
+const PLEX_DEVICE: &str = "Samsung Tizen TV";
+
+/// `X-Plex-Device-Vendor` on Samsung Tizen televisions.
+const PLEX_VENDOR: &str = "Samsung";
+
+/// Fallback hardware label in `X-Plex-Device-Name` when the model name is unavailable.
+const PLEX_DEVICE_FALLBACK_LABEL: &str = "Samsung TV";
+
+/// PURE: the platform Tizen publishes to `tv::device` for a host-supplied `version`.
+pub fn plex_platform(version: &str) -> Platform {
+    Platform {
+        name: "Tizen",
+        version: pms_version(version),
+        device: PLEX_DEVICE,
+        vendor: PLEX_VENDOR,
+        device_fallback_label: PLEX_DEVICE_FALLBACK_LABEL,
+    }
+}
+
+/// PURE: the hardware record Tizen publishes to `tv::device` from the host-supplied `model_name`.
+/// Empty, whitespace-only, or control-character-bearing values stay empty (never invent a model).
+pub fn hardware_from(model_name: Option<&str>) -> Hardware {
+    let model = model_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        .unwrap_or_default()
+        .to_owned();
+    Hardware { model, ..Hardware::default() }
+}
+
+/// The boot-time device probe: publish the platform and hardware model and say, once, what this build is.
 pub fn probe_device() {
-    let version = layout::stored().map_or("unknown", |l| l.platform_version.as_str());
-    publish_platform(Platform { name: "Tizen", version: pms_version(version) });
+    let stored = layout::stored();
+    let version = stored.map_or("unknown", |l| l.platform_version.as_str());
+    let hw = hardware_from(stored.and_then(|l| l.model_name.as_deref()));
+    publish_platform(plex_platform(version));
+    if !hw.model.is_empty() {
+        plx_base::eventlog::log(&format!("tizen: model={}", hw.model));
+    }
+    publish_hardware(hw);
     plx_base::eventlog::log(&format!("platform: Tizen {version} ({BUILD})"));
 }
 
@@ -153,10 +192,53 @@ mod tests {
         let published = plx_os::tv::device::platform().expect("published");
         assert_eq!(published.name, "Tizen");
         assert_eq!(published.version, pms_version("unknown"), "no launch values stored in this test");
+        assert_eq!(published.device, "Samsung Tizen TV");
+        assert_eq!(published.vendor, "Samsung");
+        assert_eq!(published.device_fallback_label, "Samsung TV");
+        assert_eq!(plx_os::tv::device::device().model, "");
+        assert_eq!(plx_plex::plex::identity::platform(), "Tizen");
+        assert_eq!(plx_plex::plex::identity::device(), "Samsung Tizen TV");
+        assert_eq!(plx_plex::plex::identity::vendor(), "Samsung");
+        assert_eq!(plx_plex::plex::identity::model(), "Samsung Tizen TV");
+        assert!(
+            plx_plex::plex::identity::device_name().ends_with("(Samsung TV)"),
+            "expected Samsung TV fallback, got {:?}",
+            plx_plex::plex::identity::device_name()
+        );
+        plx_plex::plex::identity::set_version("0.0.0-test");
+        assert!(
+            plx_plex::plex::identity::user_agent().ends_with("(Samsung Tizen TV)"),
+            "expected Samsung Tizen TV user agent, got {:?}",
+            plx_plex::plex::identity::user_agent()
+        );
         assert_eq!(
             log.lines().filter(|l| l.contains("platform: Tizen")).collect::<Vec<_>>(),
             [format!("platform: Tizen unknown ({BUILD})")]
         );
+    }
+
+    #[test]
+    fn plex_platform_reports_samsung_tizen_identity() {
+        assert_eq!(
+            plex_platform("9.0"),
+            Platform {
+                name: "Tizen",
+                version: pms_version("9.0"),
+                device: "Samsung Tizen TV",
+                vendor: "Samsung",
+                device_fallback_label: "Samsung TV",
+            }
+        );
+    }
+
+    #[test]
+    fn hardware_from_extracts_sanitized_model_and_rejects_empty_or_control_chars() {
+        assert_eq!(hardware_from(Some("UA65CU7700RSHE")).model, "UA65CU7700RSHE");
+        assert_eq!(hardware_from(Some("  UA65CU7700RSHE  ")).model, "UA65CU7700RSHE");
+        assert_eq!(hardware_from(None).model, "");
+        for bad in ["", "   ", "UA65\r\nEvil: 1", "UA65\nEvil: 1", "UA65\0CU", "UA65\tCU"] {
+            assert_eq!(hardware_from(Some(bad)).model, "", "bad={bad:?}");
+        }
     }
 
     /// **Decision `O4` / `W12b-3`: conservative, retail-verified Tizen 6.0+ ES+ capabilities.**

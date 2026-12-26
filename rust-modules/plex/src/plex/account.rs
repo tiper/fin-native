@@ -503,7 +503,8 @@ impl AccountClient {
     /// * **`X-Plex-Platform-Version`** — the real firmware, off the set (`identity::platform_version`).
     ///   PMS has been told this since issue #22, and plex.tv had not been, so an account's list
     ///   said "webOS" with no version while `/status/sessions` said "webOS 6.5.2".
-    /// * **`X-Plex-Device-Vendor`** — `LG`. Not a choice this app makes; see [`identity::VENDOR`].
+    /// * **`X-Plex-Device-Vendor`** — the panel's vendor, off the platform (`identity::vendor`,
+    ///   e.g. `LG` on webOS, `Samsung` on Tizen).
     /// * **`X-Plex-Provides`** — `client,player,pubsub-player` when Remote Control is enabled (default),
     ///   or `client` when disabled (`identity::provides`). plex.tv reports this field back per
     ///   device in `/api/v2/resources` (it is what `Resource::is_server` reads on the way in), so a
@@ -521,9 +522,9 @@ impl AccountClient {
             format!("X-Plex-Version: {}", id::version()),
             format!("X-Plex-Platform: {}", id::platform()),
             format!("X-Plex-Platform-Version: {}", id::platform_version()),
-            format!("X-Plex-Device: {}", id::DEVICE),
+            format!("X-Plex-Device: {}", id::device()),
             format!("X-Plex-Device-Name: {}", id::device_name()),
-            format!("X-Plex-Device-Vendor: {}", id::VENDOR),
+            format!("X-Plex-Device-Vendor: {}", id::vendor()),
             format!("X-Plex-Model: {}", id::model()),
             format!("X-Plex-Provides: {}", id::provides()),
             format!("X-Plex-Client-Identifier: {}", self.client_id),
