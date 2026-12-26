@@ -360,7 +360,7 @@ pub struct Shared {
     // keyframes). Distinct from seek_to_ns, which the demuxer consumes as it seeks. -1 = none.
     pub seek_target_ns: AtomicI64,
     // main (M) -> the next Engine's first keyframe: anchor `disp_base` on it
-    // (`native_executor::anchored_disp_base`). Taken once, at that keyframe.
+    // (`native_executor::finnative::anchored_disp_base`). Taken once, at that keyframe.
     pub anchor_rebase: AtomicBool,
     // feed -> main: the film time of the conversion keyframe that anchor landed on
     // (`FeedRaw::conversion_keyframe_ns`). -1 = none this session.
