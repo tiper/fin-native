@@ -70,7 +70,13 @@ and sends in UTC. `--utc-offset HOURS` is the server's zone (`2`: 22:00 the even
 
 Collections: the library seeds some (`Library.add_collections`), listed as `BoxSet`, and
 `/Items/{id}/Collections` answers the ones holding an item by name, as Jellyfin 12 does. `--server-version
-10.11.5` is a server from before that route, which answers it 404.
+10.11.5` is a server from before that route, which answers it 404. A collection's members answer under its
+id as `parentId`, though none names it as its parent. `--favorite-collections 3,0,60` adds one collection
+per number, holding that many films (the generated library grows to hold them; `--titles` does not, so there
+it holds at most the titles given), each a favourite of the user's; without it none is.
+
+Another client of the same user: `POST /_mock/favorite?item=ID` (`&on=0` to take it off; no token) marks a
+favourite as one would, and the socket carries the `UserDataChanged` every mark sends, the app's own included.
 
 Titles: every generated title starts with `s`, so an A-Z order has one letter. `--titles "9 s,Ábaco,Zebra"`
 names the libraries instead: one film and one show per title given, still with generated ids. These
@@ -192,9 +198,11 @@ class Library:
 
     def __init__(self, seed: int, movies: int = 12, series: int = 3, seasons: int = 2, episodes: int = 4,
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000, audio2: str = "ac3",
-                 utc_offset: float = 0, titles: tuple[str, ...] = ()) -> None:
+                 utc_offset: float = 0, titles: tuple[str, ...] = (), favorite_collections: tuple[int, ...] = ()) -> None:
         if titles:
             movies = series = len(titles)
+        else:
+            movies = max(movies, *favorite_collections, 0)
         w = self.w = Words(seed)
         self.utc_offset = utc_offset
         self.audio2 = audio2
@@ -256,6 +264,8 @@ class Library:
         movies = [i["Id"] for i in self.items.values() if i["Type"] == "Movie"]
         self.add_playlist(w.word("playlist0"), movies[:3])
         self.add_collections(movies, [i["Id"] for i in self.items.values() if i["Type"] == "Series"])
+        for n, size in enumerate(favorite_collections):
+            self.data(self.add_collection(w.word(f"favorite{n}"), movies[:size]))["IsFavorite"] = True
 
     # ---- generation ----
 
@@ -329,10 +339,15 @@ class Library:
                           (w.word("collection4"), movies[7:9]), (w.word("collection4"), movies[9:11]),
                           (w.word("collection5"), series[:2])):
             if ids:
-                label = f"collection:{len(self.collections)}"
-                self.collections[w.id(label)] = ids
-                self._add({"Id": w.id(label), "Name": name, "Type": "BoxSet", "ParentId": "",
-                           "ImageTags": {"Primary": w._hex(label + ":p", 8)}})
+                self.add_collection(name, ids)
+
+    def add_collection(self, name: str, ids: list[str]) -> str:
+        label = f"collection:{len(self.collections)}"
+        collection = self.w.id(label)
+        self.collections[collection] = ids
+        self._add({"Id": collection, "Name": name, "Type": "BoxSet", "ParentId": "",
+                   "ImageTags": {"Primary": self.w._hex(label + ":p", 8)}})
+        return collection
 
     def remove(self, item_id: str) -> None:
         """`DELETE /Items/{id}`: the item, its children and every playlist entry and collection naming them."""
@@ -417,9 +432,10 @@ class MockJellyfin:
                  subtitles: tuple[str, ...] = SUBTITLES, video_kbps: int = 8_000,
                  embedded_media: str | None = None, audio2: str = "ac3", syncplay_room: str = "",
                  token_device: str = "", utc_offset: float = 0, playback_error: str = "",
-                 titles: tuple[str, ...] = (), server_version: str = SERVER_VERSION) -> None:
+                 titles: tuple[str, ...] = (), server_version: str = SERVER_VERSION,
+                 favorite_collections: tuple[int, ...] = ()) -> None:
         self.lib = Library(seed, subtitles=subtitles, video_kbps=video_kbps, audio2=audio2, utc_offset=utc_offset,
-                           titles=titles)
+                           titles=titles, favorite_collections=favorite_collections)
         w = self.lib.w
         self.server_id = w.id("server")
         self.server_name = w.word("server")
@@ -471,7 +487,7 @@ class MockJellyfin:
     @staticmethod
     def public(method: str, path: str) -> bool:
         lower = path.lower()
-        return (lower in ("/system/info/public", "/_mock/syncplay", "/users/authenticatebyname", "/quickconnect/initiate",
+        return (lower in ("/system/info/public", "/_mock/syncplay", "/_mock/favorite", "/users/authenticatebyname", "/quickconnect/initiate",
                           "/quickconnect/connect", "/users/authenticatewithquickconnect", "/quickconnect/enabled")
                 or "/images/" in lower)
 
@@ -549,6 +565,10 @@ class MockJellyfin:
             return self.syncplay.route(method, low[1], payload)
         if low == ["_mock", "syncplay"]:
             return self.syncplay.script(q, lib)
+        if low == ["_mock", "favorite"]:
+            if first(q, "item") not in lib.items:
+                return 404, "text/plain", b"mock_jellyfin: no such item"
+            return js(self.mark_favorite(first(q, "item"), first(q, "on", "1") != "0"))
 
         # -- home --
         if low == ["userviews"]:
@@ -593,8 +613,7 @@ class MockJellyfin:
         fav = (seg[1] if len(low) == 2 and low[0] == "userfavoriteitems"
                else seg[3] if len(low) == 4 and low[0] == "users" and low[2] == "favoriteitems" else None)
         if fav in lib.items:
-            lib.data(fav)["IsFavorite"] = method == "POST"
-            return js(lib.data(fav))
+            return js(self.mark_favorite(fav, method == "POST"))
         if len(low) == 3 and low[0] == "useritems" and low[2] == "userdata" and seg[1] in lib.items:
             if not get:
                 lib.data(seg[1]).update({k: v for k, v in payload.items() if k in lib.data(seg[1])})
@@ -835,6 +854,12 @@ class MockJellyfin:
                       "StartTicks": 30 * TICKS, "EndTicks": 90 * TICKS},
                      {"Id": self.lib.w.id(item_id + ":outro"), "ItemId": item_id, "Type": "Outro",
                       "StartTicks": runtime - 60 * TICKS, "EndTicks": runtime}], 0, None)
+
+    def mark_favorite(self, item_id: str, favorite: bool) -> dict:
+        data = self.lib.data(item_id)
+        data["IsFavorite"] = favorite
+        self.syncplay.push("UserDataChanged", {"UserId": self.user["Id"], "UserDataList": [dict(data, ItemId=item_id)]})
+        return data
 
     def mark_played(self, item_id: str, played: bool) -> dict:
         lib = self.lib
@@ -1346,12 +1371,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="comma-separated titles: one film and one show each, in place of the generated ones")
     ap.add_argument("--server-version", default=SERVER_VERSION,
                     help=f"the version it reports; before {COLLECTIONS_OF_ITEM_SINCE}, /Items/{{id}}/Collections answers 404")
+    ap.add_argument("--favorite-collections", type=lambda v: tuple(int(n) for n in v.split(",") if n), default=(),
+                    metavar="N,N", help="one more collection per number, holding that many films, each a favourite")
     a = ap.parse_args(argv)
     if a.media and not os.path.isfile(a.media):
         ap.error(f"--media {a.media}: no such file")
     mock = MockJellyfin(a.seed, a.username, a.password, a.quick_connect_polls, a.transcode_reasons, a.media,
                        tuple(a.subtitle_codecs.split(",")), a.video_kbps, a.embedded_media, a.audio2_codec, a.syncplay_room,
-                       a.token_device, a.utc_offset, a.playback_error, a.titles, a.server_version)
+                       a.token_device, a.utc_offset, a.playback_error, a.titles, a.server_version, a.favorite_collections)
     server = ThreadingHTTPServer((a.host, a.port), handler_for(mock))
     address = f"http://{a.host}:{server.server_address[1]}"
     if a.discovery:

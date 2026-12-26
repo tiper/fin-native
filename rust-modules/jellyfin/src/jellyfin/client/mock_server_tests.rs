@@ -337,6 +337,44 @@ fn a_server_without_the_collections_route_has_no_collection_shelf() {
     assert!(c.collection_hub(&films_by_release(&c)[0].rating_key).is_none());
 }
 
+/// Home's shelves of favourite collections: id, title, and how many members it holds and has.
+fn collection_shelves(c: &JfClient) -> Vec<(String, String, usize, i64)> {
+    let home = c.home_hubs().unwrap().hub;
+    home.into_iter()
+        .filter(|h| h.hub_identifier.starts_with("custom.collection."))
+        .map(|h| (h.key.rsplit('/').next().unwrap().to_owned(), h.title, h.metadata.len(), h.total_size))
+        .collect()
+}
+
+#[test]
+fn home_lists_the_favourite_collections_by_name_and_pages_them_as_their_page_does() {
+    let Some(m) = mock(&["--favorite-collections", "3,0,60"]) else { return };
+    let c = signed_in(&m);
+    let shelves = collection_shelves(&c);
+    let mut sizes: Vec<_> = shelves.iter().map(|&(_, _, held, total)| (held, total)).collect();
+    sizes.sort();
+    assert_eq!(sizes, [(3, 3), (24, 60)], "the empty one has no shelf");
+    assert!(shelves.is_sorted_by_key(|(_, title, ..)| title), "{shelves:?}");
+
+    let big = &shelves.iter().find(|s| s.3 == 60).unwrap().0;
+    let rks = |page: MediaContainer| page.metadata.into_iter().map(|m| m.rating_key).collect::<Vec<_>>();
+    let paged: Vec<_> = (0..60).step_by(24).flat_map(|at| rks(c.collection_page(big, at, 24).unwrap())).collect();
+    assert_eq!(paged.len(), 60);
+    assert_eq!(paged, rks(c.children_of(big, 0, 100).unwrap()), "the shelf goes on as the collection's page lists it");
+}
+
+#[test]
+fn a_collection_marked_or_unmarked_joins_or_leaves_home() {
+    let Some(m) = mock(&[]) else { return };
+    let c = signed_in(&m);
+    assert_eq!(collection_shelves(&c), []);
+    let sets = c.library_items(section(&c, "movie"), &grid("BoxSet", 0, 100)).unwrap().metadata;
+    assert!(c.set_favorite(&sets[0].rating_key, true));
+    assert_eq!(collection_shelves(&c).into_iter().map(|s| s.0).collect::<Vec<_>>(), [sets[0].rating_key.clone()]);
+    assert!(c.set_favorite(&sets[0].rating_key, false));
+    assert_eq!(collection_shelves(&c), []);
+}
+
 #[test]
 fn a_playlist_is_made_filled_reordered_renamed_and_deleted() {
     let Some(m) = mock(&[]) else { return };

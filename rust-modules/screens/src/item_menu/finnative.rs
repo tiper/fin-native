@@ -1,11 +1,11 @@
-//! FinNative's rows of the item menus: the favourite mark, on a movie, show or episode, where the
-//! server keeps favourites (`plx_plex::plex::favorite_mark`); *Add to Playlist* on a movie, show,
+//! FinNative's rows of the item menus: the favourite mark, on a movie, show, episode or collection,
+//! where the server keeps favourites (`plx_plex::plex::favorite_mark`); *Add to Playlist* on a movie, show,
 //! season or episode, where the server keeps playlists (`plx_plex::plex::playlists`); and a playlist
 //! card's own menu, *Edit Playlist*.
 //!
 //! PlxNative's `item_menu.rs` carries only the seams: the [`Action::Fin`] and [`ItemRow::Fin`]
 //! variants, one arm per match that hands the question to the types here, the one [`rows`] call in
-//! the card builder, the playlist card's menu ([`playlist_menu`], with [`is_playlist_card`] in
+//! the card builder, a collection card's menu ([`collection_menu`], with [`has_collection_menu`] in
 //! `has_actions`), and [`anchored`] in the commit, which gives *Add to Playlist* the card the menu
 //! stood beside. A new FinNative row belongs here, not there.
 
@@ -130,16 +130,36 @@ pub(super) fn playlist_row(
 }
 
 /// Is `m` one of the user's playlists (a collection card whose subtype says so,
-/// `plx_plex::plex::is_playlist_row`)? Its hold opens a menu ([`playlist_menu`]) where any other
-/// collection's opens the page (`has_actions`).
-pub fn is_playlist_card(m: &PmsMovie) -> bool {
+/// `plx_plex::plex::is_playlist_row`)? Its menu is
+/// *Edit Playlist* ([`edit_menu`]).
+fn is_playlist_card(m: &PmsMovie) -> bool {
     m.kind == plx_data::pms::KIND_COLLECTION && m.subtype.as_deref() == Some("playlist")
 }
 
-/// **A playlist card's menu** ([`edit_menu`]). `None` for every other card, whose menu is upstream's
-/// (`item_menu::build_card` asks this first).
-pub(super) fn playlist_menu(m: &PmsMovie) -> Option<Form<ItemRow, Action, MenuPage>> {
-    (is_playlist_card(m) && !m.rk.is_empty()).then(|| edit_menu(m))
+/// Does a hold on `m`, a collection card, open a menu? [`collection_menu`]'s own condition, without building
+/// one: a focused card is asked every frame its hold hint is up (`has_actions`). Where there is none, the
+/// app declines the hold and the card springs back.
+pub(super) fn has_collection_menu(m: &PmsMovie) -> bool {
+    is_playlist_card(m) || plx_plex::plex::favorite_mark(&m.rk).is_some()
+}
+
+/// **A collection card's whole menu**: a playlist's *Edit Playlist*, any other's favourite mark. `None` for
+/// a collection with neither, and for every other card, whose menu is upstream's (`item_menu::build_card`
+/// asks this first).
+pub(super) fn collection_menu(m: &PmsMovie) -> Option<Form<ItemRow, Action, MenuPage>> {
+    if m.kind != plx_data::pms::KIND_COLLECTION || m.rk.is_empty() {
+        return None;
+    }
+    if is_playlist_card(m) {
+        return Some(edit_menu(m));
+    }
+    mark_menu(m, plx_plex::plex::favorite_mark(&m.rk))
+}
+
+/// A collection card's menu where the server keeps favourites: the mark's row ([`favorite_row`]), alone.
+pub(super) fn mark_menu(m: &PmsMovie, marked: Option<bool>) -> Option<Form<ItemRow, Action, MenuPage>> {
+    marked?;
+    Some(Form::new().section(favorite_row(FormSection::new(""), m, marked)))
 }
 
 /// A playlist card's menu: *Edit Playlist*, alone, carrying the card's title.
@@ -173,7 +193,7 @@ pub(super) fn favorite_row(
     m: &PmsMovie,
     marked: Option<bool>,
 ) -> FormSection<ItemRow, Action, MenuPage> {
-    match marked.filter(|_| matches!(m.kind, 0 | 1 | 3)) {
+    match marked.filter(|_| matches!(m.kind, 0 | 1 | 3 | plx_data::pms::KIND_COLLECTION)) {
         Some(true) => sec.item(
             ItemRow::Fin(FinRow::Unfavorite),
             RowKind::Button,

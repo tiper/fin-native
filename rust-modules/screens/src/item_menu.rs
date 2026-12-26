@@ -273,7 +273,7 @@ pub const SHAPE: &str =
 /// Is `m` an item the menu has anything to offer? A leaf or a show/season — i.e. everything the
 /// home shelves carry. Kept as a predicate so the caller can decline to present an empty panel.
 pub fn has_actions(m: &PmsMovie) -> bool {
-    (m.kind != plx_data::pms::KIND_COLLECTION || finnative::is_playlist_card(m)) && !m.rk.is_empty()
+    (m.kind != plx_data::pms::KIND_COLLECTION || finnative::has_collection_menu(m)) && !m.rk.is_empty()
 }
 
 /// A menu row's identity: which of the seven rows it is. Hand-assigned keys, never a position —
@@ -430,7 +430,7 @@ fn build_card(
     watchlist_guid: Option<&str>,
     face: Option<&watchlist::Face>,
 ) -> ItemForm {
-    if let Some(form) = finnative::playlist_menu(m) { return form; }
+    if let Some(form) = finnative::collection_menu(m) { return form; }
     let leaf = m.kind == 0 || m.kind == 3;
     let opens_details = from_deck && !deck_press.press_plays();
     let mut sec = FormSection::new(""); // no header: the card behind the panel IS the title

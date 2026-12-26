@@ -101,7 +101,7 @@ pub(crate) fn plex_companion() -> bool {
 }
 
 /// A favourite or a playlist edit the server just took (`run.rs`'s `playback_tick`): Home's
-/// Favorites and Playlists shelves are the server's listings, so they are re-read rather than edited
+/// Favorites, collection and Playlists shelves are the server's listings, so they are re-read rather than edited
 /// (`plx_plex::plex::take_favorite_landed`).
 pub(crate) fn refetch_after_favourite(app: &mut super::App) {
     if plx_plex::plex::take_favorite_landed() {

@@ -743,7 +743,8 @@ pub fn display_address(base: &str) -> String {
     }
 }
 
-/// Shelf keys: [`translate::SHELF_KEY_PREFIX`] then `deck`, `resume`, `nextup`, `favorites`, `favorites/titles`, `playlists`, or the
+/// Shelf keys: [`translate::SHELF_KEY_PREFIX`] then `deck`, `resume`, `nextup`, `favorites`, `favorites/titles`, `playlists`,
+/// `collections/{id}` (a collection's members), or the
 /// per-library `latest/{section}`, `resume/{section}`, `nextup/{section}` and `favorites/{section}`;
 /// or an item's own children key (`/jf/items/{id}/children`).
 #[derive(Debug, PartialEq, Eq)]
@@ -761,6 +762,8 @@ pub enum HubKey<'a> {
     NextUpIn(i64),
     FavoritesIn(i64),
     Latest(i64),
+    /// A favourite collection's members (Home's row).
+    Collection(&'a str),
     Children(&'a str),
 }
 
@@ -781,6 +784,7 @@ pub fn hub_key(key: &str) -> Option<HubKey<'_>> {
         ["favorites", "titles"] => Some(HubKey::FavoriteTitles),
         ["favorites", k] => k.parse().ok().map(HubKey::FavoritesIn),
         ["latest", k] => k.parse().ok().map(HubKey::Latest),
+        ["collections", id] => Some(HubKey::Collection(id)),
         _ => None,
     }
 }
@@ -967,6 +971,7 @@ impl Backend for Shared {
             HubKey::NextUpIn(k) => c.next_up_in(k, start, size),
             HubKey::FavoritesIn(k) => c.favorites_in(k, start, size),
             HubKey::Latest(k) => c.latest_page(k, start, size),
+            HubKey::Collection(id) => c.collection_page(id, start, size),
             HubKey::Children(id) => c.children_of(id, start, size),
         }
     }
@@ -1492,6 +1497,8 @@ mod tests {
         assert_eq!(hub_key(&translate::shelf_key(translate::FAVORITE_TITLES)), Some(HubKey::FavoriteTitles));
         assert_eq!(hub_key("/hubs/jf/latest/12?x=1"), Some(HubKey::Latest(12)));
         assert_eq!(hub_key("/jf/items/abc/children"), Some(HubKey::Children("abc")));
+        assert_eq!(hub_key(&translate::shelf_key("collections/b1")), Some(HubKey::Collection("b1")));
+        assert_eq!(hub_key("/hubs/jf/collections"), None, "no collection named");
         assert_eq!(hub_key("/jf/latest/12"), None, "a shelf key sits under the shelf prefix");
         // The app pages a shelf only when its key is one it knows as pageable.
         assert!(plx_plex::plex::is_pageable_hub_key(&translate::shelf_key("latest/1")));
