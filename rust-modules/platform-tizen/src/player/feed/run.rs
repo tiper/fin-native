@@ -60,9 +60,10 @@ pub const ESPLUS_TRAITS: SinkTraits = SinkTraits {
     configure: ConfigureTiming::AfterProbe,
     release: ReleaseStyle::Async,
     display: DisplayKind::HardwarePlane { hole: true, straight_alpha: true },
-    rate: RateSupport::None,
+    rate: RateSupport::AtOpen { min_permille: 500, max_permille: 2000 },
     audio_pts_offset: false,
     track_switch: TrackSwitch::Reopen,
+    pcm_s16le_only: true,
 };
 
 /// Single-writer seqlock for `ClockSample` paired with a wait-free atomic `invalidation_gen`
@@ -412,6 +413,7 @@ struct WorkerPlayer {
 
 struct WorkerState {
     api_first_frame: Option<bool>,
+    logged_unverified_color: bool,
     player: Option<WorkerPlayer>,
     sticky_leak: bool,
     start_baseline_ms: Option<u64>,
@@ -477,15 +479,12 @@ fn run_worker_cmd(
         WorkerCmd::Open { epoch, area } => {
             w.start_baseline_ms = None;
             let ffmpeg_ok = ops.boot_ffmpeg();
-            let mut aborted = false;
-            let mut reset_clock = false;
-            {
-                let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
-                core.boot_ffmpeg_ready = Some(ffmpeg_ok);
-                if !ffmpeg_ok {
-                    aborted = true;
-                    log("esplus: bundled FFmpeg boot failed; aborting Feed open");
-                    let mut fx = Vec::new();
+            if !ffmpeg_ok {
+                log("esplus: bundled FFmpeg boot failed; aborting Feed open");
+                let mut fx = Vec::new();
+                let reset_clock = {
+                    let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                    core.boot_ffmpeg_ready = Some(false);
                     if core.machine.current_epoch() == Some(epoch) {
                         core.push_emitted(
                             epoch,
@@ -504,14 +503,12 @@ fn run_worker_cmd(
                         },
                         &mut fx,
                     );
-                    reset_clock = core.apply_effects(fx);
+                    core.apply_effects(fx)
+                };
+                if reset_clock {
+                    shared.clock.invalidate();
                 }
-            }
-            if reset_clock {
-                shared.clock.invalidate();
-            }
-            shared.wake.notify_all();
-            if aborted {
+                shared.wake.notify_all();
                 return;
             }
             let first_frame = match w.api_first_frame {
@@ -526,6 +523,7 @@ fn run_worker_cmd(
                         let mut fx = Vec::new();
                         {
                             let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                            core.boot_ffmpeg_ready = Some(false);
                             core.machine.step_into(
                                 EsPlusEvent::ApiLoadFailed {
                                     epoch,
@@ -543,6 +541,7 @@ fn run_worker_cmd(
                         let mut fx = Vec::new();
                         {
                             let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                            core.boot_ffmpeg_ready = Some(false);
                             core.machine.step_into(
                                 EsPlusEvent::ApiLoadFailed {
                                     epoch,
@@ -559,9 +558,11 @@ fn run_worker_cmd(
             };
 
             let still_active = {
-                let core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                core.boot_ffmpeg_ready = Some(true);
                 core.machine.current_epoch() == Some(epoch)
             };
+            shared.wake.notify_all();
             if !still_active {
                 return;
             }
@@ -730,13 +731,22 @@ fn run_worker_cmd(
                 let rc = ops.set_audio_stream_info(handle, &mut info);
                 if rc != 0 {
                     let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
-                    core.push_emitted(
-                        epoch,
-                        EmittedSinkEvent::Error {
-                            class: SinkErrorClass::Codec,
-                            code: i64::from(rc),
-                        },
-                    );
+                    if core.machine.current_rate_permille() != plx_playback_contract::RATE_NORMAL {
+                        log(&format!(
+                            "esplus: set_audio_stream_info failed at speed ({rc}: {}) -> SpeedAudioOk(false)",
+                            espp::error_name(rc)
+                        ));
+                        core.push_emitted(epoch, EmittedSinkEvent::SpeedAudioOk { ok: false });
+                    } else {
+                        core.push_emitted(epoch, EmittedSinkEvent::AudioRefused);
+                        core.push_emitted(
+                            epoch,
+                            EmittedSinkEvent::Error {
+                                class: SinkErrorClass::Codec,
+                                code: i64::from(rc),
+                            },
+                        );
+                    }
                     shared.wake.notify_all();
                     return;
                 }
@@ -992,6 +1002,28 @@ fn run_next_au(
             (std::ptr::null_mut(), 0)
         }
     };
+    let matroska_color_info = match color_box.as_mut() {
+        Some(c) if ops.matroska_color_verified() => (c as *mut MatroskaColor).cast(),
+        Some(_) => {
+            if !w.logged_unverified_color {
+                w.logged_unverified_color = true;
+                log("esplus: omitting MatroskaColor metadata (get_size_of_esplusplayer_matroska_color_info unverified)");
+                let mut core = shared.core.lock().unwrap_or_else(|e| e.into_inner());
+                if core.machine.current_epoch() == Some(au.epoch) {
+                    core.events.push_back((
+                        au.epoch,
+                        SinkEvent::Diagnostic(
+                            "matroska_color",
+                            "omitted (get_size_of_esplusplayer_matroska_color_info unverified)".to_owned(),
+                        ),
+                    ));
+                    shared.wake.notify_all();
+                }
+            }
+            std::ptr::null_mut()
+        }
+        None => std::ptr::null_mut(),
+    };
     let mut pkt = EsPacket {
         stream_type: match au.stream {
             StreamKind::Video => espp::STREAM_VIDEO,
@@ -1005,10 +1037,7 @@ fn run_next_au(
         buffer_size: au.data.len() as u32,
         pts: au.pts_ms,
         duration: au.duration_ms,
-        matroska_color_info: match color_box.as_mut() {
-            Some(c) => (c as *mut MatroskaColor).cast(),
-            None => std::ptr::null_mut(),
-        },
+        matroska_color_info,
         hdr10p_metadata_size: hdr10p_len,
         hdr10p_metadata: hdr10p_ptr,
     };
@@ -1277,6 +1306,7 @@ fn run_pending_eos(
 fn worker_loop(ops: Arc<dyn EsPlusOps>, shared: Arc<SinkShared>) {
     let mut w = WorkerState {
         api_first_frame: None,
+        logged_unverified_color: false,
         player: None,
         sticky_leak: false,
         start_baseline_ms: None,
@@ -1587,7 +1617,37 @@ impl Drop for EsPlusSink {
     }
 }
 
-fn prepare_configure(streams: &StreamConfig) -> Result<(PreparedConfigure, Option<(ContainerHdr, u8)>), i32> {
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a.max(1)
+}
+
+fn scale_fps(fps_num: u32, fps_den: u32, rate_permille: i32) -> (u32, u32) {
+    let den_in = fps_den.max(1);
+    if fps_num == 0 || rate_permille == plx_playback_contract::RATE_NORMAL {
+        return (fps_num, den_in);
+    }
+    let rate = rate_permille.max(1) as u64;
+    let mut num = u64::from(fps_num).saturating_mul(rate);
+    let mut den = u64::from(den_in).saturating_mul(1_000);
+    let g = gcd_u64(num, den);
+    num /= g;
+    den /= g;
+    while num > u64::from(u32::MAX) || den > u64::from(u32::MAX) {
+        num >>= 1;
+        den = (den >> 1).max(1);
+    }
+    (num.max(1) as u32, den.max(1) as u32)
+}
+
+fn prepare_configure_with_rate(
+    streams: &StreamConfig,
+    rate_permille: i32,
+) -> Result<(PreparedConfigure, Option<(ContainerHdr, u8)>), i32> {
     if streams.video.is_none() && streams.audio.is_none() {
         return Err(-22);
     }
@@ -1600,13 +1660,14 @@ fn prepare_configure(streams: &StreamConfig) -> Result<(PreparedConfigure, Optio
             if let Some(c) = v.color {
                 hdr_color = Some((c, v.bit_depth));
             }
+            let (fps_num, fps_den) = scale_fps(v.fps_num, v.fps_den.max(1), rate_permille);
             Some(PreparedVideo {
                 mime_type,
                 codec_data: v.codec_data.clone().unwrap_or_default(),
                 width: v.coded_size.w,
                 height: v.coded_size.h,
-                fps_num: v.fps_num,
-                fps_den: v.fps_den.max(1),
+                fps_num,
+                fps_den,
             })
         }
         None => None,
@@ -1627,10 +1688,16 @@ fn prepare_configure(streams: &StreamConfig) -> Result<(PreparedConfigure, Optio
                     return Err(-22);
                 }
             };
+            let (codec_data, bitrate) = if mime_type == espp::AUDIO_MIME_PCM_S16LE {
+                let pcm_bps = sample_rate.saturating_mul(channels).saturating_mul(16);
+                (Vec::new(), if pcm_bps > 0 { pcm_bps } else { a.bitrate })
+            } else {
+                (a.codec_data.clone().unwrap_or_default(), a.bitrate)
+            };
             Some(PreparedAudio {
                 mime_type,
-                codec_data: a.codec_data.clone().unwrap_or_default(),
-                bitrate: a.bitrate,
+                codec_data,
+                bitrate,
                 channels,
                 sample_rate,
             })
@@ -1740,13 +1807,6 @@ impl PacketSink for EsPlusSink {
     }
 
     fn configure(&self, _mt: &MainThread, streams: &StreamConfig) -> Verb {
-        let (payload, hdr_color) = match prepare_configure(streams) {
-            Ok(v) => v,
-            Err(code) => return Verb::Refused(code),
-        };
-        let has_video = payload.video.is_some();
-        let has_audio = payload.audio.is_some();
-        let has_hdr_color = hdr_color.is_some();
         let mut fx = Vec::new();
         {
             let mut core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
@@ -1757,6 +1817,14 @@ impl PacketSink for EsPlusSink {
             let Some(epoch) = core.machine.current_epoch() else {
                 return Verb::Refused(-38);
             };
+            let rate_permille = core.machine.current_rate_permille();
+            let (payload, hdr_color) = match prepare_configure_with_rate(streams, rate_permille) {
+                Ok(v) => v,
+                Err(code) => return Verb::Refused(code),
+            };
+            let has_video = payload.video.is_some();
+            let has_audio = payload.audio.is_some();
+            let has_hdr_color = hdr_color.is_some();
             core.configured_video_color = hdr_color;
             core.pending_configure = Some(payload);
             core.machine.step_into(
@@ -1832,7 +1900,7 @@ impl PacketSink for EsPlusSink {
         {
             let mut core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
             let phase = core.machine.phase();
-            if phase != SinkPhase::Priming && phase != SinkPhase::Prepared && phase != SinkPhase::Presenting {
+            if phase != SinkPhase::Prepared && phase != SinkPhase::Presenting {
                 return Verb::Refused(-38);
             }
             let Some(epoch) = core.machine.current_epoch() else {
@@ -1849,7 +1917,11 @@ impl PacketSink for EsPlusSink {
         let mut fx = Vec::new();
         {
             let mut core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
-            if core.machine.phase() != SinkPhase::Presenting {
+            let phase = core.machine.phase();
+            if phase != SinkPhase::Priming
+                && phase != SinkPhase::Prepared
+                && phase != SinkPhase::Presenting
+            {
                 return Verb::Refused(-38);
             }
             let Some(epoch) = core.machine.current_epoch() else {
@@ -1897,8 +1969,12 @@ impl PacketSink for EsPlusSink {
         {
             let mut core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
             let phase = core.machine.phase();
-            if phase != SinkPhase::Priming && phase != SinkPhase::Prepared && phase != SinkPhase::Presenting {
-                return SeekAnswer::Refused;
+            if phase != SinkPhase::Presenting {
+                return if matches!(phase, SinkPhase::Priming | SinkPhase::Prepared) {
+                    SeekAnswer::NeedsReopen
+                } else {
+                    SeekAnswer::Refused
+                };
             }
             let Some(epoch) = core.machine.current_epoch() else {
                 return SeekAnswer::Refused;
@@ -2044,6 +2120,19 @@ impl PacketSink for EsPlusSink {
     fn open_worker_finished(&self) -> bool {
         let core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
         !matches!(core.machine.phase(), SinkPhase::Opening)
+    }
+
+    fn open_completes_by_event(&self) -> bool {
+        true
+    }
+
+    fn effective_seek_style(&self) -> SeekStyle {
+        let core = self.shared.core.lock().unwrap_or_else(|e| e.into_inner());
+        if core.machine.phase() == SinkPhase::Presenting {
+            SeekStyle::FlushAndRefeed
+        } else {
+            SeekStyle::ReopenOnly
+        }
     }
 
     fn ensure_demux_ready(&self) -> bool {

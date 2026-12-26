@@ -66,9 +66,9 @@ pub fn conversion_keeps_file_time() -> bool {
     false
 }
 
-/// Whether a conversion carries the subtitle the app draws as a stream of its own, so the app reads
-/// it from the stream instead of a second read of the file
-/// ([`backend::Backend::conversion_carries_subtitles`]). Cheap: no request.
+/// Whether an alternative backend's conversion carries the subtitle the app draws as a stream of its
+/// own ([`backend::Backend::conversion_carries_subtitles`]). `false` on Plex, whose carried text track
+/// goes by `TranscodeSpec::embed_subtitle_id`. Cheap: no request.
 pub fn conversion_carries_subtitles() -> bool {
     #[cfg(feature = "alt-backend")]
     if let Some(b) = backend::active() {

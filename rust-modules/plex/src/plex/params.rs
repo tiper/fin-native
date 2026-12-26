@@ -221,9 +221,14 @@ pub struct TranscodeSpec<'a> {
     /// `subtitles=none` (the client-rendered mode the MDE handshake already uses) instead of
     /// leaving PMS on `auto`. Only ever set with `subtitle_stream_id == 0`.
     pub client_subtitles: bool,
-    /// The subtitle a backend that can may carry inside a remux for the app to draw (0 = none).
-    /// PMS cannot, so its wire never reads this.
+    /// The subtitle an alternative backend carries inside a remux for the app to draw (0 = none), in
+    /// any embedded format. The PMS wire never reads this: its text track is [`Self::embed_subtitle_id`].
     pub embedded_subtitle_stream_id: i64,
+    /// The selected EMBEDDED subtitle the server should carry as a text track inside this REMUX
+    /// (0 = none), so the app need not read the film a second time for it. Only ever set with
+    /// `client_subtitles`. A server that cannot (or a codec we do not ask for) leaves it out and
+    /// the video stays a copy; the demuxer sees which happened (`plx_play_feed::side_reader`).
+    pub embed_subtitle_id: i64,
     /// Restart at this exact content boundary, or omit `offset` for a fresh start.
     pub offset: TranscodeOffset,
 }

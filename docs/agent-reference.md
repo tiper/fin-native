@@ -231,11 +231,12 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   (`HOSTSIM_SUITE`: all of `UNIT_SUITE` except `plx_net`, `plx_ui`, `plx_appkit`, `plx_screens`,
   `plx_media_codecs`, `plx_play_uri`, `plx_playback_contract` and `plx_owp`, which have no `sim` cfg and run the
   same test names in both passes, and `plx_platform_tizen`, whose crate is `#![cfg(feature = "tizen")]`: both passes compile it
-  EMPTY, and its tests run only under `cargo test --lib -p plx_platform_tizen --features tizen`, which the `tizen-so` job of `.github/workflows/tizen.yml` runs (the only CI job that does, and only for a change under that workflow's path filter); `ci/test_test_crate.py` fails if one gains the feature or a cfg)**,
-  which is not a duplicate run. The host feed seam (`play-feed/src/ffi_host.rs`) exists in the hostsim
+  EMPTY, and its tests run across all four feature configurations (`--features tizen`, `--features tizen,uri`, `--no-default-features --features tizen,play-feed`, `--no-default-features --features tizen,uri,play-feed`) in the `tizen-so` job of `.github/workflows/tizen.yml` (the only CI job that does, and only for a change under that workflow's path filter); `ci/test_test_crate.py` fails if one gains the feature or a cfg)**,
+  which is not a duplicate run. The neutral host packet sink (`play-feed/src/host_sink.rs`, `HostPacketSink`)
+  and the Starfish-only host double (`feed-starfish/src/ffi_host.rs`, `HostSink` / `sf_feed`) exist in the hostsim
   configuration and, since W8c-1, in every test build (`cfg(test)`, or a dependent that enables
-  `test-support`), so a test that drives an access unit through `sf_feed` runs in the default pass
-  too. Until then it existed ONLY under hostsim and every such test was compiled out of the default
+  `test-support`), so tests that drive access units through `HostPacketSink` or `sf_feed` run in the default pass
+  too. Until then the host seam existed ONLY under hostsim and every such test was compiled out of the default
   pass and could not fail it — which is how the prime-livelock regression
   (`player::engine::prime_livelock_tests`) sat outside the gate entirely while 1398 default-feature
   tests passed. A test that needs `sim` itself (a runtime root the environment can steer, the
@@ -1330,15 +1331,14 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
   platforms, one crate each, above the application** (`docs/platform-ports.md`, W7; `docs/module-layers.md`, the `[platform webos]` and
   `[platform desktop]` paragraphs). They depend on the application crate through its `host` module and on `plx_os` for the `tv` interfaces
   they fill; the application names neither. The webOS crate holds `port.rs` (`plex_run`, the two tables and the process entry),
-  `system.rs` (the LG half of the window), `webos.rs` with `webos/` (identity, capability probe, jail repair, toast, `ls2/uri.rs`, the Starfish/ACB
-  `video_sink.rs`) and `keymanager.rs`, owns the `feed-sink` and `uri-transport` features, and is the crate the ARM staticlib is built from
+  `system.rs` (the LG half of the window), `media.rs` (boot composition of `StarfishPacketSink` + `UriBackend`), `webos.rs` with `webos/` (identity, capability probe, jail repair, toast, `ls2/uri.rs`, and `video_sink.rs`, where `StarfishSink` implements `plx_feed_starfish::seam::StarfishSeam` and `plx_acb::sink::DisplaySink`, while `StarfishPacketSink` lives in `plx_feed_starfish` and ACB plane/bind live in `plx_acb` + `plx_feed_starfish`) and `keymanager.rs`, owns the `feed-sink` and `uri-transport` features, and is the crate the ARM staticlib is built from
   (`RUST_LIB` is `libplx_platform_webos.a`). The desktop crate holds the simulator's tables and entry (`src/lib.rs`, compiled only under its
   own `sim` feature) and the `plxnative-sim` binary (`src/bin/sim.rs`); a simulator or macOS-app build says `-p plx_platform_desktop`.
   Each has its own `build.rs` (the nanosvg link line reaches only the package that prints it), and each forwards the
   application's features with its defaults (the webOS crate omits `placeholder-sentinel`, which only the simulator's dump build names; `ci/test_platform_features.py`); the desktop's dependencies are `optional` and only its
   `sim` enables them, so a default-feature pass lists it and builds nothing of it.
-  `rust-modules/platform-tizen/` (crate `plx_platform_tizen`, W9) is the third platform crate: a hosted `.so` entry, an Ecore window, an EGL
-  context, the remote's keys and a UDP log tap, emulator only; its `uri` feature (W10 part B) composes the Tizen URI driver over the host's native player, and without it the media boot is `host::NO_MEDIA` and nothing plays. Its library is
+  `rust-modules/platform-tizen/` (crate `plx_platform_tizen`, W9-W12) is the third platform crate: a hosted `.so` entry, an Ecore window, an EGL
+  context, the remote's keys and a UDP log tap; `mk/platform-tizen.mk` defaults both `TIZEN_URI ?= 1` and `TIZEN_FEED ?= 1`, so `player::compose` installs `EsPlusSink` (Feed over `libesplusplayer.so`, W12) alongside `TizenUriDriver` (URI over the host's native player, W10) via `player::MEDIA` (`BackendSet::BOTH`; `host::NO_MEDIA` is retired, and without `uri` or `play-feed` the platform composes `BackendSet::NONE` and nothing plays). Its library is
   `#![cfg(feature = "tizen")]` (its own feature, in no default set), every dependency is `optional` and only the `tizen` feature enables them (its list is the `tizen` feature in `rust-modules/platform-tizen/Cargo.toml`, which is where to read it), it forwards every application feature but `sim`, and `[platform tizen]` in `ci/module-layers.ini` is its layer.
   Its build (`PLATFORM=tizen`: `mk/platform-tizen.mk`, `tizen/`, the `tizen-so`/`tizen-verify`/`tizen-tpk` targets, the compile-only `.github/workflows/tizen.yml`) is `docs/tizen.md`.
   The `PLATFORM` axis also REFUSES the goals that build the webOS television package (`all`, `ipk`, `install`, `deploy`, `test`, the storage helper, `src/%.o`, `symbols*`, `libass`, `sentry-native`: `WEBOS_TV_GOALS` in the `Makefile`) under an explicit `PLATFORM=desktop` or `tizen`, at parse time and before the stamp reset; the queries, the simulators (which imply `desktop`), `macapp` and the `tizen-*` goals are not refused, and `make sim all` is (one platform per invocation). `ci/test_platform_axis.py` pins it.
@@ -2132,9 +2132,8 @@ controller.** `make sim-macos` builds a HOST copy of the same bundled FFmpeg 9.0
 `ci/build-ffmpeg.sh` component list (`HOST=1`, into `vendor/ffmpeg-prefix-host`, staged into
 `pkg/` as `libavformat-plx.63.dylib` beside the ARM `.so.63`), and `media-codecs/src/ffi.rs` carries a second ABI
 table selected on `target_pointer_width` with `ci/ffabi-assert.c` holding both. Arm
-`plxnative-clocksink` (`play-feed/src/ffi_host.rs` — AUs accepted and discarded, a presentation clock
-clamped to the last fed PTS, position reported at the television's measured 5 Hz) and the whole
-pipeline between the socket and the decoder runs on the Mac: both AVIO transports, `ff.rs`'s
+`plxnative-clocksink` (`play-feed/src/host_sink.rs`, `HostPacketSink` — AUs handed to `SimVideo` or discarded, a `ClockKind::Polled` presentation clock
+clamped to the last fed PTS) and the whole pipeline between the socket and the decoder runs on the Mac: both AVIO transports, `ff.rs`'s
 demux, the AU queues and their byte-cap backpressure, the feed-ahead throttle, rung transactions,
 seek. The Windows `sim-wsl` target deliberately omits FFmpeg and stops at the host no-video seam.
 Measured the day the macOS path landed: 94 `abr:` lines and a rung commit in one 30 s host run against

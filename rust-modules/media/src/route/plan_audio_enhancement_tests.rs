@@ -509,7 +509,7 @@ fn truehd_with_ac3_sibling_and_embedded_sub(sid: ServerId, kbps: i64) -> plx_dat
 /// **Cold start, a subtitle the app draws beside the remux.** On a local link with a known, moderate
 /// Part bitrate the viewer keeps the audio track they asked for (no direct-playing stand-in chosen
 /// for the subtitle's sake), the route is the remux, nothing is burned, and the wire tells the
-/// server so: `subtitleStreamID=0&subtitles=none`. The enhancement is offered on that remux.
+/// server to carry it: `subtitleStreamID=<id>&subtitles=embedded`. The enhancement is offered on that remux.
 #[test]
 #[cfg(feature = "devtriggers")]
 fn cold_start_keeps_intended_audio_and_draws_the_subtitle() {
@@ -523,13 +523,33 @@ fn cold_start_keeps_intended_audio_and_draws_the_subtitle() {
     assert_eq!(r.plan.audio.as_ref().map(|a| a.sid), Some(1), "the track asked for, not the stand-in");
     assert_eq!(r.plan.sub_sid, 9, "the subtitle stays the selection");
     assert_eq!(r.plan.sub_render_ordinal, Some(0), "and the app is told which track to draw");
-    assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "{}", r.plan.url);
-    assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("0"), "{}", r.plan.url);
+    assert_eq!(query_param(&r.plan.url, "subtitles"), Some("embedded"), "{}", r.plan.url);
+    assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("9"), "{}", r.plan.url);
     assert_eq!(query_param(&r.plan.url, "normalizeLoudness"), Some("1"), "the enhancement is offered: {}", r.plan.url);
     for d in transcode_decisions(&r.requests) {
         assert!(!d.contains("subtitles=burn"), "{d}");
     }
     assert_eq!(selection_subtitles(&r.requests), vec!["9"], "an admitted embedded track stays the selection: {:?}", r.requests);
+    assert_eq!(r.plan.asked_carried_ordinal, Some(0));
+    plx_plex::plex::reset_servers_for_test();
+}
+
+/// The same start with its selection PUT refused: PMS would carry whatever it still holds, so the remux
+/// is asked for without a track and the side reader draws the right one from the Part.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn cold_start_whose_selection_put_failed_asks_for_no_carried_track() {
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let r = resolve_with_parts(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, PartAnswer::RefuseSelection, MKV, "truehd",
+        |sid| truehd_with_ac3_sibling_and_embedded_sub(sid, 7_400),
+        |_, _| {});
+    assert!(r.plan.contract.remux, "{}", r.plan.url);
+    assert_eq!(r.plan.sub_render_ordinal, Some(0), "the app still draws the track");
+    assert_eq!(r.plan.asked_carried_ordinal, None, "and the open is told of no carried one");
+    assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "{}", r.plan.url);
+    assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("0"), "{}", r.plan.url);
+    assert_eq!(selection_subtitles(&r.requests), vec!["9"], "fixture: the PUT was sent: {:?}", r.requests);
     plx_plex::plex::reset_servers_for_test();
 }
 
@@ -611,7 +631,7 @@ fn a_measured_link_decides_the_embedded_track_over_a_remux() {
         assert_eq!(r.plan.side_link_kbps, armed, "{armed:?}: the plan carries what was measured");
         assert_eq!(
             query_param(&r.plan.url, "subtitles"),
-            Some(if draws { "none" } else { "burn" }),
+            Some(if draws { "embedded" } else { "burn" }),
             "{armed:?}: {}",
             r.plan.url
         );
@@ -756,7 +776,7 @@ fn enhanced_remux_and_disabled_direct_play_probe_the_link_while_direct_play_skip
         assert_eq!(r.plan.side_link_kbps, Some(200_000));
         assert!(r.plan.contract.remux, "200 Mbit/s LAN carries 40 Mbit/s twice: {}", r.plan.url);
         assert_eq!(r.plan.sub_render_ordinal, Some(0));
-        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "{}", r.plan.url);
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("embedded"), "{}", r.plan.url);
         plx_plex::plex::reset_servers_for_test();
     }
     // 2. Enhanced remux on a 20 Mbit/s MKV+AC3 over a measured 45 Mbit/s link burns instead of drawing.
@@ -797,7 +817,7 @@ fn enhanced_remux_and_disabled_direct_play_probe_the_link_while_direct_play_skip
         assert_eq!(r.plan.side_link_kbps, Some(200_000));
         assert!(r.plan.contract.remux, "{}", r.plan.url);
         assert_eq!(r.plan.sub_render_ordinal, Some(0));
-        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "{}", r.plan.url);
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("embedded"), "{}", r.plan.url);
         plx_plex::plex::reset_servers_for_test();
     }
     // 4. Ordinary direct play (no enhancement, direct play enabled, streamable MKV+AC3) skips the probe.
@@ -1060,7 +1080,7 @@ fn stand_in_direct_play_does_not_log_shows_nothing_of_the_pick() {
 /// **Cold start, a selected subtitle the app draws but the profile does not advertise** (MicroDVD,
 /// SAMI, …): `mde_subtitle_id_of` is 0 for it, yet the side reader's decoder set covers it, so the
 /// plan must still carry the selection and the track to draw. Without them the route is a
-/// `subtitles=none` remux with nobody drawing and the menu reading Off.
+/// client-drawn remux with nobody drawing and the menu reading Off.
 #[test]
 #[cfg(feature = "devtriggers")]
 fn cold_start_draws_a_subtitle_codec_the_profile_does_not_advertise() {
@@ -1077,7 +1097,7 @@ fn cold_start_draws_a_subtitle_codec_the_profile_does_not_advertise() {
     assert!(r.plan.contract.remux, "{}", r.plan.url);
     assert_eq!(r.plan.sub_sid, 9, "the selection is the plan's, not 0");
     assert_eq!(r.plan.sub_render_ordinal, Some(0), "and the app is told which track to draw");
-    assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "{}", r.plan.url);
+    assert_eq!(query_param(&r.plan.url, "subtitles"), Some("embedded"), "{}", r.plan.url);
     plx_plex::plex::reset_servers_for_test();
 }
 
@@ -1121,7 +1141,8 @@ fn cold_start_over_the_bound_keeps_the_stand_in() {
 #[test]
 #[cfg(feature = "devtriggers")]
 fn cold_reresolve_with_a_client_drawn_subtitle_sends_no_burn() {
-    for drawn in [Some(-1), Some(0)] {
+    // A sidecar is the app's own fetch; an embedded track rides inside the remux.
+    for (drawn, wire, id) in [(Some(-1), "none", "0"), (Some(0), "embedded", "77")] {
         let mut ps = PlaybackSession::IDLE;
         let _g = fresh_registry(&mut ps);
         let r = resolve(&mut ps, MDE_DIRECTPLAY, EnhMode::Honor("ac3"), 0, MKV, "truehd",
@@ -1135,8 +1156,8 @@ fn cold_reresolve_with_a_client_drawn_subtitle_sends_no_burn() {
                 env.sub_drawn = drawn;
             });
         assert!(r.plan.contract.remux, "{drawn:?}: {}", r.plan.url);
-        assert_eq!(query_param(&r.plan.url, "subtitles"), Some("none"), "{drawn:?}: {}", r.plan.url);
-        assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some("0"), "{drawn:?}: {}", r.plan.url);
+        assert_eq!(query_param(&r.plan.url, "subtitles"), Some(wire), "{drawn:?}: {}", r.plan.url);
+        assert_eq!(query_param(&r.plan.url, "subtitleStreamID"), Some(id), "{drawn:?}: {}", r.plan.url);
         for d in transcode_decisions(&r.requests) {
             assert!(!d.contains("subtitles=burn"), "{drawn:?}: {d}");
         }

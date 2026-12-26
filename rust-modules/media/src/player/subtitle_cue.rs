@@ -79,6 +79,17 @@ impl<'a> SubCue<'a> {
     }
 }
 
+impl<'a> SubCue<'a> {
+    /// The cue stored under track `by` further on: a remux numbers the one track it carries 0.
+    pub(crate) fn renumbered(mut self, by: i32) -> SubCue<'a> {
+        match &mut self {
+            SubCue::Text { track, .. } | SubCue::Ass { track, .. }
+            | SubCue::BitmapSet { track, .. } | SubCue::BitmapClear { track, .. } => *track += by,
+        }
+        self
+    }
+}
+
 impl SubCue<'_> {
     /// Hand the cue to the render store. `ass_generation` is the `ass_source::begin` token a
     /// `Text` or `Ass` cue is pushed under; the image kinds ignore it.
@@ -159,14 +170,16 @@ pub(crate) fn begin_sources(
     kinds: &[PresentationTrack],
     manifest: plx_media_codecs::subtitle_extract::Manifest,
 ) -> u64 {
-    let inventory = source_inventory(media_key, kinds, manifest);
+    let inventory = source_inventory(media_key, kinds, 0, manifest);
     super::ass_source::begin_inventory(inventory)
 }
 
-/// Prepare the exact source inventory without taking the native epoch gate.
+/// Prepare the exact source inventory without taking the native epoch gate. `first_track` is the
+/// film's own number of the first of `kinds` (0 for a whole film).
 pub(crate) fn source_inventory(
     media_key: &str,
     kinds: &[PresentationTrack],
+    first_track: i32,
     manifest: plx_media_codecs::subtitle_extract::Manifest,
 ) -> super::ass_source::SourceInventory {
     use super::{ass::Font, ass_source};
@@ -175,12 +188,12 @@ pub(crate) fn source_inventory(
     for (track, (kind, authored)) in kinds.iter().zip(manifest.headers).enumerate() {
         match kind {
             PresentationTrack::Text(dialect) => {
-                headers.push((track as i32, ass_source::TrackHeader::Text(*dialect)));
+                headers.push((first_track + track as i32, ass_source::TrackHeader::Text(*dialect)));
                 text_tracks += 1;
             }
             PresentationTrack::Ass => {
                 if let Some(header) = authored {
-                    headers.push((track as i32, ass_source::TrackHeader::Authored(header)));
+                    headers.push((first_track + track as i32, ass_source::TrackHeader::Authored(header)));
                 }
             }
             PresentationTrack::Bitmap => {}

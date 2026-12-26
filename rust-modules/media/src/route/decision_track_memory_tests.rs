@@ -805,7 +805,7 @@ fn q_top_b_a_copy_remux_is_not_re_encoded_for_the_subtitle() {
 }
 
 /// Where the app draws the track (a local link, a Part the side reader admits, a container the server
-/// must remux), nothing is burned and nothing needs explaining: the wire says `subtitles=none`.
+/// must remux), nothing is burned and nothing needs explaining: the wire asks for it `embedded`.
 #[test]
 #[cfg(feature = "devtriggers")]
 fn q_top_b_a_side_reader_remux_draws_the_remembered_subtitle() {
@@ -817,8 +817,8 @@ fn q_top_b_a_side_reader_remux_draws_the_remembered_subtitle() {
     case.extra = 1;
     let (plan, requests, log) = resolve_logged(case);
     assert!(plan.contract.remux && plan.url.contains("start.mkv"), "setup: a remux: {}", plan.url);
-    assert_eq!(query_param(&plan.url, "subtitles"), Some("none"), "{}", plan.url);
-    assert_eq!(query_param(&plan.url, "subtitleStreamID"), Some("0"), "{}", plan.url);
+    assert_eq!(query_param(&plan.url, "subtitles"), Some("embedded"), "{}", plan.url);
+    assert_eq!(query_param(&plan.url, "subtitleStreamID"), Some("55001"), "{}", plan.url);
     assert_eq!((plan.sub_sid, plan.sub_render_ordinal), (55001, Some(0)));
     assert!(!plan.memory_note);
     assert!(requests.iter().all(|r| !r.contains("subtitles=burn")), "{requests:?}");

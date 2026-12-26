@@ -1359,7 +1359,11 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     if !ps.readout().seek_preroll() {
         super::restore_preroll_volume(pa);
     }
-    settle_paused_seek(ps, pa, now);
+    // An Engine under the failure read-out is done: no preroll, no seek-prime Play and no re-pause
+    // on a pipeline whose source failed (0.11.0-rc.3: a Pause 3 s after the failure opened one).
+    if ps.readout().state() != PlaybackState::Error {
+        settle_paused_seek(ps, pa, now);
+    }
     // An Engine that failed for good last frame: let go of its pipeline and the video plane.
     if super::route_start::release_failed_engine(ps, pa) {
         return;
@@ -1418,6 +1422,15 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     }
     if maybe_withdraw_receiver(ps, pa, now) {
         return;
+    }
+    if ps.readout().raw().speed_audio_ok == Some(false)
+        && ps.readout().raw().applied_rate_permille != plx_playback_contract::RATE_NORMAL
+    {
+        let load = pa.tick_feed_load(now, crate::route::uses_hls_transport(ps), SPEED_AUDIO_DEADLINE_MS);
+        if let Some(reason) = load.speed_fallback {
+            super::fall_back_from_speed(ps, pa, reason);
+            return;
+        }
     }
     // `sf_load == 0` may leave no callable object, so this must precede the sf_ready wait below;
     // otherwise the pump returns Connecting forever and never consumes the explicit failure.
@@ -1921,7 +1934,8 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         // belongs to was applied in an earlier frame, so the pump-start sample holds it.
         let tgt = if pending >= 0 { pending } else { ps.readout().raw().seek_target_ns.unwrap_or(-1) }.max(0);
         if pending >= 0 { crate::route::commit_user_seek(); }
-        match pa.retry_stuck_seek(now, tgt, !seek_reloads(seek_style(ps))) {
+        let requeued_reload = ps.readout().raw().seek_requeue.epoch != 0;
+        match pa.retry_stuck_seek(now, tgt, !(seek_reloads(seek_style(ps)) || requeued_reload)) {
             plx_playback_contract::feed::StuckSeekAction::Retried(retries) => {
                 super::log(&format!(
                     "seek: in-place stuck → retry reopen at {}s (#{}) coalesced={}",
@@ -1954,8 +1968,10 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
     // A live transcode has NO Content-Length (file_size stays -1), so gate it on duration
     // only and seek by RESTARTING the transcode at a time &offset (below). Direct-play
     // seeks in place via av_seek.
+    let requeued_reload = ps.readout().raw().seek_requeue.epoch != 0;
+    let reload_seek = seek_reloads(seek_style(ps)) || requeued_reload;
     let is_transcode = crate::route::is_transcoding(ps);
-    if pa.pending_seek_ready(seek_reloads(seek_style(ps)))
+    if pa.pending_seek_ready(reload_seek)
         && t >= 0
         && !crate::route::original_recovery_pending()
         && !crate::route::flight_outstanding() // see the SEEK_STUCK_MS branch's doc above
@@ -1994,7 +2010,7 @@ fn pump_frame(ps: &mut crate::route::PlaybackSession, pa: &mut super::adapter::P
         // plx_play_feed::seek::select_seek_mode), or set by feed_stream when sendSegmentEvent can't find the
         // pipeline or a native Seek is refused — is reload-per-seek. reload_at REPLACES the ENGINE,
         // so `eng` dangles after it: return immediately.
-        if seek_must_reload(seek_style(ps), super::play_rate_permille(ps), rate_reload) {
+        if seek_must_reload(seek_style(ps), super::play_rate_permille(ps), rate_reload) || requeued_reload {
             crate::route::commit_user_seek();
             own_seek_under_pause(ps, pa, t);
             settle_reload(super::engine::reload_at(ps, pa, t), "direct seek reload", ps);
@@ -3412,6 +3428,113 @@ mod flight_tests {
         );
         rig.frame();
         assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error, "still, a frame later");
+    }
+
+    /// 0.11.0-rc.3 (`rk=3101`): an in-place seek zeroes `FEED_SHARED.frames` so only post-seek frames
+    /// count; when the reopen then fails for good (HTTP 404 / transport failure) before a post-seek
+    /// frame lands, `player::state` must still report `Error` over the interrupted seek (not
+    /// `Seeking`), and `release_failed_engine` must release the failed Engine and its video plane
+    /// because the session DID show a picture (`seen_frame == Some(true)`).
+    #[test]
+    fn a_terminal_error_right_after_an_in_place_seek_still_releases_the_pipeline() {
+        const SEEK_TARGET_NS: i64 = 229_000_000_000;
+        let mut rig = Rig::direct(0);
+        FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
+        rig.pa.host_sink().set_clock_position_ns(60_000_000_000);
+        rig.pa.host_sink().freeze_clock();
+        FEED_SHARED.frames.store(10, Relaxed);
+        FEED_SHARED.seen_frame.store(true, Release);
+        rig.pa.publish_feed_attempt_view(&mut rig.ps);
+        rig.frame();
+        let epoch = engine_epoch(&mut rig);
+
+        crate::player::request_seek(&mut rig.ps, &mut rig.pa, SEEK_TARGET_NS);
+        for _ in 0..20 {
+            rig.frame();
+            if rig.pa.engine().is_some_and(|e| e.flushed) {
+                break;
+            }
+        }
+        assert!(
+            rig.pa.engine().is_some_and(|e| e.flushed),
+            "the in-place seek is armed"
+        );
+        assert_eq!(FEED_SHARED.frames.load(Relaxed), 0, "the in-place seek zeroed frames");
+        assert_eq!(crate::player::seen_frame(&rig.ps), Some(true), "the session did show a picture");
+        assert_eq!(engine_epoch(&mut rig), epoch, "in place, not a reload");
+        assert!(!crate::route::flight_outstanding());
+
+        FEED_SHARED.demux_io_failed.store(true, Release);
+        rig.pa.publish_feed_attempt_view(&mut rig.ps);
+        let cause_before = crate::player::error_for_test(&rig.ps).kind;
+        rig.frame();
+        assert_eq!(rig.ps.readout().state(), crate::player::PlaybackState::Error);
+        assert!(rig.ps.readout().seeking(), "the interrupted seek never landed");
+        assert_eq!(
+            crate::player::state(&rig.ps),
+            crate::player::PlaybackState::Error,
+            "the failure read-out outranks an interrupted seek"
+        );
+        assert!(!crate::route::flight_outstanding(), "no recovery rung for SourceFailed");
+
+        rig.frame();
+        assert!(
+            !rig.pa.is_live(),
+            "the failed Engine is released although the in-place seek zeroed frames"
+        );
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
+        assert_eq!(crate::player::error_for_test(&rig.ps).kind, cause_before);
+        assert_eq!(
+            crate::route::unpresented_resume_ns(&rig.ps),
+            SEEK_TARGET_NS,
+            "a retry resumes where the viewer scrubbed to"
+        );
+    }
+
+    /// 0.11.0-rc.3 (`rk=3101`): a Pause pressed after a terminal source failure on a kept
+    /// pre-picture Engine must not open a paused-seek preroll on the dead pipeline, and
+    /// `player::state` must keep reporting `Error` over the interrupted seek.
+    #[test]
+    fn a_pause_on_a_failed_engine_opens_no_preroll() {
+        const SEEK_TARGET_NS: i64 = 229_000_000_000;
+        let mut rig = Rig::direct(0);
+        FEED_SHARED.file_size.store(50_000_000_000, Relaxed);
+        crate::player::request_seek(&mut rig.ps, &mut rig.pa, SEEK_TARGET_NS);
+        for _ in 0..20 {
+            rig.frame();
+            if rig.pa.engine().is_some_and(|e| e.flushed) {
+                break;
+            }
+        }
+        assert!(
+            rig.pa.engine().is_some_and(|e| e.flushed),
+            "the in-place seek is armed"
+        );
+
+        FEED_SHARED.demux_io_failed.store(true, Release);
+        rig.frame();
+        assert_eq!(rig.ps.readout().state(), crate::player::PlaybackState::Error);
+        assert_eq!(
+            crate::player::state(&rig.ps),
+            crate::player::PlaybackState::Error,
+            "the failure read-out outranks an interrupted seek"
+        );
+        assert!(!crate::route::flight_outstanding());
+        assert!(rig.pa.is_live(), "pre-picture policy keeps the Engine");
+
+        super::MID_SEEK_CLAIMS.store(0, Relaxed);
+        FEED_SHARED.reset_hls_clock_for_test();
+        assert!(crate::player::pause(&mut rig.ps, &mut rig.pa));
+        rig.frame();
+        rig.frame();
+        assert_eq!(
+            super::MID_SEEK_CLAIMS.load(Relaxed),
+            0,
+            "a failed Engine must not take the mid-seek preroll branch"
+        );
+        assert!(!FEED_TX.seek_preroll_active());
+        assert!(!rig.ps.readout().seek_preroll());
+        assert_eq!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
     }
 
     /// **A channel whose playlist stopped advancing for good ends in the read-out, and its
@@ -4902,9 +5025,10 @@ mod flight_tests {
     /// A conversion the server refuses ends on the read-out, once: the recovery flight flew (the
     /// frames between its dispatch and its landing kept the Engine and its spinner), the refusal
     /// asked for no further rung (a manual Original has no HLS contingency), and the route is still
-    /// the one the pipeline refused. A failure before any picture holds nothing the television
-    /// mistakes for playback, so [`release_failed_engine`](super::super::route_start::release_failed_engine)
-    /// leaves the Engine to the viewer's Back.
+    /// the one the pipeline refused. A failure before any picture this session (`frames == 0` and
+    /// no `seen_frame`) holds nothing the television mistakes for playback, so
+    /// [`release_failed_engine`](super::super::route_start::release_failed_engine) leaves the
+    /// Engine to the viewer's Back.
     #[test]
     fn a_refused_conversion_ends_on_the_read_out_and_keeps_the_engine() {
         let mut rig = dts_rig(Rig::new(40));
@@ -5367,6 +5491,35 @@ mod flight_tests {
             assert_eq!(rig.flight.decisions(), 1, "one conversion flight, never a second");
             assert_ne!(crate::player::state(&rig.ps), crate::player::PlaybackState::Error);
         });
+    }
+
+    #[test]
+    fn needs_reopen_requeue_triggers_reload_immediately_without_stuck_seek_retries() {
+        let mut rig = Rig::direct(60);
+        let initial_epoch = engine_epoch(&mut rig).expect("initial engine");
+        {
+            let mut eng = rig.pa.engine().expect("engine");
+            eng.flushed = true;
+            eng.rebase_pending = true;
+        }
+        FEED_SHARED.file_size.store(100_000_000, Relaxed);
+        FEED_SHARED.seek_requeue_target.store(15_000_000_000, Relaxed);
+        FEED_SHARED.seek_requeue_epoch.fetch_add(1, Release);
+
+        // Even with FlushAndRefeed effective_seek_style (e.g. a NeedsReopen race), the very next
+        // pump frame reloads cleanly instead of waiting through 1200ms stuck-seek retries.
+        let (requeued, pending) = {
+            rig.frame();
+            (
+                engine_epoch(&mut rig).expect("reloaded engine"),
+                rig.ps.readout().pending_seek(),
+            )
+        };
+        assert_ne!(
+            requeued, initial_epoch,
+            "NeedsReopen requeue must reload Engine immediately without waiting for stuck-seek retries"
+        );
+        assert_eq!(pending, None);
     }
 
     // ---- S4 enable: the app decodes what the pipeline refused --------------------------------------
@@ -6968,6 +7121,7 @@ mod native_seek_pump_tests {
         /// Neutral fixture backed by [`plx_play_feed::host_sink::HostPacketSink`] (no `ffi_host`).
         pub(super) fn new_neutral() -> Rig {
             crate::player::reset_session_for_test();
+            super::super::engine::clear_failed_engine_release_arm();
             FEED_TX.reset();
             super::super::claim_hold::clear();
             super::super::engine::RELOAD_AT_LOG.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -7040,6 +7194,7 @@ mod native_seek_pump_tests {
 
     impl Drop for Rig {
         fn drop(&mut self) {
+            super::super::engine::clear_failed_engine_release_arm();
             FEED_SHARED.test_force_native_idle();
             crate::player::reset_session_for_test();
             FEED_TX.reset();
@@ -8025,6 +8180,7 @@ mod end_of_film_tests {
 
     impl Drop for Rig {
         fn drop(&mut self) {
+            super::super::engine::clear_failed_engine_release_arm();
             FEED_SHARED.test_force_native_idle();
             crate::player::reset_session_for_test();
             FEED_TX.reset();
@@ -8086,6 +8242,41 @@ mod end_of_film_tests {
             FEED_SHARED.pipeline_eos.load(Relaxed),
             "it ended on the pipeline's word, not on the arithmetic: {}",
             rig.facts()
+        );
+    }
+
+    #[test]
+    fn speed_audio_refusal_triggers_fall_back_from_speed_before_load_failed() {
+        use plx_playback_contract::RATE_NORMAL;
+
+        let _serial = plx_base::testlock::serial();
+        let mut rig = Rig::new();
+        FEED_SHARED.playpos_ns.store(42_000_000_000, Relaxed);
+        rig.pa.publish_feed_attempt_view(&mut rig.ps);
+        rig.ps
+            .step_readout(super::super::readout::ReadoutEvent::RateSelected { permille: 1500 });
+        FEED_SHARED
+            .applied_rate_permille
+            .store(1500, Relaxed);
+        FEED_SHARED
+            .speed_audio_verdict
+            .store(plx_play_feed::shared::SPEED_AUDIO_BAD, Relaxed);
+        // Simulate a sink that also poisoned load_failed on the same failure:
+        // pump_frame must prefer fall_back_from_speed over recover_failed_open.
+        FEED_SHARED.load_failed.store(true, Release);
+
+        crate::player::pump(&mut rig.ps, &mut rig.pa, rig.now);
+
+        assert!(
+            rig.ps.readout().speed_unsupported(),
+            "speed_audio_ok=false must trigger fall_back_from_speed rather than recover_failed_open"
+        );
+        assert_eq!(rig.ps.readout().play_rate_permille(), RATE_NORMAL);
+        assert!(rig.ps.readout().rate_reload());
+        assert_eq!(FEED_TX.seek_to_ns.load(Relaxed), 42_000_000_000);
+        assert!(
+            !crate::route::recovery_flight_outstanding(),
+            "speed fallback must not initiate failed-open server transcode recovery"
         );
     }
 }

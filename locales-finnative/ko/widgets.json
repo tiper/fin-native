@@ -1,0 +1,15 @@
+{
+  "widgets.reason.jail_help": "복구하려면 루팅된 TV와 Homebrew Channel 접근 권한이 필요합니다. 도움말: github.com/tiper/fin-native/blob/main/docs/native-video-sandbox.md",
+  "widgets.repair.question": "FinNative의 샌드박스를 복구할까요?",
+  "widgets.repair.body": "Homebrew Channel의 루트 권한으로 FinNative의 샌드박스를 LG의 네이티브 프로필로 업데이트합니다. 루팅된 TV가 필요합니다. 복구한 후 FinNative를 닫았다가 다시 여세요.",
+  "widgets.repair.reopen": "동영상을 재생하기 전에 FinNative를 닫았다가 다시 여세요.",
+  "widgets.repair.start_failed": "복구를 시작하지 못했습니다. 다시 시도하려면 FinNative를 닫았다가 다시 여세요.",
+  "widgets.tracks.enh_note_burn": "자막은 계속 표시됩니다. 자막을 유지하기 위해 서버가 동영상을 다시 처리하므로 화면이 조금 흐려 보일 수 있습니다.",
+  "widgets.tracks.enh_reason_not_analyzed": "이 동영상에서는 아직 사용할 수 없습니다. 서버가 먼저 소리를 분석해야 합니다.",
+  "widgets.tracks.enh_reason_refused": "서버가 이 동영상에서 이 기능을 켜지 못했습니다.",
+  "widgets.menu.quality_converted_note": "서버가 이 동영상을 변환하고 있습니다.",
+  "widgets.tracks.enh_reason_converting": "서버가 이 동영상을 변환하는 동안에는 사용할 수 없습니다.",
+  "widgets.tracks.enh_reason_not_copyable": "지금은 서버가 이 동영상에 이 기능을 적용할 수 없습니다.",
+  "widgets.failure.no_backend": "재생 실패: FinNative는 이 TV에서 이 파일을 재생할 수 없습니다",
+  "widgets.reason.no_backend": "FinNative는 아직 이 TV에서 이 파일을 재생할 수 없습니다"
+}

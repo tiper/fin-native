@@ -9,13 +9,13 @@ use std::ffi::CString;
 use std::ops::Deref;
 use std::os::raw::{c_char, c_int};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
 use plx_acb::plane::{BindPolicy, BindVerdict, PlaneHandle, PlaneOwner};
-use plx_acb::sink::{VP_ACB, VP_EXPORTED};
+use plx_acb::sink::{VP_ACB, VP_EXPORTED, VP_NONE};
 use plx_base::eventlog::log;
 use plx_base::task::MainThread;
 use plx_media_codecs::iec61937::SILENT_EAC3;
@@ -32,12 +32,12 @@ use plx_playback_contract::ReleaseStatus;
 
 use self::bind_machine::{BindEffect, BindEvent, StarfishAcbBindMachine};
 use crate::era_callbacks;
-use crate::native_load::{self, SendPtr};
+use crate::native_load;
 use crate::native_release::{self, ReleaseStep};
-use crate::payload::{build_open_payload, OpenPayload, OpenRefusalKind};
+use crate::payload::{build_open_payload_for_mode, OpenPayload, OpenRefusalKind};
 use crate::pcm_lead::{pcm_lead_plan, PcmLead};
 use crate::receiver_carrier::{self, SessionCarrier};
-use crate::seam::{RefusingStarfish, StarfishSeam};
+use crate::seam::{RefusingStarfish, StarfishSeam, NO_STARFISH};
 use crate::seek::{
     self, seek_mode, seek_mode_from_u8, seek_mode_to_u8, select_seek_mode_for_sink, SeekMode,
 };
@@ -83,6 +83,7 @@ pub const STARFISH_TRAITS: SinkTraits = SinkTraits {
     },
     audio_pts_offset: true,
     track_switch: TrackSwitch::Reopen,
+    pcm_s16le_only: false,
 };
 
 /// Variant of [`STARFISH_TRAITS`] advertised when off-frame release hooks are installed.
@@ -91,30 +92,44 @@ pub const STARFISH_ASYNC_RELEASE_TRAITS: SinkTraits = SinkTraits {
     ..STARFISH_TRAITS
 };
 
-/// Configured once at boot from the television's video-plane era (`VP_ACB` vs `VP_EXPORTED`).
+/// Configured once at boot from the television's video-plane era (`VP_NONE`, `VP_ACB`, or
+/// `VP_EXPORTED`).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisplayMode {
-    Acb = 0,
-    Exported = 1,
+    None = 0,
+    Acb = 1,
+    Exported = 2,
 }
 
 impl DisplayMode {
     pub fn from_window_mode(window_mode: c_int) -> Self {
-        if window_mode == VP_EXPORTED {
-            Self::Exported
-        } else {
-            Self::Acb
+        match window_mode {
+            VP_EXPORTED => Self::Exported,
+            VP_ACB => Self::Acb,
+            _ => Self::None,
+        }
+    }
+
+    pub(crate) fn window_mode(self) -> c_int {
+        match self {
+            Self::None => VP_NONE,
+            Self::Acb => VP_ACB,
+            Self::Exported => VP_EXPORTED,
         }
     }
 
     fn from_u8(raw: u8) -> Self {
-        if raw == Self::Exported as u8 {
-            Self::Exported
-        } else {
-            Self::Acb
+        match raw {
+            1 => Self::Acb,
+            2 => Self::Exported,
+            _ => Self::None,
         }
     }
+}
+
+fn spawn_media_load_worker(job: Box<dyn FnOnce() + Send>) -> Option<JoinHandle<()>> {
+    plx_base::task::spawn("media", job)
 }
 
 /// Optional worker/window hooks injected by the platform composition (`platform-webos`).
@@ -286,22 +301,27 @@ pub(crate) fn run_release_tail_epoch(
 
 /// Project a [`StarfishSeam`]'s display-path facts into [`DisplayFacts`].
 pub fn display_facts_of(sink: &dyn StarfishSeam) -> DisplayFacts {
+    display_facts_for_mode(sink, DisplayMode::from_window_mode(sink.window_mode()))
+}
+
+/// Project a [`StarfishSeam`]'s display-path facts for an explicit [`DisplayMode`].
+pub fn display_facts_for_mode(sink: &dyn StarfishSeam, mode: DisplayMode) -> DisplayFacts {
     let lacks_video_path = sink.lacks_video_path();
     let window_id_present = !sink.window_id().to_bytes().is_empty();
-    match sink.window_mode() {
-        VP_EXPORTED => DisplayFacts {
+    match mode {
+        DisplayMode::Exported => DisplayFacts {
             lacks_video_path,
             mode_tag: "exported",
             diag_label: "exported window (webOS 5+)",
             window_id_present,
         },
-        VP_ACB => DisplayFacts {
+        DisplayMode::Acb => DisplayFacts {
             lacks_video_path,
             mode_tag: "acb",
             diag_label: "ACB (webOS 4)",
             window_id_present,
         },
-        _ => DisplayFacts {
+        DisplayMode::None => DisplayFacts {
             lacks_video_path,
             ..DisplayFacts::NONE
         },
@@ -368,7 +388,7 @@ struct PendingSinkRelease {
 struct AbandonedOpen {
     epoch: u32,
     load_th: JoinHandle<()>,
-    _payload: CString,
+    _payload: Option<Arc<CString>>,
     abandoned_at: Instant,
 }
 
@@ -380,6 +400,7 @@ pub struct StarfishPacketSink {
     shared: SharedBinding,
     carrier: &'static SessionCarrier,
     open_hooks: OpenHooks,
+    spawn_load_fn: Mutex<fn(Box<dyn FnOnce() + Send>) -> Option<JoinHandle<()>>>,
     release_hooks: Mutex<Option<ReleaseHooks>>,
     has_release_hooks: AtomicBool,
     sync_only_release: AtomicBool,
@@ -417,13 +438,17 @@ impl StarfishPacketSink {
         release_hooks: ReleaseHooks,
     ) -> Self {
         let mode = DisplayMode::from_window_mode(sink().window_mode());
-        let s = Self {
+        let is_feed = std::ptr::eq(shared, &FEED_SHARED);
+        let init_seek_mode = if is_feed { seek_mode() } else { SeekMode::Segment };
+        let init_seek_refused = is_feed && seek::native_seek_refused();
+        Self {
             sink,
-            fence: SinkFence::new(sink, refusing),
+            fence: SinkFence::for_shared(sink, refusing, shared),
             display_mode: AtomicU8::new(mode as u8),
             shared: SharedBinding::Static(shared),
             carrier: receiver_carrier::active_carrier(),
             open_hooks,
+            spawn_load_fn: Mutex::new(spawn_media_load_worker),
             release_hooks: Mutex::new(Some(release_hooks)),
             has_release_hooks: AtomicBool::new(true),
             sync_only_release: AtomicBool::new(false),
@@ -437,8 +462,8 @@ impl StarfishPacketSink {
             allow_vp9_hdr: AtomicBool::new(!plx_base::devtrig::flag("novp9hdr")),
             seek_preroll_open: AtomicBool::new(false),
             preroll_muted: AtomicBool::new(false),
-            seek_mode: AtomicU8::new(seek_mode_to_u8(seek_mode())),
-            native_seek_refused: AtomicBool::new(seek::native_seek_refused()),
+            seek_mode: AtomicU8::new(seek_mode_to_u8(init_seek_mode)),
+            native_seek_refused: AtomicBool::new(init_seek_refused),
             seen_playback_gen: AtomicU32::new(shared.playback_generation.load(Ordering::Acquire)),
             presentation_rearm_pending: AtomicBool::new(false),
             phase: Mutex::new(SinkPhase::Idle),
@@ -448,8 +473,7 @@ impl StarfishPacketSink {
             open_refusal: Mutex::new(None),
             vp9_hdr: Mutex::new(None),
             vp9_hdr_rewritten: AtomicBool::new(false),
-        };
-        s
+        }
     }
 
     pub fn for_engine(
@@ -459,13 +483,17 @@ impl StarfishPacketSink {
         hbr_carrier: bool,
     ) -> Self {
         let mode = DisplayMode::from_window_mode(sink().window_mode());
+        let is_feed = std::ptr::eq(shared, &FEED_SHARED);
+        let init_seek_mode = if is_feed { seek_mode() } else { SeekMode::Segment };
+        let init_seek_refused = is_feed && seek::native_seek_refused();
         Self {
             sink,
-            fence: SinkFence::new_open(sink),
+            fence: SinkFence::for_shared(sink, &NO_STARFISH, shared),
             display_mode: AtomicU8::new(mode as u8),
             shared: SharedBinding::Static(shared),
             carrier: receiver_carrier::active_carrier(),
             open_hooks: OpenHooks::INERT,
+            spawn_load_fn: Mutex::new(spawn_media_load_worker),
             release_hooks: Mutex::new(None),
             has_release_hooks: AtomicBool::new(false),
             sync_only_release: AtomicBool::new(false),
@@ -479,8 +507,8 @@ impl StarfishPacketSink {
             allow_vp9_hdr: AtomicBool::new(true),
             seek_preroll_open: AtomicBool::new(false),
             preroll_muted: AtomicBool::new(false),
-            seek_mode: AtomicU8::new(seek_mode_to_u8(seek_mode())),
-            native_seek_refused: AtomicBool::new(seek::native_seek_refused()),
+            seek_mode: AtomicU8::new(seek_mode_to_u8(init_seek_mode)),
+            native_seek_refused: AtomicBool::new(init_seek_refused),
             seen_playback_gen: AtomicU32::new(shared.playback_generation.load(Ordering::Acquire)),
             presentation_rearm_pending: AtomicBool::new(false),
             phase: Mutex::new(SinkPhase::Presenting),
@@ -509,6 +537,7 @@ impl StarfishPacketSink {
             shared: SharedBinding::Owned(Box::new(Shared::new())),
             carrier: receiver_carrier::active_carrier(),
             open_hooks: OpenHooks::INERT,
+            spawn_load_fn: Mutex::new(spawn_media_load_worker),
             release_hooks: Mutex::new(None),
             has_release_hooks: AtomicBool::new(false),
             sync_only_release: AtomicBool::new(false),
@@ -647,6 +676,14 @@ impl StarfishPacketSink {
     }
 
     #[cfg(any(test, feature = "test-support"))]
+    pub fn set_load_spawner_for_test(
+        &self,
+        spawner: fn(Box<dyn FnOnce() + Send>) -> Option<JoinHandle<()>>,
+    ) {
+        *self.spawn_load_fn.lock().unwrap_or_else(|e| e.into_inner()) = spawner;
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_phase_for_test(&self, phase: SinkPhase) {
         *self.phase.lock().unwrap_or_else(|e| e.into_inner()) = phase;
     }
@@ -662,8 +699,16 @@ impl StarfishPacketSink {
         }
     }
 
+    fn is_feed_shared(&self) -> bool {
+        matches!(self.shared, SharedBinding::Static(s) if std::ptr::eq(s, &FEED_SHARED))
+    }
+
     fn fenced_sink(&self) -> &'static dyn StarfishSeam {
-        self.fence.current()
+        if self.is_fenced() {
+            self.fence.fence_seam()
+        } else {
+            self.fence.current()
+        }
     }
 
     fn is_fenced(&self) -> bool {
@@ -675,7 +720,7 @@ impl StarfishPacketSink {
     }
 
     pub fn current_seek_mode(&self) -> SeekMode {
-        if matches!(self.shared, SharedBinding::Static(_)) {
+        if self.is_feed_shared() {
             seek_mode()
         } else {
             seek_mode_from_u8(self.seek_mode.load(Ordering::Acquire))
@@ -685,13 +730,13 @@ impl StarfishPacketSink {
     fn update_seek_mode(&self, mode: SeekMode) {
         self.seek_mode
             .store(seek_mode_to_u8(mode), Ordering::Release);
-        if matches!(self.shared, SharedBinding::Static(_)) {
+        if self.is_feed_shared() {
             seek::set_seek_mode(mode);
         }
     }
 
     pub fn is_native_seek_refused(&self) -> bool {
-        if matches!(self.shared, SharedBinding::Static(_)) {
+        if self.is_feed_shared() {
             seek::native_seek_refused()
         } else {
             self.native_seek_refused.load(Ordering::Acquire)
@@ -700,7 +745,7 @@ impl StarfishPacketSink {
 
     pub fn mark_native_seek_refused(&self, refused: bool) {
         self.native_seek_refused.store(refused, Ordering::Release);
-        if matches!(self.shared, SharedBinding::Static(_)) {
+        if self.is_feed_shared() {
             seek::set_native_seek_refused(refused);
         }
     }
@@ -709,7 +754,7 @@ impl StarfishPacketSink {
         let seam = (self.sink)();
         let mode = select_seek_mode_for_sink(
             seam,
-            seam.window_mode(),
+            self.display_mode().window_mode(),
             hbr_carrier,
             self.is_native_seek_refused(),
         );
@@ -728,6 +773,7 @@ impl StarfishPacketSink {
         Some(mode)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn take_open_payload(&self) -> Option<OpenPayload> {
         self.open_payload.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
@@ -913,10 +959,12 @@ impl PacketSink for StarfishPacketSink {
         {
             return OpenAnswer::Busy;
         }
-        let built = match build_open_payload(
+        let display_mode = self.display_mode();
+        let built = match build_open_payload_for_mode(
             mt,
             (self.sink)(),
             session,
+            display_mode == DisplayMode::Exported,
             self.open_hooks.on_exported_window_create,
         ) {
             Ok(built) => built,
@@ -997,7 +1045,7 @@ impl PacketSink for StarfishPacketSink {
                 built.sink_env.fps,
             )
         });
-        let payload_ptr = SendPtr(built.payload_c.as_ptr() as *mut c_char);
+        let payload_c = Arc::clone(&built.payload_c);
         *self.open_payload.lock().unwrap_or_else(|e| e.into_inner()) = Some(built);
 
         if let Some(shared) = self.static_shared_ptr() {
@@ -1014,20 +1062,32 @@ impl PacketSink for StarfishPacketSink {
                 let sink_fn = self.sink;
                 let carrier = self.carrier;
                 let ep = epoch.0;
-                let th = plx_base::task::spawn("media", move || {
-                    native_load::load_thread(
+                let spawn_load = *self.spawn_load_fn.lock().unwrap_or_else(|e| e.into_inner());
+                let th = spawn_load(Box::new(move || {
+                    native_load::load_thread_owned(
                         sink_fn,
                         shared,
                         carrier,
-                        payload_ptr,
+                        payload_c,
                         ep,
                         audio_lead,
                     );
-                });
+                }));
                 if th.is_none() {
                     shared.hbr_carrier_epoch.store(0, Ordering::Release);
+                    self.hbr_carrier.store(false, Ordering::Release);
                     self.carrier.disarm_if_epoch(epoch.0);
+                    self.shared.sink_mailbox.disarm();
+                    self.epoch.store(0, Ordering::Release);
                     *self.open_payload.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    if display_mode == DisplayMode::Exported {
+                        unsafe { (self.sink)().destroy_window(mt) };
+                        if let Some(hooks) =
+                            *self.release_hooks.lock().unwrap_or_else(|e| e.into_inner())
+                        {
+                            (hooks.on_exported_window_destroy)();
+                        }
+                    }
                     return OpenAnswer::Refused;
                 }
                 *self.load_th.lock().unwrap_or_else(|e| e.into_inner()) = th;
@@ -1307,9 +1367,7 @@ impl PacketSink for StarfishPacketSink {
         if self.is_fenced() {
             return Verb::Refused(0);
         }
-        if self.display_mode() != DisplayMode::Exported
-            && self.fenced_sink().window_mode() != VP_EXPORTED
-        {
+        if self.display_mode() != DisplayMode::Exported {
             return Verb::NoOp;
         }
         let w = if src.w > 0 { src.w as c_int } else { 1920 };
@@ -1473,7 +1531,7 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn display_facts(&self) -> DisplayFacts {
-        display_facts_of((self.sink)())
+        display_facts_for_mode((self.sink)(), self.display_mode())
     }
 
     fn phase(&self) -> SinkPhase {
@@ -1517,8 +1575,7 @@ impl PacketSink for StarfishPacketSink {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
-                .map(|p| p.payload_c)
-                .unwrap_or_default();
+                .map(|p| p.payload_c);
             *self
                 .abandoned_open
                 .lock()
@@ -1584,11 +1641,11 @@ impl PacketSink for StarfishPacketSink {
         Some(status)
     }
 
-    fn prepare_release(&self, sync_only: bool) {
+    fn prepare_release(&self, mt: &MainThread, sync_only: bool) {
         if sync_only {
             self.mark_sync_only_release();
         } else {
-            let ready = unsafe { (self.sink)().ready(&MainThread::assume()) != 0 };
+            let ready = unsafe { (self.sink)().ready(mt) != 0 };
             if !ready {
                 self.mark_sync_only_release();
             }
@@ -1636,20 +1693,32 @@ impl PacketSink for StarfishPacketSink {
             .store(seek_preroll, Ordering::Release);
         let ep = self.epoch.load(Ordering::Acquire);
         let load_returned = ep != 0 && self.shared.native_load_returned(ep);
+        let mode = self.display_mode();
         if self.bind_is_opening()
             && load_returned
             && self.shared.load_completed.load(Ordering::Relaxed)
         {
-            let fx = self.bind_step(BindEvent::LoadCompleted {
-                exported: self.display_mode() == DisplayMode::Exported,
-                raster: self.shared.video_raster(),
-            });
+            let event = match mode {
+                DisplayMode::Exported => BindEvent::LoadCompleted {
+                    exported: true,
+                    raster: self.shared.video_raster(),
+                },
+                DisplayMode::Acb if self.plane_handle() => BindEvent::LoadCompleted {
+                    exported: false,
+                    raster: self.shared.video_raster(),
+                },
+                DisplayMode::Acb | DisplayMode::None => BindEvent::PlaneAbsent,
+            };
+            let fx = self.bind_step(event);
             if !fx.is_empty() {
                 self.apply_bind_effects(mt, &fx);
             }
         }
 
-        if self.display_mode() == DisplayMode::Acb {
+        if mode == DisplayMode::Acb {
+            if self.bind_phase() == SinkPhase::Priming && !self.plane_handle() {
+                let _ = self.bind_step(BindEvent::PlaneAbsent);
+            }
             if self.bind_phase() == SinkPhase::Priming && self.plane_handle() {
                 let id = self
                     .shared
@@ -1743,7 +1812,7 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn mirror_display_playstate(&self, mt: &MainThread, stage: SinkPhase, playing: bool) {
-        if self.is_fenced() {
+        if self.is_fenced() || self.display_mode() != DisplayMode::Acb {
             return;
         }
         let hooks = self.release_hooks.lock().unwrap_or_else(|e| e.into_inner());
@@ -1753,8 +1822,13 @@ impl PacketSink for StarfishPacketSink {
     }
 
     fn display_plane_ready(&self) -> bool {
-        if self.display_mode() != DisplayMode::Acb {
-            return true;
+        match self.display_mode() {
+            DisplayMode::None | DisplayMode::Exported => return true,
+            DisplayMode::Acb => {
+                if self.has_release_hooks.load(Ordering::Acquire) && !self.plane_handle() {
+                    return true;
+                }
+            }
         }
         let stage = self.phase();
         let bound_at = self.bind_bound_at_frames();
@@ -4898,5 +4972,368 @@ mod tests {
         let _ = sink.release(ReleaseTicket::issue(&mt));
         let _ = sink.finish_release(&mt);
         PROBE_SHARED.reset_session();
+    }
+
+    #[test]
+    fn vp_none_and_absent_acb_plane_advance_to_presenting_and_allow_eos_and_display_mode_consistency() {
+        let _serial = plx_base::testlock::serial();
+        let mt = unsafe { MainThread::assume() };
+        let session = plx_playback_contract::packet_sink_fake::sample_session_open();
+
+        // 1. VP_NONE maps to DisplayMode::None, advances directly to Presenting, reports
+        // display_plane_ready() == true, and allows EOF end_of_stream.
+        SCRIPTED_PLANE_SINK.reset(VP_NONE);
+        static ABSENT_PLANE: PlaneOwner = PlaneOwner::new();
+        ABSENT_PLANE.boot(plx_acb::plane::PlaneFacts::ABSENT);
+        static NONE_SHARED: Shared = Shared::new();
+        NONE_SHARED.reset_session();
+        let ep1 = NONE_SHARED.begin_native_session().expect("ep1");
+        let none_sink = StarfishPacketSink::for_tv(
+            scripted_plane_sink,
+            &REFUSING_INSTALLED,
+            &NONE_SHARED,
+            OpenHooks::INERT,
+            ReleaseHooks::over(scripted_plane_sink, &ABSENT_PLANE),
+        );
+        assert_eq!(none_sink.display_mode(), DisplayMode::None);
+        assert_eq!(none_sink.display_facts().mode_tag, "none");
+        assert!(!none_sink.plane_active());
+        assert!(none_sink.display_plane_ready());
+        assert_eq!(none_sink.open(&mt, &session, SinkEpoch(ep1)), OpenAnswer::Started);
+        assert_eq!(
+            none_sink.place(
+                &mt,
+                Size { w: 1920, h: 1080 },
+                Rect { x: 0, y: 0, w: 1920, h: 1080 },
+            ),
+            Verb::NoOp
+        );
+        NONE_SHARED.load_completed.store(true, Ordering::Release);
+        assert!(NONE_SHARED.mark_native_load_returned(ep1, None).is_some());
+        none_sink.on_begin_playback(&mt, false, false);
+        assert_eq!(none_sink.phase(), SinkPhase::Presenting);
+        assert!(none_sink.display_plane_ready());
+        assert_eq!(none_sink.end_of_stream(&mt, StreamKind::Video), Verb::Ok);
+        assert!(SCRIPTED_PLANE_SINK.take_calls().is_empty());
+        let _ = none_sink.release(ReleaseTicket::issue(&mt));
+        let _ = none_sink.finish_release(&mt);
+        NONE_SHARED.reset_session();
+
+        // 2. VP_ACB with failed AcbAPI_create (!plane_handle()) also avoids wedging in Priming.
+        SCRIPTED_PLANE_SINK.reset(VP_ACB);
+        let ep2 = NONE_SHARED.begin_native_session().expect("ep2");
+        let acb_absent_sink = StarfishPacketSink::for_tv(
+            scripted_plane_sink,
+            &REFUSING_INSTALLED,
+            &NONE_SHARED,
+            OpenHooks::INERT,
+            ReleaseHooks::over(scripted_plane_sink, &ABSENT_PLANE),
+        );
+        assert_eq!(acb_absent_sink.display_mode(), DisplayMode::Acb);
+        assert_eq!(
+            acb_absent_sink.open(&mt, &session, SinkEpoch(ep2)),
+            OpenAnswer::Started
+        );
+        NONE_SHARED.load_completed.store(true, Ordering::Release);
+        assert!(NONE_SHARED.mark_native_load_returned(ep2, None).is_some());
+        acb_absent_sink.on_begin_playback(&mt, true, true);
+        assert_eq!(acb_absent_sink.phase(), SinkPhase::Presenting);
+        assert!(acb_absent_sink.display_plane_ready());
+        assert_eq!(acb_absent_sink.end_of_stream(&mt, StreamKind::Video), Verb::Ok);
+        let _ = acb_absent_sink.release(ReleaseTicket::issue(&mt));
+        let _ = acb_absent_sink.finish_release(&mt);
+        NONE_SHARED.reset_session();
+
+        // 3. Overriding DisplayMode to None over a VP_EXPORTED seam keeps open, place,
+        // select_seek_mode_for_open, and display_facts consistent with DisplayMode::None.
+        SCRIPTED_PLANE_SINK.reset(VP_EXPORTED);
+        let overridden = StarfishPacketSink::isolated(scripted_plane_sink)
+            .with_display_mode(DisplayMode::None);
+        assert_eq!(overridden.display_facts().mode_tag, "none");
+        assert_eq!(
+            overridden.open(&mt, &session, SinkEpoch(3)),
+            OpenAnswer::Started
+        );
+        assert_eq!(
+            overridden.select_seek_mode_for_open(false),
+            select_seek_mode_for_sink(scripted_plane_sink(), VP_NONE, false, false)
+        );
+        assert_eq!(
+            overridden.place(
+                &mt,
+                Size { w: 1920, h: 1080 },
+                Rect { x: 0, y: 0, w: 1920, h: 1080 },
+            ),
+            Verb::NoOp
+        );
+        assert!(
+            SCRIPTED_PLANE_SINK.take_calls().is_empty(),
+            "DisplayMode::None must not create or place an exported window even on a VP_EXPORTED seam"
+        );
+        let _ = overridden.release(ReleaseTicket::issue(&mt));
+    }
+
+    #[test]
+    fn open_payload_arc_survives_take_and_sink_drop_while_load_thread_runs() {
+        use std::sync::{Condvar, Mutex as StdMutex};
+        let _serial = plx_base::testlock::serial();
+        let mt = unsafe { MainThread::assume() };
+
+        struct PayloadLifetimeSink;
+        static ENTERED: (StdMutex<bool>, Condvar) = (StdMutex::new(false), Condvar::new());
+        static PROCEED: (StdMutex<bool>, Condvar) = (StdMutex::new(false), Condvar::new());
+        static READ_AFTER_DROP: StdMutex<Option<String>> = StdMutex::new(None);
+        static DONE: (StdMutex<bool>, Condvar) = (StdMutex::new(false), Condvar::new());
+
+        impl DisplaySink for PayloadLifetimeSink {
+            fn window_mode(&self) -> c_int { VP_NONE }
+            fn window_id(&self) -> &'static CStr { c"" }
+            unsafe fn create_window(&self, _mt: &MainThread) -> *const c_char { std::ptr::null() }
+            unsafe fn place_window(&self, _mt: &MainThread, _sw: c_int, _sh: c_int, _dx: c_int, _dy: c_int, _dw: c_int, _dh: c_int) -> c_int { 1 }
+            unsafe fn destroy_window(&self, _mt: &MainThread) {}
+            unsafe fn plane_create(&self, _mt: &MainThread, _app_id: *const c_char, _pt: c_int) -> c_long { 0 }
+            unsafe fn plane_initialized(&self, _mt: &MainThread) -> bool { false }
+            #[cfg(feature = "devtriggers")]
+            unsafe fn plane_probe_dass_available(&self, _mt: &MainThread) -> bool { false }
+            unsafe fn plane_media_id(&self, _mt: &MainThread, _id: *const c_char) -> c_int { 0 }
+            unsafe fn plane_loaded(&self, _mt: &MainThread) -> c_int { 0 }
+            #[cfg(feature = "devtriggers")]
+            unsafe fn plane_probe_connect_dass(&self, _mt: &MainThread) -> c_int { 0 }
+            unsafe fn plane_finish(&self, _mt: &MainThread) -> PlaneFinish { PlaneFinish::REFUSED }
+            unsafe fn plane_bind(&self, _mt: &MainThread, _id: *const c_char) {}
+            unsafe fn plane_send_video_data(&self, _mt: &MainThread, _si: *const c_char) -> c_int { -1 }
+            unsafe fn plane_send_atmos(&self, _mt: &MainThread, _id: *const c_char) -> c_int { 0 }
+            unsafe fn plane_start(&self, _mt: &MainThread, _x: c_long, _y: c_long, _w: c_long, _h: c_long) {}
+            unsafe fn plane_unload(&self, _mt: &MainThread) -> PlaneUnload { PlaneUnload::NOT_REGISTERED }
+            fn plane_completions(&self, _mt: &MainThread) -> Vec<PlaneCompletion> { Vec::new() }
+            unsafe fn plane_pause(&self, _mt: &MainThread) {}
+            unsafe fn plane_resume(&self, _mt: &MainThread) {}
+        }
+        impl StarfishSeam for PayloadLifetimeSink {
+            fn lacks_video_path(&self) -> bool { true }
+            unsafe fn load(&self, payload: *const c_char, _epoch: u32) -> c_int {
+                {
+                    let (lock, cv) = &ENTERED;
+                    *lock.lock().unwrap() = true;
+                    cv.notify_all();
+                }
+                {
+                    let (lock, cv) = &PROCEED;
+                    let mut go = lock.lock().unwrap();
+                    while !*go {
+                        go = cv.wait(go).unwrap();
+                    }
+                }
+                let text = unsafe { CStr::from_ptr(payload) }.to_str().unwrap().to_owned();
+                *READ_AFTER_DROP.lock().unwrap() = Some(text);
+                {
+                    let (lock, cv) = &DONE;
+                    *lock.lock().unwrap() = true;
+                    cv.notify_all();
+                }
+                1
+            }
+            unsafe fn ready(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn is_load_completed(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn play(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn pause(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn set_volume(&self, _mt: &MainThread, _v: c_int) -> c_int { 1 }
+            unsafe fn flush(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn push_eos(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn set_time_to_decode(&self, _mt: &MainThread, _position_ns: i64) -> c_int { 1 }
+            unsafe fn set_content_info(&self, _mt: &MainThread, _position_ns: i64) -> c_int { 1 }
+            unsafe fn send_segment(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn seek(&self, _mt: &MainThread, _ms: i64) -> c_int { 0 }
+            fn feed_abi_is_cow(&self) -> bool { false }
+            unsafe fn feed(&self, _mt: &MainThread, _p: *const u8, _size: c_uint, _pts: i64, _es_data: c_int) -> c_char { b'O' as c_char }
+            unsafe fn unload(&self, _owner: &ReleaseTicket) {}
+            unsafe fn callback_gate_retire(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn callback_intercepts(&self, _mt: &MainThread) -> u32 { 0 }
+            unsafe fn destroy(&self, _mt: &MainThread) -> c_int { 1 }
+            unsafe fn quarantine(&self, _mt: &MainThread) {}
+        }
+
+        static LIFETIME_SINK: PayloadLifetimeSink = PayloadLifetimeSink;
+        static LIFETIME_REFUSING: RefusingStarfish = RefusingStarfish(|| &LIFETIME_SINK);
+        static LIFETIME_SHARED: Shared = Shared::new();
+        static LIFETIME_PLANE: PlaneOwner = PlaneOwner::new();
+        fn lifetime_seam() -> &'static dyn StarfishSeam { &LIFETIME_SINK }
+
+        *ENTERED.0.lock().unwrap() = false;
+        *PROCEED.0.lock().unwrap() = false;
+        *DONE.0.lock().unwrap() = false;
+        *READ_AFTER_DROP.lock().unwrap() = None;
+        LIFETIME_SHARED.test_force_native_idle();
+        LIFETIME_SHARED.reset_session();
+        let ep = LIFETIME_SHARED.begin_native_session().expect("ep");
+
+        let sink = StarfishPacketSink::for_tv(
+            lifetime_seam,
+            &LIFETIME_REFUSING,
+            &LIFETIME_SHARED,
+            OpenHooks {
+                spawn_load: true,
+                on_exported_window_create: || {},
+            },
+            ReleaseHooks::over(lifetime_seam, &LIFETIME_PLANE),
+        );
+        let session = plx_playback_contract::packet_sink_fake::sample_session_open();
+        assert_eq!(sink.open(&mt, &session, SinkEpoch(ep)), OpenAnswer::Started);
+
+        {
+            let (lock, cv) = &ENTERED;
+            let mut entered = lock.lock().unwrap();
+            while !*entered {
+                entered = cv.wait(entered).unwrap();
+            }
+        }
+
+        // Take and drop the sink's OpenPayload AND drop the sink itself while sf_load is paused
+        // before reading `payload`.
+        let taken = sink.take_open_payload().expect("open_payload present");
+        let expected = taken.payload_c.to_str().unwrap().to_owned();
+        drop(taken);
+        drop(sink);
+
+        {
+            let (lock, cv) = &PROCEED;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        {
+            let (lock, cv) = &DONE;
+            let mut done = lock.lock().unwrap();
+            while !*done {
+                done = cv.wait(done).unwrap();
+            }
+        }
+        assert_eq!(READ_AFTER_DROP.lock().unwrap().as_deref(), Some(expected.as_str()));
+        LIFETIME_SHARED.test_force_native_idle();
+        LIFETIME_SHARED.reset_session();
+    }
+
+    #[test]
+    fn isolated_and_non_feed_shared_sinks_do_not_leak_feed_shared_or_seek_statics() {
+        let _serial = plx_base::testlock::serial();
+        let mt = unsafe { MainThread::assume() };
+        FEED_SHARED.test_force_native_idle();
+        FEED_SHARED.reset_session();
+
+        // Put FEED_SHARED into Releasing and set legacy global seek statics.
+        let feed_ep = FEED_SHARED.begin_native_session().expect("feed_ep");
+        assert!(FEED_SHARED.begin_native_release(feed_ep));
+        assert!(FEED_SHARED.native_releasing());
+        seek::set_seek_mode(SeekMode::Reload);
+        seek::set_native_seek_refused(true);
+
+        static OTHER_SHARED: Shared = Shared::new();
+        static OTHER_REFUSING: RefusingStarfish = RefusingStarfish(scripted_plane_sink);
+        OTHER_SHARED.test_force_native_idle();
+        OTHER_SHARED.reset_session();
+        SCRIPTED_PLANE_SINK.reset(VP_EXPORTED);
+
+        // Unbound SinkFence and OTHER_SHARED-bound SinkFence must ignore FEED_SHARED.native_releasing().
+        let unbound_fence = SinkFence::new(scripted_plane_sink, &OTHER_REFUSING);
+        let bound_fence = SinkFence::for_shared(scripted_plane_sink, &OTHER_REFUSING, &OTHER_SHARED);
+        assert!(!std::ptr::eq(
+            unbound_fence.current() as *const dyn StarfishSeam as *const (),
+            &OTHER_REFUSING as *const RefusingStarfish as *const (),
+        ));
+        assert!(!std::ptr::eq(
+            bound_fence.current() as *const dyn StarfishSeam as *const (),
+            &OTHER_REFUSING as *const RefusingStarfish as *const (),
+        ));
+
+        let other_sink = StarfishPacketSink::for_engine(scripted_plane_sink, &OTHER_SHARED, 1, false);
+        let isolated_sink = StarfishPacketSink::isolated(scripted_plane_sink);
+        assert_eq!(other_sink.pause(&mt), Verb::Ok);
+        assert_eq!(isolated_sink.pause(&mt), Verb::Ok);
+        assert_eq!(other_sink.current_seek_mode(), SeekMode::Segment);
+        assert!(!other_sink.is_native_seek_refused());
+        assert_eq!(isolated_sink.current_seek_mode(), SeekMode::Segment);
+        assert!(!isolated_sink.is_native_seek_refused());
+
+        // Reset global seek statics and verify mutating other_sink never writes them.
+        seek::set_seek_mode(SeekMode::Segment);
+        seek::set_native_seek_refused(false);
+        let session = plx_playback_contract::packet_sink_fake::sample_session_open();
+        assert_eq!(other_sink.open(&mt, &session, SinkEpoch(5)), OpenAnswer::Started);
+        assert_eq!(other_sink.current_seek_mode(), SeekMode::NativeSeek);
+        assert_eq!(seek::seek_mode(), SeekMode::Segment);
+        other_sink.mark_native_seek_refused(true);
+        assert!(other_sink.is_native_seek_refused());
+        assert!(!seek::native_seek_refused());
+
+        FEED_SHARED.test_force_native_idle();
+        FEED_SHARED.reset_session();
+        seek::set_seek_mode(SeekMode::Segment);
+        seek::set_native_seek_refused(false);
+        OTHER_SHARED.reset_session();
+    }
+
+    #[test]
+    fn exported_open_cleans_up_mailbox_epoch_and_window_when_load_spawn_fails() {
+        let _serial = plx_base::testlock::serial();
+        let mt = unsafe { MainThread::assume() };
+        SCRIPTED_PLANE_SINK.reset(VP_EXPORTED);
+        static SPAWN_FAIL_SHARED: Shared = Shared::new();
+        static SPAWN_FAIL_PLANE: PlaneOwner = PlaneOwner::new();
+        static CREATED: AtomicUsize = AtomicUsize::new(0);
+        static DESTROYED: AtomicUsize = AtomicUsize::new(0);
+        fn count_create() {
+            CREATED.fetch_add(1, Ordering::Relaxed);
+        }
+        fn count_destroy() {
+            DESTROYED.fetch_add(1, Ordering::Relaxed);
+        }
+        fn refuse_spawn(_: Box<dyn FnOnce() + Send>) -> Option<JoinHandle<()>> {
+            None
+        }
+        CREATED.store(0, Ordering::Release);
+        DESTROYED.store(0, Ordering::Release);
+        SPAWN_FAIL_SHARED.test_force_native_idle();
+        SPAWN_FAIL_SHARED.reset_session();
+
+        let sink = StarfishPacketSink::for_tv(
+            scripted_plane_sink,
+            &REFUSING_INSTALLED,
+            &SPAWN_FAIL_SHARED,
+            OpenHooks {
+                spawn_load: true,
+                on_exported_window_create: count_create,
+            },
+            ReleaseHooks {
+                raw_sink: scripted_plane_sink,
+                plane: &SPAWN_FAIL_PLANE,
+                on_release_step: |_| {},
+                on_exported_window_destroy: count_destroy,
+                spawn_unload: |_| None,
+            },
+        );
+        sink.set_load_spawner_for_test(refuse_spawn);
+
+        let session = plx_playback_contract::packet_sink_fake::sample_session_open();
+        assert_eq!(sink.open(&mt, &session, SinkEpoch(42)), OpenAnswer::Refused);
+        assert_eq!(sink.active_epoch(), None);
+        assert_eq!(SPAWN_FAIL_SHARED.sink_mailbox.current_epoch(), None);
+        assert_eq!(sink.phase(), SinkPhase::Idle);
+        assert!(sink.take_open_payload().is_none());
+        assert_eq!(CREATED.load(Ordering::Relaxed), 1);
+        assert_eq!(DESTROYED.load(Ordering::Relaxed), 1);
+        assert!(SCRIPTED_PLANE_SINK.active_win.lock().unwrap().is_empty());
+        assert_eq!(
+            SCRIPTED_PLANE_SINK.take_calls(),
+            vec![PlaneCall::CreateWindow, PlaneCall::DestroyWindow]
+        );
+
+        // Restoring the default spawner lets a subsequent open succeed cleanly.
+        sink.set_load_spawner_for_test(spawn_media_load_worker);
+        let ep = SPAWN_FAIL_SHARED.begin_native_session().expect("ep");
+        assert_eq!(sink.open(&mt, &session, SinkEpoch(ep)), OpenAnswer::Started);
+        assert!(!sink.join_open_worker(false));
+        let _ = sink.release(ReleaseTicket::issue(&mt));
+        let _ = sink.finish_release(&mt);
+        SPAWN_FAIL_SHARED.test_force_native_idle();
+        SPAWN_FAIL_SHARED.reset_session();
     }
 }

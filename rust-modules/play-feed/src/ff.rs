@@ -54,7 +54,21 @@ pub struct DemuxTransport {
     range: Arc<dyn RangeFactory>,
     credential_gate: plx_net::stream::redirect::CredentialGate,
     pub bitstream: plx_playback_contract::packet_sink::BitstreamPrefs,
+    pub pcm_s16le_only: bool,
+    /// What this stream was asked to carry; `None` when it was asked for no subtitle.
+    carried_subtitle: Option<CarriedAsk>,
 }
+
+/// A stream whose request asked the server to carry a subtitle track, both numbered in the film (0-based).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarriedAsk {
+    /// The track the request named: what a lone text track in the stream is.
+    pub asked: i32,
+    /// The track the viewer had selected when the stream was opened, -1 for none. It differs from
+    /// `asked` when a newer pick was made while the stream was being built.
+    pub wanted: i32,
+}
+
 impl DemuxTransport {
     pub fn new(range: Arc<dyn RangeFactory>,
         credential_gate: plx_net::stream::redirect::CredentialGate) -> Self {
@@ -73,6 +87,8 @@ impl DemuxTransport {
                 },
                 aac_adts: true,
             },
+            pcm_s16le_only: false,
+            carried_subtitle: None,
         }
     }
 
@@ -81,6 +97,16 @@ impl DemuxTransport {
         bitstream: plx_playback_contract::packet_sink::BitstreamPrefs,
     ) -> Self {
         self.bitstream = bitstream;
+        self
+    }
+
+    pub fn with_carried_subtitle(mut self, ask: Option<CarriedAsk>) -> Self {
+        self.carried_subtitle = ask;
+        self
+    }
+
+    pub fn with_pcm_s16le_only(mut self, pcm_s16le_only: bool) -> Self {
+        self.pcm_s16le_only = pcm_s16le_only;
         self
     }
 }
@@ -812,7 +838,7 @@ pub mod subs;
 #[path = "ff_native_audio.rs"]
 pub mod native_audio;
 use plx_playback_contract::subtitle as subside;
-use subs::SubTracks;
+use subs::{carried_track, SubTracks};
 use acquisition::{AcquisitionRuntime, Phase, SegmentAcquisition};
 
 /// A rollback-reserve deadline is monotone in one direction: a floor downshift that reaches an
@@ -7711,6 +7737,7 @@ pub fn demux(
     aqa: SendPtr<AuQueue>,
     hs: SendPtr<HttpStream>,
 ) {
+    let carried_ask = transport.carried_subtitle;
     PUSHED_ANY.store(false, Ordering::Relaxed);
     session.media().publish(DemuxEffect::SideAnchor(None));
     // Refuse rather than read a struct whose shape we do not know (see `boot`). EOF must still be
@@ -8154,8 +8181,10 @@ pub fn demux(
                     FEED_AUDIO.load(Ordering::Relaxed) && speed_permille == crate::shared::RATE_NORMAL
                 }) {
                     let opened = match pcm_out() {
-                        Some(out) => crate::ff_pcm::PcmDecoder::open(
-                            stream_codecpar(*streams.add(ai as usize)), out,
+                        Some(out) => crate::ff_pcm::PcmDecoder::open_for_sink(
+                            stream_codecpar(*streams.add(ai as usize)),
+                            out,
+                            transport.pcm_s16le_only,
                         ),
                         None => Err(format!("the Load declared no PCM for a {name} track")),
                     };
@@ -8427,7 +8456,22 @@ pub fn demux(
                 // from the original Part; this stream's own enumeration and ASS source would be
                 // replaced by it.
                 let side_owner = session.clock().side_subtitle_owner();
-                let mut sub_tracks = if side_owner {
+                // ... unless this remux was asked for that very track (`TranscodeSpec::embed_subtitle_id`)
+                // and carries it: then this demuxer pushes it, and the reader, still waiting for the
+                // anchor below, never opens the Part.
+                let carried = carried_ask.and_then(|ask| {
+                    let infos = SubTracks::inspect(fmt, streams);
+                    carried_track(ask, &infos).map(|ordinal| (ordinal, infos))
+                });
+                session.media().publish(DemuxEffect::CarriedSubtitle(carried.as_ref().map(|(ordinal, _)| *ordinal)));
+                // A track the stream was asked for and does not draw (a newer pick) is nobody's: numbered
+                // by its place in this stream it would pass for the film's first one.
+                let side_owner = (side_owner || carried_ask.is_some()) && carried.is_none();
+                let mut sub_tracks = if let Some((ordinal, infos)) = carried {
+                    let base = session.clock().display_base_ns();
+                    let plan = session.subtitle().plan_carried(&infos[0], ordinal, base);
+                    SubTracks::open(streams, infos, plan)
+                } else if side_owner {
                     SubTracks::empty()
                 } else {
                     let infos = SubTracks::inspect(fmt, streams);
@@ -8606,12 +8650,27 @@ pub fn demux(
                             }
                         }
                     };
+                    let (a_codec_data, a_bitrate) = match &kind {
+                        plx_playback_contract::packet_sink::RouteAudioKind::Pcm(Ok(p)) => {
+                            let pcm_bps = p
+                                .sample_rate
+                                .saturating_mul(p.channels)
+                                .saturating_mul(p.bits);
+                            let raw_bps =
+                                u32::try_from((*acp).bit_rate.max(0)).unwrap_or(u32::MAX);
+                            (None, if pcm_bps > 0 { pcm_bps } else { raw_bps })
+                        }
+                        _ => (
+                            a_extra,
+                            u32::try_from((*acp).bit_rate.max(0)).unwrap_or(u32::MAX),
+                        ),
+                    };
                     Some(plx_playback_contract::packet_sink::AudioConfig {
                         kind,
                         sample_rate: (*acp).sample_rate.max(0) as u32,
                         channels: (*acp).ch_layout.nb_channels.max(0) as u32,
-                        bitrate: u32::try_from((*acp).bit_rate.max(0)).unwrap_or(u32::MAX),
-                        codec_data: a_extra,
+                        bitrate: a_bitrate,
+                        codec_data: a_codec_data,
                     })
                 } else {
                     None
@@ -9308,6 +9367,7 @@ mod progressive_demux_exit_tests {
     struct NoSubs;
     impl DemuxSubtitle for NoSubs {
         fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+        fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
         fn max_header_bytes(&self) -> usize { 0 }
         fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
         fn record_tracks(&self) {}

@@ -353,6 +353,7 @@ mod tests {
             subtitle_stream_id: 0,
             client_subtitles: false,
             embedded_subtitle_stream_id: 0,
+            embed_subtitle_id: 0,
             offset: TranscodeOffset::Fresh,
         }
     }

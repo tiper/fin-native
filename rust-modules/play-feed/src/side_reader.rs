@@ -3,9 +3,12 @@
 //! physical feed preserves its start and stop order around worker joins. The reader thread itself
 //! (below) is the Feed's, and reaches the common caption runner only through [`SideReaderJobPort`].
 //!
-//! While the player plays a server remux of a film, PMS cannot put a subtitle in the stream, so the
-//! app reads the film's ORIGINAL Part a second time, subtitle packets only, and draws the track with
-//! the client renderer. `start` is called once per engine run (a remux seek is always a reload, so a
+//! While the player plays a server remux of a film that does not carry the picked subtitle, the app
+//! reads the film's ORIGINAL Part a second time, subtitle packets only, and draws the track with the
+//! client renderer. For a SubRip track this is only the FALLBACK: the remux is asked to carry the
+//! track itself (`TranscodeSpec::embed_subtitle_id`), and when the main demuxer finds it there the
+//! reader ends before it opens anything (`FEED_SHARED.carried_sub_ordinal`), because a second read of
+//! the whole film competes with the picture for the link. `start` is called once per engine run (a remux seek is always a reload, so a
 //! new start at the new offset), `stop` once per teardown; there is no in-place seek.
 //!
 //! Started by the engine for a route whose presenter is `ClientOverRemux` for an embedded track
@@ -33,7 +36,7 @@
 
 use crate::shared::FEED_SHARED;
 use plx_playback_contract::subtitle::{Anchor, SIDE_READER_CLOCK_ONLY};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,6 +44,8 @@ use std::time::{Duration, Instant};
 pub trait SideReaderPort: Send {
     /// The demuxer must leave embedded subtitles to this reader from its first instruction.
     fn embedded_owner(&self) -> bool;
+    /// The film's track (0-based) an [`embedded_owner`](Self::embedded_owner) draws; -1 = none.
+    fn embedded_ordinal(&self) -> i32;
     /// Start only after both demux and native Load workers have spawned.
     fn start_after_load_spawn(&mut self);
     /// Stop and join before the paired demux worker is joined, including a failed Load spawn.
@@ -64,6 +69,10 @@ impl SideReaderOpen {
 
 impl SideReaderPort for SideReaderOpen {
     fn embedded_owner(&self) -> bool { self.request.selected && !self.request.clock_only }
+
+    fn embedded_ordinal(&self) -> i32 {
+        self.request.spec.as_ref().filter(|_| self.embedded_owner()).map_or(-1, |spec| spec.ordinal)
+    }
 
     fn start_after_load_spawn(&mut self) {
         if !self.request.selected { return; }
@@ -148,6 +157,8 @@ struct Running {
 
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The track the newest started reader was asked for ([`SIDE_READER_CLOCK_ONLY`] = none).
+static ORDINAL: AtomicI32 = AtomicI32::new(SIDE_READER_CLOCK_ONLY);
 /// The reader's give-ups, counted, and the count a stop has voided: `FAILED` as a level could be
 /// cleared by a stop, which the player's counted edge cannot do, so the count it reads is
 /// [`failures`] (the raises no stop has voided).
@@ -190,10 +201,19 @@ pub fn exact_delta_ns() -> Option<i64> {
     Some(EXACT_DELTA_NS.load(Ordering::Acquire)).filter(|d| *d != NO_EXACT)
 }
 
-/// Is a reader running? The draw gate (`route::subtitles_burned`) reads this only for the dev
-/// trigger's run, where no subtitle is selected in the route to give the presenter anything to say.
+/// Does the remux itself carry the film's track `ordinal`? The main demuxer's word
+/// (`FEED_SHARED.carried_sub_ordinal`), so it holds from the moment the stream is inspected, before
+/// a reader waiting for the first keyframe has looked.
+fn carried(ordinal: i32) -> bool {
+    ordinal != SIDE_READER_CLOCK_ONLY && FEED_SHARED.carried_sub_ordinal.load(Ordering::Acquire) == ordinal
+}
+
+/// Is a reader there to read the Part? Not one whose track the remux carries: a stream that dies then
+/// did not die beside a second read (`route::adopt_remux_side_reader_transport_failure`). The draw gate
+/// (`route::subtitles_burned`) reads this only for the dev trigger's run, where no subtitle is selected
+/// in the route to give the presenter anything to say.
 pub fn active() -> bool {
-    ACTIVE.load(Ordering::Acquire)
+    ACTIVE.load(Ordering::Acquire) && !carried(ORDINAL.load(Ordering::Acquire))
 }
 
 /// Test-only: publish the reader's running bit without a thread. The pump samples [`active`]
@@ -257,6 +277,7 @@ fn start_locked(spec: Spec, job: &'static dyn SideReaderJobPort) -> bool {
         }
         return false;
     };
+    ORDINAL.store(ordinal, Ordering::Release);
     ACTIVE.store(true, Ordering::Release);
     *running() = Some(Running { stop: stop_handle, thread: handle.thread().clone(), handle, ordinal, prev_selection, job });
     true
@@ -471,6 +492,11 @@ fn run(spec: Spec, stop: Arc<SideStop>, job: &dyn SideReaderJobPort) {
     }
     // The anchor first: the heavy reads (the Part's own bytes) wait for the remux to have started.
     let Some(anchor) = wait_for_anchor(&stop) else { return };
+    // The remux carries this very track: the main demuxer pushes its cues.
+    if carried(spec.ordinal) {
+        plx_base::eventlog::log("subside: not needed, the remux carries the track");
+        return;
+    }
     let cfg = ReadCfg {
         url: &spec.url,
         offset_ns: spec.offset_ns,
@@ -563,7 +589,6 @@ mod tests {
         counted != 0 && TAKEN.swap(counted, Ordering::AcqRel) != counted
     }
     use plx_playback_contract::subtitle::CaptionRetention;
-    use std::sync::atomic::AtomicI32;
 
     #[test]
     fn a_reopen_reads_back_only_as_far_as_the_longest_cue_seen() {
@@ -694,6 +719,52 @@ mod tests {
             assert!(!log.contains("subside: could not start"), "a clock-only failure must not read as the track reader's: {log}");
             failed_reading(false, "subside: could not start the reader thread");
             assert!(take_failure(), "fixture: a track reader's refused thread IS the burn");
+        });
+    }
+    /// The remux carries the asked track: its reader ends without reading, stays the drawn one and
+    /// fails nothing. A reader for ANOTHER track of the same run still reads the Part.
+    #[test]
+    fn a_track_the_remux_carries_is_never_read_from_the_part() {
+        let _g = plx_base::testlock::serial();
+        plx_base::eventlog::with_private_log(|| {
+            let _ = take_failure();
+            let read_at = |ordinal: i32| {
+                RESUME_PROBE.resumed_at.store(-1, Ordering::Release);
+                *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
+                run(Spec { offset_ns: 100_000_000_000, ordinal, ..spec(1) }, SideStop::new(), &RESUME_PROBE);
+                RESUME_PROBE.resumed_at.load(Ordering::Acquire)
+            };
+            FEED_SHARED.carried_sub_ordinal.store(2, Ordering::Release);
+            assert_eq!(read_at(2), -1, "nothing was read");
+            assert_ne!(read_at(1), -1, "another track is not in the remux");
+            *FEED_SHARED.side_anchor.lock().unwrap() = Some(Anchor::of(0, &[1, 2, 3]));
+            assert!(start(Spec { ordinal: 2, ..spec(1) }, &JOB));
+            wait_until_the_reader_ends();
+            assert!(!active(), "a stream that dies now did not die beside a second read");
+            assert!(!take_failure());
+            assert_eq!(JOB.desired_sub_idx(), 2, "the carried track is the one drawn");
+            stop("test-carried-track");
+            FEED_SHARED.carried_sub_ordinal.store(-1, Ordering::Release);
+            cue_span().start("", -1);
+        });
+    }
+    /// The stream can die between the demuxer's finding (the remux carries the track) and the first
+    /// keyframe, while the reader still waits for the anchor: it is not reading the Part then either.
+    #[test]
+    fn a_reader_waiting_for_the_anchor_is_not_active_once_the_remux_carries_its_track() {
+        let _g = plx_base::testlock::serial();
+        plx_base::eventlog::with_private_log(|| {
+            FEED_SHARED.carried_sub_ordinal.store(-1, Ordering::Release);
+            *FEED_SHARED.side_anchor.lock().unwrap() = None;
+            assert!(start(Spec { ordinal: 2, ..spec(1) }, &JOB));
+            assert!(active(), "nothing is known of the stream yet");
+            FEED_SHARED.carried_sub_ordinal.store(1, Ordering::Release);
+            assert!(active(), "another track is not this reader's");
+            FEED_SHARED.carried_sub_ordinal.store(2, Ordering::Release);
+            assert!(!active(), "the demuxer's word is enough, without the reader's own check");
+            stop("test-carried-before-anchor");
+            FEED_SHARED.carried_sub_ordinal.store(-1, Ordering::Release);
+            cue_span().start("", -1);
         });
     }
     /// A track switch within one engine run hands the clock-only run the delta already measured: it

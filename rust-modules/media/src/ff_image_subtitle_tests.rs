@@ -174,11 +174,11 @@ fn terminated_ass_header_and_packets_render_through_main_subtitle_ingestion() {
             };
             assert_eq!(header.as_ref(), &TERMINATED_ASS_HEADER[..520]);
             assert_eq!(
-                events[0].payload.as_ref(),
+                events.first().unwrap().payload.as_ref(),
                 b"0,0,Default,,0,0,0,,FIRST TEST CAPTION"
             );
             assert_eq!(
-                events[1].payload.as_ref(),
+                events.iter().nth(1).unwrap().payload.as_ref(),
                 b"1,0,Default,,0,0,0,,SECOND TEST CAPTION"
             );
             assert_eq!(
@@ -580,6 +580,7 @@ struct FixtureSubtitle<'a> {
 
 impl DemuxSubtitle for FixtureSubtitle<'_> {
     fn plan(&mut self, _: &[TrackInfo]) -> Vec<DecodeKind> { Vec::new() }
+    fn plan_carried(&mut self, _: &TrackInfo, _: i32, _: i64) -> Vec<DecodeKind> { Vec::new() }
     fn max_header_bytes(&self) -> usize { 0 }
     fn begin_sources(&mut self, _: &str, _: Manifest) -> Option<u64> { None }
     fn record_tracks(&self) {}

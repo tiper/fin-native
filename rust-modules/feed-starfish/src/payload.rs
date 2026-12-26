@@ -9,6 +9,7 @@ use plx_os::devcaps::AudioStack;
 use plx_playback_contract::feed::ReceiverAudioPlan;
 use plx_playback_contract::RATE_NORMAL;
 use std::ffi::{CStr, CString};
+use std::sync::Arc;
 
 pub use plx_os::devcaps::LoadVideo;
 pub use plx_playback_contract::feed::PcmFormat;
@@ -543,7 +544,25 @@ pub fn with_window_id_on(
     on_exported_window_create: fn(),
     p: &str,
 ) -> String {
-    if sink.window_mode() != VP_EXPORTED {
+    with_window_id_for_mode(
+        mt,
+        sink,
+        app_id,
+        sink.window_mode() == VP_EXPORTED,
+        on_exported_window_create,
+        p,
+    )
+}
+
+pub fn with_window_id_for_mode(
+    mt: &MainThread,
+    sink: &dyn StarfishSeam,
+    app_id: &str,
+    exported: bool,
+    on_exported_window_create: fn(),
+    p: &str,
+) -> String {
+    if !exported {
         return p.to_string();
     }
     let id = unsafe { sink.create_window(mt) };
@@ -575,7 +594,7 @@ pub enum OpenRefusalKind {
 
 #[derive(Clone)]
 pub struct OpenPayload {
-    pub payload_c: CString,
+    pub payload_c: Arc<CString>,
     pub sink_env: SinkEnvelope,
     pub video_declared: &'static str,
     pub video_diag: u8,
@@ -595,6 +614,22 @@ pub fn build_open_payload(
     session: &SessionOpen,
     on_exported_window_create: fn(),
 ) -> Result<OpenPayload, OpenRefusalKind> {
+    build_open_payload_for_mode(
+        mt,
+        sink,
+        session,
+        sink.window_mode() == VP_EXPORTED,
+        on_exported_window_create,
+    )
+}
+
+pub fn build_open_payload_for_mode(
+    mt: &MainThread,
+    sink: &dyn StarfishSeam,
+    session: &SessionOpen,
+    exported: bool,
+    on_exported_window_create: fn(),
+) -> Result<OpenPayload, OpenRefusalKind> {
     let app_id = if session.hints.app_id.is_empty() {
         plx_base::paths::app_id()
     } else {
@@ -611,14 +646,15 @@ pub fn build_open_payload(
             LoadVideo::H264
         });
         let raw = if is_h265 { PAYLOAD_H265 } else { PAYLOAD_V };
-        let composed = with_window_id_on(
+        let composed = with_window_id_for_mode(
             mt,
             sink,
             app_id,
+            exported,
             on_exported_window_create,
             &with_app_id_for(raw, app_id),
         );
-        let payload_c = CString::new(composed).unwrap();
+        let payload_c = Arc::new(CString::new(composed).unwrap());
         return Ok(OpenPayload {
             payload_c,
             sink_env,
@@ -758,14 +794,15 @@ pub fn build_open_payload(
             )
         };
 
-    let composed = with_window_id_on(
+    let composed = with_window_id_for_mode(
         mt,
         sink,
         app_id,
+        exported,
         on_exported_window_create,
         &with_app_id_for(&raw_json, app_id),
     );
-    let payload_c = CString::new(composed).unwrap();
+    let payload_c = Arc::new(CString::new(composed).unwrap());
     Ok(OpenPayload {
         payload_c,
         sink_env,

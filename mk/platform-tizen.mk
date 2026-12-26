@@ -16,13 +16,13 @@
 # x86_64 targets the Tizen TV 10.0 emulator. armv7 cross-compiles with the pinned NDK for retail
 # Tizen 6.0 and newer. The retail library still needs a device run.
 #
-# THE PLAYBACK FEATURE is this crate's own `uri` (W10 part B: the Tizen URI driver over the host's native media player), NOT the
-# application's `play-uri` (the webOS ACB/LS2 driver, never on a Tizen build), and `PLAYBACK_BACKENDS` is NOT touched
-# (`PLAYBACK_BACKENDS=none` is a parse-time error for any goal outside the Makefile's side-effect-free list). The shipped Tizen
-# build plays, so `TIZEN_URI` is 1 and the feature list below names `uri`; `TIZEN_URI=0` builds the library WITHOUT it, which composes no
-# driver (`compose: backends=none resolver=no`, the Play control's no-driver path), for the checks that want that boot.
-# `TIZEN_FEED` defaults to 0; `TIZEN_FEED=1` appends `play-feed` (via `plx_platform_tizen`'s weak forward) so the neutral Feed engine
-# compiles and links on Tizen (not yet composed until W12b-2).
+# THE PLAYBACK FEATURES are this crate's own `uri` (W10 part B: the Tizen URI driver over the host's native media player) and
+# `play-feed` (W12: `EsPlusSink` over `libesplusplayer.so` and the neutral Feed engine), NOT the application's `play-uri`
+# (the webOS ACB/LS2 driver, never on a Tizen build), and `PLAYBACK_BACKENDS` is NOT touched (`PLAYBACK_BACKENDS=none` is a
+# parse-time error for any goal outside the Makefile's side-effect-free list). Since W12b-3 both `TIZEN_URI ?= 1` and
+# `TIZEN_FEED ?= 1` default to `1` across both nightly and `RELEASE=1` stable builds (`TIZEN_FEED=0` disables Feed for a
+# URI-only fallback build; `TIZEN_URI=0` disables the URI driver; setting both to `0` composes no backend,
+# `compose: backends=none resolver=no`, for the checks that want that boot).
 #
 # Emulator linking needs Linux x86_64. ARM linking needs an installed NDK.
 # Packaging needs .NET 8 with Tizen.NET.Sdk. The dev target uses a Samsung certificate profile in the environment.
@@ -71,13 +71,13 @@ $(if $(filter release tvdev,$(TIZEN_PROFILE)),,$(error unknown TIZEN_PROFILE "$(
 TIZEN_PROFILE_FLAG = $(if $(filter release,$(TIZEN_PROFILE)),--release,--profile $(TIZEN_PROFILE))
 # The crate's feature set. `tizen` is the crate's own gate (its library is empty without it); `uri` is its playback (the driver and its
 # composition: `TIZEN_URI=0` leaves it out); `play-feed` is enabled when `TIZEN_FEED=1` (compiles `EsPlusSink` and the neutral Feed engine;
-# `TIZEN_FEED` defaults to `1` on `FLAVOR=nightly` / `tizen-tpk-nightly` in W12b-2 and `0` on non-nightly until W12b-3); `devtriggers` is
-# the compile-time seam the dev boot's preset reads, and a `RELEASE=1` library does not carry it (the webOS rule: a shipped build cannot
-# arm a dev boot). `play-uri` is never named.
+# `TIZEN_FEED` defaults to `1` across both nightly and `RELEASE=1` stable builds since W12b-3, with `TIZEN_FEED=0` kept as the fallback kill
+# switch); `devtriggers` is the compile-time seam the dev boot's preset reads, and a `RELEASE=1` library does not carry it (the webOS
+# rule: a shipped build cannot arm a dev boot). `play-uri` is never named.
 TIZEN_COMMA        = ,
 TIZEN_URI         ?= 1
 $(if $(and $(filter 1,$(words $(TIZEN_URI))),$(filter 0 1,$(TIZEN_URI))),,$(error TIZEN_URI "$(TIZEN_URI)" is not 0 or 1))
-TIZEN_FEED        ?= $(if $(or $(filter nightly,$(FLAVOR)),$(filter tizen-tpk-nightly,$(MAKECMDGOALS))),1,0)
+TIZEN_FEED        ?= 1
 $(if $(and $(filter 1,$(words $(TIZEN_FEED))),$(filter 0 1,$(TIZEN_FEED))),,$(error TIZEN_FEED "$(TIZEN_FEED)" is not 0 or 1))
 TIZEN_FEATURES    ?= tizen$(if $(filter 1,$(TIZEN_URI)),$(TIZEN_COMMA)uri)$(if $(filter 1,$(TIZEN_FEED)),$(TIZEN_COMMA)play-feed)$(if $(RELEASE),,$(TIZEN_COMMA)devtriggers)
 

@@ -115,13 +115,39 @@ impl Lane {
 
     /// Claim the queued pick, fly it, land it and settle its tail: `true` when it was accepted.
     fn fly(&mut self) -> bool {
+        self.launch();
+        self.land()
+    }
+
+    /// Claim the queued pick and put it in flight.
+    fn launch(&mut self) {
         let action = claim_route_action().expect("the pick queued a claim");
         assert!(
             matches!(execute_retranscode_claim(&mut self.ps, &action, OFFSET_SECS, -1, 0), RetranscodeClaimDispatch::Pending),
             "the claim flew on a worker"
         );
+    }
+
+    fn land(&mut self) -> bool {
         let (action, tail) = self.await_landing();
         self.settle(&action, tail)
+    }
+
+    /// Put a seek's rebuild in flight.
+    fn seek(&mut self) {
+        let _frame = plx_base::task::FrameScope::enter();
+        assert!(matches!(dispatch_transcode_seek(&mut self.ps, 90_000_000_000), SeekDispatch::Flying { .. }));
+    }
+
+    fn await_seek(&mut self) -> SeekVerdict {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(ReadyFlight::Seek { verdict, .. }) = take_ready_flight(&mut self.ps, false) {
+                return verdict;
+            }
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for the seek's landing");
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// Leave the process as the next test expects it: the rig closed under its lock, the memory
@@ -249,6 +275,51 @@ fn a_refused_rebuild_draws_the_forced_sidecar_again() {
         crate::player::sidecar::reset();
         lane.finish();
     }
+}
+
+/// **The mode half.** What a refusal puts back is the subtitle AND how it was chosen: Forced only left
+/// for a burn is Forced only again, and one entered on a burn is not. Forced only's own in-place commits
+/// record the mode with the track, whether they apply at once or while the refused claim flies.
+#[test]
+fn a_refused_rebuild_puts_the_subtitle_mode_back() {
+    let forced_only = |lane: &mut Lane, ordinal, id, drawable| {
+        commit_forced_only_pick(&mut lane.ps, ordinal, id, drawable, "eng", true);
+    };
+    let shown = |lane: &Lane| (lane.ps.cur_sub_sid, cur_sub_mode(&lane.ps));
+
+    let mut lane = Lane::start(FlightRig::start);
+    forced_only(&mut lane, -1, HELD_SUB, true);
+    assert!(claim_route_action().is_none(), "setup: applied in place");
+    lane.rig.refuse_decisions(1);
+    lane.burn_pick();
+    assert_eq!(shown(&lane), (BURN_SUB, SubMode::Track), "setup: the pick leaves Forced only");
+    assert!(!lane.fly(), "the server refused the rebuild");
+    assert_eq!(shown(&lane), (HELD_SUB, SubMode::ForcedOnly), "leaving Forced only");
+    lane.finish();
+
+    let mut lane = Lane::start(FlightRig::start);
+    lane.rig.refuse_decisions(1);
+    forced_only(&mut lane, 2, BURN_SUB, false);
+    assert_eq!(shown(&lane), (BURN_SUB, SubMode::ForcedOnly), "setup: the pick enters Forced only");
+    assert!(!lane.fly(), "the server refused the rebuild");
+    assert_eq!(shown(&lane), (HELD_SUB, SubMode::Track), "entering Forced only");
+    lane.finish();
+
+    let mut lane = Lane::start(FlightRig::start);
+    lane.rig.refuse_decisions(1);
+    lane.rig.hold_answers();
+    lane.burn_pick();
+    let action = claim_route_action().expect("claim");
+    assert!(matches!(
+        execute_retranscode_claim(&mut lane.ps, &action, OFFSET_SECS, -1, 0),
+        RetranscodeClaimDispatch::Pending
+    ));
+    forced_only(&mut lane, -1, HELD_SUB, true);
+    lane.rig.release_answers();
+    let (action, tail) = lane.await_landing();
+    assert!(!lane.settle(&action, tail), "the server refused the rebuild");
+    assert_eq!(shown(&lane), (HELD_SUB, SubMode::ForcedOnly), "Forced only picked while the claim flew");
+    lane.finish();
 }
 
 /// **A quality change is not an audio pick.** One queued before a direct play's first frame leaves the
@@ -707,5 +778,295 @@ fn an_accepted_displaced_pick_landing_as_an_original_trial_is_remembered() {
         Some(TrackMemoryEntry::new(MACHINE, SHOW, None, Some(english_track()))),
         "accepted by the server, so remembered",
     );
+    lane.finish();
+}
+
+/// The embedded track the live remux draws ([`FlightRig::draw_embedded_subtitle`]) and another one.
+const DRAWN: (i32, i64) = (2, 77);
+const OTHER: (i32, i64) = (5, 78);
+
+/// A lane whose remux draws the embedded track [`DRAWN`].
+fn drawing_lane() -> Lane {
+    let mut lane = Lane::start(FlightRig::start);
+    FlightRig::draw_embedded_subtitle(&mut lane.ps);
+    plx_base::task::drain_workers_for_test();
+    lane
+}
+
+/// **The renderer half.** The retained remux carries only the earlier track, so a refused switch to
+/// another embedded track gives the renderer that track back with the menu.
+#[test]
+fn a_refused_track_switch_keeps_the_earlier_track_drawn() {
+    let mut lane = drawing_lane();
+    lane.rig.refuse_decisions(1);
+    commit_subtitle_and_sidecar(&mut lane.ps, OTHER.0, OTHER.1, None, String::new(), None);
+    assert!(!lane.fly(), "the server refused the rebuild");
+    assert_eq!((lane.ps.cur_sub_ordinal, lane.ps.cur_sub_sid), DRAWN, "the menu's selection");
+    assert_eq!(crate::player::desired_sub_idx(), DRAWN.0, "and the renderer's");
+    crate::player::request_subtitle(-1);
+    lane.finish();
+}
+
+/// The same refusal over a sidecar: the pick dropped the file, so the refusal draws it again.
+#[test]
+fn a_refused_embedded_pick_gives_the_sidecar_back() {
+    let mut lane = drawing_lane();
+    let key = "/library/streams/55".to_string();
+    let item = plx_data::metadata::PlayingItem::with_subs(vec![plx_data::metadata::Stream {
+        id: HELD_SUB, codec: "srt".into(), external: true, key: key.clone(), ..Default::default()
+    }]);
+    lane.ps.track_ctx = Some(TrackContext::of_landing(&item, "", None));
+    commit_subtitle_and_sidecar(&mut lane.ps, -1, HELD_SUB, Some(key), "srt".into(), None);
+    assert!(crate::player::sidecar::selected(), "fixture: the sidecar is drawn");
+    lane.rig.refuse_decisions(1);
+    commit_subtitle_and_sidecar(&mut lane.ps, OTHER.0, OTHER.1, None, String::new(), None);
+    assert!(!crate::player::sidecar::selected());
+    assert!(!lane.fly());
+    assert_eq!((lane.ps.cur_sub_sid, lane.ps.cur_sub_sidecar), (HELD_SUB, true));
+    assert!(crate::player::sidecar::selected(), "the file is drawn again");
+    assert_eq!(crate::player::desired_sub_idx(), -1, "and no embedded track beside it");
+    plx_base::task::drain_workers_for_test();
+    crate::player::sidecar::reset();
+    lane.finish();
+}
+
+/// **A pick applied in place is the route's, whatever the stream was doing.** Made while a rebuild flies
+/// or its stream starts, it is newer than what that rebuild was claimed with, so the next refusal puts it
+/// back, not the Forced only it replaced.
+#[test]
+fn a_refusal_keeps_the_subtitle_picked_in_place_before_it() {
+    let shown = |lane: &Lane| (lane.ps.cur_sub_sid, cur_sub_mode(&lane.ps));
+    let start = || {
+        let mut lane = Lane::start(FlightRig::start);
+        commit_forced_only_pick(&mut lane.ps, -1, HELD_SUB, true, "eng", true);
+        lane.ps.auto_original = Some(test_original_candidate(Some(2)));
+        publish_applied_route_projection(&lane.ps);
+        lane
+    };
+    let leave_in_place = |lane: &mut Lane, (id, drawable)| {
+        commit_subtitle_pick(&mut lane.ps, -1, id, drawable, None);
+        assert!(!pending_user_route_intent(UserRouteIntent::Retranscode), "setup: applied in place");
+    };
+    let refuse_a_burn = |lane: &mut Lane| {
+        lane.rig.refuse_decisions(1);
+        lane.burn_pick();
+        assert!(!lane.fly(), "the server refused the burn");
+    };
+
+    for (pick, kept) in [((HELD_SUB, true), SubMode::Track), ((0, false), SubMode::Off)] {
+        let mut lane = start();
+        lane.rig.hold_answers();
+        assert!(commit_audio_pick(&mut lane.ps, eac3(36_016, 2), None));
+        lane.launch();
+        leave_in_place(&mut lane, pick);
+        lane.rig.release_answers();
+        assert!(lane.land(), "the audio rebuild was accepted");
+        settle_pending_native_start(&mut lane.ps, RouteStartResult::Started);
+        refuse_a_burn(&mut lane);
+        assert_eq!(shown(&lane), (pick.0, kept), "picked while an accepted claim flew");
+        assert_eq!(cur_audio_sid(&lane.ps), 36_016, "over the audio that claim brought");
+        assert_eq!(lane.ps.auto_original.as_ref().and_then(|c| c.subtitle_ordinal), None, "and on the Original");
+        lane.finish();
+    }
+
+    let mut lane = start();
+    lane.rig.refuse_decisions(1);
+    lane.rig.hold_answers();
+    lane.seek();
+    leave_in_place(&mut lane, (HELD_SUB, true));
+    lane.rig.release_answers();
+    assert_eq!(lane.await_seek(), SeekVerdict::Refused);
+    refuse_a_burn(&mut lane);
+    assert_eq!(shown(&lane), (HELD_SUB, SubMode::Track), "picked while a refused seek flew");
+    lane.finish();
+
+    let mut lane = start();
+    lane.seek();
+    assert!(matches!(lane.await_seek(), SeekVerdict::Install(_)));
+    leave_in_place(&mut lane, (HELD_SUB, true));
+    settle_pending_native_start(&mut lane.ps, RouteStartResult::Started);
+    refuse_a_burn(&mut lane);
+    assert_eq!(shown(&lane), (HELD_SUB, SubMode::Track), "picked while the stream started");
+    lane.finish();
+}
+
+/// Try again after a refusal asks for the source pair it asked for before the pick, in the mode that goes
+/// with it. The source audio is not always the one the route plays.
+#[test]
+fn a_retry_after_a_refused_pick_carries_the_pair_put_back() {
+    const SOURCE_AUDIO: i64 = 36_099;
+    let mut lane = Lane::start(FlightRig::start);
+    lane.ps.source_selection = Some(SourceSelection {
+        server: ServerId::UNSET, part_id: 7, audio_sid: SOURCE_AUDIO, subtitle_sid: HELD_SUB,
+        audio_contract: Default::default(),
+    });
+    commit_forced_only_pick(&mut lane.ps, -1, HELD_SUB, true, "eng", true);
+    let audio = |lane: &mut Lane| assert!(commit_audio_pick(&mut lane.ps, eac3(36_016, 2), None));
+    for pick in [audio, Lane::burn_pick] {
+        lane.rig.refuse_decisions(1);
+        pick(&mut lane);
+        assert!(!lane.fly(), "the server refused the pick");
+        let retry = current_retry_context(&lane.ps, 0);
+        assert_eq!(retry.selection.map(|s| (s.audio_sid, s.sub_sid)), Some((SOURCE_AUDIO, HELD_SUB)));
+        assert_eq!(retry.sub_mode, SubMode::ForcedOnly);
+    }
+    lane.rig.refuse_decisions(1);
+    lane.rig.hold_answers();
+    audio(&mut lane);
+    lane.launch();
+    commit_subtitle_pick(&mut lane.ps, -1, 0, false, None);
+    lane.rig.release_answers();
+    assert!(!lane.land(), "the server refused the audio");
+    let retry = current_retry_context(&lane.ps, 0).selection.map(|s| (s.audio_sid, s.sub_sid));
+    assert_eq!(retry, Some((SOURCE_AUDIO, 0)), "Off, picked in place meanwhile, brings no refused audio");
+    lane.finish();
+}
+
+/// **The forced track of an audio still to be taken is not the accepted one's.** Japanese flies, the viewer
+/// goes back to English before it lands, and the server takes the first and refuses the second.
+#[test]
+fn a_refused_way_back_keeps_the_forced_track_of_the_accepted_audio() {
+    let track = |id: i64, lang: &str| plx_data::metadata::Stream { id, lang_code: lang.into(), ..Default::default() };
+    let file = |id: i64, lang: &str| plx_data::metadata::Stream {
+        codec: "srt".into(), forced: true, external: true, key: format!("/library/streams/{id}"), ..track(id, lang)
+    };
+    let item = plx_data::metadata::PlayingItem {
+        audio: vec![track(HELD_AUDIO, "eng"), track(36_016, "jpn")],
+        ..plx_data::metadata::PlayingItem::with_subs(vec![file(HELD_SUB, "eng"), file(56, "jpn")])
+    };
+    let mut lane = Lane::start(FlightRig::start);
+    lane.ps.track_ctx = Some(TrackContext::of_landing(&item, "eng", None));
+    lane.ps.source_selection = Some(SourceSelection {
+        server: ServerId::UNSET, part_id: 7, audio_sid: HELD_AUDIO, subtitle_sid: HELD_SUB,
+        audio_contract: Default::default(),
+    });
+    commit_forced_only_and_sidecar(&mut lane.ps, -1, HELD_SUB, "eng", false);
+    lane.rig.hold_answers();
+    assert!(commit_audio_pick(&mut lane.ps, eac3(36_016, 2), None));
+    assert_eq!(lane.ps.cur_sub_sid, 56, "setup: Forced only follows the audio");
+    lane.launch();
+    assert!(commit_audio_pick(&mut lane.ps, eac3(HELD_AUDIO, 0), None));
+    assert_eq!(lane.ps.cur_sub_sid, HELD_SUB, "setup: and back");
+    // OK on the checked Forced only row, which changes nothing.
+    commit_forced_only_and_sidecar(&mut lane.ps, -1, HELD_SUB, "eng", false);
+    lane.rig.release_answers();
+    assert!(lane.land(), "the first was accepted");
+    settle_pending_native_start(&mut lane.ps, RouteStartResult::Started);
+    lane.rig.refuse_decisions(1);
+    assert!(!lane.fly(), "the second was refused");
+    assert_eq!((cur_audio_sid(&lane.ps), lane.ps.cur_sub_sid), (36_016, 56));
+    let retry = current_retry_context(&lane.ps, 0).selection.map(|s| (s.audio_sid, s.sub_sid));
+    assert_eq!(retry, Some((36_016, 56)), "a retry pairs the forced track with its own audio");
+    crate::player::sidecar::reset();
+    lane.finish();
+}
+
+/// Off, picked in place while the refused switch flew, is the newer word for the renderer too.
+#[test]
+fn a_refused_track_switch_does_not_draw_over_a_newer_off() {
+    let mut lane = drawing_lane();
+    lane.rig.refuse_decisions(1);
+    lane.rig.hold_answers();
+    commit_subtitle_and_sidecar(&mut lane.ps, OTHER.0, OTHER.1, None, String::new(), None);
+    let action = claim_route_action().expect("claim");
+    assert!(matches!(
+        execute_retranscode_claim(&mut lane.ps, &action, OFFSET_SECS, -1, 0),
+        RetranscodeClaimDispatch::Pending
+    ));
+    commit_subtitle_and_sidecar(&mut lane.ps, -1, 0, None, String::new(), None);
+    lane.rig.release_answers();
+    let (action, tail) = lane.await_landing();
+    assert!(is_rejected(&tail), "{tail:?}");
+    lane.settle(&action, tail);
+    assert_eq!(crate::player::desired_sub_idx(), -1);
+    lane.finish();
+}
+
+/// **PMS carries the selection it HOLDS, whatever id the query names** (docs/pms-api.md M11). A remux
+/// asks for the track only when the server is known to hold it; otherwise the stream comes without
+/// one and the side reader reads the right track from the Part. The seek after it asks by the same rule.
+#[test]
+fn a_track_the_server_did_not_take_is_not_asked_for_inside_the_remux() {
+    for fail in [true, false] {
+        let mut lane = drawing_lane();
+        lane.rig.fail_selection_puts(fail);
+        commit_subtitle_and_sidecar(&mut lane.ps, OTHER.0, OTHER.1, None, String::new(), None);
+        assert!(lane.fly(), "the rebuild itself is accepted");
+        let wire = if fail { ("none", "0") } else { ("embedded", "78") };
+        let asked = |line: &str| (param(line, "subtitles").map(str::to_owned), param(line, "subtitleStreamID").map(str::to_owned));
+        let want = (Some(wire.0.to_owned()), Some(wire.1.to_owned()));
+        assert_eq!(asked(lane.rig.decision_requests().last().expect("the pick's decision")), want, "PUT failed: {fail}");
+        assert_eq!(asked(&lane.ps.url), want, "the stream's own query");
+        {
+            let _frame = plx_base::task::FrameScope::enter();
+            settle_pending_native_start(&mut lane.ps, RouteStartResult::Started);
+        }
+        assert!(transcode_seek(&mut lane.ps, 120).is_some(), "the seek is accepted");
+        assert_eq!(asked(lane.rig.decision_requests().last().expect("the seek's decision")), want, "seek, PUT failed: {fail}");
+        assert_eq!(lane.ps.asked_carried_ordinal, (!fail).then_some(OTHER.0), "what the open is told, PUT failed: {fail}");
+        crate::player::request_subtitle(-1);
+        lane.finish();
+    }
+}
+
+/// **Two quick picks.** The stream built for the first one lands while the second is the selection: the
+/// open names the first track as the one asked for and the second as the one to read, so the demuxer
+/// never takes the first track's text for the second's.
+#[test]
+fn a_stream_built_for_an_earlier_pick_is_not_opened_as_the_newer_one() {
+    const NEWER: (i32, i64) = (6, 79);
+    let mut lane = drawing_lane();
+    lane.rig.hold_answers();
+    commit_subtitle_and_sidecar(&mut lane.ps, OTHER.0, OTHER.1, None, String::new(), None);
+    let action = claim_route_action().expect("claim");
+    assert!(matches!(
+        execute_retranscode_claim(&mut lane.ps, &action, OFFSET_SECS, -1, 0),
+        RetranscodeClaimDispatch::Pending
+    ));
+    commit_subtitle_and_sidecar(&mut lane.ps, NEWER.0, NEWER.1, None, String::new(), None);
+    lane.rig.release_answers();
+    let (_, tail) = lane.await_landing();
+    assert!(!is_rejected(&tail), "{tail:?}");
+    assert_eq!(param(&lane.ps.url, "subtitleStreamID"), Some("78"), "fixture: the first pick's stream");
+    assert_eq!((lane.ps.cur_sub_ordinal, lane.ps.cur_sub_sid), NEWER, "fixture: under the second pick");
+    assert_eq!(asked_carried_ordinal(&lane.ps), Some(OTHER.0));
+    assert_eq!(side_reader_target(&lane.ps).map(|t| t.ordinal), Some(NEWER.0));
+    crate::player::request_subtitle(-1);
+    lane.finish();
+}
+
+/// A pick made in place is recorded as the server's when its PUT is QUEUED. A seek asks for the carried
+/// track only once that PUT was answered with success.
+#[test]
+fn a_seek_after_a_failed_queued_put_asks_for_no_carried_track() {
+    for fail in [true, false] {
+        let mut lane = Lane::start(FlightRig::start);
+        lane.rig.fail_selection_puts(fail);
+        FlightRig::draw_embedded_subtitle(&mut lane.ps);
+        plx_base::task::drain_workers_for_test();
+        assert_eq!(lane.ps.server_selection.and_then(|s| s.subtitle), Some(DRAWN.1), "fixture: recorded either way");
+        assert!(transcode_seek(&mut lane.ps, 120).is_some(), "the seek is accepted");
+        let wire = if fail { ("none", "0") } else { ("embedded", "77") };
+        assert_eq!(param(&lane.ps.url, "subtitles"), Some(wire.0), "PUT failed: {fail}");
+        assert_eq!(param(&lane.ps.url, "subtitleStreamID"), Some(wire.1), "PUT failed: {fail}");
+        assert_eq!(asked_carried_ordinal(&lane.ps), (!fail).then_some(DRAWN.0), "PUT failed: {fail}");
+        crate::player::request_subtitle(-1);
+        lane.finish();
+    }
+}
+
+/// The note that a remembered subtitle cannot be shown keeps Forced only from following the audio into a
+/// burn: a refused pick puts it back with the mode.
+#[test]
+fn a_refused_pick_puts_the_memory_note_back() {
+    let mut lane = Lane::start(FlightRig::start);
+    commit_forced_only_pick(&mut lane.ps, -1, 0, false, "eng", true);
+    lane.ps.cur_memory_note = true;
+    publish_applied_route_projection(&lane.ps);
+    lane.rig.refuse_decisions(1);
+    lane.burn_pick();
+    assert!(!cur_memory_note(&lane.ps), "setup: the pick ended the note");
+    assert!(!lane.fly(), "the server refused the burn");
+    assert_eq!((cur_sub_mode(&lane.ps), cur_memory_note(&lane.ps)), (SubMode::ForcedOnly, true));
     lane.finish();
 }

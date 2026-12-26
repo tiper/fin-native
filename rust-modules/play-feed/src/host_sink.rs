@@ -221,6 +221,7 @@ impl HostPacketSink {
         rate: RateSupport::AtOpen { min_permille: 500, max_permille: 2000 },
         audio_pts_offset: false,
         track_switch: TrackSwitch::Reopen,
+        pcm_s16le_only: false,
     };
 
     /// Always-armed host packet sink for unit tests.
@@ -1066,7 +1067,12 @@ impl PacketSink for HostPacketSink {
     }
 
     fn join_open_worker(&self, _may_abandon: bool) -> bool {
-        if let Some(th) = self.open_worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        let th = self
+            .open_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(th) = th {
             plx_base::task::join("media", th);
         }
         false
