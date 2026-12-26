@@ -1,6 +1,12 @@
 # FinNative's additions to the Makefile, so upstream's recipes stay byte-identical (the one hook is the
 # `include` at the end of the Makefile).
 
+# Every install keeps its runtime files under /tmp/<app id>, the stable one too (AGENTS.md), where
+# upstream's stable install uses /tmp itself.
+ifneq ($(STORE),1)
+RUNDIR = /tmp/$(APPID)
+endif
+
 # `make check-ffmpeg` also runs the audio converter's tests: the decoders, libswresample and the AC3 encoder
 # the bundled FFmpeg carries for "Convert audio: on the TV" (ci/finnative-ffmpeg.sh), a run of their own.
 # They live in plx_play_feed, which upstream's recipe does not test.

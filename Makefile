@@ -210,8 +210,7 @@ SERVICEDIR   = /media/developer/apps/usr/palm/services/$(APPID).storage
 # name, never a hyphen, because `dev::any_trigger_present` scans the root for entries beginning
 # `plxnative-` and a sibling directory matching that prefix would silently suppress the OTHER
 # install's who's-watching picker.
-# FinNative: the stable install gets /tmp/<app id> too (AGENTS.md), so the comment above does not hold here.
-RUNDIR       = /tmp/$(APPID)
+RUNDIR       = $(if $(filter stable,$(FLAVOR)),/tmp,/tmp/$(APPID))
 ifeq ($(STORE),1)
 RUNDIR       = /tmp/tv.plyn.webos
 endif
