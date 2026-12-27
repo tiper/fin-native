@@ -206,11 +206,6 @@ pub struct OpenStream {
     pub origin: OpenOrigin,
     pub path: String,
     pub sink_open: crate::packet_sink::SessionOpen,
-    /// The route's refused audio is converted by the app on the TV (`route::audio_converts_on_tv`):
-    /// "Convert audio: on the TV" may declare AC3 for a track the pipeline cannot take.
-    pub audio_converts_on_tv: bool,
-    /// The item's runtime in ns (0 = none) for a server stream that carries no length of its own.
-    pub duration_hint_ns: i64,
     pub original_dv: OriginalDvFacts,
     /// The film's subtitle track (0-based) the request behind `path` asked the server to carry in this
     /// very stream, `None` when it asked for none. Not the viewer's selection, which may have moved on
@@ -222,6 +217,11 @@ pub struct OpenStream {
     pub wanted_carried_ordinal: Option<i32>,
     pub hls_abr: Option<Box<dyn AdaptiveSession>>,
     pub auto_original: Option<Box<dyn OriginalSession>>,
+    /// The route's refused audio is converted by the app on the TV (`route::audio_converts_on_tv`):
+    /// "Convert audio: on the TV" may declare AC3 for a track the pipeline cannot take.
+    pub audio_converts_on_tv: bool,
+    /// The item's runtime in ns (0 = none) for a server stream that carries no length of its own.
+    pub duration_hint_ns: i64,
 }
 
 /// A local validation sample the feed loops over instead of a stream.

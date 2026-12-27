@@ -174,8 +174,6 @@ impl FeedOpenRequest {
                 },
                 path: source.path,
                 sink_open,
-                audio_converts_on_tv: route::audio_converts_on_tv(ps),
-                duration_hint_ns: super::SHARED.duration_hint_ns.load(std::sync::atomic::Ordering::Relaxed),
                 original_dv,
                 asked_carried_ordinal: route::asked_carried_ordinal(ps),
                 wanted_carried_ordinal: route::wanted_carried_ordinal(ps),
@@ -193,6 +191,8 @@ impl FeedOpenRequest {
                         Box::new(crate::adaptive::PlayerAdaptiveEffects::new(readouts_tx.clone())),
                     )
                 }),
+                audio_converts_on_tv: route::audio_converts_on_tv(ps),
+                duration_hint_ns: super::SHARED.duration_hint_ns.load(std::sync::atomic::Ordering::Relaxed),
             },
         }
     }
