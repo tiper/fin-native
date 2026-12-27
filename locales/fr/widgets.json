@@ -77,6 +77,7 @@
   "widgets.hint.return": "Appuyez sur {key} pour revenir",
   "widgets.hint.scroll": "Défiler",
   "widgets.hint.hold_options": "Maintenez {key} pour les options",
+  "widgets.hint.controls": "Appuyez sur {key} pour masquer",
   "widgets.failure.no_pass": "Ce serveur n’a pas de {subscription}",
   "widgets.tracks.playing": "en lecture",
   "widgets.tracks.forced": "Forcé",
@@ -271,5 +272,11 @@
   "widgets.tracks.style_edge": "Bordure",
   "widgets.tracks.style_background": "Fond",
   "widgets.tracks.style_font_fallback": "Pas de lettres pour {language} : affiché en Noto",
-  "widgets.tracks.style_font_fallback_note": "Cette police n’a pas de lettres pour {language} : elles s’affichent en Noto."
+  "widgets.tracks.style_font_fallback_note": "Cette police n’a pas de lettres pour {language} : elles s’affichent en Noto.",
+  "widgets.tracks.sub_selected_note": "Les sous-titres choisis ne peuvent pas être affichés avec cette vidéo.",
+  "widgets.player.refused_stream_limit": "Limite de flux atteinte sur votre serveur Plex.",
+  "widgets.player.refused_subtitles": "Votre serveur Plex n’a pas pu changer les sous-titres.",
+  "widgets.player.refused_audio": "Votre serveur Plex n’a pas pu changer l’audio.",
+  "widgets.player.refused_quality": "Votre serveur Plex n’a pas pu changer la qualité vidéo.",
+  "widgets.player.refused_change": "Votre serveur Plex n’a pas pu appliquer ce changement."
 }

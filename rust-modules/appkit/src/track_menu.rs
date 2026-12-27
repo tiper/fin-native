@@ -63,7 +63,7 @@
 //! the show's track memory at once, a pick that rides a server rebuild when its claim is accepted
 //! (and not when the server refuses it, #1522), and the next episode's plan reads it back. When the memory chose a subtitle for this play and the route can show none of it (a copy
 //! remux the app cannot draw), Off is on screen, so the first group closes with one inert
-//! reason ([`track_rows::SubtitleRoute::memory_note`], `route::cur_memory_note`), absent everywhere else.
+//! reason ([`track_rows::SubtitleRoute::withheld`], `route::cur_subtitle_withheld`), absent everywhere else.
 //!
 //! **Style is a drill-in, and the Subtitles tab is a page stack** (`docs/player-submenus.md`). The
 //! Style row is a [`RowKind::Nav`] onto [`TrackPage::Style`], whose field rows ([`StyleField::ALL`])
@@ -495,9 +495,9 @@ struct SubSig {
     presenter: plx_media::route::SubtitlePresenter,
     enhancement: Option<plx_media::route::EnhancementRoute>,
     effect: plx_media::route::SubtitleEffect,
-    /// the show's remembered subtitle was chosen for this play and the route shows none of it
-    /// ([`plx_media::route::cur_memory_note`]): the root says why
-    memory_note: bool,
+    /// A subtitle chosen ahead of playback (track memory or Detail pick) is not shown on this
+    /// copy remux ([`plx_media::route::cur_subtitle_withheld`]): the root says why.
+    withheld: Option<plx_media::route::SubtitleWithheld>,
     /// Forced only is the mode, with the language its row reads out
     /// ([`sub_layout::forced_only_readout`]); `None` off the mode. The row's check, the single
     /// checkmark and the read-out all follow it, and the language moves with the playing audio.
@@ -1008,7 +1008,7 @@ impl TrackCore {
             presenter: plx_media::route::subtitle_presenter(ps),
             enhancement,
             effect,
-            memory_note: plx_media::route::cur_memory_note(ps),
+            withheld: plx_media::route::cur_subtitle_withheld(ps),
             forced_only,
             lang: active_sub.map(|s| (s.lang_code.clone(), s.lang.clone())),
         }
@@ -1567,7 +1567,11 @@ impl TrackCore {
         let show_timing = !plx_media::route::is_transcoding(ps)
             || presenter != plx_media::route::SubtitlePresenter::None;
         let model = self.sub_model(ps, meta, show_timing);
-        let route = SubtitleRoute { offset_ms: self.offset_ms, burn, memory_note: plx_media::route::cur_memory_note(ps) };
+        let route = SubtitleRoute {
+            offset_ms: self.offset_ms,
+            burn,
+            withheld: plx_media::route::cur_subtitle_withheld(ps),
+        };
         let mut page = track_rows::subtitles_page(&self.cx(forced), &model, Some(&route));
         if self.search.is_some() {
             // offered on direct play AND during a transcode: a downloaded sidecar is drawn by the
@@ -2627,7 +2631,7 @@ mod tests {
             audio: None,
             sub: if active_sub < 0 { SubState::Off } else { SubState::Track(active_sub as usize) },
         };
-        let route = SubtitleRoute { offset_ms, burn: None, memory_note: false };
+        let route = SubtitleRoute { offset_ms, burn: None, withheld: None };
         built.set(track_rows::subtitles_page(&cx, &model, Some(&route)).form, None);
         let ids = (0..built.table.n_rows() as usize).map(|i| built.id_at(i).copied()).collect();
         (std::mem::take(&mut built.table.sections), ids)
@@ -4877,11 +4881,45 @@ mod enhancement_menu_tests {
         use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
         for language in SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
-            let note = plx_os::i18n::msg::widgets_tracks_sub_remembered_note().to_lowercase();
-            for word in ["remux", "transcode", "burn", "re-encode", "reencode", "sidecar"] {
-                assert!(!note.contains(word), "{language:?}: {note:?} uses the banned engineering term {word:?}");
+            for note in [
+                plx_os::i18n::msg::widgets_tracks_sub_remembered_note(),
+                plx_os::i18n::msg::widgets_tracks_sub_selected_note(),
+                plx_os::i18n::msg::widgets_player_refused_stream_limit(),
+                plx_os::i18n::msg::widgets_player_refused_subtitles(),
+                plx_os::i18n::msg::widgets_player_refused_audio(),
+                plx_os::i18n::msg::widgets_player_refused_quality(),
+                plx_os::i18n::msg::widgets_player_refused_change(),
+            ] {
+                let lower = note.to_lowercase();
+                for word in ["remux", "transcode", "burn", "re-encode", "reencode", "sidecar"] {
+                    assert!(!lower.contains(word), "{language:?}: {note:?} uses the banned engineering term {word:?}");
+                }
             }
         }
+    }
+
+    /// **Pre-selected Detail subtitle withheld on a copy remux**: distinct from the show-memory
+    /// note (`widgets_tracks_sub_remembered_note`), shown under the first group, and fits in every
+    /// shipped language with the TV's font advances.
+    #[test]
+    fn the_preselected_note_is_explained_and_fits_in_every_shipped_language() {
+        use plx_os::i18n::{language_on_this_thread_for_test, SHIPPED};
+        let mut out = Vec::new();
+        for language in SHIPPED {
+            let _g = plx_base::testlock::serial();
+            let _guard = language_on_this_thread_for_test(language);
+            let (menu, ps) = subtitles_tab(EnhTestFixture {
+                remux: Some(true),
+                preselected_sub_note: true,
+                ..Default::default()
+            });
+            assert_eq!(notes(&menu), vec![plx_os::i18n::msg::widgets_tracks_sub_selected_note()], "{language:?}");
+            out.extend(menu.menu.form().table.menu_cap_failure(&plx_base::fontcov::advances::ShippedMeasure, language.tag()));
+            out.extend(menu.menu.form().table.app_fit_failures(plx_ui::table::MENU_MAX_W, language.tag()));
+            out.extend(menu.menu.form().table.app_fit_failures_hugged(language.tag()));
+            teardown(&ps);
+        }
+        plx_ui::table::assert_no_fit_failures(&out);
     }
 
     /// **The Spanish locked-style note WRAPS instead of running off the panel**: the fit gate now

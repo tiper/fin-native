@@ -11,5 +11,10 @@
   "widgets.tracks.enh_reason_converting": "Non disponibile mentre il tuo server converte questo video.",
   "widgets.tracks.enh_reason_not_copyable": "Il tuo server non può aggiungerlo a questo video in questo momento.",
   "widgets.failure.no_backend": "Riproduzione non riuscita: questa TV non può riprodurre questo file in FinNative",
-  "widgets.reason.no_backend": "FinNative non può ancora riprodurre questo file su questa TV"
+  "widgets.reason.no_backend": "FinNative non può ancora riprodurre questo file su questa TV",
+  "widgets.player.refused_stream_limit": "Limite di streaming raggiunto sul server Jellyfin.",
+  "widgets.player.refused_subtitles": "Il server Jellyfin non ha potuto cambiare i sottotitoli.",
+  "widgets.player.refused_audio": "Il server Jellyfin non ha potuto cambiare l’audio.",
+  "widgets.player.refused_quality": "Il server Jellyfin non ha potuto cambiare la qualità video.",
+  "widgets.player.refused_change": "Il server Jellyfin non ha potuto applicare questa modifica."
 }

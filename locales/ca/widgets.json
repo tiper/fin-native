@@ -77,6 +77,7 @@
   "widgets.hint.return": "Prem {key} per tornar",
   "widgets.hint.scroll": "Desplaça't",
   "widgets.hint.hold_options": "Mantén premut {key} per veure les opcions",
+  "widgets.hint.controls": "Prem {key} per amagar",
   "widgets.failure.no_pass": "Aquest servidor no té {subscription}",
   "widgets.tracks.playing": "en reproducció",
   "widgets.tracks.forced": "Forçats",
@@ -271,5 +272,11 @@
   "widgets.tracks.style_edge": "Vora",
   "widgets.tracks.style_background": "Fons",
   "widgets.tracks.style_font_fallback": "Sense lletres de {language}: es mostra en Noto",
-  "widgets.tracks.style_font_fallback_note": "Aquest tipus de lletra no té caràcters de {language}; es mostren en Noto."
+  "widgets.tracks.style_font_fallback_note": "Aquest tipus de lletra no té caràcters de {language}; es mostren en Noto.",
+  "widgets.tracks.sub_selected_note": "Els subtítols que vas triar no es poden mostrar amb aquest vídeo.",
+  "widgets.player.refused_stream_limit": "S’ha arribat al límit de reproduccions del teu servidor Plex.",
+  "widgets.player.refused_subtitles": "El teu servidor Plex no ha pogut canviar els subtítols.",
+  "widgets.player.refused_audio": "El teu servidor Plex no ha pogut canviar l’àudio.",
+  "widgets.player.refused_quality": "El teu servidor Plex no ha pogut canviar la qualitat del vídeo.",
+  "widgets.player.refused_change": "El teu servidor Plex no ha pogut aplicar aquest canvi."
 }

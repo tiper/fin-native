@@ -77,6 +77,7 @@
   "widgets.hint.return": "Нажмите {key} для возврата",
   "widgets.hint.scroll": "Прокрутка",
   "widgets.hint.hold_options": "Удерживайте {key} для параметров",
+  "widgets.hint.controls": "Нажмите {key}, чтобы скрыть",
   "widgets.failure.no_pass": "У этого сервера нет {subscription}",
   "widgets.tracks.playing": "воспроизводится",
   "widgets.tracks.forced": "Принудительные",
@@ -275,5 +276,11 @@
   "widgets.tracks.style_edge": "Контур",
   "widgets.tracks.style_background": "Фон",
   "widgets.tracks.style_font_fallback": "Нет букв для {language}: показ в Noto",
-  "widgets.tracks.style_font_fallback_note": "В этом шрифте нет букв для {language}, поэтому они показываются шрифтом Noto."
+  "widgets.tracks.style_font_fallback_note": "В этом шрифте нет букв для {language}, поэтому они показываются шрифтом Noto.",
+  "widgets.tracks.sub_selected_note": "Выбранные субтитры нельзя показать с этим видео.",
+  "widgets.player.refused_stream_limit": "На сервере Plex достигнут лимит потоков.",
+  "widgets.player.refused_subtitles": "Сервер Plex не смог переключить субтитры.",
+  "widgets.player.refused_audio": "Сервер Plex не смог переключить аудио.",
+  "widgets.player.refused_quality": "Сервер Plex не смог изменить качество видео.",
+  "widgets.player.refused_change": "Сервер Plex не смог применить это изменение."
 }

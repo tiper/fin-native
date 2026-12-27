@@ -77,6 +77,7 @@
   "widgets.hint.return": "Naciśnij {key}, aby wrócić",
   "widgets.hint.scroll": "Przewiń",
   "widgets.hint.hold_options": "Przytrzymaj {key}, aby wyświetlić opcje",
+  "widgets.hint.controls": "Naciśnij {key}, aby ukryć",
   "widgets.failure.no_pass": "Ten serwer nie ma {subscription}",
   "widgets.tracks.playing": "odtwarzana",
   "widgets.tracks.forced": "Wymuszone",
@@ -275,5 +276,11 @@
   "widgets.tracks.style_edge": "Krawędź",
   "widgets.tracks.style_background": "Tło",
   "widgets.tracks.style_font_fallback": "Brak liter dla {language}, wyświetlane w Noto",
-  "widgets.tracks.style_font_fallback_note": "Ta czcionka nie ma liter dla {language}, więc są wyświetlane w Noto."
+  "widgets.tracks.style_font_fallback_note": "Ta czcionka nie ma liter dla {language}, więc są wyświetlane w Noto.",
+  "widgets.tracks.sub_selected_note": "Wybranych napisów nie można wyświetlić w tym materiale.",
+  "widgets.player.refused_stream_limit": "Osiągnięto limit strumieni na serwerze Plex.",
+  "widgets.player.refused_subtitles": "Twój serwer Plex nie mógł przełączyć napisów.",
+  "widgets.player.refused_audio": "Twój serwer Plex nie mógł przełączyć dźwięku.",
+  "widgets.player.refused_quality": "Twój serwer Plex nie mógł zmienić jakości wideo.",
+  "widgets.player.refused_change": "Twój serwer Plex nie mógł zastosować tej zmiany."
 }

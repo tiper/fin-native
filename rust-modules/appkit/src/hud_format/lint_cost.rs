@@ -454,11 +454,11 @@ mod tests {
     /// scroll 0 (nine and six cards: 5.09, 5.10, 4.87) are not the priced count and are not here.
     const PAIRS: [Pair; 7] = [
         Pair { n: 1, package: "reference", state: "compact", slot: "discs", lang: "en", gpu: 3.72, cards: None, cost: [13, 4, 102_912, 838_253] },
-        Pair { n: 2, package: "classic", state: "compact", slot: "up_next", lang: "nl", gpu: 5.44, cards: None, cost: [10, 9, 256_120, 978_752] },
-        Pair { n: 3, package: "classic", state: "compact", slot: "up_next", lang: "pl", gpu: 5.50, cards: None, cost: [10, 9, 215_064, 985_088] },
+        Pair { n: 2, package: "classic", state: "compact,real-episode", slot: "up_next", lang: "nl", gpu: 5.44, cards: None, cost: [10, 9, 256_120, 978_752] },
+        Pair { n: 3, package: "classic", state: "compact,real-episode", slot: "up_next", lang: "pl", gpu: 5.50, cards: None, cost: [10, 9, 215_064, 985_088] },
         Pair { n: 4, package: "reference", state: "chapters", slot: "discs", lang: "en", gpu: 5.15, cards: Some(10), cost: [55, 25, 963_712, 1_274_323] },
-        Pair { n: 5, package: "classic", state: "chapters", slot: "discs", lang: "en", gpu: 5.18, cards: Some(7), cost: [25, 16, 1_306_368, 919_296] },
-        Pair { n: 6, package: "classic", state: "info", slot: "discs", lang: "be", gpu: 7.02, cards: None, cost: [10, 14, 230_400, 1_395_492] },
+        Pair { n: 5, package: "classic", state: "chapters,real-episode", slot: "discs", lang: "en", gpu: 5.18, cards: Some(7), cost: [25, 16, 1_306_368, 919_296] },
+        Pair { n: 6, package: "classic", state: "info,real-episode", slot: "discs", lang: "be", gpu: 7.02, cards: None, cost: [10, 14, 230_400, 1_395_492] },
         Pair { n: 7, package: "reference", state: "chapters+info", slot: "discs", lang: "en", gpu: 5.17, cards: Some(10), cost: [62, 32, 970_944, 1_592_851] },
     ];
 
@@ -478,7 +478,7 @@ mod tests {
         strip: usize,
     }
 
-    /// **Every state and slot of `classic` and the reference in each of the sixteen shipped languages** (480 rows),
+    /// **Every state and slot of `classic` and the reference in each of the sixteen shipped languages** (768 rows),
     /// costed as `--hud-lint` prints them ([`state_cost`], the television's advances).
     fn every_row() -> Vec<Row> {
         let mut rows = Vec::new();
@@ -497,7 +497,7 @@ mod tests {
     #[test]
     fn the_ceilings_are_the_maximum_over_every_state_of_classic_and_the_reference_in_every_language() {
         let rows = every_row();
-        assert_eq!(rows.len(), 480, "classic 18 states x 16 languages, the reference 12 x 16");
+        assert_eq!(rows.len(), 768, "classic 36 states x 16 languages, the reference 12 x 16");
         for (class, sources) in SOURCES {
             let of_class: Vec<&Row> = rows.iter().filter(|r| r.class == class).collect();
             assert!(!of_class.is_empty(), "{}: no state", class.name());
@@ -517,10 +517,10 @@ mod tests {
 
     /// PR8's runs that stand (English, GPU_ACTIVE in M cycles a frame): the cost they were measured at.
     const EARLIER: [(&str, &str, &str, f32, [u64; 4]); 4] = [
-        ("classic", "compact,movie", "discs", 4.33, [9, 6, 49_152, 945_408]),
-        ("classic", "compact,no-chapters", "discs", 4.17, [10, 5, 81_920, 942_912]),
+        ("classic", "compact,movie,not-real-episode", "discs", 4.33, [9, 6, 49_152, 945_408]),
+        ("classic", "compact,real-episode,no-chapters", "discs", 4.17, [10, 5, 81_920, 942_912]),
         ("reference", "compact,movie", "discs", 3.73, [11, 4, 81_280, 838_253]),
-        ("classic", "info,movie", "discs", 6.84, [10, 14, 230_400, 1_383_936]),
+        ("classic", "info,movie,real-episode", "discs", 6.84, [10, 14, 230_400, 1_383_936]),
     ];
 
     #[test]
@@ -665,7 +665,7 @@ mod tests {
         let lint = crate::hud_format::lint::lint_report(CLASSIC, &ShippedMeasure, &[en], &Default::default());
         let compiled = english(CLASSIC);
         assert_eq!(lint.costs.len(), compiled.states().len(), "one line per state");
-        let film = lint.costs.iter().find(|l| (l.state.as_str(), l.slot) == ("compact,movie", "discs")).expect("the film's line");
+        let film = lint.costs.iter().find(|l| (l.state.as_str(), l.slot) == ("compact,movie,not-real-episode", "discs")).expect("the film's line");
         assert_eq!((film.class, film.cost.blended_px, film.ceiling.blended_px), (Class::Compact, 945_408, MAX_COMPACT_BLENDED_PX));
         assert!(film.over.is_empty(), "the film is a measured state: {film:?}");
         assert!(lint.costs.iter().any(|l| l.class == Class::OneSection) && lint.costs.iter().all(|l| l.lang.as_deref() == Some("en")));

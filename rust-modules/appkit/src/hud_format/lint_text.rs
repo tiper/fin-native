@@ -1394,22 +1394,25 @@ mod tests {
         let text = apply(Base::Classic, BUTTON_IN_NARROW_VSTACK);
         let lang = LintLang::for_tag("en").unwrap();
         let found: Vec<Finding> = check_in(&text, &lang, &ShippedMeasure, 0.0);
-        assert_eq!(found.len(), 1, "one fault, one finding: {found:#?}");
-        let f = &found[0];
-        assert_eq!((f.code, f.pointer.as_str()), ("HUD-E0601", BUTTON));
-        let fact = f.ctx.text.clone().expect("the label's width and room");
-        assert_eq!(fact.string, lang.labels.from_beginning);
-        assert!(fact.measured > fact.room, "{fact:?}");
-        let names: Vec<&str> = f.ctx.rects.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["fb2", "vstack"]);
-        // the vstack rect runs from the button's x to the vstack's end: its width is the room
-        assert_eq!(f.ctx.rects[1].w, fact.room);
-        assert_eq!(f.ctx.rects[0].w, fact.measured);
-        assert!(
-            f.message.contains("button `fb2`") && f.message.contains(&lang.labels.from_beginning),
-            "{}",
-            f.message
-        );
+        assert_eq!(found.len(), 2, "one finding per distinct info column x (movie poster vs episode still): {found:#?}");
+        let xs: Vec<f32> = found.iter().map(|f| f.ctx.rects[0].x).collect();
+        assert_eq!(xs, [262.0, 462.0]);
+        for f in &found {
+            assert_eq!((f.code, f.pointer.as_str()), ("HUD-E0601", BUTTON));
+            let fact = f.ctx.text.clone().expect("the label's width and room");
+            assert_eq!(fact.string, lang.labels.from_beginning);
+            assert!(fact.measured > fact.room, "{fact:?}");
+            let names: Vec<&str> = f.ctx.rects.iter().map(|r| r.name.as_str()).collect();
+            assert_eq!(names, ["fb2", "vstack"]);
+            // the vstack rect runs from the button's x to the vstack's end: its width is the room
+            assert_eq!(f.ctx.rects[1].w, fact.room);
+            assert_eq!(f.ctx.rects[0].w, fact.measured);
+            assert!(
+                f.message.contains("button `fb2`") && f.message.contains(&lang.labels.from_beginning),
+                "{}",
+                f.message
+            );
+        }
     }
 
     /// The label is the language's: each of the sixteen languages names its own, and a language whose button fits
@@ -1445,8 +1448,8 @@ mod tests {
             .into_iter()
             .filter(|f| f.pointer == BUTTON)
             .collect();
-        assert_eq!(margin.len(), 1, "{margin:#?}");
-        assert_eq!(margin[0].code, "HUD-W0602");
+        assert_eq!(margin.len(), 2, "{margin:#?}");
+        assert!(margin.iter().all(|f| f.code == "HUD-W0602"));
     }
 
     /// A disc has a fixed face and no label: a disc past a vstack is not this check's.

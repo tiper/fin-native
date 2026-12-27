@@ -955,8 +955,8 @@ fn run_claim_tail(
             original_tail(ps, pa, reload, pending_seek, user_target);
             true
         }
-        crate::route::ClaimTail::Rejected(msg) => {
-            rejected_tail(ps, action, msg);
+        crate::route::ClaimTail::Rejected(msg, refusal) => {
+            rejected_tail(ps, action, msg, refusal);
             false
         }
     }
@@ -1185,7 +1185,7 @@ fn land_automatic_original(
     pending_seek: i64,
     position_ns: i64,
 ) -> bool {
-    let crate::route::ClaimTail::Rejected(msg) = tail else {
+    let crate::route::ClaimTail::Rejected(msg, _) = tail else {
         return run_claim_tail(ps, pa, action, tail, pending_seek, position_ns);
     };
     if !crate::route::finish_route_action(ps, action, crate::route::RouteApplyResult::Rejected) {
@@ -1229,7 +1229,7 @@ fn land_automatic_hls(
             );
             true
         }
-        crate::route::ClaimTail::Rejected(msg) => {
+        crate::route::ClaimTail::Rejected(msg, _) => {
             if !crate::route::finish_route_action(ps, action, crate::route::RouteApplyResult::Rejected) {
                 // A teardown or a fresh playback request superseded the action: the failure
                 // belongs to a playback that is gone, so it must not be raised on the next one.
@@ -1253,8 +1253,9 @@ fn rejected_tail(
     ps: &mut crate::route::PlaybackSession,
     action: &crate::route::ClaimedRouteAction,
     msg: &str,
+    refusal: crate::route::RetranscodeRefusal,
 ) {
-    if crate::route::finish_route_action(ps, action, crate::route::RouteApplyResult::Rejected) {
+    if crate::route::finish_rejected_route_action(ps, action, refusal) {
         super::log(msg);
     }
 }

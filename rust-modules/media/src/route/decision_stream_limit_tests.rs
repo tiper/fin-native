@@ -496,9 +496,14 @@ fn mid_play_claim_2007_skips_legacy_decision_and_reverts_put() {
             }
         }
     };
-    assert_eq!(tail, ClaimTail::Rejected(LEGACY_REJECTED));
-    assert!(finish_route_action(&mut ps, &action, RouteApplyResult::Rejected));
+    assert_eq!(tail, ClaimTail::Rejected(LEGACY_REJECTED, RetranscodeRefusal::StreamLimit));
+    assert!(finish_rejected_route_action(&mut ps, &action, RetranscodeRefusal::StreamLimit));
     assert_eq!(ps.cur_audio, Some(a5), "rejected 2007 reverts selection to previous track");
+    assert_eq!(
+        route_notice(&ps).map(|n| n.kind),
+        Some(RouteNoticeKind::AudioRefused(RetranscodeRefusal::StreamLimit)),
+        "refused 2007 audio switch must publish a typed stream-limit notice for the player HUD"
+    );
 
     // Wait for both provisional PUT (14) and rollback PUT (15) to reach PMS.
     pms.wait_until_request("reverted selection PUT", |reqs| {

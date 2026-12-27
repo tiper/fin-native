@@ -4,9 +4,9 @@ This is an index, not a specification. Every claim below points at the file that
 it, because those files are checked by the compiler, by the lint gate, or by a test, and prose is
 not. If this file and a pointer disagree, the pointer wins and this file is stale.
 
-The full design and migration status lives in [docs/ui-system-migration.md](docs/ui-system-migration.md).
+The full design and migration status lives in [docs/ui-system-migration.md](ui-system-migration.md).
 The rules you must follow when writing UI code live in
-[rust-modules/ui/src/CLAUDE.md](rust-modules/ui/src/CLAUDE.md). Read that before touching a screen.
+[rust-modules/ui/src/AGENTS.md](../rust-modules/ui/src/AGENTS.md). Read that before touching a screen.
 
 ## The surface
 

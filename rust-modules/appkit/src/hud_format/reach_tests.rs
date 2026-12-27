@@ -133,10 +133,11 @@ fn a_section_row_folds_only_for_a_section_the_package_lays_out() {
 
 #[test]
 fn the_state_enumeration_is_bounded_and_deterministic() {
-    // Classic varies chapters and navigation-pair availability: four valuations. Its episode
-    // paint is live, so it adds no content axis. Chapters absent: three compact slots plus Info;
-    // chapters present: also Chapters. (3 + 1) x 2 + (3 + 2) x 2.
-    assert_eq!(check(&package(CLASSIC)).states, 18);
+    // Classic varies chapters, title.is_episode (its Info card sizes info.still as a 120x180 portrait
+    // poster for movies and a 320x180 still for episodes) and navigation-pair availability: eight
+    // valuations. Chapters absent: three compact slots plus Info; chapters present: also Chapters.
+    // (3 + 1) x 4 + (3 + 2) x 4.
+    assert_eq!(check(&package(CLASSIC)).states, 36);
     // Reference places Previous/Next, so it varies pair availability independently of content.
     // Neither real-episode placement nor numeric geometry is declared, so no content axis is needed.
     // Three compact slots plus three non-empty inline subsets gives six states per pair valuation.
@@ -149,13 +150,14 @@ fn the_state_enumeration_is_bounded_and_deterministic() {
     }
 }
 
-/// Both values of `title.is_episode` that the walk takes for a package, `chapters.present` held.
+/// Both values of navigation-pair availability that the walk takes for a package, `chapters.present`
+/// and `title.is_episode` held.
 fn pair_forms(text: &str) -> Vec<bool> {
     let package = package(text);
     Layout::read(&package.layout)
         .valuations()
         .into_iter()
-        .filter(|v| v.chapters)
+        .filter(|v| v.chapters && v.episode)
         .map(|v| v.pair)
         .collect()
 }
@@ -184,9 +186,10 @@ fn a_placed_previous_or_next_names_pair_availability() {
 #[test]
 fn every_fixture_passes_r1_and_r2_with_the_states_its_valuations_make() {
     // (fixture, valuations, states): the sum over the valuations of the reachable states. Only the
-    // reference moved when a placed previous / next began to name `title.is_episode`; the others either
-    // name the condition already (classic) or place neither command. The arithmetic:
-    //   classic     4 valuations: chapters absent (3 + 1) x 2 episode, present (3 + 2) x 2 = 8 + 10 = 18
+    // reference moved when a placed previous / next began to name `title.is_episode`; classic also
+    // keys its Info image on `title.is_episode` (portrait poster for movies, 16:9 still for episodes).
+    // The arithmetic:
+    //   classic     8 valuations: chapters absent (3 + 1) x 4, present (3 + 2) x 4 = 16 + 20 = 36
     //   reference   2 valuations (movie, episode) x (3 slots + 3 inline subsets) = 12
     //   minimal     1 valuation, no section laid out: 3 slots
     //   hero-center 1 valuation, modal sections but no opener: 3 slots
@@ -196,7 +199,7 @@ fn every_fixture_passes_r1_and_r2_with_the_states_its_valuations_make() {
     let palette = include_str!("fixtures/palette/hud.json");
     let tabs = include_str!("fixtures/tabs/hud.json");
     for (name, text, valuations, states) in [
-        ("classic", CLASSIC, 4, 18),
+        ("classic", CLASSIC, 8, 36),
         ("reference", REFERENCE, 2, 12),
         ("minimal", MINIMAL, 1, 3),
         ("hero-center", hero, 1, 3),

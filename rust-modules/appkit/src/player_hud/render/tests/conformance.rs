@@ -234,6 +234,71 @@ fn a_room_line_takes_the_kicker_and_leaves_the_title_where_it_was() {
 }
 
 #[test]
+fn a_room_line_falls_back_cleanly_on_huds_without_a_kicker() {
+    let _serial = plx_base::testlock::serial();
+    let _en = language_on_this_thread_for_test(plx_os::i18n::Preference::En);
+    let line = "Your Plex server couldn’t switch subtitles.";
+    for (name, json) in [
+        ("minimal", include_str!("../../../hud_format/fixtures/minimal/hud.json")),
+        ("hero-center", include_str!("../../../hud_format/fixtures/hero-center/hud.json")),
+    ] {
+        let compiled = load(json);
+        let plain = titled_frame(&compiled, 0, false, None);
+        assert!(
+            !plain.1.iter().any(|r| r.text == line),
+            "{name}: notice must not draw when room_line is None"
+        );
+        let noticed = titled_frame(&compiled, 0, false, Some(line));
+        assert_eq!(
+            noticed.1.iter().filter(|r| r.text == line).count(),
+            1,
+            "{name}: notice must draw once when package omits title.kicker: {:?}",
+            noticed.1
+        );
+    }
+
+    // Closing a modal section runs a second `walk` for the fading section; neither a kicker-bearing
+    // package whose Info panel omits `title.kicker` (`classic`) nor a kickerless one (`minimal`)
+    // may draw a duplicate fallback notice during the fade.
+    for (name, compiled) in [
+        ("classic", crate::player_hud::loaded::classic_for_test()),
+        ("minimal", load(include_str!("../../../hud_format/fixtures/minimal/hud.json"))),
+    ] {
+        let store = plx_data::stores::metadata::MetadataStore::default();
+        let ps = plx_media::route::PlaybackSession::IDLE;
+        let model = HudModel { duration_ns: 600_000_000_000, playpos_ns: 90_000_000_000, ..HudModel::default() };
+        let up = Countdown::default();
+        let mut row = HudMotion::new();
+        row.set_section_appear_for_test(Section::Info, 0.5);
+        let frame = Frame {
+            press: Default::default(),
+            entry: EntryId(0),
+            ps: &ps,
+            model: &model,
+            up: &up,
+            slot: ControlSlot::Discs(Controls::NONE),
+            busy: Busy::None,
+            focus: GROUP_SCRUB,
+            btn: 0,
+            tab: 0,
+            open: 0,
+            now: 1_000,
+            transport: true,
+            measure: &FM,
+            meta: store.view(),
+            room_line: Some(line),
+        };
+        let drew = census(|| with_df(|df| assert!(draw(&compiled, &frame, df, &mut row, Painter::root()))));
+        assert_eq!(
+            drew.1.iter().filter(|r| r.text == line).count(),
+            1,
+            "{name}: closing a section must draw the notice exactly once: {:?}",
+            drew.1
+        );
+    }
+}
+
+#[test]
 fn a_facts_text_run_uses_its_declared_type_rung() {
     let _serial = plx_base::testlock::serial();
     let text = REFERENCE.replace(r#""badges": [], "size": "CAPTION""#, r#""badges": [], "size": "BODY""#);

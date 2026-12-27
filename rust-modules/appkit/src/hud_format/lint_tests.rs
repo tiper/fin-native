@@ -322,11 +322,11 @@ fn a_findings_context_starts_with_the_language_state_and_slot() {
     let cx = LangCtx { package: &package, compiled: &compiled, measure: &FixtureMeasure, lang: &lang, opts: &opts };
     let first = cx
         .states()
-        .find(|s| state_name(s.key) == "compact" && slot_name(s.key) == "discs")
+        .find(|s| state_name(s.key) == "compact,real-episode" && slot_name(s.key) == "discs")
         .expect("the compact state under the discs");
     let ctx = ctx_for(&cx, &first);
     assert_eq!(ctx.lang.as_deref(), Some("de"));
-    assert_eq!(ctx.state.as_deref(), Some("compact"));
+    assert_eq!(ctx.state.as_deref(), Some("compact,real-episode"));
     assert_eq!(ctx.slot.as_deref(), Some("discs"));
     assert!(ctx.rects.is_empty() && ctx.text.is_none());
     let rect = named("next", Rect::new(1.0, 2.0, 3.0, 4.0));

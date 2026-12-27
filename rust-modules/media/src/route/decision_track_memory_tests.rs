@@ -86,6 +86,8 @@ mod through_build_stream {
         pub sub_sid: i64,
         /// The subtitle mode that retry held (`env.sub_mode`); meaningful only beside `sub_sid`.
         pub sub_mode: SubMode,
+        /// Explicit pre-play picks from Detail (`env.picks`).
+        pub picks: Vec<plx_data::metadata::PreplayPick>,
     }
 
     impl Case {
@@ -110,6 +112,7 @@ mod through_build_stream {
                 raster: (3840, 2160),
                 sub_sid: 0,
                 sub_mode: SubMode::Track,
+                picks: Vec::new(),
             }
         }
     }
@@ -191,6 +194,7 @@ mod through_build_stream {
         env.fresh_play = case.fresh_play;
         env.automatic_forced_subtitles = case.automatic_forced_subtitles;
         env.account_subtitles = case.account;
+        env.picks = case.picks;
         env.cached_item = Some(plx_data::metadata::PlayingItem {
             kind: case.kind.into(),
             show_rk: case.show_rk.into(),
@@ -679,7 +683,54 @@ fn a_remembered_subtitle_a_remux_does_not_show_sets_the_note() {
     let (plan, requests) = resolve(case);
     assert!(plan.url.contains("start.mkv"), "setup: a remux: {}", plan.url);
     assert!(plan.memory_note, "{requests:?}");
+    assert!(!plan.preselected_sub_note, "track memory is not a Detail pre-play pick");
     assert_eq!(plan.write_back, None);
+}
+
+/// Regression test (Discussion #1833): a viewer explicitly selected PGS subtitles on Detail before
+/// pressing Play on a high-bitrate 4K HEVC movie whose audio requires a copy remux (`start.mkv`).
+/// When the side reader cannot admit the duplicate read, playback starts with `sub=0`,
+/// `preselected_sub_note` is set (without setting `memory_note`), `cur_subtitle_withheld` reports
+/// `SubtitleWithheld::Preselected`, and `apply_plan` publishes `PreselectedSubtitleWithheld`.
+#[test]
+#[cfg(feature = "devtriggers")]
+fn a_preselected_subtitle_dropped_on_copy_remux_sets_preselected_note_without_memory_note() {
+    let pgs = plx_data::metadata::Stream {
+        id: 55010,
+        index: 3,
+        lang_code: "eng".into(),
+        codec: "pgs".into(),
+        ..Default::default()
+    };
+    let mut case = Case::episode(vec![pgs], Vec::new());
+    case.kind = "movie";
+    case.show_rk = "";
+    case.bitrate = 51_000;
+    case.mode = DirectPlayMode::Disabled;
+    case.mde = MDE_TRANSCODE_COPY;
+    case.extra = 1;
+    case.picks = vec![plx_data::metadata::PreplayPick {
+        part_id: 36013,
+        audio_sid: 36014,
+        sub: plx_data::metadata::SubPick::Track(55010),
+    }];
+    let mut ps = PlaybackSession::IDLE;
+    let _g = fresh_registry(&mut ps);
+    let (_, requests, _) = resolve_in(&mut ps, case, |ps, plan| {
+        assert!(plan.url.contains("start.mkv"), "setup: a copy remux: {}", plan.url);
+        assert!(plan.contract.remux, "setup: copy remux");
+        assert_eq!(plan.sub_sid, 0, "copy remux dropped the PGS pick");
+        assert!(!plan.memory_note, "must preserve track-memory note semantics");
+        assert!(plan.preselected_sub_note, "must flag the withheld Detail pre-selected subtitle");
+        apply_plan(ps, plan, "rk-4k");
+        assert!(!cur_memory_note(ps));
+        assert_eq!(cur_subtitle_withheld(ps), Some(SubtitleWithheld::Preselected));
+        assert_eq!(route_notice(ps).map(|n| n.kind), Some(RouteNoticeKind::PreselectedSubtitleWithheld));
+        let published = ps.publication();
+        assert_eq!(cur_subtitle_withheld(&published), Some(SubtitleWithheld::Preselected));
+        assert_eq!(route_notice(&published).map(|n| n.kind), Some(RouteNoticeKind::PreselectedSubtitleWithheld));
+    });
+    assert_eq!(puts(&requests), 1, "{requests:?}");
 }
 
 // ---- Q-TOP (b): a remembered subtitle burns only on a route that already re-encodes video ------

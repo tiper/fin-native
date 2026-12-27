@@ -175,8 +175,9 @@ impl CopySpec {
 
     /// A 16:9 still slot's: [`POSTER_BACKDROP_SIDE`] texels, none for a picture within the tolerance
     /// of 16:9 (an episode still covers the slot unchanged), and for a picture with transparency the
-    /// channel plate ground. A movie poster (2:3) in the player Info panel's 16:9 slot gets a blurred
-    /// backdrop so the whole poster fits uncropped inside the rounded frame.
+    /// channel plate ground. A movie poster (2:3) rendered inside a landscape 16:9 slot (e.g. a HUD
+    /// package that declares a fixed 16:9 `info.still` box) gets a blurred backdrop so the whole
+    /// poster fits uncropped inside the rounded frame.
     pub const STILL: Self = Self {
         short_side: POSTER_BACKDROP_SIDE,
         skip_shape: Some((16, 9)),
