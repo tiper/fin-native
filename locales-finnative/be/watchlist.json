@@ -1,7 +1,8 @@
 {
   "watchlist.page.title": "Абранае",
+  "watchlist.filter.type_all": "Фільмы, серыялы і калекцыі",
   "watchlist.empty.list": "У абраным пакуль нічога няма",
-  "watchlist.empty.list_body": "Фільмы і серыялы, якія вы дадаяце ў абранае на любой прыладзе, з’явяцца тут.",
+  "watchlist.empty.list_body": "Фільмы, серыялы і калекцыі, якія вы дадаяце ў абранае на любой прыладзе, з’явяцца тут.",
   "watchlist.empty.filtered_body": "Змяніце «Сартаванне і фільтр», каб убачыць астатняе абранае.",
   "watchlist.empty.unreachable": "Не ўдалося атрымаць доступ да абранага"
 }

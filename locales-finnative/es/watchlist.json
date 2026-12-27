@@ -1,7 +1,8 @@
 {
   "watchlist.page.title": "Favoritos",
+  "watchlist.filter.type_all": "Películas, series y colecciones",
   "watchlist.empty.list": "Aún no tienes favoritos",
-  "watchlist.empty.list_body": "Las películas y series que marques como favoritas en cualquier dispositivo aparecen aquí.",
+  "watchlist.empty.list_body": "Las películas, series y colecciones que marques como favoritas en cualquier dispositivo aparecen aquí.",
   "watchlist.empty.filtered_body": "Cambia Ordenar y filtrar para ver el resto de tus favoritos.",
   "watchlist.empty.unreachable": "No se puede acceder a tus favoritos"
 }
