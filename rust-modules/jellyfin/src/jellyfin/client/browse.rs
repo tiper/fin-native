@@ -214,7 +214,7 @@ impl JfClient {
         };
         let collections = self.listing(&paths::items(self.user_id(), &named), None).unwrap_or_default().metadata;
         let shelf = |c: &Metadata| Some(collection_shelf(c, self.collection_page(&c.rating_key, 0, HOME_SHELF_SIZE)?));
-        collections.chunks(AT_ONCE).flat_map(|some| each_beside("jf-collection", some, shelf)).flatten().collect()
+        each_beside("jf-collection", AT_ONCE, &collections, shelf).into_iter().flatten().collect()
     }
 
     /// Home's Recently Added shelves: the library list and the user's settings together, then every
@@ -265,7 +265,9 @@ impl JfClient {
 
     /// `wanted`'s shelves, all asked for at once.
     fn latest_shelves(&self, wanted: &LatestWanted) -> Vec<Hub> {
-        let latest = each_beside("jf-latest", &wanted.shelves, |&(_, key, _)| self.latest_hiding(key, HOME_SHELF_SIZE, wanted.hide_played));
+        let latest = each_beside("jf-latest", usize::MAX, &wanted.shelves, |&(_, key, _)| {
+            self.latest_hiding(key, HOME_SHELF_SIZE, wanted.hide_played)
+        });
         wanted.shelves
             .iter()
             .zip(latest)

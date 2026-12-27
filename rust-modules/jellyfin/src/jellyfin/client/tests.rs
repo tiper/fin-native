@@ -290,6 +290,20 @@ fn favorite_collections_do_not_crowd_the_server() {
     assert_eq!(slow.most.load(std::sync::atomic::Ordering::SeqCst), 4);
 }
 
+/// One slow answer costs its own place, not the wait of everything after it: with two at once, the first
+/// item answers only when the last has been asked for.
+#[test]
+fn a_slow_answer_does_not_hold_the_others_back() {
+    let (last_asked, wait) = std::sync::mpsc::channel();
+    let wait = std::sync::Mutex::new(wait);
+    let answers = each_beside("test", 2, &[0, 1, 2, 3], |&n| match n {
+        0 => wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+        3 => last_asked.send(()).is_ok(),
+        _ => true,
+    });
+    assert_eq!(answers, [true; 4]);
+}
+
 /// The Favorites page lists the films, shows and collections marked as favourites across every library,
 /// and a library's own row its films, shows and episodes.
 #[test]
