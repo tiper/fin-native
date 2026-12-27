@@ -101,11 +101,11 @@
   },
   "browse.jf.favorite_add": {
     "value": "Add to Favorites",
-    "description": "FinNative item menu row and detail-page control: makes this movie, show, episode or collection one of the user's Jellyfin favorites"
+    "description": "FinNative item menu row (movie, show, episode or collection) and detail-page control (movie, show or episode): makes this title one of the user's Jellyfin favorites"
   },
   "browse.jf.favorite_remove": {
     "value": "Remove from Favorites",
-    "description": "FinNative item menu row and detail-page control: takes this movie, show, episode or collection off the user's Jellyfin favorites"
+    "description": "FinNative item menu row (movie, show, episode or collection) and detail-page control (movie, show or episode): takes this title off the user's Jellyfin favorites"
   },
   "browse.jf.favorites": {
     "value": "Favorites",
