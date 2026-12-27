@@ -1,7 +1,8 @@
 {
   "watchlist.page.title": "Kedvencek",
+  "watchlist.filter.type_all": "Filmek, sorozatok és gyűjtemények",
   "watchlist.empty.list": "Még nincsenek kedvencei",
-  "watchlist.empty.list_body": "A bármelyik eszközön kedvencnek jelölt filmek és sorozatok itt jelennek meg.",
+  "watchlist.empty.list_body": "A bármelyik eszközön kedvencnek jelölt filmek, sorozatok és gyűjtemények itt jelennek meg.",
   "watchlist.empty.filtered_body": "A többi kedvenc megtekintéséhez módosítsa a Rendezés és szűrés beállítást.",
   "watchlist.empty.unreachable": "A kedvencek nem érhetők el"
 }

@@ -12,6 +12,7 @@
 //!
 //! No sibling screen is named here: a Detail or catalog target leaves as an output the app routes.
 pub mod caption;
+pub mod finnative;
 pub mod header;
 pub mod menu;
 pub mod options;

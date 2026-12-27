@@ -27,8 +27,8 @@ pub const GRID_FIELDS: &str =
 /// The fields a playlist row asks for: its card and how many entries it holds.
 pub const PLAYLIST_FIELDS: &str = "PrimaryImageAspectRatio,DateCreated,ChildCount";
 
-/// The fields a playlist entry on the Edit page asks for: it draws a title line and nothing else, so
-/// no streams or genres are read.
+/// The fields of a row read for its title alone, with no streams or genres: a playlist entry on the Edit
+/// page, and the list of favourite collections, which Home waits for before it can ask for their members.
 pub const ENTRY_FIELDS: &str = "PrimaryImageAspectRatio";
 
 /// The fields a season row asks for: a season has no genres and no streams of its own.

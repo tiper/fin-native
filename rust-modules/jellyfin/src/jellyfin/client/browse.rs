@@ -99,16 +99,16 @@ impl JfClient {
         Some(cut_next_up(translate::container(&page, &self.ctx(parent)), &dismissed, start, size))
     }
 
-    /// The episodes the user marked as favourites, by name: Home's Favorites row. Films and shows
-    /// are the Favorites tab's ([`Self::favorite_titles`]).
+    /// The episodes the user marked as favourites, by name: Home's Favorites row. Films, shows
+    /// and collections are the Favorites tab's ([`Self::favorite_titles`]).
     pub fn favorites(&self, start: i64, size: i64) -> Option<MediaContainer> {
         self.favorites_under(None, "Episode", SortBy::Title, start, size)
     }
 
-    /// The films and shows the user marked as favourites, across every library, the newest
-    /// in the library first: the Favorites tab's grid.
+    /// The films, shows and collections the user marked as favourites, across every library, the newest
+    /// on the server first: the Favorites tab's grid.
     pub fn favorite_titles(&self, start: i64, size: i64) -> Option<MediaContainer> {
-        self.favorites_under(None, "Movie,Series", SortBy::DateCreated, start, size)
+        self.favorites_under(None, "Movie,Series,BoxSet", SortBy::DateCreated, start, size)
     }
 
     /// [`Self::favorites`] of one library, with its films and shows too: a library's own Favorites row.
@@ -162,37 +162,59 @@ impl JfClient {
         Some(translate::container_of(&items, &self.ctx(Some(&guid))))
     }
 
-    /// The home screen's shelves (`Client::home_hubs`): Favorite episodes, then Recently Added for each movie and TV library, then Playlists, in the order the user arranged their views
-    /// (`OrderedViews`), without the libraries they excluded from Latest (`LatestItemsExcludes`) and,
-    /// if they hide watched content (`HidePlayedInLatest`), without what they've watched. A shelf that comes back
-    /// empty is left out; one whose request fails is left out too, so one slow library doesn't
-    /// blank the whole screen.
+    /// The home screen's shelves (`Client::home_hubs`): Favorite episodes, a shelf for each favorite
+    /// collection ([`Self::favorite_collection_shelves`]), Recently Added for each movie and TV library,
+    /// then Playlists. The libraries stand in the order the user arranged their views (`OrderedViews`),
+    /// without those they excluded from Latest (`LatestItemsExcludes`) and, if they hide watched content
+    /// (`HidePlayedInLatest`), without what they've watched. A shelf that comes back empty is left out;
+    /// one whose request fails is left out too, so one slow library doesn't blank the whole screen.
     ///
     /// The shelves are asked for at once rather than one after another: on a slow server each request
-    /// is most of a second, and Home waits for all of them. Favorites go out beside the library list
+    /// is most of a second, and Home waits for all of them. A collection's members wait for the list that
+    /// names it, and go out four collections at a time. The favorites go out beside the library list
     /// and the user's settings; the per-library shelves go out as soon as those two answer, or at once
     /// when both are held ([`Self::recently_added_shelves`]). Continue Watching and Next Up are not
     /// here: Home draws that row from its own deck (`Client::continue_watching`) and drops a hub list's
     /// copy of it, so asking for it twice would only crowd the server while Home waits.
     pub fn home_hubs(&self) -> Option<MediaContainer> {
-        let (recent, (favorites, playlists)) = both(
+        let (recent, (collections, (favorites, playlists))) = both(
             || self.recently_added_shelves(),
-            || both(|| self.favorites(0, HOME_SHELF_SIZE), || self.playlist_shelf(0, HOME_SHELF_SIZE)),
+            || both(
+                || self.favorite_collection_shelves(),
+                || both(|| self.favorites(0, HOME_SHELF_SIZE), || self.playlist_shelf(0, HOME_SHELF_SIZE)),
+            ),
         );
         let recent = recent?;
         let mut hubs: Vec<Hub> = Vec::new();
         if let Some(c) = favorites {
             hubs.push(translate::hub("home.favorites", msg::browse_jf_favorites(), &translate::shelf_key("favorites"), c));
         }
+        // Before the libraries: a shelf that belongs to none moves with the library above it when the
+        // viewer reorders them.
+        hubs.extend(collections);
         hubs.extend(recent);
         if let Some(c) = playlists {
-            // "mixed", so the home projection keeps the shelf as it keeps any mixed hub; its rows say
-            // they are playlists themselves (`translate::metadata`).
-            let mut hub = translate::hub("home.jf.playlists", msg::browse_jf_playlists(), &translate::shelf_key("playlists"), c);
-            hub.kind = "mixed".to_string();
-            hubs.push(hub);
+            hubs.push(mixed_hub("home.jf.playlists", msg::browse_jf_playlists(), &translate::shelf_key("playlists"), c));
         }
         Some(translate::hubs(hubs))
+    }
+
+    /// A Home shelf for each collection the user marked as a favourite, by name, holding its first
+    /// members. A collection that does not answer has no shelf.
+    pub(super) fn favorite_collection_shelves(&self) -> Vec<Hub> {
+        /// The collections asked for at once: any number may be favourites, and the server is one.
+        const AT_ONCE: usize = 4;
+        let named = ItemsQuery {
+            include_item_types: Some("BoxSet"),
+            recursive: true,
+            sort_by: Some(SortBy::Title),
+            filters: Some("IsFavorite"),
+            fields: Some(paths::ENTRY_FIELDS),
+            ..Default::default()
+        };
+        let collections = self.listing(&paths::items(self.user_id(), &named), None).unwrap_or_default().metadata;
+        let shelf = |c: &Metadata| Some(collection_shelf(c, self.collection_page(&c.rating_key, 0, HOME_SHELF_SIZE)?));
+        each_beside("jf-collection", AT_ONCE, &collections, shelf).into_iter().flatten().collect()
     }
 
     /// Home's Recently Added shelves: the library list and the user's settings together, then every
@@ -243,11 +265,8 @@ impl JfClient {
 
     /// `wanted`'s shelves, all asked for at once.
     fn latest_shelves(&self, wanted: &LatestWanted) -> Vec<Hub> {
-        let latest: Vec<Option<MediaContainer>> = std::thread::scope(|s| {
-            let asked: Vec<_> = wanted.shelves.iter()
-                .map(|&(_, key, _)| beside(s, "jf-latest", move || self.latest_hiding(key, HOME_SHELF_SIZE, wanted.hide_played)))
-                .collect();
-            asked.into_iter().map(|b| b.finish()).collect()
+        let latest = each_beside("jf-latest", usize::MAX, &wanted.shelves, |&(_, key, _)| {
+            self.latest_hiding(key, HOME_SHELF_SIZE, wanted.hide_played)
         });
         wanted.shelves
             .iter()
@@ -447,6 +466,21 @@ impl JfClient {
         );
         self.listing(&path, None)
     }
+}
+
+/// The Home shelf of `collection`, holding `members`. Its id is a promoted collection's, so the heading
+/// opens the Collection page (`promoted_collection_link`); it names `jf` where Plex names a library, because
+/// a Jellyfin collection belongs to none.
+fn collection_shelf(collection: &Metadata, members: MediaContainer) -> Hub {
+    let id = &collection.rating_key;
+    let key = translate::shelf_key(format_args!("collections/{id}"));
+    mixed_hub(&format!("custom.collection.jf.{id}.{id}"), &collection.title, &key, members)
+}
+
+/// A Home shelf that may list a playlist or a collection first: "mixed", so the home projection keeps it
+/// whatever its first row is, and reads each row by its own kind.
+fn mixed_hub(id: &str, title: &str, key: &str, items: MediaContainer) -> Hub {
+    Hub { kind: "mixed".to_string(), ..translate::hub(id, title, key, items) }
 }
 
 /// The Recently Added shelves of a Home: each one's hub id, library key and library title, in order.

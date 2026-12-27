@@ -34,7 +34,7 @@ use plx_plex::plex::{DeleteResult, Hub, LibrarySection, MediaContainer, Metadata
 use serde::de::DeserializeOwned;
 use std::collections::HashSet;
 use serde::Deserialize;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -321,6 +321,22 @@ pub(crate) fn both<A, B: Send>(a: impl FnOnce() -> A, b: impl FnOnce() -> B + Se
         let b = beside(s, "jf-both", b);
         (a(), b.finish())
     })
+}
+
+/// `ask` of each of `items`, up to `at_once` together ([`beside`]): the answers, in the items' order. Each
+/// thread takes the next item as it finishes one, so a slow answer holds back no other.
+pub(crate) fn each_beside<'a, T: Sync, R: Send>(what: &str, at_once: usize, items: &'a [T], ask: impl Fn(&'a T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let take = || std::iter::from_fn(|| {
+        let i = next.fetch_add(1, Ordering::Relaxed);
+        Some((i, ask(items.get(i)?)))
+    }).collect::<Vec<_>>();
+    let mut answers: Vec<_> = std::thread::scope(|s| {
+        let threads: Vec<_> = (0..at_once.min(items.len())).map(|_| beside(s, what, &take)).collect();
+        threads.into_iter().flat_map(|b| b.finish()).collect()
+    });
+    answers.sort_unstable_by_key(|&(i, _)| i);
+    answers.into_iter().map(|(_, answer)| answer).collect()
 }
 
 /// Keep `[start, start + size)` of an answer the server could not page itself.

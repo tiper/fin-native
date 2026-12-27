@@ -63,6 +63,26 @@ fn the_tab_lists_the_favourites_and_ok_opens_the_title() {
     assert!(w.on(&AppArg::Content(ContentArg::Detail { sid: ServerId::from_raw(0), rk: "moon".into() })));
 }
 
+/// OK on a collection opens its page, BACK returns to its card, and its size reaches the page.
+#[test]
+fn ok_on_a_collection_opens_its_page_and_back_returns_to_its_card() {
+    let mut set = title("set", KIND_COLLECTION, "Best of").item;
+    set.child_count = 3;
+    let (mut w, _server) = favorites("fav-collection", Some(vec![title("moon", 0, "Moon"), favorite(set, ListingFacts::default())]));
+    assert_eq!(w.bridge.bridge().retained.watchlist.facts["set"].listing, collection_listing(3));
+    w.press(Key::Right);
+    settle(&mut w);
+    let card = page(&w).elem_at(1);
+    assert_eq!(w.elem(), card);
+    w.press(Key::Ok);
+    settle(&mut w);
+    let collection = CollectionRef::by_rk(ServerId::from_raw(0), "set", 0, "Best of");
+    assert!(w.on(&AppArg::Content(ContentArg::Collection(collection))));
+    w.press(Key::Back);
+    settle(&mut w);
+    assert_eq!((w.on(&AppArg::Watchlist), w.elem()), (true, card));
+}
+
 #[test]
 fn taking_the_mark_off_drops_the_title_and_a_landed_mark_reads_the_list_again() {
     let (mut w, server) = favorites("fav-remove", Some(three()));

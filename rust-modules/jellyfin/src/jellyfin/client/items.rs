@@ -230,20 +230,24 @@ impl JfClient {
                 start,
                 size,
             ))?,
-            "collection" => self.get(&paths::items(
-                self.user_id(),
-                &ItemsQuery {
-                    parent_id: Some(&parent.rating_key),
-                    sort_by: Some(SortBy::PremiereDate),
-                    start_index: start,
-                    limit: size,
-                    fields: Some(paths::GRID_FIELDS),
-                    ..Default::default()
-                },
-            ))?,
+            "collection" => return self.collection_page(&parent.rating_key, start, size),
             _ => return None,
         };
         Some(translate::container(&page, &self.ctx(None)))
+    }
+
+    /// A collection's members, in the order they came out: its page's grid, its Home shelf and the shelf on
+    /// a member's page ([`Self::collection_hub`]).
+    pub fn collection_page(&self, collection: &str, start: i64, size: i64) -> Option<MediaContainer> {
+        let query = ItemsQuery {
+            parent_id: Some(collection),
+            sort_by: Some(SortBy::PremiereDate),
+            start_index: start,
+            limit: size,
+            fields: Some(paths::GRID_FIELDS),
+            ..Default::default()
+        };
+        self.listing(&paths::items(self.user_id(), &query), None)
     }
 
     /// "More like this" (`Client::related`).

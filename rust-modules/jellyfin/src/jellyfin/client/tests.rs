@@ -197,7 +197,7 @@ fn home_has_a_favorites_shelf_before_the_libraries() {
         ("/Items?userId=u1&includeItemTypes=Playlist", 200, r#"{"Items":[{"Id":"p1","Name":"Road trip","Type":"Playlist","ChildCount":3}],"TotalRecordCount":1}"#),
         ("/UserItems/Resume", 200, r#"{"Items":[]}"#),
         ("/Shows/NextUp", 200, r#"{"Items":[{"Id":"e1","Name":"Ep","Type":"Episode"}]}"#),
-        ("/Items?userId=u1", 200, r#"{"Items":[{"Id":"m9","Name":"Loved","Type":"Movie","UserData":{"IsFavorite":true}}],"TotalRecordCount":30}"#),
+        ("/Items?userId=u1&includeItemTypes=Episode", 200, r#"{"Items":[{"Id":"m9","Name":"Loved","Type":"Movie","UserData":{"IsFavorite":true}}],"TotalRecordCount":30}"#),
         ("/Items/Latest?userId=u1&parentId=libm", 200, r#"[{"Id":"m2","Name":"New Film","Type":"Movie"}]"#),
         ("/Items/Latest?userId=u1&parentId=libt", 500, ""),
     ]);
@@ -219,17 +219,95 @@ fn home_has_a_favorites_shelf_before_the_libraries() {
     let log = fake.log.lock().unwrap();
     let playlists = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.contains("includeItemTypes=Playlist")).expect("playlists asked for");
     assert!(playlists.contains("mediaTypes=Video"), "music playlists are left out: {playlists}");
-    let asked = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.starts_with("/Items?") && p.contains("filters=")).expect("favourites asked for");
+    let asked = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.contains("filters=") && !p.contains("BoxSet")).expect("favourites asked for");
     assert!(asked.contains("filters=IsFavorite"), "{asked}");
     assert!(asked.contains("includeItemTypes=Episode"), "Home's row holds the favourite episodes only: {asked}");
     assert!(!asked.contains("Movie"), "{asked}");
     assert!(asked.contains("recursive=true"), "{asked}");
 }
 
-/// The Favorites page lists the films and shows marked as favourites across every library, and a
-/// library's own row keeps all three kinds.
+const NO_ITEMS: &str = r#"{"Items":[],"TotalRecordCount":0}"#;
+
+/// Each favourite collection is a Home shelf of its own after the favourite episodes and before the
+/// libraries, in the server's order, its heading a link to its page. An empty one has no shelf, and one that
+/// does not answer takes only its own away.
 #[test]
-fn favorite_titles_are_films_and_shows_from_every_library() {
+fn home_has_a_shelf_for_each_favorite_collection() {
+    use plx_plex::plex::{collections::promoted_collection_link, library_order::hub_library, ServerId};
+    const SETS: &str = r#"{"Items":[{"Id":"b1","Name":"Alpha","Type":"BoxSet"},{"Id":"b2","Name":"Bravo","Type":"BoxSet"},
+        {"Id":"b3","Name":"Charlie","Type":"BoxSet"},{"Id":"b4","Name":"Delta","Type":"BoxSet"},
+        {"Id":"b5","Name":"Echo","Type":"BoxSet"}],"TotalRecordCount":5}"#;
+    let (c, fake) = signed_in(vec![
+        ("/UserViews", 200, VIEWS),
+        ("/Items?userId=u1&includeItemTypes=BoxSet", 200, SETS),
+        ("/Items?userId=u1&parentId=b1", 200, r#"{"Items":[{"Id":"m1","Name":"One","Type":"Movie"}],"TotalRecordCount":60}"#),
+        ("/Items?userId=u1&parentId=b2", 500, ""),
+        ("/Items?userId=u1&parentId=b3", 200, NO_ITEMS),
+        ("/Items?userId=u1&parentId=b4", 200, r#"{"Items":[{"Id":"b9","Name":"Inner","Type":"BoxSet"},{"Id":"m4","Name":"Four","Type":"Movie"}],"TotalRecordCount":2}"#),
+        ("/Items?userId=u1&parentId=b5", 200, r#"{"Items":[{"Id":"s5","Name":"Five","Type":"Series"}],"TotalRecordCount":1}"#),
+        ("/Items?userId=u1&includeItemTypes=Playlist", 200, NO_ITEMS),
+        ("/Items?userId=u1", 200, r#"{"Items":[{"Id":"e1","Name":"Loved","Type":"Episode"}],"TotalRecordCount":1}"#),
+        ("/Items/Latest", 200, r#"[{"Id":"m2","Name":"New Film","Type":"Movie"}]"#),
+    ]);
+    let home = c.home_hubs().unwrap().hub;
+    let shelves: Vec<_> = home.iter().map(|h| (h.hub_identifier.as_str(), h.title.as_str(), h.key.as_str())).collect();
+    assert_eq!(
+        shelves,
+        [
+            ("home.favorites", "Favorites", "/hubs/jf/favorites"),
+            ("custom.collection.jf.b1.b1", "Alpha", "/hubs/jf/collections/b1"),
+            ("custom.collection.jf.b4.b4", "Delta", "/hubs/jf/collections/b4"),
+            ("custom.collection.jf.b5.b5", "Echo", "/hubs/jf/collections/b5"),
+            ("home.movies.recent", "Recently Added in Movies", "/hubs/jf/latest/1"),
+            ("home.television.recent", "Recently Added in Shows", "/hubs/jf/latest/2"),
+        ]
+    );
+    assert!(home[1].more && home[1].total_size == 60, "the shelf offers the rest");
+    assert_eq!(home[2].kind, "mixed", "a collection listed first does not cost the shelf its films");
+    for shelf in &home[1..4] {
+        let link = promoted_collection_link(ServerId::UNSET, &shelf.hub_identifier, &shelf.key, &shelf.title, 0).expect("a linked heading");
+        assert_eq!(shelf.key, format!("/hubs/jf/collections/{}", link.rk));
+        assert_eq!(hub_library(&shelf.hub_identifier, &shelf.key), None, "the shelf is no library's");
+    }
+    let log = fake.log.lock().unwrap();
+    let asked = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.contains("includeItemTypes=BoxSet")).unwrap();
+    assert!(asked.contains("filters=IsFavorite") && !asked.contains("limit="), "every favourite, no cap: {asked}");
+    assert!(asked.contains("fields=PrimaryImageAspectRatio&"), "Home waits for this list, so it asks for names alone: {asked}");
+}
+
+/// Any number of collections may be favourites: their shelves are asked for four at a time.
+#[test]
+fn favorite_collections_do_not_crowd_the_server() {
+    let sets: Vec<_> = (0..10).map(|i| format!(r#"{{"Id":"b{i}","Name":"Set {i}","Type":"BoxSet"}}"#)).collect();
+    let sets: &'static str = format!(r#"{{"Items":[{}],"TotalRecordCount":10}}"#, sets.join(",")).leak();
+    let (mut c, fake) = signed_in(vec![
+        ("/Items?userId=u1&includeItemTypes=BoxSet", 200, sets),
+        ("/Items?userId=u1&parentId=b", 200, r#"{"Items":[{"Id":"m1","Name":"One","Type":"Movie"}],"TotalRecordCount":1}"#),
+    ]);
+    let slow = slowed(&mut c, fake);
+    let titles: Vec<_> = c.favorite_collection_shelves().into_iter().map(|h| h.title).collect();
+    assert_eq!(titles, (0..10).map(|i| format!("Set {i}")).collect::<Vec<_>>());
+    assert_eq!(slow.most.load(std::sync::atomic::Ordering::SeqCst), 4);
+}
+
+/// One slow answer costs its own place, not the wait of everything after it: with two at once, the first
+/// item answers only when the last has been asked for.
+#[test]
+fn a_slow_answer_does_not_hold_the_others_back() {
+    let (last_asked, wait) = std::sync::mpsc::channel();
+    let wait = std::sync::Mutex::new(wait);
+    let answers = each_beside("test", 2, &[0, 1, 2, 3], |&n| match n {
+        0 => wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5)).is_ok(),
+        3 => last_asked.send(()).is_ok(),
+        _ => true,
+    });
+    assert_eq!(answers, [true; 4]);
+}
+
+/// The Favorites page lists the films, shows and collections marked as favourites across every library,
+/// and a library's own row its films, shows and episodes.
+#[test]
+fn favorite_titles_are_films_shows_and_collections_from_every_library() {
     let (c, fake) = signed_in(vec![
         ("/UserViews", 200, VIEWS),
         ("/Items?userId=u1", 200, r#"{"Items":[{"Id":"m9","Name":"Loved","Type":"Movie","UserData":{"IsFavorite":true}}],"TotalRecordCount":1}"#),
@@ -239,9 +317,9 @@ fn favorite_titles_are_films_and_shows_from_every_library() {
     assert!(c.favorites_in(1, 0, 24).is_some());
     let log = fake.log.lock().unwrap();
     let asked: Vec<_> = log.iter().map(|(p, ..)| p.as_str()).filter(|p| p.contains("filters=IsFavorite")).collect();
-    assert!(asked[0].contains("includeItemTypes=Movie%2CSeries&") && !asked[0].contains("parentId"), "{}", asked[0]);
+    assert!(asked[0].contains("includeItemTypes=Movie%2CSeries%2CBoxSet&") && !asked[0].contains("parentId"), "{}", asked[0]);
     assert!(asked[0].contains("sortBy=DateCreated") && asked[0].contains("sortOrder=Descending"), "newest first: {}", asked[0]);
-    assert!(asked[1].contains("parentId") && asked[1].contains("Episode"), "{}", asked[1]);
+    assert!(asked[1].contains("parentId") && asked[1].contains("includeItemTypes=Movie%2CSeries%2CEpisode&"), "{}", asked[1]);
 }
 
 /// Home follows the user's Jellyfin settings: `OrderedViews` orders the Latest shelves,
@@ -305,6 +383,18 @@ impl Transport for std::sync::Arc<Slow> {
     }
 }
 
+/// `c` over a [`Slow`] transport to `fake`.
+fn slowed(c: &mut JfClient, fake: std::sync::Arc<Fake>) -> std::sync::Arc<Slow> {
+    let slow = std::sync::Arc::new(Slow {
+        inner: fake,
+        delay: std::time::Duration::from_millis(50),
+        now: Default::default(),
+        most: Default::default(),
+    });
+    c.transport = Box::new(slow.clone());
+    slow
+}
+
 /// Home's shelves and a page's parts go out together, not one after another.
 #[test]
 fn home_and_pages_ask_for_their_parts_at_once() {
@@ -316,13 +406,7 @@ fn home_and_pages_ask_for_their_parts_at_once() {
         ("/Items/m1", 200, r#"{"Id":"m1","Name":"Film","Type":"Movie"}"#),
         ("/MediaSegments/m1", 200, r#"{"Items":[]}"#),
     ]);
-    let slow = std::sync::Arc::new(Slow {
-        inner: fake,
-        delay: std::time::Duration::from_millis(50),
-        now: Default::default(),
-        most: Default::default(),
-    });
-    c.transport = Box::new(slow.clone());
+    let slow = slowed(&mut c, fake);
     use std::sync::atomic::Ordering::SeqCst;
     assert_eq!(c.home_hubs().unwrap().hub.len(), 2, "two recently-added shelves");
     // The library list, Continue Watching and Next Up were in flight together (one after
@@ -340,7 +424,7 @@ fn home_shelf_titles_follow_the_ui_language() {
     let (c, _) = signed_in(vec![
         ("/UserViews", 200, VIEWS),
         ("/Items?userId=u1&includeItemTypes=Playlist", 200, r#"{"Items":[{"Id":"p1","Name":"Road trip","Type":"Playlist","ChildCount":3}],"TotalRecordCount":1}"#),
-        ("/Items?userId=u1", 200, r#"{"Items":[{"Id":"m9","Name":"Loved","Type":"Movie","UserData":{"IsFavorite":true}}]}"#),
+        ("/Items?userId=u1&includeItemTypes=Episode", 200, r#"{"Items":[{"Id":"m9","Name":"Loved","Type":"Movie","UserData":{"IsFavorite":true}}]}"#),
         ("/Items/Latest?userId=u1&parentId=libm", 200, r#"[{"Id":"m2","Name":"New Film","Type":"Movie"}]"#),
         ("/Items/Latest?userId=u1&parentId=libt", 500, ""),
     ]);

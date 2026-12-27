@@ -3,12 +3,16 @@
     "value": "Favorites",
     "description": "Title of the Favorites page (the heart in the top navigation)."
   },
+  "watchlist.filter.type_all": {
+    "value": "Movies, TV Shows & Collections",
+    "description": "Type filter choice on the Favorites page: every favourite, collections included. It names the Movies and TV Shows choices by their own words; both of those leave collections out."
+  },
   "watchlist.empty.list": {
     "value": "No favorites yet",
-    "description": "Full-screen verdict on the Favorites page when the user has no favourite movies or shows."
+    "description": "Full-screen verdict on the Favorites page when the user has no favourite movies, shows or collections."
   },
   "watchlist.empty.list_body": {
-    "value": "Movies and shows you mark as a favorite on any device show up here.",
+    "value": "Movies, shows and collections favorited on any device show up here.",
     "description": "Line under the empty-Favorites verdict."
   },
   "watchlist.empty.filtered_body": {

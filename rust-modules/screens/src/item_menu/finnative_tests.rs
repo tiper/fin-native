@@ -7,11 +7,17 @@ use plx_machine::machine::Canon;
 use plx_ui::form::{Form, FormId, FormTable};
 use plx_machine::machine::{EntryId, FocusKey};
 
+/// `form` as the menu's table holds it.
+fn table(form: Form<ItemRow, Action, MenuPage>) -> FormTable<ItemRow, Action, MenuPage> {
+    let mut t = FormTable::with_class(crate::registry::BAND, Class::Action);
+    t.set(form, None);
+    t
+}
+
 /// A card's section with only the favourite row's builder run on it, read back by identity.
 fn favourite_rows(kind: i32, marked: Option<bool>) -> Vec<(ItemRow, Action, String)> {
     let m = PmsMovie { rk: "42".into(), kind, ..Default::default() };
-    let mut t = FormTable::<ItemRow, Action, MenuPage>::with_class(crate::registry::BAND, Class::Action);
-    t.set(Form::new().section(favorite_row(FormSection::new(""), &m, marked)), None);
+    let t = table(Form::new().section(favorite_row(FormSection::new(""), &m, marked)));
     (0..t.table.n_rows() as usize)
         .filter_map(|i| {
             let id = *t.id_at(i)?;
@@ -20,12 +26,12 @@ fn favourite_rows(kind: i32, marked: Option<bool>) -> Vec<(ItemRow, Action, Stri
         .collect()
 }
 
-/// A movie, show or episode the server keeps a mark for gets ONE row stating what its press does:
+/// A movie, show, episode or collection the server keeps a mark for gets ONE row stating what its press does:
 /// *Add to favourites* while unmarked, *Remove from favourites* while marked, each naming the item.
 /// A season, or a server that keeps no favourites (`None`, Plex), gets none.
 #[test]
 fn the_favourite_row_states_its_press_and_names_the_item() {
-    for kind in [0, 1, 3] {
+    for kind in [0, 1, 3, plx_data::pms::KIND_COLLECTION] {
         assert_eq!(
             favourite_rows(kind, Some(false)),
             [(
@@ -100,8 +106,7 @@ fn the_favourite_rows_keep_their_keys_and_names_clear_of_upstreams() {
 /// A card's section with the fork's whole row builder run on it, read back by identity.
 fn fork_rows(kind: i32, marked: Option<bool>, playlists: bool) -> Vec<ItemRow> {
     let m = PmsMovie { rk: "42".into(), kind, ..Default::default() };
-    let mut t = FormTable::<ItemRow, Action, MenuPage>::with_class(crate::registry::BAND, Class::Action);
-    t.set(Form::new().section(playlist_row(favorite_row(FormSection::new(""), &m, marked), &m, playlists)), None);
+    let t = table(Form::new().section(playlist_row(favorite_row(FormSection::new(""), &m, marked), &m, playlists)));
     (0..t.table.n_rows() as usize).filter_map(|i| t.id_at(i).copied()).collect()
 }
 
@@ -116,8 +121,7 @@ fn add_to_playlist_follows_the_favourite_row_where_the_server_keeps_playlists() 
     assert!(fork_rows(0, None, false).is_empty(), "no playlists on the server (Plex), no row");
     assert!(fork_rows(plx_data::pms::KIND_COLLECTION, None, true).is_empty());
     let m = PmsMovie { rk: "42".into(), kind: 1, ..Default::default() };
-    let mut t = FormTable::<ItemRow, Action, MenuPage>::with_class(crate::registry::BAND, Class::Action);
-    t.set(Form::new().section(playlist_row(FormSection::new(""), &m, true)), None);
+    let t = table(Form::new().section(playlist_row(FormSection::new(""), &m, true)));
     assert_eq!(
         t.binding_at(0).map(|b| b.action.clone()),
         Some(Action::Fin(FinAction::AddToPlaylist { rk: "42".into(), at: None }))
@@ -129,21 +133,30 @@ fn add_to_playlist_follows_the_favourite_row_where_the_server_keeps_playlists() 
 #[test]
 fn a_playlist_card_menu_is_edit_playlist_alone() {
     let m = PmsMovie { rk: "77".into(), kind: plx_data::pms::KIND_COLLECTION, title: "Mix".into(), ..Default::default() };
-    let form = edit_menu(&m);
-    let mut t = FormTable::<ItemRow, Action, MenuPage>::with_class(crate::registry::BAND, Class::Action);
-    t.set(form, None);
+    let t = table(edit_menu(&m));
     assert_eq!(t.table.n_rows(), 1);
     assert_eq!(t.id_at(0), Some(&ItemRow::Fin(FinRow::EditPlaylist)));
     assert_eq!(
         t.binding_at(0).map(|b| b.action.clone()),
         Some(Action::Fin(FinAction::EditPlaylist { rk: "77".into(), title: "Mix".into() }))
     );
-    assert!(playlist_menu(&m).is_none(), "a collection that does not say it is a playlist (Plex: none does)");
+    assert!(collection_menu(&m).is_none(), "neither a playlist nor on a server that keeps favourites (Plex)");
     let playlist = PmsMovie { subtype: Some("playlist".into()), ..m };
-    assert!(playlist_menu(&playlist).is_some());
+    assert!(collection_menu(&playlist).is_some() && has_collection_menu(&playlist));
     let unkeyed = PmsMovie { rk: String::new(), ..playlist };
-    assert!(playlist_menu(&unkeyed).is_none());
+    assert!(collection_menu(&unkeyed).is_none());
     assert!(!is_playlist_card(&PmsMovie { rk: "77".into(), kind: 0, ..Default::default() }));
+}
+
+/// Any other collection's menu is its favourite mark alone: no Play, watched or playlist row.
+#[test]
+fn a_collection_card_menu_is_its_favourite_mark_alone() {
+    let m = PmsMovie { rk: "77".into(), kind: plx_data::pms::KIND_COLLECTION, ..Default::default() };
+    for (marked, row) in [(false, FinRow::Favorite), (true, FinRow::Unfavorite)] {
+        let t = table(mark_menu(&m, marked));
+        assert_eq!(t.table.n_rows(), 1);
+        assert_eq!(t.id_at(0), Some(&ItemRow::Fin(row)));
+    }
 }
 
 /// The commit gives *Add to Playlist* the card the menu stood beside; every other action passes as it is.

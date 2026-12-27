@@ -165,6 +165,27 @@ class Library(unittest.TestCase):
         favs = get(self.m, "/Items?recursive=true&filters=IsFavorite&includeItemTypes=Movie")["Items"]
         self.assertEqual([f["Id"] for f in favs], [movie["Id"]])
 
+    def test_a_mark_made_by_another_client_reaches_the_socket(self):
+        collection = get(self.m, "/Items?recursive=true&includeItemTypes=BoxSet")["Items"][0]["Id"]
+        favorites = "/Items?recursive=true&filters=IsFavorite&includeItemTypes=BoxSet"
+        for on in (True, False):
+            self.assertEqual(call(self.m, "POST", f"/_mock/favorite?item={collection}&on={int(on)}", token=False)[0], 200)
+            self.assertEqual([c["Id"] for c in get(self.m, favorites)["Items"]], [collection] * on)
+            sent = self.m.syncplay.sent[-1]
+            self.assertEqual((sent["MessageType"], sent["Data"]["UserId"]), ("UserDataChanged", self.m.user["Id"]))
+            self.assertEqual([(d["ItemId"], d["IsFavorite"]) for d in sent["Data"]["UserDataList"]], [(collection, on)])
+        self.assertEqual(call(self.m, "POST", "/_mock/favorite?item=none", token=False)[0], 404)
+
+    def test_favorite_collections_hold_as_many_films_as_asked(self):
+        favorites = "/Items?recursive=true&filters=IsFavorite&includeItemTypes=BoxSet"
+        self.assertEqual(get(self.m, favorites)["Items"], [])
+        m = MockJellyfin(favorite_collections=(3, 0, 60))
+        sets = get(m, favorites)["Items"]
+        self.assertEqual(sorted(c["ChildCount"] for c in sets), [0, 3, 60])
+        big = next(c["Id"] for c in sets if c["ChildCount"] == 60)
+        page = get(m, f"/Items?parentId={big}&sortBy=PremiereDate&startIndex=48&limit=24")
+        self.assertEqual((len(page["Items"]), page["TotalRecordCount"]), (12, 60))
+
     def test_a_playlist_keeps_its_order_through_add_move_and_remove(self):
         films = [f["Id"] for f in get(self.m, f"/Items?parentId={self.movies}&includeItemTypes=Movie&recursive=true")["Items"][:3]]
         made = call(self.m, "POST", "/Playlists", {"Name": "s0000aaaa", "Ids": films[:2], "UserId": "u"})

@@ -1,10 +1,10 @@
-//! **The user's favourite movies and shows** as the Favorites tab lists them.
+//! **The user's favourite movies, shows and collections** as the Favorites tab lists them.
 //!
 //! State only, and no IO: the list says when a read is owed ([`FavoritesList::take_read`]), the
 //! application runs it and hands back the whole list ([`FavoritesList::landed`]). Sorting and
 //! filtering are the Watchlist's own ([`sorted_filtered`]), over the list held, so neither asks the
 //! server. The list arrives newest in the library first, which is the order "Date added" keeps.
-use plx_data::pms::{PmsMovie, KIND_MOVIE, KIND_SHOW};
+use plx_data::pms::{PmsMovie, KIND_COLLECTION, KIND_MOVIE, KIND_SHOW};
 use plx_data::watchlist::model::{Kind, WatchRow};
 use plx_data::watchlist::order::sorted_filtered;
 use plx_screens::watchlist::options::WatchlistOptionsState;
@@ -95,7 +95,7 @@ impl FavoritesList {
         self.reading = None;
         match items {
             Some(mut items) => {
-                items.retain(|it| matches!(it.item.kind, KIND_MOVIE | KIND_SHOW));
+                items.retain(|it| matches!(it.item.kind, KIND_MOVIE | KIND_SHOW | KIND_COLLECTION));
                 if self.status == Status::Ready && self.items == items {
                     return;
                 }
@@ -170,14 +170,19 @@ impl FavoritesList {
         let (sort, filter) = self.options.specs();
         // every favourite is on the server that lists it
         let mut shown = sorted_filtered(&self.rows, &sort, &filter, &|_| true);
+        // a collection's row is a movie's, and it is neither a movie nor a show to filter by
+        if filter.kind.is_some() {
+            shown.retain(|&i| self.items[i].item.kind != KIND_COLLECTION);
+        }
         shown.retain(|&i| !self.leaving.contains(&self.rows[i].guid));
         self.shown = shown;
         self.gen += 1;
     }
 }
 
-/// `m`, a movie or a show, as the Watchlist's page reads a title. The page keys a title by its guid, which is the
-/// item's own id here; `hex`, a plex.tv id, stays empty.
+/// `m`, a movie, a show or a collection (whose row is a movie's: [`plx_screens::watchlist::finnative`]),
+/// as the Watchlist's page reads a title. The page keys a title by its guid, which is the item's own id
+/// here; `hex`, a plex.tv id, stays empty.
 pub fn row_of(m: &PmsMovie, order: u32) -> WatchRow {
     WatchRow {
         guid: m.rk.clone(),
@@ -242,6 +247,29 @@ mod tests {
         list.set_options(WatchlistOptionsState { type_: TypeFilter::Movies, descending: false, ..Default::default() });
         assert_eq!((shown(&list), list.total()), (vec!["c", "a"], 3));
         assert_eq!(list.take_read(), None);
+    }
+
+    /// A collection has no type to be filtered by, and one with no date or rating sorts after what has.
+    #[test]
+    fn a_collection_is_listed_and_sorted_but_is_neither_a_movie_nor_a_show() {
+        let mut items = three();
+        items[0].item.aired = "2001-05-01".into();
+        items[0].item.audience_rating = Some(7.0);
+        items.insert(0, title("set", 4, "Best of"));
+        let mut list = landed(items);
+        assert_eq!((shown(&list), list.total()), (vec!["set", "a", "b", "c"], 4));
+        let by = |sort, type_, descending| WatchlistOptionsState { sort, type_, descending, ..Default::default() };
+        for (options, want) in [
+            (by(SortKey::DateAdded, TypeFilter::All, false), vec!["c", "b", "a", "set"]),
+            (by(SortKey::Title, TypeFilter::All, false), vec!["b", "set", "a", "c"]),
+            (by(SortKey::Release, TypeFilter::All, true), vec!["a", "set", "b", "c"]),
+            (by(SortKey::Rating, TypeFilter::All, false), vec!["a", "set", "b", "c"]),
+            (by(SortKey::DateAdded, TypeFilter::Movies, true), vec!["a", "c"]),
+            (by(SortKey::DateAdded, TypeFilter::Shows, true), vec!["b"]),
+        ] {
+            list.set_options(options);
+            assert_eq!((shown(&list), list.total()), (want, 4), "{options:?}");
+        }
     }
 
     #[test]
