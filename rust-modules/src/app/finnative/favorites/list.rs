@@ -7,7 +7,7 @@
 use plx_data::pms::{PmsMovie, KIND_COLLECTION, KIND_MOVIE, KIND_SHOW};
 use plx_data::watchlist::model::{Kind, WatchRow};
 use plx_data::watchlist::order::sorted_filtered;
-use plx_screens::watchlist::options::{TypeFilter, WatchlistOptionsState};
+use plx_screens::watchlist::options::WatchlistOptionsState;
 use plx_screens::watchlist::page::MatchedFacts;
 
 /// Where the list stands.
@@ -171,7 +171,7 @@ impl FavoritesList {
         // every favourite is on the server that lists it
         let mut shown = sorted_filtered(&self.rows, &sort, &filter, &|_| true);
         // a collection's row is a movie's, and it is neither a movie nor a show to filter by
-        if self.options.type_ != TypeFilter::All {
+        if filter.kind.is_some() {
             shown.retain(|&i| self.items[i].item.kind != KIND_COLLECTION);
         }
         shown.retain(|&i| !self.leaving.contains(&self.rows[i].guid));
@@ -180,9 +180,9 @@ impl FavoritesList {
     }
 }
 
-/// `m`, a movie, a show or a collection (whose row is a movie's: `plx_screens::watchlist::finnative`), as the
-/// Watchlist's page reads a title. The page keys a title by its guid, which is the
-/// item's own id here; `hex`, a plex.tv id, stays empty.
+/// `m`, a movie, a show or a collection (whose row is a movie's: [`plx_screens::watchlist::finnative`]),
+/// as the Watchlist's page reads a title. The page keys a title by its guid, which is the item's own id
+/// here; `hex`, a plex.tv id, stays empty.
 pub fn row_of(m: &PmsMovie, order: u32) -> WatchRow {
     WatchRow {
         guid: m.rk.clone(),
@@ -205,6 +205,7 @@ mod tests {
     use super::*;
     use plx_data::watchlist::order::SortKey;
     use plx_plex::plex::ServerId;
+    use plx_screens::watchlist::options::TypeFilter;
 
     fn title(rk: &str, kind: i32, name: &str) -> Favorite {
         let item = PmsMovie { sid: ServerId::from_raw(1), rk: rk.into(), kind, title: name.into(), unwatched: true, ..Default::default() };

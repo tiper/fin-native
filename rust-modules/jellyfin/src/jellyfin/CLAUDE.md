@@ -107,8 +107,8 @@ Upstream's comments are kept word for word, so a few describe PlxNative's behavi
   shelves carry playlist cards (`plx_plex::plex::is_playlist_row` in `data/src/pms.rs`'s `shelf_card`).
 - A promoted collection hub (`plex/src/plex/collections.rs`) names no section on a Jellyfin server: a favourite
   collection's Home shelf is `custom.collection.jf.<id>.<id>`, and its members are listed with no library
-  (`collection_page`). It needs both to rank with none and stand before the first one: where the id names no
-  section, `ShelfLibrary::projected` (`data/src/pms.rs`) asks the cards.
+  (`collection_page`). Both matter: where the id names no section, `ShelfLibrary::projected` (`data/src/pms.rs`)
+  asks the cards, and a card that named a library would rank the shelf with it.
 - Composite rating keys (`plex/src/plex/artwork.rs`) accept lowercase hexadecimal, since a Jellyfin id is a GUID.
 - The server-unreachable text reads "Can't reach your server" (overlay), not "your Plex server".
 - Search arrival raises the keyboard (`search_owned_tests.rs`), so its first probe reads `editing=1`.

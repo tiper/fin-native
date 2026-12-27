@@ -8,7 +8,7 @@
 //! own tests. Without `python3` on the PATH, or without libcurl, the tests note it and pass.
 
 use super::*;
-use crate::jellyfin::paths::SortBy;
+use crate::jellyfin::{backend::{hub_key, HubKey}, paths::SortBy};
 use plx_plex::plex::{DeleteResult, PlaylistEdit, PlaylistEntry};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -304,6 +304,11 @@ fn films_by_release(c: &JfClient) -> Vec<Metadata> {
     films
 }
 
+/// The rating keys of `rows`, in order.
+fn rks(rows: &[Metadata]) -> Vec<String> {
+    rows.iter().map(|r| r.rating_key.clone()).collect()
+}
+
 #[test]
 fn a_films_collection_is_the_first_with_company_and_its_link_finds_it() {
     use plx_plex::plex::collections::{related_collection_hub, resolve_tag};
@@ -317,7 +322,6 @@ fn a_films_collection_is_the_first_with_company_and_its_link_finds_it() {
         let (section, tag) = related_collection_hub(&hub.hub_identifier, &hub.key).expect("a collection hub");
         assert!(c.library_kind(section).is_some(), "the link names a library: {}", hub.key);
         let linked = resolve_tag(&collections, tag, "").expect("the link names a collection");
-        let rks = |rows: &[Metadata]| rows.iter().map(|r| r.rating_key.clone()).collect::<Vec<_>>();
         assert_eq!(rks(&hub.metadata), rks(&c.children(linked, 0, 100).unwrap().metadata), "the link opens what the shelf lists");
         assert_eq!((hub.title.as_str(), hub.total_size), (linked.title.as_str(), linked.child_count));
         Some(hub.metadata.iter().map(|r| films.iter().position(|f| f.rating_key == r.rating_key).unwrap()).collect::<Vec<_>>())
@@ -336,13 +340,18 @@ fn a_server_without_the_collections_route_has_no_collection_shelf() {
     assert!(c.collection_hub(&films_by_release(&c)[0].rating_key).is_none());
 }
 
-/// Home's shelves of favourite collections: id, title, and how many members it holds and has.
-fn collection_shelves(c: &JfClient) -> Vec<(String, String, usize, i64)> {
+/// The collection whose members the shelf `hub` lists.
+fn collection_of(hub: &Hub) -> Option<&str> {
+    match hub_key(&hub.key) {
+        Some(HubKey::Collection(id)) => Some(id),
+        _ => None,
+    }
+}
+
+/// Home's shelves of favourite collections.
+fn collection_shelves(c: &JfClient) -> Vec<Hub> {
     let home = c.home_hubs().unwrap().hub;
-    home.into_iter()
-        .filter(|h| h.hub_identifier.starts_with("custom.collection."))
-        .map(|h| (h.key.rsplit('/').next().unwrap().to_owned(), h.title, h.metadata.len(), h.total_size))
-        .collect()
+    home.into_iter().filter(|h| collection_of(h).is_some()).collect()
 }
 
 #[test]
@@ -350,16 +359,15 @@ fn home_lists_the_favourite_collections_by_name_and_pages_them_as_their_page_doe
     let Some(m) = mock(&["--favorite-collections", "3,0,60"]) else { return };
     let c = signed_in(&m);
     let shelves = collection_shelves(&c);
-    let mut sizes: Vec<_> = shelves.iter().map(|&(_, _, held, total)| (held, total)).collect();
+    let mut sizes: Vec<_> = shelves.iter().map(|h| (h.metadata.len(), h.total_size)).collect();
     sizes.sort();
     assert_eq!(sizes, [(3, 3), (24, 60)], "the empty one has no shelf");
-    assert!(shelves.is_sorted_by_key(|(_, title, ..)| title), "{shelves:?}");
+    assert!(shelves.is_sorted_by_key(|h| &h.title), "by name");
 
-    let big = &shelves.iter().find(|s| s.3 == 60).unwrap().0;
-    let rks = |page: MediaContainer| page.metadata.into_iter().map(|m| m.rating_key).collect::<Vec<_>>();
-    let paged: Vec<_> = (0..60).step_by(24).flat_map(|at| rks(c.collection_page(big, at, 24).unwrap())).collect();
+    let big = shelves.iter().find(|h| h.total_size == 60).and_then(collection_of).unwrap();
+    let paged: Vec<_> = (0..60).step_by(24).flat_map(|at| rks(&c.collection_page(big, at, 24).unwrap().metadata)).collect();
     assert_eq!(paged.len(), 60);
-    assert_eq!(paged, rks(c.children_of(big, 0, 100).unwrap()), "the shelf goes on as the collection's page lists it");
+    assert_eq!(paged, rks(&c.children_of(big, 0, 100).unwrap().metadata), "the shelf goes on as the collection's page lists it");
 }
 
 #[test]
@@ -377,12 +385,12 @@ fn the_favorites_tab_lists_every_favourite_collection_with_its_size() {
 fn a_collection_marked_or_unmarked_joins_or_leaves_home() {
     let Some(m) = mock(&[]) else { return };
     let c = signed_in(&m);
-    assert_eq!(collection_shelves(&c), []);
-    let sets = c.library_items(section(&c, "movie"), &grid("BoxSet", 0, 100)).unwrap().metadata;
-    assert!(c.set_favorite(&sets[0].rating_key, true));
-    assert_eq!(collection_shelves(&c).into_iter().map(|s| s.0).collect::<Vec<_>>(), [sets[0].rating_key.clone()]);
-    assert!(c.set_favorite(&sets[0].rating_key, false));
-    assert_eq!(collection_shelves(&c), []);
+    let collection = &c.library_items(section(&c, "movie"), &grid("BoxSet", 0, 100)).unwrap().metadata[0].rating_key;
+    assert!(collection_shelves(&c).is_empty());
+    assert!(c.set_favorite(collection, true));
+    assert_eq!(collection_shelves(&c).iter().map(collection_of).collect::<Vec<_>>(), [Some(collection.as_str())]);
+    assert!(c.set_favorite(collection, false));
+    assert!(collection_shelves(&c).is_empty());
 }
 
 #[test]

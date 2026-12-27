@@ -130,8 +130,7 @@ pub(super) fn playlist_row(
 }
 
 /// Is `m` one of the user's playlists (a collection card whose subtype says so,
-/// `plx_plex::plex::is_playlist_row`)? Its menu is
-/// *Edit Playlist* ([`edit_menu`]).
+/// `plx_plex::plex::is_playlist_row`)? Its menu is *Edit Playlist* ([`edit_menu`]).
 fn is_playlist_card(m: &PmsMovie) -> bool {
     m.kind == plx_data::pms::KIND_COLLECTION && m.subtype.as_deref() == Some("playlist")
 }
@@ -153,13 +152,12 @@ pub(super) fn collection_menu(m: &PmsMovie) -> Option<Form<ItemRow, Action, Menu
     if is_playlist_card(m) {
         return Some(edit_menu(m));
     }
-    mark_menu(m, plx_plex::plex::favorite_mark(&m.rk))
+    plx_plex::plex::favorite_mark(&m.rk).map(|marked| mark_menu(m, marked))
 }
 
-/// A collection card's menu where the server keeps favourites: the mark's row ([`favorite_row`]), alone.
-pub(super) fn mark_menu(m: &PmsMovie, marked: Option<bool>) -> Option<Form<ItemRow, Action, MenuPage>> {
-    marked?;
-    Some(Form::new().section(favorite_row(FormSection::new(""), m, marked)))
+/// Any other collection card's menu: its favourite mark ([`favorite_row`]), alone.
+pub(super) fn mark_menu(m: &PmsMovie, marked: bool) -> Form<ItemRow, Action, MenuPage> {
+    Form::new().section(favorite_row(FormSection::new(""), m, Some(marked)))
 }
 
 /// A playlist card's menu: *Edit Playlist*, alone, carrying the card's title.

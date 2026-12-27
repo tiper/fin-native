@@ -743,9 +743,9 @@ pub fn display_address(base: &str) -> String {
     }
 }
 
-/// Shelf keys: [`translate::SHELF_KEY_PREFIX`] then `deck`, `resume`, `nextup`, `favorites`, `favorites/titles`, `playlists`,
-/// `collections/{id}` (a collection's members), or the
-/// per-library `latest/{section}`, `resume/{section}`, `nextup/{section}` and `favorites/{section}`;
+/// Shelf keys: [`translate::SHELF_KEY_PREFIX`] then `deck`, `resume`, `nextup`, `favorites`,
+/// `favorites/titles`, `playlists`, `collections/{id}` (a collection's members), or the per-library
+/// `latest/{section}`, `resume/{section}`, `nextup/{section}` and `favorites/{section}`;
 /// or an item's own children key (`/jf/items/{id}/children`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum HubKey<'a> {

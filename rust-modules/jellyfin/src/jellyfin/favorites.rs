@@ -5,9 +5,9 @@
 //! item's mark as it reads the item ([`listed`]), and the item menu and the detail page read it back
 //! by ratingKey ([`state`]). A press flips the mark at once and writes it on a worker ([`set`]); a
 //! write the server refuses flips it back, and one it takes leaves Home owing a refetch
-//! ([`take_landed`]) where a favourite episode joins or leaves the Favorites shelf, and a favourite collection's own
-//! shelf comes or goes. Movies, shows and collections are the Favorites tab's, which reads its list again
-//! when [`revision`] moves: a collection is in both places.
+//! ([`take_landed`]), where a favourite episode joins or leaves the Favorites shelf and a favourite
+//! collection's own shelf comes or goes. Movies, shows and collections are the Favorites tab's,
+//! which reads its list again when [`revision`] moves: a collection is in both places.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex};

@@ -16,7 +16,7 @@ use plx_data::watchlist::model::TileState;
 use plx_jellyfin::jellyfin::mailbox::Mailbox;
 use plx_plex::plex::{collections::CollectionRef, ListingFacts, ServerId};
 use plx_screens::registry::ItemMenuArg;
-use plx_screens::watchlist::page::WatchlistOut;
+use plx_screens::watchlist::{finnative::collection_listing, page::WatchlistOut};
 
 use super::*;
 
@@ -63,11 +63,8 @@ fn read_list(server: ServerId) -> Option<Vec<Favorite>> {
     Some(page.metadata.iter().map(|m| favorite(plx_data::pms::parse_item(m, server), m.listing_facts())).collect())
 }
 
-fn favorite(item: PmsMovie, mut listing: ListingFacts) -> Favorite {
-    if item.kind == KIND_COLLECTION {
-        // what tells the page this movie row is a collection (`plx_screens::watchlist::finnative`)
-        listing.leaf_count = Some(u32::try_from(item.child_count).unwrap_or(0));
-    }
+fn favorite(item: PmsMovie, listing: ListingFacts) -> Favorite {
+    let listing = if item.kind == KIND_COLLECTION { collection_listing(item.child_count) } else { listing };
     let facts = MatchedFacts {
         thumb: item.thumb.clone(),
         watched: item.watched,
@@ -224,17 +221,14 @@ impl Bridge<'_> {
                     }
                 }
             }
-            WatchlistOut::OpenCatalog(rk) => {
-                if let Some(item) = list.item(&rk) {
-                    let sid = item.sid;
-                    if item.kind == KIND_COLLECTION {
-                        let collection = CollectionRef::by_rk(sid, &rk, item.sec, &item.title);
-                        nav_push_with_return(d, AppArg::Content(ContentArg::Collection(collection)), ret);
-                    } else {
-                        open_detail(d, self, sid, &rk, None, Some(ret));
-                    }
+            WatchlistOut::OpenCatalog(rk) => match list.item(&rk) {
+                Some(item) if item.kind == KIND_COLLECTION => {
+                    let collection = CollectionRef::by_rk(item.sid, &rk, item.sec, &item.title);
+                    nav_push_with_return(d, AppArg::Content(ContentArg::Collection(collection)), ret);
                 }
-            }
+                Some(&PmsMovie { sid, .. }) => open_detail(d, self, sid, &rk, None, Some(ret)),
+                None => {}
+            },
             WatchlistOut::Back if ret.focus.is_some_and(|key| key.elem < plx_ui::dispatch::STRIP_BASE) => {
                 let (instance, _) = Self::watchlist_page(d)?;
                 seat_heart(d, instance, entry, ret.focus);

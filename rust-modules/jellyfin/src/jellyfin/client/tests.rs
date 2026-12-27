@@ -233,6 +233,7 @@ const NO_ITEMS: &str = r#"{"Items":[],"TotalRecordCount":0}"#;
 /// does not answer takes only its own away.
 #[test]
 fn home_has_a_shelf_for_each_favorite_collection() {
+    use plx_plex::plex::{collections::promoted_collection_link, library_order::hub_library, ServerId};
     const SETS: &str = r#"{"Items":[{"Id":"b1","Name":"Alpha","Type":"BoxSet"},{"Id":"b2","Name":"Bravo","Type":"BoxSet"},
         {"Id":"b3","Name":"Charlie","Type":"BoxSet"},{"Id":"b4","Name":"Delta","Type":"BoxSet"},
         {"Id":"b5","Name":"Echo","Type":"BoxSet"}],"TotalRecordCount":5}"#;
@@ -264,7 +265,6 @@ fn home_has_a_shelf_for_each_favorite_collection() {
     assert!(home[1].more && home[1].total_size == 60, "the shelf offers the rest");
     assert_eq!(home[2].kind, "mixed", "a collection listed first does not cost the shelf its films");
     for shelf in &home[1..4] {
-        use plx_plex::plex::{collections::promoted_collection_link, library_order::hub_library, ServerId};
         let link = promoted_collection_link(ServerId::UNSET, &shelf.hub_identifier, &shelf.key, &shelf.title, 0).expect("a linked heading");
         assert_eq!(shelf.key, format!("/hubs/jf/collections/{}", link.rk));
         assert_eq!(hub_library(&shelf.hub_identifier, &shelf.key), None, "the shelf is no library's");
@@ -272,17 +272,16 @@ fn home_has_a_shelf_for_each_favorite_collection() {
     let log = fake.log.lock().unwrap();
     let asked = log.iter().map(|(p, ..)| p.as_str()).find(|p| p.contains("includeItemTypes=BoxSet")).unwrap();
     assert!(asked.contains("filters=IsFavorite") && !asked.contains("limit="), "every favourite, no cap: {asked}");
+    assert!(asked.contains("fields=PrimaryImageAspectRatio&"), "Home waits for this list, so it asks for names alone: {asked}");
 }
 
 /// Any number of collections may be favourites: their shelves are asked for four at a time.
 #[test]
 fn favorite_collections_do_not_crowd_the_server() {
-    let sets = |n: usize| {
-        let items: Vec<_> = (0..n).map(|i| format!(r#"{{"Id":"b{i}","Name":"Set {i}","Type":"BoxSet"}}"#)).collect();
-        &*format!(r#"{{"Items":[{}],"TotalRecordCount":{n}}}"#, items.join(",")).leak()
-    };
+    let sets: Vec<_> = (0..10).map(|i| format!(r#"{{"Id":"b{i}","Name":"Set {i}","Type":"BoxSet"}}"#)).collect();
+    let sets: &'static str = format!(r#"{{"Items":[{}],"TotalRecordCount":10}}"#, sets.join(",")).leak();
     let (mut c, fake) = signed_in(vec![
-        ("/Items?userId=u1&includeItemTypes=BoxSet", 200, sets(10)),
+        ("/Items?userId=u1&includeItemTypes=BoxSet", 200, sets),
         ("/Items?userId=u1&parentId=b", 200, r#"{"Items":[{"Id":"m1","Name":"One","Type":"Movie"}],"TotalRecordCount":1}"#),
     ]);
     let slow = slowed(&mut c, fake);

@@ -202,7 +202,7 @@ class Library:
         if titles:
             movies = series = len(titles)
         else:
-            movies = max(movies, *favorite_collections, 0)
+            movies = max((movies, *favorite_collections))
         w = self.w = Words(seed)
         self.utc_offset = utc_offset
         self.audio2 = audio2
@@ -265,7 +265,8 @@ class Library:
         self.add_playlist(w.word("playlist0"), movies[:3])
         self.add_collections(movies, [i["Id"] for i in self.items.values() if i["Type"] == "Series"])
         for n, size in enumerate(favorite_collections):
-            self.data(self.add_collection(w.word(f"favorite{n}"), movies[:size]))["IsFavorite"] = True
+            collection = self.add_collection(w.word(f"favorite{n}"), movies[:size])
+            self.data(collection["Id"])["IsFavorite"] = True
 
     # ---- generation ----
 
@@ -341,12 +342,11 @@ class Library:
             if ids:
                 self.add_collection(name, ids)
 
-    def add_collection(self, name: str, ids: list[str]) -> str:
+    def add_collection(self, name: str, ids: list[str]) -> dict:
         label = f"collection:{len(self.collections)}"
-        collection = self.w.id(label)
-        self.collections[collection] = ids
-        self._add({"Id": collection, "Name": name, "Type": "BoxSet", "ParentId": "",
-                   "ImageTags": {"Primary": self.w._hex(label + ":p", 8)}})
+        collection = self._add({"Id": self.w.id(label), "Name": name, "Type": "BoxSet", "ParentId": "",
+                                "ImageTags": {"Primary": self.w._hex(label + ":p", 8)}})
+        self.collections[collection["Id"]] = ids
         return collection
 
     def remove(self, item_id: str) -> None:

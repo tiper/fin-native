@@ -162,12 +162,12 @@ impl JfClient {
         Some(translate::container_of(&items, &self.ctx(Some(&guid))))
     }
 
-    /// The home screen's shelves (`Client::home_hubs`): Favorite episodes, then a shelf for each favorite
-    /// collection ([`Self::favorite_collection_shelves`]), then Recently Added for each movie and TV library, then Playlists, in the order the user arranged their views
-    /// (`OrderedViews`), without the libraries they excluded from Latest (`LatestItemsExcludes`) and,
-    /// if they hide watched content (`HidePlayedInLatest`), without what they've watched. A shelf that comes back
-    /// empty is left out; one whose request fails is left out too, so one slow library doesn't
-    /// blank the whole screen.
+    /// The home screen's shelves (`Client::home_hubs`): Favorite episodes, a shelf for each favorite
+    /// collection ([`Self::favorite_collection_shelves`]), Recently Added for each movie and TV library,
+    /// then Playlists. The libraries stand in the order the user arranged their views (`OrderedViews`),
+    /// without those they excluded from Latest (`LatestItemsExcludes`) and, if they hide watched content
+    /// (`HidePlayedInLatest`), without what they've watched. A shelf that comes back empty is left out;
+    /// one whose request fails is left out too, so one slow library doesn't blank the whole screen.
     ///
     /// The shelves are asked for at once rather than one after another: on a slow server each request
     /// is most of a second, and Home waits for all of them. A collection's members wait for the list that
@@ -204,14 +204,17 @@ impl JfClient {
     pub(super) fn favorite_collection_shelves(&self) -> Vec<Hub> {
         /// The collections asked for at once: any number may be favourites, and the server is one.
         const AT_ONCE: usize = 4;
-        let collections = self.favorites_under(None, "BoxSet", SortBy::Title, 0, 0).unwrap_or_default().metadata;
-        let members = collections.chunks(AT_ONCE).flat_map(|some| std::thread::scope(|s| {
-            let asked: Vec<_> = some.iter()
-                .map(|c| beside(s, "jf-collection", || self.collection_page(&c.rating_key, 0, HOME_SHELF_SIZE)))
-                .collect();
-            asked.into_iter().map(|b| b.finish()).collect::<Vec<_>>()
-        }));
-        collections.iter().zip(members).filter_map(|(c, members)| Some(collection_shelf(c, members?))).collect()
+        let named = ItemsQuery {
+            include_item_types: Some("BoxSet"),
+            recursive: true,
+            sort_by: Some(SortBy::Title),
+            filters: Some("IsFavorite"),
+            fields: Some(paths::ENTRY_FIELDS),
+            ..Default::default()
+        };
+        let collections = self.listing(&paths::items(self.user_id(), &named), None).unwrap_or_default().metadata;
+        let shelf = |c: &Metadata| Some(collection_shelf(c, self.collection_page(&c.rating_key, 0, HOME_SHELF_SIZE)?));
+        collections.chunks(AT_ONCE).flat_map(|some| each_beside("jf-collection", some, shelf)).flatten().collect()
     }
 
     /// Home's Recently Added shelves: the library list and the user's settings together, then every
@@ -262,12 +265,7 @@ impl JfClient {
 
     /// `wanted`'s shelves, all asked for at once.
     fn latest_shelves(&self, wanted: &LatestWanted) -> Vec<Hub> {
-        let latest: Vec<Option<MediaContainer>> = std::thread::scope(|s| {
-            let asked: Vec<_> = wanted.shelves.iter()
-                .map(|&(_, key, _)| beside(s, "jf-latest", move || self.latest_hiding(key, HOME_SHELF_SIZE, wanted.hide_played)))
-                .collect();
-            asked.into_iter().map(|b| b.finish()).collect()
-        });
+        let latest = each_beside("jf-latest", &wanted.shelves, |&(_, key, _)| self.latest_hiding(key, HOME_SHELF_SIZE, wanted.hide_played));
         wanted.shelves
             .iter()
             .zip(latest)

@@ -323,6 +323,15 @@ pub(crate) fn both<A, B: Send>(a: impl FnOnce() -> A, b: impl FnOnce() -> B + Se
     })
 }
 
+/// `ask` of each of `items`, all at once ([`beside`]): the answers, in the items' order.
+pub(crate) fn each_beside<'a, T: Sync, R: Send>(what: &str, items: &'a [T], ask: impl Fn(&'a T) -> R + Sync) -> Vec<R> {
+    let ask = &ask;
+    std::thread::scope(|s| {
+        let asked: Vec<_> = items.iter().map(|item| beside(s, what, move || ask(item))).collect();
+        asked.into_iter().map(|b| b.finish()).collect()
+    })
+}
+
 /// Keep `[start, start + size)` of an answer the server could not page itself.
 pub(crate) fn window(mut c: MediaContainer, start: i64, size: i64) -> MediaContainer {
     let start = start.max(0) as usize;

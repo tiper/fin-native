@@ -69,7 +69,7 @@ fn ok_on_a_collection_opens_its_page_and_back_returns_to_its_card() {
     let mut set = title("set", KIND_COLLECTION, "Best of").item;
     set.child_count = 3;
     let (mut w, _server) = favorites("fav-collection", Some(vec![title("moon", 0, "Moon"), favorite(set, ListingFacts::default())]));
-    assert_eq!(w.bridge.bridge().retained.watchlist.facts["set"].listing.leaf_count, Some(3));
+    assert_eq!(w.bridge.bridge().retained.watchlist.facts["set"].listing, collection_listing(3));
     w.press(Key::Right);
     settle(&mut w);
     let card = page(&w).elem_at(1);

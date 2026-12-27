@@ -1,8 +1,8 @@
 //! A collection on the Favorites tab. The page is the Watchlist's, whose rows are movies and shows, so a
 //! favourite collection travels as a movie row whose listing carries a `leaf_count`: how many titles it
 //! holds. A movie's listing never carries one (it counts the episodes of a show or a season), so no title
-//! of a Watchlist reads as a collection. [`collection_size`] is the one place that rule is read;
-//! `app/finnative/favorites` writes it.
+//! of a Watchlist reads as a collection. [`collection_listing`] writes that rule and [`collection_size`]
+//! reads it; nothing else knows it.
 
 use plx_data::pms::{PmsMovie, KIND_COLLECTION};
 use plx_data::watchlist::model::{Kind, WatchRow};
@@ -11,6 +11,11 @@ use plx_ui::caption_policy::CaptionPolicy;
 use plx_ui::cards::TileLabel;
 
 use crate::registry::{captions, tile_facts::caption_facts};
+
+/// The listing of a collection holding `titles` titles, whose row is a movie's.
+pub fn collection_listing(titles: i64) -> ListingFacts {
+    ListingFacts { leaf_count: Some(titles.try_into().unwrap_or(0)), ..Default::default() }
+}
 
 /// How many titles the collection `row` stands for holds; `None` for a movie or a show.
 pub(super) fn collection_size(row: &WatchRow, listing: &ListingFacts) -> Option<u32> {
@@ -32,16 +37,11 @@ pub(super) fn collection_label(row: &WatchRow, policy: &CaptionPolicy, listing: 
 
 #[cfg(test)]
 mod tests {
-    use super::super::cards_harness::row;
-    use super::super::caption;
+    use super::super::{caption, cards_harness::row};
     use super::*;
     use plx_data::watchlist::model::TileState;
     use plx_os::i18n::{language_on_this_thread_for_test, Preference};
     use plx_plex::plex::Metadata;
-
-    fn holding(titles: u32) -> ListingFacts {
-        ListingFacts { leaf_count: Some(titles), ..Default::default() }
-    }
 
     fn lines(row: &WatchRow, policy: &CaptionPolicy, listing: &ListingFacts) -> [Option<String>; 2] {
         let label = caption::label(row, TileState::Available, policy, listing);
@@ -53,9 +53,10 @@ mod tests {
         let _guard = language_on_this_thread_for_test(Preference::En);
         let row = WatchRow { title: "Heat".into(), thumb: "/poster".into(), ..row(1) };
         let policy = CaptionPolicy::DEFAULT;
-        assert_eq!(lines(&row, &policy, &holding(7)), [None, Some("7 items".into())]);
-        assert_eq!(lines(&row, &policy, &holding(0)), [None, Some("Collection".into())], "an empty one");
-        assert_eq!(lines(&row, &CaptionPolicy { title: true, ..policy }, &holding(7)), [Some("Heat".into()), Some("7 items".into())]);
+        assert_eq!(lines(&row, &policy, &collection_listing(7)), [None, Some("7 items".into())]);
+        assert_eq!(lines(&row, &policy, &collection_listing(0)), [None, Some("Collection".into())], "an empty one");
+        let titled = CaptionPolicy { title: true, ..policy };
+        assert_eq!(lines(&row, &titled, &collection_listing(7)), [Some("Heat".into()), Some("7 items".into())]);
         assert_eq!(lines(&row, &policy, &ListingFacts::default()), [None, Some("2001".into())]);
     }
 
@@ -65,8 +66,7 @@ mod tests {
         let _guard = language_on_this_thread_for_test(Preference::En);
         let name = ["The Complete Extended Director's Cut Anniversary Edition Saga Collection Box Set"; 3].join(" ");
         let row = WatchRow { title: name.clone(), thumb: String::new(), ..row(1) };
-        let [title, details] = lines(&row, &CaptionPolicy::DEFAULT, &holding(2));
-        assert_eq!((title, details), (None, Some(format!("{name} \u{b7} 2 items"))));
+        assert_eq!(lines(&row, &CaptionPolicy::DEFAULT, &collection_listing(2)), [None, Some(format!("{name} \u{b7} 2 items"))]);
     }
 
     /// What Plex answers for a watched movie and for a show: only the show counts leaves.
